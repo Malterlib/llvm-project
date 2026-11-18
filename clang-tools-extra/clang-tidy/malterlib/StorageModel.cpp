@@ -577,14 +577,12 @@ static CStorageRoot parameterRoot(const ParmVarDecl *Parameter,
                                   const CXXRecordDecl *Class, const Expr *At,
                                   ASTContext &Context, bool Direct = true) {
   // Declared to point or refer to what has static storage duration
-  // (DMibStaticStorage), which malterlib-actor-phase verifies.
-  // Not a reference parameter of a member function of an actor, which an
-  // actor call gives the copy it makes.
+  // (DMibStaticStorage), which malterlib-actor-phase verifies; not a
+  // reference parameter of a member function of an actor, which an actor
+  // call gives the copy it makes (staticStorageMisuse).
   // What it points or refers to itself (\p Direct), not what is loaded
   // from that, `**_ppValue`.
-  if (Direct && staticStorage(Parameter) &&
-      !(Parameter->getType()->isReferenceType() && Class &&
-        isActorClass(Class)))
+  if (Direct && staticStorage(Parameter))
     return rootOf(ERootKind::Static);
   if (Class && isActorClass(Class) &&
       (Parameter->getType()->isReferenceType() ||

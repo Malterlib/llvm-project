@@ -1354,13 +1354,14 @@ const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
     return nullptr;
   QualType Parameter;
   // Of an actor call, the parameter of the member function it runs, which
-  // it is copied into.
-  unsigned iFirst = 0;
+  // it is copied into (the binder of actor calls).
   const ParmVarDecl *Bound = nullptr;
-  if (const FunctionDecl *Target = actorCallTarget(Call, iFirst);
-      Target && iArgument >= iFirst &&
-      iArgument - iFirst < Target->getNumParams())
-    Parameter = Target->getParamDecl(iArgument - iFirst)->getType();
+  llvm::SmallVector<const Expr *, 4> ActorArguments;
+  const FunctionDecl *Target = bindActorCallArguments(Call, ActorArguments);
+  const auto ActorArgument = llvm::find(ActorArguments, E);
+  if (Target && ActorArgument != ActorArguments.end())
+    Parameter =
+        Target->getParamDecl(ActorArgument - ActorArguments.begin())->getType();
   else if ((Bound = parameterOfArgument(Call, Callee, E)))
     Parameter = Bound->getType();
   else if (const auto *Prototype =

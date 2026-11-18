@@ -17,6 +17,7 @@
 #include "SourceOrder.h"
 #include "StorageModel.h"
 #include "ValueFlow.h"
+#include "clang/AST/CXXInheritance.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTLambda.h"
 #include "clang/AST/Attr.h"
@@ -11331,8 +11332,77 @@ bool isPolicyParameterName(StringRef Name) {
   return false;
 }
 
+bool lookupMember(const CXXRecordDecl *Record, DeclarationName Name,
+                  bool NonStatic,
+                  llvm::SmallVectorImpl<const NamedDecl *> &Found) {
+  Found.clear();
+  if (!Record || !Record->hasDefinition())
+    return true;
+  Record = Record->getDefinition();
+  // The declarations of one lookup result, what using-declarations bring in
+  // as what they name.
+  auto Add = [](DeclContext::lookup_iterator Begin,
+                llvm::SmallVectorImpl<const NamedDecl *> &Into) {
+    for (const NamedDecl *Each :
+         llvm::make_range(Begin, DeclContext::lookup_iterator()))
+      if (!isa<UsingDecl>(Each) &&
+          !llvm::is_contained(Into, Each->getUnderlyingDecl()))
+        Into.push_back(Each->getUnderlyingDecl());
+  };
+  if (const DeclContext::lookup_result Own = Record->lookup(Name);
+      !Own.empty()) {
+    Add(Own.begin(), Found);
+    return true;
+  }
+  CXXBasePaths Paths(/*FindAmbiguities=*/true, /*RecordPaths=*/true,
+                     /*DetectVirtual=*/false);
+  if (!Record->lookupInBases(
+          [&](const CXXBaseSpecifier *Specifier, CXXBasePath &Path) {
+            const auto *Base = Specifier->getType()->getAsCXXRecordDecl();
+            if (!Base || !Base->hasDefinition())
+              return false;
+            const DeclContext::lookup_result Result =
+                Base->getDefinition()->lookup(Name);
+            Path.Decls = Result.begin();
+            return !Result.empty();
+          },
+          Paths))
+    return true;
+  // One set of declarations, of one subobject for a non-static member, also
+  // of a virtual base that several paths share.
+  const ASTContext &Context = Record->getASTContext();
+  QualType Subobject;
+  int Number = 0;
+  bool First = true;
+  for (const CXXBasePath &Path : Paths) {
+    llvm::SmallVector<const NamedDecl *, 2> Of;
+    Add(Path.Decls, Of);
+    const QualType Type = Context.getCanonicalType(Path.back().Base->getType())
+                              .getUnqualifiedType();
+    if (First) {
+      Found = Of;
+      Subobject = Type;
+      Number = Path.back().SubobjectNumber;
+      First = false;
+      continue;
+    }
+    if (Of.size() != Found.size() ||
+        llvm::any_of(Of, [&](const NamedDecl *Each) {
+          return !llvm::is_contained(Found, Each);
+        }) ||
+        (NonStatic &&
+         (Type != Subobject || Path.back().SubobjectNumber != Number))) {
+      Found.clear();
+      return false;
+    }
+  }
+  return true;
+}
+
 void elementTypesOf(QualType Collection, const ASTContext &Context,
-                    llvm::SmallVectorImpl<QualType> &Elements) {
+                    llvm::SmallVectorImpl<QualType> &Elements, bool *pGuessed) {
+  if (pGuessed)
+    *pGuessed = false;
   Collection = Collection.getNonReferenceType();
   const auto *Record = Collection->getAsCXXRecordDecl();
   if (!Record || !Record->hasDefinition())
@@ -11341,27 +11411,24 @@ void elementTypesOf(QualType Collection, const ASTContext &Context,
   auto Canonical = [](QualType Type) {
     return Type.getCanonicalType().getUnqualifiedType();
   };
+  // The type alias that member lookup of \p Name finds, one alone: none
+  // where it is ambiguous, of bases that declare it differently.
+  auto AliasOf = [&](const CXXRecordDecl *Class,
+                     StringRef Name) -> const TypedefNameDecl * {
+    llvm::SmallVector<const NamedDecl *, 2> Found;
+    if (!lookupMember(
+            Class,
+            DeclarationName(&const_cast<ASTContext &>(Context).Idents.get(Name)),
+            /*NonStatic=*/false, Found) ||
+        Found.size() != 1)
+      return nullptr;
+    return dyn_cast<TypedefNameDecl>(Found.front());
+  };
   // What it declares it holds, `value_type`, `mapped_type`, `element_type`,
   // never `key_type`, also through its bases.
-  for (const StringRef Name : {"value_type", "mapped_type", "element_type"}) {
-    llvm::SmallVector<const CXXRecordDecl *, 4> Work{Record};
-    for (int Step = 0; !Work.empty() && Step < 16; ++Step) {
-      const CXXRecordDecl *Class = Work.pop_back_val();
-      bool Found = false;
-      for (const NamedDecl *Each : Class->lookup(
-               &const_cast<ASTContext &>(Context).Idents.get(Name)))
-        if (const auto *Alias = dyn_cast<TypedefNameDecl>(Each)) {
-          Elements.push_back(Canonical(Alias->getUnderlyingType()));
-          Found = true;
-        }
-      if (Found)
-        break;
-      for (const CXXBaseSpecifier &Base : Class->bases())
-        if (const CXXRecordDecl *BaseClass = Base.getType()->getAsCXXRecordDecl();
-            BaseClass && BaseClass->hasDefinition())
-          Work.push_back(BaseClass->getDefinition());
-    }
-  }
+  for (const StringRef Name : {"value_type", "mapped_type", "element_type"})
+    if (const TypedefNameDecl *Alias = AliasOf(Record, Name))
+      Elements.push_back(Canonical(Alias->getUnderlyingType()));
   if (!Elements.empty())
     return;
   // Else the types its template is given, but its policies, and of one also
@@ -11375,6 +11442,15 @@ void elementTypesOf(QualType Collection, const ASTContext &Context,
       Specialization->getSpecializedTemplate()->getTemplateParameters();
   const llvm::ArrayRef<TemplateArgument> Arguments =
       Specialization->getTemplateArgs().asArray();
+  // The parameter the template declares its key as, `using key_type = K;`.
+  std::optional<unsigned> iKey;
+  if (const TypedefNameDecl *Key = AliasOf(
+          Specialization->getSpecializedTemplate()->getTemplatedDecl(),
+          "key_type"))
+    if (const auto *Parameter =
+            Key->getUnderlyingType()->getAs<TemplateTypeParmType>();
+        Parameter && Parameter->getDepth() == Parameters->getDepth())
+      iKey = Parameter->getIndex();
   llvm::SmallVector<std::pair<QualType, bool>, 4> Held;
   for (unsigned iArgument = 0; iArgument < Arguments.size(); ++iArgument) {
     if (Arguments[iArgument].getKind() != TemplateArgument::Type)
@@ -11388,8 +11464,14 @@ void elementTypesOf(QualType Collection, const ASTContext &Context,
     if (isPolicyParameterName(Name))
       continue;
     Held.push_back({Canonical(Arguments[iArgument].getAsType()),
-                    StringRef(Name.lower()).contains("key")});
+                    StringRef(Name.lower()).contains("key") ||
+                        iArgument == iKey});
   }
+  // Of several, where nothing tells which is a key, which one it holds is a
+  // guess.
+  if (pGuessed && Held.size() > 1 &&
+      llvm::none_of(Held, [](const auto &Each) { return Each.second; }))
+    *pGuessed = true;
   // Of those, the first that isn't a key, which a policy whose name doesn't
   // say so can't be told from: only the keys of what holds nothing else.
   const bool HasValues =
@@ -11420,8 +11502,12 @@ EEntriesOfShape entriesOfShape(QualType Declared, const FieldDecl *Of,
     return IsEntry(Declared.getNonReferenceType()) ? EEntriesOfShape::Points
                                                    : EEntriesOfShape::Invalid;
   llvm::SmallVector<QualType, 4> Stored;
-  elementTypesOf(Declared, Context, Stored);
-  const bool Pointers = llvm::any_of(Stored, [&](QualType Type) {
+  bool Guessed = false;
+  elementTypesOf(Declared, Context, Stored, &Guessed);
+  // Pointers to entries only as what it is told to hold, not where its
+  // template's parameters don't tell a key from a value, `Map<CEntry *,
+  // int>` of `template <class K, class V>`: a key is never an entry.
+  const bool Pointers = !Guessed && llvm::any_of(Stored, [&](QualType Type) {
     return Type->isPointerType() && IsEntry(Type->getPointeeType());
   });
   const bool Intrusive = llvm::any_of(Stored, IsEntry);
@@ -11951,16 +12037,11 @@ static EStatic staticIn(const Expr *E, const CStaticBindings *Bindings,
     if (!Variable)
       return EStatic::None;
     // A reference refers to what it is bound to, or of one declared so, to
-    // what is static.
-    // Not a reference parameter of a member function of an actor, which an
-    // actor call binds to the copy it makes.
+    // what is static (not a reference parameter of a member function of an
+    // actor, which staticStorageMisuse tells: an actor call binds it to the
+    // copy it makes).
     if (Variable->getType()->isReferenceType()) {
-      const auto *Method =
-          isa<ParmVarDecl>(Variable)
-              ? dyn_cast<CXXMethodDecl>(Variable->getDeclContext())
-              : nullptr;
-      if (staticStorage(Variable) &&
-          !(Method && isActorClass(Method->getParent())))
+      if (staticStorage(Variable))
         return EStatic::Static;
       if (const auto *Parameter = dyn_cast<ParmVarDecl>(Variable)) {
         if (!Bindings)
@@ -12124,6 +12205,30 @@ const FunctionDecl *actorCallTarget(const CallExpr *Call, unsigned &iFirst) {
     return nullptr;
   iFirst = Offset + 1;
   return Method;
+}
+
+const FunctionDecl *
+bindActorCallArguments(const CallExpr *Call,
+                       llvm::SmallVectorImpl<const Expr *> &Bound) {
+  unsigned iFirst = 0;
+  const FunctionDecl *Target = actorCallTarget(Call, iFirst);
+  Bound.clear();
+  if (!Target)
+    return nullptr;
+  // The arguments after the member function, from its first parameter that
+  // isn't an explicit object parameter, which the call gives the actor.
+  const unsigned nParameters = Target->getNumParams();
+  Bound.assign(nParameters, nullptr);
+  const unsigned Skip =
+      isa<CXXMethodDecl>(Target) &&
+              cast<CXXMethodDecl>(Target)->isExplicitObjectMemberFunction()
+          ? 1
+          : 0;
+  for (unsigned iParameter = Skip; iParameter < nParameters; ++iParameter)
+    if (const unsigned iArgument = iFirst + iParameter - Skip;
+        iArgument < Call->getNumArgs())
+      Bound[iParameter] = Call->getArg(iArgument);
+  return Target;
 }
 
 bool givesItsArgument(const CallExpr *Call) {
@@ -13995,6 +14100,14 @@ static void addClosureConsumers(const Expr *E, const CXXRecordDecl *Closure,
             Operator->getNumArgs() == 2 && isOperand(Operator->getArg(1), Child)) {
           if (AssignedToLocal(Operator->getArg(0), Operator, Child))
             return;
+          // An assignment operator declared to keep what it is given
+          // (DMibKeepsGivenFunction), as when it is called by name.
+          if (const FunctionDecl *Keeping = Operator->getDirectCallee();
+              Keeping && keepsGivenFunction(Keeping) &&
+              parameterOfArgument(Operator, Keeping, Operator->getArg(1))) {
+            Add(ClosureUse::SafeCallee, Operator);
+            return;
+          }
           const StringRef Name = recordName(Operator->getArg(0)->getType());
           Add(ClosureUse::Escape, Operator,
               Name.empty() ? "another object" : "a " + Quoted(Name));
@@ -14040,6 +14153,19 @@ static void addClosureConsumers(const Expr *E, const CXXRecordDecl *Closure,
         return;
       }
       const StringRef Name = callTargetName(Call);
+      // Declared to keep what it is given (DMibKeepsGivenFunction), by the
+      // declaration the call resolves to, given it as an argument of one of
+      // its parameters (the binder): credited whatever the name rules below
+      // say of the name, which only a still-listed callee goes by.
+      if (const FunctionDecl *Keeping = Call->getDirectCallee();
+          Keeping && keepsGivenFunction(Keeping) &&
+          llvm::any_of(Call->arguments(), [&](const Expr *Argument) {
+            return isOperand(Argument, Child) &&
+                   parameterOfArgument(Call, Keeping, Argument);
+          })) {
+        Add(ClosureUse::SafeCallee, Call);
+        return;
+      }
       // A shared pointer to the closure, `fg_ToSharedPointer(fLambda)`, in a
       // local that is only given to fg_CallSafe, which keeps it alive while it
       // calls it.
@@ -14126,16 +14252,7 @@ static void addClosureConsumers(const Expr *E, const CXXRecordDecl *Closure,
         Add(ClosureUse::CallSafe, Call);
       else if (Name == "fg_CallSafe")
         Add(ClosureUse::Escape, Call, Quoted(Name));
-      // Declared to keep what it is given (DMibKeepsGivenFunction), by the
-      // declaration the call resolves to, given it as an argument of one of
-      // its parameters (the binder); else, by name, a still-listed one.
-      else if (const FunctionDecl *Keeping = Call->getDirectCallee();
-               Keeping && keepsGivenFunction(Keeping) &&
-               llvm::any_of(Call->arguments(), [&](const Expr *Argument) {
-                 return isOperand(Argument, Child) &&
-                        parameterOfArgument(Call, Keeping, Argument);
-               }))
-        Add(ClosureUse::SafeCallee, Call);
+      // Else, by name, a still-listed one.
       else if (!Name.empty() && llvm::is_contained(SafeCallees, Name))
         Add(ClosureUse::SafeCallee, Call);
       else
@@ -14183,9 +14300,17 @@ static void addClosureConsumers(const Expr *E, const CXXRecordDecl *Closure,
       }
       // Made by a constructor declared to keep what it is given, or of a
       // class declared so (DMibKeepsGivenFunction).
+      // Only a constructor, given it as the argument of one of its parameters
+      // (the binder), not through `...`; never aggregate initialization,
+      // where no constructor is given it (VERIFY-GRAMMAR C).
       const auto *MadeBy = dyn_cast<CXXConstructExpr>(ParentExpr);
-      if ((MadeBy && keepsGivenFunction(MadeBy->getConstructor())) ||
-          keepsGivenFunction(ParentExpr->getType()->getAsCXXRecordDecl()))
+      llvm::SmallVector<const Expr *, 4> Bound;
+      if (MadeBy)
+        bindConstructArguments(MadeBy, Bound);
+      if (MadeBy && keepsGivenFunction(MadeBy->getConstructor()) &&
+          llvm::any_of(Bound, [&](const Expr *Argument) {
+            return Argument && isOperand(Argument, Child);
+          }))
         Add(ClosureUse::SafeCallee, ParentExpr);
       else if (!Name.empty() && llvm::is_contained(SafeCallees, Name))
         Add(ClosureUse::SafeCallee, ParentExpr);

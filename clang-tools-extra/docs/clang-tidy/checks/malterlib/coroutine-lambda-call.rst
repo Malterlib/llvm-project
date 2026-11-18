@@ -517,9 +517,14 @@ Options
    to, matched by name. A declaration ``DMibKeepsGivenFunction`` is credited
    instead from the declaration a call resolves to (a function, a
    constructor, an operator, or a class for its constructors and operators;
-   an instantiation as its template), given the closure as one of its
-   arguments; an override must be declared so as what it overrides is, which
-   is reported otherwise. The declaration is verified like the other
+   an instantiation as its template, or the partial specialization it
+   instantiates), as its first declaration states it (one stated only on a
+   later declaration is reported and credits nothing), given the closure as
+   the argument of one of its parameters (not through ``...``), before any
+   rule of a name listed here; an explicit specialization only when it is
+   declared so itself, and aggregate initialization of a class declared so
+   not at all, which runs no constructor. An override must be declared so as
+   what it overrides is, which is reported otherwise. The declaration is verified like the other
    annotations (:doc:`malterlib-actor-phase <actor-phase>`): in its own body,
    once, against the declarations it calls, never their bodies. Each
    parameter that can hold a callable (a deduced type, a closure, a class

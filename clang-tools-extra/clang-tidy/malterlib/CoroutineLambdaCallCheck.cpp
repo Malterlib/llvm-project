@@ -186,7 +186,13 @@ static const Stmt *letGoUse(const FunctionDecl *Function,
                    (parameterOfArgument(Call, Callee, Given) ||
                     (Callee && Callee->isVariadic()) ||
                     (Callee && Callee->getPrimaryTemplate()))
-             : Construct && llvm::is_contained(Construct->arguments(), Given);
+             : Construct && Construct->getConstructor() &&
+                   llvm::any_of(llvm::enumerate(Construct->arguments()),
+                                [&](const auto &Each) {
+                                  return Each.value() == Given &&
+                                         Each.index() < Construct->getConstructor()
+                                                            ->getNumParams();
+                                });
     const StringRef Name =
         Callee && Callee->getIdentifier() ? Callee->getName() : StringRef();
     if (Callee && Argument &&
@@ -313,14 +319,34 @@ void CoroutineLambdaCallCheck::reportCaptureUse(
 }
 
 void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
+  // Nothing in a translation unit with an error that stops it from compiling
+  // (hasUncompilableErrors): no flow is built there, and what the errors leave
+  // can't be relied on. Also not the verification of what is declared to keep
+  // the callable it is given, nor of its overrides.
+  if (hasUncompilableErrors(*Result.Context))
+    return;
   if (const auto *Function = Result.Nodes.getNodeAs<FunctionDecl>("keeps")) {
+    // Stated on a later declaration alone, which the calls that see only the
+    // first don't know: credited nowhere, and its body isn't verified.
+    if (statedOnlyLater(Function, AnnotationKeepsGivenFunction))
+      diag(Function->getLocation(),
+           "%0 is declared to keep the callable it is given "
+           "(DMibKeepsGivenFunction) here, but not where it is first declared, "
+           "so the calls that see only that declaration don't know it; "
+           "declare it so there")
+          << Function;
     // Verified where its body is seen: each parameter that can hold the
     // callable is only given on to what keeps it, or held in its coroutine
     // frame while what it started runs.
     // An instantiation of a function template is verified through its
     // template, once; a member of a class template in each instantiation of
     // the class, where it is matched itself.
-    if (!keepsGivenFunction(Function) || Function->getPrimaryTemplate() ||
+    // An explicit specialization is verified as itself, when it is declared
+    // so itself (keepsGivenFunction: credit follows its own declaration).
+    if (!keepsGivenFunction(Function) ||
+        (Function->getPrimaryTemplate() &&
+         Function->getTemplateSpecializationKind() !=
+             TSK_ExplicitSpecialization) ||
         (Function->isDependentContext() &&
          !Function->getDescribedFunctionTemplate()))
       return;
@@ -332,7 +358,9 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
                  Function->getDescribedFunctionTemplate())
       for (const FunctionDecl *Specialization : Template->specializations())
         if (const FunctionDecl *Definition = Specialization->getDefinition();
-            Definition && Definition->getBody())
+            Definition && Definition->getBody() &&
+            Definition->getTemplateSpecializationKind() !=
+                TSK_ExplicitSpecialization)
           Bodies.push_back(Definition);
     for (const FunctionDecl *Body : Bodies)
       for (const ParmVarDecl *Parameter : Body->parameters()) {
@@ -361,11 +389,6 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
             << Override << Overridden;
     return;
   }
-  // Nothing in a translation unit with an error that stops it from compiling
-  // (hasUncompilableErrors): no flow is built there, and what the errors leave
-  // can't be relied on.
-  if (hasUncompilableErrors(*Result.Context))
-    return;
   if (Repeated.repeated(Result))
     return;
   const SourceManager &SM = *Result.SourceManager;

@@ -183,10 +183,17 @@ bool staticStorage(const Decl *D);
 /// where it is a misuse (staticStorageMisuse), which credits nothing.
 bool staticStorageStated(const Decl *D);
 
+/// Whether \p D is a reference parameter of a non-static member function of
+/// an actor class, which an actor call binds to the copy it makes: where
+/// `DMibStaticStorage` is a misuse (staticStorageMisuse).
+bool staticStorageOnActorReference(const Decl *D);
+
 /// Whether `DMibStaticStorage` on \p D is a misuse, reported at the
 /// declaration and credited nowhere: on what isn't a pointer or a reference
 /// to the static data (a reference to a pointer, a view or other value), a
-/// catch parameter, or a member of a union.
+/// catch parameter, a member of a union (also of an anonymous struct in
+/// one), or a reference parameter of a non-static member function of an
+/// actor (staticStorageOnActorReference).
 bool staticStorageMisuse(const Decl *D);
 
 /// The name of the member that \p D is declared `DMibActorEntriesOf(Member)`

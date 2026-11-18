@@ -691,27 +691,26 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     return;
   }
   if (const auto *Call = Result.Nodes.getNodeAs<CallExpr>("staticActorCall")) {
-    unsigned iFirst = 0;
-    const FunctionDecl *Target = actorCallTarget(Call, iFirst);
+    // Through the one binder of actor calls (bindActorCallArguments).
+    llvm::SmallVector<const Expr *, 4> Bound;
+    const FunctionDecl *Target = bindActorCallArguments(Call, Bound);
     if (!Target || Unevaluated(Call))
       return;
-    for (unsigned iParameter = 0; iParameter < Target->getNumParams() &&
-                                  iFirst + iParameter < Call->getNumArgs();
-         ++iParameter) {
+    for (unsigned iParameter = 0; iParameter < Bound.size(); ++iParameter) {
       const ParmVarDecl *Parameter = Target->getParamDecl(iParameter);
-      if (!staticStorage(Parameter))
+      const Expr *Given = Bound[iParameter];
+      // A reference parameter of a member function of an actor isn't one
+      // (staticStorageMisuse): the call binds it to the copy it makes.
+      if (!Given || !staticStorage(Parameter))
         continue;
       // The value the parameter is made with, converted from what is
       // forwarded: null as it is, a pointer as it is; what is converted by a
-      // function, `operator int *()`, can't be told; a reference parameter
-      // is bound to the copy the call makes.
-      const Expr *Given = Call->getArg(iFirst + iParameter);
+      // function, `operator int *()`, can't be told.
       const QualType Forwarded = Given->IgnoreParenImpCasts()->getType();
       if (Forwarded->isNullPtrType())
         continue;
       const bool CanTell =
-          !Parameter->getType()->isReferenceType() &&
-          (Forwarded->isPointerType() || Forwarded->isArrayType());
+          Forwarded->isPointerType() || Forwarded->isArrayType();
       checkStaticValue(Given, Parameter, Context, CanTell);
     }
     return;
@@ -748,8 +747,38 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
                         }) &&
            !staticStorageStated(First);
   };
+  // DMibStaticStorage where it is a misuse (staticStorageMisuse), credited
+  // nowhere: reported where it is written, not where it is inherited or
+  // instantiated.
+  auto ReportStaticMisuse = [&](const DeclaratorDecl *Declared) {
+    if (!staticStorageStated(Declared) || !staticStorageMisuse(Declared) ||
+        llvm::none_of(Declared->specific_attrs<AnnotateAttr>(),
+                      [](const AnnotateAttr *Attribute) {
+                        return Attribute->getAnnotation() ==
+                                   AnnotationStaticStorage &&
+                               !Attribute->isInherited();
+                      }))
+      return;
+    if (staticStorageOnActorReference(Declared))
+      diag(Declared->getLocation(),
+           "%0 is declared to point to what has static storage duration "
+           "(DMibStaticStorage), but it is a reference parameter of a member "
+           "function of an actor, which an actor call binds to the copy it "
+           "makes, so it credits nothing here; take a pointer instead")
+          << Declared;
+    else
+      diag(Declared->getLocation(),
+           "%0 is declared to point to what has static storage duration "
+           "(DMibStaticStorage), but the annotation is only for a pointer or "
+           "a reference to the static data, not a reference to a pointer, a "
+           "view or another value, a catch parameter or a union member; it "
+           "credits nothing here")
+          << Declared;
+  };
   if (const auto *Variable =
           Result.Nodes.getNodeAs<VarDecl>("annotatedVariable")) {
+    if (!Variable->getTemplateInstantiationPattern())
+      ReportStaticMisuse(Variable);
     if (entriesOfName(Variable))
       diag(Variable->getLocation(),
            "%0 is declared to hold entries (DMibActorEntriesOf), but only a "
@@ -767,9 +796,20 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   if (const auto *Function =
           Result.Nodes.getNodeAs<FunctionDecl>("annotatedFunction")) {
     const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+    if (!Function->getTemplateInstantiationPattern())
+      ReportStaticMisuse(Function);
     if (entriesOfName(Function) && Method &&
         Method->isImplicitObjectMemberFunction() && entriesOf(Function))
       checkEntriesOfDeclaration(Function, Context);
+    // A name that member lookup in its class doesn't resolve to one
+    // non-static data member, also on the result of a member function.
+    else if (entriesOfName(Function) && Method &&
+             Method->isImplicitObjectMemberFunction() &&
+             !Method->getTemplateInstantiationPattern())
+      diag(Function->getLocation(),
+           "%0 is declared to give entries of '%1' (DMibActorEntriesOf), but "
+           "%2 has no one non-static data member named so")
+          << Function << *entriesOfName(Function) << Method->getParent();
     if (entriesOfName(Function) &&
         (!Method || !Method->isImplicitObjectMemberFunction()))
       diag(Function->getLocation(),
@@ -793,14 +833,24 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
           Field && staticStorage(Field) && Field->getInClassInitializer())
         checkStaticValue(Field->getInClassInitializer(), Field, Context);
       // DMibStaticStorage where it is a misuse, credited nowhere.
-      if (staticStorageStated(Declared) && staticStorageMisuse(Declared))
-        diag(Declared->getLocation(),
-             "%0 is declared to point to what has static storage duration "
-             "(DMibStaticStorage), but the annotation is only for a pointer or "
-             "a reference to the static data, not a reference to a pointer, a "
-             "view or another value, a catch parameter or a union member; it "
-             "credits nothing here")
-            << Declared;
+      if (staticStorageStated(Declared) && staticStorageMisuse(Declared)) {
+        if (staticStorageOnActorReference(Declared))
+          diag(Declared->getLocation(),
+               "%0 is declared to point to what has static storage duration "
+               "(DMibStaticStorage), but it is a reference parameter of a "
+               "member function of an actor, which an actor call binds to the "
+               "copy it makes, so it credits nothing here; take a pointer "
+               "instead")
+              << Declared;
+        else
+          diag(Declared->getLocation(),
+               "%0 is declared to point to what has static storage duration "
+               "(DMibStaticStorage), but the annotation is only for a pointer "
+               "or a reference to the static data, not a reference to a "
+               "pointer, a view or another value, a catch parameter or a union "
+               "member; it credits nothing here")
+              << Declared;
+      }
       // DMibStaticStorage stated on a later declaration alone credits
       // nothing: calls that see only the first aren't verified.
       if (llvm::any_of(Declared->specific_attrs<AnnotateAttr>(),

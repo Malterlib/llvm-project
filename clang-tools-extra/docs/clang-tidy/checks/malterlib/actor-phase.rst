@@ -236,9 +236,11 @@ function body at a time, against declarations.
 - One exception reads no declaration either: a collection made by a default
   constructor that the user provides is taken to be empty, as a collection's
   is; one that isn't provided is told by its members' declarations.
-- An actor call gives the member function a copy: a reference parameter of a
-  member function of an actor is never taken as static, and what is
-  converted to a pointer parameter by a conversion function can't be told.
+- An actor call gives the member function a copy: ``DMibStaticStorage`` on a
+  reference parameter of a non-static member function of an actor is reported
+  at the declaration and credited nowhere (a static member function, and a
+  member function of another class, aren't affected), and what is converted to
+  a pointer parameter by a conversion function can't be told.
 
 - What a collection member, a pointer member, or a pointer or reference
   parameter of a member function declared ``DMibActorEntriesOf(Member)``
@@ -312,8 +314,13 @@ function body at a time, against declarations.
   a parameter that isn't declared so, a pointer member of a static object, or
   what an opaque function returns, is reported. Giving the slot's view that
   isn't const away is reported as a change, also through a structured
-  binding or a pointer to the member. The annotation counts as the first
-  declaration states it (one only a later declaration states is reported and
+  binding or a pointer to the member. The annotation is reported at the
+  declaration, and credited nowhere, where it isn't for a pointer or a
+  reference to the static data: on a reference to a pointer, a view or
+  another value (also a variable or a function result of one), a catch
+  parameter, a member of a union (also of an anonymous struct in one), or a
+  reference parameter of a non-static member function of an actor. It counts
+  as the first declaration states it (one only a later declaration states is reported and
   credits nothing), and an override must state it as what it overrides
   does, of its result and its parameters. Limits: only the bodies the
   translation unit shows are followed, flows the binder doesn't model aren't

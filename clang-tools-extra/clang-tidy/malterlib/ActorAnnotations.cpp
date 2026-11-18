@@ -197,23 +197,39 @@ static bool parameterFact(const FunctionDecl *Function, unsigned iParameter,
 bool keepsGivenFunction(const CXXRecordDecl *Record) {
   if (!Record)
     return false;
+  // Of an instantiation, as what it is made from: the partial specialization
+  // it instantiates, else the template; an explicit specialization only by
+  // its own declaration (VERIFY-GRAMMAR C, credit follows the declaration).
   if (const auto *Specialization =
-          dyn_cast<ClassTemplateSpecializationDecl>(Record))
-    if (statedFact(Specialization->getSpecializedTemplate()->getTemplatedDecl(),
-                   AnnotationKeepsGivenFunction))
-      return true;
+          dyn_cast<ClassTemplateSpecializationDecl>(Record);
+      Specialization &&
+      isTemplateInstantiation(Specialization->getSpecializationKind())) {
+    const llvm::PointerUnion<ClassTemplateDecl *,
+                             ClassTemplatePartialSpecializationDecl *>
+        From = Specialization->getSpecializedTemplateOrPartial();
+    const CXXRecordDecl *Pattern =
+        isa<ClassTemplatePartialSpecializationDecl *>(From)
+            ? cast<ClassTemplatePartialSpecializationDecl *>(From)
+            : cast<ClassTemplateDecl *>(From)->getTemplatedDecl();
+    return statedFact(Pattern->getCanonicalDecl(),
+                      AnnotationKeepsGivenFunction) ||
+           (Pattern->getDefinition() &&
+            statedFact(Pattern->getDefinition(), AnnotationKeepsGivenFunction));
+  }
   return statedFact(Record->getCanonicalDecl(), AnnotationKeepsGivenFunction) ||
          (Record->getDefinition() &&
           statedFact(Record->getDefinition(), AnnotationKeepsGivenFunction));
 }
 
+static bool firstDeclarationFact(const FunctionDecl *Function, StringRef Kind);
+
 bool keepsGivenFunction(const FunctionDecl *Function) {
   if (!Function)
     return false;
-  const FunctionDecl *First = Function->getFirstDecl();
-  if (const FunctionDecl *Pattern = First->getTemplateInstantiationPattern())
-    First = Pattern->getFirstDecl();
-  if (statedFact(First, AnnotationKeepsGivenFunction))
+  // As its first declaration states it, which every call sees; of an
+  // instantiation, its template's; an explicit specialization only by its
+  // own.
+  if (firstDeclarationFact(Function, AnnotationKeepsGivenFunction))
     return true;
   // Of a class declared so, its constructors and operators.
   if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
@@ -225,27 +241,54 @@ bool keepsGivenFunction(const FunctionDecl *Function) {
 
 /// Whether the first declaration of \p Function, or of what it was
 /// instantiated from, states \p Kind itself: what a later declaration
-/// states, the calls that see only the first don't see.
+/// states, the calls that see only the first don't see. An instantiation is
+/// given the annotations of what it is instantiated from, also those of a
+/// later declaration of that, so it is told by that; an explicit
+/// specialization by what is written on its own declarations, not what it
+/// inherits from the declaration that deduction made of its template.
 static bool firstDeclarationFact(const FunctionDecl *Function, StringRef Kind) {
-  if (!Function)
-    return false;
-  auto States = [&](const FunctionDecl *First) {
-    return llvm::any_of(First->specific_attrs<AnnotateAttr>(),
-                        [&](const AnnotateAttr *Attribute) {
-                          return Attribute->getAnnotation() == Kind;
-                        });
+  auto IsKind = [&](const AnnotateAttr *Attribute) {
+    return Attribute->getAnnotation() == Kind;
   };
   for (int Depth = 0; Function && Depth < 8; ++Depth) {
-    const FunctionDecl *First = Function->getFirstDecl();
-    if (States(First))
-      return true;
+    const TemplateSpecializationKind Specialization =
+        Function->getTemplateSpecializationKind();
     // Of an instantiation, what it was instantiated from; of a member of a
     // class template's instantiation, the member of the template.
-    Function = First->getTemplateInstantiationPattern();
-    if (!Function)
-      if (const FunctionDecl *From =
-              First->getInstantiatedFromMemberFunction())
-        Function = From;
+    if (isTemplateInstantiation(Specialization)) {
+      const FunctionDecl *From = Function->getTemplateInstantiationPattern();
+      if (!From)
+        From = Function->getInstantiatedFromMemberFunction();
+      if (From == Function)
+        return false;
+      Function = From;
+      continue;
+    }
+    if (Specialization == TSK_ExplicitSpecialization) {
+      // What the template it specializes is annotated with, at its places,
+      // which the declaration deduction made of it is given.
+      const FunctionDecl *Template =
+          Function->getPrimaryTemplate()
+              ? Function->getPrimaryTemplate()->getTemplatedDecl()
+              : Function->getInstantiatedFromMemberFunction();
+      llvm::SmallVector<SourceLocation, 2> Inherited;
+      if (Template)
+        for (const FunctionDecl *Redeclaration : Template->redecls())
+          for (const auto *Attribute :
+               Redeclaration->specific_attrs<AnnotateAttr>())
+            if (IsKind(Attribute))
+              Inherited.push_back(Attribute->getLocation());
+      return llvm::any_of(Function->redecls(), [&](const FunctionDecl *Each) {
+        return llvm::any_of(
+            Each->specific_attrs<AnnotateAttr>(),
+            [&](const AnnotateAttr *Attribute) {
+              return IsKind(Attribute) && !Attribute->isInherited() &&
+                     !llvm::is_contained(Inherited, Attribute->getLocation());
+            });
+      });
+    }
+    return llvm::any_of(Function->getFirstDecl()->specific_attrs<AnnotateAttr>(),
+                        IsKind);
   }
   return false;
 }
@@ -259,8 +302,11 @@ bool returnsGivenThreadLocal(const FunctionDecl *Function) {
 }
 
 bool statedOnlyLater(const FunctionDecl *Function, StringRef Kind) {
+  // Not of an instantiation, nor of an explicit specialization, which is told
+  // by any of its own declarations (firstDeclarationFact).
   if (!Function || Function->isFirstDecl() ||
-      Function->getTemplateInstantiationPattern())
+      Function->getTemplateInstantiationPattern() ||
+      Function->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
     return false;
   return llvm::any_of(Function->specific_attrs<AnnotateAttr>(),
                       [&](const AnnotateAttr *Attribute) {
@@ -314,7 +360,21 @@ bool setInConstructor(const FieldDecl *Field) {
   return statedFact(Field, AnnotationSetInConstructor);
 }
 
+bool staticStorageOnActorReference(const Decl *D) {
+  const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(D);
+  const auto *Method =
+      Parameter ? dyn_cast<CXXMethodDecl>(Parameter->getDeclContext())
+                : nullptr;
+  return Method && !Method->isStatic() &&
+         Parameter->getType()->isReferenceType() &&
+         isActorClass(Method->getParent());
+}
+
 bool staticStorageMisuse(const Decl *D) {
+  // A reference parameter of a non-static member function of an actor: an
+  // actor call binds it to the copy it makes.
+  if (staticStorageOnActorReference(D))
+    return true;
   QualType Type;
   if (const auto *Function = dyn_cast_or_null<FunctionDecl>(D))
     Type = Function->getReturnType();
@@ -325,9 +385,16 @@ bool staticStorageMisuse(const Decl *D) {
   if (const auto *Variable = dyn_cast<VarDecl>(D);
       Variable && Variable->isExceptionVariable())
     return true;
-  if (const auto *Field = dyn_cast<FieldDecl>(D);
-      Field && Field->getParent()->isUnion())
-    return true;
+  // Also of an anonymous struct or union, a member of the class around it,
+  // in a union.
+  if (const auto *Field = dyn_cast<FieldDecl>(D)) {
+    for (const RecordDecl *Record = Field->getParent(); Record;
+         Record = Record->isAnonymousStructOrUnion()
+                      ? dyn_cast<RecordDecl>(Record->getParent())
+                      : nullptr)
+      if (Record->isUnion())
+        return true;
+  }
   // Of a pack, `tp_CValue const *...p_pValues`, each of its parameters.
   if (const auto *Expansion = Type->getAs<PackExpansionType>())
     Type = Expansion->getPattern();
@@ -353,17 +420,18 @@ bool staticStorageStated(const Decl *D) {
       return false;
     const FunctionDecl *First = Function->getFirstDecl();
     unsigned iParameter = Parameter->getFunctionScopeIndex();
-    // Of an instantiation, the parameter of its template it comes from, also
-    // a pack, which the parameters from its index on are of.
+    // Of an instantiation, the parameter of its template it comes from
+    // (patternParameterOf): a pack for each it expands to, those after it by
+    // their place from the end.
     if (const FunctionDecl *Pattern =
-            First->getTemplateInstantiationPattern()) {
+            First->getTemplateInstantiationPattern();
+        Pattern && Pattern != First) {
+      const std::optional<unsigned> iPatterned =
+          parameterIndexIn(Pattern, patternParameterOf(First, iParameter));
+      if (!iPatterned)
+        return false;
       First = Pattern->getFirstDecl();
-      for (const ParmVarDecl *Each : First->parameters())
-        if (Each->isParameterPack() &&
-            Each->getFunctionScopeIndex() <= iParameter) {
-          iParameter = Each->getFunctionScopeIndex();
-          break;
-        }
+      iParameter = *iPatterned;
     }
     return iParameter < First->getNumParams() &&
            statedFact(First->getParamDecl(iParameter), AnnotationStaticStorage);
@@ -459,46 +527,22 @@ const FieldDecl *entriesOf(const Decl *D) {
     // Of a member function, its result, of a member of its object.
     Class = Method->getParent();
   // The non-static data member of that name that member lookup in the class
-  // finds, one alone: of the class, else of its bases, the nearest that
-  // declares one, unless two bases do (ambiguous, none); a name the class or
-  // the nearer base declares as anything else hides it.
-  TCRecursive<std::optional<const FieldDecl *>(const CXXRecordDecl *, int)>
-      Find = [&](const CXXRecordDecl *Record,
-                 int Depth) -> std::optional<const FieldDecl *> {
-    if (!Record || !Record->hasDefinition() || Depth > 64)
-      return std::nullopt;
-    Record = Record->getDefinition();
-    const auto Found = Record->lookup(
-        &const_cast<ASTContext &>(D->getASTContext()).Idents.get(*Name));
-    // Also brought in by `using CBase::mp_Pool;`.
-    if (!Found.empty()) {
-      const FieldDecl *Field = nullptr;
-      for (const NamedDecl *Each : Found) {
-        if (isa<UsingDecl>(Each))
-          continue;
-        const auto *Underlying =
-            dyn_cast<FieldDecl>(Each->getUnderlyingDecl());
-        if (!Underlying || (Field && Field != Underlying))
-          return static_cast<const FieldDecl *>(nullptr);
-        Field = Underlying;
-      }
-      return Field;
-    }
-    // Found in two bases, also the same member of a base reached twice
-    // without virtual inheritance, is ambiguous (none).
-    std::optional<const FieldDecl *> Result;
-    bool Virtual = true;
-    for (const CXXBaseSpecifier &Base : Record->bases())
-      if (std::optional<const FieldDecl *> Of =
-              Find(Base.getType()->getAsCXXRecordDecl(), Depth + 1)) {
-        if (Result && (*Result != *Of || !Virtual || !Base.isVirtual()))
-          return static_cast<const FieldDecl *>(nullptr);
-        Result = Of;
-        Virtual = Base.isVirtual();
-      }
-    return Result;
+  // finds, one alone, as C++ member lookup finds it (lookupMember): of the
+  // class, else of its bases, the nearest that declares the name along each
+  // path; one member of one subobject, also of a virtual base that several
+  // paths share; else (members of two subobjects, a name a nearer class
+  // declares as anything else) none.
+  auto Find = [&](const CXXRecordDecl *Record) -> const FieldDecl * {
+    llvm::SmallVector<const NamedDecl *, 2> Found;
+    if (!lookupMember(Record,
+                      DeclarationName(&const_cast<ASTContext &>(D->getASTContext())
+                                           .Idents.get(*Name)),
+                      /*NonStatic=*/true, Found) ||
+        Found.size() != 1)
+      return nullptr;
+    return dyn_cast<FieldDecl>(Found.front());
   };
-  It->second = Find(Class, 0).value_or(nullptr);
+  It->second = Find(Class);
   return It->second;
 }
 

@@ -1454,6 +1454,15 @@ EStatic staticValueOf(const Expr *E, ASTContext &Context);
 /// parameter; null for any other call.
 const FunctionDecl *actorCallTarget(const CallExpr *Call, unsigned &iFirst);
 
+/// The member function an actor call of \p Call runs (actorCallTarget), and
+/// in \p Bound the argument of the call for each of its parameters, or null:
+/// the one mapping of the arguments of an actor call to the parameters they
+/// are copied into, none for an explicit object parameter, which the call
+/// gives the actor. Null, and \p Bound empty, for any other call.
+const FunctionDecl *
+bindActorCallArguments(const CallExpr *Call,
+                       llvm::SmallVectorImpl<const Expr *> &Bound);
+
 /// Whether \p Method, which isn't const, has a twin that is: a member function
 /// of the same name, const (also by a const explicit object parameter), that
 /// takes the same parameters, which the same call on what is const would call
@@ -1467,13 +1476,27 @@ const CXXMethodDecl *constTwinOf(const CXXMethodDecl *Method,
 bool hasConstTwin(const CXXMethodDecl *Method, const ASTContext &Context,
                   const Expr *Receiver = nullptr);
 
+/// What C++ member lookup of \p Name in \p Record finds, in \p Found, as
+/// [class.member.lookup]: the declarations of the class, else of the nearest
+/// base that declares it along each path, what a using-declaration brings in
+/// as what it names; false, and nothing found, when that is ambiguous:
+/// different declarations along two paths, or (\p NonStatic, of a non-static
+/// member) one of two subobjects, not a virtual base that the paths share.
+bool lookupMember(const CXXRecordDecl *Record, DeclarationName Name,
+                  bool NonStatic,
+                  llvm::SmallVectorImpl<const NamedDecl *> &Found);
+
 /// The element types of a collection of type \p Collection, each canonical
 /// and without qualifiers: those it declares as `value_type`, `mapped_type`
 /// and `element_type`, else the types its template is given but policies (a
 /// comparator, an allocator, a hash, traits), and the keys of one also given
 /// values; never its keys (`key_type`).
+/// \p pGuessed, when given, tells whether they are a guess: taken from the
+/// arguments of a template of several whose parameters don't say which is a
+/// key, nor its `key_type`.
 void elementTypesOf(QualType Collection, const ASTContext &Context,
-                    llvm::SmallVectorImpl<QualType> &Elements);
+                    llvm::SmallVectorImpl<QualType> &Elements,
+                    bool *pGuessed = nullptr);
 
 /// Whether a template parameter named \p Name is a policy of a collection,
 /// not what it holds: a comparator, an allocator, a hash, traits.

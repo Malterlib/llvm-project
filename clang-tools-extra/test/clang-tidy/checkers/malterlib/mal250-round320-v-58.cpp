@@ -31,5 +31,6 @@ struct CState : CPhaseActor
 	}
 	DMibActorEntries(Destroy) NE::TCPool<CEntry> mp_Pool;
 	DMibActorEntriesOf(mp_Pool) TCPush<CEntry> mp_Index;
-	DMibActorEntriesOf(mp_Pool) TCPtrMap<CEntry *, CEntry *> mp_Map;
+	DMibActorEntriesOf(mp_Pool) TCPtrMap<CEntry *, CEntry *> mp_Map; // W (round 321, D03: its template's parameters don't tell a key from a value)
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'mp_Map' is declared to hold entries of 'mp_Pool' (DMibActor{{.*}}
 };

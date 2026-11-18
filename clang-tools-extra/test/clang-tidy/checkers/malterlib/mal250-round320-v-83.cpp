@@ -6,7 +6,8 @@ int g_Value;
 void fg_Keep(DMibStaticStorage int const *_p);
 struct CA : CActor
 {
-	int f_Stash(DMibStaticStorage int const &_r)
+	int f_Stash(DMibStaticStorage int const &_r) // W (round 321, V64: a misuse, reported at the declaration and credited nowhere)
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: '_r' is declared to point to what has static storage duratio{{.*}}
 	{
 		fg_Keep(&_r); // W (an annotated reference parameter of an actor member function is not a static root)
 // CHECK-MESSAGES: :[[@LINE-1]]:11: warning: '_p' is declared to point to what has static storage duratio{{.*}}
@@ -20,7 +21,6 @@ struct CA : CActor
 };
 void fg_Queue(TCActor<CA> _Actor)
 {
-	_Actor(&CA::f_Stash, g_Value); // W (or at the declaration)
-// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: '_r' is declared to refer to what has static storage duratio{{.*}}
+	_Actor(&CA::f_Stash, g_Value); // C (reported at the declaration)
 	_Actor(&CA::f_StashPointer, &g_Value); // C
 }
