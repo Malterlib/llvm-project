@@ -497,6 +497,22 @@ static bool passesAwaitedThrough(const CoawaitExpr *Await) {
   if (!Common)
     return false;
   Common = Common->IgnoreImplicit();
+  // Beneath an `operator co_await` the awaitable it is given.
+  for (int Step = 0; Step < 4; ++Step) {
+    if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Common);
+        Operator && Operator->getOperator() == OO_Coawait &&
+        Operator->getNumArgs() >= 1) {
+      Common = Operator->getArg(0)->IgnoreImplicit();
+      continue;
+    }
+    if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Common);
+        Member && Member->getMethodDecl() &&
+        Member->getMethodDecl()->getOverloadedOperator() == OO_Coawait) {
+      Common = Member->getImplicitObjectArgument()->IgnoreImplicit();
+      continue;
+    }
+    break;
+  }
   const auto *Transform = dyn_cast<CXXMemberCallExpr>(Common);
   const CXXMethodDecl *Method = Transform ? Transform->getMethodDecl() : nullptr;
   if (!Method || !Method->getIdentifier() ||
@@ -571,9 +587,14 @@ static bool awaitedInActorCoroutine(const LambdaExpr *Lambda,
       }
     } else if (isa<CoawaitExpr, DependentCoawaitExpr>(Up))
       return true;
-    else if (!isa<ImplicitCastExpr, MaterializeTemporaryExpr,
-                  CXXBindTemporaryExpr, ParenExpr, ExprWithCleanups,
-                  CXXConstructExpr, CXXFunctionalCastExpr>(Up))
+    // Only what keeps the future it is given: wrappers, and its own copy or
+    // move, not another object made from it, `Discard(...)`.
+    else if (const auto *Construct = dyn_cast<CXXConstructExpr>(Up)) {
+      if (!Construct->getConstructor() ||
+          !Construct->getConstructor()->isCopyOrMoveConstructor())
+        return false;
+    } else if (!isa<ImplicitCastExpr, MaterializeTemporaryExpr,
+                    CXXBindTemporaryExpr, ParenExpr, ExprWithCleanups>(Up))
       return false;
     Node = Above[0];
   }
@@ -608,6 +629,14 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
   if (const auto *Member = dyn_cast<MemberExpr>(E)) {
     const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
     Owner = Member->getBase()->IgnoreParenImpCasts();
+    // Of one declared both to own entries and to hold entries of another
+    // member, what a lookup gives of that member's entries is kept by that
+    // member's rules; its own slots by its own.
+    if (const FieldDecl *Of = Field ? entriesOf(Field) : nullptr;
+        Of && Field && annotatedPhases(Field, AnnotationActorEntries) &&
+        Lookup && keptThroughEntriesOf(Of) &&
+        givesEntryOfMember(Lookup, Field, Of, Field->getASTContext()))
+      return Of;
     if (Field && annotatedPhases(Field, AnnotationActorEntries))
       return Field;
     // A collection of entries that another member of the same object owns,
@@ -776,6 +805,24 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
       break;
   }
   const Expr *E = skipWrappers(Init)->IgnoreParenImpCasts();
+  // A reference member declared to refer to an entry of a member of the
+  // same object (DMibActorEntriesOf), also its address, `&m_rCurrent`.
+  {
+    const Expr *Referred = E;
+    if (const auto *Address = dyn_cast<UnaryOperator>(Referred);
+        Address && Address->getOpcode() == UO_AddrOf)
+      Referred = Address->getSubExpr()->IgnoreParenImpCasts();
+    if (const auto *Member = dyn_cast<MemberExpr>(Referred))
+      if (const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
+          Field && Field->getType()->isReferenceType())
+        if (const FieldDecl *Of = entriesOf(Field);
+            Of && keptThroughEntriesOf(Of) &&
+            pointsToEntryOf(Field->getType(), Of)) {
+          Key = nullptr;
+          Owner = Member->getBase()->IgnoreParenImpCasts();
+          return Of;
+        }
+  }
   // The last of a comma, `(void(0), mp_Items[1])`, and either value of a
   // conditional, of the same collection of the same object, `bFirst ?
   // mp_Items[1] : mp_Items[2]`, which have no one key.
@@ -964,9 +1011,15 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
   if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
     // A parameter of a member function declared to point to an entry of a
     // member of its object, `DMibActorEntriesOf(mp_Pool) CEntry *_pEntry`.
+    // As the value at the use: of one held by value, only when nothing can
+    // make it hold something else (changedAnywhere).
     if (const FieldDecl *Of = entriesOf(Ref->getDecl());
         Of && isa<ParmVarDecl>(Ref->getDecl()) && keptThroughEntriesOf(Of) &&
-        pointsToEntryOf(Ref->getDecl()->getType(), Of)) {
+        pointsToEntryOf(Ref->getDecl()->getType(), Of) &&
+        (Ref->getDecl()->getType()->isReferenceType() ||
+         !useClassifier(const_cast<ASTContext &>(
+                            Ref->getDecl()->getASTContext()))
+              .changedAnywhere(cast<VarDecl>(Ref->getDecl())))) {
       Key = nullptr;
       Owner = nullptr;
       return Of;
@@ -2748,6 +2801,27 @@ bool CoroutineActorReferenceCheck::keepsLookups(const VarDecl *Variable,
 std::optional<unsigned> CoroutineActorReferenceCheck::requiredPhases(
     const VarDecl *Variable, bool RangeIterator, const FunctionDecl *Coroutine,
     ASTContext &Context, const FieldDecl **FieldOut) const {
+  // A parameter declared to point to an entry of a member, as it is given
+  // (DMibActorEntriesOf), unchanged, used directly or captured: what that
+  // member needs, kept by its phases alone, not by the Owner rule; in
+  // another coroutine than the function it is of, a lambda that captures it,
+  // also a guard of Destroy, since that coroutine needn't end with the actor.
+  if (const auto *Parameter = dyn_cast<ParmVarDecl>(Variable)) {
+    const FieldDecl *Of = entriesOf(Parameter);
+    if (!Of || !keepsLookups(Variable, RangeIterator) ||
+        !pointsToEntryOf(Parameter->getType(), Of) ||
+        !keptThroughEntriesOf(Of) ||
+        !matchesTypeName(Of->getType(), NodeStableContainerList, Context) ||
+        (!Parameter->getType()->isReferenceType() &&
+         useClassifier(Context).changedAnywhere(Parameter)))
+      return std::nullopt;
+    if (FieldOut)
+      *FieldOut = Of;
+    unsigned Phases = annotatedPhases(Of, AnnotationActorEntries).value_or(0);
+    if (Parameter->getDeclContext() != Coroutine)
+      Phases |= ActorPhase_Destroy;
+    return Phases;
+  }
   if (!Variable->getInit() || !keepsLookups(Variable, RangeIterator))
     return std::nullopt;
   return requiredPhasesOf(Variable, Variable->getInit(), RangeIterator,
@@ -2791,6 +2865,13 @@ std::optional<unsigned> CoroutineActorReferenceCheck::requiredPhasesOf(
                         Context))
       return std::nullopt;
   }
+  // What a parameter of another function than this coroutine, declared to
+  // point to an entry, gives, captured by a lambda: also a guard of Destroy,
+  // since that coroutine needn't end with the actor.
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(skipWrappers(Value)->IgnoreParenImpCasts());
+      Ref && isa<ParmVarDecl>(Ref->getDecl()) && entriesOf(Ref->getDecl()) &&
+      Ref->getDecl()->getDeclContext() != Coroutine)
+    return (Phases & ~ActorPhase_Owner) | ActorPhase_Destroy;
   return Phases & ~ActorPhase_Owner;
 }
 
@@ -8343,10 +8424,17 @@ public:
       if (!canGiveBack(Type, Referent, *Context))
         continue;
       // What has static storage duration isn't data of the actor
-      // (staticStorageOf).
-      if (staticStorageOf(Argument, const_cast<ASTContext &>(*Context)) !=
-          EStatic::None)
-        continue;
+      // (staticStorageOf); of a slot of a pointer given by reference, what it
+      // holds, which the callee can give back (staticValueOf).
+      {
+        ASTContext &Ast = const_cast<ASTContext &>(*Context);
+        const QualType Given = Argument->getType().getNonReferenceType();
+        if (Argument->isGLValue() &&
+            (Given->isPointerType() || isIteratorType(Given))
+                ? staticValueOf(Argument, Ast) != EStatic::None
+                : staticStorageOf(Argument, Ast) != EStatic::None)
+          continue;
+      }
       // A temporary of a value that refers to nothing, a key, `f_FindEqual(
       // 1)`, ends with the full expression: given back, what the call gives
       // is gone before any suspension, which isn't of the actor's data.
@@ -8731,9 +8819,25 @@ public:
     }
     llvm::SmallVector<EStable, 4> Returned;
     bool Told = true;
+    // Of a future of a reference, `TCFuture<int const &>`, the reference it
+    // is given, a glvalue.
+    bool ReferenceFuture = false;
+    if (const auto *Future = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+            Definition->getReturnType()->getAsCXXRecordDecl());
+        Future && Future->getTemplateArgs().size() >= 1 &&
+        Future->getTemplateArgs()[0].getKind() == TemplateArgument::Type)
+      ReferenceFuture =
+          Future->getTemplateArgs()[0].getAsType()->isReferenceType();
     TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *S) {
-      if (!S || !Told || isa<LambdaExpr>(S))
+      if (!S || !Told)
         return;
+      // Of a lambda, only what its capture initializers run there, also a
+      // return of a statement expression in one.
+      if (const auto *Lambda = dyn_cast<LambdaExpr>(S)) {
+        for (const Expr *Init : Lambda->capture_inits())
+          Visit(Init);
+        return;
+      }
       if (const auto *Return = dyn_cast<ReturnStmt>(S)) {
         if (Coroutine)
           return;
@@ -8747,10 +8851,11 @@ public:
       }
       if (const auto *Return = dyn_cast<CoreturnStmt>(S)) {
         // Already the pointer it gives, not converted into it.
-        if (!Return->getOperand() || !Return->getOperand()
-                                          ->IgnoreParenImpCasts()
-                                          ->getType()
-                                          ->isPointerType()) {
+        if (!Return->getOperand() ||
+            !(Return->getOperand()->IgnoreParenImpCasts()->getType()
+                  ->isPointerType() ||
+              (ReferenceFuture &&
+               Return->getOperand()->IgnoreParenImpCasts()->isGLValue()))) {
           Told = false;
           return;
         }
@@ -10850,6 +10955,13 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
         AddActors(Init);
     }
   }
+  // A parameter declared to point to an entry of a member of the actor
+  // (DMibActorEntriesOf) holds a lookup into its data as it is given.
+  for (const ParmVarDecl *Parameter : Function->parameters())
+    if (const FieldDecl *Of = entriesOf(Parameter);
+        Of && pointsToEntryOf(Parameter->getType(), Of) &&
+        isActorClass(dyn_cast<CXXRecordDecl>(Of->getParent())))
+      Collector.addLookup(Parameter);
   for (size_t nLookups = SIZE_MAX; nLookups != Collector.Lookups.size();) {
     nLookups = Collector.Lookups.size();
     Collector.TraverseStmt(Body);
@@ -11434,6 +11546,13 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
     const Expr *Bare = skipWrappers(Value)->IgnoreParenImpCasts();
     if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(Bare))
       Bare = Cleanups->getSubExpr()->IgnoreParenImpCasts();
+    // The last of a comma, `(void(), p)`, as CopyFrom takes it.
+    while (const auto *Comma = dyn_cast<BinaryOperator>(Bare)) {
+      if (!Comma->isCommaOp())
+        break;
+      Bare = skipWrappers(Comma->getRHS())->IgnoreParenImpCasts();
+      Value = Comma->getRHS();
+    }
     if (const auto *Conditional = dyn_cast<ConditionalOperator>(Bare)) {
       if (bool Chosen = false;
           !Conditional->getCond()->isValueDependent() &&
@@ -11442,10 +11561,17 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
                        Chosen ? Conditional->getTrueExpr()
                               : Conditional->getFalseExpr(),
                        OutUnkept, OutNeeds, OutOwner);
-      NeedsOf(State, iVariable, Conditional->getTrueExpr(), OutUnkept,
-              OutNeeds, OutOwner);
-      NeedsOf(State, iVariable, Conditional->getFalseExpr(), OutUnkept,
-              OutNeeds, OutOwner);
+      // An arm that holds nothing of the data, `&Local`, needs nothing.
+      for (const Expr *Arm :
+           {Conditional->getTrueExpr(), Conditional->getFalseExpr()}) {
+        const Expr *BareArm = skipWrappers(Arm)->IgnoreParenImpCasts();
+        const auto *ArmRef = dyn_cast<DeclRefExpr>(BareArm);
+        if (!(ArmRef && Tracked.contains(resolveReferenceCapture(
+                            ArmRef->getDecl()))) &&
+            !Collector.isRawLookupIntoActor(Arm))
+          continue;
+        NeedsOf(State, iVariable, Arm, OutUnkept, OutNeeds, OutOwner);
+      }
       return;
     }
     // Of a tracked variable held by value its state; what is loaded through
@@ -11458,26 +11584,29 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
         Source != Tracked.end()) {
       if (!State.Into.test(Source->second))
         return;
+      // Whatever it is kept by, it needs the guards the source needs, which
+      // a phase that starts invalidates too.
+      OutNeeds |= State.Needs[Source->second];
       if (!keepsLookups(Variable, RangeIterator) ||
           State.OwnerKept.test(Source->second)) {
         OutUnkept = true;
         return;
       }
       OutUnkept |= State.Unkept.test(Source->second);
-      OutNeeds |= State.Needs[Source->second];
       return;
     }
     // Null holds nothing of the data; anything else not shown kept is unkept.
     if (Bare->isNullPointerConstant(Context,
                                     Expr::NPC_ValueDependentIsNotNull))
       return;
-    if (!keepsLookups(Variable, RangeIterator)) {
-      OutUnkept = true;
-      return;
-    }
     const FieldDecl *Field = nullptr;
     const std::optional<unsigned> Needed = requiredPhasesOf(
         Variable, Value, RangeIterator, Function, Context, &Field);
+    if (!keepsLookups(Variable, RangeIterator)) {
+      OutNeeds |= Needed.value_or(0);
+      OutUnkept = true;
+      return;
+    }
     if (!Needed) {
       OutUnkept = true;
       return;
@@ -11722,8 +11851,13 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
   llvm::BitVector EntryInto(Variables.size(), true);
   // A parameter points where the caller gave it, not into the data, until it
   // is assigned a lookup.
+  // One declared to point to an entry (DMibActorEntriesOf) points into the
+  // data as it is given.
   for (const auto &[Variable, Index] : Tracked)
-    if (isa<ParmVarDecl>(Variable))
+    if (const auto *Parameter = dyn_cast<ParmVarDecl>(Variable);
+        Parameter && !(entriesOf(Parameter) &&
+                       pointsToEntryOf(Parameter->getType(),
+                                       entriesOf(Parameter))))
       EntryInto.reset(Index);
   if (Lambda) {
     for (const LambdaCapture &Capture : Lambda->captures()) {

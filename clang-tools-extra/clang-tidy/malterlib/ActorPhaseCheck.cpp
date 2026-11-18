@@ -164,6 +164,12 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   Finder->addMatcher(varDecl(isExceptionVariable(), hasAttr(attr::Annotate))
                          .bind("annotatedParameter"),
                      this);
+  Finder->addMatcher(varDecl(hasAttr(attr::Annotate), unless(parmVarDecl()),
+                             unless(isExceptionVariable()))
+                         .bind("annotatedVariable"),
+                     this);
+  Finder->addMatcher(functionDecl(hasAttr(attr::Annotate)).bind("annotatedFunction"),
+                     this);
   Finder->addMatcher(
       callExpr(callee(functionDecl(
                    hasAnyParameter(parmVarDecl(hasAttr(attr::Annotate))))),
@@ -674,6 +680,52 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     const auto *Variable = cast<VarDecl>(Ref->getDecl());
     if (Variable->getType()->isPointerType() && staticStorage(Variable))
       checkStaticUse(Ref, Variable, Context);
+    return;
+  }
+  // Where an annotation can't be: DMibActorEntriesOf on a variable, or on a
+  // function that isn't a non-static member function (whose result it is
+  // about); and DMibStaticStorage stated on a later declaration alone.
+  auto OnlyLater = [&](const Decl *Declared, const Decl *First) {
+    return First != Declared &&
+           llvm::any_of(Declared->specific_attrs<AnnotateAttr>(),
+                        [](const AnnotateAttr *Attribute) {
+                          return Attribute->getAnnotation() ==
+                                 AnnotationStaticStorage;
+                        }) &&
+           !staticStorageStated(First);
+  };
+  if (const auto *Variable =
+          Result.Nodes.getNodeAs<VarDecl>("annotatedVariable")) {
+    if (entriesOfName(Variable))
+      diag(Variable->getLocation(),
+           "%0 is declared to hold entries (DMibActorEntriesOf), but only a "
+           "member, a parameter of a member function or the result of a "
+           "member function can be")
+          << Variable;
+    if (OnlyLater(Variable, Variable->getFirstDecl()))
+      diag(Variable->getLocation(),
+           "%0 is declared to point to what has static storage duration "
+           "(DMibStaticStorage) here, but not where it is first declared; "
+           "declare it so there")
+          << Variable;
+    return;
+  }
+  if (const auto *Function =
+          Result.Nodes.getNodeAs<FunctionDecl>("annotatedFunction")) {
+    const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+    if (entriesOfName(Function) &&
+        (!Method || !Method->isImplicitObjectMemberFunction()))
+      diag(Function->getLocation(),
+           "%0 is declared to give an entry (DMibActorEntriesOf), but only a "
+           "non-static member function without an explicit object parameter "
+           "can be, of a member of the object it is called on")
+          << Function;
+    if (OnlyLater(Function, Function->getFirstDecl()))
+      diag(Function->getLocation(),
+           "%0 is declared to give what has static storage duration "
+           "(DMibStaticStorage) here, but not where it is first declared; "
+           "declare it so there")
+          << Function;
     return;
   }
   // A member or parameter declared `DMibActorEntriesOf` names a member of its
@@ -1785,6 +1837,17 @@ void ActorPhaseCheck::checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
           << Declared << Of;
       return;
     }
+  }
+  // A parameter that holds a collection by value has a copy, whose elements
+  // are its own.
+  if (const auto *Parameter = dyn_cast<ParmVarDecl>(Declared);
+      Parameter && !Parameter->getType()->isReferenceType() &&
+      !Parameter->getType()->isPointerType()) {
+    diag(Loc, "%0 is declared to hold entries of %1 (DMibActorEntriesOf), "
+              "but a parameter that takes a collection by value has a copy "
+              "of its own; take it by reference")
+        << Declared << Of;
+    return;
   }
   // A pointer or a reference to an entry, a collection of pointers to
   // entries, or one threaded through them that isn't itself declared to own

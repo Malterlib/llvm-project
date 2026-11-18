@@ -478,3 +478,143 @@ struct CTwoCollections : CPhaseActor
 	DMibActorEntries(Destroy) NShapes::TCLinkedList<CPoolEntry> mp_List;
 	DMibActorEntries(Destroy) NShapes::TCLinkedList<CPoolEntry> mp_Map;
 };
+
+// Round 320 credit, entries-of rows 39-48 (// W must warn, // C clean).
+namespace NR320
+{
+	template <typename t_CValue>
+	struct TCIndex
+	{
+		t_CValue &f_Get(int _iIndex);
+		t_CValue const &f_Find(CPoolEntry const &_Entry);
+	};
+}
+CPoolEntry *g_pForeign320 = nullptr;
+void fg_Keep320(CPoolEntry **_ppEntry);
+
+struct CEntries320 : CDistributedAppActor
+{
+	// 39: reassigned, an annotated parameter holds what it was given last.
+	TCFuture<int> f_Reassigned(DMibActorEntriesOf(mp_Pool) CPoolEntry *_pEntry)
+	{
+		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
+		_pEntry = mp_Other.f_GetFirst();
+		CPoolEntry *pEntry = _pEntry;
+		co_await fg_Connect();
+		co_return pEntry->m_Client; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
+	}
+
+	// 40: used directly after a suspension no guard keeps; clean with one.
+	TCFuture<int> f_Direct(DMibActorEntriesOf(mp_Pool) CPoolEntry *_pEntry)
+	{
+		co_await fg_Connect();
+		co_return _pEntry->m_Client; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: '_pEntry' refers into the data of the actor and is used afte{{.*}}
+	}
+
+	TCFuture<int> f_DirectGuarded(DMibActorEntriesOf(mp_Pool) CPoolEntry *_pEntry)
+	{
+		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
+		co_await fg_Connect();
+		co_return _pEntry->m_Client; // C
+	}
+
+	// 41: captured by a detached closure, it needs a guard of Destroy even of
+	// a pool that never loses entries.
+	auto f_Detached(DMibActorEntriesOf(mp_Kept) CPoolEntry *_pEntry)
+	{
+		return [this, pEntry = _pEntry]() -> TCFuture<int>
+			{
+				co_await fg_Connect();
+				co_return pEntry->m_Client; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
+			}
+		;
+	}
+
+	// 42: a loaded entry of an index that is also an owner is kept by the
+	// pool's rules.
+	TCFuture<int> f_DoubleIndex()
+	{
+		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
+		CPoolEntry *pEntry = mp_Double.f_Get(0);
+		co_await fg_Connect();
+		co_return pEntry->m_Client; // W (pool loses entries in StopApp too)
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
+	}
+
+	// 43: a slot loaded in parentheses.
+	TCFuture<int> f_Parenthesized()
+	{
+		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
+		CPoolEntry *pEntry = (mp_Index.f_Get(0));
+		co_await fg_Connect();
+		co_return pEntry->m_Client; // C
+	}
+
+	// 45: an annotated reference member.
+	TCFuture<int> f_ReferenceMember()
+	{
+		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
+		CPoolEntry *pEntry = &m_rCurrent;
+		co_await fg_Connect();
+		co_return pEntry->m_Client; // C
+	}
+
+	// 46: an unkept copy still goes stale when a phase it needs starts.
+	TCFuture<int> f_CopyThenStop()
+	{
+		auto CheckStop = co_await fp_CheckStoppedOrDestroyedOnResume();
+		CPoolEntry *p = &mp_Stopping.f_InsertLast();
+		CPoolEntry *q = nullptr;
+		fg_Keep320(&q);
+		q = p;
+		co_await f_StopApp();
+		co_return q->m_Client; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'q' refers into the data of the actor and is used after a su{{.*}}
+	}
+
+	// 48: an arm that holds nothing of the data needs nothing.
+	TCFuture<int> f_LocalArm(bool _bLocal)
+	{
+		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
+		CPoolEntry Local;
+		CPoolEntry *pEntry = _bLocal ? &Local : mp_Pool.f_GetFirst();
+		co_await fg_Connect();
+		co_return pEntry->m_Client; // C
+	}
+
+	DMibActorEntries(Destroy) NShapes::TCLinkedList<CPoolEntry> mp_Pool;
+	DMibActorEntries(Destroy, StopApp) NShapes::TCLinkedList<CPoolEntry> mp_Stopping;
+	DMibActorEntries() NShapes::TCLinkedList<CPoolEntry> mp_Kept;
+	NShapes::TCLinkedList<CPoolEntry> mp_Other;
+	DMibActorEntriesOf(mp_Pool) NR320::TCIndex<CPoolEntry *> mp_Index;
+	DMibActorEntries(Destroy) DMibActorEntriesOf(mp_Stopping) NR320::TCIndex<CPoolEntry *> mp_Double;
+	DMibActorEntriesOf(mp_Pool) CPoolEntry &m_rCurrent;
+};
+
+// Round 320 declaration rows 35, 36 (// W must warn, // C clean).
+struct CPoolHolder320 : CPhaseActor
+{
+	DMibActorEntries(Destroy) NShapes::TCLinkedList<CPoolEntry> mp_Pool;
+};
+struct CLeft320 : CPoolHolder320 {};
+struct CRight320 : CPoolHolder320 {};
+struct CDiamond320 : CLeft320, CRight320
+{
+	DMibActorEntriesOf(mp_Pool) CPoolEntry *m_pCurrent = nullptr; // W (ambiguous)
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:42: warning: 'm_pCurrent' is declared to hold entries of 'mp_Pool' (DMibA{{.*}}
+};
+struct CUsing320 : CPoolHolder320
+{
+	using CPoolHolder320::mp_Pool;
+	DMibActorEntriesOf(mp_Pool) CPoolEntry *m_pCurrent = nullptr; // C
+	void fp_ByValue(DMibActorEntriesOf(mp_Pool) NShapes::TCFreeList<CPoolEntry> _List); // W
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:78: warning: '_List' is declared to hold entries of 'mp_Pool' (DMibActorE{{.*}}
+	DMibActorEntriesOf(mp_Pool) CPoolEntry *fp_Result(); // C (a member function's result)
+};
+DMibActorEntriesOf(mp_Pool) CPoolEntry *g_pEntry320 = nullptr; // W
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:41: warning: 'g_pEntry320' is declared to hold entries (DMibActorEntriesO{{.*}}
+DMibActorEntriesOf(mp_Pool) CPoolEntry *fg_Entry320(); // W
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:41: warning: 'fg_Entry320' is declared to give an entry (DMibActorEntries{{.*}}

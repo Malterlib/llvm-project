@@ -1095,3 +1095,105 @@ struct CRawActor : CActor
 	TCVector<int> const mp_Values;
 	std::vector<int> mp_Changing;
 };
+
+// Round 320 credit, stable rows (// W must warn, // C clean).
+void fg_Pick320(int const *&_pValue, std::vector<int> &_Values);
+void fg_Pick320(int const *const &_pValue, std::vector<int> &_Values);
+struct CQuery320
+{
+	int m_Fallback = 0;
+};
+struct CFrozen320
+{
+	int const *f_Find(CQuery320 const &_Query) const;
+	int const *f_Fallback(int const *const &_pSlot) const;
+};
+template <typename t_CFuture>
+struct TCDiscard320
+{
+	TCDiscard320(t_CFuture &&_Future);
+	bool await_ready() const;
+	void await_suspend(std::coroutine_handle<> _Handle) const;
+	int await_resume() const;
+};
+namespace NWrap320
+{
+	template <typename t_CType>
+	t_CType &&fg_Move(t_CType &_Value)
+	{
+		_Value = t_CType();
+		return static_cast<t_CType &&>(_Value);
+	}
+}
+int const *g_pSlot320 = nullptr;
+int const *fg_FromQuery320(CQuery320 const &_Query)
+{
+	return &_Query.m_Fallback;
+}
+
+struct CStable320 : CActor
+{
+	// 01: the overload chosen takes it to be set, whatever its twin does.
+	TCFuture<int> f_TwinSet()
+	{
+		int const *pValue = &mp_Values[0];
+		fg_Pick320(pValue, mp_Changing);
+		co_await fg_Suspend();
+		co_return *pValue; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	// 03: made where awaited only through what keeps the future itself.
+	TCFuture<int> f_Discarded()
+	{
+		(void)co_await TCDiscard320<TCFuture<int>>(
+			[this]() -> TCFuture<int>
+			{
+				int const *pValue = &mp_Values[0];
+				co_await fg_Suspend();
+				co_return *pValue; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+			}()
+		);
+		co_return 0;
+	}
+
+	TCFuture<int const *> fp_Find()
+	{
+		co_return &mp_Values[0];
+	}
+
+	// 04: a helper named like a move that does more than give it back.
+	TCFuture<int> f_WrappedMove()
+	{
+		auto Pending = fp_Find();
+		int const *pValue = co_await NWrap320::fg_Move(Pending);
+		co_await fg_Suspend();
+		co_return *pValue; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	// 07: a subobject of what it is given by reference to const.
+	TCFuture<int> f_Subobject()
+	{
+		int const *pValue = mp_Frozen.f_Find(mp_Queries[0]);
+		co_await fg_Suspend();
+		co_return *pValue; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	// 08: a static slot given by reference, which holds what can change.
+	TCFuture<int> f_StaticSlot()
+	{
+		g_pSlot320 = mp_Changing.data();
+		int const *pValue = mp_Frozen.f_Fallback(g_pSlot320);
+		co_await fg_Suspend();
+		co_return *pValue; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	TCVector<int> const mp_Values;
+	std::vector<int> mp_Changing;
+	CFrozen320 const mp_Frozen;
+	std::vector<CQuery320> mp_Queries;
+};

@@ -282,10 +282,13 @@ bool staticStorageMisuse(const Decl *D) {
   if (const auto *Field = dyn_cast<FieldDecl>(D);
       Field && Field->getParent()->isUnion())
     return true;
+  // Of a pack, `tp_CValue const *...p_pValues`, each of its parameters.
+  if (const auto *Expansion = Type->getAs<PackExpansionType>())
+    Type = Expansion->getPattern();
   if (Type->isReferenceType())
     return Type.getNonReferenceType()->isPointerType() ||
            Type.getNonReferenceType()->isReferenceType();
-  return !Type->isPointerType();
+  return !Type->isPointerType() && !Type->isDependentType();
 }
 
 bool staticStorage(const Decl *D) {
@@ -303,20 +306,42 @@ bool staticStorageStated(const Decl *D) {
     if (!Function)
       return false;
     const FunctionDecl *First = Function->getFirstDecl();
-    const unsigned iParameter = Parameter->getFunctionScopeIndex();
-    if (const FunctionDecl *Pattern = First->getTemplateInstantiationPattern())
+    unsigned iParameter = Parameter->getFunctionScopeIndex();
+    // Of an instantiation, the parameter of its template it comes from, also
+    // a pack, which the parameters from its index on are of.
+    if (const FunctionDecl *Pattern =
+            First->getTemplateInstantiationPattern()) {
       First = Pattern->getFirstDecl();
+      for (const ParmVarDecl *Each : First->parameters())
+        if (Each->isParameterPack() &&
+            Each->getFunctionScopeIndex() <= iParameter) {
+          iParameter = Each->getFunctionScopeIndex();
+          break;
+        }
+    }
     return iParameter < First->getNumParams() &&
            statedFact(First->getParamDecl(iParameter), AnnotationStaticStorage);
   }
+  // Of a function or a variable, on its first declaration itself.
+  auto OwnStated = [](const Decl *First) {
+    return llvm::any_of(First->specific_attrs<AnnotateAttr>(),
+                        [](const AnnotateAttr *Attribute) {
+                          return Attribute->getAnnotation() ==
+                                 AnnotationStaticStorage;
+                        });
+  };
   if (const auto *Function = dyn_cast<FunctionDecl>(D)) {
     const FunctionDecl *First = Function->getFirstDecl();
     if (const FunctionDecl *Pattern = First->getTemplateInstantiationPattern())
       First = Pattern->getFirstDecl();
-    return statedFact(First, AnnotationStaticStorage);
+    return OwnStated(First);
   }
-  if (const auto *Variable = dyn_cast<VarDecl>(D))
-    return statedFact(Variable->getFirstDecl(), AnnotationStaticStorage);
+  if (const auto *Variable = dyn_cast<VarDecl>(D)) {
+    const VarDecl *First = Variable->getFirstDecl();
+    if (const VarDecl *Pattern = First->getTemplateInstantiationPattern())
+      First = Pattern->getFirstDecl();
+    return OwnStated(First);
+  }
   return statedFact(D, AnnotationStaticStorage);
 }
 
@@ -396,18 +421,31 @@ const FieldDecl *entriesOf(const Decl *D) {
     Record = Record->getDefinition();
     const auto Found = Record->lookup(
         &const_cast<ASTContext &>(D->getASTContext()).Idents.get(*Name));
+    // Also brought in by `using CBase::mp_Pool;`.
     if (!Found.empty()) {
-      const auto *Field =
-          Found.isSingleResult() ? dyn_cast<FieldDecl>(Found.front()) : nullptr;
+      const FieldDecl *Field = nullptr;
+      for (const NamedDecl *Each : Found) {
+        if (isa<UsingDecl>(Each))
+          continue;
+        const auto *Underlying =
+            dyn_cast<FieldDecl>(Each->getUnderlyingDecl());
+        if (!Underlying || (Field && Field != Underlying))
+          return static_cast<const FieldDecl *>(nullptr);
+        Field = Underlying;
+      }
       return Field;
     }
+    // Found in two bases, also the same member of a base reached twice
+    // without virtual inheritance, is ambiguous (none).
     std::optional<const FieldDecl *> Result;
+    bool Virtual = true;
     for (const CXXBaseSpecifier &Base : Record->bases())
       if (std::optional<const FieldDecl *> Of =
               Find(Base.getType()->getAsCXXRecordDecl(), Depth + 1)) {
-        if (Result && *Result != *Of)
+        if (Result && (*Result != *Of || !Virtual || !Base.isVirtual()))
           return static_cast<const FieldDecl *>(nullptr);
         Result = Of;
+        Virtual = Base.isVirtual();
       }
     return Result;
   };

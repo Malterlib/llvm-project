@@ -575,12 +575,14 @@ static CStorageRoot variableRoot(const VarDecl *Variable) {
 /// to.
 static CStorageRoot parameterRoot(const ParmVarDecl *Parameter,
                                   const CXXRecordDecl *Class, const Expr *At,
-                                  ASTContext &Context) {
+                                  ASTContext &Context, bool Direct = true) {
   // Declared to point or refer to what has static storage duration
   // (DMibStaticStorage), which malterlib-actor-phase verifies.
   // Not a reference parameter of a member function of an actor, which an
   // actor call gives the copy it makes.
-  if (staticStorage(Parameter) &&
+  // What it points or refers to itself (\p Direct), not what is loaded
+  // from that, `**_ppValue`.
+  if (Direct && staticStorage(Parameter) &&
       !(Parameter->getType()->isReferenceType() && Class &&
         isActorClass(Class)))
     return rootOf(ERootKind::Static);
@@ -1657,7 +1659,8 @@ CStorageRoots storageRootsOf(const Expr *E, ASTContext &Context,
                               AtLevel == 1 && Type->isPointerType()
                                   ? Type->getPointeeType()->getAsCXXRecordDecl()
                                   : nullptr,
-                              Inner, Context));
+                              Inner, Context,
+                              AtLevel == 1 && Type->isPointerType()));
             return EReach::Root;
           }
           return EReach::Continue;

@@ -11464,9 +11464,34 @@ bool canGiveBack(QualType Parameter, QualType Referent,
     return true;
   const auto *OfClass = Of->getAsCXXRecordDecl();
   const auto *ToClass = To->getAsCXXRecordDecl();
-  return OfClass && ToClass && OfClass->hasDefinition() &&
-         ToClass->hasDefinition() &&
-         (OfClass->isDerivedFrom(ToClass) || ToClass->isDerivedFrom(OfClass));
+  if (OfClass && ToClass && OfClass->hasDefinition() &&
+      ToClass->hasDefinition() &&
+      (OfClass->isDerivedFrom(ToClass) || ToClass->isDerivedFrom(OfClass)))
+    return true;
+  // Also as a subobject it holds by value, `&_Query.m_Fallback`, or an
+  // element of an array of one, in it or its bases.
+  TCRecursive<bool(QualType, int)> Holds = [&](QualType Type, int Depth) {
+    Type = Type.getCanonicalType().getUnqualifiedType();
+    if (Type == To)
+      return true;
+    if (Depth > 8)
+      return true;
+    if (const auto *Array = dyn_cast<ConstantArrayType>(Type.getTypePtr()))
+      return Holds(Array->getElementType(), Depth + 1);
+    const auto *Record = Type->getAsCXXRecordDecl();
+    if (!Record || !Record->hasDefinition())
+      return false;
+    Record = Record->getDefinition();
+    for (const FieldDecl *Field : Record->fields())
+      if (!Field->getType()->isReferenceType() &&
+          Holds(Field->getType(), Depth + 1))
+        return true;
+    for (const CXXBaseSpecifier &Base : Record->bases())
+      if (Holds(Base.getType(), Depth + 1))
+        return true;
+    return false;
+  };
+  return OfClass && Holds(Of, 0);
 }
 
 bool givesEntryOfMember(const CallExpr *Call, const FieldDecl *Collection,
@@ -11506,8 +11531,11 @@ bool givesEntryOfMember(const CallExpr *Call, const FieldDecl *Collection,
       return false;
     // Loaded where it is given.
     const CAsIsParents AsIs(const_cast<ASTContext &>(Context));
-    const auto Parents =
+    // Also in parentheses, `(mp_Index[0])`.
+    auto Parents =
         instantiatedParents(*Call, const_cast<ASTContext &>(Context));
+    while (!Parents.empty() && Parents[0].get<ParenExpr>())
+      Parents = instantiatedParents(Parents[0], const_cast<ASTContext &>(Context));
     const auto *Load =
         Parents.empty() ? nullptr : Parents[0].get<ImplicitCastExpr>();
     if (!Load || Load->getCastKind() != CK_LValueToRValue)
@@ -11528,7 +11556,10 @@ bool givesEntryOfMember(const CallExpr *Call, const FieldDecl *Collection,
     const ParmVarDecl *Parameter = Method->getParamDecl(iParameter);
     if (Parameter == Receiver || !Bound[iParameter])
       continue;
-    if (canGiveBack(Parameter->getType(), Element, Context))
+    // Also as the entry a slot it gives holds, `CEntry const *const &`.
+    if (canGiveBack(Parameter->getType(), Element, Context) ||
+        (Element->isPointerType() &&
+         canGiveBack(Parameter->getType(), Element->getPointeeType(), Context)))
       return false;
   }
   // Arguments past the parameters, of a variadic function.
@@ -11558,10 +11589,14 @@ bool givesFirstArgumentProven(const CallExpr *Call) {
   if (!Definition || !Definition->getBody() ||
       Definition->getNumParams() < 1)
     return false;
-  // A reference to what it is given, not a value loaded from it.
+  // A reference to what it is given, not a value loaded from it; a body that
+  // only returns it, doing nothing else, like replacing what it is given.
   const ParmVarDecl *First = Definition->getParamDecl(0);
   if (!First->getType()->isReferenceType() ||
       !Definition->getReturnType()->isReferenceType())
+    return false;
+  if (const auto *Body = dyn_cast<CompoundStmt>(Definition->getBody());
+      !Body || Body->size() != 1 || !isa<ReturnStmt>(Body->body_front()))
     return false;
   bool Only = true;
   bool Any = false;
@@ -11638,7 +11673,21 @@ static EStatic staticIn(const Expr *E, const CStaticBindings *Bindings,
 /// from what holds it.
 static EStatic loadedStatic(const Expr *Loaded, const CStaticBindings *Bindings,
                             ASTContext &Context, int Depth) {
+  if (Depth > 64)
+    return EStatic::None;
   Loaded = Loaded->IgnoreParenImpCasts();
+  // Either slot of a conditional, `bFirst ? pA : pB`, and `*&pA`.
+  if (const auto *Conditional = dyn_cast<ConditionalOperator>(Loaded))
+    return mergeStatic(
+        {loadedStatic(Conditional->getTrueExpr(), Bindings, Context, Depth + 1),
+         loadedStatic(Conditional->getFalseExpr(), Bindings, Context,
+                      Depth + 1)});
+  if (const auto *Deref = dyn_cast<UnaryOperator>(Loaded);
+      Deref && Deref->getOpcode() == UO_Deref)
+    if (const auto *Address =
+            dyn_cast<UnaryOperator>(Deref->getSubExpr()->IgnoreParenImpCasts());
+        Address && Address->getOpcode() == UO_AddrOf)
+      return loadedStatic(Address->getSubExpr(), Bindings, Context, Depth + 1);
   if (const auto *Member = dyn_cast<MemberExpr>(Loaded))
     return staticStorage(Member->getMemberDecl()) ? EStatic::Static
                                                   : EStatic::None;
@@ -11649,6 +11698,11 @@ static EStatic loadedStatic(const Expr *Loaded, const CStaticBindings *Bindings,
   if (staticStorage(Named))
     return EStatic::Static;
   const auto *Variable = dyn_cast<VarDecl>(Named);
+  // A local reference to a slot, the slot it is bound to.
+  if (Variable && Variable->getType()->isReferenceType() &&
+      Variable->hasLocalStorage() && !isa<ParmVarDecl>(Variable) &&
+      Variable->getInit())
+    return loadedStatic(Variable->getInit(), Bindings, Context, Depth + 1);
   if (!Variable || Variable->getType()->isReferenceType())
     return EStatic::None;
   if (const auto *Parameter = dyn_cast<ParmVarDecl>(Variable)) {
@@ -11671,9 +11725,12 @@ static EStatic loadedStatic(const Expr *Loaded, const CStaticBindings *Bindings,
       localValuesAt(Variable, Ref);
   if (!Reaching || Reaching->empty())
     return EStatic::None;
+  // Each value reaching, of a slot what is loaded from it, not the slot.
   llvm::SmallVector<EStatic, 4> Of;
   for (const Expr *Value : *Reaching)
-    Of.push_back(staticIn(Value, Bindings, Context, Depth + 1));
+    Of.push_back(Value->isGLValue() && Value->getType()->isPointerType()
+                     ? loadedStatic(Value, Bindings, Context, Depth + 1)
+                     : staticIn(Value, Bindings, Context, Depth + 1));
   return mergeStatic(Of);
 }
 
@@ -11689,10 +11746,8 @@ static EStatic staticReturned(const FunctionDecl *Callee, const Expr *Object,
   if (!Definition || !Definition->getBody() || Depth > 8 ||
       isa<CoroutineBodyStmt>(Definition->getBody()))
     return EStatic::None;
-  if (const auto *Method = dyn_cast<CXXMethodDecl>(Definition);
-      Method && Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
-      !Method->getParent()->hasAttr<FinalAttr>())
-    return EStatic::None;
+  // An override that can run instead is told by the caller (callsOverride),
+  // which a call qualified by the class's name, `Box.CBase::f_Get()`, isn't.
   CStaticBindings Bound;
   Bound.Callee = Definition;
   Bound.This = Object ? staticIn(Object, Bindings, Context, Depth + 1)
@@ -11749,6 +11804,11 @@ static EStatic staticIn(const Expr *E, const CStaticBindings *Bindings,
   if (E->isPRValue() && E->getType()->isPointerType() &&
       E->isNullPointerConstant(Context, Expr::NPC_ValueDependentIsNotNull))
     return EStatic::Null;
+  // A pointer value-initialized, `int *p{}`, `P()`, `{}`, is null.
+  if (E->isPRValue() && E->getType()->isPointerType() &&
+      (isa<ImplicitValueInitExpr, CXXScalarValueInitExpr>(E) ||
+       (isa<InitListExpr>(E) && cast<InitListExpr>(E)->getNumInits() == 0)))
+    return EStatic::Null;
   // A literal of static storage, `"SELECT"`, `__func__`, a compound literal
   // at namespace scope.
   if (isa<StringLiteral, PredefinedExpr>(E))
@@ -11778,6 +11838,16 @@ static EStatic staticIn(const Expr *E, const CStaticBindings *Bindings,
       return staticIn(Cast->getSubExpr(), Bindings, Context, Depth + 1);
     case CK_NullToPointer:
       return EStatic::Null;
+    // A pointer to an object as one to `void`, the same object.
+    case CK_BitCast:
+      if (!isa<CXXReinterpretCastExpr, BuiltinBitCastExpr, CStyleCastExpr>(
+              Cast) &&
+          Cast->getType()->isVoidPointerType())
+        return staticIn(Cast->getSubExpr(), Bindings, Context, Depth + 1);
+      return EStatic::None;
+    // What a conversion function gives, its call (staticReturned).
+    case CK_UserDefinedConversion:
+      return staticIn(Cast->getSubExpr(), Bindings, Context, Depth + 1);
     case CK_LValueToRValue:
       if (!Cast->getType()->isPointerType())
         return EStatic::None;
@@ -11842,8 +11912,9 @@ static EStatic staticIn(const Expr *E, const CStaticBindings *Bindings,
         const auto It = Bindings->Parameters.find(Parameter);
         return It != Bindings->Parameters.end() ? It->second : EStatic::None;
       }
-      return Variable->getInit()
-                 ? staticIn(Variable->getInit(), Bindings, Context, Depth + 1)
+      return Variable->getAnyInitializer()
+                 ? staticIn(Variable->getAnyInitializer(), Bindings, Context,
+                            Depth + 1)
                  : EStatic::None;
     }
     // Its own storage: static, not of a thread.
@@ -11854,12 +11925,20 @@ static EStatic staticIn(const Expr *E, const CStaticBindings *Bindings,
   }
   if (const auto *Member = dyn_cast<MemberExpr>(E)) {
     const ValueDecl *Named = Member->getMemberDecl();
-    // A static data member named through an object.
-    if (const auto *Variable = dyn_cast<VarDecl>(Named))
+    // A static data member named through an object, as by its name: of a
+    // reference, what it is bound to, not its own storage.
+    if (const auto *Variable = dyn_cast<VarDecl>(Named)) {
+      if (Variable->getType()->isReferenceType())
+        return staticStorage(Variable) ? EStatic::Static
+               : Variable->getAnyInitializer()
+                   ? staticIn(Variable->getAnyInitializer(), Bindings, Context,
+                              Depth + 1)
+                   : EStatic::None;
       return Variable->hasGlobalStorage() &&
                      Variable->getTLSKind() == VarDecl::TLS_None
                  ? EStatic::Static
                  : EStatic::None;
+    }
     const auto *Field = dyn_cast<FieldDecl>(Named);
     if (!Field)
       return EStatic::None;
@@ -11933,6 +12012,38 @@ const FunctionDecl *actorCallTarget(const CallExpr *Call, unsigned &iFirst) {
       dyn_cast<DeclRefExpr>(Address->getSubExpr()->IgnoreParenImpCasts());
   const auto *Method = Ref ? dyn_cast<CXXMethodDecl>(Ref->getDecl()) : nullptr;
   if (!Method || Method->isStatic())
+    return nullptr;
+  // Only a call on an actor handle, `TCActor`, `TCWeakActor`,
+  // `TCDistributedActor` or a class derived from one, of a member function
+  // of an actor; any other function given a pointer to a member function,
+  // `fg_Invoke(&CA::f, Obj, ...)`, is told as a call of its own.
+  const Expr *Handle = nullptr;
+  if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call))
+    Handle = Operator->getArg(0);
+  else if (const CMemberCall Member = memberCallOf(Call))
+    Handle = Member->getImplicitObjectArgument();
+  QualType HandleType =
+      Handle ? Handle->getType().getNonReferenceType() : QualType();
+  if (!HandleType.isNull() && HandleType->isPointerType())
+    HandleType = HandleType->getPointeeType();
+  const CXXRecordDecl *HandleClass =
+      HandleType.isNull() ? nullptr : HandleType->getAsCXXRecordDecl();
+  auto IsHandle = [](const CXXRecordDecl *Record) {
+    const auto *Specialization =
+        dyn_cast_or_null<ClassTemplateSpecializationDecl>(Record);
+    if (!Specialization || !Specialization->getIdentifier())
+      return false;
+    const StringRef Name = Specialization->getName();
+    return Name == "TCActor" || Name == "TCWeakActor" ||
+           Name == "TCDistributedActor";
+  };
+  bool OnHandle = IsHandle(HandleClass);
+  if (!OnHandle && HandleClass && HandleClass->hasDefinition())
+    HandleClass->getDefinition()->forallBases([&](const CXXRecordDecl *Base) {
+      OnHandle |= IsHandle(Base);
+      return true;
+    });
+  if (!OnHandle || !isActorClass(Method->getParent()))
     return nullptr;
   iFirst = Offset + 1;
   return Method;

@@ -1254,7 +1254,10 @@ const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
       return fixedAlias(Forwarded, E, Through, Use, Depth);
   // By reference to what isn't const to a function with a twin that takes it
   // by reference to const, as long as what it gives is used only so.
+  // Not of whether a variable can hold something else (Slot), which the
+  // overload chosen, not its twin, tells.
   if (!Through && Callee && Bound && !MemberOperator && !Use.EntriesOf &&
+      !Use.Slot &&
       Parameter->isLValueReferenceType() &&
       !isConstData(Parameter, Use.Context) &&
       hasConstParameterTwin(Callee, Bound->getFunctionScopeIndex(),

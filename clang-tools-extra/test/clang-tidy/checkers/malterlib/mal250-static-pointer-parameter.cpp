@@ -565,3 +565,67 @@ void fg_Catches()
 		(void)_pDescription;
 	}
 }
+
+// Round 320 credit, static rows 67-75 (// W must warn, // C clean).
+void fg_Accept320(DMibStaticStorage CDescription const *_pDescription);
+void fg_AcceptVoid320(DMibStaticStorage void const *_pValue);
+thread_local CDescription gt_Description320{30, "SELECT 30"};
+struct CStaticRef320
+{
+	static CDescription const &ms_rDescription;
+};
+CDescription const &CStaticRef320::ms_rDescription = gt_Description320;
+struct CBox320
+{
+	operator CDescription const *() const { return &gc_SelectUsers; }
+};
+struct CBase320
+{
+	virtual CDescription const *f_Get() const { return &gc_SelectUsers; }
+};
+CDescription const *g_pA320 = nullptr;
+CDescription const *g_pB320 = nullptr;
+struct CActorCall320 : CActor
+{
+	void f_Run(DMibStaticStorage CDescription const *_pDescription);
+};
+template <typename t_CFunction, typename t_CObject, typename ...tp_CArgs>
+void fg_Invoke320(t_CFunction _fFunction, t_CObject &_Object, tp_CArgs ...p_Args);
+
+void fg_Static320(bool _bFirst, CStaticRef320 &_Ref, CBase320 &_Base, CBox320 _Box)
+{
+	CDescription Local{31, "SELECT 31"};
+	fg_Accept320(&_Ref.ms_rDescription); // W (a thread's)
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:15: warning: '_pDescription' is declared to point to what has static stor{{.*}}
+	g_pA320 = &Local;
+	g_pB320 = &Local;
+	auto pEither = _bFirst ? g_pA320 : g_pB320;
+	fg_Accept320(pEither); // W
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:15: warning: '_pDescription' is declared to point to what has static stor{{.*}}
+	fg_Accept320({}); // C
+	fg_AcceptVoid320(&gc_SelectUsers); // C
+	fg_Accept320(_Base.CBase320::f_Get()); // C
+	fg_Accept320(_Box); // C
+	CActorCall320 Actor;
+	fg_Invoke320(&CActorCall320::f_Run, Actor, &Local); // C (not an actor call)
+}
+
+// Round 320 declaration rows 78, 79: stated only on a later declaration of a
+// variable or a function; a parameter of a pack.
+extern CDescription const *g_pLater320;
+DMibStaticStorage CDescription const *g_pLater320 = nullptr; // W
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:39: warning: 'g_pLater320' is declared to point to what has static storag{{.*}}
+CDescription const *fg_Later320();
+DMibStaticStorage CDescription const *fg_Later320() // W
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:39: warning: 'fg_Later320' is declared to give what has static storage du{{.*}}
+{
+	return &gc_SelectUsers;
+}
+template <typename ...tp_CDescription>
+void fg_Pack320(DMibStaticStorage tp_CDescription const *...p_pDescriptions);
+void fg_UsePack320()
+{
+	CDescription Local{32, "SELECT 32"};
+	fg_Pack320(&gc_SelectUsers, &Local); // W (the second)
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:30: warning: 'p_pDescriptions' is declared to point to what has static st{{.*}}
+}
