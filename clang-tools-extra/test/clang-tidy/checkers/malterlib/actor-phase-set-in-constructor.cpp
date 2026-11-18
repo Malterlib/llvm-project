@@ -73,6 +73,13 @@ struct CState
 	int m_Count = 0;
 };
 
+// One whose copy, move and assignment are defaulted.
+struct CDefaultState
+{
+	DMibSetInConstructor TCVector<int> m_Values;
+	int m_Count = 0;
+};
+
 struct CApp : CActor
 {
 	// Made: in a constructor, also in a lambda it calls where it is made.
@@ -221,18 +228,28 @@ struct CApp : CActor
 	// A lambda made in a constructor that isn't called there runs later.
 	void f_Later();
 
-	// The object that holds one replaced or moved from.
+	// The object that holds one replaced or moved from by its defaulted
+	// operations.
 	void f_ReplaceHolder()
 	{
-		mp_State = CState();
+		mp_Default = CDefaultState();
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 	}
 
-	CState f_TakeHolder()
+	CDefaultState f_TakeHolder()
 	{
-		CState Taken(fg_Move(mp_State));
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+		CDefaultState Taken(fg_Move(mp_Default));
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 		return Taken;
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+	}
+
+	// Not by operations of its own, whose bodies are checked where they are
+	// (CState::CState(CState &&)).
+	void f_ReplaceOwnHolder()
+	{
+		mp_State = CState();
+		CState Taken(fg_Move(mp_State));
 	}
 
 	// Changed through the object that holds it, outside its class's
@@ -260,7 +277,7 @@ struct CApp : CActor
 	TCVector<int> f_TakeValues()
 	{
 		TCVector<int> Taken(fg_Move(mp_Values));
-// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'mp_Values' is declared to change only while its object is m{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Values' is declared to change only while its object is m{{.*}}
 		return Taken;
 	}
 
@@ -269,6 +286,7 @@ struct CApp : CActor
 	TCVector<int> const mp_Const;
 	int const mp_ConstArray[2] = {1, 2};
 	CState mp_State;
+	CDefaultState mp_Default;
 	TCVector<int> mp_Plain;
 };
 
@@ -301,5 +319,6 @@ CState::CState()
 
 CState::CState(CState &&_Other)
 	: m_Values(fg_Move(_Other.m_Values))
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 {
 }
