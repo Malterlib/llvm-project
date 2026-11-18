@@ -161,6 +161,16 @@ bool setInConstructor(const FieldDecl *Field);
 /// where it is given a value. Read once for each declaration.
 bool staticStorage(const Decl *D);
 
+/// Whether the first declaration of \p D states `DMibStaticStorage`, also
+/// where it is a misuse (staticStorageMisuse), which credits nothing.
+bool staticStorageStated(const Decl *D);
+
+/// Whether `DMibStaticStorage` on \p D is a misuse, reported at the
+/// declaration and credited nowhere: on what isn't a pointer or a reference
+/// to the static data (a reference to a pointer, a view or other value), a
+/// catch parameter, or a member of a union.
+bool staticStorageMisuse(const Decl *D);
+
 /// The name of the member that \p D is declared `DMibActorEntriesOf(Member)`
 /// of, also on another declaration of it or what it was instantiated from:
 /// a collection member that holds entries another member owns, a pointer

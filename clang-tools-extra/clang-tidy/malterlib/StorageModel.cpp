@@ -578,7 +578,11 @@ static CStorageRoot parameterRoot(const ParmVarDecl *Parameter,
                                   ASTContext &Context) {
   // Declared to point or refer to what has static storage duration
   // (DMibStaticStorage), which malterlib-actor-phase verifies.
-  if (staticStorage(Parameter))
+  // Not a reference parameter of a member function of an actor, which an
+  // actor call gives the copy it makes.
+  if (staticStorage(Parameter) &&
+      !(Parameter->getType()->isReferenceType() && Class &&
+        isActorClass(Class)))
     return rootOf(ERootKind::Static);
   if (Class && isActorClass(Class) &&
       (Parameter->getType()->isReferenceType() ||

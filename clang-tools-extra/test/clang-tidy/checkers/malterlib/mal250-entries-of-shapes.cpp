@@ -430,3 +430,51 @@ struct CRest : CPhaseActor
 	NRest::TCPlainList<CPoolEntry> mp_Other;
 	DMibActorEntriesOf(mp_Pool) CPoolEntry *m_pCurrent = nullptr;
 };
+
+// Round 320 declaration and credit: a declared owner of any kind holds its
+// own elements (must warn); an override in a class with its own member of the
+// name names another one (must warn); a conditional of two collections is
+// credited only when they are alike, of one type and the same phases (clean
+// here; of different types or phases it isn't credited).
+namespace NRound320
+{
+	template <typename t_CKey, typename t_CValue>
+	struct TCMap
+	{
+		t_CValue *f_FindEqual(t_CKey const &_Key);
+	};
+}
+struct COwnerKinds : CPhaseActor
+{
+	DMibActorEntries(Destroy) NShapes::TCLinkedList<CPoolEntry> mp_Pool;
+	DMibActorEntriesOf(mp_Pool) NRound320::TCMap<int, CPoolEntry> mp_Cache;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:64: warning: 'mp_Cache' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+	DMibActorEntriesOf(mp_Pool) NShapes::TCLinkedList<CPoolEntry> mp_Copy;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:64: warning: 'mp_Copy' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
+};
+
+struct COverrideBase : CPhaseActor
+{
+	virtual void f_Put(DMibActorEntriesOf(mp_Pool) CPoolEntry *_pEntry);
+	DMibActorEntries(Destroy) NShapes::TCLinkedList<CPoolEntry> mp_Pool;
+};
+struct COverrideOwn : COverrideBase
+{
+	void f_Put(DMibActorEntriesOf(mp_Pool) CPoolEntry *_pEntry) override;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:53: warning: '_pEntry' of 'f_Put' isn't declared to hold entries (DMibAct{{.*}}
+	DMibActorEntries(Destroy) NShapes::TCLinkedList<CPoolEntry> mp_Pool;
+};
+
+struct CTwoCollections : CPhaseActor
+{
+	TCFuture<int> f_Either(bool _bFirst)
+	{
+		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
+		CPoolEntry *pEntry = (_bFirst ? mp_List : mp_Map).f_GetFirst();
+		co_await fg_Connect();
+		co_return pEntry->m_Client;
+	}
+
+	DMibActorEntries(Destroy) NShapes::TCLinkedList<CPoolEntry> mp_List;
+	DMibActorEntries(Destroy) NShapes::TCLinkedList<CPoolEntry> mp_Map;
+};

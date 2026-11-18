@@ -30,7 +30,10 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
       RemovingMethods(listOption("RemovingMethods",
                                  CVocabulary::builtIn("RemovingMethods"))),
       IteratorMethods(listOption("IteratorMethods", BuiltInIteratorMethods)),
-      FreshKeyFunctions(listOption("FreshKeyFunctions", "")) {
+      FreshKeyFunctions(listOption("FreshKeyFunctions", "")),
+      NodeStableContainers(
+          listOption("NodeStableContainers", BuiltInNodeStableContainers)) {
+  splitOptionList(NodeStableContainers, NodeStableContainerList);
   splitOptionList(RemovingMethods, RemovingMethodList);
   splitOptionList(IteratorMethods, IteratorMethodList);
   splitOptionList(FreshKeyFunctions, FreshKeyFunctionList);
@@ -99,6 +102,7 @@ void ActorPhaseCheck::storeCheckOptions(ClangTidyOptions::OptionMap &Opts) {
   Options.store(Opts, "RemovingMethods", RemovingMethods);
   Options.store(Opts, "IteratorMethods", IteratorMethods);
   Options.store(Opts, "FreshKeyFunctions", FreshKeyFunctions);
+  Options.store(Opts, "NodeStableContainers", NodeStableContainers);
 }
 
 namespace {
@@ -157,6 +161,9 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
                      this);
   Finder->addMatcher(
       parmVarDecl(hasAttr(attr::Annotate)).bind("annotatedParameter"), this);
+  Finder->addMatcher(varDecl(isExceptionVariable(), hasAttr(attr::Annotate))
+                         .bind("annotatedParameter"),
+                     this);
   Finder->addMatcher(
       callExpr(callee(functionDecl(
                    hasAnyParameter(parmVarDecl(hasAttr(attr::Annotate))))),
@@ -524,8 +531,12 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            iParameter < Overridden->getNumParams();
            ++iParameter) {
         const ParmVarDecl *Own = Override->getParamDecl(iParameter);
-        if (entriesOfName(Own) ==
-            entriesOfName(Overridden->getParamDecl(iParameter)))
+        // The same member resolved, not only the same name: a derived class's
+        // own member of that name is another one.
+        const ParmVarDecl *Theirs = Overridden->getParamDecl(iParameter);
+        if (entriesOfName(Own).has_value() ==
+                entriesOfName(Theirs).has_value() &&
+            entriesOf(Own) == entriesOf(Theirs))
           continue;
         diag(Own->getLocation(),
              "%0 of %1 isn't declared to hold entries (DMibActorEntriesOf) as "
@@ -672,6 +683,15 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       if (const auto *Field = dyn_cast<FieldDecl>(Declared);
           Field && staticStorage(Field) && Field->getInClassInitializer())
         checkStaticValue(Field->getInClassInitializer(), Field, Context);
+      // DMibStaticStorage where it is a misuse, credited nowhere.
+      if (staticStorageStated(Declared) && staticStorageMisuse(Declared))
+        diag(Declared->getLocation(),
+             "%0 is declared to point to what has static storage duration "
+             "(DMibStaticStorage), but the annotation is only for a pointer or "
+             "a reference to the static data, not a reference to a pointer, a "
+             "view or another value, a catch parameter or a union member; it "
+             "credits nothing here")
+            << Declared;
       // DMibStaticStorage stated on a later declaration alone credits
       // nothing: calls that see only the first aren't verified.
       if (llvm::any_of(Declared->specific_attrs<AnnotateAttr>(),
@@ -679,7 +699,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
                          return Attribute->getAnnotation() ==
                                 AnnotationStaticStorage;
                        }) &&
-          !staticStorage(Declared))
+          !staticStorageStated(Declared))
         diag(Declared->getLocation(),
              "%0 is declared to point to what has static storage duration "
              "(DMibStaticStorage) here, but not where it is first declared, "
@@ -1771,12 +1791,19 @@ void ActorPhaseCheck::checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
   // what it holds (S1).
   const QualType Type = Declared->getType();
   const EEntriesOfShape Shape = entriesOfShape(Type, Of, Context);
+  // A declared owner of any kind holds what it holds by value, entries of
+  // its own: one declared DMibActorEntries, of OwnerTypes, NodeStableContainers
+  // or FixedArrayTypes.
   const bool Owns =
       Shape == EEntriesOfShape::Intrusive &&
       (annotatedPhases(Declared, AnnotationActorEntries) ||
+       matchesTypeName(Type, vocabulary().SharedOwnerTypes.names(), Context) ||
+       matchesTypeName(Type, vocabulary().UniqueOwnerTypes.names(), Context) ||
        matchesTypeName(Type, vocabulary().BufferOwnerTypes.names(), Context) ||
        matchesTypeName(Type, vocabulary().SharedBufferOwnerTypes.names(),
-                       Context));
+                       Context) ||
+       matchesTypeName(Type, NodeStableContainerList, Context) ||
+       isFixedArrayType(Type, Context));
   if (Shape == EEntriesOfShape::Invalid || Owns)
     diag(Loc, "%0 is declared to hold entries of %1 (DMibActorEntriesOf), "
               "but %select{its type neither points to an element of %1 nor "

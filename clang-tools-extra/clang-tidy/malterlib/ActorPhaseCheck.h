@@ -107,6 +107,10 @@ private:
   const std::string RemovingMethods;
   const std::string IteratorMethods;
   const std::string FreshKeyFunctions;
+  /// The node-stable owners, NodeStableContainers, which hold their entries
+  /// by value: never a collection of entries of another member.
+  const std::string NodeStableContainers;
+  llvm::SmallVector<llvm::StringRef, 8> NodeStableContainerList;
   llvm::SmallVector<StringRef, 16> RemovingMethodList;
   llvm::SmallVector<StringRef, 8> IteratorMethodList;
   llvm::SmallVector<StringRef, 4> FreshKeyFunctionList;

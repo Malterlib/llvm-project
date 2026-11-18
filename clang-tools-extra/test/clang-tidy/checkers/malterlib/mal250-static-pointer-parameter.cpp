@@ -534,3 +534,34 @@ void fg_SetThrough(CStaticPair &_Pair)
 	(void)Made;
 	(void)Kept;
 }
+
+// Round 320: DMibStaticStorage is for a pointer or a reference to the static
+// data; on a reference to a pointer, a view or another value, a catch
+// parameter or a union member it is a misuse, reported and credited nowhere.
+// The value loaded from an annotated slot of an entry is static; the slot
+// isn't.
+struct CStaticView
+{
+	char const *m_pData;
+	int m_Length;
+};
+void fg_Misuse(DMibStaticStorage CDescription const *const &_rpDescription, DMibStaticStorage CStaticView _View);
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:61: warning: '_rpDescription' is declared to point to what has static sto{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:107: warning: '_View' is declared to point to what has static storage dura{{.*}}
+union UStaticUnion
+{
+	DMibStaticStorage CDescription const *m_pDescription;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:40: warning: 'm_pDescription' is declared to point to what has static sto{{.*}}
+	int m_Value;
+};
+void fg_Catches()
+{
+	try
+	{
+	}
+	catch (DMibStaticStorage CDescription const *_pDescription)
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:47: warning: '_pDescription' is declared to point to what has static stor{{.*}}
+	{
+		(void)_pDescription;
+	}
+}

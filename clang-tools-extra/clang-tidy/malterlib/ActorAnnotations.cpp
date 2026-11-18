@@ -268,7 +268,31 @@ bool setInConstructor(const FieldDecl *Field) {
   return statedFact(Field, AnnotationSetInConstructor);
 }
 
+bool staticStorageMisuse(const Decl *D) {
+  QualType Type;
+  if (const auto *Function = dyn_cast_or_null<FunctionDecl>(D))
+    Type = Function->getReturnType();
+  else if (const auto *Value = dyn_cast_or_null<ValueDecl>(D))
+    Type = Value->getType();
+  else
+    return true;
+  if (const auto *Variable = dyn_cast<VarDecl>(D);
+      Variable && Variable->isExceptionVariable())
+    return true;
+  if (const auto *Field = dyn_cast<FieldDecl>(D);
+      Field && Field->getParent()->isUnion())
+    return true;
+  if (Type->isReferenceType())
+    return Type.getNonReferenceType()->isPointerType() ||
+           Type.getNonReferenceType()->isReferenceType();
+  return !Type->isPointerType();
+}
+
 bool staticStorage(const Decl *D) {
+  return staticStorageStated(D) && !staticStorageMisuse(D);
+}
+
+bool staticStorageStated(const Decl *D) {
   if (!D)
     return false;
   // As the first declaration states it, which every use sees and is verified

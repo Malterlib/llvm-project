@@ -650,12 +650,16 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
     // same, but not by the Owner rule, whose key each tells of its own.
     if (!TrueField || !FalseField)
       return nullptr;
+    // Of two, both are told by the one returned, so they must be alike: of
+    // the same type (node-stable alike) and the same phases.
     if (TrueField != FalseField) {
       const std::optional<unsigned> Phases =
           annotatedPhases(TrueField, AnnotationActorEntries);
       if (!Phases ||
           Phases != annotatedPhases(FalseField, AnnotationActorEntries) ||
-          (*Phases & ActorPhase_Owner))
+          (*Phases & ActorPhase_Owner) ||
+          !TrueField->getASTContext().hasSameUnqualifiedType(
+              TrueField->getType(), FalseField->getType()))
         return nullptr;
     }
     auto Designated = [](const Expr *Of) -> const void * {
@@ -9184,8 +9188,10 @@ private:
     // `mp_Items[Key].m_pDescription` (staticStorageOf).
     if (Context) {
       ASTContext &Ast = const_cast<ASTContext &>(*Context);
+      // Of a pointer, the value loaded, not the slot that holds it, whose
+      // reference or address is of the actor's data.
       if (Init->getType()->isPointerType()
-              ? staticValueOf(Init, Ast) == EStatic::Static
+              ? Init->isPRValue() && staticValueOf(Init, Ast) == EStatic::Static
               : Init->isGLValue() &&
                     staticStorageOf(Init, Ast) == EStatic::Static)
         return false;
