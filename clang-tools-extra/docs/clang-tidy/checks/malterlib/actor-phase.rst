@@ -208,208 +208,152 @@ through a copy of it kept before, nor
   ``OwnerTypes``, ``CRound149Owner=unique``: what it owns, also through its
   ``operator->``, is then removed by its ``f_Reset()``; one that isn't listed
   owns nothing that can be told.
-How the annotations below are verified, like Rust's borrow checker: one
-function body at a time, against declarations.
+How ``DMibSetInConstructor``, ``DMibActorEntriesOf`` and ``DMibStaticStorage``
+are verified, like Rust's borrow checker: one function body at a time, by a
+closed list of what each may do. Everything the list doesn't name is reported;
+when correct code is reported, the answer is a ``const``, an annotation, or the
+direct form.
 
-- Inside a function an annotated thing is followed: through locals (each
-  value that can reach a use), local references, pointers and iterators,
-  branches, loops, conditionals, casts that keep designating the same object,
-  and lambdas called where they are made.
-- At a boundary only the declaration on the other side decides, never its
-  body, seen or not: an argument given to a parameter (by value, or by
-  reference or pointer to const, is fine for a member that is set in its
-  constructor; anything else is a change), what a call gives back (its
-  declared type and annotations), a store into a member, a global or a
-  static, a ``return``, ``co_return``, ``co_yield`` or ``throw``, and a
-  capture by a lambda that isn't called where it is made. A const member
-  function, or one with a declared and callable const twin, is a read.
-- What crosses a boundary without the declaration vouching for it is reported
-  there. When correct code is reported, say it in the declaration: make the
-  parameter or the view ``const``, annotate the helper's parameter or result
-  (``DMibActorEntriesOf``, ``DMibStaticStorage``, ``DMibKeepsArgument``), or
-  write the direct form in the function (the lookup, the address of the static
-  object) instead of a helper that hands it on.
-- A defaulted operation of a holder (wherever it is defaulted) is judged at
-  the call by what it does memberwise; a user-provided one is verified in its
-  own body. A move or a forward is known as clang knows the standard's, and
-  Malterlib's by name.
-- One exception reads no declaration either: a collection made by a default
-  constructor that the user provides is taken to be empty, as a collection's
-  is; one that isn't provided is told by its members' declarations.
-- An actor call gives the member function a copy: ``DMibStaticStorage`` on a
-  reference parameter of a non-static member function of an actor is reported
-  at the declaration and credited nowhere (a static member function, and a
-  member function of another class, aren't affected), and what is converted to
-  a pointer parameter by a conversion function can't be told.
+- Within a body a value is followed through tracked locals: a local or
+  parameter of pointer, iterator or reference type that nothing takes the
+  address of, binds a non-const reference to, or captures by reference in a
+  lambda that isn't called where it is made. At a use of such a local, the
+  values that can reach the use count. A local that isn't tracked proves
+  nothing, and holding a view of an annotated member, it is reported where it
+  becomes untracked (``int **pp = &p``).
+- Everything else is a boundary, decided by the declaration on the other side,
+  never by a body: an argument and its parameter, what a call gives back, a
+  store into a member, a global or a static, a ``return``, ``co_return``,
+  ``co_yield`` or ``throw``, and a lambda that isn't called where it is made.
+  A lambda called in place is followed only through its captures (by
+  reference, the local itself); its parameters and its result are boundaries.
+- The same object is told by an object path: ``this`` (also ``this->`` and
+  ``(*this).``), a by-value member of a path, a pointer or owner member of a
+  path dereferenced (``mp_pInternal->``, the pimpl form, on the stated
+  assumption that it isn't pointed elsewhere in the body), and a local
+  reference or pointer made once from a path and never assigned. Nothing else
+  is a path: a parameter, a by-value local, an array element, what a call
+  gives, a conditional.
+- A move or a forward is recognised as clang knows the standard's
+  (``std::move``, ``std::forward``, ``std::addressof``) and by the
+  MoveFunctions and ForwardFunctions options for Malterlib's free functions;
+  no callee is recognised by reading its body or by any other name.
+- Templates are verified as written, once: the template, where what is written
+  doesn't depend on its parameters, and code that isn't a template. An
+  instantiation isn't verified again, and what depends on a parameter isn't
+  judged (in a class template, the members used through ``this``). Code that
+  can't run, a branch an ``if constexpr`` discards or a constant condition
+  never takes, isn't verified. Nothing is verified in a translation unit that
+  doesn't compile.
 
-- What a collection member, a pointer member, or a pointer or reference
-  parameter of a member function declared ``DMibActorEntriesOf(Member)``
-  holds or points to is an entry of ``Member`` (see
-  :doc:`malterlib-coroutine-actor-reference <coroutine-actor-reference>`):
-  each argument it is given that is or points to its element type, each value
-  a pointer member is assigned, and each argument of a parameter declared so,
-  is shown to be null or an entry of ``Member`` of the same object, step by
-  step: a call on ``Member`` declared to give a pointer or a reference to its
-  element type, ``&mp_Pool.f_InsertLast()``, one on another member declared
-  of it that is declared to give one, ``mp_Free.f_Pop()``, what a pointer
-  member or a parameter declared so holds, of a local each value that can
-  reach it, of a capture what it is made with, ``[pEntry = _pEntry]``, else
-  it is reported. Its uses are followed as those of a member declared
-  ``DMibSetInConstructor`` are (below): given where it isn't followed, ``fg_TakeAll(mp_Free)``,
-  stepped, ``++m_pCurrent``, or replaced as a whole, what is put in it can't
-  be told, which is reported. Taking from it removes nothing from
-  ``Member``.
+**DMibSetInConstructor** (a member that only its constructors and destructor
+change). Outside a constructor or the destructor of its class acting on
+``this`` (which covers the whole body, the member initializers, the default
+member initializers, and a lambda called there that isn't a coroutine), each
+use of the member, of a part of it (a by-value member that isn't ``mutable``
+or a reference, an element), or of a view of it that isn't const, must be:
 
-  What can be declared so, with T an element type of ``Member`` (its
-  ``value_type``, ``mapped_type`` or ``element_type``, else the types its
-  template is given but its policies, a comparator, an allocator, a hash or
-  traits, and its keys when it is also given values): a pointer or a
-  reference to T; a collection whose elements are ``T *``, an index or a map
-  of pointers to entries (of a map its values, never its keys), whose
-  entries are the pointers it gives, by value or loaded from the slot it
-  gives a reference to, never the slot, which it can lose; a collection whose
-  elements are T threaded through them, like an intrusive list. Reported at
-  the declaration: anything else, a collection that holds T by value (one
-  declared ``DMibActorEntries`` itself, or of the ``buffer`` or
-  ``sharedbuffer`` kind of ``OwnerTypes``), which makes entries of its own, a
-  ``Member`` that member lookup in the class doesn't find as one non-static
-  data member, one that isn't declared ``DMibActorEntries``, which nothing
-  is kept by, and a parameter of a static member function or one with an
-  explicit object parameter, which has no implicit object for ``Member`` to
-  be a member of. Verified also: the default arguments a call is given,
-  default member initializers (null, also value-initialized, ``{}``, and an
-  empty collection, are fine), what is assigned to a slot of the collection,
-  ``mp_Index.f_Get(0) = pEntry``, whose loads are only reads, what each
-  assignment of a chain gives, ``(m_pCurrent = pEntry) = pOther``, an object
-  made by aggregate initialization, whose own member no entry here is (only
-  null is), a replacement of the whole collection whatever it is given, a
-  member function given no entry that isn't a removal (``RemovingMethods``)
-  and gives no entry (``f_Emplace(1)``), a const member function of a
-  collection with ``mutable`` members, as one that isn't const, and the
-  collection given by reference to what isn't const also where a const
-  overload exists; a copy of an entry, ``CEntry(*pEntry)``, isn't one; an override,
-  which a virtual call verified against the function it names reaches, must
-  declare its parameters as what it overrides does, and a pointer to a
-  member function with a parameter declared so, or to a member declared so
-  that isn't to const, which can put in what isn't verified, is reported.
+1. a read: loaded, not evaluated (``sizeof``), or discarded;
+2. made const: bound to a reference to const, converted to a pointer to const,
+   or given to a parameter by value or by reference or pointer to const;
+3. a member function: const (or static) is a read whose result isn't followed;
+   one that isn't const is accepted only with a declared, callable const twin
+   (same name and parameters, found by member lookup), and then its result is
+   a view of the member when it is a reference or a pointer, a handle when it
+   is a class by value, nothing otherwise; any other, and one qualified
+   ``&&`` on an rvalue of it, is a change;
+4. a free function given it by non-const reference, only with a declared,
+   callable overload that takes that parameter by reference to const and is
+   otherwise the same (its result as in 3);
+5. a view kept in a tracked local (``auto &r = m_Value``, ``int *p =
+   &m_Array[0]``, ``auto i = m_Range.begin()``): each use of it is a use of the
+   view; ``*p``, ``p->x``, ``p[i]`` and ``*h``, ``h->``, ``h[i]`` of a handle
+   give the member; stepping, comparing and copying read; a const member
+   function of a handle reads; any other member function of a handle, and
+   giving a view or a handle to a parameter, are changes;
+6. a range-for over it: the loop variable by value or by reference to const
+   reads; by non-const reference it is a view;
+7. a holder operation on an object that holds the member by containment and
+   isn't the function's own (a local, a by-value parameter, a temporary, or a
+   part of one): a defaulted copy or move assignment to it, a defaulted move
+   construction from it (or move assignment from it) when the member isn't
+   trivially copyable, and a swap or an exchange through the recognised helpers
+   (``std::swap``, ``std::ranges::swap``, ``fg_Swap``, ``std::exchange``,
+   ``fg_Exchange``) are changes. The list doesn't look into what the
+   operation runs for its members; a user-provided operation is verified in
+   its own body.
 
-  Limits, decided: an entry moved by its own move constructor carries its
-  intrusive links to the new object; a member function of the collection
-  that destroys the entries it holds, ``f_DeleteAll()``, isn't a removal from
-  ``Member``; and calls through function pointers the binder doesn't model
-  aren't verified.
-- What a pointer or reference parameter, member or variable declared
-  ``DMibStaticStorage`` points or refers to, and what a function declared so
-  returns, is shown to be null or of static storage duration, step by step,
-  wherever the translation unit gives it a value: call arguments (direct
-  calls, constructors, aggregate and designated initialization, actor calls,
-  closures and bind forms through the one binder), initializers, also
-  default member initializers, assignments, and the returns of a function
-  declared so. Static: the address of a variable of static storage duration
-  (not ``thread_local``), a member or an element of one, what a declaration
-  declared so holds, null, a string literal, and what a function declared so
-  gives (a call gives what its declaration says, never what its body does);
-  anything else, the
-  address of a local, of a member of ``this``, of a heap object, the value of
-  a parameter that isn't declared so, a pointer member of a static object, or
-  what an opaque function returns, is reported. Giving the slot's view that
-  isn't const away is reported as a change, also through a structured
-  binding or a pointer to the member. The annotation is reported at the
-  declaration, and credited nowhere, where it isn't for a pointer or a
-  reference to the static data: on a reference to a pointer, a view or
-  another value (also a variable or a function result of one), a catch
-  parameter, a member of a union (also of an anonymous struct in one), or a
-  reference parameter of a non-static member function of an actor. It counts
-  as the first declaration states it (one only a later declaration states is reported and
-  credits nothing), and an override must state it as what it overrides
-  does, of its result and its parameters. Limits: only the bodies the
-  translation unit shows are followed, flows the binder doesn't model aren't
-  verified, and casts that remove const aren't followed.
-- A member declared ``DMibSetInConstructor`` is verified as ``const`` would
-  be, no more: outside a constructor or the destructor of its class, while
-  they make or end it, what the compiler would reject for a const member is
-  reported, so that :doc:`malterlib-coroutine-actor-reference
-  <coroutine-actor-reference>` keeps what a coroutine looks up in it across
-  suspensions, as in a member that is const itself (which the compiler
-  verifies, and this check doesn't). Reported: writing it, a member function
-  or an operator of it that isn't const without a const twin that is
-  callable there (not deleted, not constrained, not less accessible but
-  where it can be called, in a member or a friend, for an rvalue only on
-  one, never through a pointer, volatile when the object is, needing no more
-  arguments than the call gives, also by a const explicit object parameter, in
-  a named call too; a free function's twin that takes it by reference to
-  const counts, like ``begin(TCVector<t_CValue> const &)``, when it is
-  declared before the call, not deleted and not constrained further), also
-  called through a pointer to a member function, ``(m_Value.*pClear)()``, a
-  move from it, also by ``return``, ``co_return`` or ``throw`` of it as an
-  xvalue, ``co_return fg_Move(m_State)``, a reference, a pointer or an
-  iterator to it declared as what isn't const, ``int &rValue = m_Value``, and
-  giving a view of it that isn't const to what isn't followed: a parameter
-  that isn't by value or to const, a member, a global, a ``return``,
-  ``co_return``, ``co_yield`` or ``throw``, or a closure given away that
-  captures it. What each step gives is classified by what it is in in turn:
-  a local declared with ``auto`` that refers or points to it, each use the
-  value reaches, also in lambdas, ``*pValue++ = 1``, ``*(pValue = &m_Value) =
-  1``, a conditional, a comma, a braced initializer, the result of a const
-  twin, a proxy, an iterator moved on, ``*++iValue = 1``, or removing through
-  it, ``iValue.f_Remove()``. A handle is told by what it is, a class that
-  can be dereferenced (an ``operator*`` or ``operator->``) obtained from the
-  member, not by its name: what dereferencing it gives is classified by its
-  use, moving it on, arithmetic, comparing and copying it read the member,
-  and any other member function of it is judged as one of the member (const,
-  or with a callable const twin), else as a change, ``f_Next()`` too; a
-  local pointer to
-  a local pointer to it is followed through ``*ppValue``. Tested or read, it
-  changes nothing, and
-  compared only by a const member operator or a free one that takes it by
-  value or by reference to const. A
-  change that never runs, in a branch that is discarded, or an arm a constant
-  condition never chooses, isn't one.
+Anything else is reported where it happens: a write, a store of a view into a
+member, a global, a static or an out-parameter, a ``return``, ``co_return``,
+``co_yield`` or ``throw`` of a view that isn't const, a capture by a lambda
+that isn't called in place, a pointer to the member formed, a cast of a pointer
+to it to an integer. When correct code is reported: make the view ``const``,
+declare the const twin, or use the member directly.
 
-  Where it runs: a constructor or the destructor changes it only on the
-  object it makes or ends (``this`` there, also through ``auto &Self =
-  *this`` or a local pointer that only holds ``this``, not another object of
-  the class, also not through a pointer to the member applied to one), with
-  its member initializers and the default member initializers of its class,
-  a lambda called where it is made, ``[&] { m_Values.f_Insert(1); }()`` or
-  ``.operator()()``, but for a coroutine lambda only what is sure to run
-  before it first suspends (in a statement of its body before any that can
-  suspend, not in one that can, which a loop can come back to, and nothing of
-  one that jumps with ``goto``; a coroutine whose start suspends is taken to
-  run there too, which ``TCFuture`` doesn't), and capture
-  initializers, which run where the lambda is made; a lambda stored to run
-  later doesn't, nor does a view of it that isn't const given there to what
-  outlives the call, ``g_pValue = &m_Value``, or to a call or a constructor
-  that is declared to keep it (``DMibKeepsArgument``),
-  ``fg_Save(&m_Value)``, which is reported; a local
-  declared with its type that refers or points to it is followed through
-  its uses, ``int *pValue = &m_Value; g_pValue = pValue;``. Taking a pointer to it as a member that isn't to const is
-  reported, but applied right away to the object a constructor makes there.
+**DMibActorEntriesOf(Member)** and **DMibStaticStorage**. What is put into an
+annotated declaration must be proven, by these lines only:
 
-  A defaulted or implicit assignment of an object that holds one by value,
-  also in such a member, and a defaulted move from one, ``mp_State =
-  CState{}`` or ``CState Taken(fg_Move(_State))`` (also of an rvalue
-  reference parameter or an element of an array), which a const member
-  would delete or turn into a copy, is reported where it is, by what the
-  defaulted operation runs: a member whose own assignment or move is provided
-  by the user is checked where its body is, and a member a move copies, a
-  trivially copyable one, isn't changed. Also a pointer to such an
-  assignment. Not of the function's own object, a temporary, a local or a
-  parameter held by value, or a member or an element of one, also a
-  structured binding of a copy, ``CState State;
-  ...; mp_State(fg_Move(State))``, nor of an object of a type that generic
-  code is given, as a template parameter or made of one, like a container
-  moving its elements (an exemption, not as for ``const``: the object given
-  to such code, ``m_Queue.f_Insert(fg_Move(m_Holder))``, isn't followed into
-  it); swapping and exchanging run the assignment of the
-  class, and a swap written for the class is checked where its body is.
+- null (a null pointer constant, a value-initialized pointer);
+- of ``DMibActorEntriesOf``: an entry of ``Member`` on the destination's object
+  path obtained here, from an accessor of ``Member`` (recognised by its
+  declared result, a pointer or a reference to the element type or an iterator
+  of it, and given no pointer or reference to the element type), its address
+  or dereference, the loop variable of a range-for over ``Member``, or a
+  ``T *`` obtained the same way from a collection on that path annotated with
+  the same member (``mp_Free.f_Pop()``, a slot loaded at once);
+- of ``DMibStaticStorage``: the address of, or a reference to, a variable of
+  static storage duration that isn't ``thread_local``, a string literal, a
+  part of such by containment, a proven pointer stepped by a number, and of an
+  annotated pointer ``A``: ``*A``, a part of it and its address;
+- the loaded value of a declaration annotated alike (of
+  ``DMibActorEntriesOf``: a member on that path, or a parameter of a member
+  function whose ``this`` is that path), and the result of a call of a
+  function annotated alike (a member function called on that path);
+- a tracked local each of whose reaching values is proven, and a by-copy or
+  init capture of a lambda that isn't ``mutable``, of what was proven where the
+  lambda is made;
+- ``c ? a : b`` with both proven, the right side of a comma, an implicit,
+  const-adding or derived-to-base conversion, a recognised move or forward.
 
-  Not followed, as ``const`` doesn't stop them either: a const view of it
-  (a pointer or a reference to const, what a const member function or a
-  const twin gives) whose const is cast away, also through an alias, a callee
-  or a pointer to a member; ending it or making it again in place, an
-  explicit destructor call, placement new, ``std::destroy_at``,
-  ``std::construct_at`` and their ranges forms; and writing its bytes.
+It is asked at: an assignment to or an initialization of an annotated
+declaration (of ``DMibActorEntriesOf``, on an object path), member and default
+member initializers, aggregate initialization of a struct with an annotated
+member (a new object, on no path: only null), an argument given to an
+annotated parameter (of ``DMibActorEntriesOf``, of a member function called on
+a path; default arguments and actor calls included), a ``return`` of a
+function annotated on its result, and, for an annotated collection, each
+argument that is a pointer or a reference to the element type given to one of
+its non-const member functions, and a whole copy, move or assignment of it
+from anything but a collection on the same path annotated with the same member
+(or one made empty). A non-const member function of an annotated collection
+may give back nothing, a number, a ``T *``, a pointer or reference to ``T``,
+or a reference to a slot that is loaded at once or assigned what is proven;
+anything else it gives back (a view, a proxy, a pointer to a slot, an iterator
+outside a range-for whose loop variable is by value) is reported at the call,
+and so is an argument of the element type by value. A const member function of
+it is a read, also of a class with ``mutable`` members. A defaulted copy or
+move, by construction or assignment, of an object that holds a
+``DMibActorEntriesOf`` member is reported wherever it is written, the
+function's own objects included (the copy's entries would be the source's
+member's). Also reported: a non-const reference or pointer to an annotated
+slot or collection given to a parameter that isn't const, stored, returned, or
+captured by reference in a lambda that leaves; a pointer to an annotated
+member formed, also to const; the annotation where it isn't for (reported at
+the declaration and credited nowhere: ``DMibStaticStorage`` on a reference
+parameter of a non-static member function of an actor, which an actor call
+binds to its copy); an override annotated differently from what it overrides.
+When correct code is reported: annotate the helper's parameter or result, or
+write the direct form (the lookup, the address of the static object) in the
+function.
+
+Deliberate limits: a const member function is a read, also of a class with
+``mutable`` members, and a cast that removes const isn't followed; a callee not
+declared ``DMibKeepsArgument`` keeps nothing it is given; a collection made by
+its default constructor is empty; what a constructor starts or gives ``this``
+to isn't followed (its exemption covers its whole body); a pointer or owner
+member isn't taken to be pointed elsewhere within a body; an entry moved by its
+own move constructor carries its intrusive links with it; a member function of
+the collection that destroys its entries isn't a removal from ``Member``.
 
 .. example-headers malterlib-actor-phase.h malterlib-concurrency-void.h
 

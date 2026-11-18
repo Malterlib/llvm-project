@@ -524,25 +524,52 @@ Options
    rule of a name listed here; an explicit specialization only when it is
    declared so itself, and aggregate initialization of a class declared so
    not at all, which runs no constructor. An override must be declared so as
-   what it overrides is, which is reported otherwise. The declaration is verified like the other
-   annotations (:doc:`malterlib-actor-phase <actor-phase>`): in its own body,
-   once, against the declarations it calls, never their bodies. Each
-   parameter that can hold a callable (a deduced type, a closure, a class
-   with a call operator, a function pointer) may only be
-   given on, moved, copied or forwarded as it is (a move or a forward known
-   as clang knows the standard's, or by its name), as an argument of what is
-   itself declared so or listed here by name (or ``fg_CallSafe``); kept in a
-   member of the object a constructor of a class declared so makes; or, in a
-   coroutine that takes it by value, held in the coroutine's frame, also
-   called with the result awaited right there, ``co_await _fFunction()``.
-   "Kept while it runs" is taken to mean exactly these: the frame or the
-   object holds it until the coroutine or the awaited result is done. Any
-   other use is reported where it is: called and its result given back
-   while the callable goes, ``return _fFunction()``, stored elsewhere, or
-   given to what is neither declared so nor listed. When correct code is
-   reported, declare what it is given to ``DMibKeepsGivenFunction``. Not
-   followed: what a function declared so, or listed, does with it in turn
+   what it overrides is, which is reported otherwise.
+
+   The body of a function declared so itself is verified like the other
+   annotations (:doc:`malterlib-actor-phase <actor-phase>`), as written, once,
+   by a closed list; the constructors and operators of a class declared so are
+   trusted, not verified (the class annotation is a statement about the
+   class, as its ``SafeCallees`` entry was). Each parameter that can hold a
+   callable (of a template parameter type, also a pack of one, a function
+   pointer or reference, or a class with a call operator found by member
+   lookup, inherited or a template one, like a ``TCFunction`` or a
+   ``TCActor``) may only be:
+
+   1. given on, as it is or through a recognised move or forward (as clang
+      knows the standard's, or by the MoveFunctions and ForwardFunctions
+      options), also copied or moved into a by-value parameter, to a parameter
+      of a callee whose declaration vouches: a function declared so, a
+      constructor of a class declared so, or a name still listed here (of
+      ``fg_CallSafe``, the first parameter only); in a template, every
+      function the call can resolve to must vouch;
+   2. in a coroutine that takes it by value, called and awaited in one
+      expression, ``co_await _fFunction(...)`` (also through a recognised
+      move, or ``.operator()``), where what is awaited is of one of the types
+      of ``FutureTypes``; of a template whose awaited type depends on its
+      parameters, in each instantiation of it.
+
+   Anything else is reported where it is: called and let go,
+   ``return _fFunction()``, called and awaited in two statements, a local
+   alias, a conditional, an address (which isn't a move), handed into
+   ``...``, captured by a lambda that isn't called in place (a lambda called
+   in place is judged through its captures), stored, or given to what doesn't
+   vouch. When correct code is reported, declare what it is given to
+   ``DMibKeepsGivenFunction``, or call it through ``fg_CallSafe``. Deliberate
+   limits: the await is taken to wait for what it awaits (an
+   ``await_transform`` that doesn't is a limit), and moving or copying a
+   callable is taken to give that callable (a move constructor that does
+   something else is a limit). Not followed: what a function declared so, or
+   listed, does with it in turn
    beyond its own verification, and what a listed name does. Calls of ``operator /``, like ``g_Dispatch / Lambda``, and of ``operator
    >``, like ``Future > Lambda``, are always safe, except of a scope exit,
    ``g_OnScopeExit / Lambda``, also ``g_OnScopeExitWithException``, which calls
    it and then destroys it. None are built in; the Malterlib options file (:doc:`/clang-tidy/MalterlibOptionsFile`) adds Malterlib's, like `fg_CallSafe`, `fg_Dispatch` and `TCActorFunctor`, for every check that looks at what a closure is given to.
+
+.. option:: FutureTypes
+
+   Semicolon-separated list of the futures a function declared
+   ``DMibKeepsGivenFunction`` may await the result of its callable as, in the
+   coroutine that holds it (``co_await _fFunction()``). None are built in; the
+   Malterlib options file adds ``TCFuture``, ``TCFutureWithFlags`` and
+   ``TCUnsafeFuture``.
