@@ -107,12 +107,23 @@ struct CStableActor : CActor
 		return nullptr;
 	}
 
-	// A member function of the collection called on the const member.
+	// An entry accessor of the collection, a declared owner, called on the
+	// const member.
 	TCFuture<int> f_MemberCall()
+	{
+		CMigration const *pMigration = mp_Migrations.begin();
+		co_await fg_Suspend();
+		co_return pMigration->m_Steps;
+	}
+
+	// Must still warn: a member function of it that isn't an entry accessor,
+	// and whose body can't be seen, can give what it doesn't own.
+	TCFuture<int> f_UnlistedAccessor()
 	{
 		CMigration const *pMigration = mp_Migrations.f_GetArray();
 		co_await fg_Suspend();
 		co_return pMigration->m_Steps;
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'pMigration' refers into the data of the actor and is used a{{.*}}
 	}
 
 	// A reference a subscript gives, and a pointer to a nested collection of

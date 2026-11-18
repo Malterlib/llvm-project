@@ -452,9 +452,9 @@ struct CRealSchemaBackend : CActor
 		co_return 0;
 	}
 
-	// The pointer form by a free function given the collection. Also given
-	// what f_ID() gives, past a pointer of the element, the result isn't kept;
-	// piece 3 (DMibStaticStorage on m_pID) is expected to flip this.
+	// The pointer form by a free function given the collection; its returns,
+	// bound to the arguments, are of the collection only, so what f_ID()
+	// gives doesn't count.
 	TCFuture<int> f_ApplySchemaFree(unsigned long _iCurrent)
 	{
 		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
@@ -576,9 +576,9 @@ struct CRealSchemaBackendConst : CActor
 		co_return 0;
 	}
 
-	// The pointer form by a free function given the collection. Also given
-	// what f_ID() gives, past a pointer of the element, the result isn't kept;
-	// piece 3 (DMibStaticStorage on m_pID) is expected to flip this.
+	// The pointer form by a free function given the collection; its returns,
+	// bound to the arguments, are of the collection only, so what f_ID()
+	// gives doesn't count.
 	TCFuture<int> f_ApplySchemaFree(unsigned long _iCurrent)
 	{
 		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
@@ -592,7 +592,6 @@ struct CRealSchemaBackendConst : CActor
 			{
 				co_await fg_ApplyMigrationOperations(mp_Client, *pMigration, NextSchema);
 				for (auto const &Operation : pMigration->m_Operations)
-// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'pMigration' refers into the data of the actor and is used a{{.*}}
 					fg_ApplyToPlannedSchema(PlannedPreviousSchema, Operation, NextSchema);
 			}
 			co_await fg_SyncAdditiveSchema(mp_Client, NextSchema);
@@ -698,9 +697,9 @@ struct CRealSchemaBackendAnnotated : CActor
 		co_return 0;
 	}
 
-	// The pointer form by a free function given the collection. Also given
-	// what f_ID() gives, past a pointer of the element, the result isn't kept;
-	// piece 3 (DMibStaticStorage on m_pID) is expected to flip this.
+	// The pointer form by a free function given the collection; its returns,
+	// bound to the arguments, are of the collection only, so what f_ID()
+	// gives doesn't count.
 	TCFuture<int> f_ApplySchemaFree(unsigned long _iCurrent)
 	{
 		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
@@ -714,7 +713,6 @@ struct CRealSchemaBackendAnnotated : CActor
 			{
 				co_await fg_ApplyMigrationOperations(mp_Client, *pMigration, NextSchema);
 				for (auto const &Operation : pMigration->m_Operations)
-// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'pMigration' refers into the data of the actor and is used a{{.*}}
 					fg_ApplyToPlannedSchema(PlannedPreviousSchema, Operation, NextSchema);
 			}
 			co_await fg_SyncAdditiveSchema(mp_Client, NextSchema);

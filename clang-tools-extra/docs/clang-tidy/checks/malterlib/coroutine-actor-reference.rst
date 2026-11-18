@@ -809,27 +809,56 @@ array, ``int *p[] = {mp_Items.f_FindEqual(1)}``, are not followed, and
 neither is a pointer converted to an integer and back,
 ``reinterpret_cast<int *>(Address)``.
 
-What never changes while the actor lives isn't a lookup: what is reached
-from a member of the actor that is const itself, ``TCVector<CMigration> const
-mp_Migrations``, or declared ``DMibSetInConstructor``, held by value in the
-actor, also as a member of a member held by value (not in an entry of a
-collection, nor through a pointer or a reference, nor in a union), only
-through what is part of it: members held by value that aren't ``mutable`` or
-references, elements of arrays, and the entries of a collection or of an
-owner of a buffer, like a ``TCVector`` or a string, held by value, also
-looked up in a loop over it, ``for (auto const &Migration : mp_Migrations)``,
-a reference a subscript gives, ``auto const &Migration = mp_Migrations[0]``,
-what a member function of the actor whose body can be seen gives of it,
-``fp_FindMigration(Key)``, and what a free function given only such data
-gives, ``fg_FindMigration(mp_Migrations, Key)``. No other call of the actor
-can change or remove it while the coroutine is suspended
-(:doc:`malterlib-actor-phase <actor-phase>` verifies ``DMibSetInConstructor``,
-and reports the const of such a member cast away to change it). What is
-reached past a pointer or a reference it holds, ``mp_Migrations[0].m_pFrom``
-read before the suspension, what an owner of another kind owns, ``*mp_pValues``
-of a const ``TCUniquePointer``, a view made of it, and a ``mutable`` member of
-it are judged as any lookup, and so is what a free function also given
-anything else gives, ``fg_FindMigration(mp_Migrations, *mp_Migrations[0].m_pFrom)``.
+What never changes while the actor lives isn't a lookup, proven step by
+step, where every step that isn't one of these, or that can't be told, ends
+it:
+
+- the object of the actor whose coroutine this is, ``this`` of a member
+  function of the actor (or of the one a lambda is made in), or the object a
+  static member function of the actor is given for itself, is placed where it
+  is for as long as the actor; so is a member it holds by value, and an
+  element of an array of one (not the object of another actor, also given as
+  a parameter, which can be destroyed without the coroutine being ended);
+- a member of a placed object that is const itself,
+  ``TCVector<CMigration> const mp_Migrations``, or declared
+  ``DMibSetInConstructor``, never changes, nor does a member held by value of
+  what never changes that isn't ``mutable``, a reference or of a union, nor an
+  element of an array of it;
+- an entry of a collection that is declared to own its entries, of the
+  buffer kind of :option:`OwnerTypes` (``TCVector``, ``std::vector``),
+  :option:`NodeStableContainers` (``TCMap``, ``std::map``) or
+  :option:`FixedArrayTypes`, that never changes, by an entry accessor (a
+  subscript or call operator, :option:`CallbackLookupFunctions`, ``at``,
+  ``front``, ``back``, ``data``, ``find`` and the iterator functions,
+  ``begin``, ``end`` and their kinds), also what an iterator such an accessor
+  gives is at, the hidden iterator of a loop over it and the loop's
+  variable, ``for (auto const &Migration : mp_Migrations)``; not an iterator
+  stored in what never changes, which is at what it was set to;
+- what a call gives back, of a function or member function whose body can be
+  seen and that no override can replace, when each of its returns, its object
+  and parameters bound to what the call gives them (by reference or pointer
+  what the argument is, by value a copy apart from it), never changes, like
+  ``fg_FindMigration(mp_Migrations, Key)`` returning ``&Migration`` of a loop
+  over what it is given, or ``fp_FindMigration(Key)`` of the actor; what an
+  awaited coroutine of the actor gives, ``co_await fp_Find()``, the same by its
+  ``co_return``;
+- a cast that keeps designating the object or a base of it and keeps its
+  const (an implicit conversion, adding const, to a base).
+
+No other call of the actor can change or remove it while the coroutine is
+suspended (:doc:`malterlib-actor-phase <actor-phase>` verifies
+``DMibSetInConstructor``, and reports what takes the const of such a member
+away to change it). What it ends at is judged as any lookup: what a pointer
+or reference member points to, ``mp_Migrations[0].m_pFrom`` read before the
+suspension, what an owner of another kind owns, ``*mp_pValues`` of a const
+``TCUniquePointer``, a view, ``std::span<int> const`` over what can change,
+and what a loop over it is at, a value made from it, a handle or an aggregate,
+a ``mutable`` member, what a collection that isn't declared to own its
+entries gives, a member function that isn't an entry accessor and whose body
+can't be seen, ``f_GetArray()`` of a ``TCVector``, a ``reinterpret_cast``, a
+bit cast or a cast that takes the const away, and what a function gives back
+of an argument that can change, also of one given by value that carries a
+pointer, ``fg_Pick(mp_Migrations, mp_Live[0])``.
 
 A lookup into a collection declared with ``DMibActorEntries`` (see
 :doc:`malterlib-actor-phase <actor-phase>`), also into either of a conditional,
