@@ -615,12 +615,16 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     auto CheckField = [&](const FieldDecl *Field, const Expr *Init) {
       if (!Field || !Init || isa<ImplicitValueInitExpr>(Init))
         return;
+      // Both, of a member declared both ways. What its default member
+      // initializer gives is verified at the member.
+      if (isa<CXXDefaultInitExpr>(Init))
+        return;
       if (staticStorage(Field))
         checkStaticValue(Init, Field, Context);
       // Of an object made here, whose member no entry of `this` is (S3,
-      // S5): null alone, or what its default member initializer gives.
-      else if (entriesOf(Field) && !isa<CXXDefaultInitExpr>(Init))
-        checkEntriesOfValue(Init, Field, Context, /*OwnObject=*/false);
+      // S5): null alone.
+      if (entriesOf(Field))
+        checkEntriesOfValue(Init, Field, Context, CObjectRoot{});
     };
     if (Record->isUnion()) {
       if (!Inits.empty())
@@ -662,10 +666,23 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       return;
     for (unsigned iParameter = 0; iParameter < Target->getNumParams() &&
                                   iFirst + iParameter < Call->getNumArgs();
-         ++iParameter)
-      if (staticStorage(Target->getParamDecl(iParameter)))
-        checkStaticValue(Call->getArg(iFirst + iParameter),
-                         Target->getParamDecl(iParameter), Context);
+         ++iParameter) {
+      const ParmVarDecl *Parameter = Target->getParamDecl(iParameter);
+      if (!staticStorage(Parameter))
+        continue;
+      // The value the parameter is made with, converted from what is
+      // forwarded: null as it is, a pointer as it is; what is converted by a
+      // function, `operator int *()`, can't be told; a reference parameter
+      // is bound to the copy the call makes.
+      const Expr *Given = Call->getArg(iFirst + iParameter);
+      const QualType Forwarded = Given->IgnoreParenImpCasts()->getType();
+      if (Forwarded->isNullPtrType())
+        continue;
+      const bool CanTell =
+          !Parameter->getType()->isReferenceType() &&
+          (Forwarded->isPointerType() || Forwarded->isArrayType());
+      checkStaticValue(Given, Parameter, Context, CanTell);
+    }
     return;
   }
   if (const auto *Return = Result.Nodes.getNodeAs<ReturnStmt>("staticReturn")) {
@@ -682,6 +699,10 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     const auto *Variable = cast<VarDecl>(Ref->getDecl());
     if (Variable->getType()->isPointerType() && staticStorage(Variable))
       checkStaticUse(Ref, Variable, Context);
+    if (const auto *Parameter = dyn_cast<ParmVarDecl>(Variable);
+        Parameter && Parameter->getType()->isPointerType() &&
+        entriesOf(Parameter))
+      checkEntriesOfParameterUse(Ref, Parameter, Context);
     return;
   }
   // Where an annotation can't be: DMibActorEntriesOf on a variable, or on a
@@ -823,13 +844,13 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     // constructor makes, whose member no entry here is (S3).
     const FunctionDecl *Callee = nullptr;
     llvm::SmallVector<const Expr *, 4> Bound;
-    bool OwnObject = false;
+    CObjectRoot Owner;
     if (const auto *Function = dyn_cast<CallExpr>(Call)) {
       Callee = Function->getDirectCallee();
       const Expr *Object = nullptr;
       if (Callee)
         bindCallArguments(Function, Callee, Object, Bound);
-      OwnObject = Object && isa<CXXThisExpr>(Object->IgnoreParenImpCasts());
+      Owner = objectRootOf(Object, Context);
     } else if (const auto *Construct = dyn_cast<CXXConstructExpr>(Call)) {
       Callee = Construct->getConstructor();
       if (Callee)
@@ -842,9 +863,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       if (!Bound[iParameter])
         continue;
       if (entriesOf(Parameter))
-        checkEntriesOfValue(Bound[iParameter], Parameter, Context,
-                            OwnObject);
-      else if (staticStorage(Parameter))
+        checkEntriesOfValue(Bound[iParameter], Parameter, Context, Owner);
+      if (staticStorage(Parameter))
         checkStaticValue(Bound[iParameter], Parameter, Context);
     }
     return;
@@ -858,7 +878,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         !isa<CXXDefaultInitExpr>(Initializer->getInit()->IgnoreImplicit())) {
       if (entriesOf(Field))
         checkEntriesOfValue(Initializer->getInit(), Field, Context);
-      else if (staticStorage(Field))
+      if (staticStorage(Field))
         checkStaticValue(Initializer->getInit(), Field, Context);
     }
     return;
@@ -1460,9 +1480,14 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     checkFixedUse(Member, Field,
                   isThisObject(Member->getBase(), Member->isArrow()), Context);
   // A pointer member declared `DMibStaticStorage`: what is assigned to it.
+  // So is a static data member declared so named on an object, `Obj.ms_p`.
   if (const auto *Field = dyn_cast<FieldDecl>(Decl);
       Field && Field->getType()->isPointerType() && staticStorage(Field))
     checkStaticUse(Member, Field, Context);
+  if (const auto *Variable = dyn_cast<VarDecl>(Decl);
+      Variable && Variable->getType()->isPointerType() &&
+      staticStorage(Variable))
+    checkStaticUse(Member, Variable, Context);
   // A member that holds or points to entries of another member: what is put
   // in it.
   if (const auto *Field = dyn_cast<FieldDecl>(Decl);
@@ -1895,13 +1920,13 @@ void ActorPhaseCheck::checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
 
 void ActorPhaseCheck::checkEntriesOfValue(const Expr *Value, const Decl *Into,
                                           ASTContext &Context,
-                                          bool OwnObject) {
+                                          CObjectRoot Owner) {
   const FieldDecl *Of = entriesOf(Into);
   if (!Of || !Value || !runsWhereItIs(Value, Context))
     return;
-  if (OwnObject ? isEntryOf(Value, Of, Context)
-                : Value->IgnoreParenImpCasts()->isNullPointerConstant(
-                      Context, Expr::NPC_ValueDependentIsNotNull))
+  if (isEntryOf(Value, Of, Context, 0, Owner) ||
+      Value->IgnoreParenImpCasts()->isNullPointerConstant(
+          Context, Expr::NPC_ValueDependentIsNotNull))
     return;
   const SourceLocation Loc =
       reportLocation(Value->getBeginLoc(), Context.getSourceManager());
@@ -1918,17 +1943,6 @@ void ActorPhaseCheck::checkEntriesOfValue(const Expr *Value, const Decl *Into,
             "one; give it only an entry of %2, or null")
       << cast<NamedDecl>(Into) << Points << Of;
 }
-
-
-
-
-
-
-
-
-
-
-
 
 void ActorPhaseCheck::checkFixedUse(const Expr *Use, const FieldDecl *Field,
                                     bool OnThis, ASTContext &Context) {
@@ -1952,7 +1966,6 @@ void ActorPhaseCheck::checkFixedUse(const Expr *Use, const FieldDecl *Field,
       << Field << Where.WhereKind << Name << madeClassOf(Field);
 }
 
-
 void ActorPhaseCheck::checkEntriesOfFieldUse(const Expr *Use,
                                              const FieldDecl *Field,
                                              ASTContext &Context) {
@@ -1961,6 +1974,11 @@ void ActorPhaseCheck::checkEntriesOfFieldUse(const Expr *Use,
     return;
   CUseClassifier::CUse State{Context, Field, Use, false, std::nullopt, {}};
   State.EntriesOf = Of;
+  // What is put in it must be an entry of the member of the object it is
+  // named on.
+  State.Owner = isa<MemberExpr>(Use)
+                    ? objectRootOf(cast<MemberExpr>(Use)->getBase(), Context)
+                    : CObjectRoot{};
   const Stmt *Change =
       useClassifier(Context).changeOf(Use, /*Through=*/false, State);
   if (!Change)
@@ -1983,16 +2001,45 @@ void ActorPhaseCheck::checkEntriesOfFieldUse(const Expr *Use,
         << Field << Points << Of;
 }
 
+void ActorPhaseCheck::checkEntriesOfParameterUse(const DeclRefExpr *Use,
+                                                 const ParmVarDecl *Parameter,
+                                                 ASTContext &Context) {
+  const FieldDecl *Of = entriesOf(Parameter);
+  if (!Of || !runsWhereItIs(Use, Context))
+    return;
+  CUseClassifier::CUse State{Context, nullptr, Use, false, std::nullopt, {}};
+  State.EntriesOf = Of;
+  const Stmt *Change =
+      useClassifier(Context).changeOf(Use, /*Through=*/false, State);
+  if (!Change)
+    return;
+  const SourceLocation Loc =
+      reportLocation(Change->getBeginLoc(), Context.getSourceManager());
+  if (Loc.isInvalid())
+    return;
+  if (State.Unproven == Change)
+    diag(Loc, "%0 is declared to point to an entry of %1 (DMibActorEntriesOf), "
+              "but what is given to it here may not be one; give it only an "
+              "entry of %1, or null")
+        << Parameter << Of;
+  else
+    diag(Loc, "%0 is declared to point to an entry of %1 (DMibActorEntriesOf), "
+              "but is changed or given here where what it is set to can't be "
+              "told")
+        << Parameter << Of;
+}
+
 void ActorPhaseCheck::checkStaticValue(const Expr *Value, const Decl *Into,
-                                        ASTContext &Context) {
+                                        ASTContext &Context, bool CanTell) {
   const bool Pointer = isa<FunctionDecl>(Into)
                            ? cast<FunctionDecl>(Into)
                                  ->getReturnType()
                                  ->isPointerType()
                            : cast<ValueDecl>(Into)->getType()->isPointerType();
   if (!Value || !runsWhereItIs(Value, Context) ||
-      (Pointer ? staticValueDeclared(Value, Context)
-               : staticStorageDeclared(Value, Context)) != EStatic::None)
+      (CanTell && (Pointer ? staticValueDeclared(Value, Context)
+                           : staticStorageDeclared(Value, Context)) !=
+                      EStatic::None))
     return;
   const SourceLocation Loc =
       reportLocation(Value->getBeginLoc(), Context.getSourceManager());

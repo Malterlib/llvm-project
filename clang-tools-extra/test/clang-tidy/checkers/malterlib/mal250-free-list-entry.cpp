@@ -634,8 +634,8 @@ struct CEntriesOfRebound : CPhaseActor
 	void fp_Put(DMibActorEntriesOf(mp_Pool) CPoolEntry *_pEntry)
 	{
 		_pEntry = &mp_Other.f_InsertLast();
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:13: warning: '_pEntry' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
 		mp_Free.f_InsertLast(_pEntry);
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
 	}
 
 	void f_ReferenceRebound()

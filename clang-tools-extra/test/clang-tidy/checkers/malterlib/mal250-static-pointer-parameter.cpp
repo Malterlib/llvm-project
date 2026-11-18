@@ -333,8 +333,8 @@ struct CStaticTransactionActor : CActor
 		COperationStatic Designated{.m_pDescription = &Local};
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:49: warning: 'm_pDescription' is declared to point to what has static sto{{.*}}
 		COperationStatic Clean{&gc_SelectRoles.m_QueryID == nullptr ? nullptr : &gc_SelectUsers, 2};
+		// A local pointer to the slot is followed by its uses: none writes through it.
 		CDescription const **ppSlot = &_Operation.m_pDescription;
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:33: warning: 'm_pDescription' is declared to point to what has static sto{{.*}}
 		fg_ResetDescription(_Operation.m_pDescription);
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'm_pDescription' is declared to point to what has static sto{{.*}}
 		(void)Aggregate;

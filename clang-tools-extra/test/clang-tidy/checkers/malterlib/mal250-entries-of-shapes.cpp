@@ -148,8 +148,8 @@ struct CShapes : CPhaseActor
 		mp_Index.f_Get(1) = _pUnknown;
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:23: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 		CPoolEntry *&rpSlot = mp_Index.f_Get(2);
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:25: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 		rpSlot = _pUnknown;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:12: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 	}
 
 	DMibActorEntries(Destroy) NShapes::TCLinkedList<CPoolEntry> mp_Pool;
@@ -234,16 +234,16 @@ struct CAuditEntries : CPhaseActor
 
 	CAuditEntries(DMibActorEntriesOf(mp_Pool) CPoolEntry *_pEntry, int _Value)
 		: mp_Other((_pEntry = g_pForeign, _Value))
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:25: warning: '_pEntry' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
 		, m_pCurrent(_pEntry)
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
 	{
 	}
 
 	void f_Slots(CPoolEntry *_pUnknown)
 	{
 		for (CPoolEntry *&rpSlot : mp_Index)
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:28: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 			rpSlot = _pUnknown;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:13: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 		*mp_Index.begin() = _pUnknown;
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:23: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 		// Clean: an entry put in.
@@ -499,6 +499,7 @@ struct CEntries320 : CDistributedAppActor
 	{
 		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
 		_pEntry = mp_Other.f_GetFirst();
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:13: warning: '_pEntry' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
 		CPoolEntry *pEntry = _pEntry;
 		co_await fg_Connect();
 		co_return pEntry->m_Client; // W

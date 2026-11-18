@@ -1,0 +1,37 @@
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+
+// Round 320 review finding R320-49: "same object" against the destination. (lines marked // W must warn, // C must stay clean)
+#pragma once
+#include "malterlib-actor-phase.h"
+struct CEntry { int m_Client = 0; };
+namespace NE
+{
+	template <typename T> struct TCPool { T &f_InsertLast(); T *f_GetFirst(); T *f_Get(); T &operator [] (int); };
+	template <typename T> struct TCFree { T *f_Pop(); void f_InsertLast(T *_p); };
+	template <typename T> struct TCIndex { T &operator [] (int); T &f_Get(int); void f_Insert(T const &); };
+}
+inline CEntry g_Foreign;
+struct CState : CPhaseActor
+{
+	void f_Share(CState &_Other, CState *_pOther)
+	{
+		_pOther->m_pCurrent = &mp_Pool.f_InsertLast(); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
+		_pOther->mp_Free.f_InsertLast(&mp_Pool.f_InsertLast()); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
+		_Other.mp_Index[0] = &mp_Pool[0]; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+		_pOther->fp_Fill(mp_Free); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
+		fp_Fill(_pOther->mp_Free); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
+		m_pCurrent = &mp_Pool.f_InsertLast(); // C
+		mp_Free.f_InsertLast(&mp_Pool.f_InsertLast()); // C
+		mp_Index[0] = &mp_Pool[0]; // C
+	}
+	template <typename T> void fp_Fill(T &&_List) { _List.f_InsertLast(&mp_Pool.f_InsertLast()); }
+	DMibActorEntries(Destroy) NE::TCPool<CEntry> mp_Pool;
+	DMibActorEntriesOf(mp_Pool) NE::TCFree<CEntry> mp_Free;
+	DMibActorEntriesOf(mp_Pool) NE::TCIndex<CEntry *> mp_Index;
+	DMibActorEntriesOf(mp_Pool) CEntry *m_pCurrent = nullptr;
+};

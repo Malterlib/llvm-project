@@ -1,0 +1,34 @@
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+
+// Round 320 review finding R320-52: pointer to a local pointer. (lines marked // W must warn, // C must stay clean)
+#pragma once
+#include "malterlib-actor-phase.h"
+struct CEntry { int m_Client = 0; };
+namespace NE
+{
+	template <typename T> struct TCPool { T &f_InsertLast(); T *f_GetFirst(); T *f_Get(); T &operator [] (int); };
+	template <typename T> struct TCFree { T *f_Pop(); void f_InsertLast(T *_p); };
+	template <typename T> struct TCIndex { T &operator [] (int); T &f_Get(int); void f_Insert(T const &); };
+}
+inline CEntry g_Foreign;
+struct CState : CPhaseActor
+{
+	void f_X()
+	{
+		CEntry Local;
+		CEntry *pLocal = &mp_Pool.f_InsertLast();
+		CEntry **ppLocal = &pLocal;
+		*ppLocal = &Local;
+		mp_Free.f_InsertLast(*ppLocal); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
+		mp_Free.f_InsertLast(pLocal); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
+	}
+	void f_Ok()
+	{
+		CEntry *pLocal = &mp_Pool.f_InsertLast();
+		mp_Free.f_InsertLast(pLocal); // C
+	}
+	DMibActorEntries(Destroy) NE::TCPool<CEntry> mp_Pool;
+	DMibActorEntriesOf(mp_Pool) NE::TCFree<CEntry> mp_Free;
+};

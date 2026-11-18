@@ -485,43 +485,171 @@ bool leadsToConstData(QualType Type, const ASTContext &Context) {
 /// can reach the use (localValuesAt), of a capture what it is made with; a
 /// cast that keeps the object; both values of a conditional. Anything else,
 /// also what can't be told, isn't.
+static bool madeEmpty(QualType Type, const FieldDecl *Of, ASTContext &Context,
+                      int Depth);
+
+/// Whether \p Init, what a part of an object given to a declaration
+/// declared `DMibActorEntriesOf(Of)` is initialized with, holds only entries
+/// of \p Of: a pointer that can point to one is one, or null; a part that is
+/// an object holds only entries in turn; anything else holds none.
+static bool heldOnlyEntries(const Expr *Init, const FieldDecl *Of,
+                            ASTContext &Context, int Depth,
+                            CObjectRoot Owner) {
+  if (!Init || Depth > 32)
+    return false;
+  const QualType Type = Init->getType();
+  if (Type->isPointerType()) {
+    const QualType Pointee = Type->getPointeeType();
+    if (!Pointee->isVoidType() &&
+        !isElementTypeOf(Pointee, Of->getType(), Context))
+      return true;
+    return isEntryOf(Init, Of, Context, Depth + 1, Owner);
+  }
+  if (Type->isRecordType() || Type->isArrayType()) {
+    const Expr *E = Init->IgnoreParens();
+    if (const auto *Default = dyn_cast<CXXDefaultInitExpr>(E))
+      E = Default->getExpr()->IgnoreParens();
+    if (const auto *List = dyn_cast<InitListExpr>(E)) {
+      const InitListExpr *Semantic =
+          List->isSemanticForm() ? List : List->getSemanticForm();
+      return Semantic &&
+             llvm::all_of(Semantic->inits(), [&](const Expr *Each) {
+               return heldOnlyEntries(Each, Of, Context, Depth + 1, Owner);
+             });
+    }
+    if (isa<ImplicitValueInitExpr>(E))
+      return madeEmpty(Type, Of, Context, Depth + 1);
+    if (const auto *Construct = dyn_cast<CXXConstructExpr>(E);
+        Construct && Construct->getNumArgs() == 0)
+      return madeEmpty(Type, Of, Context, Depth + 1);
+    return false;
+  }
+  return true;
+}
+
+/// Whether an object of \p Type made by its default constructor holds no
+/// entries of \p Of: one that the user provides makes it empty, as a
+/// collection's does (its body isn't read); one that isn't, by what the
+/// declarations of its members and bases initialize them with.
+static bool madeEmpty(QualType Type, const FieldDecl *Of, ASTContext &Context,
+                      int Depth) {
+  const auto *Record = Type->getAsCXXRecordDecl();
+  if (!Record || Depth > 32)
+    return Type->isScalarType();
+  if (!Record->hasDefinition())
+    return false;
+  Record = Record->getDefinition();
+  for (const CXXConstructorDecl *Constructor : Record->ctors())
+    if (Constructor->isDefaultConstructor() && !Constructor->isDeleted() &&
+        Constructor->isUserProvided())
+      return true;
+  for (const CXXBaseSpecifier &Base : Record->bases())
+    if (!madeEmpty(Base.getType(), Of, Context, Depth + 1))
+      return false;
+  for (const FieldDecl *Field : Record->fields()) {
+    if (const Expr *Init = Field->getInClassInitializer()) {
+      if (!heldOnlyEntries(Init, Of, Context, Depth + 1, CObjectRoot{}))
+        return false;
+    } else if (Field->getType()->isRecordType() &&
+               !madeEmpty(Field->getType(), Of, Context, Depth + 1))
+      return false;
+  }
+  return true;
+}
+
+CObjectRoot objectRootOf(const Expr *Object, ASTContext &Context, int Depth) {
+  if (!Object || Depth > 16)
+    return {};
+  const Expr *E = Object->IgnoreParenImpCasts();
+  // A pointer designates what it points to; `*p` and `&Object` the same.
+  if (isa<CXXThisExpr>(E))
+    return g_ThisObject;
+  if (const auto *Unary = dyn_cast<UnaryOperator>(E);
+      Unary && (Unary->getOpcode() == UO_Deref ||
+                Unary->getOpcode() == UO_AddrOf))
+    return objectRootOf(Unary->getSubExpr(), Context, Depth + 1);
+  const auto *Ref = dyn_cast<DeclRefExpr>(E);
+  const auto *Variable = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
+  if (!Variable || !(Variable->hasLocalStorage() || Variable->isInitCapture()))
+    return {};
+  const QualType Type = Variable->getType();
+  const bool Parameter = isa<ParmVarDecl>(Variable);
+  // A local reference is bound once, to what its initializer designates.
+  if (Type->isReferenceType())
+    return Parameter || !Variable->getInit()
+               ? CObjectRoot{Variable, false}
+               : objectRootOf(Variable->getInit(), Context, Depth + 1);
+  if (Type->isPointerType()) {
+    // Pointed elsewhere, it can designate another.
+    if (useClassifier(Context).changedAnywhere(Variable))
+      return {};
+    return Parameter || !Variable->getInit()
+               ? CObjectRoot{Parameter ? Variable : nullptr, false}
+               : objectRootOf(Variable->getInit(), Context, Depth + 1);
+  }
+  return {Variable, false};
+}
+
 bool isEntryOf(const Expr *Value, const FieldDecl *Of,
-                      ASTContext &Context, int Depth) {
+                      ASTContext &Context, int Depth, CObjectRoot Owner) {
   if (!Value || Depth > 32)
     return false;
   const Expr *E = Value->IgnoreParens();
+  // What an annotated declaration is given itself, past what only wraps it.
+  const bool Given = Depth == 0;
+  for (int Steps = 0; Given && Steps < 8; ++Steps) {
+    if (const auto *Full = dyn_cast<FullExpr>(E))
+      E = Full->getSubExpr()->IgnoreParens();
+    else if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(E))
+      E = Bind->getSubExpr()->IgnoreParens();
+    else if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E);
+             Temporary && Temporary->getType()->isRecordType())
+      E = Temporary->getSubExpr()->IgnoreParens();
+    else
+      break;
+  }
   if (const auto *Full = dyn_cast<FullExpr>(E))
-    return isEntryOf(Full->getSubExpr(), Of, Context, Depth + 1);
+    return isEntryOf(Full->getSubExpr(), Of, Context, Depth + 1, Owner);
   // A temporary of a pointer holds the pointer it is made with; one of
   // anything else is a copy, not the entry.
   if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
     return Temporary->getType()->isPointerType() &&
-           isEntryOf(Temporary->getSubExpr(), Of, Context, Depth + 1);
+           isEntryOf(Temporary->getSubExpr(), Of, Context, Depth + 1, Owner);
   if (E->isNullPointerConstant(Context, Expr::NPC_ValueDependentIsNotNull))
     return true;
   // A pointer value-initialized, `CEntry *pEntry{}`, is null; a collection
   // made empty, what an annotated one is given itself (not a step to it),
-  // holds none; a braced initializer of one value is that value; a default
-  // member initializer is what it initializes with.
-  const bool Given = Depth == 0;
+  // holds none (madeEmpty); an aggregate holds what each of its pointers to
+  // an entry is initialized with; a braced initializer of one value is that
+  // value; a default member initializer is what it initializes with.
   if (isa<ImplicitValueInitExpr, CXXScalarValueInitExpr>(E))
     return E->getType()->isPointerType() ||
-           (Given && E->getType()->isRecordType());
+           (Given && E->getType()->isRecordType() &&
+            madeEmpty(E->getType(), Of, Context, Depth + 1));
   if (const auto *List = dyn_cast<InitListExpr>(E)) {
+    if (Given && E->getType()->isRecordType() && !List->isTransparent()) {
+      const InitListExpr *Semantic =
+          List->isSemanticForm() ? List : List->getSemanticForm();
+      return Semantic &&
+             llvm::all_of(Semantic->inits(), [&](const Expr *Init) {
+               return heldOnlyEntries(Init, Of, Context, Depth + 1, Owner);
+             });
+    }
     if (List->getNumInits() == 0)
-      return E->getType()->isPointerType() || Given;
+      return E->getType()->isPointerType() ||
+             (Given && madeEmpty(E->getType(), Of, Context, Depth + 1));
     return List->getNumInits() == 1 && !E->getType()->isRecordType() &&
-           isEntryOf(List->getInit(0), Of, Context, Depth + 1);
+           isEntryOf(List->getInit(0), Of, Context, Depth + 1, Owner);
   }
   if (const auto *Construct = dyn_cast<CXXConstructExpr>(E);
       Given && Construct && Construct->getNumArgs() == 0 &&
       Construct->getConstructor() &&
       Construct->getConstructor()->isDefaultConstructor())
-    return true;
+    return madeEmpty(E->getType(), Of, Context, Depth + 1);
   if (const auto *Default = dyn_cast<CXXDefaultInitExpr>(E))
-    return isEntryOf(Default->getExpr(), Of, Context, Depth + 1);
+    return isEntryOf(Default->getExpr(), Of, Context, Depth + 1, Owner);
   if (const auto *Default = dyn_cast<CXXDefaultArgExpr>(E))
-    return isEntryOf(Default->getExpr(), Of, Context, Depth + 1);
+    return isEntryOf(Default->getExpr(), Of, Context, Depth + 1, Owner);
   if (const auto *Cast = dyn_cast<CastExpr>(E)) {
     switch (Cast->getCastKind()) {
     case CK_NoOp:
@@ -534,7 +662,7 @@ bool isEntryOf(const Expr *Value, const FieldDecl *Of,
       if (Cast->getCastKind() == CK_LValueToRValue &&
           !Cast->getType()->isPointerType())
         return false;
-      return isEntryOf(Cast->getSubExpr(), Of, Context, Depth + 1);
+      return isEntryOf(Cast->getSubExpr(), Of, Context, Depth + 1, Owner);
     default:
       return false;
     }
@@ -542,20 +670,31 @@ bool isEntryOf(const Expr *Value, const FieldDecl *Of,
   if (const auto *Conditional = dyn_cast<AbstractConditionalOperator>(E)) {
     const llvm::SmallVector<const Expr *, 2> Arms = keptArms(Conditional);
     return !Arms.empty() && llvm::all_of(Arms, [&](const Expr *Arm) {
-      return isEntryOf(Arm, Of, Context, Depth + 1);
+      return isEntryOf(Arm, Of, Context, Depth + 1, Owner);
     });
   }
   if (const auto *Comma = dyn_cast<BinaryOperator>(E);
       Comma && Comma->isCommaOp())
-    return isEntryOf(Comma->getRHS(), Of, Context, Depth + 1);
+    return isEntryOf(Comma->getRHS(), Of, Context, Depth + 1, Owner);
   // The address of what a reference is bound to, and what a pointer points
   // to, are the same entry.
+  // Not a pointer loaded through a pointer to where it is held, `*ppEntry`,
+  // which can have been pointed elsewhere through it, nor the address of
+  // that slot.
   if (const auto *Unary = dyn_cast<UnaryOperator>(E);
       Unary && (Unary->getOpcode() == UO_AddrOf ||
-                Unary->getOpcode() == UO_Deref))
-    return isEntryOf(Unary->getSubExpr(), Of, Context, Depth + 1);
-  auto OfThis = [](const Expr *Object) {
-    return Object && isa<CXXThisExpr>(Object->IgnoreParenImpCasts());
+                Unary->getOpcode() == UO_Deref)) {
+    if (Unary->getSubExpr()->getType()->isPointerType() &&
+        Unary->getSubExpr()->getType()->getPointeeType()->isPointerType() &&
+        Unary->getOpcode() == UO_Deref)
+      return false;
+    if (Unary->getOpcode() == UO_AddrOf &&
+        Unary->getSubExpr()->getType()->isPointerType())
+      return false;
+    return isEntryOf(Unary->getSubExpr(), Of, Context, Depth + 1, Owner);
+  }
+  auto OfThis = [&](const Expr *Object) {
+    return Object && objectRootOf(Object, Context) == Owner;
   };
   auto PointsToEntry = [&](QualType Type) {
     return entriesOfShape(Type, Of, Context) == EEntriesOfShape::Points;
@@ -570,11 +709,11 @@ bool isEntryOf(const Expr *Value, const FieldDecl *Of,
     CUseClassifier &Classifier = useClassifier(Context);
     // A parameter declared to point to one, unless the function makes it hold
     // something else (changedAnywhere).
+    // Of a member function, of the object it runs on; what it is assigned
+    // is verified where it is (checkEntriesOfParameterUse).
     if (const auto *Parameter = dyn_cast<ParmVarDecl>(Ref->getDecl()))
-      return entriesOf(Parameter) == Of &&
-             PointsToEntry(Parameter->getType()) &&
-             (Parameter->getType()->isReferenceType() ||
-              !Classifier.changedAnywhere(Parameter));
+      return Owner.This && entriesOf(Parameter) == Of &&
+             PointsToEntry(Parameter->getType());
     const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
     if (!Local || !(Local->hasLocalStorage() || Local->isInitCapture()))
       return false;
@@ -598,17 +737,17 @@ bool isEntryOf(const Expr *Value, const FieldDecl *Of,
             localValuesAt(Variable, Ref);
         return Values && !Values->empty() &&
                llvm::all_of(*Values, [&](const Expr *Each) {
-                 return isEntryOf(Each, Of, Context, Depth + 1);
+                 return isEntryOf(Each, Of, Context, Depth + 1, Owner);
                });
       }
       // A member or a parameter declared so, whose slot holds an entry.
-      return isEntryOf(Slot, Of, Context, Depth + 1);
+      return isEntryOf(Slot, Of, Context, Depth + 1, Owner);
     }
     // Bound to an entry, or a capture made with a value that its lambda
     // doesn't change, `[pEntry = _pEntry]`, holds that value.
     if (Local->getType()->isReferenceType() ||
         (Local->isInitCapture() && !Classifier.changedAnywhere(Local)))
-      return isEntryOf(Local->getInit(), Of, Context, Depth + 1);
+      return isEntryOf(Local->getInit(), Of, Context, Depth + 1, Owner);
     // Of a local held by value, only a pointer holds an entry; the address
     // of one that is an object is of the frame.
     if (Local->isInitCapture() || !Local->getType()->isPointerType())
@@ -617,7 +756,7 @@ bool isEntryOf(const Expr *Value, const FieldDecl *Of,
         localValuesAt(Local, Ref);
     return Reaching && !Reaching->empty() &&
            llvm::all_of(*Reaching, [&](const Expr *Each) {
-             return isEntryOf(Each, Of, Context, Depth + 1);
+             return isEntryOf(Each, Of, Context, Depth + 1, Owner);
            });
   }
   // A call on the member, or on a collection declared to hold entries of it,
@@ -638,16 +777,38 @@ bool isEntryOf(const Expr *Value, const FieldDecl *Of,
         entriesOfShape(Method->getReturnType(), Of, Context) ==
             EEntriesOfShape::Points)
       return true;
-    const auto *Member =
-        Object ? dyn_cast<MemberExpr>(Object->IgnoreParenImpCasts()) : nullptr;
-    const auto *Field =
-        Member ? dyn_cast<FieldDecl>(Member->getMemberDecl()) : nullptr;
-    if (!Field || !OfThis(Member->getBase()))
+    // The members the object designates: through a local reference bound to
+    // one, `auto &Pool = mp_Pool`, and each arm of a conditional.
+    llvm::SmallVector<const FieldDecl *, 2> Fields;
+    TCRecursive<bool(const Expr *, int)> Designated = [&](const Expr *Each,
+                                                         int Steps) {
+      if (!Each || Steps > 16)
+        return false;
+      Each = Each->IgnoreParenImpCasts();
+      if (const auto *Conditional = dyn_cast<ConditionalOperator>(Each))
+        return Designated(Conditional->getTrueExpr(), Steps + 1) &&
+               Designated(Conditional->getFalseExpr(), Steps + 1);
+      if (const auto *Ref = dyn_cast<DeclRefExpr>(Each))
+        if (const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
+            Local && Local->hasLocalStorage() && !isa<ParmVarDecl>(Local) &&
+            Local->getType()->isReferenceType() && Local->getInit())
+          return Designated(Local->getInit(), Steps + 1);
+      const auto *Member = dyn_cast<MemberExpr>(Each);
+      const auto *Field =
+          Member ? dyn_cast<FieldDecl>(Member->getMemberDecl()) : nullptr;
+      if (!Field || !OfThis(Member->getBase()))
+        return false;
+      Fields.push_back(Field);
+      return true;
+    };
+    if (!Designated(Object, 0) || Fields.empty())
       return false;
-    if (Field == Of)
-      return givesEntryOfMember(Call, Of, Of, Context);
-    return entriesOf(Field) == Of &&
-           givesEntryOfMember(Call, Field, Of, Context);
+    return llvm::all_of(Fields, [&](const FieldDecl *Field) {
+      if (Field == Of)
+        return givesEntryOfMember(Call, Of, Of, Context);
+      return entriesOf(Field) == Of &&
+             givesEntryOfMember(Call, Field, Of, Context);
+    });
   }
   return false;
 }
@@ -954,10 +1115,9 @@ const Stmt *CUseClassifier::fixedAlias(const VarDecl *Variable,
   // Declared as what isn't const, `int &rValue = m_Value` or `TCVector<int>::
   // CIterator iValue = m_Values.f_GetIterator()`, which a const member
   // wouldn't compile with; one deduced, `auto &`, is what is done with it.
-  // A parameter followed into a body is deduced by the call, a forwarding
-  // reference (fixedCall).
-  // A forwarding reference parameter followed into a body is deduced by the
-  // call (forwardedParameter); any other parameter is declared so.
+  // A forwarding reference parameter is deduced by the call; any other
+  // parameter is declared so. Of what holds entries or static storage, which
+  // isn't verified as const, each alias is what is done with it.
   auto Forwarding = [&] {
     const auto *Parameter = dyn_cast<ParmVarDecl>(Variable);
     const auto *Owner = Parameter ? dyn_cast<FunctionDecl>(
@@ -985,7 +1145,7 @@ const Stmt *CUseClassifier::fixedAlias(const VarDecl *Variable,
   const QualType Held = Type.getNonReferenceType();
   // Exempt where it is made, as in a constructor of its class, what it is
   // then given is followed through its uses still, which can give it away.
-  if (!Deduced) {
+  if (!Deduced && !Use.EntriesOf && !Use.StaticDecl) {
     if (Reference && !Through && !isConstData(Held, Context))
       if (const Stmt *Found = countedChange(Origin, Use, /*Escape=*/false))
         return Found;
@@ -1029,9 +1189,6 @@ const Stmt *CUseClassifier::fixedAlias(const VarDecl *Variable,
 
 static bool canKeep(const FunctionDecl *Callee, const ParmVarDecl *Parameter);
 
-
-
-
 const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
                                        bool Through, CUse &Use,
                                        int Depth) {
@@ -1055,8 +1212,11 @@ const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
     case OO_Greater:
     case OO_GreaterEqual:
     case OO_Spaceship:
+      // Not given a pointer to it, by value, `int **`, which can write
+      // through.
       if (const ParmVarDecl *Compared = parameterOfArgument(Call, Callee, E);
-          Compared && (!Compared->getType()->isReferenceType() ||
+          Compared && !Through &&
+          (!Compared->getType()->isReferenceType() ||
                        Compared->getType()
                            .getNonReferenceType()
                            .isConstQualified()))
@@ -1075,8 +1235,13 @@ const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
     // moved on, it still leads there; compared, or pointed elsewhere, it
     // changes nothing.
     switch (Operator->getOperator()) {
+    // What `*` and `[]` designate is of it, as `*pValue` is: a pointer held
+    // there is the slot itself, `*iEntry = pEntry`.
     case OO_Star:
     case OO_Subscript:
+      if (Operator->isGLValue())
+        return fixedChange(Operator, /*Through=*/false, Use, Depth + 1);
+      [[fallthrough]];
     case OO_Arrow:
     case OO_Plus:
     case OO_Minus:
@@ -1274,6 +1439,12 @@ const Stmt *CUseClassifier::fixedMethod(const CallExpr *Call,
   // can change what it holds: told as one that isn't const.
   // So is one that gives a slot that isn't const, a view's `operator[]`.
   const QualType Gives = Method->getReturnType();
+  // So is one that gives a pointer to a slot that isn't const, `T **f_Data()
+  // const`, or an iterator or a handle, which can lead to one.
+  auto WritableSlot = [&](QualType Type) {
+    return Type->isPointerType() && Type->getPointeeType()->isPointerType() &&
+           !Type->getPointeeType().isConstQualified();
+  };
   const bool ConstOnly =
       Method->isConst() &&
       !(Use.EntriesOf &&
@@ -1281,7 +1452,10 @@ const Stmt *CUseClassifier::fixedMethod(const CallExpr *Call,
                       [](const FieldDecl *Field) { return Field->isMutable(); }) ||
          (Gives->isReferenceType() &&
           Gives.getNonReferenceType()->isPointerType() &&
-          !Gives.getNonReferenceType().isConstQualified())));
+          !Gives.getNonReferenceType().isConstQualified()) ||
+         WritableSlot(Gives) ||
+         (!Gives->isReferenceType() && Gives->getAsCXXRecordDecl() &&
+          isHandleType(Gives))));
   if (ConstOnly && Use.Proxy && !Method->isStatic() &&
       !isa<CXXConversionDecl>(Method))
     return countedChange(Call, Use, /*Escape=*/false);
@@ -1556,7 +1730,10 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
   if ((Through ? leadsToConstData(E->getType(), Context)
                : isConstData(E->getType(), Context)) &&
       !(Use.EntriesOf && !Through && HasMutable(E->getType())) &&
-      !(Use.Proxy && E->getType()->isRecordType()))
+      !(Use.Proxy && E->getType()->isRecordType()) &&
+      // Nor where a const member function of it can give a slot or an
+      // iterator that isn't const, `T **f_Data() const` (fixedMethod).
+      !(Use.EntriesOf && !Through && E->getType()->isRecordType()))
     return nullptr;
   auto Change = [&](const Stmt *At) {
     return countedChange(At, Use, /*Escape=*/false);
@@ -1770,7 +1947,10 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
     case UO_PostInc:
     case UO_PostDec:
       // A local pointer moved on still points into it, as does what the
-      // step gives.
+      // step gives. A pointer declared `DMibStaticStorage` stepped still
+      // points into the same static object: `++pName` designates it again.
+      if (!Through && Use.StaticDecl && E->getType()->isPointerType())
+        return Unary->isPrefix() ? Next(Unary, false) : nullptr;
       return Through ? Next(Unary, true) : Change(Unary);
     case UO_Real:
     case UO_Imag:
@@ -1811,11 +1991,16 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
           isElementTypeOf(E->getType()->getPointeeType(),
                           Use.EntriesOf->getType(), Context)) {
         // The assignment designates it again, `(pEntry = pFirst) = pOther`.
-        if (isEntryOf(Binary->getRHS(), Use.EntriesOf, Context))
+        if (isEntryOf(Binary->getRHS(), Use.EntriesOf, Context, 0, Use.Owner))
           return Next(Binary, false);
         Use.Unproven = Binary->getRHS();
         return countedChange(Binary->getRHS(), Use, /*Escape=*/false);
       }
+      // Stepped, `pName += 1`, it still points into the same static object.
+      if (Left && !Through && Use.StaticDecl && E->getType()->isPointerType() &&
+          (Binary->getOpcode() == BO_AddAssign ||
+           Binary->getOpcode() == BO_SubAssign))
+        return Next(Binary, false);
       if (Left) {
         if (!Through)
           return Change(Binary);
@@ -1905,8 +2090,10 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
       return nullptr;
     if (const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl())) {
       // A `mutable` member, and what a reference member refers to, aren't
-      // part of what is const.
-      if (Field->isMutable() || Field->getType()->isReferenceType())
+      // part of what is const; of what holds entries or static storage, a
+      // `mutable` member holds them too.
+      if ((Field->isMutable() && !Use.EntriesOf && !Use.StaticDecl) ||
+          Field->getType()->isReferenceType())
         return nullptr;
       return Next(Member, false);
     }
@@ -2179,6 +2366,9 @@ const Stmt *CUseClassifier::entriesGiven(const CallExpr *Call,
                                           const CXXMethodDecl *Method,
                                           CUse &Use, int Depth) {
   ASTContext &Context = Use.Context;
+  // Of a parameter that points to one, what it is called on is the entry.
+  if (!Use.Field)
+    return countedChange(Call, Use, /*Escape=*/false);
   const QualType Holder = Use.Field->getType();
   // Each argument but the receiver (bindCallArguments) that is, or points
   // to, what it holds, an entry of the member, or null; any other that can
@@ -2195,9 +2385,11 @@ const Stmt *CUseClassifier::entriesGiven(const CallExpr *Call,
     const QualType Referred = Type.getNonReferenceType();
     const QualType Pointee =
         Type->isPointerType() ? Type->getPointeeType() : Referred;
+    // Also a pointer it holds given by value, `f_Push(CEntry *)`.
     if ((Type->isPointerType() || Type->isReferenceType()) &&
-        isElementTypeOf(Pointee, Holder, Context)) {
-      if (isEntryOf(Argument, Use.EntriesOf, Context))
+        (isElementTypeOf(Pointee, Holder, Context) ||
+         (Type->isPointerType() && isElementTypeOf(Type, Holder, Context)))) {
+      if (isEntryOf(Argument, Use.EntriesOf, Context, 0, Use.Owner))
         continue;
       Use.Unproven = Argument;
       if (const Stmt *Change = countedChange(Argument, Use, /*Escape=*/false))
@@ -2229,7 +2421,9 @@ const Stmt *CUseClassifier::entriesGiven(const CallExpr *Call,
                                    ? Type->getPointeeType()
                                    : Type.getNonReferenceType();
       GivenEntry |= (Type->isPointerType() || Type->isReferenceType()) &&
-                    isElementTypeOf(Pointee, Holder, Context);
+                    (isElementTypeOf(Pointee, Holder, Context) ||
+                     (Type->isPointerType() &&
+                      isElementTypeOf(Type, Holder, Context)));
     }
     const QualType Result = Method->getReturnType();
     const QualType Gives = Result->isPointerType()

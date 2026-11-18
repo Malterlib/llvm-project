@@ -11,6 +11,7 @@
 
 #include "MalterlibCheck.h"
 #include "NamingUtils.h"
+#include "UseClassifier.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include <memory>
@@ -85,15 +86,16 @@ private:
   /// entries of \p Member (S1, S3).
   void checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
                                  ASTContext &Context);
-  /// Without \p OwnObject, \p Into is of another object than `this`, whose
-  /// member no entry of `this` is: only null is given it.
+  /// \p Into is of the object \p Owner: only null or an entry of its member
+  /// is given it; of an object that can't be told, only null.
   void checkEntriesOfValue(const Expr *Value, const Decl *Into,
-                           ASTContext &Context, bool OwnObject = true);
+                           ASTContext &Context,
+                           CObjectRoot Owner = g_ThisObject);
   /// Reports \p Value, given to \p Into, a declaration that is
   /// `DMibStaticStorage`, when it isn't shown to be static or null
   /// (staticStorageOf).
   void checkStaticValue(const Expr *Value, const Decl *Into,
-                        ASTContext &Context);
+                        ASTContext &Context, bool CanTell = true);
   /// Reports where \p Use, which names \p Declared, a pointer declared
   /// `DMibStaticStorage`, is assigned what isn't shown to be static or null,
   /// or is changed or given where what it is set to can't be told: its uses
@@ -106,6 +108,11 @@ private:
   /// put in it can't be told: its uses followed as fixedChange follows them.
   void checkEntriesOfFieldUse(const Expr *Use, const FieldDecl *Field,
                               ASTContext &Context);
+  /// The same of a pointer parameter declared so: what it is assigned is
+  /// verified where it is, so it holds an entry wherever it is used.
+  void checkEntriesOfParameterUse(const DeclRefExpr *Use,
+                                  const ParmVarDecl *Parameter,
+                                  ASTContext &Context);
 
   const std::string RemovingMethods;
   const std::string IteratorMethods;

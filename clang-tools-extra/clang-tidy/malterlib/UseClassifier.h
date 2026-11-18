@@ -79,11 +79,29 @@ bool isWithin(const Stmt *Inner, const Stmt *Outer, ASTContext &Context);
 bool thisReleasedBefore(const Stmt *Change, const Decl *Owner,
                         ASTContext &Context);
 
+/// The object an expression designates, to tell two the same within one
+/// function: the one `this` points to (also `*this`, and a local reference or
+/// an unchanged local pointer to it), or a parameter or a local (an object, a
+/// reference, or a pointer the function doesn't point elsewhere); neither when
+/// it can't be told, which is the same as no other.
+struct CObjectRoot {
+  const ValueDecl *Variable = nullptr;
+  bool This = false;
+  bool known() const { return This || Variable; }
+  bool operator==(const CObjectRoot &Other) const {
+    return known() && This == Other.This && Variable == Other.Variable;
+  }
+};
+CObjectRoot objectRootOf(const Expr *Object, ASTContext &Context,
+                         int Depth = 0);
+/// The object `this` points to.
+inline constexpr CObjectRoot g_ThisObject{nullptr, true};
+
 /// Whether \p Value, a pointer or what a reference is bound to, can only be
-/// null or an entry of \p Of, a member of the own object (see the
+/// null or an entry of \p Of, a member of the object \p Owner (see the
 /// definition).
 bool isEntryOf(const Expr *Value, const FieldDecl *Of, ASTContext &Context,
-               int Depth = 0);
+               int Depth = 0, CObjectRoot Owner = g_ThisObject);
 
 /// The classifier of the uses of what is followed: what each kind of
 /// expression and statement a use is in does with it, in a view that isn't
@@ -123,6 +141,9 @@ public:
     /// While a proxy, view or handle that refers back into it is followed:
     /// a copy of it, or a const member function of it, can write through it.
     bool Proxy = false;
+    /// Of a member declared `DMibActorEntriesOf`, the object it is named on,
+    /// whose member what is put in it must be an entry of.
+    CObjectRoot Owner = g_ThisObject;
   };
 
   /// The change that the use \p E of what is followed makes, of what it

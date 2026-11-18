@@ -11950,8 +11950,15 @@ static EStatic staticIn(const Expr *E, const CStaticBindings *Bindings,
       return EStatic::None;
     // A reference refers to what it is bound to, or of one declared so, to
     // what is static.
+    // Not a reference parameter of a member function of an actor, which an
+    // actor call binds to the copy it makes.
     if (Variable->getType()->isReferenceType()) {
-      if (staticStorage(Variable))
+      const auto *Method =
+          isa<ParmVarDecl>(Variable)
+              ? dyn_cast<CXXMethodDecl>(Variable->getDeclContext())
+              : nullptr;
+      if (staticStorage(Variable) &&
+          !(Method && isActorClass(Method->getParent())))
         return EStatic::Static;
       if (const auto *Parameter = dyn_cast<ParmVarDecl>(Variable)) {
         if (!Bindings)
