@@ -208,6 +208,23 @@ through a copy of it kept before, nor
   ``OwnerTypes``, ``CRound149Owner=unique``: what it owns, also through its
   ``operator->``, is then removed by its ``f_Reset()``; one that isn't listed
   owns nothing that can be told.
+- What a collection member, a pointer member, or a pointer or reference
+  parameter of a member function declared ``DMibActorEntriesOf(Member)``
+  holds or points to is an entry of ``Member`` (see
+  :doc:`malterlib-coroutine-actor-reference <coroutine-actor-reference>`):
+  each argument it is given that is or points to its element type, each value
+  a pointer member is assigned, and each argument of a parameter declared so,
+  is shown to be null or an entry of ``Member`` of the same object, step by
+  step: a call on ``Member`` declared to give a pointer or a reference to its
+  element type, ``&mp_Pool.f_InsertLast()``, one on another member declared
+  of it that is declared to give one, ``mp_Free.f_Pop()``, what a pointer
+  member or a parameter declared so holds, of a local each value that can
+  reach it, of a capture what it is made with, ``[pEntry = _pEntry]``, else
+  it is reported. Its uses are followed as those of a member declared
+  ``DMibSetInConstructor`` are (below): given where it isn't followed, ``fg_TakeAll(mp_Free)``,
+  stepped, ``++m_pCurrent``, or replaced as a whole, what is put in it can't
+  be told, which is reported. Taking from it removes nothing from
+  ``Member``. A name that isn't a member of the class is reported.
 - A member declared ``DMibSetInConstructor`` is verified as ``const`` would
   be, no more: outside a constructor or the destructor of its class, while
   they make or end it, what the compiler would reject for a const member is

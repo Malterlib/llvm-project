@@ -1420,6 +1420,29 @@ bool givesItsArgument(const CallExpr *Call);
 bool hasConstTwin(const CXXMethodDecl *Method, const ASTContext &Context,
                   const Expr *Receiver = nullptr);
 
+/// The element types of a collection of type \p Collection: the types its
+/// template is given, and those it declares as `value_type`, `mapped_type`,
+/// `key_type` and `element_type`, each canonical and without qualifiers; of
+/// a map its keys, its values and the pairs of them.
+void elementTypesOf(QualType Collection, const ASTContext &Context,
+                    llvm::SmallVectorImpl<QualType> &Elements);
+
+/// Whether \p Type, without qualifiers, is an element type of a collection
+/// of type \p Collection (elementTypesOf).
+bool isElementTypeOf(QualType Type, QualType Collection,
+                     const ASTContext &Context);
+
+/// Whether \p Call, of a member function or an operator of \p Collection, a
+/// collection declared `DMibActorEntriesOf(Member)` with \p Member its
+/// member, gives an entry of \p Member: it is declared to give a pointer or
+/// a reference to an element type of \p Collection that is, or points to, an
+/// element type of \p Member, `CEntry *f_Pop()` of an intrusive list of
+/// `CEntry`, and it is given nothing that it could give back instead: no
+/// argument by reference, as a pointer, an iterator or a value that refers
+/// back, but a reference to const of a value that refers to nothing, a key.
+bool givesEntryOfMember(const CallExpr *Call, const FieldDecl *Collection,
+                        const FieldDecl *Member, const ASTContext &Context);
+
 /// Whether \p Type is an ownership transfer, `CCoroutineTransferOwnership`,
 /// its awaiter, `CCoroutineTransferOwnershipAwaiter`, which its `operator
 /// co_await` gives, or a class derived from either.

@@ -117,6 +117,18 @@ private:
   const LambdaExpr *capturingClosure(const DeclRefExpr *Ref,
                                      const VarDecl *Variable,
                                      ASTContext &Context, bool &ByCopy);
+  void checkEntriesOfValue(const Expr *Value, const Decl *Into,
+                           ASTContext &Context);
+  /// Reports where \p Use, which names \p Field, a member declared
+  /// `DMibActorEntriesOf(Member)`, is given what isn't shown to be an entry of
+  /// that member, or null (isEntryOf), or is changed or given where what is
+  /// put in it can't be told: its uses followed as fixedChange follows them.
+  void checkEntriesOfFieldUse(const Expr *Use, const FieldDecl *Field,
+                              ASTContext &Context);
+  /// What a call of \p Method, which isn't const, on a member declared
+  /// `DMibActorEntriesOf`, puts in it that isn't shown to be an entry.
+  const Stmt *entriesGiven(const CallExpr *Call, const CXXMethodDecl *Method,
+                           CFixedUse &Use, int Depth);
 
   const std::string RemovingMethods;
   const std::string IteratorMethods;

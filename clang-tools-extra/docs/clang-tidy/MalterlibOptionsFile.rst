@@ -218,6 +218,18 @@ then rely on it.
   and the defaulted operations that replace or move out what holds it. Not
   followed, as for a const member: a cast that takes const away, ending it or
   making it again in place, and writing its bytes.
+- ``DMibActorEntriesOf(Member)`` (``malterlib-actor-entries-of``), on a
+  collection member, a pointer member, or a pointer or reference parameter of
+  a member function: it holds, or points to, entries of ``Member``, a member
+  of the same object declared with ``DMibActorEntries``, like an intrusive
+  free list of the entries a pool owns,
+  ``DMibActorEntriesOf(mp_ConnectionPool)``.
+  ``malterlib-coroutine-actor-reference`` keeps what is taken from it, or
+  read from it, by ``Member``'s rules. It is verified:
+  ``malterlib-actor-phase`` reports what is put in it, assigned to it, or
+  given to it as an argument that isn't shown to be an entry of ``Member`` or
+  null, and where it is changed or given away so that what is put in it can't
+  be told, and a name that isn't a member of the class.
 - ``DMibKeepsThis`` (``malterlib-keeps-this``), on an owner parameter of a
   member function, or a parameter that holds owners by value: it owns the
   object the function runs on. Without it, an owner parameter, also as what

@@ -11193,6 +11193,73 @@ bool hasConstTwin(const CXXMethodDecl *Method, const ASTContext &Context,
   return false;
 }
 
+void elementTypesOf(QualType Collection, const ASTContext &Context,
+                    llvm::SmallVectorImpl<QualType> &Elements) {
+  Collection = Collection.getNonReferenceType();
+  const auto *Record = Collection->getAsCXXRecordDecl();
+  if (!Record || !Record->hasDefinition())
+    return;
+  Record = Record->getDefinition();
+  if (const auto *Specialization =
+          dyn_cast<ClassTemplateSpecializationDecl>(Record))
+    for (const TemplateArgument &Argument :
+         Specialization->getTemplateArgs().asArray())
+      if (Argument.getKind() == TemplateArgument::Type)
+        Elements.push_back(
+            Argument.getAsType().getCanonicalType().getUnqualifiedType());
+  for (const StringRef Name :
+       {"value_type", "mapped_type", "key_type", "element_type"})
+    for (const NamedDecl *Found :
+         Record->lookup(&const_cast<ASTContext &>(Context).Idents.get(Name)))
+      if (const auto *Alias = dyn_cast<TypedefNameDecl>(Found))
+        Elements.push_back(Alias->getUnderlyingType()
+                               .getCanonicalType()
+                               .getUnqualifiedType());
+}
+
+bool isElementTypeOf(QualType Type, QualType Collection,
+                     const ASTContext &Context) {
+  llvm::SmallVector<QualType, 8> Elements;
+  elementTypesOf(Collection, Context, Elements);
+  const QualType Wanted = Type.getCanonicalType().getUnqualifiedType();
+  return llvm::is_contained(Elements, Wanted);
+}
+
+bool givesEntryOfMember(const CallExpr *Call, const FieldDecl *Collection,
+                        const FieldDecl *Member, const ASTContext &Context) {
+  const auto *Method =
+      Call ? dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee()) : nullptr;
+  if (!Method || Method->isStatic() || !Collection || !Member)
+    return false;
+  const QualType Result = Method->getReturnType();
+  if (!Result->isPointerType() && !Result->isReferenceType())
+    return false;
+  const QualType Element = Result->isPointerType()
+                               ? Result->getPointeeType()
+                               : Result.getNonReferenceType();
+  if (!isElementTypeOf(Element, Collection->getType(), Context))
+    return false;
+  // Of the member's entries: itself one, or a pointer to one.
+  const QualType Entry = Element->isPointerType() ? Element->getPointeeType()
+                                                  : Element;
+  if (!isElementTypeOf(Entry, Member->getType(), Context))
+    return false;
+  const unsigned Offset = isa<CXXOperatorCallExpr>(Call) ? 1 : 0;
+  for (unsigned iArgument = Offset; iArgument < Call->getNumArgs();
+       ++iArgument) {
+    const unsigned iParameter = iArgument - Offset;
+    const QualType Type = iParameter < Method->getNumParams()
+                              ? Method->getParamDecl(iParameter)->getType()
+                              : Call->getArg(iArgument)->getType();
+    const QualType Referred = Type.getNonReferenceType();
+    if (Type->isPointerType() || isIteratorType(Referred) ||
+        canReferBack(Referred, Context) ||
+        (Type->isReferenceType() && !Referred.isConstQualified()))
+      return false;
+  }
+  return true;
+}
+
 bool givesItsArgument(const CallExpr *Call) {
   if (!Call || Call->getNumArgs() != 1 || isMemberCall(Call) ||
       isa<CXXOperatorCallExpr>(Call))

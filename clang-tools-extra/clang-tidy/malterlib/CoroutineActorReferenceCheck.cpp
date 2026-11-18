@@ -493,23 +493,37 @@ earlyCallOperands(const Stmt *S, const ASTContext &Context) {
 /// through up to 64 of them and addresses and dereferences, and both values of
 /// up to 4 nested conditionals, \p Branches, which each look at two.
 static const FieldDecl *annotatedCollection(const Expr *Object,
-                                            const Expr *&Owner, int Depth = 0,
-                                            int Branches = 0) {
+                                            const Expr *&Owner,
+                                            const CallExpr *Lookup = nullptr,
+                                            int Depth = 0, int Branches = 0) {
   if (stackNearlyExhausted())
-    return withStack([&] { return annotatedCollection(Object, Owner, Depth, Branches); });
+    return withStack([&] {
+      return annotatedCollection(Object, Owner, Lookup, Depth, Branches);
+    });
   if (!Object || Depth > 64 || Branches > 4)
     return nullptr;
   const Expr *E = skipWrappers(Object)->IgnoreParenImpCasts();
   if (const auto *Member = dyn_cast<MemberExpr>(E)) {
     const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
     Owner = Member->getBase()->IgnoreParenImpCasts();
-    return Field && annotatedPhases(Field, AnnotationActorEntries) ? Field
-                                                                   : nullptr;
+    if (Field && annotatedPhases(Field, AnnotationActorEntries))
+      return Field;
+    // A collection of entries that another member of the same object owns,
+    // `DMibActorEntriesOf(mp_Pool)`, like an intrusive free list: what \p
+    // Lookup, a call on it, is declared to give of its entries is an entry of
+    // that member (givesEntryOfMember), kept by what keeps those; removing
+    // from it, without \p Lookup, removes nothing from that member.
+    if (const FieldDecl *Of = Field ? entriesOf(Field) : nullptr;
+        Of && annotatedPhases(Of, AnnotationActorEntries) && Lookup &&
+        givesEntryOfMember(Lookup, Field, Of, Field->getASTContext()))
+      return Of;
+    return nullptr;
   }
   if (const auto *Unary = dyn_cast<UnaryOperator>(E);
       Unary && (Unary->getOpcode() == UO_Deref ||
                 Unary->getOpcode() == UO_AddrOf))
-    return annotatedCollection(Unary->getSubExpr(), Owner, Depth + 1, Branches);
+    return annotatedCollection(Unary->getSubExpr(), Owner, Lookup,
+                               Depth + 1, Branches);
   // A conditional, `(bChoose ? mp_Items : mp_Other)`, when both values are
   // collections that lose entries in the same phases of the same object, what
   // a comma gives, `(void(0), mp_Items)`, and a cast to a reference to it.
@@ -517,13 +531,15 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
     // Of one whose condition is constant, the one it chooses (keptArms).
     if (const llvm::SmallVector<const Expr *, 2> Arms = keptArms(Conditional);
         Arms.size() == 1)
-      return annotatedCollection(Arms.front(), Owner, Depth + 1, Branches);
+      return annotatedCollection(Arms.front(), Owner, Lookup,
+                                 Depth + 1, Branches);
     const Expr *TrueOwner = nullptr;
     const Expr *FalseOwner = nullptr;
     const FieldDecl *TrueField = annotatedCollection(
-        Conditional->getTrueExpr(), TrueOwner, Depth + 1, Branches + 1);
+        Conditional->getTrueExpr(), TrueOwner, Lookup, Depth + 1, Branches + 1);
     const FieldDecl *FalseField = annotatedCollection(
-        Conditional->getFalseExpr(), FalseOwner, Depth + 1, Branches + 1);
+        Conditional->getFalseExpr(), FalseOwner, Lookup, Depth + 1,
+        Branches + 1);
     if (!TrueField || !FalseField ||
         annotatedPhases(TrueField, AnnotationActorEntries) !=
             annotatedPhases(FalseField, AnnotationActorEntries))
@@ -544,10 +560,12 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
   }
   if (const auto *Comma = dyn_cast<BinaryOperator>(E);
       Comma && Comma->getOpcode() == BO_Comma)
-    return annotatedCollection(Comma->getRHS(), Owner, Depth + 1, Branches);
+    return annotatedCollection(Comma->getRHS(), Owner, Lookup,
+                               Depth + 1, Branches);
   if (const auto *Cast = dyn_cast<ExplicitCastExpr>(E);
       Cast && Cast->isGLValue())
-    return annotatedCollection(Cast->getSubExpr(), Owner, Depth + 1, Branches);
+    return annotatedCollection(Cast->getSubExpr(), Owner, Lookup,
+                               Depth + 1, Branches);
   if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
     const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
     if (!Variable || !Variable->hasLocalStorage() || isa<ParmVarDecl>(Variable))
@@ -556,13 +574,13 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
         (Variable->getType()->isReferenceType() ||
          (Variable->getType()->isPointerType() &&
           !isChangedVariable(Variable))))
-      return annotatedCollection(Variable->getInit(), Owner, Depth + 1,
+      return annotatedCollection(Variable->getInit(), Owner, Lookup, Depth + 1,
                                  Branches);
     // A pointer changed, what it was last assigned on every path, like
     // `pItems = pSaved`.
     if (Variable->getType()->isPointerType())
       if (const Expr *Value = assignedValueAt(Variable, Ref))
-        return annotatedCollection(Value, Owner, Depth + 1, Branches);
+        return annotatedCollection(Value, Owner, Lookup, Depth + 1, Branches);
   }
   return nullptr;
 }
@@ -570,6 +588,18 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
 /// The annotated collection that the lookup \p Init finds an entry of, and
 /// the key it finds it by. A member of the entry, like `&pEntry->m_Value`,
 /// lives as long as the entry.
+/// Whether a pointer or a reference of type \p Type, declared
+/// `DMibActorEntriesOf(Of)`, is to an element type of \p Of, as its entries
+/// are.
+static bool pointsToEntryOf(QualType Type, const FieldDecl *Of) {
+  if (!Type->isPointerType() && !Type->isReferenceType())
+    return false;
+  const QualType Pointee = Type->isPointerType()
+                               ? Type->getPointeeType()
+                               : Type.getNonReferenceType();
+  return isElementTypeOf(Pointee, Of->getType(), Of->getASTContext());
+}
+
 static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
                                          const Expr *&Owner, int Depth = 0) {
   if (stackNearlyExhausted())
@@ -608,6 +638,16 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
           Read = Cast->getSubExpr()->IgnoreParenImpCasts();
         }
         const auto *Member = dyn_cast<MemberExpr>(Read);
+        // A pointer member declared to point to an entry of a member of the
+        // same object, `DMibActorEntriesOf(mp_Pool) CEntry *m_pCurrent`.
+        if (const FieldDecl *Of =
+                Member ? entriesOf(Member->getMemberDecl()) : nullptr;
+            Of && annotatedPhases(Of, AnnotationActorEntries) &&
+            pointsToEntryOf(Member->getMemberDecl()->getType(), Of)) {
+          Key = nullptr;
+          Owner = Member->getBase()->IgnoreParenImpCasts();
+          return Of;
+        }
         if (Member && isa<FieldDecl>(Member->getMemberDecl()) &&
             Member->getType()->isPointerType())
           return nullptr;
@@ -769,7 +809,7 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
       if (!Call->isGLValue() && !canHoldLookup(Call->getType()))
         return nullptr;
       Key = Call->getNumArgs() >= 2 ? Call->getArg(1) : nullptr;
-      return annotatedCollection(Call->getArg(0), Owner);
+      return annotatedCollection(Call->getArg(0), Owner, Call);
     }
     if ((Call->getOperator() == OO_Star || Call->getOperator() == OO_Arrow) &&
         Call->getNumArgs() == 1)
@@ -791,7 +831,7 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
     if (isReferenceHandle(Object->IgnoreParenImpCasts()->getType()))
       return lookupCollection(Object, Key, Owner, Depth + 1);
     Key = Call->getNumArgs() >= 1 ? Call->getArg(0) : nullptr;
-    if (const FieldDecl *Collection = annotatedCollection(Object, Owner))
+    if (const FieldDecl *Collection = annotatedCollection(Object, Owner, Call))
       return Collection;
     // What a getter of an entry gives of it, `mp_Items[1].f_GetName()` of
     // `return m_Name;`, which is in the entry, like `mp_Items[1].m_Name`.
@@ -808,6 +848,16 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
     return nullptr;
   }
   if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
+    // A parameter of a member function declared to point to an entry of a
+    // member of its object, `DMibActorEntriesOf(mp_Pool) CEntry *_pEntry`.
+    if (const FieldDecl *Of = entriesOf(Ref->getDecl());
+        Of && isa<ParmVarDecl>(Ref->getDecl()) &&
+        annotatedPhases(Of, AnnotationActorEntries) &&
+        pointsToEntryOf(Ref->getDecl()->getType(), Of)) {
+      Key = nullptr;
+      Owner = nullptr;
+      return Of;
+    }
     const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
     if (Variable && Variable->getInit() && !isa<ParmVarDecl>(Variable) &&
         (Variable->hasLocalStorage() || Variable->isInitCapture()) &&
@@ -2558,13 +2608,14 @@ static bool changedOnlyByAssignments(const VarDecl *Variable) {
   return nUses == nReadOrAssigned;
 }
 
-std::optional<unsigned> CoroutineActorReferenceCheck::requiredPhases(
-    const VarDecl *Variable, bool RangeIterator, const FunctionDecl *Coroutine, ASTContext &Context,
-    const FieldDecl **FieldOut) const {
+bool CoroutineActorReferenceCheck::keepsLookups(const VarDecl *Variable,
+                                                bool RangeIterator) const {
   // A reference can't be bound to something else, also when its address is
   // taken, but an iterator it refers to can be moved on, like `++iEntry`. A
-  // pointer assigned in the function, `pEntry = nullptr`, needs the guards
-  // while it holds what it was made from, which the flow tells.
+  // pointer assigned in the function, `pEntry = nullptr`, needs what each
+  // value it is assigned needs, which the flow tells; one changed otherwise,
+  // through its address, a reference to it, in a lambda or by a step, holds
+  // what can't be told.
   const CXXRecordDecl *Referred =
       Variable->getType().getNonReferenceType()->getAsCXXRecordDecl();
   const bool MovableIterator =
@@ -2575,15 +2626,28 @@ std::optional<unsigned> CoroutineActorReferenceCheck::requiredPhases(
                (Method->getIdentifier() && (identifierTextOf(Method) == "f_Next" ||
                                             identifierTextOf(Method) == "f_Prev"));
       });
-  if (!Variable->getInit() ||
-      (!RangeIterator &&
-       (!Variable->getType()->isReferenceType() || MovableIterator) &&
-       isChangedVariable(Variable) &&
-       (MovableIterator || !changedOnlyByAssignments(Variable))))
+  return RangeIterator ||
+         (Variable->getType()->isReferenceType() && !MovableIterator) ||
+         !isChangedVariable(Variable) ||
+         (!MovableIterator && changedOnlyByAssignments(Variable));
+}
+
+std::optional<unsigned> CoroutineActorReferenceCheck::requiredPhases(
+    const VarDecl *Variable, bool RangeIterator, const FunctionDecl *Coroutine,
+    ASTContext &Context, const FieldDecl **FieldOut) const {
+  if (!Variable->getInit() || !keepsLookups(Variable, RangeIterator))
     return std::nullopt;
+  return requiredPhasesOf(Variable, Variable->getInit(), RangeIterator,
+                          Coroutine, Context, FieldOut);
+}
+
+std::optional<unsigned> CoroutineActorReferenceCheck::requiredPhasesOf(
+    const VarDecl *Variable, const Expr *Value, bool RangeIterator,
+    const FunctionDecl *Coroutine, ASTContext &Context,
+    const FieldDecl **FieldOut) const {
   const Expr *Key = nullptr;
   const Expr *Owner = nullptr;
-  const FieldDecl *Field = lookupCollection(Variable->getInit(), Key, Owner);
+  const FieldDecl *Field = lookupCollection(Value, Key, Owner);
   if (!Field)
     return std::nullopt;
   // Only the own actor's phases are guarded, and only its destruction ends
@@ -10884,7 +10948,6 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
   // collection, or the entry this call added by its fresh key, is protected.
   llvm::SmallVector<std::optional<unsigned>, 8> Required;
   llvm::SmallVector<const FieldDecl *, 8> RequiredFields;
-  llvm::BitVector Protected(Variables.size());
   for (unsigned iVariable = 0; iVariable < Variables.size(); ++iVariable) {
     const FieldDecl *Field = nullptr;
     Required.push_back(
@@ -10892,8 +10955,6 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
                        Collector.RangeIterators.contains(Variables[iVariable]),
                        Function, Context, &Field));
     RequiredFields.push_back(Field);
-    if (Required.back() && *Required.back() == 0)
-      Protected.set(iVariable);
   }
 
   // The `fg_OnResume` registrations, and the tracked variables each
@@ -11010,9 +11071,10 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
     llvm::BitVector Stale;
     llvm::BitVector MaybeDead;
     llvm::BitVector Into;
-    /// The variables that may have been assigned since they were made, and
-    /// may not hold what the guards their lookup needs protect.
-    llvm::BitVector Reassigned;
+    /// The variables that may hold a lookup that no guard protects: one that
+    /// isn't kept (requiredPhases), or what can't be told, like what a
+    /// lambda assigned.
+    llvm::BitVector Unkept;
     /// The registrations whose phases may have started since their callback
     /// last ran, when they were registered or on the last resume.
     llvm::BitVector Unchecked;
@@ -11023,19 +11085,31 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
     /// The scope exits and guards of `fg_AsyncDestroy` whose cleanup may
     /// still run, not cancelled or run early on every path.
     llvm::SmallPtrSet<const VarDecl *, 2> ArmedCleanups;
+    /// Of each variable, the phases the kept lookups it may hold need guards
+    /// of, of each value that can reach here.
+    llvm::SmallVector<unsigned, 8> Needs;
 
     bool operator!=(const CState &Other) const {
       return Stale != Other.Stale || MaybeDead != Other.MaybeDead ||
-             Into != Other.Into || Reassigned != Other.Reassigned ||
+             Into != Other.Into || Unkept != Other.Unkept ||
              Unchecked != Other.Unchecked ||
              FlagValidated != Other.FlagValidated ||
-             ArmedCleanups != Other.ArmedCleanups;
+             ArmedCleanups != Other.ArmedCleanups || Needs != Other.Needs;
     }
     void merge(const CState &Other) {
       Stale |= Other.Stale;
       MaybeDead |= Other.MaybeDead;
+      // What a variable that holds nothing of the data, like null, holds
+      // needs nothing.
+      llvm::BitVector OtherUnkept = Other.Unkept;
+      OtherUnkept &= Other.Into;
+      Unkept &= Into;
+      Unkept |= OtherUnkept;
+      for (unsigned iVariable = 0; iVariable < Needs.size(); ++iVariable)
+        Needs[iVariable] =
+            (Into.test(iVariable) ? Needs[iVariable] : 0) |
+            (Other.Into.test(iVariable) ? Other.Needs[iVariable] : 0);
       Into |= Other.Into;
-      Reassigned |= Other.Reassigned;
       Unchecked |= Other.Unchecked;
       FlagValidated |= Other.FlagValidated;
       ArmedCleanups.insert(Other.ArmedCleanups.begin(),
@@ -11044,22 +11118,74 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
   };
   const unsigned nVariables = Variables.size();
   const unsigned nHolders = HolderVariables.size();
-  auto EmptyState = [&] {
-    return CState{llvm::BitVector(nVariables),
-                  llvm::BitVector(nHolders),
-                  llvm::BitVector(nVariables),
-                  llvm::BitVector(nVariables),
-                  llvm::BitVector(nHolders),
-                  llvm::BitVector(nVariables),
-                  {}};
+  // What each variable needs where it is made, as what it is made with does
+  // (Required).
+  auto MadeNeeds = [&](CState &State, unsigned iVariable) {
+    State.Unkept[iVariable] = !Required[iVariable];
+    State.Needs[iVariable] = Required[iVariable].value_or(0);
   };
-  // The guards the lookup of a variable needs, while it holds what it was
-  // made from.
+  auto EmptyState = [&] {
+    CState State{llvm::BitVector(nVariables),
+                 llvm::BitVector(nHolders),
+                 llvm::BitVector(nVariables),
+                 llvm::BitVector(nVariables),
+                 llvm::BitVector(nHolders),
+                 llvm::BitVector(nVariables),
+                 {},
+                 llvm::SmallVector<unsigned, 8>(nVariables, 0)};
+    for (unsigned iVariable = 0; iVariable < nVariables; ++iVariable)
+      MadeNeeds(State, iVariable);
+    return State;
+  };
+  // The guards the lookups a variable may hold need: of each value that can
+  // reach here, none when one isn't kept.
   auto RequiredAt = [&](const CState &State,
                         unsigned iVariable) -> std::optional<unsigned> {
-    if (State.Reassigned.test(iVariable))
+    if (State.Unkept.test(iVariable))
       return std::nullopt;
-    return Required[iVariable];
+    return State.Needs[iVariable];
+  };
+  // Whether what a variable may hold needs no guard: each value that can
+  // reach here is kept by what it is in alone.
+  auto KeptAt = [&](const CState &State, unsigned iVariable) {
+    return !State.Unkept.test(iVariable) && State.Needs[iVariable] == 0;
+  };
+  // What \p Value, assigned to the variable \p iVariable, needs, after
+  // CopyFrom told whether it is into the data: of a lookup, what its
+  // collection needs (requiredPhasesOf), of a variable tracked, what that
+  // may hold needs, of what isn't into the data nothing; with \p Maybe,
+  // also what it held before.
+  auto AssignNeeds = [&](CState &State, unsigned iVariable, const Expr *Value,
+                         bool Maybe) {
+    bool NewUnkept = false;
+    unsigned NewNeeds = 0;
+    if (State.Into.test(iVariable)) {
+      const VarDecl *Variable = Variables[iVariable];
+      const Expr *Bare = skipWrappers(Value)->IgnoreParenImpCasts();
+      const auto *Ref = dyn_cast<DeclRefExpr>(Bare);
+      if (auto Source =
+              Ref ? Tracked.find(resolveReferenceCapture(Ref->getDecl()))
+                  : Tracked.end();
+          Source != Tracked.end()) {
+        NewUnkept = State.Unkept.test(Source->second);
+        NewNeeds = State.Needs[Source->second];
+      } else if (const bool RangeIterator =
+                     Collector.RangeIterators.contains(Variable);
+                 keepsLookups(Variable, RangeIterator)) {
+        const std::optional<unsigned> Needed = requiredPhasesOf(
+            Variable, Value, RangeIterator, Function, Context, nullptr);
+        NewUnkept = !Needed;
+        NewNeeds = Needed.value_or(0);
+      } else
+        NewUnkept = true;
+    }
+    if (Maybe) {
+      State.Unkept[iVariable] = State.Unkept.test(iVariable) || NewUnkept;
+      State.Needs[iVariable] |= NewNeeds;
+    } else {
+      State.Unkept[iVariable] = NewUnkept;
+      State.Needs[iVariable] = NewNeeds;
+    }
   };
   // The phases in \p Started may begin here: what loses entries in them is
   // stale, and the registrations that check them haven't since.
@@ -12014,7 +12140,7 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
                         argumentOf(Call, Parameter))
                   Value = Argument;
           CopyFrom(It->second, Value, State);
-          State.Reassigned.set(It->second);
+          State.Unkept.set(It->second);
           if (Targets.size() != 1 || !Always.contains(Assign)) {
             if (Stale)
               State.Stale.set(It->second);
@@ -12046,9 +12172,9 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
       LaterState = State;
       llvm::BitVector Suspended = Unguarded(*LaterState);
       Suspended &= LaterState->Into;
-      llvm::BitVector Kept = Protected;
-      Kept.reset(LaterState->Reassigned);
-      Suspended.reset(Kept);
+      for (unsigned iVariable = 0; iVariable < nVariables; ++iVariable)
+        if (KeptAt(*LaterState, iVariable))
+          Suspended.reset(iVariable);
       LaterState->Stale |= Suspended;
     }
     for (const CRun &Run : RunLambdas(Invoked, !MayNotRun))
@@ -12464,7 +12590,7 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
             const VarDecl *Variable = Declared;
             // The iterator of a loop over the data, also from a free
             // `begin(Container)`, is into the data.
-            State.Reassigned.reset(It->second);
+            MadeNeeds(State, It->second);
             if (Collector.RangeIterators.contains(Variable)) {
               State.Into.set(It->second);
               State.Stale.reset(It->second);
@@ -12524,10 +12650,15 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
               bAlways |= Assignment.bUnconditional;
             }
             for (const auto &[Assigned, Result] : MayLookUp) {
-              if (auto Index = Tracked.find(Assigned); Index != Tracked.end())
+              if (auto Index = Tracked.find(Assigned); Index != Tracked.end()) {
                 State.Into[Index->second] =
                     Result.first ||
                     (!Result.second && State.Into.test(Index->second));
+                // What a callback assigned isn't kept by any guard that can
+                // be told.
+                if (Result.first)
+                  State.Unkept.set(Index->second);
+              }
             }
           }
         }
@@ -12557,7 +12688,7 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
               const bool Into = State.Into.test(Target->second);
               const bool Stale = State.Stale.test(Target->second);
               CopyFrom(Target->second, Assignment.Value, State);
-              State.Reassigned.set(Target->second);
+              State.Unkept.set(Target->second);
               // One that may not be assigned keeps what it held too.
               if (Assignment.Maybe) {
                 if (Into)
@@ -12607,7 +12738,9 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
             const bool Into = State.Into.test(It->second);
             const bool Stale = State.Stale.test(It->second);
             CopyFrom(It->second, Assigned->second, State);
-            State.Reassigned.set(It->second);
+            // What it held before counts only when it was into the data.
+            AssignNeeds(State, It->second, Assigned->second,
+                        Collector.MaybeAssignedRefs.contains(Ref) && Into);
             if (Collector.MaybeAssignedRefs.contains(Ref)) {
               if (Into)
                 State.Into.set(It->second);
@@ -12738,8 +12871,7 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
         auto StaleBefore = [&](unsigned iVariable) {
           return State.Stale.test(iVariable) ||
                  (State.Into.test(iVariable) &&
-                  !(Protected.test(iVariable) &&
-                    !State.Reassigned.test(iVariable)) &&
+                  !KeptAt(State, iVariable) &&
                   Unguarded(State, /*Revalidations=*/false, nullptr,
                             /*Compared=*/true)
                       .test(iVariable));
@@ -12775,8 +12907,8 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
           State.Into[*First] = State.Into.test(*Second);
           State.Stale[*Second] = FirstStale;
           State.Into[*Second] = FirstInto;
-          State.Reassigned.set(*First);
-          State.Reassigned.set(*Second);
+          State.Unkept.set(*First);
+          State.Unkept.set(*Second);
         }
       }
       // A lambda copies the pointers it captures when it is made.
@@ -12792,7 +12924,8 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
           }
           const unsigned Source = Tracked.lookup(Key.second);
           State.Stale[Index] = State.Stale.test(Source);
-          State.Reassigned[Index] = State.Reassigned.test(Source);
+          State.Unkept[Index] = State.Unkept.test(Source);
+          State.Needs[Index] = State.Needs[Source];
           State.Into[Index] = State.Into.test(Source);
         }
       }
@@ -13051,16 +13184,15 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
                Collector.CallbackEarlyUses.lookup(HolderDecls[iHolder]))
             if (auto It = Tracked.find(Validated);
                 It != Tracked.end() && State.Into.test(It->second) &&
-                !(Protected.test(It->second) &&
-                  !State.Reassigned.test(It->second)) &&
+                !KeptAt(State, It->second) &&
                 Unphased.test(It->second))
               OnUse(Use, Variables[It->second]);
         }
         llvm::BitVector Suspended = Unguarded(State);
         Suspended &= State.Into;
-        llvm::BitVector Kept = Protected;
-        Kept.reset(State.Reassigned);
-        Suspended.reset(Kept);
+        for (unsigned iVariable = 0; iVariable < nVariables; ++iVariable)
+          if (KeptAt(State, iVariable))
+            Suspended.reset(iVariable);
         State.Stale |= Suspended;
         // Each registration alive checks its phases on resume.
         State.Unchecked.reset();
@@ -13230,17 +13362,41 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
       if (aliveWhereUsed(Landed, Context))
         continue;
     }
-    const unsigned Index = Tracked.lookup(Variable);
-    if (Required[Index]) {
+    // Only a guard is missing when each lookup it is made with or assigned
+    // is kept by guards, of one collection: those phases are named.
+    unsigned Needed = 0;
+    const FieldDecl *NeededField = nullptr;
+    bool AllKept = false;
+    if (const bool RangeIterator = Collector.RangeIterators.contains(Variable);
+        keepsLookups(Variable, RangeIterator)) {
+      llvm::SmallVector<const Expr *, 4> Values;
+      if (Variable->getInit())
+        Values.push_back(Variable->getInit());
+      llvm::append_range(Values, Collector.assignmentsOf(Function, Variable));
+      for (const Expr *Value : Values) {
+        if (!Collector.isLookupIntoActor(Value))
+          continue;
+        const FieldDecl *Field = nullptr;
+        const std::optional<unsigned> Phases = requiredPhasesOf(
+            Variable, Value, RangeIterator, Function, Context, &Field);
+        if (!Phases || (NeededField && Field != NeededField)) {
+          AllKept = false;
+          break;
+        }
+        AllKept = true;
+        Needed |= *Phases;
+        NeededField = Field;
+      }
+    }
+    if (AllKept && Needed && NeededField) {
       diag(Loc, "%0 refers into the data of the actor and is used after a "
                 "suspension; %1 loses entries only in %2, so a guard of "
                 "%select{that phase|those phases}3 that is alive at the use, "
                 "like %select{f_CheckDestroyedOnResume|"
                 "fp_CheckStoppedOrDestroyedOnResume}4, makes it safe")
-          << nameOf(Variable) << RequiredFields[Index]
-          << phaseNames(*Required[Index])
-          << (llvm::popcount(*Required[Index]) > 1)
-          << ((*Required[Index] & ActorPhase_StopApp) != 0);
+          << nameOf(Variable) << NeededField << phaseNames(Needed)
+          << (llvm::popcount(Needed) > 1)
+          << ((Needed & ActorPhase_StopApp) != 0);
       continue;
     }
     diag(Loc, "%0 refers into the data of the actor and is used after a "

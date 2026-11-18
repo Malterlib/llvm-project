@@ -895,10 +895,27 @@ A lookup into a collection declared with ``DMibActorEntries`` (see
 :doc:`malterlib-actor-phase <actor-phase>`), also into either of a conditional,
 ``(bChoose ? mp_First : mp_Second)[Key]``, when both lose entries in the same
 phases of the same object, is kept across a suspension when
-nothing else can remove its entry while the coroutine is suspended, while the
-pointer holds the lookup, not where it may have been assigned something else
-(assigning it after the use, ``pEntry = nullptr``, leaves the use kept, but
-not changing it otherwise, through its address or in a lambda):
+nothing else can remove its entry while the coroutine is suspended. Of a
+pointer, each value that can reach the use is judged: it is kept when each is
+null, or a lookup kept by these rules, also one assigned in a branch or a
+loop, ``pEntry = &mp_Pool.f_InsertLast()`` after ``CEntry *pEntry =
+nullptr``, with the guards all of them need; one that isn't kept, or
+what can't be told, like a value it is given through its address or in a
+lambda, reports (assigning it after the use, ``pEntry = nullptr``, leaves the
+use kept).
+
+A collection, a pointer member, or a pointer or reference parameter of a
+member function declared ``DMibActorEntriesOf(Member)`` holds or points to
+entries of ``Member``, a member of the same object declared with
+``DMibActorEntries``, like an intrusive free list of the entries a pool owns:
+what a member function of the collection is declared to give, a pointer or a
+reference to its element type that is, or points to, ``Member``'s element
+type, ``CEntry *f_Pop()``, given nothing it could give back instead, and what
+the pointer member or the parameter holds, are entries of ``Member``, kept by
+``Member``'s rules (its phases and their guards, node-stability). Taking from
+the collection isn't removing from ``Member``, and the collection needs no
+node-stability of its own. :doc:`malterlib-actor-phase <actor-phase>`
+verifies that only entries of ``Member`` are put in it.
 
 - the collection is node-stable, one of ``NodeStableContainers``, so that
   other calls that add entries leave this one where it is;

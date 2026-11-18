@@ -68,6 +68,18 @@ public:
                                          const FunctionDecl *Coroutine,
                                          ASTContext &Context,
                                          const FieldDecl **Field) const;
+  /// The phases that must be guarded for \p Value, assigned to \p Variable,
+  /// as requiredPhases tells of its initializer.
+  std::optional<unsigned> requiredPhasesOf(const VarDecl *Variable,
+                                           const Expr *Value,
+                                           bool RangeIterator,
+                                           const FunctionDecl *Coroutine,
+                                           ASTContext &Context,
+                                           const FieldDecl **Field) const;
+  /// Whether \p Variable holds a lookup only as what it is made with or
+  /// assigned, so that what each of those needs is what it needs: not one
+  /// changed through its address, a reference, in a lambda or by a step.
+  bool keepsLookups(const VarDecl *Variable, bool RangeIterator) const;
   InstantiationIndex &Instantiations = sharedInstantiationIndex();
   const std::string FreshKeyFunctions;
   const std::string NodeStableContainers;

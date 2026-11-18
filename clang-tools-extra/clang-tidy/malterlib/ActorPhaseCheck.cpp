@@ -140,6 +140,30 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
                                        unless(isInUnevaluatedContext()))
                          .bind("assignment"),
                      this);
+  // A declaration of what holds or points to entries of another member,
+  // `DMibActorEntriesOf(Member)`, which names a member of its class, and what
+  // is given to it: an argument of a parameter declared so, also of a
+  // constructor, and the initializer of a member declared so.
+  Finder->addMatcher(fieldDecl(hasAttr(attr::Annotate)).bind("annotatedField"),
+                     this);
+  Finder->addMatcher(
+      parmVarDecl(hasAttr(attr::Annotate)).bind("annotatedParameter"), this);
+  Finder->addMatcher(
+      callExpr(callee(functionDecl(
+                   hasAnyParameter(parmVarDecl(hasAttr(attr::Annotate))))),
+               unless(isInUnevaluatedContext()))
+          .bind("annotatedCall"),
+      this);
+  Finder->addMatcher(
+      cxxConstructExpr(hasDeclaration(cxxConstructorDecl(hasAnyParameter(
+                           parmVarDecl(hasAttr(attr::Annotate))))),
+                       unless(isInUnevaluatedContext()))
+          .bind("annotatedCall"),
+      this);
+  Finder->addMatcher(
+      cxxCtorInitializer(forField(hasAttr(attr::Annotate)))
+          .bind("annotatedInitializer"),
+      this);
   // Moving a whole object out, like `CState Old = fg_Move(mp_State)`, which
   // takes the entries of the collections it holds.
   Finder->addMatcher(cxxConstructExpr(hasDeclaration(cxxConstructorDecl(
@@ -702,6 +726,73 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       checkPhaseUse(Ref, Function, *Phases & ~ActorPhase_Owner, Context);
     return;
   }
+  // A member or parameter declared `DMibActorEntriesOf` names a member of its
+  // class, and a member's in-class initializer gives it an entry of that.
+  for (const char *Bound : {"annotatedField", "annotatedParameter"})
+    if (const auto *Declared = Result.Nodes.getNodeAs<DeclaratorDecl>(Bound)) {
+      const std::optional<StringRef> Name = entriesOfName(Declared);
+      if (!Name)
+        return;
+      if (!entriesOf(Declared)) {
+        const DeclContext *Class = Declared->getDeclContext();
+        if (const auto *Method = dyn_cast<CXXMethodDecl>(Class))
+          Class = Method->getParent();
+        if (const auto *Record = dyn_cast<CXXRecordDecl>(Class))
+          diag(Declared->getLocation(),
+               "%0 is declared to hold entries of '%1' (DMibActorEntriesOf), "
+               "but %2 has no member named so")
+              << Declared << *Name << Record;
+        else
+          diag(Declared->getLocation(),
+               "%0 is declared to hold entries of '%1' (DMibActorEntriesOf), "
+               "but only a member, or a parameter of a member function, can "
+               "be")
+              << Declared << *Name;
+        return;
+      }
+      if (const auto *Field = dyn_cast<FieldDecl>(Declared);
+          Field && Field->getInClassInitializer() &&
+          (Field->getType()->isPointerType() ||
+           Field->getType()->isReferenceType()))
+        checkEntriesOfValue(Field->getInClassInitializer(), Field, Context);
+      return;
+    }
+  if (const auto *Call = Result.Nodes.getNodeAs<Expr>("annotatedCall")) {
+    if (Unevaluated(Call))
+      return;
+    const FunctionDecl *Callee = nullptr;
+    llvm::ArrayRef<const Expr *> Arguments;
+    unsigned Offset = 0;
+    if (const auto *Function = dyn_cast<CallExpr>(Call)) {
+      Callee = Function->getDirectCallee();
+      Arguments = llvm::ArrayRef(Function->getArgs(), Function->getNumArgs());
+      Offset = argumentShift(Function, Callee);
+    } else if (const auto *Construct = dyn_cast<CXXConstructExpr>(Call)) {
+      Callee = Construct->getConstructor();
+      Arguments =
+          llvm::ArrayRef(Construct->getArgs(), Construct->getNumArgs());
+    }
+    if (!Callee)
+      return;
+    for (unsigned iArgument = Offset; iArgument < Arguments.size();
+         ++iArgument)
+      if (const ParmVarDecl *Parameter =
+              iArgument - Offset < Callee->getNumParams()
+                  ? Callee->getParamDecl(iArgument - Offset)
+                  : nullptr;
+          Parameter && entriesOf(Parameter))
+        checkEntriesOfValue(Arguments[iArgument], Parameter, Context);
+    return;
+  }
+  if (const auto *Initializer =
+          Result.Nodes.getNodeAs<CXXCtorInitializer>("annotatedInitializer")) {
+    if (const FieldDecl *Field = Initializer->getMember();
+        Field && Initializer->getInit() && entriesOf(Field) &&
+        (Field->getType()->isPointerType() ||
+         Field->getType()->isReferenceType()))
+      checkEntriesOfValue(Initializer->getInit(), Field, Context);
+    return;
+  }
   if (const auto *Cast = Result.Nodes.getNodeAs<ExplicitCastExpr>("constCast")) {
     // A C-style cast that casts const away, to a reference or pointer.
     if (isa<CStyleCastExpr>(Cast)) {
@@ -931,6 +1022,10 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
             : nullptr;
     const auto *Field =
         Member ? dyn_cast<FieldDecl>(Member->getMemberDecl()) : nullptr;
+    // A member that holds or points to entries of another member: what is
+    // put in it through the name.
+    if (Field && !Field->getType()->isReferenceType() && entriesOf(Field))
+      checkEntriesOfFieldUse(Ref, Field, Context);
     // A member that never changes after its object is made: what is done
     // with the name, on the object the binding is of.
     if (Field && isFixedField(Field)) {
@@ -1224,6 +1319,11 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       Field && isFixedField(Field))
     checkFixedUse(Member, Field,
                   isThisObject(Member->getBase(), Member->isArrow()), Context);
+  // A member that holds or points to entries of another member: what is put
+  // in it.
+  if (const auto *Field = dyn_cast<FieldDecl>(Decl);
+      Field && !Field->getType()->isReferenceType() && entriesOf(Field))
+    checkEntriesOfFieldUse(Member, Field, Context);
   // Only a member that is annotated, which most aren't.
   if (!(isa<CXXMethodDecl>(Decl) &&
         annotatedPhases(Decl, AnnotationActorPhase)) &&
@@ -1578,6 +1678,131 @@ static bool isConstantTrue(const Expr *Value, const ASTContext &Context);
 static bool setsFlag(const Expr *Made, const FieldDecl *Flag,
                      const ASTContext &Context, int Depth = 0);
 
+/// Whether \p Value, a pointer or what a reference is bound to, can only be
+/// null or an entry of \p Of, a member of the own object, proven step by
+/// step: a call on it declared to give a pointer or a reference to one, `&
+/// mp_Pool.f_InsertLast()`, or on a collection of the own object declared
+/// `DMibActorEntriesOf` of it (givesEntryOfMember); what a pointer member of
+/// the own object or a parameter declared so holds; of a local each value that
+/// can reach the use (localValuesAt), of a capture what it is made with; a
+/// cast that keeps the object; both values of a conditional. Anything else,
+/// also what can't be told, isn't.
+static bool isEntryOf(const Expr *Value, const FieldDecl *Of,
+                      ASTContext &Context, int Depth = 0) {
+  if (!Value || Depth > 32)
+    return false;
+  const Expr *E = Value->IgnoreParens();
+  if (const auto *Full = dyn_cast<FullExpr>(E))
+    return isEntryOf(Full->getSubExpr(), Of, Context, Depth + 1);
+  if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
+    return isEntryOf(Temporary->getSubExpr(), Of, Context, Depth + 1);
+  if (E->isNullPointerConstant(Context, Expr::NPC_ValueDependentIsNotNull))
+    return true;
+  if (const auto *Cast = dyn_cast<CastExpr>(E)) {
+    switch (Cast->getCastKind()) {
+    case CK_NoOp:
+    case CK_DerivedToBase:
+    case CK_UncheckedDerivedToBase:
+    case CK_LValueToRValue:
+      if (isa<CXXReinterpretCastExpr>(Cast) || isa<BuiltinBitCastExpr>(Cast))
+        return false;
+      return isEntryOf(Cast->getSubExpr(), Of, Context, Depth + 1);
+    default:
+      return false;
+    }
+  }
+  if (const auto *Conditional = dyn_cast<AbstractConditionalOperator>(E)) {
+    const llvm::SmallVector<const Expr *, 2> Arms = keptArms(Conditional);
+    return !Arms.empty() && llvm::all_of(Arms, [&](const Expr *Arm) {
+      return isEntryOf(Arm, Of, Context, Depth + 1);
+    });
+  }
+  if (const auto *Comma = dyn_cast<BinaryOperator>(E);
+      Comma && Comma->isCommaOp())
+    return isEntryOf(Comma->getRHS(), Of, Context, Depth + 1);
+  // The address of what a reference is bound to, and what a pointer points
+  // to, are the same entry.
+  if (const auto *Unary = dyn_cast<UnaryOperator>(E);
+      Unary && (Unary->getOpcode() == UO_AddrOf ||
+                Unary->getOpcode() == UO_Deref))
+    return isEntryOf(Unary->getSubExpr(), Of, Context, Depth + 1);
+  auto OfThis = [](const Expr *Object) {
+    return Object && isa<CXXThisExpr>(Object->IgnoreParenImpCasts());
+  };
+  auto PointsToEntry = [&](QualType Type) {
+    const QualType Pointee = Type->isPointerType()
+                                 ? Type->getPointeeType()
+                                 : Type.getNonReferenceType();
+    return (Type->isPointerType() || Type->isReferenceType()) &&
+           isElementTypeOf(Pointee, Of->getType(), Context);
+  };
+  // What a pointer member of the own object declared so holds.
+  if (const auto *Member = dyn_cast<MemberExpr>(E)) {
+    const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
+    return Field && entriesOf(Field) == Of && OfThis(Member->getBase()) &&
+           PointsToEntry(Field->getType());
+  }
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
+    if (isa<ParmVarDecl>(Ref->getDecl()))
+      return entriesOf(Ref->getDecl()) == Of &&
+             PointsToEntry(Ref->getDecl()->getType());
+    const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
+    if (!Local || !(Local->hasLocalStorage() || Local->isInitCapture()))
+      return false;
+    // A capture made with a value, `[pEntry = _pEntry]`, holds that value.
+    if (Local->isInitCapture() || Local->getType()->isReferenceType())
+      return isEntryOf(Local->getInit(), Of, Context, Depth + 1);
+    const std::optional<llvm::SmallVector<const Expr *, 4>> Reaching =
+        localValuesAt(Local, Ref);
+    return Reaching && !Reaching->empty() &&
+           llvm::all_of(*Reaching, [&](const Expr *Each) {
+             return isEntryOf(Each, Of, Context, Depth + 1);
+           });
+  }
+  // A call on the member, or on a collection declared to hold entries of it,
+  // of the own object.
+  if (const auto *Call = dyn_cast<CallExpr>(E)) {
+    const Expr *Object = nullptr;
+    if (const CMemberCall Member = memberCallOf(Call))
+      Object = Member->getImplicitObjectArgument();
+    else if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call);
+             Operator && Operator->getNumArgs() >= 1 &&
+             isa_and_nonnull<CXXMethodDecl>(Operator->getDirectCallee()))
+      Object = Operator->getArg(0);
+    const auto *Member =
+        Object ? dyn_cast<MemberExpr>(Object->IgnoreParenImpCasts()) : nullptr;
+    const auto *Field =
+        Member ? dyn_cast<FieldDecl>(Member->getMemberDecl()) : nullptr;
+    if (!Field || !OfThis(Member->getBase()))
+      return false;
+    if (Field == Of)
+      return givesEntryOfMember(Call, Of, Of, Context);
+    return entriesOf(Field) == Of &&
+           givesEntryOfMember(Call, Field, Of, Context);
+  }
+  return false;
+}
+
+void ActorPhaseCheck::checkEntriesOfValue(const Expr *Value, const Decl *Into,
+                                          ASTContext &Context) {
+  const FieldDecl *Of = entriesOf(Into);
+  if (!Of || !Value || !runsWhereItIs(Value, Context) ||
+      isEntryOf(Value, Of, Context))
+    return;
+  const SourceLocation Loc =
+      reportLocation(Value->getBeginLoc(), Context.getSourceManager());
+  if (Loc.isInvalid())
+    return;
+  // A collection holds entries; a pointer member or a parameter points to
+  // one.
+  const QualType Type = cast<ValueDecl>(Into)->getType();
+  const bool Points = Type->isPointerType() || Type->isReferenceType();
+  diag(Loc, "%0 is declared to %select{hold entries|point to an entry}1 of %2 "
+            "(DMibActorEntriesOf), but what is given to it here may not be "
+            "one; give it only an entry of %2, or null")
+      << cast<NamedDecl>(Into) << Points << Of;
+}
+
 /// Whether \p Function, which takes its parameter \p iParameter by reference
 /// to what isn't const, has a twin that takes it by reference to const: a
 /// function of the same name in the same scope, that takes the same other
@@ -1641,6 +1866,11 @@ struct ActorPhaseCheck::CFixedUse {
   std::optional<CChangeContext> EntryContext;
   /// Each local, with the value it is followed for, once.
   llvm::SmallDenseSet<std::pair<const ValueDecl *, const Stmt *>, 8> Followed;
+  /// Of a member declared `DMibActorEntriesOf`, the member whose entries it
+  /// holds or points to: what is put in it is followed instead of what
+  /// changes it, and the value given that isn't shown to be one.
+  const FieldDecl *EntriesOf = nullptr;
+  const Expr *Unproven = nullptr;
 };
 
 const Stmt *ActorPhaseCheck::countedChange(const Stmt *Change, CFixedUse &Use,
@@ -1649,6 +1879,10 @@ const Stmt *ActorPhaseCheck::countedChange(const Stmt *Change, CFixedUse &Use,
   // condition never takes.
   if (!Change || !runsWhereItIs(Change, Use.Context))
     return nullptr;
+  // What is put in a member declared `DMibActorEntriesOf` is followed
+  // wherever it runs.
+  if (Use.EntriesOf)
+    return Change;
   if (!Use.EntryContext)
     Use.EntryContext = changeContextOf(Use.Entry, Use.Context);
   const CChangeContext &Entry = *Use.EntryContext;
@@ -1671,6 +1905,13 @@ const Stmt *ActorPhaseCheck::countedChange(const Stmt *Change, CFixedUse &Use,
 const Stmt *ActorPhaseCheck::resultChange(const Expr *Result, CFixedUse &Use,
                                           int Depth) {
   const QualType Type = Result->getType();
+  // Of what holds entries, what a call gives is in an entry, which isn't
+  // what it holds, unless it is where it holds a pointer to one.
+  if (Use.EntriesOf)
+    return Result->isGLValue() && Type->isPointerType() &&
+                   !Type.isConstQualified()
+               ? countedChange(Result, Use, /*Escape=*/false)
+               : nullptr;
   if (Result->isGLValue())
     return fixedChange(Result, /*Through=*/false, Use, Depth + 1);
   if (Type->isPointerType() || isIteratorType(Type))
@@ -1992,6 +2233,8 @@ const Stmt *ActorPhaseCheck::fixedMethod(const CallExpr *Call,
   if (Method->isStatic() || Method->isConst() ||
       isa<CXXDestructorDecl>(Method))
     return nullptr;
+  if (Use.EntriesOf)
+    return entriesGiven(Call, Method, Use, Depth);
   // One with an explicit object parameter that is const or a copy.
   if (Method->isExplicitObjectMemberFunction() &&
       Method->getNumParams() >= 1) {
@@ -2177,6 +2420,17 @@ const Stmt *ActorPhaseCheck::fixedChange(const Expr *E, bool Through,
     const auto *Binary = cast<BinaryOperator>(P);
     const bool Left = Binary->getLHS() == E;
     if (Binary->isAssignmentOp()) {
+      // Assigned, or of a local pointer pointed elsewhere; a pointer member
+      // declared `DMibActorEntriesOf` assigned an entry, or null.
+      if (Left && !Through && Use.EntriesOf &&
+          Binary->getOpcode() == BO_Assign &&
+          Use.Field->getType()->isPointerType() &&
+          E->getType()->isPointerType()) {
+        if (isEntryOf(Binary->getRHS(), Use.EntriesOf, Context))
+          return nullptr;
+        Use.Unproven = Binary->getRHS();
+        return countedChange(Binary->getRHS(), Use, /*Escape=*/false);
+      }
       if (Left) {
         if (!Through)
           return Change(Binary);
@@ -2443,6 +2697,72 @@ void ActorPhaseCheck::checkFixedUse(const Expr *Use, const FieldDecl *Field,
             "object it makes or ends, and use it elsewhere as if it were "
             "const")
       << Field << Where.WhereKind << Name << madeClassOf(Field);
+}
+
+const Stmt *ActorPhaseCheck::entriesGiven(const CallExpr *Call,
+                                          const CXXMethodDecl *Method,
+                                          CFixedUse &Use, int Depth) {
+  ASTContext &Context = Use.Context;
+  const QualType Holder = Use.Field->getType();
+  // Each argument that is, or points to, what it holds, an entry of the
+  // member, or null; any other that can refer back can't be told.
+  const unsigned Offset = isa<CXXOperatorCallExpr>(Call) ? 1 : 0;
+  for (unsigned iArgument = Offset; iArgument < Call->getNumArgs();
+       ++iArgument) {
+    const Expr *Argument = Call->getArg(iArgument);
+    const unsigned iParameter = iArgument - Offset;
+    const QualType Type = iParameter < Method->getNumParams()
+                              ? Method->getParamDecl(iParameter)->getType()
+                              : Argument->getType();
+    const QualType Referred = Type.getNonReferenceType();
+    const QualType Pointee =
+        Type->isPointerType() ? Type->getPointeeType() : Referred;
+    if ((Type->isPointerType() || Type->isReferenceType()) &&
+        isElementTypeOf(Pointee, Holder, Context)) {
+      if (isEntryOf(Argument, Use.EntriesOf, Context))
+        continue;
+      Use.Unproven = Argument;
+      if (const Stmt *Change = countedChange(Argument, Use, /*Escape=*/false))
+        return Change;
+      continue;
+    }
+    if (Type->isPointerType() || isIteratorType(Referred) ||
+        canReferBack(Referred, Context) ||
+        (Type->isReferenceType() && !Referred.isConstQualified()))
+      if (const Stmt *Change = countedChange(Call, Use, /*Escape=*/false))
+        return Change;
+  }
+  // Where it holds a pointer to one, given to be set.
+  return resultChange(Call, Use, Depth);
+}
+
+void ActorPhaseCheck::checkEntriesOfFieldUse(const Expr *Use,
+                                             const FieldDecl *Field,
+                                             ASTContext &Context) {
+  const FieldDecl *Of = entriesOf(Field);
+  if (!Of)
+    return;
+  CFixedUse State{Context, Field, Use, false, std::nullopt, {}};
+  State.EntriesOf = Of;
+  const Stmt *Change = fixedChange(Use, /*Through=*/false, State, 0);
+  if (!Change)
+    return;
+  const SourceLocation Loc =
+      reportLocation(Change->getBeginLoc(), Context.getSourceManager());
+  if (Loc.isInvalid())
+    return;
+  const bool Points = Field->getType()->isPointerType();
+  if (State.Unproven == Change)
+    diag(Loc, "%0 is declared to %select{hold entries|point to an entry}1 of "
+              "%2 (DMibActorEntriesOf), but what is given to it here may not "
+              "be one; give it only an entry of %2, or null")
+        << Field << Points << Of;
+  else
+    diag(Loc, "%0 is declared to %select{hold entries|point to an entry}1 of "
+              "%2 (DMibActorEntriesOf), but is changed or given here where "
+              "what is put in it can't be told; put in it only entries of %2, "
+              "or null")
+        << Field << Points << Of;
 }
 
 /// Whether an object of \p Record's type does what \p Kind is to it with an

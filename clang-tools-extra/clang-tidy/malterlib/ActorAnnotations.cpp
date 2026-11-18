@@ -239,6 +239,91 @@ bool setInConstructor(const FieldDecl *Field) {
   return statedFact(Field, AnnotationSetInConstructor);
 }
 
+/// The annotation of \p Kind on \p Parameter, on any declaration of its
+/// function or of what that was instantiated from, as parameterFact finds.
+static const AnnotateAttr *parameterAnnotation(const ParmVarDecl *Parameter,
+                                               StringRef Kind) {
+  const auto *Function = dyn_cast<FunctionDecl>(Parameter->getDeclContext());
+  if (!Function)
+    return ownAnnotation(Parameter, Kind);
+  unsigned iOf = Parameter->getFunctionScopeIndex();
+  int Depth = 0;
+  for (const FunctionDecl *Of = Function->getCanonicalDecl(); Of && Depth < 8;
+       ++Depth) {
+    for (const FunctionDecl *Redeclaration : Of->redecls())
+      if (const ParmVarDecl *Each = parameterAt(Redeclaration, iOf))
+        if (const AnnotateAttr *Attribute = ownAnnotation(Each, Kind))
+          return Attribute;
+    const FunctionDecl *Pattern = Of->getTemplateInstantiationPattern();
+    const ParmVarDecl *Patterned =
+        Pattern && Pattern != Of ? patternParameterOf(Of, iOf) : nullptr;
+    const std::optional<unsigned> iPatterned =
+        parameterIndexIn(Pattern, Patterned);
+    Of = iPatterned ? Pattern->getCanonicalDecl() : nullptr;
+    iOf = iPatterned.value_or(0);
+  }
+  return nullptr;
+}
+
+std::optional<StringRef> entriesOfName(const Decl *D) {
+  if (!D)
+    return std::nullopt;
+  const AnnotateAttr *Attribute =
+      isa<ParmVarDecl>(D)
+          ? parameterAnnotation(cast<ParmVarDecl>(D), AnnotationActorEntriesOf)
+          : ownOrPatternAnnotation(D, AnnotationActorEntriesOf);
+  if (!Attribute)
+    return std::nullopt;
+  for (const Expr *Argument : Attribute->args())
+    if (const std::optional<StringRef> Text = literalTextOf(Argument))
+      return Text->trim();
+  return StringRef();
+}
+
+namespace {
+/// Of each declaration, the member entriesOf resolved it to.
+struct CEntriesOf {
+  llvm::DenseMap<const Decl *, const FieldDecl *> Members;
+};
+} // namespace
+
+const FieldDecl *entriesOf(const Decl *D) {
+  const std::optional<StringRef> Name = entriesOfName(D);
+  if (!Name || Name->empty())
+    return nullptr;
+  auto [It, Inserted] =
+      astCache<CEntriesOf>(D->getASTContext()).Members.try_emplace(D, nullptr);
+  if (!Inserted)
+    return It->second;
+  // The class: of a member its record, of a parameter its member function's.
+  const CXXRecordDecl *Class = nullptr;
+  if (const auto *Field = dyn_cast<FieldDecl>(D))
+    Class = dyn_cast<CXXRecordDecl>(Field->getParent());
+  else if (const auto *Parameter = dyn_cast<ParmVarDecl>(D))
+    if (const auto *Method =
+            dyn_cast<CXXMethodDecl>(Parameter->getDeclContext()))
+      Class = Method->getParent();
+  // The member of that name, of the class or of a base of it, each once.
+  llvm::SmallVector<const CXXRecordDecl *, 4> Work{Class};
+  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Visited;
+  while (!Work.empty() && !It->second) {
+    const CXXRecordDecl *Record = Work.pop_back_val();
+    if (!Record || !Record->hasDefinition())
+      continue;
+    Record = Record->getDefinition();
+    if (!Visited.insert(Record).second)
+      continue;
+    for (const FieldDecl *Field : Record->fields())
+      if (Field->getIdentifier() && Field->getName() == *Name) {
+        It->second = Field;
+        break;
+      }
+    for (const CXXBaseSpecifier &Base : Record->bases())
+      Work.push_back(Base.getType()->getAsCXXRecordDecl());
+  }
+  return It->second;
+}
+
 std::optional<unsigned> annotatedPhases(const Decl *D, StringRef Kind) {
   // An override runs in the phases of each of the functions it overrides,
   // which virtual calls can reach it through, and in those of its own.

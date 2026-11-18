@@ -6490,7 +6490,135 @@ struct CApp : CPhaseActor {
       pEntry = &mp_Items[2];
     co_await fg_Suspend();
     co_return *pEntry;
+  }
+
+  // Null, which holds nothing of the data, adds nothing to what the other
+  // reaching values need, also where it is assigned in a loop.
+  TCFuture<int> f_AssignedAfterNull(bool _bOther) {
+    auto Guard = co_await f_CheckDestroyedOnResume();
+    int *pEntry = nullptr;
+    if (_bOther)
+      pEntry = &mp_Items[2];
+    co_await fg_Suspend();
+    co_return pEntry ? *pEntry : 0;
+  }
+
+  TCFuture<int> f_AssignedInLoop() {
+    auto Guard = co_await f_CheckDestroyedOnResume();
+    int *pEntry = nullptr;
+    for (;;) {
+      pEntry = &mp_Items[1];
+      break;
+    }
+    co_await fg_Suspend();
+    co_return *pEntry;
+  }
+
+  // Must still warn: the same without the guard.
+  TCFuture<int> f_AssignedInLoopUnguarded() {
+    int *pEntry = nullptr;
+    for (;;) {
+      pEntry = &mp_Items[1];
+      break;
+    }
+    co_await fg_Suspend();
+    co_return *pEntry;
 // CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'pEntry' refers into the data of the actor and is used after a suspension; 'mp_Items' loses entries only in Destroy, so a guard of that phase that is alive at the use, like f_CheckDestroyedOnResume, makes it safe [malterlib-coroutine-actor-reference]
+  }
+
+  // Each way a reaching value loses what keeps it: one from a collection
+  // that isn't annotated, one of a phase no guard alive covers, one from a
+  // collection that isn't node-stable, and one assigned through an alias, in
+  // a lambda or by a step, which the flow can't follow.
+  TCFuture<int> f_AssignedUnannotated(bool _bOther) {
+    auto Guard = co_await f_CheckDestroyedOnResume();
+    int *pEntry = &mp_Items[1];
+    if (_bOther)
+      pEntry = &mp_Plain[2];
+    co_await fg_Suspend();
+    co_return *pEntry;
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
+  }
+
+  TCFuture<int> f_AssignedUnguardedPhase(bool _bOther) {
+    auto Guard = co_await f_CheckDestroyedOnResume();
+    int *pEntry = &mp_Items[1];
+    if (_bOther)
+      pEntry = &mp_Stopped[2];
+    co_await fg_Suspend();
+    co_return *pEntry;
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
+  }
+
+  TCFuture<int> f_AssignedNotNodeStable(bool _bOther) {
+    auto Guard = co_await f_CheckDestroyedOnResume();
+    int *pEntry = &mp_Items[1];
+    if (_bOther)
+      pEntry = &mp_Vector[2];
+    co_await fg_Suspend();
+    co_return *pEntry;
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
+  }
+
+  TCFuture<int> f_AssignedThroughAlias(bool _bOther) {
+    auto Guard = co_await f_CheckDestroyedOnResume();
+    int *pEntry = &mp_Items[1];
+    int **ppEntry = &pEntry;
+    if (_bOther)
+      *ppEntry = &mp_Items[2];
+    co_await fg_Suspend();
+    co_return *pEntry;
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
+  }
+
+  TCFuture<int> f_AssignedInLambda(bool _bOther) {
+    auto Guard = co_await f_CheckDestroyedOnResume();
+    int *pEntry = &mp_Items[1];
+    if (_bOther)
+      [&] { pEntry = &mp_Items[2]; }();
+    co_await fg_Suspend();
+    co_return *pEntry;
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
+  }
+
+  TCFuture<int> f_AssignedByStep(bool _bOther) {
+    auto Guard = co_await f_CheckDestroyedOnResume();
+    int *pEntry = &mp_Items[1];
+    if (_bOther)
+      ++pEntry;
+    co_await fg_Suspend();
+    co_return *pEntry;
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
+  }
+
+  TCMap<int, int> mp_Plain;
+  DMibActorEntries(StopApp) TCMap<int, int> mp_Stopped;
+  DMibActorEntries(Destroy) TCVector<int> mp_Vector;
+};
+
+// Reaching values of two collections that lose entries in different phases:
+// kept with a guard of both, not with a guard of one.
+struct CTwoPhases : CDistributedAppActor {
+  DMibActorEntries(Destroy) TCMap<int, int> mp_Items;
+  DMibActorEntries(StopApp) TCMap<int, int> mp_Stopped;
+
+  TCFuture<int> f_BothGuarded(bool _bOther) {
+    auto Guard = co_await fp_CheckStoppedOrDestroyedOnResume();
+    int *pEntry = &mp_Items[1];
+    if (_bOther)
+      pEntry = &mp_Stopped[2];
+    co_await fg_Suspend();
+    co_return *pEntry;
+  }
+
+  TCFuture<int> f_OneGuarded(bool _bOther) {
+    auto Guard = co_await f_CheckDestroyedOnResume();
+    int *pEntry = &mp_Items[1];
+    if (_bOther)
+      pEntry = &mp_Stopped[2];
+    co_await fg_Suspend();
+    co_return *pEntry;
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
   }
 };
 }

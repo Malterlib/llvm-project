@@ -39,6 +39,8 @@ enum EActorPhase : unsigned {
 /// The kinds of annotations, as the first argument of `clang::annotate`.
 inline constexpr llvm::StringLiteral AnnotationActorEntries =
     "malterlib-actor-entries";
+inline constexpr llvm::StringLiteral AnnotationActorEntriesOf =
+    "malterlib-actor-entries-of";
 inline constexpr llvm::StringLiteral AnnotationActorPhase =
     "malterlib-actor-phase";
 inline constexpr llvm::StringLiteral AnnotationActorPhaseEntry =
@@ -137,6 +139,20 @@ bool setByOwnClass(const FieldDecl *Field);
 /// its class change it, which malterlib-actor-phase verifies where it is
 /// changed. Read once for each declaration.
 bool setInConstructor(const FieldDecl *Field);
+
+/// The name of the member that \p D is declared `DMibActorEntriesOf(Member)`
+/// of, also on another declaration of it or what it was instantiated from:
+/// a collection member that holds entries another member owns, a pointer
+/// member, or a pointer or reference parameter of a member function, that
+/// points to one. None when it isn't declared so.
+std::optional<llvm::StringRef> entriesOfName(const Decl *D);
+
+/// The member that \p D is declared `DMibActorEntriesOf(Member)` of: the
+/// member of that name of the class that declares \p D, of its member
+/// function for a parameter, or of a base of it. Null when it isn't declared
+/// so, or when the class has no such member (entriesOfName tells what it
+/// names). Read once for each declaration.
+const FieldDecl *entriesOf(const Decl *D);
 
 /// The names of \p Phases, like "Destroy and StopApp".
 std::string phaseNames(unsigned Phases);
