@@ -10522,7 +10522,9 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
       (isActorClass(Method->getParent()) ||
        (Lambda && isActorClass(enclosingThisClass(Lambda)) &&
         llvm::any_of(Lambda->captures(), [](const LambdaCapture &Capture) {
-          return Capture.capturesThis();
+          // The object itself, not a copy of it, `[*this]`.
+          return Capture.capturesThis() &&
+                 Capture.getCaptureKind() == LCK_This;
         }))))
     Collector.ThisIsActor = true;
   // A function that isn't a member of the actor, also a lambda's call

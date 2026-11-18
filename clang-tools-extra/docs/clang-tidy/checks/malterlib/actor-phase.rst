@@ -295,7 +295,9 @@ through a copy of it kept before, nor
   a lambda called where it is made, ``[&] { m_Values.f_Insert(1); }()`` or
   ``.operator()()``, but for a coroutine lambda only what is sure to run
   before it first suspends (in a statement of its body before any that can
-  suspend, not in one that can, which a loop can come back to), and capture
+  suspend, not in one that can, which a loop can come back to, and nothing of
+  one that jumps with ``goto``; a coroutine whose start suspends is taken to
+  run there too, which ``TCFuture`` doesn't), and capture
   initializers, which run where the lambda is made; a lambda stored to run
   later doesn't, nor does a view of it that isn't const given there to what
   outlives the call, ``g_pValue = &m_Value``, or to a call or a constructor
@@ -318,7 +320,9 @@ through a copy of it kept before, nor
   structured binding of a copy, ``CState State;
   ...; mp_State(fg_Move(State))``, nor of an object of a type that generic
   code is given, as a template parameter or made of one, like a container
-  moving its elements; swapping and exchanging run the assignment of the
+  moving its elements (an exemption, not as for ``const``: the object given
+  to such code, ``m_Queue.f_Insert(fg_Move(m_Holder))``, isn't followed into
+  it); swapping and exchanging run the assignment of the
   class, and a swap written for the class is checked where its body is.
 
   Not followed, as ``const`` doesn't stop them either: a const view of it

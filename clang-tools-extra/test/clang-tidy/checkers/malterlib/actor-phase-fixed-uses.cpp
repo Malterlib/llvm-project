@@ -922,3 +922,109 @@ struct CRound319Fixed : CActor
 	DMibSetInConstructor NRound319::CMovable mp_Movable;
 	NRound319::CPair mp_Pair;
 };
+
+// Round 319 audit: a pointer through unary plus or a statement expression; a
+// pointer stored where a reference is bound; a reference member; a coroutine
+// lambda that jumps back; an array moved from; an iterator whose arrow isn't
+// const.
+int *g_pAudit = nullptr;
+struct CAuditRef
+{
+	CDefaultState &m_rState;
+};
+struct CArrowIterator
+{
+	int const &operator * () const;
+	int *operator -> () const;
+};
+struct CAuditArray
+{
+	CArrowIterator f_Find();
+	CArrowIterator f_Find() const;
+};
+
+struct CAudit : CActor
+{
+	CAudit(int *&o_pValue)
+	{
+		o_pValue = &mp_Value;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+		// Clean: stored where a local of the constructor is bound.
+		int *pLocal = nullptr;
+		auto &rpLocal = pLocal;
+		rpLocal = &mp_Value;
+		*rpLocal = 1;
+		auto Jumped = [&]() -> TCFuture<int>
+			{
+			Again:
+				mp_Value = 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+				co_await fg_Suspend();
+				if (mp_Value)
+					goto Again;
+				co_return 0;
+			}()
+		;
+		(void)Jumped;
+	}
+
+	void f_Plus()
+	{
+		*+&mp_Value = 5;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+		*({ &mp_Value; }) = 5;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+	}
+
+	void f_ReferenceAlias()
+	{
+		auto &rpSlot = g_pAudit;
+		rpSlot = &mp_Value;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+	}
+
+	void f_ReferenceMember()
+	{
+		CAuditRef Ref{mp_State};
+		Ref.m_rState = CDefaultState();
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+	}
+
+	void f_MovedArray()
+	{
+		auto [First, Second] = fg_Move(mp_aStates);
+// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+		(void)First;
+		(void)Second;
+	}
+
+	int f_Arrow()
+	{
+		auto iValue = mp_Array.f_Find();
+		return *iValue.operator->() = 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_Array' is declared to change only while its object is ma{{.*}}
+	}
+
+	DMibSetInConstructor int mp_Value = 0;
+	CDefaultState mp_State;
+	CDefaultState mp_aStates[2];
+	DMibSetInConstructor CAuditArray mp_Array;
+};
+
+// Must warn: a default member initializer that gives its address away, also
+// with a constructor defined in the class before the members.
+struct CAuditDefault : CActor
+{
+	CAuditDefault() {}
+	DMibSetInConstructor int mp_Value = 0;
+	int *mp_pAlias = &mp_Value;
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+};
+
+struct CAuditDefaultLater : CActor
+{
+	DMibSetInConstructor int mp_Value = 0;
+	int *mp_pAlias = &mp_Value;
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+	CAuditDefaultLater();
+};

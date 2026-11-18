@@ -544,6 +544,32 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         return;
       }
       checkEntriesOfDeclaration(Declared, Context);
+      // On the first declaration of its function, which the calls that see
+      // only it are verified by.
+      if (const auto *Parameter = dyn_cast<ParmVarDecl>(Declared))
+        if (const auto *Function =
+                dyn_cast<FunctionDecl>(Parameter->getDeclContext());
+            Function && Function->getFirstDecl() != Function) {
+          const FunctionDecl *First = Function->getFirstDecl();
+          const unsigned iParameter = Parameter->getFunctionScopeIndex();
+          const ParmVarDecl *FirstParameter =
+              iParameter < First->getNumParams()
+                  ? First->getParamDecl(iParameter)
+                  : nullptr;
+          const bool Stated =
+              FirstParameter &&
+              llvm::any_of(FirstParameter->specific_attrs<AnnotateAttr>(),
+                           [](const AnnotateAttr *Attribute) {
+                             return Attribute->getAnnotation() ==
+                                    AnnotationActorEntriesOf;
+                           });
+          if (!Stated)
+            diag(Parameter->getLocation(),
+                 "%0 is declared to hold entries (DMibActorEntriesOf) here, "
+                 "but not where %1 is first declared, so the calls that see "
+                 "only that declaration aren't verified; declare it so there")
+                << Parameter << Function;
+        }
       if (const auto *Field = dyn_cast<FieldDecl>(Declared);
           Field && Field->getInClassInitializer())
         checkEntriesOfValue(Field->getInClassInitializer(), Field, Context);
@@ -553,13 +579,17 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     if (Unevaluated(Call))
       return;
     // Through the one binder, also the default arguments it is given.
+    // Of the object the call is on: `this`, else of another, also one a
+    // constructor makes, whose member no entry here is (S3).
     const FunctionDecl *Callee = nullptr;
     llvm::SmallVector<const Expr *, 4> Bound;
+    bool OwnObject = false;
     if (const auto *Function = dyn_cast<CallExpr>(Call)) {
       Callee = Function->getDirectCallee();
       const Expr *Object = nullptr;
       if (Callee)
         bindCallArguments(Function, Callee, Object, Bound);
+      OwnObject = Object && isa<CXXThisExpr>(Object->IgnoreParenImpCasts());
     } else if (const auto *Construct = dyn_cast<CXXConstructExpr>(Call)) {
       Callee = Construct->getConstructor();
       if (Callee)
@@ -570,15 +600,14 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     for (unsigned iParameter = 0; iParameter < Bound.size(); ++iParameter)
       if (const ParmVarDecl *Parameter = Callee->getParamDecl(iParameter);
           Bound[iParameter] && entriesOf(Parameter))
-        checkEntriesOfValue(Bound[iParameter], Parameter, Context);
+        checkEntriesOfValue(Bound[iParameter], Parameter, Context,
+                            OwnObject);
     return;
   }
   if (const auto *Initializer =
           Result.Nodes.getNodeAs<CXXCtorInitializer>("annotatedInitializer")) {
     if (const FieldDecl *Field = Initializer->getMember();
-        Field && Initializer->getInit() && entriesOf(Field) &&
-        (Field->getType()->isPointerType() ||
-         Field->getType()->isReferenceType()))
+        Field && Initializer->getInit() && entriesOf(Field))
       checkEntriesOfValue(Initializer->getInit(), Field, Context);
     return;
   }
@@ -1534,10 +1563,14 @@ void ActorPhaseCheck::checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
 }
 
 void ActorPhaseCheck::checkEntriesOfValue(const Expr *Value, const Decl *Into,
-                                          ASTContext &Context) {
+                                          ASTContext &Context,
+                                          bool OwnObject) {
   const FieldDecl *Of = entriesOf(Into);
-  if (!Of || !Value || !runsWhereItIs(Value, Context) ||
-      isEntryOf(Value, Of, Context))
+  if (!Of || !Value || !runsWhereItIs(Value, Context))
+    return;
+  if (OwnObject ? isEntryOf(Value, Of, Context)
+                : Value->IgnoreParenImpCasts()->isNullPointerConstant(
+                      Context, Expr::NPC_ValueDependentIsNotNull))
     return;
   const SourceLocation Loc =
       reportLocation(Value->getBeginLoc(), Context.getSourceManager());
@@ -1685,9 +1718,11 @@ static void fixedFieldsHeld(QualType Type, ActorPhaseCheck::EHolderChange Kind,
 static bool isFunctionsOwn(const Expr *Object) {
   for (int Depth = 0; Object && Depth < 64; ++Depth) {
     Object = Object->IgnoreParenImpCasts();
+    // Not through a reference member, which refers elsewhere.
     if (const auto *Member = dyn_cast<MemberExpr>(Object);
         Member && !Member->isArrow() &&
-        isa<FieldDecl>(Member->getMemberDecl())) {
+        isa<FieldDecl>(Member->getMemberDecl()) &&
+        !Member->getMemberDecl()->getType()->isReferenceType()) {
       Object = Member->getBase();
       continue;
     }
@@ -1709,10 +1744,14 @@ static bool isFunctionsOwn(const Expr *Object) {
   // the function's own object.
   if (const auto *Binding =
           Ref ? dyn_cast<BindingDecl>(Ref->getDecl()) : nullptr) {
+    // Not one that names a reference, of a tuple of them, `std::tie`.
     const auto *Decomposed =
         dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
+    const VarDecl *Holding = Binding->getHoldingVar();
     return Decomposed && Decomposed->hasLocalStorage() &&
-           !Decomposed->getType()->isReferenceType();
+           !Decomposed->getType()->isReferenceType() &&
+           !(Holding && Holding->getType()->isReferenceType()) &&
+           !Binding->getType()->isReferenceType();
   }
   const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
   return Local && Local->hasLocalStorage() &&

@@ -34,6 +34,13 @@ namespace NShapes
 	};
 
 	template <typename t_CValue>
+	struct TCVectorLike
+	{
+		t_CValue *begin();
+		t_CValue *end();
+	};
+
+	template <typename t_CValue>
 	struct TCFreeList
 	{
 		t_CValue *f_Pop();
@@ -211,3 +218,62 @@ struct CVirtualDerived : CVirtualBase
 		(void)pFree;
 	}
 };
+
+// Round 319 audit: slots of an index written through what its iterators and
+// loops give; an index initialized by a constructor; an argument for another
+// object, also one a constructor makes; an annotation only on a later
+// declaration; a parameter reassigned in a member initializer.
+CPoolEntry *g_pForeign = nullptr;
+struct CAuditEntries : CPhaseActor
+{
+	CAuditEntries(NShapes::TCVectorLike<CPoolEntry *> const &_Refs)
+		: mp_Index(_Refs)
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:5: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+	{
+	}
+
+	CAuditEntries(DMibActorEntriesOf(mp_Pool) CPoolEntry *_pEntry, int _Value)
+		: mp_Other((_pEntry = g_pForeign, _Value))
+		, m_pCurrent(_pEntry)
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
+	{
+	}
+
+	void f_Slots(CPoolEntry *_pUnknown)
+	{
+		for (CPoolEntry *&rpSlot : mp_Index)
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:28: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+			rpSlot = _pUnknown;
+		*mp_Index.begin() = _pUnknown;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:23: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+		// Clean: an entry put in.
+		*mp_Index.begin() = &mp_Pool.f_InsertLast();
+	}
+
+	void f_Give(CAuditEntries &_Other)
+	{
+		_Other.fp_Put(&mp_Pool.f_InsertLast());
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:17: warning: '_pEntry' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
+		// Clean: null, and an entry of this given to this.
+		_Other.fp_Put(nullptr);
+		fp_Put(&mp_Pool.f_InsertLast());
+	}
+
+	void fp_Put(DMibActorEntriesOf(mp_Pool) CPoolEntry *_pEntry)
+	{
+		m_pCurrent = _pEntry;
+	}
+
+	void fp_Later(CPoolEntry *_pEntry);
+
+	DMibActorEntries(Destroy) NShapes::TCLinkedList<CPoolEntry> mp_Pool;
+	DMibActorEntriesOf(mp_Pool) NShapes::TCVectorLike<CPoolEntry *> mp_Index;
+	DMibActorEntriesOf(mp_Pool) CPoolEntry *m_pCurrent = nullptr;
+	int mp_Other = 0;
+};
+
+void CAuditEntries::fp_Later(DMibActorEntriesOf(mp_Pool) CPoolEntry *_pEntry)
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:70: warning: '_pEntry' is declared to hold entries (DMibActorEntriesOf) h{{.*}}
+{
+	m_pCurrent = _pEntry;
+}

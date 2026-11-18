@@ -220,6 +220,19 @@ static bool afterFirstSuspension(const LambdaExpr *Lambda, const Stmt *S,
     Visit(Statement);
     return Found;
   };
+  // A jump can bring anything back after a suspension.
+  bool Jumps = false;
+  TCRecursive<void(const Stmt *)> FindJump = [&](const Stmt *Each) {
+    if (!Each || Jumps || isa<LambdaExpr>(Each))
+      return;
+    if (isa<GotoStmt, IndirectGotoStmt>(Each))
+      Jumps = true;
+    for (const Stmt *Child : Each->children())
+      FindJump(Child);
+  };
+  FindJump(Lambda->getCompoundStmtBody());
+  if (Jumps)
+    return true;
   // Guaranteed to run before the first suspension: in a statement of the
   // body that comes before each that can suspend, and that can't suspend
   // itself; anything else can run after one.
@@ -344,6 +357,10 @@ bool leadsToConstData(QualType Type, const ASTContext &Context) {
     return false;
   const DeclarationName Star =
       Context.DeclarationNames.getCXXOperatorName(OO_Star);
+  const DeclarationName Arrow =
+      Context.DeclarationNames.getCXXOperatorName(OO_Arrow);
+  const DeclarationName Subscript =
+      Context.DeclarationNames.getCXXOperatorName(OO_Subscript);
   llvm::SmallVector<const CXXRecordDecl *, 4> Work{Record->getDefinition()};
   for (int Step = 0; !Work.empty() && Step < 16; ++Step) {
     const CXXRecordDecl *Class = Work.pop_back_val();
@@ -351,16 +368,19 @@ bool leadsToConstData(QualType Type, const ASTContext &Context) {
     // they are declared in.
     bool Any = false;
     bool AllConst = true;
-    for (const NamedDecl *Found : Class->lookup(Star)) {
-      const auto *Method = dyn_cast<CXXMethodDecl>(Found->getUnderlyingDecl());
-      if (!Method)
-        continue;
-      Any = true;
-      const QualType Result = Method->getReturnType();
-      AllConst &= isConstData(Result, Context) ||
-                  (Result->isPointerType() &&
-                   isConstData(Result->getPointeeType(), Context));
-    }
+    // Also `operator->` and `operator[]`, which give access to it too.
+    for (const DeclarationName Name : {Star, Arrow, Subscript})
+      for (const NamedDecl *Found : Class->lookup(Name)) {
+        const auto *Method =
+            dyn_cast<CXXMethodDecl>(Found->getUnderlyingDecl());
+        if (!Method)
+          continue;
+        Any |= Name == Star;
+        const QualType Result = Method->getReturnType();
+        AllConst &= isConstData(Result, Context) ||
+                    (Result->isPointerType() &&
+                     isConstData(Result->getPointeeType(), Context));
+      }
     if (Any)
       return AllConst;
     for (const CXXBaseSpecifier &Base : Class->bases())
@@ -627,11 +647,19 @@ const Stmt *CUseClassifier::resultChange(const Expr *Result, CUse &Use,
   // what it holds, unless it is where it holds a pointer to one: that slot,
   // classified by its uses, a load reading it, what is assigned to it
   // verified (S5).
-  if (Use.EntriesOf)
-    return Result->isGLValue() && Type->isPointerType() &&
-                   !Type.isConstQualified()
-               ? fixedChange(Result, /*Through=*/false, Use, Depth + 1)
-               : nullptr;
+  if (Use.EntriesOf) {
+    if (Result->isGLValue() && Type->isPointerType() &&
+        !Type.isConstQualified())
+      return fixedChange(Result, /*Through=*/false, Use, Depth + 1);
+    // An iterator or a pointer into where it holds them, given by value,
+    // `*mp_Index.begin() = pEntry`, also of a loop over it.
+    if (Result->isPRValue() &&
+        ((Type->isPointerType() && Type->getPointeeType()->isPointerType() &&
+          !Type->getPointeeType().isConstQualified()) ||
+         (isIteratorType(Type) && !leadsToConstData(Type, Use.Context))))
+      return fixedChange(Result, /*Through=*/true, Use, Depth + 1);
+    return nullptr;
+  }
   if (Result->isGLValue())
     return fixedChange(Result, /*Through=*/false, Use, Depth + 1);
   if (Type->isPointerType() || isIteratorType(Type))
@@ -1037,6 +1065,13 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
   // Of a braced list, what its semantic form converts the element with, a
   // load or a construction, not the list as written.
   DynTypedNode Parent = Parents[0];
+  // Of a default member initializer, the member it initializes, not a
+  // constructor's use of it (CXXDefaultInitExpr), which can come first.
+  for (const DynTypedNode &Each : Parents)
+    if (Each.get<FieldDecl>()) {
+      Parent = Each;
+      break;
+    }
   // Of a node with more than one parent, the conversion of it, like the load
   // of what a return in C++23 moves implicitly, over the return itself.
   for (const DynTypedNode &Each : Parents)
@@ -1169,7 +1204,9 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
       return Next(Unary, Through);
     case UO_Coawait:
       return Escape(Unary);
+    // Of a pointer, `+pValue` is the same pointer.
     case UO_Plus:
+      return Through ? Next(Unary, true) : nullptr;
     case UO_Minus:
     case UO_Not:
     case UO_LNot:
@@ -1210,6 +1247,21 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
           dyn_cast<DeclRefExpr>(Binary->getLHS()->IgnoreParenImpCasts());
       const auto *Local =
           Target ? dyn_cast<VarDecl>(Target->getDecl()) : nullptr;
+      // Stored through a reference, where it is bound: a local held by
+      // value it names is followed; anything else, a parameter, a member,
+      // a global, gets it.
+      if (Local && Local->getType()->isReferenceType()) {
+        const auto *Bound =
+            Local->getInit() && !isa<ParmVarDecl>(Local)
+                ? dyn_cast<DeclRefExpr>(Local->getInit()->IgnoreParenImpCasts())
+                : nullptr;
+        const auto *Referent =
+            Bound ? dyn_cast<VarDecl>(Bound->getDecl()) : nullptr;
+        Local = Referent && Referent->hasLocalStorage() &&
+                        !Referent->getType()->isReferenceType()
+                    ? Referent
+                    : nullptr;
+      }
       if (!Local)
         return Escape(Binary);
       if (const Stmt *Found = fixedAlias(Local, E, Through, Use, Depth))
@@ -1382,8 +1434,22 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
           return fixedAlias(Initialized, E, Through, Use, Depth);
     return nullptr;
   }
+  // The value of a statement expression, `({ ...; &m_Value; })`, is its
+  // last statement.
+  case Stmt::CompoundStmtClass: {
+    const auto *Compound = cast<CompoundStmt>(P);
+    if (!Compound->body_empty() && Compound->body_back() == E) {
+      const auto Parents = instantiatedParents(*Compound, Context);
+      if (!Parents.empty())
+        if (const auto *Statement = Parents[0].get<StmtExpr>())
+          return Next(Statement, Through);
+    }
+    return nullptr;
+  }
+  // Each element of an array copied from what is moved is moved from it.
+  case Stmt::ArrayInitLoopExprClass:
+    return E->isXValue() ? Change(P) : nullptr;
   // Read: discarded, tested, compared, copied, or not evaluated.
-  case Stmt::CompoundStmtClass:
   case Stmt::IfStmtClass:
   case Stmt::WhileStmtClass:
   case Stmt::DoStmtClass:
@@ -1398,7 +1464,6 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
   case Stmt::CXXTypeidExprClass:
   case Stmt::CXXNoexceptExprClass:
   case Stmt::CXXStdInitializerListExprClass:
-  case Stmt::ArrayInitLoopExprClass:
   case Stmt::CXXRewrittenBinaryOperatorClass:
     return nullptr;
 #define ABSTRACT_STMT(Type)
@@ -1507,6 +1572,10 @@ const Stmt *CUseClassifier::entriesGiven(const CallExpr *Call,
       if (const Stmt *Change = countedChange(Call, Use, /*Escape=*/false))
         return Change;
   }
+  // Arguments past the parameters, of a variadic function, can't be told.
+  if (Call->getNumArgs() > argumentShift(Call, Method) + Arguments.size())
+    if (const Stmt *Change = countedChange(Call, Use, /*Escape=*/false))
+      return Change;
   // Where it holds a pointer to one, given to be set.
   return resultChange(Call, Use, Depth);
 }
@@ -1542,6 +1611,11 @@ CUseClassifier::referencesTo(const FunctionDecl *Function,
       for (const Stmt *Child : keptChildren(S))
         Visit(Child);
     };
+    // Also in the member initializers of a constructor.
+    if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Function))
+      for (const CXXCtorInitializer *Initializer : Constructor->inits())
+        if (Initializer->isWritten())
+          Visit(Initializer->getInit());
     Visit(Function->getBody());
   }
   auto Found = It->second.find(Variable);

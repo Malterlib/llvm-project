@@ -82,8 +82,10 @@ private:
   /// entries of \p Member (S1, S3).
   void checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
                                  ASTContext &Context);
+  /// Without \p OwnObject, \p Into is of another object than `this`, whose
+  /// member no entry of `this` is: only null is given it.
   void checkEntriesOfValue(const Expr *Value, const Decl *Into,
-                           ASTContext &Context);
+                           ASTContext &Context, bool OwnObject = true);
   /// Reports where \p Use, which names \p Field, a member declared
   /// `DMibActorEntriesOf(Member)`, is given what isn't shown to be an entry of
   /// that member, or null (isEntryOf), or is changed or given where what is
