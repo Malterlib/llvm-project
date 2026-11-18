@@ -86,6 +86,17 @@ private:
   /// member no entry of `this` is: only null is given it.
   void checkEntriesOfValue(const Expr *Value, const Decl *Into,
                            ASTContext &Context, bool OwnObject = true);
+  /// Reports \p Value, given to \p Into, a declaration that is
+  /// `DMibStaticStorage`, when it isn't shown to be static or null
+  /// (staticStorageOf).
+  void checkStaticValue(const Expr *Value, const Decl *Into,
+                        ASTContext &Context);
+  /// Reports where \p Use, which names \p Declared, a pointer declared
+  /// `DMibStaticStorage`, is assigned what isn't shown to be static or null,
+  /// or is changed or given where what it is set to can't be told: its uses
+  /// followed as fixedChange follows them.
+  void checkStaticUse(const Expr *Use, const ValueDecl *Declared,
+                      ASTContext &Context);
   /// Reports where \p Use, which names \p Field, a member declared
   /// `DMibActorEntriesOf(Member)`, is given what isn't shown to be an entry of
   /// that member, or null (isEntryOf), or is changed or given where what is

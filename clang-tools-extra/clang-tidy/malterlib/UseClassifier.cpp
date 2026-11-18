@@ -619,7 +619,7 @@ const Stmt *CUseClassifier::countedChange(const Stmt *Change, CUse &Use,
     return nullptr;
   // What is put in a member declared `DMibActorEntriesOf`, and what changes a
   // variable, is followed wherever it runs.
-  if (Use.EntriesOf || Use.Slot)
+  if (Use.EntriesOf || Use.Slot || Use.StaticDecl)
     return Change;
   if (!Use.EntryContext)
     Use.EntryContext = changeContextOf(Use.Entry, Use.Context);
@@ -688,8 +688,21 @@ bool CUseClassifier::closureEscapes(const LambdaExpr *Lambda,
       Node = Parent;
       continue;
     }
-    if (const auto *Call = Parent.get<CallExpr>())
-      return !(calledInPlaceLambda(Call) && calledInPlace(Lambda, Context));
+    if (const auto *Call = Parent.get<CallExpr>()) {
+      if (calledInPlaceLambda(Call) && calledInPlace(Lambda, Context))
+        return false;
+      // Given to what calls it before it returns, whose body can be seen,
+      // and doesn't keep it (DMibKeepsArgument), like a container given a
+      // closure that makes its node.
+      for (unsigned iArgument = 0; iArgument < Call->getNumArgs();
+           ++iArgument)
+        if (Call->getArg(iArgument) == Closure)
+          return !callsArgument(Call, iArgument) ||
+                 keepsArgument(Call->getDirectCallee(),
+                               iArgument - argumentShift(
+                                               Call, Call->getDirectCallee()));
+      return true;
+    }
     // Held in a local that is only called.
     const auto *Local = Parent.get<VarDecl>();
     const auto *Function =
@@ -709,7 +722,6 @@ bool CUseClassifier::closureEscapes(const LambdaExpr *Lambda,
     }
     return false;
   }
-  (void)Closure;
   return true;
 }
 
@@ -794,7 +806,10 @@ const Stmt *CUseClassifier::fixedAlias(const VarDecl *Variable,
   // Declared as what isn't const, `int &rValue = m_Value` or `TCVector<int>::
   // CIterator iValue = m_Values.f_GetIterator()`, which a const member
   // wouldn't compile with; one deduced, `auto &`, is what is done with it.
-  const bool Deduced = Type->getContainedDeducedType() != nullptr;
+  // A parameter followed into a body is deduced by the call, a forwarding
+  // reference (fixedCall).
+  const bool Deduced =
+      Type->getContainedDeducedType() != nullptr || isa<ParmVarDecl>(Variable);
   const QualType Held = Type.getNonReferenceType();
   // Exempt where it is made, as in a constructor of its class, what it is
   // then given is followed through its uses still, which can give it away.
@@ -840,6 +855,53 @@ const Stmt *CUseClassifier::fixedAlias(const VarDecl *Variable,
 }
 
 static bool canKeep(const FunctionDecl *Callee, const ParmVarDecl *Parameter);
+
+/// The parameter \p iParameter of the definition of \p Callee, an
+/// instantiation of a function template whose body can be seen, when it is a
+/// forwarding reference, `tf_CKey &&_Key`, deduced as a reference to what
+/// isn't const, which its body is followed for; null otherwise.
+static const ParmVarDecl *forwardedParameter(const FunctionDecl *Callee,
+                                             unsigned iParameter) {
+  // Of an inherited constructor, `using CBase::CBase`, the base's.
+  if (const auto *Constructor = dyn_cast_or_null<CXXConstructorDecl>(Callee);
+      Constructor && Constructor->isInheritingConstructor())
+    Callee = Constructor->getInheritedConstructor().getConstructor();
+  if (!Callee || iParameter >= Callee->getNumParams())
+    return nullptr;
+  const QualType Type = Callee->getParamDecl(iParameter)->getType();
+  if (!Type->isLValueReferenceType() ||
+      Type.getNonReferenceType().isConstQualified())
+    return nullptr;
+  const FunctionDecl *Pattern = Callee->getTemplateInstantiationPattern();
+  if (!Pattern || Pattern->getNumParams() == 0)
+    return nullptr;
+  // Also of a pack, `tfp_CParam &&...p_Params`, which the instantiation's
+  // parameters from its index on are of.
+  const ParmVarDecl *Patterned = nullptr;
+  for (const ParmVarDecl *Each : Pattern->parameters()) {
+    if (Each->isParameterPack()) {
+      Patterned = Each;
+      break;
+    }
+    if (Each->getFunctionScopeIndex() == iParameter) {
+      Patterned = Each;
+      break;
+    }
+  }
+  if (!Patterned)
+    return nullptr;
+  QualType PatternType = Patterned->getType();
+  if (const auto *Expansion = PatternType->getAs<PackExpansionType>())
+    PatternType = Expansion->getPattern();
+  const auto *Forwarding = PatternType->getAs<RValueReferenceType>();
+  if (!Forwarding || !Forwarding->getPointeeType()->getAs<TemplateTypeParmType>())
+    return nullptr;
+  const FunctionDecl *Definition = Callee->getDefinition();
+  return Definition && Definition->getBody() &&
+                 iParameter < Definition->getNumParams()
+             ? Definition->getParamDecl(iParameter)
+             : nullptr;
+}
 
 const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
                                        bool Through, CUse &Use,
@@ -944,8 +1006,15 @@ const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
   if (iArgument == Call->getNumArgs())
     return nullptr;
   QualType Parameter;
-  const ParmVarDecl *Bound = parameterOfArgument(Call, Callee, E);
-  if (Bound)
+  // Of an actor call, the parameter of the member function it runs, which
+  // it is copied into.
+  unsigned iFirst = 0;
+  const ParmVarDecl *Bound = nullptr;
+  if (const FunctionDecl *Target = actorCallTarget(Call, iFirst);
+      Target && iArgument >= iFirst &&
+      iArgument - iFirst < Target->getNumParams())
+    Parameter = Target->getParamDecl(iArgument - iFirst)->getType();
+  else if ((Bound = parameterOfArgument(Call, Callee, E)))
     Parameter = Bound->getType();
   else if (const auto *Prototype =
                Call->getCallee()
@@ -956,6 +1025,13 @@ const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
     Parameter = Prototype->getParamType(iArgument);
   if (Parameter.isNull())
     return E->isGLValue() || Through ? Change(Call) : nullptr;
+  // By a forwarding reference of a function template whose body can be
+  // seen, `tf_CKey &&_Key`, which deduces a reference to what isn't const for
+  // what isn't: what the body does with it, as with a local reference.
+  if (Bound)
+    if (const ParmVarDecl *Forwarded =
+            forwardedParameter(Callee, Bound->getFunctionScopeIndex()))
+      return fixedAlias(Forwarded, E, Through, Use, Depth);
   // By reference to what isn't const to a function with a twin that takes it
   // by reference to const, as long as what it gives is used only so.
   if (!Through && Callee && Bound && !MemberOperator &&
@@ -1219,6 +1295,15 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
     const auto *Binary = cast<BinaryOperator>(P);
     const bool Left = Binary->getLHS() == E;
     if (Binary->isAssignmentOp()) {
+      // A pointer declared `DMibStaticStorage` assigned what is static, or
+      // null.
+      if (Left && !Through && Use.StaticDecl &&
+          Binary->getOpcode() == BO_Assign && E->getType()->isPointerType()) {
+        if (staticStorageOf(Binary->getRHS(), Context) != EStatic::None)
+          return nullptr;
+        Use.Unproven = Binary->getRHS();
+        return countedChange(Binary->getRHS(), Use, /*Escape=*/false);
+      }
       // Assigned, or of a local pointer pointed elsewhere; a pointer member
       // declared `DMibActorEntriesOf`, or a slot of a collection declared so
       // that holds pointers to entries, assigned an entry, or null.
@@ -1376,6 +1461,9 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
       return Next(Construct, true);
     if (iArgument >= Constructor->getNumParams())
       return E->isGLValue() || Through ? Change(Construct) : nullptr;
+    if (const ParmVarDecl *Forwarded =
+            forwardedParameter(Constructor, iArgument))
+      return fixedAlias(Forwarded, E, Through, Use, Depth);
     return fixedParameter(Constructor->getParamDecl(iArgument)->getType(),
                           Construct, Through, Use,
                           canKeep(Constructor,

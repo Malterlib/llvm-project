@@ -138,6 +138,8 @@ int const *fg_Choose(TCVector<int> const &_Stable, std::span<int> _Other, bool _
 // Of what is given, by reference, only what never changes is given back.
 int const *fg_First(TCVector<int> const &_Stable, int const *_pOther) { return &_Stable[0]; }
 
+int const g_StaticValue = 1;
+
 struct CProofActor : CActor
 {
 	CProofActor(TCVector<CEntry> _Entries, int &_rValue);
@@ -285,6 +287,15 @@ struct CProofActor : CActor
 	TCFuture<int> f_OpaqueGivenStable()
 	{
 		int *pValue = mp_Values.f_Opaque(&mp_Values[1]);
+		co_await fg_Suspend();
+		co_return *pValue;
+	}
+
+	// Clean: the same given what has static storage duration, which isn't
+	// data of the actor (MAL-250 piece 3).
+	TCFuture<int> f_OpaqueGivenStatic()
+	{
+		int *pValue = mp_Values.f_Opaque(&g_StaticValue);
 		co_await fg_Suspend();
 		co_return *pValue;
 	}

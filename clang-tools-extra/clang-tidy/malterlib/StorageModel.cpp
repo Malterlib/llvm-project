@@ -576,6 +576,10 @@ static CStorageRoot variableRoot(const VarDecl *Variable) {
 static CStorageRoot parameterRoot(const ParmVarDecl *Parameter,
                                   const CXXRecordDecl *Class, const Expr *At,
                                   ASTContext &Context) {
+  // Declared to point or refer to what has static storage duration
+  // (DMibStaticStorage), which malterlib-actor-phase verifies.
+  if (staticStorage(Parameter))
+    return rootOf(ERootKind::Static);
   if (Class && isActorClass(Class) &&
       (Parameter->getType()->isReferenceType() ||
        assignedAt(Parameter, At, Context).empty()) &&
@@ -1629,6 +1633,13 @@ CStorageRoots storageRootsOf(const Expr *E, ASTContext &Context,
           // static or thread storage holds can be anything.
           if (AtLevel == 0) {
             Add(variableRoot(Variable));
+            return EReach::Root;
+          }
+          // What a pointer declared `DMibStaticStorage` points to is
+          // static.
+          if (AtLevel == 1 && Type->isPointerType() &&
+              staticStorage(Variable)) {
+            Add(rootOf(ERootKind::Static));
             return EReach::Root;
           }
           if (Variable->hasGlobalStorage()) {

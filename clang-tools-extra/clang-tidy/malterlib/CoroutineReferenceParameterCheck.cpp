@@ -8,6 +8,7 @@
 
 #include "CoroutineReferenceParameterCheck.h"
 #include "../utils/OptionsUtils.h"
+#include "ActorAnnotations.h"
 #include "CoroutineUtils.h"
 #include "NamingUtils.h"
 #include "RunsToCompletion.h"
@@ -295,6 +296,12 @@ void CoroutineReferenceParameterCheck::checkFunction(
     const bool Reference = Type->isReferenceType();
     const bool Pointer = Type->isPointerType() && !Type->isFunctionPointerType();
     if (!Reference && !(CheckPointers && Pointer) && !isViewType(Type, Context))
+      continue;
+    // Declared to point or refer to what is null or has static storage
+    // duration (DMibStaticStorage), which is never gone, as
+    // malterlib-actor-phase verifies; but of a member function of an actor, a
+    // reference refers to the copy an actor call makes of what it is given.
+    if (staticStorage(Parameter) && !(Reference && ActorClass))
       continue;
     const SourceLocation Loc = reportLocation(
         Parameter->getIdentifier() ? Parameter->getLocation()

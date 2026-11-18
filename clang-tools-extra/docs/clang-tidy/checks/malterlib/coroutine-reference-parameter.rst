@@ -166,6 +166,15 @@ Pointers and references to classes that derive from ``CActor``,
 ``CActorInternal`` or ``CAllowUnsafeThis`` are used like ``this``, like the
 ``CInternal *_pThis`` of a static function, and are not reported.
 
+A pointer or reference parameter declared ``DMibStaticStorage`` points or
+refers to what is null or has static storage duration, so a use of it after a
+suspension is fine, in both forms of the report; what is given to it is
+verified by :doc:`malterlib-actor-phase <actor-phase>`. The same holds through
+the shared helpers of :doc:`malterlib-coroutine-reference-capture
+<coroutine-reference-capture>` and :doc:`malterlib-coroutine-actor-reference
+<coroutine-actor-reference>`, where what is shown to be static isn't data of
+the actor.
+
 A function that runs to completion, declared with ``DMibRunsToCompletion``
 (see :doc:`malterlib-runs-to-completion <runs-to-completion>`), is joined by
 its callers, which keep what its parameters refer to until then, so its

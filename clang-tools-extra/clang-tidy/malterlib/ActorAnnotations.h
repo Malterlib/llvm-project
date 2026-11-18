@@ -61,6 +61,8 @@ inline constexpr llvm::StringLiteral AnnotationSetByOwnClass =
     "malterlib-set-by-own-class";
 inline constexpr llvm::StringLiteral AnnotationSetInConstructor =
     "malterlib-set-in-constructor";
+inline constexpr llvm::StringLiteral AnnotationStaticStorage =
+    "malterlib-static-storage";
 inline constexpr llvm::StringLiteral AnnotationKeepsThis =
     "malterlib-keeps-this";
 inline constexpr llvm::StringLiteral AnnotationDistinct =
@@ -139,6 +141,13 @@ bool setByOwnClass(const FieldDecl *Field);
 /// its class change it, which malterlib-actor-phase verifies where it is
 /// changed. Read once for each declaration.
 bool setInConstructor(const FieldDecl *Field);
+
+/// Whether \p D is `DMibStaticStorage`, also on another declaration of it or
+/// what it was instantiated from: a pointer or reference parameter, member or
+/// variable, or a function of its result, that points or refers to what is
+/// null or has static storage duration, which malterlib-actor-phase verifies
+/// where it is given a value. Read once for each declaration.
+bool staticStorage(const Decl *D);
 
 /// The name of the member that \p D is declared `DMibActorEntriesOf(Member)`
 /// of, also on another declaration of it or what it was instantiated from:

@@ -107,6 +107,9 @@ public:
     /// changes it, and the value given that isn't shown to be one.
     const FieldDecl *EntriesOf = nullptr;
     const Expr *Unproven = nullptr;
+    /// Of a pointer declared `DMibStaticStorage`, the declaration: what it
+    /// is assigned is followed instead of what changes it.
+    const ValueDecl *StaticDecl = nullptr;
     /// Of a variable (changedAnywhere): what can make it hold something
     /// else, wherever it runs.
     bool Slot = false;

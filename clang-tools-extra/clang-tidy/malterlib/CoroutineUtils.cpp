@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "CoroutineUtils.h"
+#include "UseClassifier.h"
 #include "CheckedAccess.h"
 #include "ActorAnnotations.h"
 #include "HeldData.h"
@@ -11432,6 +11433,401 @@ bool givesEntryOfMember(const CallExpr *Call, const FieldDecl *Collection,
   if (Call->getNumArgs() > argumentShift(Call, Method) + Bound.size())
     return false;
   return true;
+}
+
+bool givesFirstArgumentProven(const CallExpr *Call) {
+  const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
+  if (!Callee || Call->getNumArgs() < 1 || isa<CXXOperatorCallExpr>(Call) ||
+      isa<CXXMemberCallExpr>(Call))
+    return false;
+  switch (Callee->getBuiltinID()) {
+  case Builtin::BImove:
+  case Builtin::BIforward:
+  case Builtin::BIforward_like:
+  case Builtin::BIas_const:
+  case Builtin::BIaddressof:
+  case Builtin::BI__addressof:
+  case Builtin::BI__builtin_addressof:
+    return true;
+  default:
+    break;
+  }
+  const FunctionDecl *Definition = Callee->getDefinition();
+  if (!Definition || !Definition->getBody() ||
+      Definition->getNumParams() < 1)
+    return false;
+  // A reference to what it is given, not a value loaded from it.
+  const ParmVarDecl *First = Definition->getParamDecl(0);
+  if (!First->getType()->isReferenceType() ||
+      !Definition->getReturnType()->isReferenceType())
+    return false;
+  bool Only = true;
+  bool Any = false;
+  TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *S) {
+    if (!S || !Only || isa<LambdaExpr>(S))
+      return;
+    if (const auto *Return = dyn_cast<ReturnStmt>(S)) {
+      const Expr *Value =
+          Return->getRetValue()
+              ? Return->getRetValue()->IgnoreParenImpCasts()
+              : nullptr;
+      for (int Step = 0; Value && Step < 4; ++Step)
+        if (const auto *Cast = dyn_cast<CXXNamedCastExpr>(Value);
+            Cast && Cast->getCastKind() == CK_NoOp)
+          Value = Cast->getSubExpr()->IgnoreParenImpCasts();
+        else
+          break;
+      const auto *Ref = dyn_cast_or_null<DeclRefExpr>(Value);
+      Only = Ref && Ref->getDecl() == First;
+      Any = true;
+      return;
+    }
+    for (const Stmt *Child : S->children())
+      Visit(Child);
+  };
+  Visit(Definition->getBody());
+  return Only && Any;
+}
+
+namespace {
+/// What a call's callee is given, for its body (staticIn): what its object
+/// is, and what each of its parameters is given.
+struct CStaticBindings {
+  const FunctionDecl *Callee = nullptr;
+  EStatic This = EStatic::None;
+  llvm::SmallDenseMap<const ParmVarDecl *, EStatic, 4> Parameters;
+};
+} // namespace
+
+/// What any of \p Values is: static when each is, null ones aside.
+static EStatic mergeStatic(llvm::ArrayRef<EStatic> Values) {
+  bool Any = false;
+  for (const EStatic Each : Values) {
+    if (Each == EStatic::None)
+      return EStatic::None;
+    Any |= Each == EStatic::Static;
+  }
+  return Any ? EStatic::Static : EStatic::Null;
+}
+
+/// Whether \p Variable, held by value, can be made to hold something else
+/// than what it is given: the one answer of the classifier of its uses
+/// (changedAnywhere).
+static bool changedInBody(const VarDecl *Variable, const Stmt *Body,
+                          ASTContext &Context) {
+  (void)Body;
+  return !Variable->getType()->isReferenceType() &&
+         useClassifier(Context).changedAnywhere(Variable);
+}
+
+static EStatic staticIn(const Expr *E, const CStaticBindings *Bindings,
+                        ASTContext &Context, int Depth);
+
+/// What a load of the pointer \p Loaded gives, a glvalue: what a variable
+/// held by value holds where it is read, also a parameter bound in a call,
+/// and what a declaration that is `DMibStaticStorage` holds; any other load,
+/// through a reference or from a member that isn't declared so, is apart
+/// from what holds it.
+static EStatic loadedStatic(const Expr *Loaded, const CStaticBindings *Bindings,
+                            ASTContext &Context, int Depth) {
+  Loaded = Loaded->IgnoreParenImpCasts();
+  if (const auto *Member = dyn_cast<MemberExpr>(Loaded))
+    return staticStorage(Member->getMemberDecl()) ? EStatic::Static
+                                                  : EStatic::None;
+  const auto *Ref = dyn_cast<DeclRefExpr>(Loaded);
+  if (!Ref)
+    return EStatic::None;
+  const ValueDecl *Named = Ref->getDecl();
+  if (staticStorage(Named))
+    return EStatic::Static;
+  const auto *Variable = dyn_cast<VarDecl>(Named);
+  if (!Variable || Variable->getType()->isReferenceType())
+    return EStatic::None;
+  if (const auto *Parameter = dyn_cast<ParmVarDecl>(Variable)) {
+    if (!Bindings)
+      return EStatic::None;
+    const auto It = Bindings->Parameters.find(Parameter);
+    return It != Bindings->Parameters.end() ? It->second : EStatic::None;
+  }
+  if (Variable->isInitCapture()) {
+    const auto *Operator =
+        dyn_cast_or_null<FunctionDecl>(Variable->getDeclContext());
+    if (!Variable->getInit() ||
+        (Operator && changedInBody(Variable, Operator->getBody(), Context)))
+      return EStatic::None;
+    return staticIn(Variable->getInit(), Bindings, Context, Depth + 1);
+  }
+  if (!Variable->hasLocalStorage())
+    return EStatic::None;
+  const std::optional<llvm::SmallVector<const Expr *, 4>> Reaching =
+      localValuesAt(Variable, Ref);
+  if (!Reaching || Reaching->empty())
+    return EStatic::None;
+  llvm::SmallVector<EStatic, 4> Of;
+  for (const Expr *Value : *Reaching)
+    Of.push_back(staticIn(Value, Bindings, Context, Depth + 1));
+  return mergeStatic(Of);
+}
+
+/// What the body of \p Callee gives back, its object and parameters bound to
+/// what \p Object and \p Arguments are: static when each of its returns is,
+/// with the arguments bound (bindCallArguments); nothing without a body that
+/// can be seen, or when an override can run instead.
+static EStatic staticReturned(const FunctionDecl *Callee, const Expr *Object,
+                              llvm::ArrayRef<const Expr *> Arguments,
+                              const CStaticBindings *Bindings,
+                              ASTContext &Context, int Depth) {
+  const FunctionDecl *Definition = Callee ? Callee->getDefinition() : nullptr;
+  if (!Definition || !Definition->getBody() || Depth > 8 ||
+      isa<CoroutineBodyStmt>(Definition->getBody()))
+    return EStatic::None;
+  if (const auto *Method = dyn_cast<CXXMethodDecl>(Definition);
+      Method && Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
+      !Method->getParent()->hasAttr<FinalAttr>())
+    return EStatic::None;
+  CStaticBindings Bound;
+  Bound.Callee = Definition;
+  Bound.This = Object ? staticIn(Object, Bindings, Context, Depth + 1)
+                      : EStatic::None;
+  for (unsigned iParameter = 0; iParameter < Definition->getNumParams();
+       ++iParameter) {
+    const ParmVarDecl *Parameter = Definition->getParamDecl(iParameter);
+    const QualType Type = Parameter->getType();
+    EStatic Given = EStatic::None;
+    if (staticStorage(Parameter))
+      Given = EStatic::Static;
+    else if (iParameter < Arguments.size() && Arguments[iParameter] &&
+             (Type->isReferenceType() || Type->isPointerType()) &&
+             !changedInBody(Parameter, Definition->getBody(), Context))
+      Given = staticIn(Arguments[iParameter], Bindings, Context, Depth + 1);
+    Bound.Parameters[Parameter] = Given;
+  }
+  llvm::SmallVector<EStatic, 4> Returned;
+  bool Told = true;
+  TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *S) {
+    if (!S || !Told || isa<LambdaExpr>(S))
+      return;
+    if (const auto *Return = dyn_cast<ReturnStmt>(S)) {
+      if (!Return->getRetValue()) {
+        Told = false;
+        return;
+      }
+      Returned.push_back(
+          staticIn(Return->getRetValue(), &Bound, Context, Depth + 1));
+      return;
+    }
+    for (const Stmt *Child : keptChildren(S))
+      Visit(Child);
+  };
+  Visit(Definition->getBody());
+  if (!Told || Returned.empty())
+    return EStatic::None;
+  return mergeStatic(Returned);
+}
+
+/// What \p E designates, of a pointer value what it points to (EStatic),
+/// proven step by step; every step that isn't one of these ends it, also
+/// what can't be told.
+static EStatic staticIn(const Expr *E, const CStaticBindings *Bindings,
+                        ASTContext &Context, int Depth) {
+  if (!E || Depth > 64)
+    return EStatic::None;
+  if (stackNearlyExhausted())
+    return withStack([&] { return staticIn(E, Bindings, Context, Depth); });
+  if (const auto *Paren = dyn_cast<ParenExpr>(E))
+    return staticIn(Paren->getSubExpr(), Bindings, Context, Depth + 1);
+  if (const auto *Full = dyn_cast<FullExpr>(E))
+    return staticIn(Full->getSubExpr(), Bindings, Context, Depth + 1);
+  if (E->isPRValue() && E->getType()->isPointerType() &&
+      E->isNullPointerConstant(Context, Expr::NPC_ValueDependentIsNotNull))
+    return EStatic::Null;
+  // A literal of static storage, `"SELECT"`, `__func__`, a compound literal
+  // at namespace scope.
+  if (isa<StringLiteral, PredefinedExpr>(E))
+    return EStatic::Static;
+  if (const auto *Literal = dyn_cast<CompoundLiteralExpr>(E))
+    return Literal->isFileScope() ? EStatic::Static : EStatic::None;
+  // A braced initializer of one value, `int const &rValue{g_Value}`.
+  if (const auto *List = dyn_cast<InitListExpr>(E)) {
+    if (List->getNumInits() == 1 && !List->getType()->isRecordType() &&
+        !List->getType()->isArrayType())
+      return staticIn(List->getInit(0), Bindings, Context, Depth + 1);
+    return EStatic::None;
+  }
+  // Casts that keep designating the same object or a base of it, or that
+  // load a pointer from where it is known (loadedStatic).
+  if (const auto *Cast = dyn_cast<CastExpr>(E)) {
+    switch (Cast->getCastKind()) {
+    case CK_NoOp:
+    case CK_DerivedToBase:
+    case CK_UncheckedDerivedToBase:
+    case CK_BaseToDerived:
+    case CK_ArrayToPointerDecay:
+    case CK_FunctionToPointerDecay:
+    case CK_AddressSpaceConversion:
+      if (isa<CXXReinterpretCastExpr>(Cast) || isa<BuiltinBitCastExpr>(Cast))
+        return EStatic::None;
+      return staticIn(Cast->getSubExpr(), Bindings, Context, Depth + 1);
+    case CK_NullToPointer:
+      return EStatic::Null;
+    case CK_LValueToRValue:
+      if (!Cast->getType()->isPointerType())
+        return EStatic::None;
+      return loadedStatic(Cast->getSubExpr(), Bindings, Context, Depth + 1);
+    default:
+      return EStatic::None;
+    }
+  }
+  if (const auto *Unary = dyn_cast<UnaryOperator>(E)) {
+    if (Unary->getOpcode() == UO_AddrOf || Unary->getOpcode() == UO_Deref)
+      return staticIn(Unary->getSubExpr(), Bindings, Context, Depth + 1);
+    return EStatic::None;
+  }
+  if (const auto *Binary = dyn_cast<BinaryOperator>(E)) {
+    if (Binary->isCommaOp())
+      return staticIn(Binary->getRHS(), Bindings, Context, Depth + 1);
+    // A pointer stepped by a number stays in its array.
+    if (Binary->isAdditiveOp() && Binary->getType()->isPointerType()) {
+      const Expr *Pointer = Binary->getLHS()->getType()->isPointerType()
+                                ? Binary->getLHS()
+                                : Binary->getRHS();
+      const Expr *Number =
+          Pointer == Binary->getLHS() ? Binary->getRHS() : Binary->getLHS();
+      if (Number->getType()->isIntegralOrEnumerationType())
+        return staticIn(Pointer, Bindings, Context, Depth + 1) ==
+                       EStatic::Static
+                   ? EStatic::Static
+                   : EStatic::None;
+    }
+    return EStatic::None;
+  }
+  if (const auto *Conditional = dyn_cast<AbstractConditionalOperator>(E)) {
+    if (const Expr *Chosen = chosenValue(Conditional, &Context))
+      return staticIn(Chosen, Bindings, Context, Depth + 1);
+    llvm::SmallVector<EStatic, 2> Arms;
+    for (const Expr *Arm : keptArms(Conditional, &Context))
+      Arms.push_back(staticIn(Arm, Bindings, Context, Depth + 1));
+    return Arms.empty() ? EStatic::None : mergeStatic(Arms);
+  }
+  if (isa<CXXThisExpr>(E))
+    return Bindings ? Bindings->This : EStatic::None;
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
+    const ValueDecl *Named = Ref->getDecl();
+    if (isa<FunctionDecl>(Named))
+      return EStatic::Static;
+    if (const auto *Binding = dyn_cast<BindingDecl>(Named))
+      return Binding->getBinding()
+                 ? staticIn(Binding->getBinding(), Bindings, Context,
+                            Depth + 1)
+                 : EStatic::None;
+    const auto *Variable = dyn_cast<VarDecl>(Named);
+    if (!Variable)
+      return EStatic::None;
+    // A reference refers to what it is bound to, or of one declared so, to
+    // what is static.
+    if (Variable->getType()->isReferenceType()) {
+      if (staticStorage(Variable))
+        return EStatic::Static;
+      if (const auto *Parameter = dyn_cast<ParmVarDecl>(Variable)) {
+        if (!Bindings)
+          return EStatic::None;
+        const auto It = Bindings->Parameters.find(Parameter);
+        return It != Bindings->Parameters.end() ? It->second : EStatic::None;
+      }
+      return Variable->getInit()
+                 ? staticIn(Variable->getInit(), Bindings, Context, Depth + 1)
+                 : EStatic::None;
+    }
+    // Its own storage: static, not of a thread.
+    return Variable->hasGlobalStorage() &&
+                   Variable->getTLSKind() == VarDecl::TLS_None
+               ? EStatic::Static
+               : EStatic::None;
+  }
+  if (const auto *Member = dyn_cast<MemberExpr>(E)) {
+    const ValueDecl *Named = Member->getMemberDecl();
+    // A static data member named through an object.
+    if (const auto *Variable = dyn_cast<VarDecl>(Named))
+      return Variable->hasGlobalStorage() &&
+                     Variable->getTLSKind() == VarDecl::TLS_None
+                 ? EStatic::Static
+                 : EStatic::None;
+    const auto *Field = dyn_cast<FieldDecl>(Named);
+    if (!Field)
+      return EStatic::None;
+    // What a reference member refers to: only of one declared so.
+    if (Field->getType()->isReferenceType())
+      return staticStorage(Field) ? EStatic::Static : EStatic::None;
+    // A member held by value of what is static.
+    return staticIn(Member->getBase(), Bindings, Context, Depth + 1) ==
+                   EStatic::Static
+               ? EStatic::Static
+               : EStatic::None;
+  }
+  if (const auto *Element = dyn_cast<ArraySubscriptExpr>(E))
+    return staticIn(Element->getBase(), Bindings, Context, Depth + 1) ==
+                   EStatic::Static
+               ? EStatic::Static
+               : EStatic::None;
+  if (const auto *Call = dyn_cast<CallExpr>(E)) {
+    const FunctionDecl *Callee = Call->getDirectCallee();
+    if (Callee && staticStorage(Callee))
+      return EStatic::Static;
+    if (givesFirstArgumentProven(Call))
+      return staticIn(Call->getArg(0), Bindings, Context, Depth + 1);
+    const Expr *Object = nullptr;
+    llvm::SmallVector<const Expr *, 4> Arguments;
+    bindCallArguments(Call, Callee, Object, Arguments);
+    if (callsOverride(Call))
+      return EStatic::None;
+    return staticReturned(Callee, Object, Arguments, Bindings, Context,
+                          Depth);
+  }
+  return EStatic::None;
+}
+
+EStatic staticStorageOf(const Expr *E, ASTContext &Context) {
+  return staticIn(E, nullptr, Context, 0);
+}
+
+EStatic staticValueOf(const Expr *E, ASTContext &Context) {
+  // A temporary holding the value, bound to a reference parameter, `T &&`,
+  // and a pointer that a reference parameter is bound to, whose value is
+  // what is given.
+  for (int Step = 0; E && Step < 8; ++Step) {
+    E = E->IgnoreParens();
+    if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
+      E = Temporary->getSubExpr();
+    else if (const auto *Cast = dyn_cast<ImplicitCastExpr>(E);
+             Cast && Cast->getCastKind() == CK_NoOp)
+      E = Cast->getSubExpr();
+    else
+      break;
+  }
+  if (!E)
+    return EStatic::None;
+  if (E->isGLValue() && E->getType()->isPointerType())
+    return loadedStatic(E, nullptr, Context, 0);
+  return staticIn(E, nullptr, Context, 0);
+}
+
+const FunctionDecl *actorCallTarget(const CallExpr *Call, unsigned &iFirst) {
+  // `Actor(&CApp::f_Run, Args...)`, of a call operator, and `Actor.f_Call(
+  // &CApp::f_Run, Args...)`: the member function, its arguments after it.
+  const unsigned Offset = isa<CXXOperatorCallExpr>(Call) ? 1 : 0;
+  if (Call->getNumArgs() <= Offset)
+    return nullptr;
+  const auto *Address =
+      dyn_cast<UnaryOperator>(Call->getArg(Offset)->IgnoreParenImpCasts());
+  if (!Address || Address->getOpcode() != UO_AddrOf)
+    return nullptr;
+  const auto *Ref =
+      dyn_cast<DeclRefExpr>(Address->getSubExpr()->IgnoreParenImpCasts());
+  const auto *Method = Ref ? dyn_cast<CXXMethodDecl>(Ref->getDecl()) : nullptr;
+  if (!Method || Method->isStatic())
+    return nullptr;
+  iFirst = Offset + 1;
+  return Method;
 }
 
 bool givesItsArgument(const CallExpr *Call) {

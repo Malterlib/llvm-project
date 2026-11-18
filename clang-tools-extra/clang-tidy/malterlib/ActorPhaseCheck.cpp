@@ -166,6 +166,28 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
       cxxCtorInitializer(forField(hasAttr(attr::Annotate)))
           .bind("annotatedInitializer"),
       this);
+  // What is given to a declaration that is `DMibStaticStorage`: a variable's
+  // initializer, an aggregate's member, the argument of a member function an
+  // actor call runs, what a function declared so returns, and the uses of a
+  // pointer declared so, which can assign it.
+  Finder->addMatcher(varDecl(hasAttr(attr::Annotate), hasInitializer(expr()))
+                         .bind("staticVariable"),
+                     this);
+  Finder->addMatcher(initListExpr(hasType(cxxRecordDecl())).bind("staticList"),
+                     this);
+  Finder->addMatcher(
+      callExpr(hasAnyArgument(ignoringParenImpCasts(unaryOperator(
+                   hasOperatorName("&"),
+                   hasUnaryOperand(declRefExpr(to(cxxMethodDecl())))))),
+               unless(isInUnevaluatedContext()))
+          .bind("staticActorCall"),
+      this);
+  Finder->addMatcher(returnStmt(hasReturnValue(expr())).bind("staticReturn"),
+                     this);
+  Finder->addMatcher(
+      declRefExpr(to(varDecl(anyOf(parmVarDecl(), hasAttr(attr::Annotate)))))
+          .bind("staticRef"),
+      this);
   // Moving a whole object out, like `CState Old = fg_Move(mp_State)`, which
   // takes the entries of the collections it holds.
   Finder->addMatcher(cxxConstructExpr(hasDeclaration(cxxConstructorDecl(
@@ -519,10 +541,70 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       checkPhaseUse(Ref, Function, *Phases & ~ActorPhase_Owner, Context);
     return;
   }
+  // What is given to a declaration that is `DMibStaticStorage`.
+  if (const auto *Variable = Result.Nodes.getNodeAs<VarDecl>("staticVariable")) {
+    if (!isa<ParmVarDecl>(Variable) && staticStorage(Variable))
+      checkStaticValue(Variable->getInit(), Variable, Context);
+    return;
+  }
+  if (const auto *List = Result.Nodes.getNodeAs<InitListExpr>("staticList")) {
+    const InitListExpr *Semantic =
+        List->isSemanticForm() ? List : List->getSemanticForm();
+    const auto *Record = Semantic ? Semantic->getType()->getAsCXXRecordDecl()
+                                  : nullptr;
+    if (!Record || !Record->hasDefinition() || Unevaluated(Semantic) ||
+        Semantic != List)
+      return;
+    unsigned iInit = 0;
+    for (const CXXBaseSpecifier &Base : Record->getDefinition()->bases()) {
+      (void)Base;
+      ++iInit;
+    }
+    for (const FieldDecl *Field : Record->getDefinition()->fields()) {
+      if (iInit >= Semantic->getNumInits())
+        break;
+      const Expr *Init = Semantic->getInit(iInit++);
+      if (Field->isUnnamedBitField()) {
+        --iInit;
+        continue;
+      }
+      if (staticStorage(Field) && Init && !isa<ImplicitValueInitExpr>(Init))
+        checkStaticValue(Init, Field, Context);
+    }
+    return;
+  }
+  if (const auto *Call = Result.Nodes.getNodeAs<CallExpr>("staticActorCall")) {
+    unsigned iFirst = 0;
+    const FunctionDecl *Target = actorCallTarget(Call, iFirst);
+    if (!Target || Unevaluated(Call))
+      return;
+    for (unsigned iParameter = 0; iParameter < Target->getNumParams() &&
+                                  iFirst + iParameter < Call->getNumArgs();
+         ++iParameter)
+      if (staticStorage(Target->getParamDecl(iParameter)))
+        checkStaticValue(Call->getArg(iFirst + iParameter),
+                         Target->getParamDecl(iParameter), Context);
+    return;
+  }
+  if (const auto *Return = Result.Nodes.getNodeAs<ReturnStmt>("staticReturn")) {
+    const FunctionDecl *Function = bodyFunctionOf(Return, Context);
+    if (Function && staticStorage(Function) && !Unevaluated(Return))
+      checkStaticValue(Return->getRetValue(), Function, Context);
+    return;
+  }
+  if (const auto *Ref = Result.Nodes.getNodeAs<DeclRefExpr>("staticRef")) {
+    const auto *Variable = cast<VarDecl>(Ref->getDecl());
+    if (Variable->getType()->isPointerType() && staticStorage(Variable))
+      checkStaticUse(Ref, Variable, Context);
+    return;
+  }
   // A member or parameter declared `DMibActorEntriesOf` names a member of its
   // class, and a member's in-class initializer gives it an entry of that.
   for (const char *Bound : {"annotatedField", "annotatedParameter"})
     if (const auto *Declared = Result.Nodes.getNodeAs<DeclaratorDecl>(Bound)) {
+      if (const auto *Field = dyn_cast<FieldDecl>(Declared);
+          Field && staticStorage(Field) && Field->getInClassInitializer())
+        checkStaticValue(Field->getInClassInitializer(), Field, Context);
       const std::optional<StringRef> Name = entriesOfName(Declared);
       if (!Name)
         return;
@@ -597,11 +679,16 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     }
     if (!Callee)
       return;
-    for (unsigned iParameter = 0; iParameter < Bound.size(); ++iParameter)
-      if (const ParmVarDecl *Parameter = Callee->getParamDecl(iParameter);
-          Bound[iParameter] && entriesOf(Parameter))
+    for (unsigned iParameter = 0; iParameter < Bound.size(); ++iParameter) {
+      const ParmVarDecl *Parameter = Callee->getParamDecl(iParameter);
+      if (!Bound[iParameter])
+        continue;
+      if (entriesOf(Parameter))
         checkEntriesOfValue(Bound[iParameter], Parameter, Context,
                             OwnObject);
+      else if (staticStorage(Parameter))
+        checkStaticValue(Bound[iParameter], Parameter, Context);
+    }
     return;
   }
   if (const auto *Initializer =
@@ -1153,6 +1240,10 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       Field && isFixedField(Field))
     checkFixedUse(Member, Field,
                   isThisObject(Member->getBase(), Member->isArrow()), Context);
+  // A pointer member declared `DMibStaticStorage`: what is assigned to it.
+  if (const auto *Field = dyn_cast<FieldDecl>(Decl);
+      Field && Field->getType()->isPointerType() && staticStorage(Field))
+    checkStaticUse(Member, Field, Context);
   // A member that holds or points to entries of another member: what is put
   // in it.
   if (const auto *Field = dyn_cast<FieldDecl>(Decl);
@@ -1648,6 +1739,61 @@ void ActorPhaseCheck::checkEntriesOfFieldUse(const Expr *Use,
               "what is put in it can't be told; put in it only entries of %2, "
               "or null")
         << Field << Points << Of;
+}
+
+void ActorPhaseCheck::checkStaticValue(const Expr *Value, const Decl *Into,
+                                        ASTContext &Context) {
+  const bool Pointer = isa<FunctionDecl>(Into)
+                           ? cast<FunctionDecl>(Into)
+                                 ->getReturnType()
+                                 ->isPointerType()
+                           : cast<ValueDecl>(Into)->getType()->isPointerType();
+  if (!Value || !runsWhereItIs(Value, Context) ||
+      (Pointer ? staticValueOf(Value, Context)
+               : staticStorageOf(Value, Context)) != EStatic::None)
+    return;
+  const SourceLocation Loc =
+      reportLocation(Value->getBeginLoc(), Context.getSourceManager());
+  if (Loc.isInvalid())
+    return;
+  if (const auto *Function = dyn_cast<FunctionDecl>(Into)) {
+    diag(Loc, "%0 is declared to give what has static storage duration "
+              "(DMibStaticStorage), but what it returns here may not; return "
+              "only what a variable of static storage duration is, or null")
+        << diagnosticDecl(Function);
+    return;
+  }
+  const auto *Declared = cast<ValueDecl>(Into);
+  diag(Loc, "%0 is declared to %select{point|refer}1 to what has static "
+            "storage duration (DMibStaticStorage), but what is given to it "
+            "here may not; give it only what a variable of static storage "
+            "duration is, or null")
+      << Declared << Declared->getType()->isReferenceType();
+}
+
+void ActorPhaseCheck::checkStaticUse(const Expr *Use, const ValueDecl *Declared,
+                                     ASTContext &Context) {
+  CUseClassifier::CUse State{Context, nullptr, Use, false, std::nullopt, {}};
+  State.StaticDecl = Declared;
+  const Stmt *Change =
+      useClassifier(Context).changeOf(Use, /*Through=*/false, State);
+  if (!Change)
+    return;
+  const SourceLocation Loc =
+      reportLocation(Change->getBeginLoc(), Context.getSourceManager());
+  if (Loc.isInvalid())
+    return;
+  if (State.Unproven == Change)
+    diag(Loc, "%0 is declared to point to what has static storage duration "
+              "(DMibStaticStorage), but what is given to it here may not; "
+              "give it only what a variable of static storage duration is, or "
+              "null")
+        << Declared;
+  else
+    diag(Loc, "%0 is declared to point to what has static storage duration "
+              "(DMibStaticStorage), but is changed or given here where what "
+              "it is set to can't be told")
+        << Declared;
 }
 
 /// Whether an object of \p Record's type does what \p Kind is to it with an

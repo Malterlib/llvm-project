@@ -239,6 +239,30 @@ bool setInConstructor(const FieldDecl *Field) {
   return statedFact(Field, AnnotationSetInConstructor);
 }
 
+bool staticStorage(const Decl *D) {
+  if (!D)
+    return false;
+  if (const auto *Parameter = dyn_cast<ParmVarDecl>(D)) {
+    const auto *Function = dyn_cast<FunctionDecl>(Parameter->getDeclContext());
+    return Function &&
+           parameterFact(Function, Parameter->getFunctionScopeIndex(),
+                         AnnotationStaticStorage);
+  }
+  if (const auto *Function = dyn_cast<FunctionDecl>(D)) {
+    for (const FunctionDecl *Redeclaration : Function->redecls())
+      if (statedFact(Redeclaration, AnnotationStaticStorage))
+        return true;
+    return false;
+  }
+  if (const auto *Variable = dyn_cast<VarDecl>(D)) {
+    for (const VarDecl *Redeclaration : Variable->redecls())
+      if (statedFact(Redeclaration, AnnotationStaticStorage))
+        return true;
+    return false;
+  }
+  return statedFact(D, AnnotationStaticStorage);
+}
+
 /// The annotation of \p Kind on \p Parameter, on any declaration of its
 /// function or of what that was instantiated from, as parameterFact finds.
 static const AnnotateAttr *parameterAnnotation(const ParmVarDecl *Parameter,

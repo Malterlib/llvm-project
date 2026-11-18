@@ -256,6 +256,23 @@ through a copy of it kept before, nor
   that destroys the entries it holds, ``f_DeleteAll()``, isn't a removal from
   ``Member``; and calls through function pointers the binder doesn't model
   aren't verified.
+- What a pointer or reference parameter, member or variable declared
+  ``DMibStaticStorage`` points or refers to, and what a function declared so
+  returns, is shown to be null or of static storage duration, step by step,
+  wherever the translation unit gives it a value: call arguments (direct
+  calls, constructors, aggregate and designated initialization, actor calls,
+  closures and bind forms through the one binder), initializers, also
+  default member initializers, assignments, and the returns of a function
+  declared so. Static: the address of a variable of static storage duration
+  (not ``thread_local``), a member or an element of one, what a declaration
+  declared so holds, null, and what a function whose body can be seen gives
+  when each of its returns is, its arguments bound; anything else, the
+  address of a local, of a member of ``this``, of a heap object, the value of
+  a parameter that isn't declared so, a pointer member of a static object, or
+  what an opaque function returns, is reported. Giving the slot's view that
+  isn't const away is reported as a change. Limits: only the bodies the
+  translation unit shows are followed, flows the binder doesn't model aren't
+  verified, and casts that remove const aren't followed.
 - A member declared ``DMibSetInConstructor`` is verified as ``const`` would
   be, no more: outside a constructor or the destructor of its class, while
   they make or end it, what the compiler would reject for a const member is

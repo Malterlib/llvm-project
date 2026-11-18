@@ -8220,6 +8220,11 @@ public:
       const QualType Type = Parameter->getType();
       if (!canGiveBack(Type, Referent, *Context))
         continue;
+      // What has static storage duration isn't data of the actor
+      // (staticStorageOf).
+      if (staticStorageOf(Argument, const_cast<ASTContext &>(*Context)) !=
+          EStatic::None)
+        continue;
       // A temporary of a value that refers to nothing, a key, `f_FindEqual(
       // 1)`, ends with the full expression: given back, what the call gives
       // is gone before any suspension, which isn't of the actor's data.
@@ -8284,57 +8289,7 @@ public:
   /// returns a reference and returns only its first parameter, a reference,
   /// also cast to a reference to it, like `fg_Move`; never by a name alone.
   bool givesFirstArgument(const CallExpr *Call) const {
-    const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
-    if (!Callee || Call->getNumArgs() < 1 || isa<CXXOperatorCallExpr>(Call) ||
-        isa<CXXMemberCallExpr>(Call))
-      return false;
-    switch (Callee->getBuiltinID()) {
-    case Builtin::BImove:
-    case Builtin::BIforward:
-    case Builtin::BIforward_like:
-    case Builtin::BIas_const:
-    case Builtin::BIaddressof:
-    case Builtin::BI__addressof:
-    case Builtin::BI__builtin_addressof:
-      return true;
-    default:
-      break;
-    }
-    const FunctionDecl *Definition = Callee->getDefinition();
-    if (!Definition || !Definition->getBody() ||
-        Definition->getNumParams() < 1)
-      return false;
-    // A reference to what it is given, not a value loaded from it.
-    const ParmVarDecl *First = Definition->getParamDecl(0);
-    if (!First->getType()->isReferenceType() ||
-        !Definition->getReturnType()->isReferenceType())
-      return false;
-    bool Only = true;
-    bool Any = false;
-    TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *S) {
-      if (!S || !Only || isa<LambdaExpr>(S))
-        return;
-      if (const auto *Return = dyn_cast<ReturnStmt>(S)) {
-        const Expr *Value =
-            Return->getRetValue()
-                ? Return->getRetValue()->IgnoreParenImpCasts()
-                : nullptr;
-        for (int Step = 0; Value && Step < 4; ++Step)
-          if (const auto *Cast = dyn_cast<CXXNamedCastExpr>(Value);
-              Cast && Cast->getCastKind() == CK_NoOp)
-            Value = Cast->getSubExpr()->IgnoreParenImpCasts();
-          else
-            break;
-        const auto *Ref = dyn_cast_or_null<DeclRefExpr>(Value);
-        Only = Ref && Ref->getDecl() == First;
-        Any = true;
-        return;
-      }
-      for (const Stmt *Child : S->children())
-        Visit(Child);
-    };
-    Visit(Definition->getBody());
-    return Only && Any;
+    return givesFirstArgumentProven(Call);
   }
 
   /// Whether \p Local is assigned in \p Body, by `=` or an `operator=`, or
@@ -8947,6 +8902,17 @@ private:
       false, true};
 
   bool decideLookupIntoActor(const Expr *Init) const {
+    // What is proven to have static storage duration isn't data of the
+    // actor, also a pointer loaded from a member of an entry declared so,
+    // `mp_Items[Key].m_pDescription` (staticStorageOf).
+    if (Context) {
+      ASTContext &Ast = const_cast<ASTContext &>(*Context);
+      if (Init->getType()->isPointerType()
+              ? staticValueOf(Init, Ast) == EStatic::Static
+              : Init->isGLValue() &&
+                    staticStorageOf(Init, Ast) == EStatic::Static)
+        return false;
+    }
     // Braces that bind a reference are what they are given, `CValue
     // &Value{*mp_Items.f_FindEqual(_Key)}`.
     if (const auto *List = dyn_cast<InitListExpr>(Init->IgnoreParens());

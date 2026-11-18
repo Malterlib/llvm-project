@@ -1411,6 +1411,43 @@ bool isAddressOfCall(const CallExpr *Call);
 /// (isAddressOfCall), which gives what its argument designates.
 bool givesItsArgument(const CallExpr *Call);
 
+/// Whether \p Call gives what it is given as its first argument, proven:
+/// one of the standard library that clang knows, `std::move`,
+/// `std::forward`, `std::addressof`, or one whose body can be seen that
+/// returns a reference and returns only its first parameter, a reference,
+/// also cast to a reference to it, like `fg_Move`; never by a name alone.
+bool givesFirstArgumentProven(const CallExpr *Call);
+
+/// What an expression designates, of a pointer value what it points to, for
+/// `DMibStaticStorage` (staticStorageOf): what can't be told, null, or what
+/// has static storage duration.
+enum class EStatic { None, Null, Static };
+
+/// What \p E designates, of a pointer value what it points to, proven step
+/// by step, every step that isn't one of these ending it: a variable of
+/// static storage duration, not of a thread (namespace scope, a static
+/// member or local, a specialization of a variable template), a literal, a
+/// function, a member held by value or an element of what is static, a
+/// pointer stepped in it by a number; what a declaration that is
+/// `DMibStaticStorage` points or refers to, also through `*` and `&` again;
+/// what a function declared so gives; what a call whose body can be seen
+/// gives back, its arguments bound (bindCallArguments); null; both values of
+/// a conditional; a cast that keeps designating the object or a base of it.
+/// Not a pointer or reference member of what is static that isn't declared
+/// so, an owner, a view, a value made of data, a call whose body can't be
+/// seen, or a helper by its name alone.
+EStatic staticStorageOf(const Expr *E, ASTContext &Context);
+
+/// What \p E, given as a pointer, points to (staticStorageOf): also of a
+/// temporary that holds it, bound to a reference parameter, or of a pointer a
+/// reference parameter is bound to, whose value is what is given.
+EStatic staticValueOf(const Expr *E, ASTContext &Context);
+
+/// The member function an actor call of \p Call runs, `Actor(&CApp::f_Run,
+/// Args...)`, with \p iFirst the index of the argument of its first
+/// parameter; null for any other call.
+const FunctionDecl *actorCallTarget(const CallExpr *Call, unsigned &iFirst);
+
 /// Whether \p Method, which isn't const, has a twin that is: a member function
 /// of the same name, const (also by a const explicit object parameter), that
 /// takes the same parameters, which the same call on what is const would call
