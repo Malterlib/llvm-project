@@ -1,0 +1,105 @@
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-coroutine-actor-reference %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+
+// What never changes, with what C++23 adds: an explicit object parameter as
+// the object, also of an operator, a static operator(), and the implicit move
+// of a returned parameter. Review round 318 of MAL-250 piece 1.
+
+#include "malterlib-concurrency.h"
+
+namespace NCxx23
+{
+	template <typename t_CValue>
+	struct TCVector
+	{
+		t_CValue &operator [] (unsigned long _Index);
+		t_CValue const &operator [] (unsigned long _Index) const;
+		t_CValue *data();
+		t_CValue const *data() const;
+	};
+
+	struct CPicker
+	{
+		// The object is its first parameter, the argument its second.
+		int const *operator () (this CPicker const &_Self, TCVector<int> const &_Values)
+		{
+			return &_Values[0];
+		}
+	};
+
+	struct CStaticPicker
+	{
+		static int const *operator () (TCVector<int> const &_Values)
+		{
+			return &_Values[0];
+		}
+	};
+}
+
+using NCxx23::TCVector;
+
+TCFuture<int> fg_Suspend();
+
+int const *fg_Identity(int const *_pValue)
+{
+	return _pValue;
+}
+
+struct CCxx23Actor : CActor
+{
+	// Clean: a member coroutine whose explicit object parameter names its
+	// object.
+	TCFuture<int> f_Explicit(this CCxx23Actor &_Self)
+	{
+		int const *pValue = &_Self.mp_Values[0];
+		co_await fg_Suspend();
+		co_return *pValue;
+	}
+
+	// Clean: a returned parameter, moved implicitly.
+	TCFuture<int> f_ImplicitMove()
+	{
+		int const *pValue = fg_Identity(&mp_Values[0]);
+		co_await fg_Suspend();
+		co_return *pValue;
+	}
+
+	// Must warn: an operator with an explicit object parameter given what
+	// changes; clean given what never changes.
+	TCFuture<int> f_ExplicitOperatorChanging()
+	{
+		NCxx23::CPicker Picker;
+		int const *pValue = Picker(mp_Changing);
+		co_await fg_Suspend();
+		co_return *pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	TCFuture<int> f_ExplicitOperatorStable()
+	{
+		NCxx23::CPicker Picker;
+		int const *pValue = Picker(mp_Values);
+		co_await fg_Suspend();
+		co_return *pValue;
+	}
+
+	// The same of a static operator(), whose arguments follow the object.
+	TCFuture<int> f_StaticOperatorChanging()
+	{
+		NCxx23::CStaticPicker Picker;
+		int const *pValue = Picker(mp_Changing);
+		co_await fg_Suspend();
+		co_return *pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	TCFuture<int> f_StaticOperatorStable()
+	{
+		NCxx23::CStaticPicker Picker;
+		int const *pValue = Picker(mp_Values);
+		co_await fg_Suspend();
+		co_return *pValue;
+	}
+
+	TCVector<int> const mp_Values;
+	TCVector<int> mp_Changing;
+};

@@ -578,3 +578,274 @@ struct CNotProvenActor : CActor
 	TCVector<NNotProven::CPointerEntry> const mp_Pointers;
 	std::string const mp_Text;
 };
+
+// Round 318: a slot is apart from the value loaded from it; a call is proven
+// by what reaches its returns; an await of a future of FutureTypes only, by a
+// `co_return` of the pointer itself; a declared owner of the buffer kind,
+// laid out to own it, by accessors no override replaces; a range-for by the
+// `begin` and `end` it selects; helpers by their bodies, not their names.
+namespace NRound318
+{
+	struct CSlot
+	{
+		int *m_pValue = nullptr;
+	};
+
+	struct CInline
+	{
+		int m_Value = 0;
+	};
+
+	struct CVirtualEntry
+	{
+		int m_Value = 0;
+	};
+
+	struct CHandle
+	{
+		operator CEntry const *() const;
+		CEntry const *m_pEntry = nullptr;
+	};
+
+	template <typename t_CValue>
+	struct TCAwaitable
+	{
+		bool await_ready() const;
+		void await_suspend(auto _Handle) const;
+		t_CValue await_resume() const;
+	};
+
+	struct CHolder
+	{
+		TCVector<int> const m_Values;
+	};
+
+	struct CLinked
+	{
+		int *m_pValue = nullptr;
+	};
+
+	namespace NBad
+	{
+		inline int *addressof(CLinked const &_Link) { return _Link.m_pValue; }
+	}
+
+	// A range whose begin and end are found by their names, declared only.
+	struct CNamedRange
+	{
+		std::vector<int> *m_pValues = nullptr;
+	};
+	int const *begin(CNamedRange const &_Range);
+	int const *end(CNamedRange const &_Range);
+}
+
+namespace NProof
+{
+	// Laid out to hold what it holds in it, not on the heap.
+	template <>
+	struct TCVector<NRound318::CInline>
+	{
+		NRound318::CInline const &operator [] (unsigned long _Index) const;
+		mutable NRound318::CInline m_Storage[4];
+	};
+
+	// An accessor an override can replace.
+	template <>
+	struct TCVector<NRound318::CVirtualEntry>
+	{
+		virtual NRound318::CVirtualEntry const &operator [] (unsigned long _Index) const;
+	};
+}
+
+namespace std
+{
+	template <typename t_CValue, unsigned long t_nValues>
+	struct array
+	{
+		t_CValue &operator [] (unsigned long _Index);
+		t_CValue const &operator [] (unsigned long _Index) const;
+		t_CValue m_Values[t_nValues];
+	};
+}
+
+int *fg_Load(int *const &_rpValue) { return _rpValue; }
+int const *fg_Reassigned(int const *_pFirst, int const *_pSecond)
+{
+	_pFirst = _pSecond;
+	return _pFirst;
+}
+
+struct CRound318Actor : CActor
+{
+	// Must warn: a value loaded from a slot that never changes, also through
+	// a reference to the slot, or a function given it by reference.
+	TCFuture<int> f_LoadedFromSlot()
+	{
+		auto &rpSlot = mp_Slots[0].m_pValue;
+		int *pValue = rpSlot;
+		co_await fg_Suspend();
+		co_return *pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	TCFuture<int> f_LoadedByFunction()
+	{
+		int *pValue = fg_Load(mp_Slots[0].m_pValue);
+		co_await fg_Suspend();
+		co_return *pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	// Clean: the slot itself, kept by reference.
+	TCFuture<int> f_Slot()
+	{
+		int *const &rpSlot = mp_Slots[0].m_pValue;
+		co_await fg_Suspend();
+		co_return rpSlot ? 1 : 0;
+	}
+
+	// Must warn: a parameter the body points elsewhere; a capture a mutable
+	// lambda points elsewhere.
+	TCFuture<int> f_Reassigned()
+	{
+		int const *pValue = fg_Reassigned(&mp_Values[0], mp_Changing.data());
+		co_await fg_Suspend();
+		co_return *pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	TCFuture<int> f_MutableCapture()
+	{
+		auto fPick = [pValue = &mp_Values[0], this]() mutable
+			{
+				pValue = mp_Changing.data();
+				return pValue;
+			}
+		;
+		int const *pValue = fPick();
+		co_await fg_Suspend();
+		co_return *pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	// Clean: what a lambda gives of the object it captures.
+	TCFuture<int> f_LambdaThis()
+	{
+		int const *pValue = [this] { return &mp_Values[0]; }();
+		co_await fg_Suspend();
+		co_return *pValue;
+	}
+
+	// Must warn: a `co_return` converted into the pointer.
+	TCFuture<CEntry const *> fp_Converted()
+	{
+		co_return mp_Handles[0];
+	}
+
+	TCFuture<int> f_Converted()
+	{
+		CEntry const *pEntry = co_await fp_Converted();
+		co_await fg_Suspend();
+		co_return pEntry->m_Value;
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
+	}
+
+	// Clean: a future held in a local and awaited later.
+	TCFuture<int const *> fp_Find()
+	{
+		co_return &mp_Values[0];
+	}
+
+	TCFuture<int> f_LocalFuture()
+	{
+		auto Pending = fp_Find();
+		int const *pValue = co_await fg_Move(Pending);
+		co_await fg_Suspend();
+		co_return *pValue;
+	}
+
+	// Must warn: an owner laid out to hold it in it, an accessor an override
+	// can replace, a range found by names whose bodies can't be seen, a
+	// helper trusted by its name.
+	TCFuture<int> f_InlineOwner()
+	{
+		auto const *pValue = &mp_Inline[0];
+		co_await fg_Suspend();
+		co_return pValue->m_Value;
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	TCFuture<int> f_VirtualAccessor()
+	{
+		auto const *pValue = &mp_Virtual[0];
+		co_await fg_Suspend();
+		co_return pValue->m_Value;
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	TCFuture<int> f_NamedRange()
+	{
+		int Sum = 0;
+		for (int const &Value : mp_Named)
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: the loop goes on over the data of the actor after a suspensi{{.*}}
+		{
+			co_await fg_Suspend();
+			Sum += Value;
+// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'Value' refers into the data of the actor and is used after {{.*}}
+		}
+		co_return Sum;
+	}
+
+	TCFuture<int> f_NamedHelper()
+	{
+		int *pValue = NRound318::NBad::addressof(mp_Links[0]);
+		co_await fg_Suspend();
+		co_return *pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	// Clean: an element of a placed fixed array, a braced reference.
+	TCFuture<int> f_PlacedArray()
+	{
+		int const *pValue = &mp_Holders[0].m_Values[0];
+		co_await fg_Suspend();
+		co_return *pValue;
+	}
+
+	TCFuture<int> f_Braced()
+	{
+		int const &Value{mp_Values[0]};
+		co_await fg_Suspend();
+		co_return Value;
+	}
+
+	// Clean, decided: a pointer loaded from what never changes after the
+	// suspension is a fresh load, like a lookup made after it.
+	TCFuture<int> f_LoadedAfter()
+	{
+		CEntry const *pEntry = &mp_Entries[0];
+		co_await fg_Suspend();
+		co_return *pEntry->m_pValue;
+	}
+
+	// Must warn, decided: a static coroutine of the actor isn't its own
+	// object's, also given one of its class.
+	static TCFuture<int> fs_Run(CRound318Actor *_pThis)
+	{
+		int const *pValue = &_pThis->mp_Values[0];
+		co_await fg_Suspend();
+		co_return *pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	TCVector<NRound318::CSlot> const mp_Slots;
+	TCVector<int> const mp_Values;
+	std::vector<int> mp_Changing;
+	TCVector<NRound318::CHandle> const mp_Handles;
+	TCVector<NRound318::CInline> const mp_Inline;
+	TCVector<NRound318::CVirtualEntry> const mp_Virtual;
+	NRound318::CNamedRange const mp_Named;
+	TCVector<NRound318::CLinked> const mp_Links;
+	std::array<NRound318::CHolder, 2> mp_Holders;
+	TCVector<CEntry> const mp_Entries;
+};

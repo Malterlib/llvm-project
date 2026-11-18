@@ -75,6 +75,10 @@ public:
   /// fg_OnResume callback's local is made by to be looked up again each time
   /// the callback runs.
   const std::string CallbackLookupFunctions;
+  /// The futures, `TCFuture`, whose await gives what their coroutine's
+  /// `co_return` gives.
+  const std::string FutureTypes;
+  llvm::SmallVector<StringRef, 4> FutureTypeList;
   llvm::SmallVector<StringRef, 4> FreshKeyFunctionList;
   llvm::SmallVector<StringRef, 16> NodeStableContainerList;
   llvm::SmallVector<StringRef, 8> CallbackLookupFunctionList;

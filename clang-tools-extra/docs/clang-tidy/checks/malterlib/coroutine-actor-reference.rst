@@ -813,24 +813,27 @@ What never changes while the actor lives isn't a lookup, proven step by
 step, where every step that isn't one of these, or that can't be told, ends
 it:
 
-- the object of the actor whose coroutine this is, ``this`` of a member
-  function of the actor (or of the one a lambda is made in), or the object a
-  static member function of the actor is given for itself, is placed where it
-  is for as long as the actor; so is a member it holds by value, and an
-  element of an array of one (not the object of another actor, also given as
-  a parameter, which can be destroyed without the coroutine being ended);
+- the object of the actor whose coroutine this is, ``this`` of a non-static
+  member coroutine of the actor (or of a lambda made in one, which captures
+  it), or its explicit object parameter, ``this CApp &_Self``, is placed where
+  it is for as long as the actor; so is a member it holds by value, and an
+  element of an array of one, also of a ``std::array`` (not another object of
+  the actor's class, also one a static coroutine is given, which can be
+  destroyed without the coroutine being ended);
 - a member of a placed object that is const itself,
   ``TCVector<CMigration> const mp_Migrations``, or declared
   ``DMibSetInConstructor``, never changes, nor does a member held by value of
   what never changes that isn't ``mutable``, a reference or of a union, nor an
-  element of an array of it;
+  element of an array of it, nor a pointer stepped in it by a number, which
+  the language keeps in the same array, ``f_GetArray() + f_GetLen()``;
 - an entry of a collection that is declared to own its entries, of the
-  buffer kind of :option:`OwnerTypes` (``TCVector``, ``std::vector``,
-  ``std::basic_string``), :option:`NodeStableContainers` (``TCMap``,
-  ``std::map``) or :option:`FixedArrayTypes`, that never changes, by a member
-  function of it that is const, or has a const twin, that is declared to give
-  a pointer or a reference to one of its element types, also const, or an
-  iterator of it (a class declared in it, or a type it declares,
+  ``buffer`` kind of :option:`OwnerTypes` (``TCVector``, ``std::vector``,
+  ``std::basic_string``; not ``sharedbuffer``) laid out to hold them on the
+  heap, :option:`NodeStableContainers` (``TCMap``, ``std::map``) or
+  :option:`FixedArrayTypes`, that never changes, by a member function of it
+  that is const, or has a const twin, that no override can replace, that is
+  declared to give a pointer or a reference to one of its element types, also
+  const, or an iterator of it (a class declared in it, or a type it declares,
   ``std::vector<int>::iterator``), whatever its name, ``mp_Migrations[0]``,
   ``f_GetArray()``, ``at(Key)`` or ``f_GetIterator()``, when it is given
   nothing of the actor that can change, by reference, as a pointer, an
@@ -840,25 +843,43 @@ it:
   ``element_type``: of a map its keys, its values and the pairs of them, which
   are all parts of its nodes. What it gives by value is a copy, and a pointer
   of another type isn't an entry of it. Also what an iterator such a function
-  gives is at, the hidden iterator of a loop over it and the loop's variable,
-  ``for (auto const &Migration : mp_Migrations)``; not an iterator stored in
-  what never changes, which is at what it was set to;
+  gives is at, and of a loop whose ``begin`` and ``end``, as the loop selects
+  them, each give such, also by bodies that can be seen, the hidden iterator
+  and the loop's variable, ``for (auto const &Migration : mp_Migrations)``;
+  not an iterator stored in what never changes, which is at what it was set
+  to;
 - what a call gives back, of a function or member function whose body can be
   seen and that no override can replace, when each of its returns, its object
   and parameters bound to what the call gives them (by reference or pointer
-  what the argument is, by value a copy apart from it), never changes, like
-  ``fg_FindMigration(mp_Migrations, Key)`` returning ``&Migration`` of a loop
-  over what it is given, or ``fp_FindMigration(Key)`` of the actor; what an
-  awaited coroutine of the actor gives, ``co_await fp_Find()``, the same by its
-  ``co_return``;
+  what the argument is, by value a copy apart from it; the explicit object
+  parameter the object; of a static ``operator()`` the operands after the
+  object; of a lambda made where it is called ``this`` the caller's), never
+  changes, like ``fg_FindMigration(mp_Migrations, Key)`` returning
+  ``&Migration`` of a loop over what it is given, or ``fp_FindMigration(Key)``
+  of the actor; not of a parameter the body assigns, steps, or gives the
+  address of, nor of a capture a mutable lambda changes; what an awaited
+  future of :option:`FutureTypes` that a coroutine whose body can be seen
+  gives, also one a local holds it was made with, ``co_await fp_Find()``, the
+  same by its ``co_return``, when that is already the pointer it gives, not
+  converted into it; a helper by name proves nothing (``std::move``,
+  ``std::forward`` and ``std::addressof`` are those clang knows, any other by
+  a body that returns the reference it is given);
 - a cast that keeps designating the object or a base of it and keeps its
   const (an implicit conversion, adding const, to a base).
 
-No other call of the actor can change or remove it while the coroutine is
-suspended (:doc:`malterlib-actor-phase <actor-phase>` verifies
-``DMibSetInConstructor`` as ``const`` would be; a cast that takes const away,
-and ending or making again in place what holds it, aren't followed, for a
-const member either). What it ends at is judged as any lookup: what a pointer
+A reference to a slot that never changes, ``rpSlot`` of ``int *const
+&rpSlot = mp_Slots[0].m_pValue``, never changes; the value loaded from it, a pointer,
+an iterator, a view or a handle, is apart from it, also through a reference
+or a function given the slot by reference. No other call of the actor can
+change or remove what never changes while the coroutine is suspended
+(:doc:`malterlib-actor-phase <actor-phase>` verifies ``DMibSetInConstructor``
+as ``const`` would be). Not followed, as for a const member: a cast that
+takes const away, ending or making again in place what holds it, and a
+writable alias taken before a buffer was moved into a const member; and an
+iterator of a declared owner is trusted to copy its position. A pointer
+loaded from what never changes after the suspension is a fresh load, like a
+lookup made after it, ``co_await ...; *pEntry->m_pValue`` of ``auto pEntry =
+&mp_Entries[0]``. What it ends at is judged as any lookup: what a pointer
 or reference member points to, ``mp_Migrations[0].m_pFrom`` read before the
 suspension, what an owner of another kind owns, ``*mp_pValues`` of a const
 ``TCUniquePointer``, a view, ``std::span<int> const`` over what can change,
@@ -866,10 +887,9 @@ and what a loop over it is at, a value made from it, a handle or an aggregate,
 a ``mutable`` member, what a collection that isn't declared to own its
 entries gives, a member function of one that is declared to give anything
 else, or is given what can change, ``mp_Values.f_Find(mp_Live.f_GetArray())``,
-a ``reinterpret_cast``, a
-bit cast or a cast that takes the const away, and what a function gives back
-of an argument that can change, also of one given by value that carries a
-pointer, ``fg_Pick(mp_Migrations, mp_Live[0])``.
+a ``reinterpret_cast``, a bit cast or a cast that takes the const away, and
+what a function gives back of an argument that can change, also of one given
+by value that carries a pointer, ``fg_Pick(mp_Migrations, mp_Live[0])``.
 
 A lookup into a collection declared with ``DMibActorEntries`` (see
 :doc:`malterlib-actor-phase <actor-phase>`), also into either of a conditional,
