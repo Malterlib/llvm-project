@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "ThreadLocalStorageCheck.h"
+#include "AnnotationVerifier.h"
 #include "CheckedAccess.h"
 #include "ActorAnnotations.h"
 #include "HeldData.h"
@@ -2938,9 +2939,10 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
 /// thread only); what a call of a function annotated the same way gives, or
 /// of a listed one, of the calling thread called with nothing but its object,
 /// of a thread named called with the thread (isExplicitThread); a local
-/// reference, or a tracked local, each of whose reaching values is proven;
-/// both sides of a conditional, the right one of a comma, and conversions
-/// that keep the object. Otherwise not.
+/// reference, or a tracked local (isTrackedLocal), each of whose reaching
+/// values is proven; both sides of a conditional, the right one of a comma,
+/// an implicit, const-adding or derived-to-base conversion, and a recognised
+/// move or forward (isRecognisedMoveOrForward). Otherwise not.
 static bool provenThreadLocal(const Expr *E, bool Given,
                               const CThreadLocalData &Data,
                               ASTContext &Context, int Depth = 0) {
@@ -2958,22 +2960,40 @@ static bool provenThreadLocal(const Expr *E, bool Given,
     return Temporary->getType()->isPointerType() &&
            Next(Temporary->getSubExpr());
   if (const auto *Cast = dyn_cast<CastExpr>(E)) {
+    // Written, only one that adds const or converts to a base.
+    if (const auto *Written = dyn_cast<ExplicitCastExpr>(Cast)) {
+      auto Referent = [](QualType Type) {
+        return Type->isPointerType() ? Type->getPointeeType()
+                                     : Type.getNonReferenceType();
+      };
+      const QualType To = Referent(Written->getType());
+      const QualType From = Referent(Written->getSubExpr()->getType());
+      if (Written->getCastKind() == CK_NoOp &&
+          !(Context.hasSameUnqualifiedType(To, From) &&
+            To.isAtLeastAsQualifiedAs(From, Context)))
+        return false;
+    }
     switch (Cast->getCastKind()) {
     case CK_NoOp:
     case CK_DerivedToBase:
     case CK_UncheckedDerivedToBase:
     case CK_ArrayToPointerDecay:
-    case CK_UserDefinedConversion:
       return Next(Cast->getSubExpr());
     // A pointer loaded: of a local, what its values are; of anything else,
     // what is stored there, which isn't a part of it.
     case CK_LValueToRValue: {
-      // Past the xvalue a return of a local makes of it.
-      const auto *Ref = dyn_cast<DeclRefExpr>(
-          Cast->getSubExpr()->IgnoreParenNoopCasts(Context));
+      // Past the xvalue a return of a local makes of it, also by a
+      // recognised move.
+      const Expr *Loaded = Cast->getSubExpr()->IgnoreParenNoopCasts(Context);
+      while (const auto *Moved = dyn_cast<CallExpr>(Loaded))
+        if (isRecognisedMoveOrForward(Moved))
+          Loaded = Moved->getArg(0)->IgnoreParenNoopCasts(Context);
+        else
+          break;
+      const auto *Ref = dyn_cast<DeclRefExpr>(Loaded);
       const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
       if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
-          !Local->getType()->isPointerType())
+          !Local->getType()->isPointerType() || !isTrackedLocal(Local))
         return false;
       const std::optional<llvm::SmallVector<const Expr *, 4>> Values =
           localValuesAt(Local, Ref);
@@ -3016,6 +3036,8 @@ static bool provenThreadLocal(const Expr *E, bool Given,
     return false;
   }
   if (isa<CallExpr>(E)) {
+    if (isRecognisedMoveOrForward(cast<CallExpr>(E)))
+      return Next(cast<CallExpr>(E)->getArg(0));
     const FunctionDecl *Callee = cast<CallExpr>(E)->getDirectCallee();
     if (Given)
       return Data.isExplicitThread(E);
