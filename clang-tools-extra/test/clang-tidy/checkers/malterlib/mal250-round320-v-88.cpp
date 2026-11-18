@@ -6,13 +6,12 @@ void fg_Keep(DMibStaticStorage int *_p);
 void fg_X(DMibStaticStorage int *_p)
 {
 	int Local = 0;
-	[_p, &Local]() mutable { _p = &Local; }(); // W (intended: the copy is treated as annotated alike; write [Copy = _p])
-// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: '_p' is declared to point to what has static storage duratio{{.*}}
+	[_p, &Local]() mutable { _p = &Local; }(); // C (round 321 rewrite: B: the copy is not the annotated declaration)
 	[_p, &Local]() mutable
 	{
-		_p = &Local; // W (intended, as above)
-// CHECK-MESSAGES: :[[@LINE-1]]:8: warning: '_p' is declared to point to what has static storage duratio{{.*}}
-		fg_Keep(_p); // C (credited as the annotated value; the write above is reported)
+		_p = &Local; // C (round 321 rewrite: B: the copy is not the annotated declaration)
+		fg_Keep(_p); // W (round 321 rewrite: B: a capture of a mutable lambda is not proven)
+// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: '_p' is declared to point to what has static storage duratio{{.*}}
 	}();
 	[Copy = _p, &Local]() mutable
 	{

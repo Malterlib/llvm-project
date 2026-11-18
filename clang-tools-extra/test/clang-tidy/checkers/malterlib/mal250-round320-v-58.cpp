@@ -24,10 +24,8 @@ struct CState : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 		mp_Index.f_PushRef(_pForeign); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
-		mp_Map.f_Put(&ExternalKey, mp_Pool.f_Get()); // W (intended: a key the map holds is taken from it as an entry too; key it by an entry, or by something else)
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Map' is declared to hold entries of 'mp_Pool' (DMibActor{{.*}}
-		mp_Map.f_Put(mp_Pool.f_Get(), &ExternalKey); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_Map' is declared to hold entries of 'mp_Pool' (DMibActor{{.*}}
+		mp_Map.f_Put(&ExternalKey, mp_Pool.f_Get()); // C (round 321 rewrite: mp_Map is a misuse, reported at it and credited nowhere)
+		mp_Map.f_Put(mp_Pool.f_Get(), &ExternalKey); // C (round 321 rewrite: mp_Map is a misuse, reported at it and credited nowhere)
 	}
 	DMibActorEntries(Destroy) NE::TCPool<CEntry> mp_Pool;
 	DMibActorEntriesOf(mp_Pool) TCPush<CEntry> mp_Index;

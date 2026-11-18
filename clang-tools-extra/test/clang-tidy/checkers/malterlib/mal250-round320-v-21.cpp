@@ -26,7 +26,8 @@ struct CA : CActor
 	bool f_ProxyConst() const { return ~mp_Bits[0]; } // C
 	void f_Flip() { mp_Bits[0].flip(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Bits' is declared to change only while its object is mad{{.*}}
-	void f_Shallow() { *mp_Owner.f_Data() = 3; } // C
+	void f_Shallow() { *mp_Owner.f_Data() = 3; } // W (round 321 rewrite: A3: a pointer result of a non-const call is a view)
+// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'mp_Owner' is declared to change only while its object is ma{{.*}}
 	DMibSetInConstructor NBits::CBitset mp_Bits;
 	DMibSetInConstructor COwner mp_Owner;
 };

@@ -24,10 +24,12 @@ struct CA : CActor
 	void f_Exchange()
 	{
 		(void)std::exchange(mp_Holder, CHolder{}); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 	}
 	void f_Swap(CHolder &_Other)
 	{
 		std::swap(mp_Holder, _Other); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 	}
 	void f_SwapControl(CDefault &_Other)
 	{

@@ -52,6 +52,10 @@ private:
       ASTContext &Context);
 
   const std::vector<StringRef> SafeCallees;
+  /// The futures an await of a kept callable's result may wait for,
+  /// FutureTypes (DMibKeepsGivenFunction, C2).
+  const std::string FutureTypes;
+  llvm::SmallVector<StringRef, 4> FutureTypeList;
   InstantiationIndex &Instantiations = sharedInstantiationIndex();
   /// The nodes checked before in the translation unit.
   CRepeatedMatches Repeated;

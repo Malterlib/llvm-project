@@ -15,9 +15,12 @@ struct CState : CPhaseActor
 {
 	void f_Same(CState &_Other)
 	{
-		_Other.m_pCurrent = &_Other.mp_Pool[0]; // C
-		_Other.f_Take(&_Other.mp_Pool[0]); // C
-		_Other.mp_Free.f_InsertLast(&_Other.mp_Pool[0]); // C
+		_Other.m_pCurrent = &_Other.mp_Pool[0]; // W (round 321 rewrite: limits: a parameter is not an object path)
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
+		_Other.f_Take(&_Other.mp_Pool[0]); // W (round 321 rewrite: limits: a parameter is not an object path)
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: '_p' is declared to point to an entry of 'mp_Pool' (DMibActo{{.*}}
+		_Other.mp_Free.f_InsertLast(&_Other.mp_Pool[0]); // W (round 321 rewrite: limits: a parameter is not an object path)
+// CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
 		_Other.m_pCurrent = &mp_Pool[0]; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
 	}

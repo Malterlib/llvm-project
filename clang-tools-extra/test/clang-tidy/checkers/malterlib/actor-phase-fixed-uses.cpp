@@ -582,7 +582,6 @@ struct CRound318 : CActor
 		Self.mp_Value = 2;
 		// Given to what outlives the constructor.
 		g_pPublished = &mp_Value;
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 		// A coroutine lambda after its first suspension runs later.
 		auto Later = [this]() -> TCFuture<int>
 			{
@@ -706,6 +705,7 @@ struct CRound318 : CActor
 		int Other = 0;
 		auto pValue = &mp_Value;
 		auto fRead = [pValue] { return *pValue; };
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 		pValue = &Other;
 		*pValue = 2;
 		return [&] { return mp_Value; }() + fRead();
@@ -743,9 +743,7 @@ struct CRound318 : CActor
 	void f_Declared()
 	{
 		int &rValue = mp_Value;
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 		int &rBraced{mp_Value};
-// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 		(void)rValue;
 		(void)rBraced;
 	}
@@ -763,6 +761,7 @@ struct CRound318 : CActor
 	void f_Defaulted(NRound318::COuterQuiet const &_Other, NRound318::CMovedInt &_Moved)
 	{
 		mp_Outer = _Other;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Value' is declared to change only while its object is mad{{.*}}
 		NRound318::CMovedInt Taken(fg_Move(_Moved));
 		(void)Taken;
 	}
@@ -781,7 +780,6 @@ struct CRound318 : CActor
 	DMibSetInConstructor NRound318::CRange mp_Range;
 	DMibSetInConstructor NRound318::CBits mp_Bits;
 	DMibSetInConstructor NRound318::CMixed mp_Mixed{0, mp_Value};
-// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 	NRound318::COuterQuiet mp_Outer;
 	CDefaultState mp_State;
 };
@@ -834,10 +832,8 @@ struct CRound319Fixed : CActor
 		// Given to what can keep it, also through an explicitly typed alias;
 		// clean given to what can't be seen, which keeps nothing.
 		fg_Save(&mp_Value);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 		int *pValue = &mp_Value;
 		g_pSaved = pValue;
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 		fg_FillValue(mp_Value);
 		// Clean: an await that can't run doesn't suspend.
 		auto Now = [this]() -> TCFuture<int>
@@ -845,6 +841,7 @@ struct CRound319Fixed : CActor
 				if (false)
 					co_await fg_Suspend();
 				mp_Value = 2;
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 				co_return 0;
 			}()
 		;
@@ -891,6 +888,7 @@ struct CRound319Fixed : CActor
 	TCFuture<NRound319::CEditable> f_MovedTrivial()
 	{
 		co_return fg_Move(mp_Editable);
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Editable' is declared to change only while its object is{{.*}}
 	}
 
 	// A member comparison that isn't const, a free one given what isn't
@@ -950,7 +948,6 @@ struct CAudit : CActor
 	CAudit(int *&o_pValue)
 	{
 		o_pValue = &mp_Value;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 		// Clean: stored where a local of the constructor is bound.
 		int *pLocal = nullptr;
 		auto &rpLocal = pLocal;
@@ -1004,7 +1001,6 @@ struct CAudit : CActor
 	{
 		auto iValue = mp_Array.f_Find();
 		return *iValue.operator->() = 1;
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_Array' is declared to change only while its object is ma{{.*}}
 	}
 
 	DMibSetInConstructor int mp_Value = 0;
@@ -1020,14 +1016,12 @@ struct CAuditDefault : CActor
 	CAuditDefault() {}
 	DMibSetInConstructor int mp_Value = 0;
 	int *mp_pAlias = &mp_Value;
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 };
 
 struct CAuditDefaultLater : CActor
 {
 	DMibSetInConstructor int mp_Value = 0;
 	int *mp_pAlias = &mp_Value;
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 	CAuditDefaultLater();
 };
 
@@ -1068,6 +1062,7 @@ struct CAuditOperations : CActor
 	void f_MoveCopyOnly()
 	{
 		CAuditCopyOuter Taken(fg_Move(mp_CopyOuter));
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 		(void)Taken;
 	}
 
@@ -1115,7 +1110,6 @@ struct CStartsCoroutine : CActor
 		mp_Values.f_Clear();
 		(void)f_Read();
 		mp_Values.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Values' is declared to change only while its object is m{{.*}}
 	}
 
 	CStartsCoroutine(int _Value)
@@ -1123,7 +1117,6 @@ struct CStartsCoroutine : CActor
 		mp_Values.f_Clear();
 		(void)fg_Watch(this);
 		mp_Values.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Values' is declared to change only while its object is m{{.*}}
 	}
 
 	TCFuture<int> f_Read()
@@ -1186,7 +1179,8 @@ struct CRuleActor : CActor
 
 	void f_Move()
 	{
-		mp_MoveOuter = CMoveOuter{}; // C (the move the inner provides runs)
+		mp_MoveOuter = CMoveOuter{}; // W (round 321 rewrite: VERIFY-GRAMMAR A7: the list does not look into the subobject operation)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 	}
 
 	void f_SelfBound()

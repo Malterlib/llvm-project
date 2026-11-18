@@ -11,7 +11,7 @@
 
 #include "MalterlibCheck.h"
 #include "NamingUtils.h"
-#include "UseClassifier.h"
+#include "AnnotationVerifier.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include <memory>
@@ -34,12 +34,6 @@ public:
     return LangOpts.CPlusPlus;
   }
   void storeCheckOptions(ClangTidyOptions::OptionMap &Opts) override;
-  /// How a defaulted operation on an object changes the members declared
-  /// `DMibSetInConstructor` that it holds (checkFixedHolder).
-  /// What a defaulted operation does to an object that holds members:
-  /// replaces them by a copy assignment, by a move assignment, or moves out
-  /// of it.
-  enum class EHolderChange { Replaced, ReplacedByMove, MovedFrom };
   void registerMatchers(ast_matchers::MatchFinder *Finder) override;
   void check(const ast_matchers::MatchFinder::MatchResult &Result) override;
   void onStartOfTranslationUnit() override {
@@ -70,49 +64,13 @@ private:
   void checkChange(const Expr *Site, const Expr *Object, const Expr *Key,
                    const FieldDecl *Field, unsigned Phases,
                    ASTContext &Context);
-  /// Reports where \p Use, which names \p Field, a member declared
-  /// `DMibSetInConstructor`, on the object `this` points to as \p OnThis
-  /// tells, is changed as a const member couldn't be, or given as what isn't
-  /// const where it isn't followed, outside a constructor or the destructor of
-  /// its class on the object it makes or ends (fixedChange).
-  void checkFixedUse(const Expr *Use, const FieldDecl *Field, bool OnThis,
-                     ASTContext &Context);
-  /// Reports the members declared `DMibSetInConstructor` that \p Operation, a
-  /// defaulted assignment of \p Object or a defaulted move from it, replaces
-  /// or moves out (fixedFieldsHeld).
-  void checkFixedHolder(const Expr *Operation, const Expr *Object,
-                        EHolderChange Kind, ASTContext &Context);
+  /// Reports what the verification of the annotations finds
+  /// (verifyAnnotations).
+  void reportVerification(const CVerifyFinding &Finding, ASTContext &Context);
   /// Reports a declaration made `DMibActorEntriesOf(Member)` that can't hold
   /// entries of \p Member (S1, S3).
   void checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
                                  ASTContext &Context);
-  /// \p Into is of the object \p Owner: only null or an entry of its member
-  /// is given it; of an object that can't be told, only null.
-  void checkEntriesOfValue(const Expr *Value, const Decl *Into,
-                           ASTContext &Context,
-                           CObjectRoot Owner = g_ThisObject);
-  /// Reports \p Value, given to \p Into, a declaration that is
-  /// `DMibStaticStorage`, when it isn't shown to be static or null
-  /// (staticStorageOf).
-  void checkStaticValue(const Expr *Value, const Decl *Into,
-                        ASTContext &Context, bool CanTell = true);
-  /// Reports where \p Use, which names \p Declared, a pointer declared
-  /// `DMibStaticStorage`, is assigned what isn't shown to be static or null,
-  /// or is changed or given where what it is set to can't be told: its uses
-  /// followed as fixedChange follows them.
-  void checkStaticUse(const Expr *Use, const ValueDecl *Declared,
-                      ASTContext &Context);
-  /// Reports where \p Use, which names \p Field, a member declared
-  /// `DMibActorEntriesOf(Member)`, is given what isn't shown to be an entry of
-  /// that member, or null (isEntryOf), or is changed or given where what is
-  /// put in it can't be told: its uses followed as fixedChange follows them.
-  void checkEntriesOfFieldUse(const Expr *Use, const FieldDecl *Field,
-                              ASTContext &Context);
-  /// The same of a pointer parameter declared so: what it is assigned is
-  /// verified where it is, so it holds an entry wherever it is used.
-  void checkEntriesOfParameterUse(const DeclRefExpr *Use,
-                                  const ParmVarDecl *Parameter,
-                                  ASTContext &Context);
 
   const std::string RemovingMethods;
   const std::string IteratorMethods;

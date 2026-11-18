@@ -9,6 +9,7 @@ struct CMixed
 	CMixed &operator = (CMixed &&) = default;
 };
 struct COuter { CMixed m_M; };
-void fg_Valid(COuter &x, COuter const &y) { x = y; } // C
+void fg_Valid(COuter &x, COuter const &y) { x = y; } // W (round 321 rewrite: A7: a defaulted assignment, the list does not look into the subobject operation)
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
 void fg_Invalid(COuter &x, COuter &&y) { x = static_cast<COuter &&>(y); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}

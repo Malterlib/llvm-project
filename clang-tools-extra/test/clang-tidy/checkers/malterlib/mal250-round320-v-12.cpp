@@ -10,10 +10,8 @@ struct CApp : CActor
 	{
 		mp_V.f_Insert(1); // C
 		f_Read();
-		mp_V.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_V' is declared to change only while its object is made ({{.*}}
-		mp_V.f_Insert(2); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_V' is declared to change only while its object is made ({{.*}}
+		mp_V.f_Clear(); // C (round 321 rewrite: limits: what a constructor starts is not followed)
+		mp_V.f_Insert(2); // C (round 321 rewrite: limits: what a constructor starts is not followed)
 	}
 	TCFuture<int> f_Read()
 	{

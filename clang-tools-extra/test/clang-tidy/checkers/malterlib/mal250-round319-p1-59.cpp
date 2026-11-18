@@ -7,11 +7,13 @@ struct CA : CActor
 	bool f_Compare()
 	{
 		auto *p = &mp_Value;
-		return reinterpret_cast<__UINTPTR_TYPE__>(p) == 0; // C
+		return reinterpret_cast<__UINTPTR_TYPE__>(p) == 0; // W (round 321 rewrite: a pointer cast to an integer is not a listed use)
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 	}
 	bool f_CompareDirect()
 	{
-		return reinterpret_cast<__UINTPTR_TYPE__>(&mp_Value) == 0; // C
+		return reinterpret_cast<__UINTPTR_TYPE__>(&mp_Value) == 0; // W (round 321 rewrite: a pointer cast to an integer is not a listed use)
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 	}
 	DMibSetInConstructor int mp_Value = 0;
 };

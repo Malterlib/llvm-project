@@ -1,0 +1,124 @@
+//===--- AnnotationVerifier.h - clang-tidy ----------------------*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// The verification of the annotations `DMibSetInConstructor`,
+// `DMibActorEntriesOf`, `DMibStaticStorage` and `DMibKeepsGivenFunction`, one
+// body at a time, by a closed list of what each may do: everything accepted
+// is a line of the list, everything else is reported. Within a body a value is
+// followed through tracked locals (a pointer, iterator or reference local that
+// nothing takes the address of, binds a non-const reference to, or captures
+// by reference in a lambda that isn't called in place), by the values the
+// flow says reach a use; at every boundary only the declaration on the other
+// side decides. "The same object" is an object path: `this`, a by-value
+// member of a path, a pointer or owner member of a path dereferenced, and a
+// local reference or pointer made once from a path and never assigned.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_ANNOTATIONVERIFIER_H
+#define LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_ANNOTATIONVERIFIER_H
+
+#include "clang/AST/ASTContext.h"
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
+
+namespace clang::tidy::malterlib {
+
+/// What the verification reports.
+enum class EVerifyFinding {
+  /// A member declared `DMibSetInConstructor` changed, or given where it can
+  /// be, outside the construction of its object.
+  Fixed,
+  /// Such a member replaced or moved out by an operation on what holds it.
+  FixedHolder,
+  /// What is given to a declaration annotated `DMibActorEntriesOf` or
+  /// `DMibStaticStorage` isn't proven to be what it states.
+  Unproven,
+  /// Such a declaration changed or given where what is put in it can't be
+  /// told.
+  Unfollowed,
+  /// A defaulted copy or move of what holds a `DMibActorEntriesOf` member.
+  EntriesHolder,
+};
+
+/// One report of the verification.
+struct CVerifyFinding {
+  EVerifyFinding Kind = EVerifyFinding::Fixed;
+  /// Where it is reported.
+  const Stmt *At = nullptr;
+  /// The annotated declaration: a member, a parameter, a variable, or a
+  /// function for its result.
+  const NamedDecl *Declared = nullptr;
+  /// Of Fixed and FixedHolder, where the change is: what is named, and 0 in
+  /// it, 1 in a lambda in it, 2 in its initializer.
+  const NamedDecl *Where = nullptr;
+  unsigned WhereKind = 0;
+};
+
+/// Whether \p Root is a body the verification reads: a function with a body
+/// written (not implicit, defaulted or a lambda's call operator, which is
+/// read with the function that makes it), a member with a default
+/// initializer, or a variable outside a function with an initializer; not in
+/// an instantiation of a template, whose template is read as written, nor in
+/// a system header.
+bool isVerifiedRoot(const Decl *Root, const ASTContext &Context);
+
+/// Verifies what \p Root (isVerifiedRoot) does with the declarations
+/// annotated `DMibSetInConstructor`, `DMibActorEntriesOf` and
+/// `DMibStaticStorage` (VERIFY-GRAMMAR A and B), reporting each finding once.
+void verifyAnnotations(const Decl *Root, ASTContext &Context,
+                       llvm::function_ref<void(const CVerifyFinding &)> Report);
+
+/// What the verification of `DMibKeepsGivenFunction` is told by the options.
+struct CKeepsOptions {
+  /// The callees still listed by name (SafeCallees).
+  llvm::ArrayRef<llvm::StringRef> SafeCallees;
+  /// The futures an await of the callable's result may wait for.
+  llvm::ArrayRef<llvm::StringRef> FutureTypes;
+};
+
+/// Whether the body of \p Function is verified for `DMibKeepsGivenFunction`:
+/// declared so itself, not only as a constructor or operator of a class
+/// declared so, which is trusted; read as written (isVerifiedRoot).
+bool keepsGivenFunctionVerified(const FunctionDecl *Function,
+                                const ASTContext &Context);
+
+/// Verifies the body of \p Function (VERIFY-GRAMMAR C): each use of a
+/// parameter that can hold a callable that isn't one of the list is reported
+/// with the parameter.
+void verifyKeepsGivenFunction(
+    const FunctionDecl *Function, const CKeepsOptions &Options,
+    ASTContext &Context,
+    llvm::function_ref<void(const Stmt *, const ParmVarDecl *)> Report);
+
+/// Whether \p Local, a local variable or parameter of a pointer, iterator or
+/// reference type, is tracked: nothing in its function takes its address,
+/// binds a non-const reference to it, or captures it by reference in a
+/// lambda that isn't called in place.
+bool isTrackedLocal(const VarDecl *Local);
+
+/// Whether \p Call is a move or a forward recognised by its declaration:
+/// `std::move`, `std::forward` and the like as clang knows them, or a free
+/// function of the MoveFunctions or ForwardFunctions options.
+bool isRecognisedMoveOrForward(const CallExpr *Call);
+
+/// The members declared `DMibSetInConstructor` an object of \p Record holds
+/// by containment: its own, its bases', those of its by-value members and of
+/// their arrays.
+llvm::SmallVector<const FieldDecl *, 2>
+setInConstructorHeld(const CXXRecordDecl *Record);
+
+/// The class whose constructors and destructor make and end \p Field: the
+/// class that declares it, past the anonymous structs and unions it is in.
+const CXXRecordDecl *madeClassOf(const FieldDecl *Field);
+
+} // namespace clang::tidy::malterlib
+
+#endif // LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_ANNOTATIONVERIFIER_H

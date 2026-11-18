@@ -27,7 +27,8 @@ struct CA : CActor
 {
 	void f_Move()
 	{
-		CHolder Copy(static_cast<CHolder &&>(mp_Holder)); // C copy-only member, source unchanged
+		CHolder Copy(static_cast<CHolder &&>(mp_Holder)); // W (round 321 rewrite: A7: a defaulted move of a member that is not trivially copyable)
+// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'm_Resource' is declared to change only while its object is {{.*}}
 	}
 	void f_Control()
 	{

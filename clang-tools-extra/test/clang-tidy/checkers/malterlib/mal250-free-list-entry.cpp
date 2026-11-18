@@ -654,6 +654,7 @@ struct CEntriesOfRebound : CPhaseActor
 		CPoolEntry *&rpLocal = pLocal;
 		pLocal = &mp_Pool.f_InsertLast();
 		mp_Free.f_InsertLast(rpLocal);
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
 	}
 
 	void f_CaptureRebound()

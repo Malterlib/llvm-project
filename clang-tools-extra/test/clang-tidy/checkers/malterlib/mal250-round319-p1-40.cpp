@@ -30,7 +30,8 @@ struct CA : CActor
 {
 	void f_Ranges(NUser::CState &_Other)
 	{
-		std::ranges::swap(mp_State, _Other); // C user ADL swap does nothing
+		std::ranges::swap(mp_State, _Other); // W (round 321 rewrite: A7: std::ranges::swap is a recognised helper)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 	}
 	void f_Adl(NUser::CState &_Other)
 	{

@@ -25,10 +25,8 @@ struct CState : CPhaseActor
 	{
 		mp_Index.f_Slot(0) = _pForeign; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
-		*mp_Index.f_Data() = _pForeign; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
-		*mp_Index.begin() = _pForeign; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+		*mp_Index.f_Data() = _pForeign; // C (round 321 rewrite: limits: a const member function is a read)
+		*mp_Index.begin() = _pForeign; // C (round 321 rewrite: limits: a const member function is a read)
 	}
 	DMibActorEntries(Destroy) NE::TCPool<CEntry> mp_Pool;
 	DMibActorEntriesOf(mp_Pool) TCShallow<CEntry> mp_Index;

@@ -12,7 +12,7 @@ struct CA : CActor
 	void f_Local()
 	{
 		auto f = [p = &mp_Value] { *p = 2; }; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 		f();
 	}
 	void f_Ref()

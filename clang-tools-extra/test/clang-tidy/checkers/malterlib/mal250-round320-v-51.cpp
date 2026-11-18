@@ -20,7 +20,8 @@ struct CState : CPhaseActor
 		Self.fp_Release(&mp_Pool.f_InsertLast()); // C
 		auto &Pool = mp_Pool;
 		fp_Release(Pool.f_Get()); // C
-		fp_Release((_b ? mp_F1 : mp_F2).f_Pop()); // C
+		fp_Release((_b ? mp_F1 : mp_F2).f_Pop()); // W (round 321 rewrite: limits: a conditional is on no object path)
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: '_p' is declared to point to an entry of 'mp_Pool' (DMibActo{{.*}}
 		fp_Release(_b ? mp_F1.f_Pop() : mp_F2.f_Pop()); // C
 		fp_Release((_b ? mp_F1 : mp_Other).f_Pop()); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:14: warning: '_p' is declared to point to an entry of 'mp_Pool' (DMibActo{{.*}}

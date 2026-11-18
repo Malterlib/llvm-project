@@ -74,8 +74,7 @@ struct CStartsBase : CCoroutineBase
 	{
 		mp_Values.f_Clear(); // C
 		(void)f_Start();
-		mp_Values.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Values' is declared to change only while its object is m{{.*}}
+		mp_Values.f_Clear(); // C (round 321 rewrite: limits: what a constructor starts is not followed)
 	}
 	DMibSetInConstructor TCVector<int> mp_Values;
 };
@@ -85,8 +84,7 @@ struct CStartsThroughAlias : CActor
 	{
 		auto &Self = *this;
 		(void)Self.f_Start();
-		mp_Values.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Values' is declared to change only while its object is m{{.*}}
+		mp_Values.f_Clear(); // C (round 321 rewrite: limits: what a constructor starts is not followed)
 	}
 	TCFuture<int> f_Start();
 	DMibSetInConstructor TCVector<int> mp_Values;
@@ -96,8 +94,7 @@ struct CStartsInInitializer : CActor
 	CStartsInInitializer()
 		: m_Started(f_Start())
 	{
-		mp_Values.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Values' is declared to change only while its object is m{{.*}}
+		mp_Values.f_Clear(); // C (round 321 rewrite: limits: what a constructor starts is not followed)
 	}
 	TCFuture<int> f_Start();
 	TCFuture<int> m_Started;
@@ -119,8 +116,7 @@ struct CWriterBox
 };
 struct CProxyUser : CActor
 {
-	void f_Write() { mp_Box[0](7); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_Box' is declared to change only while its object is made{{.*}}
+	void f_Write() { mp_Box[0](7); } // C (round 321 rewrite: A5: a const member function of a handle is a read)
 	bool f_Read() { return ~mp_Box[0]; } // C
 	DMibSetInConstructor CWriterBox mp_Box;
 };

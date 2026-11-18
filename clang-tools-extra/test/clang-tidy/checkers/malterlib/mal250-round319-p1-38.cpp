@@ -12,7 +12,8 @@ struct CA : CActor
 	{
 		CInner Local;
 		auto &rLocal = Local;
-		rLocal = _Other; // C local's alias
+		rLocal = _Other; // W (round 321 rewrite: A7: a local reference is not the function's own)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 		Local = _Other; // C control
 	}
 	void f_AliasMember(CInner const &_Other)

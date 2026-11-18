@@ -7,21 +7,23 @@ struct CA : CActor
 	int f_Read()
 	{
 		auto p = &mp_Value;
-		auto const *pp = &p; // C
+		auto const *pp = &p; // W (round 321 rewrite: Tracked locals: taking its address makes the view untracked)
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 		return **pp;
 	}
 	int f_Read2()
 	{
 		auto p = &mp_Value;
-		auto pp = &p; // C
+		auto pp = &p; // W (round 321 rewrite: Tracked locals: taking its address makes the view untracked)
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 		return **pp;
 	}
 	void f_Write()
 	{
 		auto p = &mp_Value;
 		auto pp = &p; // W control (writes through)
-		**pp = 2; // W control
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+		**pp = 2; // C (round 321 rewrite: reported where the address is taken, above)
 	}
 	DMibSetInConstructor int mp_Value = 0;
 };

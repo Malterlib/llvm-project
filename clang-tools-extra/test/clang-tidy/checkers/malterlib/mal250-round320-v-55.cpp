@@ -23,14 +23,14 @@ struct CState : CPhaseActor
 	void f_X(CEntry *_pForeign)
 	{
 		mp_Index.m_pSlot = _pForeign; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 		mp_Index.m_pPlain = _pForeign; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 	}
 	void f_Const(CEntry *_pForeign) const
 	{
 		mp_Index.m_pSlot = _pForeign; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 	}
 	DMibActorEntries(Destroy) NE::TCPool<CEntry> mp_Pool;
 	DMibActorEntriesOf(mp_Pool) TCIdx<CEntry> mp_Index;

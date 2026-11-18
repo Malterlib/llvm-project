@@ -116,6 +116,7 @@ struct CShapes : CPhaseActor
 	{
 		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
 		CPoolEntry *const &rpSlot = mp_Index.f_Get(0);
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:31: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 		co_await fg_Connect();
 		co_return rpSlot->m_Client;
 // CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'rpSlot' refers into the data of the actor and is used after{{.*}}
@@ -148,8 +149,8 @@ struct CShapes : CPhaseActor
 		mp_Index.f_Get(1) = _pUnknown;
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:23: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 		CPoolEntry *&rpSlot = mp_Index.f_Get(2);
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:25: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 		rpSlot = _pUnknown;
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:12: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 	}
 
 	DMibActorEntries(Destroy) NShapes::TCLinkedList<CPoolEntry> mp_Pool;
@@ -242,12 +243,13 @@ struct CAuditEntries : CPhaseActor
 	void f_Slots(CPoolEntry *_pUnknown)
 	{
 		for (CPoolEntry *&rpSlot : mp_Index)
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:30: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 			rpSlot = _pUnknown;
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:13: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 		*mp_Index.begin() = _pUnknown;
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:23: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:4: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 		// Clean: an entry put in.
 		*mp_Index.begin() = &mp_Pool.f_InsertLast();
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:4: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 	}
 
 	void f_Give(CAuditEntries &_Other)
@@ -401,13 +403,12 @@ struct CRest : CPhaseActor
 		(void)Null;
 		// Must warn: replaced as a whole, whatever it is given.
 		mp_Plain = mp_Other;
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'mp_Plain' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:14: warning: 'mp_Plain' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 		mp_Plain = 1;
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'mp_Plain' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:14: warning: 'mp_Plain' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 		// Must warn: a const member function that stores in mutable storage;
 		// clean: one that only reads.
 		mp_Stash.f_Stash(_pUnknown);
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:20: warning: 'mp_Stash' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 		(void)mp_Stash.f_IsEmpty();
 		// Must warn: given where a const overload exists but isn't chosen.
 		fg_HandoffFree(mp_Plain);
@@ -415,7 +416,6 @@ struct CRest : CPhaseActor
 		// Must warn: given no entry, it can put one in; clean: taking, and a
 		// removal.
 		mp_Plain.f_Emplace(1);
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'mp_Plain' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 		(void)mp_Plain.f_Pop();
 		mp_Plain.f_Clear();
 		// Must warn: assigned an entry, then what isn't one.

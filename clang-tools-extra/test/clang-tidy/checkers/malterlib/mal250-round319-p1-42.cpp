@@ -24,8 +24,7 @@ struct CA : CActor
 	}
 	void f_ConstSet()
 	{
-		mp_Bits[0].f_Set(7); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Bits' is declared to change only while its object is mad{{.*}}
+		mp_Bits[0].f_Set(7); // C (round 321 rewrite: A5: a const member function of a handle is a read)
 	}
 	void f_Assign()
 	{
@@ -34,7 +33,8 @@ struct CA : CActor
 	}
 	bool f_Read()
 	{
-		return mp_Bits[0].m_pValue != nullptr; // C read-ish
+		return mp_Bits[0].m_pValue != nullptr; // W (round 321 rewrite: A5: a data member of a handle is not a listed use)
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_Bits' is declared to change only while its object is mad{{.*}}
 	}
 	DMibSetInConstructor CBits mp_Bits;
 };

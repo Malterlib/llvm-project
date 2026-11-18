@@ -146,6 +146,8 @@ struct CDatabaseClient
 	DMibKeepsGivenFunction static TCFuture<int> fsp_WithTransaction(TCActor<CBackendActor> _Backend, unsigned _nPipelineLength, tf_FFunction _fFunction)
 	{
 		auto Transaction = co_await fg_BeginTransaction(fg_Move(_Backend));
+// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'fsp_WithTransaction' is declared to keep the callable it is{{.*}}
+// CHECK-MESSAGES-SAFE: :[[@LINE-2]]:51: warning: 'fsp_WithTransaction' is declared to keep the callable it is{{.*}}
 		auto CallbackTransaction = Transaction.fp_CopyHandleForScope();
 		auto Result = co_await fg_CallSafe(fg_Move(_fFunction), fg_Move(CallbackTransaction)).f_Wrap();
 		co_await Transaction.f_CreateSavepoint();
@@ -293,9 +295,7 @@ struct DMibKeepsGivenFunction CKeepsByClass
 struct DMibKeepsGivenFunction CLeaksInInitializer
 {
 	CLeaksInInitializer(CRunner _fFunction)
-		: m_Result(fg_Unkept(fg_Move(_fFunction))) // W
-// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'CLeaksInInitializer' is declared to keep the callable it is{{.*}}
-// CHECK-MESSAGES-SAFE: :[[@LINE-2]]:24: warning: 'CLeaksInInitializer' is declared to keep the callable it is{{.*}}
+		: m_Result(fg_Unkept(fg_Move(_fFunction))) // C (round 321 rewrite: C: the constructors of a class declared so are trusted, not verified)
 	{
 	}
 	TCFuture<int> m_Result;

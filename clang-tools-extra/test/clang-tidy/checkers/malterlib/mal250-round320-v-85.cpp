@@ -8,7 +8,7 @@ bool operator == (CTag, int **_ppOut);
 void fg_X(DMibStaticStorage int *pAnnotated)
 {
 	(void)(CTag{} == &pAnnotated); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'pAnnotated' is declared to point to what has static storage{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'pAnnotated' is declared to point to what has static storage{{.*}}
 	(void)operator == (CTag{}, &pAnnotated); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:8: warning: 'pAnnotated' is declared to point to what has static storage{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'pAnnotated' is declared to point to what has static storage{{.*}}
 }

@@ -7,7 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "ActorPhaseCheck.h"
-#include "UseClassifier.h"
+#include "AnnotationVerifier.h"
 #include "CheckedAccess.h"
 #include "../utils/ASTUtils.h"
 #include "ActorAnnotations.h"
@@ -105,13 +105,6 @@ void ActorPhaseCheck::storeCheckOptions(ClangTidyOptions::OptionMap &Opts) {
   Options.store(Opts, "NodeStableContainers", NodeStableContainers);
 }
 
-namespace {
-/// C++20 aggregate initialization with parentheses, `CName Name(pValue)`.
-const ast_matchers::internal::VariadicDynCastAllOfMatcher<Stmt,
-                                                          CXXParenListInitExpr>
-    cxxParenListInitExpr;
-} // namespace
-
 void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   // What refers to an annotated function, and to an annotated field. Whether
   // it is evaluated is told in `check`, after what it refers to is known to be
@@ -170,47 +163,17 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
                      this);
   Finder->addMatcher(functionDecl(hasAttr(attr::Annotate)).bind("annotatedFunction"),
                      this);
-  Finder->addMatcher(
-      callExpr(callee(functionDecl(
-                   hasAnyParameter(parmVarDecl(hasAttr(attr::Annotate))))),
-               unless(isInUnevaluatedContext()))
-          .bind("annotatedCall"),
-      this);
-  Finder->addMatcher(
-      cxxConstructExpr(hasDeclaration(cxxConstructorDecl(hasAnyParameter(
-                           parmVarDecl(hasAttr(attr::Annotate))))),
-                       unless(isInUnevaluatedContext()))
-          .bind("annotatedCall"),
-      this);
-  Finder->addMatcher(
-      cxxCtorInitializer(forField(hasAttr(attr::Annotate)))
-          .bind("annotatedInitializer"),
-      this);
-  // What is given to a declaration that is `DMibStaticStorage`: a variable's
-  // initializer, an aggregate's member, the argument of a member function an
-  // actor call runs, what a function declared so returns, and the uses of a
-  // pointer declared so, which can assign it.
-  Finder->addMatcher(varDecl(hasAttr(attr::Annotate), hasInitializer(expr()))
-                         .bind("staticVariable"),
+  // The bodies the verification of the annotations reads (verifyAnnotations):
+  // each function with a body, member with a default initializer and
+  // variable outside a function with an initializer, once, as written.
+  Finder->addMatcher(functionDecl(isDefinition()).bind("verifyRoot"), this);
+  Finder->addMatcher(fieldDecl(hasInClassInitializer(expr())).bind("verifyRoot"),
                      this);
   Finder->addMatcher(
-      cxxParenListInitExpr(hasType(cxxRecordDecl())).bind("staticParenList"),
+      varDecl(hasGlobalStorage(), hasInitializer(expr())).bind("verifyRoot"),
       this);
-  Finder->addMatcher(initListExpr(hasType(cxxRecordDecl())).bind("staticList"),
+  Finder->addMatcher(parmVarDecl(hasDefaultArgument()).bind("verifyRoot"),
                      this);
-  Finder->addMatcher(
-      callExpr(hasAnyArgument(ignoringParenImpCasts(unaryOperator(
-                   hasOperatorName("&"),
-                   hasUnaryOperand(declRefExpr(to(cxxMethodDecl())))))),
-               unless(isInUnevaluatedContext()))
-          .bind("staticActorCall"),
-      this);
-  Finder->addMatcher(returnStmt(hasReturnValue(expr())).bind("staticReturn"),
-                     this);
-  Finder->addMatcher(
-      declRefExpr(to(varDecl(anyOf(parmVarDecl(), hasAttr(attr::Annotate)))))
-          .bind("staticRef"),
-      this);
   // Moving a whole object out, like `CState Old = fg_Move(mp_State)`, which
   // takes the entries of the collections it holds.
   Finder->addMatcher(cxxConstructExpr(hasDeclaration(cxxConstructorDecl(
@@ -445,51 +408,6 @@ static bool isFixedField(const FieldDecl *Field) {
          setInConstructor(Field);
 }
 
-/// Whether replacing an object of \p Type as a whole is the defaulted
-/// assignment of its members: no assignment of it is provided by the user,
-/// whose body is checked where it is.
-static bool ownOperationProvided(const CXXRecordDecl *Record,
-                                 ActorPhaseCheck::EHolderChange Kind);
-
-/// Whether a move of an object of \p Type that is defaulted can be chosen.
-static bool movedByDefault(QualType Type) {
-  const auto *Record = Type.getNonReferenceType()->getAsCXXRecordDecl();
-  return Record && Record->hasDefinition() &&
-         !ownOperationProvided(Record,
-                               ActorPhaseCheck::EHolderChange::MovedFrom);
-}
-
-static bool replacedByDefault(QualType Type) {
-  const auto *Record = Type.getNonReferenceType()->getAsCXXRecordDecl();
-  if (!Record || !Record->hasDefinition())
-    return false;
-  // The move assignment a swap or an exchange runs, or without one, the copy
-  // assignment.
-  const CXXMethodDecl *Move = nullptr;
-  const CXXMethodDecl *Copy = nullptr;
-  for (const CXXMethodDecl *Method : Record->getDefinition()->methods()) {
-    if (Method->isMoveAssignmentOperator() && !Method->isDeleted())
-      Move = Method;
-    else if (Method->isCopyAssignmentOperator() && !Method->isDeleted()) {
-      // Of several, the one an rvalue binds, by value or by reference to
-      // const, whatever the order they are declared in.
-      const QualType Parameter = Method->getParamDecl(0)->getType();
-      if (!Copy || !Parameter->isLValueReferenceType() ||
-          Parameter.getNonReferenceType().isConstQualified())
-        Copy = Method;
-    }
-  }
-  const CXXMethodDecl *Runs = Move ? Move : Copy;
-  // Defaulted wherever it is defaulted, also out of the class.
-  if (!Runs)
-    return true;
-  const FunctionDecl *Definition = Runs->getDefinition();
-  return Definition ? Definition->isDefaulted() : !Runs->isUserProvided();
-}
-
-static void fixedFieldsHeld(QualType Type, ActorPhaseCheck::EHolderChange Kind,
-                            llvm::SmallVectorImpl<const FieldDecl *> &Held);
-
 /// Whether \p E can't be answered: absent, dependent on a template's
 /// parameters, as in a pattern, or without a type; no check of what is
 /// annotated, nor a prover it asks, looks at it.
@@ -506,6 +424,14 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   if (Repeated.repeated(Result))
     return;
   ASTContext &Context = *Result.Context;
+  // The verification of the annotations, one body at a time, as written: of a
+  // template its pattern, not its instantiations (isVerifiedRoot).
+  if (const auto *Root = Result.Nodes.getNodeAs<Decl>("verifyRoot")) {
+    verifyAnnotations(Root, Context, [&](const CVerifyFinding &Finding) {
+      reportVerification(Finding, Context);
+    });
+    return;
+  }
   // What a template is instantiated as, not the template, whose types and
   // calls its instantiations tell.
   // A member initializer has no parent of its own: by its initializer.
@@ -611,9 +537,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         !Unevaluated(Ref)) {
       const Expr *Child = nullptr;
       const auto *Address = parentOf(Ref, Context, Child).get<UnaryOperator>();
-      llvm::SmallVector<const FieldDecl *, 4> Fields;
-      fixedFieldsHeld(Context.getCanonicalTagType(Method->getParent()),
-                      EHolderChange::Replaced, Fields);
+      const llvm::SmallVector<const FieldDecl *, 2> Fields =
+          setInConstructorHeld(Method->getParent());
       if (Address && Address->getOpcode() == UO_AddrOf && !Fields.empty())
         diag(Ref->getBeginLoc(),
              "a pointer to the defaulted assignment of %0, which replaces %1, "
@@ -627,112 +552,6 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
             annotatedPhases(Function, AnnotationActorPhase);
         Phases && !Unevaluated(Ref))
       checkPhaseUse(Ref, Function, *Phases & ~ActorPhase_Owner, Context);
-    return;
-  }
-  // What is given to a declaration that is `DMibStaticStorage`.
-  if (const auto *Variable = Result.Nodes.getNodeAs<VarDecl>("staticVariable")) {
-    if (!isa<ParmVarDecl>(Variable) && staticStorage(Variable))
-      checkStaticValue(Variable->getInit(), Variable, Context);
-    return;
-  }
-  // Aggregate initialization, braced or, of C++20, parenthesized: each
-  // member initialized, of a union the one it initializes.
-  auto CheckAggregate = [&](const Expr *Made, const CXXRecordDecl *Record,
-                            llvm::ArrayRef<Expr *> Inits,
-                            const FieldDecl *UnionField) {
-    if (!Record || !Record->hasDefinition() || Unevaluated(Made))
-      return;
-    Record = Record->getDefinition();
-    auto CheckField = [&](const FieldDecl *Field, const Expr *Init) {
-      if (!Field || !Init || isa<ImplicitValueInitExpr>(Init))
-        return;
-      // Both, of a member declared both ways. What its default member
-      // initializer gives is verified at the member.
-      if (isa<CXXDefaultInitExpr>(Init))
-        return;
-      if (staticStorage(Field))
-        checkStaticValue(Init, Field, Context);
-      // Of an object made here, whose member no entry of `this` is (S3,
-      // S5): null alone.
-      if (entriesOf(Field))
-        checkEntriesOfValue(Init, Field, Context, CObjectRoot{});
-    };
-    if (Record->isUnion()) {
-      if (!Inits.empty())
-        CheckField(UnionField, Inits.front());
-      return;
-    }
-    unsigned iInit = Record->getNumBases();
-    for (const FieldDecl *Field : Record->fields()) {
-      if (Field->isUnnamedBitField())
-        continue;
-      if (iInit >= Inits.size())
-        break;
-      CheckField(Field, Inits[iInit++]);
-    }
-  };
-  if (const auto *List = Result.Nodes.getNodeAs<InitListExpr>("staticList")) {
-    const InitListExpr *Semantic =
-        List->isSemanticForm() ? List : List->getSemanticForm();
-    if (!Semantic || Semantic != List)
-      return;
-    CheckAggregate(Semantic, Semantic->getType()->getAsCXXRecordDecl(),
-                   llvm::ArrayRef<Expr *>(
-                       const_cast<InitListExpr *>(Semantic)->getInits(),
-                       Semantic->getNumInits()),
-                   Semantic->getInitializedFieldInUnion());
-    return;
-  }
-  if (const auto *List =
-          Result.Nodes.getNodeAs<CXXParenListInitExpr>("staticParenList")) {
-    CheckAggregate(List, List->getType()->getAsCXXRecordDecl(),
-                   const_cast<CXXParenListInitExpr *>(List)->getInitExprs(),
-                   List->getInitializedFieldInUnion());
-    return;
-  }
-  if (const auto *Call = Result.Nodes.getNodeAs<CallExpr>("staticActorCall")) {
-    // Through the one binder of actor calls (bindActorCallArguments).
-    llvm::SmallVector<const Expr *, 4> Bound;
-    const FunctionDecl *Target = bindActorCallArguments(Call, Bound);
-    if (!Target || Unevaluated(Call))
-      return;
-    for (unsigned iParameter = 0; iParameter < Bound.size(); ++iParameter) {
-      const ParmVarDecl *Parameter = Target->getParamDecl(iParameter);
-      const Expr *Given = Bound[iParameter];
-      // A reference parameter of a member function of an actor isn't one
-      // (staticStorageMisuse): the call binds it to the copy it makes.
-      if (!Given || !staticStorage(Parameter))
-        continue;
-      // The value the parameter is made with, converted from what is
-      // forwarded: null as it is, a pointer as it is; what is converted by a
-      // function, `operator int *()`, can't be told.
-      const QualType Forwarded = Given->IgnoreParenImpCasts()->getType();
-      if (Forwarded->isNullPtrType())
-        continue;
-      const bool CanTell =
-          Forwarded->isPointerType() || Forwarded->isArrayType();
-      checkStaticValue(Given, Parameter, Context, CanTell);
-    }
-    return;
-  }
-  if (const auto *Return = Result.Nodes.getNodeAs<ReturnStmt>("staticReturn")) {
-    const FunctionDecl *Function = bodyFunctionOf(Return, Context);
-    if (Function && staticStorage(Function) && !Unevaluated(Return))
-      checkStaticValue(Return->getRetValue(), Function, Context);
-    // A member function declared to give an entry of a member of its object
-    // (DMibActorEntriesOf) gives only one, or null, at each return.
-    if (Function && entriesOf(Function) && !Unevaluated(Return))
-      checkEntriesOfValue(Return->getRetValue(), Function, Context);
-    return;
-  }
-  if (const auto *Ref = Result.Nodes.getNodeAs<DeclRefExpr>("staticRef")) {
-    const auto *Variable = cast<VarDecl>(Ref->getDecl());
-    if (Variable->getType()->isPointerType() && staticStorage(Variable))
-      checkStaticUse(Ref, Variable, Context);
-    if (const auto *Parameter = dyn_cast<ParmVarDecl>(Variable);
-        Parameter && Parameter->getType()->isPointerType() &&
-        entriesOf(Parameter))
-      checkEntriesOfParameterUse(Ref, Parameter, Context);
     return;
   }
   // Where an annotation can't be: DMibActorEntriesOf on a variable, or on a
@@ -829,9 +648,6 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   // class, and a member's in-class initializer gives it an entry of that.
   for (const char *Bound : {"annotatedField", "annotatedParameter"})
     if (const auto *Declared = Result.Nodes.getNodeAs<DeclaratorDecl>(Bound)) {
-      if (const auto *Field = dyn_cast<FieldDecl>(Declared);
-          Field && staticStorage(Field) && Field->getInClassInitializer())
-        checkStaticValue(Field->getInClassInitializer(), Field, Context);
       // DMibStaticStorage where it is a misuse, credited nowhere.
       if (staticStorageStated(Declared) && staticStorageMisuse(Declared)) {
         if (staticStorageOnActorReference(Declared))
@@ -912,58 +728,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
                  "only that declaration aren't verified; declare it so there")
                 << Parameter << Function;
         }
-      if (const auto *Field = dyn_cast<FieldDecl>(Declared);
-          Field && Field->getInClassInitializer())
-        checkEntriesOfValue(Field->getInClassInitializer(), Field, Context);
       return;
     }
-  if (const auto *Call = Result.Nodes.getNodeAs<Expr>("annotatedCall")) {
-    if (Unevaluated(Call))
-      return;
-    // Through the one binder, also the default arguments it is given.
-    // Of the object the call is on: `this`, else of another, also one a
-    // constructor makes, whose member no entry here is (S3).
-    const FunctionDecl *Callee = nullptr;
-    llvm::SmallVector<const Expr *, 4> Bound;
-    CObjectRoot Owner;
-    if (const auto *Function = dyn_cast<CallExpr>(Call)) {
-      Callee = Function->getDirectCallee();
-      const Expr *Object = nullptr;
-      if (Callee)
-        bindCallArguments(Function, Callee, Object, Bound);
-      Owner = objectRootOf(Object, Context);
-    } else if (const auto *Construct = dyn_cast<CXXConstructExpr>(Call)) {
-      Callee = Construct->getConstructor();
-      if (Callee)
-        bindConstructArguments(Construct, Bound);
-    }
-    if (!Callee)
-      return;
-    for (unsigned iParameter = 0; iParameter < Bound.size(); ++iParameter) {
-      const ParmVarDecl *Parameter = Callee->getParamDecl(iParameter);
-      if (!Bound[iParameter])
-        continue;
-      if (entriesOf(Parameter))
-        checkEntriesOfValue(Bound[iParameter], Parameter, Context, Owner);
-      if (staticStorage(Parameter))
-        checkStaticValue(Bound[iParameter], Parameter, Context);
-    }
-    return;
-  }
-  if (const auto *Initializer =
-          Result.Nodes.getNodeAs<CXXCtorInitializer>("annotatedInitializer")) {
-    if (const FieldDecl *Field = Initializer->getMember();
-        // Also of an implicit constructor, a copy or a move, but not the
-        // default member initializer it uses, which is checked at the member.
-        Field && Initializer->getInit() &&
-        !isa<CXXDefaultInitExpr>(Initializer->getInit()->IgnoreImplicit())) {
-      if (entriesOf(Field))
-        checkEntriesOfValue(Initializer->getInit(), Field, Context);
-      if (staticStorage(Field))
-        checkStaticValue(Initializer->getInit(), Field, Context);
-    }
-    return;
-  }
   if (const auto *Cast = Result.Nodes.getNodeAs<ExplicitCastExpr>("constCast")) {
     // A C-style cast that casts const away, to a reference or pointer.
     if (isa<CStyleCastExpr>(Cast)) {
@@ -1076,7 +842,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     // `DMibActorEntriesOf`, through which what isn't verified can be put in
     // it (S5).
     const bool Fixed = !Flag && !Entries && isFixedField(Field);
-    const bool EntriesOfField = !Flag && !Entries && !Fixed &&
+    const bool EntriesOfField = !Flag && !Entries &&
                                 !Field->getType()->isReferenceType() &&
                                 (entriesOf(Field) || staticStorage(Field));
     if ((!Flag && !Entries && !Fixed && !EntriesOfField) || Unevaluated(Ref))
@@ -1091,22 +857,21 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     const auto *Pointer = Converted->getType()->getAs<MemberPointerType>();
     if (!Pointer)
       return;
+    // Also to const: a pointer to an annotated member formed (B).
     if (EntriesOfField) {
-      if (Pointer->getPointeeType().isConstQualified())
-        return;
       if (entriesOf(Field))
         diag(Ref->getBeginLoc(),
              "a pointer to %0, a member declared to hold entries of %1 "
              "(DMibActorEntriesOf), is taken here, through which what isn't "
-             "one can be put in it; use the member directly, or take a "
-             "pointer to const")
+             "one can be put in it or its slots given away; use the member "
+             "directly")
             << Field << entriesOf(Field);
       else
         diag(Ref->getBeginLoc(),
              "a pointer to %0, a member declared to point to what has static "
              "storage duration (DMibStaticStorage), is taken here, through "
-             "which what may not be can be put in it; use the member "
-             "directly, or take a pointer to const")
+             "which what may not be can be put in it or its slot given away; "
+             "use the member directly")
             << Field;
       return;
     }
@@ -1118,14 +883,21 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     if (Fixed) {
       if (Pointer->getPointeeType().isConstQualified())
         return;
+      // Applied right away to `this` in a constructor or the destructor of
+      // its class, which may change it.
       if (const auto *Applied = Held.get<BinaryOperator>();
-          Applied && Applied->isPtrMemOp() && Applied->getRHS() == Converted &&
-          changeContextOf(Ref, Context).Makes == madeClassOf(Field) &&
-          isThisObject(Applied->getLHS(),
-                       Applied->getOpcode() == BO_PtrMemI)) {
-        checkFixedUse(Applied, Field, /*OnThis=*/true, Context);
-        return;
-      }
+          Applied && Applied->isPtrMemOp() && Applied->getRHS() == Converted)
+        if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(
+                bodyFunctionOf(Applied, Context));
+            Method && isa<CXXConstructorDecl, CXXDestructorDecl>(Method) &&
+            Method->getParent()->getCanonicalDecl() == madeClassOf(Field)) {
+          const Expr *Object = Applied->getLHS()->IgnoreParenImpCasts();
+          if (const auto *Deref = dyn_cast<UnaryOperator>(Object);
+              Deref && Deref->getOpcode() == UO_Deref)
+            Object = Deref->getSubExpr()->IgnoreParenImpCasts();
+          if (isa<CXXThisExpr>(Object))
+            return;
+        }
       diag(Ref->getBeginLoc(),
            "a pointer to %0, a member declared DMibSetInConstructor, is taken "
            "here, through which it can be changed anywhere; use the member "
@@ -1217,24 +989,6 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
             : nullptr;
     const auto *Field =
         Member ? dyn_cast<FieldDecl>(Member->getMemberDecl()) : nullptr;
-    // A member that holds or points to entries of another member: what is
-    // put in it through the name.
-    if (Field && !Field->getType()->isReferenceType() && entriesOf(Field))
-      checkEntriesOfFieldUse(Ref, Field, Context);
-    // A pointer member declared DMibStaticStorage: what it is set to through
-    // the name.
-    if (Field && Field->getType()->isPointerType() && staticStorage(Field))
-      checkStaticUse(Ref, Field, Context);
-    // A member that never changes after its object is made: what is done
-    // with the name, on the object the binding is of.
-    if (Field && isFixedField(Field)) {
-      const auto *Decomposition =
-          dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
-      checkFixedUse(Ref, Field,
-                    Decomposition && Decomposition->getInit() &&
-                        isThisObject(Decomposition->getInit(), false),
-                    Context);
-    }
     if (!Field ||
         (!annotatedPhases(Field, AnnotationActorPhaseFlag) &&
          !annotatedPhases(Field, AnnotationActorEntries)) ||
@@ -1263,17 +1017,6 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       Source = Call->getArg(0)->IgnoreParenImpCasts();
     else if (const auto *Cast = dyn_cast<CXXStaticCastExpr>(Source))
       Source = Cast->getSubExpr()->IgnoreParenImpCasts();
-    // A defaulted move of an object, not a temporary, moves out the members
-    // declared `DMibSetInConstructor` it holds; one provided by the user is
-    // checked where it is.
-    // Defaulted wherever it is defaulted, also out of the class.
-    if (const CXXConstructorDecl *Constructor = Move->getConstructor();
-        Constructor &&
-        (Constructor->isDefaulted() ||
-         (Constructor->getDefinition() &&
-          Constructor->getDefinition()->isDefaulted())) &&
-        Source->isGLValue())
-      checkFixedHolder(Move, Source, EHolderChange::MovedFrom, Context);
     // Each once, which a chain of conditionals of the same aliases, `auto
     // &rNext = bChoose ? rPrevious : rPrevious`, meets a number of times that
     // doubles with each.
@@ -1427,64 +1170,13 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     return;
   }
   if (const auto *Swap = Result.Nodes.getNodeAs<CallExpr>("swap")) {
-    // Not the swap of a class, a member function of it, which is checked
-    // where it assigns its members.
     if (const auto [Left, Right] = swappedArguments(Swap); Left) {
-      // Not a swap written for the class, whose body is checked where it is.
-      const FunctionDecl *Callee = Swap->getDirectCallee();
-      bool Written = Callee && !Callee->isInStdNamespace() &&
-                     !Callee->isTemplateInstantiation() &&
-                     Callee->getIdentifier() &&
-                     identifierTextOf(Callee) != "fg_Swap";
-      // Of `std::ranges::swap`, the swap written for the class that it finds
-      // by argument-dependent lookup and calls instead.
-      if (isa<CXXOperatorCallExpr>(Swap))
-        if (const CXXRecordDecl *Record =
-                Left->getType().getNonReferenceType()->getAsCXXRecordDecl()) {
-          const DeclContext *Namespace =
-              Record->getDeclContext()->getEnclosingNamespaceContext();
-          for (const NamedDecl *Found : Namespace->lookup(
-                   &Context.Idents.get("swap"))) {
-            const auto *Function =
-                dyn_cast<FunctionDecl>(Found->getUnderlyingDecl());
-            // One that is deleted isn't chosen: `std::ranges::swap` then
-            // moves and assigns.
-            if (Function && !Function->isDeleted() &&
-                Function->getNumParams() == 2 &&
-                llvm::all_of(Function->parameters(),
-                             [&](const ParmVarDecl *Parameter) {
-                               const QualType Type = Parameter->getType();
-                               return Type->isLValueReferenceType() &&
-                                      Context.hasSameUnqualifiedType(
-                                          Type.getNonReferenceType(),
-                                          Left->getType().getNonReferenceType());
-                             }))
-              Written = true;
-          }
-        }
-      // Swapping moves each into a temporary and assigns it back: a move
-      // that is defaulted takes out what each holds, also where the
-      // assignment is provided by the user.
-      if (!Written && replacedByDefault(Left->getType())) {
-        checkFixedHolder(Swap, Left, EHolderChange::ReplacedByMove, Context);
-        checkFixedHolder(Swap, Right, EHolderChange::ReplacedByMove, Context);
-      } else if (!Written && movedByDefault(Left->getType())) {
-        checkFixedHolder(Swap, Left, EHolderChange::MovedFrom, Context);
-        checkFixedHolder(Swap, Right, EHolderChange::MovedFrom, Context);
-      }
       checkFlagHolderAssignment(Swap, Left, Context);
       checkFlagHolderAssignment(Swap, Right, Context);
     }
     return;
   }
   if (const auto *Exchange = Result.Nodes.getNodeAs<CallExpr>("exchange")) {
-    // Exchanging moves the old value out and assigns the new one.
-    if (replacedByDefault(Exchange->getArg(0)->getType()))
-      checkFixedHolder(Exchange, Exchange->getArg(0), EHolderChange::Replaced,
-                       Context);
-    else if (movedByDefault(Exchange->getArg(0)->getType()))
-      checkFixedHolder(Exchange, Exchange->getArg(0), EHolderChange::MovedFrom,
-                       Context);
     checkFlagHolderAssignment(Exchange, Exchange->getArg(0), Context);
     return;
   }
@@ -1496,31 +1188,6 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       Target = Call->getImplicitObjectArgument();
     else if (const auto *Binary = dyn_cast<BinaryOperator>(Assignment))
       Target = Binary->getLHS();
-    // A defaulted assignment of an object replaces the members declared
-    // `DMibSetInConstructor` it holds, and of a move, also those of what it
-    // moves from; one provided by the user is checked where it is.
-    const auto *Call = dyn_cast<CallExpr>(Assignment);
-    if (const auto *Method = Call ? dyn_cast_or_null<CXXMethodDecl>(
-                                        Call->getDirectCallee())
-                                  : nullptr;
-        Target && Method &&
-        (Method->isDefaulted() ||
-         (Method->getDefinition() && Method->getDefinition()->isDefaulted()))) {
-      checkFixedHolder(Assignment, Target,
-                       Method->isMoveAssignmentOperator()
-                           ? EHolderChange::ReplacedByMove
-                           : EHolderChange::Replaced,
-                       Context);
-      const Expr *Source =
-          Call->getArg(Call->getNumArgs() - 1)->IgnoreParenImpCasts();
-      if (const auto *Moved = dyn_cast<CallExpr>(Source);
-          Moved && Moved->getNumArgs() == 1 &&
-          isMoveFunction(calleeName(Moved)))
-        Source = Moved->getArg(0)->IgnoreParenImpCasts();
-      if (Method->isMoveAssignmentOperator() && Source->isGLValue())
-        checkFixedHolder(Assignment, Source, EHolderChange::MovedFrom,
-                         Context);
-    }
     if (Target)
       checkFlagHolderAssignment(Assignment, Target, Context);
     return;
@@ -1557,28 +1224,6 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   if (!Member)
     return;
   const ValueDecl *Decl = Member->getMemberDecl();
-  // A member that never changes after its object is made, declared
-  // `DMibSetInConstructor` or const itself, which coroutines keep what they
-  // look up in across suspensions (malterlib-coroutine-actor-reference):
-  // changed only by what makes or ends it.
-  if (const auto *Field = dyn_cast<FieldDecl>(Decl);
-      Field && isFixedField(Field))
-    checkFixedUse(Member, Field,
-                  isThisObject(Member->getBase(), Member->isArrow()), Context);
-  // A pointer member declared `DMibStaticStorage`: what is assigned to it.
-  // So is a static data member declared so named on an object, `Obj.ms_p`.
-  if (const auto *Field = dyn_cast<FieldDecl>(Decl);
-      Field && Field->getType()->isPointerType() && staticStorage(Field))
-    checkStaticUse(Member, Field, Context);
-  if (const auto *Variable = dyn_cast<VarDecl>(Decl);
-      Variable && Variable->getType()->isPointerType() &&
-      staticStorage(Variable))
-    checkStaticUse(Member, Variable, Context);
-  // A member that holds or points to entries of another member: what is put
-  // in it.
-  if (const auto *Field = dyn_cast<FieldDecl>(Decl);
-      Field && !Field->getType()->isReferenceType() && entriesOf(Field))
-    checkEntriesOfFieldUse(Member, Field, Context);
   // Only a member that is annotated, which most aren't.
   if (!(isa<CXXMethodDecl>(Decl) &&
         annotatedPhases(Decl, AnnotationActorPhase)) &&
@@ -1620,6 +1265,95 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
             annotatedPhases(Field, AnnotationActorEntries))
       checkEntriesUse(Member, Field, *Phases, Context, 0, nullptr);
   }
+}
+
+void ActorPhaseCheck::reportVerification(const CVerifyFinding &Finding,
+                                          ASTContext &Context) {
+  const SourceLocation Loc =
+      reportLocation(Finding.At->getBeginLoc(), Context.getSourceManager());
+  if (Loc.isInvalid())
+    return;
+  const NamedDecl *Declared = Finding.Declared;
+  switch (Finding.Kind) {
+  case EVerifyFinding::Fixed:
+  case EVerifyFinding::FixedHolder: {
+    const auto *Field = cast<FieldDecl>(Declared);
+    const NamedDecl *Where = Finding.Where ? Finding.Where : madeClassOf(Field);
+    if (Finding.Kind == EVerifyFinding::Fixed)
+      diag(Loc, "%0 is declared to change only while its object is made "
+                "(DMibSetInConstructor), but is changed here in %select{|a "
+                "lambda in |the initializer of }1%2, or given where it can be; "
+                "change it only in a constructor or the destructor of %3, of "
+                "the object it makes or ends, and use it elsewhere as if it "
+                "were const")
+          << Field << Finding.WhereKind << Where << madeClassOf(Field);
+    else
+      diag(Loc, "%0 is declared to change only while its object is made "
+                "(DMibSetInConstructor), but is changed here in %select{|a "
+                "lambda in |the initializer of }1%2, where what holds it is "
+                "replaced or moved from by its defaulted operation, a swap or "
+                "an exchange; change it only in a constructor or the "
+                "destructor of %3")
+          << Field << Finding.WhereKind << Where << madeClassOf(Field);
+    return;
+  }
+  case EVerifyFinding::EntriesHolder: {
+    const auto *Field = cast<FieldDecl>(Declared);
+    diag(Loc, "%0 is declared to %select{hold entries|point to an entry}1 of "
+              "%2 (DMibActorEntriesOf), but what holds it is copied or moved "
+              "here by its defaulted operation, a swap or an exchange, which "
+              "gives the copy what the source holds, not entries of its own; "
+              "write the operation for the class, or don't copy it")
+        << Field
+        << (Field->getType()->isPointerType() ||
+            Field->getType()->isReferenceType())
+        << entriesOf(Field);
+    return;
+  }
+  case EVerifyFinding::Unproven:
+  case EVerifyFinding::Unfollowed:
+    break;
+  }
+  const bool Unproven = Finding.Kind == EVerifyFinding::Unproven;
+  const auto *Function = dyn_cast<FunctionDecl>(Declared);
+  const QualType Type = Function ? Function->getReturnType()
+                                 : cast<ValueDecl>(Declared)->getType();
+  if (staticStorage(Declared)) {
+    if (Function)
+      diag(Loc, "%0 is declared to give what has static storage duration "
+                "(DMibStaticStorage), but what it returns here may not; "
+                "return only what a variable of static storage duration is, "
+                "or null")
+          << diagnosticDecl(Function);
+    else if (Unproven)
+      diag(Loc, "%0 is declared to %select{point|refer}1 to what has static "
+                "storage duration (DMibStaticStorage), but what is given to it "
+                "here may not; give it only what a variable of static storage "
+                "duration is, or null")
+          << Declared << Type->isReferenceType();
+    else
+      diag(Loc, "%0 is declared to point to what has static storage duration "
+                "(DMibStaticStorage), but is changed or given here where what "
+                "it is set to can't be told")
+          << Declared;
+    return;
+  }
+  const bool Points = Type->isPointerType() ||
+                      (Type->isReferenceType() &&
+                       entriesOfShape(Type, entriesOf(Declared), Context) ==
+                           EEntriesOfShape::Points);
+  if (Unproven)
+    diag(Loc, "%0 is declared to %select{hold entries|point to an entry}1 of "
+              "%2 (DMibActorEntriesOf), but what is given to it here may not "
+              "be one; give it only an entry of %2, or null")
+        << (Function ? diagnosticDecl(Function) : Declared) << Points
+        << entriesOf(Declared);
+  else
+    diag(Loc, "%0 is declared to %select{hold entries|point to an entry}1 of "
+              "%2 (DMibActorEntriesOf), but is changed or given here where "
+              "what is put in it can't be told; put in it only entries of %2, "
+              "or null")
+        << Declared << Points << entriesOf(Declared);
 }
 
 void ActorPhaseCheck::checkPhaseUse(const Expr *Use,
@@ -1988,399 +1722,6 @@ void ActorPhaseCheck::checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
         << Declared << Of
         << (entriesOfMisuse(Declared, Context) == EEntriesOfMisuse::Owns);
     return;
-  }
-}
-
-void ActorPhaseCheck::checkEntriesOfValue(const Expr *Value, const Decl *Into,
-                                          ASTContext &Context,
-                                          CObjectRoot Owner) {
-  if (unanswerable(Value))
-    return;
-  const FieldDecl *Of = entriesOf(Into);
-  if (!Of || !Value || !runsWhereItIs(Value, Context))
-    return;
-  if (isEntryOf(Value, Of, Context, 0, Owner) ||
-      Value->IgnoreParenImpCasts()->isNullPointerConstant(
-          Context, Expr::NPC_ValueDependentIsNotNull))
-    return;
-  const SourceLocation Loc =
-      reportLocation(Value->getBeginLoc(), Context.getSourceManager());
-  if (Loc.isInvalid())
-    return;
-  // A collection holds entries; a pointer member or a parameter points to
-  // one.
-  const QualType Type = isa<FunctionDecl>(Into)
-                            ? cast<FunctionDecl>(Into)->getReturnType()
-                            : cast<ValueDecl>(Into)->getType();
-  const bool Points = Type->isPointerType() || Type->isReferenceType();
-  diag(Loc, "%0 is declared to %select{hold entries|point to an entry}1 of %2 "
-            "(DMibActorEntriesOf), but what is given to it here may not be "
-            "one; give it only an entry of %2, or null")
-      << cast<NamedDecl>(Into) << Points << Of;
-}
-
-void ActorPhaseCheck::checkFixedUse(const Expr *Use, const FieldDecl *Field,
-                                    bool OnThis, ASTContext &Context) {
-  if (unanswerable(Use))
-    return;
-  CUseClassifier::CUse State{Context, Field, Use, OnThis, std::nullopt, {}};
-  const Stmt *Change =
-      useClassifier(Context).changeOf(Use, /*Through=*/false, State);
-  if (!Change)
-    return;
-  const SourceLocation Loc =
-      reportLocation(Change->getBeginLoc(), Context.getSourceManager());
-  if (Loc.isInvalid())
-    return;
-  const CChangeContext Where = changeContextOf(Change, Context);
-  const NamedDecl *Name = Where.Where ? Where.Where : madeClassOf(Field);
-  diag(Loc, "%0 is declared to change only while its object is made "
-            "(DMibSetInConstructor), but is changed here in %select{|a "
-            "lambda in |the initializer of }1%2, or given where it can be; "
-            "change it only in a constructor or the destructor of %3, of the "
-            "object it makes or ends, and use it elsewhere as if it were "
-            "const")
-      << Field << Where.WhereKind << Name << madeClassOf(Field);
-}
-
-void ActorPhaseCheck::checkEntriesOfFieldUse(const Expr *Use,
-                                             const FieldDecl *Field,
-                                             ASTContext &Context) {
-  if (unanswerable(Use))
-    return;
-  const FieldDecl *Of = entriesOf(Field);
-  if (!Of)
-    return;
-  CUseClassifier::CUse State{Context, Field, Use, false, std::nullopt, {}};
-  State.EntriesOf = Of;
-  // What is put in it must be an entry of the member of the object it is
-  // named on.
-  State.Owner = isa<MemberExpr>(Use)
-                    ? objectRootOf(cast<MemberExpr>(Use)->getBase(), Context)
-                    : CObjectRoot{};
-  const Stmt *Change =
-      useClassifier(Context).changeOf(Use, /*Through=*/false, State);
-  if (!Change)
-    return;
-  const SourceLocation Loc =
-      reportLocation(Change->getBeginLoc(), Context.getSourceManager());
-  if (Loc.isInvalid())
-    return;
-  const bool Points = Field->getType()->isPointerType();
-  if (State.Unproven == Change)
-    diag(Loc, "%0 is declared to %select{hold entries|point to an entry}1 of "
-              "%2 (DMibActorEntriesOf), but what is given to it here may not "
-              "be one; give it only an entry of %2, or null")
-        << Field << Points << Of;
-  else
-    diag(Loc, "%0 is declared to %select{hold entries|point to an entry}1 of "
-              "%2 (DMibActorEntriesOf), but is changed or given here where "
-              "what is put in it can't be told; put in it only entries of %2, "
-              "or null")
-        << Field << Points << Of;
-}
-
-void ActorPhaseCheck::checkEntriesOfParameterUse(const DeclRefExpr *Use,
-                                                 const ParmVarDecl *Parameter,
-                                                 ASTContext &Context) {
-  if (unanswerable(Use))
-    return;
-  const FieldDecl *Of = entriesOf(Parameter);
-  if (!Of || !runsWhereItIs(Use, Context))
-    return;
-  CUseClassifier::CUse State{Context, nullptr, Use, false, std::nullopt, {}};
-  State.EntriesOf = Of;
-  const Stmt *Change =
-      useClassifier(Context).changeOf(Use, /*Through=*/false, State);
-  if (!Change)
-    return;
-  const SourceLocation Loc =
-      reportLocation(Change->getBeginLoc(), Context.getSourceManager());
-  if (Loc.isInvalid())
-    return;
-  if (State.Unproven == Change)
-    diag(Loc, "%0 is declared to point to an entry of %1 (DMibActorEntriesOf), "
-              "but what is given to it here may not be one; give it only an "
-              "entry of %1, or null")
-        << Parameter << Of;
-  else
-    diag(Loc, "%0 is declared to point to an entry of %1 (DMibActorEntriesOf), "
-              "but is changed or given here where what it is set to can't be "
-              "told")
-        << Parameter << Of;
-}
-
-void ActorPhaseCheck::checkStaticValue(const Expr *Value, const Decl *Into,
-                                        ASTContext &Context, bool CanTell) {
-  if (unanswerable(Value))
-    return;
-  const bool Pointer = isa<FunctionDecl>(Into)
-                           ? cast<FunctionDecl>(Into)
-                                 ->getReturnType()
-                                 ->isPointerType()
-                           : cast<ValueDecl>(Into)->getType()->isPointerType();
-  if (!Value || !runsWhereItIs(Value, Context) ||
-      (CanTell && (Pointer ? staticValueDeclared(Value, Context)
-                           : staticStorageDeclared(Value, Context)) !=
-                      EStatic::None))
-    return;
-  const SourceLocation Loc =
-      reportLocation(Value->getBeginLoc(), Context.getSourceManager());
-  if (Loc.isInvalid())
-    return;
-  if (const auto *Function = dyn_cast<FunctionDecl>(Into)) {
-    diag(Loc, "%0 is declared to give what has static storage duration "
-              "(DMibStaticStorage), but what it returns here may not; return "
-              "only what a variable of static storage duration is, or null")
-        << diagnosticDecl(Function);
-    return;
-  }
-  const auto *Declared = cast<ValueDecl>(Into);
-  diag(Loc, "%0 is declared to %select{point|refer}1 to what has static "
-            "storage duration (DMibStaticStorage), but what is given to it "
-            "here may not; give it only what a variable of static storage "
-            "duration is, or null")
-      << Declared << Declared->getType()->isReferenceType();
-}
-
-void ActorPhaseCheck::checkStaticUse(const Expr *Use, const ValueDecl *Declared,
-                                     ASTContext &Context) {
-  if (unanswerable(Use))
-    return;
-  CUseClassifier::CUse State{Context, nullptr, Use, false, std::nullopt, {}};
-  State.StaticDecl = Declared;
-  const Stmt *Change =
-      useClassifier(Context).changeOf(Use, /*Through=*/false, State);
-  if (!Change)
-    return;
-  const SourceLocation Loc =
-      reportLocation(Change->getBeginLoc(), Context.getSourceManager());
-  if (Loc.isInvalid())
-    return;
-  if (State.Unproven == Change)
-    diag(Loc, "%0 is declared to point to what has static storage duration "
-              "(DMibStaticStorage), but what is given to it here may not; "
-              "give it only what a variable of static storage duration is, or "
-              "null")
-        << Declared;
-  else
-    diag(Loc, "%0 is declared to point to what has static storage duration "
-              "(DMibStaticStorage), but is changed or given here where what "
-              "it is set to can't be told")
-        << Declared;
-}
-
-/// Whether what an object of \p Record's type does to its members for \p
-/// Kind runs no defaulted operation of it that could: of a replacement, each
-/// assignment that can be chosen, copy or move, is provided by the user and
-/// checked where its body is; of a move from it, each move that can be
-/// chosen is, or it has none and is copied, which changes nothing of it.
-static bool ownOperationProvided(const CXXRecordDecl *Record,
-                                 ActorPhaseCheck::EHolderChange Kind) {
-  if (!Record || !Record->hasDefinition())
-    return false;
-  Record = Record->getDefinition();
-  // Defaulted wherever it is defaulted, in the class or out of it, and
-  // implicit; a deleted one isn't chosen.
-  auto Defaulted = [](const CXXMethodDecl *Method) {
-    const FunctionDecl *Definition = Method->getDefinition();
-    return Definition ? Definition->isDefaulted() : !Method->isUserProvided();
-  };
-  bool CopyAssignDefaulted = Record->needsImplicitCopyAssignment();
-  bool MoveAssignDefaulted = Record->needsImplicitMoveAssignment();
-  bool MoveAssignDeclared = Record->needsImplicitMoveAssignment();
-  bool MoveConstructDefaulted = Record->needsImplicitMoveConstructor();
-  for (const CXXMethodDecl *Method : Record->methods()) {
-    if (Method->isDeleted())
-      continue;
-    MoveAssignDeclared |= Method->isMoveAssignmentOperator();
-    if (!Defaulted(Method))
-      continue;
-    CopyAssignDefaulted |= Method->isCopyAssignmentOperator();
-    MoveAssignDefaulted |= Method->isMoveAssignmentOperator();
-    if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Method))
-      MoveConstructDefaulted |= Constructor->isMoveConstructor();
-  }
-  // Of a copy assignment the copy assignment runs; of a move the move
-  // assignment, else the copy; kept apart.
-  if (Kind == ActorPhaseCheck::EHolderChange::Replaced)
-    return !CopyAssignDefaulted;
-  if (Kind == ActorPhaseCheck::EHolderChange::ReplacedByMove)
-    return MoveAssignDeclared ? !MoveAssignDefaulted : !CopyAssignDefaulted;
-  return !MoveAssignDefaulted && !MoveConstructDefaulted;
-}
-
-/// The members declared `DMibSetInConstructor` that the defaulted operation
-/// \p Kind of an object of \p Type changes: its own and its bases', also in
-/// the objects it holds by value and the elements of its arrays, also in one
-/// that is such a member itself, but not in one whose own operation is
-/// provided by the user (ownOperationProvided), checked where its body is;
-/// not of a union, nor through a pointer or a reference, nor what an owner
-/// owns.
-static void fixedFieldsHeld(QualType Type, ActorPhaseCheck::EHolderChange Kind,
-                            llvm::SmallVectorImpl<const FieldDecl *> &Held) {
-  llvm::SmallVector<QualType, 8> Work{heldType(Type.getNonReferenceType())};
-  llvm::SmallPtrSet<const CXXRecordDecl *, 16> Visited;
-  bool First = true;
-  while (!Work.empty()) {
-    const auto *Record = Work.pop_back_val()->getAsCXXRecordDecl();
-    if (!Record || !Record->hasDefinition() ||
-        !Visited.insert(Record->getDefinition()).second)
-      continue;
-    Record = Record->getDefinition();
-    if (Record->isUnion() || (!First && ownOperationProvided(Record, Kind)))
-      continue;
-    First = false;
-    for (const FieldDecl *Field : Record->fields()) {
-      if (Field->getType()->isReferenceType())
-        continue;
-      // A mutable member holds what is replaced with it all the same.
-      if (Field->isMutable()) {
-        Work.push_back(heldType(Field->getType()));
-        continue;
-      }
-      // A move copies what is trivially copyable, and what has no move of
-      // its own, only a copy, which changes nothing of what it moves from.
-      const auto *FieldRecord = Field->getType()->getAsCXXRecordDecl();
-      const bool Copied =
-          Field->getType().isTriviallyCopyableType(Field->getASTContext()) ||
-          (FieldRecord && FieldRecord->hasDefinition() &&
-           !FieldRecord->getDefinition()->hasMoveConstructor() &&
-           !FieldRecord->getDefinition()->needsImplicitMoveConstructor() &&
-           !FieldRecord->getDefinition()->hasMoveAssignment() &&
-           !FieldRecord->getDefinition()->needsImplicitMoveAssignment());
-      if (isFixedField(Field) &&
-          !(Kind == ActorPhaseCheck::EHolderChange::MovedFrom && Copied))
-        Held.push_back(Field);
-      Work.push_back(heldType(Field->getType()));
-    }
-    for (const CXXBaseSpecifier &Base : Record->bases())
-      Work.push_back(Base.getType());
-  }
-}
-
-/// Whether \p Object is the function's own: a temporary, a local or a
-/// parameter held by value, or a member held by value or an element of an
-/// array of one, whose change no other code sees while it runs. Not what is
-/// reached through a reference or a pointer.
-static bool isFunctionsOwn(const Expr *Object, int Nesting = 0) {
-  // Through local references in turn, which a reference bound to itself,
-  // `CHolder &Self = Self`, would follow forever.
-  if (Nesting > 16)
-    return false;
-  for (int Depth = 0; Object && Depth < 64; ++Depth) {
-    Object = Object->IgnoreParenImpCasts();
-    // A pointer, the object of `p->operator = (...)`, `this->CBase::operator
-    // = (...)` or an unqualified `operator = (...)`, designates an object
-    // elsewhere, not a temporary of the function's.
-    if (Object->getType()->isPointerType())
-      return false;
-    // Not through a reference member, which refers elsewhere.
-    if (const auto *Member = dyn_cast<MemberExpr>(Object);
-        Member && !Member->isArrow() &&
-        isa<FieldDecl>(Member->getMemberDecl()) &&
-        !Member->getMemberDecl()->getType()->isReferenceType()) {
-      Object = Member->getBase();
-      continue;
-    }
-    if (const auto *Element = dyn_cast<ArraySubscriptExpr>(Object)) {
-      const auto *Decay = dyn_cast<ImplicitCastExpr>(Element->getBase());
-      if (!Decay || Decay->getCastKind() != CK_ArrayToPointerDecay)
-        return false;
-      Object = Decay->getSubExpr();
-      continue;
-    }
-    break;
-  }
-  if (!Object)
-    return false;
-  if (Object->isPRValue() || isa<MaterializeTemporaryExpr>(Object))
-    return true;
-  const auto *Ref = dyn_cast<DeclRefExpr>(Object);
-  // A structured binding of a copy, `auto [Value, Count] = mp_Pair`, is of
-  // the function's own object.
-  if (const auto *Binding =
-          Ref ? dyn_cast<BindingDecl>(Ref->getDecl()) : nullptr) {
-    // Not one that names a reference, of a tuple of them, `std::tie`.
-    const auto *Decomposed =
-        dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
-    const VarDecl *Holding = Binding->getHoldingVar();
-    return Decomposed && Decomposed->hasLocalStorage() &&
-           !Decomposed->getType()->isReferenceType() &&
-           !(Holding && Holding->getType()->isReferenceType()) &&
-           !Binding->getType()->isReferenceType();
-  }
-  const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
-  // A local reference, which never rebinds, is what it is bound to.
-  if (Local && Local->hasLocalStorage() && !isa<ParmVarDecl>(Local) &&
-      Local->getType()->isReferenceType() && Local->getInit() &&
-      !Local->isInitCapture())
-    return isFunctionsOwn(Local->getInit(), Nesting + 1);
-  return Local && Local->hasLocalStorage() &&
-         !Local->getType()->isReferenceType();
-}
-
-/// Whether \p Type is, as written in the template it is instantiated from, a
-/// template parameter or made of one, `t_CValue` or `TCBox<t_CValue>`, which
-/// generic code, like a container moving its elements, handles whatever it
-/// is.
-static bool isSubstitutedType(QualType Type, int Depth = 0) {
-  if (Type.isNull() || Depth > 8)
-    return false;
-  if (Type->getAs<SubstTemplateTypeParmType>())
-    return true;
-  if (const auto *Specialization = Type->getAs<TemplateSpecializationType>())
-    for (const TemplateArgument &Argument :
-         Specialization->template_arguments())
-      if (Argument.getKind() == TemplateArgument::Type &&
-          isSubstitutedType(Argument.getAsType(), Depth + 1))
-        return true;
-  return false;
-}
-
-void ActorPhaseCheck::checkFixedHolder(const Expr *Operation,
-                                       const Expr *Object, EHolderChange Kind,
-                                       ASTContext &Context) {
-  if (unanswerable(Object))
-    return;
-  if (!Object)
-    return;
-  // Replacing or moving from the function's own object, or one of a type
-  // generic code is given.
-  if (isFunctionsOwn(Object) ||
-      isSubstitutedType(Object->getType().getNonReferenceType()))
-    return;
-  // Of what a pointer designates, its pointee, `p->operator = (...)`.
-  llvm::SmallVector<const FieldDecl *, 4> Fields;
-  fixedFieldsHeld(Object->getType()->isPointerType()
-                      ? Object->getType()->getPointeeType()
-                      : Object->getType(),
-                  Kind, Fields);
-  if (Fields.empty() || !runsWhereItIs(Operation, Context))
-    return;
-  const CChangeContext Where = changeContextOf(Operation, Context);
-  if (Where.Defaulted)
-    return;
-  const SourceLocation Loc =
-      reportLocation(Operation->getBeginLoc(), Context.getSourceManager());
-  if (Loc.isInvalid())
-    return;
-  const bool OnThis = isThisObject(Object, /*Arrow=*/false);
-  const NamedDecl *Name =
-      Where.Where ? Where.Where : madeClassOf(Fields.front());
-  llvm::SmallPtrSet<const FieldDecl *, 4> Reported;
-  for (const FieldDecl *Field : Fields) {
-    // A constructor or the destructor of its class, on the object it makes or
-    // ends.
-    if ((OnThis && Where.Makes && Where.Makes == madeClassOf(Field)) ||
-        !Reported.insert(Field).second)
-      continue;
-    diag(Loc, "%0 is declared to change only while its object is made "
-              "(DMibSetInConstructor), but is changed here in %select{|a "
-              "lambda in |the initializer of }1%2, where what holds it is "
-              "replaced or moved from by its defaulted operation; change it "
-              "only in a constructor or the destructor of %3")
-        << Field << Where.WhereKind << Name << madeClassOf(Field);
   }
 }
 

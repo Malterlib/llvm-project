@@ -11,10 +11,10 @@ struct CA : CActor
 {
 	void f_X()
 	{
-		fg_F(mp_X, mp_Y); // W
+		fg_F(mp_X, mp_Y); // C (round 321 rewrite: A4: each argument has its const twin)
+		fg_G(mp_X, mp_Y); // W (round 321 rewrite: A4: no overload const in that argument alone)
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_X' is declared to change only while its object is made ({{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:3: warning: 'mp_Y' is declared to change only while its object is made ({{.*}}
-		fg_G(mp_X, mp_Y); // C (compiles for const members; the per-argument twin clause reports it)
 	}
 	DMibSetInConstructor int mp_X = 0;
 	DMibSetInConstructor int mp_Y = 0;

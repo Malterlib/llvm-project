@@ -8,6 +8,7 @@ add_clang_library(clangTidyMalterlibModule STATIC
   ActorAnnotations.cpp
   ActorDispatchThisCheck.cpp
   ActorPhaseCheck.cpp
+  AnnotationVerifier.cpp
   UseClassifier.cpp
   AsyncDestroyCheck.cpp
   CheckedAccess.cpp

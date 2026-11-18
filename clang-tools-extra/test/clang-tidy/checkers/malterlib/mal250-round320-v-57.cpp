@@ -22,12 +22,12 @@ struct CState : CPhaseActor
 		fp_Take({mp_Pool.f_Get()}); // C
 		fp_Take({nullptr}); // C
 		fp_Take({}); // C
-		fp_Take({&g_Foreign}); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: '_Index' is declared to hold entries of 'mp_Pool' (DMibActor{{.*}}
+		fp_Take({&g_Foreign}); // C (round 321 rewrite: the by-value parameter is a misuse, reported at it and credited nowhere)
 	}
 	DMibActorEntries(Destroy) NE::TCPool<CEntry> mp_Pool;
 	DMibActorEntriesOf(mp_Pool) TCAgg<CEntry> mp_Empty{}; // C
-	DMibActorEntriesOf(mp_Pool) TCAgg<CEntry> mp_FromPool{mp_Pool.f_Get()}; // C
+	DMibActorEntriesOf(mp_Pool) TCAgg<CEntry> mp_FromPool{mp_Pool.f_Get()}; // W (round 321 rewrite: B: a braced list is not proven)
+// CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'mp_FromPool' is declared to hold entries of 'mp_Pool' (DMib{{.*}}
 	DMibActorEntriesOf(mp_Pool) TCAgg<CEntry> mp_Foreign{&g_Foreign}; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'mp_Foreign' is declared to hold entries of 'mp_Pool' (DMibA{{.*}}
 	DMibActorEntriesOf(mp_Pool) TCAggDefault<CEntry> mp_DefaultForeign{}; // W

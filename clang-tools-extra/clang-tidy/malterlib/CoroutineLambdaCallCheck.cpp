@@ -11,7 +11,7 @@
 #include "ActorAnnotations.h"
 #include "CoroutineUtils.h"
 #include "ExprEffects.h"
-#include "UseClassifier.h"
+#include "AnnotationVerifier.h"
 #include "NamingUtils.h"
 #include "RunsToCompletion.h"
 #include "StorageModel.h"
@@ -27,12 +27,16 @@ CoroutineLambdaCallCheck::CoroutineLambdaCallCheck(StringRef Name,
                                                    ClangTidyContext *Context)
     : MalterlibCheck(Name, Context),
       SafeCallees(utils::options::parseStringList(
-          listOption("SafeCallees", CVocabulary::builtIn("SafeCallees")))) {}
+          listOption("SafeCallees", CVocabulary::builtIn("SafeCallees")))),
+      FutureTypes(listOption("FutureTypes", "")) {
+  splitOptionList(FutureTypes, FutureTypeList);
+}
 
 void CoroutineLambdaCallCheck::storeCheckOptions(
     ClangTidyOptions::OptionMap &Opts) {
   Options.store(Opts, "SafeCallees",
                 utils::options::serializeStringList(SafeCallees));
+  Options.store(Opts, "FutureTypes", FutureTypes);
 }
 
 void CoroutineLambdaCallCheck::registerMatchers(MatchFinder *Finder) {
@@ -53,157 +57,6 @@ void CoroutineLambdaCallCheck::registerMatchers(MatchFinder *Finder) {
       this);
   Finder->addMatcher(cxxMethodDecl(isOverride()).bind("keepsOverride"), this);
 }
-
-/// Whether \p Type can hold a callable that is given: a type a template
-/// parameter is deduced as, the closure of a lambda, or a class with a call
-/// operator, like a `TCFunction`.
-static bool holdsCallable(QualType Type) {
-  Type = Type.getNonReferenceType();
-  if (const auto *Record = Type->getAsCXXRecordDecl()) {
-    if (Record->isLambda())
-      return true;
-    if (Record->hasDefinition())
-      for (const CXXMethodDecl *Method : Record->getDefinition()->methods())
-        if (Method->getOverloadedOperator() == OO_Call)
-          return true;
-  }
-  return Type->isFunctionPointerType();
-}
-
-/// Where a use of the callable parameter \p Parameter of \p Function, which
-/// is declared to keep it (DMibKeepsGivenFunction), can let it go while what
-/// it started still runs: anything but (a) giving it, moved, copied or
-/// forwarded, as an argument to a parameter of what is itself declared so or
-/// is still listed in SafeCallees by name, or (b) calling it in a coroutine
-/// that holds it by value, awaiting the result right there, `co_await
-/// _fFunction()`, so that the frame keeps it while that runs. Null when there
-/// is none.
-static const Stmt *letGoUse(const FunctionDecl *Function,
-                            const ParmVarDecl *Parameter,
-                            llvm::ArrayRef<StringRef> SafeCallees,
-                            ASTContext &Context) {
-  const bool Coroutine = isa_and_nonnull<CoroutineBodyStmt>(Function->getBody());
-  const bool ByValue = !Parameter->getType()->isReferenceType();
-  for (const DeclRefExpr *Ref :
-       useClassifier(Context).referencesTo(Function, Parameter)) {
-    if (isInUnevaluatedOperand(DynTypedNode::create(*Ref), Context))
-      continue;
-    // Up through what gives it on as it is: a move, a forward, a cast.
-    const Expr *Given = Ref;
-    DynTypedNode Node = DynTypedNode::create(*Ref);
-    DynTypedNode Parent;
-    for (int Step = 0; Step < 16; ++Step) {
-      const auto Parents = instantiatedParents(Node, Context);
-      if (Parents.empty())
-        return Ref;
-      Parent = Parents[0];
-      const auto *Up = Parent.get<Expr>();
-      if (Up && (isa<ParenExpr, ImplicitCastExpr, MaterializeTemporaryExpr,
-                     CXXBindTemporaryExpr, CXXNamedCastExpr>(Up))) {
-        Given = Up;
-        Node = Parent;
-        continue;
-      }
-      // A move or a forward as clang knows the standard's, or Malterlib's by
-      // name, never by its body (RULES section 0).
-      if (const auto *Move = Parent.get<CallExpr>();
-          Move && Move->getNumArgs() == 1 && givesItsArgument(Move) &&
-          Move->getDirectCallee() &&
-          (Move->getDirectCallee()->isInStdNamespace() ||
-           Move->getDirectCallee()->getBuiltinID() ||
-           !isa<CXXMethodDecl>(Move->getDirectCallee()))) {
-        Given = Move;
-        Node = Parent;
-        continue;
-      }
-      // A copy or a move made of it for a parameter.
-      if (const auto *Construct = Parent.get<CXXConstructExpr>();
-          Construct && Construct->getNumArgs() >= 1 &&
-          Construct->getArg(0) == Given &&
-          Construct->getConstructor()->isCopyOrMoveConstructor()) {
-        Given = Construct;
-        Node = Parent;
-        continue;
-      }
-      break;
-    }
-    // A member of the object a constructor of a class declared so makes,
-    // initialized with it, which that object keeps.
-    if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Function);
-        Constructor && keepsGivenFunction(Constructor->getParent()))
-      if (llvm::any_of(Constructor->inits(),
-                       [&](const CXXCtorInitializer *Initializer) {
-                         return Initializer->getMember() &&
-                                !Initializer->getMember()
-                                     ->getType()
-                                     ->isReferenceType() &&
-                                Initializer->getInit() &&
-                                Initializer->getInit()->IgnoreImplicit() ==
-                                    Given->IgnoreImplicit();
-                       }))
-        continue;
-    // The copy a coroutine makes of what it is given by value into its frame,
-    // which holds it for as long as the coroutine runs.
-    if (const auto *Frame = Parent.get<VarDecl>();
-        Frame && Frame->isImplicit() && Coroutine && ByValue)
-      continue;
-    // (b) Called, its result awaited right there in a coroutine that holds
-    // it by value.
-    if (const auto *Called = Parent.get<CXXOperatorCallExpr>();
-        Called && Called->getOperator() == OO_Call &&
-        Called->getArg(0) == Given) {
-      if (!Coroutine || !ByValue)
-        return Called;
-      DynTypedNode Above = Parent;
-      bool Awaited = false;
-      for (int Step = 0; Step < 8 && !Awaited; ++Step) {
-        const auto Parents = instantiatedParents(Above, Context);
-        if (Parents.empty())
-          break;
-        if (Parents[0].get<CoawaitExpr>())
-          Awaited = true;
-        else if (const auto *Up = Parents[0].get<Expr>();
-                 Up && isa<ImplicitCastExpr, MaterializeTemporaryExpr,
-                           CXXBindTemporaryExpr, ParenExpr, ExprWithCleanups>(
-                           Up))
-          Above = Parents[0];
-        else
-          break;
-      }
-      if (!Awaited)
-        return Called;
-      continue;
-    }
-    // (a) Given as an argument to what keeps it.
-    const CallExpr *Call = Parent.get<CallExpr>();
-    const CXXConstructExpr *Construct = Parent.get<CXXConstructExpr>();
-    const FunctionDecl *Callee =
-        Call ? Call->getDirectCallee()
-             : (Construct ? Construct->getConstructor() : nullptr);
-    // An argument, of one of its parameters (the binder), also of a pack.
-    const bool Argument =
-        Call ? llvm::is_contained(Call->arguments(), Given) &&
-                   (parameterOfArgument(Call, Callee, Given) ||
-                    (Callee && Callee->isVariadic()) ||
-                    (Callee && Callee->getPrimaryTemplate()))
-             : Construct && Construct->getConstructor() &&
-                   llvm::any_of(llvm::enumerate(Construct->arguments()),
-                                [&](const auto &Each) {
-                                  return Each.value() == Given &&
-                                         Each.index() < Construct->getConstructor()
-                                                            ->getNumParams();
-                                });
-    const StringRef Name =
-        Callee && Callee->getIdentifier() ? Callee->getName() : StringRef();
-    if (Callee && Argument &&
-        (keepsGivenFunction(Callee) || Name == "fg_CallSafe" ||
-         (!Name.empty() && llvm::is_contained(SafeCallees, Name))))
-      continue;
-    return Given;
-  }
-  return nullptr;
-}
-
 
 /// The first use after a suspension of the captures of the lambda whose call
 /// operator is \p Operator, when it is a protected coroutine whose closure
@@ -335,47 +188,26 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
            "so the calls that see only that declaration don't know it; "
            "declare it so there")
           << Function;
-    // Verified where its body is seen: each parameter that can hold the
-    // callable is only given on to what keeps it, or held in its coroutine
-    // frame while what it started runs.
-    // An instantiation of a function template is verified through its
-    // template, once; a member of a class template in each instantiation of
-    // the class, where it is matched itself.
-    // An explicit specialization is verified as itself, when it is declared
-    // so itself (keepsGivenFunction: credit follows its own declaration).
-    if (!keepsGivenFunction(Function) ||
-        (Function->getPrimaryTemplate() &&
-         Function->getTemplateSpecializationKind() !=
-             TSK_ExplicitSpecialization) ||
-        (Function->isDependentContext() &&
-         !Function->getDescribedFunctionTemplate()))
-      return;
-    // Of a template, each instantiation, where what the callable is is told.
-    llvm::SmallVector<const FunctionDecl *, 4> Bodies;
-    if (!Function->isDependentContext())
-      Bodies.push_back(Function);
-    else if (const FunctionTemplateDecl *Template =
-                 Function->getDescribedFunctionTemplate())
-      for (const FunctionDecl *Specialization : Template->specializations())
-        if (const FunctionDecl *Definition = Specialization->getDefinition();
-            Definition && Definition->getBody() &&
-            Definition->getTemplateSpecializationKind() !=
-                TSK_ExplicitSpecialization)
-          Bodies.push_back(Definition);
-    for (const FunctionDecl *Body : Bodies)
-      for (const ParmVarDecl *Parameter : Body->parameters()) {
-        if (!holdsCallable(Parameter->getType()))
-          continue;
-        if (const Stmt *Use =
-                letGoUse(Body, Parameter, SafeCallees, *Result.Context))
-          diag(Use->getBeginLoc(),
-               "%0 is declared to keep the callable it is given "
-               "(DMibKeepsGivenFunction), but %1 can be let go here while "
-               "what it started still runs; give it on only to what keeps "
-               "it, or hold it by value in a coroutine frame and await what "
-               "it starts there")
-              << Function << Parameter;
-      }
+    // Verified where its body is written, as written (VERIFY-GRAMMAR C):
+    // each parameter that can hold the callable is only given on to what
+    // vouches for it, or called in its coroutine and awaited there.
+    llvm::SmallVector<StringRef, 16> Safe(SafeCallees.begin(),
+                                          SafeCallees.end());
+    const CKeepsOptions Keeps{Safe, FutureTypeList};
+    verifyKeepsGivenFunction(
+        Function, Keeps, *Result.Context,
+        [&](const Stmt *Use, const ParmVarDecl *Parameter) {
+          const SourceLocation Loc = reportLocation(
+              Use->getBeginLoc(), Result.Context->getSourceManager());
+          if (Loc.isValid())
+            diag(Loc,
+                 "%0 is declared to keep the callable it is given "
+                 "(DMibKeepsGivenFunction), but %1 can be let go here while "
+                 "what it started still runs; give it on only to what keeps "
+                 "it, or hold it by value in a coroutine frame and await what "
+                 "it starts there")
+                << Function << Parameter;
+        });
     return;
   }
   if (const auto *Override =

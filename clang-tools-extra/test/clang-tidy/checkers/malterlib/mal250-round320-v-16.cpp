@@ -9,7 +9,8 @@ struct CA : CActor
 	{
 		[this]() -> TCFuture<int>
 		{
-			m_Fixed = 1; // C
+			m_Fixed = 1; // W (round 321 rewrite: A: a coroutine lambda does not count as the constructor)
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
 			[x = co_await fg_Suspend()] { (void)x; }();
 			m_Fixed = 2; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
@@ -24,7 +25,8 @@ struct CB : CActor
 	{
 		[this]() -> TCFuture<int>
 		{
-			m_Fixed = 1; // C
+			m_Fixed = 1; // W (round 321 rewrite: A: a coroutine lambda does not count as the constructor)
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
 			co_await fg_Suspend();
 			m_Fixed = 2; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
