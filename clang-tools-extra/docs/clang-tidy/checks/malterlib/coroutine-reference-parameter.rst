@@ -169,7 +169,9 @@ Pointers and references to classes that derive from ``CActor``,
 A pointer or reference parameter declared ``DMibStaticStorage`` points or
 refers to what is null or has static storage duration, so a use of it after a
 suspension is fine, in both forms of the report; what is given to it is
-verified by :doc:`malterlib-actor-phase <actor-phase>`. The same holds through
+verified by :doc:`malterlib-actor-phase <actor-phase>`, function by function
+against declarations: a call gives what its declaration says, so a helper
+that hands on a static pointer needs ``DMibStaticStorage`` on its result. The same holds through
 the shared helpers of :doc:`malterlib-coroutine-reference-capture
 <coroutine-reference-capture>` and :doc:`malterlib-coroutine-actor-reference
 <coroutine-actor-reference>`, where what is shown to be static isn't data of

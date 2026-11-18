@@ -233,6 +233,12 @@ function body at a time, against declarations.
   the call by what it does memberwise; a user-provided one is verified in its
   own body. A move or a forward is known as clang knows the standard's, and
   Malterlib's by name.
+- One exception reads no declaration either: a collection made by a default
+  constructor that the user provides is taken to be empty, as a collection's
+  is; one that isn't provided is told by its members' declarations.
+- An actor call gives the member function a copy: a reference parameter of a
+  member function of an actor is never taken as static, and what is
+  converted to a pointer parameter by a conversion function can't be told.
 
 - What a collection member, a pointer member, or a pointer or reference
   parameter of a member function declared ``DMibActorEntriesOf(Member)``

@@ -519,10 +519,13 @@ Options
    constructor, an operator, or a class for its constructors and operators;
    an instantiation as its template), given the closure as one of its
    arguments; an override must be declared so as what it overrides is, which
-   is reported otherwise. Where the body of such a declaration is seen, each
+   is reported otherwise. The declaration is verified like the other
+   annotations (:doc:`malterlib-actor-phase <actor-phase>`): in its own body,
+   once, against the declarations it calls, never their bodies. Each
    parameter that can hold a callable (a deduced type, a closure, a class
-   with a call operator, a function pointer) is verified: it may only be
-   given on, moved, copied or forwarded as it is, as an argument of what is
+   with a call operator, a function pointer) may only be
+   given on, moved, copied or forwarded as it is (a move or a forward known
+   as clang knows the standard's, or by its name), as an argument of what is
    itself declared so or listed here by name (or ``fg_CallSafe``); kept in a
    member of the object a constructor of a class declared so makes; or, in a
    coroutine that takes it by value, held in the coroutine's frame, also
@@ -531,10 +534,10 @@ Options
    object holds it until the coroutine or the awaited result is done. Any
    other use is reported where it is: called and its result given back
    while the callable goes, ``return _fFunction()``, stored elsewhere, or
-   given to what is neither declared so nor listed. Not followed: what a
-   function declared so, or listed, does with it in turn beyond its own
-   verification, a body the translation unit doesn't see, and what a listed
-   name does. Calls of ``operator /``, like ``g_Dispatch / Lambda``, and of ``operator
+   given to what is neither declared so nor listed. When correct code is
+   reported, declare what it is given to ``DMibKeepsGivenFunction``. Not
+   followed: what a function declared so, or listed, does with it in turn
+   beyond its own verification, and what a listed name does. Calls of ``operator /``, like ``g_Dispatch / Lambda``, and of ``operator
    >``, like ``Future > Lambda``, are always safe, except of a scope exit,
    ``g_OnScopeExit / Lambda``, also ``g_OnScopeExitWithException``, which calls
    it and then destroys it. None are built in; the Malterlib options file (:doc:`/clang-tidy/MalterlibOptionsFile`) adds Malterlib's, like `fg_CallSafe`, `fg_Dispatch` and `TCActorFunctor`, for every check that looks at what a closure is given to.

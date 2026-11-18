@@ -882,7 +882,7 @@ an iterator, a view or a handle, is apart from it, also through a reference
 or a function given the slot by reference. No other call of the actor can
 change or remove what never changes while the coroutine is suspended
 (:doc:`malterlib-actor-phase <actor-phase>` verifies ``DMibSetInConstructor``
-as ``const`` would be). Not followed, as for a const member: a cast that
+as ``const`` would be, function by function against declarations). Not followed, as for a const member: a cast that
 takes const away, ending or making again in place what holds it, and a
 writable alias taken before a buffer was moved into a const member; and an
 iterator of a declared owner is trusted to copy its position. A pointer
@@ -943,7 +943,8 @@ read, is a lookup into the actor's data, also where a lambda captures it,
 ``[pEntry = _pEntry]``, so a use after a suspension needs ``Member``'s
 guards; of another object of the class it isn't an entry of this one's
 ``Member``. :doc:`malterlib-actor-phase <actor-phase>`
-verifies that only entries of ``Member`` are put in it.
+verifies, function by function against declarations, that only entries of
+``Member`` are put in it.
 
 - the collection is node-stable, one of ``NodeStableContainers``, so that
   other calls that add entries leave this one where it is;
