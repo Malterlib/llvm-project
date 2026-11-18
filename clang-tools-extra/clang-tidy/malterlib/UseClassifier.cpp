@@ -1160,9 +1160,10 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
   auto Next = [&](const Expr *Up, bool UpThrough) {
     return fixedChange(Up, UpThrough, Use, Depth + 1);
   };
+  // Where it is used can't be found: what is done with it can't be told.
   const auto Parents = instantiatedParents(DynTypedNode::create(*E), Context);
   if (Parents.empty())
-    return nullptr;
+    return Change(E);
   // Of a braced list, what its semantic form converts the element with, a
   // load or a construction, not the list as written.
   DynTypedNode Parent = Parents[0];

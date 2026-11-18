@@ -1028,3 +1028,47 @@ struct CAuditDefaultLater : CActor
 // CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 	CAuditDefaultLater();
 };
+
+// Audit 10: which operation runs. An inner class whose copy assignment is
+// provided but whose move assignment is defaulted is changed by the defaulted
+// move of what holds it (must warn); one that can only be copied isn't
+// changed by a move from what holds it (clean).
+struct CAuditInner
+{
+	DMibSetInConstructor TCVector<int> m_Values;
+	CAuditInner &operator = (CAuditInner const &_Other);
+	CAuditInner &operator = (CAuditInner &&_Other) = default;
+};
+struct CAuditOuter
+{
+	CAuditInner m_Inner;
+};
+struct CAuditCopyOnly
+{
+	DMibSetInConstructor TCVector<int> m_Values;
+	CAuditCopyOnly() = default;
+	CAuditCopyOnly(CAuditCopyOnly const &_Other);
+	CAuditCopyOnly &operator = (CAuditCopyOnly const &_Other);
+};
+struct CAuditCopyOuter
+{
+	CAuditCopyOnly m_Inner;
+};
+
+struct CAuditOperations : CActor
+{
+	void f_Replace()
+	{
+		mp_Outer = CAuditOuter{};
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+	}
+
+	void f_MoveCopyOnly()
+	{
+		CAuditCopyOuter Taken(fg_Move(mp_CopyOuter));
+		(void)Taken;
+	}
+
+	CAuditOuter mp_Outer;
+	CAuditCopyOuter mp_CopyOuter;
+};

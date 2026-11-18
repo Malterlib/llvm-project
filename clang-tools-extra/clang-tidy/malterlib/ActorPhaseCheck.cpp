@@ -1801,28 +1801,30 @@ void ActorPhaseCheck::checkStaticUse(const Expr *Use, const ValueDecl *Declared,
         << Declared;
 }
 
-/// Whether an object of \p Record's type does what \p Kind is to it with an
-/// operation of its own, provided by the user, whose body is checked where
-/// it is: an assignment, or for a move from it, a move constructor or a move
-/// assignment.
+/// Whether what an object of \p Record's type does to its members for \p
+/// Kind runs no defaulted operation of it that could: of a replacement, each
+/// assignment that can be chosen, copy or move, is provided by the user and
+/// checked where its body is; of a move from it, each move that can be
+/// chosen is, or it has none and is copied, which changes nothing of it.
 static bool ownOperationProvided(const CXXRecordDecl *Record,
                                  ActorPhaseCheck::EHolderChange Kind) {
   if (!Record || !Record->hasDefinition())
     return false;
-  for (const CXXMethodDecl *Method : Record->getDefinition()->methods()) {
-    if (!Method->isUserProvided())
+  Record = Record->getDefinition();
+  bool CopyAssignDefaulted = Record->needsImplicitCopyAssignment();
+  bool MoveAssignDefaulted = Record->needsImplicitMoveAssignment();
+  bool MoveConstructDefaulted = Record->needsImplicitMoveConstructor();
+  for (const CXXMethodDecl *Method : Record->methods()) {
+    if (Method->isUserProvided() || Method->isDeleted())
       continue;
-    if (Kind == ActorPhaseCheck::EHolderChange::Replaced &&
-        (Method->isCopyAssignmentOperator() ||
-         Method->isMoveAssignmentOperator()))
-      return true;
-    if (Kind == ActorPhaseCheck::EHolderChange::MovedFrom &&
-        (Method->isMoveAssignmentOperator() ||
-         (isa<CXXConstructorDecl>(Method) &&
-          cast<CXXConstructorDecl>(Method)->isMoveConstructor())))
-      return true;
+    CopyAssignDefaulted |= Method->isCopyAssignmentOperator();
+    MoveAssignDefaulted |= Method->isMoveAssignmentOperator();
+    if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Method))
+      MoveConstructDefaulted |= Constructor->isMoveConstructor();
   }
-  return false;
+  if (Kind == ActorPhaseCheck::EHolderChange::Replaced)
+    return !CopyAssignDefaulted && !MoveAssignDefaulted;
+  return !MoveAssignDefaulted && !MoveConstructDefaulted;
 }
 
 /// The members declared `DMibSetInConstructor` that the defaulted operation
