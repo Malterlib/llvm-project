@@ -1,9 +1,9 @@
 // RUN: %check_clang_tidy -std=c++20-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
 // A member declared DMibSetInConstructor is changed only by the constructors
-// and the destructor of its class, and the const of a member that is const
-// itself isn't cast away to change it: what coroutines keep across
-// suspensions as what never changes.
+// and the destructor of its class: verified as const would be, what
+// coroutines keep across suspensions as what never changes. A member that is
+// const itself the compiler verifies.
 
 #include "malterlib-concurrency.h"
 
@@ -260,17 +260,16 @@ struct CApp : CActor
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 	}
 
-	// The const of a member that is const itself cast away to change it.
+	// Clean, not followed: the const of a member that is const itself cast
+	// away, which const doesn't stop either.
 	void f_CastAway()
 	{
 		const_cast<TCVector<int> &>(mp_Const).f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Const' is const, which coroutines rely on to keep what t{{.*}}
 	}
 
 	void f_CastAwayAddress()
 	{
 		*const_cast<int *>(&mp_ConstArray[0]) = 1;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_ConstArray' is const, which coroutines rely on to keep w{{.*}}
 	}
 
 	// The member itself moved out.

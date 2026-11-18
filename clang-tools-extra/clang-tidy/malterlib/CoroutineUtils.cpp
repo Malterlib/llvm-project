@@ -11139,11 +11139,19 @@ bool isAddressOfCall(const CallExpr *Call) {
          Name == "fg_AddressOf" || Name == "__builtin_addressof";
 }
 
-bool hasConstTwin(const CXXMethodDecl *Method,
-                         const ASTContext &Context) {
+bool hasConstTwin(const CXXMethodDecl *Method, const ASTContext &Context,
+                  const Expr *Receiver) {
   const FunctionTemplateDecl *Template = Method->getPrimaryTemplate();
   const FunctionDecl *Pattern =
       Template ? Template->getTemplatedDecl() : Method;
+  // The parameters after an explicit object parameter, which tells whether
+  // it is const.
+  auto Skipped = [](const FunctionDecl *Function) -> unsigned {
+    const auto *Member = dyn_cast<CXXMethodDecl>(Function);
+    return Member && Member->isExplicitObjectMemberFunction() ? 1 : 0;
+  };
+  const unsigned PatternSkipped = Skipped(Pattern);
+  const bool RvalueReceiver = Receiver && !Receiver->isLValue();
   for (const NamedDecl *Found :
        Method->getParent()->lookup(Method->getDeclName())) {
     const FunctionDecl *Candidate = nullptr;
@@ -11153,16 +11161,32 @@ bool hasConstTwin(const CXXMethodDecl *Method,
     } else if (!Template)
       Candidate = dyn_cast<FunctionDecl>(Found);
     const auto *Twin = dyn_cast_or_null<CXXMethodDecl>(Candidate);
-    if (!Twin || Twin == Pattern || !Twin->isConst() || Twin->isStatic() ||
-        Twin->isExplicitObjectMemberFunction() ||
-        Twin->getRefQualifier() == RQ_RValue ||
-        Twin->getNumParams() != Pattern->getNumParams())
+    if (!Twin || Twin == Pattern || Twin->isStatic() || Twin->isDeleted())
+      continue;
+    // Callable where it is: not less accessible, not constrained further, and
+    // of an rvalue-qualified one, called on an rvalue.
+    if (Twin->getAccess() > Pattern->getAccess() ||
+        (Twin->getTrailingRequiresClause() &&
+         !Pattern->getTrailingRequiresClause()) ||
+        (Twin->getRefQualifier() == RQ_RValue && !RvalueReceiver))
+      continue;
+    const unsigned TwinSkipped = Skipped(Twin);
+    if (TwinSkipped) {
+      const QualType Object = Twin->getParamDecl(0)->getType();
+      if (Object->isReferenceType() &&
+          !Object.getNonReferenceType().isConstQualified())
+        continue;
+    } else if (!Twin->isConst())
+      continue;
+    if (Twin->getNumParams() - TwinSkipped !=
+        Pattern->getNumParams() - PatternSkipped)
       continue;
     bool Same = true;
-    for (unsigned iParameter = 0; Same && iParameter < Twin->getNumParams();
-         ++iParameter)
-      Same = Context.hasSameType(Twin->getParamDecl(iParameter)->getType(),
-                                 Pattern->getParamDecl(iParameter)->getType());
+    for (unsigned iParameter = 0;
+         Same && iParameter + TwinSkipped < Twin->getNumParams(); ++iParameter)
+      Same = Context.hasSameType(
+          Twin->getParamDecl(iParameter + TwinSkipped)->getType(),
+          Pattern->getParamDecl(iParameter + PatternSkipped)->getType());
     if (Same)
       return true;
   }

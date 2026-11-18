@@ -208,61 +208,65 @@ through a copy of it kept before, nor
   ``OwnerTypes``, ``CRound149Owner=unique``: what it owns, also through its
   ``operator->``, is then removed by its ``f_Reset()``; one that isn't listed
   owns nothing that can be told.
-- A member declared ``DMibSetInConstructor`` changes only in a constructor
-  or the destructor of its class, on the object it makes or ends (``this``
-  there, not another object of the class it is given), so that
-  :doc:`malterlib-coroutine-actor-reference <coroutine-actor-reference>` keeps
-  what a coroutine looks up in it across suspensions, as in a member that is
-  const itself, whose const isn't cast away to change it either. Where it
-  runs: a member initializer of a constructor, and a default member
-  initializer, in a constructor of its class (not in a constructor of a
-  derived class, nor at namespace scope, which are reported), a lambda's body
-  where it is called, also where it is made when it is called there,
-  ``[&] { m_Values.f_Insert(1); }()`` or ``.operator()()``, and its capture
-  initializers where it is made.
+- A member declared ``DMibSetInConstructor`` is verified as ``const`` would
+  be, no more: outside a constructor or the destructor of its class, while
+  they make or end it, what the compiler would reject for a const member is
+  reported, so that :doc:`malterlib-coroutine-actor-reference
+  <coroutine-actor-reference>` keeps what a coroutine looks up in it across
+  suspensions, as in a member that is const itself (which the compiler
+  verifies, and this check doesn't). Reported: writing it, a member function
+  or an operator of it that isn't const without a const twin that is
+  callable there (not deleted, not less accessible or constrained further,
+  for an rvalue only on one, also by a const explicit object parameter; a
+  free function's twin that takes it by reference to const counts, like
+  ``begin(TCVector<t_CValue> const &)``), a reference, a pointer or an
+  iterator to it declared as what isn't const, ``int &rValue = m_Value``, and
+  giving a view of it that isn't const to what isn't followed: a parameter
+  that isn't by value or to const, a member, a global, a ``return``,
+  ``co_return``, ``co_yield`` or ``throw``, or a closure given away that
+  captures it. What each step gives is classified by what it is in in turn:
+  a local declared with ``auto`` that refers or points to it, each use the
+  value reaches, also in lambdas, ``*pValue++ = 1``, ``*(pValue = &m_Value) =
+  1``, a conditional, a comma, a braced initializer, the result of a const
+  twin, a proxy, an iterator moved on, ``*++iValue = 1``, or removing through
+  it, ``iValue.f_Remove()``; compared, tested or read, it changes nothing. A
+  change that never runs, in a branch that is discarded, or an arm a constant
+  condition never chooses, isn't one.
 
-  Each use of it is followed through what it is in, every kind of expression
-  and statement told apart (a kind not told is a change), in a view that is
-  const when its type is. In a const view only a cast that takes the const
-  away changes it, as its type is written, so a cast to a reference to a
-  pointer is of the pointer itself, ``const_cast<int *&>(mp_pValue) =
-  nullptr``, and what it points to isn't part of it. A ``mutable`` member, or
-  what a reference member refers to, isn't part of it either, so a cast of
-  those takes no const away. In a view that isn't const it isn't changed by
-  being read, by a const member function, or one that isn't with a twin that
-  is, also a free function with a twin that takes it by reference to const,
-  ``begin(TCVector<t_CValue> &)``, as long as what the call gives is used so
-  too, ``mp_Values[0]``; nor by being bound to a local reference, or its
-  address or an iterator to it kept in a local pointer or iterator, each use
-  of which the value can reach is followed the same way, also in lambdas; nor
-  by an array of it given as a pointer to const. It is changed by being
-  written, by a member function without such a twin, ``mp_Values.f_Clear()``,
-  or by being given as what isn't const to what isn't followed: a parameter,
-  ``fg_Change(mp_Values)`` or ``fg_Change(const_cast<int *>(&mp_Value))``, a
-  member, a global, a return, or what makes another object. A change that
-  never runs, in a branch that is discarded, isn't one.
+  Where it runs: a constructor or the destructor changes it only on the
+  object it makes or ends (``this`` there, also through ``auto &Self =
+  *this`` or a local pointer that only holds ``this``, not another object of
+  the class, also not through a pointer to the member applied to one), with
+  its member initializers and the default member initializers of its class,
+  a lambda called where it is made, ``[&] { m_Values.f_Insert(1); }()`` or
+  ``.operator()()``, but for a coroutine lambda only until it first suspends,
+  and capture initializers, which run where the lambda is made; a lambda
+  stored to run later doesn't, nor does a view of it that isn't const given
+  there to what outlives the call, ``g_pValue = &m_Value``, which is
+  reported. Taking a pointer to it as a member that isn't to const is
+  reported, but applied right away to the object a constructor makes there.
 
-  It is followed from each way it is named: a member access, a structured
-  binding of it, ``auto &[Values, Count] = mp_State``, and a pointer to it as
-  a member (taking one that isn't to const, ``&CApp::mp_Values``, outside a
-  constructor or the destructor of its class, and casting the const of one
-  away, is reported). A defaulted or implicit assignment of an object that
-  holds one by value, also in such a member, and a defaulted move of one,
-  ``mp_State = CState{}`` or ``CState Taken(fg_Move(_State))`` (also of an
-  rvalue reference parameter or an element of an array), changes it, and is
-  reported where it is; an assignment or a move constructor provided by the
-  user is checked where its body is. Not of the function's own object, a
-  temporary, a local or a parameter held by value, or a member or an element
-  of one, ``CState State; ...; mp_State(fg_Move(State))``, which no other code
-  sees while it runs, nor of an object of a type that generic code is given,
-  as a template parameter or made of one, like a container moving its
-  elements; through a reference or a pointer, it is. Ending or making again in place an
-  object held by value that is one or holds one, also const ones,
-  ``mp_State.~CState()``, ``new (&mp_State) CState``, ``std::destroy_at`` or
-  ``std::construct_at``, is reported; a member of a union, and what an owner
-  owns, which isn't held in place, aren't followed. Not seen: what a body that
-  can't be seen does with what it is given by reference to const and casts
-  the const of away.
+  A defaulted or implicit assignment of an object that holds one by value,
+  also in such a member, and a defaulted move from one, ``mp_State =
+  CState{}`` or ``CState Taken(fg_Move(_State))`` (also of an rvalue
+  reference parameter or an element of an array), which a const member
+  would delete or turn into a copy, is reported where it is, by what the
+  defaulted operation runs: a member whose own assignment or move is provided
+  by the user is checked where its body is, and a member a move copies, a
+  trivially copyable one, isn't changed. Also a pointer to such an
+  assignment. Not of the function's own object, a temporary, a local or a
+  parameter held by value, or a member or an element of one, ``CState State;
+  ...; mp_State(fg_Move(State))``, nor of an object of a type that generic
+  code is given, as a template parameter or made of one, like a container
+  moving its elements; swapping and exchanging run the assignment of the
+  class, and a swap written for the class is checked where its body is.
+
+  Not followed, as ``const`` doesn't stop them either: a const view of it
+  (a pointer or a reference to const, what a const member function or a
+  const twin gives) whose const is cast away, also through an alias, a callee
+  or a pointer to a member; ending it or making it again in place, an
+  explicit destructor call, placement new, ``std::destroy_at``,
+  ``std::construct_at`` and their ranges forms; and writing its bytes.
 
 .. example-headers malterlib-actor-phase.h malterlib-concurrency-void.h
 

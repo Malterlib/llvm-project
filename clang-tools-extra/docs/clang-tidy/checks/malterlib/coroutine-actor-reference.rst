@@ -856,8 +856,9 @@ it:
 
 No other call of the actor can change or remove it while the coroutine is
 suspended (:doc:`malterlib-actor-phase <actor-phase>` verifies
-``DMibSetInConstructor``, and reports what takes the const of such a member
-away to change it). What it ends at is judged as any lookup: what a pointer
+``DMibSetInConstructor`` as ``const`` would be; a cast that takes const away,
+and ending or making again in place what holds it, aren't followed, for a
+const member either). What it ends at is judged as any lookup: what a pointer
 or reference member points to, ``mp_Migrations[0].m_pFrom`` read before the
 suspension, what an owner of another kind owns, ``*mp_pValues`` of a const
 ``TCUniquePointer``, a view, ``std::span<int> const`` over what can change,

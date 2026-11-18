@@ -212,9 +212,12 @@ then rely on it.
   were const after its object is made. ``malterlib-coroutine-actor-reference``
   keeps what a coroutine looks up in it, held by value in the actor, across
   suspensions, as it does for a member that is const itself. Unlike the facts
-  above, it is verified: ``malterlib-actor-phase`` reports each use of it
-  that isn't const outside a constructor or the destructor of its class, and
-  replacing or moving out what holds it, where it can see them.
+  above, it is verified, as ``const`` would be: ``malterlib-actor-phase``
+  reports what the compiler would reject for a const member outside a
+  constructor or the destructor of its class on the object they make or end,
+  and the defaulted operations that replace or move out what holds it. Not
+  followed, as for a const member: a cast that takes const away, ending it or
+  making it again in place, and writing its bytes.
 - ``DMibKeepsThis`` (``malterlib-keeps-this``), on an owner parameter of a
   member function, or a parameter that holds owners by value: it owns the
   object the function runs on. Without it, an owner parameter, also as what

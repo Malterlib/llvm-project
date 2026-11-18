@@ -1411,10 +1411,14 @@ bool isAddressOfCall(const CallExpr *Call);
 bool givesItsArgument(const CallExpr *Call);
 
 /// Whether \p Method, which isn't const, has a twin that is: a member function
-/// of the same name, const, that takes the same parameters, which the same
-/// call on what is const would call instead, also of a member function
-/// template.
-bool hasConstTwin(const CXXMethodDecl *Method, const ASTContext &Context);
+/// of the same name, const (also by a const explicit object parameter), that
+/// takes the same parameters, which the same call on what is const would call
+/// instead, also of a member function template; callable where it is called:
+/// not deleted, not less accessible, not constrained where \p Method isn't,
+/// and rvalue-qualified only when \p Receiver, the object it is called on, is
+/// an rvalue.
+bool hasConstTwin(const CXXMethodDecl *Method, const ASTContext &Context,
+                  const Expr *Receiver = nullptr);
 
 /// Whether \p Type is an ownership transfer, `CCoroutineTransferOwnership`,
 /// its awaiter, `CCoroutineTransferOwnershipAwaiter`, which its `operator

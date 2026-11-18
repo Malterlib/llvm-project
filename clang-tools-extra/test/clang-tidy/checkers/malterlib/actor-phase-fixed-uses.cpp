@@ -1,9 +1,10 @@
 // RUN: %check_clang_tidy -std=c++20-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
-// Each use of a member that never changes after its object is made, const
-// itself or declared DMibSetInConstructor, classified by what it is in, from
-// every way it is named, and the operations that replace, move from, end or
-// make again what holds one. Review round 317 of MAL-250 piece 1.
+// Each use of a member declared DMibSetInConstructor, classified by what it is
+// in, from every way it is named, and the defaulted operations that replace or
+// move from what holds one: verified as const would be. Not followed, as const
+// doesn't stop them: a const member, a cast that takes const away, ending or
+// making again in place. Review rounds 317 and 318 of MAL-250 piece 1.
 
 #include "malterlib-concurrency.h"
 
@@ -124,8 +125,7 @@ struct COuter
 	COuter(COuter &&_Other)
 	{
 		*this = fg_Move(_Other);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Inner' is declared to change only while its object is mad{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:3: warning: 'm_Value' is declared to change only while its object is mad{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Value' is declared to change only while its object is mad{{.*}}
 	}
 	COuter &operator = (COuter &&_Other) = default;
 
@@ -278,40 +278,37 @@ struct CFixedActor : CActor
 		[this] { ++mp_Annotated; }.operator()();
 	}
 
-	// Through a local alias of the member, before the cast.
+	// Clean, not followed: the const of a const member, or of a const view of
+	// an annotated one, cast away, also through a local alias.
 	void f_ReferenceAlias()
 	{
 		auto const &rValue = mp_Const;
 		const_cast<int &>(rValue) = 1;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Const' is const, which coroutines rely on to keep what t{{.*}}
 		auto const &rAnnotated = mp_Annotated;
 		++const_cast<int &>(rAnnotated);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Annotated' is declared to change only while its object i{{.*}}
 	}
 
 	void f_PointerAlias()
 	{
 		auto pValue = &mp_Const;
 		*const_cast<int *>(pValue) = 1;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Const' is const, which coroutines rely on to keep what t{{.*}}
 	}
 
-	// A cast that adds const on the way.
+	// Clean, not followed: a cast that adds const on the way.
 	void f_ConstOnTheWay()
 	{
 		const_cast<int &>(static_cast<int const &>(mp_Const)) = 1;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Const' is const, which coroutines rely on to keep what t{{.*}}
 		const_cast<int &>(static_cast<int const &>(mp_Annotated)) = 2;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Annotated' is declared to change only while its object i{{.*}}
 	}
 
+	// Clean, not followed: a const array's element cast.
 	void f_ArrayStep()
 	{
 		*const_cast<int *>(mp_ConstArray + 1) = 3;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_ConstArray' is const, which coroutines rely on to keep w{{.*}}
 	}
 
-	// Through a pointer to the member.
+	// Through a pointer to the member that isn't const; one of a const member
+	// cast isn't followed.
 	void f_MemberPointer()
 	{
 		(this->*&CFixedActor::mp_Annotated) = 1;
@@ -320,16 +317,13 @@ struct CFixedActor : CActor
 // CHECK-MESSAGES: :[[@LINE-1]]:19: warning: a pointer to 'mp_Annotated', a member declared DMibSetInCons{{.*}}
 		this->*pMember = 2;
 		this->*const_cast<int CFixedActor::*>(&CFixedActor::mp_Const) = 3;
-// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: a pointer to 'mp_Const', a const member, is taken here and i{{.*}}
 	}
 
-	// The cast given to what changes it.
+	// Clean, not followed: a const member's cast given to what changes it.
 	void f_GivenCast()
 	{
 		fg_Assign(const_cast<int *>(&mp_Const));
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Const' is const, which coroutines rely on to keep what t{{.*}}
 		fg_Assign(const_cast<int &>(mp_Const));
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Const' is const, which coroutines rely on to keep what t{{.*}}
 	}
 
 	// Clean: a cast whose result is only read, also through a local pointer,
@@ -378,13 +372,11 @@ struct CFixedActor : CActor
 		return rValue;
 	}
 
-	// Through a cast to a reference to a pointer: the pointer itself.
+	// Clean, not followed: const members cast to a reference to the pointer.
 	void f_PointerSlot(int *_pOther, int const *_pOtherConst)
 	{
 		const_cast<int *&>(mp_pConst) = _pOther;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_pConst' is const, which coroutines rely on to keep what {{.*}}
 		const_cast<int const *&>(mp_pConstToConst) = _pOtherConst;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_pConstToConst' is const, which coroutines rely on to kee{{.*}}
 	}
 
 	// Clean: what the pointer points to, which isn't part of it.
@@ -448,16 +440,14 @@ struct CFixedActor : CActor
 // CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 	}
 
+	// Clean, not followed: ending or making again in place what holds a const
+	// member.
 	void f_RemadeInPlace()
 	{
 		mp_ConstState.~CConstState();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is const, which coroutines rely on to keep what t{{.*}}
 		new (&mp_ConstState) CConstState;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is const, which coroutines rely on to keep what t{{.*}}
 		std::destroy_at(&mp_ConstState);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is const, which coroutines rely on to keep what t{{.*}}
 		std::construct_at(&mp_ConstState);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is const, which coroutines rely on to keep what t{{.*}}
 	}
 
 	// Clean: operations of its own, whose bodies are checked where they are,
@@ -483,4 +473,315 @@ struct CFixedActor : CActor
 	CConstState mp_ConstState;
 	std::shared_ptr<CDefaultState> mp_pShared;
 	DMibSetInConstructor TCList<int> mp_List;
+};
+
+// Round 318: what const would reject, carried through every step to what it
+// is in; the defaulted operations by what they run; the constructor's own
+// object only.
+namespace NRound318
+{
+	struct CList
+	{
+		int &operator [] (int _Index);
+		int const &operator [] (int _Index) const;
+		void f_Clear();
+		void f_Clear() const = delete;
+		int &f_Get() &;
+		int const &f_Get() const &&;
+	};
+
+	// A const operator* declared first, the one that isn't after it.
+	struct CIterator
+	{
+		int const &operator * () const;
+		int &operator * ();
+		CIterator &operator ++ ();
+		void f_Remove();
+	};
+
+	struct CRange
+	{
+		CIterator begin();
+		CIterator end();
+		CIterator begin() const;
+		CIterator end() const;
+	};
+
+	struct CBits
+	{
+		struct CReference
+		{
+			operator bool () const;
+			CReference &operator = (bool _Value);
+			unsigned *m_pWord;
+		};
+		CReference operator [] (int _Index);
+		bool operator [] (int _Index) const;
+	};
+
+	struct CQuiet
+	{
+		CQuiet &operator = (CQuiet const &_Other)
+		{
+			return *this;
+		}
+		CQuiet &operator = (CQuiet &&_Other)
+		{
+			return *this;
+		}
+		DMibSetInConstructor int m_Value = 0;
+	};
+
+	struct COuterQuiet
+	{
+		CQuiet m_Inner;
+		int m_Count = 0;
+	};
+
+	struct CMovedInt
+	{
+		DMibSetInConstructor int m_Value = 0;
+	};
+
+	struct CMixed
+	{
+		mutable int m_Cache = 0;
+		int &m_External;
+	};
+
+	struct CAnonymous
+	{
+		CAnonymous()
+		{
+			m_Value = 1;
+		}
+		struct
+		{
+			DMibSetInConstructor int m_Value = 0;
+		};
+	};
+
+	struct CStaticCall
+	{
+		static void operator () (int &_Value);
+	};
+}
+
+void fg_Edit(NRound318::CIterator _iValue);
+TCFuture<int> fg_Suspend();
+int *g_pPublished = nullptr;
+
+struct CRound318 : CActor
+{
+	CRound318()
+	{
+		// Clean: through a proven alias of the object it makes.
+		auto *pSelf = this;
+		pSelf->mp_Value = 1;
+		auto &Self = *this;
+		Self.mp_Value = 2;
+		// Given to what outlives the constructor.
+		g_pPublished = &mp_Value;
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+		// A coroutine lambda after its first suspension runs later.
+		auto Later = [this]() -> TCFuture<int>
+			{
+				auto &rValue = mp_Value;
+				co_await fg_Suspend();
+				++rValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+				co_return 0;
+			}()
+		;
+		(void)Later;
+	}
+
+	CRound318(CRound318 &_Other)
+	{
+		// Another object, also through a pointer to the member.
+		_Other.mp_Value = 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+		_Other.*(&CRound318::mp_Value) = 2;
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: a pointer to 'mp_Value', a member declared DMibSetInConstruc{{.*}}
+	}
+
+	~CRound318()
+	{
+		auto &Self = *this;
+		Self.mp_Value = 0;
+	}
+
+	// The const twin must be callable: a deleted one, one for an rvalue on an
+	// lvalue, aren't; one for an rvalue on one is.
+	void f_Twins()
+	{
+		mp_List.f_Clear();
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_List' is declared to change only while its object is mad{{.*}}
+		(void)mp_List.f_Get();
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'mp_List' is declared to change only while its object is mad{{.*}}
+		(void)static_cast<NRound318::CList &&>(mp_List).f_Get();
+	}
+
+	// What a step gives is what it is in in turn.
+	void f_PostIncrement()
+	{
+		auto pValue = mp_Array + 0;
+		*pValue++ = 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Array' is declared to change only while its object is ma{{.*}}
+	}
+
+	void f_AddAssign()
+	{
+		auto pValue = mp_Array + 0;
+		*(pValue += 1) = 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Array' is declared to change only while its object is ma{{.*}}
+	}
+
+	void f_PreIncrement()
+	{
+		auto pValue = mp_Array + 0;
+		*++pValue = 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Array' is declared to change only while its object is ma{{.*}}
+	}
+
+	void f_AssignResult()
+	{
+		auto pAssigned = static_cast<int *>(nullptr);
+		*(pAssigned = mp_Array) = 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Array' is declared to change only while its object is ma{{.*}}
+	}
+
+	void f_AddressOf()
+	{
+		*__builtin_addressof(mp_Value) = 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+	}
+
+	// An iterator: written through by what isn't const, whatever the order of
+	// its operators, given to what takes one, or removing; compared or moved
+	// on, read.
+	void f_Iterators()
+	{
+		fg_Edit(mp_Range.begin());
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Range' is declared to change only while its object is ma{{.*}}
+		mp_Range.begin().f_Remove();
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Range' is declared to change only while its object is ma{{.*}}
+		auto iValue = mp_Range.begin();
+		++iValue;
+		*iValue = 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Range' is declared to change only while its object is ma{{.*}}
+	}
+
+	// Returned by a coroutine, thrown, or kept by a closure given away.
+	TCFuture<int *> f_CoReturned()
+	{
+		co_return &mp_Value;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+	}
+
+	void f_Thrown()
+	{
+		throw &mp_Value;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+	}
+
+	auto f_Closure()
+	{
+		return [pValue = &mp_Value] { return pValue; };
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+	}
+
+	auto f_NamedCapture()
+	{
+		auto pValue = &mp_Value;
+		return [pValue] { return pValue; };
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+	}
+
+	// Clean: a closure called where it is made, and one held in a local only
+	// called, that only read; a copy of the pointer made before it is pointed
+	// elsewhere.
+	int f_Closures()
+	{
+		int Other = 0;
+		auto pValue = &mp_Value;
+		auto fRead = [pValue] { return *pValue; };
+		pValue = &Other;
+		*pValue = 2;
+		return [&] { return mp_Value; }() + fRead();
+	}
+
+	// Clean: a value copied into an aggregate, a braced reference only read, a
+	// proxy only converted to a value, a call with its callee in parentheses
+	// that is const, a structured binding of a mutable and a reference
+	// member, an arm a constant condition never chooses.
+	int f_Reads(int &_rOther)
+	{
+		struct CCopy
+		{
+			int m_Value;
+		} Copy{mp_Value};
+		auto &rBraced{mp_Value};
+		bool bBit = mp_Bits[0];
+		int Value = (mp_List.operator [])(0);
+		auto &[Cache, External] = mp_Mixed;
+		++Cache;
+		++External;
+		auto &rChosen = false ? mp_Value : _rOther;
+		++rChosen;
+		return Copy.m_Value + rBraced + bBit + Value;
+	}
+
+	// A proxy written through.
+	void f_ProxyWritten()
+	{
+		mp_Bits[0] = true;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Bits' is declared to change only while its object is mad{{.*}}
+	}
+
+	// Explicitly declared as what isn't const, also braced.
+	void f_Declared()
+	{
+		int &rValue = mp_Value;
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+		int &rBraced{mp_Value};
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+		(void)rValue;
+		(void)rBraced;
+	}
+
+	// Static operator(): arguments matched to parameters past the object.
+	void f_StaticCall()
+	{
+		NRound318::CStaticCall Call;
+		Call(mp_Value);
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+	}
+
+	// Defaulted operations: a member whose own assignment is provided by the
+	// user is checked where it is; a moved int is copied.
+	void f_Defaulted(NRound318::COuterQuiet const &_Other, NRound318::CMovedInt &_Moved)
+	{
+		mp_Outer = _Other;
+		NRound318::CMovedInt Taken(fg_Move(_Moved));
+		(void)Taken;
+	}
+
+	// A pointer to the defaulted assignment.
+	void f_AssignmentPointer(CDefaultState const &_Other)
+	{
+		auto pAssign = static_cast<CDefaultState &(CDefaultState::*)(CDefaultState const &)>(&CDefaultState::operator =);
+// CHECK-MESSAGES: :[[@LINE-1]]:89: warning: a pointer to the defaulted assignment of 'CDefaultState', wh{{.*}}
+		(mp_State.*pAssign)(_Other);
+	}
+
+	DMibSetInConstructor int mp_Value = 0;
+	DMibSetInConstructor int mp_Array[4] = {};
+	DMibSetInConstructor NRound318::CList mp_List;
+	DMibSetInConstructor NRound318::CRange mp_Range;
+	DMibSetInConstructor NRound318::CBits mp_Bits;
+	DMibSetInConstructor NRound318::CMixed mp_Mixed{0, mp_Value};
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+	NRound318::COuterQuiet mp_Outer;
+	CDefaultState mp_State;
 };

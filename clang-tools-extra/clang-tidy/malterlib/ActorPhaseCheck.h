@@ -33,6 +33,9 @@ public:
     return LangOpts.CPlusPlus;
   }
   void storeCheckOptions(ClangTidyOptions::OptionMap &Opts) override;
+  /// How a defaulted operation on an object changes the members declared
+  /// `DMibSetInConstructor` that it holds (checkFixedHolder).
+  enum class EHolderChange { Replaced, MovedFrom };
   void registerMatchers(ast_matchers::MatchFinder *Finder) override;
   void check(const ast_matchers::MatchFinder::MatchResult &Result) override;
   void onStartOfTranslationUnit() override {
@@ -63,52 +66,57 @@ private:
   void checkChange(const Expr *Site, const Expr *Object, const Expr *Key,
                    const FieldDecl *Field, unsigned Phases,
                    ASTContext &Context);
-  /// How an operation on an object changes the members that never change
-  /// after their object is made that it holds (checkFixedHolder).
-  enum class EHolderChange { Replaced, MovedFrom, Ended };
   struct CFixedUse;
-  /// Reports where \p Use, which names \p Field, a member that never changes
-  /// after its object is made (const itself or `DMibSetInConstructor`), on
-  /// the object `this` points to as \p OnThis tells, changes it outside a
-  /// constructor or the destructor of its class on the object it makes or
-  /// ends (fixedChange).
+  /// Reports where \p Use, which names \p Field, a member declared
+  /// `DMibSetInConstructor`, on the object `this` points to as \p OnThis
+  /// tells, is changed as a const member couldn't be, or given as what isn't
+  /// const where it isn't followed, outside a constructor or the destructor of
+  /// its class on the object it makes or ends (fixedChange).
   void checkFixedUse(const Expr *Use, const FieldDecl *Field, bool OnThis,
                      ASTContext &Context);
-  /// Reports the members declared `DMibSetInConstructor` that \p Operation
-  /// replaces or moves out of \p Object as a whole, or of \p Kind Ended,
-  /// also the const ones, ending or making again in place \p Object, a member
-  /// held by value, or what \p Object points to with \p Address.
+  /// Reports the members declared `DMibSetInConstructor` that \p Operation, a
+  /// defaulted assignment of \p Object or a defaulted move from it, replaces
+  /// or moves out (fixedFieldsHeld).
   void checkFixedHolder(const Expr *Operation, const Expr *Object,
-                        EHolderChange Kind, ASTContext &Context,
-                        bool Address = false);
-  /// The change that the use \p E of what never changes makes, of what it
-  /// designates, or with \p Through of what it points or leads to, from what
-  /// it is a part of: each kind of what it is in classified, in a const view,
-  /// what its type tells, only by a cast that takes the const away; null when
-  /// it changes nothing.
+                        EHolderChange Kind, ASTContext &Context);
+  /// The change that the use \p E of the member makes, of what it designates,
+  /// or with \p Through of what it points or leads to, in a view that isn't
+  /// const: each kind of what it is in classified, what a step gives by what
+  /// it is in in turn; null when it changes nothing. A const view isn't
+  /// followed.
   const Stmt *fixedChange(const Expr *E, bool Through, CFixedUse &Use,
                           int Depth);
   /// What \p Variable, a local initialized or assigned \p Origin, changes
-  /// through each of its uses that \p Origin can reach.
+  /// through each of its uses that \p Origin can reach; declared as what
+  /// isn't const, a change itself.
   const Stmt *fixedAlias(const VarDecl *Variable, const Expr *Origin,
-                         bool Through, bool Const, CFixedUse &Use, int Depth);
+                         bool Through, CFixedUse &Use, int Depth);
   /// What \p Call, given \p E, changes: its object, moved or forwarded, its
   /// address, or as the argument of a parameter (fixedParameter).
   const Stmt *fixedCall(const CallExpr *Call, const Expr *E, bool Through,
-                        bool Const, CFixedUse &Use, int Depth);
+                        CFixedUse &Use, int Depth);
   /// What a parameter of type \p Parameter, given it at \p Site, can change.
   const Stmt *fixedParameter(QualType Parameter, const Expr *Site,
-                             bool Through, bool Const, CFixedUse &Use);
+                             bool Through, CFixedUse &Use);
   /// What calling \p Method on it changes: nothing of a const one, and of
   /// one that isn't, with a const twin, what is done with what it gives.
   const Stmt *fixedMethod(const CallExpr *Call, const CXXMethodDecl *Method,
-                          bool Const, CFixedUse &Use, int Depth);
+                          CFixedUse &Use, int Depth);
   /// What is done with \p Result, what a call gives of it.
   const Stmt *resultChange(const Expr *Result, CFixedUse &Use, int Depth);
   /// \p Change, when it counts: it can run, and it isn't in a constructor or
   /// the destructor of the class of the member on the object it makes or
-  /// ends, as where the member is named is.
-  const Stmt *countedChange(const Stmt *Change, CFixedUse &Use);
+  /// ends, as where the member is named is, unless it gives a view that
+  /// isn't const to what outlives the call (\p Escape).
+  const Stmt *countedChange(const Stmt *Change, CFixedUse &Use, bool Escape);
+  /// Whether the closure \p Lambda makes is kept beyond what is followed:
+  /// anything but called where it is made or held in a local only called.
+  bool closureEscapes(const LambdaExpr *Lambda, ASTContext &Context);
+  /// The outermost lambda around \p Ref, a use of \p Variable, that captures
+  /// it and isn't called where it is made, by copy as \p ByCopy tells.
+  const LambdaExpr *capturingClosure(const DeclRefExpr *Ref,
+                                     const VarDecl *Variable,
+                                     ASTContext &Context, bool &ByCopy);
 
   const std::string RemovingMethods;
   const std::string IteratorMethods;
