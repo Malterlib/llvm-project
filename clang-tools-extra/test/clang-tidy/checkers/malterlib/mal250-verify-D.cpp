@@ -48,3 +48,15 @@ DMibReturnsThreadLocal inline CPlain *fg_Shared()
 	return &g_Shared; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'fg_Shared' is declared to return thread-local data of the t{{.*}}
 }
+
+// An annotated conversion function is a call of an annotated function, like
+// TCThreadLocal::operator t_CData * (Malterlib's fg_DistributedAppThreadLocal).
+struct CPerThreadPlain
+{
+	DMibReturnsThreadLocal operator CPlain * ();
+};
+CPerThreadPlain g_PerThreadPlain;
+DMibReturnsThreadLocal inline CPlain &fg_ThroughConversion()
+{
+	return *g_PerThreadPlain; // C a conversion function declared so
+}

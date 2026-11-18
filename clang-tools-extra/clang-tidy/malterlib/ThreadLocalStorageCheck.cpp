@@ -2979,6 +2979,10 @@ static bool provenThreadLocal(const Expr *E, bool Given,
     case CK_UncheckedDerivedToBase:
     case CK_ArrayToPointerDecay:
       return Next(Cast->getSubExpr());
+    // A conversion function is a call: proven when it is declared so,
+    // `TCThreadLocal::operator t_CData *`, by the call's own rule.
+    case CK_UserDefinedConversion:
+      return Next(Cast->getSubExpr());
     // A pointer loaded: of a local, what its values are; of anything else,
     // what is stored there, which isn't a part of it.
     case CK_LValueToRValue: {
