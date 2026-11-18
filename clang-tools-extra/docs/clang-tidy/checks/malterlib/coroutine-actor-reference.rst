@@ -907,7 +907,15 @@ loop, ``pEntry = &mp_Pool.f_InsertLast()`` after ``CEntry *pEntry =
 nullptr``, with the guards all of them need; one that isn't kept, or
 what can't be told, like a value it is given through its address or in a
 lambda, reports (assigning it after the use, ``pEntry = nullptr``, leaves the
-use kept).
+use kept). An assignment, and a copy made by an initialization, ``auto *q =
+p``, gives the variable everything ``p`` may hold there, of each value of a
+conditional what each needs, unless the variable doesn't keep lookups itself
+(static, its address given away or changed through it) or ``p`` may hold what
+the ``Owner`` rule keeps, whose removal only the uses of the variable that
+looked it up tell: then it isn't kept. A phase that starts makes stale every
+value that needs a guard of it, also where another value that can reach is
+unkept, and a guard must be alive at the use: one that ends after the
+suspension it kept a value over no longer keeps it.
 
 A collection, a pointer member, or a pointer or reference parameter of a
 member function declared ``DMibActorEntriesOf(Member)`` holds or points to

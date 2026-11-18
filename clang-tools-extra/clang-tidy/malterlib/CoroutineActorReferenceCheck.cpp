@@ -11070,13 +11070,21 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
     /// Of each variable, the phases the kept lookups it may hold need guards
     /// of, of each value that can reach here.
     llvm::SmallVector<unsigned, 8> Needs;
+    /// The variables that may hold a lookup kept by the Owner rule, whose
+    /// removal is told by the uses of the variable that looked it up alone.
+    llvm::BitVector OwnerKept;
+    /// The variables suspended over while guards kept what they hold, which
+    /// those guards must still keep where they are used.
+    llvm::BitVector ResumedGuarded;
 
     bool operator!=(const CState &Other) const {
       return Stale != Other.Stale || MaybeDead != Other.MaybeDead ||
              Into != Other.Into || Unkept != Other.Unkept ||
              Unchecked != Other.Unchecked ||
              FlagValidated != Other.FlagValidated ||
-             ArmedCleanups != Other.ArmedCleanups || Needs != Other.Needs;
+             ArmedCleanups != Other.ArmedCleanups || Needs != Other.Needs ||
+             OwnerKept != Other.OwnerKept ||
+             ResumedGuarded != Other.ResumedGuarded;
     }
     void merge(const CState &Other) {
       Stale |= Other.Stale;
@@ -11091,6 +11099,11 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
         Needs[iVariable] =
             (Into.test(iVariable) ? Needs[iVariable] : 0) |
             (Other.Into.test(iVariable) ? Other.Needs[iVariable] : 0);
+      llvm::BitVector OtherOwner = Other.OwnerKept;
+      OtherOwner &= Other.Into;
+      OwnerKept &= Into;
+      OwnerKept |= OtherOwner;
+      ResumedGuarded |= Other.ResumedGuarded;
       Into |= Other.Into;
       Unchecked |= Other.Unchecked;
       FlagValidated |= Other.FlagValidated;
@@ -11105,6 +11118,11 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
   auto MadeNeeds = [&](CState &State, unsigned iVariable) {
     State.Unkept[iVariable] = !Required[iVariable];
     State.Needs[iVariable] = Required[iVariable].value_or(0);
+    State.OwnerKept[iVariable] =
+        Required[iVariable] && RequiredFields[iVariable] &&
+        (annotatedPhases(RequiredFields[iVariable], AnnotationActorEntries)
+             .value_or(0) &
+         ActorPhase_Owner);
   };
   auto EmptyState = [&] {
     CState State{llvm::BitVector(nVariables),
@@ -11114,7 +11132,9 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
                  llvm::BitVector(nHolders),
                  llvm::BitVector(nVariables),
                  {},
-                 llvm::SmallVector<unsigned, 8>(nVariables, 0)};
+                 llvm::SmallVector<unsigned, 8>(nVariables, 0),
+                 llvm::BitVector(nVariables),
+                 llvm::BitVector(nVariables)};
     for (unsigned iVariable = 0; iVariable < nVariables; ++iVariable)
       MadeNeeds(State, iVariable);
     return State;
@@ -11137,44 +11157,100 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
   // collection needs (requiredPhasesOf), of a variable tracked, what that
   // may hold needs, of what isn't into the data nothing; with \p Maybe,
   // also what it held before.
+  // An assignment or a copy made by an initialization gives the variable
+  // the whole state of what it is given (S6): of a tracked variable what it
+  // may hold needs, unkept when the destination doesn't keep lookups itself
+  // (keepsLookups) or the source holds what the Owner rule keeps, whose
+  // removal only the source's own uses tell; of each value of a
+  // conditional, what each needs; of null nothing.
+  TCRecursive<void(const CState &, unsigned, const Expr *, bool &,
+                   unsigned &, bool &)>
+      NeedsOf = [&](const CState &State, unsigned iVariable,
+                    const Expr *Value, bool &OutUnkept, unsigned &OutNeeds,
+                    bool &OutOwner) {
+    const VarDecl *Variable = Variables[iVariable];
+    const bool RangeIterator = Collector.RangeIterators.contains(Variable);
+    const Expr *Bare = skipWrappers(Value)->IgnoreParenImpCasts();
+    if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(Bare))
+      Bare = Cleanups->getSubExpr()->IgnoreParenImpCasts();
+    if (const auto *Conditional = dyn_cast<ConditionalOperator>(Bare)) {
+      if (bool Chosen = false;
+          !Conditional->getCond()->isValueDependent() &&
+          foldsCondition(Conditional->getCond(), Chosen, Context))
+        return NeedsOf(State, iVariable,
+                       Chosen ? Conditional->getTrueExpr()
+                              : Conditional->getFalseExpr(),
+                       OutUnkept, OutNeeds, OutOwner);
+      NeedsOf(State, iVariable, Conditional->getTrueExpr(), OutUnkept,
+              OutNeeds, OutOwner);
+      NeedsOf(State, iVariable, Conditional->getFalseExpr(), OutUnkept,
+              OutNeeds, OutOwner);
+      return;
+    }
+    // Of a tracked variable held by value its state; what is loaded through
+    // a reference to a slot is the value in the slot, told as a lookup.
+    const auto *Ref = dyn_cast<DeclRefExpr>(Bare);
+    if (auto Source =
+            Ref && !Ref->getDecl()->getType()->isReferenceType()
+                ? Tracked.find(resolveReferenceCapture(Ref->getDecl()))
+                : Tracked.end();
+        Source != Tracked.end()) {
+      if (!State.Into.test(Source->second))
+        return;
+      if (!keepsLookups(Variable, RangeIterator) ||
+          State.OwnerKept.test(Source->second)) {
+        OutUnkept = true;
+        return;
+      }
+      OutUnkept |= State.Unkept.test(Source->second);
+      OutNeeds |= State.Needs[Source->second];
+      return;
+    }
+    // Null holds nothing of the data; anything else not shown kept is unkept.
+    if (Bare->isNullPointerConstant(Context,
+                                    Expr::NPC_ValueDependentIsNotNull))
+      return;
+    if (!keepsLookups(Variable, RangeIterator)) {
+      OutUnkept = true;
+      return;
+    }
+    const FieldDecl *Field = nullptr;
+    const std::optional<unsigned> Needed = requiredPhasesOf(
+        Variable, Value, RangeIterator, Function, Context, &Field);
+    if (!Needed) {
+      OutUnkept = true;
+      return;
+    }
+    OutNeeds |= *Needed;
+    OutOwner |= Field && (annotatedPhases(Field, AnnotationActorEntries)
+                              .value_or(0) &
+                          ActorPhase_Owner);
+  };
   auto AssignNeeds = [&](CState &State, unsigned iVariable, const Expr *Value,
                          bool Maybe) {
     bool NewUnkept = false;
     unsigned NewNeeds = 0;
-    if (State.Into.test(iVariable)) {
-      const VarDecl *Variable = Variables[iVariable];
-      const Expr *Bare = skipWrappers(Value)->IgnoreParenImpCasts();
-      const auto *Ref = dyn_cast<DeclRefExpr>(Bare);
-      if (auto Source =
-              Ref ? Tracked.find(resolveReferenceCapture(Ref->getDecl()))
-                  : Tracked.end();
-          Source != Tracked.end()) {
-        NewUnkept = State.Unkept.test(Source->second);
-        NewNeeds = State.Needs[Source->second];
-      } else if (const bool RangeIterator =
-                     Collector.RangeIterators.contains(Variable);
-                 keepsLookups(Variable, RangeIterator)) {
-        const std::optional<unsigned> Needed = requiredPhasesOf(
-            Variable, Value, RangeIterator, Function, Context, nullptr);
-        NewUnkept = !Needed;
-        NewNeeds = Needed.value_or(0);
-      } else
-        NewUnkept = true;
-    }
+    bool NewOwner = false;
+    if (State.Into.test(iVariable))
+      NeedsOf(State, iVariable, Value, NewUnkept, NewNeeds, NewOwner);
     if (Maybe) {
       State.Unkept[iVariable] = State.Unkept.test(iVariable) || NewUnkept;
       State.Needs[iVariable] |= NewNeeds;
+      State.OwnerKept[iVariable] = State.OwnerKept.test(iVariable) || NewOwner;
     } else {
       State.Unkept[iVariable] = NewUnkept;
       State.Needs[iVariable] = NewNeeds;
+      State.OwnerKept[iVariable] = NewOwner;
     }
   };
+
   // The phases in \p Started may begin here: what loses entries in them is
   // stale, and the registrations that check them haven't since.
   auto StartPhases = [&](CState &State, unsigned Started) {
+    // Every reaching value that needs them, also where another may be
+    // unkept.
     for (unsigned iVariable = 0; iVariable < nVariables; ++iVariable)
-      if (const std::optional<unsigned> Needed = RequiredAt(State, iVariable);
-          Needed && (*Needed & Started) && State.Into.test(iVariable))
+      if ((State.Needs[iVariable] & Started) && State.Into.test(iVariable))
         State.Stale.set(iVariable);
     for (unsigned iHolder = 0; iHolder < nHolders; ++iHolder)
       if (HolderPhaseMasks[iHolder] & Started)
@@ -11237,6 +11313,14 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
     }
     return Bits;
   };
+  // A guard that ends: what it kept over a suspension is stale where no other
+  // guard alive keeps it, guards being needed alive at the uses too.
+  auto GuardEnded = [&](CState &State) {
+    llvm::BitVector Now = Unguarded(State);
+    Now &= State.ResumedGuarded;
+    Now &= State.Into;
+    State.Stale |= Now;
+  };
   auto isRangeIterator = [&](const Expr *E) {
     const auto *Ref = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts());
     const auto *Variable = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
@@ -11260,9 +11344,12 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
       CopyFrom(Index, Conditional->getTrueExpr(), State);
       const bool Into = State.Into.test(Index);
       const bool Stale = State.Stale.test(Index);
+      const bool Resumed = State.ResumedGuarded.test(Index);
       CopyFrom(Index, Conditional->getFalseExpr(), State);
       State.Into[Index] = State.Into.test(Index) || Into;
       State.Stale[Index] = State.Stale.test(Index) || Stale;
+      State.ResumedGuarded[Index] =
+          State.ResumedGuarded.test(Index) || Resumed;
       return;
     }
     // Through what a tracked pointer points to, like `CValue &Alias =
@@ -11358,11 +11445,13 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
         State.Stale[Index] =
             State.Stale.test(It->second) &&
             !Collector.RangeIterators.contains(Variables[It->second]);
+        State.ResumedGuarded[Index] = State.ResumedGuarded.test(It->second);
         return;
       }
     }
     State.Into[Index] = Collector.isLookupIntoActor(E);
     State.Stale.reset(Index);
+    State.ResumedGuarded.reset(Index);
   };
   llvm::BitVector EntryInto(Variables.size(), true);
   // A parameter points where the caller gave it, not into the data, until it
@@ -12157,6 +12246,12 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
       for (unsigned iVariable = 0; iVariable < nVariables; ++iVariable)
         if (KeptAt(*LaterState, iVariable))
           Suspended.reset(iVariable);
+      llvm::BitVector Guarded = LaterState->Into;
+      Guarded.reset(Suspended);
+      for (unsigned iVariable = 0; iVariable < nVariables; ++iVariable)
+        if (KeptAt(*LaterState, iVariable))
+          Guarded.reset(iVariable);
+      LaterState->ResumedGuarded |= Guarded;
       LaterState->Stale |= Suspended;
     }
     for (const CRun &Run : RunLambdas(Invoked, !MayNotRun))
@@ -12338,8 +12433,10 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
     // of `fg_AsyncDestroy` start its cleanup, unless moved away.
     auto Destroy = [&](const VarDecl *Holder, SourceLocation At,
                        CState &State) {
-      if (auto It = HolderIndices.find(Holder); It != HolderIndices.end())
+      if (auto It = HolderIndices.find(Holder); It != HolderIndices.end()) {
         State.MaybeDead.set(It->second);
+        GuardEnded(State);
+      }
       // What runs here can start a phase, `g_OnScopeExit / [this] {
       // f_StopApp(); }` or a destructor that does, which no guard alive
       // keeps the entries of.
@@ -12520,8 +12617,10 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
       if (const std::optional<CFGLifetimeEnds> End =
               Element.getAs<CFGLifetimeEnds>()) {
         if (auto It = HolderIndices.find(End->getVarDecl());
-            It != HolderIndices.end())
+            It != HolderIndices.end()) {
           State.MaybeDead.set(It->second);
+          GuardEnded(State);
+        }
         continue;
       }
       const std::optional<CFGStmt> Statement = Element.getAs<CFGStmt>();
@@ -12578,6 +12677,12 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
               State.Stale.reset(It->second);
             } else if (Variable->getInit()) {
               CopyFrom(It->second, Variable->getInit(), State);
+              // A copy made by the initialization, `auto *q = p`, is given
+              // the whole state of what it is made with, as by an
+              // assignment.
+              if (State.Into.test(It->second))
+                AssignNeeds(State, It->second, Variable->getInit(),
+                            /*Maybe=*/false);
               // A static local is made once, by the first call, and later
               // calls find what that looked up, which other calls of the
               // actor, or another object, can have changed.
@@ -13175,6 +13280,13 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
         for (unsigned iVariable = 0; iVariable < nVariables; ++iVariable)
           if (KeptAt(State, iVariable))
             Suspended.reset(iVariable);
+        // What guards kept over it, which they must keep at the uses too.
+        llvm::BitVector Guarded = State.Into;
+        Guarded.reset(Suspended);
+        for (unsigned iVariable = 0; iVariable < nVariables; ++iVariable)
+          if (KeptAt(State, iVariable))
+            Guarded.reset(iVariable);
+        State.ResumedGuarded |= Guarded;
         State.Stale |= Suspended;
         // Each registration alive checks its phases on resume.
         State.Unchecked.reset();
