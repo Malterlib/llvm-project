@@ -100,8 +100,14 @@ static const Stmt *letGoUse(const FunctionDecl *Function,
         Node = Parent;
         continue;
       }
+      // A move or a forward as clang knows the standard's, or Malterlib's by
+      // name, never by its body (RULES section 0).
       if (const auto *Move = Parent.get<CallExpr>();
-          Move && Move->getNumArgs() == 1 && givesFirstArgumentProven(Move)) {
+          Move && Move->getNumArgs() == 1 && givesItsArgument(Move) &&
+          Move->getDirectCallee() &&
+          (Move->getDirectCallee()->isInStdNamespace() ||
+           Move->getDirectCallee()->getBuiltinID() ||
+           !isa<CXXMethodDecl>(Move->getDirectCallee()))) {
         Given = Move;
         Node = Parent;
         continue;

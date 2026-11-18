@@ -1438,6 +1438,12 @@ enum class EStatic { None, Null, Static };
 /// seen, or a helper by its name alone.
 EStatic staticStorageOf(const Expr *E, ASTContext &Context);
 
+/// staticStorageOf and staticValueOf as the verification of what flows into a
+/// declaration tells them: at a call only its declaration decides, never a
+/// body (RULES section 0).
+EStatic staticStorageDeclared(const Expr *E, ASTContext &Context);
+EStatic staticValueDeclared(const Expr *E, ASTContext &Context);
+
 /// What \p E, given as a pointer, points to (staticStorageOf): also of a
 /// temporary that holds it, bound to a reference parameter, or of a pointer a
 /// reference parameter is bound to, whose value is what is given.

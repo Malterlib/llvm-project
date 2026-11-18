@@ -674,6 +674,10 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     const FunctionDecl *Function = bodyFunctionOf(Return, Context);
     if (Function && staticStorage(Function) && !Unevaluated(Return))
       checkStaticValue(Return->getRetValue(), Function, Context);
+    // A member function declared to give an entry of a member of its object
+    // (DMibActorEntriesOf) gives only one, or null, at each return.
+    if (Function && entriesOf(Function) && !Unevaluated(Return))
+      checkEntriesOfValue(Return->getRetValue(), Function, Context);
     return;
   }
   if (const auto *Ref = Result.Nodes.getNodeAs<DeclRefExpr>("staticRef")) {
@@ -713,6 +717,9 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   if (const auto *Function =
           Result.Nodes.getNodeAs<FunctionDecl>("annotatedFunction")) {
     const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+    if (entriesOfName(Function) && Method &&
+        Method->isImplicitObjectMemberFunction() && entriesOf(Function))
+      checkEntriesOfDeclaration(Function, Context);
     if (entriesOfName(Function) &&
         (!Method || !Method->isImplicitObjectMemberFunction()))
       diag(Function->getLocation(),
@@ -1352,8 +1359,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       // that is defaulted takes out what each holds, also where the
       // assignment is provided by the user.
       if (!Written && replacedByDefault(Left->getType())) {
-        checkFixedHolder(Swap, Left, EHolderChange::Replaced, Context);
-        checkFixedHolder(Swap, Right, EHolderChange::Replaced, Context);
+        checkFixedHolder(Swap, Left, EHolderChange::ReplacedByMove, Context);
+        checkFixedHolder(Swap, Right, EHolderChange::ReplacedByMove, Context);
       } else if (!Written && movedByDefault(Left->getType())) {
         checkFixedHolder(Swap, Left, EHolderChange::MovedFrom, Context);
         checkFixedHolder(Swap, Right, EHolderChange::MovedFrom, Context);
@@ -1389,8 +1396,14 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     if (const auto *Method = Call ? dyn_cast_or_null<CXXMethodDecl>(
                                         Call->getDirectCallee())
                                   : nullptr;
-        Target && Method && Method->isDefaulted()) {
-      checkFixedHolder(Assignment, Target, EHolderChange::Replaced, Context);
+        Target && Method &&
+        (Method->isDefaulted() ||
+         (Method->getDefinition() && Method->getDefinition()->isDefaulted()))) {
+      checkFixedHolder(Assignment, Target,
+                       Method->isMoveAssignmentOperator()
+                           ? EHolderChange::ReplacedByMove
+                           : EHolderChange::Replaced,
+                       Context);
       const Expr *Source =
           Call->getArg(Call->getNumArgs() - 1)->IgnoreParenImpCasts();
       if (const auto *Moved = dyn_cast<CallExpr>(Source);
@@ -1852,7 +1865,10 @@ void ActorPhaseCheck::checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
   // A pointer or a reference to an entry, a collection of pointers to
   // entries, or one threaded through them that isn't itself declared to own
   // what it holds (S1).
-  const QualType Type = Declared->getType();
+  // Of a function, its result.
+  const QualType Type = isa<FunctionDecl>(Declared)
+                            ? cast<FunctionDecl>(Declared)->getReturnType()
+                            : Declared->getType();
   const EEntriesOfShape Shape = entriesOfShape(Type, Of, Context);
   // A declared owner of any kind holds what it holds by value, entries of
   // its own: one declared DMibActorEntries, of OwnerTypes, NodeStableContainers
@@ -1892,7 +1908,9 @@ void ActorPhaseCheck::checkEntriesOfValue(const Expr *Value, const Decl *Into,
     return;
   // A collection holds entries; a pointer member or a parameter points to
   // one.
-  const QualType Type = cast<ValueDecl>(Into)->getType();
+  const QualType Type = isa<FunctionDecl>(Into)
+                            ? cast<FunctionDecl>(Into)->getReturnType()
+                            : cast<ValueDecl>(Into)->getType();
   const bool Points = Type->isPointerType() || Type->isReferenceType();
   diag(Loc, "%0 is declared to %select{hold entries|point to an entry}1 of %2 "
             "(DMibActorEntriesOf), but what is given to it here may not be "
@@ -1972,8 +1990,8 @@ void ActorPhaseCheck::checkStaticValue(const Expr *Value, const Decl *Into,
                                  ->isPointerType()
                            : cast<ValueDecl>(Into)->getType()->isPointerType();
   if (!Value || !runsWhereItIs(Value, Context) ||
-      (Pointer ? staticValueOf(Value, Context)
-               : staticStorageOf(Value, Context)) != EStatic::None)
+      (Pointer ? staticValueDeclared(Value, Context)
+               : staticStorageDeclared(Value, Context)) != EStatic::None)
     return;
   const SourceLocation Loc =
       reportLocation(Value->getBeginLoc(), Context.getSourceManager());
@@ -2029,19 +2047,33 @@ static bool ownOperationProvided(const CXXRecordDecl *Record,
   if (!Record || !Record->hasDefinition())
     return false;
   Record = Record->getDefinition();
+  // Defaulted wherever it is defaulted, in the class or out of it, and
+  // implicit; a deleted one isn't chosen.
+  auto Defaulted = [](const CXXMethodDecl *Method) {
+    const FunctionDecl *Definition = Method->getDefinition();
+    return Definition ? Definition->isDefaulted() : !Method->isUserProvided();
+  };
   bool CopyAssignDefaulted = Record->needsImplicitCopyAssignment();
   bool MoveAssignDefaulted = Record->needsImplicitMoveAssignment();
+  bool MoveAssignDeclared = Record->needsImplicitMoveAssignment();
   bool MoveConstructDefaulted = Record->needsImplicitMoveConstructor();
   for (const CXXMethodDecl *Method : Record->methods()) {
-    if (Method->isUserProvided() || Method->isDeleted())
+    if (Method->isDeleted())
+      continue;
+    MoveAssignDeclared |= Method->isMoveAssignmentOperator();
+    if (!Defaulted(Method))
       continue;
     CopyAssignDefaulted |= Method->isCopyAssignmentOperator();
     MoveAssignDefaulted |= Method->isMoveAssignmentOperator();
     if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Method))
       MoveConstructDefaulted |= Constructor->isMoveConstructor();
   }
+  // Of a copy assignment the copy assignment runs; of a move the move
+  // assignment, else the copy; kept apart.
   if (Kind == ActorPhaseCheck::EHolderChange::Replaced)
-    return !CopyAssignDefaulted && !MoveAssignDefaulted;
+    return !CopyAssignDefaulted;
+  if (Kind == ActorPhaseCheck::EHolderChange::ReplacedByMove)
+    return MoveAssignDeclared ? !MoveAssignDefaulted : !CopyAssignDefaulted;
   return !MoveAssignDefaulted && !MoveConstructDefaulted;
 }
 
@@ -2098,9 +2130,18 @@ static void fixedFieldsHeld(QualType Type, ActorPhaseCheck::EHolderChange Kind,
 /// parameter held by value, or a member held by value or an element of an
 /// array of one, whose change no other code sees while it runs. Not what is
 /// reached through a reference or a pointer.
-static bool isFunctionsOwn(const Expr *Object) {
+static bool isFunctionsOwn(const Expr *Object, int Nesting = 0) {
+  // Through local references in turn, which a reference bound to itself,
+  // `CHolder &Self = Self`, would follow forever.
+  if (Nesting > 16)
+    return false;
   for (int Depth = 0; Object && Depth < 64; ++Depth) {
     Object = Object->IgnoreParenImpCasts();
+    // A pointer, the object of `p->operator = (...)`, `this->CBase::operator
+    // = (...)` or an unqualified `operator = (...)`, designates an object
+    // elsewhere, not a temporary of the function's.
+    if (Object->getType()->isPointerType())
+      return false;
     // Not through a reference member, which refers elsewhere.
     if (const auto *Member = dyn_cast<MemberExpr>(Object);
         Member && !Member->isArrow() &&
@@ -2141,7 +2182,7 @@ static bool isFunctionsOwn(const Expr *Object) {
   if (Local && Local->hasLocalStorage() && !isa<ParmVarDecl>(Local) &&
       Local->getType()->isReferenceType() && Local->getInit() &&
       !Local->isInitCapture())
-    return isFunctionsOwn(Local->getInit());
+    return isFunctionsOwn(Local->getInit(), Nesting + 1);
   return Local && Local->hasLocalStorage() &&
          !Local->getType()->isReferenceType();
 }
@@ -2174,8 +2215,12 @@ void ActorPhaseCheck::checkFixedHolder(const Expr *Operation,
   if (isFunctionsOwn(Object) ||
       isSubstitutedType(Object->getType().getNonReferenceType()))
     return;
+  // Of what a pointer designates, its pointee, `p->operator = (...)`.
   llvm::SmallVector<const FieldDecl *, 4> Fields;
-  fixedFieldsHeld(Object->getType(), Kind, Fields);
+  fixedFieldsHeld(Object->getType()->isPointerType()
+                      ? Object->getType()->getPointeeType()
+                      : Object->getType(),
+                  Kind, Fields);
   if (Fields.empty() || !runsWhereItIs(Operation, Context))
     return;
   const CChangeContext Where = changeContextOf(Operation, Context);

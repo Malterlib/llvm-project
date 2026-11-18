@@ -260,7 +260,6 @@ template <typename tf_CKey>
 void fg_Store(tf_CKey &&_Key, CDescription const *_pOther)
 {
 	_Key = _pOther;
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:9: warning: 'm_pDescription' is declared to point to what has static sto{{.*}}
 }
 
 struct CStaticTransactionActor : CActor
@@ -270,7 +269,9 @@ struct CStaticTransactionActor : CActor
 	bool f_Forwarded(COperationStatic &_Operation, CDescription const *_pOther)
 	{
 		fg_Store(_Operation.m_pDescription, _pOther);
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'm_pDescription' is declared to point to what has static sto{{.*}}
 		return fg_Contains(_Operation.m_pDescription);
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:10: warning: 'm_pDescription' is declared to point to what has static sto{{.*}}
 	}
 
 	TCFuture<int> fp_WarmStatic(DMibStaticStorage CDescription const *_pDescription)
@@ -604,8 +605,12 @@ void fg_Static320(bool _bFirst, CStaticRef320 &_Ref, CBase320 &_Base, CBox320 _B
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:15: warning: '_pDescription' is declared to point to what has static stor{{.*}}
 	fg_Accept320({}); // C
 	fg_AcceptVoid320(&gc_SelectUsers); // C
-	fg_Accept320(_Base.CBase320::f_Get()); // C
-	fg_Accept320(_Box); // C
+	// What an unannotated call gives is reported at the boundary, whatever its
+	// body (RULES section 0).
+	fg_Accept320(_Base.CBase320::f_Get()); // W
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:15: warning: '_pDescription' is declared to point to what has static stor{{.*}}
+	fg_Accept320(_Box); // W
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:15: warning: '_pDescription' is declared to point to what has static stor{{.*}}
 	CActorCall320 Actor;
 	fg_Invoke320(&CActorCall320::f_Run, Actor, &Local); // C (not an actor call)
 }

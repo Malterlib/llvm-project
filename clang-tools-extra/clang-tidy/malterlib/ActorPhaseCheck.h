@@ -35,7 +35,10 @@ public:
   void storeCheckOptions(ClangTidyOptions::OptionMap &Opts) override;
   /// How a defaulted operation on an object changes the members declared
   /// `DMibSetInConstructor` that it holds (checkFixedHolder).
-  enum class EHolderChange { Replaced, MovedFrom };
+  /// What a defaulted operation does to an object that holds members:
+  /// replaces them by a copy assignment, by a move assignment, or moves out
+  /// of it.
+  enum class EHolderChange { Replaced, ReplacedByMove, MovedFrom };
   void registerMatchers(ast_matchers::MatchFinder *Finder) override;
   void check(const ast_matchers::MatchFinder::MatchResult &Result) override;
   void onStartOfTranslationUnit() override {

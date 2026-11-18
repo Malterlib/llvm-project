@@ -819,7 +819,9 @@ namespace NRound319
 void fg_EditValue(int &_Value);
 void fg_EditValue(int const &_Value) = delete;
 int *g_pSaved = nullptr;
-void fg_Save(int *_pValue)
+// Declared to keep what it is given (DMibKeepsArgument): at the boundary
+// only the declaration decides, not this body (RULES section 0).
+void fg_Save(DMibKeepsArgument int *_pValue)
 {
 	g_pSaved = _pValue;
 }
@@ -1131,4 +1133,70 @@ struct CStartsCoroutine : CActor
 	}
 
 	DMibSetInConstructor TCVector<int> mp_Values;
+};
+
+// RULES section 0, holder operations (// W must warn, // C clean): the
+// operation clang resolved, on the object a pointer designates; defaulted out
+// of line is defaulted; copy and move apart; a reference bound to itself.
+struct CRuleBase
+{
+	DMibSetInConstructor TCVector<int> m_Values;
+};
+struct CRuleDerived : CRuleBase
+{
+	CRuleDerived &operator = (CRuleDerived const &_Other)
+	{
+		CRuleBase::operator = (_Other); // W (the base's defaulted assignment)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+		return *this;
+	}
+};
+struct COutOfLine
+{
+	DMibSetInConstructor TCVector<int> m_Values;
+	COutOfLine &operator = (COutOfLine const &_Other);
+};
+COutOfLine &COutOfLine::operator = (COutOfLine const &_Other) = default;
+struct CMoveOnlyProvided
+{
+	DMibSetInConstructor TCVector<int> m_Values;
+	CMoveOnlyProvided &operator = (CMoveOnlyProvided const &_Other) = default;
+	CMoveOnlyProvided &operator = (CMoveOnlyProvided &&_Other);
+};
+struct CMoveOuter
+{
+	CMoveOnlyProvided m_Inner;
+};
+struct CRuleActor : CActor
+{
+	void f_Pointer(CRuleBase *_pOther)
+	{
+		mp_Base.operator = (*_pOther); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+		CRuleBase *pBase = &mp_Base;
+		pBase->operator = (*_pOther); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+	}
+
+	void f_OutOfLine(COutOfLine const &_Other)
+	{
+		mp_OutOfLine = _Other; // W (defaulted out of line)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+	}
+
+	void f_Move()
+	{
+		mp_MoveOuter = CMoveOuter{}; // C (the move the inner provides runs)
+	}
+
+	void f_SelfBound()
+	{
+		CRuleBase &Self = Self;
+		Self = CRuleBase{}; // W (not proven the function's own)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+	}
+
+	CRuleBase mp_Base;
+	COutOfLine mp_OutOfLine;
+	CMoveOuter mp_MoveOuter;
 };

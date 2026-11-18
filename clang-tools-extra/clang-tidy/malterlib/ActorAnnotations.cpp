@@ -405,10 +405,13 @@ const FieldDecl *entriesOf(const Decl *D) {
   const CXXRecordDecl *Class = nullptr;
   if (const auto *Field = dyn_cast<FieldDecl>(D))
     Class = dyn_cast<CXXRecordDecl>(Field->getParent());
-  else if (const auto *Parameter = dyn_cast<ParmVarDecl>(D))
+  else if (const auto *Parameter = dyn_cast<ParmVarDecl>(D)) {
     if (const auto *Method =
             dyn_cast<CXXMethodDecl>(Parameter->getDeclContext()))
       Class = Method->getParent();
+  } else if (const auto *Method = dyn_cast<CXXMethodDecl>(D))
+    // Of a member function, its result, of a member of its object.
+    Class = Method->getParent();
   // The non-static data member of that name that member lookup in the class
   // finds, one alone: of the class, else of its bases, the nearest that
   // declares one, unless two bases do (ambiguous, none); a name the class or

@@ -35,6 +35,7 @@
 #include "clang/Serialization/ASTWriter.h"
 #include "clang/Serialization/ModuleFile.h"
 #include "clang/Serialization/ModuleFileExtension.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
@@ -11791,6 +11792,10 @@ static EStatic staticReturned(const FunctionDecl *Callee, const Expr *Object,
 /// What \p E designates, of a pointer value what it points to (EStatic),
 /// proven step by step; every step that isn't one of these ends it, also
 /// what can't be told.
+/// While verifying what flows into a declaration (DeclarationsOnly), at a
+/// call only its declaration decides, never a body.
+static bool g_DeclarationsOnly = false;
+
 static EStatic staticIn(const Expr *E, const CStaticBindings *Bindings,
                         ASTContext &Context, int Depth) {
   if (!E || Depth > 64)
@@ -11960,6 +11965,17 @@ static EStatic staticIn(const Expr *E, const CStaticBindings *Bindings,
     const FunctionDecl *Callee = Call->getDirectCallee();
     if (Callee && staticStorage(Callee))
       return EStatic::Static;
+    // Verifying, a call gives what its declaration says, or what a move or a
+    // forward known as one gives back, and nothing else.
+    if (g_DeclarationsOnly) {
+      if (Callee && Call->getNumArgs() == 1 && givesItsArgument(Call) &&
+          (Callee->isInStdNamespace() || Callee->getBuiltinID() ||
+           isAddressOfCall(Call) ||
+           (!isa<CXXMethodDecl>(Callee) && Callee->getIdentifier() &&
+            isMoveOrForwardFunction(Callee->getName()))))
+        return staticIn(Call->getArg(0), Bindings, Context, Depth + 1);
+      return EStatic::None;
+    }
     if (givesFirstArgumentProven(Call))
       return staticIn(Call->getArg(0), Bindings, Context, Depth + 1);
     const Expr *Object = nullptr;
@@ -11975,6 +11991,16 @@ static EStatic staticIn(const Expr *E, const CStaticBindings *Bindings,
 
 EStatic staticStorageOf(const Expr *E, ASTContext &Context) {
   return staticIn(E, nullptr, Context, 0);
+}
+
+EStatic staticValueDeclared(const Expr *E, ASTContext &Context) {
+  const llvm::SaveAndRestore Only(g_DeclarationsOnly, true);
+  return staticValueOf(E, Context);
+}
+
+EStatic staticStorageDeclared(const Expr *E, ASTContext &Context) {
+  const llvm::SaveAndRestore Only(g_DeclarationsOnly, true);
+  return staticStorageOf(E, Context);
 }
 
 EStatic staticValueOf(const Expr *E, ASTContext &Context) {

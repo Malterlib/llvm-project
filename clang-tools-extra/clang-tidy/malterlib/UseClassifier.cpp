@@ -356,6 +356,18 @@ bool isWithin(const Stmt *Inner, const Stmt *Outer,
 }
 
 /// Whether what a value of \p Type leads to is const: of a pointer what it
+/// Whether \p Function is declared in Malterlib's namespace, NMib or one in
+/// it, whose helpers the checks know by name.
+static bool isInMalterlibNamespace(const FunctionDecl *Function) {
+  for (const DeclContext *Context = Function->getDeclContext(); Context;
+       Context = Context->getParent())
+    if (const auto *Namespace = dyn_cast<NamespaceDecl>(Context);
+        Namespace && Namespace->getIdentifier() &&
+        Namespace->getName() == "NMib")
+      return true;
+  return false;
+}
+
 /// Whether \p Type is a handle to what it is obtained from, by what it is,
 /// not by its name: a class that can be dereferenced, with an `operator*` or
 /// an `operator->` of its own or of a base.
@@ -602,6 +614,14 @@ bool isEntryOf(const Expr *Value, const FieldDecl *Of,
              Operator && Operator->getNumArgs() >= 1 &&
              isa_and_nonnull<CXXMethodDecl>(Operator->getDirectCallee()))
       Object = Operator->getArg(0);
+    // A member function of the own object declared to give an entry of the
+    // member (DMibActorEntriesOf), by its declaration.
+    if (const auto *Method =
+            dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
+        Method && entriesOf(Method) == Of && OfThis(Object) &&
+        entriesOfShape(Method->getReturnType(), Of, Context) ==
+            EEntriesOfShape::Points)
+      return true;
     const auto *Member =
         Object ? dyn_cast<MemberExpr>(Object->IgnoreParenImpCasts()) : nullptr;
     const auto *Field =
@@ -972,102 +992,7 @@ const Stmt *CUseClassifier::fixedAlias(const VarDecl *Variable,
 static bool canKeep(const FunctionDecl *Callee, const ParmVarDecl *Parameter);
 
 
-/// Whether \p Method, whose body can be seen, changes only the handle's own
-/// members, not what they point to: each write is to a member of `this` that
-/// isn't a reference, `++m_pCurrent`, `m_pCurrent = m_pCurrent->m_pNext`; it
-/// calls nothing and takes no address.
-static bool changesOnlyItself(const CXXMethodDecl *Method) {
-  const FunctionDecl *Definition = Method ? Method->getDefinition() : nullptr;
-  if (!Definition || !Definition->getBody())
-    return false;
-  auto OwnMember = [](const Expr *Target) {
-    const auto *Member = dyn_cast<MemberExpr>(Target->IgnoreParenImpCasts());
-    return Member && isa<CXXThisExpr>(Member->getBase()->IgnoreParenImpCasts()) &&
-           isa<FieldDecl>(Member->getMemberDecl()) &&
-           !Member->getMemberDecl()->getType()->isReferenceType();
-  };
-  bool Only = true;
-  TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *S) {
-    if (!S || !Only)
-      return;
-    if (isa<CallExpr, CXXConstructExpr, LambdaExpr, CXXNewExpr,
-            CXXDeleteExpr, GCCAsmStmt, MSAsmStmt>(S) &&
-        !isa<CXXOperatorCallExpr>(S)) {
-      Only = false;
-      return;
-    }
-    if (isa<CXXOperatorCallExpr>(S)) {
-      Only = false;
-      return;
-    }
-    if (const auto *Binary = dyn_cast<BinaryOperator>(S);
-        Binary && Binary->isAssignmentOp() && !OwnMember(Binary->getLHS())) {
-      Only = false;
-      return;
-    }
-    if (const auto *Unary = dyn_cast<UnaryOperator>(S)) {
-      if (Unary->isIncrementDecrementOp() && !OwnMember(Unary->getSubExpr())) {
-        Only = false;
-        return;
-      }
-      if (Unary->getOpcode() == UO_AddrOf) {
-        Only = false;
-        return;
-      }
-    }
-    for (const Stmt *Child : S->children())
-      Visit(Child);
-  };
-  Visit(Definition->getBody());
-  return Only;
-}
 
-/// The parameter \p iParameter of the definition of \p Callee, an
-/// instantiation of a function template whose body can be seen, when it is a
-/// forwarding reference, `tf_CKey &&_Key`, deduced as a reference to what
-/// isn't const, which its body is followed for; null otherwise.
-static const ParmVarDecl *forwardedParameter(const FunctionDecl *Callee,
-                                             unsigned iParameter) {
-  // Of an inherited constructor, `using CBase::CBase`, the base's.
-  if (const auto *Constructor = dyn_cast_or_null<CXXConstructorDecl>(Callee);
-      Constructor && Constructor->isInheritingConstructor())
-    Callee = Constructor->getInheritedConstructor().getConstructor();
-  if (!Callee || iParameter >= Callee->getNumParams())
-    return nullptr;
-  const QualType Type = Callee->getParamDecl(iParameter)->getType();
-  if (!Type->isLValueReferenceType() ||
-      Type.getNonReferenceType().isConstQualified())
-    return nullptr;
-  const FunctionDecl *Pattern = Callee->getTemplateInstantiationPattern();
-  if (!Pattern || Pattern->getNumParams() == 0)
-    return nullptr;
-  // Also of a pack, `tfp_CParam &&...p_Params`, which the instantiation's
-  // parameters from its index on are of.
-  const ParmVarDecl *Patterned = nullptr;
-  for (const ParmVarDecl *Each : Pattern->parameters()) {
-    if (Each->isParameterPack()) {
-      Patterned = Each;
-      break;
-    }
-    if (Each->getFunctionScopeIndex() == iParameter) {
-      Patterned = Each;
-      break;
-    }
-  }
-  if (!Patterned)
-    return nullptr;
-  QualType PatternType = Patterned->getType();
-  if (const auto *Expansion = PatternType->getAs<PackExpansionType>())
-    PatternType = Expansion->getPattern();
-  const auto *Forwarding = PatternType->getAs<RValueReferenceType>();
-  if (!Forwarding || !Forwarding->getPointeeType()->getAs<TemplateTypeParmType>())
-    return nullptr;
-  const FunctionDecl *Definition = Callee->getDefinition();
-  return Definition && Definition->getBody() &&
-                 iParameter < Definition->getNumParams()
-             ? Definition->getParamDecl(iParameter)
-             : nullptr;
-}
 
 const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
                                        bool Through, CUse &Use,
@@ -1150,8 +1075,6 @@ const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
       !Operator && !isa<CXXDestructorDecl>(Method)) {
     if (Method->isConst() || hasConstTwin(Method, Use.Context, E))
       return resultChange(Call, Use, Depth);
-    if (changesOnlyItself(Method))
-      return resultChange(Call, Use, Depth);
     return Change(Call);
   }
   // Its address, `std::addressof(m_Value)`.
@@ -1179,13 +1102,14 @@ const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
             E->getType().getNonReferenceType()))
       return fixedChange(Call, /*Through=*/true, Use, Depth + 1);
   }
-  // Moved or forwarded, it is what is given: by a function of the standard
-  // library, or one whose body can be seen to give it back, never by a name
-  // alone, `COther::move`, which the body tells (fixedParameter).
+  // Moved or forwarded, it is what is given: by the standard library's, as
+  // clang knows them, or Malterlib's by name, a free function of NMib, never
+  // by reading a body, nor a member function named so, `COther::move`.
   if (Call->getNumArgs() >= 1 && Call->getArg(0) == E &&
       givesItsArgument(Call) && Callee &&
       (Callee->isInStdNamespace() || Callee->getBuiltinID() ||
-       isAddressOfCall(Call) || givesFirstArgumentProven(Call)))
+       isAddressOfCall(Call) ||
+       (!isa<CXXMethodDecl>(Callee) && isInMalterlibNamespace(Callee))))
     return fixedChange(Call, Through, Use, Depth + 1);
   // An iterator pointed at it, `iItem = mp_Items.begin()`: kept in a local,
   // followed, and what the assignment gives too.
@@ -1245,13 +1169,6 @@ const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
     Parameter = Prototype->getParamType(iArgument);
   if (Parameter.isNull())
     return E->isGLValue() || Through ? Change(Call) : nullptr;
-  // By a forwarding reference of a function template whose body can be
-  // seen, `tf_CKey &&_Key`, which deduces a reference to what isn't const for
-  // what isn't: what the body does with it, as with a local reference.
-  if (Bound)
-    if (const ParmVarDecl *Forwarded =
-            forwardedParameter(Callee, Bound->getFunctionScopeIndex()))
-      return fixedAlias(Forwarded, E, Through, Use, Depth);
   // By reference to what isn't const to a function with a twin that takes it
   // by reference to const, as long as what it gives is used only so.
   // Not of whether a variable can hold something else (Slot), which the
@@ -1268,15 +1185,12 @@ const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
 }
 
 /// Whether \p Callee can keep what its parameter \p Parameter is given past
-/// the call: one whose body can be seen, which can, or one declared to
-/// (DMibKeepsArgument); one whose body can't be seen keeps nothing (Rule R).
+/// the call, by its declaration alone (DMibKeepsArgument), never its body:
+/// one not declared so keeps nothing (Rule R); an unknown callee can.
 static bool canKeep(const FunctionDecl *Callee, const ParmVarDecl *Parameter) {
   if (!Callee || !Parameter)
     return true;
-  if (keepsArgument(Callee, Parameter->getFunctionScopeIndex()))
-    return true;
-  const FunctionDecl *Definition = Callee->getDefinition();
-  return Definition && Definition->getBody();
+  return keepsArgument(Callee, Parameter->getFunctionScopeIndex());
 }
 
 const Stmt *CUseClassifier::fixedParameter(QualType Parameter,
@@ -1355,6 +1269,53 @@ const Stmt *CUseClassifier::fixedMethod(const CallExpr *Call,
   return countedChange(Call, Use, /*Escape=*/false);
 }
 
+/// Whether what \p Function gives, by its declaration, is a coroutine's
+/// return type: a class with a `promise_type`, or a template that
+/// `std::coroutine_traits` is specialized for, like Malterlib's futures.
+static bool returnsCoroutineType(const FunctionDecl *Function,
+                                 ASTContext &Context) {
+  const auto *Gives = Function->getReturnType()->getAsCXXRecordDecl();
+  if (!Gives || !Gives->hasDefinition())
+    return false;
+  if (!Gives->getDefinition()
+           ->lookup(&Context.Idents.get("promise_type"))
+           .empty())
+    return true;
+  const auto *Specialization = dyn_cast<ClassTemplateSpecializationDecl>(Gives);
+  if (!Specialization)
+    return false;
+  const ClassTemplateDecl *Template = Specialization->getSpecializedTemplate();
+  for (const Decl *Each : Context.getTranslationUnitDecl()->decls()) {
+    const auto *Namespace = dyn_cast<NamespaceDecl>(Each);
+    if (!Namespace || !Namespace->getIdentifier() ||
+        Namespace->getName() != "std")
+      continue;
+    for (const NamedDecl *Found :
+         Namespace->lookup(&Context.Idents.get("coroutine_traits"))) {
+      const auto *Traits = dyn_cast<ClassTemplateDecl>(Found);
+      if (!Traits)
+        continue;
+      llvm::SmallVector<ClassTemplatePartialSpecializationDecl *, 4> Partials;
+      const_cast<ClassTemplateDecl *>(Traits)->getPartialSpecializations(
+          Partials);
+      for (const ClassTemplatePartialSpecializationDecl *Partial : Partials) {
+        const TemplateArgumentList &Arguments = Partial->getTemplateArgs();
+        if (Arguments.size() < 1 ||
+            Arguments[0].getKind() != TemplateArgument::Type)
+          continue;
+        if (const auto *Named = Arguments[0]
+                                    .getAsType()
+                                    ->getAs<TemplateSpecializationType>())
+          if (const TemplateDecl *Of =
+                  Named->getTemplateName().getAsTemplateDecl();
+              Of && Of->getCanonicalDecl() == Template->getCanonicalDecl())
+            return true;
+      }
+    }
+  }
+  return false;
+}
+
 bool thisReleasedBefore(const Stmt *Change, const Decl *Owner,
                         ASTContext &Context) {
   const auto *Constructor = dyn_cast_or_null<CXXConstructorDecl>(Owner);
@@ -1379,9 +1340,9 @@ bool thisReleasedBefore(const Stmt *Change, const Decl *Owner,
                           Call->getImplicitObjectArgument()->IgnoreParenImpCasts()) &&
             Method->getParent()->getCanonicalDecl() ==
                 Class->getCanonicalDecl()) {
-          const FunctionDecl *Definition = Method->getDefinition();
-          if (!Definition || !Definition->getBody() ||
-              isa<CoroutineBodyStmt>(Definition->getBody())) {
+          // A coroutine by its declaration: what it gives can be a
+          // coroutine's (returnsCoroutineType), like a `TCFuture`.
+          if (returnsCoroutineType(Method, Context)) {
             Found = true;
             return;
           }
@@ -1743,7 +1704,7 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
       if (Left && !Through && Use.StaticDecl &&
           Binary->getOpcode() == BO_Assign && E->getType()->isPointerType()) {
         // The assignment designates it again, `(pValue = &g_Value) = pOther`.
-        if (staticStorageOf(Binary->getRHS(), Context) != EStatic::None)
+        if (staticValueDeclared(Binary->getRHS(), Context) != EStatic::None)
           return Next(Binary, false);
         Use.Unproven = Binary->getRHS();
         return countedChange(Binary->getRHS(), Use, /*Escape=*/false);
@@ -1881,8 +1842,7 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
     // `f_Next()`, moves it, which still leads into it.
     if (Through && !Member->isArrow()) {
       if (Method->isStatic() || Method->isConst() ||
-          hasConstTwin(Method, Context, Call->getImplicitObjectArgument()) ||
-          changesOnlyItself(Method))
+          hasConstTwin(Method, Context, Call->getImplicitObjectArgument()))
         return resultChange(Call, Use, Depth);
       return Change(Call);
     }
@@ -1909,9 +1869,6 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
       return Next(Construct, true);
     if (iArgument >= Constructor->getNumParams())
       return E->isGLValue() || Through ? Change(Construct) : nullptr;
-    if (const ParmVarDecl *Forwarded =
-            forwardedParameter(Constructor, iArgument))
-      return fixedAlias(Forwarded, E, Through, Use, Depth);
     return fixedParameter(Constructor->getParamDecl(iArgument)->getType(),
                           Construct, Through, Use,
                           canKeep(Constructor,

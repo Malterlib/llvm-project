@@ -33,7 +33,8 @@ struct CA : CActor
 	int f_Next()
 	{
 		auto it = mp_List.f_GetIterator();
-		it.f_Next(); // C
+		it.f_Next(); // W (RULES section 0: a non-const member function of a handle without a const twin is a change, whatever its body)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_List' is declared to change only while its object is mad{{.*}}
 		it.f_Prev(); // C
 		return *it;
 	}

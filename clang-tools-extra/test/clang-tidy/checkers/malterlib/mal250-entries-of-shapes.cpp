@@ -618,3 +618,37 @@ DMibActorEntriesOf(mp_Pool) CPoolEntry *g_pEntry320 = nullptr; // W
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:41: warning: 'g_pEntry320' is declared to hold entries (DMibActorEntriesO{{.*}}
 DMibActorEntriesOf(mp_Pool) CPoolEntry *fg_Entry320(); // W
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:41: warning: 'fg_Entry320' is declared to give an entry (DMibActorEntries{{.*}}
+
+// RULES section 0: a member function declared to give an entry of a member
+// of its object (DMibActorEntriesOf on its result) is credited at its calls
+// and verified at each of its returns (// W must warn, // C clean).
+struct CEntryResult : CPhaseActor
+{
+	DMibActorEntriesOf(mp_Pool) CPoolEntry *fp_Pick(int _iIndex)
+	{
+		if (_iIndex == 0)
+			return nullptr; // C
+		if (_iIndex == 1)
+			return &mp_Pool.f_InsertLast(); // C
+		return g_pForeign320; // W
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:10: warning: 'fp_Pick' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
+	}
+
+	TCFuture<int> f_Use()
+	{
+		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
+		CPoolEntry *pEntry = fp_Pick(1);
+		co_await fg_Connect();
+		co_return pEntry->m_Client; // C
+	}
+
+	void f_Put()
+	{
+		m_pCurrent = fp_Pick(1); // C
+		m_pCurrent = g_pForeign320; // W
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
+	}
+
+	DMibActorEntries(Destroy) NShapes::TCLinkedList<CPoolEntry> mp_Pool;
+	DMibActorEntriesOf(mp_Pool) CPoolEntry *m_pCurrent = nullptr;
+};

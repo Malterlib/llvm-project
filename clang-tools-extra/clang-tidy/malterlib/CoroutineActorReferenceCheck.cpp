@@ -805,6 +805,17 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
       break;
   }
   const Expr *E = skipWrappers(Init)->IgnoreParenImpCasts();
+  // What a member function declared to give an entry of a member of its
+  // object (DMibActorEntriesOf) gives, by its declaration.
+  if (const auto *Call = dyn_cast<CXXMemberCallExpr>(E))
+    if (const CXXMethodDecl *Method = Call->getMethodDecl())
+      if (const FieldDecl *Of = entriesOf(Method);
+          Of && keptThroughEntriesOf(Of) &&
+          pointsToEntryOf(Method->getReturnType(), Of)) {
+        Key = nullptr;
+        Owner = Call->getImplicitObjectArgument()->IgnoreParenImpCasts();
+        return Of;
+      }
   // A reference member declared to refer to an entry of a member of the
   // same object (DMibActorEntriesOf), also its address, `&m_rCurrent`.
   {
