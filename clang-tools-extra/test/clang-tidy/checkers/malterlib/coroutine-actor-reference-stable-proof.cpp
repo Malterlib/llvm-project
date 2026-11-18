@@ -994,6 +994,32 @@ struct CRound319Actor : CActor
 		co_return *pValue;
 	}
 
+	// Must warn: a coroutine lambda that doesn't capture `this` isn't rooted
+	// in the actor, so what a capture is made with isn't credited.
+	auto f_MakeDetached()
+	{
+		return [p = &mp_Values[0]]() -> TCFuture<int>
+			{
+				co_await fg_Suspend();
+				co_return *p;
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'p' refers into the data of the actor and is used after a su{{.*}}
+			}
+		;
+	}
+
+	// Clean: one that captures `this`, made in a member function of the actor,
+	// is rooted in it (decided).
+	auto f_MakeRooted()
+	{
+		return [this]() -> TCFuture<int>
+			{
+				int const *pValue = &mp_Values[0];
+				co_await fg_Suspend();
+				co_return *pValue;
+			}
+		;
+	}
+
 	TCVector<int> const mp_Values;
 	std::vector<int> mp_Changing;
 	TCVector<CEntry> const mp_Entries;

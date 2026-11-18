@@ -134,8 +134,10 @@ private:
                          bool Through, CUse &Use, int Depth);
   const Stmt *fixedCall(const CallExpr *Call, const Expr *E, bool Through,
                         CUse &Use, int Depth);
+  /// With \p Keeps, the callee can keep what it is given beyond the call:
+  /// given there, a view that isn't const escapes.
   const Stmt *fixedParameter(QualType Parameter, const Expr *Site,
-                             bool Through, CUse &Use);
+                             bool Through, CUse &Use, bool Keeps);
   const Stmt *fixedMethod(const CallExpr *Call, const CXXMethodDecl *Method,
                           CUse &Use, int Depth);
   const Stmt *resultChange(const Expr *Result, CUse &Use, int Depth);

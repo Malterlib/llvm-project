@@ -204,21 +204,49 @@ static bool afterFirstSuspension(const LambdaExpr *Lambda, const Stmt *S,
   const CXXMethodDecl *Operator = Lambda->getCallOperator();
   if (!Operator || !isa_and_nonnull<CoroutineBodyStmt>(Operator->getBody()))
     return false;
-  const SourceManager &SM = Context.getSourceManager();
-  SourceLocation First;
-  TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *Each) {
-    if (!Each || isa<LambdaExpr>(Each))
-      return;
-    if (isa<CoawaitExpr, CoyieldExpr, DependentCoawaitExpr>(Each) &&
-        (First.isInvalid() ||
-         SM.isBeforeInTranslationUnit(Each->getBeginLoc(), First)))
-      First = Each->getBeginLoc();
-    for (const Stmt *Child : Each->children())
-      Visit(Child);
+  // Whether a statement holds a suspension that can run, which a loop or a
+  // jump can bring back to anything in or after it.
+  auto Suspends = [&](const Stmt *Statement) {
+    bool Found = false;
+    TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *Each) {
+      if (!Each || Found || isa<LambdaExpr>(Each))
+        return;
+      if (isa<CoawaitExpr, CoyieldExpr, DependentCoawaitExpr>(Each) &&
+          runsWhereItIs(Each, Context))
+        Found = true;
+      for (const Stmt *Child : Each->children())
+        Visit(Child);
+    };
+    Visit(Statement);
+    return Found;
   };
-  Visit(Lambda->getCompoundStmtBody());
-  return First.isValid() &&
-         SM.isBeforeInTranslationUnit(First, S->getBeginLoc());
+  // Guaranteed to run before the first suspension: in a statement of the
+  // body that comes before each that can suspend, and that can't suspend
+  // itself; anything else can run after one.
+  const CompoundStmt *Body = Lambda->getCompoundStmtBody();
+  if (!Body)
+    return true;
+  for (const Stmt *Statement : Body->body()) {
+    const bool Holds = isWithin(S, Statement, Context) ||
+                       [&] {
+                         DynTypedNode Node = DynTypedNode::create(*S);
+                         for (int Depth = 0; Depth < 4096; ++Depth) {
+                           if (Node.get<Stmt>() == Statement)
+                             return true;
+                           const auto Parents =
+                               instantiatedParents(Node, Context);
+                           if (Parents.empty())
+                             return false;
+                           Node = Parents[0];
+                         }
+                         return false;
+                       }();
+    if (Holds)
+      return Suspends(Statement);
+    if (Suspends(Statement))
+      return true;
+  }
+  return true;
 }
 
 /// Where \p S runs (CChangeContext): in the innermost function around it; a
@@ -491,7 +519,8 @@ bool isEntryOf(const Expr *Value, const FieldDecl *Of,
 /// of a function template.
 static bool hasConstParameterTwin(const FunctionDecl *Function,
                                   unsigned iParameter,
-                                  const ASTContext &Context) {
+                                  const ASTContext &Context,
+                                  const Stmt *Call = nullptr) {
   const FunctionTemplateDecl *Template = Function->getPrimaryTemplate();
   const FunctionDecl *Pattern =
       Template ? Template->getTemplatedDecl() : Function;
@@ -514,6 +543,14 @@ static bool hasConstParameterTwin(const FunctionDecl *Function,
       Candidate = dyn_cast<FunctionDecl>(Found);
     if (!Candidate || Candidate == Pattern ||
         Candidate->getNumParams() != Pattern->getNumParams())
+      continue;
+    // Callable where it is called: not deleted, not constrained where the
+    // function isn't, and declared before the call.
+    if (Candidate->isDeleted() ||
+        (Candidate->getTrailingRequiresClause() &&
+         !Pattern->getTrailingRequiresClause()) ||
+        (Call && !Context.getSourceManager().isBeforeInTranslationUnit(
+                     Candidate->getLocation(), Call->getBeginLoc())))
       continue;
     bool Same = true;
     for (unsigned iOther = 0; Same && iOther < Candidate->getNumParams();
@@ -708,12 +745,16 @@ const Stmt *CUseClassifier::fixedAlias(const VarDecl *Variable,
   // wouldn't compile with; one deduced, `auto &`, is what is done with it.
   const bool Deduced = Type->getContainedDeducedType() != nullptr;
   const QualType Held = Type.getNonReferenceType();
+  // Exempt where it is made, as in a constructor of its class, what it is
+  // then given is followed through its uses still, which can give it away.
   if (!Deduced) {
     if (Reference && !Through && !isConstData(Held, Context))
-      return countedChange(Origin, Use, /*Escape=*/false);
+      if (const Stmt *Found = countedChange(Origin, Use, /*Escape=*/false))
+        return Found;
     if (Through && (Held->isPointerType() || isIteratorType(Held)) &&
         !leadsToConstData(Held, Context))
-      return countedChange(Origin, Use, /*Escape=*/false);
+      if (const Stmt *Found = countedChange(Origin, Use, /*Escape=*/false))
+        return Found;
   }
   // A copy that refers to nothing of it is its own.
   if (!Reference && !Through && !canReferBack(Held, Context))
@@ -747,6 +788,8 @@ const Stmt *CUseClassifier::fixedAlias(const VarDecl *Variable,
   return nullptr;
 }
 
+static bool canKeep(const FunctionDecl *Callee, const ParmVarDecl *Parameter);
+
 const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
                                        bool Through, CUse &Use,
                                        int Depth) {
@@ -758,8 +801,10 @@ const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
   const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call);
   const bool MemberOperator = Operator && Method && !Method->isStatic() &&
                               !Method->isExplicitObjectMemberFunction();
-  // Compared, also by an operator that isn't a member, `iA != iB`.
-  if (Operator)
+  // Compared by an operator that isn't a member and takes it by value or by
+  // reference to const, `iA != iB`, which reads it; one that takes what isn't
+  // const, or a member operator, is told as any call is.
+  if (Operator && !Method)
     switch (Operator->getOperator()) {
     case OO_EqualEqual:
     case OO_ExclaimEqual:
@@ -768,7 +813,13 @@ const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
     case OO_Greater:
     case OO_GreaterEqual:
     case OO_Spaceship:
-      return nullptr;
+      if (const ParmVarDecl *Compared = parameterOfArgument(Call, Callee, E);
+          Compared && (!Compared->getType()->isReferenceType() ||
+                       Compared->getType()
+                           .getNonReferenceType()
+                           .isConstQualified()))
+        return nullptr;
+      break;
     default:
       break;
     }
@@ -800,6 +851,7 @@ const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
     case OO_GreaterEqual:
     case OO_Spaceship:
     case OO_Exclaim:
+      return Method->isConst() ? nullptr : Change(Operator);
     case OO_Equal:
       return nullptr;
     default:
@@ -859,24 +911,37 @@ const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
       Parameter->isLValueReferenceType() &&
       !isConstData(Parameter, Use.Context) &&
       hasConstParameterTwin(Callee, Bound->getFunctionScopeIndex(),
-                            Use.Context))
+                            Use.Context, Call))
     return resultChange(Call, Use, Depth);
-  return fixedParameter(Parameter, Call, Through, Use);
+  return fixedParameter(Parameter, Call, Through, Use,
+                        canKeep(Callee, Bound));
+}
+
+/// Whether \p Callee can keep what its parameter \p Parameter is given past
+/// the call: one whose body can be seen, which can, or one declared to
+/// (DMibKeepsArgument); one whose body can't be seen keeps nothing (Rule R).
+static bool canKeep(const FunctionDecl *Callee, const ParmVarDecl *Parameter) {
+  if (!Callee || !Parameter)
+    return true;
+  if (keepsArgument(Callee, Parameter->getFunctionScopeIndex()))
+    return true;
+  const FunctionDecl *Definition = Callee->getDefinition();
+  return Definition && Definition->getBody();
 }
 
 const Stmt *CUseClassifier::fixedParameter(QualType Parameter,
                                             const Expr *Site, bool Through,
-                                            CUse &Use) {
+                                            CUse &Use, bool Keeps) {
   ASTContext &Context = Use.Context;
   // By reference to what isn't const, what it can change; to a pointer or an
   // iterator, also what it leads to.
   if (Parameter->isReferenceType()) {
     const QualType Referred = Parameter.getNonReferenceType();
     if (!isConstData(Referred, Context))
-      return countedChange(Site, Use, /*Escape=*/false);
+      return countedChange(Site, Use, /*Escape=*/Keeps);
     if (Through && (Referred->isPointerType() || isIteratorType(Referred)) &&
         !leadsToConstData(Referred, Context))
-      return countedChange(Site, Use, /*Escape=*/false);
+      return countedChange(Site, Use, /*Escape=*/Keeps);
     return nullptr;
   }
   if (!Through)
@@ -885,9 +950,9 @@ const Stmt *CUseClassifier::fixedParameter(QualType Parameter,
   if (Parameter->isPointerType() || isIteratorType(Parameter))
     return leadsToConstData(Parameter, Context)
                ? nullptr
-               : countedChange(Site, Use, /*Escape=*/false);
+               : countedChange(Site, Use, /*Escape=*/Keeps);
   return canReferBack(Parameter, Context)
-             ? countedChange(Site, Use, /*Escape=*/false)
+             ? countedChange(Site, Use, /*Escape=*/Keeps)
              : nullptr;
 }
 
@@ -1131,8 +1196,24 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
     case BO_Comma:
       return Left ? nullptr : Next(Binary, Through);
     case BO_PtrMemD:
-    case BO_PtrMemI:
-      return Left ? Next(Binary, false) : nullptr;
+    case BO_PtrMemI: {
+      if (!Left)
+        return nullptr;
+      // A member function called through a pointer to it: what isn't const
+      // can change it.
+      if (Binary->getType()->isSpecificPlaceholderType(
+              BuiltinType::BoundMember)) {
+        const auto *Pointer =
+            Binary->getRHS()->getType()->getAs<MemberPointerType>();
+        const auto *Function =
+            Pointer ? Pointer->getPointeeType()->getAs<FunctionProtoType>()
+                    : nullptr;
+        return Function && Function->getMethodQuals().hasConst()
+                   ? nullptr
+                   : Change(Binary);
+      }
+      return Next(Binary, false);
+    }
     case BO_Add:
     case BO_Sub:
       return Through && Binary->getType()->isPointerType()
@@ -1220,7 +1301,9 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
     if (iArgument >= Constructor->getNumParams())
       return E->isGLValue() || Through ? Change(Construct) : nullptr;
     return fixedParameter(Constructor->getParamDecl(iArgument)->getType(),
-                          Construct, Through, Use);
+                          Construct, Through, Use,
+                          canKeep(Constructor,
+                                  Constructor->getParamDecl(iArgument)));
   }
   // A braced initializer of one value, `int &rValue{m_Value}`, is that value;
   // one of an aggregate keeps it in a member.

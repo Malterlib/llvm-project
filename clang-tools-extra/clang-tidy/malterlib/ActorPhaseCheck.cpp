@@ -1603,6 +1603,15 @@ static bool isFunctionsOwn(const Expr *Object) {
   if (Object->isPRValue() || isa<MaterializeTemporaryExpr>(Object))
     return true;
   const auto *Ref = dyn_cast<DeclRefExpr>(Object);
+  // A structured binding of a copy, `auto [Value, Count] = mp_Pair`, is of
+  // the function's own object.
+  if (const auto *Binding =
+          Ref ? dyn_cast<BindingDecl>(Ref->getDecl()) : nullptr) {
+    const auto *Decomposed =
+        dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
+    return Decomposed && Decomposed->hasLocalStorage() &&
+           !Decomposed->getType()->isReferenceType();
+  }
   const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
   return Local && Local->hasLocalStorage() &&
          !Local->getType()->isReferenceType();

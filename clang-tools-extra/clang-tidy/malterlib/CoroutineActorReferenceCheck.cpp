@@ -10497,10 +10497,16 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
     if (refersToActorClass(Parameter->getType()))
       Collector.ActorObjects.insert(Parameter);
   }
+  // Of a lambda, only one that captures `this`, by copy or by reference,
+  // explicitly or by default, made in a non-static member function of the
+  // actor: the root of what never changes (ownThis).
   if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
       Method && !Method->isStatic() &&
       (isActorClass(Method->getParent()) ||
-       (Lambda && isActorClass(enclosingThisClass(Lambda)))))
+       (Lambda && isActorClass(enclosingThisClass(Lambda)) &&
+        llvm::any_of(Lambda->captures(), [](const LambdaCapture &Capture) {
+          return Capture.capturesThis();
+        }))))
     Collector.ThisIsActor = true;
   // A function that isn't a member of the actor, also a lambda's call
   // operator or a member of another class, gets the object of an actor

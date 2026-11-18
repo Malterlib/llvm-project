@@ -785,3 +785,140 @@ struct CRound318 : CActor
 	NRound318::COuterQuiet mp_Outer;
 	CDefaultState mp_State;
 };
+
+// Round 319: a member function called through a pointer to it; a move by
+// co_return; comparisons; a free twin that can't be called; a coroutine lambda
+// in a constructor after it can suspend; a view a constructor gives what can
+// keep it, also through an explicitly typed alias; a by-value binding.
+namespace NRound319
+{
+	struct CEditable
+	{
+		void f_Edit();
+		int f_Read() const;
+		bool operator == (int _Value);
+	};
+	bool operator < (CEditable &_Left, int _Right);
+	bool operator > (CEditable const &_Left, int _Right);
+
+	struct CPair
+	{
+		CDefaultState m_State;
+		int m_Count = 0;
+	};
+
+	struct CMovable
+	{
+		CMovable();
+		CMovable(CMovable const &_Other);
+		CMovable(CMovable &&_Other);
+		~CMovable();
+	};
+}
+
+void fg_EditValue(int &_Value);
+void fg_EditValue(int const &_Value) = delete;
+int *g_pSaved = nullptr;
+void fg_Save(int *_pValue)
+{
+	g_pSaved = _pValue;
+}
+void fg_FillValue(int &_Value);
+
+struct CRound319Fixed : CActor
+{
+	CRound319Fixed()
+	{
+		// After it can suspend, a coroutine lambda called where it is made
+		// runs later: also in a loop that suspends.
+		auto Later = [this]() -> TCFuture<int>
+			{
+				for (int iRound = 0; iRound < 2; ++iRound)
+				{
+					++mp_Value;
+// CHECK-MESSAGES: :[[@LINE-1]]:6: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+					co_await fg_Suspend();
+				}
+				co_return 0;
+			}()
+		;
+		(void)Later;
+		// Clean: an await that can't run doesn't suspend.
+		auto Now = [this]() -> TCFuture<int>
+			{
+				if (false)
+					co_await fg_Suspend();
+				mp_Value = 2;
+				co_return 0;
+			}()
+		;
+		(void)Now;
+		// Given to what can keep it, also through an explicitly typed alias;
+		// clean given to what can't be seen, which keeps nothing.
+		fg_Save(&mp_Value);
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+		int *pValue = &mp_Value;
+		g_pSaved = pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+		fg_FillValue(mp_Value);
+	}
+
+	void f_MemberPointerCall()
+	{
+		auto pEdit = &NRound319::CEditable::f_Edit;
+		auto pRead = &NRound319::CEditable::f_Read;
+		(mp_Editable.*pEdit)();
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Editable' is declared to change only while its object is{{.*}}
+		(void)(mp_Editable.*pRead)();
+	}
+
+	// A move by co_return or return; clean of what is trivially copyable,
+	// which a move copies.
+	TCFuture<NRound319::CMovable> f_Moved()
+	{
+		co_return fg_Move(mp_Movable);
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Movable' is declared to change only while its object is {{.*}}
+	}
+
+	NRound319::CMovable f_Taken()
+	{
+		return fg_Move(mp_Movable);
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_Movable' is declared to change only while its object is {{.*}}
+	}
+
+	TCFuture<NRound319::CEditable> f_MovedTrivial()
+	{
+		co_return fg_Move(mp_Editable);
+	}
+
+	// A member comparison that isn't const, a free one given what isn't
+	// const; clean given it by reference to const.
+	bool f_Compare()
+	{
+		bool bEqual = mp_Editable == 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Editable' is declared to change only while its object is{{.*}}
+		bool bLess = mp_Editable < 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Editable' is declared to change only while its object is{{.*}}
+		bool bGreater = mp_Editable > 1;
+		return bEqual || bLess || bGreater;
+	}
+
+	void f_DeletedTwin()
+	{
+		fg_EditValue(mp_Value);
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+	}
+
+	// Clean: a structured binding of a copy is the function's own.
+	void f_BindingCopy()
+	{
+		auto [State, Count] = mp_Pair;
+		State = CDefaultState();
+		(void)Count;
+	}
+
+	DMibSetInConstructor int mp_Value = 0;
+	DMibSetInConstructor NRound319::CEditable mp_Editable;
+	DMibSetInConstructor NRound319::CMovable mp_Movable;
+	NRound319::CPair mp_Pair;
+};

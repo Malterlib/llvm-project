@@ -137,3 +137,24 @@ struct CApp : CActor {
   }
 };
 }
+
+// Round 319: a member function with an explicit object parameter that has a
+// const twin, called for what it gives back to read, also as an operator, is
+// a read; one without a twin, or whose result is written, is a change.
+namespace NRound319 {
+struct CBox {
+  int &f_Get(this CBox &_Self, int _iIndex);
+  int const &f_Get(this CBox const &_Self, int _iIndex);
+  int &operator[](this CBox &_Self, int _iIndex);
+  int const &operator[](this CBox const &_Self, int _iIndex);
+  int &f_Only(this CBox &_Self);
+};
+struct CApp : CActor {
+  DMibSetInConstructor CBox mp_Box;
+  int f_Read() { return mp_Box.f_Get(0) + mp_Box[1]; }
+  void f_Write() { mp_Box.f_Get(0) = 1; }
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_Box' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'f_Write', or given where it can be; change it only in a constructor or the destructor of 'CApp', of the object it makes or ends, and use it elsewhere as if it were const [malterlib-actor-phase]
+  int f_NoTwin() { return mp_Box.f_Only(); }
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Box' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'f_NoTwin', or given where it can be; change it only in a constructor or the destructor of 'CApp', of the object it makes or ends, and use it elsewhere as if it were const [malterlib-actor-phase]
+};
+}

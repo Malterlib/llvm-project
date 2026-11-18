@@ -234,9 +234,13 @@ through a copy of it kept before, nor
   verifies, and this check doesn't). Reported: writing it, a member function
   or an operator of it that isn't const without a const twin that is
   callable there (not deleted, not less accessible or constrained further,
-  for an rvalue only on one, also by a const explicit object parameter; a
-  free function's twin that takes it by reference to const counts, like
-  ``begin(TCVector<t_CValue> const &)``), a reference, a pointer or an
+  for an rvalue only on one, also by a const explicit object parameter, in
+  a named call too; a free function's twin that takes it by reference to
+  const counts, like ``begin(TCVector<t_CValue> const &)``, when it is
+  declared before the call, not deleted and not constrained further), also
+  called through a pointer to a member function, ``(m_Value.*pClear)()``, a
+  move from it, also by ``return``, ``co_return`` or ``throw`` of it as an
+  xvalue, ``co_return fg_Move(m_State)``, a reference, a pointer or an
   iterator to it declared as what isn't const, ``int &rValue = m_Value``, and
   giving a view of it that isn't const to what isn't followed: a parameter
   that isn't by value or to const, a member, a global, a ``return``,
@@ -246,7 +250,9 @@ through a copy of it kept before, nor
   value reaches, also in lambdas, ``*pValue++ = 1``, ``*(pValue = &m_Value) =
   1``, a conditional, a comma, a braced initializer, the result of a const
   twin, a proxy, an iterator moved on, ``*++iValue = 1``, or removing through
-  it, ``iValue.f_Remove()``; compared, tested or read, it changes nothing. A
+  it, ``iValue.f_Remove()``; tested or read, it changes nothing, and
+  compared only by a const member operator or a free one that takes it by
+  value or by reference to const. A
   change that never runs, in a branch that is discarded, or an arm a constant
   condition never chooses, isn't one.
 
@@ -256,11 +262,16 @@ through a copy of it kept before, nor
   the class, also not through a pointer to the member applied to one), with
   its member initializers and the default member initializers of its class,
   a lambda called where it is made, ``[&] { m_Values.f_Insert(1); }()`` or
-  ``.operator()()``, but for a coroutine lambda only until it first suspends,
-  and capture initializers, which run where the lambda is made; a lambda
-  stored to run later doesn't, nor does a view of it that isn't const given
-  there to what outlives the call, ``g_pValue = &m_Value``, which is
-  reported. Taking a pointer to it as a member that isn't to const is
+  ``.operator()()``, but for a coroutine lambda only what is sure to run
+  before it first suspends (in a statement of its body before any that can
+  suspend, not in one that can, which a loop can come back to), and capture
+  initializers, which run where the lambda is made; a lambda stored to run
+  later doesn't, nor does a view of it that isn't const given there to what
+  outlives the call, ``g_pValue = &m_Value``, or to a call or a constructor
+  that can keep it (one whose body can be seen, or declared to keep it with
+  ``DMibKeepsArgument``), ``fg_Save(&m_Value)``, which is reported; a local
+  declared with its type that refers or points to it is followed through
+  its uses, ``int *pValue = &m_Value; g_pValue = pValue;``. Taking a pointer to it as a member that isn't to const is
   reported, but applied right away to the object a constructor makes there.
 
   A defaulted or implicit assignment of an object that holds one by value,
@@ -272,7 +283,8 @@ through a copy of it kept before, nor
   by the user is checked where its body is, and a member a move copies, a
   trivially copyable one, isn't changed. Also a pointer to such an
   assignment. Not of the function's own object, a temporary, a local or a
-  parameter held by value, or a member or an element of one, ``CState State;
+  parameter held by value, or a member or an element of one, also a
+  structured binding of a copy, ``CState State;
   ...; mp_State(fg_Move(State))``, nor of an object of a type that generic
   code is given, as a template parameter or made of one, like a container
   moving its elements; swapping and exchanging run the assignment of the
