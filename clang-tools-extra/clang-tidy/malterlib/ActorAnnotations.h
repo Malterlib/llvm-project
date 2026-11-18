@@ -65,6 +65,10 @@ inline constexpr llvm::StringLiteral AnnotationSetInConstructor =
     "malterlib-set-in-constructor";
 inline constexpr llvm::StringLiteral AnnotationStaticStorage =
     "malterlib-static-storage";
+inline constexpr llvm::StringLiteral AnnotationReturnsThreadLocal =
+    "malterlib-returns-thread-local";
+inline constexpr llvm::StringLiteral AnnotationReturnsGivenThreadLocal =
+    "malterlib-returns-given-thread-local";
 inline constexpr llvm::StringLiteral AnnotationKeepsThis =
     "malterlib-keeps-this";
 inline constexpr llvm::StringLiteral AnnotationDistinct =
@@ -116,6 +120,20 @@ bool keepsGivenFunction(const FunctionDecl *Function);
 /// Whether \p Record, or what it was instantiated from, is declared
 /// `DMibKeepsGivenFunction`, which covers its constructors and operators.
 bool keepsGivenFunction(const CXXRecordDecl *Record);
+
+/// Whether \p Function is `DMibReturnsThreadLocal`, on its first declaration
+/// or what it was instantiated from: what it returns, by reference, pointer
+/// or view, is data of the thread that calls it, whatever it is given.
+bool returnsThreadLocal(const FunctionDecl *Function);
+
+/// Whether \p Function is `DMibReturnsGivenThreadLocal`, on its first
+/// declaration or what it was instantiated from: what it returns is
+/// thread-local data of the thread its arguments name, not the caller's.
+bool returnsGivenThreadLocal(const FunctionDecl *Function);
+
+/// Whether \p Function states \p Kind on a declaration other than its
+/// first, where the calls that see only the first don't see it.
+bool statedOnlyLater(const FunctionDecl *Function, StringRef Kind);
 
 /// Whether \p Parameter, an owner parameter of a member function, is
 /// `DMibKeepsThis` on any declaration of its function or of what it was

@@ -1396,11 +1396,13 @@ public:
   bool kept(const CWhere &Where);
 
   // Whether what the function returns may be the data: one of
-  // ThreadLocalFunctions, or a member function of a thread-local type, what
-  // its callers tell is in it.
+  // ThreadLocalFunctions, one declared to return it (DMibReturnsThreadLocal,
+  // DMibReturnsGivenThreadLocal), whose returns are verified, or a member
+  // function of a thread-local type, what its callers tell is in it.
   bool returnsData() const {
     const auto *Method = dyn_cast_or_null<CXXMethodDecl>(In);
-    return (In && namedFunction(In, Data.functions())) ||
+    return (In && (namedFunction(In, Data.functions()) ||
+                   returnsThreadLocal(In) || returnsGivenThreadLocal(In))) ||
            (Method && Method->isInstance() &&
             Data.isType(Context.getCanonicalTagType(Method->getParent())));
   }
@@ -1861,6 +1863,11 @@ void ThreadLocalStorageCheck::registerMatchers(MatchFinder *Finder) {
   Finder->addMatcher(traverse(TK_AsIs, cxxNewExpr().bind("new")), this);
   // A generic lambda, by its instantiations.
   Finder->addMatcher(lambdaExpr().bind("lambda"), this);
+  // What is declared to return thread-local data: stated where calls see
+  // it, and alike in an override.
+  Finder->addMatcher(functionDecl(hasAttr(attr::Annotate)).bind("annotated"),
+                     this);
+  Finder->addMatcher(cxxMethodDecl(isOverride()).bind("override"), this);
 }
 
 /// Whether \p Value, given to what is of \p Type, in an instantiation of a
@@ -2691,6 +2698,8 @@ void ThreadLocalStorageCheck::checkRoot(const Stmt *Root,
                                  Constructor->isCopyOrMoveConstructor()
                            : Effects.Statement != EStatement::Call ||
                                  namedFunction(Callee, Lists.Functions) ||
+                                 returnsThreadLocal(Callee) ||
+                                 returnsGivenThreadLocal(Callee) ||
                                  Into.Index < firstGiven(Callee))
             break;
           // What a constructor keeps in itself doesn't outlive the
@@ -2878,6 +2887,34 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
     }
     return;
   }
+  if (const auto *Annotated =
+          Result.Nodes.getNodeAs<FunctionDecl>("annotated")) {
+    for (const auto &[Kind, Name] :
+         {std::pair{AnnotationReturnsThreadLocal, "DMibReturnsThreadLocal"},
+          std::pair{AnnotationReturnsGivenThreadLocal,
+                    "DMibReturnsGivenThreadLocal"}})
+      if (statedOnlyLater(Annotated, Kind))
+        diag(Annotated->getLocation(),
+             "%0 is declared %1 here, but not where it is first declared, so "
+             "the calls that see only that declaration don't know it; "
+             "declare it so there")
+            << Annotated << Name;
+    return;
+  }
+  if (const auto *Override = Result.Nodes.getNodeAs<CXXMethodDecl>("override")) {
+    if (Override->getTemplateInstantiationPattern())
+      return;
+    for (const CXXMethodDecl *Overridden : Override->overridden_methods())
+      if (returnsThreadLocal(Overridden) != returnsThreadLocal(Override) ||
+          returnsGivenThreadLocal(Overridden) !=
+              returnsGivenThreadLocal(Override))
+        diag(Override->getLocation(),
+             "%0 isn't declared to return thread-local data "
+             "(DMibReturnsThreadLocal, DMibReturnsGivenThreadLocal) as %1, "
+             "which it overrides, is; declare them the same")
+            << Override << Overridden;
+    return;
+  }
   const auto *Function = Result.Nodes.getNodeAs<FunctionDecl>("function");
   if (!Function || isLambdaCallOperator(Function))
     return;
@@ -2890,6 +2927,134 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
     if (Body != Function)
       Scope.emplace(*this, Body);
     checkRoot(Body->getBody(), Body, Body, Data);
+    checkDeclaredReturns(Body, Data);
+  }
+}
+
+/// Whether \p E, what a function declared `DMibReturnsThreadLocal` (or with
+/// \p Given `DMibReturnsGivenThreadLocal`) returns, is proven to be what it
+/// states, by VERIFY-GRAMMAR.md section D and nothing else: null; a
+/// `thread_local` variable or a part of it by containment (of the calling
+/// thread only); what a call of a function annotated the same way gives, or
+/// of a listed one, of the calling thread called with nothing but its object,
+/// of a thread named called with the thread (isExplicitThread); a local
+/// reference, or a tracked local, each of whose reaching values is proven;
+/// both sides of a conditional, the right one of a comma, and conversions
+/// that keep the object. Otherwise not.
+static bool provenThreadLocal(const Expr *E, bool Given,
+                              const CThreadLocalData &Data,
+                              ASTContext &Context, int Depth = 0) {
+  if (!E || Depth > 32 || E->getType().isNull())
+    return false;
+  E = E->IgnoreParens();
+  auto Next = [&](const Expr *Sub) {
+    return provenThreadLocal(Sub, Given, Data, Context, Depth + 1);
+  };
+  if (E->isNullPointerConstant(Context, Expr::NPC_ValueDependentIsNotNull))
+    return true;
+  if (const auto *Full = dyn_cast<FullExpr>(E))
+    return Next(Full->getSubExpr());
+  if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
+    return Temporary->getType()->isPointerType() &&
+           Next(Temporary->getSubExpr());
+  if (const auto *Cast = dyn_cast<CastExpr>(E)) {
+    switch (Cast->getCastKind()) {
+    case CK_NoOp:
+    case CK_DerivedToBase:
+    case CK_UncheckedDerivedToBase:
+    case CK_ArrayToPointerDecay:
+    case CK_UserDefinedConversion:
+      return Next(Cast->getSubExpr());
+    // A pointer loaded: of a local, what its values are; of anything else,
+    // what is stored there, which isn't a part of it.
+    case CK_LValueToRValue: {
+      // Past the xvalue a return of a local makes of it.
+      const auto *Ref = dyn_cast<DeclRefExpr>(
+          Cast->getSubExpr()->IgnoreParenNoopCasts(Context));
+      const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
+      if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
+          !Local->getType()->isPointerType())
+        return false;
+      const std::optional<llvm::SmallVector<const Expr *, 4>> Values =
+          localValuesAt(Local, Ref);
+      return Values && !Values->empty() &&
+             llvm::all_of(*Values, [&](const Expr *Value) { return Next(Value); });
+    }
+    default:
+      return false;
+    }
+  }
+  if (const auto *Conditional = dyn_cast<ConditionalOperator>(E))
+    return Next(Conditional->getTrueExpr()) &&
+           Next(Conditional->getFalseExpr());
+  if (const auto *Comma = dyn_cast<BinaryOperator>(E);
+      Comma && Comma->isCommaOp())
+    return Next(Comma->getRHS());
+  // A part by containment, its address, and what a proven pointer points to.
+  if (const auto *Unary = dyn_cast<UnaryOperator>(E);
+      Unary && (Unary->getOpcode() == UO_AddrOf ||
+                Unary->getOpcode() == UO_Deref))
+    return Next(Unary->getSubExpr());
+  if (const auto *Member = dyn_cast<MemberExpr>(E)) {
+    const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
+    return Field && !Field->getType()->isReferenceType() &&
+           Next(Member->getBase());
+  }
+  if (const auto *Element = dyn_cast<ArraySubscriptExpr>(E))
+    return Element->getBase()->IgnoreParenImpCasts()->getType()->isArrayType() &&
+           Next(Element->getBase());
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
+    const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
+    if (!Variable)
+      return false;
+    if (Variable->getTLSKind() != VarDecl::TLS_None)
+      return !Given && !Variable->getType()->isReferenceType();
+    // A local reference is what it is bound to.
+    if (Variable->hasLocalStorage() && !isa<ParmVarDecl>(Variable) &&
+        Variable->getType()->isReferenceType() && Variable->getInit())
+      return Next(Variable->getInit());
+    return false;
+  }
+  if (isa<CallExpr>(E)) {
+    const FunctionDecl *Callee = cast<CallExpr>(E)->getDirectCallee();
+    if (Given)
+      return Data.isExplicitThread(E);
+    return (Callee && returnsThreadLocal(Callee)) ||
+           isThreadLocalData(Context, E, Data.functions());
+  }
+  return false;
+}
+
+void ThreadLocalStorageCheck::checkDeclaredReturns(
+    const FunctionDecl *Function, const CThreadLocalData &Data) {
+  // Each return of a function declared to return thread-local data, by what
+  // the body and the declarations show (RULES section 0); of a template, as
+  // instantiated, where what it is given is told.
+  const bool Calling = returnsThreadLocal(Function);
+  const bool Given = returnsGivenThreadLocal(Function);
+  if ((!Calling && !Given) || Function->isDependentContext())
+    return;
+  ASTContext &Context = Function->getASTContext();
+  for (const Expr *Value : writtenReturns(Function, Context)) {
+    if (!Value || provenThreadLocal(Value, /*Given=*/!Calling, Data, Context))
+      continue;
+    const SourceLocation Loc =
+        reportLocation(Value->getBeginLoc(), Context.getSourceManager());
+    if (Loc.isInvalid())
+      continue;
+    if (Calling)
+      diag(Loc, "%0 is declared to return thread-local data of the thread "
+                "that calls it (DMibReturnsThreadLocal), but what it returns "
+                "here may not be; return only a 'thread_local' variable, what "
+                "a function declared so gives, or a part of those")
+          << Function;
+    else
+      diag(Loc, "%0 is declared to return thread-local data of the thread "
+                "its arguments name (DMibReturnsGivenThreadLocal), but what "
+                "it returns here may not be, or is the calling thread's; "
+                "return only what a function declared so, or listed and "
+                "given the thread, gives, or a part of it")
+          << Function;
   }
 }
 

@@ -223,6 +223,52 @@ bool keepsGivenFunction(const FunctionDecl *Function) {
   return false;
 }
 
+/// Whether the first declaration of \p Function, or of what it was
+/// instantiated from, states \p Kind itself: what a later declaration
+/// states, the calls that see only the first don't see.
+static bool firstDeclarationFact(const FunctionDecl *Function, StringRef Kind) {
+  if (!Function)
+    return false;
+  auto States = [&](const FunctionDecl *First) {
+    return llvm::any_of(First->specific_attrs<AnnotateAttr>(),
+                        [&](const AnnotateAttr *Attribute) {
+                          return Attribute->getAnnotation() == Kind;
+                        });
+  };
+  for (int Depth = 0; Function && Depth < 8; ++Depth) {
+    const FunctionDecl *First = Function->getFirstDecl();
+    if (States(First))
+      return true;
+    // Of an instantiation, what it was instantiated from; of a member of a
+    // class template's instantiation, the member of the template.
+    Function = First->getTemplateInstantiationPattern();
+    if (!Function)
+      if (const FunctionDecl *From =
+              First->getInstantiatedFromMemberFunction())
+        Function = From;
+  }
+  return false;
+}
+
+bool returnsThreadLocal(const FunctionDecl *Function) {
+  return firstDeclarationFact(Function, AnnotationReturnsThreadLocal);
+}
+
+bool returnsGivenThreadLocal(const FunctionDecl *Function) {
+  return firstDeclarationFact(Function, AnnotationReturnsGivenThreadLocal);
+}
+
+bool statedOnlyLater(const FunctionDecl *Function, StringRef Kind) {
+  if (!Function || Function->isFirstDecl() ||
+      Function->getTemplateInstantiationPattern())
+    return false;
+  return llvm::any_of(Function->specific_attrs<AnnotateAttr>(),
+                      [&](const AnnotateAttr *Attribute) {
+                        return Attribute->getAnnotation() == Kind;
+                      }) &&
+         !firstDeclarationFact(Function->getFirstDecl(), Kind);
+}
+
 bool keepsArgument(const FunctionDecl *Function, unsigned iParameter) {
   return parameterFact(Function, iParameter, AnnotationKeepsArgument);
 }

@@ -65,6 +65,10 @@ private:
                  const CheckedInit *Initializer = nullptr);
   /// Checks the initializer \p Init of a global, a static member or a
   /// default member initializer.
+  /// Reports each return of \p Function, declared `DMibReturnsThreadLocal`
+  /// or `DMibReturnsGivenThreadLocal`, that doesn't give what it states.
+  void checkDeclaredReturns(const FunctionDecl *Function,
+                            const CThreadLocalData &Data);
   void checkInitializer(const Expr *Init, QualType Type,
                         const std::string &Where, bool Exempt,
                         const CThreadLocalData &Data);

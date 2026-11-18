@@ -281,7 +281,26 @@ Options
 
    As of :doc:`malterlib-coroutine-thread-local-reference
    <coroutine-thread-local-reference>`. A function of it may return the data
-   by any type.
+   by any type, and so may a function declared ``DMibReturnsThreadLocal`` or
+   ``DMibReturnsGivenThreadLocal``: that, not a list entry, is what to write
+   on an accessor of Malterlib's whose return is reported as "returned as a
+   type that isn't a reference to a thread-local type".
+
+   An annotated function is verified function by function against
+   declarations, never by the bodies it calls: each ``return`` of
+   ``DMibReturnsThreadLocal`` must give null, a ``thread_local`` variable or
+   a part of it by containment, what a function declared so (or listed and
+   called with nothing but its object) gives, or a local reference or local
+   pointer each of whose values is one of those, through conditionals, commas
+   and conversions; one of ``DMibReturnsGivenThreadLocal`` must give what a
+   function declared so, or listed and given the thread, gives, the same way,
+   never the calling thread's. Anything else is reported at the ``return``.
+   A reference or pointer to a thread-local type alone proves nothing there,
+   nor does a function whose body gives the data without the annotation. The
+   annotation must be on the first declaration and alike on an override;
+   otherwise it is reported. The member functions of one of
+   :option:`ThreadLocalTemplates` are where the data is made and aren't
+   verified.
 
 .. option:: ThreadLocalTypes
 

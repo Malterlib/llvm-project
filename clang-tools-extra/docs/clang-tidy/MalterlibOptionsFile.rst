@@ -144,7 +144,9 @@ names:
 - ``CallbackLookupFunctions``, of ``malterlib-coroutine-actor-reference``:
   the member functions whose calls look up again, ``f_FindEqual``. Built in
   is ``operator[]``.
-- ``ThreadLocalFunctions``, ``ThreadLocalTypes``, ``ThreadLocalTemplates``,
+- ``ThreadLocalFunctions`` (Malterlib's own accessors are declared
+  ``DMibReturnsThreadLocal`` or ``DMibReturnsGivenThreadLocal`` instead, and
+  aren't listed), ``ThreadLocalTypes``, ``ThreadLocalTemplates``,
   ``ThreadLocalScopeTypes`` and ``ThreadLocalHandlerTypes``, of
   ``malterlib-coroutine-thread-local-reference`` and
   ``malterlib-thread-local-storage``: what is thread-local data, like

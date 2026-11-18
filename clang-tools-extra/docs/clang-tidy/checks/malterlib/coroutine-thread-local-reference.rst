@@ -273,7 +273,21 @@ Options
    t_CData *` or `CProvider::operator NData::CData *`. None is built in;
    Malterlib's options file has Malterlib's, like `fg_ConcurrencyThreadLocal`,
    the members of `TCThreadLocal` and `TCThreadLocalDynamic` that give the
-   data, and `CAsyncResult::fs_ResultWasNotSetException`.
+   data, and `CAsyncResult::fs_ResultWasNotSetException`. A listed function
+   gives the calling thread's data when it is called with nothing but its
+   object; called with another argument, the thread, it gives that thread's,
+   which isn't the caller's, also where its type is a thread-local type.
+
+   A declaration says the same without the list: ``DMibReturnsThreadLocal``
+   on a function states that what it returns, by reference, pointer or view,
+   is data of the thread that calls it, whatever it is given;
+   ``DMibReturnsGivenThreadLocal`` that it is the data of the thread its
+   arguments name, like ``fg_SystemThreadLocal(_ThreadID)``. Both checks
+   credit a call from the first declaration of what it resolves to (an
+   instantiation as its template), an operator and a conversion function too,
+   so an accessor whose body isn't seen and whose type isn't a thread-local
+   type is known. :doc:`malterlib-thread-local-storage
+   <thread-local-storage>` verifies each declaration.
 
 .. option:: ThreadLocalTypes
 

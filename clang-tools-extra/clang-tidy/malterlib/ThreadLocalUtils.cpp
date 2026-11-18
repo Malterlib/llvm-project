@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "ThreadLocalUtils.h"
+#include "ActorAnnotations.h"
 #include "CheckedAccess.h"
 #include "HeldData.h"
 #include "ValueFlow.h"
@@ -209,6 +210,13 @@ bool isThreadLocalData(const ASTContext &Context, const Expr *E,
            !Variable->getType()->isReferenceType();
   const FunctionDecl *Callee = calleeOf(E, Context);
   if (!Callee)
+    return false;
+  // Declared so, whatever it is given: of the caller's thread
+  // (DMibReturnsThreadLocal), or of the thread it names
+  // (DMibReturnsGivenThreadLocal).
+  if (returnsThreadLocal(Callee))
+    return true;
+  if (returnsGivenThreadLocal(Callee))
     return false;
   // Given nothing but its object (EUse::CallObject), also an explicit object
   // parameter: no argument given to another parameter.
@@ -491,7 +499,11 @@ bool CThreadLocalData::isExplicitThread(const Expr *Call) const {
   if (!Call)
     return false;
   const FunctionDecl *Callee = calleeOf(Call, Context);
-  return Callee && namedFunction(Callee, Functions) &&
+  if (!Callee || returnsThreadLocal(Callee))
+    return false;
+  if (returnsGivenThreadLocal(Callee))
+    return true;
+  return namedFunction(Callee, Functions) &&
          !isThreadLocalData(Context, Call, Functions);
 }
 

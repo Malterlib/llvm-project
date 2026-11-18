@@ -10,6 +10,8 @@
 #define DMibSetByOwnClass [[clang::annotate("malterlib-set-by-own-class")]]
 #define DMibSetInConstructor [[clang::annotate("malterlib-set-in-constructor")]]
 #define DMibStaticStorage [[clang::annotate("malterlib-static-storage")]]
+#define DMibReturnsThreadLocal [[clang::annotate("malterlib-returns-thread-local")]]
+#define DMibReturnsGivenThreadLocal [[clang::annotate("malterlib-returns-given-thread-local")]]
 #define DMibKeepsThis [[clang::annotate("malterlib-keeps-this")]]
 #define DMibDistinct [[clang::annotate("malterlib-distinct")]]
 #define DMibReturnsNew [[clang::annotate("malterlib-returns-new")]]
