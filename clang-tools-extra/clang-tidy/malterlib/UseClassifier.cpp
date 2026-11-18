@@ -132,7 +132,9 @@ const CXXRecordDecl *madeClassOf(const FieldDecl *Field) {
 
 /// Whether \p Object, the object of a member access, `->` of \p Arrow, is the
 /// one `this` points to: `this->`, also implicit, or `(*this).`.
-bool isThisObject(const Expr *Object, bool Arrow) {
+bool isThisObject(const Expr *Object, bool Arrow, int Nesting) {
+  if (Nesting > 8)
+    return false;
   for (int Depth = 0; Object && Depth < 16; ++Depth) {
     Object = Object->IgnoreParenImpCasts();
     // A member of an anonymous struct or union is of the object around it.
@@ -155,9 +157,15 @@ bool isThisObject(const Expr *Object, bool Arrow) {
         return false;
       const std::optional<llvm::SmallVector<const Expr *, 4>> Values =
           localValuesAt(Local, Ref);
+      // Each value `this`, also `&*this` or another such local.
       return Values && !Values->empty() &&
-             llvm::all_of(*Values, [](const Expr *Value) {
-               return isa<CXXThisExpr>(Value->IgnoreParenImpCasts());
+             llvm::all_of(*Values, [&](const Expr *Value) {
+               const Expr *Bare = Value->IgnoreParenImpCasts();
+               if (const auto *Address = dyn_cast<UnaryOperator>(Bare);
+                   Address && Address->getOpcode() == UO_AddrOf)
+                 return isThisObject(Address->getSubExpr(), /*Arrow=*/false,
+                                     Nesting + 1);
+               return isThisObject(Bare, /*Arrow=*/true, Nesting + 1);
              });
     }
     if (const auto *Deref = dyn_cast<UnaryOperator>(Object);
@@ -723,6 +731,14 @@ bool CUseClassifier::closureEscapes(const LambdaExpr *Lambda,
       Node = Parent;
       continue;
     }
+    // Called where it is made by name, `[&] { ... }.operator()()`.
+    if (const auto *Member = Parent.get<MemberExpr>();
+        Member && Member->getBase()->IgnoreParenImpCasts() ==
+                      Closure->IgnoreParenImpCasts() &&
+        isa_and_nonnull<CXXMethodDecl>(Member->getMemberDecl()) &&
+        cast<CXXMethodDecl>(Member->getMemberDecl())->getOverloadedOperator() ==
+            OO_Call)
+      return !calledInPlace(Lambda, Context);
     if (const auto *Call = Parent.get<CallExpr>()) {
       if (calledInPlaceLambda(Call) && calledInPlace(Lambda, Context))
         return false;
@@ -751,6 +767,15 @@ bool CUseClassifier::closureEscapes(const LambdaExpr *Lambda,
       const Expr *Called = nullptr;
       const DynTypedNode Above = parentOf(Use, Context, Called);
       const auto *Operator = Above.get<CXXOperatorCallExpr>();
+      // Also called by name, `fRead.operator()()`.
+      if (const auto *Member = Above.get<MemberExpr>();
+          Member && isa_and_nonnull<CXXMethodDecl>(Member->getMemberDecl()) &&
+          cast<CXXMethodDecl>(Member->getMemberDecl())
+                  ->getOverloadedOperator() == OO_Call) {
+        const Expr *Callee = nullptr;
+        if (parentOf(Member, Context, Callee).get<CXXMemberCallExpr>())
+          continue;
+      }
       if (!Operator || Operator->getOperator() != OO_Call ||
           Operator->getNumArgs() < 1 || Operator->getArg(0) != Called)
         return true;
@@ -1287,6 +1312,8 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
     case CK_AddressSpaceConversion:
     case CK_LValueBitCast:
     case CK_ConstructorConversion:
+    // What a conversion function gives, which its call is classified for.
+    case CK_UserDefinedConversion:
       return Next(Cast, Through);
     // A load: of it, a read; of a local pointer to it, what it points to.
     case CK_LValueToRValue:
@@ -1314,6 +1341,11 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
   case Stmt::CXXAddrspaceCastExprClass:
   case Stmt::BuiltinBitCastExprClass: {
     const auto *Cast = cast<ExplicitCastExpr>(P);
+    // To an integer, `reinterpret_cast<uintptr_t>(pValue)`, it is read, as
+    // of what is const (getting a pointer back casts const away, which isn't
+    // followed).
+    if (Cast->getCastKind() == CK_PointerToIntegral)
+      return nullptr;
     const QualType To = Cast->getTypeAsWritten();
     if (To->isVoidType())
       return nullptr;

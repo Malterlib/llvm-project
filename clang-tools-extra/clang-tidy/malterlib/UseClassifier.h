@@ -63,7 +63,7 @@ const CXXRecordDecl *madeClassOf(const FieldDecl *Field);
 /// one `this` points to: `this->`, also implicit, `(*this).`, also through a
 /// local reference bound to it, a local pointer that only holds it, or a
 /// member of an anonymous struct or union.
-bool isThisObject(const Expr *Object, bool Arrow);
+bool isThisObject(const Expr *Object, bool Arrow, int Nesting = 0);
 
 /// Whether \p Lambda is called where it is made, `[&] { ... }()`, also
 /// explicitly, `[&] { ... }.operator()()`, which runs it in what makes it.

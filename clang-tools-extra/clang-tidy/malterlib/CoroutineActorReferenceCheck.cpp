@@ -8683,7 +8683,17 @@ public:
     if (Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
         !Method->getParent()->hasAttr<FinalAttr>())
       return EStable::None;
-    if (!(Method->isConst() || hasConstTwin(Method, *Context, Object)) ||
+    // Const also by an explicit object parameter to const or by value.
+    const bool ConstObject =
+        Method->isConst() ||
+        (Method->isExplicitObjectMemberFunction() &&
+         Method->getNumParams() >= 1 &&
+         (!Method->getParamDecl(0)->getType()->isReferenceType() ||
+          Method->getParamDecl(0)
+              ->getType()
+              .getNonReferenceType()
+              .isConstQualified()));
+    if (!(ConstObject || hasConstTwin(Method, *Context, Object)) ||
         !isEntryOfOwner(Method->getReturnType(), Object->getType()))
       return EStable::None;
     const QualType Result = Method->getReturnType();
@@ -8736,12 +8746,20 @@ public:
     if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(E))
       return stabilityIn(Bind->getSubExpr(), Bindings, Depth + 1);
     // A braced initializer of one value, `int const &rEntry{mp_Items[0]}`.
+    // A braced initializer of one value, also one that binds a reference
+    // to a record, `auto const &r{mp_Fixed[0]}` (isTransparent).
     if (const auto *List = dyn_cast<InitListExpr>(E)) {
-      if (List->getNumInits() == 1 && !List->getType()->isRecordType() &&
-          !List->getType()->isArrayType())
+      if (List->getNumInits() == 1 &&
+          (List->isTransparent() || (!List->getType()->isRecordType() &&
+                                     !List->getType()->isArrayType())))
         return stabilityIn(List->getInit(0), Bindings, Depth + 1);
       return EStable::None;
     }
+    // The condition a GNU `?:` gives, `pFirst ?: pOther`.
+    if (const auto *Opaque = dyn_cast<OpaqueValueExpr>(E))
+      return Opaque->getSourceExpr()
+                 ? stabilityIn(Opaque->getSourceExpr(), Bindings, Depth + 1)
+                 : EStable::None;
     if (E->isPRValue() && E->getType()->isPointerType() &&
         E->isNullPointerConstant(Ast, Expr::NPC_ValueDependentIsNotNull))
       return EStable::Null;
@@ -8848,6 +8866,14 @@ public:
     }
     if (const auto *Element = dyn_cast<ArraySubscriptExpr>(E)) {
       const Expr *Array = Element->getBase()->IgnoreParenImpCasts();
+      // Of a pointer, `pData[1]` is `*(pData + 1)`, in the array it points
+      // into, which a step by a number keeps (the value of the pointer).
+      if (Element->getBase()->getType()->isPointerType() &&
+          !Array->getType()->isConstantArrayType()) {
+        const EStable Pointer =
+            stabilityIn(Element->getBase(), Bindings, Depth + 1);
+        return Pointer == EStable::Stable ? EStable::Stable : EStable::None;
+      }
       if (!Array->getType()->isConstantArrayType())
         return EStable::None;
       return stabilityIn(Array, Bindings, Depth + 1);
