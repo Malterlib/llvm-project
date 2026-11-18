@@ -1316,6 +1316,313 @@ static bool isConstantTrue(const Expr *Value, const ASTContext &Context);
 static bool setsFlag(const Expr *Made, const FieldDecl *Flag,
                      const ASTContext &Context, int Depth = 0);
 
+/// Whether \p Method, which isn't const, has a twin that is: a member function
+/// of the same name, const, that takes the same parameters, which the same
+/// call on what is const would call instead, also of a member function
+/// template.
+static bool hasConstTwin(const CXXMethodDecl *Method,
+                         const ASTContext &Context) {
+  const FunctionTemplateDecl *Template = Method->getPrimaryTemplate();
+  const FunctionDecl *Pattern =
+      Template ? Template->getTemplatedDecl() : Method;
+  for (const NamedDecl *Found :
+       Method->getParent()->lookup(Method->getDeclName())) {
+    const FunctionDecl *Candidate = nullptr;
+    if (const auto *OtherTemplate = dyn_cast<FunctionTemplateDecl>(Found)) {
+      if (Template)
+        Candidate = OtherTemplate->getTemplatedDecl();
+    } else if (!Template)
+      Candidate = dyn_cast<FunctionDecl>(Found);
+    const auto *Twin = dyn_cast_or_null<CXXMethodDecl>(Candidate);
+    if (!Twin || Twin == Pattern || !Twin->isConst() || Twin->isStatic() ||
+        Twin->isExplicitObjectMemberFunction() ||
+        Twin->getRefQualifier() == RQ_RValue ||
+        Twin->getNumParams() != Pattern->getNumParams())
+      continue;
+    bool Same = true;
+    for (unsigned iParameter = 0; Same && iParameter < Twin->getNumParams();
+         ++iParameter)
+      Same = Context.hasSameType(Twin->getParamDecl(iParameter)->getType(),
+                                 Pattern->getParamDecl(iParameter)->getType());
+    if (Same)
+      return true;
+  }
+  return false;
+}
+
+/// The call of a member function that \p Parent, the parent of \p Object,
+/// makes on it, with the function: `Object.f_Clear()` or an operator of it,
+/// `Object[0]`, its first argument.
+static std::pair<const CallExpr *, const CXXMethodDecl *>
+callOn(const DynTypedNode &Parent, const Expr *Object, ASTContext &Context,
+       bool Arrow) {
+  if (const auto *Member = Parent.get<MemberExpr>();
+      Member && Member->isArrow() == Arrow && Member->getBase() == Object)
+    if (const auto *Method = dyn_cast<CXXMethodDecl>(Member->getMemberDecl())) {
+      const auto Above = instantiatedParents(DynTypedNode::create(*Member),
+                                             Context);
+      const auto *Call =
+          Above.empty() ? nullptr : Above[0].get<CXXMemberCallExpr>();
+      return {Call && Call->getCallee() == Member ? Call : nullptr, Method};
+    }
+  if (const auto *Call = Parent.get<CXXOperatorCallExpr>();
+      !Arrow && Call && Call->getNumArgs() >= 1 && Call->getArg(0) == Object)
+    if (const auto *Method =
+            dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee()))
+      return {Call, Method};
+  return {nullptr, nullptr};
+}
+
+/// Whether a value of \p Type changes nothing of what it is made from where
+/// it leads: a pointer or a reference to const, or a value that can't refer
+/// back to what it is made from.
+static bool leadsOnlyToConst(QualType Type, const ASTContext &Context) {
+  if (Type->isPointerType())
+    return Type->getPointeeType().isConstQualified();
+  if (Type->isReferenceType())
+    return Type.getNonReferenceType().isConstQualified();
+  return !canReferBack(Type, Context);
+}
+
+ExprMutationAnalyzer *
+ActorPhaseCheck::mutationAnalyzerFor(const Stmt *Use, ASTContext &Context) {
+  const Stmt *Body = nullptr;
+  if (!changingFunction(Use, Context, Body) || !Body)
+    return nullptr;
+  std::unique_ptr<ExprMutationAnalyzer> &Analyzer = MutationAnalyzers[Body];
+  if (!Analyzer)
+    Analyzer = std::make_unique<ExprMutationAnalyzer>(*Body, Context);
+  return Analyzer.get();
+}
+
+const Stmt *ActorPhaseCheck::changeOfPart(const Expr *Part,
+                                          ASTContext &Context, int Depth) {
+  // Past as deep as is followed, what is done with it can't be told.
+  if (Depth > 16)
+    return Part;
+  // Up through what keeps it part of what it is in, as const as that: a member
+  // held by value, an element of an array; a `mutable` member, and what a
+  // reference member refers to, can be changed through what is const.
+  const Expr *Child = Part;
+  DynTypedNode Node = DynTypedNode::create(*Part);
+  DynTypedNode Parent;
+  for (int Step = 0; Step < 64; ++Step) {
+    const auto Parents = instantiatedParents(Node, Context);
+    if (Parents.empty())
+      return nullptr;
+    Parent = Parents[0];
+    const Expr *Up = nullptr;
+    if (const auto *Paren = Parent.get<ParenExpr>())
+      Up = Paren;
+    else if (const auto *Cast = Parent.get<ImplicitCastExpr>();
+             Cast && (Cast->getCastKind() == CK_NoOp ||
+                      Cast->getCastKind() == CK_DerivedToBase ||
+                      Cast->getCastKind() == CK_UncheckedDerivedToBase))
+      Up = Cast;
+    else if (const auto *Member = Parent.get<MemberExpr>();
+             Member && !Member->isArrow() && Member->getBase() == Child)
+      if (const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl())) {
+        if (Field->isMutable() || Field->getType()->isReferenceType())
+          return nullptr;
+        Up = Member;
+      }
+    if (!Up)
+      if (const auto *Decay = Parent.get<ImplicitCastExpr>();
+          Decay && Decay->getCastKind() == CK_ArrayToPointerDecay)
+        if (const auto Above =
+                instantiatedParents(DynTypedNode::create(*Decay), Context);
+            !Above.empty())
+          if (const auto *Element = Above[0].get<ArraySubscriptExpr>();
+              Element && Element->getBase() == Decay) {
+            Up = Element;
+            Parent = Above[0];
+          }
+    if (!Up)
+      break;
+    Child = Up;
+    Node = Parent;
+  }
+  // A member function or an operator called on it: a const one is valid on
+  // what is const, and so is one that isn't when a const twin of it is, as
+  // long as what it gives is used only so (changeOfResult).
+  if (const auto [Call, Method] = callOn(Parent, Child, Context, false);
+      Method) {
+    if (!Call)
+      return Parent.get<Stmt>();
+    if (Method->isStatic() || Method->isConst())
+      return nullptr;
+    if (!isa<CXXDestructorDecl>(Method) && hasConstTwin(Method, Context))
+      return changeOfResult(Call, Context, Depth + 1);
+    return Call;
+  }
+  // Bound to a local reference: to const it changes nothing; else what is
+  // done through the reference is done to it.
+  if (const auto *Alias = Parent.get<VarDecl>();
+      Alias && !Alias->isImplicit() && Alias->getType()->isReferenceType()) {
+    if (Alias->getType().getNonReferenceType().isConstQualified())
+      return nullptr;
+    return changeOfAlias(Alias, /*ThroughIt=*/false, Context, Depth + 1);
+  }
+  // Its address: what is done through it.
+  if (const auto *Address = Parent.get<UnaryOperator>();
+      Address && Address->getOpcode() == UO_AddrOf)
+    return changeThrough(Address, Context, Depth + 1);
+  ExprMutationAnalyzer *Analyzer = mutationAnalyzerFor(Child, Context);
+  return Analyzer ? Analyzer->findMutation(Child) : nullptr;
+}
+
+const Stmt *ActorPhaseCheck::changeOfResult(const Expr *Result,
+                                            ASTContext &Context, int Depth) {
+  const QualType Type = Result->getType();
+  if (Result->isGLValue())
+    return Type.isConstQualified() ? nullptr
+                                   : changeOfPart(Result, Context, Depth);
+  if (leadsOnlyToConst(Type, Context))
+    return nullptr;
+  return changeThrough(Result, Context, Depth);
+}
+
+const Stmt *ActorPhaseCheck::changeThrough(const Expr *Pointer,
+                                           ASTContext &Context, int Depth) {
+  // A pointer, an iterator or another value that refers back into it: what
+  // is done through it is done to it; moving it on, comparing or testing it
+  // isn't.
+  if (Depth > 16)
+    return Pointer;
+  if (leadsOnlyToConst(Pointer->getType(), Context))
+    return nullptr;
+  const Expr *Child = Pointer;
+  DynTypedNode Node = DynTypedNode::create(*Pointer);
+  DynTypedNode Parent;
+  for (int Step = 0; Step < 16; ++Step) {
+    const auto Parents = instantiatedParents(Node, Context);
+    if (Parents.empty())
+      return nullptr;
+    Parent = Parents[0];
+    const Expr *Up = nullptr;
+    if (const auto *Wrapper = Parent.get<Expr>();
+        Wrapper && isa<ParenExpr, MaterializeTemporaryExpr,
+                       CXXBindTemporaryExpr, ExprWithCleanups>(Wrapper))
+      Up = Wrapper;
+    else if (const auto *Cast = Parent.get<ImplicitCastExpr>();
+             Cast && (Cast->getCastKind() == CK_NoOp ||
+                      Cast->getCastKind() == CK_LValueToRValue ||
+                      Cast->getCastKind() == CK_ConstructorConversion))
+      Up = Cast;
+    else if (const auto *Copy = Parent.get<CXXConstructExpr>();
+             Copy && Copy->getConstructor() &&
+             Copy->getConstructor()->isCopyOrMoveConstructor())
+      Up = Copy;
+    if (!Up)
+      break;
+    Child = Up;
+    Node = Parent;
+  }
+  // What it leads to.
+  if (const auto *Unary = Parent.get<UnaryOperator>()) {
+    if (Unary->getOpcode() == UO_Deref)
+      return changeOfPart(Unary, Context, Depth + 1);
+    // Moved on, tested, or its own address, which is of the local.
+    return nullptr;
+  }
+  if (const auto *Element = Parent.get<ArraySubscriptExpr>();
+      Element && Element->getBase() == Child)
+    return changeOfPart(Element, Context, Depth + 1);
+  if (const auto *Member = Parent.get<MemberExpr>();
+      Member && Member->isArrow() && Member->getBase() == Child) {
+    if (isa<FieldDecl>(Member->getMemberDecl()))
+      return changeOfPart(Member, Context, Depth + 1);
+    // A member function of what it points to.
+    const auto [Call, Method] = callOn(Parent, Child, Context, true);
+    if (!Call || !Method)
+      return Parent.get<Stmt>();
+    if (Method->isStatic() || Method->isConst())
+      return nullptr;
+    if (!isa<CXXDestructorDecl>(Method) && hasConstTwin(Method, Context))
+      return changeOfResult(Call, Context, Depth + 1);
+    return Call;
+  }
+  // An operator of an iterator: what `*`, `->` and `[]` give is what it
+  // leads to; moving it on or comparing it isn't a change.
+  if (const auto [Call, Method] = callOn(Parent, Child, Context, false);
+      Method) {
+    if (!Call)
+      return Parent.get<Stmt>();
+    if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call)) {
+      switch (Operator->getOperator()) {
+      case OO_Star:
+      case OO_Subscript:
+        return changeOfResult(Operator, Context, Depth + 1);
+      case OO_Arrow:
+        return changeThrough(Operator, Context, Depth + 1);
+      case OO_PlusPlus:
+      case OO_MinusMinus:
+      case OO_PlusEqual:
+      case OO_MinusEqual:
+      case OO_EqualEqual:
+      case OO_ExclaimEqual:
+      case OO_Less:
+      case OO_LessEqual:
+      case OO_Greater:
+      case OO_GreaterEqual:
+      case OO_Spaceship:
+      case OO_Exclaim:
+      case OO_Equal:
+        return nullptr;
+      case OO_Plus:
+      case OO_Minus:
+        return changeOfResult(Operator, Context, Depth + 1);
+      default:
+        return Operator;
+      }
+    }
+    // A member function of the iterator itself: what it gives by reference
+    // or pointer leads into it.
+    return changeOfResult(Call, Context, Depth + 1);
+  }
+  // A conversion of it, to `bool` by its operator, also tests it.
+  if (const auto *Conversion = Parent.get<CXXMemberCallExpr>();
+      Conversion &&
+      isa_and_nonnull<CXXConversionDecl>(Conversion->getMethodDecl()))
+    return nullptr;
+  if (const auto *Binary = Parent.get<BinaryOperator>()) {
+    // A pointer stepped leads to what it does.
+    if (Binary->isAdditiveOp())
+      return changeThrough(Binary, Context, Depth + 1);
+    // Compared, tested, or pointed elsewhere.
+    if (Binary->isComparisonOp() || Binary->isLogicalOp() ||
+        (Binary->isAssignmentOp() && Binary->getLHS() == Child))
+      return nullptr;
+    return Binary;
+  }
+  if (const auto *Test = Parent.get<ImplicitCastExpr>();
+      Test && (Test->getCastKind() == CK_PointerToBoolean ||
+               Test->getCastKind() == CK_UserDefinedConversion))
+    return nullptr;
+  // Kept in a local: what is done through it.
+  if (const auto *Alias = Parent.get<VarDecl>(); Alias && !Alias->isImplicit())
+    return changeOfAlias(Alias, /*ThroughIt=*/true, Context, Depth + 1);
+  // Given anywhere else, it can be changed through.
+  return Parent.get<Stmt>() ? Parent.get<Stmt>() : Pointer;
+}
+
+const Stmt *ActorPhaseCheck::changeOfAlias(const VarDecl *Alias,
+                                           bool ThroughIt, ASTContext &Context,
+                                           int Depth) {
+  if (Depth > 16)
+    return Alias->getInit();
+  const auto *Function =
+      dyn_cast_or_null<FunctionDecl>(Alias->getParentFunctionOrMethod());
+  if (!Function)
+    return Alias->getInit();
+  for (const DeclRefExpr *Use : referencesTo(Function, Alias))
+    if (const Stmt *Change = ThroughIt
+                                 ? changeThrough(Use, Context, Depth + 1)
+                                 : changeOfPart(Use, Context, Depth + 1))
+      return Change;
+  return nullptr;
+}
+
 void ActorPhaseCheck::checkSetInConstructorUse(const MemberExpr *Member,
                                                const FieldDecl *Field,
                                                ASTContext &Context) {
@@ -1342,7 +1649,7 @@ void ActorPhaseCheck::checkSetInConstructorUse(const MemberExpr *Member,
     Analyzer = std::make_unique<ExprMutationAnalyzer>(*Body, Context);
   const Stmt *Change = nullptr;
   if (Annotated)
-    Change = Analyzer->findMutation(Member);
+    Change = changeOfPart(Member, Context, 0);
   else if (Cast->getType()->isPointerType())
     Change = Analyzer->findPointeeMutation(Cast);
   else

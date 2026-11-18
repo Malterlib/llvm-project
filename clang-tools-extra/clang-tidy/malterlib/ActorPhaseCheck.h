@@ -69,6 +69,15 @@ private:
                                 const FieldDecl *Field, ASTContext &Context);
   void checkSetInConstructorHolder(const Expr *Change, const Expr *Holder,
                                    ASTContext &Context);
+  const Stmt *changeOfPart(const Expr *Part, ASTContext &Context, int Depth);
+  const Stmt *changeOfResult(const Expr *Result, ASTContext &Context,
+                             int Depth);
+  const Stmt *changeThrough(const Expr *Pointer, ASTContext &Context,
+                            int Depth);
+  const Stmt *changeOfAlias(const VarDecl *Alias, bool ThroughIt,
+                            ASTContext &Context, int Depth);
+  ExprMutationAnalyzer *mutationAnalyzerFor(const Stmt *Use,
+                                            ASTContext &Context);
 
   const std::string RemovingMethods;
   const std::string IteratorMethods;

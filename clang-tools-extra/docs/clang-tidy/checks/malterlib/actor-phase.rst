@@ -214,15 +214,22 @@ through a copy of it kept before, nor
   run later, nor in a constructor of a derived class), so that
   :doc:`malterlib-coroutine-actor-reference <coroutine-actor-reference>` keeps
   what a coroutine looks up in it across suspensions, as in a member that is
-  const itself. Any other use of it that isn't const changes it, as clang's
-  analysis of what changes an expression tells: calling a member function or
-  an operator of it that isn't const, also a subscript of a member that isn't
-  const whose result is only read, ``mp_Values[0]``, assigning it, binding it
-  to a reference or pointer that isn't to const that is used so, ``auto
-  &Values = mp_Values; Values.f_Clear()``, giving it to what takes such a
-  reference or pointer, ``fg_Fill(mp_Values)``, or moving it out,
-  ``fg_Move(mp_Values)``; read it through what is const, ``auto const &Values
-  = mp_Values``, or a const member function. Assigning, swapping, exchanging
+  const itself. A use changes it when it wouldn't be valid on a const member,
+  as clang's analysis of what changes an expression tells: calling a member
+  function or an operator of it that isn't const, ``mp_Values.f_Clear()``,
+  unless one of the same name that is const takes the same parameters, like
+  a subscript, ``mp_Values[0]``, and what the call gives is used only as what
+  is const allows: read, bound to a reference to const, given by value or by
+  a reference to const, a const member function called on it, and the same
+  again for what a call on it gives, ``mp_Entries[0].f_Value()``; an iterator
+  or a pointer it gives only moved on, compared, tested or read through,
+  ``iEntry->m_Value``, also in a loop over it, ``for (auto &Entry :
+  mp_Entries)`` only read. Assigning it or what such a call gives,
+  ``mp_Values[0] = 1``, writing through a reference, an iterator or a pointer
+  that isn't to const, ``auto &Entry = mp_Entries[0]; Entry.m_Value = 1``,
+  giving it or what such a call gives to what takes such a reference or
+  pointer, ``fg_Change(mp_Entries[0])`` or ``mp_Entries.f_Remove(iEntry)``, or
+  moving it out, ``fg_Move(mp_Values)``, changes it. Assigning, swapping, exchanging
   or moving out an object that holds one by value, also through an owning
   pointer, ``mp_State = CState{}``, changes it too, outside what makes or ends
   that object. The const of a member that is const itself, which coroutines

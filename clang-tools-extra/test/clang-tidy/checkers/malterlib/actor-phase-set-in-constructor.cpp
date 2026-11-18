@@ -19,11 +19,31 @@ namespace NSetInConstructor
 		TCVector &operator = (TCVector &&_Other);
 		t_CValue &operator [] (unsigned long _Index);
 		t_CValue const &operator [] (unsigned long _Index) const;
+		t_CValue *begin();
+		t_CValue *end();
 		t_CValue const *begin() const;
 		t_CValue const *end() const;
 		unsigned long f_GetLen() const;
 		void f_Insert(t_CValue const &_Value);
 		void f_Clear();
+
+		struct CIterator
+		{
+			t_CValue &operator * () const;
+			t_CValue *operator -> () const;
+			CIterator &operator ++ ();
+			explicit operator bool () const;
+		};
+		struct CConstIterator
+		{
+			t_CValue const &operator * () const;
+			t_CValue const *operator -> () const;
+			CConstIterator &operator ++ ();
+			explicit operator bool () const;
+		};
+		CIterator f_GetIterator();
+		CConstIterator f_GetIterator() const;
+		void f_Remove(CIterator const &_Iterator);
 	};
 }
 
@@ -31,6 +51,17 @@ using NSetInConstructor::TCVector;
 
 void fg_Fill(TCVector<int> &_Values);
 int fg_Sum(TCVector<int> const &_Values);
+
+struct CEntry
+{
+	int m_Value = 0;
+	int f_Get() const;
+	int &f_Value();
+	int const &f_Value() const;
+};
+
+void fg_Change(CEntry &_Entry);
+void fg_Read(CEntry const &_Entry);
 
 struct CState
 {
@@ -94,11 +125,82 @@ struct CApp : CActor
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Values' is declared to change only while its object is m{{.*}}
 	}
 
-	// Through a non-const subscript, also when only read, which can change it.
+	// What a const member would allow: a call that isn't const with a const
+	// twin whose result is only read, also through what it gives in turn.
 	int f_Subscript()
 	{
-		return mp_Values[0];
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_Values' is declared to change only while its object is m{{.*}}
+		auto const &Entry = mp_Entries[1];
+		fg_Read(mp_Entries[2]);
+		int Copy = mp_Entries[3].f_Value();
+		return mp_Values[0] + Entry.m_Value + mp_Entries[0].f_Get() + Copy;
+	}
+
+	// What a call with a const twin gives, changed.
+	void f_SubscriptAssigned()
+	{
+		mp_Values[0] = 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Values' is declared to change only while its object is m{{.*}}
+	}
+
+	void f_SubscriptAlias()
+	{
+		auto &Entry = mp_Entries[0];
+		Entry.m_Value = 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Entries' is declared to change only while its object is {{.*}}
+	}
+
+	void f_SubscriptGiven()
+	{
+		fg_Change(mp_Entries[0]);
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Entries' is declared to change only while its object is {{.*}}
+	}
+
+	void f_SubscriptThroughResult()
+	{
+		mp_Entries[0].f_Value() = 2;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Entries' is declared to change only while its object is {{.*}}
+	}
+
+	// An iterator that isn't const, only read through, and changed through or
+	// given to what removes.
+	int f_IteratorRead()
+	{
+		int Sum = 0;
+		for (auto iEntry = mp_Entries.f_GetIterator(); iEntry; ++iEntry)
+			Sum += iEntry->m_Value + (*iEntry).f_Get();
+		for (auto *pEntry = mp_Entries.begin(); pEntry != mp_Entries.end(); ++pEntry)
+			Sum += pEntry->m_Value;
+		for (auto &Entry : mp_Entries)
+			Sum += Entry.m_Value;
+		return Sum;
+	}
+
+	void f_IteratorWrite()
+	{
+		auto iEntry = mp_Entries.f_GetIterator();
+		iEntry->m_Value = 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Entries' is declared to change only while its object is {{.*}}
+	}
+
+	void f_IteratorRemove()
+	{
+		auto iEntry = mp_Entries.f_GetIterator();
+		mp_Entries.f_Remove(iEntry);
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Entries' is declared to change only while its object is {{.*}}
+	}
+
+	void f_PointerWrite()
+	{
+		auto *pEntry = mp_Entries.begin();
+		pEntry->m_Value = 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Entries' is declared to change only while its object is {{.*}}
+	}
+
+	void f_LoopWrite()
+	{
+		for (auto &Entry : mp_Entries)
+			Entry.m_Value = 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Entries' is declared to change only while its object is {{.*}}
 	}
 
 	// Through a reference to it that isn't to const.
@@ -163,6 +265,7 @@ struct CApp : CActor
 	}
 
 	DMibSetInConstructor TCVector<int> mp_Values;
+	DMibSetInConstructor TCVector<CEntry> mp_Entries;
 	TCVector<int> const mp_Const;
 	int const mp_ConstArray[2] = {1, 2};
 	CState mp_State;

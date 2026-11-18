@@ -452,7 +452,9 @@ struct CRealSchemaBackend : CActor
 		co_return 0;
 	}
 
-	// The pointer form by a free function given the collection.
+	// The pointer form by a free function given the collection. Also given
+	// what f_ID() gives, past a pointer of the element, the result isn't kept;
+	// piece 3 (DMibStaticStorage on m_pID) is expected to flip this.
 	TCFuture<int> f_ApplySchemaFree(unsigned long _iCurrent)
 	{
 		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
@@ -574,7 +576,9 @@ struct CRealSchemaBackendConst : CActor
 		co_return 0;
 	}
 
-	// The pointer form by a free function given the collection.
+	// The pointer form by a free function given the collection. Also given
+	// what f_ID() gives, past a pointer of the element, the result isn't kept;
+	// piece 3 (DMibStaticStorage on m_pID) is expected to flip this.
 	TCFuture<int> f_ApplySchemaFree(unsigned long _iCurrent)
 	{
 		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
@@ -650,8 +654,8 @@ struct CRealSchemaBackendConst : CActor
 
 // The same with the members declared DMibSetInConstructor, which the
 // coroutine keeps what it looks up in like const ones; malterlib-actor-phase
-// reports each use that isn't const, like a subscript of what isn't const,
-// as a change.
+// accepts its uses, which would be valid on a const member: a subscript that
+// isn't const, whose const twin exists, only read.
 struct CRealSchemaBackendAnnotated : CActor
 {
 	DMibActorPhaseGuard(Destroy) TCFuture<CDestroyGuard> f_CheckDestroyedOnResume() const;
@@ -679,37 +683,31 @@ struct CRealSchemaBackendAnnotated : CActor
 		for (unsigned long iSchemaVersion = _iCurrent + 1; iSchemaVersion < mp_SchemaVersions.f_GetLen(); ++iSchemaVersion)
 		{
 			auto const &PreviousSchema = mp_SchemaVersions[iSchemaVersion - 1];
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:33: warning: 'mp_SchemaVersions' is declared to change only while its obj{{.*}}
 			auto const &NextSchema = mp_SchemaVersions[iSchemaVersion];
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:29: warning: 'mp_SchemaVersions' is declared to change only while its obj{{.*}}
 			CSchemaVersion PlannedPreviousSchema = PreviousSchema;
 			unsigned long iMigration = fg_FindMigrationIndex(mp_SchemaMigrations, PreviousSchema.f_ID(), NextSchema.f_ID());
 			if (iMigration != (unsigned long)-1)
 			{
 				co_await fg_ApplyMigrationOperations(mp_Client, mp_SchemaMigrations[iMigration], NextSchema);
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:53: warning: 'mp_SchemaMigrations' is declared to change only while its o{{.*}}
 				auto const &TargetSchema = mp_SchemaVersions[iSchemaVersion];
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:32: warning: 'mp_SchemaVersions' is declared to change only while its obj{{.*}}
 				for (auto const &Operation : mp_SchemaMigrations[iMigration].m_Operations)
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:34: warning: 'mp_SchemaMigrations' is declared to change only while its o{{.*}}
 					fg_ApplyToPlannedSchema(PlannedPreviousSchema, Operation, TargetSchema);
 			}
 			co_await fg_SyncAdditiveSchema(mp_Client, mp_SchemaVersions[iSchemaVersion]);
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:46: warning: 'mp_SchemaVersions' is declared to change only while its obj{{.*}}
 		}
 		co_return 0;
 	}
 
-	// The pointer form by a free function given the collection.
+	// The pointer form by a free function given the collection. Also given
+	// what f_ID() gives, past a pointer of the element, the result isn't kept;
+	// piece 3 (DMibStaticStorage on m_pID) is expected to flip this.
 	TCFuture<int> f_ApplySchemaFree(unsigned long _iCurrent)
 	{
 		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
 		for (unsigned long iSchemaVersion = _iCurrent + 1; iSchemaVersion < mp_SchemaVersions.f_GetLen(); ++iSchemaVersion)
 		{
 			auto const &PreviousSchema = mp_SchemaVersions[iSchemaVersion - 1];
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:33: warning: 'mp_SchemaVersions' is declared to change only while its obj{{.*}}
 			auto const &NextSchema = mp_SchemaVersions[iSchemaVersion];
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:29: warning: 'mp_SchemaVersions' is declared to change only while its obj{{.*}}
 			CSchemaVersion PlannedPreviousSchema = PreviousSchema;
 			CSchemaMigration const *pMigration = fg_FindMigrationPointer(mp_SchemaMigrations, PreviousSchema.f_ID(), NextSchema.f_ID());
 			if (pMigration)
@@ -731,9 +729,7 @@ struct CRealSchemaBackendAnnotated : CActor
 		for (unsigned long iSchemaVersion = _iCurrent + 1; iSchemaVersion < mp_SchemaVersions.f_GetLen(); ++iSchemaVersion)
 		{
 			auto const &PreviousSchema = mp_SchemaVersions[iSchemaVersion - 1];
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:33: warning: 'mp_SchemaVersions' is declared to change only while its obj{{.*}}
 			auto const &NextSchema = mp_SchemaVersions[iSchemaVersion];
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:29: warning: 'mp_SchemaVersions' is declared to change only while its obj{{.*}}
 			CSchemaVersion PlannedPreviousSchema = PreviousSchema;
 			CSchemaMigration const *pMigration = fp_FindMigration(PreviousSchema.f_ID(), NextSchema.f_ID());
 			if (pMigration)
@@ -754,9 +750,7 @@ struct CRealSchemaBackendAnnotated : CActor
 		for (unsigned long iSchemaVersion = _iCurrent + 1; iSchemaVersion < mp_SchemaVersions.f_GetLen(); ++iSchemaVersion)
 		{
 			auto const &PreviousSchema = mp_SchemaVersions[iSchemaVersion - 1];
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:33: warning: 'mp_SchemaVersions' is declared to change only while its obj{{.*}}
 			auto const &NextSchema = mp_SchemaVersions[iSchemaVersion];
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:29: warning: 'mp_SchemaVersions' is declared to change only while its obj{{.*}}
 			CSchemaVersion PlannedPreviousSchema = PreviousSchema;
 			CSchemaMigration const *pMigration = nullptr;
 			for (auto const &Migration : mp_SchemaMigrations)
