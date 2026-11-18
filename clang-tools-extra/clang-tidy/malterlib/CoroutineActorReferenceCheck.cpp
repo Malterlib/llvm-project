@@ -489,6 +489,44 @@ earlyCallOperands(const Stmt *S, const ASTContext &Context) {
   return Operands;
 }
 
+/// Whether \p Lambda, a coroutine, is called where it is made in a
+/// non-static member coroutine of an actor, and awaited there, so that it
+/// runs on that actor and ends with it.
+static bool awaitedInActorCoroutine(const LambdaExpr *Lambda,
+                                    ASTContext &Context) {
+  const auto *Enclosing =
+      dyn_cast<CXXMethodDecl>(Lambda->getLambdaClass()->getDeclContext());
+  if (!Enclosing || Enclosing->isStatic() ||
+      !isActorClass(Enclosing->getParent()) ||
+      !isa_and_nonnull<CoroutineBodyStmt>(Enclosing->getBody()))
+    return false;
+  const CAsIsParents AsIs(Context);
+  DynTypedNode Node = DynTypedNode::create(*Lambda);
+  bool Called = false;
+  for (int Level = 0; Level < 16; ++Level) {
+    const auto Above = instantiatedParents(Node, Context);
+    const Expr *Up = Above.empty() ? nullptr : Above[0].get<Expr>();
+    if (!Up)
+      return false;
+    if (!Called) {
+      if (const auto *Call = dyn_cast<CallExpr>(Up)) {
+        const CXXMethodDecl *Operator = calledInPlaceLambda(Call);
+        if (!Operator || Operator->getParent()->getCanonicalDecl() !=
+                             Lambda->getLambdaClass()->getCanonicalDecl())
+          return false;
+        Called = true;
+      }
+    } else if (isa<CoawaitExpr, DependentCoawaitExpr>(Up))
+      return true;
+    else if (!isa<ImplicitCastExpr, MaterializeTemporaryExpr,
+                  CXXBindTemporaryExpr, ParenExpr, ExprWithCleanups,
+                  CXXConstructExpr, CXXFunctionalCastExpr>(Up))
+      return false;
+    Node = Above[0];
+  }
+  return false;
+}
+
 /// Whether what is declared `DMibActorEntriesOf(Of)` can be kept by what
 /// keeps the entries of \p Of: it is declared to own them, by phases alone,
 /// not by the Owner rule, whose key of \p Of nothing but a lookup into it
@@ -2889,6 +2927,8 @@ public:
 
   /// Whether `this` is the object of an actor, also with actor objects.
   bool ThisIsActor = false;
+  /// Whether `this` is also the root of what never changes (ownThis).
+  bool ThisIsRoot = false;
 
   /// The context of what is collected, which tells the value of constant
   /// conditions.
@@ -8255,8 +8295,8 @@ public:
   /// an explicit object parameter, which names it otherwise.
   EStable ownThis() const {
     const auto *Method = dyn_cast_or_null<CXXMethodDecl>(CurrentCoroutine);
-    return ThisIsActor && Method && !Method->isStatic() ? EStable::Placed
-                                                        : EStable::None;
+    return ThisIsRoot && Method && !Method->isStatic() ? EStable::Placed
+                                                       : EStable::None;
   }
 
   /// Whether \p Variable, a parameter or an init capture held by value, is
@@ -10493,6 +10533,14 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
                  Capture.getCaptureKind() == LCK_This;
         }))))
     Collector.ThisIsActor = true;
+  // The root of what never changes (ownThis) rests on the coroutine being
+  // ended when its actor is: a member coroutine of the actor, and a lambda
+  // coroutine that captures `this` made in one and awaited there, where it is
+  // made, `co_await [this]() -> TCFuture<int> {...}()`; one returned, kept or
+  // dispatched elsewhere isn't sure to run on the actor (no such notion exists
+  // in the check apart from this).
+  if (Collector.ThisIsActor)
+    Collector.ThisIsRoot = !Lambda || awaitedInActorCoroutine(Lambda, Context);
   // A function that isn't a member of the actor, also a lambda's call
   // operator or a member of another class, gets the object of an actor
   // through its parameters and captures.

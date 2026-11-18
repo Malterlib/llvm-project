@@ -815,9 +815,11 @@ it:
 
 - the object of the actor whose coroutine this is, ``this`` of a non-static
   member coroutine of the actor (or of a coroutine lambda that captures
-  ``this``, by copy or by reference, made in a non-static member function of
-  the actor; what a lambda that doesn't is given through its other captures
-  is judged where they are made, as of no actor), or its explicit object
+  ``this``, not ``*this``, made in a member coroutine of the actor and
+  awaited where it is made, ``co_await [this]() -> TCFuture<int> {...}()``,
+  which ends with it; one returned, kept or dispatched elsewhere isn't sure to
+  run on the actor, and what a lambda is given through its other captures is
+  judged where they are made, as of no actor), or its explicit object
   parameter, ``this CApp &_Self``, is placed where
   it is for as long as the actor; so is a member it holds by value, and an
   element of an array of one, also of a ``std::array`` (not another object of

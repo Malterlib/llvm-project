@@ -1018,8 +1018,34 @@ struct CRound319Actor : CActor
 		;
 	}
 
-	// Clean: one that captures `this`, made in a member function of the actor,
-	// is rooted in it (decided).
+	// Must warn: one that captures `this` made in a member function of the
+	// actor and returned, or made in a coroutine of the actor and kept, isn't
+	// sure to run on the actor; clean: one awaited where a coroutine of the
+	// actor makes it, which ends with it.
+	TCFuture<int> f_AwaitedInPlace()
+	{
+		co_return co_await [this]() -> TCFuture<int>
+			{
+				int const *pValue = &mp_Values[0];
+				co_await fg_Suspend();
+				co_return *pValue;
+			}()
+		;
+	}
+
+	TCFuture<int> f_KeptInCoroutine()
+	{
+		auto Kept = [this]() -> TCFuture<int>
+			{
+				int const *pValue = &mp_Values[0];
+				co_await fg_Suspend();
+				co_return *pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+			}
+		;
+		co_return co_await Kept();
+	}
+
 	auto f_MakeRooted()
 	{
 		return [this]() -> TCFuture<int>
@@ -1027,6 +1053,7 @@ struct CRound319Actor : CActor
 				int const *pValue = &mp_Values[0];
 				co_await fg_Suspend();
 				co_return *pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
 			}
 		;
 	}
