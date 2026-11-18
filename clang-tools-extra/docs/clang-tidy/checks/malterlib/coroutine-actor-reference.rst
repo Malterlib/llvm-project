@@ -813,9 +813,17 @@ What never changes while the actor lives isn't a lookup, proven step by
 step, where every step that isn't one of these, or that can't be told, ends
 it (not for a static local, which another call of another actor can have
 made, nor through an ``await_transform`` of the awaiting promise that doesn't
-give back what it is given; a local pointer only read and stepped by a
-number stays in its array, and a pointer subscripted is the pointer
-stepped):
+give back what it is given, unchanged, nor a member function of the future
+that does more than give it back, ``f_ReplaceWith(...)``, nor a temporary
+that holds a pointer, which ends with its full expression; an accessor given
+an object by reference or pointer that holds a pointer, a view or a
+``mutable`` member, or a pointer slot by reference, is credited only when
+null is what it is given, or the slot is static too; an accessor that gives an
+iterator is judged also by what the iterator designates, and a pointer an
+iterator's ``operator *`` gives by value is a value, not the entry; a local
+iterator a member function that isn't const is called on can be anywhere; a
+local pointer only read and stepped by a number stays in its array, and a
+pointer subscripted is the pointer stepped):
 
 - the object of the actor whose coroutine this is, ``this`` of a non-static
   member coroutine of the actor (or of a coroutine lambda that captures

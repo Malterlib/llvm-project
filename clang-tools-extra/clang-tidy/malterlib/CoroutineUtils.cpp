@@ -11605,7 +11605,7 @@ bool canGiveBack(QualType Parameter, QualType Referent,
       return true;
     if (Depth > 8)
       return true;
-    if (const auto *Array = dyn_cast<ConstantArrayType>(Type.getTypePtr()))
+    if (const ArrayType *Array = Type->getAsArrayTypeUnsafe())
       return Holds(Array->getElementType(), Depth + 1);
     const auto *Record = Type->getAsCXXRecordDecl();
     if (!Record || !Record->hasDefinition())
@@ -11620,7 +11620,8 @@ bool canGiveBack(QualType Parameter, QualType Referent,
         return true;
     return false;
   };
-  return OfClass && Holds(Of, 0);
+  // Also of an array given by reference, `int const (&_Fallback)[2]`.
+  return (OfClass || Of->isArrayType()) && Holds(Of, 0);
 }
 
 bool givesEntryOfMember(const CallExpr *Call, const FieldDecl *Collection,
@@ -11915,6 +11916,8 @@ static EStatic staticReturned(const FunctionDecl *Callee, const Expr *Object,
       }
       Returned.push_back(
           staticIn(Return->getRetValue(), &Bound, Context, Depth + 1));
+      // Also a return in the operand, of a statement expression in it.
+      Visit(Return->getRetValue());
       return;
     }
     for (const Stmt *Child : keptChildren(S))

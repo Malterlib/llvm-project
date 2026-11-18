@@ -244,6 +244,12 @@ namespace NMib::NConcurrency
 		{
 			return static_cast<TCFuture &&>(*this);
 		}
+		// Gives itself back, made to be another future first.
+		TCFuture &&f_ReplaceWith(TCFuture &&_Other)
+		{
+			*this = static_cast<TCFuture &&>(_Other);
+			return static_cast<TCFuture &&>(*this);
+		}
 
 		template <typename t_CMessage>
 		TCFuture operator % (t_CMessage const &) &&

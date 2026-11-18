@@ -489,6 +489,17 @@ earlyCallOperands(const Stmt *S, const ASTContext &Context) {
   return Operands;
 }
 
+/// Whether the body \p Body of a function is only its returns, `{ return
+/// fg_Move(*this); }`.
+static bool onlyReturns(const Stmt *Body) {
+  if (isa<ReturnStmt>(Body))
+    return true;
+  const auto *Compound = dyn_cast<CompoundStmt>(Body);
+  return Compound && !Compound->body_empty() &&
+         llvm::all_of(Compound->body(),
+                      [](const Stmt *S) { return isa<ReturnStmt>(S); });
+}
+
 /// Whether \p Await awaits what it is given: no await_transform of the
 /// awaiting promise, or one whose body can be seen to give back its
 /// parameter, `t_CAwaitable &&await_transform(t_CAwaitable &&_Awaitable)`.
@@ -526,6 +537,19 @@ static bool passesAwaitedThrough(const CoawaitExpr *Await) {
   const ParmVarDecl *Given = Definition->getParamDecl(0);
   bool Only = true;
   bool Any = false;
+  // Each name of the parameter, which only the returns may name: one that
+  // assigns it, `_Future = fp_Other();`, gives back another future.
+  unsigned nNames = 0;
+  unsigned nReturned = 0;
+  TCRecursive<void(const Stmt *)> Count = [&](const Stmt *S) {
+    if (!S)
+      return;
+    if (const auto *Ref = dyn_cast<DeclRefExpr>(S); Ref && Ref->getDecl() == Given)
+      ++nNames;
+    for (const Stmt *Child : S->children())
+      Count(Child);
+  };
+  Count(Definition->getBody());
   TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *S) {
     if (!S || !Only || isa<LambdaExpr>(S))
       return;
@@ -548,6 +572,7 @@ static bool passesAwaitedThrough(const CoawaitExpr *Await) {
       }
       const auto *Ref = dyn_cast_or_null<DeclRefExpr>(Value);
       Only = Ref && Ref->getDecl() == Given;
+      nReturned += Only ? 1 : 0;
       Any = true;
       return;
     }
@@ -555,7 +580,7 @@ static bool passesAwaitedThrough(const CoawaitExpr *Await) {
       Visit(Child);
   };
   Visit(Definition->getBody());
-  return Only && Any;
+  return Only && Any && nReturned == nNames;
 }
 
 /// Whether \p Lambda, a coroutine, is called where it is made in a
@@ -585,8 +610,12 @@ static bool awaitedInActorCoroutine(const LambdaExpr *Lambda,
           return false;
         Called = true;
       }
-    } else if (isa<CoawaitExpr, DependentCoawaitExpr>(Up))
+    } else if (isa<DependentCoawaitExpr>(Up))
       return true;
+    // Awaited through the awaiting promise's await_transform only when it
+    // gives back what it is given, not when it awaits something else.
+    else if (const auto *Await = dyn_cast<CoawaitExpr>(Up))
+      return passesAwaitedThrough(Await);
     // Only what keeps the future it is given: wrappers, and its own copy or
     // move, not another object made from it, `Discard(...)`.
     else if (const auto *Construct = dyn_cast<CXXConstructExpr>(Up)) {
@@ -8434,6 +8463,25 @@ public:
       const QualType Type = Parameter->getType();
       if (!canGiveBack(Type, Referent, *Context))
         continue;
+      // An object given by reference or pointer that holds a pointer, a
+      // view or a `mutable` member: the callee can give back what those lead
+      // to, which where the object itself is doesn't tell (only null tells
+      // nothing is given).
+      {
+        const QualType Pointee = Type->isPointerType()
+                                     ? Type->getPointeeType()
+                                     : Type.getNonReferenceType();
+        const CXXRecordDecl *Record = Pointee->getAsCXXRecordDecl();
+        if ((Type->isPointerType() || Type->isReferenceType()) && Record &&
+            !isIteratorType(Pointee) &&
+            (canReferBack(Pointee, *Context) ||
+             (Record->hasDefinition() &&
+              Record->getDefinition()->hasMutableFields()))) {
+          if (stabilityIn(Argument, Bindings, Depth + 1) == EStable::Null)
+            continue;
+          return false;
+        }
+      }
       // What has static storage duration isn't data of the actor
       // (staticStorageOf); of a slot of a pointer given by reference both the
       // slot, which the callee can give back itself, and what it holds
@@ -8689,6 +8737,17 @@ public:
           Bound && Bound->getType()->isReferenceType() &&
           !Bound->getType().getNonReferenceType().isConstQualified())
         return true;
+      // The object of a member function of it that isn't const, which can
+      // make it hold anything, `It.f_Set(...)`; not an assignment, nor a
+      // step by a number, which the flow follows.
+      if (const auto *Member = Parents[0].get<MemberExpr>();
+          Member && Member->getBase()->IgnoreParenImpCasts() == Use)
+        if (const auto *Method = dyn_cast<CXXMethodDecl>(Member->getMemberDecl());
+            Method && !Method->isStatic() && !Method->isConst() &&
+            Method->getOverloadedOperator() != OO_Equal &&
+            !Method->isCopyAssignmentOperator() &&
+            !Method->isMoveAssignmentOperator())
+          return true;
       if (const auto *Call = Parents[0].get<CallExpr>()) {
         const FunctionDecl *Callee = Call->getDirectCallee();
         const ParmVarDecl *Parameter =
@@ -8860,6 +8919,8 @@ public:
         }
         Returned.push_back(stabilityIn(Return->getRetValue(), &Bound,
                                        Depth + 1));
+        // Also a return in the operand, of a statement expression in it.
+        Visit(Return->getRetValue());
         return;
       }
       if (const auto *Return = dyn_cast<CoreturnStmt>(S)) {
@@ -8874,6 +8935,7 @@ public:
         }
         Returned.push_back(stabilityIn(Return->getOperand(), &Bound,
                                        Depth + 1));
+        Visit(Return->getOperand());
         return;
       }
       for (const Stmt *Child : keptChildren(S))
@@ -8925,6 +8987,29 @@ public:
                                   : Result.getNonReferenceType();
     if (!givenOnlyStable(Call, Method, Referent, Bindings, Depth))
       return EStable::None;
+    // Of an iterator, also what it designates, what its `operator *` gives,
+    // which an argument can be made the entry of, `{&_Fallback}`.
+    if (isIteratorType(Referent))
+      if (const CXXRecordDecl *Iterator = Referent->getAsCXXRecordDecl();
+          Iterator && Iterator->hasDefinition()) {
+        llvm::SmallVector<const NamedDecl *, 2> Found;
+        lookupMember(Iterator,
+                     Context->DeclarationNames.getCXXOperatorName(OO_Star),
+                     /*NonStatic=*/false, Found);
+        bool Any = false;
+        for (const NamedDecl *Each : Found)
+          if (const auto *Star = dyn_cast<CXXMethodDecl>(Each)) {
+            const QualType Gives = Star->getReturnType();
+            const QualType Element = Gives->isPointerType()
+                                         ? Gives->getPointeeType()
+                                         : Gives.getNonReferenceType();
+            if (!givenOnlyStable(Call, Method, Element, Bindings, Depth))
+              return EStable::None;
+            Any = true;
+          }
+        if (!Any)
+          return EStable::None;
+      }
     return Of;
   }
 
@@ -8964,8 +9049,14 @@ public:
       return stabilityIn(Paren->getSubExpr(), Bindings, Depth + 1);
     if (const auto *Full = dyn_cast<FullExpr>(E))
       return stabilityIn(Full->getSubExpr(), Bindings, Depth + 1);
-    if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
+    // A temporary that holds a pointer or another value is its own storage,
+    // which ends with its full expression unless a declaration extends it:
+    // not what the pointer it holds points to.
+    if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E)) {
+      if (!Temporary->getExtendingDecl() && !Temporary->getType()->isRecordType())
+        return EStable::None;
       return stabilityIn(Temporary->getSubExpr(), Bindings, Depth + 1);
+    }
     if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(E))
       return stabilityIn(Bind->getSubExpr(), Bindings, Depth + 1);
     // A braced initializer of one value, `int const &rEntry{mp_Items[0]}`.
@@ -9174,12 +9265,14 @@ public:
           continue;
         }
         // A member function whose body can be seen to give back its object,
-        // `Pending.f_Move()` of `return fg_Move(*this);`.
+        // `Pending.f_Move()` of `return fg_Move(*this);`, and do nothing
+        // else: not one that makes it another future first.
         if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Operand);
             Member && Member->getMethodDecl() &&
             Member->getMethodDecl()->getDefinition() &&
             Member->getMethodDecl()->getDefinition()->getBody() &&
-            givesItsObject(Member->getMethodDecl())) {
+            givesItsObject(Member->getMethodDecl()) &&
+            onlyReturns(Member->getMethodDecl()->getDefinition()->getBody())) {
           Operand = skipWrappers(Member->getImplicitObjectArgument())
                         ->IgnoreParenImpCasts();
           continue;
@@ -9227,12 +9320,15 @@ public:
             return Entry;
         // What an iterator at such an entry points to.
         // Given nothing it could give back instead (givenOnlyStable).
+        // A pointer that `operator *` or `[]` gives by value is loaded from
+        // the entry, a value judged by where it points, not the entry.
         if (Designates &&
             isIteratorType(Object->getType().getNonReferenceType()) &&
             iteratorAt(Object, Bindings, Depth + 1) == EStable::Stable &&
-            (Method->getOverloadedOperator() == OO_Star ||
+            ((Method->getOverloadedOperator() == OO_Star && Call->isGLValue()) ||
              Method->getOverloadedOperator() == OO_Arrow ||
-             Method->getOverloadedOperator() == OO_Subscript) &&
+             (Method->getOverloadedOperator() == OO_Subscript &&
+              Call->isGLValue())) &&
             givenOnlyStable(Call, Method,
                             Method->getReturnType()->isPointerType()
                                 ? Method->getReturnType()->getPointeeType()
@@ -9398,6 +9494,17 @@ private:
           Operand = skipWrappers(Move->getArg(0))->IgnoreParenImpCasts();
           continue;
         }
+        // A member function of a future that gives it back after doing more
+        // than give it, `Find.f_ReplaceWith(fp_Other())`, which can make it
+        // another future: what it gives can't be told.
+        if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Operand);
+            Member && Member->getMethodDecl() &&
+            isFutureType(Member->getType().getNonReferenceType()) &&
+            givesItsObject(Member->getMethodDecl()) &&
+            (!Member->getMethodDecl()->getDefinition() ||
+             !Member->getMethodDecl()->getDefinition()->getBody() ||
+             !onlyReturns(Member->getMethodDecl()->getDefinition()->getBody())))
+          return true;
         // Also moved by its member, `Find.f_Move()` of a future, which gives
         // it moved, like `fg_Move(Find)`.
         if (const CMemberCall Move = memberCallOf(Operand);
