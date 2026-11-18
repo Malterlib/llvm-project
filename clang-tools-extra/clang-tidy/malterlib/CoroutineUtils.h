@@ -1410,6 +1410,12 @@ bool isAddressOfCall(const CallExpr *Call);
 /// (isAddressOfCall), which gives what its argument designates.
 bool givesItsArgument(const CallExpr *Call);
 
+/// Whether \p Method, which isn't const, has a twin that is: a member function
+/// of the same name, const, that takes the same parameters, which the same
+/// call on what is const would call instead, also of a member function
+/// template.
+bool hasConstTwin(const CXXMethodDecl *Method, const ASTContext &Context);
+
 /// Whether \p Type is an ownership transfer, `CCoroutineTransferOwnership`,
 /// its awaiter, `CCoroutineTransferOwnershipAwaiter`, which its `operator
 /// co_await` gives, or a class derived from either.

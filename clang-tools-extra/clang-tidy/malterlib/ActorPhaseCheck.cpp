@@ -1481,40 +1481,6 @@ static bool isConstantTrue(const Expr *Value, const ASTContext &Context);
 static bool setsFlag(const Expr *Made, const FieldDecl *Flag,
                      const ASTContext &Context, int Depth = 0);
 
-/// Whether \p Method, which isn't const, has a twin that is: a member function
-/// of the same name, const, that takes the same parameters, which the same
-/// call on what is const would call instead, also of a member function
-/// template.
-static bool hasConstTwin(const CXXMethodDecl *Method,
-                         const ASTContext &Context) {
-  const FunctionTemplateDecl *Template = Method->getPrimaryTemplate();
-  const FunctionDecl *Pattern =
-      Template ? Template->getTemplatedDecl() : Method;
-  for (const NamedDecl *Found :
-       Method->getParent()->lookup(Method->getDeclName())) {
-    const FunctionDecl *Candidate = nullptr;
-    if (const auto *OtherTemplate = dyn_cast<FunctionTemplateDecl>(Found)) {
-      if (Template)
-        Candidate = OtherTemplate->getTemplatedDecl();
-    } else if (!Template)
-      Candidate = dyn_cast<FunctionDecl>(Found);
-    const auto *Twin = dyn_cast_or_null<CXXMethodDecl>(Candidate);
-    if (!Twin || Twin == Pattern || !Twin->isConst() || Twin->isStatic() ||
-        Twin->isExplicitObjectMemberFunction() ||
-        Twin->getRefQualifier() == RQ_RValue ||
-        Twin->getNumParams() != Pattern->getNumParams())
-      continue;
-    bool Same = true;
-    for (unsigned iParameter = 0; Same && iParameter < Twin->getNumParams();
-         ++iParameter)
-      Same = Context.hasSameType(Twin->getParamDecl(iParameter)->getType(),
-                                 Pattern->getParamDecl(iParameter)->getType());
-    if (Same)
-      return true;
-  }
-  return false;
-}
-
 /// Whether \p Function, which takes its parameter \p iParameter by reference
 /// to what isn't const, has a twin that takes it by reference to const: a
 /// function of the same name in the same scope, that takes the same other
@@ -2254,12 +2220,67 @@ static const Expr *placedObject(const Expr *E, bool Address) {
   return E;
 }
 
+/// Whether \p Object is the function's own: a temporary, a local or a
+/// parameter held by value, or a member held by value or an element of an
+/// array of one, whose change no other code sees while it runs. Not what is
+/// reached through a reference or a pointer.
+static bool isFunctionsOwn(const Expr *Object) {
+  for (int Depth = 0; Object && Depth < 64; ++Depth) {
+    Object = Object->IgnoreParenImpCasts();
+    if (const auto *Member = dyn_cast<MemberExpr>(Object);
+        Member && !Member->isArrow() &&
+        isa<FieldDecl>(Member->getMemberDecl())) {
+      Object = Member->getBase();
+      continue;
+    }
+    if (const auto *Element = dyn_cast<ArraySubscriptExpr>(Object)) {
+      const auto *Decay = dyn_cast<ImplicitCastExpr>(Element->getBase());
+      if (!Decay || Decay->getCastKind() != CK_ArrayToPointerDecay)
+        return false;
+      Object = Decay->getSubExpr();
+      continue;
+    }
+    break;
+  }
+  if (!Object)
+    return false;
+  if (Object->isPRValue() || isa<MaterializeTemporaryExpr>(Object))
+    return true;
+  const auto *Ref = dyn_cast<DeclRefExpr>(Object);
+  const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
+  return Local && Local->hasLocalStorage() &&
+         !Local->getType()->isReferenceType();
+}
+
+/// Whether \p Type is, as written in the template it is instantiated from, a
+/// template parameter or made of one, `t_CValue` or `TCBox<t_CValue>`, which
+/// generic code, like a container moving its elements, handles whatever it
+/// is.
+static bool isSubstitutedType(QualType Type, int Depth = 0) {
+  if (Type.isNull() || Depth > 8)
+    return false;
+  if (Type->getAs<SubstTemplateTypeParmType>())
+    return true;
+  if (const auto *Specialization = Type->getAs<TemplateSpecializationType>())
+    for (const TemplateArgument &Argument :
+         Specialization->template_arguments())
+      if (Argument.getKind() == TemplateArgument::Type &&
+          isSubstitutedType(Argument.getAsType(), Depth + 1))
+        return true;
+  return false;
+}
+
 void ActorPhaseCheck::checkFixedHolder(const Expr *Operation,
                                        const Expr *Object, EHolderChange Kind,
                                        ASTContext &Context, bool Address) {
   if (!Object)
     return;
   const bool Ends = Kind == EHolderChange::Ended;
+  // Replacing or moving from the function's own object, or one of a type
+  // generic code is given.
+  if (!Ends && (isFunctionsOwn(Object) ||
+                isSubstitutedType(Object->getType().getNonReferenceType())))
+    return;
   // Ending or making again in place, of what is held in place.
   if (Ends) {
     Object = placedObject(Object, Address);

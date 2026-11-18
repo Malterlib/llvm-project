@@ -225,7 +225,8 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> BuiltInLists[] = {
      "remove_if;unique;assign;splice;splice_after"},
     {"FixedArrayTypes", "std::array"},
     {"OwnerTypes", "std::shared_ptr=shared;std::weak_ptr=weak;"
-                   "std::unique_ptr=unique;std::vector=buffer"},
+                   "std::unique_ptr=unique;std::vector=buffer;"
+                   "std::basic_string=buffer"},
     {"BuiltinTypes", "bool;void;char;char8_t;char16_t;char32_t;wchar_t;short;"
                      "int;long;float;double;signed;unsigned"},
     {"SynchronousFunctionTypes",

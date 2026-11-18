@@ -251,7 +251,12 @@ through a copy of it kept before, nor
   ``mp_State = CState{}`` or ``CState Taken(fg_Move(_State))`` (also of an
   rvalue reference parameter or an element of an array), changes it, and is
   reported where it is; an assignment or a move constructor provided by the
-  user is checked where its body is. Ending or making again in place an
+  user is checked where its body is. Not of the function's own object, a
+  temporary, a local or a parameter held by value, or a member or an element
+  of one, ``CState State; ...; mp_State(fg_Move(State))``, which no other code
+  sees while it runs, nor of an object of a type that generic code is given,
+  as a template parameter or made of one, like a container moving its
+  elements; through a reference or a pointer, it is. Ending or making again in place an
   object held by value that is one or holds one, also const ones,
   ``mp_State.~CState()``, ``new (&mp_State) CState``, ``std::destroy_at`` or
   ``std::construct_at``, is reported; a member of a union, and what an owner

@@ -111,7 +111,8 @@ check:
   ``malterlib-coroutine-reference-parameter`` that a ``buffer`` or
   ``sharedbuffer`` one made of a view copies it. Built in are
   ``std::shared_ptr=shared``, ``std::weak_ptr=weak``,
-  ``std::unique_ptr=unique`` and ``std::vector=buffer``; Malterlib's options
+  ``std::unique_ptr=unique``, ``std::vector=buffer`` and
+  ``std::basic_string=buffer``; Malterlib's options
   file adds ``TCSharedPointer=shared``, ``TCWeakPointer=weak``,
   ``TCUniquePointer=unique``, ``TCVector=buffer`` and
   ``TCStr<CStrTraits_CStr*>=sharedbuffer``.

@@ -23,10 +23,21 @@ namespace std
 		void clear();
 	};
 
+	template <typename t_CFirst, typename t_CSecond>
+	struct pair
+	{
+		t_CFirst first;
+		t_CSecond second;
+	};
+
 	template <typename t_CKey, typename t_CValue>
 	struct map
 	{
+		using value_type = pair<t_CKey const, t_CValue>;
 		t_CValue const &at(t_CKey const &_Key) const;
+		t_CKey const &f_FirstKey() const;
+		value_type const *f_FirstPair() const;
+		t_CValue const *f_Lookup(t_CValue const *_pFallback) const;
 		void erase(t_CKey const &_Key);
 	};
 
@@ -43,13 +54,27 @@ namespace std
 namespace NProof
 {
 	template <typename t_CValue>
+	struct CEntryOf
+	{
+		t_CValue m_Value;
+	};
+
+	template <typename t_CValue>
 	struct TCVector
 	{
 		t_CValue &operator [] (unsigned long _Index);
 		t_CValue const &operator [] (unsigned long _Index) const;
 		t_CValue const *begin() const;
 		t_CValue const *end() const;
-		t_CValue *f_Opaque(t_CValue *_pValue) const;
+		t_CValue *f_Opaque(t_CValue const *_pValue) const;
+		CEntryOf<t_CValue> const *f_Other() const;
+		t_CValue f_Copy() const;
+		struct CIterator
+		{
+			t_CValue const &operator * () const;
+			CIterator &operator ++ ();
+		};
+		CIterator f_GetIterator() const;
 		void f_Clear();
 	};
 
@@ -243,14 +268,66 @@ struct CProofActor : CActor
 // CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'Value' refers into the data of the actor and is used after {{.*}}
 	}
 
-	// Must warn: a member function of a declared owner that isn't an entry
-	// accessor, and whose body can't be seen.
+	// Must warn: a member function of a declared owner, declared to give a
+	// pointer to an entry, given a pointer into what can change, which it can
+	// give back.
 	TCFuture<int> f_OpaqueOfOwner()
 	{
 		int *pValue = mp_Values.f_Opaque(mp_Changing.begin());
 		co_await fg_Suspend();
 		co_return *pValue;
 // CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	// Clean: the same given what never changes.
+	TCFuture<int> f_OpaqueGivenStable()
+	{
+		int *pValue = mp_Values.f_Opaque(&mp_Values[1]);
+		co_await fg_Suspend();
+		co_return *pValue;
+	}
+
+	// Clean: what it is declared to give, an iterator of it, and of a map,
+	// its keys, its values and the pairs of them, parts of its nodes.
+	TCFuture<int> f_DeclaredIterator()
+	{
+		auto iValue = mp_Values.f_GetIterator();
+		co_await fg_Suspend();
+		co_return *iValue;
+	}
+
+	TCFuture<int> f_MapParts()
+	{
+		auto const &Key = mp_Map.f_FirstKey();
+		auto const *pPair = mp_Map.f_FirstPair();
+		co_await fg_Suspend();
+		co_return Key + pPair->first;
+	}
+
+	// Must warn: a result of another pointer type isn't an entry of it, and
+	// a map's lookup given what can change.
+	TCFuture<int> f_OtherPointerType()
+	{
+		auto const *pOther = mp_Values.f_Other();
+		co_await fg_Suspend();
+		co_return pOther->m_Value;
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'pOther' refers into the data of the actor and is used after{{.*}}
+	}
+
+	TCFuture<int> f_MapGivenChanging()
+	{
+		CPlainEntry const *pValue = mp_Map.f_Lookup(&mp_ChangingMap.at(1));
+		co_await fg_Suspend();
+		co_return pValue->m_Value;
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	// Clean: a copy of an element is a value apart from it.
+	TCFuture<int> f_CopyOfElement()
+	{
+		auto const &Value = mp_Values.f_Copy();
+		co_await fg_Suspend();
+		co_return Value;
 	}
 
 	// Must warn: a view that never changes, whose iterators are at what
@@ -331,6 +408,7 @@ struct CProofActor : CActor
 	std::span<int> const mp_View{mp_Changing};
 	std::vector<int> const mp_Vector;
 	std::map<int, CPlainEntry> const mp_Map;
+	std::map<int, CPlainEntry> mp_ChangingMap;
 	CStandardLayout mp_Layout;
 };
 
@@ -483,14 +561,13 @@ struct CNotProvenActor : CActor
 // CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
 	}
 
-	// Still warns: std::basic_string is not a declared owner; an entry
-	// `std::basic_string=buffer` in OwnerTypes would credit it.
+	// Clean: std::basic_string is a declared buffer owner, and `data()` is
+	// declared to give a pointer to its element type.
 	TCFuture<int> f_StringData()
 	{
 		char const *pText = mp_Text.data();
 		co_await fg_Suspend();
 		co_return *pText;
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pText' refers into the data of the actor and is used after {{.*}}
 	}
 
 	NNotProven::CWrapper const mp_Wrapper{mp_Wrapper};

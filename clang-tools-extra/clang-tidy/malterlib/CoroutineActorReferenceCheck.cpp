@@ -8025,27 +8025,119 @@ public:
            isFixedArrayType(Type, *Context);
   }
 
-  /// Whether \p Method, of a declared owner (isDeclaredOwner), gives an entry
-  /// of it, or an iterator at one: a subscript or a call operator, a lookup of
-  /// CallbackLookupFunctions, or one of the accessors and iterators of the
-  /// standard library's containers.
-  bool isEntryAccessor(const CXXMethodDecl *Method) const {
-    if (!Method)
+  /// The classes an object of \p Owner's type is made of: its own and its
+  /// bases', each as declared.
+  static void ownerClasses(const CXXRecordDecl *Owner,
+                           llvm::SmallPtrSetImpl<const Decl *> &Classes) {
+    llvm::SmallVector<const CXXRecordDecl *, 4> Work{Owner};
+    while (!Work.empty() && Classes.size() < 32) {
+      const CXXRecordDecl *Class = Work.pop_back_val();
+      if (!Class || !Class->hasDefinition() ||
+          !Classes.insert(Class->getCanonicalDecl()).second)
+        continue;
+      for (const CXXBaseSpecifier &Base : Class->getDefinition()->bases())
+        Work.push_back(Base.getType()->getAsCXXRecordDecl());
+    }
+  }
+
+  /// Whether \p Result, what a member function of a declared owner of type
+  /// \p OwnerType gives, is an entry of it, or an iterator at one, by what it
+  /// is declared as: a pointer or a reference to one of its element types,
+  /// also const; or an iterator of it, a class declared in it or a type it
+  /// declares, `std::vector<int>::iterator` or `TCMap<...>::CIterator`. Its
+  /// element types are the types it is a template of, and those it declares
+  /// as `value_type`, `mapped_type`, `key_type` and `element_type`: of a
+  /// buffer what it holds; of a map its keys, its values and the pairs of
+  /// them, `std::pair<const K, V>`, which are all parts of its nodes, which
+  /// stay where they are while they are in it.
+  bool isEntryOfOwner(QualType Result, QualType OwnerType) const {
+    OwnerType = OwnerType.getNonReferenceType();
+    if (OwnerType->isPointerType())
+      OwnerType = OwnerType->getPointeeType();
+    const auto *Owner = OwnerType->getAsCXXRecordDecl();
+    if (!Owner || !Owner->hasDefinition() || Result.isNull())
       return false;
-    if (Method->getOverloadedOperator() == OO_Subscript ||
-        Method->getOverloadedOperator() == OO_Call)
-      return true;
-    if (!Method->getIdentifier())
+    Owner = Owner->getDefinition();
+    llvm::SmallPtrSet<const Decl *, 8> Classes;
+    ownerClasses(Owner, Classes);
+    if (Result->isPointerType() || Result->isReferenceType()) {
+      const QualType Pointee =
+          Result->isPointerType() ? Result->getPointeeType()
+                                  : Result.getNonReferenceType();
+      const QualType Entry = Pointee.getCanonicalType().getUnqualifiedType();
+      llvm::SmallVector<QualType, 8> Elements;
+      if (const auto *Specialization =
+              dyn_cast<ClassTemplateSpecializationDecl>(Owner))
+        for (const TemplateArgument &Argument :
+             Specialization->getTemplateArgs().asArray())
+          if (Argument.getKind() == TemplateArgument::Type)
+            Elements.push_back(Argument.getAsType());
+      for (const StringRef Name :
+           {"value_type", "mapped_type", "key_type", "element_type"})
+        for (const NamedDecl *Found :
+             Owner->lookup(&Context->Idents.get(Name)))
+          if (const auto *Alias = dyn_cast<TypedefNameDecl>(Found))
+            Elements.push_back(Alias->getUnderlyingType());
+      for (const QualType Element : Elements)
+        if (Element.getCanonicalType().getUnqualifiedType() == Entry)
+          return true;
       return false;
-    const StringRef Name = identifierTextOf(Method);
-    return llvm::is_contained(CallbackLookupFunctions, Name) ||
-           llvm::is_contained(
-               {StringRef("at"), StringRef("front"), StringRef("back"),
-                StringRef("data"), StringRef("find"), StringRef("begin"),
-                StringRef("end"), StringRef("cbegin"), StringRef("cend"),
-                StringRef("rbegin"), StringRef("rend"), StringRef("crbegin"),
-                StringRef("crend")},
-               Name);
+    }
+    if (!isIteratorType(Result))
+      return false;
+    // A type it declares, `std::vector<int>::iterator`.
+    QualType Sugared = Result;
+    for (int Step = 0; Step < 8; ++Step) {
+      if (const auto *Typedef = dyn_cast<TypedefType>(Sugared.getTypePtr())) {
+        if (const auto *Class =
+                dyn_cast<CXXRecordDecl>(Typedef->getDecl()->getDeclContext());
+            Class && Classes.contains(Class->getCanonicalDecl()))
+          return true;
+        Sugared = Typedef->desugar();
+        continue;
+      }
+      const QualType Next = Sugared.getSingleStepDesugaredType(*Context);
+      if (Next == Sugared)
+        break;
+      Sugared = Next;
+    }
+    // A class declared in it, `TCMap<...>::CIterator`.
+    if (const CXXRecordDecl *Record = Result->getAsCXXRecordDecl())
+      for (const DeclContext *Around = Record->getDeclContext(); Around;
+           Around = Around->getParent())
+        if (const auto *Class = dyn_cast<CXXRecordDecl>(Around);
+            Class && Classes.contains(Class->getCanonicalDecl()))
+          return true;
+    return false;
+  }
+
+  /// Whether \p Arguments, given to a member function of what never changes
+  /// with \p Method's parameters (from \p Offset on), carry nothing of the
+  /// actor that can change: each that is given by reference, as a pointer, an
+  /// iterator, or a value that refers back, a view or a handle, is what never
+  /// changes, null, or in the coroutine's body, not of the data of the actor
+  /// (isRawLookupIntoActor); in a body it calls, what can't be told is.
+  bool givenOnlyStable(const CXXMethodDecl *Method,
+                       llvm::ArrayRef<const Expr *> Arguments, unsigned Offset,
+                       const CStableBindings *Bindings, int Depth) const {
+    for (unsigned iArgument = Offset; iArgument < Arguments.size();
+         ++iArgument) {
+      const Expr *Argument = Arguments[iArgument];
+      const unsigned iParameter = iArgument - Offset;
+      const QualType Type = iParameter < Method->getNumParams()
+                                ? Method->getParamDecl(iParameter)->getType()
+                                : Argument->getType();
+      if (!Type->isReferenceType() && !Type->isPointerType() &&
+          !isIteratorType(Type) && !canReferBack(Type, *Context))
+        continue;
+      const EStable Of = stabilityIn(Argument, Bindings, Depth + 1);
+      if (Of == EStable::Stable || Of == EStable::Null)
+        continue;
+      if (!Bindings && !isRawLookupIntoActor(Argument))
+        continue;
+      return false;
+    }
+    return true;
   }
 
   /// Of a local, the loop over a declared owner that never changes whose
@@ -8199,8 +8291,9 @@ public:
   ///   `mutable`, not a reference, not of a union, of what never changes, and
   ///   an element of an array of one, neither.
   /// - An entry of a declared owner (isDeclaredOwner) that never changes, by
-  ///   an accessor of it (isEntryAccessor) or an iterator at one, also the
-  ///   hidden iterator and the variable of a loop over it, never changes.
+  ///   a member function declared to give one (isEntryOfOwner) and given
+  ///   nothing that can change (givenOnlyStable), or an iterator at one, also
+  ///   the hidden iterator and the variable of a loop over it, never changes.
   /// - A call: what the body of what it calls gives back, bound to its object
   ///   and arguments (givenBack), also of a coroutine of the actor awaited.
   /// - A cast that keeps designating the object or a base of it, without
@@ -8423,9 +8516,16 @@ public:
         const QualType Result = Call->getType();
         const bool Designates = Call->isGLValue() || Result->isPointerType() ||
                                 isIteratorType(Result);
-        // An entry of a declared owner that never changes, by its accessor.
+        // An entry of a declared owner that never changes, by a member
+        // function that is valid on it as const, declared to give one, and
+        // given nothing that can change (isEntryOfOwner, givenOnlyStable).
         if (Of == EStable::Stable && Designates &&
-            isDeclaredOwner(Object->getType()) && isEntryAccessor(Method))
+            isDeclaredOwner(Object->getType()) &&
+            (Method->isConst() || hasConstTwin(Method, *Context)) &&
+            isEntryOfOwner(Method->getReturnType(), Object->getType()) &&
+            givenOnlyStable(
+                Method, llvm::ArrayRef(Call->getArgs(), Call->getNumArgs()),
+                Offset, Bindings, Depth))
           return EStable::Stable;
         // What an iterator at such an entry points to.
         if (Designates &&

@@ -11139,6 +11139,36 @@ bool isAddressOfCall(const CallExpr *Call) {
          Name == "fg_AddressOf" || Name == "__builtin_addressof";
 }
 
+bool hasConstTwin(const CXXMethodDecl *Method,
+                         const ASTContext &Context) {
+  const FunctionTemplateDecl *Template = Method->getPrimaryTemplate();
+  const FunctionDecl *Pattern =
+      Template ? Template->getTemplatedDecl() : Method;
+  for (const NamedDecl *Found :
+       Method->getParent()->lookup(Method->getDeclName())) {
+    const FunctionDecl *Candidate = nullptr;
+    if (const auto *OtherTemplate = dyn_cast<FunctionTemplateDecl>(Found)) {
+      if (Template)
+        Candidate = OtherTemplate->getTemplatedDecl();
+    } else if (!Template)
+      Candidate = dyn_cast<FunctionDecl>(Found);
+    const auto *Twin = dyn_cast_or_null<CXXMethodDecl>(Candidate);
+    if (!Twin || Twin == Pattern || !Twin->isConst() || Twin->isStatic() ||
+        Twin->isExplicitObjectMemberFunction() ||
+        Twin->getRefQualifier() == RQ_RValue ||
+        Twin->getNumParams() != Pattern->getNumParams())
+      continue;
+    bool Same = true;
+    for (unsigned iParameter = 0; Same && iParameter < Twin->getNumParams();
+         ++iParameter)
+      Same = Context.hasSameType(Twin->getParamDecl(iParameter)->getType(),
+                                 Pattern->getParamDecl(iParameter)->getType());
+    if (Same)
+      return true;
+  }
+  return false;
+}
+
 bool givesItsArgument(const CallExpr *Call) {
   if (!Call || Call->getNumArgs() != 1 || isMemberCall(Call) ||
       isa<CXXOperatorCallExpr>(Call))

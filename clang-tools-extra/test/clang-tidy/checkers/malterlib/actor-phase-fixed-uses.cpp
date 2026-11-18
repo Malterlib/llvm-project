@@ -183,6 +183,92 @@ struct CBound
 	int m_Count = 0;
 };
 
+// Generic code that moves what it is given, like a container moving its
+// elements.
+template <typename t_CValue>
+void fg_MoveEach(t_CValue *_pTo, t_CValue *_pFrom, int _nValues)
+{
+	for (int iValue = 0; iValue < _nValues; ++iValue)
+	{
+		_pTo[iValue] = fg_Move(_pFrom[iValue]);
+		new (_pTo + iValue) t_CValue(fg_Move(_pFrom[iValue]));
+	}
+}
+
+CDefaultState fg_MakeDefault();
+
+// Clean: the function's own objects, a local or a parameter by value, a
+// temporary, a member or an element of one, replaced or moved from, also built
+// as a local and moved into the member where the object is made.
+struct CHolderActor : CActor
+{
+	CHolderActor(CDefaultState _State)
+		: mp_Default(fg_Move(_State))
+	{
+	}
+
+	CHolderActor()
+		: mp_Default
+		(
+			[]
+			{
+				CDefaultState State;
+				State.m_Count = 1;
+				return State;
+			}()
+		)
+	{
+	}
+
+	CHolderActor(int _Count)
+		: mp_Default(fg_MakeDefault())
+	{
+		CDefaultState Local;
+		Local.m_Count = _Count;
+		// Must warn: assigning a member in the body replaces it, which the
+		// constructor of the actor doesn't make.
+		mp_Other = fg_Move(Local);
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+	}
+
+	void f_Own(CDefaultState _Parameter)
+	{
+		CDefaultState Local;
+		Local = fg_MakeDefault();
+		CDefaultState Moved(fg_Move(Local));
+		CDefaultState FromParameter(fg_Move(_Parameter));
+		CDefaultState Locals[2];
+		CDefaultState FromElement(fg_Move(Locals[0]));
+		struct CPair
+		{
+			CDefaultState m_State;
+		} Pair;
+		CDefaultState FromMember(fg_Move(Pair.m_State));
+		fg_MoveEach(Locals, Locals + 1, 1);
+		fg_MoveEach(&mp_Other, &mp_Default, 1);
+	}
+
+	// Through a reference or a pointer, a member, or an element of an array
+	// that is one.
+	void f_NotOwn(CDefaultState &_State, CDefaultState *_pState)
+	{
+		CDefaultState FromReference(fg_Move(_State));
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+		CDefaultState FromPointer(fg_Move(*_pState));
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+		*_pState = fg_MakeDefault();
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+		CDefaultState FromMemberElement(fg_Move(mp_Defaults[1]));
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+		mp_Other = fg_MakeDefault();
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+	}
+
+	CDefaultState mp_Default;
+	CDefaultState mp_Other;
+	CDefaultState mp_Defaults[2];
+};
+
 struct CFixedActor : CActor
 {
 	CFixedActor()

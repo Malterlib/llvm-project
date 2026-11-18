@@ -240,8 +240,8 @@ struct CApp : CActor
 	{
 		CDefaultState Taken(fg_Move(mp_Default));
 // CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+		// Clean: the local moved out is the function's own.
 		return Taken;
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 	}
 
 	// Not by operations of its own, whose bodies are checked where they are

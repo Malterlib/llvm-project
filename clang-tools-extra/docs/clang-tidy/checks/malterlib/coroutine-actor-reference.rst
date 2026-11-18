@@ -825,15 +825,24 @@ it:
   what never changes that isn't ``mutable``, a reference or of a union, nor an
   element of an array of it;
 - an entry of a collection that is declared to own its entries, of the
-  buffer kind of :option:`OwnerTypes` (``TCVector``, ``std::vector``),
-  :option:`NodeStableContainers` (``TCMap``, ``std::map``) or
-  :option:`FixedArrayTypes`, that never changes, by an entry accessor (a
-  subscript or call operator, :option:`CallbackLookupFunctions`, ``at``,
-  ``front``, ``back``, ``data``, ``find`` and the iterator functions,
-  ``begin``, ``end`` and their kinds), also what an iterator such an accessor
-  gives is at, the hidden iterator of a loop over it and the loop's
-  variable, ``for (auto const &Migration : mp_Migrations)``; not an iterator
-  stored in what never changes, which is at what it was set to;
+  buffer kind of :option:`OwnerTypes` (``TCVector``, ``std::vector``,
+  ``std::basic_string``), :option:`NodeStableContainers` (``TCMap``,
+  ``std::map``) or :option:`FixedArrayTypes`, that never changes, by a member
+  function of it that is const, or has a const twin, that is declared to give
+  a pointer or a reference to one of its element types, also const, or an
+  iterator of it (a class declared in it, or a type it declares,
+  ``std::vector<int>::iterator``), whatever its name, ``mp_Migrations[0]``,
+  ``f_GetArray()``, ``at(Key)`` or ``f_GetIterator()``, when it is given
+  nothing of the actor that can change, by reference, as a pointer, an
+  iterator or a view (a lookup given a pointer into another member can give
+  it back). Its element types are the types it is a template of and those it
+  declares as ``value_type``, ``mapped_type``, ``key_type`` and
+  ``element_type``: of a map its keys, its values and the pairs of them, which
+  are all parts of its nodes. What it gives by value is a copy, and a pointer
+  of another type isn't an entry of it. Also what an iterator such a function
+  gives is at, the hidden iterator of a loop over it and the loop's variable,
+  ``for (auto const &Migration : mp_Migrations)``; not an iterator stored in
+  what never changes, which is at what it was set to;
 - what a call gives back, of a function or member function whose body can be
   seen and that no override can replace, when each of its returns, its object
   and parameters bound to what the call gives them (by reference or pointer
@@ -854,8 +863,9 @@ suspension, what an owner of another kind owns, ``*mp_pValues`` of a const
 ``TCUniquePointer``, a view, ``std::span<int> const`` over what can change,
 and what a loop over it is at, a value made from it, a handle or an aggregate,
 a ``mutable`` member, what a collection that isn't declared to own its
-entries gives, a member function that isn't an entry accessor and whose body
-can't be seen, ``f_GetArray()`` of a ``TCVector``, a ``reinterpret_cast``, a
+entries gives, a member function of one that is declared to give anything
+else, or is given what can change, ``mp_Values.f_Find(mp_Live.f_GetArray())``,
+a ``reinterpret_cast``, a
 bit cast or a cast that takes the const away, and what a function gives back
 of an argument that can change, also of one given by value that carries a
 pointer, ``fg_Pick(mp_Migrations, mp_Live[0])``.
@@ -1122,7 +1132,7 @@ Options
    the `shared` and `weak` kinds share what they point to, counting
    references. Built in are `std::shared_ptr=shared` and
    `std::weak_ptr=weak`, with `std::unique_ptr=unique` and
-   `std::vector=buffer`; the Malterlib options file adds Malterlib's, like
+   `std::vector=buffer` and `std::basic_string=buffer`; the Malterlib options file adds Malterlib's, like
    `TCSharedPointer=shared` and `TCWeakPointer=weak`.
 
 .. option:: NodeStableContainers

@@ -660,7 +660,7 @@ Options
    share (:doc:`/clang-tidy/MalterlibOptionsFile`): those of the `buffer`
    and `sharedbuffer` kinds own the data they hold in a buffer on the heap,
    which made of anything other than one of their own copy it, like `CStr
-   Text(_Text)` of a `CStrPtr`. Built in is `std::vector=buffer`.
+   Text(_Text)` of a `CStrPtr`. Built in are `std::vector=buffer` and `std::basic_string=buffer`.
 
 .. option:: ViewTypes
 
