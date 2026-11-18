@@ -1043,6 +1043,25 @@ const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
        (Callee->isInStdNamespace() && Callee->getIdentifier() &&
         identifierTextOf(Callee) == "addressof")))
     return fixedChange(Call, /*Through=*/true, Use, Depth + 1);
+  // An iterator moved on by the standard library, `std::advance(iValue, 1)`,
+  // `std::next(iValue)`, which still leads into it, or measured; or by a
+  // free operator that gives one of its type, `iValue + 1`.
+  if (Through && Callee && Call->getNumArgs() >= 1 && Call->getArg(0) == E) {
+    if (Callee->isInStdNamespace() && Callee->getIdentifier()) {
+      const StringRef Name = Callee->getName();
+      if (Name == "advance" || Name == "distance")
+        return nullptr;
+      if (Name == "next" || Name == "prev")
+        return fixedChange(Call, /*Through=*/true, Use, Depth + 1);
+    }
+    if (Operator && !Method &&
+        (Operator->getOperator() == OO_Plus ||
+         Operator->getOperator() == OO_Minus) &&
+        Use.Context.hasSameUnqualifiedType(
+            Call->getType().getNonReferenceType(),
+            E->getType().getNonReferenceType()))
+      return fixedChange(Call, /*Through=*/true, Use, Depth + 1);
+  }
   // Moved or forwarded, it is what is given: by a function of the standard
   // library, or one whose body can be seen to give it back, never by a name
   // alone, `COther::move`, which the body tells (fixedParameter).

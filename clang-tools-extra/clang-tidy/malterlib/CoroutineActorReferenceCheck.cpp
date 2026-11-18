@@ -8450,8 +8450,19 @@ public:
                              ? dyn_cast_or_null<VarDecl>(
                                    For->getEndStmt()->getSingleDecl())
                              : nullptr;
-    return Begin && End && Begin->getInit() && End->getInit() &&
-           iteratorAt(Begin->getInit(), Bindings, Depth + 1) ==
+    if (!Begin || !End || !Begin->getInit() || !End->getInit())
+      return false;
+    // Over a built-in array, its begin and end are the array decayed and
+    // stepped by its length, pointers into what the range designates.
+    if (const VarDecl *Range =
+            For->getRangeStmt()
+                ? dyn_cast_or_null<VarDecl>(For->getRangeStmt()->getSingleDecl())
+                : nullptr;
+        Range && Range->getInit() &&
+        Range->getType().getNonReferenceType()->isConstantArrayType())
+      return stabilityIn(Range->getInit(), Bindings, Depth + 1) ==
+             EStable::Stable;
+    return iteratorAt(Begin->getInit(), Bindings, Depth + 1) ==
                EStable::Stable &&
            iteratorAt(End->getInit(), Bindings, Depth + 1) == EStable::Stable;
   }
@@ -8525,6 +8536,14 @@ public:
       return EStable::None;
     const std::optional<llvm::SmallVector<const Expr *, 4>> Reaching =
         localValuesAt(Local, Ref);
+    // A pointer only read and stepped by a number, `++pValue`, stays in the
+    // array it is made to point into (the step of a pointer).
+    if ((!Reaching || Reaching->empty()) && Type->isPointerType() &&
+        Local->getInit() && onlySteppedPointer(Local))
+      return stabilityIn(Local->getInit(), Bindings, Depth + 1) ==
+                     EStable::Stable
+                 ? EStable::Stable
+                 : EStable::None;
     if (!Reaching || Reaching->empty())
       return EStable::None;
     llvm::SmallVector<EStable, 4> Of;
@@ -8533,6 +8552,44 @@ public:
                        ? iteratorAt(Value, Bindings, Depth + 1)
                        : stabilityIn(Value, Bindings, Depth + 1));
     return mergeStable(Of);
+  }
+
+  /// Whether \p Local, a local pointer, is only read and stepped by a number
+  /// where it is named: `++p`, `p--`, `p += 1`.
+  bool onlySteppedPointer(const VarDecl *Local) const {
+    const auto *Function =
+        dyn_cast_or_null<FunctionDecl>(Local->getParentFunctionOrMethod());
+    if (!Context || !Function || !Local->hasLocalStorage() ||
+        Local->isInitCapture())
+      return false;
+    ASTContext &Ast = const_cast<ASTContext &>(*Context);
+    const CAsIsParents AsIs(Ast);
+    for (const DeclRefExpr *Use :
+         useClassifier(Ast).referencesTo(Function, Local)) {
+      DynTypedNode Node = DynTypedNode::create(*Use);
+      const Expr *Child = Use;
+      auto Parents = instantiatedParents(Node, Ast);
+      while (!Parents.empty() && Parents[0].get<ParenExpr>()) {
+        Child = Parents[0].get<ParenExpr>();
+        Parents = instantiatedParents(Parents[0], Ast);
+      }
+      if (Parents.empty())
+        return false;
+      if (const auto *Cast = Parents[0].get<ImplicitCastExpr>();
+          Cast && Cast->getCastKind() == CK_LValueToRValue)
+        continue;
+      if (const auto *Unary = Parents[0].get<UnaryOperator>();
+          Unary && Unary->isIncrementDecrementOp())
+        continue;
+      if (const auto *Compound = Parents[0].get<CompoundAssignOperator>();
+          Compound && Compound->getLHS() == Child &&
+          (Compound->getOpcode() == BO_AddAssign ||
+           Compound->getOpcode() == BO_SubAssign) &&
+          Compound->getRHS()->getType()->isIntegerType())
+        continue;
+      return false;
+    }
+    return true;
   }
 
   /// Whether \p Ref names a variable that holds a pointer or an iterator by
@@ -8939,6 +8996,17 @@ public:
         if (const auto *Given = dyn_cast<CallExpr>(Operand);
             Given && givesFirstArgument(Given)) {
           Operand = skipWrappers(Given->getArg(0))->IgnoreParenImpCasts();
+          continue;
+        }
+        // A member function whose body can be seen to give back its object,
+        // `Pending.f_Move()` of `return fg_Move(*this);`.
+        if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Operand);
+            Member && Member->getMethodDecl() &&
+            Member->getMethodDecl()->getDefinition() &&
+            Member->getMethodDecl()->getDefinition()->getBody() &&
+            givesItsObject(Member->getMethodDecl())) {
+          Operand = skipWrappers(Member->getImplicitObjectArgument())
+                        ->IgnoreParenImpCasts();
           continue;
         }
         const auto *Ref = dyn_cast<DeclRefExpr>(Operand);
