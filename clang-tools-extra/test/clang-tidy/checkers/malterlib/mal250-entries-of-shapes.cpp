@@ -277,3 +277,156 @@ void CAuditEntries::fp_Later(DMibActorEntriesOf(mp_Pool) CPoolEntry *_pEntry)
 {
 	m_pCurrent = _pEntry;
 }
+
+// S3 in the coroutine check: what an annotated member or collection of
+// another object of the class holds isn't an entry of this object's member,
+// which this object's guards keep; of this object's own, it is.
+struct CSameObject : CPhaseActor
+{
+	TCFuture<int> f_OtherCurrent(CSameObject *_pOther)
+	{
+		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
+		CPoolEntry *pEntry = _pOther->m_pCurrent;
+		co_await fg_Connect();
+		co_return pEntry->m_Client;
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
+	}
+
+	TCFuture<int> f_OtherFree(CSameObject &_Other)
+	{
+		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
+		CPoolEntry *pEntry = _Other.mp_Free.f_Pop();
+		co_await fg_Connect();
+		co_return pEntry->m_Client;
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
+	}
+
+	// Must warn: an annotated pointer member read, or an annotated parameter
+	// captured, used after a suspension that no guard keeps.
+	TCFuture<int> f_OwnCurrentUnguarded()
+	{
+		CPoolEntry *pEntry = m_pCurrent;
+		co_await fg_Connect();
+		co_return pEntry->m_Client;
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
+	}
+
+	auto fp_MakeRelease(DMibActorEntriesOf(mp_Pool) CPoolEntry *_pEntry)
+	{
+		return [this, pEntry = _pEntry]() -> TCFuture<int>
+			{
+				co_await fg_Connect();
+				co_return pEntry->m_Client;
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
+			}
+		;
+	}
+
+	TCFuture<int> f_OwnCurrent()
+	{
+		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
+		CPoolEntry *pEntry = m_pCurrent;
+		co_await fg_Connect();
+		co_return pEntry->m_Client;
+	}
+
+	DMibActorEntries(Destroy) NShapes::TCLinkedList<CPoolEntry> mp_Pool;
+	DMibActorEntriesOf(mp_Pool) NShapes::TCFreeList<CPoolEntry> mp_Free;
+	DMibActorEntriesOf(mp_Pool) CPoolEntry *m_pCurrent = nullptr;
+};
+
+// Round 319 piece-2 shapes: an element type declared by a base; a temporary
+// copy of an entry; an object made by aggregate initialization; a collection
+// replaced as a whole; a const member function of a collection with mutable
+// storage; a const overload of a function given the collection; a member
+// function given no entry that can put one in; a pointer member assigned
+// twice in one expression.
+namespace NRest
+{
+	struct CIndexBase
+	{
+		using value_type = CPoolEntry *;
+	};
+	struct CInheritedIndex : CIndexBase
+	{
+		CPoolEntry *&f_Get(int _iIndex);
+	};
+
+	template <typename t_CValue>
+	struct TCStash
+	{
+		void f_Stash(t_CValue *_pValue) const;
+		bool f_IsEmpty() const;
+		mutable t_CValue *m_pStashed = nullptr;
+	};
+
+	template <typename t_CValue>
+	struct TCPlainList
+	{
+		t_CValue *f_Pop();
+		void f_Insert(t_CValue *_pValue);
+		void f_Emplace(int _Value);
+		void f_Clear();
+		TCPlainList &operator = (int _Value);
+	};
+
+	struct CHolder
+	{
+		DMibActorEntries(Destroy) TCLinkedList<CPoolEntry> mp_Pool;
+		DMibActorEntriesOf(mp_Pool) CPoolEntry *m_pEntry = nullptr;
+	};
+}
+
+void fg_Handoff(NShapes::TCLinkedList<CPoolEntry> &_List);
+void fg_Handoff(NShapes::TCLinkedList<CPoolEntry> const &_List);
+void fg_HandoffFree(NRest::TCPlainList<CPoolEntry> &_List);
+void fg_HandoffFree(NRest::TCPlainList<CPoolEntry> const &_List);
+
+struct CRest : CPhaseActor
+{
+	void fp_Set(DMibActorEntriesOf(mp_Pool) CPoolEntry const &_Entry);
+
+	void f_Shapes(CPoolEntry *_pUnknown)
+	{
+		// Must warn: a copy made of an entry isn't one.
+		fp_Set(CPoolEntry(*mp_Pool.f_GetFirst()));
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:10: warning: '_Entry' is declared to point to an entry of 'mp_Pool' (DMib{{.*}}
+		// Clean: the entry itself.
+		fp_Set(*mp_Pool.f_GetFirst());
+		// Must warn: an object made here, whose pool is its own; clean: null.
+		NRest::CHolder Made{{}, &mp_Pool.f_InsertLast()};
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:27: warning: 'm_pEntry' is declared to point to an entry of 'mp_Pool' (DM{{.*}}
+		NRest::CHolder Null{{}, nullptr};
+		(void)Made;
+		(void)Null;
+		// Must warn: replaced as a whole, whatever it is given.
+		mp_Plain = mp_Other;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'mp_Plain' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+		mp_Plain = 1;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'mp_Plain' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+		// Must warn: a const member function that stores in mutable storage;
+		// clean: one that only reads.
+		mp_Stash.f_Stash(_pUnknown);
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:20: warning: 'mp_Stash' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+		(void)mp_Stash.f_IsEmpty();
+		// Must warn: given where a const overload exists but isn't chosen.
+		fg_HandoffFree(mp_Plain);
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'mp_Plain' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+		// Must warn: given no entry, it can put one in; clean: taking, and a
+		// removal.
+		mp_Plain.f_Emplace(1);
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'mp_Plain' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+		(void)mp_Plain.f_Pop();
+		mp_Plain.f_Clear();
+		// Must warn: assigned an entry, then what isn't one.
+		(m_pCurrent = &mp_Pool.f_InsertLast()) = _pUnknown;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:44: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
+	}
+
+	DMibActorEntries(Destroy) NShapes::TCLinkedList<CPoolEntry> mp_Pool;
+	DMibActorEntriesOf(mp_Pool) NRest::CInheritedIndex mp_Inherited;
+	DMibActorEntriesOf(mp_Pool) NRest::TCStash<CPoolEntry> mp_Stash;
+	DMibActorEntriesOf(mp_Pool) NRest::TCPlainList<CPoolEntry> mp_Plain;
+	NRest::TCPlainList<CPoolEntry> mp_Other;
+	DMibActorEntriesOf(mp_Pool) CPoolEntry *m_pCurrent = nullptr;
+};

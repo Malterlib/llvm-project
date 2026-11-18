@@ -1064,3 +1064,34 @@ struct CRound319Actor : CActor
 	TCVector<int const *> const mp_Slots;
 	int const *mp_pCached = nullptr;
 };
+
+// P1-3: an iterator parameter whose insides the function overwrites gives
+// back what it is made to point to, not what it is given.
+struct CRawIterator
+{
+	int const *m_pValue;
+	int const &operator * () const;
+	CRawIterator &operator ++ ();
+	bool operator != (CRawIterator const &_Other) const;
+};
+
+int const *fg_Overwritten(CRawIterator _iValue, int const *_pOther)
+{
+	_iValue.m_pValue = _pOther;
+	return &*_iValue;
+}
+
+struct CRawActor : CActor
+{
+	TCFuture<int> f_Overwritten()
+	{
+		CRawIterator iStable{&mp_Values[0]};
+		int const *pValue = fg_Overwritten(iStable, mp_Changing.data());
+		co_await fg_Suspend();
+		co_return *pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	TCVector<int> const mp_Values;
+	std::vector<int> mp_Changing;
+};

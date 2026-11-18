@@ -245,7 +245,15 @@ through a copy of it kept before, nor
   be a member of. Verified also: the default arguments a call is given,
   default member initializers (null, also value-initialized, ``{}``, and an
   empty collection, are fine), what is assigned to a slot of the collection,
-  ``mp_Index.f_Get(0) = pEntry``, whose loads are only reads; an override,
+  ``mp_Index.f_Get(0) = pEntry``, whose loads are only reads, what each
+  assignment of a chain gives, ``(m_pCurrent = pEntry) = pOther``, an object
+  made by aggregate initialization, whose own member no entry here is (only
+  null is), a replacement of the whole collection whatever it is given, a
+  member function given no entry that isn't a removal (``RemovingMethods``)
+  and gives no entry (``f_Emplace(1)``), a const member function of a
+  collection with ``mutable`` members, as one that isn't const, and the
+  collection given by reference to what isn't const also where a const
+  overload exists; a copy of an entry, ``CEntry(*pEntry)``, isn't one; an override,
   which a virtual call verified against the function it names reaches, must
   declare its parameters as what it overrides does, and a pointer to a
   member function with a parameter declared so, or to a member declared so

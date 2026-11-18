@@ -8979,6 +8979,24 @@ private:
     const Expr *E = Init->IgnoreParenImpCasts();
     if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(E))
       return isRawLookupIntoActor(Cleanups->getSubExpr());
+    // What is declared to point to an entry of a member of an actor
+    // (DMibActorEntriesOf), a parameter of its member function or a pointer
+    // member read, points into its data, kept only by that member's rules
+    // (lookupCollection), also where a lambda captures it.
+    {
+      const ValueDecl *Declared = nullptr;
+      if (const auto *Ref = dyn_cast<DeclRefExpr>(E);
+          Ref && isa<ParmVarDecl>(Ref->getDecl()))
+        Declared = Ref->getDecl();
+      else if (const auto *Member = dyn_cast<MemberExpr>(E);
+               Member && isa<FieldDecl>(Member->getMemberDecl()))
+        Declared = Member->getMemberDecl();
+      if (const FieldDecl *Of = Declared ? entriesOf(Declared) : nullptr;
+          Of && isActorClass(dyn_cast<CXXRecordDecl>(Of->getParent())) &&
+          (Declared->getType()->isPointerType() ||
+           Declared->getType()->isReferenceType()))
+        return true;
+    }
     // The condition that a GNU `?:` gives, `pEntry ?: pOther`.
     if (const auto *Opaque = dyn_cast<OpaqueValueExpr>(E))
       return Opaque->getSourceExpr() &&

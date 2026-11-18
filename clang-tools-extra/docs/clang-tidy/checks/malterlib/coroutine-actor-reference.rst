@@ -934,7 +934,11 @@ one that isn't declared so. Of a conditional of two collections, both are of
 the same member, or of members that lose entries in the same phases without
 ``Owner``. Taking from
 the collection isn't removing from ``Member``, and the collection needs no
-node-stability of its own. :doc:`malterlib-actor-phase <actor-phase>`
+node-stability of its own. A parameter or a pointer member declared so,
+read, is a lookup into the actor's data, also where a lambda captures it,
+``[pEntry = _pEntry]``, so a use after a suspension needs ``Member``'s
+guards; of another object of the class it isn't an entry of this one's
+``Member``. :doc:`malterlib-actor-phase <actor-phase>`
 verifies that only entries of ``Member`` are put in it.
 
 - the collection is node-stable, one of ``NodeStableContainers``, so that

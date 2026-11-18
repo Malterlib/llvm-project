@@ -570,6 +570,11 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       }
       if (staticStorage(Field) && Init && !isa<ImplicitValueInitExpr>(Init))
         checkStaticValue(Init, Field, Context);
+      // Of an object made here, whose member no entry of `this` is (S3,
+      // S5): null alone, or what its default member initializer gives.
+      else if (entriesOf(Field) && Init &&
+               !isa<ImplicitValueInitExpr, CXXDefaultInitExpr>(Init))
+        checkEntriesOfValue(Init, Field, Context, /*OwnObject=*/false);
     }
     return;
   }

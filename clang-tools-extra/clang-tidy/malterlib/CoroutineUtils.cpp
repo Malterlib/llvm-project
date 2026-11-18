@@ -11217,12 +11217,26 @@ void elementTypesOf(QualType Collection, const ASTContext &Context,
     return Type.getCanonicalType().getUnqualifiedType();
   };
   // What it declares it holds, `value_type`, `mapped_type`, `element_type`,
-  // never `key_type`.
-  for (const StringRef Name : {"value_type", "mapped_type", "element_type"})
-    for (const NamedDecl *Found :
-         Record->lookup(&const_cast<ASTContext &>(Context).Idents.get(Name)))
-      if (const auto *Alias = dyn_cast<TypedefNameDecl>(Found))
-        Elements.push_back(Canonical(Alias->getUnderlyingType()));
+  // never `key_type`, also through its bases.
+  for (const StringRef Name : {"value_type", "mapped_type", "element_type"}) {
+    llvm::SmallVector<const CXXRecordDecl *, 4> Work{Record};
+    for (int Step = 0; !Work.empty() && Step < 16; ++Step) {
+      const CXXRecordDecl *Class = Work.pop_back_val();
+      bool Found = false;
+      for (const NamedDecl *Each : Class->lookup(
+               &const_cast<ASTContext &>(Context).Idents.get(Name)))
+        if (const auto *Alias = dyn_cast<TypedefNameDecl>(Each)) {
+          Elements.push_back(Canonical(Alias->getUnderlyingType()));
+          Found = true;
+        }
+      if (Found)
+        break;
+      for (const CXXBaseSpecifier &Base : Class->bases())
+        if (const CXXRecordDecl *BaseClass = Base.getType()->getAsCXXRecordDecl();
+            BaseClass && BaseClass->hasDefinition())
+          Work.push_back(BaseClass->getDefinition());
+    }
+  }
   if (!Elements.empty())
     return;
   // Else the types its template is given, but its policies, and of one also

@@ -438,7 +438,21 @@ struct CRealBackendEntriesOf : CPhaseActor
 
 	// The release path: the entry given to a member function, captured by a
 	// lambda that puts it back; the parameter is declared to point to an
-	// entry, which the capture carries.
+	// entry, which the capture carries: into the pool, which loses it in
+	// Destroy, so a use after a suspension needs a guard (must warn here;
+	// clean with one, below).
+	auto fp_MakeReleaseGuarded(DMibActorEntriesOf(mp_ConnectionPool) CRealPoolEntry *_pEntry)
+	{
+		return [this, pEntry = _pEntry]() -> TCFuture<int>
+			{
+				auto CheckDestroy = co_await f_CheckDestroyedOnResume();
+				co_await fg_Connect();
+				mp_FreeConnectionPoolEntries.f_InsertLast(pEntry);
+				co_return 1;
+			}
+		;
+	}
+
 	auto fp_MakeRelease(DMibActorEntriesOf(mp_ConnectionPool) CRealPoolEntry *_pEntry)
 	{
 		return [this, pEntry = _pEntry]() -> TCFuture<int>
@@ -450,6 +464,7 @@ struct CRealBackendEntriesOf : CPhaseActor
 				}
 				co_await fg_Connect();
 				mp_FreeConnectionPoolEntries.f_InsertLast(pEntry);
+// CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
 				co_return 1;
 			}
 		;

@@ -10,6 +10,7 @@
 #include "ActorAnnotations.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
+#include "MalterlibOptions.h"
 #include "NamingUtils.h"
 #include "ValueFlow.h"
 #include "clang/AST/ASTContext.h"
@@ -407,8 +408,11 @@ bool isEntryOf(const Expr *Value, const FieldDecl *Of,
   const Expr *E = Value->IgnoreParens();
   if (const auto *Full = dyn_cast<FullExpr>(E))
     return isEntryOf(Full->getSubExpr(), Of, Context, Depth + 1);
+  // A temporary of a pointer holds the pointer it is made with; one of
+  // anything else is a copy, not the entry.
   if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
-    return isEntryOf(Temporary->getSubExpr(), Of, Context, Depth + 1);
+    return Temporary->getType()->isPointerType() &&
+           isEntryOf(Temporary->getSubExpr(), Of, Context, Depth + 1);
   if (E->isNullPointerConstant(Context, Expr::NPC_ValueDependentIsNotNull))
     return true;
   // A pointer value-initialized, `CEntry *pEntry{}`, is null; a collection
@@ -441,6 +445,10 @@ bool isEntryOf(const Expr *Value, const FieldDecl *Of,
     case CK_UncheckedDerivedToBase:
     case CK_LValueToRValue:
       if (isa<CXXReinterpretCastExpr>(Cast) || isa<BuiltinBitCastExpr>(Cast))
+        return false;
+      // Loaded, a pointer is the value in the slot; anything else is a copy.
+      if (Cast->getCastKind() == CK_LValueToRValue &&
+          !Cast->getType()->isPointerType())
         return false;
       return isEntryOf(Cast->getSubExpr(), Of, Context, Depth + 1);
     default:
@@ -1034,7 +1042,7 @@ const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
       return fixedAlias(Forwarded, E, Through, Use, Depth);
   // By reference to what isn't const to a function with a twin that takes it
   // by reference to const, as long as what it gives is used only so.
-  if (!Through && Callee && Bound && !MemberOperator &&
+  if (!Through && Callee && Bound && !MemberOperator && !Use.EntriesOf &&
       Parameter->isLValueReferenceType() &&
       !isConstData(Parameter, Use.Context) &&
       hasConstParameterTwin(Callee, Bound->getFunctionScopeIndex(),
@@ -1088,8 +1096,14 @@ const Stmt *CUseClassifier::fixedMethod(const CallExpr *Call,
                                          CUse &Use, int Depth) {
   // A const member function is valid on what is const. Ending it isn't
   // followed, as for a const member.
-  if (Method->isStatic() || Method->isConst() ||
-      isa<CXXDestructorDecl>(Method))
+  // Of what holds entries, a const one of a class with `mutable` members
+  // can change what it holds: told as one that isn't const.
+  const bool ConstOnly =
+      Method->isConst() &&
+      !(Use.EntriesOf &&
+        llvm::any_of(Method->getParent()->fields(),
+                     [](const FieldDecl *Field) { return Field->isMutable(); }));
+  if (Method->isStatic() || ConstOnly || isa<CXXDestructorDecl>(Method))
     return nullptr;
   if (Use.EntriesOf)
     return entriesGiven(Call, Method, Use, Depth);
@@ -1123,8 +1137,19 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
     return withStack([&] { return fixedChange(E, Through, Use, Depth); });
   // Seen as const, it is verified as a const member is, by the compiler: a
   // cast that takes the const away isn't followed.
-  if (Through ? leadsToConstData(E->getType(), Context)
-              : isConstData(E->getType(), Context))
+  // Not of what holds entries with `mutable` storage, which a const member
+  // function can put in.
+  auto HasMutable = [](QualType Type) {
+    const auto *Record = Type.getNonReferenceType()->getAsCXXRecordDecl();
+    return Record && Record->hasDefinition() &&
+           llvm::any_of(Record->getDefinition()->fields(),
+                        [](const FieldDecl *Field) {
+                          return Field->isMutable();
+                        });
+  };
+  if ((Through ? leadsToConstData(E->getType(), Context)
+               : isConstData(E->getType(), Context)) &&
+      !(Use.EntriesOf && !Through && HasMutable(E->getType())))
     return nullptr;
   auto Change = [&](const Stmt *At) {
     return countedChange(At, Use, /*Escape=*/false);
@@ -1299,8 +1324,9 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
       // null.
       if (Left && !Through && Use.StaticDecl &&
           Binary->getOpcode() == BO_Assign && E->getType()->isPointerType()) {
+        // The assignment designates it again, `(pValue = &g_Value) = pOther`.
         if (staticStorageOf(Binary->getRHS(), Context) != EStatic::None)
-          return nullptr;
+          return Next(Binary, false);
         Use.Unproven = Binary->getRHS();
         return countedChange(Binary->getRHS(), Use, /*Escape=*/false);
       }
@@ -1311,8 +1337,9 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
           Binary->getOpcode() == BO_Assign && E->getType()->isPointerType() &&
           isElementTypeOf(E->getType()->getPointeeType(),
                           Use.EntriesOf->getType(), Context)) {
+        // The assignment designates it again, `(pEntry = pFirst) = pOther`.
         if (isEntryOf(Binary->getRHS(), Use.EntriesOf, Context))
-          return nullptr;
+          return Next(Binary, false);
         Use.Unproven = Binary->getRHS();
         return countedChange(Binary->getRHS(), Use, /*Escape=*/false);
       }
@@ -1664,6 +1691,39 @@ const Stmt *CUseClassifier::entriesGiven(const CallExpr *Call,
   if (Call->getNumArgs() > argumentShift(Call, Method) + Arguments.size())
     if (const Stmt *Change = countedChange(Call, Use, /*Escape=*/false))
       return Change;
+  // Replaced as a whole, whatever it is given (S5).
+  if (Method->getOverloadedOperator() == OO_Equal ||
+      Method->isCopyAssignmentOperator() || Method->isMoveAssignmentOperator())
+    return countedChange(Call, Use, /*Escape=*/false);
+  // One given no entry, which can put in what it makes or finds itself,
+  // `f_Emplace(1)`: only taking from it, which gives an entry or nothing, a
+  // removal (RemovingMethods), or a const one, tells nothing is put in.
+  {
+    bool GivenEntry = false;
+    for (unsigned iParameter = 0; iParameter < Arguments.size(); ++iParameter) {
+      const QualType Type = Method->getParamDecl(iParameter)->getType();
+      const QualType Pointee = Type->isPointerType()
+                                   ? Type->getPointeeType()
+                                   : Type.getNonReferenceType();
+      GivenEntry |= (Type->isPointerType() || Type->isReferenceType()) &&
+                    isElementTypeOf(Pointee, Holder, Context);
+    }
+    const QualType Result = Method->getReturnType();
+    const QualType Gives = Result->isPointerType()
+                               ? Result->getPointeeType()
+                               : Result.getNonReferenceType();
+    const bool Takes =
+        (Result->isPointerType() || Result->isReferenceType()) &&
+        (isElementTypeOf(Gives, Holder, Context) ||
+         isElementTypeOf(Gives, Use.EntriesOf->getType(), Context));
+    const bool Removes =
+        Method->getIdentifier() &&
+        matchesNamePattern(Method->getName(),
+                           vocabulary().RemovingMethods.names());
+    if (!GivenEntry && !Takes && !Removes && !Method->isConst())
+      if (const Stmt *Change = countedChange(Call, Use, /*Escape=*/false))
+        return Change;
+  }
   // Where it holds a pointer to one, given to be set.
   return resultChange(Call, Use, Depth);
 }
