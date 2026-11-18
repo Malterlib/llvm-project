@@ -248,3 +248,16 @@ struct CBox { ~CBox(); DMibStaticStorage int const *get(); };
 DMibStaticStorage inline int const *fg_Returned() { return CBox{}.get(); } // C V60 the call is annotated
 DMibStaticStorage inline int const *fg_ReturnedLambda() { int x = 0; return [&] { return &x; }(); } // W V60
 // CHECK-MESSAGES: :[[@LINE-1]]:77: warning: 'fg_ReturnedLambda' is declared to give what has static stor{{.*}}
+
+// V21: a member with both annotations has no constructor exemption for its
+// entries; the pointer to it is formed.
+struct CCombined : CPhaseActor
+{
+	CCombined()
+	{
+		(this->*&CCombined::m_pSlot) = &g_Foreign; // W V21
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: a pointer to 'm_pSlot', a member declared to hold entries of{{.*}}
+	}
+	DMibActorEntries(Destroy) NV::TCPool<CEntry> mp_Pool;
+	DMibSetInConstructor DMibActorEntriesOf(mp_Pool) CEntry *m_pSlot = nullptr;
+};

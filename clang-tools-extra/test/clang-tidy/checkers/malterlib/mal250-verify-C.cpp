@@ -1,4 +1,4 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-coroutine-lambda-call %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-coroutine-lambda-call %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', SafeCallees: 'CListed'}}" -- -I %S/Inputs
 
 // VERIFY-GRAMMAR C, the body of a function declared DMibKeepsGivenFunction:
 // one case for each line of the list (accepted, marked C) and one for each
@@ -127,3 +127,36 @@ struct TCApp
 // CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'f_Wrapper' is declared to keep the callable it is given (DM{{.*}}
 	}
 };
+
+// Round 321 V68, V72, V74, V75, V77.
+struct CTemplateCall { template <typename... T> TCFuture<int> operator () (T...) const; };
+DMibKeepsGivenFunction TCFuture<int> fg_TemplateOperator(CTemplateCall _f)
+{
+	return _f(); // W V68 a template call operator: it holds a callable
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'fg_TemplateOperator' is declared to keep the callable it is{{.*}}
+}
+struct DMibKeepsGivenFunction CPlus { template <typename F> friend TCFuture<int> operator + (F, int); };
+template <typename F>
+DMibKeepsGivenFunction TCFuture<int> fg_Receiver(F _f)
+{
+	return _f + 1; // W V72 not a parameter of a callee
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'fg_Receiver' is declared to keep the callable it is given ({{.*}}
+}
+struct CListed { template <typename F> CListed(F); TCFuture<int> f_Run(); };
+template <typename F>
+DMibKeepsGivenFunction TCFuture<int> fg_ListedType(F _f)
+{
+	return CListed(fg_Move(_f)).f_Run(); // C V74 a constructor of a type still listed
+}
+template <typename F>
+DMibKeepsGivenFunction TCFuture<int> fg_Conditional(F _f, F _g, bool _b)
+{
+	return fg_Keeps(_b ? _f : _g); // W V75 a conditional
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'fg_Conditional' is declared to keep the callable it is give{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:28: warning: 'fg_Conditional' is declared to keep the callable it is give{{.*}}
+}
+template <typename F>
+DMibKeepsGivenFunction TCFuture<int> fg_Named(F _f)
+{
+	co_return co_await _f.operator()(); // C V77 the call operator named
+}
