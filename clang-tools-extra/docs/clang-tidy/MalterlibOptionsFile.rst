@@ -71,7 +71,11 @@ check:
   name, that move, forward, exchange, swap or copy what they are given. Built
   in are ``move``, ``forward``, ``exchange`` and ``swap``.
 - ``SafeCallees``: what keeps a closure alive while it runs it, also of
-  ``malterlib-coroutine-lambda-call``. None is built in.
+  ``malterlib-coroutine-lambda-call``. None is built in. A function, constructor or operator declared
+  ``DMibKeepsGivenFunction`` (also through its class, for its constructors
+  and operators) is credited from the declaration a call resolves to, not by
+  its name, and needs no entry here; an entry matched by name is credited as
+  before.
 - ``BlockingCallees``: the classes whose member functions run a closure to
   completion before they return. None is built in.
 - ``ViewTypes``: the types that refer to data without owning it, also of

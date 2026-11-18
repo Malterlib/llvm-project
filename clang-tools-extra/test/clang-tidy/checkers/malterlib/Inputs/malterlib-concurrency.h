@@ -6,6 +6,7 @@
 // see.
 #define DMibRunsGivenFunction [[clang::annotate("malterlib-runs-given-function")]]
 #define DMibKeepsArgument [[clang::annotate("malterlib-keeps-argument")]]
+#define DMibKeepsGivenFunction [[clang::annotate("malterlib-keeps-given-function")]]
 #define DMibSetByOwnClass [[clang::annotate("malterlib-set-by-own-class")]]
 #define DMibSetInConstructor [[clang::annotate("malterlib-set-in-constructor")]]
 #define DMibStaticStorage [[clang::annotate("malterlib-static-storage")]]

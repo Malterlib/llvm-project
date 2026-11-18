@@ -8,6 +8,7 @@
 
 #include "CoroutineLambdaCallCheck.h"
 #include "../utils/OptionsUtils.h"
+#include "ActorAnnotations.h"
 #include "CoroutineUtils.h"
 #include "ExprEffects.h"
 #include "NamingUtils.h"
@@ -40,6 +41,9 @@ void CoroutineLambdaCallCheck::registerMatchers(MatchFinder *Finder) {
       cxxOperatorCallExpr(hasOverloadedOperatorName("()")).bind("call"), this);
   Finder->addMatcher(lambdaExpr().bind("lambda"),
                      this);
+  // What is declared to keep the callable it is given
+  // (DMibKeepsGivenFunction): its overrides.
+  Finder->addMatcher(cxxMethodDecl(isOverride()).bind("keepsOverride"), this);
 }
 
 /// The first use after a suspension of the captures of the lambda whose call
@@ -156,6 +160,17 @@ void CoroutineLambdaCallCheck::reportCaptureUse(
 }
 
 void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
+  if (const auto *Override =
+          Result.Nodes.getNodeAs<CXXMethodDecl>("keepsOverride")) {
+    for (const CXXMethodDecl *Overridden : Override->overridden_methods())
+      if (keepsGivenFunction(Overridden) != keepsGivenFunction(Override))
+        diag(Override->getLocation(),
+             "%0 isn't declared to keep the callable it is given "
+             "(DMibKeepsGivenFunction) as %1, which it overrides, is; declare "
+             "them the same")
+            << Override << Overridden;
+    return;
+  }
   // Nothing in a translation unit with an error that stops it from compiling
   // (hasUncompilableErrors): no flow is built there, and what the errors leave
   // can't be relied on.

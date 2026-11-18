@@ -11575,8 +11575,9 @@ bool givesFirstArgumentProven(const CallExpr *Call) {
               : nullptr;
       // Through a cast to a reference to it, not one that takes const away,
       // which gives a view the caller's const doesn't hold.
+      // Also a C-style cast, `(t_CType &&)_Value` of Malterlib's fg_Move.
       for (int Step = 0; Value && Step < 4; ++Step)
-        if (const auto *Cast = dyn_cast<CXXNamedCastExpr>(Value);
+        if (const auto *Cast = dyn_cast<ExplicitCastExpr>(Value);
             Cast && Cast->getCastKind() == CK_NoOp &&
             !isa<CXXConstCastExpr>(Cast) &&
             (!Cast->getSubExpr()->getType().isConstQualified() ||
@@ -13716,7 +13717,11 @@ static void addClosureConsumers(const Expr *E, const CXXRecordDecl *Closure,
       // A variable of another type, like a `TCFunction`, is made from it.
       if (!HoldsClosure) {
         const StringRef Name = recordName(Variable->getType());
-        if (!Name.empty() && llvm::is_contained(SafeCallees, Name))
+        if (keepsGivenFunction(
+                Variable->getType().getNonReferenceType()->getAsCXXRecordDecl()) &&
+            !Variable->getType()->isReferenceType())
+          Add(ClosureUse::SafeCallee, Child);
+        else if (!Name.empty() && llvm::is_contained(SafeCallees, Name))
           Add(ClosureUse::SafeCallee, Child);
         else
           Add(ClosureUse::Escape, Child,
@@ -13933,6 +13938,16 @@ static void addClosureConsumers(const Expr *E, const CXXRecordDecl *Closure,
         Add(ClosureUse::CallSafe, Call);
       else if (Name == "fg_CallSafe")
         Add(ClosureUse::Escape, Call, Quoted(Name));
+      // Declared to keep what it is given (DMibKeepsGivenFunction), by the
+      // declaration the call resolves to, given it as an argument of one of
+      // its parameters (the binder); else, by name, a still-listed one.
+      else if (const FunctionDecl *Keeping = Call->getDirectCallee();
+               Keeping && keepsGivenFunction(Keeping) &&
+               llvm::any_of(Call->arguments(), [&](const Expr *Argument) {
+                 return isOperand(Argument, Child) &&
+                        parameterOfArgument(Call, Keeping, Argument);
+               }))
+        Add(ClosureUse::SafeCallee, Call);
       else if (!Name.empty() && llvm::is_contained(SafeCallees, Name))
         Add(ClosureUse::SafeCallee, Call);
       else
@@ -13978,7 +13993,13 @@ static void addClosureConsumers(const Expr *E, const CXXRecordDecl *Closure,
         Node = Parent;
         continue;
       }
-      if (!Name.empty() && llvm::is_contained(SafeCallees, Name))
+      // Made by a constructor declared to keep what it is given, or of a
+      // class declared so (DMibKeepsGivenFunction).
+      const auto *MadeBy = dyn_cast<CXXConstructExpr>(ParentExpr);
+      if ((MadeBy && keepsGivenFunction(MadeBy->getConstructor())) ||
+          keepsGivenFunction(ParentExpr->getType()->getAsCXXRecordDecl()))
+        Add(ClosureUse::SafeCallee, ParentExpr);
+      else if (!Name.empty() && llvm::is_contained(SafeCallees, Name))
         Add(ClosureUse::SafeCallee, ParentExpr);
       else
         Add(ClosureUse::Escape, ParentExpr,

@@ -57,6 +57,8 @@ inline constexpr llvm::StringLiteral AnnotationRunsGivenFunction =
     "malterlib-runs-given-function";
 inline constexpr llvm::StringLiteral AnnotationKeepsArgument =
     "malterlib-keeps-argument";
+inline constexpr llvm::StringLiteral AnnotationKeepsGivenFunction =
+    "malterlib-keeps-given-function";
 inline constexpr llvm::StringLiteral AnnotationSetByOwnClass =
     "malterlib-set-by-own-class";
 inline constexpr llvm::StringLiteral AnnotationSetInConstructor =
@@ -104,6 +106,16 @@ bool runsGivenFunction(const FunctionDecl *Function);
 /// keeps the pointer, reference or view it is given beyond the call, the
 /// object a constructor makes keeps it. Read once for each declaration.
 bool keepsArgument(const FunctionDecl *Function, unsigned iParameter);
+
+/// Whether \p Function is `DMibKeepsGivenFunction`, on its first declaration
+/// or what it was instantiated from: it keeps the callable it is given alive
+/// for as long as what it starts from it runs, or only runs it on an actor.
+/// A constructor or an operator also when its class is declared so.
+bool keepsGivenFunction(const FunctionDecl *Function);
+
+/// Whether \p Record, or what it was instantiated from, is declared
+/// `DMibKeepsGivenFunction`, which covers its constructors and operators.
+bool keepsGivenFunction(const CXXRecordDecl *Record);
 
 /// Whether \p Parameter, an owner parameter of a member function, is
 /// `DMibKeepsThis` on any declaration of its function or of what it was

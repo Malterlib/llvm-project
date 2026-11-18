@@ -194,6 +194,35 @@ static bool parameterFact(const FunctionDecl *Function, unsigned iParameter,
   return Found;
 }
 
+bool keepsGivenFunction(const CXXRecordDecl *Record) {
+  if (!Record)
+    return false;
+  if (const auto *Specialization =
+          dyn_cast<ClassTemplateSpecializationDecl>(Record))
+    if (statedFact(Specialization->getSpecializedTemplate()->getTemplatedDecl(),
+                   AnnotationKeepsGivenFunction))
+      return true;
+  return statedFact(Record->getCanonicalDecl(), AnnotationKeepsGivenFunction) ||
+         (Record->getDefinition() &&
+          statedFact(Record->getDefinition(), AnnotationKeepsGivenFunction));
+}
+
+bool keepsGivenFunction(const FunctionDecl *Function) {
+  if (!Function)
+    return false;
+  const FunctionDecl *First = Function->getFirstDecl();
+  if (const FunctionDecl *Pattern = First->getTemplateInstantiationPattern())
+    First = Pattern->getFirstDecl();
+  if (statedFact(First, AnnotationKeepsGivenFunction))
+    return true;
+  // Of a class declared so, its constructors and operators.
+  if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+      Method && (isa<CXXConstructorDecl>(Method) ||
+                 Method->isOverloadedOperator()))
+    return keepsGivenFunction(Method->getParent());
+  return false;
+}
+
 bool keepsArgument(const FunctionDecl *Function, unsigned iParameter) {
   return parameterFact(Function, iParameter, AnnotationKeepsArgument);
 }
