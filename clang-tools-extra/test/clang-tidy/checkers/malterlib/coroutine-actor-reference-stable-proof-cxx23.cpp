@@ -26,6 +26,16 @@ namespace NCxx23
 		}
 	};
 
+	// A named call of a member function with an explicit object parameter
+	// is given the object as its first argument, once.
+	struct CNamedPicker
+	{
+		int const *f_Pick(this CNamedPicker const &_Self, int const *_pValue)
+		{
+			return _pValue;
+		}
+	};
+
 	struct CStaticPicker
 	{
 		static int const *operator () (TCVector<int> const &_Values)
@@ -96,6 +106,25 @@ struct CCxx23Actor : CActor
 	{
 		NCxx23::CStaticPicker Picker;
 		int const *pValue = Picker(mp_Values);
+		co_await fg_Suspend();
+		co_return *pValue;
+	}
+
+	// Not credited given what changes, but clean: the lookup path doesn't
+	// follow a named call of an explicit object member function into its
+	// body, as it never has (pinned; credited, it would hide nothing).
+	TCFuture<int> f_NamedChanging()
+	{
+		NCxx23::CNamedPicker Picker;
+		int const *pValue = Picker.f_Pick(mp_Changing.data());
+		co_await fg_Suspend();
+		co_return *pValue;
+	}
+
+	TCFuture<int> f_NamedStable()
+	{
+		NCxx23::CNamedPicker Picker;
+		int const *pValue = Picker.f_Pick(&mp_Values[0]);
 		co_await fg_Suspend();
 		co_return *pValue;
 	}

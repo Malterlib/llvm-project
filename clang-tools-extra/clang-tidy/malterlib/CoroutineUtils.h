@@ -1440,6 +1440,34 @@ bool isElementTypeOf(QualType Type, QualType Collection,
 /// `CEntry`, and it is given nothing that it could give back instead: no
 /// argument by reference, as a pointer, an iterator or a value that refers
 /// back, but a reference to const of a value that refers to nothing, a key.
+/// The argument of \p Call for each parameter of \p Callee, or null, of a
+/// default argument its expression, and in \p Object the object it is called
+/// on (receiverOf), none of a static one: the one mapping of arguments to
+/// parameters (argumentShift), also of an explicit object parameter, which is
+/// given the object, of an operator or a named call, and of a static
+/// operator, whose arguments follow the object.
+void bindCallArguments(const CallExpr *Call, const FunctionDecl *Callee,
+                       const Expr *&Object,
+                       llvm::SmallVectorImpl<const Expr *> &Bound);
+
+/// The argument of \p Construct for each parameter of its constructor, or
+/// null, of a default argument its expression.
+void bindConstructArguments(const CXXConstructExpr *Construct,
+                            llvm::SmallVectorImpl<const Expr *> &Bound);
+
+/// The parameter of \p Callee that \p Argument of \p Call is given
+/// (bindCallArguments), or null.
+const ParmVarDecl *parameterOfArgument(const CallExpr *Call,
+                                       const FunctionDecl *Callee,
+                                       const Expr *Argument);
+
+/// Whether a parameter of type \p Parameter can give back what it is given
+/// as a pointer or a reference to \p Referent: a pointer, an iterator, a
+/// view or a handle, a reference to what isn't const, and a reference to
+/// const of the same type, a base or a class derived from it.
+bool canGiveBack(QualType Parameter, QualType Referent,
+                 const ASTContext &Context);
+
 bool givesEntryOfMember(const CallExpr *Call, const FieldDecl *Collection,
                         const FieldDecl *Member, const ASTContext &Context);
 

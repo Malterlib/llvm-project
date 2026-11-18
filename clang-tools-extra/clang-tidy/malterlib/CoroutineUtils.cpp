@@ -11225,6 +11225,80 @@ bool isElementTypeOf(QualType Type, QualType Collection,
   return llvm::is_contained(Elements, Wanted);
 }
 
+/// What \p Argument gives its parameter: of a default argument, its
+/// expression.
+static const Expr *givenValue(const Expr *Argument) {
+  if (const auto *Default = dyn_cast_or_null<CXXDefaultArgExpr>(Argument))
+    return Default->getExpr();
+  return Argument;
+}
+
+void bindCallArguments(const CallExpr *Call, const FunctionDecl *Callee,
+                       const Expr *&Object,
+                       llvm::SmallVectorImpl<const Expr *> &Bound) {
+  // The receiver, and the arguments after those before the first parameter
+  // (argumentShift), the one mapping of arguments to parameters: of an
+  // explicit object parameter the first argument, also of a named call.
+  const CReceiver Receiver = receiverOf(Call, Callee);
+  Object = Receiver.bStatic ? nullptr : Receiver.Object;
+  const unsigned nParameters = Callee ? Callee->getNumParams() : 0;
+  Bound.assign(nParameters, nullptr);
+  const unsigned Shift = argumentShift(Call, Callee);
+  for (unsigned iArgument = Shift; iArgument < Call->getNumArgs();
+       ++iArgument)
+    if (iArgument - Shift < nParameters)
+      Bound[iArgument - Shift] = givenValue(Call->getArg(iArgument));
+}
+
+void bindConstructArguments(const CXXConstructExpr *Construct,
+                            llvm::SmallVectorImpl<const Expr *> &Bound) {
+  const CXXConstructorDecl *Constructor = Construct->getConstructor();
+  const unsigned nParameters = Constructor ? Constructor->getNumParams() : 0;
+  Bound.assign(nParameters, nullptr);
+  for (unsigned iArgument = 0;
+       iArgument < Construct->getNumArgs() && iArgument < nParameters;
+       ++iArgument)
+    Bound[iArgument] = givenValue(Construct->getArg(iArgument));
+}
+
+const ParmVarDecl *parameterOfArgument(const CallExpr *Call,
+                                       const FunctionDecl *Callee,
+                                       const Expr *Argument) {
+  if (!Callee)
+    return nullptr;
+  const unsigned Shift = argumentShift(Call, Callee);
+  for (unsigned iArgument = Shift; iArgument < Call->getNumArgs();
+       ++iArgument)
+    if (Call->getArg(iArgument) == Argument &&
+        iArgument - Shift < Callee->getNumParams())
+      return Callee->getParamDecl(iArgument - Shift);
+  return nullptr;
+}
+
+bool canGiveBack(QualType Parameter, QualType Referent,
+                 const ASTContext &Context) {
+  const QualType Referred = Parameter.getNonReferenceType();
+  // A pointer, an iterator, a view or a handle, and what it is given by a
+  // reference that isn't const, can be given back as anything.
+  if (Parameter->isPointerType() || isIteratorType(Referred) ||
+      canReferBack(Referred, Context) ||
+      (Parameter->isReferenceType() && !Referred.isConstQualified()))
+    return true;
+  if (!Parameter->isReferenceType())
+    return false;
+  // A reference to const can be given back as what it refers to, also as a
+  // base or a class derived from it.
+  const QualType Of = Referred.getCanonicalType().getUnqualifiedType();
+  const QualType To = Referent.getCanonicalType().getUnqualifiedType();
+  if (Of == To)
+    return true;
+  const auto *OfClass = Of->getAsCXXRecordDecl();
+  const auto *ToClass = To->getAsCXXRecordDecl();
+  return OfClass && ToClass && OfClass->hasDefinition() &&
+         ToClass->hasDefinition() &&
+         (OfClass->isDerivedFrom(ToClass) || ToClass->isDerivedFrom(OfClass));
+}
+
 bool givesEntryOfMember(const CallExpr *Call, const FieldDecl *Collection,
                         const FieldDecl *Member, const ASTContext &Context) {
   const auto *Method =
@@ -11244,19 +11318,22 @@ bool givesEntryOfMember(const CallExpr *Call, const FieldDecl *Collection,
                                                   : Element;
   if (!isElementTypeOf(Entry, Member->getType(), Context))
     return false;
-  const unsigned Offset = isa<CXXOperatorCallExpr>(Call) ? 1 : 0;
-  for (unsigned iArgument = Offset; iArgument < Call->getNumArgs();
-       ++iArgument) {
-    const unsigned iParameter = iArgument - Offset;
-    const QualType Type = iParameter < Method->getNumParams()
-                              ? Method->getParamDecl(iParameter)->getType()
-                              : Call->getArg(iArgument)->getType();
-    const QualType Referred = Type.getNonReferenceType();
-    if (Type->isPointerType() || isIteratorType(Referred) ||
-        canReferBack(Referred, Context) ||
-        (Type->isReferenceType() && !Referred.isConstQualified()))
+  // Each argument but the receiver, also one by reference to const of an
+  // element, which can be given back (canGiveBack).
+  const Expr *Object = nullptr;
+  llvm::SmallVector<const Expr *, 4> Bound;
+  bindCallArguments(Call, Method, Object, Bound);
+  const ParmVarDecl *Receiver = receiverOf(Call, Method).Parameter;
+  for (unsigned iParameter = 0; iParameter < Bound.size(); ++iParameter) {
+    const ParmVarDecl *Parameter = Method->getParamDecl(iParameter);
+    if (Parameter == Receiver || !Bound[iParameter])
+      continue;
+    if (canGiveBack(Parameter->getType(), Element, Context))
       return false;
   }
+  // Arguments past the parameters, of a variadic function.
+  if (Call->getNumArgs() > argumentShift(Call, Method) + Bound.size())
+    return false;
   return true;
 }
 

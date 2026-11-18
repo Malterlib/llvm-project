@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "CoroutineActorReferenceCheck.h"
+#include "UseClassifier.h"
 #include "clang/Basic/Builtins.h"
 #include "CheckedAccess.h"
 #include "ActorAnnotations.h"
@@ -8182,34 +8183,49 @@ public:
     return false;
   }
 
-  /// Whether \p Arguments, given to a member function of what never changes
-  /// with \p Method's parameters (from \p Offset on), carry nothing of the
-  /// actor that can change: each that is given by reference, as a pointer, an
-  /// iterator, or a value that refers back, a view or a handle, is what never
-  /// changes, null, or in the coroutine's body, not of the data of the actor
-  /// (isRawLookupIntoActor); in a body it calls, what can't be told is.
-  bool givenOnlyStable(const CXXMethodDecl *Method,
-                       llvm::ArrayRef<const Expr *> Arguments, unsigned Offset,
-                       const CStableBindings *Bindings, int Depth) const {
-    for (unsigned iArgument = Offset; iArgument < Arguments.size();
-         ++iArgument) {
-      const Expr *Argument = Arguments[iArgument];
-      const unsigned iParameter = iArgument - Offset;
-      const QualType Type = iParameter < Method->getNumParams()
-                                ? Method->getParamDecl(iParameter)->getType()
-                                : Argument->getType();
-      if (!Type->isReferenceType() && !Type->isPointerType() &&
-          !isIteratorType(Type) && !canReferBack(Type, *Context))
+  /// Whether \p Call, of a member function \p Method of what never changes,
+  /// is given nothing that can change that it could give back as \p
+  /// Referent (canGiveBack): each such argument, but the receiver, is what
+  /// never changes or null; of a parameter by reference to a pointer, an
+  /// iterator or a view, which can give back what the slot holds, only null.
+  bool givenOnlyStable(const CallExpr *Call, const CXXMethodDecl *Method,
+                       QualType Referent, const CStableBindings *Bindings,
+                       int Depth) const {
+    const Expr *Object = nullptr;
+    llvm::SmallVector<const Expr *, 4> Bound;
+    bindCallArguments(Call, Method, Object, Bound);
+    const ParmVarDecl *Receiver = receiverOf(Call, Method).Parameter;
+    for (unsigned iParameter = 0; iParameter < Bound.size(); ++iParameter) {
+      const ParmVarDecl *Parameter = Method->getParamDecl(iParameter);
+      const Expr *Argument = Bound[iParameter];
+      if (Parameter == Receiver || !Argument)
+        continue;
+      const QualType Type = Parameter->getType();
+      if (!canGiveBack(Type, Referent, *Context))
+        continue;
+      // A temporary of a value that refers to nothing, a key, `f_FindEqual(
+      // 1)`, ends with the full expression: given back, what the call gives
+      // is gone before any suspension, which isn't of the actor's data.
+      if (const auto *Temporary =
+              dyn_cast<MaterializeTemporaryExpr>(Argument->IgnoreParens());
+          Temporary && !canReferBack(Temporary->getType(), *Context) &&
+          !Temporary->getType()->isPointerType() &&
+          !Temporary->getExtendingDecl())
         continue;
       const EStable Of = stabilityIn(Argument, Bindings, Depth + 1);
-      if (Of == EStable::Stable || Of == EStable::Null)
+      if (Of == EStable::Null)
         continue;
-      if (!Bindings && !isRawLookupIntoActor(Argument))
-        continue;
-      return false;
+      const QualType Referred = Type.getNonReferenceType();
+      if (Type->isReferenceType() &&
+          (Referred->isPointerType() || isIteratorType(Referred) ||
+           canReferBack(Referred, *Context)))
+        return false;
+      if (Of != EStable::Stable)
+        return false;
     }
-    return true;
+    return Call->getNumArgs() <= argumentShift(Call, Method) + Bound.size();
   }
+
 
   /// What `this` designates where no call is bound: the object of the actor
   /// whose coroutine this is, of a member function of it or a lambda made in
@@ -8226,76 +8242,12 @@ public:
   /// given to a reference that isn't const, after which what it holds where
   /// it is used can't be told from what it is given.
   bool changedIn(const VarDecl *Variable, const Stmt *Body) const {
-    if (!Context || !Body || Variable->getType()->isReferenceType())
-      return false;
-    ASTContext &Ast = const_cast<ASTContext &>(*Context);
-    bool Changed = false;
-    TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *S) {
-      if (!S || Changed)
-        return;
-      if (const auto *Ref = dyn_cast<DeclRefExpr>(S);
-          Ref && Ref->getDecl() == Variable) {
-        const Expr *Child = nullptr;
-        DynTypedNode Node = DynTypedNode::create(*Ref);
-        Child = Ref;
-        for (int Step = 0; Step < 8; ++Step) {
-          const auto Parents = instantiatedParents(Node, Ast);
-          const auto *Paren =
-              Parents.empty() ? nullptr : Parents[0].get<ParenExpr>();
-          if (!Paren)
-            break;
-          Child = Paren;
-          Node = Parents[0];
-        }
-        const auto Parents = instantiatedParents(Node, Ast);
-        if (Parents.empty())
-          return;
-        const DynTypedNode &Parent = Parents[0];
-        if (const auto *Binary = Parent.get<BinaryOperator>();
-            Binary && Binary->isAssignmentOp() && Binary->getLHS() == Child)
-          Changed = true;
-        else if (const auto *Unary = Parent.get<UnaryOperator>();
-                 Unary && (Unary->isIncrementDecrementOp() ||
-                           Unary->getOpcode() == UO_AddrOf))
-          Changed = true;
-        else if (const auto *Bound = Parent.get<VarDecl>();
-                 Bound && Bound->getType()->isReferenceType() &&
-                 !Bound->getType().getNonReferenceType().isConstQualified())
-          Changed = true;
-        else if (const auto *Operator = Parent.get<CXXOperatorCallExpr>();
-                 Operator && Operator->getNumArgs() >= 1 &&
-                 Operator->getArg(0) == Child &&
-                 (Operator->isAssignmentOp() ||
-                  Operator->getOperator() == OO_PlusPlus ||
-                  Operator->getOperator() == OO_MinusMinus))
-          Changed = true;
-        else if (const auto *Call = Parent.get<CallExpr>()) {
-          const FunctionDecl *Callee = Call->getDirectCallee();
-          const unsigned Shift = argumentShift(Call, Callee);
-          for (unsigned iArgument = 0; iArgument < Call->getNumArgs();
-               ++iArgument)
-            if (Call->getArg(iArgument) == Child) {
-              const ParmVarDecl *Parameter =
-                  Callee && iArgument >= Shift &&
-                          iArgument - Shift < Callee->getNumParams()
-                      ? Callee->getParamDecl(iArgument - Shift)
-                      : nullptr;
-              Changed |=
-                  !Parameter ||
-                  (Parameter->getType()->isReferenceType() &&
-                   !Parameter->getType()
-                        .getNonReferenceType()
-                        .isConstQualified());
-            }
-        }
-        return;
-      }
-      for (const Stmt *Child : S->children())
-        Visit(Child);
-    };
-    Visit(Body);
-    return Changed;
+    (void)Body;
+    return !Context ||
+           useClassifier(const_cast<ASTContext &>(*Context))
+               .changedAnywhere(Variable);
   }
+
 
   /// The arguments of \p Call for the parameters of \p Callee, each or null,
   /// and the object it is called on: of a member function the object, also
@@ -8305,35 +8257,9 @@ public:
   static void bindArguments(const CallExpr *Call, const FunctionDecl *Callee,
                             const Expr *&Object,
                             llvm::SmallVectorImpl<const Expr *> &Bound) {
-    Object = nullptr;
-    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
-    const unsigned nParameters = Callee ? Callee->getNumParams() : 0;
-    Bound.assign(nParameters, nullptr);
-    const bool Explicit = Method && Method->isExplicitObjectMemberFunction();
-    llvm::ArrayRef<const Expr *> Arguments(Call->getArgs(),
-                                           Call->getNumArgs());
-    unsigned iFirst = 0;
-    if (const CMemberCall Member = memberCallOf(Call)) {
-      Object = Member->getImplicitObjectArgument();
-      if (Explicit && nParameters >= 1) {
-        Bound[0] = Object;
-        iFirst = 1;
-      }
-    } else if (isa<CXXOperatorCallExpr>(Call) && Method &&
-               !Arguments.empty()) {
-      if (Explicit) {
-        Object = Arguments.front();
-      } else {
-        if (!Method->isStatic())
-          Object = Arguments.front();
-        Arguments = Arguments.drop_front();
-      }
-    }
-    for (unsigned iArgument = 0;
-         iArgument < Arguments.size() && iFirst + iArgument < nParameters;
-         ++iArgument)
-      Bound[iFirst + iArgument] = Arguments[iArgument];
+    bindCallArguments(Call, Callee, Object, Bound);
   }
+
 
   /// Whether \p Call gives what it is given as its first argument, proven:
   /// one of the standard library that clang knows, `std::move`,
@@ -8396,33 +8322,7 @@ public:
 
   /// Whether \p Local is assigned in \p Body, by `=` or an `operator=`, or
   /// its address taken.
-  bool assignedIn(const VarDecl *Local, const Stmt *Body) const {
-    bool Assigned = false;
-    auto Names = [&](const Expr *E) {
-      const auto *Ref =
-          E ? dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts()) : nullptr;
-      return Ref && Ref->getDecl() == Local;
-    };
-    TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *S) {
-      if (!S || Assigned)
-        return;
-      if (const auto *Binary = dyn_cast<BinaryOperator>(S);
-          Binary && Binary->isAssignmentOp() && Names(Binary->getLHS()))
-        Assigned = true;
-      if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(S);
-          Operator && Operator->isAssignmentOp() &&
-          Operator->getNumArgs() >= 1 && Names(Operator->getArg(0)))
-        Assigned = true;
-      if (const auto *Unary = dyn_cast<UnaryOperator>(S);
-          Unary && Unary->getOpcode() == UO_AddrOf &&
-          Names(Unary->getSubExpr()))
-        Assigned = true;
-      for (const Stmt *Child : S->children())
-        Visit(Child);
-    };
-    Visit(Body);
-    return Assigned;
-  }
+
 
   /// Of a local, the loop whose hidden iterator or end it is (a range-for's
   /// begin or end variable), when the `begin` and the `end` the loop selects
@@ -8491,11 +8391,58 @@ public:
     if (!E)
       return EStable::None;
     if (const auto *Ref = dyn_cast<DeclRefExpr>(E))
-      return heldByValue(Ref) ? stabilityIn(Ref, Bindings, Depth + 1)
+      return heldByValue(Ref) ? loadedValue(Ref, Bindings, Depth + 1)
                               : EStable::None;
-    if (!isa<CallExpr>(E))
+    // What a call gives by value; one it gives by reference is loaded from a
+    // slot, which is apart from what it points to, `fg_Const(Slot)`.
+    if (!isa<CallExpr>(E) || !E->isPRValue())
       return EStable::None;
     return stabilityIn(E, Bindings, Depth + 1);
+  }
+
+  /// What the value \p Ref holds is at, \p Ref naming a variable that holds a
+  /// pointer or an iterator by value (heldByValue), where it is read: of a
+  /// local, each value the flow tells reaches the use, also the hidden
+  /// iterator of a loop over what never changes; of a parameter, what its
+  /// argument is (givenBack); of a capture, what it is made with, unless its
+  /// lambda can make it hold something else (changedAnywhere); none of a
+  /// parameter of the coroutine.
+  EStable loadedValue(const DeclRefExpr *Ref, const CStableBindings *Bindings,
+                      int Depth) const {
+    const ValueDecl *Named = resolveReferenceCapture(Ref->getDecl());
+    if (const auto *Parameter = dyn_cast<ParmVarDecl>(Named)) {
+      if (!Bindings)
+        return EStable::None;
+      const auto It = Bindings->Parameters.find(Parameter);
+      return It != Bindings->Parameters.end() ? It->second : EStable::None;
+    }
+    const auto *Local = dyn_cast<VarDecl>(Named);
+    if (!Local || Local->getType()->isReferenceType())
+      return EStable::None;
+    const QualType Type = Local->getType();
+    if (Local->isInitCapture()) {
+      if (!Local->getInit() || changedIn(Local, nullptr))
+        return EStable::None;
+      return isIteratorType(Type)
+                 ? iteratorAt(Local->getInit(), Bindings, Depth + 1)
+                 : stabilityIn(Local->getInit(), Bindings, Depth + 1);
+    }
+    if (!Local->hasLocalStorage())
+      return EStable::None;
+    if (stableLoopOf(Local, Bindings, Depth))
+      return EStable::Stable;
+    if (!Type->isPointerType() && !isIteratorType(Type))
+      return EStable::None;
+    const std::optional<llvm::SmallVector<const Expr *, 4>> Reaching =
+        localValuesAt(Local, Ref);
+    if (!Reaching || Reaching->empty())
+      return EStable::None;
+    llvm::SmallVector<EStable, 4> Of;
+    for (const Expr *Value : *Reaching)
+      Of.push_back(isIteratorType(Type)
+                       ? iteratorAt(Value, Bindings, Depth + 1)
+                       : stabilityIn(Value, Bindings, Depth + 1));
+    return mergeStable(Of);
   }
 
   /// Whether \p Ref names a variable that holds a pointer or an iterator by
@@ -8641,10 +8588,11 @@ public:
     if (!(Method->isConst() || hasConstTwin(Method, *Context, Object)) ||
         !isEntryOfOwner(Method->getReturnType(), Object->getType()))
       return EStable::None;
-    const unsigned Offset = isa<CXXOperatorCallExpr>(Call) ? 1 : 0;
-    if (!givenOnlyStable(Method,
-                         llvm::ArrayRef(Call->getArgs(), Call->getNumArgs()),
-                         Offset, Bindings, Depth))
+    const QualType Result = Method->getReturnType();
+    const QualType Referent = Result->isPointerType()
+                                  ? Result->getPointeeType()
+                                  : Result.getNonReferenceType();
+    if (!givenOnlyStable(Call, Method, Referent, Bindings, Depth))
       return EStable::None;
     return Of;
   }
@@ -8708,8 +8656,14 @@ public:
         return Type->isPointerType() ? Type->getPointeeType()
                                      : Type.getNonReferenceType();
       };
+      // Of a cast that designates, `const_cast<int *&>(Slot)`, the object
+      // itself, a pointer slot too; of a pointer, what it points to.
       const bool KeepsConst =
-          !Pointee(From).isConstQualified() || Pointee(To).isConstQualified();
+          Cast->isGLValue()
+              ? !From.isConstQualified() ||
+                    To.getNonReferenceType().isConstQualified()
+              : !Pointee(From).isConstQualified() ||
+                    Pointee(To).isConstQualified();
       switch (Cast->getCastKind()) {
       case CK_NoOp:
       case CK_DerivedToBase:
@@ -8728,7 +8682,7 @@ public:
           if (const auto *Ref = dyn_cast<DeclRefExpr>(
                   Cast->getSubExpr()->IgnoreParenImpCasts());
               Ref && heldByValue(Ref))
-            return stabilityIn(Ref, Bindings, Depth + 1);
+            return loadedValue(Ref, Bindings, Depth + 1);
         return EStable::None;
       default:
         return EStable::None;
@@ -8807,7 +8761,11 @@ public:
                    ? stabilityIn(Binding->getBinding(), Bindings, Depth + 1)
                    : EStable::None;
       if (const auto *Parameter = dyn_cast<ParmVarDecl>(Named)) {
+        // A parameter held by value is a slot of the frame of its function;
+        // what it holds is its value (loadedValue).
         if (Bindings) {
+          if (!Parameter->getType()->isReferenceType())
+            return EStable::None;
           const auto It = Bindings->Parameters.find(Parameter);
           return It != Bindings->Parameters.end() ? It->second
                                                   : EStable::None;
@@ -8825,35 +8783,14 @@ public:
       const auto *Local = dyn_cast<VarDecl>(Named);
       if (!Local || !(Local->hasLocalStorage() || Local->isInitCapture()))
         return EStable::None;
-      // The hidden iterator of a loop over what never changes.
-      if (stableLoopOf(Local, Bindings, Depth))
-        return EStable::Stable;
-      const QualType Type = Local->getType();
-      // What a capture is made with, unless its lambda changes it.
-      if (Local->isInitCapture()) {
-        const auto *Operator =
-            dyn_cast_or_null<FunctionDecl>(Local->getDeclContext());
-        if (!Local->getInit() ||
-            (Operator && changedIn(Local, Operator->getBody())))
-          return EStable::None;
-        return stabilityIn(Local->getInit(), Bindings, Depth + 1);
-      }
-      if (Type->isReferenceType())
+      // A reference, also a capture by reference, designates what it is
+      // bound to; a variable held by value is a slot of the frame, never
+      // placed, whose value is what it holds (loadedValue).
+      if (Local->getType()->isReferenceType())
         return Local->getInit()
                    ? stabilityIn(Local->getInit(), Bindings, Depth + 1)
                    : EStable::None;
-      if (!Type->isPointerType() && !isIteratorType(Type))
-        return EStable::None;
-      const std::optional<llvm::SmallVector<const Expr *, 4>> Reaching =
-          localValuesAt(Local, Ref);
-      if (!Reaching || Reaching->empty())
-        return EStable::None;
-      llvm::SmallVector<EStable, 4> Of;
-      for (const Expr *Value : *Reaching)
-        Of.push_back(isIteratorType(Type)
-                         ? iteratorAt(Value, Bindings, Depth + 1)
-                         : stabilityIn(Value, Bindings, Depth + 1));
-      return mergeStable(Of);
+      return EStable::None;
     }
     // A copy of an iterator is at the same entry; any other object made
     // from it is a value apart from it.
@@ -8881,10 +8818,10 @@ public:
         if (!Local || !Local->hasLocalStorage() ||
             Local->getType()->isReferenceType() || !Local->getInit())
           break;
-        // Never assigned another one.
-        const auto *Function = dyn_cast_or_null<FunctionDecl>(
-            Local->getParentFunctionOrMethod());
-        if (!Function || assignedIn(Local, Function->getBody()))
+        // Never made to hold another one, but by this await
+        // (changedAnywhere).
+        if (!Context || useClassifier(const_cast<ASTContext &>(*Context))
+                            .changedAnywhere(Local, Await))
           return EStable::None;
         Operand = skipWrappers(Local->getInit())->IgnoreParenImpCasts();
       }
@@ -8918,12 +8855,18 @@ public:
               Entry != EStable::None)
             return Entry;
         // What an iterator at such an entry points to.
+        // Given nothing it could give back instead (givenOnlyStable).
         if (Designates &&
             isIteratorType(Object->getType().getNonReferenceType()) &&
             iteratorAt(Object, Bindings, Depth + 1) == EStable::Stable &&
             (Method->getOverloadedOperator() == OO_Star ||
              Method->getOverloadedOperator() == OO_Arrow ||
-             Method->getOverloadedOperator() == OO_Subscript))
+             Method->getOverloadedOperator() == OO_Subscript) &&
+            givenOnlyStable(Call, Method,
+                            Method->getReturnType()->isPointerType()
+                                ? Method->getReturnType()->getPointeeType()
+                                : Method->getReturnType().getNonReferenceType(),
+                            Bindings, Depth))
           return EStable::Stable;
         if (callsOverride(Call))
           return EStable::None;

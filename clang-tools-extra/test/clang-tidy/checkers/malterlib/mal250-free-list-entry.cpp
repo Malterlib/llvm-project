@@ -609,3 +609,48 @@ struct CEntriesOfPlainPool : CPhaseActor
 	NMal250::TCLinkedList<CPoolEntry> mp_Pool;
 	DMibActorEntriesOf(mp_Pool) NMal250::TCPopList<CPoolEntry> mp_Free;
 };
+
+// Round 319: what an annotated parameter, a reference to a local pointer and
+// a capture hold where they are put in, as the classifier of their uses and
+// the flow tell, not where they are made.
+struct CEntriesOfRebound : CPhaseActor
+{
+	void fp_Put(DMibActorEntriesOf(mp_Pool) CPoolEntry *_pEntry)
+	{
+		_pEntry = &mp_Other.f_InsertLast();
+		mp_Free.f_InsertLast(_pEntry);
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
+	}
+
+	void f_ReferenceRebound()
+	{
+		CPoolEntry *pLocal = &mp_Pool.f_InsertLast();
+		CPoolEntry *&rpLocal = pLocal;
+		pLocal = &mp_Other.f_InsertLast();
+		mp_Free.f_InsertLast(rpLocal);
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
+	}
+
+	// Clean: what the local holds where it is put in is an entry.
+	void f_ReferenceKept()
+	{
+		CPoolEntry *pLocal = &mp_Other.f_InsertLast();
+		CPoolEntry *&rpLocal = pLocal;
+		pLocal = &mp_Pool.f_InsertLast();
+		mp_Free.f_InsertLast(rpLocal);
+	}
+
+	void f_CaptureRebound()
+	{
+		[this, pEntry = &mp_Pool.f_InsertLast()]() mutable
+		{
+			pEntry = &mp_Other.f_InsertLast();
+			mp_Free.f_InsertLast(pEntry);
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:25: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
+		}();
+	}
+
+	DMibActorEntries(Destroy) NMal250::TCLinkedList<CPoolEntry> mp_Pool;
+	NMal250::TCLinkedList<CPoolEntry> mp_Other;
+	DMibActorEntriesOf(mp_Pool) NMal250::TCPopList<CPoolEntry> mp_Free;
+};

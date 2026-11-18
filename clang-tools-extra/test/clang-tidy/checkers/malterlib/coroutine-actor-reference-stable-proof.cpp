@@ -67,11 +67,13 @@ namespace NProof
 		t_CValue const *begin() const;
 		t_CValue const *end() const;
 		t_CValue *f_Opaque(t_CValue const *_pValue) const;
+		t_CValue const *f_LookupRef(t_CValue const *const &_rpFallback) const;
 		CEntryOf<t_CValue> const *f_Other() const;
 		t_CValue f_Copy() const;
 		struct CIterator
 		{
 			t_CValue const &operator * () const;
+			t_CValue const &operator [] (t_CValue const *_pFallback) const;
 			CIterator &operator ++ ();
 		};
 		CIterator f_GetIterator() const;
@@ -848,4 +850,153 @@ struct CRound318Actor : CActor
 	TCVector<NRound318::CLinked> const mp_Links;
 	std::array<NRound318::CHolder, 2> mp_Holders;
 	TCVector<CEntry> const mp_Entries;
+};
+
+// Round 319: what can make a variable hold something else, told by the
+// classifier of its uses; the one binder of arguments; and slot versus value
+// at every load.
+int const *fg_Rebound(int const *_p, int const *_q, bool _bFirst)
+{
+	(_bFirst ? _p : _q) = _q;
+	return _p;
+}
+
+int const *fg_ReboundByAlias(int const *_p, int const *_q)
+{
+	auto &rp{_p};
+	rp = _q;
+	return _p;
+}
+
+int const *const &fg_SlotOf(int const *_p)
+{
+	return _p;
+}
+
+template <typename t_CValue>
+t_CValue const &fg_ConstOf(t_CValue const &_Value)
+{
+	return _Value;
+}
+
+void fg_Replace(TCFuture<int const *> &_Future);
+
+struct CRound319Actor : CActor
+{
+	TCFuture<int const *> fp_Find()
+	{
+		co_return &mp_Values[0];
+	}
+
+	// Must warn: a parameter made to hold something else through a
+	// conditional or an alias; a capture of a mutable lambda.
+	TCFuture<int> f_Rebound(bool _bFirst)
+	{
+		int const *pValue = fg_Rebound(&mp_Values[0], mp_Changing.data(), _bFirst);
+		co_await fg_Suspend();
+		co_return *pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	TCFuture<int> f_ReboundByAlias()
+	{
+		int const *pValue = fg_ReboundByAlias(&mp_Values[0], mp_Changing.data());
+		co_await fg_Suspend();
+		co_return *pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	TCFuture<int> f_ReboundCapture()
+	{
+		int const *pValue = [p = &mp_Values[0], q = mp_Changing.data()]() mutable
+			{
+				(true ? p : q) = q;
+				return p;
+			}()
+		;
+		co_await fg_Suspend();
+		co_return *pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	// Clean: a future replaced by a function whose body can't be seen gives
+	// what can't be told, which isn't taken as a lookup into the actor; it
+	// isn't credited by what it was made with either.
+	TCFuture<int> f_ReplacedFuture()
+	{
+		auto Pending = fp_Find();
+		fg_Replace(Pending);
+		int const *pValue = co_await fg_Move(Pending);
+		co_await fg_Suspend();
+		co_return *pValue;
+	}
+
+	// Must warn: an iterator loaded from a slot through a call that gives a
+	// reference; a reference to a parameter's slot, gone when its function
+	// returns; a slot cast to be writable; an iterator's subscript given what
+	// can change; a fallback by reference to a slot that never changes but
+	// holds what can; an argument loaded from a pointer member.
+	TCFuture<int> f_IteratorThroughReference()
+	{
+		auto iValue = fg_ConstOf(mp_Entries[0].m_iValue);
+		co_await fg_Suspend();
+		co_return *iValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'iValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	TCFuture<int> f_ParameterSlot()
+	{
+		auto &rpValue = fg_SlotOf(&mp_Values[0]);
+		co_await fg_Suspend();
+		co_return *rpValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'rpValue' refers into the data of the actor and is used afte{{.*}}
+	}
+
+	TCFuture<int> f_WritableSlot()
+	{
+		auto ppValue = &const_cast<int const *&>(mp_Slots[0]);
+		co_await fg_Suspend();
+		co_return **ppValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'ppValue' refers into the data of the actor and is used afte{{.*}}
+	}
+
+	TCFuture<int> f_IteratorSubscript()
+	{
+		auto iValue = mp_Values.f_GetIterator();
+		int const *pValue = &iValue[mp_Changing.data()];
+		co_await fg_Suspend();
+		co_return *pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	TCFuture<int> f_FallbackSlot()
+	{
+		int const *pValue = mp_Values.f_LookupRef(mp_Slots[0]);
+		co_await fg_Suspend();
+		co_return *pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	TCFuture<int> f_LoadedArgument()
+	{
+		int *pValue = mp_Values.f_Opaque(mp_pCached);
+		co_await fg_Suspend();
+		co_return *pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	// Clean: a future held in a local that nothing replaces.
+	TCFuture<int> f_KeptFuture()
+	{
+		auto Pending = fp_Find();
+		int const *pValue = co_await fg_Move(Pending);
+		co_await fg_Suspend();
+		co_return *pValue;
+	}
+
+	TCVector<int> const mp_Values;
+	std::vector<int> mp_Changing;
+	TCVector<CEntry> const mp_Entries;
+	TCVector<int const *> const mp_Slots;
+	int const *mp_pCached = nullptr;
 };
