@@ -6044,16 +6044,20 @@ bool isStoredPointer(const Expr *E) {
 /// What can be any of \p Of, or anything made of them, when that can't be
 /// told: unknown when any is related, through a pointer or a copy when all
 /// that are related are, in a union, or null, when any can be. Which member
-/// it is in and how deep can't be told.
+/// it is in and how deep can't be told; what never changes, and part of what
+/// it is reached from, when all that are related are (bStable, bConstPath).
 static CObjectRelation unknownOfRelations(llvm::ArrayRef<CObjectRelation> Of) {
   CObjectRelation Result;
   bool AllThroughPointer = true;
   bool AllCopies = true;
   bool AllKeptAlive = true;
+  bool AllConstPath = true;
+  bool AllStable = true;
   for (const CObjectRelation &Each : Of) {
     [[maybe_unused]] const auto &[Kind, Outermost, ThroughPointer, Copy,
                                   InUnion, EntryDepth, StoredDepth, MadeValue,
-                                  CanBeNull, KeptAlive] = Each;
+                                  CanBeNull, KeptAlive, ConstPath, Stable] =
+        Each;
     Result.bInUnion |= InUnion;
     if (Kind == EObjectRelation::Unrelated)
       continue;
@@ -6061,12 +6065,16 @@ static CObjectRelation unknownOfRelations(llvm::ArrayRef<CObjectRelation> Of) {
     AllThroughPointer &= ThroughPointer;
     AllCopies &= Copy;
     AllKeptAlive &= KeptAlive;
+    AllConstPath &= ConstPath;
+    AllStable &= Stable;
     Result.bCanBeNull |= CanBeNull;
   }
   if (Result.Kind != EObjectRelation::Unrelated) {
     Result.bThroughPointer = AllThroughPointer;
     Result.bCopy = AllCopies;
     Result.bKeptAlive = AllKeptAlive;
+    Result.bConstPath = AllConstPath;
+    Result.bStable = AllStable;
   }
   return Result;
 }
@@ -6078,15 +6086,20 @@ static CObjectRelation unknownOfRelations(llvm::ArrayRef<CObjectRelation> Of) {
 /// `f_Other()` giving `m_Other`, of an entry or what can't be told an entry,
 /// at least one deeper for a lookup and at most one deeper for a change
 /// through it, as deep as both; through a pointer, a copy, in a union, made
-/// as a value, or null when either is.
+/// as a value, or null when either is. Part of what it is reached from when
+/// both are (bConstPath); what never changes when the object is and what it
+/// gives is part of it, or what it gives is of a member of it that never
+/// changes and the object is held by value in what is asked of, not in an
+/// entry (bStable).
 static CObjectRelation composeRelations(const CObjectRelation &Of,
                                         const CObjectRelation &Returned) {
   using EKind = EObjectRelation;
   const auto &[OfKind, OfOutermost, OfThroughPointer, OfCopy, OfInUnion,
                OfEntryDepth, OfStoredDepth, OfMadeValue, OfCanBeNull,
-               OfKeptAlive] = Of;
+               OfKeptAlive, OfConstPath, OfStable] = Of;
   const auto &[Kind, Outermost, ThroughPointer, Copy, InUnion, EntryDepth,
-               StoredDepth, MadeValue, CanBeNull, KeptAlive] = Returned;
+               StoredDepth, MadeValue, CanBeNull, KeptAlive, ConstPath,
+               Stable] = Returned;
   if (OfKind == EKind::Unrelated || Kind == EKind::Unrelated)
     return Of;
   CObjectRelation Result = Of;
@@ -6120,6 +6133,13 @@ static CObjectRelation composeRelations(const CObjectRelation &Of,
   Result.bKeptAlive = (OfKeptAlive || KeptAlive) &&
                       Result.Kind != EKind::Entry &&
                       Result.Kind != EKind::Unknown;
+  const bool OfHeldByValue =
+      (OfKind == EKind::SameObject || OfKind == EKind::Subobject) &&
+      OfEntryDepth == 0 && !OfThroughPointer && !OfCopy && !OfInUnion;
+  Result.bConstPath = OfConstPath && ConstPath && !Result.bThroughPointer &&
+                      !Result.bCopy && !Result.bMadeValue;
+  Result.bStable = Result.bConstPath &&
+                   (OfStable || (Stable && OfHeldByValue));
   return Result;
 }
 
@@ -6154,18 +6174,24 @@ static CObjectRelation mergeRelations(llvm::ArrayRef<CObjectRelation> Of) {
   bool Made = false;
   bool CanBeNull = false;
   bool KeptAlive = true;
+  bool ConstPath = true;
+  bool Stable = true;
+  bool AnyRelated = false;
   for (const CObjectRelation &Each : Of) {
     [[maybe_unused]] const auto &[Kind, Outermost, ThroughPointer, Copy,
                                   EachInUnion, EntryDepth, StoredDepth,
-                                  MadeValue, EachCanBeNull, EachKeptAlive] =
-        Each;
+                                  MadeValue, EachCanBeNull, EachKeptAlive,
+                                  EachConstPath, EachStable] = Each;
     if (Kind == EKind::Unrelated)
       continue;
+    AnyRelated = true;
     Depth = std::max(Depth, EntryDepth);
     Stored = std::min(Stored.value_or(StoredDepth), StoredDepth);
     Made |= MadeValue;
     CanBeNull |= EachCanBeNull;
     KeptAlive &= EachKeptAlive;
+    ConstPath &= EachConstPath;
+    Stable &= EachStable;
   }
   if (llvm::all_of(Of, [&](const CObjectRelation &Each) {
         return Each.Kind == Of[0].Kind && SameWay(Each, Of[0]) &&
@@ -6178,6 +6204,8 @@ static CObjectRelation mergeRelations(llvm::ArrayRef<CObjectRelation> Of) {
     Result.bMadeValue = Made;
     Result.bCanBeNull = CanBeNull;
     Result.bKeptAlive = KeptAlive;
+    Result.bConstPath = AnyRelated && ConstPath && !Made && !InUnion;
+    Result.bStable = Stable && Result.bConstPath;
     return Result;
   }
   if (llvm::none_of(Of, Related))
@@ -6209,6 +6237,8 @@ static CObjectRelation mergeRelations(llvm::ArrayRef<CObjectRelation> Of) {
     Result.bMadeValue = Made;
     Result.bCanBeNull = CanBeNull;
     Result.bKeptAlive = KeptAlive && !AnyEntry;
+    Result.bConstPath = AnyRelated && ConstPath && !Made && !InUnion;
+    Result.bStable = Stable && Result.bConstPath;
     return Result;
   }
   return unknownOfRelations(Of);
@@ -7296,7 +7326,11 @@ objectRelationStep(const Expr *E,
   // Of the object, a subobject of it or an entry of it, an entry, one
   // deeper than it.
   // An entry of what is kept alive isn't (bKeptAlive): it can be erased.
-  auto EntryOf = [&](CObjectRelation Of) -> CObjectRelation {
+  // Part of what it is in (bConstPath), and so what never changes when that
+  // is (bStable), only when \p Contained: an entry that what it is in holds
+  // as its own, of a collection or a buffer, not one that what it is in only
+  // points to.
+  auto EntryOf = [&](CObjectRelation Of, bool Contained) -> CObjectRelation {
     if (Of.Kind == EKind::SameObject || Of.Kind == EKind::Subobject)
       Of.Kind = EKind::Entry;
     if (Of.Kind == EKind::Entry) {
@@ -7305,7 +7339,30 @@ objectRelationStep(const Expr *E,
       Of.bMadeValue = false;
     }
     Of.bKeptAlive = false;
+    if (!Contained) {
+      Of.bConstPath = false;
+      Of.bStable = false;
+    }
     return Of;
+  };
+  // Whether what a member function or an operator of an object of \p Type
+  // gives by reference or pointer when its body can't be seen is held in it
+  // as its own (EntryOf): of a collection (isCollectionType) or an owner of a
+  // buffer (isBufferOwningType), also a fixed-size array, not of an iterator,
+  // a view, an owner of another kind (ownedPointee) or anything else, which
+  // can give what it only points to.
+  auto HoldsEntries = [&](QualType Type) {
+    Type = Type.getNonReferenceType();
+    if (Type->isPointerType())
+      Type = Type->getPointeeType();
+    const CXXRecordDecl *Record = Type->getAsCXXRecordDecl();
+    if (!Record || isIteratorType(Type) || !ownedPointee(Type).isNull())
+      return false;
+    const ASTContext &Of = Context ? *Context : Record->getASTContext();
+    if (isDefaultViewType(Type, Of))
+      return false;
+    return isCollectionType(Type) || isBufferOwningType(Type, Of) ||
+           isFixedArrayType(Type, Of);
   };
   // What a pointer or reference that the object, or what is reached from it,
   // holds points to: also of a copy, what the source's points to, not the
@@ -7316,6 +7373,9 @@ objectRelationStep(const Expr *E,
     Of.bInUnion = false;
     Of.bCopy = false;
     Of.bKeptAlive = false;
+    // What it points to is apart from what holds the pointer.
+    Of.bConstPath = false;
+    Of.bStable = false;
     return Of;
   };
   // Whether \p Operand of an address is a local pointer, `&pValue` or
@@ -7360,6 +7420,10 @@ objectRelationStep(const Expr *E,
     if (Of.Kind != EKind::Unrelated &&
         derivesFrom(Type->getAsCXXRecordDecl(), {"CActor"}))
       Of.bThroughPointer = true;
+    // What an owning pointer owns can be changed through a const owner, and
+    // another owner of it can replace it.
+    Of.bConstPath = false;
+    Of.bStable = false;
     QualType OwnerType = Owner->getType().getNonReferenceType();
     if (OwnerType->isPointerType())
       OwnerType = OwnerType->getPointeeType();
@@ -7402,11 +7466,14 @@ objectRelationStep(const Expr *E,
   // Further through a pointer, `p + 1` or `p[1]`: an entry of what an entry
   // or the object is in, and in a subobject, like an array member or the
   // storage of a fixed-size array, `mp_Values.data()[1]`, that subobject.
+  // What it steps to from an object is in what holds the object, next to it,
+  // like the elements a header of a buffer is followed by, `(t_CData *)(this
+  // + 1)`: part of that, as the object is (EntryOf).
   auto Stepped = [&](CObjectRelation Of) {
     if ((Of.Kind == EKind::Subobject && !Of.bThroughPointer) ||
         Of.Kind == EKind::Entry)
       return Of;
-    return EntryOf(Of);
+    return EntryOf(Of, /*Contained=*/true);
   };
   // Of the object or a subobject, a subobject: an element of a fixed-size
   // array.
@@ -7575,8 +7642,11 @@ objectRelationStep(const Expr *E,
     if (Pointee->isPointerType())
       Pointee = Pointee->getPointeeType();
     if (Returned->Kind != EKind::SameObject &&
-        derivesFrom(Pointee->getAsCXXRecordDecl(), {"CActor"}))
+        derivesFrom(Pointee->getAsCXXRecordDecl(), {"CActor"})) {
       Of.bThroughPointer = true;
+      Of.bConstPath = false;
+      Of.bStable = false;
+    }
     return Of;
   };
   // Of what \p Method, called by \p Call, gives of what is in the object, a
@@ -7599,6 +7669,12 @@ objectRelationStep(const Expr *E,
       --Result.StoredDepth;
       Result.bMadeValue = true;
     }
+    // A copy is its own, and a value made from it, like a view, can lead to
+    // what isn't part of it.
+    if (Result.bCopy || Result.bMadeValue) {
+      Result.bConstPath = false;
+      Result.bStable = false;
+    }
     return Result;
   };
   // What a member operator \p Method, called by \p Call on \p Object, gives,
@@ -7615,7 +7691,9 @@ objectRelationStep(const Expr *E,
     if (Operator == OO_Subscript)
       return isFixedArrayType(Object->getType(), Method->getASTContext())
                  ? SubobjectOf(Relation(Object))
-                 : CopyOf(EntryOf(Relation(Object)), Call, Method);
+                 : CopyOf(EntryOf(Relation(Object),
+                                  HoldsEntries(Object->getType())),
+                          Call, Method);
     if ((Operator == OO_Arrow || Operator == OO_Star) &&
         Method->getNumParams() == Unary)
       return Owned(Relation(Object), Call->getType(), Object);
@@ -7683,8 +7761,9 @@ objectRelationStep(const Expr *E,
         (Call->getType()->isPointerType() || Call->isGLValue()) &&
         hasBorrowedParts(Object->getType().getNonReferenceType(),
                          Method->getASTContext()))
-      return Through(EntryOf(Of));
-    CObjectRelation Result = CopyOf(EntryOf(Of), Call, Method);
+      return Through(EntryOf(Of, /*Contained=*/false));
+    CObjectRelation Result =
+        CopyOf(EntryOf(Of, HoldsEntries(Object->getType())), Call, Method);
     // Another actor that a member of it gives, `m_Wrapper.get()` of a pointer
     // to one, has a life of its own, unless it is the object itself, given
     // by an accessor of it that returns `this`.
@@ -7693,8 +7772,11 @@ objectRelationStep(const Expr *E,
       Pointee = Pointee->getPointeeType();
     if (Related(Result) &&
         derivesFrom(Pointee->getAsCXXRecordDecl(), {"CActor"}) &&
-        !(Method && givesItsObject(Method) && !callsOverride(Call)))
+        !(Method && givesItsObject(Method) && !callsOverride(Call))) {
       Result.bThroughPointer = true;
+      Result.bConstPath = false;
+      Result.bStable = false;
+    }
     return Result;
   };
   // What a lambda, \p Operator, called by \p Call gives back: what it returns
@@ -8161,8 +8243,11 @@ objectRelationStep(const Expr *E,
       Of.bCopy = Of.Kind != EKind::Unrelated;
     return Of;
   };
-  if (IsObject(E))
-    return {EKind::SameObject, nullptr};
+  if (IsObject(E)) {
+    CObjectRelation Object{EKind::SameObject, nullptr};
+    Object.bConstPath = true;
+    return Object;
+  }
   // A value that isn't a pointer or an object, like a count,
   // `mp_Items.f_GetLen()
   // + 1`, refers to nothing.
@@ -8292,7 +8377,7 @@ objectRelationStep(const Expr *E,
             dyn_cast<MemberExpr>(Pointer->IgnoreParenImpCasts());
         Member &&
         isOwnedStoragePointer(dyn_cast<FieldDecl>(Member->getMemberDecl())))
-      return EntryOf(Relation(Pointer));
+      return EntryOf(Relation(Pointer), /*Contained=*/true);
     return *Stored ? Through(Relation(Pointer)) : Relation(Pointer);
   };
 
@@ -8440,6 +8525,10 @@ objectRelationStep(const Expr *E,
       // can't be seen and the class has one.
       if (Related(Of) && pointsIntoUnion(Binary->getRHS(), Binary->getLHS()))
         Of.bInUnion = true;
+      // Which member it is can't be told: a `mutable` one, or one of a union,
+      // isn't part of it the way const is.
+      Of.bConstPath = false;
+      Of.bStable = false;
       return Of;
     }
     return Generic();
@@ -8693,17 +8782,51 @@ objectRelationStep(const Expr *E,
     if (const auto *Member = cast<MemberExpr>(E);
         isa<FieldDecl, IndirectFieldDecl>(Member->getMemberDecl())) {
       CObjectRelation Of = Relation(Member->getBase());
+      // Held by value in the object, not in an entry of it, nor in a union
+      // whose other member can end it (bStable).
+      const bool HeldByValue =
+          (Of.Kind == EKind::SameObject || Of.Kind == EKind::Subobject) &&
+          Of.EntryDepth == 0 && !Of.bThroughPointer && !Of.bCopy &&
+          !Of.bInUnion && Of.bConstPath;
       if (Of.Kind == EKind::SameObject) {
         Of.Kind = EKind::Subobject;
         Of.Outermost = Member;
       }
+      // The field itself, and the anonymous members a member of an anonymous
+      // struct or union is reached through, each a step.
+      llvm::SmallVector<const FieldDecl *, 2> Fields;
+      if (const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl()))
+        Fields.push_back(Field);
+      else
+        for (const NamedDecl *Each :
+             cast<IndirectFieldDecl>(Member->getMemberDecl())->chain())
+          if (const auto *Field = dyn_cast<FieldDecl>(Each))
+            Fields.push_back(Field);
       // In a member of a union, also further in it.
-      if (const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
-          Related(Of) && Field && Field->getParent()->isUnion())
+      if (Related(Of) && llvm::any_of(Fields, [](const FieldDecl *Field) {
+            return Field->getParent()->isUnion();
+          }))
         Of.bInUnion = true;
       // What a reference member refers to can be another object.
       if (Member->getMemberDecl()->getType()->isReferenceType())
         return Through(Of);
+      // A `mutable` member changes in what is const, and a member of a union
+      // ends when another is assigned: not part of it the way const is.
+      if (llvm::any_of(Fields, [](const FieldDecl *Field) {
+            return Field->isMutable() || Field->getParent()->isUnion();
+          })) {
+        Of.bConstPath = false;
+        Of.bStable = false;
+        return Of;
+      }
+      // A member that is const itself, or declared to change only while its
+      // object is made, `DMibSetInConstructor`, held by value in the object:
+      // what never changes from it on (bStable).
+      if (HeldByValue && llvm::any_of(Fields, [](const FieldDecl *Field) {
+            return Field->getType().isConstQualified() ||
+                   setInConstructor(Field);
+          }))
+        Of.bStable = true;
       return Of;
     }
     return Unrelated();

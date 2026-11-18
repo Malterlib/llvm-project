@@ -206,6 +206,14 @@ then rely on it.
   a default member initializer or a null the constructor sets, needs the
   annotation too. The members of an owner of ``OwnerTypes`` and of a view of
   ``ViewTypes`` are told by those, not by this.
+- ``DMibSetInConstructor`` (``malterlib-set-in-constructor``), on a member:
+  only the constructors and the destructor of its class change it, as if it
+  were const after its object is made. ``malterlib-coroutine-actor-reference``
+  keeps what a coroutine looks up in it, held by value in the actor, across
+  suspensions, as it does for a member that is const itself. Unlike the facts
+  above, it is verified: ``malterlib-actor-phase`` reports each use of it
+  that isn't const outside a constructor or the destructor of its class, and
+  replacing or moving out what holds it, where it can see them.
 - ``DMibKeepsThis`` (``malterlib-keeps-this``), on an owner parameter of a
   member function, or a parameter that holds owners by value: it owns the
   object the function runs on. Without it, an owner parameter, also as what

@@ -57,6 +57,8 @@ inline constexpr llvm::StringLiteral AnnotationKeepsArgument =
     "malterlib-keeps-argument";
 inline constexpr llvm::StringLiteral AnnotationSetByOwnClass =
     "malterlib-set-by-own-class";
+inline constexpr llvm::StringLiteral AnnotationSetInConstructor =
+    "malterlib-set-in-constructor";
 inline constexpr llvm::StringLiteral AnnotationKeepsThis =
     "malterlib-keeps-this";
 inline constexpr llvm::StringLiteral AnnotationDistinct =
@@ -129,6 +131,12 @@ bool hasDistinctParameter(const FunctionDecl *Function);
 /// where the constructors and member functions of its class point it. Read
 /// once for each declaration.
 bool setByOwnClass(const FieldDecl *Field);
+
+/// Whether \p Field is `DMibSetInConstructor`, also as the member of what its
+/// class was instantiated from: only the constructors and the destructor of
+/// its class change it, which malterlib-actor-phase verifies where it is
+/// changed. Read once for each declaration.
+bool setInConstructor(const FieldDecl *Field);
 
 /// The names of \p Phases, like "Destroy and StopApp".
 std::string phaseNames(unsigned Phases);

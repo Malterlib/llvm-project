@@ -130,7 +130,7 @@ static const AnnotateAttr *findAnnotation(const Decl *D, StringRef Kind) {
 namespace {
 /// Of each declaration, stated fact and parameter index, whether it is
 /// annotated with the fact (runsGivenFunction, keepsArgument, keepsThis,
-/// distinctParameter, setByOwnClass), read once.
+/// distinctParameter, setByOwnClass, setInConstructor), read once.
 struct CStatedFacts {
   llvm::DenseMap<std::tuple<const Decl *, const char *, unsigned>, bool>
       Annotated;
@@ -233,6 +233,10 @@ bool hasDistinctParameter(const FunctionDecl *Function) {
 
 bool setByOwnClass(const FieldDecl *Field) {
   return statedFact(Field, AnnotationSetByOwnClass);
+}
+
+bool setInConstructor(const FieldDecl *Field) {
+  return statedFact(Field, AnnotationSetInConstructor);
 }
 
 std::optional<unsigned> annotatedPhases(const Decl *D, StringRef Kind) {

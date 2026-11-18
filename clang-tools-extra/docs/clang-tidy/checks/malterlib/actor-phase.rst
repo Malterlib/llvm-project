@@ -208,6 +208,31 @@ through a copy of it kept before, nor
   ``OwnerTypes``, ``CRound149Owner=unique``: what it owns, also through its
   ``operator->``, is then removed by its ``f_Reset()``; one that isn't listed
   owns nothing that can be told.
+- A member declared ``DMibSetInConstructor`` changes only in a constructor
+  or the destructor of its class (also in a lambda called where it is made
+  there, ``[&] { m_Values.f_Insert(1); }()``; not in one made there that can
+  run later, nor in a constructor of a derived class), so that
+  :doc:`malterlib-coroutine-actor-reference <coroutine-actor-reference>` keeps
+  what a coroutine looks up in it across suspensions, as in a member that is
+  const itself. Any other use of it that isn't const changes it, as clang's
+  analysis of what changes an expression tells: calling a member function or
+  an operator of it that isn't const, also a subscript of a member that isn't
+  const whose result is only read, ``mp_Values[0]``, assigning it, binding it
+  to a reference or pointer that isn't to const that is used so, ``auto
+  &Values = mp_Values; Values.f_Clear()``, giving it to what takes such a
+  reference or pointer, ``fg_Fill(mp_Values)``, or moving it out,
+  ``fg_Move(mp_Values)``; read it through what is const, ``auto const &Values
+  = mp_Values``, or a const member function. Assigning, swapping, exchanging
+  or moving out an object that holds one by value, also through an owning
+  pointer, ``mp_State = CState{}``, changes it too, outside what makes or ends
+  that object. The const of a member that is const itself, which coroutines
+  rely on the same way, isn't cast away to change it outside what makes or
+  ends it, ``const_cast<TCVector<int> &>(mp_Values).f_Clear()`` or
+  ``*const_cast<int *>(&m_Values[0]) = 1`` (a cast whose result is only read
+  changes nothing). Not seen: what a body that can't be seen does with a
+  pointer or reference to it it is given, one kept while the object is made
+  and used later, and the const cast away of what a member function of it
+  gives, ``const_cast<int &>(mp_Values[0])``.
 
 .. example-headers malterlib-actor-phase.h malterlib-concurrency-void.h
 

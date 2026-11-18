@@ -679,6 +679,9 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
           !(Parameter && Parameter->getType()->isLValueReferenceType() &&
             !Parameter->getType().getNonReferenceType().isConstQualified()))
         return;
+      // Moving out a member declared `DMibSetInConstructor`, or what holds
+      // one, changes it.
+      checkSetInConstructorHolder(Move, Source, Context);
       llvm::SmallVector<const FieldDecl *, 4> Collections;
       heldCollections(Source->getType().getNonReferenceType(), Collections);
       // Also the flag of a phase it holds, also through an owning pointer.
@@ -821,6 +824,13 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   if (!Member)
     return;
   const ValueDecl *Decl = Member->getMemberDecl();
+  // A member that never changes after its object is made, declared
+  // `DMibSetInConstructor` or const itself, which coroutines keep what they
+  // look up in across suspensions (malterlib-coroutine-actor-reference):
+  // changed only by what makes or ends it.
+  if (const auto *Field = dyn_cast<FieldDecl>(Decl);
+      Field && (Field->getType().isConstQualified() || setInConstructor(Field)))
+    checkSetInConstructorUse(Member, Field, Context);
   // Only a member that is annotated, which most aren't.
   if (!(isa<CXXMethodDecl>(Decl) &&
         annotatedPhases(Decl, AnnotationActorPhase)) &&
@@ -1121,11 +1131,12 @@ static QualType ownedType(const CXXRecordDecl *Record) {
   return ownedPointee(Type);
 }
 
-/// The annotated collections that an object of \p Type holds, also in the
-/// objects it holds by value or owns through an owning pointer, and its
-/// bases.
-static void heldCollections(QualType Type,
-                            llvm::SmallVectorImpl<const FieldDecl *> &Held) {
+/// The members that \p Holds is true of that an object of \p Type holds,
+/// also in the objects it holds by value or owns through an owning pointer,
+/// and its bases: what replacing or moving the object as a whole changes.
+static void heldFields(QualType Type,
+                       llvm::function_ref<bool(const FieldDecl *)> Holds,
+                       llvm::SmallVectorImpl<const FieldDecl *> &Held) {
   // Each class once, also of a deep hierarchy, or one that holds itself
   // through an owning pointer, also the elements of an array that is
   // replaced as a whole, `fg_Swap(mp_States, Empty)`.
@@ -1145,7 +1156,7 @@ static void heldCollections(QualType Type,
       continue;
     }
     for (const FieldDecl *Field : Record->fields()) {
-      if (annotatedPhases(Field, AnnotationActorEntries))
+      if (Holds(Field))
         Held.push_back(Field);
       else if (const QualType Element = heldType(Field->getType());
                !Element->isReferenceType() && !Element->isPointerType())
@@ -1156,9 +1167,236 @@ static void heldCollections(QualType Type,
   }
 }
 
+/// The annotated collections that an object of \p Type holds, also in the
+/// objects it holds by value or owns through an owning pointer, and its
+/// bases.
+static void heldCollections(QualType Type,
+                            llvm::SmallVectorImpl<const FieldDecl *> &Held) {
+  heldFields(
+      Type,
+      [](const FieldDecl *Field) {
+        return annotatedPhases(Field, AnnotationActorEntries).has_value();
+      },
+      Held);
+}
+
+/// The function whose body \p Use runs in, for what changes a member that
+/// only the constructors of its class may change, and its body in \p Body:
+/// the innermost function or lambda, past a lambda called where it is made,
+/// `[&] { m_Value = 1; }()`, which runs in what makes it, not one that can
+/// run later. Null outside a function, like in a default member
+/// initializer, which is part of making the object.
+static const FunctionDecl *changingFunction(const Stmt *Use,
+                                            ASTContext &Context,
+                                            const Stmt *&Body) {
+  Body = nullptr;
+  DynTypedNode Node = DynTypedNode::create(*Use);
+  for (int Depth = 0; Depth < 1024; ++Depth) {
+    const auto Parents = instantiatedParents(Node, Context);
+    if (Parents.empty())
+      return nullptr;
+    const DynTypedNode &Parent = Parents[0];
+    // A lambda's call operator is in its class, which is in the lambda: the
+    // lambda tells where it is called.
+    if (const auto *Function = Parent.get<FunctionDecl>()) {
+      if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+          !Method || !Method->getParent()->isLambda()) {
+        Body = Function->getBody();
+        return Function;
+      }
+    }
+    if (const auto *Lambda = Parent.get<LambdaExpr>()) {
+      // Called where it is made: the call operator called on the closure, as
+      // it is, in parentheses or as a temporary.
+      DynTypedNode Up = Parent;
+      const Expr *Closure = Lambda;
+      bool CalledHere = false;
+      for (int Level = 0; Level < 8; ++Level) {
+        const auto Above = instantiatedParents(Up, Context);
+        if (Above.empty())
+          break;
+        if (const auto *Call = Above[0].get<CXXOperatorCallExpr>()) {
+          CalledHere = Call->getOperator() == OO_Call &&
+                       Call->getNumArgs() >= 1 && Call->getArg(0) == Closure;
+          break;
+        }
+        const auto *Wrapper = Above[0].get<Expr>();
+        if (!Wrapper ||
+            !isa<ParenExpr, ImplicitCastExpr, MaterializeTemporaryExpr,
+                 CXXBindTemporaryExpr>(Wrapper))
+          break;
+        Closure = Wrapper;
+        Up = Above[0];
+      }
+      if (!CalledHere) {
+        Body = Lambda->getBody();
+        return Lambda->getCallOperator();
+      }
+    }
+    Node = Parent;
+  }
+  return nullptr;
+}
+
+/// What a report of a change in \p Function, at \p Use, names: the function,
+/// or of a lambda, the function the lambda is in, and whether it is a lambda.
+static std::pair<const NamedDecl *, bool>
+changingWhere(const FunctionDecl *Function, const Stmt *Use,
+              ASTContext &Context) {
+  if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+      Method && Method->getParent()->isLambda())
+    if (const FunctionDecl *Enclosing = enclosingPhaseFunction(Use, Context))
+      return {diagnosticDecl(Enclosing), true};
+  return {diagnosticDecl(Function), false};
+}
+
+/// Whether \p Function is a constructor or the destructor of the class that
+/// declares \p Field, which make and end it.
+static bool makesOrEnds(const FunctionDecl *Function, const FieldDecl *Field) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
+  return Method &&
+         (isa<CXXConstructorDecl>(Method) || isa<CXXDestructorDecl>(Method)) &&
+         Method->getParent()->getCanonicalDecl() ==
+             Field->getParent()->getCanonicalDecl();
+}
+
+/// The cast that takes the const of \p Member away, a member that is const
+/// itself: of it, a member of it held by value, an element of an array it
+/// holds, or the address of one of those, cast to a reference or pointer to
+/// what isn't const, `const_cast<CItems &>(mp_Items)` or `(int *)&m_Values[0]`.
+/// Null when there is none.
+static const ExplicitCastExpr *constCastAway(const MemberExpr *Member,
+                                             ASTContext &Context) {
+  DynTypedNode Node = DynTypedNode::create(*Member);
+  const Expr *Child = Member;
+  for (int Depth = 0; Depth < 64; ++Depth) {
+    const auto Parents = instantiatedParents(Node, Context);
+    if (Parents.empty())
+      return nullptr;
+    const DynTypedNode &Parent = Parents[0];
+    if (const auto *Cast = Parent.get<ExplicitCastExpr>()) {
+      const QualType To = Cast->getTypeAsWritten();
+      const bool Pointer = To->isPointerType();
+      const QualType Target =
+          Pointer ? To->getPointeeType() : To.getNonReferenceType();
+      if ((Pointer || To->isReferenceType()) && !Target.isConstQualified() &&
+          (isa<CXXConstCastExpr>(Cast) || isa<CStyleCastExpr>(Cast)))
+        return Cast;
+      return nullptr;
+    }
+    const auto *Step = Parent.get<Expr>();
+    if (!Step)
+      return nullptr;
+    if (const auto *Implicit = dyn_cast<ImplicitCastExpr>(Step);
+        Implicit && Implicit->getCastKind() != CK_NoOp &&
+        Implicit->getCastKind() != CK_ArrayToPointerDecay &&
+        Implicit->getCastKind() != CK_DerivedToBase &&
+        Implicit->getCastKind() != CK_UncheckedDerivedToBase)
+      return nullptr;
+    if (const auto *Outer = dyn_cast<MemberExpr>(Step);
+        Outer && (Outer->getBase() != Child || Outer->isArrow() ||
+                  !isa<FieldDecl>(Outer->getMemberDecl())))
+      return nullptr;
+    if (const auto *Element = dyn_cast<ArraySubscriptExpr>(Step);
+        Element && Element->getBase() != Child)
+      return nullptr;
+    if (const auto *Unary = dyn_cast<UnaryOperator>(Step);
+        Unary && Unary->getOpcode() != UO_AddrOf)
+      return nullptr;
+    if (!isa<ParenExpr, ImplicitCastExpr, MemberExpr, ArraySubscriptExpr,
+             UnaryOperator>(Step))
+      return nullptr;
+    Child = Step;
+    Node = Parent;
+  }
+  return nullptr;
+}
+
 static bool isConstantTrue(const Expr *Value, const ASTContext &Context);
 static bool setsFlag(const Expr *Made, const FieldDecl *Flag,
                      const ASTContext &Context, int Depth = 0);
+
+void ActorPhaseCheck::checkSetInConstructorUse(const MemberExpr *Member,
+                                               const FieldDecl *Field,
+                                               ASTContext &Context) {
+  const bool Annotated = setInConstructor(Field);
+  // A member that is const itself only changes where its const is cast away,
+  // and what is done with what the cast gives changes it.
+  const ExplicitCastExpr *Cast =
+      Annotated ? nullptr : constCastAway(Member, Context);
+  if (!Annotated && !Cast)
+    return;
+  if (isInUnevaluatedOperand(DynTypedNode::create(*Member), Context) ||
+      !runsWhereItIs(Member, Context))
+    return;
+  const Stmt *Body = nullptr;
+  const FunctionDecl *Function = changingFunction(Member, Context, Body);
+  // Not in what makes or ends it, nor in what a defaulted copy or move does
+  // to the members, which is the copy or move of the whole object, nor
+  // outside a function, a default member initializer.
+  if (!Function || !Body || Function->isDefaulted() ||
+      makesOrEnds(Function, Field))
+    return;
+  std::unique_ptr<ExprMutationAnalyzer> &Analyzer = MutationAnalyzers[Body];
+  if (!Analyzer)
+    Analyzer = std::make_unique<ExprMutationAnalyzer>(*Body, Context);
+  const Stmt *Change = nullptr;
+  if (Annotated)
+    Change = Analyzer->findMutation(Member);
+  else if (Cast->getType()->isPointerType())
+    Change = Analyzer->findPointeeMutation(Cast);
+  else
+    Change = Analyzer->findMutation(Cast);
+  if (!Change)
+    return;
+  const SourceLocation Loc =
+      reportLocation(Change->getBeginLoc(), Context.getSourceManager());
+  if (Loc.isInvalid())
+    return;
+  const auto [Where, InLambda] = changingWhere(Function, Member, Context);
+  if (Annotated)
+    diag(Loc, "%0 is declared to change only while its object is made "
+              "(DMibSetInConstructor), but is changed here in %select{|a "
+              "lambda in }1%2; change it only in a constructor or the "
+              "destructor of %3")
+        << Field << InLambda << Where << Field->getParent();
+  else
+    diag(Loc, "%0 is const, which coroutines rely on to keep what they look "
+              "up in it across suspensions, but its const is cast away and it "
+              "is changed here in %select{|a lambda in }1%2")
+        << Field << InLambda << Where;
+}
+
+void ActorPhaseCheck::checkSetInConstructorHolder(const Expr *Change,
+                                                  const Expr *Holder,
+                                                  ASTContext &Context) {
+  // The members declared `DMibSetInConstructor` that replacing or moving the
+  // object as a whole changes; what is done to the member itself is told
+  // where it is used (checkSetInConstructorUse).
+  llvm::SmallVector<const FieldDecl *, 4> Fields;
+  heldFields(Holder->getType().getNonReferenceType(), setInConstructor,
+             Fields);
+  if (Fields.empty() || !runsWhereItIs(Change, Context))
+    return;
+  const Stmt *Body = nullptr;
+  const FunctionDecl *Function = changingFunction(Change, Context, Body);
+  if (!Function || Function->isDefaulted())
+    return;
+  const SourceLocation Loc =
+      reportLocation(Change->getBeginLoc(), Context.getSourceManager());
+  if (Loc.isInvalid())
+    return;
+  const auto [Where, InLambda] = changingWhere(Function, Change, Context);
+  for (const FieldDecl *Field : Fields) {
+    if (makesOrEnds(Function, Field))
+      continue;
+    diag(Loc, "%0 is declared to change only while its object is made "
+              "(DMibSetInConstructor), but is changed here in %select{|a "
+              "lambda in }1%2, where what holds it is replaced or moved from; "
+              "change it only in a constructor or the destructor of %3")
+        << Field << InLambda << Where << Field->getParent();
+  }
+}
 
 void ActorPhaseCheck::checkFlagHolderAssignment(const Expr *Assignment,
                                                 const Expr *Target,
@@ -1171,6 +1409,9 @@ void ActorPhaseCheck::checkFlagHolderAssignment(const Expr *Assignment,
   if (const FunctionDecl *Enclosing = enclosingPhaseFunction(Assignment, Context);
       Enclosing && Enclosing->isDefaulted())
     return;
+  // Replacing an object that holds a member declared `DMibSetInConstructor`
+  // changes it.
+  checkSetInConstructorHolder(Assignment, Target, Context);
   // Assigning the flag itself is checked as a use of the flag.
   if (const auto *Member = dyn_cast<MemberExpr>(Target->IgnoreParenImpCasts());
       Member && annotatedPhases(Member->getMemberDecl(), AnnotationActorPhaseFlag))

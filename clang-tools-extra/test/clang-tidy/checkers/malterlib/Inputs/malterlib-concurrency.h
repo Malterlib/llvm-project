@@ -7,6 +7,7 @@
 #define DMibRunsGivenFunction [[clang::annotate("malterlib-runs-given-function")]]
 #define DMibKeepsArgument [[clang::annotate("malterlib-keeps-argument")]]
 #define DMibSetByOwnClass [[clang::annotate("malterlib-set-by-own-class")]]
+#define DMibSetInConstructor [[clang::annotate("malterlib-set-in-constructor")]]
 #define DMibKeepsThis [[clang::annotate("malterlib-keeps-this")]]
 #define DMibDistinct [[clang::annotate("malterlib-distinct")]]
 #define DMibReturnsNew [[clang::annotate("malterlib-returns-new")]]

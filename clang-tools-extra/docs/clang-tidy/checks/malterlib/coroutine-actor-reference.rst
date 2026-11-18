@@ -809,6 +809,28 @@ array, ``int *p[] = {mp_Items.f_FindEqual(1)}``, are not followed, and
 neither is a pointer converted to an integer and back,
 ``reinterpret_cast<int *>(Address)``.
 
+What never changes while the actor lives isn't a lookup: what is reached
+from a member of the actor that is const itself, ``TCVector<CMigration> const
+mp_Migrations``, or declared ``DMibSetInConstructor``, held by value in the
+actor, also as a member of a member held by value (not in an entry of a
+collection, nor through a pointer or a reference, nor in a union), only
+through what is part of it: members held by value that aren't ``mutable`` or
+references, elements of arrays, and the entries of a collection or of an
+owner of a buffer, like a ``TCVector`` or a string, held by value, also
+looked up in a loop over it, ``for (auto const &Migration : mp_Migrations)``,
+a reference a subscript gives, ``auto const &Migration = mp_Migrations[0]``,
+what a member function of the actor whose body can be seen gives of it,
+``fp_FindMigration(Key)``, and what a free function given only such data
+gives, ``fg_FindMigration(mp_Migrations, Key)``. No other call of the actor
+can change or remove it while the coroutine is suspended
+(:doc:`malterlib-actor-phase <actor-phase>` verifies ``DMibSetInConstructor``,
+and reports the const of such a member cast away to change it). What is
+reached past a pointer or a reference it holds, ``mp_Migrations[0].m_pFrom``
+read before the suspension, what an owner of another kind owns, ``*mp_pValues``
+of a const ``TCUniquePointer``, a view made of it, and a ``mutable`` member of
+it are judged as any lookup, and so is what a free function also given
+anything else gives, ``fg_FindMigration(mp_Migrations, *mp_Migrations[0].m_pFrom)``.
+
 A lookup into a collection declared with ``DMibActorEntries`` (see
 :doc:`malterlib-actor-phase <actor-phase>`), also into either of a conditional,
 ``(bChoose ? mp_First : mp_Second)[Key]``, when both lose entries in the same

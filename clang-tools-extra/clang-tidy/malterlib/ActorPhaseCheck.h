@@ -11,7 +11,10 @@
 
 #include "MalterlibCheck.h"
 #include "NamingUtils.h"
+#include "clang/Analysis/Analyses/ExprMutationAnalyzer.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
+#include <memory>
 #include <string>
 
 namespace clang::tidy::malterlib {
@@ -36,6 +39,7 @@ public:
   void onStartOfTranslationUnit() override {
     Repeated.invalidate();
     References.clear();
+    MutationAnalyzers.clear();
   }
   std::optional<TraversalKind> getCheckTraversalKind() const override {
     return TK_AsIs;
@@ -61,6 +65,10 @@ private:
   void checkChange(const Expr *Site, const Expr *Object, const Expr *Key,
                    const FieldDecl *Field, unsigned Phases,
                    ASTContext &Context);
+  void checkSetInConstructorUse(const MemberExpr *Member,
+                                const FieldDecl *Field, ASTContext &Context);
+  void checkSetInConstructorHolder(const Expr *Change, const Expr *Holder,
+                                   ASTContext &Context);
 
   const std::string RemovingMethods;
   const std::string IteratorMethods;
@@ -80,6 +88,11 @@ private:
                  llvm::DenseMap<const VarDecl *,
                                 llvm::SmallVector<const DeclRefExpr *, 4>>>
       References;
+  /// What changes what in each body that uses a member declared
+  /// `DMibSetInConstructor`, made once for each body in the translation
+  /// unit, which each use of the member in it asks.
+  llvm::DenseMap<const Stmt *, std::unique_ptr<ExprMutationAnalyzer>>
+      MutationAnalyzers;
 };
 
 } // namespace clang::tidy::malterlib

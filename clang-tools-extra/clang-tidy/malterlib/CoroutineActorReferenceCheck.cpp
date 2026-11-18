@@ -3270,6 +3270,10 @@ public:
                          Begin->getASTContext()) &&
         isHeldByValue(relationToActor(For->getRangeInit())))
       return true;
+    // Nor what never changes while the actor lives, like a const member,
+    // `for (auto const &Migration : mp_Migrations)` (bStable).
+    if (relationToActor(For->getRangeInit()).bStable)
+      return true;
     // A copy of the collection, like `mp_Values.f_Copy()`, which the loop
     // owns, isn't the data of the actor.
     const Expr *Range =
@@ -7983,11 +7987,27 @@ private:
   /// pointer, like `*mp_pInternal`, gives data that lives as long as the
   /// actor.
 public:
+  /// Not what never changes while the actor lives, reached from a member that
+  /// is const itself or `DMibSetInConstructor` only through what is part of
+  /// it (relationToActor, bStable), `&mp_Migrations[0]` of a const vector,
+  /// which no other call of the actor can change or remove; but still what
+  /// is reached past that through a pointer or a reference it holds,
+  /// `mp_Index.f_FindEqual(1)->m_pValue`, which points apart from it, decided
+  /// as if what holds it were looked up (isRawLookupIntoActor).
+  bool isLookupIntoActor(const Expr *Init) const {
+    if (!isRawLookupIntoActor(Init))
+      return false;
+    const CObjectRelation Of = relationToActor(Init);
+    return Of.Kind == EObjectRelation::Unrelated || !Of.bStable;
+  }
+
+  /// Whether \p Init looks up data of the actor, also of what never changes
+  /// (isLookupIntoActor).
   /// Each expression is decided once in a question, as the collector is
   /// then, also one that several ways lead to, like the argument a helper
   /// returns as it is, `fg_Const(...)`, whose nesting would otherwise take
   /// exponential time.
-  bool isLookupIntoActor(const Expr *Init) const {
+  bool isRawLookupIntoActor(const Expr *Init) const {
     if (LookupDeciding)
       return LookupDecided.get({Init, LookupQuestion});
     ++LookupQuestion;
@@ -7997,11 +8017,11 @@ public:
   }
 
 private:
-  /// Whether a question of isLookupIntoActor is answered, and its number.
+  /// Whether a question of isRawLookupIntoActor is answered, and its number.
   mutable bool LookupDeciding = false;
   mutable unsigned LookupQuestion = 0;
   /// Whether each expression looks up data of the actor in each question
-  /// (isLookupIntoActor); one that reaches itself doesn't, while it is
+  /// (isRawLookupIntoActor); one that reaches itself doesn't, while it is
   /// decided, and one whose recursion doesn't settle does.
   mutable TCSummaries<std::pair<const Expr *, unsigned>, bool> LookupDecided{
       [this](const std::pair<const Expr *, unsigned> &Key) {
@@ -8014,7 +8034,7 @@ private:
     // &Value{*mp_Items.f_FindEqual(_Key)}`.
     if (const auto *List = dyn_cast<InitListExpr>(Init->IgnoreParens());
         List && List->isGLValue() && List->getNumInits() == 1)
-      return isLookupIntoActor(List->getInit(0));
+      return isRawLookupIntoActor(List->getInit(0));
     // A temporary that a reference is bound to, like the copy of a bit-field,
     // `unsigned const &Bits = mp_Items[1].m_Bits`, or a value a call gives,
     // is its own, unless it can hold a lookup itself, like a handle.
@@ -8035,11 +8055,11 @@ private:
     }
     const Expr *E = Init->IgnoreParenImpCasts();
     if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(E))
-      return isLookupIntoActor(Cleanups->getSubExpr());
+      return isRawLookupIntoActor(Cleanups->getSubExpr());
     // The condition that a GNU `?:` gives, `pEntry ?: pOther`.
     if (const auto *Opaque = dyn_cast<OpaqueValueExpr>(E))
       return Opaque->getSourceExpr() &&
-             isLookupIntoActor(Opaque->getSourceExpr());
+             isRawLookupIntoActor(Opaque->getSourceExpr());
     // What a coroutine of the actor's own object that can be seen gives back,
     // awaited, `co_await fp_Find(_Key)` of `co_return
     // mp_Items.f_FindEqual(_Key);`.
@@ -8165,8 +8185,8 @@ private:
               return;
             if (Return->getOperand())
               Values.push_back(Return->getOperand());
-            Lookup =
-                Return->getOperand() && isLookupIntoActor(Return->getOperand());
+            Lookup = Return->getOperand() &&
+                     isRawLookupIntoActor(Return->getOperand());
             return;
           }
           for (const Stmt *Child : keptChildren(S, DefinitionContext))
@@ -8187,7 +8207,7 @@ private:
             const ParmVarDecl *Parameter = Definition->getParamDecl(iArgument);
             const Expr *Argument = Free->getArg(iArgument);
             if (givesOnlyMembers(Values, Parameter) &&
-                !isLookupIntoActor(Argument))
+                !isRawLookupIntoActor(Argument))
               continue;
             if ((Parameter->getType()->isReferenceType() &&
                  !Argument->getType()->isPointerType() &&
@@ -8206,7 +8226,7 @@ private:
           Statement->getSubStmt()->body_empty()
               ? nullptr
               : dyn_cast<Expr>(Statement->getSubStmt()->body_back());
-      return Value && isLookupIntoActor(Value);
+      return Value && isRawLookupIntoActor(Value);
     }
     // What a lambda called in place gives back, `[this] { return
     // mp_Items.f_FindEqual(1); }()`, of any of its returns, also of what it
@@ -8222,12 +8242,12 @@ private:
     if (const auto *Call = dyn_cast<CallExpr>(E); Operator && Call) {
       for (const bool Addressed : {false, true})
         for (const Expr *Argument : returnedArguments(Call, Addressed))
-          if (isLookupIntoActor(Argument))
+          if (isRawLookupIntoActor(Argument))
             return true;
       const llvm::SmallVector<const Expr *, 4> Values =
           returnedValues(Operator);
       if (llvm::any_of(Values, [&](const Expr *Value) {
-            return isLookupIntoActor(Value);
+            return isRawLookupIntoActor(Value);
           }))
         return true;
       const FunctionDecl *Definition = Operator->getDefinition();
@@ -8243,7 +8263,7 @@ private:
               Definition->getParamDecl(iArgument - Offset);
           const Expr *Argument = Call->getArg(iArgument);
           if (givesOnlyMembers(Values, Parameter) &&
-              !isLookupIntoActor(Argument))
+              !isRawLookupIntoActor(Argument))
             continue;
           // Also by a pointer to the actor, `fFind(this)`, like a free
           // function.
@@ -8262,7 +8282,7 @@ private:
         Move && Move->getNumArgs() == 1 &&
         (isMoveFunction(calleeName(Move)) ||
          isForwardFunction(calleeName(Move))))
-      return isLookupIntoActor(Move->getArg(0));
+      return isRawLookupIntoActor(Move->getArg(0));
     // The address of a local that isn't a reference, `&pEntry`, also taken
     // with `std::addressof(pEntry)`, is of the local itself, not of what it
     // points to, also through local references bound to it, `&pAlias` of
@@ -8296,27 +8316,27 @@ private:
                   Unary->getOpcode() == UO_Deref ||
                   (Unary->getOpcode() == UO_Plus &&
                    Unary->getType()->isPointerType())))
-      return isLookupIntoActor(Unary->getSubExpr());
+      return isRawLookupIntoActor(Unary->getSubExpr());
     // Not a static member, `m_Items[0].c_Value`, which isn't in the entry.
     if (const auto *Member = dyn_cast<MemberExpr>(E))
       return !isa<VarDecl, EnumConstantDecl>(Member->getMemberDecl()) &&
-             isLookupIntoActor(Member->getBase());
+             isRawLookupIntoActor(Member->getBase());
     // Also through a pointer to the member, `mp_Items[1].*pmValue`.
     if (const auto *Pointer = dyn_cast<BinaryOperator>(E);
         Pointer && Pointer->isPtrMemOp() &&
         !Pointer->getType()->isSpecificPlaceholderType(BuiltinType::BoundMember))
-      return isLookupIntoActor(Pointer->getLHS());
+      return isRawLookupIntoActor(Pointer->getLHS());
     // A handle made from a lookup, like `CHandle Handle{*pEntry}`.
     if (const auto *List = dyn_cast<InitListExpr>(E);
         List && isReferenceHandle(List->getType()))
       return llvm::any_of(List->inits(), [&](const Expr *Init) {
-        return isLookupIntoActor(Init);
+        return isRawLookupIntoActor(Init);
       });
     // Also with parentheses, `CHandle Handle(*pEntry)` of an aggregate.
     if (const auto *List = dyn_cast<CXXParenListInitExpr>(E);
         List && isReferenceHandle(List->getType()))
       return llvm::any_of(List->getInitExprs(), [&](const Expr *Init) {
-        return isLookupIntoActor(Init);
+        return isRawLookupIntoActor(Init);
       });
     // A copy or a move of an iterator refers to the same entry, `auto iCopy =
     // iEntry`, which holds pointers rather than references.
@@ -8324,32 +8344,32 @@ private:
         Construct && Construct->getNumArgs() == 1 &&
         Construct->getConstructor()->isCopyOrMoveConstructor() &&
         isIteratorType(Construct->getType()))
-      return isLookupIntoActor(Construct->getArg(0));
+      return isRawLookupIntoActor(Construct->getArg(0));
     // A copy of a handle refers to the same entry, and a handle made from a
     // lookup, like `CHandle Handle(*pEntry, Tag)`, to the entry.
     if (const auto *Construct = dyn_cast<CXXConstructExpr>(E);
         Construct && Construct->getNumArgs() >= 1 &&
         isReferenceHandle(Construct->getType())) {
       if (Construct->getNumArgs() == 1)
-        return isLookupIntoActor(Construct->getArg(0));
+        return isRawLookupIntoActor(Construct->getArg(0));
       const CXXConstructorDecl *Constructor = Construct->getConstructor();
       for (unsigned iArgument = 0; iArgument < Construct->getNumArgs() &&
                                    iArgument < Constructor->getNumParams();
            ++iArgument) {
         const QualType Type = Constructor->getParamDecl(iArgument)->getType();
         if ((Type->isReferenceType() || Type->isPointerType()) &&
-            isLookupIntoActor(Construct->getArg(iArgument)))
+            isRawLookupIntoActor(Construct->getArg(iArgument)))
           return true;
       }
       return false;
     }
     if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(E))
-      return isLookupIntoActor(Bind->getSubExpr());
+      return isRawLookupIntoActor(Bind->getSubExpr());
     // Pointer arithmetic, like `m_Buffer.f_GetArray() + Index`, and pointer
     // casts stay in the data.
     if (const auto *Binary = dyn_cast<BinaryOperator>(E);
         Binary && Binary->isAdditiveOp() && Binary->getType()->isPointerType())
-      return isLookupIntoActor(Binary->getLHS()->getType()->isPointerType()
+      return isRawLookupIntoActor(Binary->getLHS()->getType()->isPointerType()
                                    ? Binary->getLHS()
                                    : Binary->getRHS());
     // Also to a reference, `static_cast<int &>(mp_Items[1])`, whose type is
@@ -8357,7 +8377,7 @@ private:
     if (const auto *Cast = dyn_cast<ExplicitCastExpr>(E);
         Cast && (Cast->getType()->isPointerType() ||
                  Cast->getTypeAsWritten()->isReferenceType()))
-      return isLookupIntoActor(Cast->getSubExpr());
+      return isRawLookupIntoActor(Cast->getSubExpr());
     // What a comma gives, `(f_Prepare(), mp_Items.f_FindEqual(Key))`, and
     // what an assignment of a pointer assigns, `(pEntry =
     // mp_Items.f_FindEqual(Key))`; of anything else, an assignment, also a
@@ -8367,40 +8387,40 @@ private:
         Binary && (Binary->getOpcode() == BO_Comma ||
                    (Binary->getOpcode() == BO_Assign &&
                     Binary->getType()->isPointerType())))
-      return isLookupIntoActor(Binary->getRHS());
+      return isRawLookupIntoActor(Binary->getRHS());
     if (const auto *Binary = dyn_cast<BinaryOperator>(E);
         Binary && Binary->isAssignmentOp())
-      return isLookupIntoActor(Binary->getLHS());
+      return isRawLookupIntoActor(Binary->getLHS());
     if (const auto *Step = dyn_cast<UnaryOperator>(E);
         Step && Step->isPrefix() && Step->isIncrementDecrementOp() &&
         !Step->getType()->isPointerType())
-      return isLookupIntoActor(Step->getSubExpr());
+      return isRawLookupIntoActor(Step->getSubExpr());
     // A pointer stepped, `p++` or `++p`, gives one into the same data.
     if (const auto *Step = dyn_cast<UnaryOperator>(E);
         Step && Step->isIncrementDecrementOp() &&
         Step->getType()->isPointerType())
-      return isLookupIntoActor(Step->getSubExpr());
+      return isRawLookupIntoActor(Step->getSubExpr());
     if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(E);
         Operator && Operator->isGLValue() && Operator->getNumArgs() >= 1 &&
         (Operator->isAssignmentOp() ||
          ((Operator->getOperator() == OO_PlusPlus ||
            Operator->getOperator() == OO_MinusMinus) &&
           Operator->getNumArgs() == 1)))
-      return isLookupIntoActor(Operator->getArg(0));
+      return isRawLookupIntoActor(Operator->getArg(0));
     // Either value of a conditional, like `bFirst ? mp_Items(1) : mp_Items(2)`,
     // or the one a constant condition chooses.
     if (const auto *Conditional = dyn_cast<AbstractConditionalOperator>(E)) {
       if (bool Chosen = false;
           Context && !Conditional->getCond()->isValueDependent() &&
           foldsCondition(Conditional->getCond(), Chosen, *Context))
-        return isLookupIntoActor(Chosen ? Conditional->getTrueExpr()
+        return isRawLookupIntoActor(Chosen ? Conditional->getTrueExpr()
                                         : Conditional->getFalseExpr());
       return llvm::any_of(keptArms(Conditional), [&](const Expr *Arm) {
-        return isLookupIntoActor(Arm);
+        return isRawLookupIntoActor(Arm);
       });
     }
     if (const auto *Materialize = dyn_cast<MaterializeTemporaryExpr>(E))
-      return isLookupIntoActor(Materialize->getSubExpr());
+      return isRawLookupIntoActor(Materialize->getSubExpr());
     if (const CMemberCall Call = memberCallOf(E)) {
       // The storage of one of FixedArrayTypes held in the object,
       // `m_Values.data()` or `m_Values.front()` of a `std::array`, lives with
@@ -8413,7 +8433,7 @@ private:
             isHeldByValue(
                 relationToActor(Call->getImplicitObjectArgument()))) ||
            (givesItsObject(Method) && !callsOverride(Call))))
-        return isLookupIntoActor(Call->getImplicitObjectArgument());
+        return isRawLookupIntoActor(Call->getImplicitObjectArgument());
       // An operator called by its name, `mp_pOwner.operator*()` or
       // `.operator->()`, is like the operator, `*mp_pOwner`.
       if (const CXXMethodDecl *Method = Call->getMethodDecl();
@@ -8423,7 +8443,7 @@ private:
           Method->getNumParams() == 0) {
         if (isOptionalHolder(Call->getImplicitObjectArgument()->getType()))
           return isRootedForLookup(Call->getImplicitObjectArgument());
-        return isLookupIntoActor(Call->getImplicitObjectArgument());
+        return isRawLookupIntoActor(Call->getImplicitObjectArgument());
       }
       // What a handle or an iterator refers to, like `Mapping.f_GetResult()`,
       // `iEntry.f_GetCurrent()`, `iEntry.operator->()` or the conversion to
@@ -8439,7 +8459,7 @@ private:
            isIteratorType(Call->getImplicitObjectArgument()
                               ->IgnoreParenImpCasts()
                               ->getType())) &&
-          isLookupIntoActor(Call->getImplicitObjectArgument()))
+          isRawLookupIntoActor(Call->getImplicitObjectArgument()))
         return true;
       // The pointer of an owning pointer member, like `mp_pInternal.f_Get()`
       // or `mp_pValue.get()`, lives as long as the actor, unless the owning
@@ -8453,7 +8473,7 @@ private:
           (identifierTextOf(Method) == "f_Get" || identifierTextOf(Method) == "get") &&
           Method->getReturnType()->isPointerType() &&
           hasOverloadedOperator(Method->getParent(), {OO_Arrow}) == true)
-        return isLookupIntoActor(Call->getImplicitObjectArgument());
+        return isRawLookupIntoActor(Call->getImplicitObjectArgument());
       // A value it gives, like the count `f_GetLen()` returns, also bound to
       // a reference that extends it, is its own.
       if (!Call->isGLValue() && !canHoldLookup(Call->getType()))
@@ -8513,7 +8533,7 @@ private:
           // What it gives back of what it is given, also cast or through a
           // local, `return static_cast<int *>(_pValue);`.
           for (const Expr *Argument : returnedArguments(Call))
-            if (isLookupIntoActor(Argument))
+            if (isRawLookupIntoActor(Argument))
               return true;
           // Also a member of what it is given by reference, `return
           // _Value.m_Name;` or `return &_Value.m_Name;`, which is in that.
@@ -8536,14 +8556,14 @@ private:
                         dyn_cast<ParmVarDecl>(Ref->getDecl());
                     Parameter && Parameter->getType()->isReferenceType() &&
                     Call->parameterArgument(Parameter) &&
-                    isLookupIntoActor(Call->parameterArgument(Parameter)))
+                    isRawLookupIntoActor(Call->parameterArgument(Parameter)))
                   return true;
               const auto *Given = dyn_cast<DeclRefExpr>(
                   skipWrappers(Value)->IgnoreParenImpCasts());
               if (const auto *Parameter =
                       Given ? dyn_cast<ParmVarDecl>(Given->getDecl()) : nullptr)
                 return Call->parameterArgument(Parameter) &&
-                       isLookupIntoActor(Call->parameterArgument(Parameter));
+                       isRawLookupIntoActor(Call->parameterArgument(Parameter));
               // A lookup in what it is given by reference, `return
               // _Items.f_FindEqual(1);` of `f_Find(mp_Items)`.
               if (const CMemberCall Lookup = memberCallOf(
@@ -8562,7 +8582,7 @@ private:
                       Call->parameterArgument(Parameter) &&
                       isRootedForLookup(Call->parameterArgument(Parameter)))
                     return true;
-              return isLookupIntoActor(Value);
+              return isRawLookupIntoActor(Value);
             });
         }
       // Not one that can be seen to give back only what has static storage,
@@ -8582,34 +8602,8 @@ private:
           const llvm::SmallVector<const Expr *, 4> Values =
               returnedValues(Definition);
           if (!Values.empty() && givesOnlyMembers(Values, explicitObjectOf(Definition)))
-            return isLookupIntoActor(Call->getImplicitObjectArgument());
+            return isRawLookupIntoActor(Call->getImplicitObjectArgument());
         }
-      // Not into a member that is const itself, `TCMap<int, int> const
-      // m_Configuration`, also in one, whose entries nothing can remove, unlike
-      // one through a reference to const, when they hold only values: what
-      // a pointer in one points to, `TCMap<int, CEntry> const mp_Index` of
-      // `int *m_pValue`, can be removed from elsewhere.
-      const QualType Entry =
-          Call->getType()->isPointerType() || Call->getType()->isReferenceType()
-              ? Call->getType()->getPointeeType()
-              : Call->getType();
-      for (const Expr *Object =
-               !Entry.isNull() && !Entry->isDependentType() && Context &&
-                       holdsOnlyValues(Entry, *Context) &&
-                       Call->getImplicitObjectArgument()
-                   ? Call->getImplicitObjectArgument()->IgnoreParenImpCasts()
-                   : nullptr;
-           const auto *Member = dyn_cast_or_null<MemberExpr>(Object);
-           Object = Member->getBase()->IgnoreParenImpCasts()) {
-        const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
-        if (!Field || Field->getType()->isReferenceType() ||
-            Field->getType()->isPointerType() || Field->isMutable())
-          break;
-        if (Field->getType().isConstQualified())
-          return false;
-        if (Member->isArrow())
-          break;
-      }
       return isRootedForLookup(Call->getImplicitObjectArgument());
     }
     // The object itself that an accessor with an explicit object parameter
@@ -8621,7 +8615,7 @@ private:
               dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
           Method && Method->isExplicitObjectMemberFunction() &&
           givesItsObject(Method) && !callsOverride(Call))
-        return isLookupIntoActor(Call->getArg(0));
+        return isRawLookupIntoActor(Call->getArg(0));
     // An iterator of the data from a free function, `begin(mp_Items)`, also
     // a pointer into it, like `begin` of a vector gives.
     if (const auto *Free = dyn_cast<CallExpr>(E);
@@ -8639,7 +8633,7 @@ private:
           isFixedArrayType(Free->getArg(0)->getType(),
                            Free->getDirectCallee()->getASTContext()) &&
           isHeldByValue(relationToActor(Free->getArg(0))))
-        return isLookupIntoActor(Free->getArg(0));
+        return isRawLookupIntoActor(Free->getArg(0));
       return isRootedForLookup(Free->getArg(0));
     }
     // What a function called through a pointer to it gives, `fFind(mp_Items,
@@ -8661,7 +8655,7 @@ private:
     if (const auto *Free = dyn_cast<CallExpr>(E);
         Free && !isMemberOrOperatorCall(Free)) {
       for (const Expr *Argument : returnedArguments(Free))
-        if (isLookupIntoActor(Argument))
+        if (isRawLookupIntoActor(Argument))
           return true;
       if (const FunctionDecl *Callee = Free->getDirectCallee()) {
         const llvm::SmallVector<const Expr *, 4> Values =
@@ -8720,7 +8714,7 @@ private:
                 return Member && Ref && Ref->getDecl() == Self;
               }))
             return Free->getNumArgs() >= 1 &&
-                   isLookupIntoActor(Free->getArg(0));
+                   isRawLookupIntoActor(Free->getArg(0));
         }
       // One whose body can be seen to only give the address of what it is
       // given by reference, `return &_Value;`, gives that: the address of a
@@ -8741,7 +8735,7 @@ private:
             return Parameter && Parameter->getType()->isReferenceType();
           })) {
         for (const Expr *Argument : returnedArguments(Free, /*Addressed=*/true))
-          if (isLookupIntoActor(Argument))
+          if (isRawLookupIntoActor(Argument))
             return true;
         return false;
       }
@@ -8771,7 +8765,7 @@ private:
           if (!(Definition && !Values.empty() &&
                 givesOnlyMembers(Values, Definition->getParamDecl(iArgument))))
             return true;
-          if (isLookupIntoActor(Argument))
+          if (isRawLookupIntoActor(Argument))
             return true;
         }
         // Also the object given by a pointer, `fs_Find(this, 1)`, to one whose
@@ -8806,17 +8800,17 @@ private:
                     ->getPointeeType()
                     .getUnqualifiedType() ==
                 Free->getType()->getPointeeType().getUnqualifiedType() &&
-            isLookupIntoActor(Free->getArg(iArgument)))
+            isRawLookupIntoActor(Free->getArg(iArgument)))
           return true;
     // The address of a lookup, `std::addressof(mp_Items[Key])`.
     if (const auto *Address = dyn_cast<CallExpr>(E); isAddressOfCall(Address))
-      return isLookupIntoActor(Address->getArg(0));
+      return isRawLookupIntoActor(Address->getArg(0));
     // The old value of what `fg_Exchange` assigns, `fg_Exchange(pEntry,
     // nullptr)`, is what it pointed to.
     if (const auto *Exchange = dyn_cast<CallExpr>(E);
         Exchange && Exchange->getNumArgs() == 2 &&
         (isExchangeFunction(calleeName(Exchange))))
-      return isLookupIntoActor(Exchange->getArg(0));
+      return isRawLookupIntoActor(Exchange->getArg(0));
     if (const auto *Call = dyn_cast<CXXOperatorCallExpr>(E);
         Call && Call->getNumArgs() >= 1) {
       // `m_Items[Key]`, and `m_Items(Key)`, which finds or adds an entry of a
@@ -8829,14 +8823,14 @@ private:
           isFixedArrayType(Call->getArg(0)->getType(),
                            Call->getDirectCallee()->getASTContext()) &&
           isHeldByValue(relationToActor(Call->getArg(0))))
-        return isLookupIntoActor(Call->getArg(0));
+        return isRawLookupIntoActor(Call->getArg(0));
       // The object itself that a member operator gives, `mp_Items()` of
       // `return *this;`.
       if (const auto *Method =
               dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
           Method && !Method->isStatic() && givesItsObject(Method) &&
           !callsOverride(Call))
-        return isLookupIntoActor(Call->getArg(0));
+        return isRawLookupIntoActor(Call->getArg(0));
       // Nor one whose body can be seen to give only what the object holds,
       // `return m_Axis[_iAxis];` of a `TCVec`, which lives with it.
       if (const auto *Method =
@@ -8848,7 +8842,7 @@ private:
           const llvm::SmallVector<const Expr *, 4> Values =
               returnedValues(Definition);
           if (!Values.empty() && givesOnlyMembers(Values, explicitObjectOf(Definition)))
-            return isLookupIntoActor(Call->getArg(0));
+            return isRawLookupIntoActor(Call->getArg(0));
         }
       // Also of what a callable is given, `fFind(mp_Items, 1)` of a
       // `TCFunction<CEntry *(TCMap<int, CEntry> &, int)>`, which it can find
@@ -8866,7 +8860,7 @@ private:
       if (Call->getOperator() == OO_Arrow || Call->getOperator() == OO_Star) {
         if (isOptionalHolder(Call->getArg(0)->getType()))
           return isRootedForLookup(Call->getArg(0));
-        return isLookupIntoActor(Call->getArg(0));
+        return isRawLookupIntoActor(Call->getArg(0));
       }
     }
     // An element of an array held in the object, `mp_Values[Index]`, lives
@@ -8875,8 +8869,9 @@ private:
     if (const auto *Subscript = dyn_cast<ArraySubscriptExpr>(E)) {
       const Expr *Base = Subscript->getBase()->IgnoreParenImpCasts();
       if (Base->getType()->isConstantArrayType())
-        return isLookupIntoActor(Base);
-      return isRootedForLookup(Subscript->getBase()) || isLookupIntoActor(Base);
+        return isRawLookupIntoActor(Base);
+      return isRootedForLookup(Subscript->getBase()) ||
+             isRawLookupIntoActor(Base);
     }
     // A copy of an earlier lookup, like `auto *pAlias = pValue`, also of one
     // assigned before.
@@ -8888,7 +8883,7 @@ private:
             dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
         return Decomposed && Decomposed->getType()->isReferenceType() &&
                Binding->getBinding() &&
-               isLookupIntoActor(Binding->getBinding());
+               isRawLookupIntoActor(Binding->getBinding());
       }
       const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
       if (Variable && OwnedRanges.contains(Variable))
@@ -8911,7 +8906,7 @@ private:
             assignedValuesAt(Variable, Ref);
         if (!Values.empty())
           return llvm::any_of(Values, [&](const Expr *Held) {
-            return isLookupIntoActor(Held);
+            return isRawLookupIntoActor(Held);
           });
       }
       // Else any of what it may hold: what any assignment gives it, `if
@@ -8922,12 +8917,12 @@ private:
                 Variable->getParentFunctionOrMethod());
             Function && Function->getBody()) {
           for (const Expr *Assigned : assignmentsOf(Function, Variable))
-            if (isLookupIntoActor(Assigned))
+            if (isRawLookupIntoActor(Assigned))
               return true;
         }
       if (!Value)
         Value = Variable->getInit();
-      return Value && isLookupIntoActor(Value);
+      return Value && isRawLookupIntoActor(Value);
     }
     return false;
   }

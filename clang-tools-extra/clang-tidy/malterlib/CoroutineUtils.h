@@ -1191,12 +1191,30 @@ struct CObjectRelation {
   /// can be, and changing it changes what the source points to. When all of
   /// what it can be are.
   bool bKeptAlive = false;
+  /// Whether each step from the object to it keeps what it reaches as part of
+  /// what it is reached from, as const as that: a member held by value, not
+  /// `mutable` nor a reference, an element of an array, an entry of a
+  /// collection or of an owner of a buffer (isBufferOwningType) held by value,
+  /// or storage that is its own (isOwnedStoragePointer); not a step through
+  /// a pointer or a reference, through an owner of another kind, a view, an
+  /// iterator or a value made from what it is in, nor into a union. When all
+  /// of what it can be are.
+  bool bConstPath = false;
+  /// Whether it is reached from the object through a member that never
+  /// changes after its object is made, one that is const itself or declared
+  /// `DMibSetInConstructor` (setInConstructor), held by value in the object,
+  /// not in an entry, and from that member on only by steps that keep it
+  /// part of it (bConstPath): what nothing changes or removes while the
+  /// object lives. What a pointer or a reference there points to is apart
+  /// from it. When all of what it can be are.
+  bool bStable = false;
   bool operator==(const CObjectRelation &Other) const {
     return Kind == Other.Kind && Outermost == Other.Outermost &&
            bThroughPointer == Other.bThroughPointer && bCopy == Other.bCopy &&
            bInUnion == Other.bInUnion && EntryDepth == Other.EntryDepth &&
            StoredDepth == Other.StoredDepth && bMadeValue == Other.bMadeValue &&
-           bCanBeNull == Other.bCanBeNull && bKeptAlive == Other.bKeptAlive;
+           bCanBeNull == Other.bCanBeNull && bKeptAlive == Other.bKeptAlive &&
+           bConstPath == Other.bConstPath && bStable == Other.bStable;
   }
 };
 
