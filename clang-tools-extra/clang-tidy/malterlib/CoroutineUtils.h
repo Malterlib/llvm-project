@@ -1466,6 +1466,10 @@ bool hasConstTwin(const CXXMethodDecl *Method, const ASTContext &Context,
 void elementTypesOf(QualType Collection, const ASTContext &Context,
                     llvm::SmallVectorImpl<QualType> &Elements);
 
+/// Whether a template parameter named \p Name is a policy of a collection,
+/// not what it holds: a comparator, an allocator, a hash, traits.
+bool isPolicyParameterName(llvm::StringRef Name);
+
 /// Whether \p Type, without qualifiers, is an element type of a collection
 /// of type \p Collection (elementTypesOf).
 bool isElementTypeOf(QualType Type, QualType Collection,

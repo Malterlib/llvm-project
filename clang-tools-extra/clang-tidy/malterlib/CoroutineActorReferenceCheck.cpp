@@ -489,6 +489,59 @@ earlyCallOperands(const Stmt *S, const ASTContext &Context) {
   return Operands;
 }
 
+/// Whether \p Await awaits what it is given: no await_transform of the
+/// awaiting promise, or one whose body can be seen to give back its
+/// parameter, `t_CAwaitable &&await_transform(t_CAwaitable &&_Awaitable)`.
+static bool passesAwaitedThrough(const CoawaitExpr *Await) {
+  const Expr *Common = Await->getCommonExpr();
+  if (!Common)
+    return false;
+  Common = Common->IgnoreImplicit();
+  const auto *Transform = dyn_cast<CXXMemberCallExpr>(Common);
+  const CXXMethodDecl *Method = Transform ? Transform->getMethodDecl() : nullptr;
+  if (!Method || !Method->getIdentifier() ||
+      Method->getName() != "await_transform")
+    return true;
+  const FunctionDecl *Definition = Method->getDefinition();
+  if (!Definition || !Definition->getBody() ||
+      Definition->getNumParams() != 1 ||
+      !Definition->getReturnType()->isReferenceType())
+    return false;
+  const ParmVarDecl *Given = Definition->getParamDecl(0);
+  bool Only = true;
+  bool Any = false;
+  TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *S) {
+    if (!S || !Only || isa<LambdaExpr>(S))
+      return;
+    if (const auto *Return = dyn_cast<ReturnStmt>(S)) {
+      const Expr *Value = Return->getRetValue()
+                              ? Return->getRetValue()->IgnoreParenImpCasts()
+                              : nullptr;
+      for (int Step = 0; Value && Step < 4; ++Step) {
+        if (const auto *Cast = dyn_cast<CXXNamedCastExpr>(Value);
+            Cast && Cast->getCastKind() == CK_NoOp) {
+          Value = Cast->getSubExpr()->IgnoreParenImpCasts();
+          continue;
+        }
+        if (const auto *Call = dyn_cast<CallExpr>(Value);
+            Call && Call->getNumArgs() == 1 && givesFirstArgumentProven(Call)) {
+          Value = Call->getArg(0)->IgnoreParenImpCasts();
+          continue;
+        }
+        break;
+      }
+      const auto *Ref = dyn_cast_or_null<DeclRefExpr>(Value);
+      Only = Ref && Ref->getDecl() == Given;
+      Any = true;
+      return;
+    }
+    for (const Stmt *Child : S->children())
+      Visit(Child);
+  };
+  Visit(Definition->getBody());
+  return Only && Any;
+}
+
 /// Whether \p Lambda, a coroutine, is called where it is made in a
 /// non-static member coroutine of an actor, and awaited there, so that it
 /// runs on that actor and ends with it.
@@ -3460,7 +3513,12 @@ public:
                   canHoldLookup(Temporary);
          }()) &&
         Variable->getInit() && !LookupSet.contains(Variable)) {
-      if (isLookupIntoActor(Variable->getInit()))
+      // A static local is made by the first call, of the actor that ran it,
+      // which can be another one, or gone: what never changes of this one
+      // isn't credited.
+      if (Variable->isStaticLocal()
+              ? isRawLookupIntoActor(Variable->getInit())
+              : isLookupIntoActor(Variable->getInit()))
         addLookup(Variable);
       else
         PendingSites.push_back({Variable, Variable->getInit()});
@@ -8194,19 +8252,39 @@ public:
           Result->isPointerType() ? Result->getPointeeType()
                                   : Result.getNonReferenceType();
       const QualType Entry = Pointee.getCanonicalType().getUnqualifiedType();
+      // What it holds (elementTypesOf), not its policies, an allocator or a
+      // comparator, and the keys its nodes hold too.
       llvm::SmallVector<QualType, 8> Elements;
+      elementTypesOf(Context->getCanonicalTagType(Owner), *Context, Elements);
       if (const auto *Specialization =
-              dyn_cast<ClassTemplateSpecializationDecl>(Owner))
-        for (const TemplateArgument &Argument :
-             Specialization->getTemplateArgs().asArray())
-          if (Argument.getKind() == TemplateArgument::Type)
-            Elements.push_back(Argument.getAsType());
-      for (const StringRef Name :
-           {"value_type", "mapped_type", "key_type", "element_type"})
-        for (const NamedDecl *Found :
-             Owner->lookup(&Context->Idents.get(Name)))
-          if (const auto *Alias = dyn_cast<TypedefNameDecl>(Found))
-            Elements.push_back(Alias->getUnderlyingType());
+              dyn_cast<ClassTemplateSpecializationDecl>(Owner)) {
+        const TemplateParameterList *Parameters =
+            Specialization->getSpecializedTemplate()->getTemplateParameters();
+        const llvm::ArrayRef<TemplateArgument> Arguments =
+            Specialization->getTemplateArgs().asArray();
+        for (unsigned iArgument = 0;
+             iArgument < Arguments.size() && iArgument < Parameters->size();
+             ++iArgument)
+          if (Arguments[iArgument].getKind() == TemplateArgument::Type &&
+              Parameters->getParam(iArgument)->getIdentifier() &&
+              StringRef(Parameters->getParam(iArgument)->getName().lower())
+                  .contains("key"))
+            Elements.push_back(Arguments[iArgument].getAsType());
+      }
+      for (const NamedDecl *Found :
+           Owner->lookup(&Context->Idents.get("key_type")))
+        if (const auto *Alias = dyn_cast<TypedefNameDecl>(Found))
+          Elements.push_back(Alias->getUnderlyingType());
+      // The parts of what it holds as a pair, `pair<t_CKey const, t_CValue>`.
+      for (unsigned iElement = 0, nElements = Elements.size();
+           iElement < nElements; ++iElement)
+        if (const auto *Pair = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+                Elements[iElement]->getAsCXXRecordDecl());
+            Pair && Pair->getIdentifier() && Pair->getName() == "pair")
+          for (const TemplateArgument &Argument :
+               Pair->getTemplateArgs().asArray())
+            if (Argument.getKind() == TemplateArgument::Type)
+              Elements.push_back(Argument.getAsType());
       for (const QualType Element : Elements)
         if (Element.getCanonicalType().getUnqualifiedType() == Entry)
           return true;
@@ -8516,6 +8594,14 @@ public:
         if (const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
             Local && Local->hasLocalStorage() && Local->getInit())
           Closure = skipWrappers(Local->getInit())->IgnoreParenImpCasts();
+      // The object itself only of a lambda that captures `this`, not a copy
+      // of it, `[*this]`, which dies with the closure.
+      const auto *MadeLambda = dyn_cast_or_null<LambdaExpr>(Closure);
+      if (MadeLambda &&
+          llvm::any_of(MadeLambda->captures(), [](const LambdaCapture &Each) {
+            return Each.capturesThis() && Each.getCaptureKind() == LCK_StarThis;
+          }))
+        Closure = nullptr;
       Bound.This = isa_and_nonnull<LambdaExpr>(Closure)
                        ? (Bindings ? Bindings->This : ownThis())
                        : EStable::None;
@@ -8817,6 +8903,10 @@ public:
     // seen gives, also one a local holds that it was made with: what its
     // `co_return`s give.
     if (const auto *Await = dyn_cast<CoawaitExpr>(E)) {
+      // Through the awaiting promise's await_transform only one that gives
+      // back what it is given, which the future's own awaiter then awaits.
+      if (!passesAwaitedThrough(Await))
+        return EStable::None;
       const Expr *Operand =
           skipWrappers(Await->getOperand())->IgnoreParenImpCasts();
       for (int Step = 0; Step < 4; ++Step) {
@@ -11467,7 +11557,11 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
         return;
       }
     }
-    State.Into[Index] = Collector.isLookupIntoActor(E);
+    // Of a static local, made by another call, whatever never changes of
+    // this actor isn't credited.
+    State.Into[Index] = Variables[Index]->isStaticLocal()
+                            ? Collector.isRawLookupIntoActor(E)
+                            : Collector.isLookupIntoActor(E);
     State.Stale.reset(Index);
     State.ResumedGuarded.reset(Index);
   };

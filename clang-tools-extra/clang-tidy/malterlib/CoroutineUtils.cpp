@@ -11278,7 +11278,7 @@ bool hasConstTwin(const CXXMethodDecl *Method, const ASTContext &Context,
 
 /// Whether a template parameter named \p Name is a policy of a collection,
 /// not what it holds: a comparator, an allocator, a hash, traits.
-static bool isPolicyParameterName(StringRef Name) {
+bool isPolicyParameterName(StringRef Name) {
   const std::string Lower = Name.lower();
   for (const StringRef Policy :
        {"compare", "allocator", "alloc", "hash", "less", "equal", "traits",
@@ -11347,11 +11347,17 @@ void elementTypesOf(QualType Collection, const ASTContext &Context,
     Held.push_back({Canonical(Arguments[iArgument].getAsType()),
                     StringRef(Name.lower()).contains("key")});
   }
+  // Of those, the first that isn't a key, which a policy whose name doesn't
+  // say so can't be told from: only the keys of what holds nothing else.
   const bool HasValues =
       llvm::any_of(Held, [](const auto &Each) { return !Each.second; });
-  for (const auto &[Type, Key] : Held)
-    if (!Key || !HasValues)
-      Elements.push_back(Type);
+  for (const auto &[Type, Key] : Held) {
+    if (HasValues && Key)
+      continue;
+    Elements.push_back(Type);
+    if (HasValues)
+      break;
+  }
 }
 
 EEntriesOfShape entriesOfShape(QualType Declared, const FieldDecl *Of,
