@@ -868,8 +868,32 @@ const Stmt *CUseClassifier::fixedAlias(const VarDecl *Variable,
   // wouldn't compile with; one deduced, `auto &`, is what is done with it.
   // A parameter followed into a body is deduced by the call, a forwarding
   // reference (fixedCall).
+  // A forwarding reference parameter followed into a body is deduced by the
+  // call (forwardedParameter); any other parameter is declared so.
+  auto Forwarding = [&] {
+    const auto *Parameter = dyn_cast<ParmVarDecl>(Variable);
+    const auto *Owner = Parameter ? dyn_cast<FunctionDecl>(
+                                        Parameter->getDeclContext())
+                                  : nullptr;
+    const FunctionDecl *Pattern =
+        Owner ? Owner->getTemplateInstantiationPattern() : nullptr;
+    if (!Pattern)
+      return false;
+    for (const ParmVarDecl *Each : Pattern->parameters()) {
+      QualType PatternType = Each->getType();
+      if (const auto *Expansion = PatternType->getAs<PackExpansionType>())
+        PatternType = Expansion->getPattern();
+      const auto *Rvalue = PatternType->getAs<RValueReferenceType>();
+      if ((Each->isParameterPack() ||
+           Each->getFunctionScopeIndex() ==
+               Parameter->getFunctionScopeIndex()) &&
+          Rvalue && Rvalue->getPointeeType()->getAs<TemplateTypeParmType>())
+        return true;
+    }
+    return false;
+  };
   const bool Deduced =
-      Type->getContainedDeducedType() != nullptr || isa<ParmVarDecl>(Variable);
+      Type->getContainedDeducedType() != nullptr || Forwarding();
   const QualType Held = Type.getNonReferenceType();
   // Exempt where it is made, as in a constructor of its class, what it is
   // then given is followed through its uses still, which can give it away.
@@ -1077,6 +1101,20 @@ const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
     const auto *Target =
         dyn_cast<DeclRefExpr>(Operator->getArg(0)->IgnoreParenImpCasts());
     const auto *Local = Target ? dyn_cast<VarDecl>(Target->getDecl()) : nullptr;
+    // Stored through a reference, where it is bound: a local held by value
+    // it names is followed; anything else, a parameter, a member, gets it.
+    if (Local && Local->getType()->isReferenceType()) {
+      const auto *Bound =
+          Local->getInit() && !isa<ParmVarDecl>(Local)
+              ? dyn_cast<DeclRefExpr>(Local->getInit()->IgnoreParenImpCasts())
+              : nullptr;
+      const auto *Referent =
+          Bound ? dyn_cast<VarDecl>(Bound->getDecl()) : nullptr;
+      Local = Referent && Referent->hasLocalStorage() &&
+                      !Referent->getType()->isReferenceType()
+                  ? Referent
+                  : nullptr;
+    }
     if (!Local)
       return countedChange(Operator, Use, /*Escape=*/true);
     if (const Stmt *Found = fixedAlias(Local, E, Through, Use, Depth))
@@ -1184,11 +1222,16 @@ const Stmt *CUseClassifier::fixedMethod(const CallExpr *Call,
   // followed, as for a const member.
   // Of what holds entries, a const one of a class with `mutable` members
   // can change what it holds: told as one that isn't const.
+  // So is one that gives a slot that isn't const, a view's `operator[]`.
+  const QualType Gives = Method->getReturnType();
   const bool ConstOnly =
       Method->isConst() &&
       !(Use.EntriesOf &&
-        llvm::any_of(Method->getParent()->fields(),
-                     [](const FieldDecl *Field) { return Field->isMutable(); }));
+        (llvm::any_of(Method->getParent()->fields(),
+                      [](const FieldDecl *Field) { return Field->isMutable(); }) ||
+         (Gives->isReferenceType() &&
+          Gives.getNonReferenceType()->isPointerType() &&
+          !Gives.getNonReferenceType().isConstQualified())));
   if (ConstOnly && Use.Proxy && !Method->isStatic() &&
       !isa<CXXConversionDecl>(Method))
     return countedChange(Call, Use, /*Escape=*/false);
@@ -1363,7 +1406,8 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
     // To an integer, `reinterpret_cast<uintptr_t>(pValue)`, it is read, as
     // of what is const (getting a pointer back casts const away, which isn't
     // followed).
-    if (Cast->getCastKind() == CK_PointerToIntegral)
+    if (Cast->getCastKind() == CK_PointerToIntegral && !Use.EntriesOf &&
+        !Use.StaticDecl)
       return nullptr;
     const QualType To = Cast->getTypeAsWritten();
     if (To->isVoidType())
@@ -1661,6 +1705,18 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
           return fixedAlias(Initialized, E, Through, Use, Depth);
     return nullptr;
   }
+  // A label on the last statement of a statement expression, which is its
+  // value.
+  case Stmt::LabelStmtClass:
+    if (const auto Parents = instantiatedParents(*P, Context);
+        !Parents.empty())
+      if (const auto *Compound = Parents[0].get<CompoundStmt>();
+          Compound && !Compound->body_empty() && Compound->body_back() == P)
+        if (const auto Above = instantiatedParents(*Compound, Context);
+            !Above.empty())
+          if (const auto *Statement = Above[0].get<StmtExpr>())
+            return Next(Statement, Through);
+    return nullptr;
   // The value of a statement expression, `({ ...; &m_Value; })`, is its
   // last statement.
   case Stmt::CompoundStmtClass: {
@@ -1684,7 +1740,6 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
   case Stmt::SwitchStmtClass:
   case Stmt::CaseStmtClass:
   case Stmt::DefaultStmtClass:
-  case Stmt::LabelStmtClass:
   case Stmt::AttributedStmtClass:
   case Stmt::CXXForRangeStmtClass:
   case Stmt::UnaryExprOrTypeTraitExprClass:

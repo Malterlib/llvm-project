@@ -1072,3 +1072,32 @@ struct CAuditOperations : CActor
 	CAuditOuter mp_Outer;
 	CAuditCopyOuter mp_CopyOuter;
 };
+
+// Round 319 audit N1, N10: an iterator stored through a reference parameter,
+// or a local reference bound to a member; a labeled last statement of a
+// statement expression.
+struct CAuditStores : CActor
+{
+	void f_Out(NRound318::CIterator &o_iValue)
+	{
+		o_iValue = mp_Values.begin();
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Values' is declared to change only while its object is m{{.*}}
+	}
+
+	void f_Alias()
+	{
+		auto &riSaved = mp_iSaved;
+		riSaved = mp_Values.begin();
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Values' is declared to change only while its object is m{{.*}}
+	}
+
+	void f_Labeled()
+	{
+		*({ Last: &mp_Value; }) = 5;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+	}
+
+	DMibSetInConstructor NRound318::CRange mp_Values;
+	NRound318::CIterator mp_iSaved;
+	DMibSetInConstructor int mp_Value = 0;
+};

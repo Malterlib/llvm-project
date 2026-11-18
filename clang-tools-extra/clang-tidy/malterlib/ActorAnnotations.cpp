@@ -242,24 +242,28 @@ bool setInConstructor(const FieldDecl *Field) {
 bool staticStorage(const Decl *D) {
   if (!D)
     return false;
+  // As the first declaration states it, which every use sees and is verified
+  // against; one only a later declaration states credits nothing (and is
+  // reported by malterlib-actor-phase).
   if (const auto *Parameter = dyn_cast<ParmVarDecl>(D)) {
     const auto *Function = dyn_cast<FunctionDecl>(Parameter->getDeclContext());
-    return Function &&
-           parameterFact(Function, Parameter->getFunctionScopeIndex(),
-                         AnnotationStaticStorage);
+    if (!Function)
+      return false;
+    const FunctionDecl *First = Function->getFirstDecl();
+    const unsigned iParameter = Parameter->getFunctionScopeIndex();
+    if (const FunctionDecl *Pattern = First->getTemplateInstantiationPattern())
+      First = Pattern->getFirstDecl();
+    return iParameter < First->getNumParams() &&
+           statedFact(First->getParamDecl(iParameter), AnnotationStaticStorage);
   }
   if (const auto *Function = dyn_cast<FunctionDecl>(D)) {
-    for (const FunctionDecl *Redeclaration : Function->redecls())
-      if (statedFact(Redeclaration, AnnotationStaticStorage))
-        return true;
-    return false;
+    const FunctionDecl *First = Function->getFirstDecl();
+    if (const FunctionDecl *Pattern = First->getTemplateInstantiationPattern())
+      First = Pattern->getFirstDecl();
+    return statedFact(First, AnnotationStaticStorage);
   }
-  if (const auto *Variable = dyn_cast<VarDecl>(D)) {
-    for (const VarDecl *Redeclaration : Variable->redecls())
-      if (statedFact(Redeclaration, AnnotationStaticStorage))
-        return true;
-    return false;
-  }
+  if (const auto *Variable = dyn_cast<VarDecl>(D))
+    return statedFact(Variable->getFirstDecl(), AnnotationStaticStorage);
   return statedFact(D, AnnotationStaticStorage);
 }
 

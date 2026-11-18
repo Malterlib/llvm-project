@@ -101,6 +101,13 @@ void ActorPhaseCheck::storeCheckOptions(ClangTidyOptions::OptionMap &Opts) {
   Options.store(Opts, "FreshKeyFunctions", FreshKeyFunctions);
 }
 
+namespace {
+/// C++20 aggregate initialization with parentheses, `CName Name(pValue)`.
+const ast_matchers::internal::VariadicDynCastAllOfMatcher<Stmt,
+                                                          CXXParenListInitExpr>
+    cxxParenListInitExpr;
+} // namespace
+
 void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   // What refers to an annotated function, and to an annotated field. Whether
   // it is evaluated is told in `check`, after what it refers to is known to be
@@ -173,6 +180,9 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   Finder->addMatcher(varDecl(hasAttr(attr::Annotate), hasInitializer(expr()))
                          .bind("staticVariable"),
                      this);
+  Finder->addMatcher(
+      cxxParenListInitExpr(hasType(cxxRecordDecl())).bind("staticParenList"),
+      this);
   Finder->addMatcher(initListExpr(hasType(cxxRecordDecl())).bind("staticList"),
                      this);
   Finder->addMatcher(
@@ -487,6 +497,27 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   // declared `DMibActorEntriesOf` as theirs are (S5).
   if (const auto *Override =
           Result.Nodes.getNodeAs<CXXMethodDecl>("overrideMethod")) {
+    // And declared DMibStaticStorage, of its result and its parameters, as
+    // what it overrides is, which a virtual call is credited by.
+    for (const CXXMethodDecl *Overridden : Override->overridden_methods()) {
+      if (staticStorage(Overridden) != staticStorage(Override))
+        diag(Override->getLocation(),
+             "%0 isn't declared to give what has static storage duration "
+             "(DMibStaticStorage) as %1, which it overrides, is; declare them "
+             "the same")
+            << Override << Overridden;
+      for (unsigned iParameter = 0;
+           iParameter < Override->getNumParams() &&
+           iParameter < Overridden->getNumParams();
+           ++iParameter)
+        if (staticStorage(Overridden->getParamDecl(iParameter)) !=
+            staticStorage(Override->getParamDecl(iParameter)))
+          diag(Override->getParamDecl(iParameter)->getLocation(),
+               "%0 of %1 isn't declared to point to what has static storage "
+               "duration (DMibStaticStorage) as the same parameter of %2, "
+               "which it overrides, is; declare them the same")
+              << Override->getParamDecl(iParameter) << Override << Overridden;
+    }
     for (const CXXMethodDecl *Overridden : Override->overridden_methods())
       for (unsigned iParameter = 0;
            iParameter < Override->getNumParams() &&
@@ -558,35 +589,55 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       checkStaticValue(Variable->getInit(), Variable, Context);
     return;
   }
-  if (const auto *List = Result.Nodes.getNodeAs<InitListExpr>("staticList")) {
-    const InitListExpr *Semantic =
-        List->isSemanticForm() ? List : List->getSemanticForm();
-    const auto *Record = Semantic ? Semantic->getType()->getAsCXXRecordDecl()
-                                  : nullptr;
-    if (!Record || !Record->hasDefinition() || Unevaluated(Semantic) ||
-        Semantic != List)
+  // Aggregate initialization, braced or, of C++20, parenthesized: each
+  // member initialized, of a union the one it initializes.
+  auto CheckAggregate = [&](const Expr *Made, const CXXRecordDecl *Record,
+                            llvm::ArrayRef<Expr *> Inits,
+                            const FieldDecl *UnionField) {
+    if (!Record || !Record->hasDefinition() || Unevaluated(Made))
       return;
-    unsigned iInit = 0;
-    for (const CXXBaseSpecifier &Base : Record->getDefinition()->bases()) {
-      (void)Base;
-      ++iInit;
-    }
-    for (const FieldDecl *Field : Record->getDefinition()->fields()) {
-      if (iInit >= Semantic->getNumInits())
-        break;
-      const Expr *Init = Semantic->getInit(iInit++);
-      if (Field->isUnnamedBitField()) {
-        --iInit;
-        continue;
-      }
-      if (staticStorage(Field) && Init && !isa<ImplicitValueInitExpr>(Init))
+    Record = Record->getDefinition();
+    auto CheckField = [&](const FieldDecl *Field, const Expr *Init) {
+      if (!Field || !Init || isa<ImplicitValueInitExpr>(Init))
+        return;
+      if (staticStorage(Field))
         checkStaticValue(Init, Field, Context);
       // Of an object made here, whose member no entry of `this` is (S3,
       // S5): null alone, or what its default member initializer gives.
-      else if (entriesOf(Field) && Init &&
-               !isa<ImplicitValueInitExpr, CXXDefaultInitExpr>(Init))
+      else if (entriesOf(Field) && !isa<CXXDefaultInitExpr>(Init))
         checkEntriesOfValue(Init, Field, Context, /*OwnObject=*/false);
+    };
+    if (Record->isUnion()) {
+      if (!Inits.empty())
+        CheckField(UnionField, Inits.front());
+      return;
     }
+    unsigned iInit = Record->getNumBases();
+    for (const FieldDecl *Field : Record->fields()) {
+      if (Field->isUnnamedBitField())
+        continue;
+      if (iInit >= Inits.size())
+        break;
+      CheckField(Field, Inits[iInit++]);
+    }
+  };
+  if (const auto *List = Result.Nodes.getNodeAs<InitListExpr>("staticList")) {
+    const InitListExpr *Semantic =
+        List->isSemanticForm() ? List : List->getSemanticForm();
+    if (!Semantic || Semantic != List)
+      return;
+    CheckAggregate(Semantic, Semantic->getType()->getAsCXXRecordDecl(),
+                   llvm::ArrayRef<Expr *>(
+                       const_cast<InitListExpr *>(Semantic)->getInits(),
+                       Semantic->getNumInits()),
+                   Semantic->getInitializedFieldInUnion());
+    return;
+  }
+  if (const auto *List =
+          Result.Nodes.getNodeAs<CXXParenListInitExpr>("staticParenList")) {
+    CheckAggregate(List, List->getType()->getAsCXXRecordDecl(),
+                   const_cast<CXXParenListInitExpr *>(List)->getInitExprs(),
+                   List->getInitializedFieldInUnion());
     return;
   }
   if (const auto *Call = Result.Nodes.getNodeAs<CallExpr>("staticActorCall")) {
@@ -621,6 +672,20 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       if (const auto *Field = dyn_cast<FieldDecl>(Declared);
           Field && staticStorage(Field) && Field->getInClassInitializer())
         checkStaticValue(Field->getInClassInitializer(), Field, Context);
+      // DMibStaticStorage stated on a later declaration alone credits
+      // nothing: calls that see only the first aren't verified.
+      if (llvm::any_of(Declared->specific_attrs<AnnotateAttr>(),
+                       [](const AnnotateAttr *Attribute) {
+                         return Attribute->getAnnotation() ==
+                                AnnotationStaticStorage;
+                       }) &&
+          !staticStorage(Declared))
+        diag(Declared->getLocation(),
+             "%0 is declared to point to what has static storage duration "
+             "(DMibStaticStorage) here, but not where it is first declared, "
+             "so what sees only that declaration isn't verified and nothing "
+             "is credited; declare it so there")
+            << Declared;
       const std::optional<StringRef> Name = entriesOfName(Declared);
       if (!Name)
         return;
@@ -710,7 +775,10 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   if (const auto *Initializer =
           Result.Nodes.getNodeAs<CXXCtorInitializer>("annotatedInitializer")) {
     if (const FieldDecl *Field = Initializer->getMember();
-        Field && Initializer->getInit() && Initializer->isWritten()) {
+        // Also of an implicit constructor, a copy or a move, but not the
+        // default member initializer it uses, which is checked at the member.
+        Field && Initializer->getInit() &&
+        !isa<CXXDefaultInitExpr>(Initializer->getInit()->IgnoreImplicit())) {
       if (entriesOf(Field))
         checkEntriesOfValue(Initializer->getInit(), Field, Context);
       else if (staticStorage(Field))
@@ -832,7 +900,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     const bool Fixed = !Flag && !Entries && isFixedField(Field);
     const bool EntriesOfField = !Flag && !Entries && !Fixed &&
                                 !Field->getType()->isReferenceType() &&
-                                entriesOf(Field);
+                                (entriesOf(Field) || staticStorage(Field));
     if ((!Flag && !Entries && !Fixed && !EntriesOfField) || Unevaluated(Ref))
       return;
     const Expr *Child = nullptr;
@@ -848,12 +916,20 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     if (EntriesOfField) {
       if (Pointer->getPointeeType().isConstQualified())
         return;
-      diag(Ref->getBeginLoc(),
-           "a pointer to %0, a member declared to hold entries of %1 "
-           "(DMibActorEntriesOf), is taken here, through which what isn't "
-           "one can be put in it; use the member directly, or take a pointer "
-           "to const")
-          << Field << entriesOf(Field);
+      if (entriesOf(Field))
+        diag(Ref->getBeginLoc(),
+             "a pointer to %0, a member declared to hold entries of %1 "
+             "(DMibActorEntriesOf), is taken here, through which what isn't "
+             "one can be put in it; use the member directly, or take a "
+             "pointer to const")
+            << Field << entriesOf(Field);
+      else
+        diag(Ref->getBeginLoc(),
+             "a pointer to %0, a member declared to point to what has static "
+             "storage duration (DMibStaticStorage), is taken here, through "
+             "which what may not be can be put in it; use the member "
+             "directly, or take a pointer to const")
+            << Field;
       return;
     }
     // Of a member declared `DMibSetInConstructor`, as of a const member: a
@@ -967,6 +1043,10 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     // put in it through the name.
     if (Field && !Field->getType()->isReferenceType() && entriesOf(Field))
       checkEntriesOfFieldUse(Ref, Field, Context);
+    // A pointer member declared DMibStaticStorage: what it is set to through
+    // the name.
+    if (Field && Field->getType()->isPointerType() && staticStorage(Field))
+      checkStaticUse(Ref, Field, Context);
     // A member that never changes after its object is made: what is done
     // with the name, on the object the binding is of.
     if (Field && isFixedField(Field)) {

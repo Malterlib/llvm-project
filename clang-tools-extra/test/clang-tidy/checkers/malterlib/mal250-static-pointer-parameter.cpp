@@ -484,3 +484,53 @@ struct CStaticInitialized
 	DMibStaticStorage CDescription const *m_pDefault = fg_Opaque();
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:53: warning: 'm_pDefault' is declared to point to what has static storage{{.*}}
 };
+
+// Round 319 audit N3-N6: a declaration only a later one states as static;
+// an override declared otherwise than what it overrides; a member set
+// through a structured binding or a pointer to it; parenthesized aggregate
+// initialization.
+struct CStaticLater
+{
+	void f_Log(CDescription const *_pDescription);
+};
+void CStaticLater::f_Log(DMibStaticStorage CDescription const *_pDescription)
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:64: warning: '_pDescription' is declared to point to what has static stor{{.*}}
+{
+	(void)_pDescription;
+}
+
+struct CStaticBase
+{
+	DMibStaticStorage virtual CDescription const *f_Get() const;
+	virtual void f_Put(DMibStaticStorage CDescription const *_pDescription);
+};
+struct CStaticDerived : CStaticBase
+{
+	CDescription const *f_Get() const override;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:22: warning: 'f_Get' isn't declared to give what has static storage durat{{.*}}
+	void f_Put(CDescription const *_pDescription) override;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:33: warning: '_pDescription' of 'f_Put' isn't declared to point to what h{{.*}}
+};
+
+struct CStaticPair
+{
+	DMibStaticStorage CDescription const *m_pFirst = nullptr;
+	int m_Count = 0;
+};
+
+void fg_SetThrough(CStaticPair &_Pair)
+{
+	CDescription Local{20, "SELECT 20"};
+	auto &[pFirst, Count] = _Pair;
+	pFirst = &Local;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:11: warning: 'm_pFirst' is declared to point to what has static storage d{{.*}}
+	auto pmFirst = &CStaticPair::m_pFirst;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:18: warning: a pointer to 'm_pFirst', a member declared to point to what {{.*}}
+	(void)pmFirst;
+	CStaticPair Made(&Local, 1);
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:19: warning: 'm_pFirst' is declared to point to what has static storage d{{.*}}
+	CStaticPair Kept(&gc_SelectUsers, 1);
+	(void)Count;
+	(void)Made;
+	(void)Kept;
+}

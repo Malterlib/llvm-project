@@ -278,7 +278,11 @@ through a copy of it kept before, nor
   address of a local, of a member of ``this``, of a heap object, the value of
   a parameter that isn't declared so, a pointer member of a static object, or
   what an opaque function returns, is reported. Giving the slot's view that
-  isn't const away is reported as a change. Limits: only the bodies the
+  isn't const away is reported as a change, also through a structured
+  binding or a pointer to the member. The annotation counts as the first
+  declaration states it (one only a later declaration states is reported and
+  credits nothing), and an override must state it as what it overrides
+  does, of its result and its parameters. Limits: only the bodies the
   translation unit shows are followed, flows the binder doesn't model aren't
   verified, and casts that remove const aren't followed.
 - A member declared ``DMibSetInConstructor`` is verified as ``const`` would
