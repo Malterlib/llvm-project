@@ -811,7 +811,11 @@ neither is a pointer converted to an integer and back,
 
 What never changes while the actor lives isn't a lookup, proven step by
 step, where every step that isn't one of these, or that can't be told, ends
-it:
+it (not for a static local, which another call of another actor can have
+made, nor through an ``await_transform`` of the awaiting promise that doesn't
+give back what it is given; a local pointer only read and stepped by a
+number stays in its array, and a pointer subscripted is the pointer
+stepped):
 
 - the object of the actor whose coroutine this is, ``this`` of a non-static
   member coroutine of the actor (or of a coroutine lambda that captures

@@ -289,8 +289,10 @@ through a copy of it kept before, nor
   suspensions, as in a member that is const itself (which the compiler
   verifies, and this check doesn't). Reported: writing it, a member function
   or an operator of it that isn't const without a const twin that is
-  callable there (not deleted, not less accessible or constrained further,
-  for an rvalue only on one, also by a const explicit object parameter, in
+  callable there (not deleted, not constrained, not less accessible but
+  where it can be called, in a member or a friend, for an rvalue only on
+  one, never through a pointer, volatile when the object is, needing no more
+  arguments than the call gives, also by a const explicit object parameter, in
   a named call too; a free function's twin that takes it by reference to
   const counts, like ``begin(TCVector<t_CValue> const &)``, when it is
   declared before the call, not deleted and not constrained further), also
