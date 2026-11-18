@@ -106,6 +106,7 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   // it is evaluated is told in `check`, after what it refers to is known to be
   // annotated, since most references aren't, and telling it walks the parents.
   Finder->addMatcher(declRefExpr(to(functionDecl())).bind("functionRef"), this);
+  Finder->addMatcher(cxxMethodDecl(isOverride()).bind("overrideMethod"), this);
   Finder->addMatcher(memberExpr().bind("member"), this);
   // A structured binding of an annotated member, like `Items` of `auto
   // &[Items, bFlag] = m_State`.
@@ -448,8 +449,48 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   auto Unevaluated = [&](const Stmt *S) {
     return !runsWhereItIs(S, Context);
   };
+  // An override takes what the functions it overrides are given, by a
+  // virtual call verified against the one it names: its parameters are
+  // declared `DMibActorEntriesOf` as theirs are (S5).
+  if (const auto *Override =
+          Result.Nodes.getNodeAs<CXXMethodDecl>("overrideMethod")) {
+    for (const CXXMethodDecl *Overridden : Override->overridden_methods())
+      for (unsigned iParameter = 0;
+           iParameter < Override->getNumParams() &&
+           iParameter < Overridden->getNumParams();
+           ++iParameter) {
+        const ParmVarDecl *Own = Override->getParamDecl(iParameter);
+        if (entriesOfName(Own) ==
+            entriesOfName(Overridden->getParamDecl(iParameter)))
+          continue;
+        diag(Own->getLocation(),
+             "%0 of %1 isn't declared to hold entries (DMibActorEntriesOf) as "
+             "the same parameter of %2, which it overrides, is; declare them "
+             "the same")
+            << Own << Override << Overridden;
+      }
+    return;
+  }
   if (const auto *Ref = Result.Nodes.getNodeAs<DeclRefExpr>("functionRef")) {
     const auto *Function = cast<FunctionDecl>(Ref->getDecl());
+    // A pointer to a member function with a parameter declared
+    // `DMibActorEntriesOf`, through which it can be called with what isn't
+    // verified (S5).
+    if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+        Method && Method->isImplicitObjectMemberFunction() &&
+        !Unevaluated(Ref) &&
+        llvm::any_of(Method->parameters(),
+                     [](const ParmVarDecl *Parameter) {
+                       return entriesOf(Parameter) != nullptr;
+                     })) {
+      const SourceLocation Loc =
+          reportLocation(Ref->getBeginLoc(), Context.getSourceManager());
+      if (Loc.isValid())
+        diag(Loc, "a pointer to %0, which has a parameter declared to hold "
+                  "entries of a member (DMibActorEntriesOf), can call it with "
+                  "what isn't verified to be one; call it directly")
+            << Method;
+    }
     // A pointer to the defaulted assignment of an object that holds members
     // declared `DMibSetInConstructor`, through which it can be replaced
     // anywhere.
@@ -492,7 +533,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         if (const auto *Record = dyn_cast<CXXRecordDecl>(Class))
           diag(Declared->getLocation(),
                "%0 is declared to hold entries of '%1' (DMibActorEntriesOf), "
-               "but %2 has no member named so")
+               "but %2 has no one non-static data member named so")
               << Declared << *Name << Record;
         else
           diag(Declared->getLocation(),
@@ -502,38 +543,34 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
               << Declared << *Name;
         return;
       }
+      checkEntriesOfDeclaration(Declared, Context);
       if (const auto *Field = dyn_cast<FieldDecl>(Declared);
-          Field && Field->getInClassInitializer() &&
-          (Field->getType()->isPointerType() ||
-           Field->getType()->isReferenceType()))
+          Field && Field->getInClassInitializer())
         checkEntriesOfValue(Field->getInClassInitializer(), Field, Context);
       return;
     }
   if (const auto *Call = Result.Nodes.getNodeAs<Expr>("annotatedCall")) {
     if (Unevaluated(Call))
       return;
+    // Through the one binder, also the default arguments it is given.
     const FunctionDecl *Callee = nullptr;
-    llvm::ArrayRef<const Expr *> Arguments;
-    unsigned Offset = 0;
+    llvm::SmallVector<const Expr *, 4> Bound;
     if (const auto *Function = dyn_cast<CallExpr>(Call)) {
       Callee = Function->getDirectCallee();
-      Arguments = llvm::ArrayRef(Function->getArgs(), Function->getNumArgs());
-      Offset = argumentShift(Function, Callee);
+      const Expr *Object = nullptr;
+      if (Callee)
+        bindCallArguments(Function, Callee, Object, Bound);
     } else if (const auto *Construct = dyn_cast<CXXConstructExpr>(Call)) {
       Callee = Construct->getConstructor();
-      Arguments =
-          llvm::ArrayRef(Construct->getArgs(), Construct->getNumArgs());
+      if (Callee)
+        bindConstructArguments(Construct, Bound);
     }
     if (!Callee)
       return;
-    for (unsigned iArgument = Offset; iArgument < Arguments.size();
-         ++iArgument)
-      if (const ParmVarDecl *Parameter =
-              iArgument - Offset < Callee->getNumParams()
-                  ? Callee->getParamDecl(iArgument - Offset)
-                  : nullptr;
-          Parameter && entriesOf(Parameter))
-        checkEntriesOfValue(Arguments[iArgument], Parameter, Context);
+    for (unsigned iParameter = 0; iParameter < Bound.size(); ++iParameter)
+      if (const ParmVarDecl *Parameter = Callee->getParamDecl(iParameter);
+          Bound[iParameter] && entriesOf(Parameter))
+        checkEntriesOfValue(Bound[iParameter], Parameter, Context);
     return;
   }
   if (const auto *Initializer =
@@ -653,9 +690,14 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     const bool Flag = annotatedPhases(Field, AnnotationActorPhaseFlag).has_value();
     const bool Entries =
         annotatedPhases(Field, AnnotationActorEntries).has_value();
-    // Also of a member declared `DMibSetInConstructor`.
+    // Also of a member declared `DMibSetInConstructor`, and of one declared
+    // `DMibActorEntriesOf`, through which what isn't verified can be put in
+    // it (S5).
     const bool Fixed = !Flag && !Entries && isFixedField(Field);
-    if ((!Flag && !Entries && !Fixed) || Unevaluated(Ref))
+    const bool EntriesOfField = !Flag && !Entries && !Fixed &&
+                                !Field->getType()->isReferenceType() &&
+                                entriesOf(Field);
+    if ((!Flag && !Entries && !Fixed && !EntriesOfField) || Unevaluated(Ref))
       return;
     const Expr *Child = nullptr;
     const auto *Address = parentOf(Ref, Context, Child).get<UnaryOperator>();
@@ -667,6 +709,17 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     const auto *Pointer = Converted->getType()->getAs<MemberPointerType>();
     if (!Pointer)
       return;
+    if (EntriesOfField) {
+      if (Pointer->getPointeeType().isConstQualified())
+        return;
+      diag(Ref->getBeginLoc(),
+           "a pointer to %0, a member declared to hold entries of %1 "
+           "(DMibActorEntriesOf), is taken here, through which what isn't "
+           "one can be put in it; use the member directly, or take a pointer "
+           "to const")
+          << Field << entriesOf(Field);
+      return;
+    }
     // Of a member declared `DMibSetInConstructor`, as of a const member: a
     // pointer to const isn't followed. One that isn't const, in a constructor
     // or the destructor of its class applied right away to the object it
@@ -1430,6 +1483,55 @@ static bool isConstantTrue(const Expr *Value, const ASTContext &Context);
 static bool setsFlag(const Expr *Made, const FieldDecl *Flag,
                      const ASTContext &Context, int Depth = 0);
 
+
+void ActorPhaseCheck::checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
+                                                ASTContext &Context) {
+  const FieldDecl *Of = entriesOf(Declared);
+  if (!Of)
+    return;
+  const SourceLocation Loc = Declared->getLocation();
+  // What credits nothing: a member that isn't declared to own its entries.
+  if (!annotatedPhases(Of, AnnotationActorEntries)) {
+    diag(Loc, "%0 is declared to hold entries of %1 (DMibActorEntriesOf), "
+              "but %1 isn't declared to own entries (DMibActorEntries), so "
+              "nothing is kept by it; declare %1 so, or remove the "
+              "annotation")
+        << Declared << Of;
+    return;
+  }
+  // A parameter names a member of the object its function is called on: of
+  // one with an implicit object alone.
+  if (const auto *Parameter = dyn_cast<ParmVarDecl>(Declared)) {
+    const auto *Method =
+        dyn_cast<CXXMethodDecl>(Parameter->getDeclContext());
+    if (!Method || !Method->isImplicitObjectMemberFunction()) {
+      diag(Loc, "%0 is declared to hold entries of %1 (DMibActorEntriesOf), "
+                "but its function has no implicit object whose member %1 "
+                "could be; annotate only a parameter of a non-static member "
+                "function without an explicit object parameter")
+          << Declared << Of;
+      return;
+    }
+  }
+  // A pointer or a reference to an entry, a collection of pointers to
+  // entries, or one threaded through them that isn't itself declared to own
+  // what it holds (S1).
+  const QualType Type = Declared->getType();
+  const EEntriesOfShape Shape = entriesOfShape(Type, Of, Context);
+  const bool Owns =
+      Shape == EEntriesOfShape::Intrusive &&
+      (annotatedPhases(Declared, AnnotationActorEntries) ||
+       matchesTypeName(Type, vocabulary().BufferOwnerTypes.names(), Context) ||
+       matchesTypeName(Type, vocabulary().SharedBufferOwnerTypes.names(),
+                       Context));
+  if (Shape == EEntriesOfShape::Invalid || Owns)
+    diag(Loc, "%0 is declared to hold entries of %1 (DMibActorEntriesOf), "
+              "but %select{its type neither points to an element of %1 nor "
+              "holds pointers to them or is threaded through them|it holds "
+              "elements of %1 by value, which are its own, not entries of "
+              "%1}2")
+        << Declared << Of << Owns;
+}
 
 void ActorPhaseCheck::checkEntriesOfValue(const Expr *Value, const Decl *Into,
                                           ASTContext &Context) {

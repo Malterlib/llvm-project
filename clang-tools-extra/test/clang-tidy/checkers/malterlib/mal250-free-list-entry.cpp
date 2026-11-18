@@ -608,6 +608,7 @@ struct CEntriesOfPlainPool : CPhaseActor
 
 	NMal250::TCLinkedList<CPoolEntry> mp_Pool;
 	DMibActorEntriesOf(mp_Pool) NMal250::TCPopList<CPoolEntry> mp_Free;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:61: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
 };
 
 // Round 319: what an annotated parameter, a reference to a local pointer and

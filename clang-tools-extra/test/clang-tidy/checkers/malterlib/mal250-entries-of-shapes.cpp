@@ -1,0 +1,213 @@
+// RUN: %check_clang_tidy -std=c++20-or-later %s malterlib-coroutine-actor-reference %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -check-suffix=PHASE -std=c++20-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+
+// Round 319, DMibActorEntriesOf restated: what may be annotated and which
+// type carries the entries (S1), the entry credited, never the slot of the
+// annotated collection (S2), the object of the function (S3), and the
+// verification entry points (S5).
+
+#include "malterlib-actor-phase.h"
+
+namespace NShapes
+{
+	template <typename t_CValue>
+	struct TCLinkedList
+	{
+		t_CValue &f_InsertLast();
+		t_CValue *f_GetFirst();
+	};
+
+	// An index of pointers to entries.
+	template <typename t_CValue>
+	struct TCIndex
+	{
+		t_CValue &f_Get(int _iIndex);
+		t_CValue f_PopLast();
+		void f_Insert(t_CValue const &_Value);
+	};
+
+	// A map: its keys and its policies are never what it holds.
+	template <typename t_CKey, typename t_CValue, typename t_CCompare = int>
+	struct TCMap
+	{
+		void f_Insert(t_CKey const &_Key, t_CValue const &_Value);
+	};
+
+	template <typename t_CValue>
+	struct TCFreeList
+	{
+		t_CValue *f_Pop();
+		void f_InsertLast(t_CValue *_pValue);
+	};
+}
+
+struct CPoolEntry
+{
+	int m_Client = 0;
+};
+
+struct COtherEntry
+{
+	int m_Value = 0;
+};
+
+TCFuture<int> fg_Connect();
+CPoolEntry g_Entry;
+CPoolEntry *g_pEntry = &g_Entry;
+
+struct CPoolBase
+{
+	DMibActorEntries(Destroy) NShapes::TCLinkedList<CPoolEntry> mp_Pool;
+};
+
+struct COtherBase
+{
+	DMibActorEntries(Destroy) NShapes::TCLinkedList<CPoolEntry> mp_Pool;
+};
+
+struct CShapes : CPhaseActor
+{
+	// Must warn: a collection that owns copies of the entries; one of what
+	// isn't an entry; a map whose keys, not values, point to entries.
+	DMibActorEntriesOf(mp_Pool) TCVector<CPoolEntry> mp_Copies;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:51: warning: 'mp_Copies' is declared to hold entries of 'mp_Pool' (DMibAc{{.*}}
+	DMibActorEntriesOf(mp_Pool) NShapes::TCFreeList<COtherEntry> mp_Unrelated;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:63: warning: 'mp_Unrelated' is declared to hold entries of 'mp_Pool' (DMi{{.*}}
+	DMibActorEntriesOf(mp_Pool) NShapes::TCMap<CPoolEntry *, int> mp_ByEntry;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:64: warning: 'mp_ByEntry' is declared to hold entries of 'mp_Pool' (DMibA{{.*}}
+
+	// Must warn: a function with no implicit object to name a member of.
+	static void fs_Put(DMibActorEntriesOf(mp_Pool) CPoolEntry *_pEntry);
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:61: warning: '_pEntry' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
+
+	// Must warn: a default argument and a default member initializer that
+	// aren't entries.
+	void fp_Put(DMibActorEntriesOf(mp_Pool) CPoolEntry *_pEntry = g_pEntry);
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:64: warning: '_pEntry' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
+	void f_PutDefault()
+	{
+		fp_Put();
+	}
+	DMibActorEntriesOf(mp_Pool) CPoolEntry *m_pDefault = &g_Entry;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:55: warning: 'm_pDefault' is declared to point to an entry of 'mp_Pool' ({{.*}}
+
+	// Clean: a value-initialized pointer is null and a collection made empty
+	// holds none; the values of a map of pointers to entries, by value, and
+	// not its keys.
+	DMibActorEntriesOf(mp_Pool) CPoolEntry *m_pNull{};
+	DMibActorEntriesOf(mp_Pool) NShapes::TCFreeList<CPoolEntry> mp_Free{};
+	void f_Map(CPoolEntry *_pUnknown)
+	{
+		mp_Values.f_Insert(1, &mp_Pool.f_InsertLast());
+		(void)_pUnknown;
+	}
+
+	// Must warn: a reference to the slot of the index outlives what keeps the
+	// pool's entries, as the index can lose it; clean: the pointer loaded from
+	// it, or given by value, is an entry kept under the guard.
+	TCFuture<int> f_Slot()
+	{
+		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
+		CPoolEntry *const &rpSlot = mp_Index.f_Get(0);
+		co_await fg_Connect();
+		co_return rpSlot->m_Client;
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'rpSlot' refers into the data of the actor and is used after{{.*}}
+	}
+
+	TCFuture<int> f_Loaded()
+	{
+		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
+		CPoolEntry *pEntry = mp_Index.f_Get(0);
+		co_await fg_Connect();
+		co_return pEntry->m_Client;
+	}
+
+	TCFuture<int> f_ByValue()
+	{
+		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
+		CPoolEntry *pEntry = mp_Index.f_PopLast();
+		co_await fg_Connect();
+		co_return pEntry->m_Client;
+	}
+
+	// Clean: the index is given an entry, also into a slot it gives; must
+	// warn given what isn't one, or a slot given away that isn't const.
+	void f_Index(CPoolEntry *_pUnknown)
+	{
+		mp_Index.f_Insert(&mp_Pool.f_InsertLast());
+		mp_Index.f_Get(0) = &mp_Pool.f_InsertLast();
+		mp_Index.f_Insert(_pUnknown);
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:21: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+		mp_Index.f_Get(1) = _pUnknown;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:23: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+		CPoolEntry *&rpSlot = mp_Index.f_Get(2);
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:25: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+		rpSlot = _pUnknown;
+	}
+
+	DMibActorEntries(Destroy) NShapes::TCLinkedList<CPoolEntry> mp_Pool;
+	DMibActorEntriesOf(mp_Pool) NShapes::TCIndex<CPoolEntry *> mp_Index;
+	DMibActorEntriesOf(mp_Pool) NShapes::TCMap<int, CPoolEntry *> mp_Values;
+};
+
+// Must warn: a member that isn't declared to own its entries credits nothing;
+// one that two bases have is no one member.
+struct CUnowned : CPhaseActor
+{
+	NShapes::TCLinkedList<CPoolEntry> mp_Pool;
+	DMibActorEntriesOf(mp_Pool) NShapes::TCFreeList<CPoolEntry> mp_Free;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:62: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
+};
+
+struct CAmbiguous : CPhaseActor, CPoolBase, COtherBase
+{
+	DMibActorEntriesOf(mp_Pool) NShapes::TCFreeList<CPoolEntry> mp_Free;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:62: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
+};
+
+// Must warn: of a member kept by the Owner rule, an entry from a collection
+// of its entries isn't kept, as only a lookup into the member shows its key
+// (S6).
+struct COwnerRule : CPhaseActor
+{
+	TCFuture<int> f_FromFree()
+	{
+		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
+		CPoolEntry *pEntry = mp_Free.f_Pop();
+		co_await fg_Connect();
+		co_return pEntry->m_Client;
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
+	}
+
+	DMibActorEntries(Destroy, Owner) NShapes::TCLinkedList<CPoolEntry> mp_Pool;
+	DMibActorEntriesOf(mp_Pool) NShapes::TCFreeList<CPoolEntry> mp_Free;
+};
+
+// Must warn: an override declared otherwise than what it overrides; a pointer
+// to a member function with an annotated parameter; a pointer to the
+// annotated member that isn't to const. Clean: an override declared the same.
+struct CVirtualBase : CPhaseActor
+{
+	virtual void f_Put(DMibActorEntriesOf(mp_Pool) CPoolEntry *_pEntry);
+	virtual void f_Other(DMibActorEntriesOf(mp_Pool) CPoolEntry *_pEntry);
+
+	DMibActorEntries(Destroy) NShapes::TCLinkedList<CPoolEntry> mp_Pool;
+	DMibActorEntriesOf(mp_Pool) NShapes::TCFreeList<CPoolEntry> mp_Free;
+};
+
+struct CVirtualDerived : CVirtualBase
+{
+	void f_Put(CPoolEntry *_pEntry) override;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:25: warning: '_pEntry' of 'f_Put' isn't declared to hold entries (DMibAct{{.*}}
+	void f_Other(DMibActorEntriesOf(mp_Pool) CPoolEntry *_pEntry) override;
+
+	void f_Pointers()
+	{
+		auto pPut = &CVirtualBase::f_Put;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:16: warning: a pointer to 'f_Put', which has a parameter declared to hold{{.*}}
+		auto pFree = &CVirtualDerived::mp_Free;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:17: warning: a pointer to 'mp_Free', a member declared to hold entries of{{.*}}
+		(void)pPut;
+		(void)pFree;
+	}
+};

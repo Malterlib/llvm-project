@@ -303,24 +303,34 @@ const FieldDecl *entriesOf(const Decl *D) {
     if (const auto *Method =
             dyn_cast<CXXMethodDecl>(Parameter->getDeclContext()))
       Class = Method->getParent();
-  // The member of that name, of the class or of a base of it, each once.
-  llvm::SmallVector<const CXXRecordDecl *, 4> Work{Class};
-  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Visited;
-  while (!Work.empty() && !It->second) {
-    const CXXRecordDecl *Record = Work.pop_back_val();
-    if (!Record || !Record->hasDefinition())
-      continue;
+  // The non-static data member of that name that member lookup in the class
+  // finds, one alone: of the class, else of its bases, the nearest that
+  // declares one, unless two bases do (ambiguous, none); a name the class or
+  // the nearer base declares as anything else hides it.
+  TCRecursive<std::optional<const FieldDecl *>(const CXXRecordDecl *, int)>
+      Find = [&](const CXXRecordDecl *Record,
+                 int Depth) -> std::optional<const FieldDecl *> {
+    if (!Record || !Record->hasDefinition() || Depth > 64)
+      return std::nullopt;
     Record = Record->getDefinition();
-    if (!Visited.insert(Record).second)
-      continue;
-    for (const FieldDecl *Field : Record->fields())
-      if (Field->getIdentifier() && Field->getName() == *Name) {
-        It->second = Field;
-        break;
-      }
+    const auto Found = Record->lookup(
+        &const_cast<ASTContext &>(D->getASTContext()).Idents.get(*Name));
+    if (!Found.empty()) {
+      const auto *Field =
+          Found.isSingleResult() ? dyn_cast<FieldDecl>(Found.front()) : nullptr;
+      return Field;
+    }
+    std::optional<const FieldDecl *> Result;
     for (const CXXBaseSpecifier &Base : Record->bases())
-      Work.push_back(Base.getType()->getAsCXXRecordDecl());
-  }
+      if (std::optional<const FieldDecl *> Of =
+              Find(Base.getType()->getAsCXXRecordDecl(), Depth + 1)) {
+        if (Result && *Result != *Of)
+          return static_cast<const FieldDecl *>(nullptr);
+        Result = Of;
+      }
+    return Result;
+  };
+  It->second = Find(Class, 0).value_or(nullptr);
   return It->second;
 }
 

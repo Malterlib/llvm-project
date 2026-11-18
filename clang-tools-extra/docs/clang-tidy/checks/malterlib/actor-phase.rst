@@ -224,7 +224,38 @@ through a copy of it kept before, nor
   ``DMibSetInConstructor`` are (below): given where it isn't followed, ``fg_TakeAll(mp_Free)``,
   stepped, ``++m_pCurrent``, or replaced as a whole, what is put in it can't
   be told, which is reported. Taking from it removes nothing from
-  ``Member``. A name that isn't a member of the class is reported.
+  ``Member``.
+
+  What can be declared so, with T an element type of ``Member`` (its
+  ``value_type``, ``mapped_type`` or ``element_type``, else the types its
+  template is given but its policies, a comparator, an allocator, a hash or
+  traits, and its keys when it is also given values): a pointer or a
+  reference to T; a collection whose elements are ``T *``, an index or a map
+  of pointers to entries (of a map its values, never its keys), whose
+  entries are the pointers it gives, by value or loaded from the slot it
+  gives a reference to, never the slot, which it can lose; a collection whose
+  elements are T threaded through them, like an intrusive list. Reported at
+  the declaration: anything else, a collection that holds T by value (one
+  declared ``DMibActorEntries`` itself, or of the ``buffer`` or
+  ``sharedbuffer`` kind of ``OwnerTypes``), which makes entries of its own, a
+  ``Member`` that member lookup in the class doesn't find as one non-static
+  data member, one that isn't declared ``DMibActorEntries``, which nothing
+  is kept by, and a parameter of a static member function or one with an
+  explicit object parameter, which has no implicit object for ``Member`` to
+  be a member of. Verified also: the default arguments a call is given,
+  default member initializers (null, also value-initialized, ``{}``, and an
+  empty collection, are fine), what is assigned to a slot of the collection,
+  ``mp_Index.f_Get(0) = pEntry``, whose loads are only reads; an override,
+  which a virtual call verified against the function it names reaches, must
+  declare its parameters as what it overrides does, and a pointer to a
+  member function with a parameter declared so, or to a member declared so
+  that isn't to const, which can put in what isn't verified, is reported.
+
+  Limits, decided: an entry moved by its own move constructor carries its
+  intrusive links to the new object; a member function of the collection
+  that destroys the entries it holds, ``f_DeleteAll()``, isn't a removal from
+  ``Member``; and calls through function pointers the binder doesn't model
+  aren't verified.
 - A member declared ``DMibSetInConstructor`` is verified as ``const`` would
   be, no more: outside a constructor or the destructor of its class, while
   they make or end it, what the compiler would reject for a const member is

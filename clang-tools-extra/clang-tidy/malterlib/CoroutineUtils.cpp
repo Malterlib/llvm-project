@@ -11193,6 +11193,18 @@ bool hasConstTwin(const CXXMethodDecl *Method, const ASTContext &Context,
   return false;
 }
 
+/// Whether a template parameter named \p Name is a policy of a collection,
+/// not what it holds: a comparator, an allocator, a hash, traits.
+static bool isPolicyParameterName(StringRef Name) {
+  const std::string Lower = Name.lower();
+  for (const StringRef Policy :
+       {"compare", "allocator", "alloc", "hash", "less", "equal", "traits",
+        "policy", "options", "deleter"})
+    if (StringRef(Lower).contains(Policy))
+      return true;
+  return false;
+}
+
 void elementTypesOf(QualType Collection, const ASTContext &Context,
                     llvm::SmallVectorImpl<QualType> &Elements) {
   Collection = Collection.getNonReferenceType();
@@ -11200,21 +11212,76 @@ void elementTypesOf(QualType Collection, const ASTContext &Context,
   if (!Record || !Record->hasDefinition())
     return;
   Record = Record->getDefinition();
-  if (const auto *Specialization =
-          dyn_cast<ClassTemplateSpecializationDecl>(Record))
-    for (const TemplateArgument &Argument :
-         Specialization->getTemplateArgs().asArray())
-      if (Argument.getKind() == TemplateArgument::Type)
-        Elements.push_back(
-            Argument.getAsType().getCanonicalType().getUnqualifiedType());
-  for (const StringRef Name :
-       {"value_type", "mapped_type", "key_type", "element_type"})
+  auto Canonical = [](QualType Type) {
+    return Type.getCanonicalType().getUnqualifiedType();
+  };
+  // What it declares it holds, `value_type`, `mapped_type`, `element_type`,
+  // never `key_type`.
+  for (const StringRef Name : {"value_type", "mapped_type", "element_type"})
     for (const NamedDecl *Found :
          Record->lookup(&const_cast<ASTContext &>(Context).Idents.get(Name)))
       if (const auto *Alias = dyn_cast<TypedefNameDecl>(Found))
-        Elements.push_back(Alias->getUnderlyingType()
-                               .getCanonicalType()
-                               .getUnqualifiedType());
+        Elements.push_back(Canonical(Alias->getUnderlyingType()));
+  if (!Elements.empty())
+    return;
+  // Else the types its template is given, but its policies, and of one also
+  // given values its keys, `TCMap<t_CKey, t_CValue>` (not of a set,
+  // `TCSet<t_CKey>`, whose keys are what it holds).
+  const auto *Specialization =
+      dyn_cast<ClassTemplateSpecializationDecl>(Record);
+  if (!Specialization)
+    return;
+  const TemplateParameterList *Parameters =
+      Specialization->getSpecializedTemplate()->getTemplateParameters();
+  const llvm::ArrayRef<TemplateArgument> Arguments =
+      Specialization->getTemplateArgs().asArray();
+  llvm::SmallVector<std::pair<QualType, bool>, 4> Held;
+  for (unsigned iArgument = 0; iArgument < Arguments.size(); ++iArgument) {
+    if (Arguments[iArgument].getKind() != TemplateArgument::Type)
+      continue;
+    const NamedDecl *Parameter =
+        iArgument < Parameters->size() ? Parameters->getParam(iArgument)
+                                       : nullptr;
+    const StringRef Name = Parameter && Parameter->getIdentifier()
+                               ? Parameter->getName()
+                               : StringRef();
+    if (isPolicyParameterName(Name))
+      continue;
+    Held.push_back({Canonical(Arguments[iArgument].getAsType()),
+                    StringRef(Name.lower()).contains("key")});
+  }
+  const bool HasValues =
+      llvm::any_of(Held, [](const auto &Each) { return !Each.second; });
+  for (const auto &[Type, Key] : Held)
+    if (!Key || !HasValues)
+      Elements.push_back(Type);
+}
+
+EEntriesOfShape entriesOfShape(QualType Declared, const FieldDecl *Of,
+                               const ASTContext &Context) {
+  if (!Of)
+    return EEntriesOfShape::Invalid;
+  llvm::SmallVector<QualType, 4> Entries;
+  elementTypesOf(Of->getType(), Context, Entries);
+  auto IsEntry = [&](QualType Type) {
+    return llvm::is_contained(Entries,
+                              Type.getCanonicalType().getUnqualifiedType());
+  };
+  if (Declared->isPointerType())
+    return IsEntry(Declared->getPointeeType()) ? EEntriesOfShape::Points
+                                               : EEntriesOfShape::Invalid;
+  if (Declared->isReferenceType())
+    return IsEntry(Declared.getNonReferenceType()) ? EEntriesOfShape::Points
+                                                   : EEntriesOfShape::Invalid;
+  llvm::SmallVector<QualType, 4> Stored;
+  elementTypesOf(Declared, Context, Stored);
+  const bool Pointers = llvm::any_of(Stored, [&](QualType Type) {
+    return Type->isPointerType() && IsEntry(Type->getPointeeType());
+  });
+  const bool Intrusive = llvm::any_of(Stored, IsEntry);
+  if (Pointers == Intrusive)
+    return EEntriesOfShape::Invalid;
+  return Pointers ? EEntriesOfShape::Pointers : EEntriesOfShape::Intrusive;
 }
 
 bool isElementTypeOf(QualType Type, QualType Collection,
@@ -11311,13 +11378,43 @@ bool givesEntryOfMember(const CallExpr *Call, const FieldDecl *Collection,
   const QualType Element = Result->isPointerType()
                                ? Result->getPointeeType()
                                : Result.getNonReferenceType();
-  if (!isElementTypeOf(Element, Collection->getType(), Context))
+  // Of the member itself, or of a collection threaded through its entries, a
+  // pointer or a reference to one; of a collection of pointers to them, the
+  // pointer it gives, by value or loaded from the reference to its slot that
+  // it gives, never the slot (S2).
+  const EEntriesOfShape Shape =
+      Collection == Member ? EEntriesOfShape::Intrusive
+                           : entriesOfShape(Collection->getType(), Member,
+                                            Context);
+  auto IsElement = [&](QualType Type) {
+    return isElementTypeOf(Type, Member->getType(), Context);
+  };
+  switch (Shape) {
+  case EEntriesOfShape::Intrusive:
+    if (!IsElement(Element))
+      return false;
+    break;
+  case EEntriesOfShape::Pointers: {
+    // A pointer it gives by value, `CEntry *f_PopLast()`.
+    if (Result->isPointerType() && IsElement(Element))
+      break;
+    if (!Result->isReferenceType() || !Element->isPointerType() ||
+        !IsElement(Element->getPointeeType()))
+      return false;
+    // Loaded where it is given.
+    const CAsIsParents AsIs(const_cast<ASTContext &>(Context));
+    const auto Parents =
+        instantiatedParents(*Call, const_cast<ASTContext &>(Context));
+    const auto *Load =
+        Parents.empty() ? nullptr : Parents[0].get<ImplicitCastExpr>();
+    if (!Load || Load->getCastKind() != CK_LValueToRValue)
+      return false;
+    break;
+  }
+  case EEntriesOfShape::Points:
+  case EEntriesOfShape::Invalid:
     return false;
-  // Of the member's entries: itself one, or a pointer to one.
-  const QualType Entry = Element->isPointerType() ? Element->getPointeeType()
-                                                  : Element;
-  if (!isElementTypeOf(Entry, Member->getType(), Context))
-    return false;
+  }
   // Each argument but the receiver, also one by reference to const of an
   // element, which can be given back (canGiveBack).
   const Expr *Object = nullptr;

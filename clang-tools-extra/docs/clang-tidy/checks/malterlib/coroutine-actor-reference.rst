@@ -915,7 +915,14 @@ what a member function of the collection is declared to give, a pointer or a
 reference to its element type that is, or points to, ``Member``'s element
 type, ``CEntry *f_Pop()``, given nothing it could give back instead, and what
 the pointer member or the parameter holds, are entries of ``Member``, kept by
-``Member``'s rules (its phases and their guards, node-stability). Taking from
+``Member``'s rules (its phases and their guards, node-stability), but never
+by the ``Owner`` rule, whose key of ``Member`` only a lookup into ``Member``
+shows. Of a collection of pointers to entries, an entry is the pointer it
+gives by value, or loaded from the reference to its slot it gives; a
+reference or a pointer to the slot is a lookup into the collection like into
+one that isn't declared so. Of a conditional of two collections, both are of
+the same member, or of members that lose entries in the same phases without
+``Owner``. Taking from
 the collection isn't removing from ``Member``, and the collection needs no
 node-stability of its own. :doc:`malterlib-actor-phase <actor-phase>`
 verifies that only entries of ``Member`` are put in it.

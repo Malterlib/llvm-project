@@ -391,6 +391,29 @@ bool isEntryOf(const Expr *Value, const FieldDecl *Of,
     return isEntryOf(Temporary->getSubExpr(), Of, Context, Depth + 1);
   if (E->isNullPointerConstant(Context, Expr::NPC_ValueDependentIsNotNull))
     return true;
+  // A pointer value-initialized, `CEntry *pEntry{}`, is null; a collection
+  // made empty, what an annotated one is given itself (not a step to it),
+  // holds none; a braced initializer of one value is that value; a default
+  // member initializer is what it initializes with.
+  const bool Given = Depth == 0;
+  if (isa<ImplicitValueInitExpr, CXXScalarValueInitExpr>(E))
+    return E->getType()->isPointerType() ||
+           (Given && E->getType()->isRecordType());
+  if (const auto *List = dyn_cast<InitListExpr>(E)) {
+    if (List->getNumInits() == 0)
+      return E->getType()->isPointerType() || Given;
+    return List->getNumInits() == 1 && !E->getType()->isRecordType() &&
+           isEntryOf(List->getInit(0), Of, Context, Depth + 1);
+  }
+  if (const auto *Construct = dyn_cast<CXXConstructExpr>(E);
+      Given && Construct && Construct->getNumArgs() == 0 &&
+      Construct->getConstructor() &&
+      Construct->getConstructor()->isDefaultConstructor())
+    return true;
+  if (const auto *Default = dyn_cast<CXXDefaultInitExpr>(E))
+    return isEntryOf(Default->getExpr(), Of, Context, Depth + 1);
+  if (const auto *Default = dyn_cast<CXXDefaultArgExpr>(E))
+    return isEntryOf(Default->getExpr(), Of, Context, Depth + 1);
   if (const auto *Cast = dyn_cast<CastExpr>(E)) {
     switch (Cast->getCastKind()) {
     case CK_NoOp:
@@ -423,11 +446,7 @@ bool isEntryOf(const Expr *Value, const FieldDecl *Of,
     return Object && isa<CXXThisExpr>(Object->IgnoreParenImpCasts());
   };
   auto PointsToEntry = [&](QualType Type) {
-    const QualType Pointee = Type->isPointerType()
-                                 ? Type->getPointeeType()
-                                 : Type.getNonReferenceType();
-    return (Type->isPointerType() || Type->isReferenceType()) &&
-           isElementTypeOf(Pointee, Of->getType(), Context);
+    return entriesOfShape(Type, Of, Context) == EEntriesOfShape::Points;
   };
   // What a pointer member of the own object declared so holds.
   if (const auto *Member = dyn_cast<MemberExpr>(E)) {
@@ -478,7 +497,9 @@ bool isEntryOf(const Expr *Value, const FieldDecl *Of,
     if (Local->getType()->isReferenceType() ||
         (Local->isInitCapture() && !Classifier.changedAnywhere(Local)))
       return isEntryOf(Local->getInit(), Of, Context, Depth + 1);
-    if (Local->isInitCapture())
+    // Of a local held by value, only a pointer holds an entry; the address
+    // of one that is an object is of the frame.
+    if (Local->isInitCapture() || !Local->getType()->isPointerType())
       return false;
     const std::optional<llvm::SmallVector<const Expr *, 4>> Reaching =
         localValuesAt(Local, Ref);
@@ -603,11 +624,13 @@ const Stmt *CUseClassifier::resultChange(const Expr *Result, CUse &Use,
                                           int Depth) {
   const QualType Type = Result->getType();
   // Of what holds entries, what a call gives is in an entry, which isn't
-  // what it holds, unless it is where it holds a pointer to one.
+  // what it holds, unless it is where it holds a pointer to one: that slot,
+  // classified by its uses, a load reading it, what is assigned to it
+  // verified (S5).
   if (Use.EntriesOf)
     return Result->isGLValue() && Type->isPointerType() &&
                    !Type.isConstQualified()
-               ? countedChange(Result, Use, /*Escape=*/false)
+               ? fixedChange(Result, /*Through=*/false, Use, Depth + 1)
                : nullptr;
   if (Result->isGLValue())
     return fixedChange(Result, /*Through=*/false, Use, Depth + 1);
@@ -1160,11 +1183,12 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
     const bool Left = Binary->getLHS() == E;
     if (Binary->isAssignmentOp()) {
       // Assigned, or of a local pointer pointed elsewhere; a pointer member
-      // declared `DMibActorEntriesOf` assigned an entry, or null.
+      // declared `DMibActorEntriesOf`, or a slot of a collection declared so
+      // that holds pointers to entries, assigned an entry, or null.
       if (Left && !Through && Use.EntriesOf &&
-          Binary->getOpcode() == BO_Assign &&
-          Use.Field->getType()->isPointerType() &&
-          E->getType()->isPointerType()) {
+          Binary->getOpcode() == BO_Assign && E->getType()->isPointerType() &&
+          isElementTypeOf(E->getType()->getPointeeType(),
+                          Use.EntriesOf->getType(), Context)) {
         if (isEntryOf(Binary->getRHS(), Use.EntriesOf, Context))
           return nullptr;
         Use.Unproven = Binary->getRHS();
@@ -1525,22 +1549,6 @@ CUseClassifier::referencesTo(const FunctionDecl *Function,
                                    : llvm::ArrayRef<const DeclRefExpr *>(
                                          Found->second);
 }
-
-namespace {
-/// The parents of the nodes as they are, also the implicit ones, which the
-/// classifier tells apart, whatever the check that asks traverses: for as
-/// long as it is.
-struct CAsIsParents {
-  explicit CAsIsParents(ASTContext &Context)
-      : Parents(Context.getParentMapContext()),
-        Kind(Parents.getTraversalKind()) {
-    Parents.setTraversalKind(TK_AsIs);
-  }
-  ~CAsIsParents() { Parents.setTraversalKind(Kind); }
-  ParentMapContext &Parents;
-  TraversalKind Kind;
-};
-} // namespace
 
 const Stmt *CUseClassifier::changeOf(const Expr *E, bool Through, CUse &Use) {
   const CAsIsParents AsIs(Context);

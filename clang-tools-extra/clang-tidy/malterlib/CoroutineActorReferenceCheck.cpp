@@ -489,6 +489,16 @@ earlyCallOperands(const Stmt *S, const ASTContext &Context) {
   return Operands;
 }
 
+/// Whether what is declared `DMibActorEntriesOf(Of)` can be kept by what
+/// keeps the entries of \p Of: it is declared to own them, by phases alone,
+/// not by the Owner rule, whose key of \p Of nothing but a lookup into it
+/// shows (S6).
+static bool keptThroughEntriesOf(const FieldDecl *Of) {
+  const std::optional<unsigned> Phases =
+      annotatedPhases(Of, AnnotationActorEntries);
+  return Phases && !(*Phases & ActorPhase_Owner);
+}
+
 /// The collection that \p Object designates, when it is a field declared
 /// with `DMibActorEntries`, also through local references and pointers to it,
 /// through up to 64 of them and addresses and dereferences, and both values of
@@ -514,8 +524,10 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
     // Lookup, a call on it, is declared to give of its entries is an entry of
     // that member (givesEntryOfMember), kept by what keeps those; removing
     // from it, without \p Lookup, removes nothing from that member.
+    // Never by the Owner rule, whose key of the member a lookup through
+    // another collection can't show (S6).
     if (const FieldDecl *Of = Field ? entriesOf(Field) : nullptr;
-        Of && annotatedPhases(Of, AnnotationActorEntries) && Lookup &&
+        Of && keptThroughEntriesOf(Of) && Lookup &&
         givesEntryOfMember(Lookup, Field, Of, Field->getASTContext()))
       return Of;
     return nullptr;
@@ -541,10 +553,20 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
     const FieldDecl *FalseField = annotatedCollection(
         Conditional->getFalseExpr(), FalseOwner, Lookup, Depth + 1,
         Branches + 1);
-    if (!TrueField || !FalseField ||
-        annotatedPhases(TrueField, AnnotationActorEntries) !=
-            annotatedPhases(FalseField, AnnotationActorEntries))
+    // The same member of both (also through a collection of its entries,
+    // DMibActorEntriesOf), whose rules, also the Owner rule's key, are one;
+    // of two, ones that lose entries in the same phases, which keep both the
+    // same, but not by the Owner rule, whose key each tells of its own.
+    if (!TrueField || !FalseField)
       return nullptr;
+    if (TrueField != FalseField) {
+      const std::optional<unsigned> Phases =
+          annotatedPhases(TrueField, AnnotationActorEntries);
+      if (!Phases ||
+          Phases != annotatedPhases(FalseField, AnnotationActorEntries) ||
+          (*Phases & ActorPhase_Owner))
+        return nullptr;
+    }
     auto Designated = [](const Expr *Of) -> const void * {
       Of = Of ? Of->IgnoreParenImpCasts() : nullptr;
       if (isa_and_nonnull<CXXThisExpr>(Of))
@@ -593,12 +615,8 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
 /// `DMibActorEntriesOf(Of)`, is to an element type of \p Of, as its entries
 /// are.
 static bool pointsToEntryOf(QualType Type, const FieldDecl *Of) {
-  if (!Type->isPointerType() && !Type->isReferenceType())
-    return false;
-  const QualType Pointee = Type->isPointerType()
-                               ? Type->getPointeeType()
-                               : Type.getNonReferenceType();
-  return isElementTypeOf(Pointee, Of->getType(), Of->getASTContext());
+  return entriesOfShape(Type, Of, Of->getASTContext()) ==
+         EEntriesOfShape::Points;
 }
 
 static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
@@ -643,7 +661,7 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
         // same object, `DMibActorEntriesOf(mp_Pool) CEntry *m_pCurrent`.
         if (const FieldDecl *Of =
                 Member ? entriesOf(Member->getMemberDecl()) : nullptr;
-            Of && annotatedPhases(Of, AnnotationActorEntries) &&
+            Of && keptThroughEntriesOf(Of) &&
             pointsToEntryOf(Member->getMemberDecl()->getType(), Of)) {
           Key = nullptr;
           Owner = Member->getBase()->IgnoreParenImpCasts();
@@ -852,8 +870,7 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
     // A parameter of a member function declared to point to an entry of a
     // member of its object, `DMibActorEntriesOf(mp_Pool) CEntry *_pEntry`.
     if (const FieldDecl *Of = entriesOf(Ref->getDecl());
-        Of && isa<ParmVarDecl>(Ref->getDecl()) &&
-        annotatedPhases(Of, AnnotationActorEntries) &&
+        Of && isa<ParmVarDecl>(Ref->getDecl()) && keptThroughEntriesOf(Of) &&
         pointsToEntryOf(Ref->getDecl()->getType(), Of)) {
       Key = nullptr;
       Owner = nullptr;

@@ -78,6 +78,10 @@ private:
   /// or moves out (fixedFieldsHeld).
   void checkFixedHolder(const Expr *Operation, const Expr *Object,
                         EHolderChange Kind, ASTContext &Context);
+  /// Reports a declaration made `DMibActorEntriesOf(Member)` that can't hold
+  /// entries of \p Member (S1, S3).
+  void checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
+                                 ASTContext &Context);
   void checkEntriesOfValue(const Expr *Value, const Decl *Into,
                            ASTContext &Context);
   /// Reports where \p Use, which names \p Field, a member declared

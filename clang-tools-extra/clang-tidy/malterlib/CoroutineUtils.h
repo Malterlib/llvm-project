@@ -11,6 +11,7 @@
 
 #include "NamingUtils.h"
 #include "StorageModel.h"
+#include "clang/AST/ParentMapContext.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
@@ -1420,10 +1421,11 @@ bool givesItsArgument(const CallExpr *Call);
 bool hasConstTwin(const CXXMethodDecl *Method, const ASTContext &Context,
                   const Expr *Receiver = nullptr);
 
-/// The element types of a collection of type \p Collection: the types its
-/// template is given, and those it declares as `value_type`, `mapped_type`,
-/// `key_type` and `element_type`, each canonical and without qualifiers; of
-/// a map its keys, its values and the pairs of them.
+/// The element types of a collection of type \p Collection, each canonical
+/// and without qualifiers: those it declares as `value_type`, `mapped_type`
+/// and `element_type`, else the types its template is given but policies (a
+/// comparator, an allocator, a hash, traits), and the keys of one also given
+/// values; never its keys (`key_type`).
 void elementTypesOf(QualType Collection, const ASTContext &Context,
                     llvm::SmallVectorImpl<QualType> &Elements);
 
@@ -1468,6 +1470,36 @@ const ParmVarDecl *parameterOfArgument(const CallExpr *Call,
 bool canGiveBack(QualType Parameter, QualType Referent,
                  const ASTContext &Context);
 
+/// While it lives, the parents of the nodes as they are, also the implicit
+/// ones, whatever the traversal of the check that asks.
+struct CAsIsParents {
+  explicit CAsIsParents(ASTContext &Context)
+      : Parents(Context.getParentMapContext()),
+        Kind(Parents.getTraversalKind()) {
+    Parents.setTraversalKind(TK_AsIs);
+  }
+  ~CAsIsParents() { Parents.setTraversalKind(Kind); }
+  CAsIsParents(const CAsIsParents &) = delete;
+  CAsIsParents &operator=(const CAsIsParents &) = delete;
+  ParentMapContext &Parents;
+  TraversalKind Kind;
+};
+
+/// What a declaration of type \p Declared, declared `DMibActorEntriesOf(Of)`,
+/// holds of the entries of \p Of, each of an element type T of it
+/// (elementTypesOf): `Points`, a pointer or a reference to T; `Pointers`, a
+/// collection whose elements are `T *`; `Intrusive`, one whose elements are T,
+/// threaded through them; `Invalid` anything else (S1).
+enum class EEntriesOfShape { Invalid, Points, Pointers, Intrusive };
+EEntriesOfShape entriesOfShape(QualType Declared, const FieldDecl *Of,
+                               const ASTContext &Context);
+
+/// Whether \p Call, on \p Collection, which is \p Member or declared
+/// `DMibActorEntriesOf(Member)`, gives an entry of \p Member: of \p Member, or
+/// of a collection threaded through its entries, a pointer or a reference to
+/// one; of a collection of pointers to them, the pointer loaded from the
+/// reference to its slot it gives, never the slot; given nothing it could
+/// give back instead (canGiveBack).
 bool givesEntryOfMember(const CallExpr *Call, const FieldDecl *Collection,
                         const FieldDecl *Member, const ASTContext &Context);
 
