@@ -558,7 +558,7 @@ static bool madeEmpty(QualType Type, const FieldDecl *Of, ASTContext &Context,
 }
 
 CObjectRoot objectRootOf(const Expr *Object, ASTContext &Context, int Depth) {
-  if (!Object || Depth > 16)
+  if (!Object || Depth > 16 || Object->getType().isNull())
     return {};
   const Expr *E = Object->IgnoreParenImpCasts();
   // A pointer designates what it points to; `*p` and `&Object` the same.
@@ -592,7 +592,8 @@ CObjectRoot objectRootOf(const Expr *Object, ASTContext &Context, int Depth) {
 
 bool isEntryOf(const Expr *Value, const FieldDecl *Of,
                       ASTContext &Context, int Depth, CObjectRoot Owner) {
-  if (!Value || Depth > 32)
+  if (!Value || Depth > 32 || Value->getType().isNull() ||
+      Value->isInstantiationDependent())
     return false;
   const Expr *E = Value->IgnoreParens();
   // What an annotated declaration is given itself, past what only wraps it.

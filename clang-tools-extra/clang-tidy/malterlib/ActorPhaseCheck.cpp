@@ -490,6 +490,13 @@ static bool replacedByDefault(QualType Type) {
 static void fixedFieldsHeld(QualType Type, ActorPhaseCheck::EHolderChange Kind,
                             llvm::SmallVectorImpl<const FieldDecl *> &Held);
 
+/// Whether \p E can't be answered: absent, dependent on a template's
+/// parameters, as in a pattern, or without a type; no check of what is
+/// annotated, nor a prover it asks, looks at it.
+static bool unanswerable(const Expr *E) {
+  return !E || E->isInstantiationDependent() || E->getType().isNull();
+}
+
 void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   // Nothing in a translation unit with an error that stops it from compiling
   // (hasUncompilableErrors): no flow is built there, and what the errors leave
@@ -501,9 +508,19 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   ASTContext &Context = *Result.Context;
   // What a template is instantiated as, not the template, whose types and
   // calls its instantiations tell.
-  for (const auto &[Id, Node] : Result.Nodes.getMap())
+  // A member initializer has no parent of its own: by its initializer.
+  for (const auto &[Id, Node] : Result.Nodes.getMap()) {
     if (isInTemplatePattern(Node, Context))
       return;
+    if (const auto *Initializer = Node.get<CXXCtorInitializer>();
+        Initializer &&
+        (unanswerable(Initializer->getInit()) ||
+         isInTemplatePattern(DynTypedNode::create(*Initializer->getInit()),
+                             Context)))
+      return;
+    if (const auto *E = Node.get<Expr>(); E && unanswerable(E))
+      return;
+  }
   auto Unevaluated = [&](const Stmt *S) {
     return !runsWhereItIs(S, Context);
   };
@@ -1558,6 +1575,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
 void ActorPhaseCheck::checkPhaseUse(const Expr *Use,
                                     const FunctionDecl *Function,
                                     unsigned Phases, ASTContext &Context) {
+  if (unanswerable(Use))
+    return;
   // A pointer to a member function is only called right away on the own
   // object, like `(this->*&CApp::fp_DestroyAll)()`: one that escapes can be
   // called later, outside of the phase, or on another object.
@@ -1940,6 +1959,8 @@ void ActorPhaseCheck::checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
 void ActorPhaseCheck::checkEntriesOfValue(const Expr *Value, const Decl *Into,
                                           ASTContext &Context,
                                           CObjectRoot Owner) {
+  if (unanswerable(Value))
+    return;
   const FieldDecl *Of = entriesOf(Into);
   if (!Of || !Value || !runsWhereItIs(Value, Context))
     return;
@@ -1965,6 +1986,8 @@ void ActorPhaseCheck::checkEntriesOfValue(const Expr *Value, const Decl *Into,
 
 void ActorPhaseCheck::checkFixedUse(const Expr *Use, const FieldDecl *Field,
                                     bool OnThis, ASTContext &Context) {
+  if (unanswerable(Use))
+    return;
   CUseClassifier::CUse State{Context, Field, Use, OnThis, std::nullopt, {}};
   const Stmt *Change =
       useClassifier(Context).changeOf(Use, /*Through=*/false, State);
@@ -1988,6 +2011,8 @@ void ActorPhaseCheck::checkFixedUse(const Expr *Use, const FieldDecl *Field,
 void ActorPhaseCheck::checkEntriesOfFieldUse(const Expr *Use,
                                              const FieldDecl *Field,
                                              ASTContext &Context) {
+  if (unanswerable(Use))
+    return;
   const FieldDecl *Of = entriesOf(Field);
   if (!Of)
     return;
@@ -2023,6 +2048,8 @@ void ActorPhaseCheck::checkEntriesOfFieldUse(const Expr *Use,
 void ActorPhaseCheck::checkEntriesOfParameterUse(const DeclRefExpr *Use,
                                                  const ParmVarDecl *Parameter,
                                                  ASTContext &Context) {
+  if (unanswerable(Use))
+    return;
   const FieldDecl *Of = entriesOf(Parameter);
   if (!Of || !runsWhereItIs(Use, Context))
     return;
@@ -2050,6 +2077,8 @@ void ActorPhaseCheck::checkEntriesOfParameterUse(const DeclRefExpr *Use,
 
 void ActorPhaseCheck::checkStaticValue(const Expr *Value, const Decl *Into,
                                         ASTContext &Context, bool CanTell) {
+  if (unanswerable(Value))
+    return;
   const bool Pointer = isa<FunctionDecl>(Into)
                            ? cast<FunctionDecl>(Into)
                                  ->getReturnType()
@@ -2081,6 +2110,8 @@ void ActorPhaseCheck::checkStaticValue(const Expr *Value, const Decl *Into,
 
 void ActorPhaseCheck::checkStaticUse(const Expr *Use, const ValueDecl *Declared,
                                      ASTContext &Context) {
+  if (unanswerable(Use))
+    return;
   CUseClassifier::CUse State{Context, nullptr, Use, false, std::nullopt, {}};
   State.StaticDecl = Declared;
   const Stmt *Change =
@@ -2275,6 +2306,8 @@ static bool isSubstitutedType(QualType Type, int Depth = 0) {
 void ActorPhaseCheck::checkFixedHolder(const Expr *Operation,
                                        const Expr *Object, EHolderChange Kind,
                                        ASTContext &Context) {
+  if (unanswerable(Object))
+    return;
   if (!Object)
     return;
   // Replacing or moving from the function's own object, or one of a type
@@ -2319,6 +2352,8 @@ void ActorPhaseCheck::checkFixedHolder(const Expr *Operation,
 void ActorPhaseCheck::checkFlagHolderAssignment(const Expr *Assignment,
                                                 const Expr *Target,
                                                 ASTContext &Context) {
+  if (unanswerable(Target))
+    return;
   // Not what never runs, like in a branch of an `if constexpr` that is
   // discarded.
   if (!runsWhereItIs(Assignment, Context))
@@ -2448,6 +2483,8 @@ static bool setsFlag(const Expr *Made, const FieldDecl *Flag,
 
 void ActorPhaseCheck::checkFlagUse(const Expr *Use, const ValueDecl *Flag,
                                    ASTContext &Context) {
+  if (unanswerable(Use))
+    return;
   if (stackNearlyExhausted())
     return withStack([&] { checkFlagUse(Use, Flag, Context); });
   const Expr *Child = nullptr;

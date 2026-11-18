@@ -11840,7 +11840,9 @@ static bool g_DeclarationsOnly = false;
 
 static EStatic staticIn(const Expr *E, const CStaticBindings *Bindings,
                         ASTContext &Context, int Depth) {
-  if (!E || Depth > 64)
+  // Nothing of a pattern, nor of what has no type.
+  if (!E || Depth > 64 || E->getType().isNull() ||
+      E->isInstantiationDependent())
     return EStatic::None;
   if (stackNearlyExhausted())
     return withStack([&] { return staticIn(E, Bindings, Context, Depth); });
