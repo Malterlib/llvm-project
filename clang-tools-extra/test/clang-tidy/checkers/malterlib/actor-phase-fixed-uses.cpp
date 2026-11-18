@@ -829,6 +829,24 @@ struct CRound319Fixed : CActor
 {
 	CRound319Fixed()
 	{
+		// Given to what can keep it, also through an explicitly typed alias;
+		// clean given to what can't be seen, which keeps nothing.
+		fg_Save(&mp_Value);
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+		int *pValue = &mp_Value;
+		g_pSaved = pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+		fg_FillValue(mp_Value);
+		// Clean: an await that can't run doesn't suspend.
+		auto Now = [this]() -> TCFuture<int>
+			{
+				if (false)
+					co_await fg_Suspend();
+				mp_Value = 2;
+				co_return 0;
+			}()
+		;
+		(void)Now;
 		// After it can suspend, a coroutine lambda called where it is made
 		// runs later: also in a loop that suspends.
 		auto Later = [this]() -> TCFuture<int>
@@ -843,24 +861,6 @@ struct CRound319Fixed : CActor
 			}()
 		;
 		(void)Later;
-		// Clean: an await that can't run doesn't suspend.
-		auto Now = [this]() -> TCFuture<int>
-			{
-				if (false)
-					co_await fg_Suspend();
-				mp_Value = 2;
-				co_return 0;
-			}()
-		;
-		(void)Now;
-		// Given to what can keep it, also through an explicitly typed alias;
-		// clean given to what can't be seen, which keeps nothing.
-		fg_Save(&mp_Value);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
-		int *pValue = &mp_Value;
-		g_pSaved = pValue;
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
-		fg_FillValue(mp_Value);
 	}
 
 	void f_MemberPointerCall()
@@ -1100,4 +1100,35 @@ struct CAuditStores : CActor
 	DMibSetInConstructor NRound318::CRange mp_Values;
 	NRound318::CIterator mp_iSaved;
 	DMibSetInConstructor int mp_Value = 0;
+};
+
+// Round 320 (Opus 3): the exemption of a constructor ends where it starts a
+// coroutine of the object, or gives `this` to what could: a coroutine that
+// reads the member must see it settled. Clean before.
+TCFuture<int> fg_Watch(CActor *_pActor);
+struct CStartsCoroutine : CActor
+{
+	CStartsCoroutine()
+	{
+		mp_Values.f_Clear();
+		(void)f_Read();
+		mp_Values.f_Clear();
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Values' is declared to change only while its object is m{{.*}}
+	}
+
+	CStartsCoroutine(int _Value)
+	{
+		mp_Values.f_Clear();
+		(void)fg_Watch(this);
+		mp_Values.f_Clear();
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Values' is declared to change only while its object is m{{.*}}
+	}
+
+	TCFuture<int> f_Read()
+	{
+		co_await fg_Suspend();
+		co_return 0;
+	}
+
+	DMibSetInConstructor TCVector<int> mp_Values;
 };

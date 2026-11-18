@@ -132,3 +132,41 @@ struct CCxx23Actor : CActor
 	TCVector<int> const mp_Values;
 	TCVector<int> mp_Changing;
 };
+
+// Round 320 (Opus 4, 5): the explicit object parameter of another class is
+// another object; a pointer given to be set where the flow can't follow
+// holds what can't be told.
+struct COtherActor320 : CActor
+{
+	TCVector<int> const mp_Values;
+};
+void fg_SetPointer(int const *&_pValue);
+
+struct CActor320 : CActor
+{
+	TCFuture<int> f_Other(this COtherActor320 &_Other)
+	{
+		int const *pValue = &_Other.mp_Values[0];
+		co_await fg_Suspend();
+		co_return *pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	TCFuture<int> f_Own(this CActor320 &_Self)
+	{
+		int const *pValue = &_Self.mp_Values[0];
+		co_await fg_Suspend();
+		co_return *pValue;
+	}
+
+	TCFuture<int> f_GivenToBeSet()
+	{
+		int const *pValue = &mp_Values[0];
+		fg_SetPointer(pValue);
+		co_await fg_Suspend();
+		co_return *pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+
+	TCVector<int> const mp_Values;
+};

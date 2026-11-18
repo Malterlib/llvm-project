@@ -72,6 +72,13 @@ bool calledInPlace(const LambdaExpr *Lambda, ASTContext &Context);
 /// Whether \p Inner is \p Outer or part of it, as an operand of it.
 bool isWithin(const Stmt *Inner, const Stmt *Outer, ASTContext &Context);
 
+/// Whether in the constructor \p Owner, at or before the statement of its
+/// body that \p Change is in, it starts a coroutine of its object (a member
+/// function that is one, or whose body can't be seen) or gives `this` to
+/// what could; the exemption of the constructor ends there.
+bool thisReleasedBefore(const Stmt *Change, const Decl *Owner,
+                        ASTContext &Context);
+
 /// Whether \p Value, a pointer or what a reference is bound to, can only be
 /// null or an entry of \p Of, a member of the own object (see the
 /// definition).

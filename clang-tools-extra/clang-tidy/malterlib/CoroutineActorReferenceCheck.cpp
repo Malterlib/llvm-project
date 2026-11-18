@@ -3516,7 +3516,7 @@ public:
       // A static local is made by the first call, of the actor that ran it,
       // which can be another one, or gone: what never changes of this one
       // isn't credited.
-      if (Variable->isStaticLocal()
+      if (Variable->isStaticLocal() || givenToBeSet(Variable)
               ? isRawLookupIntoActor(Variable->getInit())
               : isLookupIntoActor(Variable->getInit()))
         addLookup(Variable);
@@ -8554,6 +8554,50 @@ public:
     return mergeStable(Of);
   }
 
+  /// Whether \p Variable, a local, can be set where the flow can't follow
+  /// it: its address taken, or given by reference to what isn't const, also
+  /// bound to such a reference; what never changes of what it is made with
+  /// isn't credited then, as what it holds can be anything (the one answer,
+  /// changedAnywhere, but for the assignments the flow follows).
+  bool givenToBeSet(const VarDecl *Variable) const {
+    const auto *Function =
+        dyn_cast_or_null<FunctionDecl>(Variable->getParentFunctionOrMethod());
+    if (!Context || !Function || !Variable->hasLocalStorage() ||
+        Variable->getType()->isReferenceType())
+      return false;
+    ASTContext &Ast = const_cast<ASTContext &>(*Context);
+    const CAsIsParents AsIs(Ast);
+    for (const DeclRefExpr *Use :
+         useClassifier(Ast).referencesTo(Function, Variable)) {
+      auto Parents = instantiatedParents(*Use, Ast);
+      const Expr *Child = Use;
+      while (!Parents.empty() && Parents[0].get<ParenExpr>()) {
+        Child = Parents[0].get<ParenExpr>();
+        Parents = instantiatedParents(Parents[0], Ast);
+      }
+      if (Parents.empty())
+        return true;
+      if (const auto *Unary = Parents[0].get<UnaryOperator>();
+          Unary && Unary->getOpcode() == UO_AddrOf)
+        return true;
+      if (const auto *Bound = Parents[0].get<VarDecl>();
+          Bound && Bound->getType()->isReferenceType() &&
+          !Bound->getType().getNonReferenceType().isConstQualified())
+        return true;
+      if (const auto *Call = Parents[0].get<CallExpr>()) {
+        const FunctionDecl *Callee = Call->getDirectCallee();
+        const ParmVarDecl *Parameter =
+            Callee ? parameterOfArgument(Call, Callee, Child) : nullptr;
+        if (llvm::is_contained(Call->arguments(), Child) &&
+            (!Parameter ||
+             (Parameter->getType()->isReferenceType() &&
+              !Parameter->getType().getNonReferenceType().isConstQualified())))
+          return true;
+      }
+    }
+    return false;
+  }
+
   /// Whether \p Local, a local pointer, is only read and stepped by a number
   /// where it is named: `++p`, `p--`, `p += 1`.
   bool onlySteppedPointer(const VarDecl *Local) const {
@@ -8953,11 +8997,20 @@ public:
         }
         // The explicit object parameter of a member coroutine of the actor,
         // `this CApp &_Self`, names its object.
+        // Only a reference to the actor's own class or a base it derives
+        // from: of another class it is another object.
         const auto *Method = dyn_cast_or_null<CXXMethodDecl>(CurrentCoroutine);
+        const CXXRecordDecl *Named =
+            Parameter->getType()->isReferenceType()
+                ? Parameter->getType().getNonReferenceType()->getAsCXXRecordDecl()
+                : nullptr;
+        const CXXRecordDecl *Own = Method ? Method->getParent() : nullptr;
         return Method && Method->isExplicitObjectMemberFunction() &&
                        Method->getNumParams() >= 1 &&
                        Method->getParamDecl(0) == Parameter &&
-                       isActorClass(Method->getParent())
+                       isActorClass(Own) && Named && Own->hasDefinition() &&
+                       (Named->getCanonicalDecl() == Own->getCanonicalDecl() ||
+                        Own->getDefinition()->isDerivedFrom(Named))
                    ? EStable::Placed
                    : EStable::None;
       }
@@ -11653,7 +11706,8 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
     }
     // Of a static local, made by another call, whatever never changes of
     // this actor isn't credited.
-    State.Into[Index] = Variables[Index]->isStaticLocal()
+    State.Into[Index] = Variables[Index]->isStaticLocal() ||
+                                Collector.givenToBeSet(Variables[Index])
                             ? Collector.isRawLookupIntoActor(E)
                             : Collector.isLookupIntoActor(E);
     State.Stale.reset(Index);

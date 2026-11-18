@@ -696,10 +696,14 @@ const Stmt *CUseClassifier::countedChange(const Stmt *Change, CUse &Use,
   // it makes or ends, also through what is followed from there, where that
   // runs there too, not in a lambda that runs later; but not give a view of
   // it that isn't const to what outlives the call (Escape).
+  // Only before the constructor first starts a coroutine of the object, or
+  // gives `this` to what could (thisReleased): a coroutine that reads the
+  // member then sees it settled.
   if (!Escape && Use.OnThis && Entry.Makes &&
       Entry.Makes == madeClassOf(Use.Field) &&
       (Change == Use.Entry ||
-       changeContextOf(Change, Use.Context).Owner == Entry.Owner))
+       changeContextOf(Change, Use.Context).Owner == Entry.Owner) &&
+      !thisReleasedBefore(Change, Entry.Owner, Use.Context))
     return nullptr;
   return Change;
 }
@@ -1346,6 +1350,129 @@ const Stmt *CUseClassifier::fixedMethod(const CallExpr *Call,
   if (hasConstTwin(Method, Use.Context, Receiver))
     return resultChange(Call, Use, Depth);
   return countedChange(Call, Use, /*Escape=*/false);
+}
+
+bool thisReleasedBefore(const Stmt *Change, const Decl *Owner,
+                        ASTContext &Context) {
+  const auto *Constructor = dyn_cast_or_null<CXXConstructorDecl>(Owner);
+  const auto *Body =
+      Constructor ? dyn_cast_or_null<CompoundStmt>(Constructor->getBody())
+                  : nullptr;
+  if (!Body)
+    return false;
+  const CXXRecordDecl *Class = Constructor->getParent();
+  // Whether a statement starts a coroutine of the object, a member function
+  // of its class that is one or whose body can't be seen, or gives `this` to
+  // anything but a member access or a call of a member function that is
+  // none of those.
+  auto Releases = [&](const Stmt *Statement) {
+    bool Found = false;
+    TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *S) {
+      if (!S || Found)
+        return;
+      if (const auto *Call = dyn_cast<CXXMemberCallExpr>(S))
+        if (const CXXMethodDecl *Method = Call->getMethodDecl();
+            Method && isa_and_nonnull<CXXThisExpr>(
+                          Call->getImplicitObjectArgument()->IgnoreParenImpCasts()) &&
+            Method->getParent()->getCanonicalDecl() ==
+                Class->getCanonicalDecl()) {
+          const FunctionDecl *Definition = Method->getDefinition();
+          if (!Definition || !Definition->getBody() ||
+              isa<CoroutineBodyStmt>(Definition->getBody())) {
+            Found = true;
+            return;
+          }
+        }
+      // `this` given as an argument, `fg_Register(this)`, made into an
+      // object, returned or thrown; not accessed, `this->m_Value`, aliased in
+      // a local the classifier follows, `auto *pSelf = this`, nor captured
+      // (told below by the lambda).
+      if (const auto *This = dyn_cast<CXXThisExpr>(S)) {
+        DynTypedNode Node = DynTypedNode::create(*This);
+        const Expr *Child = This;
+        for (int Step = 0; Step < 8; ++Step) {
+          const auto Parents = instantiatedParents(Node, Context);
+          if (Parents.empty())
+            break;
+          const auto *Up = Parents[0].get<Expr>();
+          if (Up && (isa<ImplicitCastExpr, ParenExpr>(Up) ||
+                     (isa<UnaryOperator>(Up) &&
+                      cast<UnaryOperator>(Up)->getOpcode() == UO_Deref))) {
+            Child = Up;
+            Node = Parents[0];
+            continue;
+          }
+          if (const auto *Call = Parents[0].get<CallExpr>();
+              Call && llvm::is_contained(Call->arguments(), Child))
+            Found = true;
+          else if (Parents[0].get<CXXConstructExpr>() ||
+                   Parents[0].get<ReturnStmt>() ||
+                   Parents[0].get<CXXThrowExpr>() ||
+                   Parents[0].get<InitListExpr>())
+            Found = true;
+          else if (const auto *Assign = Parents[0].get<BinaryOperator>();
+                   Assign && Assign->isAssignmentOp() &&
+                   Assign->getRHS()->IgnoreParenImpCasts() ==
+                       Child->IgnoreParenImpCasts())
+            Found = true;
+          break;
+        }
+        if (Found)
+          return;
+      }
+      // A lambda that captures it and runs later, or a coroutine one called
+      // where it is made, which can go on after it suspends; one that runs
+      // there is part of the constructor.
+      if (const auto *Lambda = dyn_cast<LambdaExpr>(S)) {
+        const bool CapturesThis =
+            llvm::any_of(Lambda->captures(), [](const LambdaCapture &Each) {
+              return Each.capturesThis() ||
+                     Each.getCaptureKind() == LCK_ByRef;
+            }) ||
+            Lambda->getCaptureDefault() != LCD_None;
+        const CXXMethodDecl *Operator = Lambda->getCallOperator();
+        const bool Coroutine =
+            Operator && isa_and_nonnull<CoroutineBodyStmt>(Operator->getBody());
+        if (CapturesThis && (!calledInPlace(Lambda, Context) || Coroutine)) {
+          Found = true;
+          return;
+        }
+      }
+      for (const Stmt *Child : S->children())
+        Visit(Child);
+    };
+    Visit(Statement);
+    return Found;
+  };
+  // The statement of the body the change is in, found up its parents; in a
+  // lambda in it, the part of a coroutine lambda before its first suspension
+  // runs there (afterFirstSuspension tells the rest), so only what comes
+  // before that statement counts; else also a release in it.
+  const Stmt *Holding = nullptr;
+  bool InLambda = false;
+  DynTypedNode Node = DynTypedNode::create(*Change);
+  for (int Depth = 0; Depth < 512 && !Holding; ++Depth) {
+    const auto Parents = instantiatedParents(Node, Context);
+    if (Parents.empty())
+      break;
+    if (Parents[0].get<LambdaExpr>())
+      InLambda = true;
+    if (const auto *Method = Parents[0].get<CXXMethodDecl>();
+        Method && Method->getParent()->isLambda())
+      InLambda = true;
+    if (Parents[0].get<CompoundStmt>() == Body)
+      Holding = Node.get<Stmt>();
+    Node = Parents[0];
+  }
+  if (!Holding)
+    return false;
+  for (const Stmt *Statement : Body->body()) {
+    if (Statement == Holding)
+      return !InLambda && Releases(Statement);
+    if (Releases(Statement))
+      return true;
+  }
+  return false;
 }
 
 const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
