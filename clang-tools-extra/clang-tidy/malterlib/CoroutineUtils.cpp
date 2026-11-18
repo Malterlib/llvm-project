@@ -11140,6 +11140,44 @@ bool isAddressOfCall(const CallExpr *Call) {
          Name == "fg_AddressOf" || Name == "__builtin_addressof";
 }
 
+/// Whether \p Twin, a member function less accessible than the one called on
+/// \p Receiver, can be called where \p Receiver is: in a member function of
+/// its class, or in a friend function or a member of a friend class of it.
+static bool accessibleWhere(const CXXMethodDecl *Twin, const Expr *Receiver,
+                            const ASTContext &Context) {
+  if (!Receiver)
+    return false;
+  ASTContext &Ast = const_cast<ASTContext &>(Context);
+  DynTypedNode Node = DynTypedNode::create(*Receiver);
+  const FunctionDecl *Where = nullptr;
+  for (int Depth = 0; Depth < 256 && !Where; ++Depth) {
+    const auto Parents = instantiatedParents(Node, Ast);
+    if (Parents.empty())
+      return false;
+    Where = Parents[0].get<FunctionDecl>();
+    Node = Parents[0];
+  }
+  if (!Where)
+    return false;
+  const CXXRecordDecl *Class = Twin->getParent()->getCanonicalDecl();
+  const auto *Member = dyn_cast<CXXMethodDecl>(Where);
+  if (Member && Member->getParent()->getCanonicalDecl() == Class)
+    return true;
+  for (const FriendDecl *Friend : Twin->getParent()->friends()) {
+    if (const NamedDecl *Named = Friend->getFriendDecl())
+      if (const auto *Function = dyn_cast<FunctionDecl>(Named);
+          Function && Function->getCanonicalDecl() == Where->getCanonicalDecl())
+        return true;
+    if (const TypeSourceInfo *Type = Friend->getFriendType())
+      if (const CXXRecordDecl *Record = Type->getType()->getAsCXXRecordDecl();
+          Record && Member &&
+          Record->getCanonicalDecl() ==
+              Member->getParent()->getCanonicalDecl())
+        return true;
+  }
+  return false;
+}
+
 bool hasConstTwin(const CXXMethodDecl *Method, const ASTContext &Context,
                   const Expr *Receiver) {
   const FunctionTemplateDecl *Template = Method->getPrimaryTemplate();
@@ -11152,7 +11190,45 @@ bool hasConstTwin(const CXXMethodDecl *Method, const ASTContext &Context,
     return Member && Member->isExplicitObjectMemberFunction() ? 1 : 0;
   };
   const unsigned PatternSkipped = Skipped(Pattern);
-  const bool RvalueReceiver = Receiver && !Receiver->isLValue();
+  auto TwinSkippedOf = [&](const FunctionDecl *Function) {
+    return std::min(Skipped(Function), Function->getMinRequiredArguments());
+  };
+  // The object, an lvalue through a pointer, `pBox->f_Get()`.
+  const bool RvalueReceiver = Receiver &&
+                              !Receiver->getType()->isPointerType() &&
+                              !Receiver->isLValue();
+  // The arguments the call gives, past the object.
+  unsigned nGiven = Pattern->getMinRequiredArguments();
+  if (Receiver) {
+    DynTypedNode Node = DynTypedNode::create(*Receiver);
+    for (int Depth = 0; Depth < 6; ++Depth) {
+      const auto Parents =
+          instantiatedParents(Node, const_cast<ASTContext &>(Context));
+      if (Parents.empty())
+        break;
+      // Written, not the default arguments filled in.
+      if (const auto *Member = Parents[0].get<CXXMemberCallExpr>()) {
+        nGiven = llvm::count_if(Member->arguments(), [](const Expr *Argument) {
+          return !isa<CXXDefaultArgExpr>(Argument);
+        });
+        break;
+      }
+      if (const auto *Operator = Parents[0].get<CXXOperatorCallExpr>()) {
+        nGiven = Operator->getNumArgs() ? Operator->getNumArgs() - 1 : 0;
+        break;
+      }
+      if (const auto *Call = Parents[0].get<CallExpr>()) {
+        nGiven = Call->getNumArgs() ? Call->getNumArgs() - PatternSkipped : 0;
+        break;
+      }
+      Node = Parents[0];
+    }
+  }
+  const QualType ObjectType =
+      Receiver ? (Receiver->getType()->isPointerType()
+                      ? Receiver->getType()->getPointeeType()
+                      : Receiver->getType().getNonReferenceType())
+               : QualType();
   for (const NamedDecl *Found :
        Method->getParent()->lookup(Method->getDeclName())) {
     const FunctionDecl *Candidate = nullptr;
@@ -11164,12 +11240,18 @@ bool hasConstTwin(const CXXMethodDecl *Method, const ASTContext &Context,
     const auto *Twin = dyn_cast_or_null<CXXMethodDecl>(Candidate);
     if (!Twin || Twin == Pattern || Twin->isStatic() || Twin->isDeleted())
       continue;
-    // Callable where it is: not less accessible, not constrained further, and
-    // of an rvalue-qualified one, called on an rvalue.
-    if (Twin->getAccess() > Pattern->getAccess() ||
-        (Twin->getTrailingRequiresClause() &&
-         !Pattern->getTrailingRequiresClause()) ||
-        (Twin->getRefQualifier() == RQ_RValue && !RvalueReceiver))
+    // Callable where it is: not less accessible, but where it can be
+    // called; not constrained (which isn't told); of an rvalue-qualified one,
+    // called on an rvalue; volatile when the object or the function is;
+    // needing no more arguments than the call can give.
+    if ((Twin->getAccess() > Pattern->getAccess() &&
+         !accessibleWhere(Twin, Receiver, Context)) ||
+        Twin->getTrailingRequiresClause() ||
+        (Twin->getRefQualifier() == RQ_RValue && !RvalueReceiver) ||
+        ((Method->isVolatile() ||
+          (!ObjectType.isNull() && ObjectType.isVolatileQualified())) &&
+         !Twin->isVolatile()) ||
+        Twin->getMinRequiredArguments() - TwinSkippedOf(Twin) > nGiven)
       continue;
     const unsigned TwinSkipped = Skipped(Twin);
     if (TwinSkipped) {
@@ -11485,9 +11567,14 @@ bool givesFirstArgumentProven(const CallExpr *Call) {
           Return->getRetValue()
               ? Return->getRetValue()->IgnoreParenImpCasts()
               : nullptr;
+      // Through a cast to a reference to it, not one that takes const away,
+      // which gives a view the caller's const doesn't hold.
       for (int Step = 0; Value && Step < 4; ++Step)
         if (const auto *Cast = dyn_cast<CXXNamedCastExpr>(Value);
-            Cast && Cast->getCastKind() == CK_NoOp)
+            Cast && Cast->getCastKind() == CK_NoOp &&
+            !isa<CXXConstCastExpr>(Cast) &&
+            (!Cast->getSubExpr()->getType().isConstQualified() ||
+             Cast->getType().getNonReferenceType().isConstQualified()))
           Value = Cast->getSubExpr()->IgnoreParenImpCasts();
         else
           break;

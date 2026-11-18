@@ -113,6 +113,9 @@ public:
     /// Of a variable (changedAnywhere): what can make it hold something
     /// else, wherever it runs.
     bool Slot = false;
+    /// While a proxy, view or handle that refers back into it is followed:
+    /// a copy of it, or a const member function of it, can write through it.
+    bool Proxy = false;
   };
 
   /// The change that the use \p E of what is followed makes, of what it

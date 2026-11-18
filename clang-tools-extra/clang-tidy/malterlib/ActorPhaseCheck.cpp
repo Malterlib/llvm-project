@@ -433,6 +433,17 @@ static bool isFixedField(const FieldDecl *Field) {
 /// Whether replacing an object of \p Type as a whole is the defaulted
 /// assignment of its members: no assignment of it is provided by the user,
 /// whose body is checked where it is.
+static bool ownOperationProvided(const CXXRecordDecl *Record,
+                                 ActorPhaseCheck::EHolderChange Kind);
+
+/// Whether a move of an object of \p Type that is defaulted can be chosen.
+static bool movedByDefault(QualType Type) {
+  const auto *Record = Type.getNonReferenceType()->getAsCXXRecordDecl();
+  return Record && Record->hasDefinition() &&
+         !ownOperationProvided(Record,
+                               ActorPhaseCheck::EHolderChange::MovedFrom);
+}
+
 static bool replacedByDefault(QualType Type) {
   const auto *Record = Type.getNonReferenceType()->getAsCXXRecordDecl();
   if (!Record || !Record->hasDefinition())
@@ -699,8 +710,12 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   if (const auto *Initializer =
           Result.Nodes.getNodeAs<CXXCtorInitializer>("annotatedInitializer")) {
     if (const FieldDecl *Field = Initializer->getMember();
-        Field && Initializer->getInit() && entriesOf(Field))
-      checkEntriesOfValue(Initializer->getInit(), Field, Context);
+        Field && Initializer->getInit() && Initializer->isWritten()) {
+      if (entriesOf(Field))
+        checkEntriesOfValue(Initializer->getInit(), Field, Context);
+      else if (staticStorage(Field))
+        checkStaticValue(Initializer->getInit(), Field, Context);
+    }
     return;
   }
   if (const auto *Cast = Result.Nodes.getNodeAs<ExplicitCastExpr>("constCast")) {
@@ -1154,13 +1169,42 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     if (const auto [Left, Right] = swappedArguments(Swap); Left) {
       // Not a swap written for the class, whose body is checked where it is.
       const FunctionDecl *Callee = Swap->getDirectCallee();
-      const bool Written = Callee && !Callee->isInStdNamespace() &&
-                           !Callee->isTemplateInstantiation() &&
-                           Callee->getIdentifier() &&
-                           identifierTextOf(Callee) != "fg_Swap";
+      bool Written = Callee && !Callee->isInStdNamespace() &&
+                     !Callee->isTemplateInstantiation() &&
+                     Callee->getIdentifier() &&
+                     identifierTextOf(Callee) != "fg_Swap";
+      // Of `std::ranges::swap`, the swap written for the class that it finds
+      // by argument-dependent lookup and calls instead.
+      if (isa<CXXOperatorCallExpr>(Swap))
+        if (const CXXRecordDecl *Record =
+                Left->getType().getNonReferenceType()->getAsCXXRecordDecl()) {
+          const DeclContext *Namespace =
+              Record->getDeclContext()->getEnclosingNamespaceContext();
+          for (const NamedDecl *Found : Namespace->lookup(
+                   &Context.Idents.get("swap"))) {
+            const auto *Function =
+                dyn_cast<FunctionDecl>(Found->getUnderlyingDecl());
+            if (Function && Function->getNumParams() == 2 &&
+                llvm::all_of(Function->parameters(),
+                             [&](const ParmVarDecl *Parameter) {
+                               const QualType Type = Parameter->getType();
+                               return Type->isLValueReferenceType() &&
+                                      Context.hasSameUnqualifiedType(
+                                          Type.getNonReferenceType(),
+                                          Left->getType().getNonReferenceType());
+                             }))
+              Written = true;
+          }
+        }
+      // Swapping moves each into a temporary and assigns it back: a move
+      // that is defaulted takes out what each holds, also where the
+      // assignment is provided by the user.
       if (!Written && replacedByDefault(Left->getType())) {
         checkFixedHolder(Swap, Left, EHolderChange::Replaced, Context);
         checkFixedHolder(Swap, Right, EHolderChange::Replaced, Context);
+      } else if (!Written && movedByDefault(Left->getType())) {
+        checkFixedHolder(Swap, Left, EHolderChange::MovedFrom, Context);
+        checkFixedHolder(Swap, Right, EHolderChange::MovedFrom, Context);
       }
       checkFlagHolderAssignment(Swap, Left, Context);
       checkFlagHolderAssignment(Swap, Right, Context);
@@ -1168,8 +1212,12 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     return;
   }
   if (const auto *Exchange = Result.Nodes.getNodeAs<CallExpr>("exchange")) {
+    // Exchanging moves the old value out and assigns the new one.
     if (replacedByDefault(Exchange->getArg(0)->getType()))
       checkFixedHolder(Exchange, Exchange->getArg(0), EHolderChange::Replaced,
+                       Context);
+    else if (movedByDefault(Exchange->getArg(0)->getType()))
+      checkFixedHolder(Exchange, Exchange->getArg(0), EHolderChange::MovedFrom,
                        Context);
     checkFlagHolderAssignment(Exchange, Exchange->getArg(0), Context);
     return;
@@ -1849,13 +1897,25 @@ static void fixedFieldsHeld(QualType Type, ActorPhaseCheck::EHolderChange Kind,
       continue;
     First = false;
     for (const FieldDecl *Field : Record->fields()) {
-      if (Field->isMutable() || Field->getType()->isReferenceType())
+      if (Field->getType()->isReferenceType())
         continue;
-      // A move copies what is trivially copyable, which changes nothing of
-      // what it moves from.
+      // A mutable member holds what is replaced with it all the same.
+      if (Field->isMutable()) {
+        Work.push_back(heldType(Field->getType()));
+        continue;
+      }
+      // A move copies what is trivially copyable, and what has no move of
+      // its own, only a copy, which changes nothing of what it moves from.
+      const auto *FieldRecord = Field->getType()->getAsCXXRecordDecl();
+      const bool Copied =
+          Field->getType().isTriviallyCopyableType(Field->getASTContext()) ||
+          (FieldRecord && FieldRecord->hasDefinition() &&
+           !FieldRecord->getDefinition()->hasMoveConstructor() &&
+           !FieldRecord->getDefinition()->needsImplicitMoveConstructor() &&
+           !FieldRecord->getDefinition()->hasMoveAssignment() &&
+           !FieldRecord->getDefinition()->needsImplicitMoveAssignment());
       if (isFixedField(Field) &&
-          !(Kind == ActorPhaseCheck::EHolderChange::MovedFrom &&
-            Field->getType().isTriviallyCopyableType(Field->getASTContext())))
+          !(Kind == ActorPhaseCheck::EHolderChange::MovedFrom && Copied))
         Held.push_back(Field);
       Work.push_back(heldType(Field->getType()));
     }
@@ -1907,6 +1967,11 @@ static bool isFunctionsOwn(const Expr *Object) {
            !Binding->getType()->isReferenceType();
   }
   const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
+  // A local reference, which never rebinds, is what it is bound to.
+  if (Local && Local->hasLocalStorage() && !isa<ParmVarDecl>(Local) &&
+      Local->getType()->isReferenceType() && Local->getInit() &&
+      !Local->isInitCapture())
+    return isFunctionsOwn(Local->getInit());
   return Local && Local->hasLocalStorage() &&
          !Local->getType()->isReferenceType();
 }

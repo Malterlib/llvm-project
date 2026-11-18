@@ -362,14 +362,18 @@ bool leadsToConstData(QualType Type, const ASTContext &Context) {
       Context.DeclarationNames.getCXXOperatorName(OO_Arrow);
   const DeclarationName Subscript =
       Context.DeclarationNames.getCXXOperatorName(OO_Subscript);
+  // Over the whole class and its bases, whatever their order: each
+  // `operator*`, `operator->` and `operator[]` gives what is const, and no
+  // other member function that isn't const can change what it leads to, like
+  // `f_Remove()`, but moving it on or assigning it.
   llvm::SmallVector<const CXXRecordDecl *, 4> Work{Record->getDefinition()};
-  for (int Step = 0; !Work.empty() && Step < 16; ++Step) {
+  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Seen;
+  bool Any = false;
+  bool AllConst = true;
+  for (int Step = 0; !Work.empty() && Step < 32; ++Step) {
     const CXXRecordDecl *Class = Work.pop_back_val();
-    // Const only when each of them gives what is const, whatever the order
-    // they are declared in.
-    bool Any = false;
-    bool AllConst = true;
-    // Also `operator->` and `operator[]`, which give access to it too.
+    if (!Seen.insert(Class).second)
+      continue;
     for (const DeclarationName Name : {Star, Arrow, Subscript})
       for (const NamedDecl *Found : Class->lookup(Name)) {
         const auto *Method =
@@ -382,14 +386,32 @@ bool leadsToConstData(QualType Type, const ASTContext &Context) {
                     (Result->isPointerType() &&
                      isConstData(Result->getPointeeType(), Context));
       }
-    if (Any)
-      return AllConst;
+    for (const CXXMethodDecl *Method : Class->methods()) {
+      if (Method->isConst() || Method->isStatic() ||
+          isa<CXXConstructorDecl, CXXDestructorDecl, CXXConversionDecl>(
+              Method) ||
+          Method->isImplicit())
+        continue;
+      switch (Method->getOverloadedOperator()) {
+      case OO_PlusPlus:
+      case OO_MinusMinus:
+      case OO_PlusEqual:
+      case OO_MinusEqual:
+      case OO_Equal:
+      case OO_Star:
+      case OO_Arrow:
+      case OO_Subscript:
+        continue;
+      default:
+        AllConst = false;
+      }
+    }
     for (const CXXBaseSpecifier &Base : Class->bases())
       if (const CXXRecordDecl *BaseClass = Base.getType()->getAsCXXRecordDecl();
           BaseClass && BaseClass->hasDefinition())
         Work.push_back(BaseClass->getDefinition());
   }
-  return false;
+  return Any && AllConst && Work.empty();
 }
 
 /// Whether \p Value, a pointer or what a reference is bound to, can only be
@@ -675,8 +697,13 @@ const Stmt *CUseClassifier::resultChange(const Expr *Result, CUse &Use,
   if (!canReferBack(Type, Use.Context))
     return nullptr;
   // Another value that refers back into it, a proxy, a view or a handle:
-  // what is done with it, as with what it refers to.
-  return fixedChange(Result, /*Through=*/false, Use, Depth + 1);
+  // what is done with it, as with what it refers to; a copy of it, or a
+  // const member function of it, can write through it too.
+  const bool WasProxy = Use.Proxy;
+  Use.Proxy = true;
+  const Stmt *Found = fixedChange(Result, /*Through=*/false, Use, Depth + 1);
+  Use.Proxy = WasProxy;
+  return Found;
 }
 
 bool CUseClassifier::closureEscapes(const LambdaExpr *Lambda,
@@ -842,7 +869,8 @@ const Stmt *CUseClassifier::fixedAlias(const VarDecl *Variable,
     bool ByCopy = false;
     const LambdaExpr *Lambda = capturingClosure(Ref, Variable, Context, ByCopy);
     const Stmt *At = ByCopy ? static_cast<const Stmt *>(Lambda) : Ref;
-    if (Through && !Reference)
+    // Of a capture, every use: the flow doesn't tell what it holds.
+    if (Through && !Reference && !Variable->isInitCapture())
       if (const std::optional<llvm::SmallVector<const Expr *, 4>> Values =
               localValuesAt(Variable, At)) {
         const bool Reaches = llvm::any_of(*Values, [&](const Expr *Value) {
@@ -959,10 +987,15 @@ const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
     case OO_Arrow:
     case OO_Plus:
     case OO_Minus:
+    // Moved on, `++iValue` designates it again and `iValue++` gives a copy:
+    // either still leads into it.
     case OO_PlusPlus:
     case OO_MinusMinus:
     case OO_PlusEqual:
     case OO_MinusEqual:
+      if (isIteratorType(Operator->getType().getNonReferenceType()) ||
+          Operator->getType()->isPointerType())
+        return fixedChange(Operator, /*Through=*/true, Use, Depth + 1);
       return resultChange(Operator, Use, Depth);
     case OO_EqualEqual:
     case OO_ExclaimEqual:
@@ -985,9 +1018,13 @@ const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
        (Callee->isInStdNamespace() && Callee->getIdentifier() &&
         identifierTextOf(Callee) == "addressof")))
     return fixedChange(Call, /*Through=*/true, Use, Depth + 1);
-  // Moved or forwarded, it is what is given.
+  // Moved or forwarded, it is what is given: by a function of the standard
+  // library, or one whose body can be seen to give it back, never by a name
+  // alone, `COther::move`, which the body tells (fixedParameter).
   if (Call->getNumArgs() >= 1 && Call->getArg(0) == E &&
-      givesItsArgument(Call))
+      givesItsArgument(Call) && Callee &&
+      (Callee->isInStdNamespace() || Callee->getBuiltinID() ||
+       isAddressOfCall(Call) || givesFirstArgumentProven(Call)))
     return fixedChange(Call, Through, Use, Depth + 1);
   // An iterator pointed at it, `iItem = mp_Items.begin()`: kept in a local,
   // followed, and what the assignment gives too.
@@ -1079,6 +1116,11 @@ const Stmt *CUseClassifier::fixedParameter(QualType Parameter,
       return countedChange(Site, Use, /*Escape=*/Keeps);
     return nullptr;
   }
+  // A copy of a proxy, a view or a handle that refers back into it, given
+  // to be changed or kept, writes through or keeps it all the same.
+  if (Use.Proxy && !isConstData(Parameter, Context) &&
+      canReferBack(Parameter, Context))
+    return countedChange(Site, Use, /*Escape=*/Keeps);
   if (!Through)
     return nullptr;
   // A pointer or an iterator to what isn't const, what can change through it.
@@ -1103,6 +1145,9 @@ const Stmt *CUseClassifier::fixedMethod(const CallExpr *Call,
       !(Use.EntriesOf &&
         llvm::any_of(Method->getParent()->fields(),
                      [](const FieldDecl *Field) { return Field->isMutable(); }));
+  if (ConstOnly && Use.Proxy && !Method->isStatic() &&
+      !isa<CXXConversionDecl>(Method))
+    return countedChange(Call, Use, /*Escape=*/false);
   if (Method->isStatic() || ConstOnly || isa<CXXDestructorDecl>(Method))
     return nullptr;
   if (Use.EntriesOf)
@@ -1149,7 +1194,8 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
   };
   if ((Through ? leadsToConstData(E->getType(), Context)
                : isConstData(E->getType(), Context)) &&
-      !(Use.EntriesOf && !Through && HasMutable(E->getType())))
+      !(Use.EntriesOf && !Through && HasMutable(E->getType())) &&
+      !(Use.Proxy && E->getType()->isRecordType()))
     return nullptr;
   auto Change = [&](const Stmt *At) {
     return countedChange(At, Use, /*Escape=*/false);
@@ -1525,6 +1571,20 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
       if (const FunctionDecl *Function = bodyFunctionOf(Return, Context);
           Function && Function->getReturnType()->isReferenceType())
         return Escape(P);
+    // What the promise is given it by, `return_value(int &)`, can keep it.
+    if (const auto *Return = dyn_cast<CoreturnStmt>(P))
+      if (const auto *Promise =
+              dyn_cast_or_null<CallExpr>(Return->getPromiseCall())) {
+        const FunctionDecl *Callee = Promise->getDirectCallee();
+        const QualType Parameter =
+            Callee && Callee->getNumParams() >= 1
+                ? Callee->getParamDecl(0)->getType()
+                : QualType();
+        if (Parameter.isNull() ||
+            (Parameter->isLValueReferenceType() &&
+             !Parameter.getNonReferenceType().isConstQualified()))
+          return Escape(P);
+      }
     if (E->isXValue() && !E->getType().isTriviallyCopyableType(Context))
       return Change(P);
     return nullptr;

@@ -466,3 +466,21 @@ struct CEntriesActor : CActor
 
 	TCMap<int, CEntryStatic> mp_Entries;
 };
+
+// Must warn: a member declared so initialized by a constructor or by its
+// default member initializer with what may not be static; clean: with what
+// is.
+struct CStaticInitialized
+{
+	CStaticInitialized(CDescription const *_pUnknown)
+		: m_pFirst(_pUnknown)
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:14: warning: 'm_pFirst' is declared to point to what has static storage d{{.*}}
+		, m_pSecond(&gc_SelectUsers)
+	{
+	}
+
+	DMibStaticStorage CDescription const *m_pFirst;
+	DMibStaticStorage CDescription const *m_pSecond;
+	DMibStaticStorage CDescription const *m_pDefault = fg_Opaque();
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:53: warning: 'm_pDefault' is declared to point to what has static storage{{.*}}
+};
