@@ -73,9 +73,10 @@ bool calledInPlace(const LambdaExpr *Lambda, ASTContext &Context);
 bool isWithin(const Stmt *Inner, const Stmt *Outer, ASTContext &Context);
 
 /// Whether in the constructor \p Owner, at or before the statement of its
-/// body that \p Change is in, it starts a coroutine of its object (a member
-/// function that is one, or whose body can't be seen) or gives `this` to
-/// what could; the exemption of the constructor ends there.
+/// body that \p Change is in, or in a member initializer, it starts a
+/// coroutine of its object (a member function of it that is one by its
+/// declaration) or gives `this` to what could; the exemption of the
+/// constructor ends there.
 bool thisReleasedBefore(const Stmt *Change, const Decl *Owner,
                         ASTContext &Context);
 

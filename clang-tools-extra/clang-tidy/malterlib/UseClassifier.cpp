@@ -991,13 +991,13 @@ bool CUseClassifier::closureEscapes(const LambdaExpr *Lambda,
     if (const auto *Call = Parent.get<CallExpr>()) {
       if (calledInPlaceLambda(Call) && calledInPlace(Lambda, Context))
         return false;
-      // Given to what calls it before it returns, whose body can be seen,
-      // and doesn't keep it (DMibKeepsArgument), like a container given a
-      // closure that makes its node.
+      // Given to a function, by its declaration alone: one not declared to
+      // keep it (DMibKeepsArgument) keeps nothing (Rule R), like a container
+      // given a closure that makes its node; an unknown callee can.
       for (unsigned iArgument = 0; iArgument < Call->getNumArgs();
            ++iArgument)
         if (Call->getArg(iArgument) == Closure)
-          return !callsArgument(Call, iArgument) ||
+          return !Call->getDirectCallee() ||
                  keepsArgument(Call->getDirectCallee(),
                                iArgument - argumentShift(
                                                Call, Call->getDirectCallee()));
@@ -1272,8 +1272,7 @@ const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
   }
   // A member function of a handle, `iValue.f_Remove()`, judged as one of
   // the data: const, or with a callable const twin, as what it gives is
-  // used; one whose body can be seen to change only the handle itself,
-  // `f_Next()`, as a step; any other a change.
+  // used; any other, `f_Next()` too, a change.
   if (Method && !Receiver.bStatic && Receiver.Object == E && Through &&
       !Operator && !isa<CXXDestructorDecl>(Method)) {
     if (Method->isConst() || hasConstTwin(Method, Use.Context, E))
@@ -1526,7 +1525,7 @@ const Stmt *CUseClassifier::fixedMethod(const CallExpr *Call,
         if (Applied && Applied->isConst() &&
             (Applied->isOverloadedOperator() ||
              isa<CXXConversionDecl>(Applied)) &&
-            !AppliedGives->isReferenceType() &&
+            !AppliedGives->isVoidType() && !AppliedGives->isReferenceType() &&
             !AppliedGives->isPointerType() &&
             !AppliedGives->getAsCXXRecordDecl())
           return nullptr;
@@ -1594,9 +1593,9 @@ bool thisReleasedBefore(const Stmt *Change, const Decl *Owner,
     return false;
   const CXXRecordDecl *Class = Constructor->getParent();
   // Whether a statement starts a coroutine of the object, a member function
-  // of its class that is one or whose body can't be seen, or gives `this` to
-  // anything but a member access or a call of a member function that is
-  // none of those.
+  // of its class or a base that is one by its declaration, called on it
+  // (also `(*this).`, or through a local reference or pointer to it), or
+  // gives `this` to anything but a member access or such a call.
   auto Releases = [&](const Stmt *Statement) {
     bool Found = false;
     TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *S) {
@@ -1604,10 +1603,12 @@ bool thisReleasedBefore(const Stmt *Change, const Decl *Owner,
         return;
       if (const auto *Call = dyn_cast<CXXMemberCallExpr>(S))
         if (const CXXMethodDecl *Method = Call->getMethodDecl();
-            Method && isa_and_nonnull<CXXThisExpr>(
-                          Call->getImplicitObjectArgument()->IgnoreParenImpCasts()) &&
-            Method->getParent()->getCanonicalDecl() ==
-                Class->getCanonicalDecl()) {
+            Method &&
+            objectRootOf(Call->getImplicitObjectArgument(), Context) ==
+                g_ThisObject &&
+            (Method->getParent()->getCanonicalDecl() ==
+                 Class->getCanonicalDecl() ||
+             Class->isDerivedFrom(Method->getParent()))) {
           // A coroutine by its declaration: what it gives can be a
           // coroutine's (returnsCoroutineType), like a `TCFuture`.
           if (returnsCoroutineType(Method, Context)) {
@@ -1698,6 +1699,10 @@ bool thisReleasedBefore(const Stmt *Change, const Decl *Owner,
   }
   if (!Holding)
     return false;
+  // The member initializers run before the body.
+  for (const CXXCtorInitializer *Initializer : Constructor->inits())
+    if (Initializer->getInit() && Releases(Initializer->getInit()))
+      return true;
   for (const Stmt *Statement : Body->body()) {
     if (Statement == Holding)
       return !InLambda && Releases(Statement);
@@ -1786,6 +1791,14 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
       }
       break;
     }
+  }
+  // A default argument is given to its parameter at each call, judged by
+  // the parameter's declaration, never by what the function's body does.
+  if (const auto *Parameter = Parent.get<ParmVarDecl>()) {
+    const auto *Function =
+        dyn_cast_or_null<FunctionDecl>(Parameter->getDeclContext());
+    return fixedParameter(Parameter->getType(), E, Through, Use,
+                          canKeep(Function, Parameter));
   }
   // The initializer of a variable: a local that refers to it, or holds a
   // pointer or an iterator to it, is followed.
@@ -2117,10 +2130,8 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
     if (!Call || Call->getCallee()->IgnoreParens() != Member)
       return Change(Member);
     // A member function of an iterator to it: a const one, or one with a
-    // const twin, gives what leads to it; any other, like `f_Remove()`, can
-    // change it.
-    // One whose body can be seen to change only the handle itself,
-    // `f_Next()`, moves it, which still leads into it.
+    // const twin, gives what leads to it; any other, like `f_Remove()` or
+    // `f_Next()`, can change it.
     if (Through && !Member->isArrow()) {
       if (Method->isStatic() || Method->isConst() ||
           hasConstTwin(Method, Context, Call->getImplicitObjectArgument()))
@@ -2437,6 +2448,8 @@ const Stmt *CUseClassifier::entriesGiven(const CallExpr *Call,
         Method->getIdentifier() &&
         matchesNamePattern(Method->getName(),
                            vocabulary().RemovingMethods.names());
+    // A const one given nothing that can lead to an entry (the arguments
+    // above) puts nothing in, also of a class with `mutable` members.
     if (!GivenEntry && !Takes && !Removes && !Method->isConst())
       if (const Stmt *Change = countedChange(Call, Use, /*Escape=*/false))
         return Change;

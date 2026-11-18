@@ -277,3 +277,40 @@ struct CDroppingUser : CActor
 
 	int mp_Count = 0;
 };
+
+// RULES section 0: verified also where the class is declared so (its
+// constructors), in members of class templates, and in a member initializer
+// only where the member is made with the callable itself (// W must warn,
+// // C clean).
+struct DMibKeepsGivenFunction CKeepsByClass
+{
+	CKeepsByClass(CRunner _fFunction)
+		: m_fFunction(fg_Move(_fFunction)) // C
+	{
+	}
+	CRunner m_fFunction;
+};
+struct DMibKeepsGivenFunction CLeaksInInitializer
+{
+	CLeaksInInitializer(CRunner _fFunction)
+		: m_Result(fg_Unkept(fg_Move(_fFunction))) // W
+// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'CLeaksInInitializer' is declared to keep the callable it is{{.*}}
+// CHECK-MESSAGES-SAFE: :[[@LINE-2]]:24: warning: 'CLeaksInInitializer' is declared to keep the callable it is{{.*}}
+	{
+	}
+	TCFuture<int> m_Result;
+};
+template <typename t_CValue>
+struct TCKeeper
+{
+	DMibKeepsGivenFunction TCFuture<int> f_Run(CRunner _fFunction)
+	{
+		return fg_Unkept(fg_Move(_fFunction)); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'f_Run' is declared to keep the callable it is given (DMibKe{{.*}}
+// CHECK-MESSAGES-SAFE: :[[@LINE-2]]:20: warning: 'f_Run' is declared to keep the callable it is given (DMibKe{{.*}}
+	}
+};
+inline TCFuture<int> fg_UseKeeper(TCKeeper<int> &_Keeper, CRunner _fFunction)
+{
+	return _Keeper.f_Run(fg_Move(_fFunction));
+}

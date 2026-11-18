@@ -44,8 +44,12 @@ void CoroutineLambdaCallCheck::registerMatchers(MatchFinder *Finder) {
                      this);
   // What is declared to keep the callable it is given
   // (DMibKeepsGivenFunction): its body where it is seen, and its overrides.
+  // Also a constructor or an operator of a class declared so.
   Finder->addMatcher(
-      functionDecl(isDefinition(), hasAttr(attr::Annotate)).bind("keeps"),
+      functionDecl(isDefinition(),
+                   anyOf(hasAttr(attr::Annotate),
+                         cxxMethodDecl(ofClass(hasAttr(attr::Annotate)))))
+          .bind("keeps"),
       this);
   Finder->addMatcher(cxxMethodDecl(isOverride()).bind("keepsOverride"), this);
 }
@@ -134,7 +138,8 @@ static const Stmt *letGoUse(const FunctionDecl *Function,
                                      ->getType()
                                      ->isReferenceType() &&
                                 Initializer->getInit() &&
-                                isWithin(Given, Initializer->getInit(), Context);
+                                Initializer->getInit()->IgnoreImplicit() ==
+                                    Given->IgnoreImplicit();
                        }))
         continue;
     // The copy a coroutine makes of what it is given by value into its frame,
@@ -312,9 +317,12 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
     // Verified where its body is seen: each parameter that can hold the
     // callable is only given on to what keeps it, or held in its coroutine
     // frame while what it started runs.
-    // An instantiation is verified through its template, once.
-    if (!keepsGivenFunction(Function) ||
-        Function->getTemplateInstantiationPattern())
+    // An instantiation of a function template is verified through its
+    // template, once; a member of a class template in each instantiation of
+    // the class, where it is matched itself.
+    if (!keepsGivenFunction(Function) || Function->getPrimaryTemplate() ||
+        (Function->isDependentContext() &&
+         !Function->getDescribedFunctionTemplate()))
       return;
     // Of a template, each instantiation, where what the callable is is told.
     llvm::SmallVector<const FunctionDecl *, 4> Bodies;

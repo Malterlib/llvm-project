@@ -480,7 +480,11 @@ static bool replacedByDefault(QualType Type) {
     }
   }
   const CXXMethodDecl *Runs = Move ? Move : Copy;
-  return !Runs || !Runs->isUserProvided();
+  // Defaulted wherever it is defaulted, also out of the class.
+  if (!Runs)
+    return true;
+  const FunctionDecl *Definition = Runs->getDefinition();
+  return Definition ? Definition->isDefaulted() : !Runs->isUserProvided();
 }
 
 static void fixedFieldsHeld(QualType Type, ActorPhaseCheck::EHolderChange Kind,
@@ -511,6 +515,16 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     // And declared DMibStaticStorage, of its result and its parameters, as
     // what it overrides is, which a virtual call is credited by.
     for (const CXXMethodDecl *Overridden : Override->overridden_methods()) {
+      // Of its result, an entry of the same member as what it overrides
+      // gives, which a virtual call is credited by.
+      if (entriesOfName(Override).has_value() !=
+              entriesOfName(Overridden).has_value() ||
+          entriesOf(Override) != entriesOf(Overridden))
+        diag(Override->getLocation(),
+             "%0 isn't declared to give an entry (DMibActorEntriesOf) of the "
+             "same member as %1, which it overrides, is; declare them the "
+             "same")
+            << Override << Overridden;
       if (staticStorage(Overridden) != staticStorage(Override))
         diag(Override->getLocation(),
              "%0 isn't declared to give what has static storage duration "
@@ -1185,8 +1199,13 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     // A defaulted move of an object, not a temporary, moves out the members
     // declared `DMibSetInConstructor` it holds; one provided by the user is
     // checked where it is.
+    // Defaulted wherever it is defaulted, also out of the class.
     if (const CXXConstructorDecl *Constructor = Move->getConstructor();
-        Constructor && Constructor->isDefaulted() && Source->isGLValue())
+        Constructor &&
+        (Constructor->isDefaulted() ||
+         (Constructor->getDefinition() &&
+          Constructor->getDefinition()->isDefaulted())) &&
+        Source->isGLValue())
       checkFixedHolder(Move, Source, EHolderChange::MovedFrom, Context);
     // Each once, which a chain of conditionals of the same aliases, `auto
     // &rNext = bChoose ? rPrevious : rPrevious`, meets a number of times that
