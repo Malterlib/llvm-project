@@ -168,7 +168,11 @@ Pointers and references to classes that derive from ``CActor``,
 
 A pointer or reference parameter declared ``DMibStaticStorage`` points or
 refers to what is null or has static storage duration, so a use of it after a
-suspension is fine, in both forms of the report; what is given to it is
+suspension is fine, in both forms of the report; of a pointer only what it
+points to: a pointer or a view stored there, ``*_ppValue`` of ``int
+**_ppValue`` or ``_pHolder->m_pName``, can point anywhere, and what it points
+to is followed as for a parameter that isn't declared so, unless that member
+is declared so itself; what is given to it is
 verified by :doc:`malterlib-actor-phase <actor-phase>`, function by function
 against declarations: a call gives what its declaration says, so a helper
 that hands on a static pointer needs ``DMibStaticStorage`` on its result. The same holds through

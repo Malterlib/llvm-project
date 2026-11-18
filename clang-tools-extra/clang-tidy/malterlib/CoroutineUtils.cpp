@@ -11827,11 +11827,20 @@ static EStatic loadedStatic(const Expr *Loaded, const CStaticBindings *Bindings,
   if (staticStorage(Named))
     return EStatic::Static;
   const auto *Variable = dyn_cast<VarDecl>(Named);
-  // A local reference to a slot, the slot it is bound to.
+  // A local reference to a slot, the slot it is bound to; not to a local
+  // that isn't declared so, whose value where the reference is read can't be
+  // told (VERIFY-GRAMMAR, tracked locals: the binding untracks it).
   if (Variable && Variable->getType()->isReferenceType() &&
       Variable->hasLocalStorage() && !isa<ParmVarDecl>(Variable) &&
-      Variable->getInit())
+      Variable->getInit()) {
+    if (const auto *Slot =
+            dyn_cast<DeclRefExpr>(Variable->getInit()->IgnoreParenImpCasts());
+        Slot && !staticStorage(Slot->getDecl()))
+      if (const auto *Bound = dyn_cast<VarDecl>(Slot->getDecl());
+          Bound && Bound->hasLocalStorage())
+        return EStatic::None;
     return loadedStatic(Variable->getInit(), Bindings, Context, Depth + 1);
+  }
   if (!Variable || Variable->getType()->isReferenceType())
     return EStatic::None;
   if (const auto *Parameter = dyn_cast<ParmVarDecl>(Variable)) {
@@ -12049,9 +12058,12 @@ static EStatic staticIn(const Expr *E, const CStaticBindings *Bindings,
         const auto It = Bindings->Parameters.find(Parameter);
         return It != Bindings->Parameters.end() ? It->second : EStatic::None;
       }
+      // One of static storage is bound once, at its first use: not to what
+      // this call's parameters are given.
       return Variable->getAnyInitializer()
-                 ? staticIn(Variable->getAnyInitializer(), Bindings, Context,
-                            Depth + 1)
+                 ? staticIn(Variable->getAnyInitializer(),
+                            Variable->hasLocalStorage() ? Bindings : nullptr,
+                            Context, Depth + 1)
                  : EStatic::None;
     }
     // Its own storage: static, not of a thread.
@@ -12068,7 +12080,7 @@ static EStatic staticIn(const Expr *E, const CStaticBindings *Bindings,
       if (Variable->getType()->isReferenceType())
         return staticStorage(Variable) ? EStatic::Static
                : Variable->getAnyInitializer()
-                   ? staticIn(Variable->getAnyInitializer(), Bindings, Context,
+                   ? staticIn(Variable->getAnyInitializer(), nullptr, Context,
                               Depth + 1)
                    : EStatic::None;
       return Variable->hasGlobalStorage() &&

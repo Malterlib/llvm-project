@@ -8435,14 +8435,16 @@ public:
       if (!canGiveBack(Type, Referent, *Context))
         continue;
       // What has static storage duration isn't data of the actor
-      // (staticStorageOf); of a slot of a pointer given by reference, what it
-      // holds, which the callee can give back (staticValueOf).
+      // (staticStorageOf); of a slot of a pointer given by reference both the
+      // slot, which the callee can give back itself, and what it holds
+      // (staticValueOf): of an annotated slot only the loaded value is.
       {
         ASTContext &Ast = const_cast<ASTContext &>(*Context);
         const QualType Given = Argument->getType().getNonReferenceType();
         if (Argument->isGLValue() &&
-            (Given->isPointerType() || isIteratorType(Given))
-                ? staticValueOf(Argument, Ast) != EStatic::None
+                    (Given->isPointerType() || isIteratorType(Given))
+                ? staticValueOf(Argument, Ast) != EStatic::None &&
+                      staticStorageOf(Argument, Ast) != EStatic::None
                 : staticStorageOf(Argument, Ast) != EStatic::None)
           continue;
       }

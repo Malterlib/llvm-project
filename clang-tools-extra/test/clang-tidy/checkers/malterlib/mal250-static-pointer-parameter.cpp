@@ -12,7 +12,7 @@
 struct CDescription
 {
 	int m_QueryID;
-	char const *m_pSql;
+	DMibStaticStorage char const *m_pSql; // What the description points to is static too: loaded through a parameter declared so, it is credited only so (round 321, C30).
 };
 
 static constexpr CDescription gc_SelectUsers{1, "SELECT * FROM Users"};

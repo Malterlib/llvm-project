@@ -78,7 +78,47 @@ const Stmt *CoroutineReferenceParameterCheck::borrowedUse(
   // still has the data.
   // Not to read only what is its own, of a view taken by value,
   // `Text.f_GetLen()`, which is in the frame.
+  // Of a pointer declared `DMibStaticStorage`, what it points to is static,
+  // not what is loaded from that: the roots are the pointers and views in
+  // what it points to, by value, `*_ppValue` of `int **_ppValue`,
+  // `_ppValues[1]`, `_pHolder->m_pValue`, whose values refer to the borrowed
+  // data; not a member declared so itself, whose value is static.
+  const bool PastStatic = Pointer && staticStorage(Parameter);
+  auto InPointee = [&](const Expr *E) {
+    for (int Step = 0; E && Step < 16; ++Step) {
+      E = E->IgnoreParens();
+      const Expr *Pointer = nullptr;
+      if (const auto *Deref = dyn_cast<UnaryOperator>(E);
+          Deref && Deref->getOpcode() == UO_Deref)
+        Pointer = Deref->getSubExpr();
+      else if (const auto *Member = dyn_cast<MemberExpr>(E)) {
+        if (!Member->isArrow()) {
+          E = Member->getBase();
+          continue;
+        }
+        Pointer = Member->getBase();
+      } else if (const auto *Element = dyn_cast<ArraySubscriptExpr>(E)) {
+        if (!Element->getBase()->IgnoreParenImpCasts()->getType()->isPointerType()) {
+          E = Element->getBase()->IgnoreParenImpCasts();
+          continue;
+        }
+        Pointer = Element->getBase();
+      }
+      return Pointer && isReferenceTo(Pointer->IgnoreParenImpCasts(), Parameter);
+    }
+    return false;
+  };
   auto IsParameter = [&](const Stmt *S) {
+    if (PastStatic) {
+      const auto *E = dyn_cast<Expr>(S);
+      const auto *Member = dyn_cast_or_null<MemberExpr>(
+          E ? E->IgnoreParens() : nullptr);
+      return E && E->isGLValue() &&
+             (E->getType()->isPointerType() ||
+              isViewType(E->getType(), Context)) &&
+             !(Member && staticStorage(Member->getMemberDecl())) &&
+             InPointee(E);
+    }
     return isReferenceTo(S, Parameter) &&
            !readsOnlyOwnPart(S, Parameter, Parameter->getType(), Context);
   };
@@ -89,7 +129,7 @@ const Stmt *CoroutineReferenceParameterCheck::borrowedUse(
   // what its parameters refer to until then: only its result can keep it
   // longer.
   Roots.Joined = isJoinedByCallers(Function);
-  Roots.Decl = Parameter;
+  Roots.Decl = PastStatic ? nullptr : Parameter;
   // What it refers to where it is used, alive there when the frame holds a
   // keeper of it by value, a parameter or a local in scope (Rule K).
   Roots.AskKeepers = true;
@@ -301,7 +341,10 @@ void CoroutineReferenceParameterCheck::checkFunction(
     // duration (DMibStaticStorage), which is never gone, as
     // malterlib-actor-phase verifies; but of a member function of an actor, a
     // reference refers to the copy an actor call makes of what it is given.
-    if (staticStorage(Parameter) && !(Reference && ActorClass))
+    // Of a pointer, only what it points to: what is loaded from that is
+    // followed (borrowedUse).
+    const bool PastStatic = Pointer && staticStorage(Parameter);
+    if (staticStorage(Parameter) && !PastStatic && !(Reference && ActorClass))
       continue;
     const SourceLocation Loc = reportLocation(
         Parameter->getIdentifier() ? Parameter->getLocation()
@@ -323,7 +366,7 @@ void CoroutineReferenceParameterCheck::checkFunction(
     // Not when a parameter held by value keeps it from the call on, a keeper
     // of what it refers to (Rule K in the context of the frame without its
     // locals, which are made when the coroutine starts).
-    if (ActorClass && !refersToSafeThisClass(Type)) {
+    if (ActorClass && !refersToSafeThisClass(Type) && !PastStatic) {
       // Each use, in the context where it is (useContext), until one isn't
       // alive.
       for (const Expr *Used : UsedIn(Parameter)) {

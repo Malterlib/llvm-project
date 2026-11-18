@@ -1258,6 +1258,26 @@ CStorageRoots storageRootsOf(const Expr *E, ASTContext &Context,
               Checked->getCastKind() == CK_Dynamic &&
               Checked->getType()->isPointerType())
             Roots.Null = true;
+          // What a declaration declared `DMibStaticStorage` points or refers
+          // to is static, which malterlib-actor-phase verifies: a pointer
+          // member read, `Operation.m_pDescription`, a reference member, and
+          // what a function declared so on its result gives.
+          if (const auto *Member = dyn_cast<MemberExpr>(Inner);
+              Member && isa<FieldDecl>(Member->getMemberDecl()) &&
+              staticStorage(Member->getMemberDecl()) &&
+              (Member->getMemberDecl()->getType()->isReferenceType()
+                   ? AtLevel == 0
+                   : AtLevel == 1 && Member->getType()->isPointerType())) {
+            Add(rootOf(ERootKind::Static));
+            return EReach::Root;
+          }
+          if (const auto *Call = dyn_cast<CallExpr>(Inner);
+              Call && AtLevel == 0 && Call->getDirectCallee() &&
+              staticStorage(Call->getDirectCallee()) &&
+              (Call->isGLValue() || Call->getType()->isPointerType())) {
+            Add(rootOf(ERootKind::Static));
+            return EReach::Root;
+          }
           const llvm::ArrayRef<CProjection> Taken = Walk.projections();
           // What a copy or a move assignment the compiler defines gives its
           // object above its storage, what it copies, which the way goes on
