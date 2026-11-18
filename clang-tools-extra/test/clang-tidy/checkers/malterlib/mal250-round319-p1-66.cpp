@@ -8,22 +8,20 @@ struct CA : CActor
 	{
 		auto p = &mp_Value;
 		auto const *pp = &p; // C
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 		return **pp;
 	}
 	int f_Read2()
 	{
 		auto p = &mp_Value;
 		auto pp = &p; // C
-// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 		return **pp;
 	}
 	void f_Write()
 	{
 		auto p = &mp_Value;
 		auto pp = &p; // W control (writes through)
-// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 		**pp = 2; // W control
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 	}
 	DMibSetInConstructor int mp_Value = 0;
 };

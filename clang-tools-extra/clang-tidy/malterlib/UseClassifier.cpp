@@ -356,6 +356,32 @@ bool isWithin(const Stmt *Inner, const Stmt *Outer,
 }
 
 /// Whether what a value of \p Type leads to is const: of a pointer what it
+/// Whether \p Type is a handle to what it is obtained from, by what it is,
+/// not by its name: a class that can be dereferenced, with an `operator*` or
+/// an `operator->` of its own or of a base.
+static bool isHandleType(QualType Type) {
+  const auto *Record = Type.getNonReferenceType()->getAsCXXRecordDecl();
+  if (!Record || !Record->hasDefinition())
+    return false;
+  llvm::SmallVector<const CXXRecordDecl *, 4> Work{Record->getDefinition()};
+  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Seen;
+  for (int Step = 0; !Work.empty() && Step < 32; ++Step) {
+    const CXXRecordDecl *Class = Work.pop_back_val();
+    if (!Seen.insert(Class).second)
+      continue;
+    for (const CXXMethodDecl *Method : Class->methods())
+      if (Method->getOverloadedOperator() == OO_Star &&
+              Method->getNumParams() == 0 ||
+          Method->getOverloadedOperator() == OO_Arrow)
+        return true;
+    for (const CXXBaseSpecifier &Base : Class->bases())
+      if (const CXXRecordDecl *BaseClass = Base.getType()->getAsCXXRecordDecl();
+          BaseClass && BaseClass->hasDefinition())
+        Work.push_back(BaseClass->getDefinition());
+  }
+  return false;
+}
+
 /// points to, of an iterator what its `operator*` gives.
 bool leadsToConstData(QualType Type, const ASTContext &Context) {
   Type = Type.getNonReferenceType();
@@ -694,13 +720,13 @@ const Stmt *CUseClassifier::resultChange(const Expr *Result, CUse &Use,
     if (Result->isPRValue() &&
         ((Type->isPointerType() && Type->getPointeeType()->isPointerType() &&
           !Type->getPointeeType().isConstQualified()) ||
-         (isIteratorType(Type) && !leadsToConstData(Type, Use.Context))))
+         (isHandleType(Type) && !leadsToConstData(Type, Use.Context))))
       return fixedChange(Result, /*Through=*/true, Use, Depth + 1);
     return nullptr;
   }
   if (Result->isGLValue())
     return fixedChange(Result, /*Through=*/false, Use, Depth + 1);
-  if (Type->isPointerType() || isIteratorType(Type))
+  if (Type->isPointerType() || isHandleType(Type))
     return fixedChange(Result, /*Through=*/true, Use, Depth + 1);
   if (!canReferBack(Type, Use.Context))
     return nullptr;
@@ -901,7 +927,7 @@ const Stmt *CUseClassifier::fixedAlias(const VarDecl *Variable,
     if (Reference && !Through && !isConstData(Held, Context))
       if (const Stmt *Found = countedChange(Origin, Use, /*Escape=*/false))
         return Found;
-    if (Through && (Held->isPointerType() || isIteratorType(Held)) &&
+    if (Through && (Held->isPointerType() || isHandleType(Held)) &&
         !leadsToConstData(Held, Context))
       if (const Stmt *Found = countedChange(Origin, Use, /*Escape=*/false))
         return Found;
@@ -940,6 +966,57 @@ const Stmt *CUseClassifier::fixedAlias(const VarDecl *Variable,
 }
 
 static bool canKeep(const FunctionDecl *Callee, const ParmVarDecl *Parameter);
+
+
+/// Whether \p Method, whose body can be seen, changes only the handle's own
+/// members, not what they point to: each write is to a member of `this` that
+/// isn't a reference, `++m_pCurrent`, `m_pCurrent = m_pCurrent->m_pNext`; it
+/// calls nothing and takes no address.
+static bool changesOnlyItself(const CXXMethodDecl *Method) {
+  const FunctionDecl *Definition = Method ? Method->getDefinition() : nullptr;
+  if (!Definition || !Definition->getBody())
+    return false;
+  auto OwnMember = [](const Expr *Target) {
+    const auto *Member = dyn_cast<MemberExpr>(Target->IgnoreParenImpCasts());
+    return Member && isa<CXXThisExpr>(Member->getBase()->IgnoreParenImpCasts()) &&
+           isa<FieldDecl>(Member->getMemberDecl()) &&
+           !Member->getMemberDecl()->getType()->isReferenceType();
+  };
+  bool Only = true;
+  TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *S) {
+    if (!S || !Only)
+      return;
+    if (isa<CallExpr, CXXConstructExpr, LambdaExpr, CXXNewExpr,
+            CXXDeleteExpr, GCCAsmStmt, MSAsmStmt>(S) &&
+        !isa<CXXOperatorCallExpr>(S)) {
+      Only = false;
+      return;
+    }
+    if (isa<CXXOperatorCallExpr>(S)) {
+      Only = false;
+      return;
+    }
+    if (const auto *Binary = dyn_cast<BinaryOperator>(S);
+        Binary && Binary->isAssignmentOp() && !OwnMember(Binary->getLHS())) {
+      Only = false;
+      return;
+    }
+    if (const auto *Unary = dyn_cast<UnaryOperator>(S)) {
+      if (Unary->isIncrementDecrementOp() && !OwnMember(Unary->getSubExpr())) {
+        Only = false;
+        return;
+      }
+      if (Unary->getOpcode() == UO_AddrOf) {
+        Only = false;
+        return;
+      }
+    }
+    for (const Stmt *Child : S->children())
+      Visit(Child);
+  };
+  Visit(Definition->getBody());
+  return Only;
+}
 
 /// The parameter \p iParameter of the definition of \p Callee, an
 /// instantiation of a function template whose body can be seen, when it is a
@@ -1042,7 +1119,7 @@ const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
     case OO_MinusMinus:
     case OO_PlusEqual:
     case OO_MinusEqual:
-      if (isIteratorType(Operator->getType().getNonReferenceType()) ||
+      if (isHandleType(Operator->getType().getNonReferenceType()) ||
           Operator->getType()->isPointerType())
         return fixedChange(Operator, /*Through=*/true, Use, Depth + 1);
       return resultChange(Operator, Use, Depth);
@@ -1060,6 +1137,18 @@ const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
     default:
       return Change(Operator);
     }
+  }
+  // A member function of a handle, `iValue.f_Remove()`, judged as one of
+  // the data: const, or with a callable const twin, as what it gives is
+  // used; one whose body can be seen to change only the handle itself,
+  // `f_Next()`, as a step; any other a change.
+  if (Method && !Receiver.bStatic && Receiver.Object == E && Through &&
+      !Operator && !isa<CXXDestructorDecl>(Method)) {
+    if (Method->isConst() || hasConstTwin(Method, Use.Context, E))
+      return resultChange(Call, Use, Depth);
+    if (changesOnlyItself(Method))
+      return resultChange(Call, Use, Depth);
+    return Change(Call);
   }
   // Its address, `std::addressof(m_Value)`.
   if (!Through && Callee && Call->getNumArgs() == 1 && Call->getArg(0) == E &&
@@ -1193,7 +1282,7 @@ const Stmt *CUseClassifier::fixedParameter(QualType Parameter,
     const QualType Referred = Parameter.getNonReferenceType();
     if (!isConstData(Referred, Context))
       return countedChange(Site, Use, /*Escape=*/Keeps);
-    if (Through && (Referred->isPointerType() || isIteratorType(Referred)) &&
+    if (Through && (Referred->isPointerType() || isHandleType(Referred)) &&
         !leadsToConstData(Referred, Context))
       return countedChange(Site, Use, /*Escape=*/Keeps);
     return nullptr;
@@ -1206,7 +1295,7 @@ const Stmt *CUseClassifier::fixedParameter(QualType Parameter,
   if (!Through)
     return nullptr;
   // A pointer or an iterator to what isn't const, what can change through it.
-  if (Parameter->isPointerType() || isIteratorType(Parameter))
+  if (Parameter->isPointerType() || isHandleType(Parameter))
     return leadsToConstData(Parameter, Context)
                ? nullptr
                : countedChange(Site, Use, /*Escape=*/Keeps);
@@ -1419,7 +1508,7 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
       return Next(Cast, Through);
     if (To->isPointerType())
       return Next(Cast, true);
-    if (Through && isIteratorType(To))
+    if (Through && isHandleType(To))
       return Next(Cast, true);
     // A pointer as a number, which can be cast back.
     if (Through && !To->isBooleanType() && To->isIntegralOrEnumerationType())
@@ -1430,8 +1519,65 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
     const auto *Unary = cast<UnaryOperator>(P);
     switch (Unary->getOpcode()) {
     case UO_AddrOf:
-      // Of a local pointer, what it holds can be set through it.
-      return Through ? Escape(Unary) : Next(Unary, true);
+      // Of a local pointer, what it holds can be set through it; but kept in
+      // a local pointer to it whose every use reads through it, `**ppValue`,
+      // each of those is a use of the pointer.
+      if (!Through)
+        return Next(Unary, true);
+      {
+        // The local pointer to it, `auto const *ppValue = &pValue`.
+        const Expr *Up = Unary;
+        DynTypedNode Node = DynTypedNode::create(*Unary);
+        const VarDecl *Holder = nullptr;
+        for (int Step = 0; Step < 4 && !Holder; ++Step) {
+          const auto Above = instantiatedParents(Node, Context);
+          if (Above.empty())
+            break;
+          if (const auto *Variable = Above[0].get<VarDecl>()) {
+            if (Variable->getInit() &&
+                Variable->getInit()->IgnoreParenImpCasts() == Unary &&
+                Variable->hasLocalStorage() && !isa<ParmVarDecl>(Variable) &&
+                Variable->getType()->isPointerType())
+              Holder = Variable;
+            break;
+          }
+          const auto *Cast = Above[0].get<ImplicitCastExpr>();
+          if (!Cast || Cast->getCastKind() != CK_NoOp)
+            break;
+          Up = Cast;
+          Node = Above[0];
+        }
+        const auto *Function =
+            Holder ? dyn_cast_or_null<FunctionDecl>(
+                         Holder->getParentFunctionOrMethod())
+                   : nullptr;
+        if (!Function)
+          return Escape(Unary);
+        // Each use loads it and dereferences that, `*ppValue`, the pointer
+        // again, whose uses are followed; any other gives it away.
+        for (const DeclRefExpr *Ref : referencesTo(Function, Holder)) {
+          DynTypedNode At = DynTypedNode::create(*Ref);
+          const Expr *Loaded = Ref;
+          auto Above = instantiatedParents(At, Context);
+          while (!Above.empty() && (Above[0].get<ParenExpr>() ||
+                                    (Above[0].get<ImplicitCastExpr>() &&
+                                     Above[0].get<ImplicitCastExpr>()
+                                             ->getCastKind() ==
+                                         CK_LValueToRValue))) {
+            Loaded = Above[0].get<Expr>();
+            Above = instantiatedParents(Above[0], Context);
+          }
+          const auto *Deref =
+              Above.empty() ? nullptr : Above[0].get<UnaryOperator>();
+          if (!Deref || Deref->getOpcode() != UO_Deref ||
+              Loaded == Ref)
+            return Escape(Unary);
+          // `*ppValue` is the pointer itself, which still points into it.
+          if (const Stmt *Found = Next(Deref, /*UpThrough=*/true))
+            return Found;
+        }
+        return nullptr;
+      }
     case UO_Deref:
       return Through ? Next(Unary, false) : nullptr;
     case UO_PreInc:
@@ -1601,9 +1747,12 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
     // A member function of an iterator to it: a const one, or one with a
     // const twin, gives what leads to it; any other, like `f_Remove()`, can
     // change it.
+    // One whose body can be seen to change only the handle itself,
+    // `f_Next()`, moves it, which still leads into it.
     if (Through && !Member->isArrow()) {
       if (Method->isStatic() || Method->isConst() ||
-          hasConstTwin(Method, Context, Call->getImplicitObjectArgument()))
+          hasConstTwin(Method, Context, Call->getImplicitObjectArgument()) ||
+          changesOnlyItself(Method))
         return resultChange(Call, Use, Depth);
       return Change(Call);
     }
@@ -1848,7 +1997,7 @@ const Stmt *CUseClassifier::entriesGiven(const CallExpr *Call,
         return Change;
       continue;
     }
-    if (Type->isPointerType() || isIteratorType(Referred) ||
+    if (Type->isPointerType() || isHandleType(Referred) ||
         canReferBack(Referred, Context) ||
         (Type->isReferenceType() && !Referred.isConstQualified()))
       if (const Stmt *Change = countedChange(Call, Use, /*Escape=*/false))

@@ -312,7 +312,15 @@ through a copy of it kept before, nor
   value reaches, also in lambdas, ``*pValue++ = 1``, ``*(pValue = &m_Value) =
   1``, a conditional, a comma, a braced initializer, the result of a const
   twin, a proxy, an iterator moved on, ``*++iValue = 1``, or removing through
-  it, ``iValue.f_Remove()``; tested or read, it changes nothing, and
+  it, ``iValue.f_Remove()``. A handle is told by what it is, a class that
+  can be dereferenced (an ``operator*`` or ``operator->``) obtained from the
+  member, not by its name: what dereferencing it gives is classified by its
+  use, moving it on, arithmetic, comparing and copying it read the member,
+  and any other member function of it is judged as one of the member (const,
+  or with a callable const twin), or, where its body can be seen and changes
+  only the handle's own members, ``f_Next()``, as a step; a local pointer to
+  a local pointer to it is followed through ``*ppValue``. Tested or read, it
+  changes nothing, and
   compared only by a const member operator or a free one that takes it by
   value or by reference to const. A
   change that never runs, in a branch that is discarded, or an arm a constant
