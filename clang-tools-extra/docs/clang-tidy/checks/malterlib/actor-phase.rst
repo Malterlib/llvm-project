@@ -208,6 +208,32 @@ through a copy of it kept before, nor
   ``OwnerTypes``, ``CRound149Owner=unique``: what it owns, also through its
   ``operator->``, is then removed by its ``f_Reset()``; one that isn't listed
   owns nothing that can be told.
+How the annotations below are verified, like Rust's borrow checker: one
+function body at a time, against declarations.
+
+- Inside a function an annotated thing is followed: through locals (each
+  value that can reach a use), local references, pointers and iterators,
+  branches, loops, conditionals, casts that keep designating the same object,
+  and lambdas called where they are made.
+- At a boundary only the declaration on the other side decides, never its
+  body, seen or not: an argument given to a parameter (by value, or by
+  reference or pointer to const, is fine for a member that is set in its
+  constructor; anything else is a change), what a call gives back (its
+  declared type and annotations), a store into a member, a global or a
+  static, a ``return``, ``co_return``, ``co_yield`` or ``throw``, and a
+  capture by a lambda that isn't called where it is made. A const member
+  function, or one with a declared and callable const twin, is a read.
+- What crosses a boundary without the declaration vouching for it is reported
+  there. When correct code is reported, say it in the declaration: make the
+  parameter or the view ``const``, annotate the helper's parameter or result
+  (``DMibActorEntriesOf``, ``DMibStaticStorage``, ``DMibKeepsArgument``), or
+  write the direct form in the function (the lookup, the address of the static
+  object) instead of a helper that hands it on.
+- A defaulted operation of a holder (wherever it is defaulted) is judged at
+  the call by what it does memberwise; a user-provided one is verified in its
+  own body. A move or a forward is known as clang knows the standard's, and
+  Malterlib's by name.
+
 - What a collection member, a pointer member, or a pointer or reference
   parameter of a member function declared ``DMibActorEntriesOf(Member)``
   holds or points to is an entry of ``Member`` (see
@@ -273,8 +299,9 @@ through a copy of it kept before, nor
   default member initializers, assignments, and the returns of a function
   declared so. Static: the address of a variable of static storage duration
   (not ``thread_local``), a member or an element of one, what a declaration
-  declared so holds, null, and what a function whose body can be seen gives
-  when each of its returns is, its arguments bound; anything else, the
+  declared so holds, null, a string literal, and what a function declared so
+  gives (a call gives what its declaration says, never what its body does);
+  anything else, the
   address of a local, of a member of ``this``, of a heap object, the value of
   a parameter that isn't declared so, a pointer member of a static object, or
   what an opaque function returns, is reported. Giving the slot's view that
@@ -317,8 +344,8 @@ through a copy of it kept before, nor
   member, not by its name: what dereferencing it gives is classified by its
   use, moving it on, arithmetic, comparing and copying it read the member,
   and any other member function of it is judged as one of the member (const,
-  or with a callable const twin), or, where its body can be seen and changes
-  only the handle's own members, ``f_Next()``, as a step; a local pointer to
+  or with a callable const twin), else as a change, ``f_Next()`` too; a
+  local pointer to
   a local pointer to it is followed through ``*ppValue``. Tested or read, it
   changes nothing, and
   compared only by a const member operator or a free one that takes it by
@@ -340,8 +367,8 @@ through a copy of it kept before, nor
   initializers, which run where the lambda is made; a lambda stored to run
   later doesn't, nor does a view of it that isn't const given there to what
   outlives the call, ``g_pValue = &m_Value``, or to a call or a constructor
-  that can keep it (one whose body can be seen, or declared to keep it with
-  ``DMibKeepsArgument``), ``fg_Save(&m_Value)``, which is reported; a local
+  that is declared to keep it (``DMibKeepsArgument``),
+  ``fg_Save(&m_Value)``, which is reported; a local
   declared with its type that refers or points to it is followed through
   its uses, ``int *pValue = &m_Value; g_pValue = pValue;``. Taking a pointer to it as a member that isn't to const is
   reported, but applied right away to the object a constructor makes there.
