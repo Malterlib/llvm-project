@@ -11624,11 +11624,77 @@ bool canGiveBack(QualType Parameter, QualType Referent,
   return (OfClass || Of->isArrayType()) && Holds(Of, 0);
 }
 
+EEntriesOfMisuse entriesOfMisuse(const Decl *Declared,
+                                 const ASTContext &Context) {
+  if (!Declared || !entriesOfName(Declared))
+    return EEntriesOfMisuse::None;
+  const FieldDecl *Of = entriesOf(Declared);
+  if (!Of)
+    return EEntriesOfMisuse::Unresolved;
+  if (!annotatedPhases(Of, AnnotationActorEntries))
+    return EEntriesOfMisuse::NotOwner;
+  // A parameter or a result names a member of the object its function is
+  // called on: of one with an implicit object alone.
+  const FunctionDecl *Function = dyn_cast<FunctionDecl>(Declared);
+  if (const auto *Parameter = dyn_cast<ParmVarDecl>(Declared))
+    Function = dyn_cast<FunctionDecl>(Parameter->getDeclContext());
+  if ((isa<ParmVarDecl>(Declared) || isa<FunctionDecl>(Declared)) &&
+      !(isa_and_nonnull<CXXMethodDecl>(Function) &&
+        cast<CXXMethodDecl>(Function)->isImplicitObjectMemberFunction()))
+    return EEntriesOfMisuse::NoImplicitObject;
+  // A parameter that holds a collection by value has a copy, whose elements
+  // are its own.
+  if (const auto *Parameter = dyn_cast<ParmVarDecl>(Declared);
+      Parameter && !Parameter->getType()->isReferenceType() &&
+      !Parameter->getType()->isPointerType())
+    return EEntriesOfMisuse::ByValue;
+  // Of a function, its result.
+  QualType Type;
+  if (const auto *Result = dyn_cast<FunctionDecl>(Declared))
+    Type = Result->getReturnType();
+  else if (const auto *Value = dyn_cast<ValueDecl>(Declared))
+    Type = Value->getType();
+  else
+    return EEntriesOfMisuse::Invalid;
+  const EEntriesOfShape Shape = entriesOfShape(Type, Of, Context);
+  if (Shape == EEntriesOfShape::Invalid)
+    return EEntriesOfMisuse::Invalid;
+  // A declared owner of any kind holds what it holds by value, entries of
+  // its own.
+  if (Shape == EEntriesOfShape::Intrusive &&
+      (annotatedPhases(Declared, AnnotationActorEntries) ||
+       matchesTypeName(Type, vocabulary().SharedOwnerTypes.names(), Context) ||
+       matchesTypeName(Type, vocabulary().UniqueOwnerTypes.names(), Context) ||
+       matchesTypeName(Type, vocabulary().BufferOwnerTypes.names(), Context) ||
+       matchesTypeName(Type, vocabulary().SharedBufferOwnerTypes.names(),
+                       Context) ||
+       matchesTypeName(Type, vocabulary().NodeStableContainers.names(),
+                       Context) ||
+       isFixedArrayType(Type, Context)))
+    return EEntriesOfMisuse::Owns;
+  return EEntriesOfMisuse::None;
+}
+
+const FieldDecl *creditedEntriesOf(const Decl *Declared) {
+  if (!Declared)
+    return nullptr;
+  const FieldDecl *Of = entriesOf(Declared);
+  return Of && entriesOfMisuse(Declared, Declared->getASTContext()) ==
+                   EEntriesOfMisuse::None
+             ? Of
+             : nullptr;
+}
+
 bool givesEntryOfMember(const CallExpr *Call, const FieldDecl *Collection,
-                        const FieldDecl *Member, const ASTContext &Context) {
+                        const FieldDecl *Member, const ASTContext &Context,
+                        bool Loaded) {
   const auto *Method =
       Call ? dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee()) : nullptr;
   if (!Method || Method->isStatic() || !Collection || !Member)
+    return false;
+  // A collection declared so where that is a misuse credits nothing
+  // (entriesOfMisuse), as the declaration check reports it.
+  if (Collection != Member && creditedEntriesOf(Collection) != Member)
     return false;
   const QualType Result = Method->getReturnType();
   if (!Result->isPointerType() && !Result->isReferenceType())
@@ -11659,7 +11725,9 @@ bool givesEntryOfMember(const CallExpr *Call, const FieldDecl *Collection,
     if (!Result->isReferenceType() || !Element->isPointerType() ||
         !IsElement(Element->getPointeeType()))
       return false;
-    // Loaded where it is given.
+    // Loaded where it is given, or where the caller says (\p Loaded).
+    if (Loaded)
+      break;
     const CAsIsParents AsIs(const_cast<ASTContext &>(Context));
     // Also in parentheses, `(mp_Index[0])`.
     auto Parents =

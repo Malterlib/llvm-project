@@ -224,6 +224,8 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> BuiltInLists[] = {
      "erase;clear;pop_back;pop_front;swap;extract;resize;erase_after;remove;"
      "remove_if;unique;assign;splice;splice_after"},
     {"FixedArrayTypes", "std::array"},
+    {"NodeStableContainers", "std::map;std::set;std::multimap;std::multiset;"
+                             "std::list;std::forward_list"},
     {"OwnerTypes", "std::shared_ptr=shared;std::weak_ptr=weak;"
                    "std::unique_ptr=unique;std::vector=buffer;"
                    "std::basic_string=buffer"},
@@ -274,6 +276,8 @@ CVocabulary::CVocabulary(
       ViewTypes(Resolve("ViewTypes", builtIn("ViewTypes"))),
       RemovingMethods(Resolve("RemovingMethods", builtIn("RemovingMethods"))),
       FixedArrayTypes(Resolve("FixedArrayTypes", builtIn("FixedArrayTypes"))),
+      NodeStableContainers(
+          Resolve("NodeStableContainers", builtIn("NodeStableContainers"))),
       OwnerTypes(Resolve("OwnerTypes", builtIn("OwnerTypes"))),
       SharedOwnerTypes(ownersOfKind(OwnerTypes, "shared")),
       WeakOwnerTypes(ownersOfKind(OwnerTypes, "weak")),
@@ -297,6 +301,7 @@ void CVocabulary::forEachList(
   Each("ViewTypes", ViewTypes);
   Each("RemovingMethods", RemovingMethods);
   Each("FixedArrayTypes", FixedArrayTypes);
+  Each("NodeStableContainers", NodeStableContainers);
   Each("OwnerTypes", OwnerTypes);
   Each("BuiltinTypes", BuiltinTypes);
   Each("SynchronousFunctionTypes", SynchronousFunctionTypes);

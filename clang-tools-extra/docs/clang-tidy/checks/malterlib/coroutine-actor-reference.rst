@@ -940,17 +940,27 @@ the pointer member or the parameter holds, are entries of ``Member``, kept by
 ``Member``'s rules (its phases and their guards, node-stability), but never
 by the ``Owner`` rule, whose key of ``Member`` only a lookup into ``Member``
 shows. Of a collection of pointers to entries, an entry is the pointer it
-gives by value, or loaded from the reference to its slot it gives; a
-reference or a pointer to the slot is a lookup into the collection like into
-one that isn't declared so. Of a conditional of two collections, both are of
+gives by value, or loaded from the reference to its slot it gives, also
+through a local reference to the slot, ``auto &Slot = mp_Index.f_Get(0);
+CEntry *pEntry = Slot;``; a reference or a pointer to the slot is a lookup
+into the collection like into one that isn't declared so, and of one declared
+``DMibActorEntries`` too, kept by its own phases, but an entry it gives or a
+slot loaded never is. An annotation that malterlib-actor-phase reports as a
+misuse at its declaration credits nothing. Of a conditional of two collections, both are of
 the same member, or of members that lose entries in the same phases without
 ``Owner``. Taking from
 the collection isn't removing from ``Member``, and the collection needs no
 node-stability of its own. A parameter or a pointer member declared so,
-read, is a lookup into the actor's data, also where a lambda captures it,
-``[pEntry = _pEntry]``, so a use after a suspension needs ``Member``'s
-guards; of another object of the class it isn't an entry of this one's
-``Member``. :doc:`malterlib-actor-phase <actor-phase>`
+read, is a lookup into the actor's data, also of a holder that isn't an
+actor held by value on the actor's object path, ``mp_State.m_pCurrent``, and
+where a lambda captures it, also through a local copy or a comma,
+``[pEntry = _pEntry]``, which needs a guard of ``Destroy`` too, so a use after
+a suspension needs ``Member``'s guards; of another object of the class it
+isn't an entry of this one's ``Member``, also one named like the own,
+``_pThis``, in a coroutine that has an object of its own. A copy of a value,
+also cast, stepped or the right of another assignment, ``q = p + 0``, ``p = q
+= mp_Free.f_Pop()``, ``&q->m_Value``, needs what its source needs, which an
+assignment after a use doesn't change. :doc:`malterlib-actor-phase <actor-phase>`
 verifies, function by function against declarations, that only entries of
 ``Member`` are put in it.
 

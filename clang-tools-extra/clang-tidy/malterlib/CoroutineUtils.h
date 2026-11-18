@@ -1567,14 +1567,46 @@ enum class EEntriesOfShape { Invalid, Points, Pointers, Intrusive };
 EEntriesOfShape entriesOfShape(QualType Declared, const FieldDecl *Of,
                                const ASTContext &Context);
 
+/// What makes `DMibActorEntriesOf(Member)` on \p Declared (a member, a
+/// parameter, or a member function for its result) a misuse, which
+/// malterlib-actor-phase reports at the declaration and nothing credits:
+/// `Unresolved`, no one non-static data member of the name; `NotOwner`,
+/// Member isn't declared `DMibActorEntries`; `NoImplicitObject`, a parameter
+/// or a result of what has no implicit object; `ByValue`, a parameter that
+/// takes a collection by value; `Invalid`, a type that is none of the shapes
+/// (entriesOfShape); `Owns`, a collection threaded through elements that
+/// owns them (declared `DMibActorEntries`, of OwnerTypes,
+/// NodeStableContainers or FixedArrayTypes). `None` where it is valid, also
+/// where there is no annotation.
+enum class EEntriesOfMisuse {
+  None,
+  Unresolved,
+  NotOwner,
+  NoImplicitObject,
+  ByValue,
+  Invalid,
+  Owns
+};
+EEntriesOfMisuse entriesOfMisuse(const Decl *Declared,
+                                 const ASTContext &Context);
+
+/// The member that `DMibActorEntriesOf(Member)` on \p Declared names
+/// (entriesOf), where the annotation isn't a misuse (entriesOfMisuse): what
+/// every credit of it asks. Null otherwise.
+const FieldDecl *creditedEntriesOf(const Decl *Declared);
+
 /// Whether \p Call, on \p Collection, which is \p Member or declared
 /// `DMibActorEntriesOf(Member)`, gives an entry of \p Member: of \p Member, or
 /// of a collection threaded through its entries, a pointer or a reference to
 /// one; of a collection of pointers to them, the pointer loaded from the
 /// reference to its slot it gives, never the slot; given nothing it could
 /// give back instead (canGiveBack).
+/// With \p Loaded, the slot it gives is loaded where the caller says, also
+/// through a local reference bound to it, `auto &Slot = Index.f_Get(0);
+/// CEntry *p = Slot;`.
 bool givesEntryOfMember(const CallExpr *Call, const FieldDecl *Collection,
-                        const FieldDecl *Member, const ASTContext &Context);
+                        const FieldDecl *Member, const ASTContext &Context,
+                        bool Loaded = false);
 
 /// Whether \p Type is an ownership transfer, `CCoroutineTransferOwnership`,
 /// its awaiter, `CCoroutineTransferOwnershipAwaiter`, which its `operator

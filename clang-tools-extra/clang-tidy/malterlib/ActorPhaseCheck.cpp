@@ -1942,68 +1942,53 @@ void ActorPhaseCheck::checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
   if (!Of)
     return;
   const SourceLocation Loc = Declared->getLocation();
+  // The one question every credit asks too (entriesOfMisuse): a misuse
+  // reported here credits nothing.
+  switch (entriesOfMisuse(Declared, Context)) {
+  case EEntriesOfMisuse::None:
+  case EEntriesOfMisuse::Unresolved:
+    return;
   // What credits nothing: a member that isn't declared to own its entries.
-  if (!annotatedPhases(Of, AnnotationActorEntries)) {
+  case EEntriesOfMisuse::NotOwner:
     diag(Loc, "%0 is declared to hold entries of %1 (DMibActorEntriesOf), "
               "but %1 isn't declared to own entries (DMibActorEntries), so "
               "nothing is kept by it; declare %1 so, or remove the "
               "annotation")
         << Declared << Of;
     return;
-  }
   // A parameter names a member of the object its function is called on: of
-  // one with an implicit object alone.
-  if (const auto *Parameter = dyn_cast<ParmVarDecl>(Declared)) {
-    const auto *Method =
-        dyn_cast<CXXMethodDecl>(Parameter->getDeclContext());
-    if (!Method || !Method->isImplicitObjectMemberFunction()) {
+  // one with an implicit object alone. (Of a result, reported where the
+  // function is.)
+  case EEntriesOfMisuse::NoImplicitObject:
+    if (isa<ParmVarDecl>(Declared))
       diag(Loc, "%0 is declared to hold entries of %1 (DMibActorEntriesOf), "
                 "but its function has no implicit object whose member %1 "
                 "could be; annotate only a parameter of a non-static member "
                 "function without an explicit object parameter")
           << Declared << Of;
-      return;
-    }
-  }
+    return;
   // A parameter that holds a collection by value has a copy, whose elements
   // are its own.
-  if (const auto *Parameter = dyn_cast<ParmVarDecl>(Declared);
-      Parameter && !Parameter->getType()->isReferenceType() &&
-      !Parameter->getType()->isPointerType()) {
+  case EEntriesOfMisuse::ByValue:
     diag(Loc, "%0 is declared to hold entries of %1 (DMibActorEntriesOf), "
               "but a parameter that takes a collection by value has a copy "
               "of its own; take it by reference")
         << Declared << Of;
     return;
-  }
   // A pointer or a reference to an entry, a collection of pointers to
   // entries, or one threaded through them that isn't itself declared to own
   // what it holds (S1).
-  // Of a function, its result.
-  const QualType Type = isa<FunctionDecl>(Declared)
-                            ? cast<FunctionDecl>(Declared)->getReturnType()
-                            : Declared->getType();
-  const EEntriesOfShape Shape = entriesOfShape(Type, Of, Context);
-  // A declared owner of any kind holds what it holds by value, entries of
-  // its own: one declared DMibActorEntries, of OwnerTypes, NodeStableContainers
-  // or FixedArrayTypes.
-  const bool Owns =
-      Shape == EEntriesOfShape::Intrusive &&
-      (annotatedPhases(Declared, AnnotationActorEntries) ||
-       matchesTypeName(Type, vocabulary().SharedOwnerTypes.names(), Context) ||
-       matchesTypeName(Type, vocabulary().UniqueOwnerTypes.names(), Context) ||
-       matchesTypeName(Type, vocabulary().BufferOwnerTypes.names(), Context) ||
-       matchesTypeName(Type, vocabulary().SharedBufferOwnerTypes.names(),
-                       Context) ||
-       matchesTypeName(Type, NodeStableContainerList, Context) ||
-       isFixedArrayType(Type, Context));
-  if (Shape == EEntriesOfShape::Invalid || Owns)
+  case EEntriesOfMisuse::Invalid:
+  case EEntriesOfMisuse::Owns:
     diag(Loc, "%0 is declared to hold entries of %1 (DMibActorEntriesOf), "
               "but %select{its type neither points to an element of %1 nor "
               "holds pointers to them or is threaded through them|it holds "
               "elements of %1 by value, which are its own, not entries of "
               "%1}2")
-        << Declared << Of << Owns;
+        << Declared << Of
+        << (entriesOfMisuse(Declared, Context) == EEntriesOfMisuse::Owns);
+    return;
+  }
 }
 
 void ActorPhaseCheck::checkEntriesOfValue(const Expr *Value, const Decl *Into,

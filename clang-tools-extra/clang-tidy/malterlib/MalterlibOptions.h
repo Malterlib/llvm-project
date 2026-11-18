@@ -133,6 +133,10 @@ struct CVocabulary {
   /// The classes whose elements are held in them, fixed in number, like
   /// those of a built-in array, FixedArrayTypes.
   CNameList FixedArrayTypes;
+  /// The containers whose entries stay where they are when other entries are
+  /// added or removed, NodeStableContainers, the base of the option of that
+  /// name of the checks that have one.
+  CNameList NodeStableContainers;
   /// The owners, each `Type=kind`, OwnerTypes: what keeps what it owns alive
   /// is a property of its type and the operation, never of how the type is
   /// written. Of `shared`, a copy and a move keep it, counting references;
