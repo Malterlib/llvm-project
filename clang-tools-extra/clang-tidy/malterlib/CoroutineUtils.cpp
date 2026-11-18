@@ -11181,6 +11181,19 @@ static bool accessibleWhere(const CXXMethodDecl *Twin, const Expr *Receiver,
 
 bool hasConstTwin(const CXXMethodDecl *Method, const ASTContext &Context,
                   const Expr *Receiver) {
+  return constTwinOf(Method, Context, Receiver);
+}
+
+/// The const twin of \p Method that the same call on what is const calls
+/// instead, by declarations: same name and parameter types, const, callable
+/// for this receiver, also brought in by a using-declaration; none when two
+/// would be ambiguous, or when \p Method is rvalue-qualified and called on an
+/// rvalue, which moves from the object whatever twins exist.
+const CXXMethodDecl *constTwinOf(const CXXMethodDecl *Method,
+                                 const ASTContext &Context,
+                                 const Expr *Receiver) {
+  if (Method->getRefQualifier() == RQ_RValue)
+    return nullptr;
   const FunctionTemplateDecl *Template = Method->getPrimaryTemplate();
   const FunctionDecl *Pattern =
       Template ? Template->getTemplatedDecl() : Method;
@@ -11230,14 +11243,27 @@ bool hasConstTwin(const CXXMethodDecl *Method, const ASTContext &Context,
                       ? Receiver->getType()->getPointeeType()
                       : Receiver->getType().getNonReferenceType())
                : QualType();
-  for (const NamedDecl *Found :
-       Method->getParent()->lookup(Method->getDeclName())) {
+  // Looked up in the class of the object, where a using-declaration can
+  // bring in a base's.
+  const CXXRecordDecl *Scope = Method->getParent();
+  if (!ObjectType.isNull())
+    if (const CXXRecordDecl *Object = ObjectType->getAsCXXRecordDecl();
+        Object && Object->hasDefinition() &&
+        (Object->getCanonicalDecl() == Scope->getCanonicalDecl() ||
+         Object->isDerivedFrom(Scope)))
+      Scope = Object;
+  const CXXMethodDecl *Found = nullptr;
+  // The const ones callable with the arguments given, and of them the twin.
+  unsigned nViable = 0;
+  for (const NamedDecl *Each : Scope->lookup(Method->getDeclName())) {
+    const NamedDecl *Underlying = Each->getUnderlyingDecl();
     const FunctionDecl *Candidate = nullptr;
-    if (const auto *OtherTemplate = dyn_cast<FunctionTemplateDecl>(Found)) {
+    if (const auto *OtherTemplate =
+            dyn_cast<FunctionTemplateDecl>(Underlying)) {
       if (Template)
         Candidate = OtherTemplate->getTemplatedDecl();
     } else if (!Template)
-      Candidate = dyn_cast<FunctionDecl>(Found);
+      Candidate = dyn_cast<FunctionDecl>(Underlying);
     const auto *Twin = dyn_cast_or_null<CXXMethodDecl>(Candidate);
     if (!Twin || Twin == Pattern || Twin->isStatic() || Twin->isDeleted())
       continue;
@@ -11262,6 +11288,22 @@ bool hasConstTwin(const CXXMethodDecl *Method, const ASTContext &Context,
         continue;
     } else if (!Twin->isConst())
       continue;
+    // Viable with the arguments given, its first parameters those of the
+    // function: two of them are ambiguous, `f_Get() const` beside
+    // `f_Get(int = 0) const`.
+    if (Twin->getNumParams() - TwinSkipped < nGiven)
+      continue;
+    bool Leading = true;
+    for (unsigned iParameter = 0; Leading && iParameter < nGiven &&
+                                  iParameter + PatternSkipped <
+                                      Pattern->getNumParams();
+         ++iParameter)
+      Leading = Context.hasSameType(
+          Twin->getParamDecl(iParameter + TwinSkipped)->getType(),
+          Pattern->getParamDecl(iParameter + PatternSkipped)->getType());
+    if (!Leading)
+      continue;
+    ++nViable;
     if (Twin->getNumParams() - TwinSkipped !=
         Pattern->getNumParams() - PatternSkipped)
       continue;
@@ -11272,9 +11314,9 @@ bool hasConstTwin(const CXXMethodDecl *Method, const ASTContext &Context,
           Twin->getParamDecl(iParameter + TwinSkipped)->getType(),
           Pattern->getParamDecl(iParameter + PatternSkipped)->getType());
     if (Same)
-      return true;
+      Found = Twin;
   }
-  return false;
+  return nViable == 1 ? Found : nullptr;
 }
 
 /// Whether a template parameter named \p Name is a policy of a collection,

@@ -445,14 +445,6 @@ static bool isFixedField(const FieldDecl *Field) {
          setInConstructor(Field);
 }
 
-
-
-
-
-
-
-
-
 /// Whether replacing an object of \p Type as a whole is the defaulted
 /// assignment of its members: no assignment of it is provided by the user,
 /// whose body is checked where it is.
@@ -478,8 +470,14 @@ static bool replacedByDefault(QualType Type) {
   for (const CXXMethodDecl *Method : Record->getDefinition()->methods()) {
     if (Method->isMoveAssignmentOperator() && !Method->isDeleted())
       Move = Method;
-    else if (Method->isCopyAssignmentOperator() && !Method->isDeleted())
-      Copy = Method;
+    else if (Method->isCopyAssignmentOperator() && !Method->isDeleted()) {
+      // Of several, the one an rvalue binds, by value or by reference to
+      // const, whatever the order they are declared in.
+      const QualType Parameter = Method->getParamDecl(0)->getType();
+      if (!Copy || !Parameter->isLValueReferenceType() ||
+          Parameter.getNonReferenceType().isConstQualified())
+        Copy = Method;
+    }
   }
   const CXXMethodDecl *Runs = Move ? Move : Copy;
   return !Runs || !Runs->isUserProvided();
@@ -1343,7 +1341,10 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
                    &Context.Idents.get("swap"))) {
             const auto *Function =
                 dyn_cast<FunctionDecl>(Found->getUnderlyingDecl());
-            if (Function && Function->getNumParams() == 2 &&
+            // One that is deleted isn't chosen: `std::ranges::swap` then
+            // moves and assigns.
+            if (Function && !Function->isDeleted() &&
+                Function->getNumParams() == 2 &&
                 llvm::all_of(Function->parameters(),
                              [&](const ParmVarDecl *Parameter) {
                                const QualType Type = Parameter->getType();

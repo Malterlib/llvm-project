@@ -215,11 +215,17 @@ static bool afterFirstSuspension(const LambdaExpr *Lambda, const Stmt *S,
     return false;
   // Whether a statement holds a suspension that can run, which a loop or a
   // jump can bring back to anything in or after it.
+  // A lambda's capture initializers run where it is made, its body not.
   auto Suspends = [&](const Stmt *Statement) {
     bool Found = false;
     TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *Each) {
-      if (!Each || Found || isa<LambdaExpr>(Each))
+      if (!Each || Found)
         return;
+      if (const auto *Inner = dyn_cast<LambdaExpr>(Each)) {
+        for (const Expr *Init : Inner->capture_inits())
+          Visit(Init);
+        return;
+      }
       if (isa<CoawaitExpr, CoyieldExpr, DependentCoawaitExpr>(Each) &&
           runsWhereItIs(Each, Context))
         Found = true;
@@ -232,8 +238,13 @@ static bool afterFirstSuspension(const LambdaExpr *Lambda, const Stmt *S,
   // A jump can bring anything back after a suspension.
   bool Jumps = false;
   TCRecursive<void(const Stmt *)> FindJump = [&](const Stmt *Each) {
-    if (!Each || Jumps || isa<LambdaExpr>(Each))
+    if (!Each || Jumps)
       return;
+    if (const auto *Inner = dyn_cast<LambdaExpr>(Each)) {
+      for (const Expr *Init : Inner->capture_inits())
+        FindJump(Init);
+      return;
+    }
     if (isa<GotoStmt, IndirectGotoStmt>(Each))
       Jumps = true;
     for (const Stmt *Child : Each->children())
@@ -320,10 +331,15 @@ CChangeContext changeContextOf(const Stmt *S, ASTContext &Context) {
                        Lambda->getLambdaClass()->getCanonicalDecl()) ||
           Node.get<Stmt>() == Lambda->getBody();
       // Called where it is made, a coroutine lambda runs there only until it
-      // first suspends.
+      // first suspends. One that captures `*this` changes its own copy, not
+      // the object around it.
       if (FromBody && !Result.Owner &&
           (!calledInPlace(Lambda, Context) ||
-           afterFirstSuspension(Lambda, S, Context)))
+           afterFirstSuspension(Lambda, S, Context) ||
+           llvm::any_of(Lambda->captures(), [](const LambdaCapture &Capture) {
+             return Capture.capturesThis() &&
+                    Capture.getCaptureKind() == LCK_StarThis;
+           })))
         Result.Owner = Lambda->getCallOperator();
       Body = nullptr;
     } else if (const auto *Field = Parent.get<FieldDecl>()) {
@@ -645,7 +661,7 @@ bool isEntryOf(const Expr *Value, const FieldDecl *Of,
 static bool hasConstParameterTwin(const FunctionDecl *Function,
                                   unsigned iParameter,
                                   const ASTContext &Context,
-                                  const Stmt *Call = nullptr) {
+                                  const CallExpr *Call = nullptr) {
   const FunctionTemplateDecl *Template = Function->getPrimaryTemplate();
   const FunctionDecl *Pattern =
       Template ? Template->getTemplatedDecl() : Function;
@@ -677,16 +693,38 @@ static bool hasConstParameterTwin(const FunctionDecl *Function,
         (Call && !Context.getSourceManager().isBeforeInTranslationUnit(
                      Candidate->getLocation(), Call->getBeginLoc())))
       continue;
+    // The other parameters the same, except where the call gives another
+    // member declared `DMibSetInConstructor`, which is const there too: one
+    // overload must take all of them by reference to const.
+    auto ConstToo = [&](unsigned iOther) {
+      if (!Call || iOther >= Call->getNumArgs())
+        return false;
+      const Expr *Argument = Call->getArg(iOther)->IgnoreParenImpCasts();
+      while (const auto *Member = dyn_cast<MemberExpr>(Argument)) {
+        if (const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
+            Field && setInConstructor(Field))
+          return true;
+        Argument = Member->getBase()->IgnoreParenImpCasts();
+      }
+      return false;
+    };
     bool Same = true;
     for (unsigned iOther = 0; Same && iOther < Candidate->getNumParams();
          ++iOther) {
       const QualType Type = Candidate->getParamDecl(iOther)->getType();
-      if (iOther != iParameter)
-        Same = Context.hasSameType(Type,
-                                   Pattern->getParamDecl(iOther)->getType());
-      else
+      const QualType Theirs = Pattern->getParamDecl(iOther)->getType();
+      if (iOther == iParameter ||
+          (ConstToo(iOther) && Theirs->isLValueReferenceType() &&
+           !Theirs.getNonReferenceType().isConstQualified()))
         Same = Type->isLValueReferenceType() &&
-               Context.hasSameType(Type.getNonReferenceType(), Wanted);
+               Context.hasSameType(
+                   Type.getNonReferenceType(),
+                   (iOther == iParameter
+                        ? Wanted
+                        : Theirs.getNonReferenceType().withConst())
+                       .getCanonicalType());
+      else
+        Same = Context.hasSameType(Type, Theirs);
     }
     if (Same)
       return true;
@@ -1173,8 +1211,10 @@ const Stmt *CUseClassifier::fixedCall(const CallExpr *Call, const Expr *E,
   // by reference to const, as long as what it gives is used only so.
   // Not of whether a variable can hold something else (Slot), which the
   // overload chosen, not its twin, tells.
+  // Nor of what may flow into a declaration (StaticDecl): a twin taking the
+  // pointer by reference to const can still give it what it points to.
   if (!Through && Callee && Bound && !MemberOperator && !Use.EntriesOf &&
-      !Use.Slot &&
+      !Use.Slot && !Use.StaticDecl &&
       Parameter->isLValueReferenceType() &&
       !isConstData(Parameter, Use.Context) &&
       hasConstParameterTwin(Callee, Bound->getFunctionScopeIndex(),
@@ -1264,8 +1304,62 @@ const Stmt *CUseClassifier::fixedMethod(const CallExpr *Call,
   else if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call);
            Operator && Operator->getNumArgs() >= 1)
     Receiver = Operator->getArg(0);
-  if (hasConstTwin(Method, Use.Context, Receiver))
+  if (const CXXMethodDecl *Twin = constTwinOf(Method, Use.Context, Receiver)) {
+    // What the twin gives tells what the call gives what is const: a value,
+    // or the same view as the function, `int *f_Data() const`, leaves the
+    // member nothing to change through it.
+    const QualType TwinGives = Twin->getReturnType();
+    if (!Use.Proxy && !Use.StaticDecl && !TwinGives->isReferenceType() &&
+        !TwinGives->getAsCXXRecordDecl()) {
+      // The same pointer, which const doesn't reach through.
+      if (Use.Context.hasSameType(TwinGives, Gives))
+        return nullptr;
+      // A proxy where the twin gives a value, `std::bitset`'s `operator[]`:
+      // what is valid on the value, a const operator of the proxy that gives
+      // no view, `~mp_Bits[0]`, or a conversion of it, reads; a named member
+      // function isn't valid on it.
+      if (!TwinGives->isPointerType() && Gives->getAsCXXRecordDecl() &&
+          !Gives->isReferenceType()) {
+        const Stmt *Above = Call;
+        for (int Steps = 0; Steps < 8; ++Steps) {
+          const auto Parents = instantiatedParents(*Above, Use.Context);
+          if (Parents.empty() ||
+              !(Parents[0].get<MaterializeTemporaryExpr>() ||
+                Parents[0].get<CXXBindTemporaryExpr>() ||
+                Parents[0].get<ImplicitCastExpr>() ||
+                Parents[0].get<ParenExpr>()))
+            break;
+          Above = Parents[0].get<Stmt>();
+        }
+        const CXXMethodDecl *Applied = nullptr;
+        if (const auto Parents = instantiatedParents(*Above, Use.Context);
+            !Parents.empty()) {
+          if (const auto *Member = Parents[0].get<MemberExpr>()) {
+            if (const auto Calls = instantiatedParents(*Member, Use.Context);
+                !Calls.empty())
+              if (const auto *Applying = Calls[0].get<CXXMemberCallExpr>();
+                  Applying && Applying->getCallee()->IgnoreParens() == Member)
+                Applied = Applying->getMethodDecl();
+          } else if (const auto *Operator =
+                         Parents[0].get<CXXOperatorCallExpr>();
+                     Operator && Operator->getNumArgs() >= 1 &&
+                     Operator->getArg(0) == Above)
+            Applied = dyn_cast_or_null<CXXMethodDecl>(
+                Operator->getDirectCallee());
+        }
+        const QualType AppliedGives =
+            Applied ? Applied->getReturnType() : QualType();
+        if (Applied && Applied->isConst() &&
+            (Applied->isOverloadedOperator() ||
+             isa<CXXConversionDecl>(Applied)) &&
+            !AppliedGives->isReferenceType() &&
+            !AppliedGives->isPointerType() &&
+            !AppliedGives->getAsCXXRecordDecl())
+          return nullptr;
+      }
+    }
     return resultChange(Call, Use, Depth);
+  }
   return countedChange(Call, Use, /*Escape=*/false);
 }
 
@@ -1884,6 +1978,14 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
     if (Init && Init->getNumInits() == 1 && !Type->isRecordType() &&
         !Type->isArrayType())
       return Next(List, Through);
+    // A reference bound by braces, `auto &rBox{mp_Box}`, binds the value.
+    if (Init && Init->getNumInits() == 1)
+      if (const auto Parents = instantiatedParents(*List, Context);
+          !Parents.empty())
+        if (const auto *Bound = Parents[0].get<VarDecl>();
+            Bound && Bound->getType()->isReferenceType() &&
+            Bound->getInit() && Bound->getInit()->IgnoreImplicit() == List)
+          return Next(List, Through);
     return E->isGLValue() || Through ? Escape(P) : nullptr;
   }
   // Kept where it isn't followed.
@@ -1894,7 +1996,8 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
   case Stmt::ReturnStmtClass:
   case Stmt::CXXThrowExprClass:
   case Stmt::CoreturnStmtClass: {
-    if (Through)
+    // So is a copy of a proxy that writes into it (Proxy).
+    if (Through || Use.Proxy)
       return Escape(P);
     if (!E->isGLValue())
       return nullptr;
@@ -1943,16 +2046,34 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
   }
   // A label on the last statement of a statement expression, which is its
   // value.
+  // So is an attribute on it, `[[likely]]`, also several, `One: Two:`.
   case Stmt::LabelStmtClass:
-    if (const auto Parents = instantiatedParents(*P, Context);
-        !Parents.empty())
-      if (const auto *Compound = Parents[0].get<CompoundStmt>();
-          Compound && !Compound->body_empty() && Compound->body_back() == P)
-        if (const auto Above = instantiatedParents(*Compound, Context);
-            !Above.empty())
-          if (const auto *Statement = Above[0].get<StmtExpr>())
-            return Next(Statement, Through);
-    return nullptr;
+  case Stmt::AttributedStmtClass: {
+    const Stmt *Last = P;
+    for (int Steps = 0; Steps < 16; ++Steps) {
+      const auto Parents = instantiatedParents(*Last, Context);
+      if (Parents.empty())
+        return nullptr;
+      if (const auto *Label = Parents[0].get<LabelStmt>()) {
+        Last = Label;
+        continue;
+      }
+      if (const auto *Attributed = Parents[0].get<AttributedStmt>()) {
+        Last = Attributed;
+        continue;
+      }
+      const auto *Compound = Parents[0].get<CompoundStmt>();
+      if (!Compound || Compound->body_empty() || Compound->body_back() != Last)
+        return nullptr;
+      if (const auto Above = instantiatedParents(*Compound, Context);
+          !Above.empty())
+        if (const auto *Statement = Above[0].get<StmtExpr>())
+          return Next(Statement, Through);
+      return nullptr;
+    }
+    // Too deep to tell: fail closed.
+    return Change(P);
+  }
   // The value of a statement expression, `({ ...; &m_Value; })`, is its
   // last statement.
   case Stmt::CompoundStmtClass: {
@@ -1976,7 +2097,6 @@ const Stmt *CUseClassifier::fixedChange(const Expr *E, bool Through,
   case Stmt::SwitchStmtClass:
   case Stmt::CaseStmtClass:
   case Stmt::DefaultStmtClass:
-  case Stmt::AttributedStmtClass:
   case Stmt::CXXForRangeStmtClass:
   case Stmt::UnaryExprOrTypeTraitExprClass:
   case Stmt::CXXTypeidExprClass:

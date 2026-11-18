@@ -1461,6 +1461,9 @@ const FunctionDecl *actorCallTarget(const CallExpr *Call, unsigned &iFirst);
 /// not deleted, not less accessible, not constrained where \p Method isn't,
 /// and rvalue-qualified only when \p Receiver, the object it is called on, is
 /// an rvalue.
+const CXXMethodDecl *constTwinOf(const CXXMethodDecl *Method,
+                                 const ASTContext &Context,
+                                 const Expr *Receiver = nullptr);
 bool hasConstTwin(const CXXMethodDecl *Method, const ASTContext &Context,
                   const Expr *Receiver = nullptr);
 
