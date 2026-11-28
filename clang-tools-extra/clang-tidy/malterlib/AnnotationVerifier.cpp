@@ -2157,12 +2157,43 @@ static bool staticAnnotated(const Decl *Declared) {
   return staticStorage(Declared) && !staticStorageMisuse(Declared);
 }
 
+/// Whether \p Use, of \p Declared, comes before \p Declared has its value
+/// (round 333): a local read in its own initializer; in a member initializer
+/// or a default member initializer, a member of the same object declared at
+/// or after the member being initialized.
+static bool beforeItsValue(const CBody &Body, const Expr *Use,
+                           const ValueDecl *Declared) {
+  const FieldDecl *Initialized = nullptr;
+  const Stmt *At = Use;
+  for (int Depth = 0; At && Depth < 256 && !Initialized; ++Depth) {
+    const CNode Parent = Body.parentOf(At);
+    if (const auto *Variable = Parent.get<VarDecl>())
+      return Variable == Declared;
+    if (const auto *Initializer = Parent.get<CXXCtorInitializer>())
+      Initialized = Initializer->getMember();
+    else if (const auto *Field = Parent.get<FieldDecl>())
+      Initialized = Field;
+    else
+      At = Parent.get<Stmt>();
+  }
+  const auto *Field = dyn_cast<FieldDecl>(Declared);
+  const auto *Member =
+      dyn_cast_or_null<MemberExpr>(Use ? Use->IgnoreParenImpCasts() : nullptr);
+  return Initialized && Field && Member &&
+         isa<CXXThisExpr>(Member->getBase()->IgnoreParenImpCasts()) &&
+         Field->getParent() == Initialized->getParent() &&
+         Field->getFieldIndex() >= Initialized->getFieldIndex();
+}
+
 bool CProof::annotatedAlike(const ValueDecl *Declared, const Expr *Use) {
   // Only where its name stands for it: not a copy a lambda holds of it as an
   // ordinary local of its own (standsFor, round 329).
   if (const auto *Ref = dyn_cast_or_null<DeclRefExpr>(
           Use ? Use->IgnoreParenImpCasts() : nullptr);
       Ref && Ref->getDecl() == Declared && standsFor(Ref, Context) != Declared)
+    return false;
+  // Not before it has its value (round 333).
+  if (Use && beforeItsValue(Body, Use, Declared))
     return false;
   if (Static)
     return staticAnnotated(Declared);
@@ -2492,6 +2523,9 @@ bool CProof::value(const Expr *E, int Depth) {
   return false;
 }
 
+static bool beforeItsValue(const CBody &Body, const Expr *Use,
+                           const ValueDecl *Declared);
+
 bool CProof::load(const Expr *G, int Depth) {
   if (!G || (Depth > 32 && depthCutOff()) || G->isInstantiationDependent())
     return false;
@@ -2533,6 +2567,13 @@ bool CProof::load(const Expr *G, int Depth) {
     // What the name stands for first (standsFor, round 330).
     if (!Variable || standsFor(Ref, Context) != Declared)
       return false;
+    // Read in its own initializer, before it has its value (round 333).
+    if (beforeItsValue(Body, Ref, Variable))
+      return false;
+    // A by-reference init capture is a local reference made where the
+    // lambda is made, judged by its initializer there (round 333).
+    if (Variable->isInitCapture() && Variable->getType()->isReferenceType())
+      return Variable->getInit() && load(Variable->getInit(), Depth + 1);
     if (Variable->isInitCapture()) {
       const auto *Lambda =
           dyn_cast_or_null<LambdaExpr>(Body.declaredIn(Variable));
@@ -2720,8 +2761,10 @@ bool CProof::designates(const Expr *E, int Depth) {
         Variable->hasGlobalStorage() &&
         Variable->getTLSKind() == VarDecl::TLS_None)
       return true;
-    if (Variable->hasLocalStorage() && !isa<ParmVarDecl>(Variable) &&
-        !Variable->isInitCapture() && Variable->getType()->isReferenceType() &&
+    // A local reference, also a by-reference init capture, made where the
+    // lambda is made (round 333): what it is bound to there.
+    if ((Variable->hasLocalStorage() || Variable->isInitCapture()) &&
+        !isa<ParmVarDecl>(Variable) && Variable->getType()->isReferenceType() &&
         Variable->getInit()) {
       if (const CXXForRangeStmt *Range = Body.rangeForOf(Variable);
           Range && Range->getLoopVariable() == Variable)
@@ -3350,6 +3393,17 @@ bool CPartProof::handle(const Expr *E, int Depth) {
     return false;
   if (const auto *Call = dyn_cast<CallExpr>(E))
     return call(Call, Depth);
+  // The root parameter itself, an iterator or a handle by value or by
+  // reference to const, returned as it is or copied (round 333), that the
+  // body neither changes nor gives where it can be.
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(E))
+    if (const auto *Parameter = dyn_cast<ParmVarDecl>(Ref->getDecl());
+        Parameter && standsFor(Ref, Context) == Parameter &&
+        rootParameter(Parameter) &&
+        (!Parameter->getType()->isReferenceType() ||
+         Parameter->getType().getNonReferenceType().isConstQualified()) &&
+        !Body.untracking(Parameter) && !Body.assigned(Parameter))
+      return true;
   // A local iterator each of whose reaching values is one.
   if (const auto *Ref = dyn_cast<DeclRefExpr>(E))
     if (const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
@@ -4234,6 +4288,17 @@ static bool callableTold(const ParmVarDecl *Parameter) {
          isa<TemplateTypeParmType>(Type.getCanonicalType());
 }
 
+/// Whether \p Parameter of \p Function is its object operand, never a kept
+/// parameter however declared (round 333): the first parameter of a
+/// non-member operator, an explicit object parameter.
+static bool objectOperand(const FunctionDecl *Function,
+                          const ParmVarDecl *Parameter) {
+  const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+  return Parameter->getFunctionScopeIndex() == 0 &&
+         (nonMemberOperatorClass(Function) ||
+          (Method && Method->isExplicitObjectMemberFunction()));
+}
+
 /// The parameters of \p Function that can hold a callable (holdsCallable),
 /// decided where their types are told: of an instantiation on its own types
 /// (round 324), one written of a template parameter type always; one made
@@ -4242,6 +4307,8 @@ static llvm::SmallVector<unsigned, 2>
 callableParameters(const FunctionDecl *Function) {
   llvm::SmallVector<unsigned, 2> Found;
   for (const ParmVarDecl *Parameter : Function->parameters()) {
+    if (objectOperand(Function, Parameter))
+      continue;
     const ParmVarDecl *Written = writtenParameter(Function, Parameter);
     if (!Written || Written->isParameterPack() || !callableTold(Parameter))
       continue;
@@ -4269,9 +4336,11 @@ keptFunctionParameters(const FunctionDecl *Function) {
   llvm::SmallVector<const ParmVarDecl *, 1> Kept;
   if (!Function)
     return Kept;
-  // On a parameter: that one.
+  // On a parameter: that one, never the object operand (objectOperand).
   for (const ParmVarDecl *Parameter : Function->parameters())
-    if (keepsGivenFunctionParameter(Function, Parameter->getFunctionScopeIndex()))
+    if (!objectOperand(Function, Parameter) &&
+        keepsGivenFunctionParameter(Function,
+                                    Parameter->getFunctionScopeIndex()))
       Kept.push_back(Parameter);
   if (!Kept.empty())
     return Kept;
@@ -4288,11 +4357,10 @@ keptFunctionParameters(const FunctionDecl *Function) {
   // A constructor or an operator of a class declared so: each parameter that
   // can hold a callable, by the one routine of the function form
   // (callableParameters, round 331): one made of a parameter pack never.
-  // Of a non-member operator, not its object operand (round 332).
+  // Never the object operand (callableParameters, rounds 332, 333).
   if (keepsGivenFunction(Function))
     for (const unsigned Index : callableParameters(Function))
-      if (!(Index == 0 && nonMemberOperatorClass(Function)))
-        Kept.push_back(Function->getParamDecl(Index));
+      Kept.push_back(Function->getParamDecl(Index));
   return Kept;
 }
 

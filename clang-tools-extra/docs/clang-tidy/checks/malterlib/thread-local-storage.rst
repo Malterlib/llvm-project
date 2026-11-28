@@ -326,7 +326,8 @@ Options
    the type rule is decided from what is found without the parts, also
    through a reference member); a function still on ThreadLocalFunctions has
    no thread annotations, at the one place they are looked up, in the credit
-   and the verification alike, and the listed rule applies to it; a
+   and the verification alike, and the listed rule applies to it (what the
+   checks share of the walks it changes is kept per list); a
    materialized temporary is never thread-local data as a place, a
    reference to a temporary pointer slot, only the value loaded from it is
    judged;

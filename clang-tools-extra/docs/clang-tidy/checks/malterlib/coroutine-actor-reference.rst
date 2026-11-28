@@ -847,7 +847,15 @@ pointer subscripted is the pointer stepped):
   ``DMibReturnsPart(Member)`` on it gives, and the fixed path is judged from
   the coroutine's class down to the member, whatever it is declared as; what
   a local holds at a use is decided once per (local, use), so a loop stepping
-  a pointer costs as many steps as pairs;
+  a pointer costs as many steps as pairs; every name is resolved by the one
+  name-resolution function and no callee body is read: a reference or an init
+  capture bound to a call is judged by the call's declaration; a
+  materialized temporary is never a stable place, of any type, unless the
+  reference it initializes extends it (also moved, or bound to a
+  ``DMibReturnsPart`` parameter); a parameter declared ``DMibActorEntriesOf``
+  captured as it is by a coroutine lambda is a lookup in it as by an init
+  capture, and the credit through a local pointer to a collection of entries
+  of another member takes the local's value from the lists' routine;
   a holder that is neither can be replaced as a whole), nor
   does a member held by value of
   what never changes that isn't ``mutable``, a reference or of a union, nor an

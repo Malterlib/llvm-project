@@ -404,15 +404,31 @@ bool statedThreadLocalBoth(const FunctionDecl *Function) {
 static thread_local llvm::function_ref<bool(const FunctionDecl *)>
     s_ListedThreadLocal;
 
+/// The key of the list of the check that runs (listedThreadLocalKey).
+static thread_local unsigned s_ListedThreadLocalKey = 0;
+
 CListedThreadLocalScope::CListedThreadLocalScope(
-    llvm::function_ref<bool(const FunctionDecl *)> Listed)
-    : Outer(s_ListedThreadLocal) {
+    llvm::function_ref<bool(const FunctionDecl *)> Listed,
+    llvm::ArrayRef<llvm::StringRef> Names)
+    : Outer(s_ListedThreadLocal), OuterKey(s_ListedThreadLocalKey) {
+  // One key per list content, interned.
+  static thread_local std::map<std::string, unsigned> s_Keys;
+  std::string Content;
+  for (const llvm::StringRef Name : Names) {
+    Content += Name.str();
+    Content += '\n';
+  }
+  s_ListedThreadLocalKey =
+      s_Keys.try_emplace(Content, s_Keys.size() + 1).first->second;
   s_ListedThreadLocal = Listed;
 }
 
 CListedThreadLocalScope::~CListedThreadLocalScope() {
   s_ListedThreadLocal = Outer;
+  s_ListedThreadLocalKey = OuterKey;
 }
+
+unsigned listedThreadLocalKey() { return s_ListedThreadLocalKey; }
 
 /// Whether \p Function is still on ThreadLocalFunctions: it has no thread
 /// annotations then (round 332).

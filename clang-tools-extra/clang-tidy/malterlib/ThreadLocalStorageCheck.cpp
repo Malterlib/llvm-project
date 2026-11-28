@@ -2790,7 +2790,7 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
   const auto IsListed = [&](const FunctionDecl *Function) {
     return namedFunction(Function, Lists.Functions);
   };
-  const CListedThreadLocalScope Listed(IsListed);
+  const CListedThreadLocalScope Listed(IsListed, Lists.Functions);
   Classifier = &Data;
   const SourceManager &SM = Context.getSourceManager();
   // What is held for each thread, a class that isn't one of ThreadLocalTypes,

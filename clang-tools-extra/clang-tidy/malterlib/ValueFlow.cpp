@@ -3374,8 +3374,12 @@ struct CFlowSummaries {
   llvm::DenseMap<const FunctionDecl *, unsigned> Primed;
   TCSummaries<const FunctionDecl *, std::optional<CReturnedRoots>>
       ReturnedRoots;
-  // The same of the walks with the parts on top (CProvenance::setPartsOnTop).
-  TCSummaries<const FunctionDecl *, std::optional<CReturnedRoots>>
+  // The same of the walks with the parts on top (CProvenance::setPartsOnTop),
+  // keyed also by the ThreadLocalFunctions of the check that runs
+  // (listedThreadLocalKey), which tells whether a callee is declared
+  // DMibReturnsGivenThreadLocal (round 333).
+  TCSummaries<std::pair<const FunctionDecl *, unsigned>,
+              std::optional<CReturnedRoots>>
       ReturnedRootsOnTop;
   // Of the walks that ignore DMibReturnsPart (CProvenance::EParts::Ignored).
   TCSummaries<const FunctionDecl *, std::optional<CReturnedRoots>>
@@ -9342,7 +9346,8 @@ const CReturnedRoots *CProvenance::returnedRoots(const FunctionDecl *Function,
     return nullptr;
   CFlowSummaries &Summaries = sharedFlowCache().summaries(Context);
   const std::optional<CReturnedRoots> &Roots =
-      Mode == EParts::OnTop     ? Summaries.ReturnedRootsOnTop.get(Definition)
+      Mode == EParts::OnTop ? Summaries.ReturnedRootsOnTop.get(std::make_pair(
+                                  Definition, listedThreadLocalKey()))
       : Mode == EParts::Ignored ? Summaries.ReturnedRootsIgnored.get(Definition)
                                 : Summaries.ReturnedRoots.get(Definition);
   return Roots ? &*Roots : nullptr;
@@ -10803,8 +10808,8 @@ CFlowSummaries::CFlowSummaries(ASTContext &Context)
           },
           std::optional<CReturnedRoots>(), std::optional<CReturnedRoots>()),
       ReturnedRootsOnTop(
-          [&Context](const FunctionDecl *const &Definition) {
-            return returnedRootsUncached(Definition, Context,
+          [&Context](const std::pair<const FunctionDecl *, unsigned> &Key) {
+            return returnedRootsUncached(Key.first, Context,
                                          CProvenance::EParts::OnTop);
           },
           std::optional<CReturnedRoots>(), std::optional<CReturnedRoots>()),

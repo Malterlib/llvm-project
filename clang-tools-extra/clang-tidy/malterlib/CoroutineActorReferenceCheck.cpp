@@ -619,11 +619,12 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
                                             const Expr *&Owner,
                                             const CallExpr *Lookup = nullptr,
                                             int Depth = 0, int Branches = 0,
-                                            bool Loaded = false) {
+                                            bool Loaded = false,
+                                            bool OldLocal = false) {
   if (stackNearlyExhausted())
     return withStack([&] {
-      return annotatedCollection(Object, Owner, Lookup, Depth, Branches,
-                                 Loaded);
+      return annotatedCollection(Object, Owner, Lookup, Depth, Branches, Loaded,
+                                 OldLocal);
     });
   if (!Object || Depth > 64 || Branches > 4)
     return nullptr;
@@ -639,7 +640,8 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
     if (const FieldDecl *Of = Field ? entriesOf(Field) : nullptr;
         Of && Field && annotatedPhases(Field, AnnotationActorEntries) &&
         Lookup) {
-      if (creditedEntriesOf(Field) == Of && keptThroughEntriesOf(Of) &&
+      if (!OldLocal && creditedEntriesOf(Field) == Of &&
+          keptThroughEntriesOf(Of) &&
           givesEntryOfMember(Lookup, Field, Of, Field->getASTContext(),
                              Loaded)) {
         ++EntriesOfCredits;
@@ -665,7 +667,7 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
     // Never by the Owner rule, whose key of the member a lookup through
     // another collection can't show (S6).
     if (const FieldDecl *Of = Field ? creditedEntriesOf(Field) : nullptr;
-        Of && keptThroughEntriesOf(Of) && Lookup &&
+        Of && !OldLocal && keptThroughEntriesOf(Of) && Lookup &&
         givesEntryOfMember(Lookup, Field, Of, Field->getASTContext(), Loaded)) {
       ++EntriesOfCredits;
       return Of;
@@ -675,8 +677,8 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
   if (const auto *Unary = dyn_cast<UnaryOperator>(E);
       Unary && (Unary->getOpcode() == UO_Deref ||
                 Unary->getOpcode() == UO_AddrOf))
-    return annotatedCollection(Unary->getSubExpr(), Owner, Lookup,
-                               Depth + 1, Branches);
+    return annotatedCollection(Unary->getSubExpr(), Owner, Lookup, Depth + 1,
+                               Branches, false, OldLocal);
   // A conditional, `(bChoose ? mp_Items : mp_Other)`, when both values are
   // collections that lose entries in the same phases of the same object, what
   // a comma gives, `(void(0), mp_Items)`, and a cast to a reference to it.
@@ -684,15 +686,16 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
     // Of one whose condition is constant, the one it chooses (keptArms).
     if (const llvm::SmallVector<const Expr *, 2> Arms = keptArms(Conditional);
         Arms.size() == 1)
-      return annotatedCollection(Arms.front(), Owner, Lookup,
-                                 Depth + 1, Branches);
+      return annotatedCollection(Arms.front(), Owner, Lookup, Depth + 1,
+                                 Branches, false, OldLocal);
     const Expr *TrueOwner = nullptr;
     const Expr *FalseOwner = nullptr;
-    const FieldDecl *TrueField = annotatedCollection(
-        Conditional->getTrueExpr(), TrueOwner, Lookup, Depth + 1, Branches + 1);
-    const FieldDecl *FalseField = annotatedCollection(
-        Conditional->getFalseExpr(), FalseOwner, Lookup, Depth + 1,
-        Branches + 1);
+    const FieldDecl *TrueField =
+        annotatedCollection(Conditional->getTrueExpr(), TrueOwner, Lookup,
+                            Depth + 1, Branches + 1, false, OldLocal);
+    const FieldDecl *FalseField =
+        annotatedCollection(Conditional->getFalseExpr(), FalseOwner, Lookup,
+                            Depth + 1, Branches + 1, false, OldLocal);
     // The same member of both (also through a collection of its entries,
     // DMibActorEntriesOf), whose rules, also the Owner rule's key, are one;
     // of two, ones that lose entries in the same phases, which keep both the
@@ -727,27 +730,50 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
   }
   if (const auto *Comma = dyn_cast<BinaryOperator>(E);
       Comma && Comma->getOpcode() == BO_Comma)
-    return annotatedCollection(Comma->getRHS(), Owner, Lookup,
-                               Depth + 1, Branches);
+    return annotatedCollection(Comma->getRHS(), Owner, Lookup, Depth + 1,
+                               Branches, false, OldLocal);
   if (const auto *Cast = dyn_cast<ExplicitCastExpr>(E);
       Cast && Cast->isGLValue())
-    return annotatedCollection(Cast->getSubExpr(), Owner, Lookup,
-                               Depth + 1, Branches);
+    return annotatedCollection(Cast->getSubExpr(), Owner, Lookup, Depth + 1,
+                               Branches, false, OldLocal);
   if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
     const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
     if (!Variable || !Variable->hasLocalStorage() || isa<ParmVarDecl>(Variable))
       return nullptr;
-    if (Variable->getInit() &&
-        (Variable->getType()->isReferenceType() ||
-         (Variable->getType()->isPointerType() &&
-          !isChangedVariable(Variable))))
+    // A reference is what it is bound to.
+    if (Variable->getInit() && Variable->getType()->isReferenceType())
       return annotatedCollection(Variable->getInit(), Owner, Lookup, Depth + 1,
-                                 Branches);
-    // A pointer changed, what it was last assigned on every path, like
-    // `pItems = pSaved`.
-    if (Variable->getType()->isPointerType())
-      if (const Expr *Value = assignedValueAt(Variable, Ref))
-        return annotatedCollection(Value, Owner, Lookup, Depth + 1, Branches);
+                                 Branches, false, OldLocal);
+    if (!Variable->getType()->isPointerType())
+      return nullptr;
+    // Of a pointer, for the credit of a collection of entries of another
+    // member (DMibActorEntriesOf), its value at the use by the one routine
+    // of the lists (trackedValuesAt, round 333).
+    const FieldDecl *Shared = nullptr;
+    const Expr *SharedOwner = nullptr;
+    if (const CTrackedValues Values = trackedValuesAt(Variable, Ref);
+        Values.Kind == CTrackedValues::EKind::Values && !Values.Given &&
+        Values.Values.size() == 1 && !Values.Values.front().second)
+      Shared =
+          annotatedCollection(Values.Values.front().first, SharedOwner, Lookup,
+                              Depth + 1, Branches, false, OldLocal);
+    // Of a DMibActorEntries collection as before this work: unchanged, what
+    // it is made with; changed, what it was last assigned on every path,
+    // like `pItems = pSaved` (recorded for MAL-244); never the credit of
+    // DMibActorEntriesOf (OldLocal).
+    const Expr *Value = Variable->getInit() && !isChangedVariable(Variable)
+                            ? Variable->getInit()
+                            : assignedValueAt(Variable, Ref);
+    const Expr *OldOwner = nullptr;
+    if (const FieldDecl *Old =
+            Value ? annotatedCollection(Value, OldOwner, Lookup, Depth + 1,
+                                        Branches, false, /*OldLocal=*/true)
+                  : nullptr) {
+      Owner = OldOwner;
+      return Old;
+    }
+    Owner = SharedOwner;
+    return Shared;
   }
   return nullptr;
 }
@@ -8661,7 +8687,10 @@ public:
       Loaded;
 
   EStable loadedValueUncached(const DeclRefExpr *Ref, int Depth) const {
-    const ValueDecl *Named = resolveReferenceCapture(Ref->getDecl());
+    // What the name stands for, by the one function (round 333).
+    const ValueDecl *Named = Ref->getDecl();
+    if (!Context || standsFor(Ref, const_cast<ASTContext &>(*Context)) != Named)
+      return EStable::None;
     if (isa<ParmVarDecl>(Named))
       return EStable::None;
     const auto *Local = dyn_cast<VarDecl>(Named);
@@ -8939,11 +8968,13 @@ public:
       return stabilityIn(Paren->getSubExpr(), Depth + 1);
     if (const auto *Full = dyn_cast<FullExpr>(E))
       return stabilityIn(Full->getSubExpr(), Depth + 1);
-    // A temporary that holds a pointer or another value is its own storage,
-    // which ends with its full expression unless a declaration extends it:
-    // not what the pointer it holds points to.
+    // A temporary is its own storage, which ends with its full expression
+    // unless a declaration extends it: never a stable place, of any type, an
+    // iterator, a view or a handle too (round 333), whatever it points to;
+    // also as a moved one (givesFirstArgument) or a part a DMibReturnsPart
+    // parameter is bound to (declaredGiven).
     if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E)) {
-      if (!Temporary->getExtendingDecl() && !Temporary->getType()->isRecordType())
+      if (!Temporary->getExtendingDecl())
         return EStable::None;
       return stabilityIn(Temporary->getSubExpr(), Depth + 1);
     }
@@ -9098,7 +9129,12 @@ public:
       return stabilityIn(Array, Depth + 1);
     }
     if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
-      const ValueDecl *Named = resolveReferenceCapture(Ref->getDecl());
+      // What the name stands for, by the one function, and no callee body
+      // read (round 333): a reference or an init capture bound to a call is
+      // judged by the call's declaration (declaredGiven) below.
+      const ValueDecl *Named = Ref->getDecl();
+      if (standsFor(Ref, Ast) != Named)
+        return EStable::None;
       if (const auto *Binding = dyn_cast<BindingDecl>(Named))
         return Binding->getBinding()
                    ? stabilityIn(Binding->getBinding(), Depth + 1)
@@ -10965,6 +11001,16 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
         Variable = dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
       if (!Variable)
         continue;
+      // A parameter of the enclosing member function of the actor declared
+      // to point to an entry (DMibActorEntriesOf), captured as it is, a
+      // tracked lookup in the lambda as by an init capture (round 333).
+      if (const auto *Parameter = dyn_cast<ParmVarDecl>(Variable))
+        if (const FieldDecl *Of = entriesOf(Parameter);
+            Of && pointsToEntryOf(Parameter->getType(), Of) &&
+            isa<CXXMethodDecl>(Parameter->getDeclContext()) &&
+            isActorClass(
+                cast<CXXMethodDecl>(Parameter->getDeclContext())->getParent()))
+          Collector.addLookup(Parameter);
       Collector.VisitVarDecl(Variable);
       // A pointer of the enclosing function that is assigned a lookup after
       // its declaration may hold it when it is captured.
@@ -11957,8 +12003,15 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
           Capture.getCaptureKind() != LCK_ByCopy ||
           !Variable->getType()->isPointerType())
         continue;
+      // A parameter declared to point to an entry (DMibActorEntriesOf)
+      // points into the data as it is given, captured as it is too (round
+      // 333).
+      const auto *Parameter = dyn_cast<ParmVarDecl>(Variable);
       if (auto It = Tracked.find(Variable); It != Tracked.end())
-        EntryInto[It->second] = intoActorAtCapture(Variable, Lambda, Context);
+        EntryInto[It->second] =
+            (Parameter && entriesOf(Parameter) &&
+             pointsToEntryOf(Parameter->getType(), entriesOf(Parameter))) ||
+            intoActorAtCapture(Variable, Lambda, Context);
         }
   }
   // A flag copied from the data before a suspension that its destructor sets,

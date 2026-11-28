@@ -82,7 +82,7 @@ void CoroutineThreadLocalReferenceCheck::check(
   const auto IsListed = [&](const FunctionDecl *Function) {
     return namedFunction(Function, Lists.Functions);
   };
-  const CListedThreadLocalScope Listed(IsListed);
+  const CListedThreadLocalScope Listed(IsListed, Lists.Functions);
   // What a template is instantiated as, not the template, whose types and
   // calls its instantiations tell.
   auto ForEachChecked = [&](const FunctionDecl *Function, auto &&Check) {

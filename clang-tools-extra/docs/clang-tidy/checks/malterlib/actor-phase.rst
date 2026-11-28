@@ -494,6 +494,16 @@ header (``std::make_unique<CHolder>(&Local)``, ``emplace``, ``construct_at``)
 isn't verified: bodies in system headers are not verified, and a report could
 only point into the library; Malterlib's own helpers aren't system headers and
 are verified as instantiations.
+Stated limit: writing an object's whole representation (``memcpy`` into a
+holder, ``__builtin_bit_cast`` to one, a union, a ``reinterpret_cast`` of it)
+is not followed in any list; a ``memcpy`` into the annotated member itself is
+reported. An annotated declaration is not proven by its own annotation before
+it has its value: a local read in its own initializer, and in a member
+initializer or a default member initializer a member of the same object
+declared at or after the member being initialized. A by-reference init
+capture is a local reference made where the lambda is made, judged by its
+initializer there. A materialized temporary is never a proven place unless
+the reference it initializes extends it.
 Stated limit: linking an object into an intrusive collection through a link
 member directly (``Other.m_Link.f_LinkAfter(&pEntry->m_Link)``), without
 naming the collection, is not followed, like an entry carrying its links when
@@ -556,7 +566,10 @@ FixedArrayTypes), what a callee declared ``DMibReturnsPart`` gives given such
 parts, a pointer stepped by a number; a tracked local each of whose reaching
 values is one of those, also stepped by ``++``, ``--`` or ``+=``, both arms of
 a conditional, the conversions above; a copy or a move is looked through only
-of an iterator or a handle, never of an owner, a new object.
+of an iterator or a handle, never of an owner, a new object; the root
+parameter itself, an iterator or a handle by value or by reference to const
+that the body neither changes nor gives where it can be, returned as it is or
+copied.
 A call of a function so declared is judged exactly as the same expression
 written on the argument itself, never more leniently.
 Anything else is reported at the ``return``. The annotation on a parameter

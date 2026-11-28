@@ -153,15 +153,21 @@ bool keepsGivenFunctionParameter(const FunctionDecl *Function,
 /// returnsGivenThreadLocal), and the listed rule applies to it (round 332).
 class CListedThreadLocalScope {
 public:
-  explicit CListedThreadLocalScope(
-      llvm::function_ref<bool(const FunctionDecl *)> Listed);
+  CListedThreadLocalScope(llvm::function_ref<bool(const FunctionDecl *)> Listed,
+                          llvm::ArrayRef<llvm::StringRef> Names);
   ~CListedThreadLocalScope();
   CListedThreadLocalScope(const CListedThreadLocalScope &) = delete;
   CListedThreadLocalScope &operator=(const CListedThreadLocalScope &) = delete;
 
 private:
   llvm::function_ref<bool(const FunctionDecl *)> Outer;
+  unsigned OuterKey = 0;
 };
+
+/// The key of the ThreadLocalFunctions of the check that runs
+/// (CListedThreadLocalScope), one per list content, 0 outside one: what a
+/// shared cache whose content depends on it is keyed by (round 333).
+unsigned listedThreadLocalKey();
 
 /// Whether \p Function is `DMibReturnsThreadLocal`, on its first declaration
 /// or what it was instantiated from: what it returns, by reference, pointer

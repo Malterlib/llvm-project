@@ -552,7 +552,9 @@ Options
    closure, are not; of a constructor or an operator of a class declared so,
    each parameter that can hold a callable, by the same one routine, a
    parameter pack never (a closure in the forwarded pack is neither credited
-   nor vouched for); the class form covers every operator whose object
+   nor vouched for), and the object operand of an operator never, however
+   declared (an explicit object parameter too); the class form covers every
+   operator whose object
    operand (the left operand, or the object of ``operator()`` and
    ``operator[]``) is of a class declared so, member or not (a hidden friend,
    a free function), as the name rule covers them for a listed class, in the

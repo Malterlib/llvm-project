@@ -625,7 +625,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            llvm::any_of(Declared->specific_attrs<AnnotateAttr>(),
                         [](const AnnotateAttr *Attribute) {
                           return Attribute->getAnnotation() ==
-                                 AnnotationStaticStorage;
+                                     AnnotationStaticStorage &&
+                                 !Attribute->isInherited();
                         }) &&
            !staticStorageStated(First);
   };
@@ -916,10 +917,12 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       }
       // DMibStaticStorage stated on a later declaration alone credits
       // nothing: calls that see only the first aren't verified.
+      // Written there, not inherited, as ReportStaticMisuse (round 333).
       if (llvm::any_of(Declared->specific_attrs<AnnotateAttr>(),
                        [](const AnnotateAttr *Attribute) {
                          return Attribute->getAnnotation() ==
-                                AnnotationStaticStorage;
+                                    AnnotationStaticStorage &&
+                                !Attribute->isInherited();
                        }) &&
           !staticStorageStated(Declared))
         diag(Declared->getLocation(),
