@@ -167,6 +167,11 @@ CTrackedValues trackedValuesAt(const VarDecl *Local, const Stmt *At);
 /// class with `*` or `->` (A5, rounds 331, 334).
 bool isSlotType(QualType Type, const ASTContext &Context);
 
+/// Whether \p Local is a reference that extends the lifetime of a temporary:
+/// a local of the temporary's type made with its value, on exactly that
+/// path in every list (round 337).
+bool isExtendingReference(const VarDecl *Local);
+
 /// Whether a value of \p Type can't give back anything: a number, an
 /// enumeration, bool, or a key class (no pointer, reference, view or
 /// iterator and no callable anywhere the walk goes, captures or not; not

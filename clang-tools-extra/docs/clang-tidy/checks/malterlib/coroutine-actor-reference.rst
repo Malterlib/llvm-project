@@ -841,13 +841,16 @@ pointer subscripted is the pointer stepped):
   ``TCVector<CMigration> const mp_Migrations``, never changes, and one declared
   ``DMibSetInConstructor`` on a fixed path, of the actor itself or of what
   never changes (each by-value member between the actor and it const or
-  ``DMibSetInConstructor``, and each base it is inherited from an actor class;
-  a ``DMibSetInConstructor`` member is credited only when every class from
-  the object's class down to the class declaring it can't be replaced as a
-  whole by a defaulted operation, computed on the classes themselves, no
-  class name tested: each copy assignment, move assignment and move
-  constructor it declares, by clang or by the user, with or without a body,
-  is deleted, and one clang hasn't declared yet counts as usable (from a
+  ``DMibSetInConstructor``, and each base it is inherited from one that
+  can't be replaced, as below; a ``DMibSetInConstructor`` member is credited
+  only when every class from the object's class down to the class declaring
+  it can't be replaced as a whole by a defaulted operation, computed on the
+  classes themselves, no class name tested: each copy assignment, move
+  assignment and move constructor it declares, and each copy constructor
+  from a reference to non-const, which can change what it copies, by clang
+  or by the user, with or without a body, is deleted, and one clang hasn't
+  declared yet counts as usable, a copy constructor not declared yet only
+  when it would take its source by a reference to const (from a
   declaration an out-of-line ``= default`` can't be told from a written
   body; a class of the real ``CActor``, whose operations are deleted,
   passes; a class with a ``const`` member keeps an implicit move constructor
@@ -859,7 +862,10 @@ pointer subscripted is the pointer stepped):
   ``DMibReturnsPart(Member)`` on it gives, and the fixed path is judged from
   the coroutine's class down to the member, whatever it is declared as; what
   a local holds at a use is decided once per (local, use), so a loop stepping
-  a pointer costs as many steps as pairs; every name is resolved by the one
+  a pointer costs as many steps as pairs; a reference that extends a
+  temporary's lifetime is a local of the temporary's type made with its
+  value, assigned through and untracked exactly as one; every name is
+  resolved by the one
   name-resolution function and no callee body is read: a reference or an init
   capture bound to a call is judged by the call's declaration; a
   materialized temporary is never a stable place, of any type, unless the
@@ -891,7 +897,8 @@ pointer subscripted is the pointer stepped):
   are all parts of its nodes. What it gives by value is a copy, and a pointer
   of another type isn't an entry of it. Also what an iterator such a function
   gives is at, and of a loop whose ``begin`` and ``end``, as the loop selects
-  them, each give such, the hidden iterator
+  them, each give such, the hidden iterator (stepped by the loop alone, a
+  class iterator as a pointer)
   and the loop's variable, ``for (auto const &Migration : mp_Migrations)``;
   not an iterator stored in what never changes, which is at what it was set
   to;

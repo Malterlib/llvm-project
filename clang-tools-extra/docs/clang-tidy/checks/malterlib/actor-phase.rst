@@ -284,7 +284,14 @@ direct form.
   A coroutine lambda, which can outlive the call that starts it, and a generic
   lambda, whose body is another instantiation, are never called in place:
   both are closures that leave. The instantiated call operator of a generic
-  lambda is verified as a body of its own.
+  lambda is verified as a body of its own. An Objective-C block is a closure
+  that leaves, never called in place: its body is verified as part of the
+  function, a return in it is the block's, and what it captures is judged
+  like a capture by a lambda that leaves, by copy, or by reference for a
+  ``__block`` variable, which is then untracked. A reference that extends a
+  temporary's lifetime is a local of the temporary's type made with its
+  value, in every list: what is assigned to it reaches its uses, and its
+  address or a non-const reference to it untracks it.
 - ``DMibKeepsGivenFunction``, ``DMibReturnsPart``, ``DMibReturnsThreadLocal``
   and ``DMibReturnsGivenThreadLocal`` on a lambda or a lambda's parameter are
   a misuse, reported at the lambda and credited nowhere. Every declaration
@@ -492,11 +499,19 @@ captures, a function pointer or reference, a pointer to member, an object of a
 class with a call operator) is reported unless a line here proves it, every
 argument judged, also those past the parameters of a C-variadic one. The intrusive form (a
 collection whose element type is ``T`` itself) is accepted only when the
-collection's class, or the class template it specializes, is declared
-``DMibIntrusiveCollection``, a class-level axiom that it links the objects it
+collection's class is declared ``DMibIntrusiveCollection``, a class-level
+axiom that it links the objects it
 is given and never copies or owns them; otherwise the annotation is a misuse
 reported at the declaration and credited nowhere (an owning container of
-copies would otherwise pass for an intrusive one). A range-for loop variable
+copies would otherwise pass for an intrusive one). A class-level annotation,
+``DMibIntrusiveLink``, ``DMibIntrusiveCollection`` or the class form of
+``DMibKeepsGivenFunction``, is read one way: an implicit instantiation has it
+when the primary template or the partial specialization it is instantiated
+from carries it, a specialization nothing was declared for yet has the
+primary template's, and an explicit or partial specialization has it only by
+its own. A range-for loop variable by value over a ``DMibSetInConstructor``
+member reads the element unless the constructor that copies it takes it by a
+reference to non-const, which is a change. A range-for loop variable
 stands for an element only when bound to the element itself (its
 initializer a glvalue of the element with no temporary materialized), in
 every list. An assignment through a structured binding by value of a
@@ -520,8 +535,9 @@ declared at or after the member being initialized. A by-reference init
 capture is a local reference made where the lambda is made, judged by its
 initializer there. A materialized temporary is never a proven place unless
 the reference it initializes extends it. "Before it has its value" names
-the object by its object path, ``(*this).m`` too, and in a base initializer
-every member of the class is before its value; it covers what is reached
+the object by its object path, ``(*this).m`` too, and in the initializer of
+a base B the class's own members, those of B and its bases, and those of the
+bases initialized after B are before their value; it covers what is reached
 through the variable being initialized, ``CPair X{X.m_pB}``. A
 collection-shaped function result declared ``DMibActorEntriesOf`` is a
 misuse at the declaration: collections are annotated as members only. A default argument is

@@ -629,13 +629,16 @@ Options
    ``return _fFunction()``, called and awaited in two statements, a local
    alias, a conditional, an address (which isn't a move), handed into
    ``...``, captured by a lambda that isn't called in place (a lambda called
-   in place is judged through its captures), stored, or given to what doesn't
+   in place is judged through its captures) or by an Objective-C block (never
+   called in place), stored, or given to what doesn't
    vouch. When correct code is reported, declare what it is given to
    ``DMibKeepsGivenFunction``, or call it through ``fg_CallSafe``. Deliberate
    limits: the await is taken to wait for what it awaits (an
    ``await_transform`` that doesn't is a limit), and moving or copying a
    callable is taken to give that callable (a move constructor that does
-   something else is a limit). Not followed: what a function declared so, or
+   something else is a limit), when nothing beyond it is passed: a copy
+   constructor given a written argument past the copied one, ``CRef(_f, 1)``,
+   is judged as any other constructor. Not followed: what a function declared so, or
    listed, does with it in turn
    beyond its own verification, and what a listed name does. For crediting a
    closure (not for this verification, where only (d) above counts), calls

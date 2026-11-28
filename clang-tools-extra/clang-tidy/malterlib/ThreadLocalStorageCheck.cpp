@@ -3157,6 +3157,11 @@ static bool provenThreadLocal(const Expr *E, bool Given,
                 Unary->getOpcode() == UO_Deref))
     return Next(Unary->getSubExpr());
   if (const auto *Member = dyn_cast<MemberExpr>(E)) {
+    // A static thread_local data member named through member access is the
+    // variable (round 337).
+    if (const auto *Static = dyn_cast<VarDecl>(Member->getMemberDecl()))
+      return Static->getTLSKind() != VarDecl::TLS_None && !Given &&
+             !Static->getType()->isReferenceType();
     const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
     return Field && !Field->getType()->isReferenceType() &&
            Next(Member->getBase());
@@ -3187,35 +3192,52 @@ static bool provenThreadLocal(const Expr *E, bool Given,
       Construct->getConstructor() &&
       Construct->getConstructor()->isCopyOrMoveConstructor() &&
       isSlotType(Construct->getType(), Context)) {
-    const Expr *Of = ignoreParenNoOp(Construct->getArg(0));
-    if (const auto *Moved = dyn_cast<CallExpr>(Of);
-        Moved && isRecognisedMoveOrForward(Moved))
-      Of = ignoreParenNoOp(Moved->getArg(0));
-    const auto *Ref = dyn_cast<DeclRefExpr>(Of);
-    const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
-    // Out of a prvalue, what it is; out of a place that isn't a tracked
-    // local (a thread_local variable, a member), a load of that place,
-    // judged exactly as a pointer read from it is: not proven (round 335).
-    if (!Local || standsFor(Ref, Context) != Local ||
-        !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
-        Local->getType()->isReferenceType()) {
-      const Expr *Value = Of;
-      if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Value))
-        Value = ignoreParenNoOp(Temporary->getSubExpr());
-      return Value->isPRValue() && Next(Value);
-    }
-    return ProvenLocals.get(
-        std::make_tuple(Local, static_cast<const Stmt *>(Ref), Given), true,
-        [&] {
-          const CTrackedValues Values = trackedValuesAt(Local, Ref);
-          return Values.Kind == CTrackedValues::EKind::Values &&
-                 !Values.Given && !Values.Values.empty() &&
-                 llvm::all_of(Values.Values, [&](const auto &Value) {
-                   return !Value.second && provenThreadLocal(Value.first, Given,
-                                                             Data, Context, 0);
-                 });
-        },
-        [](bool A, bool B) { return A && B; });
+    // Of a conditional each arm and of a comma its right side, copied alike,
+    // as the pointer form is loaded (round 337).
+    TCRecursive<bool(const Expr *, int)> Copied = [&](const Expr *Of,
+                                                      int Steps) -> bool {
+      if (!Of || (Steps > 16 && depthCutOff()))
+        return false;
+      Of = ignoreParenNoOp(Of);
+      if (const auto *Moved = dyn_cast<CallExpr>(Of);
+          Moved && isRecognisedMoveOrForward(Moved))
+        return Copied(Moved->getArg(0), Steps + 1);
+      if (const auto *Conditional = dyn_cast<ConditionalOperator>(Of);
+          Conditional && Conditional->isGLValue())
+        return Copied(Conditional->getTrueExpr(), Steps + 1) &&
+               Copied(Conditional->getFalseExpr(), Steps + 1);
+      if (const auto *Comma = dyn_cast<BinaryOperator>(Of);
+          Comma && Comma->isCommaOp() && Comma->isGLValue())
+        return Copied(Comma->getRHS(), Steps + 1);
+      const auto *Ref = dyn_cast<DeclRefExpr>(Of);
+      const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
+      // Out of a prvalue, what it is; out of a place that isn't a tracked
+      // local (a thread_local variable, a member), a load of that place,
+      // judged exactly as a pointer read from it is: not proven (round 335).
+      if (!Local || standsFor(Ref, Context) != Local ||
+          !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
+          (Local->getType()->isReferenceType() &&
+           !isExtendingReference(Local))) {
+        const Expr *Value = Of;
+        if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Value))
+          Value = ignoreParenNoOp(Temporary->getSubExpr());
+        return Value->isPRValue() && Next(Value);
+      }
+      return ProvenLocals.get(
+          std::make_tuple(Local, static_cast<const Stmt *>(Ref), Given), true,
+          [&] {
+            const CTrackedValues Values = trackedValuesAt(Local, Ref);
+            return Values.Kind == CTrackedValues::EKind::Values &&
+                   !Values.Given && !Values.Values.empty() &&
+                   llvm::all_of(Values.Values, [&](const auto &Value) {
+                     return !Value.second &&
+                            provenThreadLocal(Value.first, Given, Data, Context,
+                                              0);
+                   });
+          },
+          [](bool A, bool B) { return A && B; });
+    };
+    return Copied(Construct->getArg(0), 0);
   }
   if (isa<CallExpr>(E)) {
     if (isRecognisedMoveOrForward(cast<CallExpr>(E)))

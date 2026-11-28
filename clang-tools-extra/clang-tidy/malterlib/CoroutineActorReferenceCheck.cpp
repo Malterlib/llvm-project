@@ -749,11 +749,13 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
     const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
     if (!Variable || !Variable->hasLocalStorage() || isa<ParmVarDecl>(Variable))
       return nullptr;
-    // A reference is what it is bound to.
-    if (Variable->getInit() && Variable->getType()->isReferenceType())
+    // A reference is what it is bound to; one that extends a temporary is a
+    // local of the temporary's type (round 337).
+    if (Variable->getInit() && Variable->getType()->isReferenceType() &&
+        !isExtendingReference(Variable))
       return annotatedCollection(Variable->getInit(), Owner, Lookup, Depth + 1,
                                  Branches, false, OldLocal);
-    if (!Variable->getType()->isPointerType())
+    if (!Variable->getType().getNonReferenceType()->isPointerType())
       return nullptr;
     // Of a pointer, for the credit of a collection of entries of another
     // member (DMibActorEntriesOf), its value at the use by the one routine
@@ -8715,23 +8717,30 @@ public:
       return EStable::None;
     if (isa<ParmVarDecl>(Named))
       return EStable::None;
+    // One that extends a temporary is a local of the temporary's type
+    // (round 337).
     const auto *Local = dyn_cast<VarDecl>(Named);
-    if (!Local || Local->getType()->isReferenceType())
+    if (!Local ||
+        (Local->getType()->isReferenceType() && !isExtendingReference(Local)))
       return EStable::None;
-    const QualType Type = Local->getType();
+    const QualType Type = Local->getType().getNonReferenceType();
     if (!Local->hasLocalStorage() && !Local->isInitCapture())
       return EStable::None;
     if (!Local->isInitCapture() && !Type->isPointerType() &&
         !isIteratorType(Type))
       return EStable::None;
+    // The hidden iterator or end of a range-for over a stable range (RULES
+    // 1), stepped by the loop alone, which nothing else names: asked before
+    // the one routine's "stepped, so it proves nothing" (round 337), of a
+    // class iterator as of a pointer.
+    if (!Local->isInitCapture() && stableLoopOf(Local, Depth))
+      return EStable::Stable;
     // Its values at the use by the one routine of the lists
     // (trackedValuesAt, round 331); a local it doesn't track is unresolved.
     const CTrackedValues Reaching = trackedValuesAt(Local, Ref);
     if (Reaching.Kind != CTrackedValues::EKind::Values || Reaching.Given ||
         Reaching.Values.empty())
       return EStable::None;
-    if (!Local->isInitCapture() && stableLoopOf(Local, Depth))
-      return EStable::Stable;
     llvm::SmallVector<EStable, 4> Of;
     for (const auto &[Value, Stepped] : Reaching.Values) {
       // Stepped by a number: what it held at the step, which the language
@@ -8755,11 +8764,13 @@ public:
   /// lists (trackedValuesAt, round 331): what never changes of what it is
   /// made with isn't credited then, as what it holds can be anything.
   bool givenToBeSet(const VarDecl *Variable) const {
-    if (!Variable->hasLocalStorage() || Variable->getType()->isReferenceType())
+    if (!Variable->hasLocalStorage() ||
+        (Variable->getType()->isReferenceType() &&
+         !isExtendingReference(Variable)))
       return false;
     if (!isTrackedLocal(Variable))
       return true;
-    return Variable->getType()->isRecordType() &&
+    return Variable->getType().getNonReferenceType()->isRecordType() &&
            trackedValuesAt(Variable, Variable->getInit()).Kind !=
                CTrackedValues::EKind::Values;
   }
@@ -8767,10 +8778,13 @@ public:
   /// Whether \p Ref names a variable that holds a pointer or an iterator by
   /// value, a local, a parameter or a capture, whose value is what it
   /// points to; not a reference, a structured binding or a reference
-  /// parameter, which name the slot that holds it.
+  /// parameter, which name the slot that holds it. One that extends a
+  /// temporary is a local of the temporary's type (round 337).
   static bool heldByValue(const DeclRefExpr *Ref) {
     const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
-    return Variable && !Variable->getType()->isReferenceType() &&
+    return Variable &&
+           (!Variable->getType()->isReferenceType() ||
+            isExtendingReference(Variable)) &&
            (Variable->hasLocalStorage() || Variable->isInitCapture());
   }
 

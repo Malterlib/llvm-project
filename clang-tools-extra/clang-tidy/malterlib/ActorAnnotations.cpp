@@ -194,31 +194,51 @@ static bool parameterFact(const FunctionDecl *Function, unsigned iParameter,
   return Found;
 }
 
-bool keepsGivenFunction(const CXXRecordDecl *Record) {
-  if (!Record)
-    return false;
-  // Of an instantiation, as what it is made from: the partial specialization
-  // it instantiates, else the template; an explicit specialization only by
-  // its own declaration (VERIFY-GRAMMAR C, credit follows the declaration).
-  if (const auto *Specialization =
-          dyn_cast<ClassTemplateSpecializationDecl>(Record);
-      Specialization &&
-      isTemplateInstantiation(Specialization->getSpecializationKind())) {
-    const llvm::PointerUnion<ClassTemplateDecl *,
-                             ClassTemplatePartialSpecializationDecl *>
-        From = Specialization->getSpecializedTemplateOrPartial();
-    const CXXRecordDecl *Pattern =
-        isa<ClassTemplatePartialSpecializationDecl *>(From)
-            ? cast<ClassTemplatePartialSpecializationDecl *>(From)
-            : cast<ClassTemplateDecl *>(From)->getTemplatedDecl();
-    return statedFact(Pattern->getCanonicalDecl(),
-                      AnnotationKeepsGivenFunction) ||
-           (Pattern->getDefinition() &&
-            statedFact(Pattern->getDefinition(), AnnotationKeepsGivenFunction));
+/// Whether the class \p Record carries the class-level annotation \p Kind,
+/// read by this one helper for every such annotation (round 337): an
+/// implicit instantiation has it when the pattern it is instantiated from,
+/// the primary template or a partial specialization, carries it; a
+/// specialization nothing was declared for yet has the primary template's;
+/// an explicit or a partial specialization has it only by its own. A member
+/// class of a class template has its pattern's.
+static bool classFact(const CXXRecordDecl *Record, StringRef Kind) {
+  for (int Depth = 0; Record && Depth < 8; ++Depth) {
+    if (ownAnnotation(Record, Kind))
+      return true;
+    if (const auto *Specialization =
+            dyn_cast<ClassTemplateSpecializationDecl>(Record)) {
+      if (isa<ClassTemplatePartialSpecializationDecl>(Specialization))
+        return false;
+      switch (Specialization->getSpecializationKind()) {
+      case TSK_ExplicitSpecialization:
+        return false;
+      case TSK_Undeclared:
+        Record = Specialization->getSpecializedTemplate()->getTemplatedDecl();
+        continue;
+      case TSK_ImplicitInstantiation:
+      case TSK_ExplicitInstantiationDeclaration:
+      case TSK_ExplicitInstantiationDefinition: {
+        const llvm::PointerUnion<ClassTemplateDecl *,
+                                 ClassTemplatePartialSpecializationDecl *>
+            From = Specialization->getSpecializedTemplateOrPartial();
+        Record = isa<ClassTemplatePartialSpecializationDecl *>(From)
+                     ? cast<ClassTemplatePartialSpecializationDecl *>(From)
+                     : cast<ClassTemplateDecl *>(From)->getTemplatedDecl();
+        continue;
+      }
+      }
+      return false;
+    }
+    const CXXRecordDecl *Member = Record->getInstantiatedFromMemberClass();
+    if (!Member || Member == Record)
+      return false;
+    Record = Member;
   }
-  return statedFact(Record->getCanonicalDecl(), AnnotationKeepsGivenFunction) ||
-         (Record->getDefinition() &&
-          statedFact(Record->getDefinition(), AnnotationKeepsGivenFunction));
+  return false;
+}
+
+bool keepsGivenFunction(const CXXRecordDecl *Record) {
+  return classFact(Record, AnnotationKeepsGivenFunction);
 }
 
 static bool firstDeclarationFact(const FunctionDecl *Function, StringRef Kind);
@@ -762,39 +782,11 @@ bool setByOwnClass(const FieldDecl *Field) {
 }
 
 bool intrusiveLink(const CXXRecordDecl *Record) {
-  for (int Depth = 0; Record && Depth < 8; ++Depth) {
-    if (statedFact(Record->getCanonicalDecl(), AnnotationIntrusiveLink))
-      return true;
-    const CXXRecordDecl *Pattern = Record->getTemplateInstantiationPattern();
-    if (!Pattern || Pattern == Record)
-      return false;
-    Record = Pattern;
-  }
-  return false;
+  return classFact(Record, AnnotationIntrusiveLink);
 }
 
 bool intrusiveCollection(const CXXRecordDecl *Record) {
-  for (int Depth = 0; Record && Depth < 8; ++Depth) {
-    if (statedFact(Record->getCanonicalDecl(), AnnotationIntrusiveCollection) ||
-        (Record->getDefinition() &&
-         statedFact(Record->getDefinition(), AnnotationIntrusiveCollection)))
-      return true;
-    const CXXRecordDecl *Pattern = Record->getTemplateInstantiationPattern();
-    if (!Pattern || Pattern == Record) {
-      // Of a specialization not instantiated, its template.
-      if (const auto *Specialization =
-              dyn_cast<ClassTemplateSpecializationDecl>(Record);
-          Specialization && Specialization->getSpecializedTemplate() &&
-          Specialization->getSpecializedTemplate()->getTemplatedDecl() !=
-              Record) {
-        Record = Specialization->getSpecializedTemplate()->getTemplatedDecl();
-        continue;
-      }
-      return false;
-    }
-    Record = Pattern;
-  }
-  return false;
+  return classFact(Record, AnnotationIntrusiveCollection);
 }
 
 bool setInConstructorOfDeclaration(const FieldDecl *Field) {

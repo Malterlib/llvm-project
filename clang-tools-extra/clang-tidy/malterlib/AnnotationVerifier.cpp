@@ -182,21 +182,25 @@ public:
   /// The innermost function \p S is in: a lambda's call operator, or the
   /// root's function.
   const FunctionDecl *functionOf(const Stmt *S) const;
-  /// The lambda whose body \p S is in, innermost first, up to the root.
-  llvm::SmallVector<const LambdaExpr *, 2> lambdasAround(const Stmt *S) const;
-  /// The lambdas around \p S inside the scope of \p Local: the walk outward
-  /// stops at the lambda whose body declares it (round 334).
-  llvm::SmallVector<const LambdaExpr *, 2>
-  lambdasAround(const Stmt *S, const VarDecl *Local) const {
-    llvm::SmallVector<const LambdaExpr *, 2> Lambdas = lambdasAround(S);
-    for (size_t i = 0; i < Lambdas.size(); ++i)
-      if (Local && !Local->isInitCapture() &&
-          Local->getDeclContext() == Lambdas[i]->getCallOperator()) {
-        Lambdas.resize(i);
-        break;
-      }
+  /// The closures whose body \p S is in, innermost first, up to the root:
+  /// lambdas and Objective-C blocks, each a LambdaExpr or a BlockExpr. A block
+  /// is a closure that leaves, never called in place (round 337).
+  llvm::SmallVector<const Expr *, 2> closuresAround(const Stmt *S) const;
+  /// The closures around \p S inside the scope of \p Local: the walk outward
+  /// stops at the closure whose body declares it (round 334).
+  llvm::SmallVector<const Expr *, 2> closuresAround(const Stmt *S,
+                                                    const VarDecl *Local) const;
+  /// The lambdas of closuresAround.
+  llvm::SmallVector<const LambdaExpr *, 2> lambdasAround(const Stmt *S) const {
+    llvm::SmallVector<const LambdaExpr *, 2> Lambdas;
+    for (const Expr *Closure : closuresAround(S))
+      if (const auto *Lambda = dyn_cast<LambdaExpr>(Closure))
+        Lambdas.push_back(Lambda);
     return Lambdas;
   }
+  /// The outermost closure that leaves around \p Ref, a use of a variable
+  /// declared outside it: the one that captures it (round 337).
+  const Expr *leavingCapture(const DeclRefExpr *Ref) const;
   /// Whether \p Lambda is called where it is made.
   bool calledInPlace(const LambdaExpr *Lambda) const;
   /// Whether \p S isn't evaluated: in `sizeof`, `noexcept`, a `typeid` of
@@ -316,6 +320,9 @@ void CBody::add(const Stmt *S, CNode Parent) {
                 dyn_cast<VarDecl>(RangeStatement->getSingleDecl()))
           RangeFors[Variable] = Range;
   }
+  // An Objective-C block: its body, a closure that leaves (round 337).
+  if (const auto *Block = dyn_cast<BlockExpr>(S))
+    return Child(Block->getBody());
   if (const auto *Lambda = dyn_cast<LambdaExpr>(S)) {
     auto Capture = Lambda->capture_begin();
     for (const Expr *Init : Lambda->capture_inits()) {
@@ -366,24 +373,59 @@ static const Stmt *aboveIn(const CBody &Body, const Stmt *S) {
   return Parent.get<Stmt>();
 }
 
-llvm::SmallVector<const LambdaExpr *, 2>
-CBody::lambdasAround(const Stmt *S) const {
-  llvm::SmallVector<const LambdaExpr *, 2> Lambdas;
+llvm::SmallVector<const Expr *, 2> CBody::closuresAround(const Stmt *S) const {
+  llvm::SmallVector<const Expr *, 2> Closures;
   const Stmt *From = S;
   for (int Depth = 0; From && Depth < 1024; ++Depth) {
     const Stmt *Up = aboveIn(*this, From);
     if (const auto *Lambda = dyn_cast_or_null<LambdaExpr>(Up);
         Lambda && Lambda->getBody() == From)
-      Lambdas.push_back(Lambda);
+      Closures.push_back(Lambda);
+    if (const auto *Block = dyn_cast_or_null<BlockExpr>(Up);
+        Block && Block->getBody() == From)
+      Closures.push_back(Block);
     From = Up;
   }
-  return Lambdas;
+  return Closures;
+}
+
+llvm::SmallVector<const Expr *, 2>
+CBody::closuresAround(const Stmt *S, const VarDecl *Local) const {
+  llvm::SmallVector<const Expr *, 2> Closures = closuresAround(S);
+  for (size_t i = 0; i < Closures.size(); ++i) {
+    const DeclContext *Declares =
+        isa<LambdaExpr>(Closures[i])
+            ? static_cast<const DeclContext *>(
+                  cast<LambdaExpr>(Closures[i])->getCallOperator())
+            : cast<BlockExpr>(Closures[i])->getBlockDecl();
+    if (Local && !Local->isInitCapture() &&
+        Local->getDeclContext() == Declares) {
+      Closures.resize(i);
+      break;
+    }
+  }
+  return Closures;
+}
+
+const Expr *CBody::leavingCapture(const DeclRefExpr *Ref) const {
+  const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
+  if (!Variable || !Ref->refersToEnclosingVariableOrCapture())
+    return nullptr;
+  const Expr *Outermost = nullptr;
+  for (const Expr *Closure : closuresAround(Ref, Variable))
+    if (const auto *Lambda = dyn_cast<LambdaExpr>(Closure);
+        !Lambda || !calledInPlace(Lambda))
+      Outermost = Closure;
+  return Outermost;
 }
 
 const FunctionDecl *CBody::functionOf(const Stmt *S) const {
-  const llvm::SmallVector<const LambdaExpr *, 2> Lambdas = lambdasAround(S);
-  if (!Lambdas.empty())
-    return Lambdas.front()->getCallOperator();
+  // A block's return is the block's, of no function (round 337).
+  const llvm::SmallVector<const Expr *, 2> Closures = closuresAround(S);
+  if (!Closures.empty()) {
+    const auto *Lambda = dyn_cast<LambdaExpr>(Closures.front());
+    return Lambda ? Lambda->getCallOperator() : nullptr;
+  }
   return dyn_cast<FunctionDecl>(Root);
 }
 
@@ -469,8 +511,12 @@ static bool discards(const Stmt *S, const Stmt *Child);
 
 void CBody::localFacts(const VarDecl *Local) const {
   CLocalFacts &Fact = Facts[Local];
-  const bool Reference = Local->getType()->isReferenceType();
-  const bool ClassLocal = !Reference && Local->getType()->isRecordType();
+  // One that extends a temporary is a local of the temporary's type (round
+  // 337).
+  const bool Reference =
+      Local->getType()->isReferenceType() && !isExtendingReference(Local);
+  const bool ClassLocal =
+      !Reference && Local->getType().getNonReferenceType()->isRecordType();
   auto Untrack = [&](const Stmt *At) {
     if (!Fact.Untracking ||
         Context.getSourceManager().isBeforeInTranslationUnit(
@@ -478,6 +524,14 @@ void CBody::localFacts(const VarDecl *Local) const {
       Fact.Untracking = At;
   };
   for (const DeclRefExpr *Ref : refs(Local)) {
+    // Captured by a block by reference, `__block`: as by a lambda that
+    // leaves (round 337).
+    if (Local->hasAttr<BlocksAttr>())
+      if (const Expr *Capture = leavingCapture(Ref);
+          Capture && isa<BlockExpr>(Capture)) {
+        Untrack(Capture);
+        continue;
+      }
     const Expr *Named = Ref;
     const Stmt *Up = aboveIn(*this, Named);
     for (int Depth = 0; Up && Depth < 16; ++Depth) {
@@ -515,7 +569,7 @@ void CBody::localFacts(const VarDecl *Local) const {
     // Assigned or stepped: inside a lambda, called in place or not, it is
     // untracked (round 323, VERIFY-GRAMMAR tracked locals); elsewhere the
     // flow follows it.
-    const bool InLambda = !lambdasAround(Ref, Local).empty();
+    const bool InLambda = !closuresAround(Ref, Local).empty();
     auto Assign = [&](const Stmt *At) {
       if (InLambda)
         Untrack(At);
@@ -908,21 +962,21 @@ static CPath pointerPath(const Expr *E, const CBody &Body, int Depth) {
       // A local pointer made once from a path and never assigned.
       const auto *Ref = dyn_cast<DeclRefExpr>(Loaded);
       const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
+      // Also one that extends a pointer temporary, a pointer local on
+      // exactly that path (round 337).
       if (Local && Local->hasLocalStorage() && !isa<ParmVarDecl>(Local) &&
-          !Local->isInitCapture() && Local->getType()->isPointerType() &&
+          !Local->isInitCapture() &&
+          (Local->getType()->isPointerType() ||
+           (isExtendingReference(Local) &&
+            Local->getType().getNonReferenceType()->isPointerType())) &&
           Local->getInit() && !Body.assigned(Local) &&
-          !Body.untracking(Local))
-        return pointerPath(Local->getInit(), Body, Depth + 1);
-      // A reference that extends a pointer temporary is a pointer local
-      // holding its value (round 336).
-      if (Local && Local->hasLocalStorage() && !isa<ParmVarDecl>(Local) &&
-          Local->getType()->isReferenceType() &&
-          Local->getType().getNonReferenceType()->isPointerType() &&
-          Local->getInit())
-        if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(
-                ignoreParenNoOp(Local->getInit()));
-            Temporary && Temporary->getExtendingDecl() == Local)
-          return pointerPath(Temporary->getSubExpr(), Body, Depth + 1);
+          !Body.untracking(Local)) {
+        const Expr *Init = ignoreParenNoOp(Local->getInit());
+        if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Init))
+          Init = Temporary->getSubExpr();
+        return pointerPath(Init, Body, Depth + 1);
+      }
+
       return {};
     }
     default:
@@ -1010,9 +1064,14 @@ struct CWhere {
 static CWhere whereIn(const CBody &Body, const Stmt *S) {
   CWhere Result;
   bool Leaves = false;
-  for (const LambdaExpr *Lambda : Body.lambdasAround(S)) {
-    const CXXMethodDecl *Operator = Lambda->getCallOperator();
+  for (const Expr *Closure : Body.closuresAround(S)) {
     Result.WhereKind = 1;
+    const auto *Lambda = dyn_cast<LambdaExpr>(Closure);
+    if (!Lambda) {
+      Leaves = true;
+      continue;
+    }
+    const CXXMethodDecl *Operator = Lambda->getCallOperator();
     if (!Body.calledInPlace(Lambda) ||
         isa_and_nonnull<CoroutineBodyStmt>(Operator->getBody()) ||
         llvm::any_of(Lambda->captures(), [](const LambdaCapture &Capture) {
@@ -1056,8 +1115,9 @@ static CReaching reachingAt(const VarDecl *Local, const Stmt *At,
                             const CBody &Body) {
   CReaching Result;
   // In a lambda called in place, by reference: where it is called.
-  for (const LambdaExpr *Lambda : Body.lambdasAround(At, Local)) {
-    if (!Body.calledInPlace(Lambda))
+  for (const Expr *Closure : Body.closuresAround(At, Local)) {
+    const auto *Lambda = dyn_cast<LambdaExpr>(Closure);
+    if (!Lambda || !Body.calledInPlace(Lambda))
       return Result;
     At = aboveIn(Body, Lambda);
     while (At && !isa<CallExpr>(At))
@@ -1112,6 +1172,14 @@ bool isSlotType(QualType Type, const ASTContext &Context) {
   return false;
 }
 
+bool isExtendingReference(const VarDecl *Local) {
+  if (!Local || !Local->getType()->isReferenceType() || !Local->getInit())
+    return false;
+  const auto *Temporary =
+      dyn_cast<MaterializeTemporaryExpr>(ignoreParenNoOp(Local->getInit()));
+  return Temporary && Temporary->getExtendingDecl() == Local;
+}
+
 CTrackedValues trackedValuesAt(const VarDecl *Local, const Stmt *At) {
   CTrackedValues Result;
   const Decl *Root = Local ? rootOf(Local) : nullptr;
@@ -1122,7 +1190,9 @@ CTrackedValues trackedValuesAt(const VarDecl *Local, const Stmt *At) {
   // local whose name, or that of another such reference, is its
   // initializer, and judged by its values at the use; bound to a
   // conditional, a comma or a cast, nothing; else by its initializer.
-  if (Local->getType()->isReferenceType()) {
+  // One that extends the lifetime of a temporary is a local of the
+  // temporary's type made with its value, on exactly that path (round 337).
+  if (Local->getType()->isReferenceType() && !isExtendingReference(Local)) {
     const Expr *Init = Local->getInit();
     if (!Init || isa<ParmVarDecl>(Local))
       return Result;
@@ -1135,15 +1205,6 @@ CTrackedValues trackedValuesAt(const VarDecl *Local, const Stmt *At) {
                         Variable->getASTContext());
     };
     const Expr *Bare = ignoreParenNoOp(Init);
-    // One that extends the lifetime of a temporary is a local holding its
-    // value (round 334).
-    if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Bare);
-        Temporary && Temporary->getExtendingDecl() == Local) {
-      Result.Kind = CTrackedValues::EKind::Values;
-      Result.Of = Local;
-      Result.Values.push_back({Temporary->getSubExpr(), false});
-      return Result;
-    }
     // By its own referent type alone (round 334): a reference to plain
     // data is judged by its initializer where it is made.
     if (!IsSlot(Local)) {
@@ -1182,11 +1243,16 @@ CTrackedValues trackedValuesAt(const VarDecl *Local, const Stmt *At) {
   Result.Of = Local;
   // Of class type, an iterator or a handle, which the flow doesn't tell: by
   // its one initializer when nothing changes it.
-  if (Local->getType()->isRecordType()) {
+  if (Local->getType().getNonReferenceType()->isRecordType()) {
     if (Body.assigned(Local) || !Local->getInit())
       return Result;
     Result.Kind = CTrackedValues::EKind::Values;
-    Result.Values.push_back({Local->getInit(), false});
+    const Expr *Init = Local->getInit();
+    if (const auto *Temporary =
+            dyn_cast<MaterializeTemporaryExpr>(ignoreParenNoOp(Init));
+        Temporary && Temporary->getExtendingDecl() == Local)
+      Init = Temporary->getSubExpr();
+    Result.Values.push_back({Init, false});
     return Result;
   }
   const CReaching Reaching = reachingAt(Local, At, Body);
@@ -1195,6 +1261,13 @@ CTrackedValues trackedValuesAt(const VarDecl *Local, const Stmt *At) {
   Result.Kind = CTrackedValues::EKind::Values;
   Result.Given = Reaching.Given;
   Result.Values = Reaching.Values;
+  // Of one that extends a temporary, its initializer is the temporary's
+  // value (round 337).
+  for (auto &[Value, Stored] : Result.Values)
+    if (const auto *Temporary =
+            dyn_cast_or_null<MaterializeTemporaryExpr>(ignoreParenNoOp(Value));
+        !Stored && Temporary && Temporary->getExtendingDecl() == Local)
+      Value = Temporary->getSubExpr();
   return Result;
 }
 
@@ -1914,8 +1987,23 @@ const Stmt *CFixedUses::initialized(const VarDecl *Variable, const Expr *E,
       return nullptr;
     }
     const VarDecl *Loop = Range->getLoopVariable();
-    if (!Loop->getType()->isReferenceType() ||
-        Loop->getType().getNonReferenceType().isConstQualified())
+    // By value, a copy, which reads the element unless the constructor it
+    // is made by takes it by a reference to non-const and can change it
+    // (round 337).
+    if (!Loop->getType()->isReferenceType()) {
+      const auto *Copy = dyn_cast_or_null<CXXConstructExpr>(
+          Loop->getInit() ? ignoreParenNoOp(Loop->getInit()) : nullptr);
+      const CXXConstructorDecl *Constructor =
+          Copy ? Copy->getConstructor() : nullptr;
+      if (Constructor && Constructor->getNumParams() >= 1) {
+        const QualType Parameter = Constructor->getParamDecl(0)->getType();
+        if (Parameter->isReferenceType() &&
+            !Parameter.getNonReferenceType().isConstQualified())
+          return Copy;
+      }
+      return nullptr;
+    }
+    if (Loop->getType().getNonReferenceType().isConstQualified())
       return nullptr;
     // Bound to a temporary, not to an element (boundToElement, round 336):
     // a local, which writes through only as a handle into it.
@@ -2003,12 +2091,13 @@ const Stmt *CFixedUses::stored(const VarDecl *Local, const Expr *Origin,
   if (const Stmt *Escape = Body.untracking(Local))
     return Escape;
   for (const DeclRefExpr *Ref : Body.refs(Local)) {
-    // A copy in a closure that leaves is told where it is captured.
-    if (Ref->refersToEnclosingVariableOrCapture() &&
-        llvm::any_of(Body.lambdasAround(Ref), [&](const LambdaExpr *Lambda) {
-          return !Body.calledInPlace(Lambda);
-        }))
+    // A copy in a closure that leaves is told where it is captured; a
+    // block has no capture written, it leaves with it (round 337).
+    if (const Expr *Capture = Body.leavingCapture(Ref)) {
+      if (isa<BlockExpr>(Capture))
+        return Capture;
       continue;
+    }
     if (View != EView::Object && !reaches(Local, Origin, Ref))
       continue;
     const Stmt *Found =
@@ -2260,11 +2349,13 @@ static bool staticAnnotated(const Decl *Declared) {
 /// Whether \p Use, of \p Declared, comes before \p Declared has its value
 /// (round 333): a local read in its own initializer; in a member initializer
 /// or a default member initializer, a member of the same object declared at
-/// or after the member being initialized.
+/// or after the member being initialized; in the initializer of a base B,
+/// a member of the class itself, of B and its bases, and of the bases
+/// initialized after B and theirs (round 337).
 static bool beforeItsValue(const CBody &Body, const Expr *Use,
                            const ValueDecl *Declared) {
   const FieldDecl *Initialized = nullptr;
-  // In a base initializer every member of the class (round 334).
+  const CXXCtorInitializer *BaseInitializer = nullptr;
   bool InBase = false;
   const Stmt *At = Use;
   for (int Depth = 0; At && Depth < 256 && !Initialized && !InBase; ++Depth) {
@@ -2286,6 +2377,7 @@ static bool beforeItsValue(const CBody &Body, const Expr *Use,
     if (const auto *Initializer = Parent.get<CXXCtorInitializer>()) {
       Initialized = Initializer->getMember();
       InBase = !Initialized;
+      BaseInitializer = InBase ? Initializer : nullptr;
     } else if (const auto *Field = Parent.get<FieldDecl>())
       Initialized = Field;
     else
@@ -2300,8 +2392,39 @@ static bool beforeItsValue(const CBody &Body, const Expr *Use,
     return false;
   if (InBase) {
     const auto *Constructor = dyn_cast<CXXConstructorDecl>(Body.Root);
-    return Constructor && Field->getParent()->getCanonicalDecl() ==
-                              Constructor->getParent()->getCanonicalDecl();
+    if (!Constructor)
+      return false;
+    const Decl *Of = Field->getParent()->getCanonicalDecl();
+    if (Of == Constructor->getParent()->getCanonicalDecl())
+      return true;
+    // The classes of B and of the bases after it, each with its bases.
+    llvm::SmallVector<const CXXRecordDecl *, 8> Pending;
+    bool Reached = false;
+    for (const CXXCtorInitializer *Each : Constructor->inits()) {
+      Reached = Reached || Each == BaseInitializer;
+      if (Reached && Each->isBaseInitializer())
+        if (const CXXRecordDecl *Base =
+                Each->getBaseClass()->getAsCXXRecordDecl())
+          Pending.push_back(Base);
+    }
+    // Not among the initializers listed (a dependent base): every base.
+    if (!Reached)
+      for (const CXXBaseSpecifier &Base : Constructor->getParent()->bases())
+        if (const CXXRecordDecl *Record = Base.getType()->getAsCXXRecordDecl())
+          Pending.push_back(Record);
+    llvm::SmallPtrSet<const Decl *, 8> Seen;
+    while (!Pending.empty()) {
+      const CXXRecordDecl *Record = Pending.pop_back_val();
+      if (!Seen.insert(Record->getCanonicalDecl()).second)
+        continue;
+      if (Record->getCanonicalDecl() == Of)
+        return true;
+      if (const CXXRecordDecl *Definition = Record->getDefinition())
+        for (const CXXBaseSpecifier &Base : Definition->bases())
+          if (const CXXRecordDecl *Next = Base.getType()->getAsCXXRecordDecl())
+            Pending.push_back(Next);
+    }
+    return false;
   }
   return Initialized && Field->getParent() == Initialized->getParent() &&
          Field->getFieldIndex() >= Initialized->getFieldIndex();
@@ -2721,7 +2844,21 @@ bool CProof::load(const Expr *G, int Depth) {
     // Copied by a lambda: what it was where the lambda is made, of one that
     // isn't mutable.
     if (Ref->refersToEnclosingVariableOrCapture())
-      for (const LambdaExpr *Lambda : Body.lambdasAround(Ref)) {
+      for (const Expr *Closure : Body.closuresAround(Ref)) {
+        // A block copies what isn't `__block`, as it is where it is made
+        // (round 337).
+        if (const auto *Block = dyn_cast<BlockExpr>(Closure)) {
+          if (!Block->getBlockDecl()->capturesVariable(Variable))
+            continue;
+          if (Variable->hasAttr<BlocksAttr>())
+            break;
+          if (annotatedAlike(Variable, Ref))
+            return true;
+          return Variable->hasLocalStorage() &&
+                 !Variable->getType()->isReferenceType() &&
+                 local(Variable, Block, Depth + 1);
+        }
+        const auto *Lambda = cast<LambdaExpr>(Closure);
         const auto Capture =
             llvm::find_if(Lambda->captures(), [&](const LambdaCapture &Each) {
               return Each.capturesVariable() &&
@@ -4097,11 +4234,19 @@ void CVerifier::annotatedUse(const Expr *Use, const ValueDecl *Declared) {
     return;
   if (const auto *Ref = dyn_cast<DeclRefExpr>(Use);
       Ref && Ref->refersToEnclosingVariableOrCapture())
-    for (const LambdaExpr *Lambda : Body.lambdasAround(Ref))
-      for (const LambdaCapture &Capture : Lambda->captures())
+    for (const Expr *Closure : Body.closuresAround(Ref)) {
+      if (const auto *Block = dyn_cast<BlockExpr>(Closure)) {
+        const auto *Variable = dyn_cast<VarDecl>(Declared);
+        if (Variable && Block->getBlockDecl()->capturesVariable(Variable) &&
+            !Variable->hasAttr<BlocksAttr>())
+          return;
+        continue;
+      }
+      for (const LambdaCapture &Capture : cast<LambdaExpr>(Closure)->captures())
         if (Capture.capturesVariable() && Capture.getCapturedVar() == Declared)
           if (Capture.getCaptureKind() == LCK_ByCopy)
             return;
+    }
   const CPath Path = destinationOf(Declared, Use, Body);
   const FieldDecl *Of = creditedEntriesOf(Declared);
   if (staticAnnotated(Declared)) {
@@ -4718,12 +4863,10 @@ static const Stmt *letGo(const DeclRefExpr *Ref, const ParmVarDecl *Parameter,
                          const CKeepsOptions &Options, ASTContext &Context) {
   if (Body.unevaluated(Ref))
     return nullptr;
-  // In a lambda that leaves, told where it is captured.
-  if (Ref->refersToEnclosingVariableOrCapture() &&
-      llvm::any_of(Body.lambdasAround(Ref), [&](const LambdaExpr *Lambda) {
-        return !Body.calledInPlace(Lambda);
-      }))
-    return nullptr;
+  // In a lambda that leaves, told where it is captured; a block has no
+  // capture written, it leaves with it (round 337).
+  if (const Expr *Capture = Body.leavingCapture(Ref))
+    return isa<BlockExpr>(Capture) ? Ref : nullptr;
   const Expr *Given = Ref;
   for (int Step = 0; Step < 16; ++Step) {
     const Stmt *Up = aboveIn(Body, Given);
@@ -4739,10 +4882,16 @@ static const Stmt *letGo(const DeclRefExpr *Ref, const ParmVarDecl *Parameter,
       continue;
     }
     // A copy or a move of it gives it, also by a forwarding constructor
-    // template chosen for it (ownClassParameter, round 335).
+    // template chosen for it (ownClassParameter, round 335); only when
+    // nothing beyond it is passed, every other argument a defaulted one
+    // (round 337).
     if (const auto *Construct = dyn_cast_or_null<CXXConstructExpr>(Up);
         Construct && Construct->getNumArgs() >= 1 &&
         Construct->getArg(0) == Given && Construct->getConstructor() &&
+        llvm::all_of(llvm::drop_begin(Construct->arguments()),
+                     [](const Expr *Argument) {
+                       return isa<CXXDefaultArgExpr>(Argument);
+                     }) &&
         (Construct->getConstructor()->isCopyOrMoveConstructor() ||
          keeperCopyConstructor(Construct))) {
       Given = Construct;

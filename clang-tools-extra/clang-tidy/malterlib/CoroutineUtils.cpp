@@ -5826,6 +5826,11 @@ bool notReplaceable(const CXXRecordDecl *Record) {
       Record->needsImplicitMoveAssignment() ||
       Record->needsImplicitMoveConstructor())
     return false;
+  // A copy constructor that can change its source, from a reference to
+  // non-const, as well (round 337); one from a reference to const reads it.
+  if (Record->needsImplicitCopyConstructor() &&
+      !Record->implicitCopyConstructorHasConstParam())
+    return false;
   // Each declared one, by clang or by the user, with or without a body,
   // deleted (round 336): from a declaration an out-of-line `= default` can't
   // be told from a written body, so no exemption for one.
@@ -5834,9 +5839,12 @@ bool notReplaceable(const CXXRecordDecl *Record) {
     if (!Method)
       continue;
     const auto *Constructor = dyn_cast<CXXConstructorDecl>(Method);
+    unsigned CopiedQualifiers = 0;
     if ((Method->isCopyAssignmentOperator() ||
          Method->isMoveAssignmentOperator() ||
-         (Constructor && Constructor->isMoveConstructor())) &&
+         (Constructor && Constructor->isMoveConstructor()) ||
+         (Constructor && Constructor->isCopyConstructor(CopiedQualifiers) &&
+          !(CopiedQualifiers & Qualifiers::Const))) &&
         !Method->isDeleted())
       return false;
   }

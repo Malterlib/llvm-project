@@ -316,7 +316,10 @@ Options
    reported and credits nothing. Conversions are as in B, an
    implicit one to ``void *`` included. A tracked local is proven by its
    reaching values, also loaded through a conditional, a comma or a
-   recognised move, ``return b ? p : q;``. ``DMibReturnsPart`` on a callee
+   recognised move, ``return b ? p : q;``, and a copy of a conditional of
+   iterator or handle locals by each arm alike, ``return b ? It1 : It2;``. A
+   static ``thread_local`` data member named through member access,
+   ``g_Holder.ms_Plain``, is that variable. ``DMibReturnsPart`` on a callee
    is applied on top of what the checks find without it, never inside: what
    the thread-local types identify of its result, and what its bodies give
    back of thread-local data, of any argument or its object, stay told, and
