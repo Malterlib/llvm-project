@@ -1,4 +1,5 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', NodeStableContainers: 'CTwins;CGet'}}" -- -I %S/Inputs
+// CTwins, CGet are declared a node-stable container: a const twin is allowed only on a declared owner (round 324).
 
 // Round 321 VERIFICATION shapes (round321-condensed.md V01-V63), each where it
 // isn't covered by mal250-verify-*.cpp, answered by the line of

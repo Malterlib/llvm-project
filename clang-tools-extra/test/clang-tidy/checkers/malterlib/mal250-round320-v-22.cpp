@@ -13,11 +13,12 @@ struct CBox
 struct CA : CActor
 {
 	CView f_Return() { return mp_Box.f_Values(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'mp_Box' is declared to change only while its object is made{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'mp_Box' is declared to change only while its object is made{{.*}}
 	void f_Throw() { throw mp_Box.f_Values(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_Box' is declared to change only while its object is made{{.*}}
-	void f_Direct() { mp_Box.f_Values().f_Set(); } // C (round 321 rewrite: A5: a const member function of a handle is a read)
+// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'mp_Box' is declared to change only while its object is made{{.*}}
+	void f_Direct() { mp_Box.f_Values().f_Set(); } // W (round 324: a const twin is allowed only on a declared owner) (round 321 rewrite: A5: a const member function of a handle is a read)
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_Box' is declared to change only while its object is made{{.*}}
 	CView f_Local() { auto V = mp_Box.f_Values(); return V; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'mp_Box' is declared to change only while its object is made{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'mp_Box' is declared to change only while its object is made{{.*}}
 	DMibSetInConstructor CBox mp_Box;
 };

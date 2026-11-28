@@ -193,6 +193,21 @@ const NamedDecl *returnsPartNamed(const FunctionDecl *Function);
 /// first, where the calls that see only the first don't see it.
 bool statedOnlyLater(const FunctionDecl *Function, StringRef Kind);
 
+/// Whether this declaration of \p Function, or with \p iParameter that
+/// parameter of it, states \p Kind itself and the first declaration (of an
+/// explicit specialization, its own first) doesn't (statedAnnotation).
+bool statedOnlyLater(const FunctionDecl *Function,
+                     std::optional<unsigned> iParameter, StringRef Kind);
+
+/// The annotation of \p Kind that counts for \p Function, or with \p
+/// iParameter for that parameter, by the one declaration rule of every
+/// annotation of a function, its result or a parameter: an instantiation as
+/// what it is made from, an explicit specialization by its own first
+/// declaration only, anything else by its first declaration.
+const AnnotateAttr *statedAnnotation(const FunctionDecl *Function,
+                                     std::optional<unsigned> iParameter,
+                                     StringRef Kind);
+
 /// Whether \p Parameter, an owner parameter of a member function, is
 /// `DMibKeepsThis` on any declaration of its function or of what it was
 /// instantiated from: it owns the object the function runs on. Read once for

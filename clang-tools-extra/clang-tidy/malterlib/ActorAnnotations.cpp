@@ -256,17 +256,16 @@ bool keepsGivenFunction(const FunctionDecl *Function) {
   return false;
 }
 
-/// Whether the first declaration of \p Function, or of what it was
-/// instantiated from, states \p Kind itself: what a later declaration
-/// states, the calls that see only the first don't see. An instantiation is
-/// given the annotations of what it is instantiated from, also those of a
-/// later declaration of that, so it is told by that; an explicit
-/// specialization by what is written on its own declarations, not what it
-/// inherits from the declaration that deduction made of its template.
-static bool firstDeclarationFact(const FunctionDecl *Function, StringRef Kind) {
-  auto IsKind = [&](const AnnotateAttr *Attribute) {
-    return Attribute->getAnnotation() == Kind;
-  };
+/// The annotation of \p Kind that counts for \p Function, or with \p
+/// iParameter for that parameter of it, by the one rule of every annotation
+/// of a function, its result or a parameter: of an instantiation, what it is
+/// made from states (of a parameter, the one it is made from); of an
+/// explicit specialization, its own first declaration, not what it is given
+/// of its template; of anything else, its first declaration. What a later
+/// declaration alone states counts nowhere (statedOnlyLater).
+const AnnotateAttr *statedAnnotation(const FunctionDecl *Function,
+                                     std::optional<unsigned> iParameter,
+                                     StringRef Kind) {
   for (int Depth = 0; Function && Depth < 8; ++Depth) {
     const TemplateSpecializationKind Specialization =
         Function->getTemplateSpecializationKind();
@@ -276,38 +275,102 @@ static bool firstDeclarationFact(const FunctionDecl *Function, StringRef Kind) {
       const FunctionDecl *From = Function->getTemplateInstantiationPattern();
       if (!From)
         From = Function->getInstantiatedFromMemberFunction();
-      if (From == Function)
-        return false;
+      if (!From || From == Function)
+        return nullptr;
+      if (iParameter) {
+        const std::optional<unsigned> iPatterned =
+            parameterIndexIn(From, patternParameterOf(Function, *iParameter));
+        if (!iPatterned)
+          return nullptr;
+        iParameter = *iPatterned;
+      }
       Function = From;
       continue;
     }
+    // What the template an explicit specialization specializes states, at
+    // its places, which the declaration deduction made of it is given; and
+    // its own first declaration, the first written, not one deduction made
+    // at the template's place.
+    llvm::SmallVector<SourceLocation, 2> Inherited;
+    const FunctionDecl *First = Function->getFirstDecl();
     if (Specialization == TSK_ExplicitSpecialization) {
-      // What the template it specializes is annotated with, at its places,
-      // which the declaration deduction made of it is given.
       const FunctionDecl *Template =
           Function->getPrimaryTemplate()
               ? Function->getPrimaryTemplate()->getTemplatedDecl()
               : Function->getInstantiatedFromMemberFunction();
-      llvm::SmallVector<SourceLocation, 2> Inherited;
+      llvm::SmallVector<SourceLocation, 2> TemplatePlaces;
       if (Template)
-        for (const FunctionDecl *Redeclaration : Template->redecls())
-          for (const auto *Attribute :
-               Redeclaration->specific_attrs<AnnotateAttr>())
-            if (IsKind(Attribute))
-              Inherited.push_back(Attribute->getLocation());
-      return llvm::any_of(Function->redecls(), [&](const FunctionDecl *Each) {
-        return llvm::any_of(
-            Each->specific_attrs<AnnotateAttr>(),
-            [&](const AnnotateAttr *Attribute) {
-              return IsKind(Attribute) && !Attribute->isInherited() &&
-                     !llvm::is_contained(Inherited, Attribute->getLocation());
-            });
-      });
+        for (const FunctionDecl *Redeclaration : Template->redecls()) {
+          TemplatePlaces.push_back(Redeclaration->getLocation());
+          const Decl *Of = iParameter ? static_cast<const Decl *>(parameterAt(
+                                            Redeclaration, *iParameter))
+                                      : Redeclaration;
+          if (Of)
+            for (const auto *Attribute : Of->specific_attrs<AnnotateAttr>())
+              if (Attribute->getAnnotation() == Kind)
+                Inherited.push_back(Attribute->getLocation());
+        }
+      const SourceManager &SM = Function->getASTContext().getSourceManager();
+      const FunctionDecl *Written = nullptr;
+      for (const FunctionDecl *Each : Function->redecls())
+        if (!llvm::is_contained(TemplatePlaces, Each->getLocation()) &&
+            (!Written || SM.isBeforeInTranslationUnit(Each->getLocation(),
+                                                      Written->getLocation())))
+          Written = Each;
+      if (Written)
+        First = Written;
     }
-    return llvm::any_of(Function->getFirstDecl()->specific_attrs<AnnotateAttr>(),
-                        IsKind);
+    const Decl *Of =
+        iParameter ? static_cast<const Decl *>(parameterAt(First, *iParameter))
+                   : First;
+    if (!Of)
+      return nullptr;
+    for (const auto *Attribute : Of->specific_attrs<AnnotateAttr>())
+      if (Attribute->getAnnotation() == Kind && !Attribute->isInherited() &&
+          !llvm::is_contained(Inherited, Attribute->getLocation()))
+        return Attribute;
+    return nullptr;
   }
-  return false;
+  return nullptr;
+}
+
+bool statedOnlyLater(const FunctionDecl *Function,
+                     std::optional<unsigned> iParameter, StringRef Kind) {
+  // Not of an instantiation, whose declarations are its pattern's; of an
+  // explicit specialization alike, against its own first declaration.
+  if (!Function ||
+      isTemplateInstantiation(Function->getTemplateSpecializationKind()))
+    return false;
+  const Decl *Of =
+      iParameter ? static_cast<const Decl *>(parameterAt(Function, *iParameter))
+                 : Function;
+  // Its own, not what an explicit specialization is given of its template.
+  llvm::SmallVector<SourceLocation, 2> Inherited;
+  if (Function->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
+    if (const FunctionDecl *Template =
+            Function->getPrimaryTemplate()
+                ? Function->getPrimaryTemplate()->getTemplatedDecl()
+                : Function->getInstantiatedFromMemberFunction())
+      for (const FunctionDecl *Redeclaration : Template->redecls())
+        if (const Decl *Each =
+                iParameter ? static_cast<const Decl *>(
+                                 parameterAt(Redeclaration, *iParameter))
+                           : Redeclaration)
+          for (const auto *Attribute : Each->specific_attrs<AnnotateAttr>())
+            Inherited.push_back(Attribute->getLocation());
+  return Of &&
+         llvm::any_of(Of->specific_attrs<AnnotateAttr>(),
+                      [&](const AnnotateAttr *Attribute) {
+                        return Attribute->getAnnotation() == Kind &&
+                               !Attribute->isInherited() &&
+                               !llvm::is_contained(Inherited,
+                                                   Attribute->getLocation());
+                      }) &&
+         !statedAnnotation(Function, iParameter, Kind);
+}
+
+static bool firstDeclarationFact(const FunctionDecl *Function, StringRef Kind) {
+  return statedAnnotation(Function, std::nullopt, Kind) != nullptr;
 }
 
 bool returnsThreadLocal(const FunctionDecl *Function) {
@@ -337,52 +400,12 @@ bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter) {
                                        AnnotationReturnsPart);
 }
 
-/// The `DMibReturnsPart` annotation of \p Function itself, of its first
-/// declaration or of what it was instantiated from.
+/// The `DMibReturnsPart` annotation of \p Function itself, as the
+/// declaration rules count it (statedAnnotation).
 static const AnnotateAttr *returnsPartAnnotation(const FunctionDecl *Function) {
   if (isLambdaFunction(Function))
     return nullptr;
-  for (int Depth = 0; Function && Depth < 8; ++Depth) {
-    if (isTemplateInstantiation(Function->getTemplateSpecializationKind())) {
-      const FunctionDecl *From = Function->getTemplateInstantiationPattern();
-      if (!From)
-        From = Function->getInstantiatedFromMemberFunction();
-      if (!From || From == Function)
-        return nullptr;
-      Function = From;
-      continue;
-    }
-    // An explicit specialization only by what is written on its own
-    // declarations, not what it inherits from its template
-    // (firstDeclarationFact).
-    if (Function->getTemplateSpecializationKind() ==
-        TSK_ExplicitSpecialization) {
-      const FunctionDecl *Template =
-          Function->getPrimaryTemplate()
-              ? Function->getPrimaryTemplate()->getTemplatedDecl()
-              : Function->getInstantiatedFromMemberFunction();
-      llvm::SmallVector<SourceLocation, 2> Inherited;
-      if (Template)
-        for (const FunctionDecl *Redeclaration : Template->redecls())
-          for (const auto *Attribute :
-               Redeclaration->specific_attrs<AnnotateAttr>())
-            if (Attribute->getAnnotation() == AnnotationReturnsPart)
-              Inherited.push_back(Attribute->getLocation());
-      for (const FunctionDecl *Each : Function->redecls())
-        for (const auto *Attribute : Each->specific_attrs<AnnotateAttr>())
-          if (Attribute->getAnnotation() == AnnotationReturnsPart &&
-              !Attribute->isInherited() &&
-              !llvm::is_contained(Inherited, Attribute->getLocation()))
-            return Attribute;
-      return nullptr;
-    }
-    for (const auto *Attribute :
-         Function->getFirstDecl()->specific_attrs<AnnotateAttr>())
-      if (Attribute->getAnnotation() == AnnotationReturnsPart)
-        return Attribute;
-    return nullptr;
-  }
-  return nullptr;
+  return statedAnnotation(Function, std::nullopt, AnnotationReturnsPart);
 }
 
 std::optional<StringRef> returnsPartName(const FunctionDecl *Function) {
@@ -433,17 +456,7 @@ bool returnsPart(const FunctionDecl *Function) {
 }
 
 bool statedOnlyLater(const FunctionDecl *Function, StringRef Kind) {
-  // Not of an instantiation, nor of an explicit specialization, which is told
-  // by any of its own declarations (firstDeclarationFact).
-  if (!Function || Function->isFirstDecl() ||
-      Function->getTemplateInstantiationPattern() ||
-      Function->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
-    return false;
-  return llvm::any_of(Function->specific_attrs<AnnotateAttr>(),
-                      [&](const AnnotateAttr *Attribute) {
-                        return Attribute->getAnnotation() == Kind;
-                      }) &&
-         !firstDeclarationFact(Function->getFirstDecl(), Kind);
+  return statedOnlyLater(Function, std::nullopt, Kind);
 }
 
 bool keepsGivenFunctionItself(const FunctionDecl *Function) {
@@ -459,74 +472,18 @@ bool keepsGivenFunctionParameter(const FunctionDecl *Function,
 }
 
 /// The annotation of \p Kind on the parameter \p iParameter of \p Function
-/// as the function form's rules read it (firstDeclarationFact): of an
-/// instantiation, the parameter of the pattern it is made from; of an
-/// explicit specialization, only what is written on its own declarations,
-/// not what it inherits from its template; else its first declaration's.
+/// as the declaration rules count it (statedAnnotation).
 static bool firstDeclarationParameterFact(const FunctionDecl *Function,
                                           unsigned iParameter, StringRef Kind) {
-  auto Own = [&](const ParmVarDecl *Parameter,
-                 llvm::ArrayRef<SourceLocation> Inherited) {
-    return Parameter &&
-           llvm::any_of(Parameter->specific_attrs<AnnotateAttr>(),
-                        [&](const AnnotateAttr *Attribute) {
-                          return Attribute->getAnnotation() == Kind &&
-                                 !Attribute->isInherited() &&
-                                 !llvm::is_contained(Inherited,
-                                                     Attribute->getLocation());
-                        });
-  };
-  for (int Depth = 0; Function && Depth < 8; ++Depth) {
-    const TemplateSpecializationKind Specialization =
-        Function->getTemplateSpecializationKind();
-    if (isTemplateInstantiation(Specialization)) {
-      const FunctionDecl *From = Function->getTemplateInstantiationPattern();
-      if (!From || From == Function)
-        return false;
-      const ParmVarDecl *Patterned = patternParameterOf(Function, iParameter);
-      const std::optional<unsigned> iPatterned =
-          parameterIndexIn(From, Patterned);
-      if (!iPatterned)
-        return false;
-      Function = From;
-      iParameter = *iPatterned;
-      continue;
-    }
-    if (Specialization == TSK_ExplicitSpecialization) {
-      const FunctionDecl *Template =
-          Function->getPrimaryTemplate()
-              ? Function->getPrimaryTemplate()->getTemplatedDecl()
-              : Function->getInstantiatedFromMemberFunction();
-      llvm::SmallVector<SourceLocation, 2> Inherited;
-      if (Template)
-        for (const FunctionDecl *Redeclaration : Template->redecls())
-          if (const ParmVarDecl *Each = parameterAt(Redeclaration, iParameter))
-            for (const auto *Attribute : Each->specific_attrs<AnnotateAttr>())
-              if (Attribute->getAnnotation() == Kind)
-                Inherited.push_back(Attribute->getLocation());
-      return llvm::any_of(Function->redecls(), [&](const FunctionDecl *Each) {
-        return Own(parameterAt(Each, iParameter), Inherited);
-      });
-    }
-    return Own(parameterAt(Function->getFirstDecl(), iParameter), {});
-  }
-  return false;
+  return statedAnnotation(Function, iParameter, Kind) != nullptr;
 }
 
 bool parameterStatedOnlyLater(const FunctionDecl *Function, StringRef Kind) {
-  if (!Function || Function->isFirstDecl() ||
-      Function->getTemplateInstantiationPattern() ||
-      Function->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
+  if (!Function)
     return false;
-  for (const ParmVarDecl *Parameter : Function->parameters())
-    if (llvm::any_of(Parameter->specific_attrs<AnnotateAttr>(),
-                     [&](const AnnotateAttr *Attribute) {
-                       return Attribute->getAnnotation() == Kind &&
-                              !Attribute->isInherited();
-                     }) &&
-        !firstDeclarationParameterFact(Function->getFirstDecl(),
-                                       Parameter->getFunctionScopeIndex(),
-                                       Kind))
+  for (unsigned iParameter = 0; iParameter < Function->getNumParams();
+       ++iParameter)
+    if (statedOnlyLater(Function, iParameter, Kind))
       return true;
   return false;
 }
@@ -643,32 +600,18 @@ bool staticStorage(const Decl *D) {
 bool staticStorageStated(const Decl *D) {
   if (!D)
     return false;
-  // As the first declaration states it, which every use sees and is verified
-  // against; one only a later declaration states credits nothing (and is
-  // reported by malterlib-actor-phase).
+  // As the declaration rules count it (statedAnnotation), which every use
+  // sees and is verified against; one only a later declaration states
+  // credits nothing (and is reported by malterlib-actor-phase).
   if (const auto *Parameter = dyn_cast<ParmVarDecl>(D)) {
     const auto *Function = dyn_cast<FunctionDecl>(Parameter->getDeclContext());
-    if (!Function)
-      return false;
-    const FunctionDecl *First = Function->getFirstDecl();
-    unsigned iParameter = Parameter->getFunctionScopeIndex();
-    // Of an instantiation, the parameter of its template it comes from
-    // (patternParameterOf): a pack for each it expands to, those after it by
-    // their place from the end.
-    if (const FunctionDecl *Pattern =
-            First->getTemplateInstantiationPattern();
-        Pattern && Pattern != First) {
-      const std::optional<unsigned> iPatterned =
-          parameterIndexIn(Pattern, patternParameterOf(First, iParameter));
-      if (!iPatterned)
-        return false;
-      First = Pattern->getFirstDecl();
-      iParameter = *iPatterned;
-    }
-    return iParameter < First->getNumParams() &&
-           statedFact(First->getParamDecl(iParameter), AnnotationStaticStorage);
+    return Function &&
+           statedAnnotation(Function, Parameter->getFunctionScopeIndex(),
+                            AnnotationStaticStorage);
   }
-  // Of a function or a variable, on its first declaration itself.
+  if (const auto *Function = dyn_cast<FunctionDecl>(D))
+    return statedAnnotation(Function, std::nullopt, AnnotationStaticStorage);
+  // Of a variable, on its first declaration itself.
   auto OwnStated = [](const Decl *First) {
     return llvm::any_of(First->specific_attrs<AnnotateAttr>(),
                         [](const AnnotateAttr *Attribute) {
@@ -676,12 +619,6 @@ bool staticStorageStated(const Decl *D) {
                                  AnnotationStaticStorage;
                         });
   };
-  if (const auto *Function = dyn_cast<FunctionDecl>(D)) {
-    const FunctionDecl *First = Function->getFirstDecl();
-    if (const FunctionDecl *Pattern = First->getTemplateInstantiationPattern())
-      First = Pattern->getFirstDecl();
-    return OwnStated(First);
-  }
   if (const auto *Variable = dyn_cast<VarDecl>(D)) {
     const VarDecl *First = Variable->getFirstDecl();
     if (const VarDecl *Pattern = First->getTemplateInstantiationPattern())
@@ -691,39 +628,22 @@ bool staticStorageStated(const Decl *D) {
   return statedFact(D, AnnotationStaticStorage);
 }
 
-/// The annotation of \p Kind on \p Parameter, on any declaration of its
-/// function or of what that was instantiated from, as parameterFact finds.
-static const AnnotateAttr *parameterAnnotation(const ParmVarDecl *Parameter,
-                                               StringRef Kind) {
-  const auto *Function = dyn_cast<FunctionDecl>(Parameter->getDeclContext());
-  if (!Function)
-    return ownAnnotation(Parameter, Kind);
-  unsigned iOf = Parameter->getFunctionScopeIndex();
-  int Depth = 0;
-  for (const FunctionDecl *Of = Function->getCanonicalDecl(); Of && Depth < 8;
-       ++Depth) {
-    for (const FunctionDecl *Redeclaration : Of->redecls())
-      if (const ParmVarDecl *Each = parameterAt(Redeclaration, iOf))
-        if (const AnnotateAttr *Attribute = ownAnnotation(Each, Kind))
-          return Attribute;
-    const FunctionDecl *Pattern = Of->getTemplateInstantiationPattern();
-    const ParmVarDecl *Patterned =
-        Pattern && Pattern != Of ? patternParameterOf(Of, iOf) : nullptr;
-    const std::optional<unsigned> iPatterned =
-        parameterIndexIn(Pattern, Patterned);
-    Of = iPatterned ? Pattern->getCanonicalDecl() : nullptr;
-    iOf = iPatterned.value_or(0);
-  }
-  return nullptr;
-}
-
 std::optional<StringRef> entriesOfName(const Decl *D) {
   if (!D)
     return std::nullopt;
-  const AnnotateAttr *Attribute =
-      isa<ParmVarDecl>(D)
-          ? parameterAnnotation(cast<ParmVarDecl>(D), AnnotationActorEntriesOf)
-          : ownOrPatternAnnotation(D, AnnotationActorEntriesOf);
+  // Of a function, its result, or a parameter, as the declaration rules
+  // count it (statedAnnotation); of a member, on it or its pattern.
+  const AnnotateAttr *Attribute = nullptr;
+  if (const auto *Parameter = dyn_cast<ParmVarDecl>(D)) {
+    if (const auto *Function =
+            dyn_cast<FunctionDecl>(Parameter->getDeclContext()))
+      Attribute = statedAnnotation(Function, Parameter->getFunctionScopeIndex(),
+                                   AnnotationActorEntriesOf);
+  } else if (const auto *Function = dyn_cast<FunctionDecl>(D))
+    Attribute =
+        statedAnnotation(Function, std::nullopt, AnnotationActorEntriesOf);
+  else
+    Attribute = ownOrPatternAnnotation(D, AnnotationActorEntriesOf);
   if (!Attribute)
     return std::nullopt;
   for (const Expr *Argument : Attribute->args())

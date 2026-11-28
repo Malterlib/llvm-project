@@ -116,7 +116,9 @@ struct CWriterBox
 };
 struct CProxyUser : CActor
 {
-	void f_Write() { mp_Box[0](7); } // C (round 321 rewrite: A5: a const member function of a handle is a read)
-	bool f_Read() { return ~mp_Box[0]; } // C
+	void f_Write() { mp_Box[0](7); } // W (round 324: a const twin is allowed only on a declared owner) (round 321 rewrite: A5: a const member function of a handle is a read)
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_Box' is declared to change only while its object is made{{.*}}
+	bool f_Read() { return ~mp_Box[0]; } // W (round 324: a const twin is allowed only on a declared owner)
+// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'mp_Box' is declared to change only while its object is made{{.*}}
 	DMibSetInConstructor CWriterBox mp_Box;
 };

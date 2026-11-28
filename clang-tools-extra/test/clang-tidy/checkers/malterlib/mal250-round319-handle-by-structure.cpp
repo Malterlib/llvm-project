@@ -1,4 +1,5 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', NodeStableContainers: 'CRange'}}" -- -I %S/Inputs
+// CRange is declared a node-stable container: a const twin is allowed only on a declared owner (round 324).
 
 // A handle to the data recognised by what it is (it can be dereferenced), not by its name: a write through it is a change, moving it on is a read (lines marked // W must warn, // C must stay clean).
 #include "malterlib-actor-phase.h"

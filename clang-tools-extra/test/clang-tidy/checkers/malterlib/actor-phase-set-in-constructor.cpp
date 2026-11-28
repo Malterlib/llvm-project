@@ -139,6 +139,7 @@ struct CApp : CActor
 		auto const &Entry = mp_Entries[1];
 		fg_Read(mp_Entries[2]);
 		int Copy = mp_Entries[3].f_Value();
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Entries' is declared to change only while its object is {{.*}}
 		return mp_Values[0] + Entry.m_Value + mp_Entries[0].f_Get() + Copy;
 	}
 

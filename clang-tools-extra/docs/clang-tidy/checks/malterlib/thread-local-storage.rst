@@ -310,7 +310,10 @@ Options
    otherwise it is reported. The override rule is decided on the classes
    clang instantiates, every instantiated member function that overrides,
    also without the ``override`` keyword, of a nested class of a class
-   template and of a partial specialization. Conversions are as in B, an
+   template, of a partial specialization, and of a local class in an
+   instantiated body, a generic lambda's too. An explicit specialization is
+   told by its own first declaration; stated only on a later one, it is
+   reported and credits nothing. Conversions are as in B, an
    implicit one to ``void *`` included. ``DMibReturnsPart`` on a callee only
    adds: what the thread-local types identify of its result stays identified. The annotation vouches for the result only:
    what the function is given is judged as for any function that stores it.

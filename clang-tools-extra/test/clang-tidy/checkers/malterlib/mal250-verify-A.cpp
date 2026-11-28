@@ -1,4 +1,5 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', NodeStableContainers: 'CBox;CRange'}}" -- -I %S/Inputs
+// CBox, CRange are declared a node-stable container: a const twin is allowed only on a declared owner (round 324).
 
 // VERIFY-GRAMMAR A, DMibSetInConstructor: one case for each line of the list
 // (accepted, marked C) and one for each "otherwise" family (reported,
@@ -123,7 +124,8 @@ struct CA : CActor
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Box' is declared to change only while its object is made{{.*}}
 		*mp_Box.f_Ptr() = 1;   // W A3
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Box' is declared to change only while its object is made{{.*}}
-		fg_Twin(mp_Value);     // C A4 a free function with a const twin
+		fg_Twin(mp_Value);     // W A4 a free function with a const twin, but not of a declared owner (round 324)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 		fg_Write(mp_Value);    // W A4 without one
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 		mp_Box.f_Set(1);       // W A3 non-const without a twin
@@ -283,8 +285,7 @@ template <typename T> struct TCMoveAll
 template <typename T> struct TCPair { T m_First; int m_Second; };
 template <typename T> void fg_AssignFirst(TCPair<T> &_Pair, T const &_From)
 {
-	_Pair.m_First = _From; // W the holder's type came out of another template's argument
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
+	_Pair.m_First = _From; // C generic code: the holder's type is a template argument of the specialization, decided by types (round 324)
 }
 void fg_AssignPlainFirst(TCPair<CHeld> &_Pair, CHeld const &_From)
 {
@@ -295,7 +296,11 @@ void fg_AssignPlainFirst(TCPair<CHeld> &_Pair, CHeld const &_From)
 void fg_InstantiateA(TCA<int> &_A, CHeld &_To, CHeld &_From, TCPair<CHeld> &_Pair)
 {
 	_A.f_Change(1);
-	fg_AssignGeneric(_To, _From);
-	TCMoveAll<CHeld>::fs_Move(_To, _From);
-	fg_AssignFirst(_Pair, _From);
+	fg_AssignGeneric(_To, _From); // W a holder handed to generic code (7b, round 324)
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
+	TCMoveAll<CHeld>::fs_Move(_To, _From); // W both, as above
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:33: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
+	fg_AssignFirst(_Pair, _From); // W as above
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
 }

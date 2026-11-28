@@ -740,11 +740,18 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            "non-static member function without an explicit object parameter "
            "can be, of a member of the object it is called on")
           << Function;
-    if (OnlyLater(Function, Function->getFirstDecl()))
+    if (statedOnlyLater(Function, AnnotationStaticStorage))
       diag(Function->getLocation(),
            "%0 is declared to give what has static storage duration "
            "(DMibStaticStorage) here, but not where it is first declared; "
            "declare it so there")
+          << Function;
+    if (statedOnlyLater(Function, AnnotationActorEntriesOf))
+      diag(Function->getLocation(),
+           "%0 is declared to give an entry (DMibActorEntriesOf) here, but "
+           "not where it is first declared, so the calls that see only that "
+           "declaration don't know it and it credits nothing; declare it so "
+           "there")
           << Function;
     return;
   }
@@ -829,6 +836,20 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
              "so what sees only that declaration isn't verified and nothing "
              "is credited; declare it so there")
             << Declared;
+      // DMibActorEntriesOf on a parameter stated on a later declaration
+      // alone: the calls that see only the first aren't verified, and it
+      // credits nothing (statedOnlyLater).
+      if (const auto *Parameter = dyn_cast<ParmVarDecl>(Declared))
+        if (const auto *Function =
+                dyn_cast<FunctionDecl>(Parameter->getDeclContext());
+            Function &&
+            statedOnlyLater(Function, Parameter->getFunctionScopeIndex(),
+                            AnnotationActorEntriesOf))
+          diag(Parameter->getLocation(),
+               "%0 is declared to hold entries (DMibActorEntriesOf) here, "
+               "but not where %1 is first declared, so the calls that see "
+               "only that declaration aren't verified; declare it so there")
+              << Parameter << Function;
       const std::optional<StringRef> Name = entriesOfName(Declared);
       if (!Name)
         return;
@@ -850,32 +871,6 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         return;
       }
       checkEntriesOfDeclaration(Declared, Context);
-      // On the first declaration of its function, which the calls that see
-      // only it are verified by.
-      if (const auto *Parameter = dyn_cast<ParmVarDecl>(Declared))
-        if (const auto *Function =
-                dyn_cast<FunctionDecl>(Parameter->getDeclContext());
-            Function && Function->getFirstDecl() != Function) {
-          const FunctionDecl *First = Function->getFirstDecl();
-          const unsigned iParameter = Parameter->getFunctionScopeIndex();
-          const ParmVarDecl *FirstParameter =
-              iParameter < First->getNumParams()
-                  ? First->getParamDecl(iParameter)
-                  : nullptr;
-          const bool Stated =
-              FirstParameter &&
-              llvm::any_of(FirstParameter->specific_attrs<AnnotateAttr>(),
-                           [](const AnnotateAttr *Attribute) {
-                             return Attribute->getAnnotation() ==
-                                    AnnotationActorEntriesOf;
-                           });
-          if (!Stated)
-            diag(Parameter->getLocation(),
-                 "%0 is declared to hold entries (DMibActorEntriesOf) here, "
-                 "but not where %1 is first declared, so the calls that see "
-                 "only that declaration aren't verified; declare it so there")
-                << Parameter << Function;
-        }
       return;
     }
   if (const auto *Cast = Result.Nodes.getNodeAs<ExplicitCastExpr>("constCast")) {

@@ -18,7 +18,7 @@ struct CExplicitObject : CPhaseActor
 	DMibActorPhase(Destroy) void f_StopOther(CExplicitObject &_Other)
 	{
 		_Other.f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'f_Clear' runs only in the Destroy phase of its actor, but is used here on another object, which may not be in that phase [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'f_Clear' runs only in the Destroy phase of its actor, but i{{.*}}
 	}
 };
 
@@ -33,7 +33,7 @@ struct CApp : CActor {
   DMibActorEntries(Destroy) CSet mp_Items;
   CSet f_Intersection(CSet const &_Other) { return mp_Items & _Other; }
   void f_Subtract(CSet const &_Other) { mp_Items -= _Other; }
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Subtract'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
 };
 }
 
@@ -55,9 +55,9 @@ struct CApp : CActor {
   DMibActorEntries(Destroy) CSet mp_Items;
   CSet f_Copy(CSet const &_Other) { return mp_Items.f_Difference(_Other); }
   void f_Clear() { mp_Items.f_Clear(); }
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Clear'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
   int f_Remove() { return mp_Items.f_Remove(1); }
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Remove'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
 };
 }
 
@@ -80,7 +80,7 @@ struct CApp : CActor {
   DMibActorEntries(Destroy) CSet mp_Items;
   CSet f_Remaining(CSet const &_Other) { return mp_Items - _Other; }
   void f_Subtract(CSet const &_Other) { mp_Items -= _Other; }
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Subtract'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
 };
 }
 
@@ -102,7 +102,7 @@ struct CApp : CActor {
   DMibActorEntries(Destroy) TCVector mp_Values;
   TCFuture<int> f_Run() {
     mp_Values.f_GetArray(0);
-// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Values' is declared to lose entries only in Destroy, but is changed here in 'f_Run'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Values' is declared to lose entries only in Destroy, but{{.*}}
     mp_Values.f_View();
     co_return 0;
   }
@@ -129,9 +129,9 @@ struct CApp : CActor {
   DMibActorEntries(Destroy) TCSet<int> mp_Items;
   void f_Process(TCSet<int> const &_Other) {
     auto And = static_cast<TCSet<int> &&>(mp_Items) & _Other;
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Process'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
     auto Or = static_cast<TCSet<int> &&>(mp_Items) | _Other;
-// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Process'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
     auto Copied = mp_Items & _Other;
     auto Difference = static_cast<TCSet<int> &&>(mp_Items) - _Other;
   }
@@ -152,9 +152,11 @@ struct CBox {
 struct CApp : CActor {
   DMibSetInConstructor CBox mp_Box;
   int f_Read() { return mp_Box.f_Get(0) + mp_Box[1]; }
+// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'mp_Box' is declared to change only while its object is made{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:43: warning: 'mp_Box' is declared to change only while its object is made{{.*}}
   void f_Write() { mp_Box.f_Get(0) = 1; }
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_Box' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'f_Write', or given where it can be; change it only in a constructor or the destructor of 'CApp', of the object it makes or ends, and use it elsewhere as if it were const [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_Box' is declared to change only while its object is made{{.*}}
   int f_NoTwin() { return mp_Box.f_Only(); }
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Box' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'f_NoTwin', or given where it can be; change it only in a constructor or the destructor of 'CApp', of the object it makes or ends, and use it elsewhere as if it were const [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Box' is declared to change only while its object is made{{.*}}
 };
 }

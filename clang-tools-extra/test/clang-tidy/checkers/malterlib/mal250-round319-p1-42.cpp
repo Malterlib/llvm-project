@@ -20,11 +20,12 @@ struct CA : CActor
 	void f_ByValue()
 	{
 		fg_Modify(mp_Bits[0]); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Bits' is declared to change only while its object is mad{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Bits' is declared to change only while its object is mad{{.*}}
 	}
 	void f_ConstSet()
 	{
-		mp_Bits[0].f_Set(7); // C (round 321 rewrite: A5: a const member function of a handle is a read)
+		mp_Bits[0].f_Set(7); // W (round 324: a const twin is allowed only on a declared owner) (round 321 rewrite: A5: a const member function of a handle is a read)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Bits' is declared to change only while its object is mad{{.*}}
 	}
 	void f_Assign()
 	{

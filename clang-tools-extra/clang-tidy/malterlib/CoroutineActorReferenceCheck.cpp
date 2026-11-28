@@ -8419,6 +8419,33 @@ public:
                                                        : EStable::None;
   }
 
+  /// Whether \p E, in the body of the coroutine, is in a lambda that holds a
+  /// copy of what it names, never the coroutine's own actor (round 324):
+  /// `this` (\p Captured null) of one that captures `*this`, or \p Captured
+  /// of one that captures it by copy, `[Self]` of the explicit object.
+  bool namesCopy(const Expr *E, const ValueDecl *Captured) const {
+    if (!Context)
+      return false;
+    ASTContext &Ast = const_cast<ASTContext &>(*Context);
+    const CAsIsParents AsIs(Ast);
+    DynTypedNode Node = DynTypedNode::create(*E);
+    for (int Depth = 0; Depth < 256; ++Depth) {
+      const auto Parents = instantiatedParents(Node, Ast);
+      if (Parents.empty())
+        return false;
+      if (const auto *Lambda = Parents[0].get<LambdaExpr>())
+        for (const LambdaCapture &Capture : Lambda->captures())
+          if (Captured ? Capture.capturesVariable() &&
+                             Capture.getCapturedVar() == Captured &&
+                             Capture.getCaptureKind() == LCK_ByCopy
+                       : Capture.capturesThis() &&
+                             Capture.getCaptureKind() == LCK_StarThis)
+            return true;
+      Node = Parents[0];
+    }
+    return false;
+  }
+
   /// Whether \p Variable, an init capture held by value, is changed in the
   /// body it is in: assigned, stepped, its address taken, or bound or given
   /// to a reference that isn't const, after which what it holds where it is
@@ -8763,11 +8790,16 @@ public:
       }
       return mergeStable(Of);
     }
-    // Of a coroutine, what its awaited future gives, not the future.
+    // Of a coroutine, what its awaited future gives, not the future. As the
+    // lookup into Member written at the call would be: an entry that never
+    // changes only of a declared owner that never changes (round 324);
+    // otherwise by Member's entries rules.
     if (const FieldDecl *Member = creditedEntriesOf(Callee);
         Member && Object && isa<CXXMethodDecl>(Callee) &&
         (Awaited || !returnsMalterlibFuture(Callee)))
-      return MemberOf(Member, stabilityIn(Object, Depth + 1));
+      return isDeclaredOwner(Member->getType())
+                 ? MemberOf(Member, stabilityIn(Object, Depth + 1))
+                 : EStable::None;
     return EStable::None;
   }
 
@@ -8970,7 +9002,7 @@ public:
       return Arms.empty() ? EStable::None : mergeStable(Arms);
     }
     if (isa<CXXThisExpr>(E))
-      return ownThis();
+      return namesCopy(E, nullptr) ? EStable::None : ownThis();
     if (const auto *Member = dyn_cast<MemberExpr>(E)) {
       llvm::SmallVector<const FieldDecl *, 2> Fields;
       if (const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl()))
@@ -9033,7 +9065,8 @@ public:
         return Method && Method->isExplicitObjectMemberFunction() &&
                        Method->getNumParams() >= 1 &&
                        Method->getParamDecl(0) == Parameter &&
-                       isActorClass(Own) && Named && Own->hasDefinition() &&
+                       !namesCopy(Ref, Parameter) && isActorClass(Own) &&
+                       Named && Own->hasDefinition() &&
                        (Named->getCanonicalDecl() == Own->getCanonicalDecl() ||
                         Own->getDefinition()->isDerivedFrom(Named))
                    ? EStable::Placed

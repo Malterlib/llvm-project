@@ -2161,7 +2161,6 @@ private:
 } // namespace
 
 static bool capturesCopy(const LambdaExpr *Lambda, const ValueDecl *Variable);
-static StringRef callTargetName(const CallExpr *Call);
 
 /// The type of the value a future of type \p Future holds, like `int` of
 /// `TCFuture<int>`, or null when it isn't a future.
@@ -13607,10 +13606,7 @@ static bool isClosureOf(QualType Type, const CXXRecordDecl *Closure) {
   return Record && Record->getCanonicalDecl() == Closure->getCanonicalDecl();
 }
 
-/// The name of what \p Call calls: a function or a member function, or the
-/// class of the object whose operator it calls, like `operator ()` or the
-/// `operator %` of a `CTestCategoryScope`.
-static StringRef callTargetName(const CallExpr *Call) {
+StringRef callTargetName(const CallExpr *Call) {
   if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call)) {
     if (Operator->getNumArgs() >= 1)
       return recordName(Operator->getArg(0)->getType());
@@ -13621,6 +13617,16 @@ static StringRef callTargetName(const CallExpr *Call) {
     return Method && Method->getIdentifier() ? identifierTextOf(Method) : StringRef();
   }
   return calleeName(Call);
+}
+
+bool judgedByName(StringRef Name, llvm::ArrayRef<StringRef> SafeCallees) {
+  return Name == "fg_CallSafe" || Name == "fg_ToSharedPointer" ||
+         Name == "fg_Dispatch" || Name == "fg_DirectDispatch" ||
+         Name == "fg_ConcurrentDispatch" || Name == "f_Bind" ||
+         Name == "f_BindByValue" || Name == "f_Invoke" ||
+         Name == "f_DispatchWithReturn" || Name == "TCActor" ||
+         Name == "TCWeakActor" || Name == "TCDistributedActor" ||
+         (!Name.empty() && llvm::is_contained(SafeCallees, Name));
 }
 
 /// Whether \p Operand is \p Child, which the parent map, depending on the
@@ -14381,14 +14387,7 @@ static void addClosureConsumers(const Expr *E, const CXXRecordDecl *Closure,
       // still-listed callee goes by.
       // A name handled by name, hard-coded or still listed, keeps that
       // handling: the annotation on it changes nothing (round 323).
-      const bool ByName =
-          Name == "fg_CallSafe" || Name == "fg_ToSharedPointer" ||
-          Name == "fg_Dispatch" || Name == "fg_DirectDispatch" ||
-          Name == "fg_ConcurrentDispatch" || Name == "f_Bind" ||
-          Name == "f_BindByValue" || Name == "f_Invoke" ||
-          Name == "f_DispatchWithReturn" || Name == "TCActor" ||
-          Name == "TCWeakActor" || Name == "TCDistributedActor" ||
-          (!Name.empty() && llvm::is_contained(SafeCallees, Name));
+      const bool ByName = judgedByName(Name, SafeCallees);
       if (const FunctionDecl *Keeping = Call->getDirectCallee();
           !ByName && Keeping && keepsGivenFunction(Keeping) &&
           llvm::any_of(Call->arguments(), [&](const Expr *Argument) {

@@ -11,7 +11,9 @@ struct CA : CActor
 {
 	void f_X()
 	{
-		fg_F(mp_X, mp_Y); // C (round 321 rewrite: A4: each argument has its const twin)
+		fg_F(mp_X, mp_Y); // W (round 324: a const twin is allowed only on a declared owner) (round 321 rewrite: A4: each argument has its const twin)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_X' is declared to change only while its object is made ({{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:3: warning: 'mp_Y' is declared to change only while its object is made ({{.*}}
 		fg_G(mp_X, mp_Y); // W (round 321 rewrite: A4: no overload const in that argument alone)
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_X' is declared to change only while its object is made ({{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:3: warning: 'mp_Y' is declared to change only while its object is made ({{.*}}

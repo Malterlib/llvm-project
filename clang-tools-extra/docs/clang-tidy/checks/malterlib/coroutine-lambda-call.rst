@@ -536,7 +536,10 @@ Options
    parameter type, a function pointer or reference, or a class with a call
    operator found by member lookup, inherited or a template one, like a
    ``TCFunction`` or a ``TCActor``; a parameter pack never counts), told on
-   the declaration as written. On a function with none or several such
+   the declaration, of an instantiation on its own types (a parameter whose
+   type depends on a template parameter, like ``TCFunction<TCFuture<R> ()>``,
+   whose call operator is in a partial specialization, is decided there). On
+   a function with none or several such
    parameters, like one given an actor handle beside its closure, the
    annotation is reported where it is: put it on the parameter. Only a
    closure given as the argument of that parameter is credited at a call, so
@@ -562,7 +565,10 @@ Options
       ``fg_CallSafe``, ``f_Invoke`` and ``f_DispatchWithReturn`` the first, of
       a dispatch the function it dispatches), for that parameter, only when
       the credit side credits it under the current options (``fg_CallSafe``
-      removed from this list vouches for nothing);
+      removed from this list vouches for nothing); a name judged by its name
+      is judged so first, by the same test as the credit side (of an operator
+      the class of its object, ``Scope % fg_Move(_f)``), whatever it is
+      declared with;
    2. in a coroutine that takes it by value, called and awaited in one
       expression, ``co_await _fFunction(...)`` (also through a recognised
       move, or ``.operator()``), where what is awaited is of one of the types

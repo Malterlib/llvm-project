@@ -1450,6 +1450,17 @@ bool givesItsArgument(const CallExpr *Call);
 /// ForwardFunctions options (isRecognisedMoveOrForward); never by a body.
 bool givesFirstArgumentProven(const CallExpr *Call);
 
+/// The name of what \p Call calls: a function or a member function, or the
+/// class of the object whose operator it calls, like `operator ()` or the
+/// `operator %` of a `CTestCategoryScope`, or `TCActor` of an actor call.
+StringRef callTargetName(const CallExpr *Call);
+
+/// Whether a callee of the name \p Name, callTargetName's, is judged by its
+/// name, hard-coded or listed in \p SafeCallees, before and instead of any
+/// DMibKeepsGivenFunction it is declared with: one predicate for the credit
+/// side and the verification.
+bool judgedByName(StringRef Name, llvm::ArrayRef<StringRef> SafeCallees);
+
 /// Whether a closure given as \p Argument of \p Call, a call of a callee
 /// still listed by \p Name, is in the position the credit side credits it in
 /// for that name: of a dispatch the function it dispatches, of `f_Bind` the

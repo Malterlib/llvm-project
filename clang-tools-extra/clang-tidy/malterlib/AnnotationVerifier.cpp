@@ -1712,6 +1712,14 @@ const Stmt *CFixedUses::method(const CallExpr *Call,
   }
   if (!Twin)
     return Call;
+  // Only on a declared owner, or one of its iterators or handles: on any
+  // other class the non-const overload may do something else, like a
+  // copy-on-write detach, so there a non-const call is a change whatever
+  // twins exist (round 324).
+  if (Object.isNull() ||
+      !(isDeclaredOwnerType(Object.getNonReferenceType(), Context) ||
+        isIteratorType(Object.getNonReferenceType())))
+    return Call;
   // Not callable where a deleted const overload that isn't volatile would be
   // chosen instead.
   if (Twin->isVolatile())
@@ -1784,6 +1792,9 @@ const Stmt *CFixedUses::argument(const Expr *Call, const Expr *Argument,
       return nullptr;
     if (Parameter.getNonReferenceType().isConstQualified())
       return nullptr;
+    // A4 only of a declared owner (round 324).
+    if (!isDeclaredOwnerType(Parameter.getNonReferenceType(), Context))
+      return Call;
     if (const auto *Function = dyn_cast<CallExpr>(Call);
         Function && Callee && Bound && Parameter->isLValueReferenceType() &&
         !isa<CXXOperatorCallExpr>(Function) &&
@@ -2563,7 +2574,9 @@ bool CProof::collection(const Expr *E) {
       E = Temporary->getSubExpr();
     else if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(E))
       E = Bind->getSubExpr();
-    else if (const auto *Cast = dyn_cast<ImplicitCastExpr>(E);
+    // Also written as a functional or other explicit cast that keeps the
+    // value, `TCFree<CEntry>{}` (round 324).
+    else if (const auto *Cast = dyn_cast<CastExpr>(E);
              Cast && (Cast->getCastKind() == CK_NoOp ||
                       Cast->getCastKind() == CK_ConstructorConversion))
       E = Cast->getSubExpr();
@@ -2585,11 +2598,23 @@ bool CProof::collection(const Expr *E) {
   }
   if (isa<ImplicitValueInitExpr>(E))
     return true;
-  // Value-initialized, `{}`, of which nothing is given.
+  // Value-initialized, `{}`, of which nothing is given, also to a base or
+  // a member that is itself made empty, `{}` of an aggregate with a base.
+  TCRecursive<bool(const Expr *)> Empty = [&](const Expr *Init) -> bool {
+    if (!Init)
+      return true;
+    Init = Init->IgnoreParens();
+    if (isa<ImplicitValueInitExpr, CXXScalarValueInitExpr>(Init))
+      return true;
+    if (const auto *Inner = dyn_cast<InitListExpr>(Init))
+      return llvm::all_of(Inner->inits(), Empty);
+    if (const auto *Construct = dyn_cast<CXXConstructExpr>(Init))
+      return Construct->getConstructor() &&
+             Construct->getConstructor()->isDefaultConstructor();
+    return false;
+  };
   if (const auto *List = dyn_cast<InitListExpr>(E))
-    return llvm::all_of(List->inits(), [](const Expr *Init) {
-      return !Init || isa<ImplicitValueInitExpr>(Init);
-    });
+    return Empty(List);
   // A collection on the same path annotated with the same member.
   bool Index = false;
   return onPath(objectPath(E, Body), Index) && Index;
@@ -2649,6 +2674,26 @@ private:
     return Parameter && Parameter->getDeclContext() == Function &&
            returnsPartOfParameter(Function, Parameter->getFunctionScopeIndex());
   }
+  /// Whether \p Declared is the explicit object parameter of the function,
+  /// by reference, the object it is called on (round 324).
+  bool explicitObject(const ValueDecl *Declared) const {
+    const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+    return Method && Method->isExplicitObjectMemberFunction() &&
+           Method->getNumParams() >= 1 && Method->getParamDecl(0) == Declared &&
+           Method->getParamDecl(0)->getType()->isReferenceType();
+  }
+  /// Whether \p Base, of a member, is the object the function is called on:
+  /// `this->`, `(*this).`, or its explicit object parameter.
+  bool objectBase(const MemberExpr *Named) const {
+    const Expr *Base = Named->getBase()->IgnoreParenImpCasts();
+    if (Named->isArrow())
+      return isa<CXXThisExpr>(Base);
+    if (const auto *Ref = dyn_cast<DeclRefExpr>(Base))
+      return explicitObject(Ref->getDecl());
+    const auto *Star = dyn_cast<UnaryOperator>(Base);
+    return Star && Star->getOpcode() == UO_Deref &&
+           isa<CXXThisExpr>(Star->getSubExpr()->IgnoreParenImpCasts());
+  }
   bool local(const VarDecl *Local, const Stmt *At, int Depth,
              bool (CPartProof::*Each)(const Expr *, int));
 
@@ -2664,12 +2709,27 @@ bool CPartProof::local(const VarDecl *Local, const Stmt *At, int Depth,
                        bool (CPartProof::*Each)(const Expr *, int)) {
   if (!isTrackedLocal(Local))
     return false;
-  const CReaching Reaching = reachingAt(Local, At, Body);
-  if (!Reaching.Told || Reaching.Given || Reaching.Values.empty())
-    return false;
-  return llvm::all_of(Reaching.Values, [&](const auto &Value) {
-    return !Value.second && (this->*Each)(Value.first, Depth + 1);
-  });
+  // A step of it, `++p`, `p += 2`, stays in what the values that reach the
+  // step are in, each step once (a loop steps it again).
+  llvm::SmallPtrSet<const Expr *, 4> Stepped;
+  bool Valued = false;
+  TCRecursive<bool(const Stmt *)> Reaches = [&](const Stmt *Where) -> bool {
+    const CReaching Reaching = reachingAt(Local, Where, Body);
+    if (!Reaching.Told || Reaching.Given || Reaching.Values.empty())
+      return false;
+    for (const auto &Value : Reaching.Values) {
+      if (Value.second) {
+        if (Stepped.insert(Value.first).second && !Reaches(Value.first))
+          return false;
+        continue;
+      }
+      if (!(this->*Each)(Value.first, Depth + 1))
+        return false;
+      Valued = true;
+    }
+    return true;
+  };
+  return Reaches(At) && Valued;
 }
 
 /// A call (E): a recognised move or forward of a part; what a callee
@@ -2706,14 +2766,15 @@ bool CPartProof::call(const CallExpr *Call, int Depth) {
          isElementTypeOf(Referent, Owner, Context)) ||
         (!Result->isReferenceType() && isIteratorType(Result))))
     return false;
+  // Given nothing it can give back as what it gives, by the credit side's
+  // test (canGiveBack), as B's accessor test (round 324).
   for (const ParmVarDecl *Parameter : Method->parameters()) {
     if (Parameter == Receiver.Parameter)
       continue;
     const QualType Type = Parameter->getType();
-    const QualType Given = Type->isPointerType() ? Type->getPointeeType()
-                                                 : Type.getNonReferenceType();
-    if ((Type->isPointerType() || Type->isReferenceType()) &&
-        isElementTypeOf(Given, Owner, Context))
+    if (canGiveBack(Type, Referent, Context) ||
+        (Referent->isPointerType() &&
+         canGiveBack(Type, Referent->getPointeeType(), Context)))
       return false;
   }
   return Receiver.Object->getType()->isPointerType()
@@ -2751,25 +2812,22 @@ bool CPartProof::part(const Expr *E, int Depth) {
     return pointer(Unary->getSubExpr(), Depth + 1);
   if (const auto *Named = dyn_cast<MemberExpr>(E)) {
     const auto *Field = dyn_cast<FieldDecl>(Named->getMemberDecl());
-    // The member named, of `this`.
-    if (Member && Field && Field->getCanonicalDecl() == Member) {
-      const Expr *Base = Named->getBase()->IgnoreParenImpCasts();
-      if (Named->isArrow())
-        return isa<CXXThisExpr>(Base);
-      const auto *Star = dyn_cast<UnaryOperator>(Base);
-      return Star && Star->getOpcode() == UO_Deref &&
-             isa<CXXThisExpr>(Star->getSubExpr()->IgnoreParenImpCasts());
-    }
+    // The member named, of the object.
+    if (Member && Field && Field->getCanonicalDecl() == Member)
+      return objectBase(Named);
     if (!Field || Field->isMutable() || Field->getType()->isReferenceType())
       return false;
     return Named->isArrow() ? pointer(Named->getBase(), Depth + 1)
                             : part(Named->getBase(), Depth + 1);
   }
+  // An element of a built-in array; of a pointer, `_p[i]` as `*(_p + i)`.
   if (const auto *Element = dyn_cast<ArraySubscriptExpr>(E)) {
     const auto *Decay =
         dyn_cast<ImplicitCastExpr>(Element->getBase()->IgnoreParens());
-    return Decay && Decay->getCastKind() == CK_ArrayToPointerDecay &&
-           part(Decay->getSubExpr(), Depth + 1);
+    if (Decay && Decay->getCastKind() == CK_ArrayToPointerDecay)
+      return part(Decay->getSubExpr(), Depth + 1);
+    return Element->getBase()->getType()->isPointerType() &&
+           pointer(Element->getBase(), Depth + 1);
   }
   if (const auto *Call = dyn_cast<CallExpr>(E))
     return call(Call, Depth);
@@ -2779,6 +2837,9 @@ bool CPartProof::part(const Expr *E, int Depth) {
       return false;
     if (rootParameter(Variable))
       return Variable->getType()->isReferenceType();
+    // The object, by its explicit object parameter, of the object form.
+    if (explicitObject(Variable))
+      return returnsPartOfObject(Function) && !Member;
     // A local reference: what it is bound to; the loop variable of a
     // range-for over a part.
     if (Variable->hasLocalStorage() && !isa<ParmVarDecl>(Variable) &&
@@ -2905,6 +2966,8 @@ private:
   void report(EVerifyFinding Kind, const Stmt *At, const NamedDecl *Declared);
   void fixedUse(const Expr *Use, const FieldDecl *Field);
   void holder(const CHolderOperation &Operation);
+  /// A holder handed to generic code (list A, 7b).
+  void genericHandOff(const CallExpr *Call);
   void annotatedUse(const Expr *Use, const ValueDecl *Declared);
   void slotUse(const Expr *E, const ValueDecl *Declared, const CPath &Path,
                int Depth = 0);
@@ -2963,13 +3026,29 @@ void CVerifier::fixedUse(const Expr *Use, const FieldDecl *Field) {
     report(EVerifyFinding::Fixed, Change, Field);
 }
 
+/// Whether \p Type, canonical and unqualified, is one of the template type
+/// arguments \p Arguments has, also of a pack.
+static bool typeArgument(const TemplateArgumentList *Arguments, QualType Type,
+                         const ASTContext &Context) {
+  if (!Arguments)
+    return false;
+  TCRecursive<bool(const TemplateArgument &)> Is =
+      [&](const TemplateArgument &Argument) -> bool {
+    if (Argument.getKind() == TemplateArgument::Pack)
+      return llvm::any_of(Argument.pack_elements(), Is);
+    return Argument.getKind() == TemplateArgument::Type &&
+           Context.hasSameUnqualifiedType(Argument.getAsType(), Type);
+  };
+  return llvm::any_of(Arguments->asArray(), Is);
+}
+
 /// Whether the holder operation at \p At on \p Object is generic code
-/// (VERIFY-GRAMMAR, templates), decided on the instantiation: the function it
-/// is written in is an instantiation, and the type of \p Object there is a
-/// template parameter substituted (SubstTemplateTypeParmType) of that
-/// function's template or of a class template it is a member of. A type that
-/// came out of another template's argument, `TCPair<CState, int>::m_First`,
-/// isn't.
+/// (VERIFY-GRAMMAR, templates), decided on the instantiation by types, not
+/// by how it is spelled (round 324): the function it is written in is an
+/// instantiation (a function template specialization, or a member of a
+/// class template specialization), and the holder's canonical type is one
+/// of the template type arguments of that specialization or of a class
+/// template specialization it is a member of.
 static bool genericHolder(const Expr *Object, const Stmt *At,
                           const CBody &Body) {
   const auto *Root = dyn_cast<FunctionDecl>(Body.Root);
@@ -2989,34 +3068,147 @@ static bool genericHolder(const Expr *Object, const Stmt *At,
   QualType Type = Object->getType().getNonReferenceType();
   if (Type->isPointerType())
     Type = Type->getPointeeType();
-  const auto *Substituted = Type->getAs<SubstTemplateTypeParmType>();
-  if (!Substituted || !Substituted->getAssociatedDecl())
-    return false;
-  const Decl *Associated = Substituted->getAssociatedDecl()->getCanonicalDecl();
   const FunctionDecl *Function = Body.functionOf(At);
   for (const DeclContext *In = Function ? Function : Root->getDeclContext(); In;
        In = In->getParent()) {
-    llvm::SmallVector<const Decl *, 3> Templates;
     if (const auto *Each = dyn_cast<FunctionDecl>(In)) {
-      if (!isTemplateInstantiation(Each->getTemplateSpecializationKind()))
-        continue;
-      Templates.push_back(Each);
-      if (const FunctionTemplateDecl *Template = Each->getPrimaryTemplate())
-        Templates.push_back(Template);
-    } else if (const auto *Each = dyn_cast<ClassTemplateSpecializationDecl>(In)) {
-      if (!isTemplateInstantiation(Each->getSpecializationKind()))
-        continue;
-      Templates.push_back(Each);
-      Templates.push_back(Each->getSpecializedTemplate());
-      if (const auto *Partial = Each->getSpecializedTemplateOrPartial()
-                                    .dyn_cast<ClassTemplatePartialSpecializationDecl *>())
-        Templates.push_back(Partial);
-    }
-    for (const Decl *Template : Templates)
-      if (Template && Template->getCanonicalDecl() == Associated)
+      if (isTemplateInstantiation(Each->getTemplateSpecializationKind()) &&
+          typeArgument(Each->getTemplateSpecializationArgs(), Type,
+                       Body.Context))
         return true;
+    } else if (const auto *Each =
+                   dyn_cast<ClassTemplateSpecializationDecl>(In)) {
+      if (isTemplateInstantiation(Each->getSpecializationKind()) &&
+          typeArgument(&Each->getTemplateArgs(), Type, Body.Context))
+        return true;
+    }
   }
   return false;
+}
+
+/// The members declared DMibSetInConstructor that what \p Holder designates
+/// or points to holds by containment, when it isn't the function's own.
+static llvm::SmallVector<const FieldDecl *, 2>
+handedHolder(const Expr *Holder) {
+  if (!Holder || Holder->isInstantiationDependent())
+    return {};
+  QualType Type = Holder->getType().getNonReferenceType();
+  const bool Pointer = Type->isPointerType();
+  if (Pointer)
+    Type = Type->getPointeeType();
+  const CXXRecordDecl *Class =
+      Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+  if (!Class)
+    return {};
+  // Of a pointer, what it is made to point to here: an array decayed, an
+  // address taken, also stepped by a number, `Locals + 1`.
+  const Expr *Object = Holder;
+  for (int Depth = 0; Pointer && Object && Depth < 16; ++Depth) {
+    Object = Object->IgnoreParens();
+    if (const auto *Cast = dyn_cast<ImplicitCastExpr>(Object);
+        Cast && (Cast->getCastKind() == CK_NoOp ||
+                 Cast->getCastKind() == CK_DerivedToBase ||
+                 Cast->getCastKind() == CK_UncheckedDerivedToBase)) {
+      Object = Cast->getSubExpr();
+      continue;
+    }
+    if (const auto *Cast = dyn_cast<ImplicitCastExpr>(Object);
+        Cast && Cast->getCastKind() == CK_ArrayToPointerDecay) {
+      Object = Cast->getSubExpr();
+      break;
+    }
+    if (const auto *Address = dyn_cast<UnaryOperator>(Object);
+        Address && Address->getOpcode() == UO_AddrOf) {
+      Object = Address->getSubExpr();
+      break;
+    }
+    if (const auto *Step = dyn_cast<BinaryOperator>(Object);
+        Step && Step->isAdditiveOp()) {
+      Object = Step->getLHS()->getType()->isPointerType() ? Step->getLHS()
+                                                          : Step->getRHS();
+      continue;
+    }
+    Object = nullptr;
+  }
+  if (Object && Object->isGLValue() && functionsOwn(Object))
+    return {};
+  return heldFields(Class, /*Entries=*/false);
+}
+
+void CVerifier::genericHandOff(const CallExpr *Call) {
+  const FunctionDecl *Callee = Call->getDirectCallee();
+  // Not a recognised move or forward, which gives it back, nor a swap or an
+  // exchange, a holder operation judged as one (holder).
+  if (!Callee || isRecognisedMoveOrForward(Call) || isBuiltinAddressOf(Call) ||
+      holderOperation(Call, Context))
+    return;
+  // Given as a non-const reference or pointer to a parameter whose declared
+  // type depends on a template parameter (list A, 7b).
+  for (unsigned i = 0; i < Call->getNumArgs(); ++i) {
+    const Expr *Argument = Call->getArg(i);
+    const ParmVarDecl *Parameter = parameterOfArgument(Call, Callee, Argument);
+    if (!Parameter)
+      continue;
+    const QualType Type = Parameter->getType();
+    if (!(Type->isReferenceType() || Type->isPointerType()) ||
+        Type->getPointeeType().isConstQualified())
+      continue;
+    const ParmVarDecl *Written = Parameter;
+    if (isTemplateInstantiation(Callee->getTemplateSpecializationKind()))
+      if (const ParmVarDecl *Patterned =
+              patternParameterOf(Callee, Parameter->getFunctionScopeIndex()))
+        Written = Patterned;
+    if (!Written->getType()->isDependentType())
+      continue;
+    // Not what is generic itself, handed on by generic code.
+    if (genericHolder(Argument, Call, Body))
+      continue;
+    const llvm::SmallVector<const FieldDecl *, 2> Fields =
+        handedHolder(Argument);
+    if (!Fields.empty())
+      report(EVerifyFinding::Fixed, Argument, Fields.front());
+  }
+  // A non-const member function without a callable const twin called on a
+  // holder of a class template specialization with the annotated member in
+  // the type of one of its template arguments, `mp_Box.f_Set(CState{})`.
+  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+  if (!Method || Method->isStatic() || Method->isConst() ||
+      isa<CXXConstructorDecl, CXXDestructorDecl>(Method))
+    return;
+  const Expr *Object = receiverOf(Call, Method).Object;
+  if (!Object || constTwinOf(Method, Context, Object))
+    return;
+  QualType Type = Object->getType().getNonReferenceType();
+  if (Type->isPointerType())
+    Type = Type->getPointeeType();
+  const auto *Specialization =
+      dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+          Type->getAsCXXRecordDecl());
+  if (!Specialization ||
+      (!Object->getType()->isPointerType() && functionsOwn(Object)) ||
+      genericHolder(Object, Call, Body))
+    return;
+  TCRecursive<const FieldDecl *(const TemplateArgument &)> Held =
+      [&](const TemplateArgument &Argument) -> const FieldDecl * {
+    if (Argument.getKind() == TemplateArgument::Pack) {
+      for (const TemplateArgument &Each : Argument.pack_elements())
+        if (const FieldDecl *Found = Held(Each))
+          return Found;
+      return nullptr;
+    }
+    if (Argument.getKind() != TemplateArgument::Type)
+      return nullptr;
+    const CXXRecordDecl *Class =
+        Argument.getAsType()->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+    const llvm::SmallVector<const FieldDecl *, 2> Fields =
+        Class ? heldFields(Class, /*Entries=*/false)
+              : llvm::SmallVector<const FieldDecl *, 2>();
+    return Fields.empty() ? nullptr : Fields.front();
+  };
+  for (const TemplateArgument &Argument :
+       Specialization->getTemplateArgs().asArray())
+    if (const FieldDecl *Field = Held(Argument))
+      return report(EVerifyFinding::Fixed, Call, Field);
 }
 
 void CVerifier::holder(const CHolderOperation &Operation) {
@@ -3346,6 +3538,19 @@ void CVerifier::collectionCall(const CallExpr *Call, const ValueDecl *Declared,
     } else if (Type->isReferenceType() && ElementOf(Referent)) {
       Asked = true;
       Proven = Proof.designates(Argument);
+    } else if (Referent->isPointerType() ||
+               ((Referent->isRecordType() || Referent->isArrayType()) &&
+                (isIteratorType(Referent) || canReferBack(Referent, Context) ||
+                 Referent.getCanonicalType().getUnqualifiedType() ==
+                     Collection.getCanonicalType().getUnqualifiedType()))) {
+      // Anything else that can carry entries, another collection, an
+      // iterator, a view, a record or pointer that can refer to elements,
+      // for an insert and a removal alike (`f_InsertAfter(_OtherList,
+      // _pAnchor)`, `f_Swap(_Foreign)`): only a collection on the same path
+      // annotated with the same member, or one made empty (round 324).
+      if (!Proof.collection(Argument))
+        report(EVerifyFinding::Unproven, Argument, Declared);
+      continue;
     }
     if (Asked && !Proven)
       report(EVerifyFinding::Unproven, Argument, Declared);
@@ -3669,6 +3874,8 @@ void CVerifier::run() {
     }
     if (isa<CallExpr, CXXConstructExpr>(S))
       calls(cast<Expr>(S));
+    if (const auto *Call = dyn_cast<CallExpr>(S))
+      genericHandOff(Call);
     if (std::optional<CHolderOperation> Operation =
             holderOperation(S, Context))
       holder(*Operation);
@@ -3768,15 +3975,43 @@ static bool holdsCallable(QualType Type, const ASTContext &Context) {
   return !Found.empty();
 }
 
-/// The parameters of \p Function, as it is declared, that can hold a
-/// callable (holdsCallable), a parameter pack never.
+/// The parameter of the pattern \p Parameter, of \p Function, is made from,
+/// or itself.
+static const ParmVarDecl *writtenParameter(const FunctionDecl *Function,
+                                           const ParmVarDecl *Parameter) {
+  if (isTemplateInstantiation(Function->getTemplateSpecializationKind()))
+    if (const ParmVarDecl *Patterned =
+            patternParameterOf(Function, Parameter->getFunctionScopeIndex()))
+      return Patterned;
+  return Parameter;
+}
+
+/// Whether the parameter \p Parameter of \p Function is told whether it can
+/// hold a callable where \p Function is: not a parameter of a type that
+/// depends on a template parameter other than one of a template parameter
+/// type itself, which is told on each instantiation.
+static bool callableTold(const ParmVarDecl *Parameter) {
+  const QualType Type = Parameter->getType().getNonReferenceType();
+  return !Type->isDependentType() ||
+         isa<TemplateTypeParmType>(Type.getCanonicalType());
+}
+
+/// The parameters of \p Function that can hold a callable (holdsCallable),
+/// decided where their types are told: of an instantiation on its own types
+/// (round 324), one written of a template parameter type always; one made
+/// of a parameter pack never.
 static llvm::SmallVector<unsigned, 2>
 callableParameters(const FunctionDecl *Function) {
   llvm::SmallVector<unsigned, 2> Found;
-  for (const ParmVarDecl *Parameter : Function->parameters())
-    if (!Parameter->isParameterPack() &&
+  for (const ParmVarDecl *Parameter : Function->parameters()) {
+    const ParmVarDecl *Written = writtenParameter(Function, Parameter);
+    if (!Written || Written->isParameterPack() || !callableTold(Parameter))
+      continue;
+    if (isa<TemplateTypeParmType>(
+            Written->getType().getNonReferenceType().getCanonicalType()) ||
         holdsCallable(Parameter->getType(), Function->getASTContext()))
       Found.push_back(Parameter->getFunctionScopeIndex());
+  }
   return Found;
 }
 
@@ -3803,20 +4038,13 @@ keptFunctionParameters(const FunctionDecl *Function) {
   if (!Kept.empty())
     return Kept;
   if (keepsGivenFunctionItself(Function)) {
-    // On the function: the one parameter that can hold a callable, told on
-    // its declaration as written, of an instantiation the parameter made
-    // from it.
-    const FunctionDecl *Declared = declaredFrom(Function);
-    const llvm::SmallVector<unsigned, 2> Callable = callableParameters(Declared);
-    if (Callable.size() != 1)
-      return Kept;
-    const ParmVarDecl *Written = Declared->getParamDecl(Callable.front());
-    for (const ParmVarDecl *Parameter : Function->parameters())
-      if (Declared == Function
-              ? Parameter == Written
-              : patternParameterOf(Function, Parameter->getFunctionScopeIndex()) ==
-                    Written)
-        Kept.push_back(Parameter);
+    // On the function: the one parameter that can hold a callable, decided
+    // on the function itself, of an instantiation on its own types
+    // (callableParameters).
+    const llvm::SmallVector<unsigned, 2> Callable =
+        callableParameters(Function);
+    if (Callable.size() == 1)
+      Kept.push_back(Function->getParamDecl(Callable.front()));
     return Kept;
   }
   // A constructor or an operator of a class declared so: each parameter that
@@ -3837,9 +4065,19 @@ bool keepsGivenFunctionAt(const FunctionDecl *Function, unsigned iParameter) {
 
 std::optional<unsigned>
 misplacedKeepsGivenFunction(const FunctionDecl *Function) {
-  if (!Function || isLambdaFunction(Function) ||
-      isTemplateInstantiation(Function->getTemplateSpecializationKind()) ||
-      !llvm::any_of(Function->specific_attrs<AnnotateAttr>(),
+  if (!Function || isLambdaFunction(Function))
+    return std::nullopt;
+  // Decided where it is told: a declaration with a parameter whose type isn't
+  // told there (callableTold) on each instantiation of it, an instantiation
+  // only of such a declaration.
+  const FunctionDecl *Written = declaredFrom(Function);
+  const bool Undecided =
+      llvm::any_of(Written->parameters(), [](const ParmVarDecl *Parameter) {
+        return !callableTold(Parameter);
+      });
+  if (Written == Function ? Undecided : !Undecided)
+    return std::nullopt;
+  if (!llvm::any_of(Written->specific_attrs<AnnotateAttr>(),
                     [](const AnnotateAttr *Attribute) {
                       return Attribute->getAnnotation() ==
                                  AnnotationKeepsGivenFunction &&
@@ -3891,25 +4129,22 @@ static bool vouches(const Expr *Call, const FunctionDecl *Callee,
                     const CKeepsOptions &Options) {
   if (!Callee)
     return false;
-  if (keepsGivenFunction(Callee))
-    return keepsGivenFunctionAt(Callee, Index);
-  const auto *Constructor = dyn_cast<CXXConstructorDecl>(Callee);
-  const NamedDecl *Named =
-      Constructor ? static_cast<const NamedDecl *>(Constructor->getParent())
-                  : Callee;
-  if (!Named->getIdentifier())
-    return false;
-  const StringRef Name = Named->getName();
-  // A still-listed one only in the position the credit side credits a
-  // closure in for that name (namedCalleeCredits).
+  // By name first, exactly as the credit side (judgedByName): the name of
+  // what is called, of an operator the class of its object; a hard-coded or
+  // still-listed one vouches only listed and in the position the credit
+  // side credits a closure in for that name (namedCalleeCredits), whatever
+  // it is declared with.
   const auto *Function = dyn_cast<CallExpr>(Call);
-  // fg_CallSafe only when the credit side credits it under these options
-  // (listed, giveUnlistedCallSafe), in its position.
-  if (Name == "fg_CallSafe")
-    return Function && llvm::is_contained(Options.SafeCallees, Name) &&
-           namedCalleeCredits(Function, Name, Given);
-  return llvm::is_contained(Options.SafeCallees, Name) &&
-         (!Function || namedCalleeCredits(Function, Name, Given));
+  StringRef Name;
+  if (Function)
+    Name = callTargetName(Function);
+  else if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Callee);
+           Constructor && Constructor->getParent()->getIdentifier())
+    Name = Constructor->getParent()->getName();
+  if (judgedByName(Name, Options.SafeCallees))
+    return llvm::is_contained(Options.SafeCallees, Name) &&
+           (!Function || namedCalleeCredits(Function, Name, Given));
+  return keepsGivenFunction(Callee) && keepsGivenFunctionAt(Callee, Index);
 }
 
 /// Where a use \p Ref of the callable parameter of \p Function is let go

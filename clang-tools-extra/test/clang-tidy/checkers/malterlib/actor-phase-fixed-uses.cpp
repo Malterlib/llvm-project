@@ -1,4 +1,5 @@
-// RUN: %check_clang_tidy -std=c++20-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++20-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', NodeStableContainers: 'CRange'}}" -- -I %S/Inputs
+// CRange is declared a node-stable container: a const twin is allowed only on a declared owner (round 324).
 
 // Each use of a member declared DMibSetInConstructor, classified by what it is
 // in, from every way it is named, and the defaulted operations that replace or
@@ -245,7 +246,9 @@ struct CHolderActor : CActor
 		} Pair;
 		CDefaultState FromMember(fg_Move(Pair.m_State));
 		fg_MoveEach(Locals, Locals + 1, 1);
-		fg_MoveEach(&mp_Other, &mp_Default, 1);
+		fg_MoveEach(&mp_Other, &mp_Default, 1); // W holders that aren't its own handed to generic code (7b, round 324)
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:26: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 	}
 
 	// Through a reference or a pointer, a member, or an element of an array
@@ -723,7 +726,9 @@ struct CRound318 : CActor
 		} Copy{mp_Value};
 		auto &rBraced{mp_Value};
 		bool bBit = mp_Bits[0];
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'mp_Bits' is declared to change only while its object is mad{{.*}}
 		int Value = (mp_List.operator [])(0);
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'mp_List' is declared to change only while its object is mad{{.*}}
 		auto &[Cache, External] = mp_Mixed;
 		++Cache;
 		++External;
@@ -1000,6 +1005,7 @@ struct CAudit : CActor
 	int f_Arrow()
 	{
 		auto iValue = mp_Array.f_Find();
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Array' is declared to change only while its object is ma{{.*}}
 		return *iValue.operator->() = 1;
 	}
 

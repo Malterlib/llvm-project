@@ -278,7 +278,8 @@ struct CAuditEntries : CPhaseActor
 void CAuditEntries::fp_Later(DMibActorEntriesOf(mp_Pool) CPoolEntry *_pEntry)
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:70: warning: '_pEntry' is declared to hold entries (DMibActorEntriesOf) h{{.*}}
 {
-	m_pCurrent = _pEntry;
+	m_pCurrent = _pEntry; // W stated only later, it credits nothing (round 324)
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:15: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' {{.*}}
 }
 
 // S3 in the coroutine check: what an annotated member or collection of

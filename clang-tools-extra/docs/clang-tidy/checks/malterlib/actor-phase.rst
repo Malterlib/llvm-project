@@ -281,13 +281,17 @@ or a reference, an element), or of a view of it that isn't const, must be:
    pointer view given to a ``T const *`` parameter is this case);
 3. a member function: const (or static) is a read whose result isn't followed;
    one that isn't const is accepted only with a declared, callable const twin
-   (same name and parameters, found by member lookup), and then its result is
+   (same name and parameters, found by member lookup) on a declared owner or
+   one of its iterators or handles (on any other class the non-const
+   overload may do something else, like a copy-on-write detach, so there it
+   is a change whatever twins exist), and then its result is
    a view of the member when it is a reference or a pointer, a handle when it
    is a class by value, nothing otherwise; any other, and one qualified
    ``&&`` on an rvalue of it, is a change;
-4. a free function given it by non-const reference, only with a declared,
-   callable overload that takes that parameter by reference to const and is
-   otherwise the same (its result as in 3);
+4. a free function given it by non-const reference, only when it is a
+   declared owner and with a declared, callable overload that takes that
+   parameter by reference to const and is otherwise the same (its result as
+   in 3);
 5. a view kept in a tracked local (``auto &r = m_Value``, ``int *p =
    &m_Array[0]``, ``auto i = m_Range.begin()``): each use of it is a use of the
    view; ``*p``, ``p->x``, ``p[i]`` and ``*h``, ``h->``, ``h[i]`` of a handle
@@ -306,7 +310,18 @@ or a reference, an element), or of a view of it that isn't const, must be:
    (``std::swap``, ``std::ranges::swap``, ``fg_Swap``, ``std::exchange``,
    ``fg_Exchange``) are changes. The list doesn't look into what the
    operation runs for its members; a user-provided operation is verified in
-   its own body.
+   its own body. Generic code is decided on the instantiation by types, not
+   by how it is spelled: an operation is exempt only in an instantiation (a
+   function template specialization or a member of a class template
+   specialization) when the holder's canonical type is one of the template
+   type arguments of that specialization or of a class template
+   specialization it is a member of; so handing a holder to generic code is
+   the boundary, a change at the call (7b): one that isn't the function's
+   own given as a non-const reference or pointer to a parameter whose
+   declared type depends on a template parameter (``fg_Reset(mp_State)``),
+   and a non-const member function without a callable const twin called on
+   one of a class template specialization with the member in the type of
+   one of its template arguments (``mp_Box.f_Set(CState{})``).
 
 Anything else is reported where it happens: a write, a store of a view into a
 member, a global, a static or an out-parameter, a ``return``, ``co_return``,
@@ -373,11 +388,17 @@ function annotated on its result and each ``co_return`` of a coroutine
 annotated on its result (on a coroutine every result annotation is about what
 its future gives: the declaration is judged on the future's value type, and
 what an awaited call of it gives is credited only of one of ``FutureTypes``,
-never the future itself), and, for an annotated collection, each
-argument that is a pointer or a reference to the element type given to one of
-its non-const member functions, and a whole copy, move or assignment of it
-from anything but a collection on the same path annotated with the same member
-(or one made empty). A non-const member function of an annotated collection
+never the future itself), and, for an annotated collection, every argument
+given to one of its non-const member functions, an insert and a removal
+alike: a pointer or a reference to the element type must be a proven entry;
+anything else that can carry entries (the collection's own type or another
+collection, an iterator, a view, a record or a pointer that can refer to
+elements) must be a collection on the same path annotated with the same
+member (``f_InsertAfter(_OtherList, _pAnchor)`` and ``f_Swap(_Foreign)`` are
+reported); a value that can't refer is fine; and a whole copy, move or
+assignment of it from anything but a collection on the same path annotated
+with the same member, or one made empty however it is written (``{}``,
+``T{}``, ``T()``, an aggregate with a base). A non-const member function of an annotated collection
 must be an insert (given at least one pointer or reference to the element
 type, each verified), a removal (one of ``RemovingMethods``), or an accessor
 (with a declared, callable const twin); any other, like ``f_Emplace(1)``,
@@ -415,16 +436,19 @@ have.
 Written ``DMibReturnsPart()`` without a member. Each ``return`` and
 ``co_return`` of a function declared so must give, by these lines only: null;
 the parameter declared so (a pointer one never pointed elsewhere in the body),
-``*this``, or of the member form ``this->Member``; a part of one by containment: a by-value member that isn't
-``mutable`` or a reference, an element of a built-in array, an entry an
-accessor of a declared owner gives (recognised by its declared result, given
-no pointer or reference to an element), the loop variable of a range-for over
+``*this`` (also the explicit object parameter), or of the member form
+``this->Member``; a part of one by containment: a by-value member that isn't
+``mutable`` or a reference, an element of a built-in array, ``_p[i]`` of a
+pointer as ``*(_p + i)``, an entry an accessor of a declared owner gives
+(recognised by its declared result, given nothing it can give back, by the
+credit side's test as in B), the loop variable of a range-for over
 such a part (only of a built-in or fixed array, or of a declared owner by the
 ``begin`` and ``end`` it selects, as above; a declared owner is the exclusive
 buffer kind of OwnerTypes laid out on the heap, NodeStableContainers and
 FixedArrayTypes), what a callee declared ``DMibReturnsPart`` gives given such
 parts, a pointer stepped by a number; a tracked local each of whose reaching
-values is one of those, both arms of a conditional, the conversions above.
+values is one of those, also stepped by ``++``, ``--`` or ``+=``, both arms of
+a conditional, the conversions above.
 Anything else is reported at the ``return``. The annotation on a parameter
 that isn't a pointer, a reference, a view or an iterator, on a function whose
 result can't refer to anything, or, for the object, on what isn't a

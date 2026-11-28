@@ -1,4 +1,5 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', NodeStableContainers: 'CDef'}}" -- -I %S/Inputs
+// CDef is declared a node-stable container: a const twin is allowed only on a declared owner (round 324).
 
 // Round 319 review finding P1-29 (lines marked // W must warn, // C must stay clean).
 #include "malterlib-actor-phase.h"

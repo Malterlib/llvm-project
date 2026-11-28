@@ -175,17 +175,27 @@ through a local reference or pointer to them (``CHolder const &Holder =
 them, giving them to a call, deriving from them. What is borrowed is a value
 obtained from them by leaving containment: a pointer loaded from them
 (``_pHolder->m_pName``), unless its member is declared so itself; what a
-reference member of them refers to; what a call given them gives when that
-can refer to anything, an owner's entry, an iterator, a handle or a view
-(``_Holder.m_Map.f_FindEqual(1)``, ``fg_Front(_pHolder->m_Vector)``), unless
-the callee is declared to give a part of what it is given
-(``DMibReturnsPart``) or what has static storage duration; a copy of a
-record of them that can refer. Such a value is borrowed from where it is
+reference member of them refers to; a copy of a record of them that can
+refer, by construction or by assignment. Calls and constructions are
+boundaries decided by the declaration, never by a body: what one given them,
+a part of them or a borrowed value gives is borrowed when its type can refer
+(a pointer, a reference, a view, an iterator, a record holding any of
+these), whether the body can be seen or not, also of a callee declared
+``DMibReturnsPart``, whose part can be an owner's entry
+(``_Holder.m_Map.f_FindEqual(1)``, ``fg_Front(_pHolder->m_Vector)``,
+``CView View(*_pHolder)``, a lambda called in place that captures them);
+only what a callee declared ``DMibStaticStorage`` on its result gives, and a
+value that can't refer, isn't. Such a value is borrowed from where it is
 obtained: it is reported where it is used after a suspension that came after
-that, wherever it is held (a local, a reference, a structured binding, a
-record, a lambda that copies it), and not when it is obtained after the last
+that, held in a tracked local (a local variable, a local reference, a
+structured binding, a by-copy capture of a lambda made in the function, the
+captures of a lambda coroutine), and not when it is obtained after the last
 suspension before its use (``co_await ...; auto Entry =
-fp_Get(_pDescription);``). This is the flow of
+fp_Get(_pDescription);``). It may live only there: stored anywhere else, a
+global, a static, a member, the heap or an element, or given as a non-const
+reference or pointer to what holds it or can receive it (an out-parameter of
+a call given them), or held in a local that a lambda captures by reference or
+assigns, it is reported where it is stored. This is the flow of
 :doc:`malterlib-coroutine-thread-local-reference
 <coroutine-thread-local-reference>`, shared, with what leaves containment as
 its roots. What is given to it is

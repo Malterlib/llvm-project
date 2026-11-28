@@ -2940,10 +2940,21 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
       bool shouldVisitTemplateInstantiations() const { return true; }
       bool VisitCXXMethodDecl(CXXMethodDecl *Method) {
         if (Method->size_overridden_methods() > 0 &&
-            isTemplateInstantiation(Method->getTemplateSpecializationKind()))
+            isTemplateInstantiation(Method->getTemplateSpecializationKind()) &&
+            Seen.insert(Method).second)
           Found.push_back(Method);
         return true;
       }
+      // Also the instantiated call operators of a generic lambda, whose
+      // bodies, with the local classes in them, the traversal of the lambda
+      // doesn't reach.
+      bool VisitLambdaExpr(LambdaExpr *Lambda) {
+        if (FunctionTemplateDecl *Template = Lambda->getDependentCallOperator())
+          for (FunctionDecl *Instance : Template->specializations())
+            TraverseDecl(Instance);
+        return true;
+      }
+      llvm::SmallPtrSet<const CXXMethodDecl *, 16> Seen;
       llvm::SmallVector<const CXXMethodDecl *, 16> Found;
     } Visitor;
     Visitor.TraverseDecl(const_cast<TranslationUnitDecl *>(Unit));

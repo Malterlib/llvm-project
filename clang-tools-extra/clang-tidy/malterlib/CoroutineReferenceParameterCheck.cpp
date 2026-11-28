@@ -72,12 +72,16 @@ namespace {
 /// through a local reference or pointer to them, are never gone. What is
 /// borrowed is a value obtained from them by leaving containment: a pointer
 /// loaded from them, unless its member is declared so itself; what a
-/// reference member of them refers to; what a call given them gives, when
-/// that can refer to anything (an owner's entry, an iterator, a handle, a
-/// view), unless it is declared to give a part of what it is given
-/// (DMibReturnsPart) or what has static storage duration; a copy of a
-/// record of them that can refer. It is borrowed from where it is
-/// obtained: used after a suspension that came after that, it can be gone.
+/// reference member of them refers to; a copy of a record of them that can
+/// refer. Calls and constructions are boundaries decided by the declaration,
+/// never by a body (callBoundary): what one given them, a part of them or a
+/// borrowed value gives is borrowed when its type can refer (an owner's
+/// entry, an iterator, a handle, a view, a record holding one), also of a
+/// callee declared DMibReturnsPart, whose part can be an owner's entry; not
+/// of one declared DMibStaticStorage on its result. It is borrowed from where
+/// it is obtained: used after a suspension that came after that, it can be
+/// gone; it may live only in a tracked local, stored anywhere else it is an
+/// escape (reportsEscapes).
 class CStaticBorrows final : public COriginModel {
 public:
   CStaticBorrows(ASTContext &Context,
@@ -86,26 +90,15 @@ public:
         Parameters(Parameters.begin(), Parameters.end()) {}
   ASTContext &context() const override { return Context; }
   const CProvenance &provenance() const override { return Data.provenance(); }
-  // What can hold a borrowed value: a pointer or a reference, also an array
-  // of them, or a record that holds one or can refer to anything.
+  // What can hold a borrowed value: a pointer, a reference or a view, also in
+  // an array or a record, not only in an owner, which keeps what it owns
+  // (holdsBorrowed); of a future, what it gives.
   bool refers(QualType Type) const override {
-    return forEachHeld(Type, [&](const CHeld &Part) {
-      switch (Part.Kind) {
-      case EHeld::Pointer:
-      case EHeld::Reference:
-        return EVisit::Found;
-      case EHeld::Record:
-        return isIteratorType(Part.Type) || canReferBack(Part.Type, Context)
-                   ? EVisit::Found
-                   : EVisit::Descend;
-      case EHeld::MemberPointer:
-      case EHeld::BlockPointer:
-      case EHeld::Dependent:
-      case EHeld::Opaque:
-        return EVisit::Skip;
-      }
-      return EVisit::Skip;
-    });
+    if (Type.isNull())
+      return false;
+    if (const QualType Given = futureValueType(Type); !Given.isNull())
+      return !Given->isVoidType() && refers(Given);
+    return holdsBorrowed(Type, Context);
   }
   // Nothing is borrowed from the start, nor is a scope of the data.
   bool isType(QualType) const override { return false; }
@@ -128,11 +121,53 @@ public:
       Origins.try_emplace(E, Parameter);
       return EReach::Root;
     }
-    if (const auto *Call = dyn_cast<CallExpr>(E->IgnoreParens());
-        Call && Call->getDirectCallee() &&
-        staticStorage(Call->getDirectCallee()))
+    // A call is never followed into: a boundary (callBoundary).
+    if (isa<CXXConstructExpr>(E->IgnoreParens()) ||
+        (isa<CallExpr>(E->IgnoreParens()) &&
+         !givesItsArgument(cast<CallExpr>(E->IgnoreParens()))))
       return EReach::Stop;
     return EReach::Continue;
+  }
+  std::optional<bool> callBoundary(const Expr *E) const override {
+    E = E->IgnoreParens();
+    if (const auto *Call = dyn_cast<CallExpr>(E)) {
+      if (givesItsArgument(Call))
+        return std::nullopt;
+      if (const FunctionDecl *Callee = Call->getDirectCallee();
+          Callee && staticStorage(Callee))
+        return false;
+      return canRefer(Call->getType(), Call->isGLValue());
+    }
+    if (const auto *Construct = dyn_cast<CXXConstructExpr>(E))
+      return refers(Construct->getType());
+    return std::nullopt;
+  }
+  bool carries(const Expr *E) const override {
+    return canRefer(E->getType(), E->isGLValue());
+  }
+  bool reportsEscapes() const override { return true; }
+  bool givesThrough(const Expr *E) const override {
+    const auto *Call = dyn_cast<CallExpr>(E);
+    if (!Call || givesItsArgument(Call))
+      return false;
+    llvm::SmallVector<const Expr *, 4> Given(Call->arguments());
+    if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Call))
+      Given.push_back(Member->getImplicitObjectArgument());
+    for (const Expr *Argument : Given)
+      if (const ParmVarDecl *Parameter = givenReferent(Argument)) {
+        Origins.try_emplace(E, Parameter);
+        return true;
+      }
+    return false;
+  }
+  bool copies(const Expr *E) const override {
+    const QualType Type = E->getType();
+    if (!(Type->isRecordType() || Type->isArrayType()) || !refers(Type))
+      return false;
+    const ParmVarDecl *Parameter = containedIn(E);
+    if (Parameter)
+      Origins.try_emplace(E, Parameter);
+    return Parameter;
   }
   bool givesData(const Expr *E) const override {
     return rootAt(E, 0) == EReach::Root;
@@ -160,6 +195,13 @@ private:
     const bool Complete = Data.provenance().reach(
         E, 0,
         [&](const Expr *At, unsigned AtLevel, bool) {
+          // Never through a call, a boundary, nor by its body.
+          if (const auto *Call = dyn_cast<CallExpr>(At->IgnoreParens());
+              (Call && !givesItsArgument(Call)) ||
+              isa<CXXConstructExpr>(At->IgnoreParens())) {
+            Other = true;
+            return EReach::Stop;
+          }
           const auto *Ref = dyn_cast<DeclRefExpr>(At->IgnoreParens());
           const auto *Parameter =
               Ref ? dyn_cast<ParmVarDecl>(Ref->getDecl()) : nullptr;
@@ -179,7 +221,6 @@ private:
   /// Whether a value of \p Type can refer to anything.
   bool canRefer(QualType Type, bool GLValue) const {
     return GLValue || Type->isPointerType() || Type->isReferenceType() ||
-           Type->isMemberPointerType() ||
            ((Type->isRecordType() || Type->isArrayType()) && refers(Type));
   }
   /// The parameter \p E obtains a value from by leaving containment.
@@ -200,27 +241,58 @@ private:
         Member && isa<FieldDecl>(Member->getMemberDecl()) &&
         Member->getMemberDecl()->getType()->isReferenceType())
       return containedIn(Member->getBase());
-    // A copy of a record of it that can refer.
-    if (const auto *Copy = dyn_cast<CXXConstructExpr>(E);
-        Copy && Copy->getConstructor() &&
-        Copy->getConstructor()->isCopyOrMoveConstructor() &&
-        Copy->getNumArgs() >= 1 && refers(Copy->getType()))
-      return containedIn(Copy->getArg(0));
-    // What a call given it gives that can refer.
+    // A construction given it that can refer, a copy of a record of it
+    // too, `CView View(*_pHolder)`.
+    if (const auto *Construct = dyn_cast<CXXConstructExpr>(E)) {
+      if (!refers(Construct->getType()))
+        return nullptr;
+      for (const Expr *Argument : Construct->arguments())
+        if (const ParmVarDecl *Parameter = givenReferent(Argument))
+          return Parameter;
+      return nullptr;
+    }
+    // What a call given it gives that can refer, also of a callee declared
+    // DMibReturnsPart; not of one declared DMibStaticStorage on its result.
     const auto *Call = dyn_cast<CallExpr>(E);
-    if (!Call || !canRefer(Call->getType(), Call->isGLValue()))
+    if (!Call || givesItsArgument(Call) ||
+        !canRefer(Call->getType(), Call->isGLValue()))
       return nullptr;
     if (const FunctionDecl *Callee = Call->getDirectCallee();
         Callee && staticStorage(Callee))
-      return nullptr;
-    if (!returnedParts(Call).empty())
       return nullptr;
     llvm::SmallVector<const Expr *, 4> Given(Call->arguments());
     if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Call))
       Given.push_back(Member->getImplicitObjectArgument());
     for (const Expr *Argument : Given)
-      if (const ParmVarDecl *Parameter = containedIn(Argument))
+      if (const ParmVarDecl *Parameter = givenReferent(Argument))
         return Parameter;
+    return nullptr;
+  }
+  /// The parameter whose referent, or a part of it, \p Argument gives a
+  /// call: designated, pointed to, or captured by a closure given, `[&] {
+  /// return _pHolder->m_pValue; }()`.
+  const ParmVarDecl *givenReferent(const Expr *Argument) const {
+    if (const ParmVarDecl *Parameter = containedIn(Argument))
+      return Parameter;
+    const Expr *Closure = Argument ? Argument->IgnoreImplicit() : nullptr;
+    if (const auto *Ref = dyn_cast_or_null<DeclRefExpr>(Closure))
+      if (const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
+          Local && Local->hasLocalStorage() && Local->getInit())
+        Closure = Local->getInit()->IgnoreImplicit();
+    const auto *Lambda = dyn_cast_or_null<LambdaExpr>(Closure);
+    if (!Lambda)
+      return nullptr;
+    for (const LambdaCapture &Capture : Lambda->captures()) {
+      if (!Capture.capturesVariable())
+        continue;
+      const auto *Captured = dyn_cast<VarDecl>(Capture.getCapturedVar());
+      if (const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Captured);
+          Parameter && Parameters.contains(Parameter))
+        return Parameter;
+      if (Captured && Captured->hasLocalStorage() && Captured->getInit())
+        if (const ParmVarDecl *Parameter = containedIn(Captured->getInit()))
+          return Parameter;
+    }
     return nullptr;
   }
 
@@ -238,16 +310,26 @@ private:
 /// pointer or a reference, where a value borrowed from it (CStaticBorrows)
 /// is first used after a suspension that came after it was obtained, in the
 /// order of the source, by one flow of the function (runOriginFlow).
-static llvm::DenseMap<const ParmVarDecl *, SourceLocation>
-staticBorrowUses(const FunctionDecl *Function,
+namespace {
+/// Of a parameter declared DMibStaticStorage, where a value borrowed from it
+/// is first used after a suspension that came after it was obtained, and
+/// where one is first stored where it isn't followed.
+struct CStaticBorrowUse {
+  SourceLocation Use;
+  SourceLocation Escape;
+};
+} // namespace
+
+static llvm::DenseMap<const ParmVarDecl *, CStaticBorrowUse>
+staticBorrowUses(const FunctionDecl *Function, const LambdaExpr *Lambda,
                  llvm::ArrayRef<const ParmVarDecl *> Parameters,
                  ASTContext &Context) {
-  llvm::DenseMap<const ParmVarDecl *, SourceLocation> Uses;
+  llvm::DenseMap<const ParmVarDecl *, CStaticBorrowUse> Uses;
   if (Parameters.empty())
     return Uses;
   const CStaticBorrows Model(Context, Parameters);
   COriginFlow Flow;
-  runOriginFlow(Function, nullptr, Model, Flow);
+  runOriginFlow(Function, Lambda, Model, Flow);
   if (!Flow.Ran)
     return Uses;
   llvm::DenseMap<const VarDecl *, unsigned> Tracked;
@@ -278,7 +360,7 @@ staticBorrowUses(const FunctionDecl *Function,
           From(Child, Into, Seen);
       };
   const SourceManager &SM = Context.getSourceManager();
-  for (const auto &[Key, Use] : Flow.FirstUses) {
+  auto ParametersOf = [&](unsigned Key) {
     llvm::SmallPtrSet<const ParmVarDecl *, 2> Borrowed;
     llvm::DenseSet<unsigned> Seen;
     if (Key >= Flow.nTracked)
@@ -286,12 +368,20 @@ staticBorrowUses(const FunctionDecl *Function,
     else if (Key < Flow.Variables.size() && Seen.insert(Key).second)
       for (const Expr *Given : Flow.Definitions[Key])
         From(Given, Borrowed, Seen);
-    for (const ParmVarDecl *Parameter : Borrowed) {
-      auto [It, Inserted] = Uses.try_emplace(Parameter, Use.first);
-      if (!Inserted && SM.isBeforeInTranslationUnit(Use.first, It->second))
-        It->second = Use.first;
-    }
-  }
+    return Borrowed;
+  };
+  auto First = [&](SourceLocation &At, SourceLocation Loc) {
+    if (Loc.isValid() &&
+        (At.isInvalid() || SM.isBeforeInTranslationUnit(Loc, At)))
+      At = Loc;
+  };
+  for (const auto &[Key, Use] : Flow.FirstUses)
+    for (const ParmVarDecl *Parameter : ParametersOf(Key))
+      First(Uses[Parameter].Use, Use.first);
+  for (const COriginFlow::CEscape &Escape : Flow.Escapes)
+    for (const ParmVarDecl *Parameter : ParametersOf(Escape.Key))
+      First(Uses[Parameter].Escape,
+            reportLocation(Escape.At->getBeginLoc(), SM));
   return Uses;
 }
 
@@ -350,12 +440,19 @@ void CoroutineReferenceParameterCheck::check(
     return;
   // What a template is instantiated as, not the template, whose types and
   // calls its instantiations tell.
+  const auto *Matched = Result.Nodes.getNodeAs<LambdaExpr>("lambda");
   for (const FunctionDecl *Body :
        Instantiations.bodiesOf(Function, *Result.Context)) {
     std::optional<InstantiationScope> Scope;
     if (Body != Function)
       Scope.emplace(*this, Body);
-    checkFunction(Body, *Result.Context);
+    // Of a lambda, its captures too (staticBorrowUses).
+    const LambdaExpr *LambdaOf =
+        Matched && Body == Function
+            ? Matched
+            : (Matched ? Instantiations.lambdaOf(Body, *Result.Context)
+                       : nullptr);
+    checkFunction(Body, LambdaOf, *Result.Context);
   }
 }
 
@@ -375,7 +472,8 @@ static constexpr llvm::StringLiteral UsedHere =
     "to it";
 
 void CoroutineReferenceParameterCheck::checkFunction(
-    const FunctionDecl *Function, ASTContext &Context) {
+    const FunctionDecl *Function, const LambdaExpr *LambdaOf,
+    ASTContext &Context) {
   if (!isCoroutine(Function) || !isProtectedCoroutine(Function))
     return;
   // Each use of a parameter asks what it does to the storage again, through
@@ -523,7 +621,8 @@ void CoroutineReferenceParameterCheck::checkFunction(
 
   // Of the parameters declared DMibStaticStorage, by one flow of the
   // function, made when the first is asked.
-  std::optional<llvm::DenseMap<const ParmVarDecl *, SourceLocation>> StaticUses;
+  std::optional<llvm::DenseMap<const ParmVarDecl *, CStaticBorrowUse>>
+      StaticUses;
   for (const ParmVarDecl *Parameter : Function->parameters()) {
     // The explicit object of a member function of an actor, `this CApp
     // &_Self`, is its object, like `this`, which the actor keeps.
@@ -600,13 +699,21 @@ void CoroutineReferenceParameterCheck::checkFunction(
                 !Each->getType()->isFunctionPointerType())) &&
               staticStorage(Each))
             Static.push_back(Each);
-        StaticUses = staticBorrowUses(Function, Static, Context);
+        StaticUses = staticBorrowUses(Function, LambdaOf, Static, Context);
       }
-      const SourceLocation UseLoc = StaticUses->lookup(Parameter);
-      if (UseLoc.isInvalid())
-        continue;
-      Arguments(diag(Loc, UsedAfterSuspension));
-      NoteArguments(diag(UseLoc, UsedHere, DiagnosticIDs::Note));
+      const CStaticBorrowUse Borrowed = StaticUses->lookup(Parameter);
+      if (Borrowed.Use.isValid()) {
+        Arguments(diag(Loc, UsedAfterSuspension));
+        NoteArguments(diag(Borrowed.Use, UsedHere, DiagnosticIDs::Note));
+      }
+      // Stored where it isn't followed: reported where stored.
+      if (Borrowed.Escape.isValid())
+        diag(Borrowed.Escape,
+             "TCFuture coroutine %0 stores here what it obtains from %1 by "
+             "leaving what it points or refers to, which the caller can let "
+             "go while it is suspended, where it isn't followed; keep it in "
+             "a local, or take the data by value")
+            << diagnosticDecl(Function) << Parameter;
       continue;
     }
     CLifetimeUse Found;

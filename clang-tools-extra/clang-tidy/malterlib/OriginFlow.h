@@ -17,6 +17,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallVector.h"
+#include <optional>
 #include <utility>
 
 namespace clang::tidy::malterlib {
@@ -63,6 +64,26 @@ public:
   /// Whether \p E gives the data by itself, of which a coroutine with none is
   /// not followed.
   virtual bool givesData(const Expr *E) const = 0;
+  /// Whether \p E, a call or a construction, is a boundary decided by its
+  /// declaration: its result is made only of what its operands that can
+  /// carry the data carry (true), or of none of it (false), never of what a
+  /// body does; none of a call followed by provenance.
+  virtual std::optional<bool> callBoundary(const Expr *) const {
+    return std::nullopt;
+  }
+  /// Whether the operand \p E can carry the data, of the boundaries and the
+  /// escapes.
+  virtual bool carries(const Expr *) const { return false; }
+  /// Whether storing the data where the flow doesn't follow it, giving it as
+  /// an out-parameter, capturing a local that holds it by reference, or
+  /// assigning it in a closure, is told (COriginFlow::Escapes).
+  virtual bool reportsEscapes() const { return false; }
+  /// Whether \p Call, given what the data is obtained from, can give the
+  /// data back through what it is given as an out-parameter.
+  virtual bool givesThrough(const Expr *) const { return false; }
+  /// Whether a copy of the glvalue \p E obtains the data, a record copied
+  /// from what holds it by containment.
+  virtual bool copies(const Expr *) const { return false; }
   /// Whether records, which refers can tell can hold the data, are followed
   /// as tracked variables are: a member of one read by what the variable
   /// holds, and a use of one as a glvalue uses what its parts refer to.
@@ -111,6 +132,13 @@ struct COriginFlow {
   /// after it was obtained, in the order of the source, and the name used.
   llvm::MapVector<unsigned, std::pair<SourceLocation, const NamedDecl *>>
       FirstUses;
+  /// Of a model that reports escapes, where the data of a key is stored
+  /// where it isn't followed (COriginModel::reportsEscapes).
+  struct CEscape {
+    const Expr *At;
+    unsigned Key;
+  };
+  llvm::SmallVector<CEscape, 2> Escapes;
 };
 
 /// The flow of \p Function, a coroutine, also the call operator of \p

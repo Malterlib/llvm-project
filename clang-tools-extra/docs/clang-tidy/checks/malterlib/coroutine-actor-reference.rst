@@ -830,7 +830,9 @@ pointer subscripted is the pointer stepped):
   which ends with it; one returned, kept or dispatched elsewhere isn't sure to
   run on the actor, and what a lambda is given through its other captures is
   judged where they are made, as of no actor), or its explicit object
-  parameter, ``this CApp &_Self``, is placed where
+  parameter, ``this CApp &_Self`` (never ``this`` in a lambda that captures
+  ``*this``, nor a copy of the explicit object a lambda captures by copy,
+  ``[Self]``, which name copies), is placed where
   it is for as long as the actor; so is a member it holds by value, and an
   element of an array of one, also of a ``std::array`` (not another object of
   the actor's class, also one a static coroutine is given, which can be
@@ -880,8 +882,10 @@ pointer subscripted is the pointer stepped):
   member are; a reference or ``mutable`` member credits nothing; an explicit
   specialization only when it is declared so itself); of a
   member function declared
-  ``DMibActorEntriesOf(Member)`` on its result, called on what is placed, an
-  entry that never changes when ``Member`` is const or ``DMibSetInConstructor``,
+  ``DMibActorEntriesOf(Member)`` on its result, called on what is placed, as
+  the lookup into ``Member`` written at the call would be: an entry that never
+  changes only when ``Member`` is const or ``DMibSetInConstructor`` and a
+  declared owner, by its ``DMibActorEntries`` rules otherwise,
   ``fp_FindMigration(Key)`` of the actor, of a coroutine only what the awaited
   call gives; of an awaited future of
   :option:`FutureTypes`, also one a local holds it was made with,
