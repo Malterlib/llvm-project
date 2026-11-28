@@ -40,6 +40,8 @@ struct CDiscarding
 		static void fs_Discard(TCFuture<int>);
 	};
 };
+// Declared to give a part of what it is given (VERIFY-GRAMMAR E).
+FFuture fg_FindIn(DMibReturnsPart() std::vector<int> const &_Values);
 struct CA : CActor
 {
 	std::vector<int> const m_Fixed;
@@ -52,6 +54,15 @@ struct CA : CActor
 		co_await fg_Suspend();
 		co_return *p; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'p' refers into the data of the actor and is used after a su{{.*}}
+	}
+	// VERIFY-GRAMMAR E: an awaited coroutine declared so gives what it
+	// returned; the await_transform's body isn't read, also where it can't be
+	// seen or rebinds (a transform that gives something else is a limit).
+	TCTask<true> f_DeclaredThroughTransform()
+	{
+		auto p = co_await fg_FindIn(m_Fixed);
+		co_await fg_Suspend();
+		co_return *p; // C
 	}
 	TCTask<false> f_Passed()
 	{
@@ -66,8 +77,7 @@ struct CA : CActor
 			{
 				auto p = &m_Fixed[0];
 				co_await fg_Suspend();
-				co_return *p; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'p' refers into the data of the actor and is used after a su{{.*}}
+				co_return *p; // C (VERIFY-GRAMMAR E: the await is taken to wait for the lambda, no await_transform body is read; a transform that discards it, as here, is a stated limit)
 			}();
 	}
 	TCFuture<int> f_Awaited()

@@ -500,89 +500,6 @@ static bool onlyReturns(const Stmt *Body) {
                       [](const Stmt *S) { return isa<ReturnStmt>(S); });
 }
 
-/// Whether \p Await awaits what it is given: no await_transform of the
-/// awaiting promise, or one whose body can be seen to give back its
-/// parameter, `t_CAwaitable &&await_transform(t_CAwaitable &&_Awaitable)`.
-static bool passesAwaitedThrough(const CoawaitExpr *Await) {
-  const Expr *Common = Await->getCommonExpr();
-  if (!Common)
-    return false;
-  Common = Common->IgnoreImplicit();
-  // Beneath an `operator co_await` the awaitable it is given.
-  for (int Step = 0; Step < 4; ++Step) {
-    if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Common);
-        Operator && Operator->getOperator() == OO_Coawait &&
-        Operator->getNumArgs() >= 1) {
-      Common = Operator->getArg(0)->IgnoreImplicit();
-      continue;
-    }
-    if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Common);
-        Member && Member->getMethodDecl() &&
-        Member->getMethodDecl()->getOverloadedOperator() == OO_Coawait) {
-      Common = Member->getImplicitObjectArgument()->IgnoreImplicit();
-      continue;
-    }
-    break;
-  }
-  const auto *Transform = dyn_cast<CXXMemberCallExpr>(Common);
-  const CXXMethodDecl *Method = Transform ? Transform->getMethodDecl() : nullptr;
-  if (!Method || !Method->getIdentifier() ||
-      Method->getName() != "await_transform")
-    return true;
-  const FunctionDecl *Definition = Method->getDefinition();
-  if (!Definition || !Definition->getBody() ||
-      Definition->getNumParams() != 1 ||
-      !Definition->getReturnType()->isReferenceType())
-    return false;
-  const ParmVarDecl *Given = Definition->getParamDecl(0);
-  bool Only = true;
-  bool Any = false;
-  // Each name of the parameter, which only the returns may name: one that
-  // assigns it, `_Future = fp_Other();`, gives back another future.
-  unsigned nNames = 0;
-  unsigned nReturned = 0;
-  TCRecursive<void(const Stmt *)> Count = [&](const Stmt *S) {
-    if (!S)
-      return;
-    if (const auto *Ref = dyn_cast<DeclRefExpr>(S); Ref && Ref->getDecl() == Given)
-      ++nNames;
-    for (const Stmt *Child : S->children())
-      Count(Child);
-  };
-  Count(Definition->getBody());
-  TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *S) {
-    if (!S || !Only || isa<LambdaExpr>(S))
-      return;
-    if (const auto *Return = dyn_cast<ReturnStmt>(S)) {
-      const Expr *Value = Return->getRetValue()
-                              ? Return->getRetValue()->IgnoreParenImpCasts()
-                              : nullptr;
-      for (int Step = 0; Value && Step < 4; ++Step) {
-        if (const auto *Cast = dyn_cast<CXXNamedCastExpr>(Value);
-            Cast && Cast->getCastKind() == CK_NoOp) {
-          Value = Cast->getSubExpr()->IgnoreParenImpCasts();
-          continue;
-        }
-        if (const auto *Call = dyn_cast<CallExpr>(Value);
-            Call && Call->getNumArgs() == 1 && givesFirstArgumentProven(Call)) {
-          Value = Call->getArg(0)->IgnoreParenImpCasts();
-          continue;
-        }
-        break;
-      }
-      const auto *Ref = dyn_cast_or_null<DeclRefExpr>(Value);
-      Only = Ref && Ref->getDecl() == Given;
-      nReturned += Only ? 1 : 0;
-      Any = true;
-      return;
-    }
-    for (const Stmt *Child : S->children())
-      Visit(Child);
-  };
-  Visit(Definition->getBody());
-  return Only && Any && nReturned == nNames;
-}
-
 /// Whether \p Lambda, a coroutine, is called where it is made in a
 /// non-static member coroutine of an actor, and awaited there, so that it
 /// runs on that actor and ends with it.
@@ -612,10 +529,10 @@ static bool awaitedInActorCoroutine(const LambdaExpr *Lambda,
       }
     } else if (isa<DependentCoawaitExpr>(Up))
       return true;
-    // Awaited through the awaiting promise's await_transform only when it
-    // gives back what it is given, not when it awaits something else.
-    else if (const auto *Await = dyn_cast<CoawaitExpr>(Up))
-      return passesAwaitedThrough(Await);
+    // Awaited, taken to wait for what it is given; no await_transform body
+    // is read (a transform that awaits something else is a limit).
+    else if (isa<CoawaitExpr>(Up))
+      return true;
     // Only what keeps the future it is given: wrappers, and its own copy or
     // move, not another object made from it, `Discard(...)`.
     else if (const auto *Construct = dyn_cast<CXXConstructExpr>(Up)) {
@@ -876,6 +793,20 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
       if (const FieldDecl *Of = creditedEntriesOf(Method);
           Of && keptThroughEntriesOf(Of) &&
           pointsToEntryOf(Method->getReturnType(), Of))
+        if (const Expr *Object = receiverOf(Call, Method).Object) {
+          Key = nullptr;
+          Owner = Object->IgnoreParenImpCasts();
+          return Of;
+        }
+  // What a member function declared to give a part of a member of its
+  // object gives (DMibReturnsPart(Member)), of a collection that owns its
+  // entries: a lookup into that member, kept by its rules.
+  if (const auto *Call = dyn_cast<CallExpr>(E))
+    if (const auto *Method =
+            dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee()))
+      if (const FieldDecl *Of = returnsPartMember(Method);
+          Of && annotatedPhases(Of, AnnotationActorEntries) &&
+          keptThroughEntriesOf(Of))
         if (const Expr *Object = receiverOf(Call, Method).Object) {
           Key = nullptr;
           Owner = Object->IgnoreParenImpCasts();
@@ -8867,8 +8798,10 @@ public:
   }
 
   /// What a call gives by its callee's declaration alone (VERIFY-GRAMMAR E),
-  /// \p Object and \p Arguments bound to it: declared to give a part of what
-  /// it is given (`DMibReturnsPart`), what all of those parts are; a member
+  /// \p Object and \p Arguments bound to it: declared to give a part of a
+  /// member of its object (`DMibReturnsPart(Member)`), as a lookup into that
+  /// member; declared to give a part of what it is given (`DMibReturnsPart`),
+  /// what all of those parts are; a member
   /// function declared to give an entry of a member on its result
   /// (`DMibActorEntriesOf`), called on what is placed or never changes, an
   /// entry that never changes when that member is const itself or declared
@@ -8877,6 +8810,21 @@ public:
                         const Expr *Object, int Depth) const {
     if (!Callee)
       return EStable::None;
+    // DMibReturnsPart(Member): as a lookup into that member of the object
+    // written at the call: never changes when the member is const or
+    // DMibSetInConstructor, or the object never changes.
+    if (const FieldDecl *Member = returnsPartMember(Callee)) {
+      if (!Object)
+        return EStable::None;
+      const EStable Of = stabilityIn(Object, Depth + 1);
+      if (Of == EStable::Stable && !Member->isMutable())
+        return EStable::Stable;
+      if (Of == EStable::Placed && !Member->isMutable() &&
+          !Member->getType()->isReferenceType() &&
+          (Member->getType().isConstQualified() || setInConstructor(Member)))
+        return EStable::Stable;
+      return EStable::None;
+    }
     if (const llvm::SmallVector<const Expr *, 2> Parts = returnedParts(Call);
         !Parts.empty()) {
       llvm::SmallVector<EStable, 2> Of;
@@ -9189,10 +9137,8 @@ public:
     // local holds that it was made with: what its declaration says it gives
     // (declaredGiven), never its `co_return`s.
     if (const auto *Await = dyn_cast<CoawaitExpr>(E)) {
-      // Through the awaiting promise's await_transform only one that gives
-      // back what it is given, which the future's own awaiter then awaits.
-      if (!passesAwaitedThrough(Await))
-        return EStable::None;
+      // Taken to give what the coroutine returned; no await_transform body is
+      // read (a transform that gives something else is a limit).
       const Expr *Operand =
           skipWrappers(Await->getOperand())->IgnoreParenImpCasts();
       for (int Step = 0; Step < 4; ++Step) {

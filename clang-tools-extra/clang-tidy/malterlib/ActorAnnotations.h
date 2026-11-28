@@ -160,6 +160,16 @@ bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter);
 /// Whether \p Function is `DMibReturnsPart` on itself or a parameter.
 bool returnsPart(const FunctionDecl *Function);
 
+/// The member `DMibReturnsPart(Member)` on \p Function names, as written:
+/// none without the annotation on the function, empty for the object as a
+/// whole.
+std::optional<StringRef> returnsPartName(const FunctionDecl *Function);
+
+/// The non-static data member of its class that `DMibReturnsPart(Member)` on
+/// \p Function, a non-static member function, names, as member lookup finds
+/// it, one alone; null without a name or when it doesn't resolve.
+const FieldDecl *returnsPartMember(const FunctionDecl *Function);
+
 /// Whether \p Function states \p Kind on a declaration other than its
 /// first, where the calls that see only the first don't see it.
 bool statedOnlyLater(const FunctionDecl *Function, StringRef Kind);

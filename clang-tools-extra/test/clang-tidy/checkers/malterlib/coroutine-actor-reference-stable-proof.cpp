@@ -137,9 +137,9 @@ int const *fg_Choose(TCVector<int> const &_Stable, std::span<int> _Other, bool _
 }
 // Of what is given, by reference, only what never changes is given back:
 // declared so (DMibReturnsPart), which is what credits it.
-int const *fg_First(DMibReturnsPart TCVector<int> const &_Stable, int const *_pOther) { return &_Stable[0]; }
+int const *fg_First(DMibReturnsPart() TCVector<int> const &_Stable, int const *_pOther) { return &_Stable[0]; }
 // A coroutine declared to give a part of what it is given.
-TCFuture<int const *> fg_FindIn(DMibReturnsPart TCVector<int> const &_Values);
+TCFuture<int const *> fg_FindIn(DMibReturnsPart() TCVector<int> const &_Values);
 
 int const g_StaticValue = 1;
 

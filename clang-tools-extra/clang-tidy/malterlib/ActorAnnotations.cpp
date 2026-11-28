@@ -316,6 +316,55 @@ bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter) {
   return parameterFact(Function, iParameter, AnnotationReturnsPart);
 }
 
+/// The `DMibReturnsPart` annotation of \p Function itself, of its first
+/// declaration or of what it was instantiated from.
+static const AnnotateAttr *returnsPartAnnotation(const FunctionDecl *Function) {
+  for (int Depth = 0; Function && Depth < 8; ++Depth) {
+    if (isTemplateInstantiation(Function->getTemplateSpecializationKind())) {
+      const FunctionDecl *From = Function->getTemplateInstantiationPattern();
+      if (!From)
+        From = Function->getInstantiatedFromMemberFunction();
+      if (!From || From == Function)
+        return nullptr;
+      Function = From;
+      continue;
+    }
+    for (const auto *Attribute :
+         Function->getFirstDecl()->specific_attrs<AnnotateAttr>())
+      if (Attribute->getAnnotation() == AnnotationReturnsPart)
+        return Attribute;
+    return nullptr;
+  }
+  return nullptr;
+}
+
+std::optional<StringRef> returnsPartName(const FunctionDecl *Function) {
+  const AnnotateAttr *Attribute = returnsPartAnnotation(Function);
+  if (!Attribute)
+    return std::nullopt;
+  for (const Expr *Argument : Attribute->args())
+    if (const std::optional<StringRef> Text = literalTextOf(Argument))
+      return Text->trim();
+  return StringRef();
+}
+
+const FieldDecl *returnsPartMember(const FunctionDecl *Function) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
+  const std::optional<StringRef> Name = returnsPartName(Function);
+  if (!Method || Method->isStatic() || !Name || Name->empty())
+    return nullptr;
+  llvm::SmallVector<const NamedDecl *, 2> Found;
+  if (!lookupMember(Method->getParent(),
+                    DeclarationName(&const_cast<ASTContext &>(
+                                         Method->getASTContext())
+                                         .Idents.get(*Name)),
+                    /*NonStatic=*/true, Found) ||
+      Found.size() != 1)
+    return nullptr;
+  const auto *Field = dyn_cast<FieldDecl>(Found.front());
+  return Field ? Field->getCanonicalDecl() : nullptr;
+}
+
 bool returnsPart(const FunctionDecl *Function) {
   if (!Function)
     return false;

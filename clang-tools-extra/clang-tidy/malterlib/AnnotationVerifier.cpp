@@ -2078,6 +2078,23 @@ bool CProof::partsProven(const CallExpr *Call, int Depth) {
   const llvm::SmallVector<const Expr *, 2> Parts = returnedParts(Call);
   if (Parts.empty())
     return false;
+  // DMibReturnsPart(Member): of entries, an entry of Member when that member
+  // of the object called on is the one on the path.
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
+  if (const FieldDecl *Member = returnsPartMember(Method); Member && !Static) {
+    const CReceiver Receiver = receiverOf(Call, Method);
+    const auto *Callee = dyn_cast<MemberExpr>(Call->getCallee()->IgnoreParens());
+    const QualType Result = Call->getType();
+    const QualType Referent = Result->isPointerType()
+                                  ? Result->getPointeeType()
+                                  : Result.getNonReferenceType();
+    return Member == Of->getCanonicalDecl() && Receiver.Object &&
+           (Call->isGLValue() || Result->isPointerType()) &&
+           isElementTypeOf(Referent, Of->getType(), Context) &&
+           memberPath(receiverPath(Receiver.Object,
+                                   Callee && Callee->isArrow(), Body),
+                      Method->getParent(), Of) == Expected;
+  }
   if (!Static) {
     const QualType Result = Call->getType();
     const QualType Referent = Result->isPointerType()
@@ -2625,7 +2642,8 @@ namespace {
 class CPartProof {
 public:
   CPartProof(const CBody &Body, const FunctionDecl *Function)
-      : Body(Body), Context(Body.Context), Function(Function) {}
+      : Body(Body), Context(Body.Context), Function(Function),
+        Member(returnsPartMember(Function)) {}
 
   /// What the returned \p E is: a glvalue, a pointer, or a view or iterator
   /// by value.
@@ -2655,6 +2673,8 @@ private:
   const CBody &Body;
   ASTContext &Context;
   const FunctionDecl *Function;
+  /// Of `DMibReturnsPart(Member)`, the member of `this` it names: the root.
+  const FieldDecl *Member;
 };
 } // namespace
 
@@ -2747,12 +2767,21 @@ bool CPartProof::part(const Expr *E, int Depth) {
   if (const auto *Unary = dyn_cast<UnaryOperator>(E);
       Unary && Unary->getOpcode() == UO_Deref)
     return pointer(Unary->getSubExpr(), Depth + 1);
-  if (const auto *Member = dyn_cast<MemberExpr>(E)) {
-    const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
+  if (const auto *Named = dyn_cast<MemberExpr>(E)) {
+    const auto *Field = dyn_cast<FieldDecl>(Named->getMemberDecl());
+    // The member named, of `this`.
+    if (Member && Field && Field->getCanonicalDecl() == Member) {
+      const Expr *Base = Named->getBase()->IgnoreParenImpCasts();
+      if (Named->isArrow())
+        return isa<CXXThisExpr>(Base);
+      const auto *Star = dyn_cast<UnaryOperator>(Base);
+      return Star && Star->getOpcode() == UO_Deref &&
+             isa<CXXThisExpr>(Star->getSubExpr()->IgnoreParenImpCasts());
+    }
     if (!Field || Field->isMutable() || Field->getType()->isReferenceType())
       return false;
-    return Member->isArrow() ? pointer(Member->getBase(), Depth + 1)
-                             : part(Member->getBase(), Depth + 1);
+    return Named->isArrow() ? pointer(Named->getBase(), Depth + 1)
+                            : part(Named->getBase(), Depth + 1);
   }
   if (const auto *Element = dyn_cast<ArraySubscriptExpr>(E)) {
     const auto *Decay =
@@ -2791,7 +2820,7 @@ bool CPartProof::pointer(const Expr *E, int Depth) {
   if (const auto *Full = dyn_cast<FullExpr>(E))
     return pointer(Full->getSubExpr(), Depth + 1);
   if (isa<CXXThisExpr>(E))
-    return returnsPartOfObject(Function);
+    return returnsPartOfObject(Function) && !Member;
   if (const auto *Cast = dyn_cast<ImplicitCastExpr>(E)) {
     switch (Cast->getCastKind()) {
     case CK_NoOp:

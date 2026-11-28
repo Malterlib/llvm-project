@@ -76,6 +76,8 @@ struct CApp : CPhaseActor
 	DMibActorEntriesOf(mp_Pool) CEntry *fp_First() { return mp_Pool.f_GetFirst(); } // C
 	DMibActorEntriesOf(mp_Pool) CEntry *fp_Foreign() { return &g_Foreign; } // W a return not proven
 // CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'fp_Foreign' is declared to point to an entry of 'mp_Pool' ({{.*}}
+	DMibReturnsPart(mp_Pool) CEntry *fp_PartOfPool(); // VERIFY-GRAMMAR E: a part of mp_Pool, an entry of it
+	DMibReturnsPart() CEntry *fp_PartOfObject();
 	void fp_Take(DMibActorEntriesOf(mp_Pool) CEntry *_pEntry);
 	void fp_TakeRef(DMibActorEntriesOf(mp_Pool) CEntry &_Entry);
 
@@ -96,6 +98,7 @@ struct CApp : CPhaseActor
 		m_pCurrent = _b ? fp_First() : nullptr;    // C a conditional
 		m_pCurrent = (fp_First(), nullptr);        // C a comma
 		m_pCurrent = NMib::fg_Move(_pGiven);       // C a recognised move
+		m_pCurrent = fp_PartOfPool();              // C what a member function declared to give a part of the member gives (E)
 		CEntry *pLocal = mp_Pool.f_GetFirst();
 		if (_b)
 			pLocal = nullptr;
@@ -123,6 +126,8 @@ struct CApp : CPhaseActor
 		m_pCurrent = &g_Foreign;                   // W
 // CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
 		m_pCurrent = _pUnknown;                    // W a parameter not annotated
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
+		m_pCurrent = fp_PartOfObject();            // W a part of the object as a whole isn't an entry (E)
 // CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
 		m_pCurrent = mp_State.mp_Pool.f_GetFirst(); // W the member of another path
 // CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}

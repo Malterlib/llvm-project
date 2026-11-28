@@ -20,7 +20,7 @@ namespace NCxx23
 	struct CPicker
 	{
 		// The object is its first parameter, the argument its second.
-		int const *operator () (this CPicker const &_Self, DMibReturnsPart TCVector<int> const &_Values)
+		int const *operator () (this CPicker const &_Self, DMibReturnsPart() TCVector<int> const &_Values)
 		{
 			return &_Values[0];
 		}
@@ -30,7 +30,7 @@ namespace NCxx23
 	// is given the object as its first argument, once.
 	struct CNamedPicker
 	{
-		int const *f_Pick(this CNamedPicker const &_Self, DMibReturnsPart int const *_pValue)
+		int const *f_Pick(this CNamedPicker const &_Self, DMibReturnsPart() int const *_pValue)
 		{
 			return _pValue;
 		}
@@ -38,7 +38,7 @@ namespace NCxx23
 
 	struct CStaticPicker
 	{
-		static int const *operator () (DMibReturnsPart TCVector<int> const &_Values)
+		static int const *operator () (DMibReturnsPart() TCVector<int> const &_Values)
 		{
 			return &_Values[0];
 		}
@@ -52,7 +52,7 @@ TCFuture<int> fg_Suspend();
 // Declared to give a part of what it is given (DMibReturnsPart): credited by
 // the declaration alone (VERIFY-GRAMMAR E), with the arguments bound as the
 // call gives them, after an explicit object or a static operator's object.
-int const *fg_Identity(DMibReturnsPart int const *_pValue)
+int const *fg_Identity(DMibReturnsPart() int const *_pValue)
 {
 	return _pValue;
 }

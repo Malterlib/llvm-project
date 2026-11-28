@@ -6,7 +6,7 @@ struct CBox
 {
 	int const *f_Get() const { return [*this] { return &m_V[0]; }(); }
 	int const *f_GetRef() const { return [this] { return &m_V[0]; }(); }
-	DMibReturnsPart int const *f_GetPart() const { return &m_V[0]; }
+	DMibReturnsPart() int const *f_GetPart() const { return &m_V[0]; }
 	TCVector<int> m_V;
 };
 struct CA : CActor

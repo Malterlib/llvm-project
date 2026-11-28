@@ -94,7 +94,7 @@ DMibReturnsThreadLocal inline CPlain *fg_ConstRemoved()
 
 // VERIFY-GRAMMAR E: what a callee declared DMibReturnsPart gives, given
 // thread-local data, is thread-local data, by the declaration alone.
-CPlain *fg_PartOf(DMibReturnsPart CPlain *_p);
+CPlain *fg_PartOf(DMibReturnsPart() CPlain *_p);
 CPlain *fg_NotPart(CPlain *_p);
 DMibReturnsThreadLocal inline CPlain *fg_ThroughPart()
 {

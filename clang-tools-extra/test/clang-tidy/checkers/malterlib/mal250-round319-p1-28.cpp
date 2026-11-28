@@ -3,7 +3,7 @@
 // Round 319 review finding P1-28 (lines marked // W must warn, // C must stay clean).
 #include "mal250-round319-stable.h"
 int &fg_Unconst(int const &_Value) { return const_cast<int &>(_Value); }
-int const &fg_Same(DMibReturnsPart int const &_Value) { return _Value; }
+int const &fg_Same(DMibReturnsPart() int const &_Value) { return _Value; }
 int const &fg_SameUndeclared(int const &_Value) { return _Value; }
 struct CA : CActor
 {

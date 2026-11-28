@@ -57,7 +57,7 @@ TCFuture<int> fg_Execute(int _Step);
 
 // Declared to return a part of the collection it is given (DMibReturnsPart):
 // what a call gives is credited by that declaration alone (VERIFY-GRAMMAR E).
-CMigration const *fg_FindMigration(DMibReturnsPart TCVector<CMigration> const &_Migrations, int _From, int _To)
+CMigration const *fg_FindMigration(DMibReturnsPart() TCVector<CMigration> const &_Migrations, int _From, int _To)
 {
 	for (auto const &Migration : _Migrations)
 	{
@@ -67,7 +67,7 @@ CMigration const *fg_FindMigration(DMibReturnsPart TCVector<CMigration> const &_
 	return nullptr;
 }
 
-CValueMigration const *fg_FindValueMigration(DMibReturnsPart TCVector<CValueMigration> const &_Migrations, int _From, int _To)
+CValueMigration const *fg_FindValueMigration(DMibReturnsPart() TCVector<CValueMigration> const &_Migrations, int _From, int _To)
 {
 	for (auto const &Migration : _Migrations)
 	{
@@ -437,7 +437,7 @@ unsigned long fg_FindMigrationIndex(NMal250Real::TCVector<CSchemaMigration> cons
 	return (unsigned long)-1;
 }
 
-CSchemaMigration const *fg_FindMigrationPointer(DMibReturnsPart NMal250Real::TCVector<CSchemaMigration> const &_Migrations, NMal250Real::CStr const &_From, NMal250Real::CStr const &_To)
+CSchemaMigration const *fg_FindMigrationPointer(DMibReturnsPart() NMal250Real::TCVector<CSchemaMigration> const &_Migrations, NMal250Real::CStr const &_From, NMal250Real::CStr const &_To)
 {
 	for (auto const &Migration : _Migrations)
 	{

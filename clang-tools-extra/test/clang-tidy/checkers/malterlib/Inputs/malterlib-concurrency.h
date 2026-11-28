@@ -12,7 +12,7 @@
 #define DMibStaticStorage [[clang::annotate("malterlib-static-storage")]]
 #define DMibReturnsThreadLocal [[clang::annotate("malterlib-returns-thread-local")]]
 #define DMibReturnsGivenThreadLocal [[clang::annotate("malterlib-returns-given-thread-local")]]
-#define DMibReturnsPart [[clang::annotate("malterlib-returns-part")]]
+#define DMibReturnsPart(...) [[clang::annotate("malterlib-returns-part", #__VA_ARGS__)]]
 #define DMibKeepsThis [[clang::annotate("malterlib-keeps-this")]]
 #define DMibDistinct [[clang::annotate("malterlib-distinct")]]
 #define DMibReturnsNew [[clang::annotate("malterlib-returns-new")]]

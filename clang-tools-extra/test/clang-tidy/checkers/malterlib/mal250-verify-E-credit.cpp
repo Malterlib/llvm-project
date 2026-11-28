@@ -16,21 +16,36 @@ namespace NE
 		t_CValue const &operator [] (int _Index) const;
 		void f_Clear();
 	};
+	template <typename t_CKey, typename t_CValue>
+	struct TCMap
+	{
+		t_CValue *f_FindEqual(t_CKey const &_Key);
+		t_CValue const *f_FindEqual(t_CKey const &_Key) const;
+		void f_Clear();
+	};
 }
 template <typename t_CValue> using TCVec = NE::TCVector<t_CValue>;
 
-int const *fg_Part(DMibReturnsPart TCVec<int> const &_Values, TCVec<int> const &_Other) { return &_Values[0]; }
-int const *fg_Both(DMibReturnsPart TCVec<int> const &_First, DMibReturnsPart TCVec<int> const &_Second, bool _b)
+int const *fg_Part(DMibReturnsPart() TCVec<int> const &_Values, TCVec<int> const &_Other) { return &_Values[0]; }
+int const *fg_Both(DMibReturnsPart() TCVec<int> const &_First, DMibReturnsPart() TCVec<int> const &_Second, bool _b)
 {
 	return _b ? &_First[0] : &_Second[0];
 }
 int const *fg_Undeclared(TCVec<int> const &_Values) { return &_Values[0]; }
-TCFuture<int const *> fg_FindIn(DMibReturnsPart TCVec<int> const &_Values);
+TCFuture<int const *> fg_FindIn(DMibReturnsPart() TCVec<int> const &_Values);
 TCFuture<int const *> fg_FindUndeclared(TCVec<int> const &_Values);
 
-struct CCredit : CActor
+struct CCredit : CPhaseActor
 {
 	DMibActorEntriesOf(mp_Fixed) int const *fp_Entry() const;
+	// DMibReturnsPart(Member): credited as a lookup into Member written at the
+	// call would be.
+	DMibReturnsPart(mp_Fixed) int const *fp_PartOfFixed() const;
+	DMibReturnsPart(mp_Set) int const *fp_PartOfSet() const;
+	DMibReturnsPart(mp_Changing) int const *fp_PartOfChanging() const;
+	DMibReturnsPart(mp_Living) int const *fp_PartOfLiving() const;
+	DMibReturnsPart() int const *fp_PartOfObject() const;
+	DMibReturnsPart(mp_Map) int const *fp_PartOfMap() const;
 	DMibActorEntriesOf(mp_Living) int const *fp_LivingEntry() const;
 	int const *fp_Undeclared() const { return &mp_Fixed[0]; }
 
@@ -72,6 +87,57 @@ struct CCredit : CActor
 		co_await fg_Suspend();
 		co_return *p; // C an entry of a const member, on `this`
 	}
+	TCFuture<int> f_PartOfMember()
+	{
+		int const *p = fp_PartOfFixed();
+		int const *q = fp_PartOfSet();
+		co_await fg_Suspend();
+		co_return *p + *q; // C a part of a const member, of a DMibSetInConstructor one
+	}
+	TCFuture<int> f_PartOfChangingMember()
+	{
+		int const *p = fp_PartOfChanging();
+		co_await fg_Suspend();
+		co_return *p; // W a plain lookup into a member that changes
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'p' refers into the data of the actor and is used after a s{{.*}}
+	}
+	TCFuture<int> f_PartOfLivingMember()
+	{
+		int const *p = fp_PartOfLiving();
+		co_await fg_Suspend();
+		co_return *p; // W by mp_Living's rules: it loses entries in Destroy, and nothing guards it here
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'p' refers into the data of the actor and is used after a s{{.*}}
+	}
+	TCFuture<int> f_PartOfLivingGuarded()
+	{
+		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
+		int const *p = fp_PartOfLiving();
+		co_await fg_Suspend();
+		co_return *p; // W by mp_Living's rules, as `&mp_Living[0]` written here is: a buffer's entries move on an insert, guard or not
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'p' refers into the data of the actor and is used after a s{{.*}}
+	}
+	TCFuture<int> f_PartOfMapGuarded()
+	{
+		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
+		int const *p = fp_PartOfMap();
+		int const *q = mp_Map.f_FindEqual(1);
+		co_await fg_Suspend();
+		co_return *p + *q; // C by mp_Map's rules (it loses entries only in Destroy, guarded), as the lookup written here
+	}
+	TCFuture<int> f_PartOfMapUnguarded()
+	{
+		int const *p = fp_PartOfMap();
+		co_await fg_Suspend();
+		co_return *p; // W unguarded, by the same rules
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'p' refers into the data of the actor and is used after a s{{.*}}
+	}
+	TCFuture<int> f_PartOfWholeObject()
+	{
+		int const *p = fp_PartOfObject();
+		co_await fg_Suspend();
+		co_return *p; // W a part of the object as a whole, which isn't stable
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'p' refers into the data of the actor and is used after a s{{.*}}
+	}
 	TCFuture<int> f_Moved()
 	{
 		int const *p = &NMib::fg_Move(mp_Fixed)[0];
@@ -109,5 +175,7 @@ struct CCredit : CActor
 
 	DMibActorEntries(Destroy) TCVec<int> const mp_Fixed;
 	DMibActorEntries(Destroy) TCVec<int> mp_Living;
+	DMibSetInConstructor TCVec<int> mp_Set;
+	DMibActorEntries(Destroy) NE::TCMap<int, int> mp_Map;
 	TCVec<int> mp_Changing;
 };

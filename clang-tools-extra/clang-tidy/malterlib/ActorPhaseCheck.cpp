@@ -489,7 +489,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     // DMibReturnsPart alike, on itself and its parameters.
     for (const CXXMethodDecl *Overridden : Override->overridden_methods()) {
       bool Same = returnsPartOfObject(Override) ==
-                  returnsPartOfObject(Overridden);
+                      returnsPartOfObject(Overridden) &&
+                  returnsPartMember(Override) == returnsPartMember(Overridden);
       for (unsigned iParameter = 0;
            Same && iParameter < Override->getNumParams() &&
            iParameter < Overridden->getNumParams();
@@ -681,6 +682,13 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
              "(DMibReturnsPart), but it returns %1, which can't refer to "
              "anything")
             << Function << Function->getReturnType();
+      else if (const std::optional<StringRef> Name = returnsPartName(Function);
+               Name && !Name->empty() && !returnsPartMember(Function))
+        diag(Function->getLocation(),
+             "%0 is declared to return a part of its member '%1' "
+             "(DMibReturnsPart), but %2 has no one non-static data member "
+             "named so")
+            << Function << *Name << Method->getParent();
     }
     if (entriesOfName(Function) && Method &&
         Method->isImplicitObjectMemberFunction() && entriesOf(Function))
@@ -721,6 +729,18 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
             dyn_cast<FunctionDecl>(Parameter->getDeclContext());
         Function && !Function->getTemplateInstantiationPattern()) {
       const QualType Type = Parameter->getType();
+      // A member is named only on a member function, of its object.
+      for (const auto *Attribute : Parameter->specific_attrs<AnnotateAttr>())
+        if (Attribute->getAnnotation() == AnnotationReturnsPart)
+          for (const Expr *Argument : Attribute->args())
+            if (const std::optional<StringRef> Text = literalTextOf(Argument);
+                Text && !Text->trim().empty())
+              diag(Parameter->getLocation(),
+                   "%0 is declared to be what %1 returns a part of its member "
+                   "'%2' (DMibReturnsPart), but only a member function names "
+                   "a member, of the object it is called on; declare it on the "
+                   "function")
+                  << Parameter << Function << Text->trim();
       if (!Type->isPointerType() && !Type->isReferenceType() &&
           !Type->isDependentType() && !canReferBack(Type, Context))
         diag(Parameter->getLocation(),

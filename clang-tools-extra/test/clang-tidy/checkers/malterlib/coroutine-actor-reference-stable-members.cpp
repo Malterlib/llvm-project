@@ -72,7 +72,7 @@ struct CMigration
 
 // Declared to return a part of the collection it is given (DMibReturnsPart):
 // credited by that declaration alone (VERIFY-GRAMMAR E).
-CMigration const *fg_Find(DMibReturnsPart TCVector<CMigration> const &_Migrations, int _Steps)
+CMigration const *fg_Find(DMibReturnsPart() TCVector<CMigration> const &_Migrations, int _Steps)
 {
 	for (auto const &Migration : _Migrations)
 	{
