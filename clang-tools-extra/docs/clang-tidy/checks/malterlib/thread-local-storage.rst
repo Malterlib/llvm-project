@@ -320,7 +320,10 @@ Options
    is applied on top of what the checks find without it, never inside: what
    the thread-local types identify of its result, and what its bodies give
    back of thread-local data, of any argument or its object, stay told, and
-   its result is in addition thread-local data when the parts it names are;
+   its result is in addition thread-local data when the parts it names are:
+   every report given with the annotation ignored is given with it honoured
+   (the fall back to the type rule is decided from what is found without the
+   parts, also through a reference member);
    a callee declared both ways is proven by its thread-local annotation; in
    the given-thread form one declared ``DMibReturnsThreadLocal`` is never
    proven, whatever else it carries, and symmetrically one declared

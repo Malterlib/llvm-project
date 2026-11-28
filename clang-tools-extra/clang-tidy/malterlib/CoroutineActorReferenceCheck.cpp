@@ -8651,7 +8651,25 @@ public:
   /// iterator of a loop over what never changes; of a capture, what it is
   /// made with, unless its lambda can make it hold something else
   /// (changedAnywhere); none of a parameter, whose argument isn't followed.
+  /// loadedValue memoized per (local, use), bounded by the number of pairs
+  /// (round 330): a pair met again while it is decided contributes nothing
+  /// (Null, which the join and a step pass by); the pairs of a cycle are
+  /// decided when its first pair is, each as the join of its own value and
+  /// that of the first.
   EStable loadedValue(const DeclRefExpr *Ref, int Depth) const {
+    return Loaded.get(
+        std::make_pair(Ref->getDecl(), Ref), EStable::Null,
+        [&] { return loadedValueUncached(Ref, Depth); },
+        [](EStable A, EStable B) {
+          const EStable Both[] = {A, B};
+          return mergeStable(Both);
+        });
+  }
+  mutable TCCycleMemo<std::pair<const ValueDecl *, const DeclRefExpr *>,
+                      EStable>
+      Loaded;
+
+  EStable loadedValueUncached(const DeclRefExpr *Ref, int Depth) const {
     const ValueDecl *Named = resolveReferenceCapture(Ref->getDecl());
     if (isa<ParmVarDecl>(Named))
       return EStable::None;
@@ -8815,6 +8833,28 @@ public:
            matchesTypeName(Type, FutureTypes, *Context);
   }
 
+  /// Of \p Object, past a dereference, the actor's own object of the
+  /// coroutine, `this` or its explicit object parameter: the class its fixed
+  /// paths are judged from, of `this` its type (also in a lambda coroutine
+  /// capturing it), of the explicit object the method's class; none of
+  /// anything else. The one test of declaredGiven and stabilityIn (round
+  /// 330).
+  std::optional<QualType> actorObjectClass(const Expr *Object) const {
+    const Expr *Of = Object->IgnoreParenImpCasts();
+    if (const auto *Star = dyn_cast<UnaryOperator>(Of);
+        Star && Star->getOpcode() == UO_Deref)
+      Of = Star->getSubExpr()->IgnoreParenImpCasts();
+    if (isa<CXXThisExpr>(Of))
+      return Of->getType();
+    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(CurrentCoroutine);
+    const auto *Self = dyn_cast<DeclRefExpr>(Of);
+    if (Self && Method && Context && Method->isExplicitObjectMemberFunction() &&
+        Method->getNumParams() >= 1 &&
+        Self->getDecl() == Method->getParamDecl(0))
+      return QualType(Context->getCanonicalTagType(Method->getParent()));
+    return std::nullopt;
+  }
+
   /// What a call gives by its callee's declaration alone (VERIFY-GRAMMAR E),
   /// \p Object and \p Arguments bound to it: declared to give a part of a
   /// member of its object (`DMibReturnsPart(Member)`), as a lookup into that
@@ -8833,11 +8873,11 @@ public:
     // (const or DMibSetInConstructor), or any of what never changes.
     // A DMibSetInConstructor one only on a fixed path, of the actor itself
     // (round 325).
-    const Expr *Own = Object ? Object->IgnoreParenImpCasts() : nullptr;
-    if (const auto *Star = dyn_cast_or_null<UnaryOperator>(Own);
-        Star && Star->getOpcode() == UO_Deref)
-      Own = Star->getSubExpr()->IgnoreParenImpCasts();
-    const bool OfActor = Own && isa<CXXThisExpr>(Own);
+    // The one test of the actor's object, `this` or the explicit object
+    // (actorObjectClass, round 330).
+    const std::optional<QualType> OwnClass =
+        Object ? actorObjectClass(Object) : std::nullopt;
+    const bool OfActor = OwnClass.has_value();
     auto MemberOf = [&](const FieldDecl *Member, EStable Of) {
       if (Member->isMutable() || Member->getType()->isReferenceType())
         return EStable::None;
@@ -8845,7 +8885,7 @@ public:
           (Of == EStable::Placed &&
            (Member->getType().isConstQualified() ||
             (setInConstructor(Member) && OfActor &&
-             fixedThroughBases(Own->getType(), Member->getParent())))))
+             fixedThroughBases(*OwnClass, Member->getParent())))))
         return EStable::Stable;
       return EStable::None;
     };
@@ -9072,9 +9112,12 @@ public:
                                   : Binary->getRHS();
         const Expr *Number =
             Pointer == Binary->getLHS() ? Binary->getRHS() : Binary->getLHS();
-        if (Number->getType()->isIntegralOrEnumerationType() &&
-            stabilityIn(Pointer, Depth + 1) == EStable::Stable)
-          return EStable::Stable;
+        if (Number->getType()->isIntegralOrEnumerationType()) {
+          const EStable Stepped = stabilityIn(Pointer, Depth + 1);
+          // Of a value met again while it is decided, nothing (loadedValue).
+          if (Stepped == EStable::Stable || Stepped == EStable::Null)
+            return Stepped;
+        }
       }
       return EStable::None;
     }
@@ -9106,25 +9149,9 @@ public:
       // actor itself, or of what never changes, each by-value member on the
       // way const or DMibSetInConstructor; a const one through any holder
       // (VERIFY-GRAMMAR A7, round 325).
-      const Expr *Of = Member->getBase()->IgnoreParenImpCasts();
-      if (const auto *Star = dyn_cast<UnaryOperator>(Of);
-          Star && Star->getOpcode() == UO_Deref)
-        Of = Star->getSubExpr()->IgnoreParenImpCasts();
-      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(CurrentCoroutine);
-      const auto *Self = dyn_cast<DeclRefExpr>(Of);
-      const bool OfActor =
-          isa<CXXThisExpr>(Of) ||
-          (Self && Method && Method->isExplicitObjectMemberFunction() &&
-           Method->getNumParams() >= 1 &&
-           Self->getDecl() == Method->getParamDecl(0));
-      // The fixed path is judged from the coroutine's class down to the
-      // member, whatever the explicit object is declared as (round 328).
-      // Of `this`, its type (also of a lambda coroutine capturing it); of
-      // the explicit object parameter, the method's class (round 329).
-      const QualType OwnClass =
-          isa<CXXThisExpr>(Of) || !Method || !Context
-              ? Of->getType()
-              : QualType(Context->getCanonicalTagType(Method->getParent()));
+      const std::optional<QualType> OwnClass =
+          actorObjectClass(Member->getBase());
+      const bool OfActor = OwnClass.has_value();
       bool NeverChanges = false;
       for (const FieldDecl *Field : Fields) {
         if (Field->getType()->isReferenceType() ||
@@ -9138,7 +9165,7 @@ public:
             (Field->getType().isConstQualified() ||
              (setInConstructor(Field) &&
               (Base == EStable::Stable ||
-               (OfActor && fixedThroughBases(OwnClass, Field->getParent()))))))
+               (OfActor && fixedThroughBases(*OwnClass, Field->getParent()))))))
           NeverChanges = true;
       }
       return Base == EStable::Stable || NeverChanges ? EStable::Stable

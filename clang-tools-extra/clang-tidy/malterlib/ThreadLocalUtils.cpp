@@ -773,10 +773,13 @@ EReach CThreadLocalData::rootAt(const Expr *E, unsigned Level) const {
       return EReach::Continue;
     if (const FunctionDecl *Callee = callTarget(E, Context)) {
       const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+      // Decided from the roots found without DMibReturnsPart, as before this
+      // work; what the parts add comes after, on top (round 330).
       if (const CReturnedRoots *Roots =
               Method && mayRunOverride(cast<CallExpr>(E), Method)
                   ? nullptr
-                  : Provenance.returnedRoots(Callee);
+                  : Provenance.returnedRoots(Callee,
+                                             CProvenance::EParts::Ignored);
           Roots && !Roots->Other && !Roots->Roots.empty())
         return EReach::Continue;
     }

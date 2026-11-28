@@ -72,30 +72,6 @@ struct CNotStatic {
 };
 } // namespace
 
-/// The template type arguments of \p Record, a class template
-/// specialization, packs expanded.
-static llvm::SmallVector<QualType, 4>
-templateTypeArguments(const CXXRecordDecl *Record) {
-  llvm::SmallVector<QualType, 4> Types;
-  TCRecursive<void(const TemplateArgument &)> Add =
-      [&](const TemplateArgument &Argument) {
-        if (Argument.getKind() == TemplateArgument::Type)
-          Types.push_back(Argument.getAsType());
-        else if (Argument.getKind() == TemplateArgument::Pack)
-          for (const TemplateArgument &Each : Argument.pack_elements())
-            Add(Each);
-      };
-  // Its own, and those of every class template specialization it is nested
-  // in, which it answers for too (round 328).
-  for (const DeclContext *Context = Record; Context;
-       Context = Context->getParent())
-    if (const auto *Specialization =
-            dyn_cast<ClassTemplateSpecializationDecl>(Context))
-      for (const TemplateArgument &Argument :
-           Specialization->getTemplateArgs().asArray())
-        Add(Argument);
-  return Types;
-}
 
 /// Whether what a parameter declared `DMibStaticStorage` refers to, of type
 /// \p Type, is deeply static by its type (VERIFY-GRAMMAR F), the analog of
@@ -135,68 +111,9 @@ static std::optional<CNotStatic> deeplyStatic(QualType Type,
   // element of an owner it holds no pointer, reference, view or iterator
   // that isn't declared DMibStaticStorage (a pointer to a function and a
   // member of a class declared DMibIntrusiveLink don't count; round 326).
-  llvm::SmallPtrSet<const clang::Type *, 8> SeenValues;
-  TCRecursive<bool(QualType)> CantRefer = [&](QualType Of) -> bool {
-    if (Of.isNull())
-      return false;
-    Of = Of.getCanonicalType();
-    if (const ArrayType *Array = Context.getAsArrayType(Of))
-      return CantRefer(Array->getElementType());
-    if (const auto *Atomic = Of->getAs<AtomicType>())
-      return CantRefer(Atomic->getValueType());
-    if (Of->isFunctionPointerType() || Of->isMemberFunctionPointerType())
-      return true;
-    if (Of->isPointerType() || Of->isReferenceType() ||
-        Of->isMemberPointerType())
-      return false;
-    if (!Of->isRecordType())
-      return !Of->isDependentType() && !Of->isIncompleteType();
-    if (!SeenValues.insert(Of.getUnqualifiedType().getTypePtr()).second)
-      return true;
-    const auto *Record = Of->getAsCXXRecordDecl();
-    if (!Record || !Record->hasDefinition() || Of->isIncompleteType())
-      return false;
-    Record = Record->getDefinition();
-    if (intrusiveLink(Record))
-      return true;
-    if (isDefaultViewType(Of, Context) ||
-        matchesTypeName(Of, Vocabulary.ViewTypes.names(), Context) ||
-        isIteratorType(Of))
-      return false;
-    // An owner, which owns its data: only its elements, the type arguments
-    // that are element types of it (not its traits or its allocator, the
-    // owner's own business); of any other class template specialization,
-    // each type argument, packs expanded, however the class stores them
-    // (round 327).
-    const bool Owner =
-        ownerKindOf(Of, Context) != EOwnerKind::None ||
-        matchesTypeName(Of, Vocabulary.NodeStableContainers.names(), Context);
-    // Of an owner its elements and its keys (heldTypesOf, round 328), not
-    // its traits, allocator or comparison.
-    llvm::SmallVector<QualType, 4> Held;
-    if (Owner)
-      heldTypesOf(Of, Context, Held);
-    for (const QualType Argument : templateTypeArguments(Record))
-      if ((!Owner ||
-           llvm::is_contained(
-               Held, Argument.getCanonicalType().getUnqualifiedType())) &&
-          !CantRefer(Argument))
-        return false;
-    if (Owner)
-      return true;
-    for (const CXXBaseSpecifier &Base : Record->bases())
-      if (!CantRefer(Base.getType()))
-        return false;
-    for (const FieldDecl *Field : Record->fields()) {
-      const QualType FieldType = Field->getType();
-      if ((FieldType->isPointerType() || FieldType->isReferenceType()) &&
-          !FieldType->isFunctionPointerType() && staticStorage(Field))
-        continue;
-      if (!CantRefer(FieldType))
-        return false;
-    }
-    return true;
-  };
+  // The one walk, shared with list B's keys and the credit's arguments
+  // (cantRefer, round 330).
+  auto CantRefer = [&](QualType Of) { return cantRefer(Of, Context); };
   Walk = [&](QualType Of, const NamedDecl *Member,
              const RecordDecl *In) -> std::optional<CNotStatic> {
     auto Not = [&](StringRef Why) { return CNotStatic{Member, In, Why}; };
@@ -213,10 +130,15 @@ static std::optional<CNotStatic> deeplyStatic(QualType Type,
         Of->isMemberPointerType())
       return Not("is a pointer or reference that isn't a member declared "
                  "DMibStaticStorage");
-    if (!Of->isRecordType())
-      return Of->isDependentType() || Of->isIncompleteType()
-                 ? std::optional(Not("isn't complete"))
-                 : std::nullopt;
+    if (!Of->isRecordType()) {
+      if (Of->isDependentType() || Of->isIncompleteType())
+        return Not("isn't complete");
+      // A closed list of plain values (round 330): any other kind, a block
+      // or an Objective-C pointer, refuses.
+      return isPlainValueType(Of, Context)
+                 ? std::nullopt
+                 : std::optional(Not("is a kind of value that can refer"));
+    }
     if (!Seen.insert(Of.getUnqualifiedType().getTypePtr()).second)
       return std::nullopt;
     const auto *Record = Of->getAsCXXRecordDecl();

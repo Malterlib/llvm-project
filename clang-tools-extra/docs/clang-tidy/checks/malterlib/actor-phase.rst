@@ -242,7 +242,15 @@ direct form.
   capture of a reference is the closure's own copy of the object); a local
   reference followed to a slot stands for what the slot's name stands for;
   otherwise the name is an ordinary local of the lambda, neither the
-  annotated declaration nor proven.
+  annotated declaration nor proven. Every name met in a proof is resolved
+  this way before anything else. The values of a local at a use are decided
+  once per (local, use), a pair met again while decided contributing nothing,
+  so a loop stepping a pointer, ``p = p + 1``, costs as many steps as pairs.
+  A value is discarded only in a closed list of statement positions: an
+  expression statement in a compound statement or as the body or else of an
+  ``if``, a ``while``, a ``do``, a ``for``, a range-for, a ``switch``, a
+  ``case`` or a label, and a ``for``'s init and increment; an inline-asm
+  operand, or any other position, is a use.
 - Everything else is a boundary, decided by the declaration on the other side,
   never by a body: an argument and its parameter, what a call gives back, a
   store into a member, a global or a static, a ``return``, ``co_return``,
@@ -428,9 +436,12 @@ the stored ``T *`` (or ``T`` of the intrusive form), not a proxy. The
 arguments of a call on an annotated collection pass without a proof only from
 an allow-list: numbers, enumerations, ``bool`` and objects of a class without a
 call operator that can't refer (a key: not polymorphic, without a call
-operator or a conversion to a function pointer or reference or to a class
-with a call operator, judged by the argument's own type as well as the
-parameter's); anything else (a callable, with or without
+operator, with conversion functions only to a number, an enumeration,
+``bool`` or another key class and no conversion function template, that
+can't refer by the one walk of a by-value result of
+:doc:`malterlib-coroutine-reference-parameter <coroutine-reference-parameter>`,
+template type arguments included, which the credit asks of its arguments too;
+judged by the argument's own type as well as the parameter's); anything else (a callable, with or without
 captures, a function pointer or reference, a pointer to member, an object of a
 class with a call operator) is reported unless a line here proves it, every
 argument judged, also those past the parameters of a C-variadic one. The intrusive form (a

@@ -3007,6 +3007,12 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
   }
 }
 
+/// What provenThreadLocal decided of each (local, use, form), for one
+/// function's returns (checkDeclaredReturns clears it).
+static thread_local TCCycleMemo<std::tuple<const VarDecl *, const Stmt *, bool>,
+                                bool>
+    ProvenLocals;
+
 /// Whether \p E, what a function declared `DMibReturnsThreadLocal` (or with
 /// \p Given `DMibReturnsGivenThreadLocal`) returns, is proven to be what it
 /// states, by VERIFY-GRAMMAR.md section D and nothing else: null; a
@@ -3094,18 +3100,25 @@ static bool provenThreadLocal(const Expr *E, bool Given,
           return Loaded(Comma->getRHS(), Steps + 1);
         const auto *Ref = dyn_cast<DeclRefExpr>(G);
         const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
-        if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
+        if (!Local || standsFor(Ref, Context) != Local ||
+            !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
             !Local->getType().getNonReferenceType()->isPointerType())
           return false;
         // Its values at the use, by the one routine the lists share
         // (trackedValuesAt), each whole, a conditional with its load
-        // (round 328).
-        const CTrackedValues Values = trackedValuesAt(Local, Ref);
-        return Values.Kind == CTrackedValues::EKind::Values && !Values.Given &&
-               !Values.Values.empty() &&
-               llvm::all_of(Values.Values, [&](const auto &Value) {
-                 return !Value.second && Next(Value.first);
-               });
+        // (round 328); memoized per (local, use), a pair met again while it
+        // is decided contributing nothing (TCCycleMemo, round 330).
+        return ProvenLocals.get(
+            std::make_tuple(Local, static_cast<const Stmt *>(Ref), Given), true,
+            [&] {
+              const CTrackedValues Values = trackedValuesAt(Local, Ref);
+              return Values.Kind == CTrackedValues::EKind::Values &&
+                     !Values.Given && !Values.Values.empty() &&
+                     llvm::all_of(Values.Values, [&](const auto &Value) {
+                       return !Value.second && Next(Value.first);
+                     });
+            },
+            [](bool A, bool B) { return A && B; });
       };
       return Loaded(Cast->getSubExpr(), 0);
     }
@@ -3134,7 +3147,8 @@ static bool provenThreadLocal(const Expr *E, bool Given,
            Next(Element->getBase());
   if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
     const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
-    if (!Variable)
+    // What the name stands for first (standsFor, round 330).
+    if (!Variable || standsFor(Ref, Context) != Variable)
       return false;
     if (Variable->getTLSKind() != VarDecl::TLS_None)
       return !Given && !Variable->getType()->isReferenceType();
@@ -3189,6 +3203,7 @@ void ThreadLocalStorageCheck::checkDeclaredReturns(
   const bool Given = returnsGivenThreadLocal(Function);
   if ((!Calling && !Given) || Function->isDependentContext())
     return;
+  ProvenLocals.clear();
   ASTContext &Context = Function->getASTContext();
   // Each `return`, not those of the lambdas in it; a coroutine's result
   // annotations are a misuse credited nowhere (round 326).

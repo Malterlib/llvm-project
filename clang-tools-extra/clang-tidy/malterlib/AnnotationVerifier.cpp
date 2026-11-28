@@ -793,6 +793,10 @@ static CPath objectPath(const Expr *E, const CBody &Body, int Depth = 0) {
     return Path;
   }
   if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
+    // What the name stands for first (standsFor, round 330): a lambda's own
+    // copy is on no path.
+    if (standsFor(Ref, Body.Context) != Ref->getDecl())
+      return {};
     if (const auto *Binding = dyn_cast<BindingDecl>(Ref->getDecl()))
       return objectPath(Binding->getBinding(), Body, Depth + 1);
     // A local reference made once from a path.
@@ -1233,24 +1237,34 @@ private:
 };
 } // namespace
 
-/// Whether \p Child, in \p S, is in no expression: a statement whose value
-/// is discarded, not a condition, a return or the range of a range-for.
+/// Whether \p Child, in \p S, discards its value: a closed list of statement
+/// positions (round 330), an expression statement in a compound statement
+/// or as the body or else of an if, a while, a do, a for, a range-for, a
+/// switch, a case or a label, and a for's init and increment; any other
+/// parent, an inline-asm operand included, isn't a discard.
 static bool discards(const Stmt *S, const Stmt *Child) {
-  if (!S || isa<Expr>(S) || isa<ReturnStmt, CoreturnStmt, CaseStmt>(S))
+  if (!S || !Child)
     return false;
+  if (isa<CompoundStmt>(S))
+    return true;
   if (const auto *If = dyn_cast<IfStmt>(S))
-    return Child != If->getCond();
+    return Child == If->getThen() || Child == If->getElse();
   if (const auto *While = dyn_cast<WhileStmt>(S))
-    return Child != While->getCond();
+    return Child == While->getBody();
   if (const auto *Do = dyn_cast<DoStmt>(S))
-    return Child != Do->getCond();
+    return Child == Do->getBody();
   if (const auto *For = dyn_cast<ForStmt>(S))
-    return Child != For->getCond();
-  if (const auto *Switch = dyn_cast<SwitchStmt>(S))
-    return Child != Switch->getCond();
+    return Child == For->getBody() || Child == For->getInit() ||
+           Child == For->getInc();
   if (const auto *Range = dyn_cast<CXXForRangeStmt>(S))
     return Child == Range->getBody();
-  return true;
+  if (const auto *Switch = dyn_cast<SwitchStmt>(S))
+    return Child == Switch->getBody();
+  if (const auto *Case = dyn_cast<SwitchCase>(S))
+    return Child == Case->getSubStmt();
+  if (const auto *Label = dyn_cast<LabelStmt>(S))
+    return Child == Label->getSubStmt();
+  return false;
 }
 
 /// The statement expression whose value \p E is, as its last statement, past
@@ -2064,6 +2078,7 @@ private:
   enum class EAccess { None, Entry, Slot, Iterator };
   bool load(const Expr *G, int Depth);
   bool local(const VarDecl *Local, const Stmt *At, int Depth);
+  bool localUncached(const VarDecl *Local, const Stmt *At, int Depth);
   bool annotatedAlike(const ValueDecl *Declared, const Expr *Use);
   bool annotatedCall(const CallExpr *Call);
   EAccess access(const Expr *Call);
@@ -2080,7 +2095,7 @@ private:
   bool Static;
   const FieldDecl *Of;
   CPath Expected;
-  llvm::DenseSet<std::pair<const VarDecl *, const Stmt *>> InProgress;
+  TCCycleMemo<std::pair<const VarDecl *, const Stmt *>, bool> LocalMemo;
 };
 } // namespace
 
@@ -2287,10 +2302,15 @@ bool CProof::range(const CXXForRangeStmt *Range, bool Loaded) {
 }
 
 bool CProof::local(const VarDecl *Local, const Stmt *At, int Depth) {
-  if (!InProgress.insert({Local, At}).second)
-    return true;
-  const llvm::scope_exit Done(
-      [&] { InProgress.erase({Local, At}); });
+  // Memoized per (local, use), bounded by the pairs: a pair met again while
+  // it is decided contributes nothing (TCCycleMemo, round 330).
+  return LocalMemo.get(
+      std::make_pair(Local, At), true,
+      [&] { return localUncached(Local, At, Depth); },
+      [](bool A, bool B) { return A && B; });
+}
+
+bool CProof::localUncached(const VarDecl *Local, const Stmt *At, int Depth) {
   // Its values at the use, by the one routine (trackedValuesAt).
   const CTrackedValues Reaching = trackedValuesAt(Local, At);
   if (Reaching.Kind != CTrackedValues::EKind::Values || Reaching.Given)
@@ -2451,7 +2471,8 @@ bool CProof::load(const Expr *G, int Depth) {
   if (const auto *Ref = dyn_cast<DeclRefExpr>(G)) {
     const ValueDecl *Declared = Ref->getDecl();
     const auto *Variable = dyn_cast<VarDecl>(Declared);
-    if (!Variable)
+    // What the name stands for first (standsFor, round 330).
+    if (!Variable || standsFor(Ref, Context) != Declared)
       return false;
     if (Variable->isInitCapture()) {
       const auto *Lambda =
@@ -2624,7 +2645,10 @@ bool CProof::designates(const Expr *E, int Depth) {
   }
   if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
     const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
-    if (!Variable)
+    // What the name stands for first: a by-copy capture of a local
+    // reference is the closure's own object, nothing it is bound to
+    // (standsFor, round 330).
+    if (!Variable || standsFor(Ref, Context) != Variable)
       return false;
     if (Variable->getType()->isReferenceType() &&
         annotatedAlike(Variable, Ref))
@@ -2725,25 +2749,36 @@ CProof::CArgument CProof::argument(QualType Type, const Expr *Argument,
     // operator, no conversion to a function pointer or reference or to a
     // class with a call operator, and can't refer; of the parameter's type
     // and of the argument's own, before a conversion to a base.
-    auto KeyClass = [&](QualType Type) {
+    // The key test asks the one walk of what can refer (cantRefer, round
+    // 330); its conversions only to a number, an enumeration, bool or
+    // another key class, never a conversion function template.
+    TCRecursive<bool(QualType, int)> KeyClass = [&](QualType Type,
+                                                    int Depth) -> bool {
       Type = Type.getNonReferenceType().getCanonicalType();
       const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
-      if (!Class || !Class->hasDefinition())
+      if (!Class || !Class->hasDefinition() || Depth > 8)
         return false;
       Class = Class->getDefinition();
       if (Class->isPolymorphic() || holdsCallable(Type, Context) ||
-          canReferBack(Type, Context) || isIteratorType(Type))
+          !cantRefer(Type, Context) || isIteratorType(Type))
         return false;
       for (const NamedDecl *Each : Class->getVisibleConversionFunctions()) {
+        if (isa<FunctionTemplateDecl>(Each->getUnderlyingDecl()))
+          return false;
         const auto *Conversion =
             dyn_cast<CXXConversionDecl>(Each->getUnderlyingDecl());
         if (!Conversion)
-          continue;
-        const QualType To = Conversion->getConversionType().getCanonicalType();
-        if (To->isFunctionPointerType() || To->isFunctionReferenceType() ||
-            To->isMemberFunctionPointerType() ||
-            holdsCallable(To.getNonReferenceType(), Context))
           return false;
+        const QualType To = Conversion->getConversionType()
+                                .getNonReferenceType()
+                                .getCanonicalType();
+        if (To->isArithmeticType() || To->isEnumeralType())
+          continue;
+        if (To->isRecordType() &&
+            To.getUnqualifiedType() != Type.getUnqualifiedType() &&
+            KeyClass(To, Depth + 1))
+          continue;
+        return false;
       }
       return true;
     };
@@ -2760,9 +2795,9 @@ CProof::CArgument CProof::argument(QualType Type, const Expr *Argument,
         Own = Temporary->getSubExpr()->IgnoreParens();
       else
         break;
-    Judged.Proven =
-        Value->isArithmeticType() || Value->isEnumeralType() ||
-        (Value->isRecordType() && KeyClass(Value) && KeyClass(Own->getType()));
+    Judged.Proven = Value->isArithmeticType() || Value->isEnumeralType() ||
+                    (Value->isRecordType() && KeyClass(Value, 0) &&
+                     KeyClass(Own->getType(), 0));
   }
   return Judged;
 }
@@ -2923,13 +2958,17 @@ private:
     if (Named->isArrow())
       return isa<CXXThisExpr>(Base);
     if (const auto *Ref = dyn_cast<DeclRefExpr>(Base))
-      return explicitObject(Ref->getDecl());
+      return standsFor(Ref, Context) == Ref->getDecl() &&
+             explicitObject(Ref->getDecl());
     const auto *Star = dyn_cast<UnaryOperator>(Base);
     return Star && Star->getOpcode() == UO_Deref &&
            isa<CXXThisExpr>(Star->getSubExpr()->IgnoreParenImpCasts());
   }
   bool local(const VarDecl *Local, const Stmt *At, int Depth,
              bool (CPartProof::*Each)(const Expr *, int));
+  bool localUncached(const VarDecl *Local, const Stmt *At, int Depth,
+                     bool (CPartProof::*Each)(const Expr *, int));
+  TCCycleMemo<std::tuple<const VarDecl *, const Stmt *, int>, bool> LocalMemo;
 
   const CBody &Body;
   ASTContext &Context;
@@ -2941,6 +2980,20 @@ private:
 
 bool CPartProof::local(const VarDecl *Local, const Stmt *At, int Depth,
                        bool (CPartProof::*Each)(const Expr *, int)) {
+  // Memoized per (local, use, what each value is asked), bounded by those: a
+  // key met again while it is decided contributes nothing (TCCycleMemo,
+  // round 330).
+  const int Asked = Each == &CPartProof::pointer  ? 0
+                    : Each == &CPartProof::handle ? 1
+                                                  : 2;
+  return LocalMemo.get(
+      std::make_tuple(Local, At, Asked), true,
+      [&] { return localUncached(Local, At, Depth, Each); },
+      [](bool A, bool B) { return A && B; });
+}
+
+bool CPartProof::localUncached(const VarDecl *Local, const Stmt *At, int Depth,
+                               bool (CPartProof::*Each)(const Expr *, int)) {
   // A step of it, `++p`, `p += 2`, stays in what the values that reach the
   // step are in, each step once (a loop steps it again).
   llvm::SmallPtrSet<const Expr *, 4> Stepped;
@@ -3074,7 +3127,8 @@ bool CPartProof::part(const Expr *E, int Depth) {
     return call(Call, Depth);
   if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
     const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
-    if (!Variable)
+    // What the name stands for first (standsFor, round 330).
+    if (!Variable || standsFor(Ref, Context) != Variable)
       return false;
     if (rootParameter(Variable))
       return Variable->getType()->isReferenceType();
@@ -3121,7 +3175,8 @@ bool CPartProof::pointer(const Expr *E, int Depth) {
       const Expr *Loaded = Cast->getSubExpr()->IgnoreParenNoopCasts(Context);
       const auto *Ref = dyn_cast<DeclRefExpr>(Loaded);
       const auto *Variable = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
-      if (!Variable ||
+      // What the name stands for first (standsFor, round 330).
+      if (!Variable || standsFor(Ref, Context) != Variable ||
           !Variable->getType().getNonReferenceType()->isPointerType())
         return false;
       // The pointer parameter declared so, never pointed elsewhere; only of
@@ -3193,8 +3248,8 @@ bool CPartProof::handle(const Expr *E, int Depth) {
   // A local iterator each of whose reaching values is one.
   if (const auto *Ref = dyn_cast<DeclRefExpr>(E))
     if (const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
-        Local && Local->hasLocalStorage() && !isa<ParmVarDecl>(Local) &&
-        !Local->getType()->isReferenceType())
+        Local && standsFor(Ref, Context) == Local && Local->hasLocalStorage() &&
+        !isa<ParmVarDecl>(Local) && !Local->getType()->isReferenceType())
       return local(Local, Ref, Depth, &CPartProof::handle);
   return false;
 }
@@ -3732,7 +3787,11 @@ void CVerifier::annotatedUse(const Expr *Use, const ValueDecl *Declared) {
         entriesOfShape(Declared->getType(), creditedEntriesOf(Declared),
                        Context) != EEntriesOfShape::Points))
     return;
-  // The copy a lambda made of it, not it.
+  // The copy a lambda made of it, not it: what the name stands for first
+  // (standsFor, round 330), and any copy a lambda holds.
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(Use);
+      Ref && standsFor(Ref, Context) != Ref->getDecl())
+    return;
   if (const auto *Ref = dyn_cast<DeclRefExpr>(Use);
       Ref && Ref->refersToEnclosingVariableOrCapture())
     for (const LambdaExpr *Lambda : Body.lambdasAround(Ref))
@@ -3985,10 +4044,12 @@ static bool holdsCallable(QualType Type, const ASTContext &Context) {
     return true;
   if (Type->isFunctionPointerType() || Type->isFunctionType())
     return true;
-  // A class with a call operator, by member lookup; of a template, by the
-  // template and its partial specializations, whatever the translation unit
-  // instantiates, also through a base that depends on its parameters, by
-  // that base's template the same way (round 325).
+  // A class with a call operator, by member lookup with its bases: the
+  // instantiated class when there is one (round 330); only of a class not
+  // instantiated its template and partial specializations, where a base
+  // that depends on its parameters is followed to that base's template, and
+  // one that can't be (a template parameter, an alias, a dependent nested
+  // name) counts as possibly callable.
   TCRecursive<bool(const CXXRecordDecl *, int)> HasCall;
   TCRecursive<bool(const ClassTemplateDecl *, int)> TemplateHasCall;
   HasCall = [&](const CXXRecordDecl *Record, int Depth) -> bool {
@@ -4002,14 +4063,17 @@ static bool holdsCallable(QualType Type, const ASTContext &Context) {
                  /*NonStatic=*/false, Found);
     if (!Found.empty())
       return true;
-    for (const CXXBaseSpecifier &Base : Record->bases())
-      if (Base.getType()->isDependentType())
-        if (const auto *Written =
-                Base.getType()->getAs<TemplateSpecializationType>())
-          if (const auto *Template = dyn_cast_or_null<ClassTemplateDecl>(
-                  Written->getTemplateName().getAsTemplateDecl());
-              Template && TemplateHasCall(Template, Depth + 1))
-            return true;
+    for (const CXXBaseSpecifier &Base : Record->bases()) {
+      if (!Base.getType()->isDependentType())
+        continue;
+      const auto *Written = Base.getType()->getAs<TemplateSpecializationType>();
+      const auto *Template =
+          Written ? dyn_cast_or_null<ClassTemplateDecl>(
+                        Written->getTemplateName().getAsTemplateDecl())
+                  : nullptr;
+      if (!Template || TemplateHasCall(Template, Depth + 1))
+        return true;
+    }
     return false;
   };
   TemplateHasCall = [&](const ClassTemplateDecl *Template, int Depth) -> bool {
@@ -4023,11 +4087,11 @@ static bool holdsCallable(QualType Type, const ASTContext &Context) {
     });
   };
   const CXXRecordDecl *Record = Type->getAsCXXRecordDecl();
+  if (Record && Record->hasDefinition())
+    return HasCall(Record, 0);
   const ClassTemplateDecl *Template = nullptr;
   if (const auto *Specialization =
-          dyn_cast_or_null<ClassTemplateSpecializationDecl>(Record);
-      Specialization &&
-      Specialization->getSpecializationKind() != TSK_ExplicitSpecialization)
+          dyn_cast_or_null<ClassTemplateSpecializationDecl>(Record))
     Template = Specialization->getSpecializedTemplate();
   else if (!Record)
     if (const auto *Written = Type->getAs<TemplateSpecializationType>())

@@ -11,10 +11,10 @@
 
 #include "NamingUtils.h"
 #include "StorageModel.h"
-#include "clang/AST/ParentMapContext.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
+#include "clang/AST/ParentMapContext.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "clang/Analysis/CFG.h"
 #include "llvm/ADT/ArrayRef.h"
@@ -25,6 +25,7 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include <map>
 #include <optional>
 #include <string>
 
@@ -34,6 +35,62 @@ class CFGBlock;
 } // namespace clang
 
 namespace clang::tidy::malterlib {
+
+/// The values of what is decided by following the values of locals, a
+/// memo per key, typically a (local, use) pair, bounded by the number of
+/// keys, not by depth (round 330): a key met again while it is decided
+/// gives \p Pending, which joins as nothing; the keys of a cycle are decided
+/// when its first key is, each as the join (\p Join) of its own value and
+/// the first's.
+template <typename t_CKey, typename t_CValue> class TCCycleMemo {
+public:
+  template <typename t_FCompute, typename t_FJoin>
+  t_CValue get(const t_CKey &Key, t_CValue Pending, t_FCompute &&Compute,
+               t_FJoin &&Join) {
+    if (const auto It = Decided.find(Key); It != Decided.end())
+      return It->second;
+    if (const auto It = OnStack.find(Key); It != OnStack.end()) {
+      Lowest = std::min(Lowest, It->second);
+      return Pending;
+    }
+    if (const auto It = Provisional.find(Key); It != Provisional.end()) {
+      Lowest = std::min(Lowest, It->second.second);
+      return It->second.first;
+    }
+    const unsigned Index = OnStack.size();
+    OnStack[Key] = Index;
+    const unsigned Outer = Lowest;
+    Lowest = ~0u;
+    const t_CValue Value = Compute();
+    OnStack.erase(Key);
+    if (Lowest < Index) {
+      Provisional[Key] = {Value, Lowest};
+      Lowest = std::min(Outer, Lowest);
+      return Value;
+    }
+    for (auto It = Provisional.begin(); It != Provisional.end();)
+      if (It->second.second >= Index) {
+        Decided[It->first] = Join(It->second.first, Value);
+        It = Provisional.erase(It);
+      } else
+        ++It;
+    Decided[Key] = Value;
+    Lowest = Outer;
+    return Value;
+  }
+  void clear() {
+    Decided.clear();
+    OnStack.clear();
+    Provisional.clear();
+    Lowest = ~0u;
+  }
+
+private:
+  std::map<t_CKey, t_CValue> Decided;
+  std::map<t_CKey, unsigned> OnStack;
+  std::map<t_CKey, std::pair<t_CValue, unsigned>> Provisional;
+  unsigned Lowest = ~0u;
+};
 
 /// The functions that register an asynchronous cleanup for when a coroutine
 /// scope ends. Awaiting them does not suspend. Of StringRef, so that the table
@@ -1615,6 +1672,25 @@ void elementTypesOf(QualType Collection, const ASTContext &Context,
 
 /// What \p Collection holds: its element types (elementTypesOf) and its
 /// keys, `key_type` and the type arguments that aren't policies (round 328).
+/// The template type arguments of \p Record, packs expanded, of it and of
+/// every class template specialization it is nested in.
+llvm::SmallVector<QualType, 4>
+templateTypeArguments(const CXXRecordDecl *Record);
+
+/// Whether \p Type is a plain value, a closed list (round 330): arithmetic
+/// (bool too), an enumeration, nullptr_t, a vector or complex of those, an
+/// array of what is.
+bool isPlainValueType(QualType Type, const ASTContext &Context);
+
+/// Whether a value of \p Type can't refer elsewhere, the one walk of F's
+/// by-value result, list B's keys and the credit's arguments (round 330):
+/// holding, by containment, as a template type argument (of an owner its
+/// elements and keys) or a base, no pointer, reference, view or iterator
+/// that isn't a member declared DMibStaticStorage, a pointer to a function
+/// and a member of a class declared DMibIntrusiveLink aside, and no kind of
+/// value off the plain list.
+bool cantRefer(QualType Type, const ASTContext &Context);
+
 void heldTypesOf(QualType Collection, const ASTContext &Context,
                  llvm::SmallVectorImpl<QualType> &Held);
 

@@ -180,7 +180,11 @@ pointers, a template argument, an atomic of a pointer), an owner of any kind
 (a container or string keeps its data on the heap, where other code with
 access to the same static object that isn't const can change it), a view, an
 iterator, any other ``mutable`` member, a union or an incomplete type isn't.
-A class template specialization qualifies only when each of its template type
+Plain values are a closed list: arithmetic types and ``bool``, enumerations,
+``nullptr_t``, vectors and complexes of those, arrays of what qualifies, and
+classes walked by these rules; any other kind (a block pointer, an
+Objective-C pointer) refuses. A class template specialization qualifies only
+when each of its template type
 arguments (packs expanded, nested specializations too) does, however the class
 stores them, as a variant or an optional keeps its value in bytes, and a
 class nested in a class template specialization answers for the arguments of

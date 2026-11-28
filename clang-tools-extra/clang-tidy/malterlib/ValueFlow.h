@@ -1140,8 +1140,20 @@ public:
   // Whether what a call declared DMibReturnsPart gives is followed ON TOP of
   // the walk from before this work, its parts as well as what its bodies
   // give (the thread-local checks, round 326); else by its parts alone.
-  void setPartsOnTop(bool OnTop) { bPartsOnTop = OnTop; }
-  bool partsOnTop() const { return bPartsOnTop; }
+  void setPartsOnTop(bool OnTop) {
+    Parts = OnTop ? EParts::OnTop : EParts::Only;
+  }
+  bool partsOnTop() const { return Parts == EParts::OnTop; }
+  // How a call declared DMibReturnsPart is followed: by its parts alone
+  // (Only), its parts on top of the walk from before this work (OnTop), or
+  // as if it weren't declared so (Ignored), of the thread-local checks'
+  // fallback to the type rule (round 330).
+  enum class EParts { Only, OnTop, Ignored };
+  void setParts(EParts Mode) { Parts = Mode; }
+  EParts parts() const { return Parts; }
+  // What the returns of \p Function give, of a walk of \p Mode.
+  const CReturnedRoots *returnedRoots(const FunctionDecl *Function,
+                                      EParts Mode) const;
 
   // Whether reach stops at the first way that ends where nothing it is told
   // of is (its Ended), of a walk whose answer that settles.
@@ -1165,7 +1177,7 @@ private:
   bool bOtherEnds = false;
   bool bStopAtEnd = false;
   bool bUnseenObjectPart = true;
-  bool bPartsOnTop = false;
+  EParts Parts = EParts::Only;
   // Where the slot step reads next is read, the last read of the way (CReads).
   mutable const Stmt *ReadAt = nullptr;
   // What step's transition is to the reads of the way (reach).

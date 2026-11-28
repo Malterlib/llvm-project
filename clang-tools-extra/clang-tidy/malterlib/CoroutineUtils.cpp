@@ -11787,6 +11787,113 @@ void heldTypesOf(QualType Collection, const ASTContext &Context,
   }
 }
 
+/// The template type arguments of \p Record, a class template
+/// specialization, packs expanded.
+llvm::SmallVector<QualType, 4>
+templateTypeArguments(const CXXRecordDecl *Record) {
+  llvm::SmallVector<QualType, 4> Types;
+  TCRecursive<void(const TemplateArgument &)> Add =
+      [&](const TemplateArgument &Argument) {
+        if (Argument.getKind() == TemplateArgument::Type)
+          Types.push_back(Argument.getAsType());
+        else if (Argument.getKind() == TemplateArgument::Pack)
+          for (const TemplateArgument &Each : Argument.pack_elements())
+            Add(Each);
+      };
+  // Its own, and those of every class template specialization it is nested
+  // in, which it answers for too (round 328).
+  for (const DeclContext *Context = Record; Context;
+       Context = Context->getParent())
+    if (const auto *Specialization =
+            dyn_cast<ClassTemplateSpecializationDecl>(Context))
+      for (const TemplateArgument &Argument :
+           Specialization->getTemplateArgs().asArray())
+        Add(Argument);
+  return Types;
+}
+
+bool isPlainValueType(QualType Type, const ASTContext &Context) {
+  Type = Type.getCanonicalType();
+  if (Type->isArithmeticType() || Type->isEnumeralType() ||
+      Type->isNullPtrType())
+    return true;
+  if (const auto *Vector = Type->getAs<VectorType>())
+    return isPlainValueType(Vector->getElementType(), Context);
+  if (const auto *Complex = Type->getAs<ComplexType>())
+    return isPlainValueType(Complex->getElementType(), Context);
+  if (const ArrayType *Array = Context.getAsArrayType(Type))
+    return isPlainValueType(Array->getElementType(), Context);
+  return false;
+}
+
+bool cantRefer(QualType Type, const ASTContext &Context) {
+  llvm::SmallPtrSet<const clang::Type *, 8> SeenValues;
+  const CVocabulary &Vocabulary = vocabulary();
+  TCRecursive<bool(QualType)> CantRefer = [&](QualType Of) -> bool {
+    if (Of.isNull())
+      return false;
+    Of = Of.getCanonicalType();
+    if (const ArrayType *Array = Context.getAsArrayType(Of))
+      return CantRefer(Array->getElementType());
+    if (const auto *Atomic = Of->getAs<AtomicType>())
+      return CantRefer(Atomic->getValueType());
+    if (Of->isFunctionPointerType() || Of->isMemberFunctionPointerType())
+      return true;
+    if (Of->isPointerType() || Of->isReferenceType() ||
+        Of->isMemberPointerType())
+      return false;
+    if (!Of->isRecordType())
+      return !Of->isDependentType() && !Of->isIncompleteType() &&
+             isPlainValueType(Of, Context);
+    if (!SeenValues.insert(Of.getUnqualifiedType().getTypePtr()).second)
+      return true;
+    const auto *Record = Of->getAsCXXRecordDecl();
+    if (!Record || !Record->hasDefinition() || Of->isIncompleteType())
+      return false;
+    Record = Record->getDefinition();
+    if (intrusiveLink(Record))
+      return true;
+    if (isDefaultViewType(Of, Context) ||
+        matchesTypeName(Of, Vocabulary.ViewTypes.names(), Context) ||
+        isIteratorType(Of))
+      return false;
+    // An owner, which owns its data: only its elements, the type arguments
+    // that are element types of it (not its traits or its allocator, the
+    // owner's own business); of any other class template specialization,
+    // each type argument, packs expanded, however the class stores them
+    // (round 327).
+    const bool Owner =
+        ownerKindOf(Of, Context) != EOwnerKind::None ||
+        matchesTypeName(Of, Vocabulary.NodeStableContainers.names(), Context);
+    // Of an owner its elements and its keys (heldTypesOf, round 328), not
+    // its traits, allocator or comparison.
+    llvm::SmallVector<QualType, 4> Held;
+    if (Owner)
+      heldTypesOf(Of, Context, Held);
+    for (const QualType Argument : templateTypeArguments(Record))
+      if ((!Owner ||
+           llvm::is_contained(
+               Held, Argument.getCanonicalType().getUnqualifiedType())) &&
+          !CantRefer(Argument))
+        return false;
+    if (Owner)
+      return true;
+    for (const CXXBaseSpecifier &Base : Record->bases())
+      if (!CantRefer(Base.getType()))
+        return false;
+    for (const FieldDecl *Field : Record->fields()) {
+      const QualType FieldType = Field->getType();
+      if ((FieldType->isPointerType() || FieldType->isReferenceType()) &&
+          !FieldType->isFunctionPointerType() && staticStorage(Field))
+        continue;
+      if (!CantRefer(FieldType))
+        return false;
+    }
+    return true;
+  };
+  return CantRefer(Type);
+}
+
 EEntriesOfShape entriesOfShape(QualType Declared, const FieldDecl *Of,
                                const ASTContext &Context) {
   if (!Of)
@@ -11881,8 +11988,10 @@ bool canGiveBack(QualType Parameter, QualType Referent,
   const QualType Referred = Parameter.getNonReferenceType();
   // A pointer, an iterator, a view or a handle, and what it is given by a
   // reference that isn't const, can be given back as anything.
+  // The one walk of what can refer, F's of a by-value result (cantRefer,
+  // round 330), shared with list B's keys.
   if (Parameter->isPointerType() || isIteratorType(Referred) ||
-      canReferBack(Referred, Context) ||
+      !cantRefer(Referred, Context) ||
       (Parameter->isReferenceType() && !Referred.isConstQualified()))
     return true;
   if (!Parameter->isReferenceType())
@@ -12393,6 +12502,13 @@ static EStatic staticIn(const Expr *E, ASTContext &Context, int Depth);
 /// and what a declaration that is `DMibStaticStorage` holds; any other load,
 /// through a reference or from a member that isn't declared so, is apart
 /// from what holds it.
+namespace {
+/// Of each (local, use), what loadedStatic decided (TCCycleMemo).
+struct CLoadedStatics {
+  TCCycleMemo<std::pair<const VarDecl *, const Expr *>, EStatic> Memo;
+};
+} // namespace
+
 static EStatic loadedStatic(const Expr *Loaded, ASTContext &Context, int Depth) {
   if (Depth > 64)
     return EStatic::None;
@@ -12416,9 +12532,11 @@ static EStatic loadedStatic(const Expr *Loaded, ASTContext &Context, int Depth) 
   if (!Ref)
     return EStatic::None;
   const ValueDecl *Named = Ref->getDecl();
-  // Only as what the name stands for at the use (standsFor, round 329).
+  // What the name stands for first (standsFor, rounds 329, 330).
+  if (standsFor(Ref, Context) != Named)
+    return EStatic::None;
   if (staticStorage(Named))
-    return standsFor(Ref, Context) == Named ? EStatic::Static : EStatic::None;
+    return EStatic::Static;
   const auto *Variable = dyn_cast<VarDecl>(Named);
   // A local reference to a slot, the slot it is bound to; not to a local
   // that isn't declared so, whose value where the reference is read can't be
@@ -12446,17 +12564,27 @@ static EStatic loadedStatic(const Expr *Loaded, ASTContext &Context, int Depth) 
   }
   if (!Variable->hasLocalStorage())
     return EStatic::None;
-  const std::optional<llvm::SmallVector<const Expr *, 4>> Reaching =
-      localValuesAt(Variable, Ref);
-  if (!Reaching || Reaching->empty())
-    return EStatic::None;
-  // Each value reaching, of a slot what is loaded from it, not the slot.
-  llvm::SmallVector<EStatic, 4> Of;
-  for (const Expr *Value : *Reaching)
-    Of.push_back(Value->isGLValue() && Value->getType()->isPointerType()
-                     ? loadedStatic(Value, Context, Depth + 1)
-                     : staticIn(Value, Context, Depth + 1));
-  return mergeStatic(Of);
+  // Memoized per (local, use), bounded by the pairs (TCCycleMemo, round
+  // 330): a pair met again while decided contributes nothing (Null).
+  return astCache<CLoadedStatics>(Context).Memo.get(
+      std::make_pair(static_cast<const VarDecl *>(Variable),
+                     static_cast<const Expr *>(Ref)),
+      EStatic::Null,
+      [&] {
+        const std::optional<llvm::SmallVector<const Expr *, 4>> Reaching =
+            localValuesAt(Variable, Ref);
+        if (!Reaching || Reaching->empty())
+          return EStatic::None;
+        // Each value reaching, of a slot what is loaded from it, not the
+        // slot.
+        llvm::SmallVector<EStatic, 4> Of;
+        for (const Expr *Value : *Reaching)
+          Of.push_back(Value->isGLValue() && Value->getType()->isPointerType()
+                           ? loadedStatic(Value, Context, Depth + 1)
+                           : staticIn(Value, Context, Depth + 1));
+        return mergeStatic(Of);
+      },
+      [](EStatic A, EStatic B) { return mergeStatic({A, B}); });
 }
 
 /// What \p E designates, of a pointer value what it points to (EStatic),
@@ -12545,11 +12673,13 @@ static EStatic staticIn(const Expr *E, ASTContext &Context, int Depth) {
                                 : Binary->getRHS();
       const Expr *Number =
           Pointer == Binary->getLHS() ? Binary->getRHS() : Binary->getLHS();
-      if (Number->getType()->isIntegralOrEnumerationType())
-        return staticIn(Pointer, Context, Depth + 1) ==
-                       EStatic::Static
-                   ? EStatic::Static
+      // Of a value met again while it is decided, nothing (loadedStatic).
+      if (Number->getType()->isIntegralOrEnumerationType()) {
+        const EStatic Stepped = staticIn(Pointer, Context, Depth + 1);
+        return Stepped == EStatic::Static || Stepped == EStatic::Null
+                   ? Stepped
                    : EStatic::None;
+      }
     }
     return EStatic::None;
   }
@@ -12567,6 +12697,9 @@ static EStatic staticIn(const Expr *E, ASTContext &Context, int Depth) {
     const ValueDecl *Named = Ref->getDecl();
     if (isa<FunctionDecl>(Named))
       return EStatic::Static;
+    // What the name stands for first (standsFor, round 330).
+    if (standsFor(Ref, Context) != Named)
+      return EStatic::None;
     if (const auto *Binding = dyn_cast<BindingDecl>(Named))
       return Binding->getBinding()
                  ? staticIn(Binding->getBinding(), Context,

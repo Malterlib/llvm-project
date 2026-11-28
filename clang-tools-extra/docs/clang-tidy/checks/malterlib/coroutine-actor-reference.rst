@@ -843,8 +843,11 @@ pointer subscripted is the pointer stepped):
   never changes (each by-value member between the actor and it const or
   ``DMibSetInConstructor``, and each base it is inherited from an actor class;
   an explicit object parameter declared as the actor's class or any base of
-  it stands for the actor, and the fixed path is judged from the coroutine's
-  class down to the member, whatever it is declared as;
+  it stands for the actor, also for what a call of a member function declared
+  ``DMibReturnsPart(Member)`` on it gives, and the fixed path is judged from
+  the coroutine's class down to the member, whatever it is declared as; what
+  a local holds at a use is decided once per (local, use), so a loop stepping
+  a pointer costs as many steps as pairs;
   a holder that is neither can be replaced as a whole), nor
   does a member held by value of
   what never changes that isn't ``mutable``, a reference or of a union, nor an

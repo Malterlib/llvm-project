@@ -3377,6 +3377,9 @@ struct CFlowSummaries {
   // The same of the walks with the parts on top (CProvenance::setPartsOnTop).
   TCSummaries<const FunctionDecl *, std::optional<CReturnedRoots>>
       ReturnedRootsOnTop;
+  // Of the walks that ignore DMibReturnsPart (CProvenance::EParts::Ignored).
+  TCSummaries<const FunctionDecl *, std::optional<CReturnedRoots>>
+      ReturnedRootsIgnored;
   TCSummaries<std::pair<const Expr *, unsigned>, CTargets> Designations;
   TCSummaries<const FunctionDecl *, CFunctionSummary> FunctionSummaries;
   // Of each function and parameter given by a reference or a pointer to what
@@ -7270,7 +7273,7 @@ static CReturnedRoots
 valueRoots(const FunctionDecl *Definition,
            llvm::ArrayRef<std::pair<const Expr *, unsigned>> Values,
            ASTContext &Context, bool UntilOther = false,
-           bool PartsOnTop = false);
+           CProvenance::EParts Parts = CProvenance::EParts::Only);
 
 /// How many values a fact of a function summary keeps (CFlowFact::Sources)
 /// before what it holds can't be told, reason Budget.
@@ -8973,12 +8976,14 @@ void CProvenance::step(
   // walk from before this work follows below.
   // Of the thread-local checks' walk, a callee declared to give the data of
   // the thread it names gives that, its parts aside (round 328).
-  if (Call && !(bPartsOnTop && Of.Callee && returnsGivenThreadLocal(Of.Callee)))
-    if (const llvm::SmallVector<const Expr *, 2> Parts = returnedParts(Call);
-        !Parts.empty()) {
-      for (const Expr *Each : Parts)
+  if (Call && Parts != EParts::Ignored &&
+      !(Parts == EParts::OnTop && Of.Callee &&
+        returnsGivenThreadLocal(Of.Callee)))
+    if (const llvm::SmallVector<const Expr *, 2> Named = returnedParts(Call);
+        !Named.empty()) {
+      for (const Expr *Each : Named)
         Next(Each, AtLevel, /*Part=*/true);
-      if (!bPartsOnTop)
+      if (Parts == EParts::Only)
         return;
     }
   CCalledRoots Called;
@@ -9326,11 +9331,20 @@ CProvenance::returnedRoots(const FunctionDecl *Function) const {
   if (!Function || !Function->hasBody(Definition) || !Definition ||
       !Definition->getBody() || isa<CoroutineBodyStmt>(Definition->getBody()))
     return nullptr;
+  return returnedRoots(Function, Parts);
+}
+
+const CReturnedRoots *CProvenance::returnedRoots(const FunctionDecl *Function,
+                                                 EParts Mode) const {
+  const FunctionDecl *Definition = nullptr;
+  if (!Function || !Function->hasBody(Definition) || !Definition ||
+      !Definition->getBody() || isa<CoroutineBodyStmt>(Definition->getBody()))
+    return nullptr;
+  CFlowSummaries &Summaries = sharedFlowCache().summaries(Context);
   const std::optional<CReturnedRoots> &Roots =
-      bPartsOnTop
-          ? sharedFlowCache().summaries(Context).ReturnedRootsOnTop.get(
-                Definition)
-          : sharedFlowCache().summaries(Context).ReturnedRoots.get(Definition);
+      Mode == EParts::OnTop     ? Summaries.ReturnedRootsOnTop.get(Definition)
+      : Mode == EParts::Ignored ? Summaries.ReturnedRootsIgnored.get(Definition)
+                                : Summaries.ReturnedRoots.get(Definition);
   return Roots ? &*Roots : nullptr;
 }
 
@@ -9361,12 +9375,11 @@ CCalledRoots CProvenance::calledRoots(const CallExpr *Call,
 // while it is.
 static std::optional<CReturnedRoots>
 returnedRootsUncached(const FunctionDecl *Definition, ASTContext &Context,
-                      bool PartsOnTop) {
+                      CProvenance::EParts Parts) {
   llvm::SmallVector<std::pair<const Expr *, unsigned>, 4> Values;
   for (const Expr *Value : writtenReturns(Definition, Context))
     Values.push_back({Value, 0});
-  return valueRoots(Definition, Values, Context, /*UntilOther=*/false,
-                    PartsOnTop);
+  return valueRoots(Definition, Values, Context, /*UntilOther=*/false, Parts);
 }
 
 // What each way of each of \p Values, an expression of \p Definition at the
@@ -9375,7 +9388,7 @@ returnedRootsUncached(const FunctionDecl *Definition, ASTContext &Context,
 static CReturnedRoots
 valueRoots(const FunctionDecl *Definition,
            llvm::ArrayRef<std::pair<const Expr *, unsigned>> Values,
-           ASTContext &Context, bool UntilOther, bool PartsOnTop) {
+           ASTContext &Context, bool UntilOther, CProvenance::EParts Parts) {
   auto Found = std::make_unique<CReturnedRoots>();
   // What \p At, reached by \p Walk at \p Level, of \p Part, is: its object,
   // a parameter, also by what a parameter held by value is assigned where it
@@ -9491,6 +9504,8 @@ valueRoots(const FunctionDecl *Definition,
       // itself of a reference member.
       CProvenance Sub(Context);
       Sub.setOtherEnds(true);
+      // Of the same walk's handling of DMibReturnsPart (round 330).
+      Sub.setParts(Parts);
       llvm::SmallVector<CReturnedRoot, 2> Bases;
       bool Ended = false;
       const bool Complete = Sub.reach(
@@ -9543,7 +9558,7 @@ valueRoots(const FunctionDecl *Definition,
     CProvenance Walk(Context);
     Walk.setOtherEnds(true);
     Walk.setStopAtEnd(UntilOther);
-    Walk.setPartsOnTop(PartsOnTop);
+    Walk.setParts(Parts);
     bool Ended = false;
     const bool Complete = Walk.reach(
         Value, Level,
@@ -10783,12 +10798,20 @@ CFlowSummaries::CFlowSummaries(ASTContext &Context)
           }),
       ReturnedRoots(
           [&Context](const FunctionDecl *const &Definition) {
-            return returnedRootsUncached(Definition, Context, false);
+            return returnedRootsUncached(Definition, Context,
+                                         CProvenance::EParts::Only);
           },
           std::optional<CReturnedRoots>(), std::optional<CReturnedRoots>()),
       ReturnedRootsOnTop(
           [&Context](const FunctionDecl *const &Definition) {
-            return returnedRootsUncached(Definition, Context, true);
+            return returnedRootsUncached(Definition, Context,
+                                         CProvenance::EParts::OnTop);
+          },
+          std::optional<CReturnedRoots>(), std::optional<CReturnedRoots>()),
+      ReturnedRootsIgnored(
+          [&Context](const FunctionDecl *const &Definition) {
+            return returnedRootsUncached(Definition, Context,
+                                         CProvenance::EParts::Ignored);
           },
           std::optional<CReturnedRoots>(), std::optional<CReturnedRoots>()),
       Designations(
