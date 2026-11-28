@@ -163,6 +163,8 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
                      this);
   Finder->addMatcher(functionDecl(hasAttr(attr::Annotate)).bind("annotatedFunction"),
                      this);
+  // DMibReturnsPart on a lambda or its parameter: a misuse.
+  Finder->addMatcher(lambdaExpr().bind("annotatedLambda"), this);
   // The bodies the verification of the annotations reads (verifyAnnotations):
   // each function with a body, member with a default initializer and
   // variable outside a function with an initializer, once, as written.
@@ -455,8 +457,17 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   if (Repeated.repeated(Result))
     return;
   ASTContext &Context = *Result.Context;
-  // The verification of the annotations, one body at a time, as written: of a
-  // template its pattern, not its instantiations (isVerifiedRoot).
+  if (const auto *Lambda = Result.Nodes.getNodeAs<LambdaExpr>("annotatedLambda")) {
+    if (annotatedLambda(Lambda, AnnotationReturnsPart))
+      diag(Lambda->getBeginLoc(),
+           "a lambda or one of its parameters is declared to return a part of "
+           "what it is given (DMibReturnsPart), which on a lambda is a misuse: "
+           "its body isn't verified as a function's, so nothing is credited; "
+           "declare a named function so instead");
+    return;
+  }
+  // The verification of the annotations, one body at a time: of a template
+  // each instantiation, never its pattern (isVerifiedRoot).
   if (const auto *Root = Result.Nodes.getNodeAs<Decl>("verifyRoot")) {
     verifyAnnotations(Root, Context, [&](const CVerifyFinding &Finding) {
       reportVerification(Finding, Context);
@@ -666,9 +677,20 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     const auto *Method = dyn_cast<CXXMethodDecl>(Function);
     if (!Function->getTemplateInstantiationPattern())
       ReportStaticMisuse(Function);
+    // Stated on a later declaration alone, on the function or a parameter:
+    // what sees only the first doesn't know it.
+    if (statedOnlyLater(Function, AnnotationReturnsPart) ||
+        parameterStatedOnlyLater(Function, AnnotationReturnsPart))
+      diag(Function->getLocation(),
+           "%0 or one of its parameters is declared to return a part of what "
+           "it is given (DMibReturnsPart) here, but not where %0 is first "
+           "declared, so the calls that see only that declaration don't know "
+           "it; declare it so there")
+          << Function;
     // DMibReturnsPart on a function names the object it is called on: only
     // of a non-static member function, whose result can refer to it.
     if (!Function->getTemplateInstantiationPattern() &&
+        !isLambdaFunction(Function) &&
         writtenAnnotation(Function, AnnotationReturnsPart)) {
       if (!Method || Method->isStatic())
         diag(Function->getLocation(),
@@ -727,7 +749,15 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       Parameter && writtenAnnotation(Parameter, AnnotationReturnsPart))
     if (const auto *Function =
             dyn_cast<FunctionDecl>(Parameter->getDeclContext());
-        Function && !Function->getTemplateInstantiationPattern()) {
+        Function && !Function->getTemplateInstantiationPattern() &&
+        !isLambdaFunction(Function)) {
+      if (parameterStatedOnlyLater(Function, AnnotationReturnsPart))
+        diag(Function->getLocation(),
+             "%0 or one of its parameters is declared to return a part of "
+             "what it is given (DMibReturnsPart) here, but not where %0 is "
+             "first declared, so the calls that see only that declaration "
+             "don't know it; declare it so there")
+            << Function;
       const QualType Type = Parameter->getType();
       // A member is named only on a member function, of its object.
       for (const auto *Attribute : Parameter->specific_attrs<AnnotateAttr>())

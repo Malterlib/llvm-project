@@ -867,7 +867,9 @@ pointer subscripted is the pointer stepped):
   callee declared ``DMibReturnsPart`` (on a parameter, or on a member function
   for the object it is called on), what the argument or object it names is,
   so a part of what never changes never changes, the other arguments aside
-  (with several named, only what all of them are),
+  (with several named, only what all of them are; only what never changes
+  carries through the call, not what is placed, a part of which can be an
+  entry of a collection in it),
   ``fg_FindMigration(mp_Migrations, Key)`` of
   ``CMigration const *fg_FindMigration(DMibReturnsPart TCVector<CMigration>
   const &_Migrations, ...)``; of a member function declared

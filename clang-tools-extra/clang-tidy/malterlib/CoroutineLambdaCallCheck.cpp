@@ -183,6 +183,14 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
   // the callable it is given, nor of its overrides.
   if (hasUncompilableErrors(*Result.Context))
     return;
+  // On a lambda or its parameter, a misuse, credited nowhere.
+  if (const auto *Lambda = Result.Nodes.getNodeAs<LambdaExpr>("lambda");
+      Lambda && annotatedLambda(Lambda, AnnotationKeepsGivenFunction))
+    diag(Lambda->getBeginLoc(),
+         "a lambda or one of its parameters is declared to keep the callable "
+         "it is given (DMibKeepsGivenFunction), which on a lambda is a misuse: "
+         "its body isn't verified as a function's, so nothing is credited; "
+         "declare a named function so instead");
   if (const auto *Function =
           Result.Nodes.getNodeAs<FunctionDecl>("keepsDeclaration")) {
     // On the function, it names its one parameter that can hold a callable;
@@ -204,6 +212,13 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
       diag(Function->getLocation(),
            "%0 is declared to keep the callable it is given "
            "(DMibKeepsGivenFunction) here, but not where it is first declared, "
+           "so the calls that see only that declaration don't know it; "
+           "declare it so there")
+          << Function;
+    if (parameterStatedOnlyLater(Function, AnnotationKeepsGivenFunction))
+      diag(Function->getLocation(),
+           "a parameter of %0 is declared to be the callable it keeps "
+           "(DMibKeepsGivenFunction) here, but not where %0 is first declared, "
            "so the calls that see only that declaration don't know it; "
            "declare it so there")
           << Function;
@@ -231,8 +246,16 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
   }
   if (const auto *Override =
           Result.Nodes.getNodeAs<CXXMethodDecl>("keepsOverride")) {
+    // Alike, down to which parameter it keeps (keptFunctionParameters).
+    auto Kept = [](const CXXMethodDecl *Method) {
+      llvm::SmallVector<unsigned, 2> Indices;
+      for (const ParmVarDecl *Parameter : keptFunctionParameters(Method))
+        Indices.push_back(Parameter->getFunctionScopeIndex());
+      return Indices;
+    };
     for (const CXXMethodDecl *Overridden : Override->overridden_methods())
-      if (keepsGivenFunction(Overridden) != keepsGivenFunction(Override))
+      if (keepsGivenFunction(Overridden) != keepsGivenFunction(Override) ||
+          Kept(Overridden) != Kept(Override))
         diag(Override->getLocation(),
              "%0 isn't declared to keep the callable it is given "
              "(DMibKeepsGivenFunction) as %1, which it overrides, is; declare "

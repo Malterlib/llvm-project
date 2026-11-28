@@ -307,9 +307,11 @@ Options
    A reference or pointer to a thread-local type alone proves nothing there,
    nor does a function whose body gives the data without the annotation. The
    annotation must be on the first declaration and alike on an override;
-   otherwise it is reported. The member functions of one of
-   :option:`ThreadLocalTemplates` are where the data is made and aren't
-   verified.
+   otherwise it is reported. The annotation vouches for the result only:
+   what the function is given is judged as for any function that stores it.
+   The annotated member functions of one of :option:`ThreadLocalTemplates`
+   are verified like any other (a primitive there takes a ``NOLINT``); their
+   other uses of the data are where it is made.
 
 .. option:: ThreadLocalTypes
 

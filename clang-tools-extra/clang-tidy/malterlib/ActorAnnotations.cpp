@@ -222,9 +222,17 @@ bool keepsGivenFunction(const CXXRecordDecl *Record) {
 }
 
 static bool firstDeclarationFact(const FunctionDecl *Function, StringRef Kind);
+static bool firstDeclarationParameterFact(const FunctionDecl *Function,
+                                          unsigned iParameter, StringRef Kind);
+
+bool isLambdaFunction(const FunctionDecl *Function) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
+  return Method && Method->getParent()->isLambda();
+}
 
 bool keepsGivenFunction(const FunctionDecl *Function) {
-  if (!Function)
+  // On a lambda or its parameter, a misuse credited nowhere.
+  if (!Function || isLambdaFunction(Function))
     return false;
   // As its first declaration states it, which every call sees; of an
   // instantiation, its template's; an explicit specialization only by its
@@ -234,7 +242,8 @@ bool keepsGivenFunction(const FunctionDecl *Function) {
   // On one of its parameters, the callable it keeps.
   for (unsigned iParameter = 0; iParameter < Function->getNumParams();
        ++iParameter)
-    if (parameterFact(Function, iParameter, AnnotationKeepsGivenFunction))
+    if (firstDeclarationParameterFact(Function, iParameter,
+                                      AnnotationKeepsGivenFunction))
       return true;
   // Of a class declared so, its constructors and operators.
   if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
@@ -299,26 +308,32 @@ static bool firstDeclarationFact(const FunctionDecl *Function, StringRef Kind) {
 }
 
 bool returnsThreadLocal(const FunctionDecl *Function) {
-  return firstDeclarationFact(Function, AnnotationReturnsThreadLocal);
+  return !isLambdaFunction(Function) &&
+         firstDeclarationFact(Function, AnnotationReturnsThreadLocal);
 }
 
 bool returnsGivenThreadLocal(const FunctionDecl *Function) {
-  return firstDeclarationFact(Function, AnnotationReturnsGivenThreadLocal);
+  return !isLambdaFunction(Function) &&
+         firstDeclarationFact(Function, AnnotationReturnsGivenThreadLocal);
 }
 
 bool returnsPartOfObject(const FunctionDecl *Function) {
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
-  return Method && !Method->isStatic() &&
+  return Method && !Method->isStatic() && !isLambdaFunction(Function) &&
          firstDeclarationFact(Function, AnnotationReturnsPart);
 }
 
 bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter) {
-  return parameterFact(Function, iParameter, AnnotationReturnsPart);
+  return Function && !isLambdaFunction(Function) &&
+         firstDeclarationParameterFact(Function, iParameter,
+                                       AnnotationReturnsPart);
 }
 
 /// The `DMibReturnsPart` annotation of \p Function itself, of its first
 /// declaration or of what it was instantiated from.
 static const AnnotateAttr *returnsPartAnnotation(const FunctionDecl *Function) {
+  if (isLambdaFunction(Function))
+    return nullptr;
   for (int Depth = 0; Function && Depth < 8; ++Depth) {
     if (isTemplateInstantiation(Function->getTemplateSpecializationKind())) {
       const FunctionDecl *From = Function->getTemplateInstantiationPattern();
@@ -392,12 +407,103 @@ bool statedOnlyLater(const FunctionDecl *Function, StringRef Kind) {
 }
 
 bool keepsGivenFunctionItself(const FunctionDecl *Function) {
-  return firstDeclarationFact(Function, AnnotationKeepsGivenFunction);
+  return !isLambdaFunction(Function) &&
+         firstDeclarationFact(Function, AnnotationKeepsGivenFunction);
 }
 
 bool keepsGivenFunctionParameter(const FunctionDecl *Function,
                                  unsigned iParameter) {
-  return parameterFact(Function, iParameter, AnnotationKeepsGivenFunction);
+  return Function && !isLambdaFunction(Function) &&
+         firstDeclarationParameterFact(Function, iParameter,
+                                       AnnotationKeepsGivenFunction);
+}
+
+/// The annotation of \p Kind on the parameter \p iParameter of \p Function
+/// as the function form's rules read it (firstDeclarationFact): of an
+/// instantiation, the parameter of the pattern it is made from; of an
+/// explicit specialization, only what is written on its own declarations,
+/// not what it inherits from its template; else its first declaration's.
+static bool firstDeclarationParameterFact(const FunctionDecl *Function,
+                                          unsigned iParameter, StringRef Kind) {
+  auto Own = [&](const ParmVarDecl *Parameter,
+                 llvm::ArrayRef<SourceLocation> Inherited) {
+    return Parameter &&
+           llvm::any_of(Parameter->specific_attrs<AnnotateAttr>(),
+                        [&](const AnnotateAttr *Attribute) {
+                          return Attribute->getAnnotation() == Kind &&
+                                 !Attribute->isInherited() &&
+                                 !llvm::is_contained(Inherited,
+                                                     Attribute->getLocation());
+                        });
+  };
+  for (int Depth = 0; Function && Depth < 8; ++Depth) {
+    const TemplateSpecializationKind Specialization =
+        Function->getTemplateSpecializationKind();
+    if (isTemplateInstantiation(Specialization)) {
+      const FunctionDecl *From = Function->getTemplateInstantiationPattern();
+      if (!From || From == Function)
+        return false;
+      const ParmVarDecl *Patterned = patternParameterOf(Function, iParameter);
+      const std::optional<unsigned> iPatterned =
+          parameterIndexIn(From, Patterned);
+      if (!iPatterned)
+        return false;
+      Function = From;
+      iParameter = *iPatterned;
+      continue;
+    }
+    if (Specialization == TSK_ExplicitSpecialization) {
+      const FunctionDecl *Template =
+          Function->getPrimaryTemplate()
+              ? Function->getPrimaryTemplate()->getTemplatedDecl()
+              : Function->getInstantiatedFromMemberFunction();
+      llvm::SmallVector<SourceLocation, 2> Inherited;
+      if (Template)
+        for (const FunctionDecl *Redeclaration : Template->redecls())
+          if (const ParmVarDecl *Each = parameterAt(Redeclaration, iParameter))
+            for (const auto *Attribute : Each->specific_attrs<AnnotateAttr>())
+              if (Attribute->getAnnotation() == Kind)
+                Inherited.push_back(Attribute->getLocation());
+      return llvm::any_of(Function->redecls(), [&](const FunctionDecl *Each) {
+        return Own(parameterAt(Each, iParameter), Inherited);
+      });
+    }
+    return Own(parameterAt(Function->getFirstDecl(), iParameter), {});
+  }
+  return false;
+}
+
+bool parameterStatedOnlyLater(const FunctionDecl *Function, StringRef Kind) {
+  if (!Function || Function->isFirstDecl() ||
+      Function->getTemplateInstantiationPattern() ||
+      Function->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
+    return false;
+  for (const ParmVarDecl *Parameter : Function->parameters())
+    if (llvm::any_of(Parameter->specific_attrs<AnnotateAttr>(),
+                     [&](const AnnotateAttr *Attribute) {
+                       return Attribute->getAnnotation() == Kind &&
+                              !Attribute->isInherited();
+                     }) &&
+        !firstDeclarationParameterFact(Function->getFirstDecl(),
+                                       Parameter->getFunctionScopeIndex(),
+                                       Kind))
+      return true;
+  return false;
+}
+
+bool annotatedLambda(const LambdaExpr *Lambda, StringRef Kind) {
+  const CXXMethodDecl *Operator = Lambda ? Lambda->getCallOperator() : nullptr;
+  if (!Operator)
+    return false;
+  auto Has = [&](const Decl *D) {
+    return llvm::any_of(D->specific_attrs<AnnotateAttr>(),
+                        [&](const AnnotateAttr *Attribute) {
+                          return Attribute->getAnnotation() == Kind;
+                        });
+  };
+  return Has(Operator) ||
+         llvm::any_of(Operator->parameters(),
+                      [&](const ParmVarDecl *Parameter) { return Has(Parameter); });
 }
 
 bool keepsArgument(const FunctionDecl *Function, unsigned iParameter) {

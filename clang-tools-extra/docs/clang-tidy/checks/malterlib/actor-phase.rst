@@ -227,6 +227,17 @@ direct form.
   ``co_yield`` or ``throw``, and a lambda that isn't called where it is made.
   A lambda called in place is followed only through its captures (by
   reference, the local itself); its parameters and its result are boundaries.
+  A coroutine lambda, which can outlive the call that starts it, and a generic
+  lambda, whose body is another instantiation, are never called in place:
+  both are closures that leave. The instantiated call operator of a generic
+  lambda is verified as a body of its own.
+- ``DMibKeepsGivenFunction``, ``DMibReturnsPart``, ``DMibReturnsThreadLocal``
+  and ``DMibReturnsGivenThreadLocal`` on a lambda or a lambda's parameter are
+  a misuse, reported at the lambda and credited nowhere. Every declaration
+  rule (first declaration only, an explicit specialization only when it is
+  annotated itself, an override annotated like what it overrides, down to
+  which parameter and which member) holds alike for the function and the
+  parameter form, also on instantiations.
 - The same object is told by an object path: ``this`` (also ``this->`` and
   ``(*this).``), a by-value member of a path, a pointer or owner member of a
   path dereferenced (``mp_pInternal->``, the pimpl form, on the stated
@@ -328,9 +339,19 @@ annotated declaration must be proven, by these lines only:
   lambda is made;
 - ``c ? a : b`` with both proven, the right side of a comma, an implicit,
   const-adding or derived-to-base conversion, a recognised move or forward;
-- what a callee declared ``DMibReturnsPart`` gives when each argument or
-  object it names is proven so (of ``DMibActorEntriesOf``, ``Member`` on the
-  path or a collection on it annotated with it, whose part is an entry).
+- never what a callee declared ``DMibReturnsPart`` gives: a part isn't an
+  entry, and a part of static data isn't static storage (it can be an entry of
+  an owner in it); a helper declares ``DMibActorEntriesOf`` or
+  ``DMibStaticStorage`` on its result instead. Of static data, what is static
+  is the referent and what is in it by containment; what is reached from it by
+  leaving containment (a pointer, view or reference member, an entry of an
+  owner, an iterator) is ordinary data. An array or a string literal given
+  through an actor call is proven as in a direct call.
+- A range-for over ``Member`` or over a declared owner is judged by the
+  ``begin`` and ``end`` it selects: each a member accessor of the owner
+  recognised by its declared result (an iterator is the owner's iterator
+  type), or a free function taking the owner declared ``DMibReturnsPart`` on
+  that parameter.
 
 What a call gives is decided by its callee's declaration alone: a function's
 body is never read for it.
@@ -383,7 +404,10 @@ the parameter declared so (a pointer one never pointed elsewhere in the body),
 ``mutable`` or a reference, an element of a built-in array, an entry an
 accessor of a declared owner gives (recognised by its declared result, given
 no pointer or reference to an element), the loop variable of a range-for over
-such a part, what a callee declared ``DMibReturnsPart`` gives given such
+such a part (only of a built-in or fixed array, or of a declared owner by the
+``begin`` and ``end`` it selects, as above; a declared owner is the exclusive
+buffer kind of OwnerTypes laid out on the heap, NodeStableContainers and
+FixedArrayTypes), what a callee declared ``DMibReturnsPart`` gives given such
 parts, a pointer stepped by a number; a tracked local each of whose reaching
 values is one of those, both arms of a conditional, the conversions above.
 Anything else is reported at the ``return``. The annotation on a parameter

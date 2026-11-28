@@ -78,20 +78,29 @@ const Stmt *CoroutineReferenceParameterCheck::borrowedUse(
   // still has the data.
   // Not to read only what is its own, of a view taken by value,
   // `Text.f_GetLen()`, which is in the frame.
-  // Of a pointer declared `DMibStaticStorage`, what it points to is static,
-  // not what is loaded from that: the roots are the pointers and views in
-  // what it points to, by value, `*_ppValue` of `int **_ppValue`,
-  // `_ppValues[1]`, `_pHolder->m_pValue`, whose values refer to the borrowed
-  // data; not a member declared so itself, whose value is static.
-  const bool PastStatic = Pointer && staticStorage(Parameter);
+  // Of a pointer or reference declared `DMibStaticStorage`, what it points
+  // or refers to is static, and what is in that by containment, not what is
+  // reached from it by leaving containment: the roots are the pointer and
+  // view slots in it, `*_ppValue` of `int **_ppValue`, `_pHolder->m_pValue`,
+  // `_Holder.m_pValue`, whose values refer to the borrowed data (not a
+  // member declared so itself, whose value is static); what a reference
+  // member in it refers to; and what a member function of an object in it
+  // gives by pointer, reference, view or iterator, an entry of an owner,
+  // `_Holder.m_Map.f_FindEqual(1)`, `_pHolder->m_Vector[0]`.
+  const bool PastStatic = (Pointer || Reference) && staticStorage(Parameter);
+  // Whether \p E is in the referent by containment: its by-value members and
+  // the elements of its arrays, from `*_p`, `_p->`, `_p[i]` or `_r`.
   auto InPointee = [&](const Expr *E) {
     for (int Step = 0; E && Step < 16; ++Step) {
-      E = E->IgnoreParens();
+      E = E->IgnoreParenImpCasts();
       const Expr *Pointer = nullptr;
       if (const auto *Deref = dyn_cast<UnaryOperator>(E);
           Deref && Deref->getOpcode() == UO_Deref)
         Pointer = Deref->getSubExpr();
       else if (const auto *Member = dyn_cast<MemberExpr>(E)) {
+        const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
+        if (!Field || Field->getType()->isReferenceType())
+          return false;
         if (!Member->isArrow()) {
           E = Member->getBase();
           continue;
@@ -103,17 +112,52 @@ const Stmt *CoroutineReferenceParameterCheck::borrowedUse(
           continue;
         }
         Pointer = Element->getBase();
-      }
-      return Pointer && isReferenceTo(Pointer->IgnoreParenImpCasts(), Parameter);
+      } else if (Reference)
+        return isReferenceTo(E, Parameter);
+      return Pointer && !Reference &&
+             isReferenceTo(Pointer->IgnoreParenImpCasts(), Parameter);
     }
     return false;
+  };
+  // Whether the object \p Member is a member of is in the referent.
+  auto HolderIn = [&](const MemberExpr *Member) {
+    return Member->isArrow()
+               ? !Reference &&
+                     isReferenceTo(Member->getBase()->IgnoreParenImpCasts(),
+                                   Parameter)
+               : InPointee(Member->getBase());
   };
   auto IsParameter = [&](const Stmt *S) {
     if (PastStatic) {
       const auto *E = dyn_cast<Expr>(S);
-      const auto *Member = dyn_cast_or_null<MemberExpr>(
-          E ? E->IgnoreParens() : nullptr);
-      return E && E->isGLValue() &&
+      if (!E)
+        return false;
+      E = E->IgnoreParens();
+      // What a reference member in it refers to.
+      if (const auto *Member = dyn_cast<MemberExpr>(E))
+        if (const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
+            Field && Field->getType()->isReferenceType() &&
+            !staticStorage(Field))
+          return HolderIn(Member);
+      // What a member function of an object in it gives that can refer
+      // elsewhere.
+      if (const auto *Call = dyn_cast<CXXMemberCallExpr>(E)) {
+        const QualType Result = Call->getType();
+        const Expr *Object = Call->getImplicitObjectArgument();
+        const auto *Callee = dyn_cast<MemberExpr>(Call->getCallee()->IgnoreParens());
+        if ((Call->isGLValue() || Result->isPointerType() ||
+             isIteratorType(Result) || isViewType(Result, Context)) &&
+            Object && Callee)
+          return HolderIn(Callee);
+      }
+      if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(E);
+          Operator && Operator->getNumArgs() >= 1 &&
+          isa_and_nonnull<CXXMethodDecl>(Operator->getDirectCallee()) &&
+          (Operator->isGLValue() || Operator->getType()->isPointerType() ||
+           isIteratorType(Operator->getType())))
+        return InPointee(Operator->getArg(0));
+      const auto *Member = dyn_cast<MemberExpr>(E);
+      return E->isGLValue() &&
              (E->getType()->isPointerType() ||
               isViewType(E->getType(), Context)) &&
              !(Member && staticStorage(Member->getMemberDecl())) &&
@@ -343,9 +387,9 @@ void CoroutineReferenceParameterCheck::checkFunction(
     // reference refers to the copy an actor call makes of what it is given.
     // Of a pointer, only what it points to: what is loaded from that is
     // followed (borrowedUse).
-    const bool PastStatic = Pointer && staticStorage(Parameter);
-    if (staticStorage(Parameter) && !PastStatic && !(Reference && ActorClass))
-      continue;
+    // Of either, only what it points or refers to itself: what is reached
+    // from that by leaving containment is followed (borrowedUse).
+    const bool PastStatic = (Pointer || Reference) && staticStorage(Parameter);
     const SourceLocation Loc = reportLocation(
         Parameter->getIdentifier() ? Parameter->getLocation()
                                    : Parameter->getBeginLoc(),

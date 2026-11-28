@@ -2700,8 +2700,6 @@ void ThreadLocalStorageCheck::checkRoot(const Stmt *Root,
                                  Constructor->isCopyOrMoveConstructor()
                            : Effects.Statement != EStatement::Call ||
                                  namedFunction(Callee, Lists.Functions) ||
-                                 returnsThreadLocal(Callee) ||
-                                 returnsGivenThreadLocal(Callee) ||
                                  Into.Index < firstGiven(Callee))
             break;
           // What a constructor keeps in itself doesn't outlive the
@@ -2873,6 +2871,15 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
   // Of a lambda, as part of the function it is in; of a generic one, each of
   // its instantiations, which that doesn't visit.
   if (const auto *Lambda = Result.Nodes.getNodeAs<LambdaExpr>("lambda")) {
+    // Declared to return thread-local data: on a lambda a misuse, credited
+    // nowhere (isLambdaFunction).
+    if (annotatedLambda(Lambda, AnnotationReturnsThreadLocal) ||
+        annotatedLambda(Lambda, AnnotationReturnsGivenThreadLocal))
+      diag(Lambda->getBeginLoc(),
+           "a lambda is declared to return thread-local data "
+           "(DMibReturnsThreadLocal, DMibReturnsGivenThreadLocal), which on a "
+           "lambda is a misuse: its returns aren't verified as a function's, "
+           "so nothing is credited; declare a named function so instead");
     const FunctionDecl *Operator = Lambda->getCallOperator();
     if (!Lambda->isGenericLambda() || !Operator)
       return;
@@ -2903,32 +2910,44 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
             << Annotated << Name;
     return;
   }
-  if (const auto *Override = Result.Nodes.getNodeAs<CXXMethodDecl>("override")) {
-    if (Override->getTemplateInstantiationPattern())
-      return;
-    for (const CXXMethodDecl *Overridden : Override->overridden_methods())
-      if (returnsThreadLocal(Overridden) != returnsThreadLocal(Override) ||
-          returnsGivenThreadLocal(Overridden) !=
-              returnsGivenThreadLocal(Override))
-        diag(Override->getLocation(),
-             "%0 isn't declared to return thread-local data "
-             "(DMibReturnsThreadLocal, DMibReturnsGivenThreadLocal) as %1, "
-             "which it overrides, is; declare them the same")
-            << Override << Overridden;
+  // Also on instantiations, where a class template overriding through a
+  // dependent base has what it overrides; this check's traversal doesn't
+  // visit them, so they are found from the pattern.
+  if (const auto *Matched = Result.Nodes.getNodeAs<CXXMethodDecl>("override")) {
+    llvm::SmallVector<const CXXMethodDecl *, 4> Overrides{Matched};
+    if (const ClassTemplateDecl *Class =
+            Matched->getParent()->getDescribedClassTemplate())
+      for (const ClassTemplateSpecializationDecl *Specialization :
+           Class->specializations())
+        for (const Decl *Member : Specialization->decls())
+          if (const auto *Each = dyn_cast<CXXMethodDecl>(Member);
+              Each && Each->getInstantiatedFromMemberFunction() == Matched)
+            Overrides.push_back(Each);
+    for (const CXXMethodDecl *Override : Overrides)
+      for (const CXXMethodDecl *Overridden : Override->overridden_methods())
+        if (returnsThreadLocal(Overridden) != returnsThreadLocal(Override) ||
+            returnsGivenThreadLocal(Overridden) !=
+                returnsGivenThreadLocal(Override))
+          diag(Override->getLocation(),
+               "%0 isn't declared to return thread-local data "
+               "(DMibReturnsThreadLocal, DMibReturnsGivenThreadLocal) as %1, "
+               "which it overrides, is; declare them the same")
+              << Override << Overridden;
     return;
   }
   const auto *Function = Result.Nodes.getNodeAs<FunctionDecl>("function");
   if (!Function || isLambdaCallOperator(Function))
     return;
-  // Not of the implementation of one of ThreadLocalTemplates itself.
-  if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
-      Method && Data.isTemplate(Method->getParent()))
-    return;
+  // Not the uses in the implementation of one of ThreadLocalTemplates
+  // itself; its annotated member functions are verified like any other.
+  const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+  const bool Implementation = Method && Data.isTemplate(Method->getParent());
   for (const FunctionDecl *Body : Instantiations.bodiesOf(Function, Context)) {
     std::optional<InstantiationScope> Scope;
     if (Body != Function)
       Scope.emplace(*this, Body);
-    checkRoot(Body->getBody(), Body, Body, Data);
+    if (!Implementation)
+      checkRoot(Body->getBody(), Body, Body, Data);
     checkDeclaredReturns(Body, Data);
   }
 }
@@ -3077,7 +3096,27 @@ void ThreadLocalStorageCheck::checkDeclaredReturns(
   if ((!Calling && !Given) || Function->isDependentContext())
     return;
   ASTContext &Context = Function->getASTContext();
-  for (const Expr *Value : writtenReturns(Function, Context)) {
+  // Each `return`, and of a coroutine each `co_return`, alike (round 322),
+  // not those of the lambdas in it.
+  llvm::SmallVector<const Expr *, 4> Returned(
+      writtenReturns(Function, Context).begin(),
+      writtenReturns(Function, Context).end());
+  if (const auto *Coroutine =
+          dyn_cast_or_null<CoroutineBodyStmt>(Function->getBody())) {
+    TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *S) {
+      if (!S || isa<LambdaExpr>(S))
+        return;
+      if (const auto *Return = dyn_cast<CoreturnStmt>(S)) {
+        if (Return->getOperand())
+          Returned.push_back(Return->getOperand());
+        return;
+      }
+      for (const Stmt *Child : S->children())
+        Visit(Child);
+    };
+    Visit(Coroutine->getBody());
+  }
+  for (const Expr *Value : Returned) {
     if (!Value || provenThreadLocal(Value, /*Given=*/!Calling, Data, Context))
       continue;
     const SourceLocation Loc =

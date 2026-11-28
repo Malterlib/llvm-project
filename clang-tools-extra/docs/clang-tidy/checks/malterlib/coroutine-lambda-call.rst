@@ -553,8 +553,10 @@ Options
       knows the standard's, or by the MoveFunctions and ForwardFunctions
       options), also copied or moved into a by-value parameter, to a parameter
       of a callee whose declaration vouches: a function declared so, a
-      constructor of a class declared so, or a name still listed here (of
-      ``fg_CallSafe``, the first parameter only), for that parameter;
+      constructor of a class declared so, or a name still listed here in the
+      argument position the credit gives a closure for that name (of
+      ``fg_CallSafe``, ``f_Invoke`` and ``f_DispatchWithReturn`` the first, of
+      a dispatch the function it dispatches), for that parameter;
    2. in a coroutine that takes it by value, called and awaited in one
       expression, ``co_await _fFunction(...)`` (also through a recognised
       move, or ``.operator()``), where what is awaited is of one of the types

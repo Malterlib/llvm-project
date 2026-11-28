@@ -449,6 +449,31 @@ bool isSharedPointerType(QualType Type, const ASTContext &Context);
 /// held by value), like a `TCVector` with an inline or static allocator.
 bool isBufferOwningType(QualType Type, const ASTContext &Context);
 
+/// Whether \p Type, also what a pointer or reference to it is of, is a
+/// declared owner, whose accessors give entries of its own (RULES section
+/// 1): of the buffer kind of OwnerTypes alone (not `sharedbuffer`), laid out
+/// to hold it on the heap (isBufferOwningType), of \p NodeStable (by default
+/// the NodeStableContainers option), or of FixedArrayTypes. The one
+/// definition for crediting and for the verification of DMibReturnsPart.
+bool isDeclaredOwnerType(QualType Type, const ASTContext &Context,
+                         llvm::ArrayRef<llvm::StringRef> NodeStable = {});
+
+/// Whether \p Result, what a member function of a declared owner of type
+/// \p OwnerType gives, is an entry of it, or an iterator at one, by what it
+/// is declared as (the test the credit and B's accessors share): a pointer
+/// or a reference to one of its element types, or its iterator, a class
+/// declared in it or a type it declares.
+bool isEntryOfOwnerType(QualType Result, QualType OwnerType,
+                        const ASTContext &Context);
+
+/// Whether the `begin` and the `end` that \p Range selects each are an
+/// accessor of what it ranges over: a member function of its class or a base
+/// recognised by its declared result (isEntryOfOwnerType), or a free function
+/// that takes it declared `DMibReturnsPart` on that parameter. The one rule
+/// for a range-for over an owner, of B, E and the credit (stableLoop).
+bool selectsOwnerAccessors(const CXXForRangeStmt *Range,
+                           const ASTContext &Context);
+
 bool isSynchronousFunctionType(QualType Type, const ASTContext &Context);
 
 /// The first statement in the body of the coroutine \p Function that
@@ -1416,6 +1441,15 @@ bool givesItsArgument(const CallExpr *Call);
 /// `std::forward`, `std::addressof`, or one of the MoveFunctions and
 /// ForwardFunctions options (isRecognisedMoveOrForward); never by a body.
 bool givesFirstArgumentProven(const CallExpr *Call);
+
+/// Whether a closure given as \p Argument of \p Call, a call of a callee
+/// still listed by \p Name, is in the position the credit side credits it in
+/// for that name: of a dispatch the function it dispatches, of `f_Bind` the
+/// `f_DispatchWithReturn` it binds, of `f_Invoke`, `f_DispatchWithReturn` and
+/// `fg_CallSafe` the first argument, of any other any. The one predicate of
+/// the credit and of VERIFY-GRAMMAR C1.
+bool namedCalleeCredits(const CallExpr *Call, llvm::StringRef Name,
+                        const Expr *Argument);
 
 /// What \p Call is declared to give a part of (`DMibReturnsPart`): the
 /// object of a member function declared so, and the argument of each

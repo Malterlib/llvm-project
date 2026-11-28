@@ -160,6 +160,19 @@ bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter);
 /// Whether \p Function is `DMibReturnsPart` on itself or a parameter.
 bool returnsPart(const FunctionDecl *Function);
 
+/// Whether \p Function is a lambda's call operator, on which (and on whose
+/// parameters) the annotations of this work are a misuse, credited nowhere.
+bool isLambdaFunction(const FunctionDecl *Function);
+
+/// Whether \p Lambda's call operator or one of its parameters is annotated
+/// \p Kind: a misuse, reported at the lambda.
+bool annotatedLambda(const LambdaExpr *Lambda, StringRef Kind);
+
+/// Whether a parameter of \p Function states \p Kind on this declaration
+/// but not where it is first declared, which the calls that see only that
+/// declaration don't see.
+bool parameterStatedOnlyLater(const FunctionDecl *Function, StringRef Kind);
+
 /// The member `DMibReturnsPart(Member)` on \p Function names, as written:
 /// none without the annotation on the function, empty for the object as a
 /// whole.

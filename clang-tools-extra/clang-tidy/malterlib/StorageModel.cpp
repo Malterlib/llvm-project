@@ -868,15 +868,6 @@ CCallResult callResultOf(const Expr *E, unsigned Level, ASTContext &Context) {
   // What gives back what it is given, `fg_Move(Value)`, is that.
   if (givesItsArgument(Call) && Call->getNumArgs() > 0)
     return {ECallResult::Given, nullptr, Call->getArg(0), false};
-  // What is declared to give a part of one argument or of its object
-  // (DMibReturnsPart, VERIFY-GRAMMAR E): in that one's storage, by the
-  // declaration alone.
-  if (const llvm::SmallVector<const Expr *, 2> Parts = returnedParts(Call);
-      Parts.size() == 1) {
-    const FunctionDecl *Callee = Call->getDirectCallee();
-    return {ECallResult::OwnStorage, nullptr, Parts.front(),
-            returnsPartOfObject(Callee)};
-  }
   const CEffects &Effects = effectsOf(Call, Context);
   if (!Effects.Callee || keptPointerArgument(Call))
     return Untold;

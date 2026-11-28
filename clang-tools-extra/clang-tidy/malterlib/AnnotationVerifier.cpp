@@ -375,6 +375,12 @@ const FunctionDecl *CBody::functionOf(const Stmt *S) const {
 }
 
 bool CBody::calledInPlace(const LambdaExpr *Lambda) const {
+  // Not a coroutine lambda, which can outlive the call that starts it, nor a
+  // generic one, whose body is another instantiation: both are closures that
+  // leave (VERIFY-GRAMMAR, limits).
+  if (Lambda->isGenericLambda() ||
+      isa_and_nonnull<CoroutineBodyStmt>(Lambda->getCallOperator()->getBody()))
+    return false;
   const Stmt *Closure = Lambda;
   for (int Depth = 0; Depth < 8; ++Depth) {
     const Stmt *Up = parentOf(Closure).get<Stmt>();
@@ -561,7 +567,8 @@ static const Decl *rootOf(const VarDecl *Local) {
   for (int Depth = 0; Context && Depth < 64; ++Depth) {
     const auto *Function = dyn_cast<FunctionDecl>(Context);
     const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
-    if (Function && !(Method && Method->getParent()->isLambda()))
+    if (Function && !(Method && Method->getParent()->isLambda() &&
+                      !Method->isFunctionTemplateSpecialization()))
       return Function;
     Context = Context->getParent();
   }
@@ -2011,7 +2018,6 @@ private:
   bool local(const VarDecl *Local, const Stmt *At, int Depth);
   bool annotatedAlike(const ValueDecl *Declared, const Expr *Use);
   bool annotatedCall(const CallExpr *Call);
-  bool partsProven(const CallExpr *Call, int Depth);
   EAccess access(const Expr *Call);
   EAccess iterator(const Expr *E, int Depth);
   bool range(const CXXForRangeStmt *Range, bool Loaded);
@@ -2068,50 +2074,6 @@ bool CProof::annotatedCall(const CallExpr *Call) {
          memberPath(receiverPath(Receiver.Object, Member && Member->isArrow(),
                                  Body),
                     Method->getParent(), Of) == Expected;
-}
-
-/// A call of a callee declared to give a part of what it is given
-/// (`DMibReturnsPart`, VERIFY-GRAMMAR E), each part named proven: of static
-/// data, static; of entries, the member on the path or a collection on it
-/// annotated with it, whose part is an entry of it.
-bool CProof::partsProven(const CallExpr *Call, int Depth) {
-  const llvm::SmallVector<const Expr *, 2> Parts = returnedParts(Call);
-  if (Parts.empty())
-    return false;
-  // DMibReturnsPart(Member): of entries, an entry of Member when that member
-  // of the object called on is the one on the path.
-  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
-  if (const FieldDecl *Member = returnsPartMember(Method); Member && !Static) {
-    const CReceiver Receiver = receiverOf(Call, Method);
-    const auto *Callee = dyn_cast<MemberExpr>(Call->getCallee()->IgnoreParens());
-    const QualType Result = Call->getType();
-    const QualType Referent = Result->isPointerType()
-                                  ? Result->getPointeeType()
-                                  : Result.getNonReferenceType();
-    return Member == Of->getCanonicalDecl() && Receiver.Object &&
-           (Call->isGLValue() || Result->isPointerType()) &&
-           isElementTypeOf(Referent, Of->getType(), Context) &&
-           memberPath(receiverPath(Receiver.Object,
-                                   Callee && Callee->isArrow(), Body),
-                      Method->getParent(), Of) == Expected;
-  }
-  if (!Static) {
-    const QualType Result = Call->getType();
-    const QualType Referent = Result->isPointerType()
-                                  ? Result->getPointeeType()
-                                  : Result.getNonReferenceType();
-    if (!(Call->isGLValue() || Result->isPointerType()) ||
-        !isElementTypeOf(Referent, Of->getType(), Context))
-      return false;
-  }
-  return llvm::all_of(Parts, [&](const Expr *Part) {
-    const bool Pointer = Part->isPRValue() && Part->getType()->isPointerType();
-    if (Static)
-      return Pointer ? value(Part, Depth + 1) : designates(Part, Depth + 1);
-    bool Index = false;
-    return onPath(Pointer ? pointerPath(Part, Body) : objectPath(Part, Body),
-                  Index);
-  });
 }
 
 bool CProof::onPath(const CPath &Given, bool &Index) {
@@ -2180,7 +2142,16 @@ CProof::EAccess CProof::access(const Expr *E) {
   if (Result->isReferenceType() && Referent->isPointerType() &&
       isElementTypeOf(Referent->getPointeeType(), Of->getType(), Context))
     return EAccess::Slot;
-  return Result->isRecordType() ? EAccess::Iterator : EAccess::None;
+  // An iterator of the owner, by the test the credit uses.
+  return Result->isRecordType() &&
+                 isEntryOfOwnerType(Result,
+                                    Receiver.Object->getType()->isPointerType()
+                                        ? Receiver.Object->getType()
+                                              ->getPointeeType()
+                                        : Receiver.Object->getType(),
+                                    Context)
+             ? EAccess::Iterator
+             : EAccess::None;
 }
 
 /// What an iterator \p E is of: one an accessor gives, a copy of one, or a
@@ -2227,7 +2198,10 @@ CProof::EAccess CProof::iterator(const Expr *E, int Depth) {
 /// by reference), or over a collection on it annotated with the same member
 /// (a `T *` value, \p Loaded).
 bool CProof::range(const CXXForRangeStmt *Range, bool Loaded) {
-  if (Static || !Range->getRangeInit())
+  if (Static || !Range->getRangeInit() ||
+      (!Range->getRangeInit()->getType().getNonReferenceType()
+            ->isConstantArrayType() &&
+       !selectsOwnerAccessors(Range, Context)))
     return false;
   bool Index = false;
   if (!onPath(objectPath(Range->getRangeInit(), Body), Index))
@@ -2338,8 +2312,6 @@ bool CProof::value(const Expr *E, int Depth) {
     if (isBuiltinAddressOf(Call))
       return designates(Call->getArg(0), Depth + 1);
     if (annotatedCall(Call) && Call->getType()->isPointerType())
-      return true;
-    if (Call->getType()->isPointerType() && partsProven(Call, Depth))
       return true;
     if (!Static) {
       return access(Call) == EAccess::Entry &&
@@ -2510,8 +2482,6 @@ bool CProof::designates(const Expr *E, int Depth) {
       return designates(Call->getArg(0), Depth + 1);
     if (annotatedCall(Call) && Call->getType()->isReferenceType())
       return true;
-    if (Call->isGLValue() && partsProven(Call, Depth))
-      return true;
     if (Static)
       return false;
     if (access(Call) == EAccess::Entry && Call->isGLValue())
@@ -2621,18 +2591,22 @@ bool CProof::collection(const Expr *E) {
 // E. What a function declared DMibReturnsPart returns
 //===----------------------------------------------------------------------===//
 
-/// Whether \p Type is a declared owner, whose accessors give entries of its
-/// own: of the buffer kinds of OwnerTypes, NodeStableContainers or
-/// FixedArrayTypes.
+/// Whether \p Type is a declared owner (isDeclaredOwnerType, the one
+/// definition the credit uses too).
 static bool declaredOwner(QualType Type, const ASTContext &Context) {
-  Type = Type.getNonReferenceType();
-  return matchesTypeName(Type, vocabulary().BufferOwnerTypes.names(),
-                         Context) ||
-         matchesTypeName(Type, vocabulary().SharedBufferOwnerTypes.names(),
-                         Context) ||
-         matchesTypeName(Type, vocabulary().NodeStableContainers.names(),
-                         Context) ||
-         isFixedArrayType(Type, Context);
+  return isDeclaredOwnerType(Type, Context);
+}
+
+/// Whether the range of \p Range holds its elements by containment (E): a
+/// built-in or fixed array, or a declared owner whose `begin` and `end`, as
+/// the loop selects them, are its accessors (selectsOwnerAccessors); not a
+/// view, whose elements are elsewhere.
+static bool ownedRange(const CXXForRangeStmt *Range, const ASTContext &Context) {
+  const QualType Type = Range->getRangeInit()->getType().getNonReferenceType();
+  if (Type->isConstantArrayType())
+    return true;
+  return (isFixedArrayType(Type, Context) || declaredOwner(Type, Context)) &&
+         selectsOwnerAccessors(Range, Context);
 }
 
 namespace {
@@ -2803,7 +2777,8 @@ bool CPartProof::part(const Expr *E, int Depth) {
         Variable->getType()->isReferenceType() && Variable->getInit()) {
       if (const CXXForRangeStmt *Range = Body.rangeForOf(Variable);
           Range && Range->getLoopVariable() == Variable)
-        return Range->getRangeInit() && part(Range->getRangeInit(), Depth + 1);
+        return Range->getRangeInit() && ownedRange(Range, Context) &&
+               part(Range->getRangeInit(), Depth + 1);
       return part(Variable->getInit(), Depth + 1);
     }
     return false;
@@ -3114,8 +3089,11 @@ void CVerifier::given(const ValueDecl *Declared, const Expr *Value,
     Proven = Proof.designates(Value);
   else
     // An argument an actor call forwards by reference is loaded where the
-    // call copies it.
-    Proven = Value->isGLValue() ? Proof.loaded(Value) : Proof.value(Value);
+    // call copies it; an array, a string literal or a static one, decays
+    // there to a pointer to what it designates.
+    Proven = !Value->isGLValue() ? Proof.value(Value)
+             : Value->getType()->isArrayType() ? Proof.designates(Value)
+                                                : Proof.loaded(Value);
   if (!Proven)
     report(EVerifyFinding::Unproven, Value, Declared);
 }
@@ -3709,8 +3687,13 @@ bool isVerifiedRoot(const Decl *Root, const ASTContext &Context) {
     return false;
   if (const auto *Function = dyn_cast<FunctionDecl>(Root)) {
     const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+    // A lambda's call operator is read with the function that makes it, but
+    // the instantiated call operator of a generic lambda, whose body that
+    // function holds only as a pattern, is a body of its own.
     if (!Function->doesThisDeclarationHaveABody() || Function->isDefaulted() ||
-        Function->isDeleted() || (Method && Method->getParent()->isLambda()))
+        Function->isDeleted() ||
+        (Method && Method->getParent()->isLambda() &&
+         !Method->isFunctionTemplateSpecialization()))
       return false;
   } else if (const auto *Field = dyn_cast<FieldDecl>(Root)) {
     if (!Field->getInClassInitializer())
@@ -3838,7 +3821,8 @@ bool keepsGivenFunctionAt(const FunctionDecl *Function, unsigned iParameter) {
 
 std::optional<unsigned>
 misplacedKeepsGivenFunction(const FunctionDecl *Function) {
-  if (!Function || isTemplateInstantiation(Function->getTemplateSpecializationKind()) ||
+  if (!Function || isLambdaFunction(Function) ||
+      isTemplateInstantiation(Function->getTemplateSpecializationKind()) ||
       !llvm::any_of(Function->specific_attrs<AnnotateAttr>(),
                     [](const AnnotateAttr *Attribute) {
                       return Attribute->getAnnotation() ==
@@ -3883,9 +3867,11 @@ static bool awaitsFuture(const Expr *Await, const CKeepsOptions &Options,
 
 /// Whether \p Callee vouches for what is given to its parameter \p Index
 /// (C1): declared `DMibKeepsGivenFunction` for that parameter
-/// (keptFunctionParameters), or still listed by name in SafeCallees,
-/// `fg_CallSafe` for its first parameter only.
-static bool vouches(const FunctionDecl *Callee, unsigned Index,
+/// (keptFunctionParameters), or still listed by name in SafeCallees in the
+/// position the credit side credits it in (namedCalleeCredits), `fg_CallSafe`
+/// for its first parameter only.
+static bool vouches(const Expr *Call, const FunctionDecl *Callee,
+                    unsigned Index, const Expr *Given,
                     const CKeepsOptions &Options) {
   if (!Callee)
     return false;
@@ -3898,9 +3884,13 @@ static bool vouches(const FunctionDecl *Callee, unsigned Index,
   if (!Named->getIdentifier())
     return false;
   const StringRef Name = Named->getName();
+  // A still-listed one only in the position the credit side credits a
+  // closure in for that name (namedCalleeCredits).
+  const auto *Function = dyn_cast<CallExpr>(Call);
   if (Name == "fg_CallSafe")
-    return Index == 0;
-  return llvm::is_contained(Options.SafeCallees, Name);
+    return Function && namedCalleeCredits(Function, Name, Given);
+  return llvm::is_contained(Options.SafeCallees, Name) &&
+         (!Function || namedCalleeCredits(Function, Name, Given));
 }
 
 /// Where a use \p Ref of the callable parameter of \p Function is let go
@@ -3997,7 +3987,8 @@ static const Stmt *letGo(const DeclRefExpr *Ref, const ParmVarDecl *Parameter,
     const FunctionDecl *Callee = Call->getDirectCallee();
     const ParmVarDecl *Bound =
         Callee ? parameterOfArgument(Call, Callee, Given) : nullptr;
-    return Bound && vouches(Callee, Bound->getFunctionScopeIndex(), Options)
+    return Bound && vouches(Call, Callee, Bound->getFunctionScopeIndex(), Given,
+                            Options)
                ? nullptr
                : Given;
   }
@@ -4005,7 +3996,8 @@ static const Stmt *letGo(const DeclRefExpr *Ref, const ParmVarDecl *Parameter,
     const CXXConstructorDecl *Constructor = Construct->getConstructor();
     for (unsigned i = 0; Constructor && i < Construct->getNumArgs(); ++i)
       if (Construct->getArg(i) == Given && i < Constructor->getNumParams())
-        return vouches(Constructor, i, Options) ? nullptr : Given;
+        return vouches(Construct, Constructor, i, Given, Options) ? nullptr
+                                                                  : Given;
     return Given;
   }
   return Given;

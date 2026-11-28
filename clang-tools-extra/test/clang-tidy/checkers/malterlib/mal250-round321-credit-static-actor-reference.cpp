@@ -23,8 +23,8 @@ inline int const &fg_Memo(int const &_First, int const &)
 	static int const &s_Saved = _First;
 	return s_Saved;
 }
-// Declared to give a part of its second argument (DMibReturnsPart): what it
-// gives is static when that is, by the declaration alone (VERIFY-GRAMMAR E).
+// Declared to give a part of its second argument (DMibReturnsPart): never
+// static storage by that (VERIFY-GRAMMAR E, round 322).
 inline int const &fg_Live(int const &, DMibReturnsPart() int const &_Second) { return _Second; }
 struct CRow
 {
@@ -80,7 +80,8 @@ struct CTest : CActor
 	{
 		int const *p = mp_Frozen.f_Find(fg_Live(mp_Changing[0], g_Value));
 		co_await fg_Suspend();
-		co_return *p; // C
+		co_return *p; // W (round 322: what a DMibReturnsPart callee gives is never static; a helper of static data is DMibStaticStorage on its result)
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'p' refers into the data of the actor and is used after a su{{.*}}
 	}
 	// C22: the slot given by reference can be given back, whatever it holds.
 	TCFuture<int> f_Slot()

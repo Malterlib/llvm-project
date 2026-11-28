@@ -11767,6 +11767,164 @@ bool givesEntryOfMember(const CallExpr *Call, const FieldDecl *Collection,
   return true;
 }
 
+/// The classes an object of \p Owner's type is made of: its own and its
+/// bases', each as declared.
+static void ownerClasses(const CXXRecordDecl *Owner,
+                         llvm::SmallPtrSetImpl<const Decl *> &Classes) {
+  llvm::SmallVector<const CXXRecordDecl *, 4> Work{Owner};
+  while (!Work.empty() && Classes.size() < 32) {
+    const CXXRecordDecl *Class = Work.pop_back_val();
+    if (!Class || !Class->hasDefinition() ||
+        !Classes.insert(Class->getCanonicalDecl()).second)
+      continue;
+    for (const CXXBaseSpecifier &Base : Class->getDefinition()->bases())
+      Work.push_back(Base.getType()->getAsCXXRecordDecl());
+  }
+}
+
+/// Whether \p Result, what a member function of a declared owner of type
+/// \p OwnerType gives, is an entry of it, or an iterator at one, by what it
+/// is declared as: a pointer or a reference to one of its element types,
+/// also const; or an iterator of it, a class declared in it or a type it
+/// declares, `std::vector<int>::iterator` or `TCMap<...>::CIterator`. Its
+/// element types are the types it is a template of, and those it declares
+/// as `value_type`, `mapped_type`, `key_type` and `element_type`: of a
+/// buffer what it holds; of a map its keys, its values and the pairs of
+/// them, `std::pair<const K, V>`, which are all parts of its nodes, which
+/// stay where they are while they are in it.
+bool isEntryOfOwnerType(QualType Result, QualType OwnerType,
+                        const ASTContext &Context) {
+  OwnerType = OwnerType.getNonReferenceType();
+  if (OwnerType->isPointerType())
+    OwnerType = OwnerType->getPointeeType();
+  const auto *Owner = OwnerType->getAsCXXRecordDecl();
+  if (!Owner || !Owner->hasDefinition() || Result.isNull())
+    return false;
+  Owner = Owner->getDefinition();
+  llvm::SmallPtrSet<const Decl *, 8> Classes;
+  ownerClasses(Owner, Classes);
+  if (Result->isPointerType() || Result->isReferenceType()) {
+    const QualType Pointee =
+        Result->isPointerType() ? Result->getPointeeType()
+                                : Result.getNonReferenceType();
+    const QualType Entry = Pointee.getCanonicalType().getUnqualifiedType();
+    // What it holds (elementTypesOf), not its policies, an allocator or a
+    // comparator, and the keys its nodes hold too.
+    llvm::SmallVector<QualType, 8> Elements;
+    elementTypesOf(Context.getCanonicalTagType(Owner), Context, Elements);
+    if (const auto *Specialization =
+            dyn_cast<ClassTemplateSpecializationDecl>(Owner)) {
+      const TemplateParameterList *Parameters =
+          Specialization->getSpecializedTemplate()->getTemplateParameters();
+      const llvm::ArrayRef<TemplateArgument> Arguments =
+          Specialization->getTemplateArgs().asArray();
+      for (unsigned iArgument = 0;
+           iArgument < Arguments.size() && iArgument < Parameters->size();
+           ++iArgument)
+        if (Arguments[iArgument].getKind() == TemplateArgument::Type &&
+            Parameters->getParam(iArgument)->getIdentifier() &&
+            StringRef(Parameters->getParam(iArgument)->getName().lower())
+                .contains("key"))
+          Elements.push_back(Arguments[iArgument].getAsType());
+    }
+    for (const NamedDecl *Found :
+         Owner->lookup(&const_cast<ASTContext &>(Context).Idents.get("key_type")))
+      if (const auto *Alias = dyn_cast<TypedefNameDecl>(Found))
+        Elements.push_back(Alias->getUnderlyingType());
+    // The parts of what it holds as a pair, `pair<t_CKey const, t_CValue>`.
+    for (unsigned iElement = 0, nElements = Elements.size();
+         iElement < nElements; ++iElement)
+      if (const auto *Pair = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+              Elements[iElement]->getAsCXXRecordDecl());
+          Pair && Pair->getIdentifier() && Pair->getName() == "pair")
+        for (const TemplateArgument &Argument :
+             Pair->getTemplateArgs().asArray())
+          if (Argument.getKind() == TemplateArgument::Type)
+            Elements.push_back(Argument.getAsType());
+    for (const QualType Element : Elements)
+      if (Element.getCanonicalType().getUnqualifiedType() == Entry)
+        return true;
+    return false;
+  }
+  if (!isIteratorType(Result))
+    return false;
+  // A type it declares, `std::vector<int>::iterator`.
+  QualType Sugared = Result;
+  for (int Step = 0; Step < 8; ++Step) {
+    if (const auto *Typedef = dyn_cast<TypedefType>(Sugared.getTypePtr())) {
+      if (const auto *Class =
+              dyn_cast<CXXRecordDecl>(Typedef->getDecl()->getDeclContext());
+          Class && Classes.contains(Class->getCanonicalDecl()))
+        return true;
+      Sugared = Typedef->desugar();
+      continue;
+    }
+    const QualType Next = Sugared.getSingleStepDesugaredType(Context);
+    if (Next == Sugared)
+      break;
+    Sugared = Next;
+  }
+  // A class declared in it, `TCMap<...>::CIterator`.
+  if (const CXXRecordDecl *Record = Result->getAsCXXRecordDecl())
+    for (const DeclContext *Around = Record->getDeclContext(); Around;
+         Around = Around->getParent())
+      if (const auto *Class = dyn_cast<CXXRecordDecl>(Around);
+          Class && Classes.contains(Class->getCanonicalDecl()))
+        return true;
+  return false;
+}
+
+bool selectsOwnerAccessors(const CXXForRangeStmt *Range,
+                           const ASTContext &Context) {
+  if (!Range || !Range->getRangeInit())
+    return false;
+  const QualType Owner = Range->getRangeInit()->getType().getNonReferenceType();
+  const CXXRecordDecl *Record = Owner->getAsCXXRecordDecl();
+  if (!Record || !Record->hasDefinition())
+    return false;
+  llvm::SmallPtrSet<const Decl *, 8> Classes;
+  ownerClasses(Record->getDefinition(), Classes);
+  auto Selected = [&](const DeclStmt *Statement) {
+    const auto *Variable =
+        Statement && Statement->isSingleDecl()
+            ? dyn_cast<VarDecl>(Statement->getSingleDecl())
+            : nullptr;
+    const Expr *Init = Variable && Variable->getInit()
+                           ? Variable->getInit()->IgnoreImplicit()
+                           : nullptr;
+    const auto *Call = dyn_cast_or_null<CallExpr>(Init);
+    const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
+    if (!Callee)
+      return false;
+    // A member accessor of the owner, recognised by its declared result.
+    if (const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+        Method && !Method->isStatic())
+      return Classes.contains(Method->getParent()->getCanonicalDecl()) &&
+             isEntryOfOwnerType(Method->getReturnType(), Owner, Context);
+    // A free function taking the owner, declared to give a part of it.
+    return Callee->getNumParams() >= 1 && returnsPartOfParameter(Callee, 0);
+  };
+  return Selected(Range->getBeginStmt()) && Selected(Range->getEndStmt());
+}
+
+bool isDeclaredOwnerType(QualType Type, const ASTContext &Context,
+                         llvm::ArrayRef<StringRef> NodeStable) {
+  Type = Type.getNonReferenceType();
+  if (Type->isPointerType())
+    Type = Type->getPointeeType();
+  if (Type.isNull() || !Type->getAsCXXRecordDecl())
+    return false;
+  const CVocabulary &Vocabulary = vocabulary();
+  return (matchesTypeName(Type, Vocabulary.BufferOwnerTypes.names(), Context) &&
+          isBufferOwningType(Type, Context)) ||
+         matchesTypeName(Type,
+                         NodeStable.empty()
+                             ? Vocabulary.NodeStableContainers.names()
+                             : NodeStable,
+                         Context) ||
+         isFixedArrayType(Type, Context);
+}
+
 bool givesFirstArgumentProven(const CallExpr *Call) {
   const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
   if (!Callee || Call->getNumArgs() < 1 || isa<CXXOperatorCallExpr>(Call) ||
@@ -12078,16 +12236,9 @@ static EStatic staticIn(const Expr *E, ASTContext &Context, int Depth) {
     // A recognised move, forward or address of: what it is given.
     if (givesFirstArgumentProven(Call))
       return staticIn(Call->getArg(0), Context, Depth + 1);
-    // Declared to give a part of what it is given (DMibReturnsPart): static
-    // when each part named is.
-    if (const llvm::SmallVector<const Expr *, 2> Parts = returnedParts(Call);
-        !Parts.empty()) {
-      llvm::SmallVector<EStatic, 2> Of;
-      for (const Expr *Part : Parts)
-        Of.push_back(staticIn(Part, Context, Depth + 1));
-      return mergeStatic(Of) == EStatic::Static ? EStatic::Static
-                                                : EStatic::None;
-    }
+    // A part of what a call is given (DMibReturnsPart) is never credited as
+    // static: it can be an entry of an owner in it; a helper that gives
+    // static data is declared DMibStaticStorage on its result.
     return EStatic::None;
   }
   return EStatic::None;
@@ -13431,6 +13582,27 @@ static const Expr *dispatchedFunction(const CallExpr *Call);
 static bool isDispatchedFunction(const CallExpr *Call, StringRef Name,
                                  const Expr *Child);
 
+bool namedCalleeCredits(const CallExpr *Call, StringRef Name,
+                        const Expr *Argument) {
+  if (!Call || !Argument)
+    return false;
+  // A dispatch keeps the function it dispatches, `f_Bind` only when it binds
+  // `f_DispatchWithReturn` and gets it first; the other arguments are given
+  // to that function.
+  if (Name == "fg_Dispatch" || Name == "fg_DirectDispatch" ||
+      Name == "fg_ConcurrentDispatch")
+    return isOperand(dispatchedFunction(Call), Argument);
+  if (Name == "f_Bind" || Name == "f_BindByValue")
+    return isDispatchedFunction(Call, Name, Argument);
+  // Of these, the first argument, the function they run.
+  if (Name == "f_Invoke" || Name == "f_DispatchWithReturn" ||
+      Name == "fg_CallSafe")
+    return Call->getNumArgs() >= 1 && isOperand(Call->getArg(0), Argument);
+  return true;
+}
+static bool isDispatchedFunction(const CallExpr *Call, StringRef Name,
+                                 const Expr *Child);
+
 /// Whether \p E copies or moves an object into another that owns the same,
 /// like a `TCSharedPointer` from another, as opposed to an object made from
 /// it, which may only point to it.
@@ -14159,7 +14331,7 @@ static void addClosureConsumers(const Expr *E, const CXXRecordDecl *Closure,
       // the other arguments are given to that function.
       if ((Name == "fg_Dispatch" || Name == "fg_DirectDispatch" ||
            Name == "fg_ConcurrentDispatch") &&
-          !isOperand(dispatchedFunction(Call), Child)) {
+          !namedCalleeCredits(Call, Name, Child)) {
         Add(ClosureUse::Escape, Call, Quoted(Name));
         return;
       }
@@ -14167,7 +14339,7 @@ static void addClosureConsumers(const Expr *E, const CXXRecordDecl *Closure,
       // `f_DispatchWithReturn` and gets it first; other bound functions get
       // it as an argument, and can drop it.
       if ((Name == "f_Bind" || Name == "f_BindByValue") &&
-          !isDispatchedFunction(Call, Name, Child)) {
+          !namedCalleeCredits(Call, Name, Child)) {
         Add(ClosureUse::Escape, Call, Quoted(Name));
         return;
       }
@@ -14219,14 +14391,13 @@ static void addClosureConsumers(const Expr *E, const CXXRecordDecl *Closure,
       // `f_Invoke` and `f_DispatchWithReturn` keep the function they run
       // alive, which is their first argument; the others are given to it.
       if ((Name == "f_Invoke" || Name == "f_DispatchWithReturn") &&
-          (Call->getNumArgs() < 1 || !isOperand(Call->getArg(0), Child))) {
+          !namedCalleeCredits(Call, Name, Child)) {
         Add(ClosureUse::Escape, Call, Quoted(Name));
         return;
       }
       // fg_CallSafe calls its first argument right away, and passes the
       // others on to it.
-      if (Name == "fg_CallSafe" && Call->getNumArgs() >= 1 &&
-          isOperand(Call->getArg(0), Child))
+      if (Name == "fg_CallSafe" && namedCalleeCredits(Call, Name, Child))
         Add(ClosureUse::CallSafe, Call);
       else if (Name == "fg_CallSafe")
         Add(ClosureUse::Escape, Call, Quoted(Name));

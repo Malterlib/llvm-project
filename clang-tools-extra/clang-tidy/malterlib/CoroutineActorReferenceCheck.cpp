@@ -588,8 +588,14 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
       if (creditedEntriesOf(Field) == Of && keptThroughEntriesOf(Of) &&
           givesEntryOfMember(Lookup, Field, Of, Field->getASTContext(), Loaded))
         return Of;
-      if (Loaded || !Lookup->isGLValue() ||
-          !Lookup->getType()->isPointerType())
+      // A reference to one of its slots, `T *&`, or a pointer to one,
+      // `T *const *` of a const f_FindEqual, is a lookup into it, kept by its
+      // own rules.
+      const QualType Type = Lookup->getType();
+      const bool Slot =
+          !Loaded && Type->isPointerType() &&
+          (Lookup->isGLValue() || Type->getPointeeType()->isPointerType());
+      if (!Slot)
         return nullptr;
     }
     if (Field && annotatedPhases(Field, AnnotationActorEntries))
@@ -8301,126 +8307,11 @@ public:
   /// gives as its own, as a collection declared to: of the buffer kind of
   /// OwnerTypes, a NodeStableContainers or a FixedArrayTypes.
   bool isDeclaredOwner(QualType Type) const {
-    Type = Type.getNonReferenceType();
-    if (Type->isPointerType())
-      Type = Type->getPointeeType();
-    if (!Context || Type.isNull() || !Type->getAsCXXRecordDecl())
-      return false;
-    // Of the buffer kind alone, which owns its buffer apart from any other
-    // (not `sharedbuffer`), laid out to hold it on the heap
-    // (isBufferOwningType).
-    const CVocabulary &Vocabulary = vocabulary();
-    return (matchesTypeName(Type, Vocabulary.BufferOwnerTypes.names(),
-                            *Context) &&
-            isBufferOwningType(Type, *Context)) ||
-           matchesTypeName(Type, NodeStableContainers, *Context) ||
-           isFixedArrayType(Type, *Context);
+    return Context && isDeclaredOwnerType(Type, *Context, NodeStableContainers);
   }
 
-  /// The classes an object of \p Owner's type is made of: its own and its
-  /// bases', each as declared.
-  static void ownerClasses(const CXXRecordDecl *Owner,
-                           llvm::SmallPtrSetImpl<const Decl *> &Classes) {
-    llvm::SmallVector<const CXXRecordDecl *, 4> Work{Owner};
-    while (!Work.empty() && Classes.size() < 32) {
-      const CXXRecordDecl *Class = Work.pop_back_val();
-      if (!Class || !Class->hasDefinition() ||
-          !Classes.insert(Class->getCanonicalDecl()).second)
-        continue;
-      for (const CXXBaseSpecifier &Base : Class->getDefinition()->bases())
-        Work.push_back(Base.getType()->getAsCXXRecordDecl());
-    }
-  }
-
-  /// Whether \p Result, what a member function of a declared owner of type
-  /// \p OwnerType gives, is an entry of it, or an iterator at one, by what it
-  /// is declared as: a pointer or a reference to one of its element types,
-  /// also const; or an iterator of it, a class declared in it or a type it
-  /// declares, `std::vector<int>::iterator` or `TCMap<...>::CIterator`. Its
-  /// element types are the types it is a template of, and those it declares
-  /// as `value_type`, `mapped_type`, `key_type` and `element_type`: of a
-  /// buffer what it holds; of a map its keys, its values and the pairs of
-  /// them, `std::pair<const K, V>`, which are all parts of its nodes, which
-  /// stay where they are while they are in it.
   bool isEntryOfOwner(QualType Result, QualType OwnerType) const {
-    OwnerType = OwnerType.getNonReferenceType();
-    if (OwnerType->isPointerType())
-      OwnerType = OwnerType->getPointeeType();
-    const auto *Owner = OwnerType->getAsCXXRecordDecl();
-    if (!Owner || !Owner->hasDefinition() || Result.isNull())
-      return false;
-    Owner = Owner->getDefinition();
-    llvm::SmallPtrSet<const Decl *, 8> Classes;
-    ownerClasses(Owner, Classes);
-    if (Result->isPointerType() || Result->isReferenceType()) {
-      const QualType Pointee =
-          Result->isPointerType() ? Result->getPointeeType()
-                                  : Result.getNonReferenceType();
-      const QualType Entry = Pointee.getCanonicalType().getUnqualifiedType();
-      // What it holds (elementTypesOf), not its policies, an allocator or a
-      // comparator, and the keys its nodes hold too.
-      llvm::SmallVector<QualType, 8> Elements;
-      elementTypesOf(Context->getCanonicalTagType(Owner), *Context, Elements);
-      if (const auto *Specialization =
-              dyn_cast<ClassTemplateSpecializationDecl>(Owner)) {
-        const TemplateParameterList *Parameters =
-            Specialization->getSpecializedTemplate()->getTemplateParameters();
-        const llvm::ArrayRef<TemplateArgument> Arguments =
-            Specialization->getTemplateArgs().asArray();
-        for (unsigned iArgument = 0;
-             iArgument < Arguments.size() && iArgument < Parameters->size();
-             ++iArgument)
-          if (Arguments[iArgument].getKind() == TemplateArgument::Type &&
-              Parameters->getParam(iArgument)->getIdentifier() &&
-              StringRef(Parameters->getParam(iArgument)->getName().lower())
-                  .contains("key"))
-            Elements.push_back(Arguments[iArgument].getAsType());
-      }
-      for (const NamedDecl *Found :
-           Owner->lookup(&Context->Idents.get("key_type")))
-        if (const auto *Alias = dyn_cast<TypedefNameDecl>(Found))
-          Elements.push_back(Alias->getUnderlyingType());
-      // The parts of what it holds as a pair, `pair<t_CKey const, t_CValue>`.
-      for (unsigned iElement = 0, nElements = Elements.size();
-           iElement < nElements; ++iElement)
-        if (const auto *Pair = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
-                Elements[iElement]->getAsCXXRecordDecl());
-            Pair && Pair->getIdentifier() && Pair->getName() == "pair")
-          for (const TemplateArgument &Argument :
-               Pair->getTemplateArgs().asArray())
-            if (Argument.getKind() == TemplateArgument::Type)
-              Elements.push_back(Argument.getAsType());
-      for (const QualType Element : Elements)
-        if (Element.getCanonicalType().getUnqualifiedType() == Entry)
-          return true;
-      return false;
-    }
-    if (!isIteratorType(Result))
-      return false;
-    // A type it declares, `std::vector<int>::iterator`.
-    QualType Sugared = Result;
-    for (int Step = 0; Step < 8; ++Step) {
-      if (const auto *Typedef = dyn_cast<TypedefType>(Sugared.getTypePtr())) {
-        if (const auto *Class =
-                dyn_cast<CXXRecordDecl>(Typedef->getDecl()->getDeclContext());
-            Class && Classes.contains(Class->getCanonicalDecl()))
-          return true;
-        Sugared = Typedef->desugar();
-        continue;
-      }
-      const QualType Next = Sugared.getSingleStepDesugaredType(*Context);
-      if (Next == Sugared)
-        break;
-      Sugared = Next;
-    }
-    // A class declared in it, `TCMap<...>::CIterator`.
-    if (const CXXRecordDecl *Record = Result->getAsCXXRecordDecl())
-      for (const DeclContext *Around = Record->getDeclContext(); Around;
-           Around = Around->getParent())
-        if (const auto *Class = dyn_cast<CXXRecordDecl>(Around);
-            Class && Classes.contains(Class->getCanonicalDecl()))
-          return true;
-    return false;
+    return Context && isEntryOfOwnerType(Result, OwnerType, *Context);
   }
 
   /// Whether \p Call, of a member function \p Method of what never changes,
@@ -8589,8 +8480,10 @@ public:
         Range->getType().getNonReferenceType()->isConstantArrayType())
       return stabilityIn(Range->getInit(), Depth + 1) ==
              EStable::Stable;
-    return iteratorAt(Begin->getInit(), Depth + 1) ==
-               EStable::Stable &&
+    // Each an accessor of the owner (selectsOwnerAccessors), the rule B and
+    // E use too, and at what never changes.
+    return Context && selectsOwnerAccessors(For, *Context) &&
+           iteratorAt(Begin->getInit(), Depth + 1) == EStable::Stable &&
            iteratorAt(End->getInit(), Depth + 1) == EStable::Stable;
   }
 
@@ -8810,37 +8703,39 @@ public:
                         const Expr *Object, int Depth) const {
     if (!Callee)
       return EStable::None;
-    // DMibReturnsPart(Member): as a lookup into that member of the object
-    // written at the call: never changes when the member is const or
-    // DMibSetInConstructor, or the object never changes.
-    if (const FieldDecl *Member = returnsPartMember(Callee)) {
-      if (!Object)
+    // A member held by value, not `mutable` nor a reference (the fixed-member
+    // test of the rest, isFixedField), that never changes of a placed object
+    // (const or DMibSetInConstructor), or any of what never changes.
+    auto MemberOf = [&](const FieldDecl *Member, EStable Of) {
+      if (Member->isMutable() || Member->getType()->isReferenceType())
         return EStable::None;
-      const EStable Of = stabilityIn(Object, Depth + 1);
-      if (Of == EStable::Stable && !Member->isMutable())
-        return EStable::Stable;
-      if (Of == EStable::Placed && !Member->isMutable() &&
-          !Member->getType()->isReferenceType() &&
-          (Member->getType().isConstQualified() || setInConstructor(Member)))
+      if (Of == EStable::Stable ||
+          (Of == EStable::Placed && (Member->getType().isConstQualified() ||
+                                     setInConstructor(Member))))
         return EStable::Stable;
       return EStable::None;
-    }
+    };
+    // DMibReturnsPart(Member): as a lookup into that member of the object
+    // written at the call.
+    if (const FieldDecl *Member = returnsPartMember(Callee))
+      return Object ? MemberOf(Member, stabilityIn(Object, Depth + 1))
+                    : EStable::None;
     if (const llvm::SmallVector<const Expr *, 2> Parts = returnedParts(Call);
         !Parts.empty()) {
+      // Only what never changes carries through a call: a part of what is
+      // placed can be an entry of a collection in it (round 322).
       llvm::SmallVector<EStable, 2> Of;
-      for (const Expr *Part : Parts)
-        Of.push_back(stabilityIn(Part, Depth + 1));
+      for (const Expr *Part : Parts) {
+        const EStable Each = stabilityIn(Part, Depth + 1);
+        if (Each != EStable::Stable && Each != EStable::Null)
+          return EStable::None;
+        Of.push_back(Each);
+      }
       return mergeStable(Of);
     }
     if (const FieldDecl *Member = creditedEntriesOf(Callee);
-        Member && Object && isa<CXXMethodDecl>(Callee)) {
-      const EStable Of = stabilityIn(Object, Depth + 1);
-      if ((Of == EStable::Placed || Of == EStable::Stable) &&
-          !Member->isMutable() &&
-          (Member->getType().isConstQualified() || setInConstructor(Member) ||
-           Of == EStable::Stable))
-        return EStable::Stable;
-    }
+        Member && Object && isa<CXXMethodDecl>(Callee))
+      return MemberOf(Member, stabilityIn(Object, Depth + 1));
     return EStable::None;
   }
 

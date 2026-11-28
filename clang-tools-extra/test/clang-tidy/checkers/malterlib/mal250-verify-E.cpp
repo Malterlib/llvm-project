@@ -104,12 +104,16 @@ struct CDeclarationsDerived : CDeclarations
 // CHECK-MESSAGES: :[[@LINE-1]]:7: warning: 'f_Given' isn't declared to return a part of what it is given (D{{.*}}
 };
 
-// B by declarations only: what a callee declared so gives given static data
-// is static; given what isn't, or not declared so, it isn't.
+// B by declarations only: what a callee declared DMibReturnsPart gives is
+// never static storage (a part can be an entry of an owner in it); one
+// declared DMibStaticStorage on its result is.
 void fg_NeedStatic(DMibStaticStorage int const *_p);
+DMibStaticStorage int const *fg_StaticMember();
 void fg_CreditStatic(CPart &_Local)
 {
-	fg_NeedStatic(fg_Member(&g_StaticPart)); // C a part of static data
+	fg_NeedStatic(fg_Member(&g_StaticPart)); // W a part, even of static data
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: '_p' is declared to point to what has static storage duration{{.*}}
+	fg_NeedStatic(fg_StaticMember()); // C declared DMibStaticStorage on its result
 	fg_NeedStatic(fg_Member(&_Local)); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:16: warning: '_p' is declared to point to what has static storage duration{{.*}}
 	fg_NeedStatic(fg_Undeclared(&g_StaticPart)); // W not declared so, whatever its body
