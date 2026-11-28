@@ -838,8 +838,11 @@ pointer subscripted is the pointer stepped):
   the actor's class, also one a static coroutine is given, which can be
   destroyed without the coroutine being ended);
 - a member of a placed object that is const itself,
-  ``TCVector<CMigration> const mp_Migrations``, or declared
-  ``DMibSetInConstructor``, never changes, nor does a member held by value of
+  ``TCVector<CMigration> const mp_Migrations``, never changes, and one declared
+  ``DMibSetInConstructor`` on a fixed path, of the actor itself or of what
+  never changes (each by-value member between the actor and it const or
+  ``DMibSetInConstructor``; a holder that is neither can be replaced as a
+  whole), nor does a member held by value of
   what never changes that isn't ``mutable``, a reference or of a union, nor an
   element of an array of it, nor a pointer stepped in it by a number, which
   the language keeps in the same array, ``f_GetArray() + f_GetLen()``;
@@ -880,7 +883,11 @@ pointer subscripted is the pointer stepped):
   ``DMibSetInConstructor``, by its ``DMibActorEntries`` rules otherwise; with
   parameters also declared ``DMibReturnsPart``, only what all of them and the
   member are; a reference or ``mutable`` member credits nothing; an explicit
-  specialization only when it is declared so itself); of a
+  specialization only when it is declared so itself; also awaited, of a
+  coroutine declared so, which is then such a lookup into ``Member`` too); a
+  member function of an entry gives a part of it only when it is declared
+  ``DMibReturnsPart``, whatever its body, for an entry a
+  ``DMibActorEntriesOf`` declaration credits; of a
   member function declared
   ``DMibActorEntriesOf(Member)`` on its result, called on what is placed, as
   the lookup into ``Member`` written at the call would be: an entry that never

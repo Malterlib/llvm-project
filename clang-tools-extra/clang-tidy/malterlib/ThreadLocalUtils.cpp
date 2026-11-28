@@ -549,7 +549,21 @@ static bool toldLocalMember(const MemberExpr *Member, ASTContext &Context) {
   return true;
 }
 
+/// Whether \p E awaits a call of a coroutine declared
+/// DMibReturnsGivenThreadLocal, which gives the named thread's data like the
+/// plain call (round 325).
+static bool awaitsGivenThread(const Expr *E) {
+  const auto *Await = dyn_cast<CoawaitExpr>(E->IgnoreParens());
+  const auto *Call =
+      Await ? dyn_cast<CallExpr>(Await->getOperand()->IgnoreImplicit())
+            : nullptr;
+  const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
+  return Callee && returnsGivenThreadLocal(Callee);
+}
+
 EReach CThreadLocalData::rootAt(const Expr *E, unsigned Level) const {
+  if (awaitsGivenThread(E))
+    return EReach::Stop;
   // Of a reference or a pointer to a thread-local type.
   auto Typed = [&](QualType Type) {
     return !Type.isNull() &&
@@ -792,10 +806,10 @@ EReach CThreadLocalData::rootAt(const Expr *E, unsigned Level) const {
                  ? EReach::Root
                  : EReach::Stop;
     }
-    // Declared to give a part of what it is given (DMibReturnsPart): also
-    // thread-local data when that is; it only adds to the type rule above.
-    if (!returnedParts(cast<CallExpr>(E)).empty())
-      return EReach::Continue;
+    // What its body gives (givesData), the rule from before this work; and
+    // of one declared to give a part of what it is given (DMibReturnsPart),
+    // also thread-local data when that is, followed on: it only adds, never
+    // switches off a rule above (round 325).
     return givesData(callTarget(E, Context)) ? EReach::Root
                                              : EReach::Continue;
   }
@@ -885,6 +899,8 @@ bool CThreadLocalData::givesExplicitThread(
 }
 
 bool CThreadLocalData::isRoot(const Expr *E) const {
+  if (awaitsGivenThread(E))
+    return false;
   if (isThreadLocalData(Context, E, Functions))
     return true;
   // Of a reference or a pointer to a thread-local type.
@@ -918,8 +934,7 @@ bool CThreadLocalData::isRoot(const Expr *E) const {
         relatedToObject(E))
       return false;
     if (!Typed(cast<CallExpr>(E)->getCallReturnType(Context)))
-      return returnedParts(cast<CallExpr>(E)).empty() &&
-             givesData(callTarget(E, Context));
+      return givesData(callTarget(E, Context));
     const Expr *Object = callObject(E, Context);
     return (!Object || !OfExplicitThread(Object)) &&
            !givesExplicitThread(E, OfExplicitThread);

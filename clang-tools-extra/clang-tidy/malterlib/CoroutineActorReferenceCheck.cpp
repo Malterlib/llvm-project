@@ -557,6 +557,12 @@ static bool keptThroughEntriesOf(const FieldDecl *Of) {
   return Phases && !(*Phases & ActorPhase_Owner);
 }
 
+/// How many times a lookup was credited by a DMibActorEntriesOf
+/// declaration (annotatedCollection, lookupCollection): what a getter of an
+/// entry gives is followed by its body only of an entry not credited so
+/// (round 325).
+static thread_local unsigned EntriesOfCredits = 0;
+
 /// The collection that \p Object designates, when it is a field declared
 /// with `DMibActorEntries`, also through local references and pointers to it,
 /// through up to 64 of them and addresses and dereferences, and both values of
@@ -586,8 +592,11 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
         Of && Field && annotatedPhases(Field, AnnotationActorEntries) &&
         Lookup) {
       if (creditedEntriesOf(Field) == Of && keptThroughEntriesOf(Of) &&
-          givesEntryOfMember(Lookup, Field, Of, Field->getASTContext(), Loaded))
+          givesEntryOfMember(Lookup, Field, Of, Field->getASTContext(),
+                             Loaded)) {
+        ++EntriesOfCredits;
         return Of;
+      }
       // A reference to one of its slots, `T *&`, or a pointer to one,
       // `T *const *` of a const f_FindEqual, is a lookup into it, kept by its
       // own rules.
@@ -609,8 +618,10 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
     // another collection can't show (S6).
     if (const FieldDecl *Of = Field ? creditedEntriesOf(Field) : nullptr;
         Of && keptThroughEntriesOf(Of) && Lookup &&
-        givesEntryOfMember(Lookup, Field, Of, Field->getASTContext(), Loaded))
+        givesEntryOfMember(Lookup, Field, Of, Field->getASTContext(), Loaded)) {
+      ++EntriesOfCredits;
       return Of;
+    }
     return nullptr;
   }
   if (const auto *Unary = dyn_cast<UnaryOperator>(E);
@@ -772,6 +783,7 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
                 Member ? creditedEntriesOf(Member->getMemberDecl()) : nullptr;
             Of && keptThroughEntriesOf(Of) &&
             pointsToEntryOf(Member->getMemberDecl()->getType(), Of)) {
+          ++EntriesOfCredits;
           Key = nullptr;
           Owner = Member->getBase()->IgnoreParenImpCasts();
           return Of;
@@ -800,6 +812,7 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
           Of && keptThroughEntriesOf(Of) &&
           pointsToEntryOf(Method->getReturnType(), Of))
         if (const Expr *Object = receiverOf(Call, Method).Object) {
+          ++EntriesOfCredits;
           Key = nullptr;
           Owner = Object->IgnoreParenImpCasts();
           return Of;
@@ -807,8 +820,12 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
   // What a member function declared to give a part of a member of its
   // object gives (DMibReturnsPart(Member)), of a collection that owns its
   // entries: a lookup into that member, kept by its rules; not when a
-  // parameter is declared so too, whose argument it can give instead.
-  if (const auto *Call = dyn_cast<CallExpr>(E))
+  // parameter is declared so too, whose argument it can give instead. Also
+  // awaited, of a coroutine declared so (round 325).
+  const Expr *PartCall = E;
+  if (const auto *Await = dyn_cast<CoawaitExpr>(E))
+    PartCall = skipWrappers(Await->getOperand())->IgnoreParenImpCasts();
+  if (const auto *Call = dyn_cast<CallExpr>(PartCall))
     if (const auto *Method =
             dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee()))
       if (const FieldDecl *Of = returnsPartMember(Method);
@@ -836,6 +853,7 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
         if (const FieldDecl *Of = creditedEntriesOf(Field);
             Of && keptThroughEntriesOf(Of) &&
             pointsToEntryOf(Field->getType(), Of)) {
+          ++EntriesOfCredits;
           Key = nullptr;
           Owner = Member->getBase()->IgnoreParenImpCasts();
           return Of;
@@ -1034,12 +1052,24 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
     const CXXMethodDecl *Method = Call->getMethodDecl();
     const FunctionDecl *Definition =
         Method && !callsOverride(Call) ? Method->getDefinition() : nullptr;
+    // Declared to give a part of its object (DMibReturnsPart), by that
+    // alone; else by its body only of an entry not credited by a
+    // DMibActorEntriesOf declaration, whose credit never reads a body (round
+    // 325).
+    if (Method && returnsPartOfObject(Method) && Object &&
+        (Call->isGLValue() || Call->getType()->isPointerType()))
+      return lookupCollection(Object, Key, Owner, Depth + 1, false, Parameter);
     if (Definition && Definition->getBody() && Object &&
         (Call->isGLValue() || Call->getType()->isPointerType())) {
       const llvm::SmallVector<const Expr *, 4> Values =
           returnedValues(Definition);
-      if (!Values.empty() && givesOnlyMembers(Values, explicitObjectOf(Definition)))
-        return lookupCollection(Object, Key, Owner, Depth + 1, false, Parameter);
+      if (!Values.empty() &&
+          givesOnlyMembers(Values, explicitObjectOf(Definition))) {
+        const unsigned Before = EntriesOfCredits;
+        const FieldDecl *Of =
+            lookupCollection(Object, Key, Owner, Depth + 1, false, Parameter);
+        return EntriesOfCredits == Before ? Of : nullptr;
+      }
     }
     return nullptr;
   }
@@ -1055,6 +1085,7 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
          !useClassifier(const_cast<ASTContext &>(
                             Ref->getDecl()->getASTContext()))
               .changedAnywhere(cast<VarDecl>(Ref->getDecl())))) {
+      ++EntriesOfCredits;
       Key = nullptr;
       Owner = nullptr;
       if (Parameter)
@@ -9414,6 +9445,18 @@ private:
           break;
         Operand = skipWrappers(Value)->IgnoreParenImpCasts();
       }
+      // Of one declared to give a part of a member of its object
+      // (DMibReturnsPart(Member)), by its declaration, like the call that
+      // isn't awaited: a lookup into that member, kept by its rules
+      // (stabilityOf, lookupCollection; round 325).
+      if (const CMemberCall Call = memberCallOf(Operand);
+          !CalledSafe && Call && Call->getMethodDecl() &&
+          returnsPartMember(Call->getMethodDecl()) &&
+          Call->getImplicitObjectArgument() &&
+          (refersToOwnObject(Call->getImplicitObjectArgument(),
+                             &Call->getMethodDecl()->getASTContext()) ||
+           isRootedForLookup(Call->getImplicitObjectArgument())))
+        return true;
       const FunctionDecl *Definition =
           CalledSafe ? CalledSafe->getCallOperator() : nullptr;
       if (const CMemberCall Call = memberCallOf(Operand);

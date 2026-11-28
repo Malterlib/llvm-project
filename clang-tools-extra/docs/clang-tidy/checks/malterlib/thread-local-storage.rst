@@ -315,7 +315,12 @@ Options
    told by its own first declaration; stated only on a later one, it is
    reported and credits nothing. Conversions are as in B, an
    implicit one to ``void *`` included. ``DMibReturnsPart`` on a callee only
-   adds: what the thread-local types identify of its result stays identified. The annotation vouches for the result only:
+   adds: what the thread-local types identify of its result stays identified,
+   and so does what its body gives back of thread-local data; a callee
+   declared both ways is proven by its thread-local annotation. A ``co_return``
+   is proven like a ``return``, of a tracked local by its reaching values, and
+   an awaited coroutine declared ``DMibReturnsGivenThreadLocal`` gives the
+   named thread's data, like the call that isn't awaited. The annotation vouches for the result only:
    what the function is given is judged as for any function that stores it.
    The annotated member functions of one of :option:`ThreadLocalTemplates`
    are verified like any other (a primitive there takes a ``NOLINT``); their

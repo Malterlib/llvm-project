@@ -258,16 +258,6 @@ direct form.
   that can't run, a branch an ``if constexpr`` discards or a constant
   condition never takes, isn't verified. Nothing is verified in a translation
   unit that doesn't compile.
-- Generic code, for the holder operations (a defaulted copy or move, a swap or
-  an exchange of what holds an annotated member), is decided on the
-  instantiation: such an operation is exempt only where the function it is
-  written in is an instantiation and the type of the holder there is a
-  parameter of that function's template, or of a class template it is a
-  member of, substituted, like a container moving its elements. A holder whose
-  type came out of another template's argument, ``TCPair<CState,
-  int>::m_First`` or what ``std::array<CState, 2>::operator []`` gives, is
-  judged.
-
 **DMibSetInConstructor** (a member that only its constructors and destructor
 change). Outside a constructor or the destructor of its class acting on
 ``this`` (which covers the whole body, the member initializers, the default
@@ -300,28 +290,18 @@ or a reference, an element), or of a view of it that isn't const, must be:
    a view to a parameter that isn't a reference or pointer to const, and
    giving a handle by value to a parameter, which could write through it, are
    changes;
-6. a range-for over it: the loop variable by value or by reference to const
-   reads; by non-const reference it is a view;
-7. a holder operation on an object that holds the member by containment and
-   isn't the function's own (a local, a by-value parameter, a temporary, or a
-   part of one): a defaulted copy or move assignment to it, a defaulted move
-   construction from it (or move assignment from it) when the member isn't
-   trivially copyable, and a swap or an exchange through the recognised helpers
-   (``std::swap``, ``std::ranges::swap``, ``fg_Swap``, ``std::exchange``,
-   ``fg_Exchange``) are changes. The list doesn't look into what the
-   operation runs for its members; a user-provided operation is verified in
-   its own body. Generic code is decided on the instantiation by types, not
-   by how it is spelled: an operation is exempt only in an instantiation (a
-   function template specialization or a member of a class template
-   specialization) when the holder's canonical type is one of the template
-   type arguments of that specialization or of a class template
-   specialization it is a member of; so handing a holder to generic code is
-   the boundary, a change at the call (7b): one that isn't the function's
-   own given as a non-const reference or pointer to a parameter whose
-   declared type depends on a template parameter (``fg_Reset(mp_State)``),
-   and a non-const member function without a callable const twin called on
-   one of a class template specialization with the member in the type of
-   one of its template arguments (``mp_Box.f_Set(CState{})``).
+6. a range-for over a declared owner or an array: the loop variable by value
+   or by reference to const reads; by non-const reference it is a view. Over
+   anything else the loop's ``begin`` and ``end`` are the calls they are,
+   judged by 3 and 4.
+
+Assigning, moving or swapping an object that holds the member by value is an
+ordinary use that isn't const, judged by the list above (a defaulted
+assignment is a member function that isn't const). The credit by
+coroutine-actor-reference is only on a fixed path: every by-value member
+between the actor and the annotated one is const or
+``DMibSetInConstructor`` itself; a const member is credited through any
+by-value holders.
 
 Anything else is reported where it happens: a write, a store of a view into a
 member, a global, a static or an out-parameter, a ``return``, ``co_return``,
@@ -397,8 +377,14 @@ elements) must be a collection on the same path annotated with the same
 member (``f_InsertAfter(_OtherList, _pAnchor)`` and ``f_Swap(_Foreign)`` are
 reported); a value that can't refer is fine; and a whole copy, move or
 assignment of it from anything but a collection on the same path annotated
-with the same member, or one made empty however it is written (``{}``,
-``T{}``, ``T()``, an aggregate with a base). A non-const member function of an annotated collection
+with the same member, or one made empty, given nothing however it is written (``{}``,
+``T{}``, ``T()``, an aggregate with a base); each argument of a construction,
+written or defaulted, of any constructor (also a converting or a braced one,
+and a copy's other arguments) is judged like an argument of a call on it.
+From a collection of ``T *`` annotated with the member only a stored ``T *``
+is an entry (by the same predicate the credit uses); any other pointer or
+reference to ``T`` it gives is a lookup, and a C-variadic accessor gives
+nothing. A non-const member function of an annotated collection
 must be an insert (given at least one pointer or reference to the element
 type, each verified), a removal (one of ``RemovingMethods``), or an accessor
 (with a declared, callable const twin); any other, like ``f_Emplace(1)``,
@@ -408,11 +394,11 @@ or a reference to a slot that is loaded at once or assigned what is proven;
 anything else it gives back (a view, a proxy, a pointer to a slot, an iterator
 outside a range-for whose loop variable is by value) is reported at the call,
 and so is an argument of the element type by value. A const member function of
-it is a read, also of a class with ``mutable`` members. A defaulted copy or
-move, by construction or assignment, of an object that holds a
-``DMibActorEntriesOf`` member is reported wherever it is written but in
-generic code (above), the function's own objects included (the copy's entries
-would be the source's member's). Also reported: a non-const reference or pointer to an annotated
+it is a read, also of a class with ``mutable`` members. A class that declares a
+``DMibActorEntriesOf`` member must have each copy and move constructor and
+copy and move assignment deleted or user-provided (a copy's entries would be
+the source's member's): an implicit one is reported at the class, a defaulted
+one at its definition, in the class or out of line. Also reported: a non-const reference or pointer to an annotated
 slot or collection given to a parameter that isn't const, stored, returned, or
 captured by reference in a lambda that leaves; a pointer to an annotated
 member formed, also to const; the annotation where it isn't for (reported at

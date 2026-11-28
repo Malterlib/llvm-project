@@ -530,6 +530,17 @@ void CBody::localFacts(const VarDecl *Local) const {
       continue;
     }
     if (const auto *Construct = dyn_cast<CXXConstructExpr>(Up)) {
+      // The copy or the implicit move of a returned local, `return It;`,
+      // which ends with it, is its value (round 325).
+      if (Construct->getConstructor()->isCopyOrMoveConstructor() &&
+          Construct->getNumArgs() >= 1 && Construct->getArg(0) == Named) {
+        const Stmt *Above = parentOf(Construct).get<Stmt>();
+        while (isa_and_nonnull<ExprWithCleanups, CXXBindTemporaryExpr,
+                               ImplicitCastExpr, ParenExpr>(Above))
+          Above = parentOf(Above).get<Stmt>();
+        if (isa_and_nonnull<ReturnStmt>(Above))
+          continue;
+      }
       for (unsigned i = 0; i < Construct->getNumArgs(); ++i)
         if (Construct->getArg(i) == Named &&
             (i >= Construct->getConstructor()->getNumParams() ||
@@ -1550,11 +1561,22 @@ const Stmt *CFixedUses::named(const Expr *E, EView View, int Depth) {
 
 const Stmt *CFixedUses::initialized(const VarDecl *Variable, const Expr *E,
                                     EView View, int Depth) {
-  // A range-for over it (A6): its loop variable by value or by reference to
-  // const reads; by a non-const reference, it is a view.
+  // A range-for over it (A6): over a declared owner or an array, its loop
+  // variable by value or by reference to const reads; by a non-const
+  // reference, it is a view. Over anything else its `begin` and `end` are
+  // judged as the calls they are, by A3 (round 325).
   if (const CXXForRangeStmt *Range = Body.rangeForOf(Variable);
       Range && View == EView::Object &&
       Range->getRangeStmt() == Body.declaredIn(Variable)) {
+    const QualType Ranged =
+        Range->getRangeInit()->getType().getNonReferenceType();
+    if (!Ranged->isArrayType() && !isFixedArrayType(Ranged, Context) &&
+        !isDeclaredOwnerType(Ranged, Context)) {
+      for (const DeclRefExpr *Ref : Body.refs(Variable))
+        if (const Stmt *Found = object(Ref, Depth + 1))
+          return Found;
+      return nullptr;
+    }
     const VarDecl *Loop = Range->getLoopVariable();
     if (!Loop->getType()->isReferenceType() ||
         Loop->getType().getNonReferenceType().isConstQualified())
@@ -1834,6 +1856,17 @@ public:
   bool collection(const Expr *E);
   /// What the glvalue \p G holds, loaded.
   bool loaded(const Expr *G) { return load(G, 0); }
+  /// How an argument of a call on an annotated collection of type \p
+  /// Collection, or of a construction of one, is judged (round 325, one
+  /// rule for both).
+  struct CArgument {
+    /// An element by value, which can't be an entry.
+    bool ByValue = false;
+    /// Asked as an entry or a slot (an insert).
+    bool Asked = false;
+    bool Proven = true;
+  };
+  CArgument argument(QualType Type, const Expr *Argument, QualType Collection);
 
 private:
   enum class EAccess { None, Entry, Slot, Iterator };
@@ -1847,7 +1880,8 @@ private:
   /// Whether \p Object, the object a call or a range-for is on, is the
   /// member Of on the expected path, or (\p Index) a collection on it
   /// annotated with it.
-  bool onPath(const CPath &Object, bool &Index);
+  bool onPath(const CPath &Object, bool &Index,
+              const FieldDecl **Collection = nullptr);
 
   const CBody &Body;
   ASTContext &Context;
@@ -1899,7 +1933,8 @@ bool CProof::annotatedCall(const CallExpr *Call) {
                     Method->getParent(), Of) == Expected;
 }
 
-bool CProof::onPath(const CPath &Given, bool &Index) {
+bool CProof::onPath(const CPath &Given, bool &Index,
+                    const FieldDecl **Collection) {
   Index = false;
   // A base of the collection, whose member function is called, is it.
   CPath Object = Given;
@@ -1909,6 +1944,8 @@ bool CProof::onPath(const CPath &Given, bool &Index) {
       Object.Steps.back().second != CPath::Member)
     return false;
   const auto *Field = cast<FieldDecl>(Object.Steps.back().first);
+  if (Collection)
+    *Collection = Field;
   if (Field == Of->getCanonicalDecl())
     return Object == Expected;
   if (creditedEntriesOf(Field) != Of ||
@@ -1936,8 +1973,12 @@ CProof::EAccess CProof::access(const Expr *E) {
     return EAccess::None;
   const auto *Member = dyn_cast<MemberExpr>(Call->getCallee()->IgnoreParens());
   bool Index = false;
+  const FieldDecl *Collection = nullptr;
   if (!onPath(receiverPath(Receiver.Object, Member && Member->isArrow(), Body),
-              Index))
+              Index, &Collection))
+    return EAccess::None;
+  // A C-variadic one gives nothing, as the credit side (round 325).
+  if (Method->isVariadic())
     return EAccess::None;
   const QualType Result = Method->getReturnType();
   const QualType Referent = Result->isPointerType()
@@ -1954,12 +1995,24 @@ CProof::EAccess CProof::access(const Expr *E) {
          canGiveBack(Type, Referent->getPointeeType(), Context)))
       return EAccess::None;
   }
-  if ((Result->isPointerType() || Result->isReferenceType()) &&
-      isElementTypeOf(Referent, Of->getType(), Context))
-    return EAccess::Entry;
-  if (Result->isReferenceType() && Referent->isPointerType() &&
-      isElementTypeOf(Referent->getPointeeType(), Of->getType(), Context))
-    return EAccess::Slot;
+  // Of a collection annotated with the member, an entry by the credit
+  // side's predicate for its shape (givesEntryOfMember): of a collection of
+  // pointers only a stored pointer, any other a lookup (round 325).
+  if (Index && Collection) {
+    const bool SlotResult =
+        Result->isReferenceType() && Referent->isPointerType() &&
+        isElementTypeOf(Referent->getPointeeType(), Of->getType(), Context);
+    if (givesEntryOfMember(Call, Collection, Of, Context,
+                           /*Loaded=*/SlotResult))
+      return SlotResult ? EAccess::Slot : EAccess::Entry;
+  } else {
+    if ((Result->isPointerType() || Result->isReferenceType()) &&
+        isElementTypeOf(Referent, Of->getType(), Context))
+      return EAccess::Entry;
+    if (Result->isReferenceType() && Referent->isPointerType() &&
+        isElementTypeOf(Referent->getPointeeType(), Of->getType(), Context))
+      return EAccess::Slot;
+  }
   // An iterator of the owner, by the test the credit uses.
   return Result->isRecordType() &&
                  isEntryOfOwnerType(Result,
@@ -2370,6 +2423,44 @@ bool CProof::designates(const Expr *E, int Depth) {
   return false;
 }
 
+CProof::CArgument CProof::argument(QualType Type, const Expr *Argument,
+                                   QualType Collection) {
+  CArgument Judged;
+  const QualType Referent = Type.getNonReferenceType();
+  auto ElementOf = [&](QualType Element) {
+    return isElementTypeOf(Element, Of->getType(), Context);
+  };
+  if (!Type->isReferenceType() && !Type->isPointerType() &&
+      (isElementTypeOf(Type, Collection, Context) || ElementOf(Type))) {
+    Judged.ByValue = true;
+    Judged.Proven = false;
+    return Judged;
+  }
+  if (Type->isPointerType() && ElementOf(Type->getPointeeType())) {
+    Judged.Asked = true;
+    Judged.Proven = value(Argument);
+  } else if (Type->isReferenceType() && Referent->isPointerType() &&
+             ElementOf(Referent->getPointeeType())) {
+    Judged.Asked = true;
+    Judged.Proven = Argument->isGLValue() ? loaded(Argument) : value(Argument);
+  } else if (Type->isReferenceType() && ElementOf(Referent)) {
+    Judged.Asked = true;
+    Judged.Proven = designates(Argument);
+  } else if (Referent->isPointerType() ||
+             ((Referent->isRecordType() || Referent->isArrayType()) &&
+              (isIteratorType(Referent) || canReferBack(Referent, Context) ||
+               Referent.getCanonicalType().getUnqualifiedType() ==
+                   Collection.getCanonicalType().getUnqualifiedType()))) {
+    // Anything else that can carry entries, another collection, an
+    // iterator, a view, a record or pointer that can refer to elements,
+    // for an insert and a removal alike (`f_InsertAfter(_OtherList,
+    // _pAnchor)`, `f_Swap(_Foreign)`): only a collection on the same path
+    // annotated with the same member, or one made empty (round 324).
+    Judged.Proven = collection(Argument);
+  }
+  return Judged;
+}
+
 bool CProof::collection(const Expr *E) {
   if (!E || E->isInstantiationDependent())
     return false;
@@ -2393,15 +2484,24 @@ bool CProof::collection(const Expr *E) {
     else
       break;
   }
-  // Made by its default constructor, which makes it empty.
+  // Made by a constructor: empty only given nothing; each argument, written
+  // or defaulted, of any constructor, also a copy, a move, a converting or a
+  // braced one, judged like an argument of a call on it (round 325).
   if (const auto *Construct = dyn_cast<CXXConstructExpr>(E)) {
     const CXXConstructorDecl *Constructor = Construct->getConstructor();
-    if (Constructor && Constructor->isDefaultConstructor())
-      return true;
-    if (Constructor && Constructor->isCopyOrMoveConstructor() &&
-        Construct->getNumArgs() >= 1)
-      return collection(Construct->getArg(0));
-    return false;
+    if (!Constructor || Construct->getNumArgs() > Constructor->getNumParams())
+      return false;
+    for (unsigned i = 0; i < Construct->getNumArgs(); ++i) {
+      const Expr *Argument = Construct->getArg(i);
+      if (const auto *Defaulted = dyn_cast<CXXDefaultArgExpr>(Argument))
+        Argument = Defaulted->getExpr();
+      const CArgument Judged =
+          argument(Constructor->getParamDecl(i)->getType(), Argument,
+                   E->getType().getNonReferenceType());
+      if (Judged.ByValue || !Judged.Proven)
+        return false;
+    }
+    return true;
   }
   if (isa<ImplicitValueInitExpr>(E))
     return true;
@@ -2416,8 +2516,7 @@ bool CProof::collection(const Expr *E) {
     if (const auto *Inner = dyn_cast<InitListExpr>(Init))
       return llvm::all_of(Inner->inits(), Empty);
     if (const auto *Construct = dyn_cast<CXXConstructExpr>(Init))
-      return Construct->getConstructor() &&
-             Construct->getConstructor()->isDefaultConstructor();
+      return Construct->getConstructor() && Construct->getNumArgs() == 0;
     return false;
   };
   if (const auto *List = dyn_cast<InitListExpr>(E))
@@ -2563,6 +2662,13 @@ bool CPartProof::call(const CallExpr *Call, int Depth) {
   const QualType Owner = Receiver.Object->getType()->isPointerType()
                              ? Receiver.Object->getType()->getPointeeType()
                              : Receiver.Object->getType().getNonReferenceType();
+  // `*` or `->` of an iterator, what it is into: of an iterator proven as a
+  // handle, an element of a declared owner (round 325).
+  if ((Method->getOverloadedOperator() == OO_Star ||
+       Method->getOverloadedOperator() == OO_Arrow) &&
+      Method->getNumParams() == 0 &&
+      !Receiver.Object->getType()->isPointerType() && isIteratorType(Owner))
+    return handle(Receiver.Object, Depth + 1);
   if (!declaredOwner(Owner, Context))
     return false;
   const QualType Result = Method->getReturnType();
@@ -3094,45 +3200,17 @@ void CVerifier::collectionCall(const CallExpr *Call, const ValueDecl *Declared,
     const Expr *Argument = Arguments[i];
     if (!Argument || Parameter == Receiver)
       continue;
-    const QualType Type = Parameter->getType();
-    const QualType Referent = Type.getNonReferenceType();
-    // An element by value can't be an entry.
-    if (!Type->isReferenceType() && !Type->isPointerType() &&
-        (isElementTypeOf(Type, Collection, Context) || ElementOf(Type))) {
+    CProof Proof(Body, false, Of, Path);
+    const CProof::CArgument Judged =
+        Proof.argument(Parameter->getType(), Argument, Collection);
+    if (Judged.ByValue) {
       report(EVerifyFinding::Unfollowed, Argument, Declared);
       Inserts = true;
       continue;
     }
-    CProof Proof(Body, false, Of, Path);
-    bool Asked = false, Proven = false;
-    if (Type->isPointerType() && ElementOf(Type->getPointeeType())) {
-      Asked = true;
-      Proven = Proof.value(Argument);
-    } else if (Type->isReferenceType() && Referent->isPointerType() &&
-               ElementOf(Referent->getPointeeType())) {
-      Asked = true;
-      Proven = Argument->isGLValue() ? Proof.loaded(Argument)
-                                     : Proof.value(Argument);
-    } else if (Type->isReferenceType() && ElementOf(Referent)) {
-      Asked = true;
-      Proven = Proof.designates(Argument);
-    } else if (Referent->isPointerType() ||
-               ((Referent->isRecordType() || Referent->isArrayType()) &&
-                (isIteratorType(Referent) || canReferBack(Referent, Context) ||
-                 Referent.getCanonicalType().getUnqualifiedType() ==
-                     Collection.getCanonicalType().getUnqualifiedType()))) {
-      // Anything else that can carry entries, another collection, an
-      // iterator, a view, a record or pointer that can refer to elements,
-      // for an insert and a removal alike (`f_InsertAfter(_OtherList,
-      // _pAnchor)`, `f_Swap(_Foreign)`): only a collection on the same path
-      // annotated with the same member, or one made empty (round 324).
-      if (!Proof.collection(Argument))
-        report(EVerifyFinding::Unproven, Argument, Declared);
-      continue;
-    }
-    if (Asked && !Proven)
+    if (!Judged.Proven)
       report(EVerifyFinding::Unproven, Argument, Declared);
-    Inserts = Inserts || Asked;
+    Inserts = Inserts || Judged.Asked;
   }
   // Only an insert, given an entry; a removal (RemovingMethods); or an
   // accessor, with a const twin. Any other could make entries of its own.
@@ -3530,22 +3608,55 @@ static bool holdsCallable(QualType Type, const ASTContext &Context) {
     return true;
   if (Type->isFunctionPointerType() || Type->isFunctionType())
     return true;
-  const CXXRecordDecl *Record = Type->getAsCXXRecordDecl();
-  if (!Record)
-    if (const auto *Specialization =
-            Type->getAs<TemplateSpecializationType>())
-      if (const auto *Template = dyn_cast_or_null<ClassTemplateDecl>(
-              Specialization->getTemplateName().getAsTemplateDecl()))
-        Record = Template->getTemplatedDecl();
-  if (!Record || !Record->hasDefinition())
+  // A class with a call operator, by member lookup; of a template, by the
+  // template and its partial specializations, whatever the translation unit
+  // instantiates, also through a base that depends on its parameters, by
+  // that base's template the same way (round 325).
+  TCRecursive<bool(const CXXRecordDecl *, int)> HasCall;
+  TCRecursive<bool(const ClassTemplateDecl *, int)> TemplateHasCall;
+  HasCall = [&](const CXXRecordDecl *Record, int Depth) -> bool {
+    if (!Record || !Record->hasDefinition() || Depth > 8)
+      return false;
+    Record = Record->getDefinition();
+    if (Record->isLambda())
+      return true;
+    llvm::SmallVector<const NamedDecl *, 4> Found;
+    lookupMember(Record, Context.DeclarationNames.getCXXOperatorName(OO_Call),
+                 /*NonStatic=*/false, Found);
+    if (!Found.empty())
+      return true;
+    for (const CXXBaseSpecifier &Base : Record->bases())
+      if (Base.getType()->isDependentType())
+        if (const auto *Written =
+                Base.getType()->getAs<TemplateSpecializationType>())
+          if (const auto *Template = dyn_cast_or_null<ClassTemplateDecl>(
+                  Written->getTemplateName().getAsTemplateDecl());
+              Template && TemplateHasCall(Template, Depth + 1))
+            return true;
     return false;
-  if (Record->isLambda())
-    return true;
-  llvm::SmallVector<const NamedDecl *, 4> Found;
-  lookupMember(Record->getDefinition(),
-               Context.DeclarationNames.getCXXOperatorName(OO_Call),
-               /*NonStatic=*/false, Found);
-  return !Found.empty();
+  };
+  TemplateHasCall = [&](const ClassTemplateDecl *Template, int Depth) -> bool {
+    if (HasCall(Template->getTemplatedDecl(), Depth))
+      return true;
+    llvm::SmallVector<ClassTemplatePartialSpecializationDecl *, 4> Partials;
+    const_cast<ClassTemplateDecl *>(Template)->getPartialSpecializations(
+        Partials);
+    return llvm::any_of(Partials, [&](const CXXRecordDecl *Partial) {
+      return HasCall(Partial, Depth);
+    });
+  };
+  const CXXRecordDecl *Record = Type->getAsCXXRecordDecl();
+  const ClassTemplateDecl *Template = nullptr;
+  if (const auto *Specialization =
+          dyn_cast_or_null<ClassTemplateSpecializationDecl>(Record);
+      Specialization &&
+      Specialization->getSpecializationKind() != TSK_ExplicitSpecialization)
+    Template = Specialization->getSpecializedTemplate();
+  else if (!Record)
+    if (const auto *Written = Type->getAs<TemplateSpecializationType>())
+      Template = dyn_cast_or_null<ClassTemplateDecl>(
+          Written->getTemplateName().getAsTemplateDecl());
+  return Template ? TemplateHasCall(Template, 0) : HasCall(Record, 0);
 }
 
 /// The parameter of the pattern \p Parameter, of \p Function, is made from,
@@ -3809,13 +3920,25 @@ static const Stmt *letGo(const DeclRefExpr *Ref, const ParmVarDecl *Parameter,
       return nullptr;
     return Called;
   }
-  // C1: given to a parameter of what vouches for it.
+  // C1: given to what vouches for it, by the credit side's whole decision
+  // for the call (closureCallUse), also an operator and an actor call; what
+  // is no use of it, as when it is assigned over, lets nothing go.
   if (const auto *Call = dyn_cast_or_null<CallExpr>(Up)) {
-    const FunctionDecl *Callee = Call->getDirectCallee();
-    const ParmVarDecl *Bound =
-        Callee ? parameterOfArgument(Call, Callee, Given) : nullptr;
-    return Bound && vouches(Call, Callee, Bound->getFunctionScopeIndex(), Given,
-                            Options)
+    const QualType Kept = Parameter->getType().getNonReferenceType();
+    const std::optional<CClosureCallUse> Use = closureCallUse(
+        Call, Given,
+        [&](QualType Type) {
+          return Context.hasSameUnqualifiedType(Type.getNonReferenceType(),
+                                                Kept);
+        },
+        Options.SafeCallees, Context);
+    if (!Use)
+      return nullptr;
+    // And as coroutine-lambda-call takes it, fg_CallSafe only listed.
+    llvm::SmallVector<ClosureConsumer, 1> Consumers{{Use->Use, Call, {}}};
+    giveUnlistedCallSafe(Consumers, Options.SafeCallees);
+    return Consumers[0].Use == ClosureUse::SafeCallee ||
+                   Consumers[0].Use == ClosureUse::CallSafe
                ? nullptr
                : Given;
   }

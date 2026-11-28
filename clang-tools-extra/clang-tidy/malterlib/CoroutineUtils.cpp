@@ -13967,6 +13967,196 @@ static bool callsThrough(const Expr *Site, const DeclRefExpr *Name,
   return Object && sameValue(Object, Context) == Name;
 }
 
+/// The credit side's whole decision for a call \p Call given \p Child, a
+/// closure or what holds one, also as an object or an operand of it: what
+/// the call is to the closure, of what addClosureConsumers follows; nothing
+/// of a call that is no use of it, as when it is assigned over. The
+/// verification of DMibKeepsGivenFunction asks the same (round 325).
+/// \p HoldsItself tells whether a parameter type holds the closure itself.
+std::optional<CClosureCallUse>
+closureCallUse(const CallExpr *Call, const Expr *Child,
+               llvm::function_ref<bool(QualType)> HoldsItself,
+               llvm::ArrayRef<StringRef> SafeCallees, ASTContext &Context) {
+  auto Quoted = [](StringRef Name) { return ("'" + Name + "'").str(); };
+  if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call)) {
+    if (Operator->getOperator() == OO_Call && Operator->getNumArgs() >= 1 &&
+        isOperand(Operator->getArg(0), Child)) {
+      return CClosureCallUse{ClosureUse::DirectCall, {}};
+    }
+    // `g_Dispatch / Lambda`, `self / Lambda`, `g_ActorFunctor / Lambda`,
+    // and `Future > Lambda`, which continues the future with it, but not
+    // a scope exit, `g_OnScopeExit / Lambda`, which calls it and then
+    // destroys it, unlike `g_OnScopeExitActor`, which dispatches it.
+    if ((Operator->getOperator() == OO_Slash ||
+         Operator->getOperator() == OO_Greater) &&
+        Operator->getNumArgs() == 2 && isOperand(Operator->getArg(1), Child)) {
+      if (isScopeExitHelper(Operator->getArg(0), /*AlsoActor=*/false))
+        return CClosureCallUse{ClosureUse::Escape, "a scope exit"};
+      else
+        return CClosureCallUse{ClosureUse::SafeCallee, {}};
+    }
+    // Assigning over what holds it destroys it without calling it.
+    if (Operator->getOperator() == OO_Equal && Operator->getNumArgs() == 2 &&
+        isOperand(Operator->getArg(0), Child))
+      return std::nullopt;
+    // An assignment to a named holder keeps it there, like initializing
+    // it; to another object, like a member `TCFunction`, an escape.
+    if (Operator->getOperator() == OO_Equal && Operator->getNumArgs() == 2 &&
+        isOperand(Operator->getArg(1), Child)) {
+      // An assignment operator declared to keep what it is given
+      // (DMibKeepsGivenFunction), as when it is called by name.
+      if (const FunctionDecl *Keeping = Operator->getDirectCallee();
+          Keeping && keepsGivenFunction(Keeping))
+        if (const ParmVarDecl *Bound =
+                parameterOfArgument(Operator, Keeping, Operator->getArg(1));
+            Bound &&
+            keepsGivenFunctionAt(Keeping, Bound->getFunctionScopeIndex())) {
+          return CClosureCallUse{ClosureUse::SafeCallee, {}};
+        }
+      const StringRef Name = recordName(Operator->getArg(0)->getType());
+      return CClosureCallUse{ClosureUse::Escape, Name.empty()
+                                                     ? "another object"
+                                                     : "a " + Quoted(Name)};
+    }
+  }
+  // The same operators called explicitly, `g_Dispatch.operator / (Lambda)`.
+  if (const CMemberCall Member = memberCallOf(Call)) {
+    const CXXMethodDecl *Method = Member->getMethodDecl();
+    if (Method && Method->isOverloadedOperator() &&
+        (Method->getOverloadedOperator() == OO_Slash ||
+         Method->getOverloadedOperator() == OO_Greater) &&
+        Call->getNumArgs() == 1 && isOperand(Call->getArg(0), Child)) {
+      if (isScopeExitHelper(Member->getImplicitObjectArgument(),
+                            /*AlsoActor=*/false))
+        return CClosureCallUse{ClosureUse::Escape, "a scope exit"};
+      else
+        return CClosureCallUse{ClosureUse::SafeCallee, {}};
+    }
+  }
+  // A non-member operator called explicitly, `operator / (g_Dispatch,
+  // Lambda)`.
+  if (const FunctionDecl *Callee = Call->getDirectCallee();
+      Callee && !isa<CXXOperatorCallExpr>(Call) &&
+      (Callee->getOverloadedOperator() == OO_Slash ||
+       Callee->getOverloadedOperator() == OO_Greater) &&
+      Call->getNumArgs() == 2 && isOperand(Call->getArg(1), Child)) {
+    if (isScopeExitHelper(Call->getArg(0), /*AlsoActor=*/false))
+      return CClosureCallUse{ClosureUse::Escape, "a scope exit"};
+    else
+      return CClosureCallUse{ClosureUse::SafeCallee, {}};
+  }
+  // An explicit call of a call operator with an explicit object,
+  // `Lambda.operator()()`, which has the closure as its first argument.
+  if (const auto *Method =
+          dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
+      Method && Method->isExplicitObjectMemberFunction() &&
+      Method->getOverloadedOperator() == OO_Call && Call->getNumArgs() >= 1 &&
+      isOperand(Call->getArg(0), Child)) {
+    return CClosureCallUse{ClosureUse::DirectCall, {}};
+  }
+  const StringRef Name = callTargetName(Call);
+  // Declared to keep what it is given (DMibKeepsGivenFunction), by the
+  // declaration the call resolves to, given it as the argument of the
+  // parameter it keeps (keptFunctionParameters, the binder): credited
+  // whatever the name rules below say of the name, which only a
+  // still-listed callee goes by.
+  // A name handled by name, hard-coded or still listed, keeps that
+  // handling: the annotation on it changes nothing (round 323).
+  const bool ByName = judgedByName(Name, SafeCallees);
+  if (const FunctionDecl *Keeping = Call->getDirectCallee();
+      !ByName && Keeping && keepsGivenFunction(Keeping) &&
+      llvm::any_of(Call->arguments(), [&](const Expr *Argument) {
+        if (!isOperand(Argument, Child))
+          return false;
+        const ParmVarDecl *Bound = parameterOfArgument(Call, Keeping, Argument);
+        return Bound &&
+               keepsGivenFunctionAt(Keeping, Bound->getFunctionScopeIndex());
+      })) {
+    return CClosureCallUse{ClosureUse::SafeCallee, {}};
+  }
+  // A shared pointer to the closure, `fg_ToSharedPointer(fLambda)`, in a
+  // local that is only given to fg_CallSafe, which keeps it alive while it
+  // calls it.
+  if (Name == "fg_ToSharedPointer" && Call->getNumArgs() == 1 &&
+      isOperand(Call->getArg(0), Child)) {
+    if (onlyCalledSafely(Call, Context))
+      return CClosureCallUse{ClosureUse::CallSafe, {}};
+    else
+      return CClosureCallUse{ClosureUse::Escape, Quoted(Name)};
+  }
+  // A dispatch keeps the function it dispatches alive while it runs, but
+  // the other arguments are given to that function.
+  if ((Name == "fg_Dispatch" || Name == "fg_DirectDispatch" ||
+       Name == "fg_ConcurrentDispatch") &&
+      !namedCalleeCredits(Call, Name, Child)) {
+    return CClosureCallUse{ClosureUse::Escape, Quoted(Name)};
+  }
+  // `f_Bind` keeps the function alive while it runs only when it binds
+  // `f_DispatchWithReturn` and gets it first; other bound functions get
+  // it as an argument, and can drop it.
+  if ((Name == "f_Bind" || Name == "f_BindByValue") &&
+      !namedCalleeCredits(Call, Name, Child)) {
+    return CClosureCallUse{ClosureUse::Escape, Quoted(Name)};
+  }
+  // An actor call, `Actor(&CActor::f_Function, Lambda)`, gives the closure
+  // to the function it calls: a coroutine keeps it in its frame, and
+  // `CActor::f_DispatchWithReturn` runs it, but another function can drop
+  // it while its coroutine is suspended.
+  if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call);
+      Operator && Operator->getOperator() == OO_Call &&
+      Operator->getNumArgs() >= 3 &&
+      (Name == "TCActor" || Name == "TCWeakActor" ||
+       Name == "TCDistributedActor") &&
+      !isOperand(Operator->getArg(1), Child)) {
+    const Expr *Target = Operator->getArg(1)->IgnoreParenImpCasts();
+    if (const auto *Unary = dyn_cast<UnaryOperator>(Target))
+      Target = Unary->getSubExpr()->IgnoreParenImpCasts();
+    const auto *Ref = dyn_cast<DeclRefExpr>(Target);
+    const auto *Method =
+        Ref ? dyn_cast<CXXMethodDecl>(Ref->getDecl()) : nullptr;
+    const bool Dispatch = Method && Method->getIdentifier() &&
+                          identifierTextOf(Method) == "f_DispatchWithReturn" &&
+                          Method->getParent()->getIdentifier() &&
+                          identifierTextOf(Method->getParent()) == "CActor" &&
+                          isOperand(Operator->getArg(2), Child);
+    const FunctionDecl *Definition = Method ? Method->getDefinition() : nullptr;
+    // The parameter it is given as: one that holds the closure itself,
+    // like a `t_FCallback`, as opposed to a function or functor that
+    // the closure is moved into, which the actor calls safely.
+    unsigned iArgument = 2;
+    while (iArgument < Operator->getNumArgs() &&
+           !isOperand(Operator->getArg(iArgument), Child))
+      ++iArgument;
+    const ParmVarDecl *Parameter =
+        Method && iArgument - 2 < Method->getNumParams()
+            ? Method->getParamDecl(iArgument - 2)
+            : nullptr;
+    const QualType ParameterType =
+        Parameter ? Parameter->getType().getNonReferenceType() : QualType();
+    const bool HoldsClosure = !Parameter || HoldsItself(ParameterType);
+    if (HoldsClosure && !Dispatch && !(Definition && isCoroutine(Definition)))
+      return CClosureCallUse{ClosureUse::Escape, Quoted(Name)};
+  }
+  // `f_Invoke` and `f_DispatchWithReturn` keep the function they run
+  // alive, which is their first argument; the others are given to it.
+  if ((Name == "f_Invoke" || Name == "f_DispatchWithReturn") &&
+      !namedCalleeCredits(Call, Name, Child)) {
+    return CClosureCallUse{ClosureUse::Escape, Quoted(Name)};
+  }
+  // fg_CallSafe calls its first argument right away, and passes the
+  // others on to it.
+  if (Name == "fg_CallSafe" && namedCalleeCredits(Call, Name, Child))
+    return CClosureCallUse{ClosureUse::CallSafe, {}};
+  if (Name == "fg_CallSafe")
+    return CClosureCallUse{ClosureUse::Escape, Quoted(Name)};
+  // Else, by name, a still-listed one.
+  if (!Name.empty() && llvm::is_contained(SafeCallees, Name))
+    return CClosureCallUse{ClosureUse::SafeCallee, {}};
+  return CClosureCallUse{ClosureUse::Escape,
+                         Name.empty() ? "a call" : Quoted(Name)};
+  return std::nullopt;
+}
+
 static void addClosureConsumers(const Expr *E, const CXXRecordDecl *Closure,
                                 ASTContext &Context,
                                 llvm::ArrayRef<StringRef> SafeCallees,
@@ -14295,202 +14485,18 @@ static void addClosureConsumers(const Expr *E, const CXXRecordDecl *Closure,
           !CanHold(Method->getReturnType()))
         return;
     if (const auto *Call = dyn_cast<CallExpr>(ParentExpr)) {
-      if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call)) {
-        if (Operator->getOperator() == OO_Call && Operator->getNumArgs() >= 1 &&
-            isOperand(Operator->getArg(0), Child)) {
-          Add(ClosureUse::DirectCall, Operator);
-          return;
-        }
-        // `g_Dispatch / Lambda`, `self / Lambda`, `g_ActorFunctor / Lambda`,
-        // and `Future > Lambda`, which continues the future with it, but not
-        // a scope exit, `g_OnScopeExit / Lambda`, which calls it and then
-        // destroys it, unlike `g_OnScopeExitActor`, which dispatches it.
-        if ((Operator->getOperator() == OO_Slash ||
-             Operator->getOperator() == OO_Greater) &&
-            Operator->getNumArgs() == 2 && isOperand(Operator->getArg(1), Child)) {
-          if (isScopeExitHelper(Operator->getArg(0), /*AlsoActor=*/false))
-            Add(ClosureUse::Escape, Operator, "a scope exit");
-          else
-            Add(ClosureUse::SafeCallee, Operator);
-          return;
-        }
-        // Assigning over what holds it destroys it without calling it.
-        if (Operator->getOperator() == OO_Equal &&
-            Operator->getNumArgs() == 2 && isOperand(Operator->getArg(0), Child))
-          return;
-        // An assignment to a named holder keeps it there, like initializing
-        // it; to another object, like a member `TCFunction`, an escape.
-        if (Operator->getOperator() == OO_Equal &&
-            Operator->getNumArgs() == 2 && isOperand(Operator->getArg(1), Child)) {
-          if (AssignedToLocal(Operator->getArg(0), Operator, Child))
-            return;
-          // An assignment operator declared to keep what it is given
-          // (DMibKeepsGivenFunction), as when it is called by name.
-          if (const FunctionDecl *Keeping = Operator->getDirectCallee();
-              Keeping && keepsGivenFunction(Keeping))
-            if (const ParmVarDecl *Bound = parameterOfArgument(
-                    Operator, Keeping, Operator->getArg(1));
-                Bound && keepsGivenFunctionAt(Keeping,
-                                              Bound->getFunctionScopeIndex())) {
-            Add(ClosureUse::SafeCallee, Operator);
-            return;
-          }
-          const StringRef Name = recordName(Operator->getArg(0)->getType());
-          Add(ClosureUse::Escape, Operator,
-              Name.empty() ? "another object" : "a " + Quoted(Name));
-          return;
-        }
-      }
-      // The same operators called explicitly, `g_Dispatch.operator / (Lambda)`.
-      if (const CMemberCall Member = memberCallOf(Call)) {
-        const CXXMethodDecl *Method = Member->getMethodDecl();
-        if (Method && Method->isOverloadedOperator() &&
-            (Method->getOverloadedOperator() == OO_Slash ||
-             Method->getOverloadedOperator() == OO_Greater) &&
-            Call->getNumArgs() == 1 && isOperand(Call->getArg(0), Child)) {
-          if (isScopeExitHelper(Member->getImplicitObjectArgument(),
-                                /*AlsoActor=*/false))
-            Add(ClosureUse::Escape, Call, "a scope exit");
-          else
-            Add(ClosureUse::SafeCallee, Call);
-          return;
-        }
-      }
-      // A non-member operator called explicitly, `operator / (g_Dispatch,
-      // Lambda)`.
-      if (const FunctionDecl *Callee = Call->getDirectCallee();
-          Callee && !isa<CXXOperatorCallExpr>(Call) &&
-          (Callee->getOverloadedOperator() == OO_Slash ||
-           Callee->getOverloadedOperator() == OO_Greater) &&
-          Call->getNumArgs() == 2 && isOperand(Call->getArg(1), Child)) {
-        if (isScopeExitHelper(Call->getArg(0), /*AlsoActor=*/false))
-          Add(ClosureUse::Escape, Call, "a scope exit");
-        else
-          Add(ClosureUse::SafeCallee, Call);
-        return;
-      }
-      // An explicit call of a call operator with an explicit object,
-      // `Lambda.operator()()`, which has the closure as its first argument.
-      if (const auto *Method =
-              dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
-          Method && Method->isExplicitObjectMemberFunction() &&
-          Method->getOverloadedOperator() == OO_Call &&
-          Call->getNumArgs() >= 1 && isOperand(Call->getArg(0), Child)) {
-        Add(ClosureUse::DirectCall, Call);
-        return;
-      }
-      const StringRef Name = callTargetName(Call);
-      // Declared to keep what it is given (DMibKeepsGivenFunction), by the
-      // declaration the call resolves to, given it as the argument of the
-      // parameter it keeps (keptFunctionParameters, the binder): credited
-      // whatever the name rules below say of the name, which only a
-      // still-listed callee goes by.
-      // A name handled by name, hard-coded or still listed, keeps that
-      // handling: the annotation on it changes nothing (round 323).
-      const bool ByName = judgedByName(Name, SafeCallees);
-      if (const FunctionDecl *Keeping = Call->getDirectCallee();
-          !ByName && Keeping && keepsGivenFunction(Keeping) &&
-          llvm::any_of(Call->arguments(), [&](const Expr *Argument) {
-            if (!isOperand(Argument, Child))
-              return false;
-            const ParmVarDecl *Bound =
-                parameterOfArgument(Call, Keeping, Argument);
-            return Bound && keepsGivenFunctionAt(
-                                Keeping, Bound->getFunctionScopeIndex());
-          })) {
-        Add(ClosureUse::SafeCallee, Call);
-        return;
-      }
-      // A shared pointer to the closure, `fg_ToSharedPointer(fLambda)`, in a
-      // local that is only given to fg_CallSafe, which keeps it alive while it
-      // calls it.
-      if (Name == "fg_ToSharedPointer" && Call->getNumArgs() == 1 &&
-          isOperand(Call->getArg(0), Child)) {
-        if (onlyCalledSafely(Call, Context))
-          Add(ClosureUse::CallSafe, Call);
-        else
-          Add(ClosureUse::Escape, Call, Quoted(Name));
-        return;
-      }
-      // A dispatch keeps the function it dispatches alive while it runs, but
-      // the other arguments are given to that function.
-      if ((Name == "fg_Dispatch" || Name == "fg_DirectDispatch" ||
-           Name == "fg_ConcurrentDispatch") &&
-          !namedCalleeCredits(Call, Name, Child)) {
-        Add(ClosureUse::Escape, Call, Quoted(Name));
-        return;
-      }
-      // `f_Bind` keeps the function alive while it runs only when it binds
-      // `f_DispatchWithReturn` and gets it first; other bound functions get
-      // it as an argument, and can drop it.
-      if ((Name == "f_Bind" || Name == "f_BindByValue") &&
-          !namedCalleeCredits(Call, Name, Child)) {
-        Add(ClosureUse::Escape, Call, Quoted(Name));
-        return;
-      }
-      // An actor call, `Actor(&CActor::f_Function, Lambda)`, gives the closure
-      // to the function it calls: a coroutine keeps it in its frame, and
-      // `CActor::f_DispatchWithReturn` runs it, but another function can drop
-      // it while its coroutine is suspended.
+      // An assignment to a named local holder keeps it there, followed.
       if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call);
-          Operator && Operator->getOperator() == OO_Call &&
-          Operator->getNumArgs() >= 3 &&
-          (Name == "TCActor" || Name == "TCWeakActor" ||
-           Name == "TCDistributedActor") &&
-          !isOperand(Operator->getArg(1), Child)) {
-        const Expr *Target = Operator->getArg(1)->IgnoreParenImpCasts();
-        if (const auto *Unary = dyn_cast<UnaryOperator>(Target))
-          Target = Unary->getSubExpr()->IgnoreParenImpCasts();
-        const auto *Ref = dyn_cast<DeclRefExpr>(Target);
-        const auto *Method =
-            Ref ? dyn_cast<CXXMethodDecl>(Ref->getDecl()) : nullptr;
-        const bool Dispatch =
-            Method && Method->getIdentifier() &&
-            identifierTextOf(Method) == "f_DispatchWithReturn" &&
-            Method->getParent()->getIdentifier() &&
-            identifierTextOf(Method->getParent()) == "CActor" &&
-            isOperand(Operator->getArg(2), Child);
-        const FunctionDecl *Definition =
-            Method ? Method->getDefinition() : nullptr;
-        // The parameter it is given as: one that holds the closure itself,
-        // like a `t_FCallback`, as opposed to a function or functor that
-        // the closure is moved into, which the actor calls safely.
-        unsigned iArgument = 2;
-        while (iArgument < Operator->getNumArgs() &&
-               !isOperand(Operator->getArg(iArgument), Child))
-          ++iArgument;
-        const ParmVarDecl *Parameter =
-            Method && iArgument - 2 < Method->getNumParams()
-                ? Method->getParamDecl(iArgument - 2)
-                : nullptr;
-        const QualType ParameterType =
-            Parameter ? Parameter->getType().getNonReferenceType() : QualType();
-        const bool HoldsClosure =
-            !Parameter || isClosureOf(ParameterType, Closure);
-        if (HoldsClosure && !Dispatch &&
-            !(Definition && isCoroutine(Definition))) {
-          Add(ClosureUse::Escape, Call, Quoted(Name));
-          return;
-        }
-      }
-      // `f_Invoke` and `f_DispatchWithReturn` keep the function they run
-      // alive, which is their first argument; the others are given to it.
-      if ((Name == "f_Invoke" || Name == "f_DispatchWithReturn") &&
-          !namedCalleeCredits(Call, Name, Child)) {
-        Add(ClosureUse::Escape, Call, Quoted(Name));
+          Operator && Operator->getOperator() == OO_Equal &&
+          Operator->getNumArgs() == 2 &&
+          isOperand(Operator->getArg(1), Child) &&
+          AssignedToLocal(Operator->getArg(0), Operator, Child))
         return;
-      }
-      // fg_CallSafe calls its first argument right away, and passes the
-      // others on to it.
-      if (Name == "fg_CallSafe" && namedCalleeCredits(Call, Name, Child))
-        Add(ClosureUse::CallSafe, Call);
-      else if (Name == "fg_CallSafe")
-        Add(ClosureUse::Escape, Call, Quoted(Name));
-      // Else, by name, a still-listed one.
-      else if (!Name.empty() && llvm::is_contained(SafeCallees, Name))
-        Add(ClosureUse::SafeCallee, Call);
-      else
-        Add(ClosureUse::Escape, Call, Name.empty() ? "a call" : Quoted(Name));
+      if (const std::optional<CClosureCallUse> Use = closureCallUse(
+              Call, Child,
+              [&](QualType Type) { return isClosureOf(Type, Closure); },
+              SafeCallees, Context))
+        Add(Use->Use, Call, Use->Target);
       return;
     }
     // An explicit call of the call operator, `fLambda.operator ()()`.

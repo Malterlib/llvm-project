@@ -556,6 +556,22 @@ struct ClosureConsumer {
   std::string Target;
 };
 
+/// What a call is to a closure it is given (closureCallUse).
+struct CClosureCallUse {
+  ClosureUse Use = ClosureUse::Escape;
+  /// What it is given to, for an escape.
+  std::string Target;
+};
+
+/// The credit side's whole decision for a call \p Call given \p Child,
+/// nothing of a call that is no use of it; \p HoldsItself tells whether a
+/// parameter type holds the closure itself.
+std::optional<CClosureCallUse>
+closureCallUse(const CallExpr *Call, const Expr *Child,
+               llvm::function_ref<bool(QualType)> HoldsItself,
+               llvm::ArrayRef<llvm::StringRef> SafeCallees,
+               ASTContext &Context);
+
 /// The uses of the closure of \p Lambda: where the lambda expression goes,
 /// past `fg_Move`, copies and moves of the closure and locals that hold it.
 /// Unevaluated uses, like `decltype(fLambda())`, are left out.

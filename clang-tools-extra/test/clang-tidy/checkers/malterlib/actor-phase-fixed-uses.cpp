@@ -402,11 +402,14 @@ struct CFixedActor : CActor
 		(void)fLater;
 	}
 
-	// Clean: by free functions with a const twin, used only as const.
+	// By free functions with a const twin of what isn't a declared owner,
+	// used only as const: a range-for over it is its begin and end, judged
+	// as calls (A6 and A3, round 325).
 	int f_FreeTwin()
 	{
 		int Sum = 0;
-		for (auto const &Value : mp_List)
+		for (auto const &Value : mp_List) // W (round 325)
+// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'mp_List' is declared to change only while its object is mad{{.*}}
 			Sum += Value;
 		return Sum;
 	}
@@ -415,8 +418,8 @@ struct CFixedActor : CActor
 	void f_FreeTwinWritten()
 	{
 		for (auto &Value : mp_List)
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_List' is declared to change only while its object is mad{{.*}}
 			Value = 0;
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_List' is declared to change only while its object is mad{{.*}}
 		*NFixed::fg_First(mp_List) = 0;
 // CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_List' is declared to change only while its object is mad{{.*}}
 	}

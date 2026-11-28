@@ -3107,6 +3107,11 @@ static bool provenThreadLocal(const Expr *E, bool Given,
   if (isa<CallExpr>(E)) {
     if (isRecognisedMoveOrForward(cast<CallExpr>(E)))
       return Next(cast<CallExpr>(E)->getArg(0));
+    // Declared alike itself, also beside DMibReturnsPart (round 325).
+    if (const FunctionDecl *Callee = cast<CallExpr>(E)->getDirectCallee();
+        Callee &&
+        (Given ? returnsGivenThreadLocal(Callee) : returnsThreadLocal(Callee)))
+      return true;
     // Declared to give a part of what it is given (DMibReturnsPart):
     // thread-local data when each part named is (VERIFY-GRAMMAR E).
     if (const llvm::SmallVector<const Expr *, 2> Parts =
@@ -3119,6 +3124,15 @@ static bool provenThreadLocal(const Expr *E, bool Given,
     return (Callee && returnsThreadLocal(Callee)) ||
            isThreadLocalData(Context, E, Data.functions());
   }
+  // An awaited coroutine declared alike, by what its future gives.
+  if (const auto *Await = dyn_cast<CoawaitExpr>(E))
+    if (const auto *Call =
+            dyn_cast<CallExpr>(Await->getOperand()->IgnoreImplicit()))
+      if (const FunctionDecl *Callee = Call->getDirectCallee();
+          Callee && returnsMalterlibFuture(Callee) &&
+          (Given ? returnsGivenThreadLocal(Callee)
+                 : returnsThreadLocal(Callee)))
+        return true;
   return false;
 }
 
@@ -3143,8 +3157,20 @@ void ThreadLocalStorageCheck::checkDeclaredReturns(
       if (!S || isa<LambdaExpr>(S))
         return;
       if (const auto *Return = dyn_cast<CoreturnStmt>(S)) {
-        if (Return->getOperand())
-          Returned.push_back(Return->getOperand());
+        // What a `co_return` names, moved into the promise, is what it
+        // holds: a tracked local as if loaded, like a return (round 325).
+        const Expr *Operand = Return->getOperand();
+        if (Operand && Operand->isGLValue() &&
+            Operand->getType()->isPointerType())
+          if (const auto *Ref = dyn_cast<DeclRefExpr>(
+                  Operand->IgnoreParenNoopCasts(Function->getASTContext()));
+              Ref && isa<VarDecl>(Ref->getDecl()))
+            Operand = ImplicitCastExpr::Create(
+                Function->getASTContext(), Ref->getType(), CK_LValueToRValue,
+                const_cast<DeclRefExpr *>(Ref), nullptr, VK_PRValue,
+                FPOptionsOverride());
+        if (Operand)
+          Returned.push_back(Operand);
         return;
       }
       for (const Stmt *Child : S->children())
