@@ -28,7 +28,7 @@ CKeeper g_Keeper;
 
 // 1: a DMibReturnsPart callee's result can be an owner's entry.
 TCFuture<int> fg_PartEntry(DMibStaticStorage CHolder const *_pHolder) // W
-// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: TCFuture coroutine 'fg_PartEntry' uses '_pHolder' after a s{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: TCFuture coroutine 'fg_PartEntry' uses '_pHolder' after a su{{.*}}
 {
 	int &r = fg_FrontPart(_pHolder->m_Vector);
 	co_await fg_Wait();
@@ -37,14 +37,14 @@ TCFuture<int> fg_PartEntry(DMibStaticStorage CHolder const *_pHolder) // W
 // 2: a call given a borrowed value gives a borrowed result, by its
 // declaration; also a lambda called in place.
 TCFuture<int> fg_GivenBorrowed(DMibStaticStorage CHolder const *_pHolder) // W
-// CHECK-MESSAGES: :[[@LINE-1]]:65: warning: TCFuture coroutine 'fg_GivenBorrowed' uses '_pHolder' after{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:65: warning: TCFuture coroutine 'fg_GivenBorrowed' uses '_pHolder' after {{.*}}
 {
 	int *q = fg_IdNoBody(_pHolder->m_pValue);
 	co_await fg_Wait();
 	co_return *q;
 }
 TCFuture<int> fg_ValueOfBorrowed(DMibStaticStorage CHolder const *_pHolder) // W
-// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: TCFuture coroutine 'fg_ValueOfBorrowed' uses '_pHolder' aft{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: TCFuture coroutine 'fg_ValueOfBorrowed' uses '_pHolder' afte{{.*}}
 {
 	int const &r = fg_ValueOf(_pHolder->m_pOther);
 	int &q = fg_Ref(*_pHolder->m_pValue);
@@ -52,7 +52,7 @@ TCFuture<int> fg_ValueOfBorrowed(DMibStaticStorage CHolder const *_pHolder) // W
 	co_return r + q;
 }
 TCFuture<int> fg_InPlace(DMibStaticStorage CHolder const *_pHolder) // W
-// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: TCFuture coroutine 'fg_InPlace' uses '_pHolder' after a sus{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: TCFuture coroutine 'fg_InPlace' uses '_pHolder' after a susp{{.*}}
 {
 	int *p = [&] { return _pHolder->m_pValue; }();
 	co_await fg_Wait();
@@ -60,7 +60,7 @@ TCFuture<int> fg_InPlace(DMibStaticStorage CHolder const *_pHolder) // W
 }
 // 3: a constructor given the referent.
 TCFuture<int> fg_Construct(DMibStaticStorage CHolder const *_pHolder) // W
-// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: TCFuture coroutine 'fg_Construct' uses '_pHolder' after a s{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: TCFuture coroutine 'fg_Construct' uses '_pHolder' after a su{{.*}}
 {
 	CView View(*_pHolder);
 	CView Other(_pHolder->m_Vector);
@@ -68,24 +68,22 @@ TCFuture<int> fg_Construct(DMibStaticStorage CHolder const *_pHolder) // W
 	co_return *View.m_pData + *Other.m_pData;
 }
 // 4: stored where it isn't followed: reported where stored.
-TCFuture<int> fg_Store(DMibStaticStorage CHolder const *_pHolder) // C used, as stored, only before a suspension
+TCFuture<int> fg_Store(DMibStaticStorage CHolder const *_pHolder) // W (round 325: F, the type rule, as not annotated when not deeply static) used, as stored, only before a suspension
+// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: TCFuture coroutine 'fg_Store' uses '_pHolder' after a suspen{{.*}}
 {
-	g_pKept = _pHolder->m_pValue; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: TCFuture coroutine 'fg_Store' stores here what it obtains fr{{.*}}
+	g_pKept = _pHolder->m_pValue; // C (round 325: F, the type rule, as not annotated when not deeply static)
 	co_await fg_Wait();
 	co_return 0;
 }
 TCFuture<int> fg_StoreMember(DMibStaticStorage CHolder const *_pHolder) // C
 {
-	g_Keeper.m_pKept = _pHolder->m_pValue; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: TCFuture coroutine 'fg_StoreMember' stores here what it obta{{.*}}
+	g_Keeper.m_pKept = _pHolder->m_pValue; // C (round 325: F, the type rule, as not annotated when not deeply static)
 	co_return 0;
 }
 TCFuture<int> fg_OutParameter(DMibStaticStorage CHolder const *_pHolder) // C
 {
 	int *p = nullptr;
-	fg_Out(_pHolder, p); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: TCFuture coroutine 'fg_OutParameter' stores here what it obt{{.*}}
+	fg_Out(_pHolder, p); // C (round 325: F, the type rule, as not annotated when not deeply static)
 	co_return 0;
 }
 // 5: the captures of a lambda coroutine are tracked like its locals.
@@ -97,17 +95,16 @@ inline auto g_fCaptures = [p = static_cast<int *>(nullptr)](DMibStaticStorage CH
 	co_return *p;
 };
 // 6: a borrowed local captured by reference.
-TCFuture<int> fg_ByReference(DMibStaticStorage CHolder const *_pHolder) // C
+TCFuture<int> fg_ByReference(DMibStaticStorage CHolder const *_pHolder) // W (round 325: F, the type rule, as not annotated when not deeply static)
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: TCFuture coroutine 'fg_ByReference' uses '_pHolder' after a {{.*}}
 {
 	int *p = _pHolder->m_pValue;
-	auto fGet = [&] { return *p; }; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: TCFuture coroutine 'fg_ByReference' stores here what it obta{{.*}}
+	auto fGet = [&] { return *p; }; // C (round 325: F, the type rule, as not annotated when not deeply static)
 	co_await fg_Wait();
 	co_return fGet();
 }
 // 7: a copy assignment of a record that can refer borrows like a copy.
-TCFuture<int> fg_CopyAssigned(DMibStaticStorage CHolder const *_pHolder) // W
-// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: TCFuture coroutine 'fg_CopyAssigned' uses '_pHolder' after {{.*}}
+TCFuture<int> fg_CopyAssigned(DMibStaticStorage CHolder const *_pHolder) // C (round 325: F, the type rule, as not annotated when not deeply static)
 {
 	CDerived Derived;
 	Derived = _pHolder->m_Derived;
@@ -115,7 +112,8 @@ TCFuture<int> fg_CopyAssigned(DMibStaticStorage CHolder const *_pHolder) // W
 	co_return *Derived.m_pValue;
 }
 // Accepted: a value that can't refer, the referent itself.
-TCFuture<int> fg_Values(DMibStaticStorage CHolder const *_pHolder) // C
+TCFuture<int> fg_Values(DMibStaticStorage CHolder const *_pHolder) // W (round 325: F, the type rule, as not annotated when not deeply static)
+// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: TCFuture coroutine 'fg_Values' uses '_pHolder' after a suspe{{.*}}
 {
 	int Value = *_pHolder->m_pValue;
 	CHolder const *pAlias = _pHolder;

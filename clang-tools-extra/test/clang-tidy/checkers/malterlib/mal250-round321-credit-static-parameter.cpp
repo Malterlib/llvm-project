@@ -19,7 +19,8 @@ TCFuture<int> fg_LoadedPlain(int **_ppValue) // W
 	co_await fg_Suspend();
 	co_return *pValue;
 }
-TCFuture<int> fg_Slot(DMibStaticStorage int **_ppValue) // C what the static slot holds can be anything, but it is loaded after the suspension (round 323)
+TCFuture<int> fg_Slot(DMibStaticStorage int **_ppValue) // W (round 325: F, the type rule, as not annotated when not deeply static) what the static slot holds can be anything, but it is loaded after the suspension (round 323)
+// CHECK-MESSAGES: :[[@LINE-1]]:47: warning: TCFuture coroutine 'fg_Slot' uses '_ppValue' after a suspens{{.*}}
 {
 	co_await fg_Suspend();
 	co_return **_ppValue;
@@ -50,7 +51,8 @@ TCFuture<int> fg_Element(DMibStaticStorage int **_ppValues) // W
 	co_await fg_Suspend();
 	co_return *pValue;
 }
-TCFuture<int> fg_StaticHolder(DMibStaticStorage CHolder const *_pHolder) // C
+TCFuture<int> fg_StaticHolder(DMibStaticStorage CHolder const *_pHolder) // W (round 325: F, the type rule, as not annotated when not deeply static)
+// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: TCFuture coroutine 'fg_StaticHolder' uses '_pHolder' after a{{.*}}
 {
 	co_await fg_Suspend();
 	co_return _pHolder->m_pValue != nullptr ? 1 : 0;

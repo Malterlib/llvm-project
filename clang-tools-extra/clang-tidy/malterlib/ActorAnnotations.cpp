@@ -605,7 +605,24 @@ bool staticStorageMisuse(const Decl *D) {
   return !Type->isPointerType() && !Type->isDependentType();
 }
 
+/// The declarations whose DMibStaticStorage credits nothing where the scope
+/// that set them is (CStaticStorageIgnored).
+static thread_local const llvm::SmallPtrSetImpl<const Decl *>
+    *IgnoredStaticStorage = nullptr;
+
+CStaticStorageIgnored::CStaticStorageIgnored(
+    const llvm::SmallPtrSetImpl<const Decl *> &Ignored)
+    : Previous(IgnoredStaticStorage) {
+  IgnoredStaticStorage = Ignored.empty() ? Previous : &Ignored;
+}
+
+CStaticStorageIgnored::~CStaticStorageIgnored() {
+  IgnoredStaticStorage = Previous;
+}
+
 bool staticStorage(const Decl *D) {
+  if (IgnoredStaticStorage && D && IgnoredStaticStorage->contains(D))
+    return false;
   return staticStorageStated(D) && !staticStorageMisuse(D);
 }
 

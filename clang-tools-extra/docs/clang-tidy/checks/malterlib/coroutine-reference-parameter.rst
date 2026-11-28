@@ -167,48 +167,22 @@ Pointers and references to classes that derive from ``CActor``,
 ``CInternal *_pThis`` of a static function, and are not reported.
 
 A pointer or reference parameter declared ``DMibStaticStorage`` points or
-refers to what is null or has static storage duration. The parameter and
-what it points or refers to, with what is in that by containment (its
-by-value members and the elements of its arrays), are never gone, also
-through a local reference or pointer to them (``CHolder const &Holder =
-*_pHolder;``): using them is fine before and after a suspension, reading
-them, giving them to a call, deriving from them. What is borrowed is a value
-obtained from them by leaving containment: a pointer loaded from them
-(``_pHolder->m_pName``), unless its member is declared so itself; what a
-reference member of them refers to; a copy of a record of them that can
-refer, by construction or by assignment. Calls and constructions are
-boundaries decided by the declaration, never by a body: what one given them,
-a part of them or a borrowed value gives is borrowed when its type can refer
-(a pointer, a reference, a view, an iterator, a record holding any of
-these), whether the body can be seen or not, also of a callee declared
-``DMibReturnsPart``, whose part can be an owner's entry
-(``_Holder.m_Map.f_FindEqual(1)``, ``fg_Front(_pHolder->m_Vector)``,
-``CView View(*_pHolder)``, a lambda called in place that captures them);
-only what a callee declared ``DMibStaticStorage`` on its result gives, and a
-value that can't refer, isn't. A record can refer only when it holds, by
-containment, a pointer, reference, view or iterator member not declared
-``DMibStaticStorage`` (what is stored into one declared so is verified
-static) and not of a class declared ``DMibIntrusiveLink``, whose objects hold
-only the links of an intrusive collection, referring to the other objects
-linked into it and never to a value they were given (trusted, not verified:
-a body can't show it); an owner keeps what it owns, and a pointer to a
-function points to code, so neither refers by that. A future is what it
-gives, judged where it is awaited: an awaited call given them, also an actor
-call (``co_await mp_Backend(&CBackend::fp_Get, _pDescription)``) or one a
-local future is made with, gives what is borrowed where it resumes. Such a value is borrowed from where it is
-obtained: it is reported where it is used after a suspension that came after
-that, held in a tracked local (a local variable, a local reference, a
-structured binding, a by-copy capture of a lambda made in the function, the
-captures of a lambda coroutine), and not when it is obtained after the last
-suspension before its use (``co_await ...; auto Entry =
-fp_Get(_pDescription);``). It may live only there: stored anywhere else, a
-global, a static, a member, the heap or an element, or given as a non-const
-reference or pointer to what holds it or can receive it (an out-parameter of
-a call given them), or held in a local that a lambda captures by reference or
-assigns, it is reported where it is stored. This is the flow of
-:doc:`malterlib-coroutine-thread-local-reference
-<coroutine-thread-local-reference>`, shared, with what leaves containment as
-its roots. What is given to it is
+refers to what is null or has static storage duration. It is credited, never
+reported and nothing derived from it followed, only when what it refers to is
+deeply static by its type, the analog of ``T: 'static``: the referent's type
+is const at the parameter, and walking it by containment (by-value members and
+bases, elements of arrays, the element types of owners of the buffer kinds,
+whose const a copy-on-write shared buffer keeps too, and of
+NodeStableContainers) every pointer or reference member is declared
+``DMibStaticStorage`` and points or refers to what is const, whose type is
+walked alike; a pointer to a function, and a member of a class declared
+``DMibIntrusiveLink``, are fine. A view, an iterator, another owner kind
+(shared, weak, unique: they don't keep what they own const), a ``mutable``
+member that can refer to anything, a union or an incomplete type isn't. When
+the referent isn't deeply static, the annotation credits nothing on that
+parameter: it is judged as one not declared so, and its report has a note
+naming the first member that prevents it (``'m_pValue' of 'CHolder' isn't
+declared DMibStaticStorage``). What is given to it is
 verified by :doc:`malterlib-actor-phase <actor-phase>`, function by function
 against declarations: a call gives what its declaration says, so a helper
 that hands on a static pointer needs ``DMibStaticStorage`` on its result. The same holds through

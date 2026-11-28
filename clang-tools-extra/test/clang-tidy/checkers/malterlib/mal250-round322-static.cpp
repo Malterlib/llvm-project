@@ -16,20 +16,21 @@ struct CHolder
 	NR322::TCMap<int, int> m_Map;
 };
 TCFuture<int> fg_MemberRef(DMibStaticStorage CHolder const &_Holder) // W a pointer held in what it refers to
-// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: TCFuture coroutine 'fg_MemberRef' uses '_Holder' after a susp{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: TCFuture coroutine 'fg_MemberRef' uses '_Holder' after a sus{{.*}}
 {
 	int *pValue = _Holder.m_pValue;
 	co_await fg_Wait();
 	co_return *pValue;
 }
-TCFuture<int> fg_OwnRef(DMibStaticStorage CHolder const &_Holder) // C what is in it by containment
+TCFuture<int> fg_OwnRef(DMibStaticStorage CHolder const &_Holder) // W (round 325: F, the type rule, as not annotated when not deeply static) what is in it by containment
+// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: TCFuture coroutine 'fg_OwnRef' uses '_Holder' after a suspen{{.*}}
 {
 	int const *pValue = &_Holder.m_Value;
 	co_await fg_Wait();
 	co_return *pValue;
 }
 TCFuture<int> fg_ReferenceMember(DMibStaticStorage CHolder *_pHolder) // W what a reference member refers to
-// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: TCFuture coroutine 'fg_ReferenceMember' uses '_pHolder' after{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: TCFuture coroutine 'fg_ReferenceMember' uses '_pHolder' afte{{.*}}
 {
 	int &rValue = _pHolder->m_rValue;
 	co_await fg_Wait();
@@ -42,14 +43,14 @@ TCFuture<int> fg_OwnerEntry(DMibStaticStorage CHolder *_pHolder) // W an entry o
 	co_await fg_Wait();
 	co_return rValue;
 }
-TCFuture<int> fg_MapEntry(DMibStaticStorage CHolder const &_Holder) // W what a lookup gives, obtained before the suspension (round 323)
-// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: TCFuture coroutine 'fg_MapEntry' uses '_Holder' after a suspe{{.*}}
+TCFuture<int> fg_MapEntry(DMibStaticStorage CHolder const &_Holder) // C (round 325: F, the type rule, as not annotated when not deeply static) what a lookup gives, obtained before the suspension (round 323)
 {
 	int const *pValue = _Holder.m_Map.f_FindEqual(1);
 	co_await fg_Wait();
 	co_return *pValue;
 }
-TCFuture<int> fg_OwnPointer(DMibStaticStorage CHolder *_pHolder) // C what is in it by containment
+TCFuture<int> fg_OwnPointer(DMibStaticStorage CHolder *_pHolder) // W (round 325: F, the type rule, as not annotated when not deeply static) what is in it by containment
+// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: TCFuture coroutine 'fg_OwnPointer' uses '_pHolder' after a s{{.*}}
 {
 	int *pValue = &_pHolder->m_Value;
 	co_await fg_Wait();

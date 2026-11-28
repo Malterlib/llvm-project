@@ -56,33 +56,36 @@ TCFuture<int> fg_Getter(DMibStaticStorage CHolder const *_pHolder) // W a helper
 	co_return *p;
 }
 TCFuture<int> fg_StaticMember(DMibStaticStorage CHolder const &_Holder) // W a static member function given it
-// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: TCFuture coroutine 'fg_StaticMember' uses '_Holder' after a s{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: TCFuture coroutine 'fg_StaticMember' uses '_Holder' after a {{.*}}
 {
 	int *p = CHolder::fs_Get(_Holder);
 	co_await fg_Wait();
 	co_return *p;
 }
 TCFuture<int> fg_Operator(DMibStaticStorage CHolder const &_Holder) // W an operator given it
-// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: TCFuture coroutine 'fg_Operator' uses '_Holder' after a suspe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: TCFuture coroutine 'fg_Operator' uses '_Holder' after a susp{{.*}}
 {
 	int *p = *_Holder;
 	co_await fg_Wait();
 	co_return *p;
 }
-TCFuture<int> fg_Contained(DMibStaticStorage CHolder const *_pHolder) // C read, by containment, or only handed on
+TCFuture<int> fg_Contained(DMibStaticStorage CHolder const *_pHolder) // W (round 325: F, the type rule, as not annotated when not deeply static) read, by containment, or only handed on
+// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: TCFuture coroutine 'fg_Contained' uses '_pHolder' after a su{{.*}}
 {
 	co_await fg_Wait();
 	fg_Record(_pHolder);
 	co_return _pHolder->m_Value + (_pHolder->m_pValue != nullptr ? 1 : 0);
 }
-TCFuture<int> fg_Values(DMibStaticStorage CHolder const *_pHolder) // C given to what gives back nothing that can refer, or only tested
+TCFuture<int> fg_Values(DMibStaticStorage CHolder const *_pHolder) // W (round 325: F, the type rule, as not annotated when not deeply static) given to what gives back nothing that can refer, or only tested
+// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: TCFuture coroutine 'fg_Values' uses '_pHolder' after a suspe{{.*}}
 {
 	co_await fg_Wait();
 	if (fg_Find(_pHolder))
 		co_return 0;
 	co_return fg_Count(_pHolder).m_Count;
 }
-TCFuture<int> fg_DerivedAfter(DMibStaticStorage CHolder const *_pHolder) // C what a helper gives can refer, but is obtained after the suspension
+TCFuture<int> fg_DerivedAfter(DMibStaticStorage CHolder const *_pHolder) // W (round 325: F, the type rule, as not annotated when not deeply static) what a helper gives can refer, but is obtained after the suspension
+// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: TCFuture coroutine 'fg_DerivedAfter' uses '_pHolder' after a{{.*}}
 {
 	co_await fg_Wait();
 	CDerived Derived = fg_Derive(_pHolder);

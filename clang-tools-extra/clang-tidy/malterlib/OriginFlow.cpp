@@ -7,9 +7,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "OriginFlow.h"
-#include "ActorAnnotations.h"
 #include "CheckedAccess.h"
-#include "CoroutineUtils.h"
+#include "ActorAnnotations.h"
 #include "HeldData.h"
 #include "SourceOrder.h"
 #include "clang/AST/ASTContext.h"
@@ -173,9 +172,6 @@ struct CStep {
     unsigned Variable;
     const Expr *Operand;
     bool Element;
-    // Assigned in a closure, of which a model that reports escapes reports
-    // the data it is given (COriginModel::reportsEscapes).
-    bool Closure = false;
   };
   llvm::SmallVector<CDefinition, 1> Definitions;
   // The tracked variables it declares without a value.
@@ -196,15 +192,6 @@ struct CStep {
   llvm::SmallVector<std::pair<unsigned, const Expr *>, 1> ReadsBefore;
   // Whether it suspends the coroutine.
   bool Suspends = false;
-  // Of a model that reports escapes (COriginModel::reportsEscapes): the
-  // operands stored where the flow doesn't follow them (a global, a static,
-  // a member, the heap, a variable it doesn't track), the tracked ones
-  // captured by reference, and the arguments given as a non-const reference
-  // or pointer to what can hold the data (out-parameters), with the
-  // operands of the call, which it can give back through them.
-  llvm::SmallVector<const Expr *, 1> Escapes;
-  llvm::SmallVector<const Expr *, 1> OutParameters;
-  llvm::SmallVector<const Expr *, 2> CallOperands;
 };
 
 // What is evaluated in an operand of a group unsequenced to one that
@@ -901,7 +888,7 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
           AddElsewhere(Value, Value, Level, Written.From[Level]);
         Steps[Value] = std::move(Written);
       }
-      Step.Definitions.push_back({It->second, Value, !Write.Definite, true});
+      Step.Definitions.push_back({It->second, Value, !Write.Definite});
     }
   };
   auto MakeStep = [&](const Stmt *S, const CEffects &Effects) {
@@ -963,18 +950,12 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
         for (const COperandEffect &Effect : Effects.Operands)
           if (Effect.Use == EUse::Dereference)
             Followed = &Effect;
-        // Of a model that tracks records (COriginModel::tracksRecords),
-        // also a member of one, `Result.m_pValue`.
-        const bool OfRecord = Model.tracksRecords() && isa<MemberExpr>(E) &&
-                              !cast<MemberExpr>(E)->isArrow();
         const std::optional<CDesignated> Designation =
-            E->isGLValue() && (Followed || OfRecord) ? Designated(E)
-                                                     : std::nullopt;
+            E->isGLValue() && Followed ? Designated(E) : std::nullopt;
         const bool Exact = Designation && Designation->Whole &&
                            Designation->Also.empty() && !Designation->Weak;
         if (Designation && Designation->Variable != This) {
-          for (const Expr *Inner =
-                   Followed ? dyn_cast<Expr>(Followed->Operand) : nullptr;
+          for (const Expr *Inner = dyn_cast<Expr>(Followed->Operand);
                Inner && !Pointer;) {
             if ((Pointer = TrackedNamed(Inner)))
               PointerName = Inner;
@@ -992,37 +973,7 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
           else
             ReadCurrent(*Designation, Pointer, Pointer ? PointerName : nullptr);
         }
-        // Of a model whose calls are boundaries decided by the declaration
-        // (COriginModel::callBoundary): a call or a construction gives, where
-        // its result can refer, what each operand that can refer refers to,
-        // at any level, and what the model makes a root of it; never what a
-        // body does.
-        const std::optional<bool> Boundary = Model.callBoundary(E);
-        llvm::SmallVector<const Expr *, 4> Given;
-        if (Boundary) {
-          if (const auto *Call = dyn_cast<CallExpr>(E)) {
-            llvm::append_range(Given, Call->arguments());
-            if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Call))
-              Given.push_back(Member->getImplicitObjectArgument());
-          } else if (const auto *Construct = dyn_cast<CXXConstructExpr>(E))
-            llvm::append_range(Given, Construct->arguments());
-          llvm::erase_if(Given, [&](const Expr *Each) {
-            return !Each || Each->isTypeDependent() || !Model.carries(Each);
-          });
-          Step.CallOperands.assign(Given.begin(), Given.end());
-        }
         for (unsigned Level = 0; Level < NumLevels; ++Level) {
-          if (Boundary) {
-            if (*Boundary)
-              for (const Expr *Each : Given)
-                Step.From[Level].push_back(
-                    {CFrom::EKind::Operand, Each, (1u << NumLevels) - 1});
-            if (Model.rootAt(E, Level) == EReach::Root) {
-              KeyOf(E);
-              Step.From[Level].push_back({CFrom::EKind::Fresh});
-            }
-            continue;
-          }
           if (Through && Level > 0) {
             CFrom Read{CFrom::EKind::Variable, nullptr, 0, *Through, Level};
             Read.Key = Pointer;
@@ -1062,37 +1013,6 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
         }
       }
     }
-    // Of a model that tracks records, a copy or move assignment of a tracked
-    // record, `Derived = _pHolder->m_Derived`, gives it what is assigned.
-    if (const auto *Operator = dyn_cast_or_null<CXXOperatorCallExpr>(E);
-        Operator && Model.tracksRecords() && Operator->getNumArgs() == 2)
-      if (const auto *Method =
-              dyn_cast_or_null<CXXMethodDecl>(Operator->getDirectCallee());
-          Method && (Method->isCopyAssignmentOperator() ||
-                     Method->isMoveAssignmentOperator()))
-        if (const std::optional<CDesignated> Of =
-                Designated(Operator->getArg(0));
-            Of && Of->Variable != This)
-          Step.Definitions.push_back(
-              {Of->Variable, Operator->getArg(1),
-               !Of->Whole || !Of->Also.empty() || Of->Weak});
-        // Of a model that reports escapes, into what isn't tracked, a store.
-        else if (Model.reportsEscapes() && Model.carries(Operator->getArg(1)))
-          Step.Escapes.push_back(Operator->getArg(1));
-    // Of a model that tracks records, a closure holds what it copies, above
-    // its own storage: a pointer what it points to, a record what its parts
-    // refer to.
-    if (E && Model.tracksRecords() && isa<LambdaExpr>(E))
-      for (const COperandEffect &Effect : Effects.Operands)
-        if (const auto *Init = dyn_cast_or_null<Expr>(Effect.Operand);
-            Init && Effect.Use == EUse::Copy &&
-            Effect.Into.Kind == EDestination::Capture)
-          for (unsigned Level = 1; Level < NumLevels; ++Level)
-            Step.From[Level].push_back(
-                {CFrom::EKind::Operand, Init,
-                 1u << (Init->isPRValue() && !Init->getType()->isRecordType()
-                            ? Level - 1
-                            : Level)});
     for (const COperandEffect &Effect : Effects.Operands) {
       const auto *Operand = dyn_cast<Expr>(Effect.Operand);
       if (!Operand || Operand->isTypeDependent())
@@ -1143,9 +1063,6 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
               Targets.push_back(It->second);
             else if (IsAlias(Variable))
               Use = false;
-            else if (Model.reportsEscapes() && Model.carries(Operand) &&
-                     !isAwaited(Operand, Context))
-              Step.Escapes.push_back(Operand);
           }
           break;
         case EDestination::Designated:
@@ -1154,9 +1071,7 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
             Targets.push_back(Of->Variable);
             llvm::append_range(Targets, Of->Also);
             Element = !Of->Whole || !Of->Also.empty() || Of->Weak;
-          } else if (Model.reportsEscapes() && Model.carries(Operand) &&
-                     !isAwaited(Operand, Context))
-            Step.Escapes.push_back(Operand);
+          }
           break;
         // What an exchange gives the first of what it is given, its second,
         // `fg_Exchange(pThreadLocal, nullptr)` (ExchangeFunctions); what it
@@ -1176,22 +1091,13 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
               Targets.clear();
             }
           break;
-        // What the heap keeps, and a local captured by reference.
-        case EDestination::Heap:
-          if (Model.reportsEscapes() && Model.carries(Operand) &&
-              !isAwaited(Operand, Context))
-            Step.Escapes.push_back(Operand);
-          break;
-        case EDestination::Capture:
-          if (Model.reportsEscapes() && Effect.Use == EUse::Bind &&
-              TrackedNamed(Operand))
-            Step.Escapes.push_back(Operand);
-          break;
         case EDestination::None:
         case EDestination::Field:
+        case EDestination::Capture:
         case EDestination::Element:
         case EDestination::Base:
         case EDestination::Return:
+        case EDestination::Heap:
         case EDestination::Temporary:
         case EDestination::Thrown:
           break;
@@ -1223,39 +1129,13 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
       // address does.
       const bool Captured = Effect.Use == EUse::Bind &&
                             Effect.Into.Kind == EDestination::Capture;
-      // Of a model that tracks records, of a record as a glvalue also what
-      // its parts refer to, of a closure called, `fRead()`, what it captured.
-      const bool RecordParts = Model.tracksRecords() && Operand->isGLValue() &&
-                               Operand->getType()->isRecordType();
       Step.Uses.push_back(
           {Operand, 1u | (Effect.Use != EUse::Write && !Captured &&
                                   Operand->isGLValue() &&
-                                  (Operand->getType()->isAnyPointerType() ||
-                                   RecordParts)
+                                  Operand->getType()->isAnyPointerType()
                               ? 2u
                               : 0u)});
     }
-    // Of a model that reports escapes, the arguments given as a non-const
-    // reference or pointer to what can hold the data: an out-parameter.
-    if (const auto *Call = dyn_cast_or_null<CallExpr>(E);
-        Call && Model.reportsEscapes() && !isa<CXXOperatorCallExpr>(Call))
-      if (const FunctionDecl *Callee = Call->getDirectCallee())
-        for (const Expr *Argument : Call->arguments()) {
-          const ParmVarDecl *Parameter =
-              parameterOfArgument(Call, Callee, Argument);
-          const QualType Type = Parameter ? Parameter->getType() : QualType();
-          if (Type.isNull() ||
-              !(Type->isReferenceType() || Type->isPointerType()))
-            continue;
-          // Of a reference, only to what the caller can read again, an
-          // lvalue, not a temporary or what is moved, `co_await` of a future.
-          if (Type->isReferenceType() &&
-              !Argument->IgnoreParenImpCasts()->isLValue())
-            continue;
-          const QualType Held = Type->getPointeeType();
-          if (!Held.isNull() && !Held.isConstQualified() && Model.refers(Held))
-            Step.OutParameters.push_back(Argument);
-        }
     // What the local closures a call can run assign to tracked variables,
     // only maybe, by what each value is where the closure runs, there
     // (closureWritesAt).
@@ -1523,13 +1403,6 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
     }
     return false;
   };
-  // The escapes found in the pass that reports (COriginFlow::Escapes).
-  bool Reporting = false;
-  llvm::SmallVector<std::pair<const Expr *, COrigin>, 4> EscapesFound;
-  auto OnEscape = [&](const Expr *At, const COrigin &Origin) {
-    if (Reporting)
-      EscapesFound.push_back({At, Origin});
-  };
   // \p Default, of a step of what a default evaluates, the use of it.
   auto ApplyStep = [&](const Stmt *S, const CStep &Step, CState &State,
                        FOnUse OnUse, FOnScope OnScope, const Stmt *Default) {
@@ -1596,59 +1469,8 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
     // or an array what the value stored in it points to, of a pointer what
     // it is given points to, also through it; what gives the data elsewhere
     // only where it refers, as a reference or a pointer.
-    // Of a model that reports escapes, each place the data is stored where
-    // the flow doesn't follow it (CStep::Escapes), an out-parameter that
-    // holds it or that a call given it can give it through, and the data a
-    // closure assigns to a local.
-    if (Model.reportsEscapes()) {
-      auto Borrowed = [&](const Expr *Operand) {
-        COrigins Found;
-        const CValue Of = ValueOf(State, Operand, 0);
-        for (const COrigins &Origins : Of.Levels)
-          for (const COrigin &Origin : Origins)
-            if (!Origin.Elsewhere)
-              addOrigins(Found, Origin);
-        return Found;
-      };
-      for (const Expr *Escape : Step.Escapes) {
-        for (const COrigin &Origin : Borrowed(Escape))
-          OnEscape(Escape, Origin);
-        // A copy of what the model makes a root of copied (copies).
-        if (Escape->isGLValue() && Model.copies(Escape))
-          OnEscape(Escape, COrigin{KeyOf(Escape), Escape, false, false});
-      }
-      COrigins GivenToCall;
-      if (!Step.OutParameters.empty()) {
-        for (const Expr *Operand : Step.CallOperands)
-          addOrigins(GivenToCall, Borrowed(Operand));
-        if (const auto *Call = dyn_cast_or_null<Expr>(S)) {
-          addOrigins(GivenToCall, Borrowed(Call));
-          if (Model.givesThrough(Call))
-            addOrigins(GivenToCall, COrigin{KeyOf(Call), Call, false, false});
-        }
-      }
-      for (const Expr *Out : Step.OutParameters) {
-        COrigins Found = Borrowed(Out);
-        addOrigins(Found, GivenToCall);
-        for (const COrigin &Origin : Found)
-          OnEscape(Out, Origin);
-      }
-      for (const CStep::CDefinition &Definition : Step.Definitions)
-        if (Definition.Closure)
-          for (const COrigin &Origin : Borrowed(Definition.Operand))
-            OnEscape(Definition.Operand, Origin);
-    }
     for (const CStep::CDefinition &Definition : Step.Definitions) {
-      CValue Of = ValueOf(State, Definition.Operand, 0);
-      // Of a model that tracks records, a copy of what the model makes a root
-      // of copied, `Derived = _pHolder->m_Derived` (COriginModel::copies).
-      if (Model.tracksRecords() &&
-          !BindsReferent(Variables[Definition.Variable]) &&
-          Definition.Operand->isGLValue() && Model.copies(Definition.Operand))
-        for (unsigned Level = 1; Level < NumLevels; ++Level)
-          addOrigins(Of.Levels[Level],
-                     COrigin{KeyOf(Definition.Operand), Definition.Operand,
-                             false, false});
+      const CValue Of = ValueOf(State, Definition.Operand, 0);
       COrigins Given[NumLevels];
       const QualType Type = Definition.Operand->getType();
       const unsigned Down =
@@ -1937,7 +1759,6 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
     }
     return Index.locationOf(Name);
   };
-  Reporting = true;
   for (const CFGBlock *Block : *Graph) {
     if (!Reachable.test(Block->getBlockID()) || !In[Block->getBlockID()])
       continue;
@@ -1975,17 +1796,6 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
   }
   // What the checks are told (COriginFlow).
   Out.Ran = true;
-  Out.Definitions.resize(Variables.size());
-  auto Defined = [&](const CStep &Step) {
-    for (const CStep::CDefinition &Definition : Step.Definitions)
-      if (!llvm::is_contained(Out.Definitions[Definition.Variable],
-                              Definition.Operand))
-        Out.Definitions[Definition.Variable].push_back(Definition.Operand);
-  };
-  for (const auto &[S, Step] : Steps)
-    Defined(Step);
-  for (const auto &[Variable, Step] : EndSteps)
-    Defined(Step);
   Out.Variables = std::move(Variables);
   Out.This = This;
   Out.TracksThis = TracksThis;
@@ -2001,11 +1811,6 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
       Out.SuspendingLoops.push_back(For);
   Out.Loops = std::move(Loops);
   Out.FirstUses = std::move(FirstUses);
-  for (const auto &[At, Origin] : EscapesFound)
-    if (llvm::none_of(Out.Escapes, [&](const COriginFlow::CEscape &Each) {
-          return Each.At == At && Each.Key == Origin.Key;
-        }))
-      Out.Escapes.push_back({At, Origin.Key});
 }
 
 } // namespace clang::tidy::malterlib

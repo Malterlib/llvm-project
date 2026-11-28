@@ -46,8 +46,7 @@ private:
                           const ParmVarDecl *Parameter, ASTContext &Context,
                           CLifetimeUse *Found) const;
   /// Checks the parameters of \p Function, which isn't a template.
-  void checkFunction(const FunctionDecl *Function, const LambdaExpr *LambdaOf,
-                     ASTContext &Context);
+  void checkFunction(const FunctionDecl *Function, ASTContext &Context);
 
   InstantiationIndex &Instantiations = sharedInstantiationIndex();
 

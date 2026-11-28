@@ -19,13 +19,15 @@ CDerived fg_Derive(CHolder const *_pHolder);
 void fg_Use(int _Value);
 
 // Accepted: obtained after the suspension.
-TCFuture<int> fg_ResultAfter(DMibStaticStorage CHolder const *_pHolder) // C
+TCFuture<int> fg_ResultAfter(DMibStaticStorage CHolder const *_pHolder) // W (round 325: F, the type rule, as not annotated when not deeply static)
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: TCFuture coroutine 'fg_ResultAfter' uses '_pHolder' after a {{.*}}
 {
 	co_await fg_Wait();
 	CDerived Result = fg_Derive(_pHolder);
 	co_return *Result.m_pValue;
 }
-TCFuture<int> fg_LoadAfter(DMibStaticStorage CHolder const *_pHolder) // C
+TCFuture<int> fg_LoadAfter(DMibStaticStorage CHolder const *_pHolder) // W (round 325: F, the type rule, as not annotated when not deeply static)
+// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: TCFuture coroutine 'fg_LoadAfter' uses '_pHolder' after a su{{.*}}
 {
 	co_await fg_Wait();
 	fg_Use(*_pHolder->m_pValue);
@@ -41,7 +43,8 @@ TCFuture<int> fg_NotUsedAfter(DMibStaticStorage CHolder const *_pHolder) // C
 }
 // Accepted: an alias of the referent, or of a part of it by containment, is
 // the referent, whenever it is made; a load from it after the suspension.
-TCFuture<int> fg_AliasLoadAfter(DMibStaticStorage CHolder const *_pHolder) // C
+TCFuture<int> fg_AliasLoadAfter(DMibStaticStorage CHolder const *_pHolder) // W (round 325: F, the type rule, as not annotated when not deeply static)
+// CHECK-MESSAGES: :[[@LINE-1]]:66: warning: TCFuture coroutine 'fg_AliasLoadAfter' uses '_pHolder' after{{.*}}
 {
 	CHolder const &Holder = *_pHolder;
 	CHolder const *pHolder = _pHolder;
@@ -66,14 +69,14 @@ TCFuture<int> fg_EntryBefore(DMibStaticStorage CHolder const *_pHolder) // W
 	co_return r;
 }
 TCFuture<int> fg_ResultBefore(DMibStaticStorage CHolder const *_pHolder) // W
-// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: TCFuture coroutine 'fg_ResultBefore' uses '_pHolder' after {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: TCFuture coroutine 'fg_ResultBefore' uses '_pHolder' after a{{.*}}
 {
 	CDerived Result = fg_Derive(_pHolder);
 	co_await fg_Wait();
 	co_return *Result.m_pValue;
 }
 TCFuture<int> fg_ReferenceMemberBefore(DMibStaticStorage CHolder const &_Holder) // W
-// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: TCFuture coroutine 'fg_ReferenceMemberBefore' uses '_Holder' {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: TCFuture coroutine 'fg_ReferenceMemberBefore' uses '_Holder'{{.*}}
 {
 	int const &r = _Holder.m_rValue;
 	co_await fg_Wait();
@@ -87,15 +90,13 @@ TCFuture<int> fg_AliasLoadBefore(DMibStaticStorage CHolder const *_pHolder) // W
 	co_await fg_Wait();
 	co_return *p;
 }
-TCFuture<int> fg_Binding(DMibStaticStorage CHolder const *_pHolder) // W
-// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: TCFuture coroutine 'fg_Binding' uses '_pHolder' after a susp{{.*}}
+TCFuture<int> fg_Binding(DMibStaticStorage CHolder const *_pHolder) // C (round 325: F, the type rule, as not annotated when not deeply static)
 {
 	auto [pValue] = fg_Derive(_pHolder);
 	co_await fg_Wait();
 	co_return *pValue;
 }
-TCFuture<int> fg_Capture(DMibStaticStorage CHolder const *_pHolder) // W
-// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: TCFuture coroutine 'fg_Capture' uses '_pHolder' after a susp{{.*}}
+TCFuture<int> fg_Capture(DMibStaticStorage CHolder const *_pHolder) // C (round 325: F, the type rule, as not annotated when not deeply static)
 {
 	auto fGet = [p = _pHolder->m_pValue] { return *p; };
 	co_await fg_Wait();

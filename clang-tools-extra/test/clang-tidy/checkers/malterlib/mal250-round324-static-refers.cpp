@@ -25,7 +25,8 @@ CCache g_Cache;
 
 // Not borrowed: every referring member is declared so, also nested, and a
 // pointer to a function points to code.
-TCFuture<int> fg_AllAnnotated(DMibStaticStorage CHolder const *_pHolder) // C
+TCFuture<int> fg_AllAnnotated(DMibStaticStorage CHolder const *_pHolder) // W (round 325: F, the type rule, as not annotated when not deeply static)
+// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: TCFuture coroutine 'fg_AllAnnotated' uses '_pHolder' after a{{.*}}
 {
 	CAnnotated Annotated = fg_Annotated(_pHolder);
 	CNested Nested = fg_Nested(_pHolder);
@@ -51,14 +52,12 @@ TCFuture<int> fg_NestedUnannotated(DMibStaticStorage CHolder const *_pHolder) //
 }
 TCFuture<int> fg_StoreOne(DMibStaticStorage CHolder const *_pHolder) // C
 {
-	g_Cache.m_One = fg_One(_pHolder); // W stored where it isn't followed
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: TCFuture coroutine 'fg_StoreOne' stores here what it obtains{{.*}}
+	g_Cache.m_One = fg_One(_pHolder); // C (round 325: F, the type rule, as not annotated when not deeply static) stored where it isn't followed
 	co_return 0;
 }
 // Borrowed: a view member.
 TCFuture<int> fg_ViewMember(DMibStaticStorage CHolder const *_pHolder) // C
 {
-	g_Cache.m_View = fg_View(_pHolder); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: TCFuture coroutine 'fg_ViewMember' stores here what it obtai{{.*}}
+	g_Cache.m_View = fg_View(_pHolder); // C (round 325: F, the type rule, as not annotated when not deeply static)
 	co_return 0;
 }

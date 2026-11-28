@@ -24,8 +24,7 @@ TCFuture<int> fg_StoreLinked(DMibStaticStorage CHolder const *_pHolder) // C
 }
 TCFuture<int> fg_StorePlainLinked(DMibStaticStorage CHolder const *_pHolder) // C
 {
-	g_Cache.m_Plain = fg_PlainLinked(_pHolder); // W the same link, not declared so
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: TCFuture coroutine 'fg_StorePlainLinked' stores here what it{{.*}}
+	g_Cache.m_Plain = fg_PlainLinked(_pHolder); // C (round 325: F, the type rule, as not annotated when not deeply static) the same link, not declared so
 	co_return 0;
 }
 
@@ -49,33 +48,35 @@ struct CTransaction : CActor
 {
 	// An awaited actor call given the referent: borrowed when it can refer.
 	TCFuture<int> f_Actor(DMibStaticStorage CHolder const *_pHolder) // W
-// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: TCFuture coroutine 'f_Actor' uses '_pHolder' after a suspens{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: TCFuture coroutine 'f_Actor' is a member function of actor '{{.*}}
 	{
 		CEntry Entry = co_await mp_Backend(&CBackend::fp_Get, _pHolder);
 		co_await fg_Wait();
 		co_return *Entry.m_pValue;
 	}
 	TCFuture<int> f_Awaited(DMibStaticStorage CHolder const *_pHolder) // W
-// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: TCFuture coroutine 'f_Awaited' uses '_pHolder' after a susp{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: TCFuture coroutine 'f_Awaited' is a member function of actor{{.*}}
 	{
 		CEntry Entry = co_await fg_GetEntry(_pHolder);
 		co_await fg_Wait();
 		co_return *Entry.m_pValue;
 	}
-	TCFuture<int> f_ActorLinked(DMibStaticStorage CHolder const *_pHolder) // C
+	TCFuture<int> f_ActorLinked(DMibStaticStorage CHolder const *_pHolder) // W (round 325: F, the type rule, as not annotated when not deeply static)
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: TCFuture coroutine 'f_ActorLinked' is a member function of a{{.*}}
 	{
 		CLinked Linked = co_await mp_Backend(&CBackend::fp_GetLinked, _pHolder);
 		co_await fg_Wait();
 		mp_Linked = Linked; // C
 		co_return Linked.m_Value;
 	}
-	TCFuture<int> f_AfterResume(DMibStaticStorage CHolder const *_pHolder) // C obtained where it resumes, used before any later suspension
+	TCFuture<int> f_AfterResume(DMibStaticStorage CHolder const *_pHolder) // W (round 325: F, the type rule, as not annotated when not deeply static) obtained where it resumes, used before any later suspension
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: TCFuture coroutine 'f_AfterResume' is a member function of a{{.*}}
 	{
 		CEntry Entry = co_await mp_Backend(&CBackend::fp_Get, _pHolder);
 		co_return *Entry.m_pValue;
 	}
 	TCFuture<int> f_LocalFuture(DMibStaticStorage CHolder const *_pHolder) // W a future held in a local, awaited later
-// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: TCFuture coroutine 'f_LocalFuture' uses '_pHolder' after a s{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: TCFuture coroutine 'f_LocalFuture' is a member function of a{{.*}}
 	{
 		auto Future = mp_Backend(&CBackend::fp_Get, _pHolder);
 		CEntry Entry = co_await NMib::fg_Move(Future);
