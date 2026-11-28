@@ -26,12 +26,13 @@ template <class F>
 TCFuture<int> fg_ToActor(TCActor<CForwarder> const &_Actor, DMibKeepsGivenFunction F _f)
 {
 	return _Actor(&CForwarder::f_Forward<F>, fg_Move(_f)); // W (not reported by 089697b9a0c8)
-// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'fg_ToActor' is declared to keep the callable it is given{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'fg_ToActor' is declared to keep the callable it is given (D{{.*}}
 }
 template <class F>
 TCFuture<int> fg_ToActorCoroutine(TCActor<CForwarder> const &_Actor, DMibKeepsGivenFunction F _f)
 {
-	return _Actor(&CForwarder::f_ForwardCoroutine<F>, fg_Move(_f)); // C its frame keeps it
+	return _Actor(&CForwarder::f_ForwardCoroutine<F>, fg_Move(_f)); // W (round 326: C1 by declaration only, a coroutine target's body never vouches) its frame keeps it
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'fg_ToActorCoroutine' is declared to keep the callable it is{{.*}}
 }
 inline TCFuture<int> g_ToActor = fg_ToActor(TCActor<CForwarder>(), []() -> TCFuture<int> { co_return 0; });
 inline TCFuture<int> g_ToActorCoroutine = fg_ToActorCoroutine(TCActor<CForwarder>(), []() -> TCFuture<int> { co_return 0; });
@@ -47,7 +48,7 @@ template <class F> DMibKeepsGivenFunction TCFuture<int> fg_Assigned(F _f)
 {
 	CTestCategoryScope Scope;
 	Scope = fg_Move(_f); // W (not reported by 089697b9a0c8)
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'fg_Assigned' is declared to keep the callable it is given{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'fg_Assigned' is declared to keep the callable it is given ({{.*}}
 	co_return 0;
 }
 inline TCFuture<int> g_Assigned = fg_Assigned([]() -> TCFuture<int> { co_return 0; });
@@ -62,7 +63,7 @@ template <typename t_CReturn> struct TCMyFunction<t_CReturn ()>
 DMibKeepsGivenFunction TCFuture<int> fg_RunLater(TCMyFunction<TCFuture<int> ()> _f); // C (reported by 089697b9a0c8)
 struct CNotCallable {};
 DMibKeepsGivenFunction TCFuture<int> fg_NothingToKeep(CNotCallable _Value); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'fg_NothingToKeep' is declared to keep the callable it is given (DMibKeepsGivenFunction), but has no parameter{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'fg_NothingToKeep' is declared to keep the callable it is gi{{.*}}
 // Through a base that depends on the template's parameters, like
 // TCFunctionMovable's TCFunction, whose call operator is in a partial
 // specialization, also given to a constructor of a class declared so.

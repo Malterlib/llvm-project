@@ -598,6 +598,12 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   // function that isn't a non-static member function (whose result it is
   // about); and DMibStaticStorage stated on a later declaration alone.
   auto OnlyLater = [&](const Decl *Declared, const Decl *First) {
+    // Not a parameter of what the compiler declares, like the constructor
+    // `using Base::Base` inherits, which is judged as the base's (round 326).
+    if (const auto *Function =
+            dyn_cast<FunctionDecl>(Declared->getDeclContext());
+        Function && Function->isImplicit())
+      return false;
     return First != Declared &&
            llvm::any_of(Declared->specific_attrs<AnnotateAttr>(),
                         [](const AnnotateAttr *Attribute) {
@@ -808,7 +814,12 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
             << Parameter << Function << Function->getReturnType();
     }
   for (const char *Bound : {"annotatedField", "annotatedParameter"})
-    if (const auto *Declared = Result.Nodes.getNodeAs<DeclaratorDecl>(Bound)) {
+    if (const auto *Declared = Result.Nodes.getNodeAs<DeclaratorDecl>(Bound);
+        Declared &&
+        // Not a parameter of what the compiler declares, like the
+        // constructor `using Base::Base` inherits (round 326).
+        !(isa<FunctionDecl>(Declared->getDeclContext()) &&
+          cast<FunctionDecl>(Declared->getDeclContext())->isImplicit())) {
       // DMibStaticStorage where it is a misuse, credited nowhere.
       if (staticStorageStated(Declared) && staticStorageMisuse(Declared)) {
         if (staticStorageOnActorReference(Declared))
@@ -1806,49 +1817,6 @@ static bool isConstantTrue(const Expr *Value, const ASTContext &Context);
 static bool setsFlag(const Expr *Made, const FieldDecl *Flag,
                      const ASTContext &Context, int Depth = 0);
 
-/// Whether the implicit copy (or with \p Move the move) assignment of \p
-/// Record is deleted: a member that is a reference or const and not of a
-/// class, a member or base whose assignment is deleted, also implicitly, or a
-/// move declared by the class (which deletes the implicit copy operations).
-static bool implicitAssignmentDeleted(const CXXRecordDecl *Record, bool Move,
-                                      int Depth = 0) {
-  if (!Record || !Record->hasDefinition() || Depth > 16)
-    return false;
-  Record = Record->getDefinition();
-  if (!Move && (Record->hasUserDeclaredMoveConstructor() ||
-                Record->hasUserDeclaredMoveAssignment()))
-    return true;
-  auto Deleted = [&](const CXXRecordDecl *Class) {
-    if (!Class || !Class->hasDefinition())
-      return false;
-    Class = Class->getDefinition();
-    bool Declared = false;
-    for (const CXXMethodDecl *Method : Class->methods())
-      if (Move ? Method->isMoveAssignmentOperator()
-               : Method->isCopyAssignmentOperator()) {
-        Declared = true;
-        if (Method->isDeleted() || Method->getAccess() == AS_private)
-          return true;
-      }
-    return !Declared && implicitAssignmentDeleted(Class, Move, Depth + 1);
-  };
-  for (const CXXBaseSpecifier &Base : Record->bases())
-    if (Deleted(Base.getType()->getAsCXXRecordDecl()))
-      return true;
-  for (const FieldDecl *Field : Record->fields()) {
-    const QualType Type = Field->getType();
-    if (Type->isReferenceType())
-      return true;
-    const QualType Element = Record->getASTContext().getBaseElementType(Type);
-    if (const CXXRecordDecl *Class = Element->getAsCXXRecordDecl()) {
-      if (Deleted(Class))
-        return true;
-    } else if (Element.isConstQualified())
-      return true;
-  }
-  return false;
-}
-
 void ActorPhaseCheck::checkEntriesOfClass(const CXXRecordDecl *Record) {
   if (!Record || !Record->hasDefinition() || Record->isDependentContext() ||
       Record->isLambda())
@@ -1869,61 +1837,11 @@ void ActorPhaseCheck::checkEntriesOfClass(const CXXRecordDecl *Record) {
   // Each of the four, declared (user-declared or already implicitly) or
   // implicit to come: deleted or user-provided with a body of its own, else
   // reported, at the defaulted declaration or definition, or at the class.
-  for (unsigned Kind = 0; Kind < 4; ++Kind) {
-    const FunctionDecl *Declared = nullptr;
-    for (const CXXMethodDecl *Method : Record->methods()) {
-      const auto *Constructor = dyn_cast<CXXConstructorDecl>(Method);
-      if ((Kind == 0 && Constructor && Constructor->isCopyConstructor()) ||
-          (Kind == 1 && Constructor && Constructor->isMoveConstructor()) ||
-          (Kind == 2 && Method->isCopyAssignmentOperator()) ||
-          (Kind == 3 && Method->isMoveAssignmentOperator())) {
-        Declared = Method;
-        break;
-      }
-    }
-    SourceLocation At;
-    if (Declared) {
-      if (Declared->isDeleted() || (Declared->isImplicit() && ReportedAtClass))
-        continue;
-      const FunctionDecl *Definition = Declared->getDefinition();
-      const bool Defaulted = Declared->isImplicit() ||
-                             Declared->isExplicitlyDefaulted() ||
-                             (Definition && Definition->isDefaulted());
-      if (!Defaulted)
-        continue;
-      At = Declared->isImplicit() ? Record->getLocation()
-                                  : (Definition && Definition->isDefaulted()
-                                         ? Definition->getLocation()
-                                         : Declared->getLocation());
-    } else {
-      const bool UserMove = Record->hasUserDeclaredMoveConstructor() ||
-                            Record->hasUserDeclaredMoveAssignment();
-      bool Implicit = false;
-      switch (Kind) {
-      case 0:
-        Implicit = Record->needsImplicitCopyConstructor() && !UserMove &&
-                   !Record->defaultedCopyConstructorIsDeleted();
-        break;
-      case 1:
-        Implicit = Record->needsImplicitMoveConstructor() &&
-                   !Record->defaultedMoveConstructorIsDeleted();
-        break;
-      case 2:
-        Implicit = Record->needsImplicitCopyAssignment() &&
-                   !implicitAssignmentDeleted(Record, false);
-        break;
-      case 3:
-        Implicit = Record->needsImplicitMoveAssignment() &&
-                   !implicitAssignmentDeleted(Record, true);
-        break;
-      }
-      if (!Implicit || ReportedAtClass)
-        continue;
-      At = Record->getLocation();
-    }
+  // Every declared one of each kind (round 326), not the first only.
+  auto Report = [&](SourceLocation At, unsigned Kind) {
     const SourceLocation Loc = reportLocation(At, SM);
     if (Loc.isInvalid())
-      continue;
+      return;
     diag(Loc, "%0 declares %1, a member declared to hold entries of %2 "
               "(DMibActorEntriesOf), but its %select{copy constructor|move "
               "constructor|copy assignment|move assignment}3 has no body of "
@@ -1933,6 +1851,56 @@ void ActorPhaseCheck::checkEntriesOfClass(const CXXRecordDecl *Record) {
     // Of the implicit ones, the first, once for the class.
     if (At == Record->getLocation())
       ReportedAtClass = true;
+  };
+  for (unsigned Kind = 0; Kind < 4; ++Kind) {
+    bool AnyDeclared = false;
+    for (const CXXMethodDecl *Method : Record->methods()) {
+      const auto *Constructor = dyn_cast<CXXConstructorDecl>(Method);
+      if (!((Kind == 0 && Constructor && Constructor->isCopyConstructor()) ||
+            (Kind == 1 && Constructor && Constructor->isMoveConstructor()) ||
+            (Kind == 2 && Method->isCopyAssignmentOperator()) ||
+            (Kind == 3 && Method->isMoveAssignmentOperator())))
+        continue;
+      AnyDeclared = true;
+      if (Method->isDeleted() || (Method->isImplicit() && ReportedAtClass))
+        continue;
+      const FunctionDecl *Definition = Method->getDefinition();
+      const bool Defaulted = Method->isImplicit() ||
+                             Method->isExplicitlyDefaulted() ||
+                             (Definition && Definition->isDefaulted());
+      if (!Defaulted)
+        continue;
+      Report(Method->isImplicit() ? Record->getLocation()
+                                  : (Definition && Definition->isDefaulted()
+                                         ? Definition->getLocation()
+                                         : Method->getLocation()),
+             Kind);
+    }
+    if (AnyDeclared)
+      continue;
+    const bool UserMove = Record->hasUserDeclaredMoveConstructor() ||
+                          Record->hasUserDeclaredMoveAssignment();
+    bool Implicit = false;
+    switch (Kind) {
+    case 0:
+      Implicit = Record->needsImplicitCopyConstructor() && !UserMove &&
+                 !Record->defaultedCopyConstructorIsDeleted();
+      break;
+    case 1:
+      Implicit = Record->needsImplicitMoveConstructor() &&
+                 !Record->defaultedMoveConstructorIsDeleted();
+      break;
+    case 2:
+      Implicit = Record->needsImplicitCopyAssignment() &&
+                 !implicitAssignmentDeleted(Record, false);
+      break;
+    case 3:
+      Implicit = Record->needsImplicitMoveAssignment() &&
+                 !implicitAssignmentDeleted(Record, true);
+      break;
+    }
+    if (Implicit && !ReportedAtClass)
+      Report(Record->getLocation(), Kind);
   }
 }
 

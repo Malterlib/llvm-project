@@ -119,7 +119,8 @@ struct CBoth : CLeft, CRight
 struct CEmptyIndex { CEmptyIndex(int = 0); using value_type = CEntry *; };
 struct CDefaults : CPhaseActor
 {
-	CDefaults() : mp_Index{} {} // C V23
+	CDefaults() : mp_Index{} {} // W (round 326: a construction given a defaulted argument isn't empty) V23
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 	DMibActorEntries(Destroy) NV::TCPool<CEntry> mp_Pool;
 	DMibActorEntriesOf(mp_Pool) CEmptyIndex mp_Index;
 };

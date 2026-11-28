@@ -3067,22 +3067,34 @@ static bool provenThreadLocal(const Expr *E, bool Given,
     // what is stored there, which isn't a part of it.
     case CK_LValueToRValue: {
       // Past the xvalue a return of a local makes of it, also by a
-      // recognised move.
-      const Expr *Loaded = Cast->getSubExpr()->IgnoreParenNoopCasts(Context);
-      while (const auto *Moved = dyn_cast<CallExpr>(Loaded))
-        if (isRecognisedMoveOrForward(Moved))
-          Loaded = Moved->getArg(0)->IgnoreParenNoopCasts(Context);
-        else
-          break;
-      const auto *Ref = dyn_cast<DeclRefExpr>(Loaded);
-      const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
-      if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
-          !Local->getType()->isPointerType() || !isTrackedLocal(Local))
-        return false;
-      const std::optional<llvm::SmallVector<const Expr *, 4>> Values =
-          localValuesAt(Local, Ref);
-      return Values && !Values->empty() &&
-             llvm::all_of(*Values, [&](const Expr *Value) { return Next(Value); });
+      // recognised move; of a conditional each arm and of a comma its right
+      // side, loaded alike (round 326).
+      TCRecursive<bool(const Expr *, int)> Loaded = [&](const Expr *G,
+                                                        int Steps) -> bool {
+        if (!G || Steps > 16)
+          return false;
+        G = G->IgnoreParenNoopCasts(Context);
+        if (const auto *Moved = dyn_cast<CallExpr>(G);
+            Moved && isRecognisedMoveOrForward(Moved))
+          return Loaded(Moved->getArg(0), Steps + 1);
+        if (const auto *Conditional = dyn_cast<ConditionalOperator>(G))
+          return Loaded(Conditional->getTrueExpr(), Steps + 1) &&
+                 Loaded(Conditional->getFalseExpr(), Steps + 1);
+        if (const auto *Comma = dyn_cast<BinaryOperator>(G);
+            Comma && Comma->isCommaOp())
+          return Loaded(Comma->getRHS(), Steps + 1);
+        const auto *Ref = dyn_cast<DeclRefExpr>(G);
+        const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
+        if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
+            !Local->getType()->isPointerType() || !isTrackedLocal(Local))
+          return false;
+        const std::optional<llvm::SmallVector<const Expr *, 4>> Values =
+            localValuesAt(Local, Ref);
+        return Values && !Values->empty() &&
+               llvm::all_of(*Values,
+                            [&](const Expr *Value) { return Next(Value); });
+      };
+      return Loaded(Cast->getSubExpr(), 0);
     }
     default:
       return false;

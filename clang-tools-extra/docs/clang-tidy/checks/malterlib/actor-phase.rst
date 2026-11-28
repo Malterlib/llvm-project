@@ -302,7 +302,8 @@ or a reference, an element), or of a view of it that isn't const, must be:
    giving a handle by value to a parameter, which could write through it, are
    changes;
 6. a range-for over a declared owner or an array: the loop variable by value
-   or by reference to const reads; by non-const reference it is a view. Over
+   or by reference to const reads; by non-const reference it is a view, also
+   through its structured bindings, ``for (auto &[a, b] : mp_Pairs)``. Over
    anything else the loop's ``begin`` and ``end`` are the calls they are,
    judged by 3 and 4.
 
@@ -311,8 +312,9 @@ ordinary use that isn't const, judged by the list above (a defaulted
 assignment is a member function that isn't const). The credit by
 coroutine-actor-reference is only on a fixed path: every by-value member
 between the actor and the annotated one is const or
-``DMibSetInConstructor`` itself; a const member is credited through any
-by-value holders.
+``DMibSetInConstructor`` itself, and a base it is inherited from is an actor
+class or can't be assigned or moved into by an operation without a body of
+its own; a const member is credited through any by-value holders.
 
 Anything else is reported where it happens: a write, a store of a view into a
 member, a global, a static or an out-parameter, a ``return``, ``co_return``,
@@ -387,10 +389,19 @@ elements) must be a collection on the same path annotated with the same
 member (``f_InsertAfter(_OtherList, _pAnchor)`` and ``f_Swap(_Foreign)`` are
 reported); a value that can't refer is fine; and a whole copy, move or
 assignment of it from anything but a collection on the same path annotated
-with the same member, or one made empty, given nothing however it is written (``{}``,
-``T{}``, ``T()``, an aggregate with a base); each argument of a construction,
-written or defaulted, of any constructor (also a converting or a braced one,
-and a copy's other arguments) is judged like an argument of a call on it.
+with the same member, or a construction given nothing written however it is written (``{}``,
+``T{}``, ``T()``, an aggregate with a base) and using no defaulted argument, a
+copy or move of a collection on the same path annotated with the same member,
+or one given arguments that are each a proven entry; a construction given
+anything else (a number, a callable, a foreign pointer, a defaulted argument
+used) is reported. A constructor reached through ``using Base::Base`` is
+judged as the base's, for ``DMibStaticStorage`` too. A range-for over an
+annotated collection is accepted only when its loop variable holds by value
+the stored ``T *`` (or ``T`` of the intrusive form), not a proxy.
+Stated limit: linking an object into an intrusive collection through a link
+member directly (``Other.m_Link.f_LinkAfter(&pEntry->m_Link)``), without
+naming the collection, is not followed, like an entry carrying its links when
+it is moved.
 From a collection of ``T *`` annotated with the member only a stored ``T *``
 is an entry (by the same predicate the credit uses); any other pointer or
 reference to ``T`` it gives is a lookup, and a C-variadic accessor gives
@@ -406,7 +417,8 @@ outside a range-for whose loop variable is by value) is reported at the call,
 and so is an argument of the element type by value. A const member function of
 it is a read, also of a class with ``mutable`` members. A class that declares a
 ``DMibActorEntriesOf`` member must have each copy and move constructor and
-copy and move assignment deleted or user-provided (a copy's entries would be
+copy and move assignment it declares, every one of each kind, deleted or
+user-provided (a copy's entries would be
 the source's member's): an implicit one is reported at the class, a defaulted
 one at its definition, in the class or out of line. Also reported: a non-const reference or pointer to an annotated
 slot or collection given to a parameter that isn't const, stored, returned, or

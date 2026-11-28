@@ -561,21 +561,24 @@ Options
 
    1. given on, as it is or through a recognised move or forward (as clang
       knows the standard's, or by the MoveFunctions and ForwardFunctions
-      options), also copied or moved into a by-value parameter, to a call the
-      credit side's whole decision for that call credits a closure given
-      there (one function for both sides): a function declared so for that
-      parameter, a name still listed here in the argument position the credit
-      gives a closure for that name (of ``fg_CallSafe``, ``f_Invoke`` and
-      ``f_DispatchWithReturn`` the first, of a dispatch the function it
-      dispatches), only under the current options (``fg_CallSafe`` removed
-      from this list vouches for nothing), ``operator /`` and ``operator >``
-      as below; an actor call vouches only where the credit side credits it
-      (not to a function that holds the callable itself and isn't a
-      coroutine), an assignment to an object only through an assignment
-      operator declared so; a name judged by its name is judged so first
-      (of an operator the class of its object, ``Scope % fg_Move(_f)``),
-      whatever it is declared with; given to a constructor of a class
-      declared so;
+      options), also copied or moved into a by-value parameter, to a callee
+      whose declaration vouches, and nothing else: (a) the kept parameter of
+      a function declared so; (b) a constructor or ``operator =`` of a class
+      declared so; (c) a name still listed here (or hard-coded), in exactly
+      the argument position the name rule credits for that name (of
+      ``fg_CallSafe``, ``f_Invoke`` and ``f_DispatchWithReturn`` the first,
+      of a dispatch the function it dispatches), decided by the name alone,
+      only under the current options (``fg_CallSafe`` removed from this list
+      vouches for nothing); (d) an operator (``/``, ``>``, ``%`` and the
+      like) only when the class of the object it is called on is declared so
+      or still listed (``Scope % fg_Move(_f)``); (e) an actor call
+      ``Actor(&C::f, ...)`` only when the parameter of ``f`` that receives
+      it is itself declared ``DMibKeepsGivenFunction``, or ``f`` is the
+      still-listed ``f_DispatchWithReturn``. The credit side's leniencies for
+      ordinary closures (any ``operator /`` or ``operator >`` being safe, an
+      actor call's target being a coroutine by its body, the target's
+      parameter having another type) never vouch here, and no target body is
+      read for this verification;
    2. in a coroutine that takes it by value, called and awaited in one
       expression, ``co_await _fFunction(...)`` (also through a recognised
       move, or ``.operator()``), where what is awaited is of one of the types
@@ -593,7 +596,9 @@ Options
    callable is taken to give that callable (a move constructor that does
    something else is a limit). Not followed: what a function declared so, or
    listed, does with it in turn
-   beyond its own verification, and what a listed name does. Calls of ``operator /``, like ``g_Dispatch / Lambda``, and of ``operator
+   beyond its own verification, and what a listed name does. For crediting a
+   closure (not for this verification, where only (d) above counts), calls
+   of ``operator /``, like ``g_Dispatch / Lambda``, and of ``operator
    >``, like ``Future > Lambda``, are always safe, except of a scope exit,
    ``g_OnScopeExit / Lambda``, also ``g_OnScopeExitWithException``, which calls
    it and then destroys it. None are built in; the Malterlib options file (:doc:`/clang-tidy/MalterlibOptionsFile`) adds Malterlib's, like `fg_CallSafe`, `fg_Dispatch` and `TCActorFunctor`, for every check that looks at what a closure is given to.

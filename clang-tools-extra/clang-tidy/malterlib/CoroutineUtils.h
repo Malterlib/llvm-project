@@ -248,6 +248,18 @@ inline bool isProtectedCoroutine(const FunctionDecl *Function) {
 
 /// Whether \p Record is an actor: it derives from `CActor` or
 /// `CActorInternal`.
+/// Whether the implicit copy (or with \p Move the move) assignment of \p
+/// Record is deleted: a member that is a reference or const and not of a
+/// class, a member or base whose assignment is deleted, also implicitly, or a
+/// move declared by the class (which deletes the implicit copy operations).
+bool implicitAssignmentDeleted(const CXXRecordDecl *Record, bool Move,
+                               int Depth = 0);
+
+/// Whether an object of \p Record can be assigned or moved into as a whole by
+/// a copy or move assignment without a body of its own, implicit or
+/// defaulted and not deleted (round 326).
+bool assignedByDefault(const CXXRecordDecl *Record);
+
 bool isActorClass(const CXXRecordDecl *Record);
 
 /// Adds to \p Graph, built without exception edges, which clang can't build

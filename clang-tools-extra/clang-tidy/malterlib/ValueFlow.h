@@ -1137,6 +1137,12 @@ public:
 
   void setOtherEnds(bool Ends) { bOtherEnds = Ends; }
 
+  // Whether what a call declared DMibReturnsPart gives is followed ON TOP of
+  // the walk from before this work, its parts as well as what its bodies
+  // give (the thread-local checks, round 326); else by its parts alone.
+  void setPartsOnTop(bool OnTop) { bPartsOnTop = OnTop; }
+  bool partsOnTop() const { return bPartsOnTop; }
+
   // Whether reach stops at the first way that ends where nothing it is told
   // of is (its Ended), of a walk whose answer that settles.
   void setStopAtEnd(bool Stop) { bStopAtEnd = Stop; }
@@ -1159,6 +1165,7 @@ private:
   bool bOtherEnds = false;
   bool bStopAtEnd = false;
   bool bUnseenObjectPart = true;
+  bool bPartsOnTop = false;
   // Where the slot step reads next is read, the last read of the way (CReads).
   mutable const Stmt *ReadAt = nullptr;
   // What step's transition is to the reads of the way (reach).

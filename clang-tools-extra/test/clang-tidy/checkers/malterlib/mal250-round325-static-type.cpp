@@ -15,7 +15,6 @@ struct CDeep
 	DMibStaticStorage CStatement const *m_pStatement = nullptr;
 	int (*m_fCreate)() = nullptr;
 	CLink m_Link;
-	NMib::NContainer::TCVector<CPart> m_Parts;
 	CPart m_aParts[2];
 };
 
@@ -61,14 +60,14 @@ TCFuture<int> fg_View(DMibStaticStorage CHoldsView const *_pHolds) // W
 }
 TCFuture<int> fg_Shared(DMibStaticStorage CHoldsShared const *_pHolds) // W
 // CHECK-MESSAGES: :[[@LINE-1]]:63: warning: TCFuture coroutine 'fg_Shared' uses '_pHolds' after a suspe{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:63: note: {{.*}}: 'm_pShared' of 'CHoldsShared' is an owner that doesn't keep what it owns const
+// CHECK-MESSAGES: :[[@LINE-2]]:63: note: {{.*}}: 'm_pShared' of 'CHoldsShared' is an owner, whose data other code can change
 {
 	co_await fg_Wait();
 	co_return _pHolds->m_Value;
 }
 TCFuture<int> fg_Mutable(DMibStaticStorage CMutable const *_pMutable) // W
 // CHECK-MESSAGES: :[[@LINE-1]]:60: warning: TCFuture coroutine 'fg_Mutable' uses '_pMutable' after a sus{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:60: note: {{.*}}: 'm_pCache' of 'CMutable' is mutable and can refer to anything
+// CHECK-MESSAGES: :[[@LINE-2]]:60: note: {{.*}}: 'm_pCache' of 'CMutable' is mutable and not a number or an enumeration
 {
 	co_await fg_Wait();
 	co_return _pMutable->m_pCache != nullptr;

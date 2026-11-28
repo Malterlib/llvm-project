@@ -171,14 +171,20 @@ refers to what is null or has static storage duration. It is credited, never
 reported and nothing derived from it followed, only when what it refers to is
 deeply static by its type, the analog of ``T: 'static``: the referent's type
 is const at the parameter, and walking it by containment (by-value members and
-bases, elements of arrays, the element types of owners of the buffer kinds,
-whose const a copy-on-write shared buffer keeps too, and of
-NodeStableContainers) every pointer or reference member is declared
+bases, elements of arrays) every pointer or reference member is declared
 ``DMibStaticStorage`` and points or refers to what is const, whose type is
-walked alike; a pointer to a function, and a member of a class declared
-``DMibIntrusiveLink``, are fine. A view, an iterator, another owner kind
-(shared, weak, unique: they don't keep what they own const), a ``mutable``
-member that can refer to anything, a union or an incomplete type isn't. When
+walked alike; a pointer to a function, a ``mutable`` member of a number or an
+enumeration, and a member of a class declared ``DMibIntrusiveLink``, are fine.
+A pointer or reference met anywhere else (the referent itself, an array of
+pointers, a template argument, an atomic of a pointer), an owner of any kind
+(a container or string keeps its data on the heap, where other code with
+access to the same static object that isn't const can change it), a view, an
+iterator, any other ``mutable`` member, a union or an incomplete type isn't.
+A class with virtual functions qualifies only when each it declares or
+inherits gives ``void``, a number, a value of a deeply static type, or a
+pointer or reference declared ``DMibStaticStorage`` on the function (which an
+override must declare too, and which is verified at its returns); a cast of
+the referent to a derived class in the coroutine is a limit. When
 the referent isn't deeply static, the annotation credits nothing on that
 parameter: it is judged as one not declared so, and its report has a note
 naming the first member that prevents it (``'m_pValue' of 'CHolder' isn't

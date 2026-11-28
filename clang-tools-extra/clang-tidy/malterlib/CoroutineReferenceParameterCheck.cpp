@@ -76,28 +76,51 @@ struct CNotStatic {
 /// \p Type, is deeply static by its type (VERIFY-GRAMMAR F), the analog of
 /// `T: 'static`: const, and every way of leaving it by containment declared
 /// safe. Walked by containment, by-value members and bases, elements of
-/// arrays, and the element types of owners of the buffer kinds (a shared
-/// buffer copies before it changes, so it is const through a const one) and
-/// of NodeStableContainers: a pointer or reference member must be declared
-/// DMibStaticStorage, and what it points to is walked alike (not a pointer to
-/// a function); a member of a class declared DMibIntrusiveLink is fine; a
-/// view, an iterator, another owner kind, a `mutable` member that is or holds
-/// a pointer, reference, view or owner, a union, or an incomplete type isn't.
-/// Each type once. None when it is; else why not.
+/// arrays: a pointer or reference member must be declared DMibStaticStorage,
+/// and what it points to is const and walked alike (not a pointer to a
+/// function, which is fine); a member of a class declared DMibIntrusiveLink
+/// is fine; a pointer or reference met anywhere else (the referent itself, an
+/// element, a template argument, an atomic), an owner of any kind, a view, an
+/// iterator, a `mutable` member of anything but a number or an enumeration,
+/// a union, or an incomplete type isn't; a class with virtual functions only
+/// when each it declares gives nothing that can refer to what isn't static
+/// (void, a number, a value of a deeply static type, or a pointer or
+/// reference declared DMibStaticStorage on the function). Each type once.
+/// None when it is; else why not (round 326).
 static std::optional<CNotStatic> deeplyStatic(QualType Type,
                                               ASTContext &Context) {
   llvm::SmallPtrSet<const clang::Type *, 8> Seen;
   const CVocabulary &Vocabulary = vocabulary();
   TCRecursive<std::optional<CNotStatic>(QualType, const NamedDecl *,
                                         const RecordDecl *)>
-      Walk = [&](QualType Of, const NamedDecl *Member,
-                 const RecordDecl *In) -> std::optional<CNotStatic> {
+      Walk;
+  // What an annotated pointer or reference, a member or a function's
+  // result, points to: const, and walked alike; a function is fine.
+  auto Pointee = [&](QualType Pointer, const NamedDecl *Member,
+                     const RecordDecl *In) -> std::optional<CNotStatic> {
+    const QualType To = Pointer->getPointeeType();
+    if (To->isFunctionType())
+      return std::nullopt;
+    if (!To.isConstQualified())
+      return CNotStatic{Member, In, "points or refers to what isn't const"};
+    return Walk(To, Member, In);
+  };
+  Walk = [&](QualType Of, const NamedDecl *Member,
+             const RecordDecl *In) -> std::optional<CNotStatic> {
     auto Not = [&](StringRef Why) { return CNotStatic{Member, In, Why}; };
     if (Of.isNull())
       return Not("isn't complete");
     Of = Of.getCanonicalType();
     if (const ArrayType *Array = Context.getAsArrayType(Of))
       return Walk(Array->getElementType(), Member, In);
+    if (const auto *Atomic = Of->getAs<AtomicType>())
+      return Atomic->getValueType()->isPointerType()
+                 ? std::optional(Not("is an atomic of a pointer"))
+                 : Walk(Atomic->getValueType(), Member, In);
+    if (Of->isPointerType() || Of->isReferenceType() ||
+        Of->isMemberPointerType())
+      return Not("is a pointer or reference that isn't a member declared "
+                 "DMibStaticStorage");
     if (!Of->isRecordType())
       return Of->isDependentType() || Of->isIncompleteType()
                  ? std::optional(Not("isn't complete"))
@@ -117,39 +140,45 @@ static std::optional<CNotStatic> deeplyStatic(QualType Type,
       return Not("is a view");
     if (isIteratorType(Of))
       return Not("is an iterator");
-    // An owner: of the buffer kinds and NodeStableContainers its element
-    // types, the type arguments of what it is a specialization of; any
-    // other kind doesn't make what it owns const through a const one.
-    switch (ownerKindOf(Of, Context)) {
-    case EOwnerKind::None:
-      break;
-    case EOwnerKind::Buffer:
-    case EOwnerKind::SharedBuffer: {
-      if (const auto *Specialization =
-              dyn_cast<ClassTemplateSpecializationDecl>(Record))
-        for (const TemplateArgument &Argument :
-             Specialization->getTemplateArgs().asArray())
-          if (Argument.getKind() == TemplateArgument::Type)
-            if (std::optional<CNotStatic> Found =
-                    Walk(Argument.getAsType(), Member, In))
-              return Found;
-      return std::nullopt;
-    }
-    case EOwnerKind::Shared:
-    case EOwnerKind::Weak:
-    case EOwnerKind::Unique:
-      return Not("is an owner that doesn't keep what it owns const");
-    }
-    if (matchesTypeName(Of, Vocabulary.NodeStableContainers.names(), Context)) {
-      if (const auto *Specialization =
-              dyn_cast<ClassTemplateSpecializationDecl>(Record))
-        for (const TemplateArgument &Argument :
-             Specialization->getTemplateArgs().asArray())
-          if (Argument.getKind() == TemplateArgument::Type)
-            if (std::optional<CNotStatic> Found =
-                    Walk(Argument.getAsType(), Member, In))
-              return Found;
-      return std::nullopt;
+    // An owner of any kind keeps its data on the heap, where other code with
+    // access to the same static object that isn't const can change it.
+    if (ownerKindOf(Of, Context) != EOwnerKind::None ||
+        matchesTypeName(Of, Vocabulary.NodeStableContainers.names(), Context))
+      return Not("is an owner, whose data other code can change");
+    // A template argument that is a pointer or reference.
+    if (const auto *Specialization =
+            dyn_cast<ClassTemplateSpecializationDecl>(Record))
+      for (const TemplateArgument &Argument :
+           Specialization->getTemplateArgs().asArray())
+        if (Argument.getKind() == TemplateArgument::Type) {
+          const QualType Given = Argument.getAsType();
+          if (Given->isPointerType() || Given->isReferenceType() ||
+              Given->isMemberPointerType())
+            return Not("is given a pointer or reference as a template "
+                       "argument");
+        }
+    // Each virtual function it declares gives nothing that can refer to
+    // what isn't static (inherited ones by its bases, walked below).
+    for (const CXXMethodDecl *Method : Record->methods()) {
+      if (!Method->isVirtual() || isa<CXXDestructorDecl>(Method))
+        continue;
+      const QualType Result = Method->getReturnType().getCanonicalType();
+      if (Result->isVoidType() || Result->isArithmeticType() ||
+          Result->isEnumeralType())
+        continue;
+      if (Result->isPointerType() || Result->isReferenceType()) {
+        if (!staticStorage(Method))
+          return CNotStatic{Method, Record,
+                            "is virtual and gives a pointer or reference not "
+                            "declared DMibStaticStorage"};
+        if (std::optional<CNotStatic> Found = Pointee(Result, Method, Record))
+          return Found;
+        continue;
+      }
+      if (std::optional<CNotStatic> Found = Walk(Result, Method, Record))
+        return CNotStatic{Method, Record,
+                          "is virtual and gives a value that isn't deeply "
+                          "static"};
     }
     for (const CXXBaseSpecifier &Base : Record->bases())
       if (std::optional<CNotStatic> Found =
@@ -157,37 +186,27 @@ static std::optional<CNotStatic> deeplyStatic(QualType Type,
         return Found;
     for (const FieldDecl *Field : Record->fields()) {
       const QualType FieldType = Field->getType();
-      const QualType Element = Context.getBaseElementType(FieldType);
+      const QualType Element =
+          Context.getBaseElementType(FieldType).getCanonicalType();
+      // A mutable member only of a number or an enumeration.
+      if (Field->isMutable() && !Element->isArithmeticType() &&
+          !Element->isEnumeralType())
+        return CNotStatic{Field, Record,
+                          "is mutable and not a number or an enumeration"};
       if (Element->isFunctionPointerType() ||
           Element->isMemberFunctionPointerType())
         continue;
-      if (Element->isPointerType() || Element->isReferenceType() ||
-          Element->isMemberPointerType()) {
-        if (Field->isMutable())
-          return CNotStatic{Field, Record,
-                            "is mutable and can refer to anything"};
+      // A pointer or reference member declared so, not an array of them.
+      if ((FieldType->isPointerType() || FieldType->isReferenceType()) &&
+          !FieldType->isMemberPointerType()) {
         if (!staticStorage(Field))
           return CNotStatic{Field, Record, "isn't declared DMibStaticStorage"};
-        const QualType Pointee = Element->getPointeeType();
-        if (!Pointee.isConstQualified() && !Pointee->isFunctionType())
-          return CNotStatic{Field, Record,
-                            "points or refers to what isn't const"};
-        if (Pointee->isFunctionType())
-          continue;
-        if (std::optional<CNotStatic> Found = Walk(Pointee, Field, Record))
+        if (std::optional<CNotStatic> Found = Pointee(FieldType, Field, Record))
           return Found;
         continue;
       }
       if (std::optional<CNotStatic> Found = Walk(FieldType, Field, Record))
-        return Found->Member == Field && Field->isMutable()
-                   ? CNotStatic{Field, Record,
-                                "is mutable and can refer to anything"}
-                   : *Found;
-      if (Field->isMutable() && Element->isRecordType() &&
-          (ownerKindOf(Element, Context) != EOwnerKind::None ||
-           holdsBorrowed(Element, Context)))
-        return CNotStatic{Field, Record,
-                          "is mutable and can refer to anything"};
+        return Found;
     }
     return std::nullopt;
   };

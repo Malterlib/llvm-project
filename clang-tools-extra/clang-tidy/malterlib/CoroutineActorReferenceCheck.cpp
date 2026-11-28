@@ -7,21 +7,22 @@
 //===----------------------------------------------------------------------===//
 
 #include "CoroutineActorReferenceCheck.h"
-#include "UseClassifier.h"
-#include "clang/Basic/Builtins.h"
-#include "CheckedAccess.h"
 #include "ActorAnnotations.h"
+#include "CheckedAccess.h"
 #include "CoroutineUtils.h"
 #include "NamingUtils.h"
 #include "OncePerTypeVisitor.h"
 #include "RunsToCompletion.h"
 #include "Summaries.h"
+#include "UseClassifier.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTLambda.h"
+#include "clang/AST/CXXInheritance.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "clang/Analysis/CFG.h"
+#include "clang/Basic/Builtins.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -555,6 +556,34 @@ static bool keptThroughEntriesOf(const FieldDecl *Of) {
   const std::optional<unsigned> Phases =
       annotatedPhases(Of, AnnotationActorEntries);
   return Phases && !(*Phases & ActorPhase_Owner);
+}
+
+/// Whether a member of \p Owner, reached from an object of the class \p Of
+/// (a pointer to it, or it), is on a fixed path through the bases between
+/// them (VERIFY-GRAMMAR A7, round 326): each an actor class or one that can't
+/// be assigned or moved into by an operation without a body of its own.
+static bool fixedThroughBases(QualType Of, const RecordDecl *Owner) {
+  if (Of.isNull())
+    return false;
+  if (Of->isPointerType())
+    Of = Of->getPointeeType();
+  const CXXRecordDecl *Derived = Of.getNonReferenceType()->getAsCXXRecordDecl();
+  const auto *Base = dyn_cast_or_null<CXXRecordDecl>(Owner);
+  if (!Derived || !Base)
+    return false;
+  if (Derived->getCanonicalDecl() == Base->getCanonicalDecl())
+    return true;
+  CXXBasePaths Paths(/*FindAmbiguities=*/true, /*RecordPaths=*/true,
+                     /*DetectVirtual=*/false);
+  if (!Derived->isDerivedFrom(Base, Paths))
+    return false;
+  for (const CXXBasePath &Path : Paths)
+    for (const CXXBasePathElement &Element : Path) {
+      const CXXRecordDecl *Step = Element.Base->getType()->getAsCXXRecordDecl();
+      if (!Step || (!isActorClass(Step) && assignedByDefault(Step)))
+        return false;
+    }
+  return true;
 }
 
 /// How many times a lookup was credited by a DMibActorEntriesOf
@@ -8790,8 +8819,10 @@ public:
       if (Member->isMutable() || Member->getType()->isReferenceType())
         return EStable::None;
       if (Of == EStable::Stable ||
-          (Of == EStable::Placed && (Member->getType().isConstQualified() ||
-                                     (setInConstructor(Member) && OfActor))))
+          (Of == EStable::Placed &&
+           (Member->getType().isConstQualified() ||
+            (setInConstructor(Member) && OfActor &&
+             fixedThroughBases(Own->getType(), Member->getParent())))))
         return EStable::Stable;
       return EStable::None;
     };
@@ -9070,9 +9101,14 @@ public:
           return EStable::None;
         if (Base == EStable::Stable && Field->isMutable())
           return EStable::None;
+        // A base it is inherited from is on the path like a by-value member
+        // (round 326).
         if (!Field->isMutable() &&
             (Field->getType().isConstQualified() ||
-             (setInConstructor(Field) && (Base == EStable::Stable || OfActor))))
+             (setInConstructor(Field) &&
+              (Base == EStable::Stable ||
+               (OfActor &&
+                fixedThroughBases(Of->getType(), Field->getParent()))))))
           NeverChanges = true;
       }
       return Base == EStable::Stable || NeverChanges ? EStable::Stable
@@ -9177,7 +9213,9 @@ public:
                                 ? Method->getReturnType()->getPointeeType()
                                 : Method->getReturnType().getNonReferenceType(), Depth))
           return EStable::Stable;
-        if (callsOverride(Call))
+        // An override can run instead, but one declared DMibReturnsPart
+        // holds for every override by the override rule (round 326).
+        if (callsOverride(Call) && !returnsPart(Callee))
           return EStable::None;
       }
       return declaredGiven(Call, Callee, Object, Depth);

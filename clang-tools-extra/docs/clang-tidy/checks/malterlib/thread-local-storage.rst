@@ -314,10 +314,14 @@ Options
    instantiated body, a generic lambda's too. An explicit specialization is
    told by its own first declaration; stated only on a later one, it is
    reported and credits nothing. Conversions are as in B, an
-   implicit one to ``void *`` included. ``DMibReturnsPart`` on a callee only
-   adds: what the thread-local types identify of its result stays identified,
-   and so does what its body gives back of thread-local data; a callee
-   declared both ways is proven by its thread-local annotation. On a
+   implicit one to ``void *`` included. A tracked local is proven by its
+   reaching values, also loaded through a conditional, a comma or a
+   recognised move, ``return b ? p : q;``. ``DMibReturnsPart`` on a callee
+   is applied on top of what the checks find without it, never inside: what
+   the thread-local types identify of its result, and what its bodies give
+   back of thread-local data, of any argument or its object, stay told, and
+   its result is in addition thread-local data when the parts it names are;
+   a callee declared both ways is proven by its thread-local annotation. On a
    coroutine, a function whose declared result type is a future of
    ``FutureTypes`` or a class with a ``promise_type``, the two annotations
    are a misuse, reported at the declaration and credited nowhere: what its

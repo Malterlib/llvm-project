@@ -3374,6 +3374,9 @@ struct CFlowSummaries {
   llvm::DenseMap<const FunctionDecl *, unsigned> Primed;
   TCSummaries<const FunctionDecl *, std::optional<CReturnedRoots>>
       ReturnedRoots;
+  // The same of the walks with the parts on top (CProvenance::setPartsOnTop).
+  TCSummaries<const FunctionDecl *, std::optional<CReturnedRoots>>
+      ReturnedRootsOnTop;
   TCSummaries<std::pair<const Expr *, unsigned>, CTargets> Designations;
   TCSummaries<const FunctionDecl *, CFunctionSummary> FunctionSummaries;
   // Of each function and parameter given by a reference or a pointer to what
@@ -7263,10 +7266,11 @@ static unsigned heldLevelOfType(QualType Type) {
              : 0;
 }
 
-static CReturnedRoots valueRoots(
-    const FunctionDecl *Definition,
-    llvm::ArrayRef<std::pair<const Expr *, unsigned>> Values,
-    ASTContext &Context, bool UntilOther = false);
+static CReturnedRoots
+valueRoots(const FunctionDecl *Definition,
+           llvm::ArrayRef<std::pair<const Expr *, unsigned>> Values,
+           ASTContext &Context, bool UntilOther = false,
+           bool PartsOnTop = false);
 
 /// How many values a fact of a function summary keeps (CFlowFact::Sources)
 /// before what it holds can't be told, reason Budget.
@@ -8964,13 +8968,16 @@ void CProvenance::step(
   // (givesItsArgument, keptPointerArgument), nor a body that can't be seen,
   // below.
   // What is declared to give a part of what it is given (DMibReturnsPart,
-  // VERIFY-GRAMMAR E): each part it names, by the declaration alone.
+  // VERIFY-GRAMMAR E): each part it names, by the declaration alone; of a
+  // walk with the parts on top (setPartsOnTop), those as well as what the
+  // walk from before this work follows below.
   if (Call)
     if (const llvm::SmallVector<const Expr *, 2> Parts = returnedParts(Call);
         !Parts.empty()) {
       for (const Expr *Each : Parts)
         Next(Each, AtLevel, /*Part=*/true);
-      return;
+      if (!bPartsOnTop)
+        return;
     }
   CCalledRoots Called;
   if (Call && Of.Callee && !givesItsArgument(Call) &&
@@ -9318,7 +9325,10 @@ CProvenance::returnedRoots(const FunctionDecl *Function) const {
       !Definition->getBody() || isa<CoroutineBodyStmt>(Definition->getBody()))
     return nullptr;
   const std::optional<CReturnedRoots> &Roots =
-      sharedFlowCache().summaries(Context).ReturnedRoots.get(Definition);
+      bPartsOnTop
+          ? sharedFlowCache().summaries(Context).ReturnedRootsOnTop.get(
+                Definition)
+          : sharedFlowCache().summaries(Context).ReturnedRoots.get(Definition);
   return Roots ? &*Roots : nullptr;
 }
 
@@ -9348,20 +9358,22 @@ CCalledRoots CProvenance::calledRoots(const CallExpr *Call,
 // worked out once (CFlowSummaries::ReturnedRoots); none, which can't be told,
 // while it is.
 static std::optional<CReturnedRoots>
-returnedRootsUncached(const FunctionDecl *Definition, ASTContext &Context) {
+returnedRootsUncached(const FunctionDecl *Definition, ASTContext &Context,
+                      bool PartsOnTop) {
   llvm::SmallVector<std::pair<const Expr *, unsigned>, 4> Values;
   for (const Expr *Value : writtenReturns(Definition, Context))
     Values.push_back({Value, 0});
-  return valueRoots(Definition, Values, Context);
+  return valueRoots(Definition, Values, Context, /*UntilOther=*/false,
+                    PartsOnTop);
 }
 
 // What each way of each of \p Values, an expression of \p Definition at the
 // level paired with it, ends at (CReturnedRoots): its object, a parameter, a
 // local of what isn't the function, static storage.
-static CReturnedRoots valueRoots(
-    const FunctionDecl *Definition,
-    llvm::ArrayRef<std::pair<const Expr *, unsigned>> Values,
-    ASTContext &Context, bool UntilOther) {
+static CReturnedRoots
+valueRoots(const FunctionDecl *Definition,
+           llvm::ArrayRef<std::pair<const Expr *, unsigned>> Values,
+           ASTContext &Context, bool UntilOther, bool PartsOnTop) {
   auto Found = std::make_unique<CReturnedRoots>();
   // What \p At, reached by \p Walk at \p Level, of \p Part, is: its object,
   // a parameter, also by what a parameter held by value is assigned where it
@@ -9529,6 +9541,7 @@ static CReturnedRoots valueRoots(
     CProvenance Walk(Context);
     Walk.setOtherEnds(true);
     Walk.setStopAtEnd(UntilOther);
+    Walk.setPartsOnTop(PartsOnTop);
     bool Ended = false;
     const bool Complete = Walk.reach(
         Value, Level,
@@ -10768,7 +10781,12 @@ CFlowSummaries::CFlowSummaries(ASTContext &Context)
           }),
       ReturnedRoots(
           [&Context](const FunctionDecl *const &Definition) {
-            return returnedRootsUncached(Definition, Context);
+            return returnedRootsUncached(Definition, Context, false);
+          },
+          std::optional<CReturnedRoots>(), std::optional<CReturnedRoots>()),
+      ReturnedRootsOnTop(
+          [&Context](const FunctionDecl *const &Definition) {
+            return returnedRootsUncached(Definition, Context, true);
           },
           std::optional<CReturnedRoots>(), std::optional<CReturnedRoots>()),
       Designations(
@@ -10896,7 +10914,6 @@ CFlowSummaries::CFlowSummaries(ASTContext &Context)
       [](bool Before, bool After) { return !Before || After; },
       [](const FunctionDecl *const &) { return true; });
 }
-
 
 void CFlowSummaries::release(const FunctionDecl *Function) {
   if (!LocalFlows.contains(Function))

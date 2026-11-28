@@ -97,7 +97,11 @@ class CThreadLocalData {
 public:
   CThreadLocalData(ASTContext &Context, const CThreadLocalLists &Lists)
       : Context(Context), Lists(Lists), Functions(Lists.Functions),
-        Provenance(Context) {}
+        Provenance(Context) {
+    // DMibReturnsPart on top of the walk from before this work, never
+    // inside it (round 326).
+    Provenance.setPartsOnTop(true);
+  }
 
   /// Whether \p Type, also through a pointer or a reference to it when \p
   /// Through, is a thread-local type, one of ThreadLocalTypes.

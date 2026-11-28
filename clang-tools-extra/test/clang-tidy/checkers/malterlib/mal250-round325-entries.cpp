@@ -35,7 +35,8 @@ struct CEntries : CPhaseActor
 	CEntries()
 		: mp_Free(&g_Foreign) // W (not reported by 089697b9a0c8)
 // CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
-		, mp_Free2() // C
+		, mp_Free2() // W (round 326: a construction given a defaulted argument isn't empty)
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Free2' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 	{
 	}
 	void f_Assign()
@@ -49,7 +50,8 @@ struct CEntries : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
 		mp_Free = NR325::TCFree<CEntry>(mp_Free2, &g_Foreign); // W (not reported by 089697b9a0c8) a copy's other argument
 // CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
-		mp_Free = NR325::TCFree<CEntry>(mp_Free2); // C a copy of one annotated alike
+		mp_Free = NR325::TCFree<CEntry>(mp_Free2); // W (round 326: a construction given a defaulted argument isn't empty) a copy of one annotated alike
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
 	}
 	// 2: of a collection of pointers only a stored pointer is an entry.
 	void f_FromPointers()

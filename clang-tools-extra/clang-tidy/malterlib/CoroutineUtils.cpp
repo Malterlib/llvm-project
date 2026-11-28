@@ -5586,6 +5586,75 @@ static bool derivesFrom(const CXXRecordDecl *Record,
   return false;
 }
 
+/// Whether the implicit copy (or with \p Move the move) assignment of \p
+/// Record is deleted: a member that is a reference or const and not of a
+/// class, a member or base whose assignment is deleted, also implicitly, or a
+/// move declared by the class (which deletes the implicit copy operations).
+bool implicitAssignmentDeleted(const CXXRecordDecl *Record, bool Move,
+                               int Depth) {
+  if (!Record || !Record->hasDefinition() || Depth > 16)
+    return false;
+  Record = Record->getDefinition();
+  if (!Move && (Record->hasUserDeclaredMoveConstructor() ||
+                Record->hasUserDeclaredMoveAssignment()))
+    return true;
+  auto Deleted = [&](const CXXRecordDecl *Class) {
+    if (!Class || !Class->hasDefinition())
+      return false;
+    Class = Class->getDefinition();
+    bool Declared = false;
+    for (const CXXMethodDecl *Method : Class->methods())
+      if (Move ? Method->isMoveAssignmentOperator()
+               : Method->isCopyAssignmentOperator()) {
+        Declared = true;
+        if (Method->isDeleted() || Method->getAccess() == AS_private)
+          return true;
+      }
+    return !Declared && implicitAssignmentDeleted(Class, Move, Depth + 1);
+  };
+  for (const CXXBaseSpecifier &Base : Record->bases())
+    if (Deleted(Base.getType()->getAsCXXRecordDecl()))
+      return true;
+  for (const FieldDecl *Field : Record->fields()) {
+    const QualType Type = Field->getType();
+    if (Type->isReferenceType())
+      return true;
+    const QualType Element = Record->getASTContext().getBaseElementType(Type);
+    if (const CXXRecordDecl *Class = Element->getAsCXXRecordDecl()) {
+      if (Deleted(Class))
+        return true;
+    } else if (Element.isConstQualified())
+      return true;
+  }
+  return false;
+}
+
+bool assignedByDefault(const CXXRecordDecl *Record) {
+  if (!Record || !Record->hasDefinition())
+    return false;
+  Record = Record->getDefinition();
+  for (const bool Move : {false, true}) {
+    bool Declared = false;
+    for (const CXXMethodDecl *Method : Record->methods())
+      if (Move ? Method->isMoveAssignmentOperator()
+               : Method->isCopyAssignmentOperator()) {
+        Declared = true;
+        if (!Method->isDeleted() && !Method->isUserProvided())
+          return true;
+      }
+    // No implicit move assignment where a copy one, a copy constructor or a
+    // destructor is declared: the copy one is chosen, judged above.
+    if (!Declared && Move &&
+        (Record->hasUserDeclaredCopyAssignment() ||
+         Record->hasUserDeclaredCopyConstructor() ||
+         Record->hasUserDeclaredDestructor()))
+      continue;
+    if (!Declared && !implicitAssignmentDeleted(Record, Move))
+      return true;
+  }
+  return false;
+}
+
 bool isActorClass(const CXXRecordDecl *Record) {
   return derivesFrom(Record, {"CActor", "CActorInternal"});
 }

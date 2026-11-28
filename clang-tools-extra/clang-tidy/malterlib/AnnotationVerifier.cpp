@@ -724,6 +724,16 @@ static CPath pointerPath(const Expr *E, const CBody &Body, int Depth) {
     return {};
   E = E->IgnoreParens();
   if (isa<CXXThisExpr>(E)) {
+    // In a lambda that captures `*this`, also in one nested in it, `this` is
+    // the copy, never the body's object (round 326).
+    if (llvm::any_of(Body.lambdasAround(E), [](const LambdaExpr *Lambda) {
+          return llvm::any_of(Lambda->captures(),
+                              [](const LambdaCapture &Capture) {
+                                return Capture.capturesThis() &&
+                                       Capture.getCaptureKind() == LCK_StarThis;
+                              });
+        }))
+      return {};
     CPath Path;
     Path.Valid = true;
     return Path;
@@ -1581,6 +1591,10 @@ const Stmt *CFixedUses::initialized(const VarDecl *Variable, const Expr *E,
     if (!Loop->getType()->isReferenceType() ||
         Loop->getType().getNonReferenceType().isConstQualified())
       return nullptr;
+    // Structured bindings of the loop variable, like those of any other
+    // (round 326).
+    if (isa<DecompositionDecl>(Loop))
+      return initialized(Loop, E, EView::Object, Depth + 1);
     return stored(Loop, nullptr, EView::Object, Depth);
   }
   // Kept beyond the function, in what has static storage duration.
@@ -2484,21 +2498,43 @@ bool CProof::collection(const Expr *E) {
     else
       break;
   }
-  // Made by a constructor: empty only given nothing; each argument, written
-  // or defaulted, of any constructor, also a copy, a move, a converting or a
-  // braced one, judged like an argument of a call on it (round 325).
+  // Made by a constructor: empty only given nothing written, no defaulted
+  // argument used; a copy or a move of a collection on the same path
+  // annotated with the same member; or given arguments that are each a
+  // proven entry. Anything else, a number, a callable, a foreign pointer,
+  // isn't (round 326).
   if (const auto *Construct = dyn_cast<CXXConstructExpr>(E)) {
     const CXXConstructorDecl *Constructor = Construct->getConstructor();
+    if (const auto *Inheriting =
+            dyn_cast_or_null<CXXConstructorDecl>(Constructor);
+        Inheriting && Inheriting->isInheritingConstructor())
+      Constructor = Inheriting->getInheritedConstructor().getConstructor();
     if (!Constructor || Construct->getNumArgs() > Constructor->getNumParams())
       return false;
+    if (Construct->getNumArgs() == 0)
+      return true;
+    if (llvm::any_of(Construct->arguments(), [](const Expr *Argument) {
+          return isa<CXXDefaultArgExpr>(Argument);
+        }))
+      return false;
+    if (Constructor->isCopyOrMoveConstructor() && Construct->getNumArgs() == 1)
+      return collection(Construct->getArg(0));
+    auto ElementOf = [&](QualType Element) {
+      return isElementTypeOf(Element, Of->getType(), Context);
+    };
     for (unsigned i = 0; i < Construct->getNumArgs(); ++i) {
       const Expr *Argument = Construct->getArg(i);
-      if (const auto *Defaulted = dyn_cast<CXXDefaultArgExpr>(Argument))
-        Argument = Defaulted->getExpr();
-      const CArgument Judged =
-          argument(Constructor->getParamDecl(i)->getType(), Argument,
-                   E->getType().getNonReferenceType());
-      if (Judged.ByValue || !Judged.Proven)
+      const QualType Type = Constructor->getParamDecl(i)->getType();
+      const QualType Referent = Type.getNonReferenceType();
+      bool Proven = false;
+      if (Type->isPointerType() && ElementOf(Type->getPointeeType()))
+        Proven = value(Argument);
+      else if (Type->isReferenceType() && Referent->isPointerType() &&
+               ElementOf(Referent->getPointeeType()))
+        Proven = Argument->isGLValue() ? loaded(Argument) : value(Argument);
+      else if (Type->isReferenceType() && ElementOf(Referent))
+        Proven = designates(Argument);
+      if (!Proven)
         return false;
     }
     return true;
@@ -3168,6 +3204,20 @@ void CVerifier::slotResult(const Expr *Call, const ValueDecl *Declared,
   report(EVerifyFinding::Unfollowed, Call, Declared);
 }
 
+/// Whether the loop variable \p Loop of a range-for over an annotated
+/// collection holds by value the type an entry of \p Of is stored as: a
+/// pointer to its element type, or of the intrusive form the element (B,
+/// round 326); not a proxy or anything else by value.
+static bool storedByValue(const VarDecl *Loop, const FieldDecl *Of,
+                          const ASTContext &Context) {
+  if (!Loop || !Of || Loop->getType()->isReferenceType())
+    return false;
+  const QualType Type = Loop->getType().getCanonicalType();
+  return isElementTypeOf(Type, Of->getType(), Context) ||
+         (Type->isPointerType() &&
+          isElementTypeOf(Type->getPointeeType(), Of->getType(), Context));
+}
+
 /// A non-const member function of an annotated collection (B): an insert,
 /// given what is proven for each pointer or reference to an element, never an
 /// element by value; a removal of RemovingMethods; or one with a const twin;
@@ -3237,11 +3287,12 @@ void CVerifier::collectionCall(const CallExpr *Call, const ValueDecl *Declared,
       if (isa<Expr>(At))
         continue;
       if (const auto *Statement = dyn_cast<DeclStmt>(At))
-        if (const CXXForRangeStmt *Range = dyn_cast_or_null<CXXForRangeStmt>(
-                aboveIn(Body, Statement));
-            Range && (Range->getBeginStmt() == Statement ||
-                      Range->getEndStmt() == Statement) &&
-            !Range->getLoopVariable()->getType()->isReferenceType())
+        if (const CXXForRangeStmt *Range =
+                dyn_cast_or_null<CXXForRangeStmt>(aboveIn(Body, Statement));
+            Range &&
+            (Range->getBeginStmt() == Statement ||
+             Range->getEndStmt() == Statement) &&
+            storedByValue(Range->getLoopVariable(), Of, Context))
           return;
       break;
     }
@@ -3260,7 +3311,8 @@ void CVerifier::collectionUse(const Expr *E, const ValueDecl *Declared,
     if (const CXXForRangeStmt *Range = Body.rangeForOf(Variable);
         Range && Range->getRangeStmt() == Body.declaredIn(Variable)) {
       if (E->getType().isConstQualified() ||
-          !Range->getLoopVariable()->getType()->isReferenceType())
+          storedByValue(Range->getLoopVariable(), creditedEntriesOf(Declared),
+                        Context))
         return;
       return report(EVerifyFinding::Unfollowed, E, Declared);
     }
@@ -3413,6 +3465,12 @@ void CVerifier::calls(const Expr *Call) {
     }
   } else if (const auto *Construct = dyn_cast<CXXConstructExpr>(Call)) {
     Callee = Construct->getConstructor();
+    // Through `using Base::Base`, the base's constructor (round 326).
+    if (const auto *Inheriting = dyn_cast_or_null<CXXConstructorDecl>(Callee);
+        Inheriting && Inheriting->isInheritingConstructor())
+      if (const CXXConstructorDecl *Inherited =
+              Inheriting->getInheritedConstructor().getConstructor())
+        Callee = Inherited;
     if (Callee)
       bindConstructArguments(Construct, Bound);
   }
@@ -3832,6 +3890,55 @@ static bool vouches(const Expr *Call, const FunctionDecl *Callee,
   return keepsGivenFunction(Callee) && keepsGivenFunctionAt(Callee, Index);
 }
 
+/// Whether \p Call vouches for the callable \p Given to it, by declaration
+/// only (VERIFY-GRAMMAR C1, round 326): (e) an actor call only when the
+/// parameter of its target that receives it is declared
+/// DMibKeepsGivenFunction, or the target is the listed f_DispatchWithReturn;
+/// (b) an assignment only by an `operator =` declared so or of a class
+/// declared so; (c, d) a name judged by its name, also of an operator the
+/// class of its object, only listed and in the position the name rule
+/// credits; (a, b, d) else the kept parameter of a callee declared so, also
+/// an operator of a class declared so.
+static bool vouchedCall(const CallExpr *Call, const Expr *Given,
+                        const CKeepsOptions &Options) {
+  const FunctionDecl *Callee = Call->getDirectCallee();
+  const StringRef Name = callTargetName(Call);
+  if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call);
+      Operator && Operator->getOperator() == OO_Call &&
+      Operator->getNumArgs() >= 3 &&
+      (Name == "TCActor" || Name == "TCWeakActor" ||
+       Name == "TCDistributedActor")) {
+    llvm::SmallVector<const Expr *, 4> Arguments;
+    const FunctionDecl *Target = bindActorCallArguments(Call, Arguments);
+    if (!Target)
+      return false;
+    const auto *Method = dyn_cast<CXXMethodDecl>(Target);
+    if (Method && Method->getIdentifier() &&
+        identifierTextOf(Method) == "f_DispatchWithReturn" &&
+        Method->getParent()->getIdentifier() &&
+        identifierTextOf(Method->getParent()) == "CActor")
+      return llvm::is_contained(Options.SafeCallees, "f_DispatchWithReturn");
+    for (unsigned i = 0; i < Arguments.size(); ++i)
+      if (Arguments[i] == Given)
+        return keepsGivenFunction(Target) && keepsGivenFunctionAt(Target, i);
+    return false;
+  }
+  if (!Callee)
+    return false;
+  // An assignment: only declared so, or of a class declared so.
+  if (Callee->getOverloadedOperator() == OO_Equal) {
+    const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+    const ParmVarDecl *Bound = parameterOfArgument(Call, Callee, Given);
+    return Bound &&
+           ((Method && keepsGivenFunction(Method->getParent())) ||
+            (keepsGivenFunction(Callee) &&
+             keepsGivenFunctionAt(Callee, Bound->getFunctionScopeIndex())));
+  }
+  const ParmVarDecl *Bound = parameterOfArgument(Call, Callee, Given);
+  return Bound &&
+         vouches(Call, Callee, Bound->getFunctionScopeIndex(), Given, Options);
+}
+
 /// Where a use \p Ref of the callable parameter of \p Function is let go
 /// (C): anything but giving it, as it is, moved or forwarded, to a parameter
 /// of what vouches for it, or calling it in a coroutine that takes it by
@@ -3921,28 +4028,11 @@ static const Stmt *letGo(const DeclRefExpr *Ref, const ParmVarDecl *Parameter,
       return nullptr;
     return Called;
   }
-  // C1: given to what vouches for it, by the credit side's whole decision
-  // for the call (closureCallUse), also an operator and an actor call; what
-  // is no use of it, as when it is assigned over, lets nothing go.
-  if (const auto *Call = dyn_cast_or_null<CallExpr>(Up)) {
-    const QualType Kept = Parameter->getType().getNonReferenceType();
-    const std::optional<CClosureCallUse> Use = closureCallUse(
-        Call, Given,
-        [&](QualType Type) {
-          return Context.hasSameUnqualifiedType(Type.getNonReferenceType(),
-                                                Kept);
-        },
-        Options.SafeCallees, Context);
-    if (!Use)
-      return nullptr;
-    // And as coroutine-lambda-call takes it, fg_CallSafe only listed.
-    llvm::SmallVector<ClosureConsumer, 1> Consumers{{Use->Use, Call, {}}};
-    giveUnlistedCallSafe(Consumers, Options.SafeCallees);
-    return Consumers[0].Use == ClosureUse::SafeCallee ||
-                   Consumers[0].Use == ClosureUse::CallSafe
-               ? nullptr
-               : Given;
-  }
+  // C1: given to a callee whose declaration vouches for it, nothing else
+  // (round 326): never the credit side's leniencies for closures, never a
+  // target's body.
+  if (const auto *Call = dyn_cast_or_null<CallExpr>(Up))
+    return vouchedCall(Call, Given, Options) ? nullptr : Given;
   if (const auto *Construct = dyn_cast_or_null<CXXConstructExpr>(Up)) {
     const CXXConstructorDecl *Constructor = Construct->getConstructor();
     for (unsigned i = 0; Constructor && i < Construct->getNumArgs(); ++i)
