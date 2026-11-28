@@ -820,12 +820,8 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
   // What a member function declared to give a part of a member of its
   // object gives (DMibReturnsPart(Member)), of a collection that owns its
   // entries: a lookup into that member, kept by its rules; not when a
-  // parameter is declared so too, whose argument it can give instead. Also
-  // awaited, of a coroutine declared so (round 325).
-  const Expr *PartCall = E;
-  if (const auto *Await = dyn_cast<CoawaitExpr>(E))
-    PartCall = skipWrappers(Await->getOperand())->IgnoreParenImpCasts();
-  if (const auto *Call = dyn_cast<CallExpr>(PartCall))
+  // parameter is declared so too, whose argument it can give instead.
+  if (const auto *Call = dyn_cast<CallExpr>(E))
     if (const auto *Method =
             dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee()))
       if (const FieldDecl *Of = returnsPartMember(Method);
@@ -8777,8 +8773,7 @@ public:
   /// entry that never changes when that member is const itself or declared
   /// `DMibSetInConstructor`. Nothing otherwise.
   EStable declaredGiven(const CallExpr *Call, const FunctionDecl *Callee,
-                        const Expr *Object, int Depth,
-                        bool Awaited = false) const {
+                        const Expr *Object, int Depth) const {
     if (!Callee)
       return EStable::None;
     // A member held by value, not `mutable` nor a reference (the fixed-member
@@ -8828,13 +8823,11 @@ public:
       }
       return mergeStable(Of);
     }
-    // Of a coroutine, what its awaited future gives, not the future. As the
-    // lookup into Member written at the call would be: an entry that never
-    // changes only of a declared owner that never changes (round 324);
-    // otherwise by Member's entries rules.
+    // As the lookup into Member written at the call would be: an entry that
+    // never changes only of a declared owner that never changes (round
+    // 324); otherwise by Member's entries rules.
     if (const FieldDecl *Member = creditedEntriesOf(Callee);
-        Member && Object && isa<CXXMethodDecl>(Callee) &&
-        (Awaited || !returnsMalterlibFuture(Callee)))
+        Member && Object && isa<CXXMethodDecl>(Callee))
       return isDeclaredOwner(Member->getType())
                  ? MemberOf(Member, stabilityIn(Object, Depth + 1))
                  : EStable::None;
@@ -9147,42 +9140,8 @@ public:
         return iteratorAt(Construct, Depth + 1);
       return EStable::None;
     }
-    // An awaited future, of FutureTypes, that a coroutine gives, also one a
-    // local holds that it was made with: what its declaration says it gives
-    // (declaredGiven), never its `co_return`s.
-    if (const auto *Await = dyn_cast<CoawaitExpr>(E)) {
-      // Taken to give what the coroutine returned; no await_transform body is
-      // read (a transform that gives something else is a limit).
-      const Expr *Operand =
-          skipWrappers(Await->getOperand())->IgnoreParenImpCasts();
-      for (int Step = 0; Step < 4; ++Step) {
-        if (const auto *Given = dyn_cast<CallExpr>(Operand);
-            Given && givesFirstArgument(Given)) {
-          Operand = skipWrappers(Given->getArg(0))->IgnoreParenImpCasts();
-          continue;
-        }
-        const auto *Ref = dyn_cast<DeclRefExpr>(Operand);
-        const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
-        if (!Local || !Local->hasLocalStorage() ||
-            Local->getType()->isReferenceType() || !Local->getInit())
-          break;
-        // Never made to hold another one, but by this await
-        // (changedAnywhere).
-        if (!Context || useClassifier(const_cast<ASTContext &>(*Context))
-                            .changedAnywhere(Local, Await))
-          return EStable::None;
-        Operand = skipWrappers(Local->getInit())->IgnoreParenImpCasts();
-      }
-      const auto *Call = dyn_cast<CallExpr>(Operand);
-      if (!Call || !isFutureType(Call->getType()))
-        return EStable::None;
-      const FunctionDecl *Callee = Call->getDirectCallee();
-      const Expr *Object = nullptr;
-      llvm::SmallVector<const Expr *, 4> Arguments;
-      bindArguments(Call, Callee, Object, Arguments);
-      // Of a future, the declaration is about what the future gives.
-      return declaredGiven(Call, Callee, Object, Depth, /*Awaited=*/true);
-    }
+    // An awaited future gives nothing by its coroutine's result
+    // annotations, a misuse credited nowhere (round 326).
     if (const auto *Call = dyn_cast<CallExpr>(E)) {
       // Moved or forwarded, what is given, as proven.
       if (givesFirstArgument(Call))
@@ -9445,18 +9404,6 @@ private:
           break;
         Operand = skipWrappers(Value)->IgnoreParenImpCasts();
       }
-      // Of one declared to give a part of a member of its object
-      // (DMibReturnsPart(Member)), by its declaration, like the call that
-      // isn't awaited: a lookup into that member, kept by its rules
-      // (stabilityOf, lookupCollection; round 325).
-      if (const CMemberCall Call = memberCallOf(Operand);
-          !CalledSafe && Call && Call->getMethodDecl() &&
-          returnsPartMember(Call->getMethodDecl()) &&
-          Call->getImplicitObjectArgument() &&
-          (refersToOwnObject(Call->getImplicitObjectArgument(),
-                             &Call->getMethodDecl()->getASTContext()) ||
-           isRootedForLookup(Call->getImplicitObjectArgument())))
-        return true;
       const FunctionDecl *Definition =
           CalledSafe ? CalledSafe->getCallOperator() : nullptr;
       if (const CMemberCall Call = memberCallOf(Operand);

@@ -549,21 +549,7 @@ static bool toldLocalMember(const MemberExpr *Member, ASTContext &Context) {
   return true;
 }
 
-/// Whether \p E awaits a call of a coroutine declared
-/// DMibReturnsGivenThreadLocal, which gives the named thread's data like the
-/// plain call (round 325).
-static bool awaitsGivenThread(const Expr *E) {
-  const auto *Await = dyn_cast<CoawaitExpr>(E->IgnoreParens());
-  const auto *Call =
-      Await ? dyn_cast<CallExpr>(Await->getOperand()->IgnoreImplicit())
-            : nullptr;
-  const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
-  return Callee && returnsGivenThreadLocal(Callee);
-}
-
 EReach CThreadLocalData::rootAt(const Expr *E, unsigned Level) const {
-  if (awaitsGivenThread(E))
-    return EReach::Stop;
   // Of a reference or a pointer to a thread-local type.
   auto Typed = [&](QualType Type) {
     return !Type.isNull() &&
@@ -899,8 +885,6 @@ bool CThreadLocalData::givesExplicitThread(
 }
 
 bool CThreadLocalData::isRoot(const Expr *E) const {
-  if (awaitsGivenThread(E))
-    return false;
   if (isThreadLocalData(Context, E, Functions))
     return true;
   // Of a reference or a pointer to a thread-local type.

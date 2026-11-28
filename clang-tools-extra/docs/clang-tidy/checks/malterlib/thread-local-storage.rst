@@ -317,10 +317,13 @@ Options
    implicit one to ``void *`` included. ``DMibReturnsPart`` on a callee only
    adds: what the thread-local types identify of its result stays identified,
    and so does what its body gives back of thread-local data; a callee
-   declared both ways is proven by its thread-local annotation. A ``co_return``
-   is proven like a ``return``, of a tracked local by its reaching values, and
-   an awaited coroutine declared ``DMibReturnsGivenThreadLocal`` gives the
-   named thread's data, like the call that isn't awaited. The annotation vouches for the result only:
+   declared both ways is proven by its thread-local annotation. On a
+   coroutine, a function whose declared result type is a future of
+   ``FutureTypes`` or a class with a ``promise_type``, the two annotations
+   are a misuse, reported at the declaration and credited nowhere: what its
+   future gives crosses a suspension, and possibly a thread, before the
+   caller sees it; no ``co_return`` is verified and an awaited call gives
+   nothing by them. The annotation vouches for the result only:
    what the function is given is judged as for any function that stores it.
    The annotated member functions of one of :option:`ThreadLocalTemplates`
    are verified like any other (a primitive there takes a ``NOLINT``); their

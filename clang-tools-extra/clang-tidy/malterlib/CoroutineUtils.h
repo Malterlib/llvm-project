@@ -353,6 +353,11 @@ QualType declaredResultType(const FunctionDecl *Function);
 /// `TCFutureWithFlags`, whose result annotations are about what it gives.
 bool returnsMalterlibFuture(const FunctionDecl *Function);
 
+/// Whether \p Function is a coroutine by its declared result type: a future
+/// of Malterlib, or a class with a `promise_type`. A result annotation on it,
+/// but DMibStaticStorage, is a misuse credited nowhere (round 326).
+bool coroutineResult(const FunctionDecl *Function);
+
 /// Whether the awaiter of \p Suspend never suspends: `CSuspendNever`, or one
 /// whose `await_ready` that isn't virtual only returns true.
 bool awaiterNeverSuspends(const CoroutineSuspendExpr *Suspend);

@@ -883,8 +883,7 @@ pointer subscripted is the pointer stepped):
   ``DMibSetInConstructor``, by its ``DMibActorEntries`` rules otherwise; with
   parameters also declared ``DMibReturnsPart``, only what all of them and the
   member are; a reference or ``mutable`` member credits nothing; an explicit
-  specialization only when it is declared so itself; also awaited, of a
-  coroutine declared so, which is then such a lookup into ``Member`` too); a
+  specialization only when it is declared so itself); a
   member function of an entry gives a part of it only when it is declared
   ``DMibReturnsPart``, whatever its body, for an entry a
   ``DMibActorEntriesOf`` declaration credits; of a
@@ -893,13 +892,9 @@ pointer subscripted is the pointer stepped):
   the lookup into ``Member`` written at the call would be: an entry that never
   changes only when ``Member`` is const or ``DMibSetInConstructor`` and a
   declared owner, by its ``DMibActorEntries`` rules otherwise,
-  ``fp_FindMigration(Key)`` of the actor, of a coroutine only what the awaited
-  call gives; of an awaited future of
-  :option:`FutureTypes`, also one a local holds it was made with,
-  ``co_await fg_Find(mp_Migrations)``, what the declaration of the coroutine
-  says the same way (the await is taken to give what the coroutine returned;
-  no ``await_transform`` body is read, and one that gives something else is a
-  limit); of ``std::move``, ``std::forward`` and ``std::addressof``
+  ``fp_FindMigration(Key)`` of the actor; an awaited future gives nothing by
+  its coroutine's result annotations, which are a misuse
+  (:doc:`malterlib-actor-phase <actor-phase>`); of ``std::move``, ``std::forward`` and ``std::addressof``
   as clang knows them, and the MoveFunctions and ForwardFunctions options for
   Malterlib's, what they are given. Anything else a call gives, also of a
   lambda called in place (only its captures are followed), a member function

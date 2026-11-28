@@ -258,6 +258,17 @@ direct form.
   that can't run, a branch an ``if constexpr`` discards or a constant
   condition never takes, isn't verified. Nothing is verified in a translation
   unit that doesn't compile.
+A result annotation on a coroutine, a function whose declared result type is
+a future of :option:`FutureTypes` or a class with a ``promise_type``, is a
+misuse reported at the declaration and credited nowhere: ``DMibReturnsPart``
+(on the function, with or without a member, or on a parameter) and
+``DMibActorEntriesOf``, like ``DMibReturnsThreadLocal`` and
+``DMibReturnsGivenThreadLocal`` (:doc:`malterlib-thread-local-storage
+<thread-local-storage>`). What a future gives crosses a suspension, and
+possibly a thread, before the caller sees it; an awaited call gives nothing
+by these annotations and no ``co_return`` is verified for them.
+``DMibStaticStorage`` on a coroutine's result is the one exception.
+
 **DMibSetInConstructor** (a member that only its constructors and destructor
 change). Outside a constructor or the destructor of its class acting on
 ``this`` (which covers the whole body, the member initializers, the default
@@ -365,10 +376,9 @@ member (a new object, on no path: only null), an argument given to an
 annotated parameter (of ``DMibActorEntriesOf``, of a member function called on
 a path; default arguments and actor calls included), a ``return`` of a
 function annotated on its result and each ``co_return`` of a coroutine
-annotated on its result (on a coroutine every result annotation is about what
-its future gives: the declaration is judged on the future's value type, and
-what an awaited call of it gives is credited only of one of ``FutureTypes``,
-never the future itself), and, for an annotated collection, every argument
+declared ``DMibStaticStorage`` on its result (the one result annotation a
+coroutine takes: it is about the future's value, and the awaited result is
+static), and, for an annotated collection, every argument
 given to one of its non-const member functions, an insert and a removal
 alike: a pointer or a reference to the element type must be a proven entry;
 anything else that can carry entries (the collection's own type or another
@@ -419,8 +429,8 @@ reported at the declaration and credits nothing), and an entry of it for
 ``DMibActorEntriesOf``). With several roots declared, the member and
 parameters declared so, the result is credited with only what all of them
 have.
-Written ``DMibReturnsPart()`` without a member. Each ``return`` and
-``co_return`` of a function declared so must give, by these lines only: null;
+Written ``DMibReturnsPart()`` without a member. Each ``return`` of a function
+declared so must give, by these lines only: null;
 the parameter declared so (a pointer one never pointed elsewhere in the body),
 ``*this`` (also the explicit object parameter), or of the member form
 ``this->Member``; a part of one by containment: a by-value member that isn't

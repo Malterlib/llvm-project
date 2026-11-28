@@ -373,13 +373,15 @@ static bool firstDeclarationFact(const FunctionDecl *Function, StringRef Kind) {
   return statedAnnotation(Function, std::nullopt, Kind) != nullptr;
 }
 
+// Of a coroutine by its result type (coroutineResult), no result annotation
+// but DMibStaticStorage is credited (round 326).
 bool returnsThreadLocal(const FunctionDecl *Function) {
-  return !isLambdaFunction(Function) &&
+  return !isLambdaFunction(Function) && !coroutineResult(Function) &&
          firstDeclarationFact(Function, AnnotationReturnsThreadLocal);
 }
 
 bool returnsGivenThreadLocal(const FunctionDecl *Function) {
-  return !isLambdaFunction(Function) &&
+  return !isLambdaFunction(Function) && !coroutineResult(Function) &&
          firstDeclarationFact(Function, AnnotationReturnsGivenThreadLocal);
 }
 
@@ -396,6 +398,7 @@ bool returnsPartOfObject(const FunctionDecl *Function) {
 
 bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter) {
   return Function && !isLambdaFunction(Function) &&
+         !coroutineResult(Function) &&
          firstDeclarationParameterFact(Function, iParameter,
                                        AnnotationReturnsPart);
 }
@@ -403,7 +406,7 @@ bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter) {
 /// The `DMibReturnsPart` annotation of \p Function itself, as the
 /// declaration rules count it (statedAnnotation).
 static const AnnotateAttr *returnsPartAnnotation(const FunctionDecl *Function) {
-  if (isLambdaFunction(Function))
+  if (isLambdaFunction(Function) || coroutineResult(Function))
     return nullptr;
   return statedAnnotation(Function, std::nullopt, AnnotationReturnsPart);
 }
@@ -691,6 +694,10 @@ struct CEntriesOf {
 const FieldDecl *entriesOf(const Decl *D) {
   const std::optional<StringRef> Name = entriesOfName(D);
   if (!Name || Name->empty())
+    return nullptr;
+  // On a coroutine's result a misuse, credited nowhere (round 326).
+  if (const auto *Function = dyn_cast<FunctionDecl>(D);
+      Function && coroutineResult(Function))
     return nullptr;
   auto [It, Inserted] =
       astCache<CEntriesOf>(D->getASTContext()).Members.try_emplace(D, nullptr);

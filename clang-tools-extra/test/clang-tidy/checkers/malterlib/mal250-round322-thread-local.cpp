@@ -18,27 +18,30 @@ DMibReturnsThreadLocal CPlain *fg_KeepAnnotated(CPlain *_p)
 void fg_GiveAnnotated()
 {
 	(void)fg_KeepAnnotated(&fg_Hidden()); // W given to a function that stores it
-// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: a pointer to thread-local data is given to 'fg_KeepAnnotated{{.*}}
 }
 
 // 2: a co_return is verified by list D like a return.
 DMibReturnsGivenThreadLocal TCFuture<CPlain *> fg_CoGiven(int)
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'fg_CoGiven' is a coroutine declared DMibReturnsGivenThreadL{{.*}}
 {
 	co_await fg_Wait();
 	co_return &fg_Hidden(); // W the calling thread's
-// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'fg_CoGiven' is declared to return thread-local data of the th{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: a pointer to thread-local data is returned as a type that is{{.*}}
 }
 DMibReturnsThreadLocal TCFuture<CPlain *> fg_CoCalling()
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'fg_CoCalling' is a coroutine declared DMibReturnsThreadLoca{{.*}}
 {
 	co_await fg_Wait();
-	co_return &fg_Hidden(); // C
+	co_return &fg_Hidden(); // W (round 326: a result annotation on a coroutine is a misuse, credited nowhere)
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: a pointer to thread-local data is returned as a type that is{{.*}}
 }
 
 // 3: on a lambda, a misuse, credited nowhere.
 void fg_Lambda()
 {
 	auto fGet = [] DMibReturnsThreadLocal () -> CPlain * { return &g_Shared; }; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: a lambda is declared to return thread-local data (DMibReturnsT{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: a lambda is declared to return thread-local data (DMibReturn{{.*}}
 	(void)fGet;
 }
 
@@ -51,8 +54,8 @@ template <typename t_CBase>
 struct TCDerived : t_CBase
 {
 	CPlain &f_Get(int) override { return fg_Hidden(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'f_Get' isn't declared to return thread-local data (DMibRetur{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:39: warning: a reference to thread-local data is returned as a type that i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'f_Get' isn't declared to return thread-local data (DMibRetu{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:39: warning: a reference to thread-local data is returned as a type that {{.*}}
 };
 inline TCDerived<CGivenBase> g_Derived;
 
@@ -61,8 +64,8 @@ template <typename t_CData>
 struct TCPerThread
 {
 	DMibReturnsThreadLocal t_CData *f_Get() { return &m_Shared; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'f_Get' is declared to return thread-local data of the thread{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'f_Get' is declared to return thread-local data of the threa{{.*}}
 	t_CData m_Shared;
 };
 inline CPlain *g_pUsed = TCPerThread<CPlain>().f_Get(); // W (what it is declared to give is kept in a global)
-// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: a pointer to thread-local data is stored in the variable 'g_pU{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: a pointer to thread-local data is stored in the variable 'g_{{.*}}

@@ -2906,7 +2906,22 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
          {std::pair{AnnotationReturnsThreadLocal, "DMibReturnsThreadLocal"},
           std::pair{AnnotationReturnsGivenThreadLocal,
                     "DMibReturnsGivenThreadLocal"}})
-      if (statedOnlyLater(Annotated, Kind))
+      if (coroutineResult(Annotated)) {
+        // On a coroutine by its result type a misuse, credited nowhere
+        // (round 326).
+        if (!Annotated->getTemplateInstantiationPattern() &&
+            llvm::any_of(Annotated->specific_attrs<AnnotateAttr>(),
+                         [&](const AnnotateAttr *Attribute) {
+                           return Attribute->getAnnotation() == Kind &&
+                                  !Attribute->isInherited();
+                         }))
+          diag(Annotated->getLocation(),
+               "%0 is a coroutine declared %1, which on a coroutine is a "
+               "misuse: what its future gives crosses a suspension, and "
+               "possibly a thread, before the caller sees it, so nothing is "
+               "credited")
+              << Annotated << Name;
+      } else if (statedOnlyLater(Annotated, Kind))
         diag(Annotated->getLocation(),
              "%0 is declared %1 here, but not where it is first declared, so "
              "the calls that see only that declaration don't know it; "
@@ -3124,15 +3139,6 @@ static bool provenThreadLocal(const Expr *E, bool Given,
     return (Callee && returnsThreadLocal(Callee)) ||
            isThreadLocalData(Context, E, Data.functions());
   }
-  // An awaited coroutine declared alike, by what its future gives.
-  if (const auto *Await = dyn_cast<CoawaitExpr>(E))
-    if (const auto *Call =
-            dyn_cast<CallExpr>(Await->getOperand()->IgnoreImplicit()))
-      if (const FunctionDecl *Callee = Call->getDirectCallee();
-          Callee && returnsMalterlibFuture(Callee) &&
-          (Given ? returnsGivenThreadLocal(Callee)
-                 : returnsThreadLocal(Callee)))
-        return true;
   return false;
 }
 
@@ -3146,38 +3152,11 @@ void ThreadLocalStorageCheck::checkDeclaredReturns(
   if ((!Calling && !Given) || Function->isDependentContext())
     return;
   ASTContext &Context = Function->getASTContext();
-  // Each `return`, and of a coroutine each `co_return`, alike (round 322),
-  // not those of the lambdas in it.
+  // Each `return`, not those of the lambdas in it; a coroutine's result
+  // annotations are a misuse credited nowhere (round 326).
   llvm::SmallVector<const Expr *, 4> Returned(
       writtenReturns(Function, Context).begin(),
       writtenReturns(Function, Context).end());
-  if (const auto *Coroutine =
-          dyn_cast_or_null<CoroutineBodyStmt>(Function->getBody())) {
-    TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *S) {
-      if (!S || isa<LambdaExpr>(S))
-        return;
-      if (const auto *Return = dyn_cast<CoreturnStmt>(S)) {
-        // What a `co_return` names, moved into the promise, is what it
-        // holds: a tracked local as if loaded, like a return (round 325).
-        const Expr *Operand = Return->getOperand();
-        if (Operand && Operand->isGLValue() &&
-            Operand->getType()->isPointerType())
-          if (const auto *Ref = dyn_cast<DeclRefExpr>(
-                  Operand->IgnoreParenNoopCasts(Function->getASTContext()));
-              Ref && isa<VarDecl>(Ref->getDecl()))
-            Operand = ImplicitCastExpr::Create(
-                Function->getASTContext(), Ref->getType(), CK_LValueToRValue,
-                const_cast<DeclRefExpr *>(Ref), nullptr, VK_PRValue,
-                FPOptionsOverride());
-        if (Operand)
-          Returned.push_back(Operand);
-        return;
-      }
-      for (const Stmt *Child : S->children())
-        Visit(Child);
-    };
-    Visit(Coroutine->getBody());
-  }
   for (const Expr *Value : Returned) {
     if (!Value || provenThreadLocal(Value, /*Given=*/!Calling, Data, Context))
       continue;

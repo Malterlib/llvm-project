@@ -17,7 +17,7 @@ struct CNamed
 	DMibReturnsPart(ms_Value) int &f_Static() const { return ms_Value; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'f_Static' is declared to return a part of its member 'ms_Va{{.*}}
 	DMibReturnsPart() int &f_Get() const { return f_Ref(); } // W what a misuse gives isn't a part
-// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'f_Get' is declared to return a part of what it is given (DMib{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'f_Get' is declared to return a part of what it is given (DM{{.*}}
 	int &m_rValue;
 	mutable int m_Cache = 0;
 	static int ms_Value;
@@ -82,12 +82,13 @@ struct CEntries : CPhaseActor
 	}
 	// Entries-of 3: a coroutine's result annotation is about what its future gives.
 	DMibActorEntriesOf(mp_Pool) TCFuture<CEntry *> fp_FindForeign()
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'fp_FindForeign' is a coroutine declared to give an entry (D{{.*}}
 	{
 		co_await fg_Suspend();
-		co_return &g_Foreign; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'fp_FindForeign' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf){{.*}}
+		co_return &g_Foreign; // C (round 326: a result annotation on a coroutine is a misuse, credited nowhere)
 	}
 	DMibActorEntriesOf(mp_Pool) TCFuture<CEntry *> fp_Find()
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'fp_Find' is a coroutine declared to give an entry (DMibActo{{.*}}
 	{
 		co_await fg_Suspend();
 		co_return mp_Pool.f_GetFirst(); // C
@@ -109,5 +110,5 @@ DMibStaticStorage TCFuture<CDescription const *> fg_CoForeign(CDescription const
 {
 	co_await fg_Suspend();
 	co_return _p; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'fg_CoForeign' is declared to give what has static storage du{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'fg_CoForeign' is declared to give what has static storage d{{.*}}
 }

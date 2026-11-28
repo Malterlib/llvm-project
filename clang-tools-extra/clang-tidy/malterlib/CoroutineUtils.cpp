@@ -225,6 +225,27 @@ bool returnsMalterlibFuture(const FunctionDecl *Function) {
   return Function && isMalterlibFutureType(Function->getReturnType());
 }
 
+bool coroutineResult(const FunctionDecl *Function) {
+  if (!Function)
+    return false;
+  const QualType Result = Function->getReturnType();
+  if (Result.isNull() || Result->isDependentType())
+    return false;
+  if (isMalterlibFutureType(Result))
+    return true;
+  const CXXRecordDecl *Record = Result->getAsCXXRecordDecl();
+  if (const auto *Specialization =
+          dyn_cast_or_null<ClassTemplateSpecializationDecl>(Record);
+      Specialization && !Specialization->hasDefinition())
+    Record = Specialization->getSpecializedTemplate()->getTemplatedDecl();
+  if (!Record || !Record->hasDefinition())
+    return false;
+  ASTContext &Context = const_cast<ASTContext &>(Function->getASTContext());
+  return !Record->getDefinition()
+              ->lookup(DeclarationName(&Context.Idents.get("promise_type")))
+              .empty();
+}
+
 bool coroutineStartsWhereCalled(const FunctionDecl *Coroutine) {
   if (isMalterlibFutureType(Coroutine->getReturnType()))
     return true;

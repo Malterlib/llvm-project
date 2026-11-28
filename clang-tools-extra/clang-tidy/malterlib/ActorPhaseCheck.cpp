@@ -657,6 +657,23 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     const auto *Method = dyn_cast<CXXMethodDecl>(Function);
     if (!Function->getTemplateInstantiationPattern())
       ReportStaticMisuse(Function);
+    // A result annotation on a coroutine by its result type
+    // (coroutineResult) is a misuse, credited nowhere: what its future gives
+    // crosses a suspension before the caller sees it. DMibStaticStorage is
+    // the one that applies (round 326).
+    const bool Coroutine = coroutineResult(Function);
+    if (Coroutine && !Function->getTemplateInstantiationPattern() &&
+        !isLambdaFunction(Function))
+      for (const auto &[Kind, Which] : {std::pair{AnnotationReturnsPart, 0},
+                                        std::pair{AnnotationActorEntriesOf, 1}})
+        if (writtenAnnotation(Function, Kind))
+          diag(Function->getLocation(),
+               "%0 is a coroutine declared %select{to return a part of what "
+               "it is given (DMibReturnsPart)|to give an entry "
+               "(DMibActorEntriesOf)}1, which on a coroutine is a misuse: "
+               "what its future gives crosses a suspension before the caller "
+               "sees it, so nothing is credited")
+              << Function << Which;
     // Stated on a later declaration alone, on the function or a parameter:
     // what sees only the first doesn't know it.
     if (statedOnlyLater(Function, AnnotationReturnsPart) ||
@@ -670,7 +687,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     // DMibReturnsPart on a function names the object it is called on: only
     // of a non-static member function, whose result can refer to it.
     if (!Function->getTemplateInstantiationPattern() &&
-        !isLambdaFunction(Function) &&
+        !isLambdaFunction(Function) && !Coroutine &&
         writtenAnnotation(Function, AnnotationReturnsPart)) {
       if (!Method || Method->isStatic())
         diag(Function->getLocation(),
@@ -706,7 +723,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       checkEntriesOfDeclaration(Function, Context);
     // A name that member lookup in its class doesn't resolve to one
     // non-static data member, also on the result of a member function.
-    else if (entriesOfName(Function) && Method &&
+    else if (entriesOfName(Function) && Method && !Coroutine &&
              Method->isImplicitObjectMemberFunction() &&
              !Method->getTemplateInstantiationPattern())
       diag(Function->getLocation(),
@@ -747,6 +764,15 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
             dyn_cast<FunctionDecl>(Parameter->getDeclContext());
         Function && !Function->getTemplateInstantiationPattern() &&
         !isLambdaFunction(Function)) {
+      if (coroutineResult(Function)) {
+        diag(Parameter->getLocation(),
+             "%0 is declared to be what %1 returns a part of "
+             "(DMibReturnsPart), but %1 is a coroutine, on which that is a "
+             "misuse: what its future gives crosses a suspension before the "
+             "caller sees it, so nothing is credited")
+            << Parameter << Function;
+        return;
+      }
       if (parameterStatedOnlyLater(Function, AnnotationReturnsPart))
         diag(Function->getLocation(),
              "%0 or one of its parameters is declared to return a part of "

@@ -3533,20 +3533,21 @@ void CVerifier::run() {
     if (const auto *Return = dyn_cast<ReturnStmt>(S))
       if (const FunctionDecl *Function = Body.functionOf(Return))
         givenToFunction(Function, Return->getRetValue());
-    // Each co_return of a coroutine annotated on its result, like a return.
+    // Each co_return of a coroutine declared DMibStaticStorage on its
+    // result, like a return: the one result annotation a coroutine takes
+    // (round 326).
     if (const auto *Return = dyn_cast<CoreturnStmt>(S))
       if (const FunctionDecl *Function = Body.functionOf(Return);
           Function && returnsMalterlibFuture(Function))
         givenToFunction(Function, Return->getOperand());
     if (isa<InitListExpr, CXXParenListInitExpr>(S))
       aggregate(cast<Expr>(S));
-    // E: a return of a function declared DMibReturnsPart, also a co_return.
-    if (isa<ReturnStmt, CoreturnStmt>(S))
+    // E: a return of a function declared DMibReturnsPart (never of a
+    // coroutine, on which it is a misuse, round 326).
+    if (isa<ReturnStmt>(S))
       if (const FunctionDecl *Function = Body.functionOf(S);
           Function && returnsPart(Function)) {
-        const Expr *Value = isa<ReturnStmt>(S)
-                                ? cast<ReturnStmt>(S)->getRetValue()
-                                : cast<CoreturnStmt>(S)->getOperand();
+        const Expr *Value = cast<ReturnStmt>(S)->getRetValue();
         if (Value && !Value->isInstantiationDependent() &&
             !CPartProof(Body, Function).returned(Value))
           report(EVerifyFinding::NotPart, Value, Function);
