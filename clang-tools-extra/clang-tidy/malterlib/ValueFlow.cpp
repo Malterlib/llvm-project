@@ -8963,6 +8963,15 @@ void CProvenance::step(
   // (calledRoots). Not what only gives back what it is given
   // (givesItsArgument, keptPointerArgument), nor a body that can't be seen,
   // below.
+  // What is declared to give a part of what it is given (DMibReturnsPart,
+  // VERIFY-GRAMMAR E): each part it names, by the declaration alone.
+  if (Call)
+    if (const llvm::SmallVector<const Expr *, 2> Parts = returnedParts(Call);
+        !Parts.empty()) {
+      for (const Expr *Each : Parts)
+        Next(Each, AtLevel, /*Part=*/true);
+      return;
+    }
   CCalledRoots Called;
   if (Call && Of.Callee && !givesItsArgument(Call) &&
       !keptPointerArgument(Call))

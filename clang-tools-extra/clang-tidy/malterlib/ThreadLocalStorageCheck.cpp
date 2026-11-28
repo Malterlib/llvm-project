@@ -9,6 +9,7 @@
 #include "ThreadLocalStorageCheck.h"
 #include "AnnotationVerifier.h"
 #include "CheckedAccess.h"
+#include "CoroutineUtils.h"
 #include "ActorAnnotations.h"
 #include "HeldData.h"
 #include "ThreadLocalUtils.h"
@@ -2942,8 +2943,9 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
 /// reference, or a tracked local (isTrackedLocal), each of whose reaching
 /// values is proven; both sides of a conditional, the right one of a comma,
 /// an implicit, const-adding or derived-to-base conversion, an explicit cast
-/// of a proven pointer to another pointer type, and a recognised move or
-/// forward (isRecognisedMoveOrForward). Otherwise not.
+/// of a proven pointer to another pointer type, a recognised move or forward
+/// (isRecognisedMoveOrForward), and what a callee declared `DMibReturnsPart`
+/// gives when each part it names is proven. Otherwise not.
 static bool provenThreadLocal(const Expr *E, bool Given,
                               const CThreadLocalData &Data,
                               ASTContext &Context, int Depth = 0) {
@@ -3050,6 +3052,12 @@ static bool provenThreadLocal(const Expr *E, bool Given,
   if (isa<CallExpr>(E)) {
     if (isRecognisedMoveOrForward(cast<CallExpr>(E)))
       return Next(cast<CallExpr>(E)->getArg(0));
+    // Declared to give a part of what it is given (DMibReturnsPart):
+    // thread-local data when each part named is (VERIFY-GRAMMAR E).
+    if (const llvm::SmallVector<const Expr *, 2> Parts =
+            returnedParts(cast<CallExpr>(E));
+        !Parts.empty())
+      return llvm::all_of(Parts, Next);
     const FunctionDecl *Callee = cast<CallExpr>(E)->getDirectCallee();
     if (Given)
       return Data.isExplicitThread(E);

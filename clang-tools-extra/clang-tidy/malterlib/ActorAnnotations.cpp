@@ -306,6 +306,28 @@ bool returnsGivenThreadLocal(const FunctionDecl *Function) {
   return firstDeclarationFact(Function, AnnotationReturnsGivenThreadLocal);
 }
 
+bool returnsPartOfObject(const FunctionDecl *Function) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
+  return Method && !Method->isStatic() &&
+         firstDeclarationFact(Function, AnnotationReturnsPart);
+}
+
+bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter) {
+  return parameterFact(Function, iParameter, AnnotationReturnsPart);
+}
+
+bool returnsPart(const FunctionDecl *Function) {
+  if (!Function)
+    return false;
+  if (returnsPartOfObject(Function))
+    return true;
+  for (unsigned iParameter = 0; iParameter < Function->getNumParams();
+       ++iParameter)
+    if (returnsPartOfParameter(Function, iParameter))
+      return true;
+  return false;
+}
+
 bool statedOnlyLater(const FunctionDecl *Function, StringRef Kind) {
   // Not of an instantiation, nor of an explicit specialization, which is told
   // by any of its own declarations (firstDeclarationFact).

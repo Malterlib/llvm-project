@@ -142,7 +142,8 @@ struct CStable : CActor
 	{
 		auto p = co_await fp_FindStable().f_Move();
 		co_await fg_Suspend();
-		co_return *p; // C
+		co_return *p; // W (VERIFY-GRAMMAR E: neither f_Move nor the co_return followed)
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'p' refers into the data of the actor and is used after a su{{.*}}
 	}
 	NReview::TCVector<int> const mp_Fixed;
 	NReview::TCVector<int> mp_Ints;

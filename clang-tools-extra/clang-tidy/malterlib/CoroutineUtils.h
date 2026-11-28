@@ -1411,12 +1411,17 @@ bool isAddressOfCall(const CallExpr *Call);
 /// (isAddressOfCall), which gives what its argument designates.
 bool givesItsArgument(const CallExpr *Call);
 
-/// Whether \p Call gives what it is given as its first argument, proven:
-/// one of the standard library that clang knows, `std::move`,
-/// `std::forward`, `std::addressof`, or one whose body can be seen that
-/// returns a reference and returns only its first parameter, a reference,
-/// also cast to a reference to it, like `fg_Move`; never by a name alone.
+/// Whether \p Call gives what it is given as its first argument, by its
+/// declaration: one of the standard library that clang knows, `std::move`,
+/// `std::forward`, `std::addressof`, or one of the MoveFunctions and
+/// ForwardFunctions options (isRecognisedMoveOrForward); never by a body.
 bool givesFirstArgumentProven(const CallExpr *Call);
+
+/// What \p Call is declared to give a part of (`DMibReturnsPart`): the
+/// object of a member function declared so, and the argument of each
+/// parameter declared so; empty when its callee isn't declared so, or a part
+/// isn't given. What the call gives has only what all of them have.
+llvm::SmallVector<const Expr *, 2> returnedParts(const CallExpr *Call);
 
 /// What an expression designates, of a pointer value what it points to, for
 /// `DMibStaticStorage` (staticStorageOf): what can't be told, null, or what

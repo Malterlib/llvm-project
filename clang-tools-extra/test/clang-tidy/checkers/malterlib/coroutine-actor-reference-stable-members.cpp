@@ -7,6 +7,8 @@
 // mutable member is judged as before.
 
 #include "malterlib-concurrency.h"
+#define DMibActorEntries(...) [[clang::annotate("malterlib-actor-entries", #__VA_ARGS__)]]
+#define DMibActorEntriesOf(d_Member) [[clang::annotate("malterlib-actor-entries-of", #d_Member)]]
 
 namespace NStable
 {
@@ -68,7 +70,19 @@ struct CMigration
 	TCVector<COperation> m_Operations;
 };
 
-CMigration const *fg_Find(TCVector<CMigration> const &_Migrations, int _Steps)
+// Declared to return a part of the collection it is given (DMibReturnsPart):
+// credited by that declaration alone (VERIFY-GRAMMAR E).
+CMigration const *fg_Find(DMibReturnsPart TCVector<CMigration> const &_Migrations, int _Steps)
+{
+	for (auto const &Migration : _Migrations)
+	{
+		if (Migration.m_Steps == _Steps)
+			return &Migration;
+	}
+	return nullptr;
+}
+// The same, not declared so.
+CMigration const *fg_FindUndeclared(TCVector<CMigration> const &_Migrations, int _Steps)
 {
 	for (auto const &Migration : _Migrations)
 	{
@@ -97,7 +111,9 @@ struct CStableActor : CActor
 	{
 	}
 
-	CMigration const *fp_Find(int _Steps) const
+	// Declared to give an entry of the const member (DMibActorEntriesOf on
+	// its result).
+	DMibActorEntriesOf(mp_Migrations) CMigration const *fp_Find(int _Steps) const
 	{
 		for (auto const &Migration : mp_Migrations)
 		{
@@ -105,6 +121,29 @@ struct CStableActor : CActor
 				return &Migration;
 		}
 		return nullptr;
+	}
+
+	// The same, not declared so.
+	CMigration const *fp_FindUndeclared(int _Steps) const
+	{
+		for (auto const &Migration : mp_Migrations)
+		{
+			if (Migration.m_Steps == _Steps)
+				return &Migration;
+		}
+		return nullptr;
+	}
+
+	// Helpers not declared to give a part or an entry: what they give isn't
+	// credited, whatever their bodies.
+	TCFuture<int> f_UndeclaredHelpers()
+	{
+		CMigration const *pFree = fg_FindUndeclared(mp_Migrations, 1);
+		CMigration const *pMember = fp_FindUndeclared(1);
+		co_await fg_Suspend();
+		co_return pFree->m_Steps + pMember->m_Steps; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'pFree' refers into the data of the actor and is used after {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:30: warning: 'pMember' refers into the data of the actor and is used afte{{.*}}
 	}
 
 	// An entry accessor of the collection, a declared owner, called on the
@@ -314,7 +353,7 @@ struct CStableActor : CActor
 // CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'pMigration' refers into the data of the actor and is used a{{.*}}
 	}
 
-	TCVector<CMigration> const mp_Migrations;
+	DMibActorEntries(Destroy) TCVector<CMigration> const mp_Migrations;
 	DMibSetInConstructor TCVector<CMigration> mp_Annotated;
 	TCVector<CMigration> mp_Plain;
 	TCVector<int> const mp_Values;

@@ -3637,7 +3637,7 @@ public:
     // actor lives, like those of a const member that is a declared owner,
     // `for (auto const &Migration : mp_Migrations)` (stableLoop); not those of
     // a view, which are at what it refers to.
-    if (stableLoop(For, nullptr, 0))
+    if (stableLoop(For, 0))
       return true;
     // A copy of the collection, like `mp_Values.f_Copy()`, which the loop
     // owns, isn't the data of the actor.
@@ -8366,14 +8366,6 @@ public:
   /// by the steps stabilityIn lists.
   enum class EStable { None, Null, Placed, Stable };
 
-  /// What a call's callee is given, for its body (stabilityIn): what its
-  /// object is, and what each of its parameters is given.
-  struct CStableBindings {
-    const FunctionDecl *Callee = nullptr;
-    EStable This = EStable::None;
-    llvm::SmallDenseMap<const ParmVarDecl *, EStable, 4> Parameters;
-  };
-
   /// Whether a value of \p Type, a class, owns the entries a lookup into it
   /// gives as its own, as a collection declared to: of the buffer kind of
   /// OwnerTypes, a NodeStableContainers or a FixedArrayTypes.
@@ -8506,8 +8498,7 @@ public:
   /// never changes or null; of a parameter by reference to a pointer, an
   /// iterator or a view, which can give back what the slot holds, only null.
   bool givenOnlyStable(const CallExpr *Call, const CXXMethodDecl *Method,
-                       QualType Referent, const CStableBindings *Bindings,
-                       int Depth) const {
+                       QualType Referent, int Depth) const {
     const Expr *Object = nullptr;
     llvm::SmallVector<const Expr *, 4> Bound;
     bindCallArguments(Call, Method, Object, Bound);
@@ -8534,7 +8525,7 @@ public:
             (canReferBack(Pointee, *Context) ||
              (Record->hasDefinition() &&
               Record->getDefinition()->hasMutableFields()))) {
-          if (stabilityIn(Argument, Bindings, Depth + 1) == EStable::Null)
+          if (stabilityIn(Argument, Depth + 1) == EStable::Null)
             continue;
           return false;
         }
@@ -8562,7 +8553,7 @@ public:
           !Temporary->getType()->isPointerType() &&
           !Temporary->getExtendingDecl())
         continue;
-      const EStable Of = stabilityIn(Argument, Bindings, Depth + 1);
+      const EStable Of = stabilityIn(Argument, Depth + 1);
       if (Of == EStable::Null)
         continue;
       const QualType Referred = Type.getNonReferenceType();
@@ -8587,12 +8578,11 @@ public:
                                                        : EStable::None;
   }
 
-  /// Whether \p Variable, a parameter or an init capture held by value, is
-  /// changed in \p Body: assigned, stepped, its address taken, or bound or
-  /// given to a reference that isn't const, after which what it holds where
-  /// it is used can't be told from what it is given.
-  bool changedIn(const VarDecl *Variable, const Stmt *Body) const {
-    (void)Body;
+  /// Whether \p Variable, an init capture held by value, is changed in the
+  /// body it is in: assigned, stepped, its address taken, or bound or given
+  /// to a reference that isn't const, after which what it holds where it is
+  /// used can't be told from what it is made with.
+  bool changedHere(const VarDecl *Variable) const {
     return !Context ||
            useClassifier(const_cast<ASTContext &>(*Context))
                .changedAnywhere(Variable);
@@ -8611,11 +8601,9 @@ public:
   }
 
 
-  /// Whether \p Call gives what it is given as its first argument, proven:
-  /// one of the standard library that clang knows, `std::move`,
-  /// `std::forward`, `std::addressof`, or one whose body can be seen that
-  /// returns a reference and returns only its first parameter, a reference,
-  /// also cast to a reference to it, like `fg_Move`; never by a name alone.
+  /// Whether \p Call gives what it is given as its first argument, by its
+  /// declaration (givesFirstArgumentProven): a recognised move, forward or
+  /// address of.
   bool givesFirstArgument(const CallExpr *Call) const {
     return givesFirstArgumentProven(Call);
   }
@@ -8628,7 +8616,6 @@ public:
   /// begin or end variable), when the `begin` and the `end` the loop selects
   /// each give what never changes (stabilityIn), or null.
   const CXXForRangeStmt *stableLoopOf(const VarDecl *Local,
-                                      const CStableBindings *Bindings,
                                       int Depth) const {
     if (!Context || !Local->isImplicit())
       return nullptr;
@@ -8642,7 +8629,7 @@ public:
           if (const auto *For = Above.get<CXXForRangeStmt>();
               For && (For->getBeginStmt() == Declaration ||
                       For->getEndStmt() == Declaration) &&
-              stableLoop(For, Bindings, Depth))
+              stableLoop(For, Depth))
             return For;
     return nullptr;
   }
@@ -8650,8 +8637,7 @@ public:
   /// Whether the `begin` and the `end` that \p For selects each give what
   /// never changes, as accessors of a declared owner or by bodies that can be
   /// seen (stabilityIn).
-  bool stableLoop(const CXXForRangeStmt *For, const CStableBindings *Bindings,
-                  int Depth) const {
+  bool stableLoop(const CXXForRangeStmt *For, int Depth) const {
     const VarDecl *Begin = For->getBeginStmt()
                                ? dyn_cast_or_null<VarDecl>(
                                      For->getBeginStmt()->getSingleDecl())
@@ -8670,11 +8656,11 @@ public:
                 : nullptr;
         Range && Range->getInit() &&
         Range->getType().getNonReferenceType()->isConstantArrayType())
-      return stabilityIn(Range->getInit(), Bindings, Depth + 1) ==
+      return stabilityIn(Range->getInit(), Depth + 1) ==
              EStable::Stable;
-    return iteratorAt(Begin->getInit(), Bindings, Depth + 1) ==
+    return iteratorAt(Begin->getInit(), Depth + 1) ==
                EStable::Stable &&
-           iteratorAt(End->getInit(), Bindings, Depth + 1) == EStable::Stable;
+           iteratorAt(End->getInit(), Depth + 1) == EStable::Stable;
   }
 
   /// What an iterator \p E is at, as a value (stabilityIn): of one a call
@@ -8682,8 +8668,7 @@ public:
   /// an object or bound to a reference, like an iterator member of an entry,
   /// which is a stored position that can be anywhere, as a pointer member's
   /// value can.
-  EStable iteratorAt(const Expr *E, const CStableBindings *Bindings,
-                     int Depth) const {
+  EStable iteratorAt(const Expr *E, int Depth) const {
     for (int Step = 0; E && Step < 16; ++Step) {
       E = E->IgnoreParenImpCasts();
       if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
@@ -8702,45 +8687,39 @@ public:
     if (!E)
       return EStable::None;
     if (const auto *Ref = dyn_cast<DeclRefExpr>(E))
-      return heldByValue(Ref) ? loadedValue(Ref, Bindings, Depth + 1)
+      return heldByValue(Ref) ? loadedValue(Ref, Depth + 1)
                               : EStable::None;
     // What a call gives by value; one it gives by reference is loaded from a
     // slot, which is apart from what it points to, `fg_Const(Slot)`.
     if (!isa<CallExpr>(E) || !E->isPRValue())
       return EStable::None;
-    return stabilityIn(E, Bindings, Depth + 1);
+    return stabilityIn(E, Depth + 1);
   }
 
   /// What the value \p Ref holds is at, \p Ref naming a variable that holds a
   /// pointer or an iterator by value (heldByValue), where it is read: of a
   /// local, each value the flow tells reaches the use, also the hidden
-  /// iterator of a loop over what never changes; of a parameter, what its
-  /// argument is (givenBack); of a capture, what it is made with, unless its
-  /// lambda can make it hold something else (changedAnywhere); none of a
-  /// parameter of the coroutine.
-  EStable loadedValue(const DeclRefExpr *Ref, const CStableBindings *Bindings,
-                      int Depth) const {
+  /// iterator of a loop over what never changes; of a capture, what it is
+  /// made with, unless its lambda can make it hold something else
+  /// (changedAnywhere); none of a parameter, whose argument isn't followed.
+  EStable loadedValue(const DeclRefExpr *Ref, int Depth) const {
     const ValueDecl *Named = resolveReferenceCapture(Ref->getDecl());
-    if (const auto *Parameter = dyn_cast<ParmVarDecl>(Named)) {
-      if (!Bindings)
-        return EStable::None;
-      const auto It = Bindings->Parameters.find(Parameter);
-      return It != Bindings->Parameters.end() ? It->second : EStable::None;
-    }
+    if (isa<ParmVarDecl>(Named))
+      return EStable::None;
     const auto *Local = dyn_cast<VarDecl>(Named);
     if (!Local || Local->getType()->isReferenceType())
       return EStable::None;
     const QualType Type = Local->getType();
     if (Local->isInitCapture()) {
-      if (!Local->getInit() || changedIn(Local, nullptr))
+      if (!Local->getInit() || changedHere(Local))
         return EStable::None;
       return isIteratorType(Type)
-                 ? iteratorAt(Local->getInit(), Bindings, Depth + 1)
-                 : stabilityIn(Local->getInit(), Bindings, Depth + 1);
+                 ? iteratorAt(Local->getInit(), Depth + 1)
+                 : stabilityIn(Local->getInit(), Depth + 1);
     }
     if (!Local->hasLocalStorage())
       return EStable::None;
-    if (stableLoopOf(Local, Bindings, Depth))
+    if (stableLoopOf(Local, Depth))
       return EStable::Stable;
     if (!Type->isPointerType() && !isIteratorType(Type))
       return EStable::None;
@@ -8750,7 +8729,7 @@ public:
     // array it is made to point into (the step of a pointer).
     if ((!Reaching || Reaching->empty()) && Type->isPointerType() &&
         Local->getInit() && onlySteppedPointer(Local))
-      return stabilityIn(Local->getInit(), Bindings, Depth + 1) ==
+      return stabilityIn(Local->getInit(), Depth + 1) ==
                      EStable::Stable
                  ? EStable::Stable
                  : EStable::None;
@@ -8759,8 +8738,8 @@ public:
     llvm::SmallVector<EStable, 4> Of;
     for (const Expr *Value : *Reaching)
       Of.push_back(isIteratorType(Type)
-                       ? iteratorAt(Value, Bindings, Depth + 1)
-                       : stabilityIn(Value, Bindings, Depth + 1));
+                       ? iteratorAt(Value, Depth + 1)
+                       : stabilityIn(Value, Depth + 1));
     return mergeStable(Of);
   }
 
@@ -8887,124 +8866,34 @@ public:
            matchesTypeName(Type, FutureTypes, *Context);
   }
 
-  /// What the body of \p Callee gives back, its object and parameters bound
-  /// to what \p Object and \p Arguments (one for each parameter, or null)
-  /// are: what each of its returns is, also `co_return`s of a coroutine of
-  /// a future, each already a pointer, when every one can be told; nothing
-  /// without a body, when an override can run instead, or for a parameter
-  /// the body changes (changedIn). Of a lambda, `this` is what the caller's
-  /// is, when the closure is made where it is called or in a local it holds.
-  EStable givenBack(const FunctionDecl *Callee, const Expr *Object,
-                    llvm::ArrayRef<const Expr *> Arguments,
-                    const CStableBindings *Bindings, int Depth,
-                    bool Coroutine) const {
-    const FunctionDecl *Definition = Callee ? Callee->getDefinition() : nullptr;
-    if (!Definition || !Definition->getBody() || Depth > 8)
+  /// What a call gives by its callee's declaration alone (VERIFY-GRAMMAR E),
+  /// \p Object and \p Arguments bound to it: declared to give a part of what
+  /// it is given (`DMibReturnsPart`), what all of those parts are; a member
+  /// function declared to give an entry of a member on its result
+  /// (`DMibActorEntriesOf`), called on what is placed or never changes, an
+  /// entry that never changes when that member is const itself or declared
+  /// `DMibSetInConstructor`. Nothing otherwise.
+  EStable declaredGiven(const CallExpr *Call, const FunctionDecl *Callee,
+                        const Expr *Object, int Depth) const {
+    if (!Callee)
       return EStable::None;
-    const auto *Method = dyn_cast<CXXMethodDecl>(Definition);
-    if (Method && Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
-        !Method->getParent()->hasAttr<FinalAttr>())
-      return EStable::None;
-    if (isa<CoroutineBodyStmt>(Definition->getBody()) != Coroutine)
-      return EStable::None;
-    CStableBindings Bound;
-    Bound.Callee = Definition;
-    if (Method && Method->getParent()->isLambda()) {
-      const Expr *Closure =
-          Object ? skipWrappers(Object)->IgnoreParenImpCasts() : nullptr;
-      if (const auto *Ref = dyn_cast_or_null<DeclRefExpr>(Closure))
-        if (const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
-            Local && Local->hasLocalStorage() && Local->getInit())
-          Closure = skipWrappers(Local->getInit())->IgnoreParenImpCasts();
-      // The object itself only of a lambda that captures `this`, not a copy
-      // of it, `[*this]`, which dies with the closure.
-      const auto *MadeLambda = dyn_cast_or_null<LambdaExpr>(Closure);
-      if (MadeLambda &&
-          llvm::any_of(MadeLambda->captures(), [](const LambdaCapture &Each) {
-            return Each.capturesThis() && Each.getCaptureKind() == LCK_StarThis;
-          }))
-        Closure = nullptr;
-      Bound.This = isa_and_nonnull<LambdaExpr>(Closure)
-                       ? (Bindings ? Bindings->This : ownThis())
-                       : EStable::None;
-    } else
-      Bound.This = Object ? stabilityIn(Object, Bindings, Depth + 1)
-                          : EStable::None;
-    for (unsigned iParameter = 0; iParameter < Definition->getNumParams();
-         ++iParameter) {
-      const ParmVarDecl *Parameter = Definition->getParamDecl(iParameter);
-      const QualType Type = Parameter->getType();
-      EStable Given = EStable::None;
-      // What it is given by reference or as a pointer is what the argument
-      // is; a copy of anything else is its own, which designates nothing,
-      // unless it is an iterator, which is at the same entry; one the body
-      // changes, what it then holds.
-      if (iParameter < Arguments.size() && Arguments[iParameter] &&
-          (Type->isReferenceType() || Type->isPointerType() ||
-           isIteratorType(Type)) &&
-          !changedIn(Parameter, Definition->getBody()))
-        Given = stabilityIn(Arguments[iParameter], Bindings, Depth + 1);
-      Bound.Parameters[Parameter] = Given;
+    if (const llvm::SmallVector<const Expr *, 2> Parts = returnedParts(Call);
+        !Parts.empty()) {
+      llvm::SmallVector<EStable, 2> Of;
+      for (const Expr *Part : Parts)
+        Of.push_back(stabilityIn(Part, Depth + 1));
+      return mergeStable(Of);
     }
-    llvm::SmallVector<EStable, 4> Returned;
-    bool Told = true;
-    // Of a future of a reference, `TCFuture<int const &>`, the reference it
-    // is given, a glvalue.
-    bool ReferenceFuture = false;
-    if (const auto *Future = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
-            Definition->getReturnType()->getAsCXXRecordDecl());
-        Future && Future->getTemplateArgs().size() >= 1 &&
-        Future->getTemplateArgs()[0].getKind() == TemplateArgument::Type)
-      ReferenceFuture =
-          Future->getTemplateArgs()[0].getAsType()->isReferenceType();
-    TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *S) {
-      if (!S || !Told)
-        return;
-      // Of a lambda, only what its capture initializers run there, also a
-      // return of a statement expression in one.
-      if (const auto *Lambda = dyn_cast<LambdaExpr>(S)) {
-        for (const Expr *Init : Lambda->capture_inits())
-          Visit(Init);
-        return;
-      }
-      if (const auto *Return = dyn_cast<ReturnStmt>(S)) {
-        if (Coroutine)
-          return;
-        if (!Return->getRetValue()) {
-          Told = false;
-          return;
-        }
-        Returned.push_back(stabilityIn(Return->getRetValue(), &Bound,
-                                       Depth + 1));
-        // Also a return in the operand, of a statement expression in it.
-        Visit(Return->getRetValue());
-        return;
-      }
-      if (const auto *Return = dyn_cast<CoreturnStmt>(S)) {
-        // Already the pointer it gives, not converted into it.
-        if (!Return->getOperand() ||
-            !(Return->getOperand()->IgnoreParenImpCasts()->getType()
-                  ->isPointerType() ||
-              (ReferenceFuture &&
-               Return->getOperand()->IgnoreParenImpCasts()->isGLValue()))) {
-          Told = false;
-          return;
-        }
-        Returned.push_back(stabilityIn(Return->getOperand(), &Bound,
-                                       Depth + 1));
-        Visit(Return->getOperand());
-        return;
-      }
-      for (const Stmt *Child : keptChildren(S))
-        Visit(Child);
-    };
-    const Stmt *Body = Definition->getBody();
-    if (const auto *CoroutineBody = dyn_cast<CoroutineBodyStmt>(Body))
-      Body = CoroutineBody->getBody();
-    Visit(Body);
-    if (!Told || Returned.empty())
-      return EStable::None;
-    return mergeStable(Returned);
+    if (const FieldDecl *Member = creditedEntriesOf(Callee);
+        Member && Object && isa<CXXMethodDecl>(Callee)) {
+      const EStable Of = stabilityIn(Object, Depth + 1);
+      if ((Of == EStable::Placed || Of == EStable::Stable) &&
+          !Member->isMutable() &&
+          (Member->getType().isConstQualified() || setInConstructor(Member) ||
+           Of == EStable::Stable))
+        return EStable::Stable;
+    }
+    return EStable::None;
   }
 
   /// What a call on a declared owner (isDeclaredOwner) gives, \p Of what its
@@ -9015,7 +8904,7 @@ public:
   /// (givenOnlyStable). None otherwise.
   EStable entryOfOwner(const CallExpr *Call, const CXXMethodDecl *Method,
                        const Expr *Object, EStable Of,
-                       const CStableBindings *Bindings, int Depth) const {
+                       int Depth) const {
     if (!isDeclaredOwner(Object->getType()) ||
         !(Of == EStable::Stable ||
           (Of == EStable::Placed &&
@@ -9042,7 +8931,7 @@ public:
     const QualType Referent = Result->isPointerType()
                                   ? Result->getPointeeType()
                                   : Result.getNonReferenceType();
-    if (!givenOnlyStable(Call, Method, Referent, Bindings, Depth))
+    if (!givenOnlyStable(Call, Method, Referent, Depth))
       return EStable::None;
     // Of an iterator, also what it designates, what its `operator *` gives,
     // which an argument can be made the entry of, `{&_Fallback}`.
@@ -9060,7 +8949,7 @@ public:
             const QualType Element = Gives->isPointerType()
                                          ? Gives->getPointeeType()
                                          : Gives.getNonReferenceType();
-            if (!givenOnlyStable(Call, Method, Element, Bindings, Depth))
+            if (!givenOnlyStable(Call, Method, Element, Depth))
               return EStable::None;
             Any = true;
           }
@@ -9070,8 +8959,8 @@ public:
     return Of;
   }
 
-  /// What \p E designates (EStable), in the body of the coroutine, or with
-  /// \p Bindings in the body of a function it calls. Proven step by step:
+  /// What \p E designates (EStable), in the body of the coroutine, never in
+  /// a body it calls (VERIFY-GRAMMAR E). Proven step by step:
   /// every step that isn't one of these ends it, also what can't be told.
   /// - The object of the actor whose coroutine this is (`this` of a member
   ///   function of the actor, or of a lambda made in one, or its explicit
@@ -9086,36 +8975,36 @@ public:
   ///   of it declared to give one (entryOfOwner), or an iterator at one, also
   ///   the hidden iterator and the variable of a loop whose `begin` and `end`
   ///   give such, never changes.
-  /// - A call: what the body of what it calls gives back, bound to its object
-  ///   and arguments (givenBack), also of a coroutine of a future awaited.
+  /// - A call: what its callee's declaration says (declaredGiven), also of a
+  ///   coroutine of a future awaited; a recognised move, forward or address
+  ///   of gives what it is given.
   /// - A cast that keeps designating the object or a base of it, without
   ///   taking const away, keeps what it is; any other ends it.
   /// - A local reference is what it is bound to; a local pointer held by
   ///   value what each value that reaches the use points to. A pointer
   ///   loaded from a slot that never changes, through a reference, is a
   ///   value apart from it.
-  EStable stabilityIn(const Expr *E, const CStableBindings *Bindings,
-                      int Depth) const {
+  EStable stabilityIn(const Expr *E, int Depth) const {
     if (!E || Depth > 64 || !Context)
       return EStable::None;
     if (stackNearlyExhausted())
       return withStack(
-          [&] { return stabilityIn(E, Bindings, Depth); });
+          [&] { return stabilityIn(E, Depth); });
     ASTContext &Ast = const_cast<ASTContext &>(*Context);
     if (const auto *Paren = dyn_cast<ParenExpr>(E))
-      return stabilityIn(Paren->getSubExpr(), Bindings, Depth + 1);
+      return stabilityIn(Paren->getSubExpr(), Depth + 1);
     if (const auto *Full = dyn_cast<FullExpr>(E))
-      return stabilityIn(Full->getSubExpr(), Bindings, Depth + 1);
+      return stabilityIn(Full->getSubExpr(), Depth + 1);
     // A temporary that holds a pointer or another value is its own storage,
     // which ends with its full expression unless a declaration extends it:
     // not what the pointer it holds points to.
     if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E)) {
       if (!Temporary->getExtendingDecl() && !Temporary->getType()->isRecordType())
         return EStable::None;
-      return stabilityIn(Temporary->getSubExpr(), Bindings, Depth + 1);
+      return stabilityIn(Temporary->getSubExpr(), Depth + 1);
     }
     if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(E))
-      return stabilityIn(Bind->getSubExpr(), Bindings, Depth + 1);
+      return stabilityIn(Bind->getSubExpr(), Depth + 1);
     // A braced initializer of one value, `int const &rEntry{mp_Items[0]}`.
     // A braced initializer of one value, also one that binds a reference
     // to a record, `auto const &r{mp_Fixed[0]}` (isTransparent).
@@ -9123,13 +9012,13 @@ public:
       if (List->getNumInits() == 1 &&
           (List->isTransparent() || (!List->getType()->isRecordType() &&
                                      !List->getType()->isArrayType())))
-        return stabilityIn(List->getInit(0), Bindings, Depth + 1);
+        return stabilityIn(List->getInit(0), Depth + 1);
       return EStable::None;
     }
     // The condition a GNU `?:` gives, `pFirst ?: pOther`.
     if (const auto *Opaque = dyn_cast<OpaqueValueExpr>(E))
       return Opaque->getSourceExpr()
-                 ? stabilityIn(Opaque->getSourceExpr(), Bindings, Depth + 1)
+                 ? stabilityIn(Opaque->getSourceExpr(), Depth + 1)
                  : EStable::None;
     if (E->isPRValue() && E->getType()->isPointerType() &&
         E->isNullPointerConstant(Ast, Expr::NPC_ValueDependentIsNotNull))
@@ -9159,7 +9048,7 @@ public:
         if (isa<ImplicitCastExpr>(Cast) ||
             (KeepsConst && !isa<CXXReinterpretCastExpr>(Cast) &&
              !isa<BuiltinBitCastExpr>(Cast)))
-          return stabilityIn(Cast->getSubExpr(), Bindings, Depth + 1);
+          return stabilityIn(Cast->getSubExpr(), Depth + 1);
         return EStable::None;
       case CK_LValueToRValue:
         // The value of a pointer or an iterator where a variable holds it by
@@ -9169,7 +9058,7 @@ public:
           if (const auto *Ref = dyn_cast<DeclRefExpr>(
                   Cast->getSubExpr()->IgnoreParenImpCasts());
               Ref && heldByValue(Ref))
-            return loadedValue(Ref, Bindings, Depth + 1);
+            return loadedValue(Ref, Depth + 1);
         return EStable::None;
       default:
         return EStable::None;
@@ -9177,12 +9066,12 @@ public:
     }
     if (const auto *Unary = dyn_cast<UnaryOperator>(E)) {
       if (Unary->getOpcode() == UO_AddrOf || Unary->getOpcode() == UO_Deref)
-        return stabilityIn(Unary->getSubExpr(), Bindings, Depth + 1);
+        return stabilityIn(Unary->getSubExpr(), Depth + 1);
       return EStable::None;
     }
     if (const auto *Binary = dyn_cast<BinaryOperator>(E)) {
       if (Binary->isCommaOp())
-        return stabilityIn(Binary->getRHS(), Bindings, Depth + 1);
+        return stabilityIn(Binary->getRHS(), Depth + 1);
       // A pointer stepped by a number, which the language keeps in the same
       // array, `f_GetArray() + f_GetLen()`: of what never changes, in it.
       if (Binary->isAdditiveOp() && Binary->getType()->isPointerType()) {
@@ -9192,21 +9081,21 @@ public:
         const Expr *Number =
             Pointer == Binary->getLHS() ? Binary->getRHS() : Binary->getLHS();
         if (Number->getType()->isIntegralOrEnumerationType() &&
-            stabilityIn(Pointer, Bindings, Depth + 1) == EStable::Stable)
+            stabilityIn(Pointer, Depth + 1) == EStable::Stable)
           return EStable::Stable;
       }
       return EStable::None;
     }
     if (const auto *Conditional = dyn_cast<AbstractConditionalOperator>(E)) {
       if (const Expr *Chosen = chosenValue(Conditional, &Ast))
-        return stabilityIn(Chosen, Bindings, Depth + 1);
+        return stabilityIn(Chosen, Depth + 1);
       llvm::SmallVector<EStable, 2> Arms;
       for (const Expr *Arm : keptArms(Conditional, &Ast))
-        Arms.push_back(stabilityIn(Arm, Bindings, Depth + 1));
+        Arms.push_back(stabilityIn(Arm, Depth + 1));
       return Arms.empty() ? EStable::None : mergeStable(Arms);
     }
     if (isa<CXXThisExpr>(E))
-      return Bindings ? Bindings->This : ownThis();
+      return ownThis();
     if (const auto *Member = dyn_cast<MemberExpr>(E)) {
       llvm::SmallVector<const FieldDecl *, 2> Fields;
       if (const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl()))
@@ -9218,7 +9107,7 @@ public:
             Fields.push_back(Field);
       if (Fields.empty())
         return EStable::None;
-      const EStable Base = stabilityIn(Member->getBase(), Bindings, Depth + 1);
+      const EStable Base = stabilityIn(Member->getBase(), Depth + 1);
       if (Base != EStable::Placed && Base != EStable::Stable)
         return EStable::None;
       bool NeverChanges = false;
@@ -9242,29 +9131,20 @@ public:
       if (Element->getBase()->getType()->isPointerType() &&
           !Array->getType()->isConstantArrayType()) {
         const EStable Pointer =
-            stabilityIn(Element->getBase(), Bindings, Depth + 1);
+            stabilityIn(Element->getBase(), Depth + 1);
         return Pointer == EStable::Stable ? EStable::Stable : EStable::None;
       }
       if (!Array->getType()->isConstantArrayType())
         return EStable::None;
-      return stabilityIn(Array, Bindings, Depth + 1);
+      return stabilityIn(Array, Depth + 1);
     }
     if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
       const ValueDecl *Named = resolveReferenceCapture(Ref->getDecl());
       if (const auto *Binding = dyn_cast<BindingDecl>(Named))
         return Binding->getBinding()
-                   ? stabilityIn(Binding->getBinding(), Bindings, Depth + 1)
+                   ? stabilityIn(Binding->getBinding(), Depth + 1)
                    : EStable::None;
       if (const auto *Parameter = dyn_cast<ParmVarDecl>(Named)) {
-        // A parameter held by value is a slot of the frame of its function;
-        // what it holds is its value (loadedValue).
-        if (Bindings) {
-          if (!Parameter->getType()->isReferenceType())
-            return EStable::None;
-          const auto It = Bindings->Parameters.find(Parameter);
-          return It != Bindings->Parameters.end() ? It->second
-                                                  : EStable::None;
-        }
         // The explicit object parameter of a member coroutine of the actor,
         // `this CApp &_Self`, names its object.
         // Only a reference to the actor's own class or a base it derives
@@ -9292,7 +9172,7 @@ public:
       // placed, whose value is what it holds (loadedValue).
       if (Local->getType()->isReferenceType())
         return Local->getInit()
-                   ? stabilityIn(Local->getInit(), Bindings, Depth + 1)
+                   ? stabilityIn(Local->getInit(), Depth + 1)
                    : EStable::None;
       return EStable::None;
     }
@@ -9302,12 +9182,12 @@ public:
       if (isIteratorType(E->getType()) && Construct->getNumArgs() == 1 &&
           Construct->getConstructor() &&
           Construct->getConstructor()->isCopyOrMoveConstructor())
-        return iteratorAt(Construct, Bindings, Depth + 1);
+        return iteratorAt(Construct, Depth + 1);
       return EStable::None;
     }
-    // An awaited future, of FutureTypes, that a coroutine whose body can be
-    // seen gives, also one a local holds that it was made with: what its
-    // `co_return`s give.
+    // An awaited future, of FutureTypes, that a coroutine gives, also one a
+    // local holds that it was made with: what its declaration says it gives
+    // (declaredGiven), never its `co_return`s.
     if (const auto *Await = dyn_cast<CoawaitExpr>(E)) {
       // Through the awaiting promise's await_transform only one that gives
       // back what it is given, which the future's own awaiter then awaits.
@@ -9319,19 +9199,6 @@ public:
         if (const auto *Given = dyn_cast<CallExpr>(Operand);
             Given && givesFirstArgument(Given)) {
           Operand = skipWrappers(Given->getArg(0))->IgnoreParenImpCasts();
-          continue;
-        }
-        // A member function whose body can be seen to give back its object,
-        // `Pending.f_Move()` of `return fg_Move(*this);`, and do nothing
-        // else: not one that makes it another future first.
-        if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Operand);
-            Member && Member->getMethodDecl() &&
-            Member->getMethodDecl()->getDefinition() &&
-            Member->getMethodDecl()->getDefinition()->getBody() &&
-            givesItsObject(Member->getMethodDecl()) &&
-            onlyReturns(Member->getMethodDecl()->getDefinition()->getBody())) {
-          Operand = skipWrappers(Member->getImplicitObjectArgument())
-                        ->IgnoreParenImpCasts();
           continue;
         }
         const auto *Ref = dyn_cast<DeclRefExpr>(Operand);
@@ -9353,26 +9220,26 @@ public:
       const Expr *Object = nullptr;
       llvm::SmallVector<const Expr *, 4> Arguments;
       bindArguments(Call, Callee, Object, Arguments);
-      return givenBack(Callee, Object, Arguments, Bindings, Depth,
-                       /*Coroutine=*/true);
+      // Of a future, the declaration is about what the future gives.
+      return declaredGiven(Call, Callee, Object, Depth);
     }
     if (const auto *Call = dyn_cast<CallExpr>(E)) {
       // Moved or forwarded, what is given, as proven.
       if (givesFirstArgument(Call))
-        return stabilityIn(Call->getArg(0), Bindings, Depth + 1);
+        return stabilityIn(Call->getArg(0), Depth + 1);
       const FunctionDecl *Callee = Call->getDirectCallee();
       const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
       const Expr *Object = nullptr;
       llvm::SmallVector<const Expr *, 4> Arguments;
       bindArguments(Call, Callee, Object, Arguments);
       if (Object && Method && !Method->isStatic()) {
-        const EStable Of = stabilityIn(Object, Bindings, Depth + 1);
+        const EStable Of = stabilityIn(Object, Depth + 1);
         const QualType Result = Call->getType();
         const bool Designates = Call->isGLValue() || Result->isPointerType() ||
                                 isIteratorType(Result);
         if (Designates)
           if (const EStable Entry =
-                  entryOfOwner(Call, Method, Object, Of, Bindings, Depth);
+                  entryOfOwner(Call, Method, Object, Of, Depth);
               Entry != EStable::None)
             return Entry;
         // What an iterator at such an entry points to.
@@ -9381,7 +9248,7 @@ public:
         // the entry, a value judged by where it points, not the entry.
         if (Designates &&
             isIteratorType(Object->getType().getNonReferenceType()) &&
-            iteratorAt(Object, Bindings, Depth + 1) == EStable::Stable &&
+            iteratorAt(Object, Depth + 1) == EStable::Stable &&
             ((Method->getOverloadedOperator() == OO_Star && Call->isGLValue()) ||
              Method->getOverloadedOperator() == OO_Arrow ||
              (Method->getOverloadedOperator() == OO_Subscript &&
@@ -9389,14 +9256,12 @@ public:
             givenOnlyStable(Call, Method,
                             Method->getReturnType()->isPointerType()
                                 ? Method->getReturnType()->getPointeeType()
-                                : Method->getReturnType().getNonReferenceType(),
-                            Bindings, Depth))
+                                : Method->getReturnType().getNonReferenceType(), Depth))
           return EStable::Stable;
         if (callsOverride(Call))
           return EStable::None;
       }
-      return givenBack(Callee, Object, Arguments, Bindings, Depth,
-                       /*Coroutine=*/false);
+      return declaredGiven(Call, Callee, Object, Depth);
     }
     return EStable::None;
   }
@@ -9407,7 +9272,7 @@ public:
     if (const auto It = Stabilities.find(E); It != Stabilities.end())
       return It->second;
     Stabilities[E] = EStable::None;
-    const EStable Of = stabilityIn(E, nullptr, 0);
+    const EStable Of = stabilityIn(E, 0);
     Stabilities[E] = Of;
     return Of;
   }

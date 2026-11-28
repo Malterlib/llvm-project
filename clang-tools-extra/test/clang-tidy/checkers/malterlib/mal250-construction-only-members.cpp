@@ -7,6 +7,8 @@
 // CPostgresDatabaseBackendActor (fg_PostgresFindMigration).
 
 #include "malterlib-concurrency.h"
+#define DMibActorEntries(...) [[clang::annotate("malterlib-actor-entries", #__VA_ARGS__)]]
+#define DMibActorEntriesOf(d_Member) [[clang::annotate("malterlib-actor-entries-of", #d_Member)]]
 
 namespace NMal250
 {
@@ -53,7 +55,9 @@ struct CValueMigration
 
 TCFuture<int> fg_Execute(int _Step);
 
-CMigration const *fg_FindMigration(TCVector<CMigration> const &_Migrations, int _From, int _To)
+// Declared to return a part of the collection it is given (DMibReturnsPart):
+// what a call gives is credited by that declaration alone (VERIFY-GRAMMAR E).
+CMigration const *fg_FindMigration(DMibReturnsPart TCVector<CMigration> const &_Migrations, int _From, int _To)
 {
 	for (auto const &Migration : _Migrations)
 	{
@@ -63,7 +67,7 @@ CMigration const *fg_FindMigration(TCVector<CMigration> const &_Migrations, int 
 	return nullptr;
 }
 
-CValueMigration const *fg_FindValueMigration(TCVector<CValueMigration> const &_Migrations, int _From, int _To)
+CValueMigration const *fg_FindValueMigration(DMibReturnsPart TCVector<CValueMigration> const &_Migrations, int _From, int _To)
 {
 	for (auto const &Migration : _Migrations)
 	{
@@ -74,6 +78,17 @@ CValueMigration const *fg_FindValueMigration(TCVector<CValueMigration> const &_M
 }
 
 // Not const, set only in the constructor, elements hold pointers.
+// The same, not declared so: what it gives isn't credited, whatever its body.
+CMigration const *fg_FindMigrationUndeclared(TCVector<CMigration> const &_Migrations, int _From, int _To)
+{
+	for (auto const &Migration : _Migrations)
+	{
+		if (Migration.m_pFrom->m_ID == _From && Migration.m_pTo->m_ID == _To)
+			return &Migration;
+	}
+	return nullptr;
+}
+
 struct CMutablePointers : CActor
 {
 	CMutablePointers()
@@ -133,7 +148,20 @@ struct CConstPointers : CActor
 
 	static TCVector<CMigration> fs_Migrations();
 
-	CMigration const *fp_FindMigration(int _From, int _To) const
+	// Declared to give an entry of the const member (DMibActorEntriesOf on
+	// its result): an entry that never changes, by the declaration alone.
+	DMibActorEntriesOf(mp_Migrations) CMigration const *fp_FindMigration(int _From, int _To) const
+	{
+		for (auto const &Migration : mp_Migrations)
+		{
+			if (Migration.m_pFrom->m_ID == _From && Migration.m_pTo->m_ID == _To)
+				return &Migration;
+		}
+		return nullptr;
+	}
+
+	// The same, not declared so.
+	CMigration const *fp_FindMigrationUndeclared(int _From, int _To) const
 	{
 		for (auto const &Migration : mp_Migrations)
 		{
@@ -157,6 +185,22 @@ struct CConstPointers : CActor
 		co_return pMigration->m_Steps;
 	}
 
+	TCFuture<int> f_ByUndeclaredFreeFunction(int _From, int _To)
+	{
+		CMigration const *pMigration = fg_FindMigrationUndeclared(mp_Migrations, _From, _To);
+		co_await fg_Execute(0);
+		co_return pMigration->m_Steps; // W a helper not declared so
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'pMigration' refers into the data of the actor and is used af{{.*}}
+	}
+
+	TCFuture<int> f_ByUndeclaredMemberFunction(int _From, int _To)
+	{
+		CMigration const *pMigration = fp_FindMigrationUndeclared(_From, _To);
+		co_await fg_Execute(0);
+		co_return pMigration->m_Steps; // W a member function not declared so
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'pMigration' refers into the data of the actor and is used af{{.*}}
+	}
+
 	TCFuture<int> f_ByLoop(int _From, int _To)
 	{
 		CMigration const *pMigration = nullptr;
@@ -169,7 +213,7 @@ struct CConstPointers : CActor
 		co_return pMigration->m_Steps;
 	}
 
-	TCVector<CMigration> const mp_Migrations;
+	DMibActorEntries(Destroy) TCVector<CMigration> const mp_Migrations;
 };
 
 // Not const, elements hold only values.
@@ -214,7 +258,7 @@ struct CConstValues : CActor
 
 	static TCVector<CValueMigration> fs_Migrations();
 
-	CValueMigration const *fp_FindMigration(int _From, int _To) const
+	DMibActorEntriesOf(mp_Migrations) CValueMigration const *fp_FindMigration(int _From, int _To) const
 	{
 		for (auto const &Migration : mp_Migrations)
 		{
@@ -259,7 +303,7 @@ struct CConstValues : CActor
 		co_return pMigration->m_Steps;
 	}
 
-	TCVector<CValueMigration> const mp_Migrations;
+	DMibActorEntries(Destroy) TCVector<CValueMigration> const mp_Migrations;
 };
 
 // The same direct member call on a const member whose elements hold pointers.
@@ -393,7 +437,7 @@ unsigned long fg_FindMigrationIndex(NMal250Real::TCVector<CSchemaMigration> cons
 	return (unsigned long)-1;
 }
 
-CSchemaMigration const *fg_FindMigrationPointer(NMal250Real::TCVector<CSchemaMigration> const &_Migrations, NMal250Real::CStr const &_From, NMal250Real::CStr const &_To)
+CSchemaMigration const *fg_FindMigrationPointer(DMibReturnsPart NMal250Real::TCVector<CSchemaMigration> const &_Migrations, NMal250Real::CStr const &_From, NMal250Real::CStr const &_To)
 {
 	for (auto const &Migration : _Migrations)
 	{
@@ -544,7 +588,7 @@ struct CRealSchemaBackendConst : CActor
 	{
 	}
 
-	CSchemaMigration const *fp_FindMigration(NMal250Real::CStr const &_From, NMal250Real::CStr const &_To) const
+	DMibActorEntriesOf(mp_SchemaMigrations) CSchemaMigration const *fp_FindMigration(NMal250Real::CStr const &_From, NMal250Real::CStr const &_To) const
 	{
 		for (auto const &Migration : mp_SchemaMigrations)
 		{
@@ -648,7 +692,7 @@ struct CRealSchemaBackendConst : CActor
 
 	int mp_Client = 0;
 	NMal250Real::TCVector<CSchemaVersion> const mp_SchemaVersions;
-	NMal250Real::TCVector<CSchemaMigration> const mp_SchemaMigrations;
+	DMibActorEntries(Destroy) NMal250Real::TCVector<CSchemaMigration> const mp_SchemaMigrations;
 };
 
 // The same with the members declared DMibSetInConstructor, which the
@@ -665,7 +709,7 @@ struct CRealSchemaBackendAnnotated : CActor
 	{
 	}
 
-	CSchemaMigration const *fp_FindMigration(NMal250Real::CStr const &_From, NMal250Real::CStr const &_To) const
+	DMibActorEntriesOf(mp_SchemaMigrations) CSchemaMigration const *fp_FindMigration(NMal250Real::CStr const &_From, NMal250Real::CStr const &_To) const
 	{
 		for (auto const &Migration : mp_SchemaMigrations)
 		{
@@ -769,5 +813,5 @@ struct CRealSchemaBackendAnnotated : CActor
 
 	int mp_Client = 0;
 	DMibSetInConstructor NMal250Real::TCVector<CSchemaVersion> mp_SchemaVersions;
-	DMibSetInConstructor NMal250Real::TCVector<CSchemaMigration> mp_SchemaMigrations;
+	DMibActorEntries(Destroy) DMibSetInConstructor NMal250Real::TCVector<CSchemaMigration> mp_SchemaMigrations;
 };

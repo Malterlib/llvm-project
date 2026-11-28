@@ -135,8 +135,11 @@ int const *fg_Choose(TCVector<int> const &_Stable, std::span<int> _Other, bool _
 {
 	return _bFirst ? &_Stable[0] : _Other.data();
 }
-// Of what is given, by reference, only what never changes is given back.
-int const *fg_First(TCVector<int> const &_Stable, int const *_pOther) { return &_Stable[0]; }
+// Of what is given, by reference, only what never changes is given back:
+// declared so (DMibReturnsPart), which is what credits it.
+int const *fg_First(DMibReturnsPart TCVector<int> const &_Stable, int const *_pOther) { return &_Stable[0]; }
+// A coroutine declared to give a part of what it is given.
+TCFuture<int const *> fg_FindIn(DMibReturnsPart TCVector<int> const &_Values);
 
 int const g_StaticValue = 1;
 
@@ -239,18 +242,29 @@ struct CProofActor : CActor
 // CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
 	}
 
-	// Clean: the argument is what never changes too.
+	// Must warn: the argument is what never changes too, but what an actor
+	// method gives back isn't followed into its body (VERIFY-GRAMMAR E).
 	TCFuture<int> f_MemberFallbackStable(bool _bFirst)
 	{
 		int const *pValue = fp_Select(_bFirst, &mp_Values[1]);
 		co_await fg_Suspend();
 		co_return *pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
 	}
 
-	// Clean: a stable lookup that an awaited coroutine of the actor gives.
+	// Must warn: what an awaited coroutine of the actor gives isn't followed
+	// into its `co_return`s; clean: one declared to give a part of what never
+	// changes.
 	TCFuture<int> f_Awaited()
 	{
 		int const *pValue = co_await fp_Find();
+		co_await fg_Suspend();
+		co_return *pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+	TCFuture<int> f_AwaitedDeclared()
+	{
+		int const *pValue = co_await fg_FindIn(mp_Values);
 		co_await fg_Suspend();
 		co_return *pValue;
 	}
@@ -741,12 +755,14 @@ struct CRound318Actor : CActor
 // CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
 	}
 
-	// Clean: what a lambda gives of the object it captures.
+	// Must warn: what a lambda called in place gives is a boundary, only its
+	// captures are followed (VERIFY-GRAMMAR E).
 	TCFuture<int> f_LambdaThis()
 	{
 		int const *pValue = [this] { return &mp_Values[0]; }();
 		co_await fg_Suspend();
 		co_return *pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
 	}
 
 	// Must warn: a `co_return` converted into the pointer.
@@ -774,7 +790,15 @@ struct CRound318Actor : CActor
 		auto Pending = fp_Find();
 		int const *pValue = co_await fg_Move(Pending);
 		co_await fg_Suspend();
-		co_return *pValue;
+		co_return *pValue; // W its `co_return`s aren't followed
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
+	}
+	TCFuture<int> f_LocalFutureDeclared()
+	{
+		auto Pending = fg_FindIn(mp_Values);
+		int const *pValue = co_await fg_Move(Pending);
+		co_await fg_Suspend();
+		co_return *pValue; // C declared to give a part of what never changes
 	}
 
 	// Must warn: an owner laid out to hold it in it, an accessor an override
@@ -1002,7 +1026,8 @@ struct CRound319Actor : CActor
 		auto Pending = fp_Find();
 		int const *pValue = co_await fg_Move(Pending);
 		co_await fg_Suspend();
-		co_return *pValue;
+		co_return *pValue; // W its `co_return`s aren't followed
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
 	}
 
 	// Must warn: a coroutine lambda that doesn't capture `this` isn't rooted

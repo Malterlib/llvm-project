@@ -2011,6 +2011,7 @@ private:
   bool local(const VarDecl *Local, const Stmt *At, int Depth);
   bool annotatedAlike(const ValueDecl *Declared, const Expr *Use);
   bool annotatedCall(const CallExpr *Call);
+  bool partsProven(const CallExpr *Call, int Depth);
   EAccess access(const Expr *Call);
   EAccess iterator(const Expr *E, int Depth);
   bool range(const CXXForRangeStmt *Range, bool Loaded);
@@ -2067,6 +2068,33 @@ bool CProof::annotatedCall(const CallExpr *Call) {
          memberPath(receiverPath(Receiver.Object, Member && Member->isArrow(),
                                  Body),
                     Method->getParent(), Of) == Expected;
+}
+
+/// A call of a callee declared to give a part of what it is given
+/// (`DMibReturnsPart`, VERIFY-GRAMMAR E), each part named proven: of static
+/// data, static; of entries, the member on the path or a collection on it
+/// annotated with it, whose part is an entry of it.
+bool CProof::partsProven(const CallExpr *Call, int Depth) {
+  const llvm::SmallVector<const Expr *, 2> Parts = returnedParts(Call);
+  if (Parts.empty())
+    return false;
+  if (!Static) {
+    const QualType Result = Call->getType();
+    const QualType Referent = Result->isPointerType()
+                                  ? Result->getPointeeType()
+                                  : Result.getNonReferenceType();
+    if (!(Call->isGLValue() || Result->isPointerType()) ||
+        !isElementTypeOf(Referent, Of->getType(), Context))
+      return false;
+  }
+  return llvm::all_of(Parts, [&](const Expr *Part) {
+    const bool Pointer = Part->isPRValue() && Part->getType()->isPointerType();
+    if (Static)
+      return Pointer ? value(Part, Depth + 1) : designates(Part, Depth + 1);
+    bool Index = false;
+    return onPath(Pointer ? pointerPath(Part, Body) : objectPath(Part, Body),
+                  Index);
+  });
 }
 
 bool CProof::onPath(const CPath &Given, bool &Index) {
@@ -2294,6 +2322,8 @@ bool CProof::value(const Expr *E, int Depth) {
       return designates(Call->getArg(0), Depth + 1);
     if (annotatedCall(Call) && Call->getType()->isPointerType())
       return true;
+    if (Call->getType()->isPointerType() && partsProven(Call, Depth))
+      return true;
     if (!Static) {
       return access(Call) == EAccess::Entry &&
              Call->getType()->isPointerType();
@@ -2463,6 +2493,8 @@ bool CProof::designates(const Expr *E, int Depth) {
       return designates(Call->getArg(0), Depth + 1);
     if (annotatedCall(Call) && Call->getType()->isReferenceType())
       return true;
+    if (Call->isGLValue() && partsProven(Call, Depth))
+      return true;
     if (Static)
       return false;
     if (access(Call) == EAccess::Entry && Call->isGLValue())
@@ -2566,6 +2598,286 @@ bool CProof::collection(const Expr *E) {
   // A collection on the same path annotated with the same member.
   bool Index = false;
   return onPath(objectPath(E, Body), Index) && Index;
+}
+
+//===----------------------------------------------------------------------===//
+// E. What a function declared DMibReturnsPart returns
+//===----------------------------------------------------------------------===//
+
+/// Whether \p Type is a declared owner, whose accessors give entries of its
+/// own: of the buffer kinds of OwnerTypes, NodeStableContainers or
+/// FixedArrayTypes.
+static bool declaredOwner(QualType Type, const ASTContext &Context) {
+  Type = Type.getNonReferenceType();
+  return matchesTypeName(Type, vocabulary().BufferOwnerTypes.names(),
+                         Context) ||
+         matchesTypeName(Type, vocabulary().SharedBufferOwnerTypes.names(),
+                         Context) ||
+         matchesTypeName(Type, vocabulary().NodeStableContainers.names(),
+                         Context) ||
+         isFixedArrayType(Type, Context);
+}
+
+namespace {
+/// What a `return` of a function declared `DMibReturnsPart` may give
+/// (VERIFY-GRAMMAR E): null, the parameter declared so (or `*this` of a
+/// member function declared so) or a part of it by containment.
+class CPartProof {
+public:
+  CPartProof(const CBody &Body, const FunctionDecl *Function)
+      : Body(Body), Context(Body.Context), Function(Function) {}
+
+  /// What the returned \p E is: a glvalue, a pointer, or a view or iterator
+  /// by value.
+  bool returned(const Expr *E) {
+    if (!E)
+      return true;
+    if (E->isGLValue())
+      return part(E, 0);
+    if (E->getType()->isPointerType() || E->getType()->isNullPtrType())
+      return pointer(E, 0);
+    return handle(E, 0);
+  }
+
+private:
+  bool part(const Expr *E, int Depth);
+  bool pointer(const Expr *E, int Depth);
+  bool handle(const Expr *E, int Depth);
+  bool call(const CallExpr *Call, int Depth);
+  bool rootParameter(const ValueDecl *Declared) const {
+    const auto *Parameter = dyn_cast<ParmVarDecl>(Declared);
+    return Parameter && Parameter->getDeclContext() == Function &&
+           returnsPartOfParameter(Function, Parameter->getFunctionScopeIndex());
+  }
+  bool local(const VarDecl *Local, const Stmt *At, int Depth,
+             bool (CPartProof::*Each)(const Expr *, int));
+
+  const CBody &Body;
+  ASTContext &Context;
+  const FunctionDecl *Function;
+};
+} // namespace
+
+bool CPartProof::local(const VarDecl *Local, const Stmt *At, int Depth,
+                       bool (CPartProof::*Each)(const Expr *, int)) {
+  if (!isTrackedLocal(Local))
+    return false;
+  const CReaching Reaching = reachingAt(Local, At, Body);
+  if (!Reaching.Told || Reaching.Given || Reaching.Values.empty())
+    return false;
+  return llvm::all_of(Reaching.Values, [&](const auto &Value) {
+    return !Value.second && (this->*Each)(Value.first, Depth + 1);
+  });
+}
+
+/// A call (E): a recognised move or forward of a part; what a callee
+/// declared `DMibReturnsPart` gives given only parts; an accessor of a
+/// declared owner that is a part, recognised by its declared result and
+/// given no pointer or reference to an element.
+bool CPartProof::call(const CallExpr *Call, int Depth) {
+  if (isRecognisedMoveOrForward(Call) || isBuiltinAddressOf(Call))
+    return Call->getArg(0)->isGLValue() ? part(Call->getArg(0), Depth + 1)
+                                        : pointer(Call->getArg(0), Depth + 1);
+  if (const llvm::SmallVector<const Expr *, 2> Parts = returnedParts(Call);
+      !Parts.empty())
+    return llvm::all_of(Parts, [&](const Expr *Each) {
+      return Each->isGLValue() ? part(Each, Depth + 1)
+                               : pointer(Each, Depth + 1);
+    });
+  const auto *Method =
+      dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
+  if (!Method || Method->isStatic())
+    return false;
+  const CReceiver Receiver = receiverOf(Call, Method);
+  if (!Receiver.Object)
+    return false;
+  const QualType Owner = Receiver.Object->getType()->isPointerType()
+                             ? Receiver.Object->getType()->getPointeeType()
+                             : Receiver.Object->getType().getNonReferenceType();
+  if (!declaredOwner(Owner, Context))
+    return false;
+  const QualType Result = Method->getReturnType();
+  const QualType Referent = Result->isPointerType()
+                                ? Result->getPointeeType()
+                                : Result.getNonReferenceType();
+  if (!(((Result->isPointerType() || Result->isReferenceType()) &&
+         isElementTypeOf(Referent, Owner, Context)) ||
+        (!Result->isReferenceType() && isIteratorType(Result))))
+    return false;
+  for (const ParmVarDecl *Parameter : Method->parameters()) {
+    if (Parameter == Receiver.Parameter)
+      continue;
+    const QualType Type = Parameter->getType();
+    const QualType Given = Type->isPointerType() ? Type->getPointeeType()
+                                                 : Type.getNonReferenceType();
+    if ((Type->isPointerType() || Type->isReferenceType()) &&
+        isElementTypeOf(Given, Owner, Context))
+      return false;
+  }
+  return Receiver.Object->getType()->isPointerType()
+             ? pointer(Receiver.Object, Depth + 1)
+             : part(Receiver.Object, Depth + 1);
+}
+
+bool CPartProof::part(const Expr *E, int Depth) {
+  if (!E || Depth > 32 || E->isInstantiationDependent())
+    return false;
+  E = E->IgnoreParens();
+  if (const auto *Full = dyn_cast<FullExpr>(E))
+    return part(Full->getSubExpr(), Depth + 1);
+  if (const auto *Cast = dyn_cast<ImplicitCastExpr>(E)) {
+    switch (Cast->getCastKind()) {
+    case CK_NoOp:
+    case CK_DerivedToBase:
+    case CK_UncheckedDerivedToBase:
+      return part(Cast->getSubExpr(), Depth + 1);
+    default:
+      return false;
+    }
+  }
+  if (const auto *Cast = dyn_cast<ExplicitCastExpr>(E))
+    return Cast->isGLValue() && keepsOrAddsConst(Cast, Context) &&
+           part(Cast->getSubExpr(), Depth + 1);
+  if (const auto *Conditional = dyn_cast<ConditionalOperator>(E))
+    return part(Conditional->getTrueExpr(), Depth + 1) &&
+           part(Conditional->getFalseExpr(), Depth + 1);
+  if (const auto *Comma = dyn_cast<BinaryOperator>(E);
+      Comma && Comma->isCommaOp())
+    return part(Comma->getRHS(), Depth + 1);
+  if (const auto *Unary = dyn_cast<UnaryOperator>(E);
+      Unary && Unary->getOpcode() == UO_Deref)
+    return pointer(Unary->getSubExpr(), Depth + 1);
+  if (const auto *Member = dyn_cast<MemberExpr>(E)) {
+    const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
+    if (!Field || Field->isMutable() || Field->getType()->isReferenceType())
+      return false;
+    return Member->isArrow() ? pointer(Member->getBase(), Depth + 1)
+                             : part(Member->getBase(), Depth + 1);
+  }
+  if (const auto *Element = dyn_cast<ArraySubscriptExpr>(E)) {
+    const auto *Decay =
+        dyn_cast<ImplicitCastExpr>(Element->getBase()->IgnoreParens());
+    return Decay && Decay->getCastKind() == CK_ArrayToPointerDecay &&
+           part(Decay->getSubExpr(), Depth + 1);
+  }
+  if (const auto *Call = dyn_cast<CallExpr>(E))
+    return call(Call, Depth);
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
+    const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
+    if (!Variable)
+      return false;
+    if (rootParameter(Variable))
+      return Variable->getType()->isReferenceType();
+    // A local reference: what it is bound to; the loop variable of a
+    // range-for over a part.
+    if (Variable->hasLocalStorage() && !isa<ParmVarDecl>(Variable) &&
+        Variable->getType()->isReferenceType() && Variable->getInit()) {
+      if (const CXXForRangeStmt *Range = Body.rangeForOf(Variable);
+          Range && Range->getLoopVariable() == Variable)
+        return Range->getRangeInit() && part(Range->getRangeInit(), Depth + 1);
+      return part(Variable->getInit(), Depth + 1);
+    }
+    return false;
+  }
+  return false;
+}
+
+bool CPartProof::pointer(const Expr *E, int Depth) {
+  if (!E || Depth > 32 || E->isInstantiationDependent())
+    return false;
+  E = E->IgnoreParens();
+  if (E->isNullPointerConstant(Context, Expr::NPC_ValueDependentIsNotNull))
+    return true;
+  if (const auto *Full = dyn_cast<FullExpr>(E))
+    return pointer(Full->getSubExpr(), Depth + 1);
+  if (isa<CXXThisExpr>(E))
+    return returnsPartOfObject(Function);
+  if (const auto *Cast = dyn_cast<ImplicitCastExpr>(E)) {
+    switch (Cast->getCastKind()) {
+    case CK_NoOp:
+    case CK_DerivedToBase:
+    case CK_UncheckedDerivedToBase:
+      return pointer(Cast->getSubExpr(), Depth + 1);
+    case CK_NullToPointer:
+      return true;
+    case CK_ArrayToPointerDecay:
+      return part(Cast->getSubExpr(), Depth + 1);
+    case CK_LValueToRValue: {
+      // Past the xvalue a return of a local or a parameter makes of it.
+      const Expr *Loaded = Cast->getSubExpr()->IgnoreParenNoopCasts(Context);
+      const auto *Ref = dyn_cast<DeclRefExpr>(Loaded);
+      const auto *Variable = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
+      if (!Variable || !Variable->getType()->isPointerType())
+        return false;
+      // The pointer parameter declared so, never pointed elsewhere.
+      if (rootParameter(Variable))
+        return !Body.assigned(Variable) && !Body.untracking(Variable);
+      if (!Variable->hasLocalStorage() || isa<ParmVarDecl>(Variable))
+        return false;
+      return local(Variable, Ref, Depth, &CPartProof::pointer);
+    }
+    default:
+      return false;
+    }
+  }
+  if (const auto *Cast = dyn_cast<ExplicitCastExpr>(E))
+    return keepsOrAddsConst(Cast, Context) &&
+           pointer(Cast->getSubExpr(), Depth + 1);
+  if (const auto *Conditional = dyn_cast<ConditionalOperator>(E))
+    return pointer(Conditional->getTrueExpr(), Depth + 1) &&
+           pointer(Conditional->getFalseExpr(), Depth + 1);
+  if (const auto *Binary = dyn_cast<BinaryOperator>(E)) {
+    if (Binary->isCommaOp())
+      return pointer(Binary->getRHS(), Depth + 1);
+    // A pointer stepped by a number.
+    if (Binary->isAdditiveOp() && Binary->getType()->isPointerType())
+      return pointer(Binary->getLHS()->getType()->isPointerType()
+                         ? Binary->getLHS()
+                         : Binary->getRHS(),
+                     Depth + 1);
+    return false;
+  }
+  if (const auto *Unary = dyn_cast<UnaryOperator>(E);
+      Unary && Unary->getOpcode() == UO_AddrOf)
+    return part(Unary->getSubExpr(), Depth + 1);
+  if (const auto *Call = dyn_cast<CallExpr>(E))
+    return call(Call, Depth);
+  return false;
+}
+
+bool CPartProof::handle(const Expr *E, int Depth) {
+  for (int Step = 0; E && Step < 16; ++Step) {
+    E = E->IgnoreParens();
+    if (const auto *Full = dyn_cast<FullExpr>(E))
+      E = Full->getSubExpr();
+    else if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
+      E = Temporary->getSubExpr();
+    else if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(E))
+      E = Bind->getSubExpr();
+    else if (const auto *Cast = dyn_cast<ImplicitCastExpr>(E);
+             Cast && (Cast->getCastKind() == CK_NoOp ||
+                      Cast->getCastKind() == CK_LValueToRValue ||
+                      Cast->getCastKind() == CK_ConstructorConversion))
+      E = Cast->getSubExpr();
+    else if (const auto *Construct = dyn_cast<CXXConstructExpr>(E);
+             Construct && Construct->getNumArgs() == 1 &&
+             Construct->getConstructor() &&
+             Construct->getConstructor()->isCopyOrMoveConstructor())
+      E = Construct->getArg(0);
+    else
+      break;
+  }
+  if (!E || Depth > 32)
+    return false;
+  if (const auto *Call = dyn_cast<CallExpr>(E))
+    return call(Call, Depth);
+  // A local iterator each of whose reaching values is one.
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(E))
+    if (const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
+        Local && Local->hasLocalStorage() && !isa<ParmVarDecl>(Local) &&
+        !Local->getType()->isReferenceType())
+      return local(Local, Ref, Depth, &CPartProof::handle);
+  return false;
 }
 
 namespace {
@@ -3347,6 +3659,17 @@ void CVerifier::run() {
         givenToFunction(Function, Return->getRetValue());
     if (isa<InitListExpr, CXXParenListInitExpr>(S))
       aggregate(cast<Expr>(S));
+    // E: a return of a function declared DMibReturnsPart, also a co_return.
+    if (isa<ReturnStmt, CoreturnStmt>(S))
+      if (const FunctionDecl *Function = Body.functionOf(S);
+          Function && returnsPart(Function)) {
+        const Expr *Value = isa<ReturnStmt>(S)
+                                ? cast<ReturnStmt>(S)->getRetValue()
+                                : cast<CoreturnStmt>(S)->getOperand();
+        if (Value && !Value->isInstantiationDependent() &&
+            !CPartProof(Body, Function).returned(Value))
+          report(EVerifyFinding::NotPart, Value, Function);
+      }
   }
 }
 

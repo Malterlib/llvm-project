@@ -69,6 +69,8 @@ inline constexpr llvm::StringLiteral AnnotationReturnsThreadLocal =
     "malterlib-returns-thread-local";
 inline constexpr llvm::StringLiteral AnnotationReturnsGivenThreadLocal =
     "malterlib-returns-given-thread-local";
+inline constexpr llvm::StringLiteral AnnotationReturnsPart =
+    "malterlib-returns-part";
 inline constexpr llvm::StringLiteral AnnotationKeepsThis =
     "malterlib-keeps-this";
 inline constexpr llvm::StringLiteral AnnotationDistinct =
@@ -142,6 +144,21 @@ bool returnsThreadLocal(const FunctionDecl *Function);
 /// declaration or what it was instantiated from: what it returns is
 /// thread-local data of the thread its arguments name, not the caller's.
 bool returnsGivenThreadLocal(const FunctionDecl *Function);
+
+/// Whether \p Function, a non-static member function, is `DMibReturnsPart`
+/// itself, on its first declaration or what it was instantiated from: what
+/// it returns, by pointer, reference, view or iterator, is the object it is
+/// called on or a part of it by containment, or null (of a coroutine, what
+/// its future gives).
+bool returnsPartOfObject(const FunctionDecl *Function);
+
+/// Whether the parameter \p iParameter of \p Function is `DMibReturnsPart`,
+/// on any declaration of it or of what it was instantiated from: what the
+/// function returns is that argument or a part of it by containment, or null.
+bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter);
+
+/// Whether \p Function is `DMibReturnsPart` on itself or a parameter.
+bool returnsPart(const FunctionDecl *Function);
 
 /// Whether \p Function states \p Kind on a declaration other than its
 /// first, where the calls that see only the first don't see it.

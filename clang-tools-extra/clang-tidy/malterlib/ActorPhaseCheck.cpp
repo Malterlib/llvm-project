@@ -415,6 +415,37 @@ static bool unanswerable(const Expr *E) {
   return !E || E->isInstantiationDependent() || E->getType().isNull();
 }
 
+/// Whether \p D is declared \p Kind on one of its own declarations, written
+/// there, not inherited.
+static bool writtenAnnotation(const Decl *D, StringRef Kind) {
+  return llvm::any_of(D->specific_attrs<AnnotateAttr>(),
+                      [&](const AnnotateAttr *Attribute) {
+                        return Attribute->getAnnotation() == Kind &&
+                               !Attribute->isInherited();
+                      });
+}
+
+/// Whether what \p Function returns can be part of what it is given
+/// (DMibReturnsPart): a pointer, a reference, a view or an iterator; of a
+/// future, what it gives.
+static bool resultCanBePart(const FunctionDecl *Function) {
+  const QualType Result = Function->getReturnType();
+  const ASTContext &Context = Function->getASTContext();
+  if (Result->isDependentType() || Result->isUndeducedType() ||
+      Result->isPointerType() || Result->isReferenceType())
+    return true;
+  if (const auto *Future = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+          Result->getAsCXXRecordDecl());
+      Future && Future->getTemplateArgs().size() >= 1 &&
+      Future->getTemplateArgs()[0].getKind() == TemplateArgument::Type) {
+    const QualType Given = Future->getTemplateArgs()[0].getAsType();
+    if (Given->isPointerType() || Given->isReferenceType() ||
+        canReferBack(Given, Context))
+      return true;
+  }
+  return !Result->isVoidType() && canReferBack(Result, Context);
+}
+
 void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   // Nothing in a translation unit with an error that stops it from compiling
   // (hasUncompilableErrors): no flow is built there, and what the errors leave
@@ -455,6 +486,23 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   // declared `DMibActorEntriesOf` as theirs are (S5).
   if (const auto *Override =
           Result.Nodes.getNodeAs<CXXMethodDecl>("overrideMethod")) {
+    // DMibReturnsPart alike, on itself and its parameters.
+    for (const CXXMethodDecl *Overridden : Override->overridden_methods()) {
+      bool Same = returnsPartOfObject(Override) ==
+                  returnsPartOfObject(Overridden);
+      for (unsigned iParameter = 0;
+           Same && iParameter < Override->getNumParams() &&
+           iParameter < Overridden->getNumParams();
+           ++iParameter)
+        Same = returnsPartOfParameter(Override, iParameter) ==
+               returnsPartOfParameter(Overridden, iParameter);
+      if (!Same)
+        diag(Override->getLocation(),
+             "%0 isn't declared to return a part of what it is given "
+             "(DMibReturnsPart) as %1, which it overrides, is; declare them "
+             "the same")
+            << Override << Overridden;
+    }
     // And declared DMibStaticStorage, of its result and its parameters, as
     // what it overrides is, which a virtual call is credited by.
     for (const CXXMethodDecl *Overridden : Override->overridden_methods()) {
@@ -617,6 +665,23 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     const auto *Method = dyn_cast<CXXMethodDecl>(Function);
     if (!Function->getTemplateInstantiationPattern())
       ReportStaticMisuse(Function);
+    // DMibReturnsPart on a function names the object it is called on: only
+    // of a non-static member function, whose result can refer to it.
+    if (!Function->getTemplateInstantiationPattern() &&
+        writtenAnnotation(Function, AnnotationReturnsPart)) {
+      if (!Method || Method->isStatic())
+        diag(Function->getLocation(),
+             "%0 is declared to return a part of the object it is called on "
+             "(DMibReturnsPart), but it is called on no object; declare the "
+             "parameter whose part it returns so instead")
+            << Function;
+      else if (!resultCanBePart(Function))
+        diag(Function->getLocation(),
+             "%0 is declared to return a part of what it is given "
+             "(DMibReturnsPart), but it returns %1, which can't refer to "
+             "anything")
+            << Function << Function->getReturnType();
+    }
     if (entriesOfName(Function) && Method &&
         Method->isImplicitObjectMemberFunction() && entriesOf(Function))
       checkEntriesOfDeclaration(Function, Context);
@@ -646,6 +711,30 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   }
   // A member or parameter declared `DMibActorEntriesOf` names a member of its
   // class, and a member's in-class initializer gives it an entry of that.
+  // DMibReturnsPart on a parameter: of a pointer, a reference, a view or an
+  // iterator, which what is returned can be part of, of a function whose
+  // result can refer to it.
+  if (const auto *Parameter =
+          Result.Nodes.getNodeAs<ParmVarDecl>("annotatedParameter");
+      Parameter && writtenAnnotation(Parameter, AnnotationReturnsPart))
+    if (const auto *Function =
+            dyn_cast<FunctionDecl>(Parameter->getDeclContext());
+        Function && !Function->getTemplateInstantiationPattern()) {
+      const QualType Type = Parameter->getType();
+      if (!Type->isPointerType() && !Type->isReferenceType() &&
+          !Type->isDependentType() && !canReferBack(Type, Context))
+        diag(Parameter->getLocation(),
+             "%0 is declared to be what %1 returns a part of "
+             "(DMibReturnsPart), but it is %2 by value, which what is "
+             "returned can't be part of; take it by pointer or reference")
+            << Parameter << Function << Type;
+      else if (!resultCanBePart(Function))
+        diag(Parameter->getLocation(),
+             "%0 is declared to be what %1 returns a part of "
+             "(DMibReturnsPart), but %1 returns %2, which can't refer to "
+             "anything")
+            << Parameter << Function << Function->getReturnType();
+    }
   for (const char *Bound : {"annotatedField", "annotatedParameter"})
     if (const auto *Declared = Result.Nodes.getNodeAs<DeclaratorDecl>(Bound)) {
       // DMibStaticStorage where it is a misuse, credited nowhere.
@@ -1313,6 +1402,13 @@ void ActorPhaseCheck::reportVerification(const CVerifyFinding &Finding,
         << entriesOf(Field);
     return;
   }
+  case EVerifyFinding::NotPart:
+    diag(Loc, "%0 is declared to return a part of what it is given "
+              "(DMibReturnsPart), but what it returns here may not be; return "
+              "only null, what it names (the parameter declared so, or the "
+              "object it is called on) or a part of that by containment")
+        << diagnosticDecl(cast<FunctionDecl>(Declared));
+    return;
   case EVerifyFinding::Unproven:
   case EVerifyFinding::Unfollowed:
     break;

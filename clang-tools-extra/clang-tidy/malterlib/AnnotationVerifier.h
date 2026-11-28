@@ -47,6 +47,9 @@ enum class EVerifyFinding {
   Unfollowed,
   /// A defaulted copy or move of what holds a `DMibActorEntriesOf` member.
   EntriesHolder,
+  /// What a function declared `DMibReturnsPart` returns isn't proven to be
+  /// what it names or a part of it (VERIFY-GRAMMAR E).
+  NotPart,
 };
 
 /// One report of the verification.
@@ -73,7 +76,9 @@ bool isVerifiedRoot(const Decl *Root, const ASTContext &Context);
 
 /// Verifies what \p Root (isVerifiedRoot) does with the declarations
 /// annotated `DMibSetInConstructor`, `DMibActorEntriesOf` and
-/// `DMibStaticStorage` (VERIFY-GRAMMAR A and B), reporting each finding once.
+/// `DMibStaticStorage` (VERIFY-GRAMMAR A and B), and what a function
+/// declared `DMibReturnsPart` returns (VERIFY-GRAMMAR E), reporting each
+/// finding once.
 void verifyAnnotations(const Decl *Root, ASTContext &Context,
                        llvm::function_ref<void(const CVerifyFinding &)> Report);
 

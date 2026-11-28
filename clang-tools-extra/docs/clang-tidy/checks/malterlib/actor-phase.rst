@@ -327,7 +327,13 @@ annotated declaration must be proven, by these lines only:
   init capture of a lambda that isn't ``mutable``, of what was proven where the
   lambda is made;
 - ``c ? a : b`` with both proven, the right side of a comma, an implicit,
-  const-adding or derived-to-base conversion, a recognised move or forward.
+  const-adding or derived-to-base conversion, a recognised move or forward;
+- what a callee declared ``DMibReturnsPart`` gives when each argument or
+  object it names is proven so (of ``DMibActorEntriesOf``, ``Member`` on the
+  path or a collection on it annotated with it, whose part is an entry).
+
+What a call gives is decided by its callee's declaration alone: a function's
+body is never read for it.
 
 It is asked at: an assignment to or an initialization of an annotated
 declaration (of ``DMibActorEntriesOf``, on an object path), member and default
@@ -363,6 +369,25 @@ binds to its copy); an override annotated differently from what it overrides.
 When correct code is reported: annotate the helper's parameter or result, or
 write the direct form (the lookup, the address of the static object) in the
 function.
+
+**DMibReturnsPart** (on a parameter, or on a non-static member function for
+the object it is called on: what the function returns, by pointer, reference,
+view or iterator, is that argument or object or a part of it by containment,
+or null; of a coroutine, what its future gives). Each ``return`` and
+``co_return`` of a function declared so must give, by these lines only: null;
+the parameter declared so (a pointer one never pointed elsewhere in the body)
+or ``*this``; a part of one by containment: a by-value member that isn't
+``mutable`` or a reference, an element of a built-in array, an entry an
+accessor of a declared owner gives (recognised by its declared result, given
+no pointer or reference to an element), the loop variable of a range-for over
+such a part, what a callee declared ``DMibReturnsPart`` gives given such
+parts, a pointer stepped by a number; a tracked local each of whose reaching
+values is one of those, both arms of a conditional, the conversions above.
+Anything else is reported at the ``return``. The annotation on a parameter
+that isn't a pointer, a reference, a view or an iterator, on a function whose
+result can't refer to anything, or, for the object, on what isn't a
+non-static member function, is reported at the declaration, and an override
+must be declared as what it overrides.
 
 Deliberate limits: a const member function is a read, also of a class with
 ``mutable`` members, and a cast that removes const isn't followed; a callee not

@@ -20,7 +20,7 @@ namespace NCxx23
 	struct CPicker
 	{
 		// The object is its first parameter, the argument its second.
-		int const *operator () (this CPicker const &_Self, TCVector<int> const &_Values)
+		int const *operator () (this CPicker const &_Self, DMibReturnsPart TCVector<int> const &_Values)
 		{
 			return &_Values[0];
 		}
@@ -30,7 +30,7 @@ namespace NCxx23
 	// is given the object as its first argument, once.
 	struct CNamedPicker
 	{
-		int const *f_Pick(this CNamedPicker const &_Self, int const *_pValue)
+		int const *f_Pick(this CNamedPicker const &_Self, DMibReturnsPart int const *_pValue)
 		{
 			return _pValue;
 		}
@@ -38,7 +38,7 @@ namespace NCxx23
 
 	struct CStaticPicker
 	{
-		static int const *operator () (TCVector<int> const &_Values)
+		static int const *operator () (DMibReturnsPart TCVector<int> const &_Values)
 		{
 			return &_Values[0];
 		}
@@ -49,7 +49,14 @@ using NCxx23::TCVector;
 
 TCFuture<int> fg_Suspend();
 
-int const *fg_Identity(int const *_pValue)
+// Declared to give a part of what it is given (DMibReturnsPart): credited by
+// the declaration alone (VERIFY-GRAMMAR E), with the arguments bound as the
+// call gives them, after an explicit object or a static operator's object.
+int const *fg_Identity(DMibReturnsPart int const *_pValue)
+{
+	return _pValue;
+}
+int const *fg_IdentityUndeclared(int const *_pValue)
 {
 	return _pValue;
 }
@@ -71,6 +78,15 @@ struct CCxx23Actor : CActor
 		int const *pValue = fg_Identity(&mp_Values[0]);
 		co_await fg_Suspend();
 		co_return *pValue;
+	}
+
+	// Must warn: not declared so, whatever its body.
+	TCFuture<int> f_Undeclared()
+	{
+		int const *pValue = fg_IdentityUndeclared(&mp_Values[0]);
+		co_await fg_Suspend();
+		co_return *pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after{{.*}}
 	}
 
 	// Must warn: an operator with an explicit object parameter given what

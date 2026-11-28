@@ -23,7 +23,9 @@ inline int const &fg_Memo(int const &_First, int const &)
 	static int const &s_Saved = _First;
 	return s_Saved;
 }
-inline int const &fg_Live(int const &, int const &_Second) { return _Second; }
+// Declared to give a part of its second argument (DMibReturnsPart): what it
+// gives is static when that is, by the declaration alone (VERIFY-GRAMMAR E).
+inline int const &fg_Live(int const &, DMibReturnsPart int const &_Second) { return _Second; }
 struct CRow
 {
 	DMibStaticStorage int *m_p = nullptr;

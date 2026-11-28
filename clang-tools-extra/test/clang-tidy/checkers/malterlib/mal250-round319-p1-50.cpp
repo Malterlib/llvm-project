@@ -40,7 +40,8 @@ struct CA : CActor
 	{
 		int const *p = co_await fp_Find();
 		co_await fg_Suspend();
-		co_return *p; // C control
+		co_return *p; // W (VERIFY-GRAMMAR E: the co_return isn't followed)
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'p' refers into the data of the actor and is used after a su{{.*}}
 	}
 	TCFuture<int const *> fp_FindLive()
 	{

@@ -813,8 +813,7 @@ What never changes while the actor lives isn't a lookup, proven step by
 step, where every step that isn't one of these, or that can't be told, ends
 it (not for a static local, which another call of another actor can have
 made, nor through an ``await_transform`` of the awaiting promise that doesn't
-give back what it is given, unchanged, nor a member function of the future
-that does more than give it back, ``f_ReplaceWith(...)``, nor a temporary
+give back what it is given, unchanged, nor a temporary
 that holds a pointer, which ends with its full expression; an accessor given
 an object by reference or pointer that holds a pointer, a view or a
 ``mutable`` member, or a pointer slot by reference, is credited only when
@@ -861,26 +860,29 @@ pointer subscripted is the pointer stepped):
   are all parts of its nodes. What it gives by value is a copy, and a pointer
   of another type isn't an entry of it. Also what an iterator such a function
   gives is at, and of a loop whose ``begin`` and ``end``, as the loop selects
-  them, each give such, also by bodies that can be seen, the hidden iterator
+  them, each give such, the hidden iterator
   and the loop's variable, ``for (auto const &Migration : mp_Migrations)``;
   not an iterator stored in what never changes, which is at what it was set
   to;
-- what a call gives back, of a function or member function whose body can be
-  seen and that no override can replace, when each of its returns, its object
-  and parameters bound to what the call gives them (by reference or pointer
-  what the argument is, by value a copy apart from it; the explicit object
-  parameter the object; of a static ``operator()`` the operands after the
-  object; of a lambda made where it is called ``this`` the caller's), never
-  changes, like ``fg_FindMigration(mp_Migrations, Key)`` returning
-  ``&Migration`` of a loop over what it is given, or ``fp_FindMigration(Key)``
-  of the actor; not of a parameter the body assigns, steps, or gives the
-  address of, nor of a capture a mutable lambda changes; what an awaited
-  future of :option:`FutureTypes` that a coroutine whose body can be seen
-  gives, also one a local holds it was made with, ``co_await fp_Find()``, the
-  same by its ``co_return``, when that is already the pointer it gives, not
-  converted into it; a helper by name proves nothing (``std::move``,
-  ``std::forward`` and ``std::addressof`` are those clang knows, any other by
-  a body that returns the reference it is given);
+- what a call gives, by its callee's declaration alone, never its body: of a
+  callee declared ``DMibReturnsPart`` (on a parameter, or on a member function
+  for the object it is called on), what the argument or object it names is,
+  so a part of what never changes never changes, the other arguments aside
+  (with several named, only what all of them are),
+  ``fg_FindMigration(mp_Migrations, Key)`` of
+  ``CMigration const *fg_FindMigration(DMibReturnsPart TCVector<CMigration>
+  const &_Migrations, ...)``; of a member function declared
+  ``DMibActorEntriesOf(Member)`` on its result, called on what is placed, an
+  entry that never changes when ``Member`` is const or ``DMibSetInConstructor``,
+  ``fp_FindMigration(Key)`` of the actor; of an awaited future of
+  :option:`FutureTypes`, also one a local holds it was made with,
+  ``co_await fg_Find(mp_Migrations)``, what the declaration of the coroutine
+  says the same way; of ``std::move``, ``std::forward`` and ``std::addressof``
+  as clang knows them, and the MoveFunctions and ForwardFunctions options for
+  Malterlib's, what they are given. Anything else a call gives, also of a
+  lambda called in place (only its captures are followed), a member function
+  of the future, ``f_Move()``, and the ``co_return`` of a coroutine, isn't
+  credited, whatever the body;
 - a cast that keeps designating the object or a base of it and keeps its
   const (an implicit conversion, adding const, to a base).
 

@@ -91,3 +91,28 @@ DMibReturnsThreadLocal inline CPlain *fg_ConstRemoved()
 	return const_cast<CPlain *>(static_cast<CPlain const *>(&fg_Hidden())); // W a cast that removes const isn't followed
 // CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'fg_ConstRemoved' is declared to return thread-local data of{{.*}}
 }
+
+// VERIFY-GRAMMAR E: what a callee declared DMibReturnsPart gives, given
+// thread-local data, is thread-local data, by the declaration alone.
+CPlain *fg_PartOf(DMibReturnsPart CPlain *_p);
+CPlain *fg_NotPart(CPlain *_p);
+DMibReturnsThreadLocal inline CPlain *fg_ThroughPart()
+{
+	return fg_PartOf(&fg_Hidden()); // C
+}
+DMibReturnsThreadLocal inline CPlain *fg_ThroughNotPart()
+{
+	return fg_NotPart(&fg_Hidden()); // W not declared so
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'fg_ThroughNotPart' is declared to return thread-local data o{{.*}}
+}
+DMibReturnsThreadLocal inline CPlain *fg_PartOfShared()
+{
+	return fg_PartOf(&g_Shared); // W a part of what isn't thread-local data
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'fg_PartOfShared' is declared to return thread-local data of {{.*}}
+}
+CPlain *g_pKept;
+void fg_KeepPart()
+{
+	g_pKept = fg_PartOf(&fg_Hidden()); // W thread-local data kept where any thread reads it
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: a pointer to thread-local data is stored in the variable 'g_{{.*}}
+}

@@ -301,7 +301,9 @@ Options
    per-thread storage, a given-thread function that returns the caller's data
    when the thread named is the caller) can't be proven by any list: they are
    the axioms, and each states so with a ``NOLINT`` at its ``return`` that
-   says it is the primitive.
+   says it is the primitive. What a callee declared ``DMibReturnsPart``
+   gives, when what it names is thread-local data, is thread-local data, also
+   where it is kept.
    A reference or pointer to a thread-local type alone proves nothing there,
    nor does a function whose body gives the data without the annotation. The
    annotation must be on the first declaration and alike on an override;
