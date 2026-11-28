@@ -18,6 +18,16 @@ struct ICDeclared { DMibStaticStorage virtual int const *f_Get() const = 0; virt
 struct CValue { int m_Value = 0; };
 struct ICValue { virtual CValue f_Describe() const = 0; };
 struct ICOwning { virtual CInner f_Describe() const = 0; };
+struct CNameStrPtr { char const *m_pStr = nullptr; };
+struct CDescription { NMib::NContainer::TCVector<int> m_Numbers; NMib::NStr::CStr m_Name; DMibStaticStorage CValue const *m_pStatic = nullptr; };
+struct CRawDescription { int const *m_pValue = nullptr; };
+struct CViewDescription { CNameStrPtr m_Name; };
+struct CPointersDescription { NMib::NContainer::TCVector<int const *> m_Values; };
+struct ICDescribed { virtual CDescription f_Describe() const = 0; };
+struct ICRaw { virtual CRawDescription f_Describe() const = 0; };
+struct ICView { virtual CViewDescription f_Describe() const = 0; };
+struct ICPointers { virtual CPointersDescription f_Describe() const = 0; };
+struct ICReference { virtual CValue const &f_Get() const = 0; };
 
 // 1: a pointer met elsewhere than an annotated member.
 TCFuture<int> fg_Pointer(DMibStaticStorage int const *const *_ppValue) // W
@@ -81,11 +91,48 @@ TCFuture<int> fg_VirtualValue(DMibStaticStorage ICValue const *_pSource) // C
 	co_await fg_Wait();
 	co_return _pSource->f_Describe().m_Value;
 }
-TCFuture<int> fg_VirtualOwning(DMibStaticStorage ICOwning const *_pSource) // W
-// CHECK-MESSAGES: :[[@LINE-1]]:66: warning: TCFuture coroutine 'fg_VirtualOwning' uses '_pSource' after a s{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:66: note: {{.*}}'f_Describe' of 'ICOwning' is virtual and gives a value that isn't deeply static
+// A value returned by value is the caller's own: owners in it are fine; it
+// must only not refer elsewhere (round 326, the corrected F).
+TCFuture<int> fg_VirtualOwning(DMibStaticStorage ICOwning const *_pSource) // C a vector of numbers
 {
 	co_await fg_Wait();
 	(void)_pSource->f_Describe();
 	co_return 0;
+}
+TCFuture<int> fg_Described(DMibStaticStorage ICDescribed const *_pSource) // C a vector, a string and an annotated pointer
+{
+	co_await fg_Wait();
+	(void)_pSource->f_Describe();
+	co_return 0;
+}
+TCFuture<int> fg_Raw(DMibStaticStorage ICRaw const *_pSource) // W
+// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: TCFuture coroutine 'fg_Raw' uses '_pSource' after a s{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:53: note: {{.*}}'f_Describe' of 'ICRaw' is virtual and gives a value that can refer to what isn't static
+{
+	co_await fg_Wait();
+	(void)_pSource->f_Describe();
+	co_return 0;
+}
+TCFuture<int> fg_View(DMibStaticStorage ICView const *_pSource) // W
+// CHECK-MESSAGES: :[[@LINE-1]]:55: warning: TCFuture coroutine 'fg_View' uses '_pSource' after a s{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:55: note: {{.*}}'f_Describe' of 'ICView' is virtual and gives a value that can refer to what isn't static
+{
+	co_await fg_Wait();
+	(void)_pSource->f_Describe();
+	co_return 0;
+}
+TCFuture<int> fg_Pointers(DMibStaticStorage ICPointers const *_pSource) // W
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: TCFuture coroutine 'fg_Pointers' uses '_pSource' after a s{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:63: note: {{.*}}'f_Describe' of 'ICPointers' is virtual and gives a value that can refer to what isn't static
+{
+	co_await fg_Wait();
+	(void)_pSource->f_Describe();
+	co_return 0;
+}
+TCFuture<int> fg_Reference(DMibStaticStorage ICReference const *_pSource) // W
+// CHECK-MESSAGES: :[[@LINE-1]]:65: warning: TCFuture coroutine 'fg_Reference' uses '_pSource' after a s{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:65: note: {{.*}}'f_Get' of 'ICReference' is virtual and gives a pointer or reference not declared DMibStaticStorage
+{
+	co_await fg_Wait();
+	co_return _pSource->f_Get().m_Value;
 }

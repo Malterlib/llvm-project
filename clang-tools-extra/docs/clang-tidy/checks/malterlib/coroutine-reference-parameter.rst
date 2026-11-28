@@ -181,9 +181,13 @@ pointers, a template argument, an atomic of a pointer), an owner of any kind
 access to the same static object that isn't const can change it), a view, an
 iterator, any other ``mutable`` member, a union or an incomplete type isn't.
 A class with virtual functions qualifies only when each it declares or
-inherits gives ``void``, a number, a value of a deeply static type, or a
-pointer or reference declared ``DMibStaticStorage`` on the function (which an
-override must declare too, and which is verified at its returns); a cast of
+inherits gives ``void``, a number, a pointer or reference declared
+``DMibStaticStorage`` on the function (which an override must declare too, and
+which is verified at its returns), or a value by value that can't refer: the
+caller's own object, whose owners own their data, holding by containment or
+as an element of an owner no pointer, reference, view or iterator that isn't
+declared ``DMibStaticStorage`` (a pointer to a function and a member of a
+class declared ``DMibIntrusiveLink`` don't count); a cast of
 the referent to a derived class in the coroutine is a limit. When
 the referent isn't deeply static, the annotation credits nothing on that
 parameter: it is judged as one not declared so, and its report has a note

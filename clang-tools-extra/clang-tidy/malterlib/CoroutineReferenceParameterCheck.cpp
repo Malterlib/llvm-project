@@ -105,6 +105,64 @@ static std::optional<CNotStatic> deeplyStatic(QualType Type,
       return CNotStatic{Member, In, "points or refers to what isn't const"};
     return Walk(To, Member, In);
   };
+  // A value returned by value is the caller's own: owners in it own their
+  // data; it must only not refer elsewhere, holding by containment or as an
+  // element of an owner it holds no pointer, reference, view or iterator
+  // that isn't declared DMibStaticStorage (a pointer to a function and a
+  // member of a class declared DMibIntrusiveLink don't count; round 326).
+  llvm::SmallPtrSet<const clang::Type *, 8> SeenValues;
+  TCRecursive<bool(QualType)> CantRefer = [&](QualType Of) -> bool {
+    if (Of.isNull())
+      return false;
+    Of = Of.getCanonicalType();
+    if (const ArrayType *Array = Context.getAsArrayType(Of))
+      return CantRefer(Array->getElementType());
+    if (const auto *Atomic = Of->getAs<AtomicType>())
+      return CantRefer(Atomic->getValueType());
+    if (Of->isFunctionPointerType() || Of->isMemberFunctionPointerType())
+      return true;
+    if (Of->isPointerType() || Of->isReferenceType() ||
+        Of->isMemberPointerType())
+      return false;
+    if (!Of->isRecordType())
+      return !Of->isDependentType() && !Of->isIncompleteType();
+    if (!SeenValues.insert(Of.getUnqualifiedType().getTypePtr()).second)
+      return true;
+    const auto *Record = Of->getAsCXXRecordDecl();
+    if (!Record || !Record->hasDefinition() || Of->isIncompleteType())
+      return false;
+    Record = Record->getDefinition();
+    if (intrusiveLink(Record))
+      return true;
+    if (isDefaultViewType(Of, Context) ||
+        matchesTypeName(Of, Vocabulary.ViewTypes.names(), Context) ||
+        isIteratorType(Of))
+      return false;
+    // An owner: its elements, the type arguments it is made of.
+    if (ownerKindOf(Of, Context) != EOwnerKind::None ||
+        matchesTypeName(Of, Vocabulary.NodeStableContainers.names(), Context)) {
+      if (const auto *Specialization =
+              dyn_cast<ClassTemplateSpecializationDecl>(Record))
+        for (const TemplateArgument &Argument :
+             Specialization->getTemplateArgs().asArray())
+          if (Argument.getKind() == TemplateArgument::Type &&
+              !CantRefer(Argument.getAsType()))
+            return false;
+      return true;
+    }
+    for (const CXXBaseSpecifier &Base : Record->bases())
+      if (!CantRefer(Base.getType()))
+        return false;
+    for (const FieldDecl *Field : Record->fields()) {
+      const QualType FieldType = Field->getType();
+      if ((FieldType->isPointerType() || FieldType->isReferenceType()) &&
+          !FieldType->isFunctionPointerType() && staticStorage(Field))
+        continue;
+      if (!CantRefer(FieldType))
+        return false;
+    }
+    return true;
+  };
   Walk = [&](QualType Of, const NamedDecl *Member,
              const RecordDecl *In) -> std::optional<CNotStatic> {
     auto Not = [&](StringRef Why) { return CNotStatic{Member, In, Why}; };
@@ -175,10 +233,10 @@ static std::optional<CNotStatic> deeplyStatic(QualType Type,
           return Found;
         continue;
       }
-      if (std::optional<CNotStatic> Found = Walk(Result, Method, Record))
+      if (!CantRefer(Result))
         return CNotStatic{Method, Record,
-                          "is virtual and gives a value that isn't deeply "
-                          "static"};
+                          "is virtual and gives a value that can refer to "
+                          "what isn't static"};
     }
     for (const CXXBaseSpecifier &Base : Record->bases())
       if (std::optional<CNotStatic> Found =
