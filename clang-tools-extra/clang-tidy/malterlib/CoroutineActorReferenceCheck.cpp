@@ -806,13 +806,18 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
         }
   // What a member function declared to give a part of a member of its
   // object gives (DMibReturnsPart(Member)), of a collection that owns its
-  // entries: a lookup into that member, kept by its rules.
+  // entries: a lookup into that member, kept by its rules; not when a
+  // parameter is declared so too, whose argument it can give instead.
   if (const auto *Call = dyn_cast<CallExpr>(E))
     if (const auto *Method =
             dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee()))
       if (const FieldDecl *Of = returnsPartMember(Method);
           Of && annotatedPhases(Of, AnnotationActorEntries) &&
-          keptThroughEntriesOf(Of))
+          keptThroughEntriesOf(Of) &&
+          llvm::none_of(Method->parameters(), [&](const ParmVarDecl *Each) {
+            return returnsPartOfParameter(Method,
+                                          Each->getFunctionScopeIndex());
+          }))
         if (const Expr *Object = receiverOf(Call, Method).Object) {
           Key = nullptr;
           Owner = Object->IgnoreParenImpCasts();
@@ -836,22 +841,32 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
           return Of;
         }
   }
-  // The last of a comma, `(void(0), mp_Items[1])`, and either value of a
-  // conditional, of the same collection of the same object, `bFirst ?
-  // mp_Items[1] : mp_Items[2]`, which have no one key.
+  // What passes the value on as it is (preservedValue, the one helper): the
+  // last of a comma, `(void(0), mp_Items[1])`, a cast that keeps it, one
+  // element initialized, a recognised move, with all it is asked.
   if (const auto *Comma = dyn_cast<BinaryOperator>(E);
       Comma && Comma->getOpcode() == BO_Comma)
-    return lookupCollection(Comma->getRHS(), Key, Owner, Depth + 1, Loaded, Parameter);
+    return lookupCollection(preservedValue(Comma), Key, Owner, Depth + 1,
+                            Loaded, Parameter);
+  // Either value of a conditional, of the same collection of the same
+  // object, `bFirst ? mp_Items[1] : mp_Items[2]`, which have no one key;
+  // each arm told with all it is asked, the parameter it is of too.
   if (const auto *Conditional = dyn_cast<ConditionalOperator>(E)) {
     if (const llvm::SmallVector<const Expr *, 2> Arms = keptArms(Conditional);
         Arms.size() == 1)
       return lookupCollection(Arms.front(), Key, Owner, Depth + 1, false, Parameter);
     const Expr *TrueKey = nullptr;
     const Expr *TrueOwner = nullptr;
-    const FieldDecl *True = lookupCollection(Conditional->getTrueExpr(),
-                                             TrueKey, TrueOwner, Depth + 1);
-    const FieldDecl *False = lookupCollection(Conditional->getFalseExpr(), Key,
-                                              Owner, Depth + 1);
+    const ParmVarDecl *TrueParameter = nullptr;
+    const ParmVarDecl *FalseParameter = nullptr;
+    const FieldDecl *True =
+        lookupCollection(Conditional->getTrueExpr(), TrueKey, TrueOwner,
+                         Depth + 1, false, &TrueParameter);
+    const FieldDecl *False =
+        lookupCollection(Conditional->getFalseExpr(), Key, Owner, Depth + 1,
+                         false, &FalseParameter);
+    if (Parameter && !*Parameter)
+      *Parameter = TrueParameter ? TrueParameter : FalseParameter;
     // Also of two collections of the object of the same type that lose entries
     // in the same phases, `bFirst ? mp_First[1] : mp_Second[1]`, which the
     // same guards keep.
@@ -947,14 +962,15 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
   if (const auto *List = dyn_cast<InitListExpr>(E);
       List && isReferenceHandle(List->getType()))
     return List->getNumInits() == 1
-               ? lookupCollection(List->getInit(0), Key, Owner, Depth + 1, false, Parameter)
+               ? lookupCollection(preservedValue(List), Key, Owner, Depth + 1,
+                                  false, Parameter)
                : nullptr;
   // Also with parentheses, `CHandle Handle(*pEntry)` of an aggregate.
   if (const auto *List = dyn_cast<CXXParenListInitExpr>(E);
       List && isReferenceHandle(List->getType()))
     return List->getInitExprs().size() == 1
-               ? lookupCollection(List->getInitExprs()[0], Key, Owner,
-                                  Depth + 1)
+               ? lookupCollection(preservedValue(List), Key, Owner, Depth + 1,
+                                  false, Parameter)
                : nullptr;
   if (const auto *Construct = dyn_cast<CXXConstructExpr>(E);
       Construct && Construct->getNumArgs() == 1 &&
@@ -8359,11 +8375,14 @@ public:
       {
         ASTContext &Ast = const_cast<ASTContext &>(*Context);
         const QualType Given = Argument->getType().getNonReferenceType();
-        if (Argument->isGLValue() &&
-                    (Given->isPointerType() || isIteratorType(Given))
+        // Of an iterator, a handle or a view, the slot having static storage
+        // says nothing of where it points: only a loaded pointer (round 323).
+        if (Argument->isGLValue() && Given->isPointerType()
                 ? staticValueOf(Argument, Ast) != EStatic::None &&
                       staticStorageOf(Argument, Ast) != EStatic::None
-                : staticStorageOf(Argument, Ast) != EStatic::None)
+                : !(Argument->isGLValue() &&
+                    (isIteratorType(Given) || canReferBack(Given, Ast))) &&
+                      staticStorageOf(Argument, Ast) != EStatic::None)
           continue;
       }
       // A temporary of a value that refers to nothing, a key, `f_FindEqual(
@@ -8700,7 +8719,8 @@ public:
   /// entry that never changes when that member is const itself or declared
   /// `DMibSetInConstructor`. Nothing otherwise.
   EStable declaredGiven(const CallExpr *Call, const FunctionDecl *Callee,
-                        const Expr *Object, int Depth) const {
+                        const Expr *Object, int Depth,
+                        bool Awaited = false) const {
     if (!Callee)
       return EStable::None;
     // A member held by value, not `mutable` nor a reference (the fixed-member
@@ -8716,16 +8736,26 @@ public:
       return EStable::None;
     };
     // DMibReturnsPart(Member): as a lookup into that member of the object
-    // written at the call.
-    if (const FieldDecl *Member = returnsPartMember(Callee))
-      return Object ? MemberOf(Member, stabilityIn(Object, Depth + 1))
-                    : EStable::None;
+    // written at the call; with parameters declared so too, only what all of
+    // them have (round 323).
+    llvm::SmallVector<EStable, 2> Of;
+    const FieldDecl *Member = returnsPartMember(Callee);
+    if (Member) {
+      if (!Object)
+        return EStable::None;
+      const EStable OfMember = MemberOf(Member, stabilityIn(Object, Depth + 1));
+      if (OfMember != EStable::Stable)
+        return EStable::None;
+      Of.push_back(OfMember);
+    }
     if (const llvm::SmallVector<const Expr *, 2> Parts = returnedParts(Call);
-        !Parts.empty()) {
+        Member || !Parts.empty()) {
       // Only what never changes carries through a call: a part of what is
-      // placed can be an entry of a collection in it (round 322).
-      llvm::SmallVector<EStable, 2> Of;
+      // placed can be an entry of a collection in it (round 322). Of the
+      // member form the object's part is the member, told above.
       for (const Expr *Part : Parts) {
+        if (Member && Part == Object)
+          continue;
         const EStable Each = stabilityIn(Part, Depth + 1);
         if (Each != EStable::Stable && Each != EStable::Null)
           return EStable::None;
@@ -8733,8 +8763,10 @@ public:
       }
       return mergeStable(Of);
     }
+    // Of a coroutine, what its awaited future gives, not the future.
     if (const FieldDecl *Member = creditedEntriesOf(Callee);
-        Member && Object && isa<CXXMethodDecl>(Callee))
+        Member && Object && isa<CXXMethodDecl>(Callee) &&
+        (Awaited || !returnsMalterlibFuture(Callee)))
       return MemberOf(Member, stabilityIn(Object, Depth + 1));
     return EStable::None;
   }
@@ -9062,7 +9094,7 @@ public:
       llvm::SmallVector<const Expr *, 4> Arguments;
       bindArguments(Call, Callee, Object, Arguments);
       // Of a future, the declaration is about what the future gives.
-      return declaredGiven(Call, Callee, Object, Depth);
+      return declaredGiven(Call, Callee, Object, Depth, /*Awaited=*/true);
     }
     if (const auto *Call = dyn_cast<CallExpr>(E)) {
       // Moved or forwarded, what is given, as proven.

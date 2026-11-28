@@ -875,11 +875,15 @@ pointer subscripted is the pointer stepped):
   const &_Migrations, ...)``; of a member function declared
   ``DMibReturnsPart(Member)``, as a lookup into ``Member`` of the object
   written at the call would be (never changes when ``Member`` is const or
-  ``DMibSetInConstructor``, by its ``DMibActorEntries`` rules otherwise); of a
+  ``DMibSetInConstructor``, by its ``DMibActorEntries`` rules otherwise; with
+  parameters also declared ``DMibReturnsPart``, only what all of them and the
+  member are; a reference or ``mutable`` member credits nothing; an explicit
+  specialization only when it is declared so itself); of a
   member function declared
   ``DMibActorEntriesOf(Member)`` on its result, called on what is placed, an
   entry that never changes when ``Member`` is const or ``DMibSetInConstructor``,
-  ``fp_FindMigration(Key)`` of the actor; of an awaited future of
+  ``fp_FindMigration(Key)`` of the actor, of a coroutine only what the awaited
+  call gives; of an awaited future of
   :option:`FutureTypes`, also one a local holds it was made with,
   ``co_await fg_Find(mp_Migrations)``, what the declaration of the coroutine
   says the same way (the await is taken to give what the coroutine returned;

@@ -705,12 +705,21 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
              "anything")
             << Function << Function->getReturnType();
       else if (const std::optional<StringRef> Name = returnsPartName(Function);
-               Name && !Name->empty() && !returnsPartMember(Function))
-        diag(Function->getLocation(),
-             "%0 is declared to return a part of its member '%1' "
-             "(DMibReturnsPart), but %2 has no one non-static data member "
-             "named so")
-            << Function << *Name << Method->getParent();
+               Name && !Name->empty() && !returnsPartMember(Function)) {
+        if (returnsPartNamed(Function))
+          diag(Function->getLocation(),
+               "%0 is declared to return a part of its member '%1' "
+               "(DMibReturnsPart), but that is a reference, mutable or static "
+               "member, which isn't a part of the object by containment; it "
+               "credits nothing")
+              << Function << *Name;
+        else
+          diag(Function->getLocation(),
+               "%0 is declared to return a part of its member '%1' "
+               "(DMibReturnsPart), but %2 has no one non-static data member "
+               "named so")
+              << Function << *Name << Method->getParent();
+      }
     }
     if (entriesOfName(Function) && Method &&
         Method->isImplicitObjectMemberFunction() && entriesOf(Function))

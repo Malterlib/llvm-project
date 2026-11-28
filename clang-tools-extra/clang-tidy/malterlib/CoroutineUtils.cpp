@@ -211,6 +211,20 @@ static bool isMalterlibFutureType(QualType Type) {
   return Name == "TCFuture" || Name == "TCFutureWithFlags";
 }
 
+QualType declaredResultType(const FunctionDecl *Function) {
+  if (!Function)
+    return {};
+  const QualType Result = Function->getReturnType();
+  if (isMalterlibFutureType(Result))
+    if (const QualType Value = futureValueType(Result); !Value.isNull())
+      return Value;
+  return Result;
+}
+
+bool returnsMalterlibFuture(const FunctionDecl *Function) {
+  return Function && isMalterlibFutureType(Function->getReturnType());
+}
+
 bool coroutineStartsWhereCalled(const FunctionDecl *Coroutine) {
   if (isMalterlibFutureType(Coroutine->getReturnType()))
     return true;
@@ -11652,7 +11666,8 @@ EEntriesOfMisuse entriesOfMisuse(const Decl *Declared,
   // Of a function, its result.
   QualType Type;
   if (const auto *Result = dyn_cast<FunctionDecl>(Declared))
-    Type = Result->getReturnType();
+    // Of a coroutine, what its future gives (round 323).
+    Type = declaredResultType(Result);
   else if (const auto *Value = dyn_cast<ValueDecl>(Declared))
     Type = Value->getType();
   else
@@ -11905,6 +11920,44 @@ bool selectsOwnerAccessors(const CXXForRangeStmt *Range,
     return Callee->getNumParams() >= 1 && returnsPartOfParameter(Callee, 0);
   };
   return Selected(Range->getBeginStmt()) && Selected(Range->getEndStmt());
+}
+
+const Expr *preservedValue(const Expr *E) {
+  if (!E)
+    return nullptr;
+  if (const auto *Paren = dyn_cast<ParenExpr>(E))
+    return Paren->getSubExpr();
+  if (const auto *Full = dyn_cast<FullExpr>(E))
+    return Full->getSubExpr();
+  if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
+    return Temporary->getSubExpr();
+  if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(E))
+    return Bind->getSubExpr();
+  if (const auto *Cast = dyn_cast<CastExpr>(E)) {
+    switch (Cast->getCastKind()) {
+    case CK_NoOp:
+    case CK_DerivedToBase:
+    case CK_UncheckedDerivedToBase:
+      return Cast->getSubExpr();
+    case CK_LValueToRValue:
+      return isa<ImplicitCastExpr>(Cast) ? Cast->getSubExpr() : nullptr;
+    default:
+      return nullptr;
+    }
+  }
+  if (const auto *Comma = dyn_cast<BinaryOperator>(E);
+      Comma && Comma->getOpcode() == BO_Comma)
+    return Comma->getRHS();
+  if (const auto *List = dyn_cast<InitListExpr>(E);
+      List && List->getNumInits() == 1)
+    return List->getInit(0);
+  if (const auto *List = dyn_cast<CXXParenListInitExpr>(E);
+      List && List->getInitExprs().size() == 1)
+    return List->getInitExprs()[0];
+  if (const auto *Call = dyn_cast<CallExpr>(E);
+      Call && Call->getNumArgs() >= 1 && givesFirstArgumentProven(Call))
+    return Call->getArg(0);
+  return nullptr;
 }
 
 bool isDeclaredOwnerType(QualType Type, const ASTContext &Context,
@@ -12229,10 +12282,33 @@ static EStatic staticIn(const Expr *E, ASTContext &Context, int Depth) {
                    EStatic::Static
                ? EStatic::Static
                : EStatic::None;
+  // An awaited future of a coroutine declared DMibStaticStorage on what it
+  // gives: that (round 323).
+  if (const auto *Await = dyn_cast<CoawaitExpr>(E)) {
+    const Expr *Operand = Await->getOperand();
+    for (int Step = 0; Operand && Step < 8; ++Step) {
+      Operand = Operand->IgnoreParenImpCasts();
+      if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Operand))
+        Operand = Temporary->getSubExpr();
+      else if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(Operand))
+        Operand = Bind->getSubExpr();
+      else if (const auto *Moved = dyn_cast<CallExpr>(Operand);
+               Moved && Moved->getNumArgs() == 1 &&
+               givesFirstArgumentProven(Moved))
+        Operand = Moved->getArg(0);
+      else
+        break;
+    }
+    const auto *Call = dyn_cast_or_null<CallExpr>(Operand);
+    const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
+    return Callee && returnsMalterlibFuture(Callee) && staticStorage(Callee)
+               ? EStatic::Static
+               : EStatic::None;
+  }
   if (const auto *Call = dyn_cast<CallExpr>(E)) {
     const FunctionDecl *Callee = Call->getDirectCallee();
     if (Callee && staticStorage(Callee))
-      return EStatic::Static;
+      return returnsMalterlibFuture(Callee) ? EStatic::None : EStatic::Static;
     // A recognised move, forward or address of: what it is given.
     if (givesFirstArgumentProven(Call))
       return staticIn(Call->getArg(0), Context, Depth + 1);
@@ -14303,8 +14379,18 @@ static void addClosureConsumers(const Expr *E, const CXXRecordDecl *Closure,
       // parameter it keeps (keptFunctionParameters, the binder): credited
       // whatever the name rules below say of the name, which only a
       // still-listed callee goes by.
+      // A name handled by name, hard-coded or still listed, keeps that
+      // handling: the annotation on it changes nothing (round 323).
+      const bool ByName =
+          Name == "fg_CallSafe" || Name == "fg_ToSharedPointer" ||
+          Name == "fg_Dispatch" || Name == "fg_DirectDispatch" ||
+          Name == "fg_ConcurrentDispatch" || Name == "f_Bind" ||
+          Name == "f_BindByValue" || Name == "f_Invoke" ||
+          Name == "f_DispatchWithReturn" || Name == "TCActor" ||
+          Name == "TCWeakActor" || Name == "TCDistributedActor" ||
+          (!Name.empty() && llvm::is_contained(SafeCallees, Name));
       if (const FunctionDecl *Keeping = Call->getDirectCallee();
-          Keeping && keepsGivenFunction(Keeping) &&
+          !ByName && Keeping && keepsGivenFunction(Keeping) &&
           llvm::any_of(Call->arguments(), [&](const Expr *Argument) {
             if (!isOperand(Argument, Child))
               return false;

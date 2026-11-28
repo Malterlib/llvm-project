@@ -180,8 +180,14 @@ std::optional<StringRef> returnsPartName(const FunctionDecl *Function);
 
 /// The non-static data member of its class that `DMibReturnsPart(Member)` on
 /// \p Function, a non-static member function, names, as member lookup finds
-/// it, one alone; null without a name or when it doesn't resolve.
+/// it, one alone, held by value and not `mutable`; null without a name, when
+/// it doesn't resolve, or for a reference, mutable or static member (a
+/// misuse, credited nowhere).
 const FieldDecl *returnsPartMember(const FunctionDecl *Function);
+
+/// What the name `DMibReturnsPart(Member)` on \p Function resolves to by
+/// member lookup in its class, one alone, whatever it is.
+const NamedDecl *returnsPartNamed(const FunctionDecl *Function);
 
 /// Whether \p Function states \p Kind on a declaration other than its
 /// first, where the calls that see only the first don't see it.

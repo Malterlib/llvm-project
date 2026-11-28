@@ -7,10 +7,10 @@
 //===----------------------------------------------------------------------===//
 
 #include "ThreadLocalStorageCheck.h"
+#include "ActorAnnotations.h"
 #include "AnnotationVerifier.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
-#include "ActorAnnotations.h"
 #include "HeldData.h"
 #include "ThreadLocalUtils.h"
 #include "ValueFlow.h"
@@ -19,6 +19,7 @@
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ParentMapContext.h"
+#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "clang/Lex/Lexer.h"
@@ -1870,6 +1871,9 @@ void ThreadLocalStorageCheck::registerMatchers(MatchFinder *Finder) {
   Finder->addMatcher(functionDecl(hasAttr(attr::Annotate)).bind("annotated"),
                      this);
   Finder->addMatcher(cxxMethodDecl(isOverride()).bind("override"), this);
+  // The overrides in the instantiated classes clang made, which this check's
+  // traversal doesn't visit: told once for the translation unit.
+  Finder->addMatcher(translationUnitDecl().bind("unit"), this);
 }
 
 /// Whether \p Value, given to what is of \p Type, in an instantiation of a
@@ -2910,29 +2914,45 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
             << Annotated << Name;
     return;
   }
-  // Also on instantiations, where a class template overriding through a
-  // dependent base has what it overrides; this check's traversal doesn't
-  // visit them, so they are found from the pattern.
-  if (const auto *Matched = Result.Nodes.getNodeAs<CXXMethodDecl>("override")) {
-    llvm::SmallVector<const CXXMethodDecl *, 4> Overrides{Matched};
-    if (const ClassTemplateDecl *Class =
-            Matched->getParent()->getDescribedClassTemplate())
-      for (const ClassTemplateSpecializationDecl *Specialization :
-           Class->specializations())
-        for (const Decl *Member : Specialization->decls())
-          if (const auto *Each = dyn_cast<CXXMethodDecl>(Member);
-              Each && Each->getInstantiatedFromMemberFunction() == Matched)
-            Overrides.push_back(Each);
-    for (const CXXMethodDecl *Override : Overrides)
-      for (const CXXMethodDecl *Overridden : Override->overridden_methods())
-        if (returnsThreadLocal(Overridden) != returnsThreadLocal(Override) ||
-            returnsGivenThreadLocal(Overridden) !=
-                returnsGivenThreadLocal(Override))
-          diag(Override->getLocation(),
-               "%0 isn't declared to return thread-local data "
-               "(DMibReturnsThreadLocal, DMibReturnsGivenThreadLocal) as %1, "
-               "which it overrides, is; declare them the same")
-              << Override << Overridden;
+  // An override is declared to return thread-local data as what it
+  // overrides is: of the methods written, here; of those in the
+  // instantiated classes clang made, whatever keyword, nesting or partial
+  // specialization, decided on the instantiations themselves ("unit").
+  auto CheckOverride = [&](const CXXMethodDecl *Override) {
+    for (const CXXMethodDecl *Overridden : Override->overridden_methods())
+      if (returnsThreadLocal(Overridden) != returnsThreadLocal(Override) ||
+          returnsGivenThreadLocal(Overridden) !=
+              returnsGivenThreadLocal(Override))
+        diag(Override->getLocation(),
+             "%0 isn't declared to return thread-local data "
+             "(DMibReturnsThreadLocal, DMibReturnsGivenThreadLocal) as %1, "
+             "which it overrides, is; declare them the same")
+            << Override << Overridden;
+  };
+  if (const auto *Override =
+          Result.Nodes.getNodeAs<CXXMethodDecl>("override")) {
+    CheckOverride(Override);
+    return;
+  }
+  if (const auto *Unit = Result.Nodes.getNodeAs<TranslationUnitDecl>("unit")) {
+    struct CInstantiatedOverrides
+        : RecursiveASTVisitor<CInstantiatedOverrides> {
+      bool shouldVisitTemplateInstantiations() const { return true; }
+      bool VisitCXXMethodDecl(CXXMethodDecl *Method) {
+        if (Method->size_overridden_methods() > 0 &&
+            isTemplateInstantiation(Method->getTemplateSpecializationKind()))
+          Found.push_back(Method);
+        return true;
+      }
+      llvm::SmallVector<const CXXMethodDecl *, 16> Found;
+    } Visitor;
+    Visitor.TraverseDecl(const_cast<TranslationUnitDecl *>(Unit));
+    // Each told as in its instantiation (not of the translation unit, which
+    // has none around it).
+    for (const CXXMethodDecl *Override : Visitor.Found) {
+      const InstantiationScope Scope(*this, Override);
+      CheckOverride(Override);
+    }
     return;
   }
   const auto *Function = Result.Nodes.getNodeAs<FunctionDecl>("function");
@@ -3008,6 +3028,11 @@ static bool provenThreadLocal(const Expr *E, bool Given,
     case CK_UncheckedDerivedToBase:
     case CK_ArrayToPointerDecay:
       return Next(Cast->getSubExpr());
+    // A pointer as one to `void`, implicitly, the same storage (as in B).
+    case CK_BitCast:
+      return isa<ImplicitCastExpr>(Cast) && Cast->getType()->isVoidPointerType()
+                 ? Next(Cast->getSubExpr())
+                 : false;
     // A conversion function is a call: proven when it is declared so,
     // `TCThreadLocal::operator t_CData *`, by the call's own rule.
     case CK_UserDefinedConversion:

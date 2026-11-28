@@ -6,14 +6,14 @@
 // data (lines marked // W must warn, // C must stay clean).
 #include "malterlib-actor-phase.h"
 TCFuture<int> fg_Wait();
-template <typename K, typename V> struct TCMapLike { V *f_FindEqual(K const &); V const *f_FindEqual(K const &) const; };
+namespace NR322 { template <typename K, typename V> struct TCMap { V *f_FindEqual(K const &); V const *f_FindEqual(K const &) const; void f_Clear(); }; }
 struct CHolder
 {
 	int m_Value = 0;
 	int *m_pValue = nullptr;
 	int &m_rValue;
 	NMib::NContainer::TCVector<int> m_Vector;
-	TCMapLike<int, int> m_Map;
+	NR322::TCMap<int, int> m_Map;
 };
 TCFuture<int> fg_MemberRef(DMibStaticStorage CHolder const &_Holder) // W a pointer held in what it refers to
 // CHECK-MESSAGES: :[[@LINE-1]]:61: warning: TCFuture coroutine 'fg_MemberRef' uses '_Holder' after a susp{{.*}}
@@ -42,8 +42,7 @@ TCFuture<int> fg_OwnerEntry(DMibStaticStorage CHolder *_pHolder) // W an entry o
 	co_await fg_Wait();
 	co_return rValue;
 }
-TCFuture<int> fg_MapEntry(DMibStaticStorage CHolder const &_Holder) // W what a lookup in it gives
-// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: TCFuture coroutine 'fg_MapEntry' uses '_Holder' after a suspe{{.*}}
+TCFuture<int> fg_MapEntry(DMibStaticStorage CHolder const &_Holder) // C as for an unannotated parameter, which this check doesn't follow into what a lookup gives (round 323: the annotated parameter is judged as an unannotated one but for what is proven contained)
 {
 	int const *pValue = _Holder.m_Map.f_FindEqual(1);
 	co_await fg_Wait();

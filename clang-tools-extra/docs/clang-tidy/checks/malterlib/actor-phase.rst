@@ -322,19 +322,26 @@ annotated declaration must be proven, by these lines only:
 - of ``DMibActorEntriesOf``: an entry of ``Member`` on the destination's object
   path obtained here, from an accessor of ``Member`` (recognised by its
   declared result, a pointer or a reference to the element type or an iterator
-  of it, and given no pointer or reference to the element type), its address
+  of it, and given nothing that can give back what isn't an entry, as the
+  credit side tells it: no pointer or reference to the element type or a base
+  of it, no ``void *``, no reference to such a pointer), its address
   or dereference, the loop variable of a range-for over ``Member``, or a
   ``T *`` obtained the same way from a collection on that path annotated with
   the same member (``mp_Free.f_Pop()``, a slot loaded at once);
 - of ``DMibStaticStorage``: the address of, or a reference to, a variable of
   static storage duration that isn't ``thread_local``, a string literal, a
   part of such by containment, a proven pointer stepped by a number, and of an
-  annotated pointer ``A``: ``*A``, a part of it and its address;
+  annotated pointer ``A``: ``*A``, a part of it and its address; a call of a
+  function declared so is proven by its declared result, also one that
+  returns a reference; of an iterator, a handle or a view in a static slot,
+  only a loaded pointer whose slot is itself declared so (the slot being
+  static says nothing of what it refers to);
 - the loaded value of a declaration annotated alike (of
   ``DMibActorEntriesOf``: a member on that path, or a parameter of a member
   function whose ``this`` is that path), and the result of a call of a
   function annotated alike (a member function called on that path);
-- a tracked local each of whose reaching values is proven, and a by-copy or
+- a tracked local each of whose reaching values is proven (a local assigned
+  inside any lambda, called in place or not, is untracked), and a by-copy or
   init capture of a lambda that isn't ``mutable``, of what was proven where the
   lambda is made;
 - ``c ? a : b`` with both proven, the right side of a comma, an implicit,
@@ -362,7 +369,11 @@ member initializers, aggregate initialization of a struct with an annotated
 member (a new object, on no path: only null), an argument given to an
 annotated parameter (of ``DMibActorEntriesOf``, of a member function called on
 a path; default arguments and actor calls included), a ``return`` of a
-function annotated on its result, and, for an annotated collection, each
+function annotated on its result and each ``co_return`` of a coroutine
+annotated on its result (on a coroutine every result annotation is about what
+its future gives: the declaration is judged on the future's value type, and
+what an awaited call of it gives is credited only of one of ``FutureTypes``,
+never the future itself), and, for an annotated collection, each
 argument that is a pointer or a reference to the element type given to one of
 its non-const member functions, and a whole copy, move or assignment of it
 from anything but a collection on the same path annotated with the same member
@@ -396,7 +407,11 @@ the object it is called on: what the function returns, by pointer, reference,
 view or iterator, is that argument or object or a part of it by containment,
 or null; of a coroutine, what its future gives; ``DMibReturnsPart(Member)`` on
 a member function: a part of that member of the object, which must resolve to
-one non-static data member, and an entry of it for ``DMibActorEntriesOf``).
+one non-static data member that isn't a reference or ``mutable`` (else it is
+reported at the declaration and credits nothing), and an entry of it for
+``DMibActorEntriesOf``). With several roots declared, the member and
+parameters declared so, the result is credited with only what all of them
+have.
 Written ``DMibReturnsPart()`` without a member. Each ``return`` and
 ``co_return`` of a function declared so must give, by these lines only: null;
 the parameter declared so (a pointer one never pointed elsewhere in the body),

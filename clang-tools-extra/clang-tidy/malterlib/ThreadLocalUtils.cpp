@@ -769,10 +769,7 @@ EReach CThreadLocalData::rootAt(const Expr *E, unsigned Level) const {
     // called on (relatedToObject), also what each way of each of its returns
     // ends at, of what it is called with (returnedRoots), `fg_Const(Copy)`,
     // before its type.
-    // Also what is declared to give a part of what it is given
-    // (DMibReturnsPart): thread-local data when that is.
-    if (givesItsArgument(cast<CallExpr>(E)) || relatedToObject(E) ||
-        !returnedParts(cast<CallExpr>(E)).empty())
+    if (givesItsArgument(cast<CallExpr>(E)) || relatedToObject(E))
       return EReach::Continue;
     if (const FunctionDecl *Callee = callTarget(E, Context)) {
       const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
@@ -795,6 +792,10 @@ EReach CThreadLocalData::rootAt(const Expr *E, unsigned Level) const {
                  ? EReach::Root
                  : EReach::Stop;
     }
+    // Declared to give a part of what it is given (DMibReturnsPart): also
+    // thread-local data when that is; it only adds to the type rule above.
+    if (!returnedParts(cast<CallExpr>(E)).empty())
+      return EReach::Continue;
     return givesData(callTarget(E, Context)) ? EReach::Root
                                              : EReach::Continue;
   }
@@ -914,10 +915,11 @@ bool CThreadLocalData::isRoot(const Expr *E) const {
   // accessor gives, of any type.
   case EStatement::Call: {
     if (isExplicitThread(E) || givesItsArgument(cast<CallExpr>(E)) ||
-        relatedToObject(E) || !returnedParts(cast<CallExpr>(E)).empty())
+        relatedToObject(E))
       return false;
     if (!Typed(cast<CallExpr>(E)->getCallReturnType(Context)))
-      return givesData(callTarget(E, Context));
+      return returnedParts(cast<CallExpr>(E)).empty() &&
+             givesData(callTarget(E, Context));
     const Expr *Object = callObject(E, Context);
     return (!Object || !OfExplicitThread(Object)) &&
            !givesExplicitThread(E, OfExplicitThread);

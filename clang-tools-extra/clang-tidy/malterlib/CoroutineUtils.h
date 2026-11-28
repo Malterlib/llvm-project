@@ -345,6 +345,14 @@ bool isSuspension(const Stmt *S);
 /// that is true, and any other does.
 bool coroutineStartsWhereCalled(const FunctionDecl *Coroutine);
 
+/// What \p Function's result annotations are about: of one returning a
+/// future of Malterlib, what the future gives, else its result type.
+QualType declaredResultType(const FunctionDecl *Function);
+
+/// Whether \p Function returns a future of Malterlib, `TCFuture` or
+/// `TCFutureWithFlags`, whose result annotations are about what it gives.
+bool returnsMalterlibFuture(const FunctionDecl *Function);
+
 /// Whether the awaiter of \p Suspend never suspends: `CSuspendNever`, or one
 /// whose `await_ready` that isn't virtual only returns true.
 bool awaiterNeverSuspends(const CoroutineSuspendExpr *Suspend);
@@ -1450,6 +1458,15 @@ bool givesFirstArgumentProven(const CallExpr *Call);
 /// the credit and of VERIFY-GRAMMAR C1.
 bool namedCalleeCredits(const CallExpr *Call, llvm::StringRef Name,
                         const Expr *Argument);
+
+/// The one operand that \p E passes on as it is, its value and what it
+/// designates unchanged: of parentheses, full expressions and temporaries,
+/// a cast that keeps the object (also a load), the right side of a comma, a
+/// braced or parenthesized initialization of one element, a recognised move,
+/// forward or address of (givesFirstArgumentProven); null for anything else.
+/// Of a conditional, each arm (not here). The one helper of what passes on
+/// what a value needs.
+const Expr *preservedValue(const Expr *E);
 
 /// What \p Call is declared to give a part of (`DMibReturnsPart`): the
 /// object of a member function declared so, and the argument of each

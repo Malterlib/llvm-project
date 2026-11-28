@@ -520,10 +520,14 @@ Options
    an instantiation as its template, or the partial specialization it
    instantiates), as its first declaration states it (one stated only on a
    later declaration is reported and credits nothing), given the closure as
-   the argument of the parameter it keeps (not through ``...``), before any
-   rule of a name listed here; an explicit specialization only when it is
-   declared so itself, and aggregate initialization of a class declared so
-   not at all, which runs no constructor. An override must be declared so as
+   the argument of the parameter it keeps (not through ``...``); a name
+   listed here, or one the checks know by name (``fg_CallSafe``, the
+   dispatches, ``f_Bind``, ``f_Invoke``, ``f_DispatchWithReturn``, the actor
+   handles), is judged by its name first, so declaring it so changes no
+   report; an explicit specialization only when it is declared so itself
+   (also a constructor or an operator explicitly specialized for one
+   instantiation of a class declared so), and aggregate initialization of a
+   class declared so not at all, which runs no constructor. An override must be declared so as
    what it overrides is, which is reported otherwise.
 
    Which parameter is the callable it keeps is stated by the declaration:
@@ -556,7 +560,9 @@ Options
       constructor of a class declared so, or a name still listed here in the
       argument position the credit gives a closure for that name (of
       ``fg_CallSafe``, ``f_Invoke`` and ``f_DispatchWithReturn`` the first, of
-      a dispatch the function it dispatches), for that parameter;
+      a dispatch the function it dispatches), for that parameter, only when
+      the credit side credits it under the current options (``fg_CallSafe``
+      removed from this list vouches for nothing);
    2. in a coroutine that takes it by value, called and awaited in one
       expression, ``co_await _fFunction(...)`` (also through a recognised
       move, or ``.operator()``), where what is awaited is of one of the types

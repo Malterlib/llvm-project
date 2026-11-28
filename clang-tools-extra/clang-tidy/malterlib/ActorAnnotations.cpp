@@ -245,10 +245,13 @@ bool keepsGivenFunction(const FunctionDecl *Function) {
     if (firstDeclarationParameterFact(Function, iParameter,
                                       AnnotationKeepsGivenFunction))
       return true;
-  // Of a class declared so, its constructors and operators.
+  // Of a class declared so, its constructors and operators; not one
+  // explicitly specialized for one instantiation, which is credited only by
+  // its own declaration.
   if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
-      Method && (isa<CXXConstructorDecl>(Method) ||
-                 Method->isOverloadedOperator()))
+      Method &&
+      (isa<CXXConstructorDecl>(Method) || Method->isOverloadedOperator()) &&
+      Method->getTemplateSpecializationKind() != TSK_ExplicitSpecialization)
     return keepsGivenFunction(Method->getParent());
   return false;
 }
@@ -317,10 +320,15 @@ bool returnsGivenThreadLocal(const FunctionDecl *Function) {
          firstDeclarationFact(Function, AnnotationReturnsGivenThreadLocal);
 }
 
+static const AnnotateAttr *returnsPartAnnotation(const FunctionDecl *Function);
+
 bool returnsPartOfObject(const FunctionDecl *Function) {
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
-  return Method && !Method->isStatic() && !isLambdaFunction(Function) &&
-         firstDeclarationFact(Function, AnnotationReturnsPart);
+  if (!Method || Method->isStatic() || !returnsPartAnnotation(Function))
+    return false;
+  // Naming a member, only one that is a part (returnsPartMember).
+  const std::optional<StringRef> Name = returnsPartName(Function);
+  return !Name || Name->empty() || returnsPartMember(Function);
 }
 
 bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter) {
@@ -344,6 +352,30 @@ static const AnnotateAttr *returnsPartAnnotation(const FunctionDecl *Function) {
       Function = From;
       continue;
     }
+    // An explicit specialization only by what is written on its own
+    // declarations, not what it inherits from its template
+    // (firstDeclarationFact).
+    if (Function->getTemplateSpecializationKind() ==
+        TSK_ExplicitSpecialization) {
+      const FunctionDecl *Template =
+          Function->getPrimaryTemplate()
+              ? Function->getPrimaryTemplate()->getTemplatedDecl()
+              : Function->getInstantiatedFromMemberFunction();
+      llvm::SmallVector<SourceLocation, 2> Inherited;
+      if (Template)
+        for (const FunctionDecl *Redeclaration : Template->redecls())
+          for (const auto *Attribute :
+               Redeclaration->specific_attrs<AnnotateAttr>())
+            if (Attribute->getAnnotation() == AnnotationReturnsPart)
+              Inherited.push_back(Attribute->getLocation());
+      for (const FunctionDecl *Each : Function->redecls())
+        for (const auto *Attribute : Each->specific_attrs<AnnotateAttr>())
+          if (Attribute->getAnnotation() == AnnotationReturnsPart &&
+              !Attribute->isInherited() &&
+              !llvm::is_contained(Inherited, Attribute->getLocation()))
+            return Attribute;
+      return nullptr;
+    }
     for (const auto *Attribute :
          Function->getFirstDecl()->specific_attrs<AnnotateAttr>())
       if (Attribute->getAnnotation() == AnnotationReturnsPart)
@@ -363,21 +395,29 @@ std::optional<StringRef> returnsPartName(const FunctionDecl *Function) {
   return StringRef();
 }
 
-const FieldDecl *returnsPartMember(const FunctionDecl *Function) {
+const NamedDecl *returnsPartNamed(const FunctionDecl *Function) {
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
   const std::optional<StringRef> Name = returnsPartName(Function);
   if (!Method || Method->isStatic() || !Name || Name->empty())
     return nullptr;
   llvm::SmallVector<const NamedDecl *, 2> Found;
-  if (!lookupMember(Method->getParent(),
-                    DeclarationName(&const_cast<ASTContext &>(
-                                         Method->getASTContext())
-                                         .Idents.get(*Name)),
-                    /*NonStatic=*/true, Found) ||
+  if (!lookupMember(
+          Method->getParent(),
+          DeclarationName(&const_cast<ASTContext &>(Method->getASTContext())
+                               .Idents.get(*Name)),
+          /*NonStatic=*/false, Found) ||
       Found.size() != 1)
     return nullptr;
-  const auto *Field = dyn_cast<FieldDecl>(Found.front());
-  return Field ? Field->getCanonicalDecl() : nullptr;
+  return Found.front();
+}
+
+const FieldDecl *returnsPartMember(const FunctionDecl *Function) {
+  // A data member held by value that isn't `mutable`: a reference, mutable
+  // or static member is a misuse, credited nowhere.
+  const auto *Field = dyn_cast_or_null<FieldDecl>(returnsPartNamed(Function));
+  if (!Field || Field->isMutable() || Field->getType()->isReferenceType())
+    return nullptr;
+  return Field->getCanonicalDecl();
 }
 
 bool returnsPart(const FunctionDecl *Function) {
@@ -567,8 +607,9 @@ bool staticStorageMisuse(const Decl *D) {
   if (staticStorageOnActorReference(D))
     return true;
   QualType Type;
+  // Of a coroutine, what its future gives (round 323).
   if (const auto *Function = dyn_cast_or_null<FunctionDecl>(D))
-    Type = Function->getReturnType();
+    Type = declaredResultType(Function);
   else if (const auto *Value = dyn_cast_or_null<ValueDecl>(D))
     Type = Value->getType();
   else

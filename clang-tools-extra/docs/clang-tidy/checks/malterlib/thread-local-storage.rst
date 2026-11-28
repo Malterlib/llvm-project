@@ -307,7 +307,12 @@ Options
    A reference or pointer to a thread-local type alone proves nothing there,
    nor does a function whose body gives the data without the annotation. The
    annotation must be on the first declaration and alike on an override;
-   otherwise it is reported. The annotation vouches for the result only:
+   otherwise it is reported. The override rule is decided on the classes
+   clang instantiates, every instantiated member function that overrides,
+   also without the ``override`` keyword, of a nested class of a class
+   template and of a partial specialization. Conversions are as in B, an
+   implicit one to ``void *`` included. ``DMibReturnsPart`` on a callee only
+   adds: what the thread-local types identify of its result stays identified. The annotation vouches for the result only:
    what the function is given is judged as for any function that stores it.
    The annotated member functions of one of :option:`ThreadLocalTemplates`
    are verified like any other (a primitive there takes a ``NOLINT``); their

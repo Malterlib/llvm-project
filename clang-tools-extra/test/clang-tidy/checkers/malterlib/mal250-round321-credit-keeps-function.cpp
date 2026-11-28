@@ -98,5 +98,6 @@ void test(int n, COther &o)
 	detach(fg_Run<FCallback>(f)); // C
 	o.op.operator=(f); // C
 	CDispatcher D;
-	detach(D.f_DispatchWithReturn(1, f)); // C
+	detach(D.f_DispatchWithReturn(1, f)); // W a listed name is judged by its name, before its annotation (round 323, keeps 3)
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: the closure of a lambda coroutine that uses its captures aft{{.*}}
 }

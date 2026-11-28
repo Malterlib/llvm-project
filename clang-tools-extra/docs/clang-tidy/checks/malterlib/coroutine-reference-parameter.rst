@@ -167,16 +167,21 @@ Pointers and references to classes that derive from ``CActor``,
 ``CInternal *_pThis`` of a static function, and are not reported.
 
 A pointer or reference parameter declared ``DMibStaticStorage`` points or
-refers to what is null or has static storage duration, so a use of it after a
-suspension is fine, in both forms of the report; of a pointer or a reference
-only what it points or refers to, and what is in that by containment (its
-by-value members and the elements of its arrays): what is reached from it by
-leaving containment, a pointer or a view stored there (``*_ppValue`` of ``int
-**_ppValue``, ``_pHolder->m_pName``, ``_Holder.m_pName``), what a reference
-member there refers to, and what a member function of an object there gives,
-an entry of an owner or an iterator (``_Holder.m_Map.f_FindEqual(1)``), is
-followed as for a parameter that isn't declared so, unless that member is
-declared so itself; what is given to it is
+refers to what is null or has static storage duration. It stays the root of
+what is derived from it: a use after a suspension is exempt only where it is
+proven, by the same steps the static proof takes, to read what it points or
+refers to or a part of that by containment (its by-value members and the
+elements of its arrays), a pointer member declared so itself, or to only test
+the pointer, the referent or such a part, or give it to a call whose result
+is only tested or discarded or can't refer to anything (a value holding no
+pointer, reference or view, also in a future): ``_pHolder->m_Value``,
+``_pHolder != nullptr``, ``fg_Record(_pHolder)``, ``if (fg_Find(_pHolder))``.
+Everything else derived from it, a local alias (``CHolder const *pHolder =
+_pHolder;``), what a helper, a static member function or an operator gives of
+it, a pointer or a view stored there (``_pHolder->m_pName``), what a reference
+member there refers to, an entry of an owner or an iterator
+(``_Holder.m_Map.f_FindEqual(1)``), is borrowed data, followed as for a
+parameter that isn't declared so; what is given to it is
 verified by :doc:`malterlib-actor-phase <actor-phase>`, function by function
 against declarations: a call gives what its declaration says, so a helper
 that hands on a static pointer needs ``DMibStaticStorage`` on its result. The same holds through

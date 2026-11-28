@@ -61,6 +61,178 @@ static bool refersToSafeThisClass(QualType Type) {
 /// `this`: of an actor, its internals, or a class that allows it.
 static bool refersToSafeThisClass(QualType Type);
 
+/// Steps of the static proof that stay in what \p E designates by
+/// containment: parentheses, conversions that keep the object.
+static bool keepsObject(const Stmt *P) {
+  if (isa<ParenExpr>(P))
+    return true;
+  const auto *Cast = dyn_cast<ImplicitCastExpr>(P);
+  return Cast && (Cast->getCastKind() == CK_NoOp ||
+                  Cast->getCastKind() == CK_DerivedToBase ||
+                  Cast->getCastKind() == CK_UncheckedDerivedToBase);
+}
+
+/// Whether \p S, a name of \p Parameter, a pointer or a reference declared
+/// `DMibStaticStorage`, is a use proven to read the referent itself or a
+/// part of it by containment, by the steps of the static proof: `*_p`,
+/// `_p->`, `_p[i]` of the pointer, then by-value members (not a reference
+/// one), elements of its arrays and conversions that keep the object; and
+/// that what is read can't lead out of containment: a value that can't
+/// refer to anything, loaded, copied or given by address or reference, or a
+/// pointer member itself declared so, loaded; or the pointer, the referent
+/// or such a part only tested, or given to a call whose result can't lead
+/// out (onlyHanded). Anything else, an alias of it, a call whose result can
+/// refer, a pointer, view or iterator loaded from it, isn't.
+static bool staticPartUse(const Stmt *S, const ParmVarDecl *Parameter,
+                          ASTContext &Context) {
+  const auto *Ref = dyn_cast_or_null<DeclRefExpr>(S);
+  if (!Ref || Ref->getDecl() != Parameter)
+    return false;
+  const CAsIsParents AsIs(Context);
+  auto Up = [&](const Expr *E) -> const Stmt * {
+    const auto Parents = instantiatedParents(*E, Context);
+    return Parents.empty() ? nullptr : Parents[0].get<Stmt>();
+  };
+  // Past what keeps the value, \p Value only tested, `p != nullptr`, or
+  // given to a call whose result is only tested or discarded, or can't refer
+  // to anything (a value that holds no pointer, reference or view, also a
+  // future of such).
+  auto OnlyTested = [&](const Expr *Value) {
+    const Stmt *P = Up(Value);
+    while (P && (keepsObject(P) || isa<ExprWithCleanups, CXXBindTemporaryExpr,
+                                       MaterializeTemporaryExpr>(P))) {
+      Value = cast<Expr>(P);
+      P = Up(Value);
+    }
+    if (!P || isa<CompoundStmt>(P))
+      return P != nullptr;
+    if (const auto *Cast = dyn_cast<CastExpr>(P))
+      return Cast->getCastKind() == CK_PointerToBoolean ||
+             Cast->getCastKind() == CK_ToVoid;
+    if (const auto *Binary = dyn_cast<BinaryOperator>(P))
+      return Binary->isComparisonOp();
+    if (const auto *Unary = dyn_cast<UnaryOperator>(P))
+      return Unary->getOpcode() == UO_LNot;
+    if (const auto *If = dyn_cast<IfStmt>(P))
+      return If->getCond() == Value;
+    return false;
+  };
+  auto OnlyHanded = [&](const Expr *Value) {
+    if (OnlyTested(Value))
+      return true;
+    const Stmt *P = Up(Value);
+    while (P && keepsObject(P)) {
+      Value = cast<Expr>(P);
+      P = Up(Value);
+    }
+    const auto *Call = dyn_cast_or_null<CallExpr>(P);
+    if (!Call || !llvm::is_contained(Call->arguments(), Value))
+      return false;
+    if (OnlyTested(Call))
+      return true;
+    if (Call->isGLValue())
+      return false;
+    QualType Result = Call->getType();
+    if (const QualType Future = futureValueType(Result); !Future.isNull())
+      Result = Future;
+    return Result->isVoidType() ||
+           (!Result->isPointerType() && !Result->isReferenceType() &&
+            !Result->isMemberPointerType() && !canReferBack(Result, Context));
+  };
+  const Expr *E = Ref;
+  // Of the pointer, the referent through `*`, `->` or `[]`.
+  if (Parameter->getType()->isPointerType()) {
+    const Stmt *P = Up(E);
+    while (P && keepsObject(P)) {
+      E = cast<Expr>(P);
+      P = Up(E);
+    }
+    const auto *Load = dyn_cast_or_null<ImplicitCastExpr>(P);
+    if (!Load || Load->getCastKind() != CK_LValueToRValue)
+      return false;
+    // The pointer itself, to the referent.
+    if (OnlyHanded(Load))
+      return true;
+    E = Load;
+    P = Up(E);
+    while (P && isa<ParenExpr>(P)) {
+      E = cast<Expr>(P);
+      P = Up(E);
+    }
+    if (const auto *Deref = dyn_cast_or_null<UnaryOperator>(P);
+        Deref && Deref->getOpcode() == UO_Deref)
+      E = Deref;
+    else if (const auto *Member = dyn_cast_or_null<MemberExpr>(P);
+             Member && Member->isArrow() && Member->getBase() == E) {
+      const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
+      if (!Field || Field->getType()->isReferenceType())
+        return false;
+      E = Member;
+    } else if (const auto *Element = dyn_cast_or_null<ArraySubscriptExpr>(P);
+               Element && Element->getBase() == E)
+      E = Element;
+    else
+      return false;
+  }
+  // By containment: by-value members, elements of its arrays.
+  for (int Depth = 0; Depth < 32; ++Depth) {
+    const Stmt *P = Up(E);
+    if (!P)
+      return false;
+    if (keepsObject(P)) {
+      E = cast<Expr>(P);
+      continue;
+    }
+    if (const auto *Member = dyn_cast<MemberExpr>(P);
+        Member && !Member->isArrow() && Member->getBase() == E) {
+      const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
+      if (!Field || Field->getType()->isReferenceType())
+        return false;
+      E = Member;
+      continue;
+    }
+    if (const auto *Decay = dyn_cast<ImplicitCastExpr>(P);
+        Decay && Decay->getCastKind() == CK_ArrayToPointerDecay) {
+      const auto *Element = dyn_cast_or_null<ArraySubscriptExpr>(Up(Decay));
+      if (!Element || Element->getBase() != Decay)
+        return false;
+      E = Element;
+      continue;
+    }
+    // What is read, and whether it can lead out.
+    const QualType Type = E->getType();
+    const bool Contained = !Type->isPointerType() && !Type->isReferenceType() &&
+                           !canReferBack(Type, Context);
+    if (const auto *Load = dyn_cast<ImplicitCastExpr>(P);
+        Load && Load->getCastKind() == CK_LValueToRValue) {
+      // A pointer loaded from it: of a member declared so, static; else only
+      // where it is only tested (it points anywhere).
+      if (Type->isPointerType()) {
+        const auto *Member = dyn_cast<MemberExpr>(E->IgnoreParenImpCasts());
+        return (Member && staticStorage(Member->getMemberDecl())) ||
+               OnlyTested(Load);
+      }
+      return Contained;
+    }
+    if (const auto *Address = dyn_cast<UnaryOperator>(P);
+        Address && Address->getOpcode() == UO_AddrOf)
+      return Contained || OnlyHanded(Address);
+    // The referent or a part of it, by reference.
+    if (OnlyHanded(E))
+      return true;
+    if (const auto *Copy = dyn_cast<CXXConstructExpr>(P);
+        Copy && Copy->getConstructor() &&
+        Copy->getConstructor()->isCopyOrMoveConstructor())
+      return Contained;
+    // Bound to a temporary or given back by a `co_return`, which the promise
+    // copies.
+    if (isa<MaterializeTemporaryExpr, CoreturnStmt>(P))
+      return Contained;
+    return false;
+  }
+  return false;
+}
+
 const Stmt *CoroutineReferenceParameterCheck::borrowedUse(
     const FunctionDecl *Function, const ParmVarDecl *Parameter,
     ASTContext &Context, CLifetimeUse *Found) const {
@@ -78,93 +250,17 @@ const Stmt *CoroutineReferenceParameterCheck::borrowedUse(
   // still has the data.
   // Not to read only what is its own, of a view taken by value,
   // `Text.f_GetLen()`, which is in the frame.
-  // Of a pointer or reference declared `DMibStaticStorage`, what it points
-  // or refers to is static, and what is in that by containment, not what is
-  // reached from it by leaving containment: the roots are the pointer and
-  // view slots in it, `*_ppValue` of `int **_ppValue`, `_pHolder->m_pValue`,
-  // `_Holder.m_pValue`, whose values refer to the borrowed data (not a
-  // member declared so itself, whose value is static); what a reference
-  // member in it refers to; and what a member function of an object in it
-  // gives by pointer, reference, view or iterator, an entry of an owner,
-  // `_Holder.m_Map.f_FindEqual(1)`, `_pHolder->m_Vector[0]`.
+  // Of a pointer or reference declared `DMibStaticStorage`, the parameter
+  // stays the root: a use of it is exempt only when it is proven to read the
+  // referent itself or a part of it by containment, by the steps of the
+  // static proof (staticPartUse); everything else derived from it, an alias,
+  // a helper, a static member function or an operator given it, is borrowed
+  // data as for a parameter that isn't declared so.
   const bool PastStatic = (Pointer || Reference) && staticStorage(Parameter);
-  // Whether \p E is in the referent by containment: its by-value members and
-  // the elements of its arrays, from `*_p`, `_p->`, `_p[i]` or `_r`.
-  auto InPointee = [&](const Expr *E) {
-    for (int Step = 0; E && Step < 16; ++Step) {
-      E = E->IgnoreParenImpCasts();
-      const Expr *Pointer = nullptr;
-      if (const auto *Deref = dyn_cast<UnaryOperator>(E);
-          Deref && Deref->getOpcode() == UO_Deref)
-        Pointer = Deref->getSubExpr();
-      else if (const auto *Member = dyn_cast<MemberExpr>(E)) {
-        const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
-        if (!Field || Field->getType()->isReferenceType())
-          return false;
-        if (!Member->isArrow()) {
-          E = Member->getBase();
-          continue;
-        }
-        Pointer = Member->getBase();
-      } else if (const auto *Element = dyn_cast<ArraySubscriptExpr>(E)) {
-        if (!Element->getBase()->IgnoreParenImpCasts()->getType()->isPointerType()) {
-          E = Element->getBase()->IgnoreParenImpCasts();
-          continue;
-        }
-        Pointer = Element->getBase();
-      } else if (Reference)
-        return isReferenceTo(E, Parameter);
-      return Pointer && !Reference &&
-             isReferenceTo(Pointer->IgnoreParenImpCasts(), Parameter);
-    }
-    return false;
-  };
-  // Whether the object \p Member is a member of is in the referent.
-  auto HolderIn = [&](const MemberExpr *Member) {
-    return Member->isArrow()
-               ? !Reference &&
-                     isReferenceTo(Member->getBase()->IgnoreParenImpCasts(),
-                                   Parameter)
-               : InPointee(Member->getBase());
-  };
   auto IsParameter = [&](const Stmt *S) {
-    if (PastStatic) {
-      const auto *E = dyn_cast<Expr>(S);
-      if (!E)
-        return false;
-      E = E->IgnoreParens();
-      // What a reference member in it refers to.
-      if (const auto *Member = dyn_cast<MemberExpr>(E))
-        if (const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
-            Field && Field->getType()->isReferenceType() &&
-            !staticStorage(Field))
-          return HolderIn(Member);
-      // What a member function of an object in it gives that can refer
-      // elsewhere.
-      if (const auto *Call = dyn_cast<CXXMemberCallExpr>(E)) {
-        const QualType Result = Call->getType();
-        const Expr *Object = Call->getImplicitObjectArgument();
-        const auto *Callee = dyn_cast<MemberExpr>(Call->getCallee()->IgnoreParens());
-        if ((Call->isGLValue() || Result->isPointerType() ||
-             isIteratorType(Result) || isViewType(Result, Context)) &&
-            Object && Callee)
-          return HolderIn(Callee);
-      }
-      if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(E);
-          Operator && Operator->getNumArgs() >= 1 &&
-          isa_and_nonnull<CXXMethodDecl>(Operator->getDirectCallee()) &&
-          (Operator->isGLValue() || Operator->getType()->isPointerType() ||
-           isIteratorType(Operator->getType())))
-        return InPointee(Operator->getArg(0));
-      const auto *Member = dyn_cast<MemberExpr>(E);
-      return E->isGLValue() &&
-             (E->getType()->isPointerType() ||
-              isViewType(E->getType(), Context)) &&
-             !(Member && staticStorage(Member->getMemberDecl())) &&
-             InPointee(E);
-    }
     return isReferenceTo(S, Parameter) &&
-           !readsOnlyOwnPart(S, Parameter, Parameter->getType(), Context);
+           !readsOnlyOwnPart(S, Parameter, Parameter->getType(), Context) &&
+           !(PastStatic && staticPartUse(S, Parameter, Context));
   };
   // What a pointer or view parameter points to is the borrowed data.
   auto IsView = [&](QualType Type) { return isViewType(Type, Context); };
@@ -173,10 +269,13 @@ const Stmt *CoroutineReferenceParameterCheck::borrowedUse(
   // what its parameters refer to until then: only its result can keep it
   // longer.
   Roots.Joined = isJoinedByCallers(Function);
-  Roots.Decl = PastStatic ? nullptr : Parameter;
+  Roots.Decl = Parameter;
   // What it refers to where it is used, alive there when the frame holds a
-  // keeper of it by value, a parameter or a local in scope (Rule K).
-  Roots.AskKeepers = true;
+  // keeper of it by value, a parameter or a local in scope (Rule K); not of
+  // one declared DMibStaticStorage, whose referent being static says nothing
+  // of what is derived from it: what is exempt is decided at the use alone
+  // (staticPartUse).
+  Roots.AskKeepers = !PastStatic;
   Roots.Found = Found;
   return firstUseAfterSuspension(Function, IsParameter, Context, &Roots);
 }

@@ -481,16 +481,26 @@ void CBody::localFacts(const VarDecl *Local) const {
     }
     if (!Up || Reference)
       continue;
+    // Assigned or stepped: inside a lambda, called in place or not, it is
+    // untracked (round 323, VERIFY-GRAMMAR tracked locals); elsewhere the
+    // flow follows it.
+    const bool InLambda = !lambdasAround(Ref).empty();
+    auto Assign = [&](const Stmt *At) {
+      if (InLambda)
+        Untrack(At);
+      else
+        Fact.Assigned = true;
+    };
     if (const auto *Unary = dyn_cast<UnaryOperator>(Up)) {
       if (Unary->getOpcode() == UO_AddrOf)
         Untrack(Unary);
       else if (Unary->isIncrementDecrementOp())
-        Fact.Assigned = true;
+        Assign(Unary);
       continue;
     }
     if (const auto *Binary = dyn_cast<BinaryOperator>(Up)) {
       if (Binary->isAssignmentOp() && Binary->getLHS() == Named)
-        Fact.Assigned = true;
+        Assign(Binary);
       continue;
     }
     if (const auto *Call = dyn_cast<CallExpr>(Up)) {
@@ -506,7 +516,7 @@ void CBody::localFacts(const VarDecl *Local) const {
           Operator->getArg(0) == Named &&
           (Operator->isAssignmentOp() || Operator->getOperator() == OO_PlusPlus ||
            Operator->getOperator() == OO_MinusMinus)) {
-        Fact.Assigned = true;
+        Assign(Operator);
         continue;
       }
       if (receiverOf(Call, Callee).Object == Named)
@@ -2116,26 +2126,21 @@ CProof::EAccess CProof::access(const Expr *E) {
   if (!onPath(receiverPath(Receiver.Object, Member && Member->isArrow(), Body),
               Index))
     return EAccess::None;
-  const QualType Elements = Index ? Receiver.Object->getType()
-                                        .getNonReferenceType()
-                                  : Of->getType();
-  auto ElementOf = [&](QualType Type) {
-    return !Type.isNull() &&
-           (isElementTypeOf(Type, Of->getType(), Context) ||
-            isElementTypeOf(Type, Elements, Context));
-  };
-  for (const ParmVarDecl *Parameter : Method->parameters()) {
-    if (Parameter == Receiver.Parameter)
-      continue;
-    const QualType Type = Parameter->getType();
-    if ((Type->isPointerType() && ElementOf(Type->getPointeeType())) ||
-        (Type->isReferenceType() && ElementOf(Type.getNonReferenceType())))
-      return EAccess::None;
-  }
   const QualType Result = Method->getReturnType();
   const QualType Referent = Result->isPointerType()
                                 ? Result->getPointeeType()
                                 : Result.getNonReferenceType();
+  // Given nothing it can give back as what it gives, by the credit side's
+  // test (canGiveBack): one predicate (round 323).
+  for (const ParmVarDecl *Parameter : Method->parameters()) {
+    if (Parameter == Receiver.Parameter)
+      continue;
+    const QualType Type = Parameter->getType();
+    if (canGiveBack(Type, Referent, Context) ||
+        (Referent->isPointerType() &&
+         canGiveBack(Type, Referent->getPointeeType(), Context)))
+      return EAccess::None;
+  }
   if ((Result->isPointerType() || Result->isReferenceType()) &&
       isElementTypeOf(Referent, Of->getType(), Context))
     return EAccess::Entry;
@@ -2480,7 +2485,10 @@ bool CProof::designates(const Expr *E, int Depth) {
   if (const auto *Call = dyn_cast<CallExpr>(E)) {
     if (isRecognisedMoveOrForward(Call))
       return designates(Call->getArg(0), Depth + 1);
-    if (annotatedCall(Call) && Call->getType()->isReferenceType())
+    // Of a callee declared to return a reference (the declared result: a
+    // call's own type is never one).
+    if (annotatedCall(Call) &&
+        Call->getCallReturnType(Context)->isReferenceType())
       return true;
     if (Static)
       return false;
@@ -3110,9 +3118,12 @@ void CVerifier::givenToFunction(const FunctionDecl *Function,
   if (const auto *Method = dyn_cast<CXXMethodDecl>(Function); Method && Of)
     Path = memberPath(thisPath(), Method->getParent(), Of);
   CProof Proof(Body, Static, Of, Path);
-  const bool Proven = Function->getReturnType()->isReferenceType()
-                          ? Proof.designates(Value)
-                          : Proof.value(Value);
+  // Of a coroutine, what its future gives; what a `co_return` names, moved
+  // into the promise, is what it holds (an implicit move, a glvalue).
+  const bool Proven =
+      declaredResultType(Function)->isReferenceType() ? Proof.designates(Value)
+      : Value->isGLValue() ? Proof.loaded(Value->IgnoreParenNoopCasts(Context))
+                           : Proof.value(Value);
   if (!Proven)
     report(EVerifyFinding::Unproven, Value, Function);
 }
@@ -3664,6 +3675,11 @@ void CVerifier::run() {
     if (const auto *Return = dyn_cast<ReturnStmt>(S))
       if (const FunctionDecl *Function = Body.functionOf(Return))
         givenToFunction(Function, Return->getRetValue());
+    // Each co_return of a coroutine annotated on its result, like a return.
+    if (const auto *Return = dyn_cast<CoreturnStmt>(S))
+      if (const FunctionDecl *Function = Body.functionOf(Return);
+          Function && returnsMalterlibFuture(Function))
+        givenToFunction(Function, Return->getOperand());
     if (isa<InitListExpr, CXXParenListInitExpr>(S))
       aggregate(cast<Expr>(S));
     // E: a return of a function declared DMibReturnsPart, also a co_return.
@@ -3887,8 +3903,11 @@ static bool vouches(const Expr *Call, const FunctionDecl *Callee,
   // A still-listed one only in the position the credit side credits a
   // closure in for that name (namedCalleeCredits).
   const auto *Function = dyn_cast<CallExpr>(Call);
+  // fg_CallSafe only when the credit side credits it under these options
+  // (listed, giveUnlistedCallSafe), in its position.
   if (Name == "fg_CallSafe")
-    return Function && namedCalleeCredits(Function, Name, Given);
+    return Function && llvm::is_contained(Options.SafeCallees, Name) &&
+           namedCalleeCredits(Function, Name, Given);
   return llvm::is_contained(Options.SafeCallees, Name) &&
          (!Function || namedCalleeCredits(Function, Name, Given));
 }
