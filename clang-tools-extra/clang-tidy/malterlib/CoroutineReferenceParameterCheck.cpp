@@ -110,8 +110,10 @@ public:
     Type = Type.getCanonicalType();
     if (Type->isDependentType())
       return true;
-    if (const QualType Given = futureValueType(Type); !Given.isNull())
-      return !Given->isVoidType() && refersIn(Given, Seen);
+    // A future is the plumbing of what it gives, which is judged where it is
+    // awaited (rootAt of the co_await).
+    if (!futureValueType(Type).isNull())
+      return false;
     if (Type->isFunctionPointerType() || Type->isFunctionReferenceType() ||
         Type->isMemberFunctionPointerType())
       return false;
@@ -138,9 +140,15 @@ public:
     for (const CXXBaseSpecifier &Base : Record->bases())
       if (refersIn(Base.getType(), Seen))
         return true;
-    for (const FieldDecl *Field : Record->fields())
-      if (!staticStorage(Field) && refersIn(Field->getType(), Seen))
+    // Not a member declared DMibStaticStorage, nor one of a class declared
+    // DMibIntrusiveLink, the links of an intrusive collection (trusted).
+    for (const FieldDecl *Field : Record->fields()) {
+      const CXXRecordDecl *Class =
+          Context.getBaseElementType(Field->getType())->getAsCXXRecordDecl();
+      if (!staticStorage(Field) && !(Class && intrusiveLink(Class)) &&
+          refersIn(Field->getType(), Seen))
         return true;
+    }
     return false;
   }
   // Nothing is borrowed from the start, nor is a scope of the data.
@@ -160,6 +168,17 @@ public:
   bool isData(const Expr *) const override { return false; }
   bool pointsTo(const Expr *) const override { return false; }
   EReach rootAt(const Expr *E, unsigned Level) const override {
+    // What an awaited call given the referent gives, as the call would be
+    // judged by what its future gives (the actor call form too, `co_await
+    // mp_Backend(&CBackend::fp_Get, _pDescription)`): borrowed when it can
+    // refer, obtained where it resumes.
+    if (const auto *Await = dyn_cast<CoawaitExpr>(E->IgnoreParens()))
+      if (const CallExpr *Call = awaitedCall(Await->getOperand());
+          Call && refers(futureValueType(Call->getType())))
+        if (const ParmVarDecl *Parameter = givenToCall(Call)) {
+          Origins.try_emplace(E, Parameter);
+          return EReach::Root;
+        }
     if (const ParmVarDecl *Parameter = borrowedBy(E)) {
       Origins.try_emplace(E, Parameter);
       return EReach::Root;
@@ -178,6 +197,17 @@ public:
         return std::nullopt;
       if (const FunctionDecl *Callee = Call->getDirectCallee();
           Callee && staticStorage(Callee))
+        return false;
+      // The plumbing of an await gives nothing of its own: what the awaited
+      // call gives is obtained where it resumes (rootAt of the co_await).
+      if (const auto *Method =
+              dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
+          Method && Method->getIdentifier() &&
+          (Method->getName() == "await_resume" ||
+           Method->getName() == "await_transform"))
+        return false;
+      if (const FunctionDecl *Callee = Call->getDirectCallee();
+          Callee && Callee->getOverloadedOperator() == OO_Coawait)
         return false;
       return canRefer(Call->getType(), Call->isGLValue());
     }
@@ -227,16 +257,16 @@ private:
   /// containment, \p E designates, as a glvalue, or points to, as a pointer,
   /// on each way provenance has (reach): reached at the parameter where it
   /// points or refers to it, never past a pointer loaded on the way.
-  const ParmVarDecl *containedIn(const Expr *E) const {
+  const ParmVarDecl *containedIn(const Expr *E, unsigned Level = 0) const {
     if (!E)
       return nullptr;
-    if (const auto It = Contained.find(E); It != Contained.end())
+    if (const auto It = Contained.find({E, Level}); It != Contained.end())
       return It->second;
     const ParmVarDecl *Found = nullptr;
     bool Other = false;
     bool Ended = false;
     const bool Complete = Data.provenance().reach(
-        E, 0,
+        E, Level,
         [&](const Expr *At, unsigned AtLevel, bool) {
           // Never through a call, a boundary, nor by its body.
           if (const auto *Call = dyn_cast<CallExpr>(At->IgnoreParens());
@@ -258,7 +288,7 @@ private:
         },
         &Ended);
     const ParmVarDecl *Result = Complete && !Ended && !Other ? Found : nullptr;
-    Contained[E] = Result;
+    Contained[{E, Level}] = Result;
     return Result;
   }
   /// Whether a value of \p Type can refer to anything.
@@ -311,12 +341,49 @@ private:
         return Parameter;
     return nullptr;
   }
+  /// The call \p Awaited makes the future of: the call itself, also past a
+  /// recognised move, or the one a local future is made with, `auto Future
+  /// = mp_Backend(...); co_await fg_Move(Future);`.
+  static const CallExpr *awaitedCall(const Expr *Awaited) {
+    for (int Depth = 0; Awaited && Depth < 8; ++Depth) {
+      Awaited = Awaited->IgnoreImplicit()->IgnoreParens();
+      if (const auto *Call = dyn_cast<CallExpr>(Awaited)) {
+        if (!givesItsArgument(Call) || Call->getNumArgs() < 1)
+          return Call;
+        Awaited = Call->getArg(0);
+        continue;
+      }
+      const auto *Ref = dyn_cast<DeclRefExpr>(Awaited);
+      const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
+      if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
+          !Local->getInit())
+        return nullptr;
+      Awaited = Local->getInit();
+    }
+    return nullptr;
+  }
+  /// The parameter whose referent, or a part of it, \p Call is given.
+  const ParmVarDecl *givenToCall(const CallExpr *Call) const {
+    llvm::SmallVector<const Expr *, 4> Given(Call->arguments());
+    if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Call))
+      Given.push_back(Member->getImplicitObjectArgument());
+    for (const Expr *Argument : Given)
+      if (const ParmVarDecl *Parameter = givenReferent(Argument))
+        return Parameter;
+    return nullptr;
+  }
   /// The parameter whose referent, or a part of it, \p Argument gives a
   /// call: designated, pointed to, or captured by a closure given, `[&] {
   /// return _pHolder->m_pValue; }()`.
   const ParmVarDecl *givenReferent(const Expr *Argument) const {
     if (const ParmVarDecl *Parameter = containedIn(Argument))
       return Parameter;
+    // A pointer given by reference, `tp_CParams &&` of an actor call: what
+    // it points to.
+    if (Argument && Argument->isGLValue() &&
+        Argument->getType()->isPointerType())
+      if (const ParmVarDecl *Parameter = containedIn(Argument, 1))
+        return Parameter;
     const Expr *Closure = Argument ? Argument->IgnoreImplicit() : nullptr;
     if (const auto *Ref = dyn_cast_or_null<DeclRefExpr>(Closure))
       if (const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
@@ -343,7 +410,8 @@ private:
   const CThreadLocalLists NoLists;
   const CThreadLocalData Data;
   llvm::SmallPtrSet<const ParmVarDecl *, 2> Parameters;
-  mutable llvm::DenseMap<const Expr *, const ParmVarDecl *> Contained;
+  mutable llvm::DenseMap<std::pair<const Expr *, unsigned>, const ParmVarDecl *>
+      Contained;
   mutable llvm::DenseMap<const Expr *, const ParmVarDecl *> Origins;
 };
 

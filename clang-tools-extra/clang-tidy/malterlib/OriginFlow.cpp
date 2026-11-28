@@ -1143,7 +1143,8 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
               Targets.push_back(It->second);
             else if (IsAlias(Variable))
               Use = false;
-            else if (Model.reportsEscapes() && Model.carries(Operand))
+            else if (Model.reportsEscapes() && Model.carries(Operand) &&
+                     !isAwaited(Operand, Context))
               Step.Escapes.push_back(Operand);
           }
           break;
@@ -1153,7 +1154,8 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
             Targets.push_back(Of->Variable);
             llvm::append_range(Targets, Of->Also);
             Element = !Of->Whole || !Of->Also.empty() || Of->Weak;
-          } else if (Model.reportsEscapes() && Model.carries(Operand))
+          } else if (Model.reportsEscapes() && Model.carries(Operand) &&
+                     !isAwaited(Operand, Context))
             Step.Escapes.push_back(Operand);
           break;
         // What an exchange gives the first of what it is given, its second,
@@ -1176,7 +1178,8 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
           break;
         // What the heap keeps, and a local captured by reference.
         case EDestination::Heap:
-          if (Model.reportsEscapes() && Model.carries(Operand))
+          if (Model.reportsEscapes() && Model.carries(Operand) &&
+              !isAwaited(Operand, Context))
             Step.Escapes.push_back(Operand);
           break;
         case EDestination::Capture:
@@ -1243,6 +1246,11 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
           const QualType Type = Parameter ? Parameter->getType() : QualType();
           if (Type.isNull() ||
               !(Type->isReferenceType() || Type->isPointerType()))
+            continue;
+          // Of a reference, only to what the caller can read again, an
+          // lvalue, not a temporary or what is moved, `co_await` of a future.
+          if (Type->isReferenceType() &&
+              !Argument->IgnoreParenImpCasts()->isLValue())
             continue;
           const QualType Held = Type->getPointeeType();
           if (!Held.isNull() && !Held.isConstQualified() && Model.refers(Held))

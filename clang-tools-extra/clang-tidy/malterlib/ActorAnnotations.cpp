@@ -544,6 +544,18 @@ bool setByOwnClass(const FieldDecl *Field) {
   return statedFact(Field, AnnotationSetByOwnClass);
 }
 
+bool intrusiveLink(const CXXRecordDecl *Record) {
+  for (int Depth = 0; Record && Depth < 8; ++Depth) {
+    if (statedFact(Record->getCanonicalDecl(), AnnotationIntrusiveLink))
+      return true;
+    const CXXRecordDecl *Pattern = Record->getTemplateInstantiationPattern();
+    if (!Pattern || Pattern == Record)
+      return false;
+    Record = Pattern;
+  }
+  return false;
+}
+
 bool setInConstructor(const FieldDecl *Field) {
   return statedFact(Field, AnnotationSetInConstructor);
 }

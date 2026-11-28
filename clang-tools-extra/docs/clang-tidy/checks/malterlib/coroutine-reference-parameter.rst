@@ -188,8 +188,14 @@ only what a callee declared ``DMibStaticStorage`` on its result gives, and a
 value that can't refer, isn't. A record can refer only when it holds, by
 containment, a pointer, reference, view or iterator member not declared
 ``DMibStaticStorage`` (what is stored into one declared so is verified
-static); an owner keeps what it owns, and a pointer to a function points to
-code, so neither refers by that. Such a value is borrowed from where it is
+static) and not of a class declared ``DMibIntrusiveLink``, whose objects hold
+only the links of an intrusive collection, referring to the other objects
+linked into it and never to a value they were given (trusted, not verified:
+a body can't show it); an owner keeps what it owns, and a pointer to a
+function points to code, so neither refers by that. A future is what it
+gives, judged where it is awaited: an awaited call given them, also an actor
+call (``co_await mp_Backend(&CBackend::fp_Get, _pDescription)``) or one a
+local future is made with, gives what is borrowed where it resumes. Such a value is borrowed from where it is
 obtained: it is reported where it is used after a suspension that came after
 that, held in a tracked local (a local variable, a local reference, a
 structured binding, a by-copy capture of a lambda made in the function, the

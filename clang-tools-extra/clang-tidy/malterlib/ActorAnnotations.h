@@ -63,6 +63,8 @@ inline constexpr llvm::StringLiteral AnnotationSetByOwnClass =
     "malterlib-set-by-own-class";
 inline constexpr llvm::StringLiteral AnnotationSetInConstructor =
     "malterlib-set-in-constructor";
+inline constexpr llvm::StringLiteral AnnotationIntrusiveLink =
+    "malterlib-intrusive-link";
 inline constexpr llvm::StringLiteral AnnotationStaticStorage =
     "malterlib-static-storage";
 inline constexpr llvm::StringLiteral AnnotationReturnsThreadLocal =
@@ -244,6 +246,12 @@ bool setByOwnClass(const FieldDecl *Field);
 /// its class change it, which malterlib-actor-phase verifies where it is
 /// changed. Read once for each declaration.
 bool setInConstructor(const FieldDecl *Field);
+
+/// Whether \p Record, also as what it is instantiated from, is declared
+/// `DMibIntrusiveLink`: its objects hold only the links of an intrusive
+/// collection, referring to the other objects linked into it and never to a
+/// value they were given. Trusted, not verified.
+bool intrusiveLink(const CXXRecordDecl *Record);
 
 /// Whether \p D is `DMibStaticStorage`, also on another declaration of it or
 /// what it was instantiated from: a pointer or reference parameter, member or
