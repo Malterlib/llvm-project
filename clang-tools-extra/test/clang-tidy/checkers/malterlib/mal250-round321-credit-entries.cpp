@@ -2,7 +2,7 @@
 
 // Round 321 CREDIT shapes C01-C14 of DMibActorEntriesOf: a copy's guards follow its source, a loaded slot of an index declared both ways, an assignment in a lambda called in place, a later assignment of an annotated parameter, another actor named _pThis, a conditional that keeps what it held, a pool of a base that isn't an actor, a pointer member of a holder, a misused collection, a part of the entry an annotated member points to, an annotated operator, a capture of a copy (lines marked // W must warn, // C must stay clean)
 #include "malterlib-actor-phase.h"
-struct CEntry { int m_Value = 0; int m_Client = 0; };
+struct CEntry { int m_Value = 0; int m_Client = 0; CIntrusiveTestLink m_TestLink; };
 TCFuture<int> fg_Suspend();
 namespace NT
 {

@@ -147,6 +147,10 @@ bool returnsThreadLocal(const FunctionDecl *Function);
 /// thread-local data of the thread its arguments name, not the caller's.
 bool returnsGivenThreadLocal(const FunctionDecl *Function);
 
+/// Whether \p Function is declared both DMibReturnsThreadLocal and
+/// DMibReturnsGivenThreadLocal, a misuse credited as neither.
+bool statedThreadLocalBoth(const FunctionDecl *Function);
+
 /// Whether \p Function, a non-static member function, is `DMibReturnsPart`
 /// itself, on its first declaration or what it was instantiated from: what
 /// it returns, by pointer, reference, view or iterator, is the object it is

@@ -31,3 +31,8 @@ struct CResults : CPhaseActor
 };
 TCFuture<CEntry const *> fg_ParameterPart(DMibReturnsPart() CEntry const *_pEntry); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:75: warning: '_pEntry' is declared to be what 'fg_ParameterPart' returns a part of (DMibReturnsPart), but 'fg_ParameterPart' is a coroutine{{.*}}
+// Round 327: of a template whose result type is dependent, as its
+// instantiations are.
+template <typename T> TCFuture<T const *> fg_TemplatePart(DMibReturnsPart() T const *_p); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:86: warning: '_p' is declared to be what 'fg_TemplatePart' returns a part of (DMibReturnsPart), but 'fg_TemplatePart' is a coroutine{{.*}}
+inline auto g_TemplatePart = fg_TemplatePart(&g_Static);

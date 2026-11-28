@@ -72,6 +72,29 @@ struct CNotStatic {
 };
 } // namespace
 
+/// The template type arguments of \p Record, a class template
+/// specialization, packs expanded.
+static llvm::SmallVector<QualType, 4>
+templateTypeArguments(const CXXRecordDecl *Record) {
+  llvm::SmallVector<QualType, 4> Types;
+  const auto *Specialization =
+      dyn_cast_or_null<ClassTemplateSpecializationDecl>(Record);
+  if (!Specialization)
+    return Types;
+  TCRecursive<void(const TemplateArgument &)> Add =
+      [&](const TemplateArgument &Argument) {
+        if (Argument.getKind() == TemplateArgument::Type)
+          Types.push_back(Argument.getAsType());
+        else if (Argument.getKind() == TemplateArgument::Pack)
+          for (const TemplateArgument &Each : Argument.pack_elements())
+            Add(Each);
+      };
+  for (const TemplateArgument &Argument :
+       Specialization->getTemplateArgs().asArray())
+    Add(Argument);
+  return Types;
+}
+
 /// Whether what a parameter declared `DMibStaticStorage` refers to, of type
 /// \p Type, is deeply static by its type (VERIFY-GRAMMAR F), the analog of
 /// `T: 'static`: const, and every way of leaving it by containment declared
@@ -138,18 +161,20 @@ static std::optional<CNotStatic> deeplyStatic(QualType Type,
         matchesTypeName(Of, Vocabulary.ViewTypes.names(), Context) ||
         isIteratorType(Of))
       return false;
-    // An owner: its elements, the type arguments it is made of.
-    if (ownerKindOf(Of, Context) != EOwnerKind::None ||
-        matchesTypeName(Of, Vocabulary.NodeStableContainers.names(), Context)) {
-      if (const auto *Specialization =
-              dyn_cast<ClassTemplateSpecializationDecl>(Record))
-        for (const TemplateArgument &Argument :
-             Specialization->getTemplateArgs().asArray())
-          if (Argument.getKind() == TemplateArgument::Type &&
-              !CantRefer(Argument.getAsType()))
-            return false;
+    // An owner, which owns its data: only its elements, the type arguments
+    // that are element types of it (not its traits or its allocator, the
+    // owner's own business); of any other class template specialization,
+    // each type argument, packs expanded, however the class stores them
+    // (round 327).
+    const bool Owner =
+        ownerKindOf(Of, Context) != EOwnerKind::None ||
+        matchesTypeName(Of, Vocabulary.NodeStableContainers.names(), Context);
+    for (const QualType Argument : templateTypeArguments(Record))
+      if ((!Owner || isElementTypeOf(Argument, Of, Context)) &&
+          !CantRefer(Argument))
+        return false;
+    if (Owner)
       return true;
-    }
     for (const CXXBaseSpecifier &Base : Record->bases())
       if (!CantRefer(Base.getType()))
         return false;
@@ -203,18 +228,17 @@ static std::optional<CNotStatic> deeplyStatic(QualType Type,
     if (ownerKindOf(Of, Context) != EOwnerKind::None ||
         matchesTypeName(Of, Vocabulary.NodeStableContainers.names(), Context))
       return Not("is an owner, whose data other code can change");
-    // A template argument that is a pointer or reference.
-    if (const auto *Specialization =
-            dyn_cast<ClassTemplateSpecializationDecl>(Record))
-      for (const TemplateArgument &Argument :
-           Specialization->getTemplateArgs().asArray())
-        if (Argument.getKind() == TemplateArgument::Type) {
-          const QualType Given = Argument.getAsType();
-          if (Given->isPointerType() || Given->isReferenceType() ||
-              Given->isMemberPointerType())
-            return Not("is given a pointer or reference as a template "
-                       "argument");
-        }
+    // Each template type argument, packs expanded and nested
+    // specializations too, deeply static itself, however the class stores
+    // them, as a variant or an optional keeps its value in bytes (round
+    // 327).
+    for (const QualType Given : templateTypeArguments(Record)) {
+      if (Given->isPointerType() || Given->isReferenceType() ||
+          Given->isMemberPointerType())
+        return Not("is given a pointer or reference as a template argument");
+      if (Walk(Given, Member, In))
+        return Not("is given a template argument that isn't deeply static");
+    }
     // Each virtual function it declares gives nothing that can refer to
     // what isn't static (inherited ones by its bases, walked below).
     for (const CXXMethodDecl *Method : Record->methods()) {

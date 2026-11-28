@@ -3,7 +3,7 @@
 // Round 320 review finding R320-49: "same object" against the destination. (lines marked // W must warn, // C must stay clean)
 #pragma once
 #include "malterlib-actor-phase.h"
-struct CEntry { int m_Client = 0; };
+struct CEntry { int m_Client = 0; CIntrusiveTestLink m_TestLink; };
 namespace NE
 {
 	template <typename T> struct TCPool { T &f_InsertLast(); T *f_GetFirst(); T *f_Get(); T &operator [] (int); };

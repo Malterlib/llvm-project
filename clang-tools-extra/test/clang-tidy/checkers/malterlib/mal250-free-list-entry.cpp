@@ -31,7 +31,7 @@ namespace NMal250
 }
 
 struct CPoolEntry
-{
+{ CIntrusiveTestLink m_TestLink; // the intrusive form needs a link (round 327)
 	void *m_FreeLink[2] = {};
 	int m_Client = 0;
 	bool m_bConnected = false;
@@ -265,7 +265,7 @@ struct CClientActor : CActor
 };
 
 struct CRealPoolEntry
-{
+{ CIntrusiveTestLink m_TestLink; // the intrusive form needs a link (round 327)
 	struct CFreeLinkTranslator;
 	void *m_FreeLink[2] = {};
 	TCActor<CClientActor> m_Client;

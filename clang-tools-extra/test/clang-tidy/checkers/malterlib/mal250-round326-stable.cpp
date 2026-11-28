@@ -34,15 +34,16 @@ struct CActorB : CPhaseActor, CHolder, CFixedHolder
 		int const *p = &mp_Fixed[0];
 		int const *q = &mp_Kept[0];
 		co_await fg_Suspend();
-		co_return *p + *q; // W for p (not reported by 6d2991ef8181), C for q: a base that can't be assigned
+		co_return *p + *q; // W for p (not reported by 6d2991ef8181), and for q (round 327): only a base that is an actor class is fixed
 // CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'p' refers into the data of the actor and is used after a su{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:19: warning: 'q' refers into the data of the actor and is used after a su{{.*}}
 	}
 	// 2: bindings of a range-for loop variable are followed.
 	void f_Loop()
 	{
 		for (auto &[First, Second] : mp_Pairs)
 			Second = 2; // W (not reported by 6d2991ef8181)
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Pairs' is declared to change only while its object is mad{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Pairs' is declared to change only while its object is ma{{.*}}
 		for (auto const &[First, Second] : mp_Pairs)
 			(void)Second; // C
 	}

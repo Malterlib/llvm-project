@@ -841,9 +841,8 @@ pointer subscripted is the pointer stepped):
   ``TCVector<CMigration> const mp_Migrations``, never changes, and one declared
   ``DMibSetInConstructor`` on a fixed path, of the actor itself or of what
   never changes (each by-value member between the actor and it const or
-  ``DMibSetInConstructor``, and each base it is inherited from an actor class
-  or one that can't be assigned or moved into by an operation without a body
-  of its own; a holder that is neither can be replaced as a whole), nor
+  ``DMibSetInConstructor``, and each base it is inherited from an actor class;
+  a holder that is neither can be replaced as a whole), nor
   does a member held by value of
   what never changes that isn't ``mutable``, a reference or of a union, nor an
   element of an array of it, nor a pointer stepped in it by a number, which

@@ -375,14 +375,22 @@ static bool firstDeclarationFact(const FunctionDecl *Function, StringRef Kind) {
 
 // Of a coroutine by its result type (coroutineResult), no result annotation
 // but DMibStaticStorage is credited (round 326).
+bool statedThreadLocalBoth(const FunctionDecl *Function) {
+  return firstDeclarationFact(Function, AnnotationReturnsThreadLocal) &&
+         firstDeclarationFact(Function, AnnotationReturnsGivenThreadLocal);
+}
+
+// Both on one function credit neither (round 327).
 bool returnsThreadLocal(const FunctionDecl *Function) {
   return !isLambdaFunction(Function) && !coroutineResult(Function) &&
-         firstDeclarationFact(Function, AnnotationReturnsThreadLocal);
+         firstDeclarationFact(Function, AnnotationReturnsThreadLocal) &&
+         !statedThreadLocalBoth(Function);
 }
 
 bool returnsGivenThreadLocal(const FunctionDecl *Function) {
   return !isLambdaFunction(Function) && !coroutineResult(Function) &&
-         firstDeclarationFact(Function, AnnotationReturnsGivenThreadLocal);
+         firstDeclarationFact(Function, AnnotationReturnsGivenThreadLocal) &&
+         !statedThreadLocalBoth(Function);
 }
 
 static const AnnotateAttr *returnsPartAnnotation(const FunctionDecl *Function);

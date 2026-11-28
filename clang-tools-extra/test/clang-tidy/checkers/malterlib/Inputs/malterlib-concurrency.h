@@ -771,3 +771,11 @@ using namespace NMib;
 using namespace NMib::NConcurrency;
 using namespace NMib::NStorage;
 using namespace NMib::NFunction;
+
+// The link an entry of an intrusive collection holds (DMibIntrusiveLink),
+// which the intrusive form of DMibActorEntriesOf requires (round 327).
+struct DMibIntrusiveLink CIntrusiveTestLink
+{
+	void *m_pNext = nullptr;
+	void *m_pPrevious = nullptr;
+};

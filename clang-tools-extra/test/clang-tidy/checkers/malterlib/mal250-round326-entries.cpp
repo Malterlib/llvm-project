@@ -3,7 +3,7 @@
 // Round 326, entries-of findings 1-6 (lines marked // W must warn, // C must
 // stay clean).
 #include "malterlib-actor-phase.h"
-struct CLink { void f_LinkAfter(CLink *_pOther); };
+struct DMibIntrusiveLink CLink { void f_LinkAfter(CLink *_pOther); };
 struct CEntry { int m_Value = 0; CLink m_Link; };
 inline CEntry g_Foreign;
 namespace NR326

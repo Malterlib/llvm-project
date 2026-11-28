@@ -2067,6 +2067,11 @@ CProof::EAccess CProof::iterator(const Expr *E, int Depth) {
       Local->getType()->isReferenceType() || !isTrackedLocal(Local))
     return EAccess::None;
   const CReaching Reaching = reachingAt(Local, Ref, Body);
+  // The flow tells the values of scalar slots only, never of an iterator
+  // object, so this branch never succeeded: an iterator never assigned nor
+  // stepped is what initialized it (round 327).
+  if (!Reaching.Told && !Body.assigned(Local) && Local->getInit())
+    return iterator(Local->getInit(), Depth + 1);
   if (!Reaching.Told || Reaching.Given || Reaching.Values.empty())
     return EAccess::None;
   EAccess Kind = EAccess::None;
@@ -2126,11 +2131,28 @@ bool CProof::local(const VarDecl *Local, const Stmt *At, int Depth) {
   return true;
 }
 
+/// The call \p E awaits, past wrappers, of a coroutine declared
+/// DMibStaticStorage on its result, whose awaited result is static (B, round
+/// 327); null otherwise.
+static const CallExpr *awaitedStaticCall(const Expr *E) {
+  const auto *Await = dyn_cast<CoawaitExpr>(E->IgnoreParens());
+  if (!Await)
+    return nullptr;
+  const auto *Call =
+      dyn_cast<CallExpr>(Await->getOperand()->IgnoreImplicit()->IgnoreParens());
+  const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
+  return Callee && returnsMalterlibFuture(Callee) && staticAnnotated(Callee)
+             ? Call
+             : nullptr;
+}
+
 bool CProof::value(const Expr *E, int Depth) {
   if (!E || Depth > 32 || E->getType().isNull() ||
       E->isInstantiationDependent())
     return false;
   E = E->IgnoreParens();
+  if (Static && awaitedStaticCall(E))
+    return true;
   if (E->isNullPointerConstant(Context, Expr::NPC_ValueDependentIsNotNull))
     return true;
   if (isa<ImplicitValueInitExpr, CXXScalarValueInitExpr>(E))
@@ -2211,6 +2233,10 @@ bool CProof::load(const Expr *G, int Depth) {
   if (!G || Depth > 32 || G->isInstantiationDependent())
     return false;
   G = G->IgnoreParens();
+  // The awaited pointer a coroutine declared so gives, as a glvalue (round
+  // 327).
+  if (Static && awaitedStaticCall(G))
+    return true;
   if (const auto *Cast = dyn_cast<ImplicitCastExpr>(G);
       Cast && Cast->getCastKind() == CK_NoOp)
     return load(Cast->getSubExpr(), Depth + 1);
@@ -2314,6 +2340,9 @@ bool CProof::designates(const Expr *E, int Depth) {
   if (!E || Depth > 32 || E->isInstantiationDependent())
     return false;
   E = E->IgnoreParens();
+  // The awaited reference a coroutine declared so gives (round 327).
+  if (Static && E->isGLValue() && awaitedStaticCall(E))
+    return true;
   if (const auto *Full = dyn_cast<FullExpr>(E))
     return designates(Full->getSubExpr(), Depth + 1);
   // A template's reference parameter in an instantiation names what it was
@@ -2437,9 +2466,19 @@ bool CProof::designates(const Expr *E, int Depth) {
   return false;
 }
 
+static bool holdsCallable(QualType Type, const ASTContext &Context);
+
 CProof::CArgument CProof::argument(QualType Type, const Expr *Argument,
                                    QualType Collection) {
   CArgument Judged;
+  // A callable, a closure with or without captures, a function pointer or
+  // reference, an object of a class with a call operator: the collection
+  // would run it on its slots (round 327).
+  if (holdsCallable(Type, Context) ||
+      holdsCallable(Argument->getType(), Context)) {
+    Judged.Proven = false;
+    return Judged;
+  }
   const QualType Referent = Type.getNonReferenceType();
   auto ElementOf = [&](QualType Element) {
     return isElementTypeOf(Element, Of->getType(), Context);
@@ -3574,9 +3613,11 @@ void CVerifier::run() {
             Member ? dyn_cast<FieldDecl>(Member->getMemberDecl()) : nullptr;
         const auto *Decomposed =
             dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
-        // A binding of a copy is its own.
-        if (Field && Decomposed && Decomposed->getType()->isReferenceType()) {
-          if (isFixedField(Field))
+        // Of DMibSetInConstructor, a binding of a copy is its own; of
+        // DMibStaticStorage and DMibActorEntriesOf a binding by value is
+        // verified like the member of any other object (round 327).
+        if (Field && Decomposed) {
+          if (Decomposed->getType()->isReferenceType() && isFixedField(Field))
             fixedUse(Ref, Field);
           if (staticAnnotated(Field) || creditedEntriesOf(Field))
             annotatedUse(Ref, Field);
@@ -3917,7 +3958,10 @@ static bool vouchedCall(const CallExpr *Call, const Expr *Given,
         identifierTextOf(Method) == "f_DispatchWithReturn" &&
         Method->getParent()->getIdentifier() &&
         identifierTextOf(Method->getParent()) == "CActor")
-      return llvm::is_contained(Options.SafeCallees, "f_DispatchWithReturn");
+      // Only the function it runs, its first argument; the others it
+      // forwards (round 327).
+      return llvm::is_contained(Options.SafeCallees, "f_DispatchWithReturn") &&
+             !Arguments.empty() && Arguments[0] == Given;
     for (unsigned i = 0; i < Arguments.size(); ++i)
       if (Arguments[i] == Given)
         return keepsGivenFunction(Target) && keepsGivenFunctionAt(Target, i);
@@ -4003,9 +4047,12 @@ static const Stmt *letGo(const DeclRefExpr *Ref, const ParmVarDecl *Parameter,
     } else if (Call->getCallee() == Given)
       Called = Call;
   } else if (const auto *Member = dyn_cast_or_null<MemberExpr>(Up);
-             Member && Member->getBase() == Given &&
-             Member->getMemberDecl()->getDeclName().getCXXOverloadedOperator() ==
-                 OO_Call) {
+             // Of the callable itself, not through a pointer to it (round
+             // 327).
+             Member && Member->getBase() == Given && !Member->isArrow() &&
+             Member->getMemberDecl()
+                     ->getDeclName()
+                     .getCXXOverloadedOperator() == OO_Call) {
     if (const auto *Call =
             dyn_cast_or_null<CXXMemberCallExpr>(aboveIn(Body, Member));
         Call && Call->getCallee() == Member)

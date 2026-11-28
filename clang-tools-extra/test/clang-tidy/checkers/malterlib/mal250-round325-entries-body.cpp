@@ -7,7 +7,7 @@
 #include "malterlib-actor-phase.h"
 TCFuture<int> fg_Suspend();
 struct CEntry
-{
+{ CIntrusiveTestLink m_TestLink; // the intrusive form needs a link (round 327)
 	int &f_Body() { return m_Value; }
 	DMibReturnsPart() int &f_Declared();
 	int m_Value = 0;

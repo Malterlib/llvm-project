@@ -560,8 +560,8 @@ static bool keptThroughEntriesOf(const FieldDecl *Of) {
 
 /// Whether a member of \p Owner, reached from an object of the class \p Of
 /// (a pointer to it, or it), is on a fixed path through the bases between
-/// them (VERIFY-GRAMMAR A7, round 326): each an actor class or one that can't
-/// be assigned or moved into by an operation without a body of its own.
+/// them (VERIFY-GRAMMAR A7, round 327): each an actor class, which can't be
+/// copied, moved or assigned.
 static bool fixedThroughBases(QualType Of, const RecordDecl *Owner) {
   if (Of.isNull())
     return false;
@@ -580,7 +580,7 @@ static bool fixedThroughBases(QualType Of, const RecordDecl *Owner) {
   for (const CXXBasePath &Path : Paths)
     for (const CXXBasePathElement &Element : Path) {
       const CXXRecordDecl *Step = Element.Base->getType()->getAsCXXRecordDecl();
-      if (!Step || (!isActorClass(Step) && assignedByDefault(Step)))
+      if (!Step || !isActorClass(Step))
         return false;
     }
   return true;

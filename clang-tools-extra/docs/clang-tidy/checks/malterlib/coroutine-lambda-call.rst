@@ -574,15 +574,17 @@ Options
       or still listed (``Scope % fg_Move(_f)``); (e) an actor call
       ``Actor(&C::f, ...)`` only when the parameter of ``f`` that receives
       it is itself declared ``DMibKeepsGivenFunction``, or ``f`` is the
-      still-listed ``f_DispatchWithReturn``. The credit side's leniencies for
+      still-listed ``f_DispatchWithReturn`` and it is the function it runs,
+      not an argument it forwards. The credit side's leniencies for
       ordinary closures (any ``operator /`` or ``operator >`` being safe, an
       actor call's target being a coroutine by its body, the target's
       parameter having another type) never vouch here, and no target body is
       read for this verification;
    2. in a coroutine that takes it by value, called and awaited in one
       expression, ``co_await _fFunction(...)`` (also through a recognised
-      move, or ``.operator()``), where what is awaited is of one of the types
-      of ``FutureTypes``.
+      move, or ``.operator()`` of it, not ``->operator()`` through a pointer
+      to it), where what is awaited is of one of the types of
+      ``FutureTypes``.
 
    Anything else is reported where it is: called and let go,
    ``return _fFunction()``, called and awaited in two statements, a local

@@ -667,7 +667,10 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     // (coroutineResult) is a misuse, credited nowhere: what its future gives
     // crosses a suspension before the caller sees it. DMibStaticStorage is
     // the one that applies (round 326).
-    const bool Coroutine = coroutineResult(Function);
+    // Of a template whose result type is dependent, decided on the
+    // instantiation (round 327).
+    const bool Coroutine =
+        coroutineResult(Function) || writtenCoroutineResult(Function);
     if (Coroutine && !Function->getTemplateInstantiationPattern() &&
         !isLambdaFunction(Function))
       for (const auto &[Kind, Which] : {std::pair{AnnotationReturnsPart, 0},
@@ -768,15 +771,24 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       Parameter && writtenAnnotation(Parameter, AnnotationReturnsPart))
     if (const auto *Function =
             dyn_cast<FunctionDecl>(Parameter->getDeclContext());
-        Function && !Function->getTemplateInstantiationPattern() &&
-        !isLambdaFunction(Function)) {
-      if (coroutineResult(Function)) {
+        Function && !isLambdaFunction(Function) &&
+        // Of a template whose result type is dependent, on the
+        // instantiation, whose parameter the matcher sees (round 327).
+        (!Function->getTemplateInstantiationPattern() ||
+         (coroutineResult(Function) &&
+          Function->getTemplateInstantiationPattern()
+              ->getReturnType()
+              ->isDependentType()))) {
+      if (coroutineResult(Function) || writtenCoroutineResult(Function)) {
         diag(Parameter->getLocation(),
              "%0 is declared to be what %1 returns a part of "
              "(DMibReturnsPart), but %1 is a coroutine, on which that is a "
              "misuse: what its future gives crosses a suspension before the "
              "caller sees it, so nothing is credited")
-            << Parameter << Function;
+            << Parameter
+            << (Function->getTemplateInstantiationPattern()
+                    ? Function->getTemplateInstantiationPattern()
+                    : Function);
         return;
       }
       if (parameterStatedOnlyLater(Function, AnnotationReturnsPart))
@@ -1955,6 +1967,14 @@ void ActorPhaseCheck::checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
               "%1}2")
         << Declared << Of
         << (entriesOfMisuse(Declared, Context) == EEntriesOfMisuse::Owns);
+    return;
+  // The intrusive form only of an element that holds a link (round 327).
+  case EEntriesOfMisuse::NoLink:
+    diag(Loc, "%0 is declared to hold entries of %1 (DMibActorEntriesOf) as "
+              "an intrusive collection, but its element holds no member of a "
+              "class declared DMibIntrusiveLink, so it may own copies of its "
+              "own; it credits nothing")
+        << Declared << Of;
     return;
   }
 }

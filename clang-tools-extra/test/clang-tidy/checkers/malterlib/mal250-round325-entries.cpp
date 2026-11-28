@@ -3,7 +3,7 @@
 // Round 325, entries-of findings 1, 2 and 4 (lines marked // W must warn,
 // // C must stay clean).
 #include "malterlib-actor-phase.h"
-struct CEntry { int m_Value = 0; };
+struct CEntry { int m_Value = 0; CIntrusiveTestLink m_TestLink; };
 inline CEntry g_Foreign;
 namespace NR325
 {

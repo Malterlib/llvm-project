@@ -255,11 +255,6 @@ inline bool isProtectedCoroutine(const FunctionDecl *Function) {
 bool implicitAssignmentDeleted(const CXXRecordDecl *Record, bool Move,
                                int Depth = 0);
 
-/// Whether an object of \p Record can be assigned or moved into as a whole by
-/// a copy or move assignment without a body of its own, implicit or
-/// defaulted and not deleted (round 326).
-bool assignedByDefault(const CXXRecordDecl *Record);
-
 bool isActorClass(const CXXRecordDecl *Record);
 
 /// Adds to \p Graph, built without exception edges, which clang can't build
@@ -369,6 +364,11 @@ bool returnsMalterlibFuture(const FunctionDecl *Function);
 /// of Malterlib, or a class with a `promise_type`. A result annotation on it,
 /// but DMibStaticStorage, is a misuse credited nowhere (round 326).
 bool coroutineResult(const FunctionDecl *Function);
+
+/// Whether \p Function, as written, is a coroutine by its result type
+/// (coroutineResult): of a template whose result type is dependent, as one
+/// of its instantiations in the translation unit is (round 327).
+bool writtenCoroutineResult(const FunctionDecl *Function);
 
 /// Whether the awaiter of \p Suspend never suspends: `CSuspendNever`, or one
 /// whose `await_ready` that isn't virtual only returns true.
@@ -1685,7 +1685,10 @@ enum class EEntriesOfMisuse {
   NoImplicitObject,
   ByValue,
   Invalid,
-  Owns
+  Owns,
+  // The intrusive form whose element doesn't hold a member of a class
+  // declared DMibIntrusiveLink (round 327).
+  NoLink
 };
 EEntriesOfMisuse entriesOfMisuse(const Decl *Declared,
                                  const ASTContext &Context);

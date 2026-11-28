@@ -3,7 +3,7 @@
 // Round 324, entries-of findings 2-5 (lines marked // W must warn, // C must
 // stay clean).
 #include "malterlib-actor-phase.h"
-struct CEntry { int m_Value = 0; };
+struct CEntry { int m_Value = 0; CIntrusiveTestLink m_TestLink; };
 namespace NR324
 {
 	template <typename T> struct TCPool

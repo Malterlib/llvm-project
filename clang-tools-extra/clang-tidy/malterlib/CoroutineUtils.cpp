@@ -246,6 +246,47 @@ bool coroutineResult(const FunctionDecl *Function) {
               .empty();
 }
 
+bool writtenCoroutineResult(const FunctionDecl *Function) {
+  if (!Function)
+    return false;
+  if (!Function->getReturnType()->isDependentType())
+    return coroutineResult(Function);
+  // A function template's specializations; a member of a class template,
+  // the members of its specializations instantiated from it.
+  if (const FunctionTemplateDecl *Template =
+          Function->getDescribedFunctionTemplate())
+    for (const FunctionDecl *Specialization : Template->specializations())
+      if (coroutineResult(Specialization))
+        return true;
+  const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+  const ClassTemplateDecl *Class =
+      Method ? Method->getParent()->getDescribedClassTemplate() : nullptr;
+  if (!Class)
+    return false;
+  for (const ClassTemplateSpecializationDecl *Specialization :
+       Class->specializations())
+    for (const Decl *Member : Specialization->decls()) {
+      const FunctionDecl *Instance = nullptr;
+      if (const auto *Each = dyn_cast<CXXMethodDecl>(Member))
+        Instance = Each;
+      else if (const auto *Each = dyn_cast<FunctionTemplateDecl>(Member)) {
+        for (const FunctionDecl *Of : Each->specializations())
+          if (Of->getTemplateInstantiationPattern() &&
+              Of->getTemplateInstantiationPattern()->getCanonicalDecl() ==
+                  Function->getCanonicalDecl() &&
+              coroutineResult(Of))
+            return true;
+        continue;
+      }
+      if (Instance && Instance->getTemplateInstantiationPattern() &&
+          Instance->getTemplateInstantiationPattern()->getCanonicalDecl() ==
+              Function->getCanonicalDecl() &&
+          coroutineResult(Instance))
+        return true;
+    }
+  return false;
+}
+
 bool coroutineStartsWhereCalled(const FunctionDecl *Coroutine) {
   if (isMalterlibFutureType(Coroutine->getReturnType()))
     return true;
@@ -5624,32 +5665,6 @@ bool implicitAssignmentDeleted(const CXXRecordDecl *Record, bool Move,
       if (Deleted(Class))
         return true;
     } else if (Element.isConstQualified())
-      return true;
-  }
-  return false;
-}
-
-bool assignedByDefault(const CXXRecordDecl *Record) {
-  if (!Record || !Record->hasDefinition())
-    return false;
-  Record = Record->getDefinition();
-  for (const bool Move : {false, true}) {
-    bool Declared = false;
-    for (const CXXMethodDecl *Method : Record->methods())
-      if (Move ? Method->isMoveAssignmentOperator()
-               : Method->isCopyAssignmentOperator()) {
-        Declared = true;
-        if (!Method->isDeleted() && !Method->isUserProvided())
-          return true;
-      }
-    // No implicit move assignment where a copy one, a copy constructor or a
-    // destructor is declared: the copy one is chosen, judged above.
-    if (!Declared && Move &&
-        (Record->hasUserDeclaredCopyAssignment() ||
-         Record->hasUserDeclaredCopyConstructor() ||
-         Record->hasUserDeclaredDestructor()))
-      continue;
-    if (!Declared && !implicitAssignmentDeleted(Record, Move))
       return true;
   }
   return false;
@@ -11728,6 +11743,56 @@ bool canGiveBack(QualType Parameter, QualType Referent,
   return (OfClass || Of->isArrayType()) && Holds(Of, 0);
 }
 
+/// Whether \p Collection, of the intrusive form for entries of \p Of, is of
+/// an element (a template type argument of it that is an element type of
+/// \p Of) that holds by containment a member of a class declared
+/// DMibIntrusiveLink.
+static bool intrusiveElementLinked(QualType Collection, const FieldDecl *Of,
+                                   const ASTContext &Context) {
+  llvm::SmallPtrSet<const Decl *, 8> Seen;
+  TCRecursive<bool(QualType, int)> Linked = [&](QualType Type,
+                                                int Depth) -> bool {
+    Type = Context.getBaseElementType(Type);
+    const CXXRecordDecl *Record = Type->getAsCXXRecordDecl();
+    if (!Record || !Record->hasDefinition() || Depth > 16 ||
+        !Seen.insert(Record->getCanonicalDecl()).second)
+      return false;
+    Record = Record->getDefinition();
+    if (intrusiveLink(Record))
+      return true;
+    for (const CXXBaseSpecifier &Base : Record->bases())
+      if (Linked(Base.getType(), Depth + 1))
+        return true;
+    for (const FieldDecl *Field : Record->fields())
+      if (!Field->getType()->isReferenceType() &&
+          !Field->getType()->isPointerType() &&
+          Linked(Field->getType(), Depth + 1))
+        return true;
+    return false;
+  };
+  const auto *Specialization =
+      dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+          Collection->getAsCXXRecordDecl());
+  if (!Specialization)
+    return false;
+  bool Found = false;
+  TCRecursive<void(const TemplateArgument &)> Each =
+      [&](const TemplateArgument &Argument) {
+        if (Argument.getKind() == TemplateArgument::Pack)
+          for (const TemplateArgument &Element : Argument.pack_elements())
+            Each(Element);
+        else if (Argument.getKind() == TemplateArgument::Type &&
+                 isElementTypeOf(Argument.getAsType(), Of->getType(),
+                                 Context) &&
+                 Linked(Argument.getAsType(), 0))
+          Found = true;
+      };
+  for (const TemplateArgument &Argument :
+       Specialization->getTemplateArgs().asArray())
+    Each(Argument);
+  return Found;
+}
+
 EEntriesOfMisuse entriesOfMisuse(const Decl *Declared,
                                  const ASTContext &Context) {
   if (!Declared || !entriesOfName(Declared))
@@ -11777,6 +11842,13 @@ EEntriesOfMisuse entriesOfMisuse(const Decl *Declared,
                        Context) ||
        isFixedArrayType(Type, Context)))
     return EEntriesOfMisuse::Owns;
+  // A collection of the intrusive form: only of an element that holds, by
+  // containment, a member of a class declared DMibIntrusiveLink, the sign of
+  // an intrusive collection; else an owning container not on the owner
+  // lists would pass for one (round 327).
+  if (Shape == EEntriesOfShape::Intrusive && Type->isRecordType() &&
+      !intrusiveElementLinked(Type, Of, Context))
+    return EEntriesOfMisuse::NoLink;
   return EEntriesOfMisuse::None;
 }
 

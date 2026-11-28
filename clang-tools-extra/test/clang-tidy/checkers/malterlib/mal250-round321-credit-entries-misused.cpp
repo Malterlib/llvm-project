@@ -2,7 +2,7 @@
 
 // Round 321 CREDIT shape C11 of DMibActorEntriesOf: what a collection whose annotation is a misuse gives isn't an entry (lines marked // W must warn, // C must stay clean)
 #include "malterlib-actor-phase.h"
-struct CEntry { int m_Value = 0; };
+struct CEntry { int m_Value = 0; CIntrusiveTestLink m_TestLink; };
 namespace NT
 {
 	template <class E> struct TCLinkedList { using value_type = E; E *f_GetFirst(); E &f_InsertLast(); };

@@ -5,7 +5,7 @@
 // family (reported, marked W).
 #include "malterlib-actor-phase.h"
 
-struct CEntry { int m_Value = 0; };
+struct CEntry { int m_Value = 0; CIntrusiveTestLink m_TestLink; };
 inline CEntry g_Foreign;
 
 namespace NB

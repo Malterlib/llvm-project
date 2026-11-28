@@ -50,7 +50,7 @@ namespace NShapes
 }
 
 struct CPoolEntry
-{
+{ CIntrusiveTestLink m_TestLink; // the intrusive form needs a link (round 327)
 	int m_Client = 0;
 };
 

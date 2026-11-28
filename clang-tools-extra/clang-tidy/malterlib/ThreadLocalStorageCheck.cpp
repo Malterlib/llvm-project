@@ -2902,13 +2902,25 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
   }
   if (const auto *Annotated =
           Result.Nodes.getNodeAs<FunctionDecl>("annotated")) {
+    // Both thread annotations on one function: a misuse, credited as neither
+    // (round 327).
+    if (!Annotated->getTemplateInstantiationPattern() &&
+        statedThreadLocalBoth(Annotated))
+      diag(Annotated->getLocation(),
+           "%0 is declared both DMibReturnsThreadLocal and "
+           "DMibReturnsGivenThreadLocal, which is a misuse: its result is "
+           "the data of one thread, so neither is credited; declare one")
+          << Annotated;
     for (const auto &[Kind, Name] :
          {std::pair{AnnotationReturnsThreadLocal, "DMibReturnsThreadLocal"},
           std::pair{AnnotationReturnsGivenThreadLocal,
                     "DMibReturnsGivenThreadLocal"}})
-      if (coroutineResult(Annotated)) {
+      if (writtenCoroutineResult(Annotated) ||
+          (Annotated->getTemplateInstantiationPattern() &&
+           coroutineResult(Annotated))) {
         // On a coroutine by its result type a misuse, credited nowhere
-        // (round 326).
+        // (round 326); of a template whose result type is dependent, as its
+        // instantiations are (round 327). Reported where it is written.
         if (!Annotated->getTemplateInstantiationPattern() &&
             llvm::any_of(Annotated->specific_attrs<AnnotateAttr>(),
                          [&](const AnnotateAttr *Attribute) {
@@ -3134,11 +3146,16 @@ static bool provenThreadLocal(const Expr *E, bool Given,
   if (isa<CallExpr>(E)) {
     if (isRecognisedMoveOrForward(cast<CallExpr>(E)))
       return Next(cast<CallExpr>(E)->getArg(0));
-    // Declared alike itself, also beside DMibReturnsPart (round 325).
+    // Declared alike itself, also beside DMibReturnsPart (round 325); in the
+    // given-thread form one declared to give the calling thread's data is
+    // never proven, whatever else it carries (round 327).
     if (const FunctionDecl *Callee = cast<CallExpr>(E)->getDirectCallee();
-        Callee &&
-        (Given ? returnsGivenThreadLocal(Callee) : returnsThreadLocal(Callee)))
-      return true;
+        Callee) {
+      if (Given ? returnsGivenThreadLocal(Callee) : returnsThreadLocal(Callee))
+        return true;
+      if (Given && returnsThreadLocal(Callee))
+        return false;
+    }
     // Declared to give a part of what it is given (DMibReturnsPart):
     // thread-local data when each part named is (VERIFY-GRAMMAR E).
     if (const llvm::SmallVector<const Expr *, 2> Parts =

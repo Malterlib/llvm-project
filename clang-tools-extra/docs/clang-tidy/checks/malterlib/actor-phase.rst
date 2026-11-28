@@ -313,8 +313,9 @@ assignment is a member function that isn't const). The credit by
 coroutine-actor-reference is only on a fixed path: every by-value member
 between the actor and the annotated one is const or
 ``DMibSetInConstructor`` itself, and a base it is inherited from is an actor
-class or can't be assigned or moved into by an operation without a body of
-its own; a const member is credited through any by-value holders.
+class (which can't be copied, moved or assigned); a member inherited from any
+other base isn't credited. A const member is credited through any by-value
+holders.
 
 Anything else is reported where it happens: a write, a store of a view into a
 member, a global, a static or an out-parameter, a ``return``, ``co_return``,
@@ -397,7 +398,20 @@ anything else (a number, a callable, a foreign pointer, a defaulted argument
 used) is reported. A constructor reached through ``using Base::Base`` is
 judged as the base's, for ``DMibStaticStorage`` too. A range-for over an
 annotated collection is accepted only when its loop variable holds by value
-the stored ``T *`` (or ``T`` of the intrusive form), not a proxy.
+the stored ``T *`` (or ``T`` of the intrusive form), not a proxy. An argument
+that is a callable (a closure, with or without captures, a function pointer or
+reference, an object of a class with a call operator) given to a call on an
+annotated collection is reported: the collection would run it on its slots;
+only numbers, enumerations, ``bool`` and objects of a class without a call
+operator that can't refer pass without a proof. The intrusive form (a
+collection whose element type is ``T`` itself) is accepted only when ``T``
+holds, by containment, a member of a class declared ``DMibIntrusiveLink``;
+otherwise the annotation is a misuse reported at the declaration and credited
+nowhere (an owning container not on the owner lists would otherwise pass for
+an intrusive one). An assignment through a structured binding by value of a
+member declared ``DMibStaticStorage`` or ``DMibActorEntriesOf`` is verified
+like one to the member of any other object; what a coroutine declared
+``DMibStaticStorage`` on its result gives, awaited, is proven static.
 Stated limit: linking an object into an intrusive collection through a link
 member directly (``Other.m_Link.f_LinkAfter(&pEntry->m_Link)``), without
 naming the collection, is not followed, like an entry carrying its links when
