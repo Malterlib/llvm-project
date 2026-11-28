@@ -28,7 +28,10 @@ namespace NB
 		void f_InsertLast(T *_p);
 		bool f_IsEmpty() const;
 		int f_Count();
+		int f_Count() const;
 		void f_InsertCopy(T _Value);
+		void f_Emplace(int _Value);
+		void f_Clear();
 		struct CIterator { T &operator * () const; CIterator &operator ++ (); bool operator != (CIterator const &) const; };
 		CIterator f_Iterate();
 	};
@@ -36,7 +39,9 @@ namespace NB
 	{
 		using value_type = T;
 		T &operator [] (int);
+		T const &operator [] (int) const;
 		T &f_Get(int);
+		T const &f_Get(int) const;
 		T *f_Slot(int);
 		void f_Insert(T const &);
 		struct CIterator { T &operator * () const; CIterator &operator ++ (); bool operator != (CIterator const &) const; };
@@ -102,7 +107,8 @@ struct CApp : CPhaseActor
 		fp_Take(mp_Pool.f_GetFirst());             // C given to an annotated parameter
 		mp_Free.f_InsertLast(mp_Pool.f_GetFirst()); // C given to an annotated collection
 		mp_Index.f_Get(1) = &mp_Pool.f_InsertLast(); // C a slot assigned what is proven
-		(void)mp_Free.f_Count();                   // C a number
+		(void)mp_Free.f_Count();                   // C a number (an accessor: a const twin)
+		mp_Free.f_Clear();                         // C a removal (RemovingMethods)
 		(void)mp_Free.f_IsEmpty();                 // C const, a read
 		mp_State.m_pCurrent = mp_State.mp_Pool.f_GetFirst(); // C a by-value member is a path
 		mp_pInternal->m_pCurrent = mp_pInternal->mp_Pool.f_GetFirst(); // C a pointer member dereferenced
@@ -146,6 +152,8 @@ struct CApp : CPhaseActor
 		}
 		mp_Free.f_InsertLast(_pUnknown);           // W given to an annotated collection
 // CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
+		mp_Free.f_Emplace(1);                      // W neither an insert given an entry, a removal nor an accessor
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
 		mp_Free.f_InsertCopy(CEntry{});            // W an element by value
 // CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
 		auto It = mp_Free.f_Iterate();             // W an iterator outside a range-for
@@ -198,3 +206,24 @@ struct CApp : CPhaseActor
 	CState mp_State;
 	CState *mp_pInternal = nullptr;
 };
+
+// The holder operations in generic code, decided on the instantiation: a
+// defaulted copy of what holds an entries member is exempt only where the
+// holder's type is a parameter of the function's own template substituted.
+template <typename T> void fg_CopyGeneric(T &_To, T const &_From)
+{
+	_To = _From; // C generic code (the phase rule of mp_Pool, not this list, reports the copy)
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Pool' is declared to lose entries only in Destroy, but i{{.*}}
+}
+template <typename T> struct TCBox { T m_Value; };
+template <typename T> void fg_CopyBoxed(TCBox<T> &_To, TCBox<T> const &_From)
+{
+	_To.m_Value = _From.m_Value; // W the holder's type came out of another template's argument
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:2: warning: 'mp_Pool' is declared to lose entries only in Destroy, but i{{.*}}
+}
+void fg_InstantiateHolders(CState &_To, CState const &_From, TCBox<CState> &_BoxTo, TCBox<CState> const &_BoxFrom)
+{
+	fg_CopyGeneric(_To, _From);
+	fg_CopyBoxed(_BoxTo, _BoxFrom);
+}

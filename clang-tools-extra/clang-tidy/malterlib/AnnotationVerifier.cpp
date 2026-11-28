@@ -2639,10 +2639,67 @@ void CVerifier::fixedUse(const Expr *Use, const FieldDecl *Field) {
     report(EVerifyFinding::Fixed, Change, Field);
 }
 
+/// Whether the holder operation at \p At on \p Object is generic code
+/// (VERIFY-GRAMMAR, templates), decided on the instantiation: the function it
+/// is written in is an instantiation, and the type of \p Object there is a
+/// template parameter substituted (SubstTemplateTypeParmType) of that
+/// function's template or of a class template it is a member of. A type that
+/// came out of another template's argument, `TCPair<CState, int>::m_First`,
+/// isn't.
+static bool genericHolder(const Expr *Object, const Stmt *At,
+                          const CBody &Body) {
+  const auto *Root = dyn_cast<FunctionDecl>(Body.Root);
+  if (!Root || !isTemplateInstantiation(Root->getTemplateSpecializationKind()))
+    return false;
+  // The holder, past a recognised move or forward of it.
+  for (int Depth = 0; Depth < 8; ++Depth) {
+    Object = Object->IgnoreParenImpCasts();
+    if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Object))
+      Object = Temporary->getSubExpr();
+    else if (const auto *Call = dyn_cast<CallExpr>(Object);
+             Call && isRecognisedMoveOrForward(Call))
+      Object = Call->getArg(0);
+    else
+      break;
+  }
+  QualType Type = Object->getType().getNonReferenceType();
+  if (Type->isPointerType())
+    Type = Type->getPointeeType();
+  const auto *Substituted = Type->getAs<SubstTemplateTypeParmType>();
+  if (!Substituted || !Substituted->getAssociatedDecl())
+    return false;
+  const Decl *Associated = Substituted->getAssociatedDecl()->getCanonicalDecl();
+  const FunctionDecl *Function = Body.functionOf(At);
+  for (const DeclContext *In = Function ? Function : Root->getDeclContext(); In;
+       In = In->getParent()) {
+    llvm::SmallVector<const Decl *, 3> Templates;
+    if (const auto *Each = dyn_cast<FunctionDecl>(In)) {
+      if (!isTemplateInstantiation(Each->getTemplateSpecializationKind()))
+        continue;
+      Templates.push_back(Each);
+      if (const FunctionTemplateDecl *Template = Each->getPrimaryTemplate())
+        Templates.push_back(Template);
+    } else if (const auto *Each = dyn_cast<ClassTemplateSpecializationDecl>(In)) {
+      if (!isTemplateInstantiation(Each->getSpecializationKind()))
+        continue;
+      Templates.push_back(Each);
+      Templates.push_back(Each->getSpecializedTemplate());
+      if (const auto *Partial = Each->getSpecializedTemplateOrPartial()
+                                    .dyn_cast<ClassTemplatePartialSpecializationDecl *>())
+        Templates.push_back(Partial);
+    }
+    for (const Decl *Template : Templates)
+      if (Template && Template->getCanonicalDecl() == Associated)
+        return true;
+  }
+  return false;
+}
+
 void CVerifier::holder(const CHolderOperation &Operation) {
   const CWhere Where = whereIn(Body, Operation.At);
   for (const Expr *Object : Operation.Changed) {
-    if (!Object || Object->isInstantiationDependent())
+    if (!Object || Object->isInstantiationDependent() ||
+        genericHolder(Object, Operation.At, Body))
       continue;
     QualType Type = Object->getType();
     if (Type->isPointerType())
@@ -2905,10 +2962,11 @@ void CVerifier::slotResult(const Expr *Call, const ValueDecl *Declared,
   report(EVerifyFinding::Unfollowed, Call, Declared);
 }
 
-/// A non-const member function of an annotated collection (B): given what
-/// is proven for each pointer or reference to an element, never an element
-/// by value; giving back nothing, a number, a pointer or a reference to an
-/// element, or a reference to a slot.
+/// A non-const member function of an annotated collection (B): an insert,
+/// given what is proven for each pointer or reference to an element, never an
+/// element by value; a removal of RemovingMethods; or one with a const twin;
+/// giving back nothing, a number, a pointer or a reference to an element, or
+/// a reference to a slot.
 void CVerifier::collectionCall(const CallExpr *Call, const ValueDecl *Declared,
                                const CPath &Path) {
   const auto *Method = cast<CXXMethodDecl>(Call->getDirectCallee());
@@ -2930,6 +2988,7 @@ void CVerifier::collectionCall(const CallExpr *Call, const ValueDecl *Declared,
   llvm::SmallVector<const Expr *, 4> Arguments;
   bindCallArguments(Call, Method, Object, Arguments);
   const ParmVarDecl *Receiver = receiverOf(Call, Method).Parameter;
+  bool Inserts = false;
   for (unsigned i = 0; i < Arguments.size(); ++i) {
     const ParmVarDecl *Parameter = Method->getParamDecl(i);
     const Expr *Argument = Arguments[i];
@@ -2941,6 +3000,7 @@ void CVerifier::collectionCall(const CallExpr *Call, const ValueDecl *Declared,
     if (!Type->isReferenceType() && !Type->isPointerType() &&
         (isElementTypeOf(Type, Collection, Context) || ElementOf(Type))) {
       report(EVerifyFinding::Unfollowed, Argument, Declared);
+      Inserts = true;
       continue;
     }
     CProof Proof(Body, false, Of, Path);
@@ -2959,7 +3019,16 @@ void CVerifier::collectionCall(const CallExpr *Call, const ValueDecl *Declared,
     }
     if (Asked && !Proven)
       report(EVerifyFinding::Unproven, Argument, Declared);
+    Inserts = Inserts || Asked;
   }
+  // Only an insert, given an entry; a removal (RemovingMethods); or an
+  // accessor, with a const twin. Any other could make entries of its own.
+  if (!Inserts &&
+      !(Method->getIdentifier() &&
+        matchesNamePattern(identifierTextOf(Method),
+                           vocabulary().RemovingMethods.names())) &&
+      !constTwinOf(Method, Context, receiverOf(Call, Method).Object))
+    return report(EVerifyFinding::Unfollowed, Call, Declared);
   const QualType Result = Method->getReturnType();
   const QualType Referent = Result.getNonReferenceType();
   if (Result->isVoidType() || Result->isArithmeticType() ||
@@ -3302,24 +3371,10 @@ bool isVerifiedRoot(const Decl *Root, const ASTContext &Context) {
       return false;
   } else
     return false;
-  if (isExternInstantiation(Root))
+  // Not an uninstantiated pattern: what clang instantiated is read instead,
+  // each instantiation as its own body.
+  if (isExternInstantiation(Root) || Root->isTemplated())
     return false;
-  // Not in an instantiation: its template is read as written.
-  for (const Decl *At = Root; At;
-       At = At->getDeclContext() ? Decl::castFromDeclContext(At->getDeclContext())
-                                 : nullptr) {
-    TemplateSpecializationKind Kind = TSK_Undeclared;
-    if (const auto *Function = dyn_cast<FunctionDecl>(At))
-      Kind = Function->getTemplateSpecializationKind();
-    else if (const auto *Record = dyn_cast<CXXRecordDecl>(At))
-      Kind = Record->getTemplateSpecializationKind();
-    else if (const auto *Variable = dyn_cast<VarDecl>(At))
-      Kind = Variable->getTemplateSpecializationKind();
-    if (isTemplateInstantiation(Kind))
-      return false;
-    if (isa<TranslationUnitDecl>(At))
-      break;
-  }
   return true;
 }
 
@@ -3340,8 +3395,6 @@ void verifyAnnotations(const Decl *Root, ASTContext &Context,
 /// operator found by member lookup, also inherited or a template.
 static bool holdsCallable(QualType Type, const ASTContext &Context) {
   Type = Type.getNonReferenceType();
-  if (const auto *Expansion = Type->getAs<PackExpansionType>())
-    Type = Expansion->getPattern().getNonReferenceType();
   if (isa<TemplateTypeParmType>(Type.getCanonicalType()))
     return true;
   if (Type->isFunctionPointerType() || Type->isFunctionType())
@@ -3364,6 +3417,93 @@ static bool holdsCallable(QualType Type, const ASTContext &Context) {
   return !Found.empty();
 }
 
+/// The parameters of \p Function, as it is declared, that can hold a
+/// callable (holdsCallable), a parameter pack never.
+static llvm::SmallVector<unsigned, 2>
+callableParameters(const FunctionDecl *Function) {
+  llvm::SmallVector<unsigned, 2> Found;
+  for (const ParmVarDecl *Parameter : Function->parameters())
+    if (!Parameter->isParameterPack() &&
+        holdsCallable(Parameter->getType(), Function->getASTContext()))
+      Found.push_back(Parameter->getFunctionScopeIndex());
+  return Found;
+}
+
+/// What \p Function is declared from: of an instantiation, its pattern.
+static const FunctionDecl *declaredFrom(const FunctionDecl *Function) {
+  for (int Depth = 0; Function && Depth < 8; ++Depth) {
+    const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern();
+    if (!Pattern || Pattern == Function)
+      break;
+    Function = Pattern;
+  }
+  return Function;
+}
+
+llvm::SmallVector<const ParmVarDecl *, 1>
+keptFunctionParameters(const FunctionDecl *Function) {
+  llvm::SmallVector<const ParmVarDecl *, 1> Kept;
+  if (!Function)
+    return Kept;
+  // On a parameter: that one.
+  for (const ParmVarDecl *Parameter : Function->parameters())
+    if (keepsGivenFunctionParameter(Function, Parameter->getFunctionScopeIndex()))
+      Kept.push_back(Parameter);
+  if (!Kept.empty())
+    return Kept;
+  if (keepsGivenFunctionItself(Function)) {
+    // On the function: the one parameter that can hold a callable, told on
+    // its declaration as written, of an instantiation the parameter made
+    // from it.
+    const FunctionDecl *Declared = declaredFrom(Function);
+    const llvm::SmallVector<unsigned, 2> Callable = callableParameters(Declared);
+    if (Callable.size() != 1)
+      return Kept;
+    const ParmVarDecl *Written = Declared->getParamDecl(Callable.front());
+    for (const ParmVarDecl *Parameter : Function->parameters())
+      if (Declared == Function
+              ? Parameter == Written
+              : patternParameterOf(Function, Parameter->getFunctionScopeIndex()) ==
+                    Written)
+        Kept.push_back(Parameter);
+    return Kept;
+  }
+  // A constructor or an operator of a class declared so: each parameter that
+  // can hold a callable.
+  if (keepsGivenFunction(Function))
+    for (const ParmVarDecl *Parameter : Function->parameters())
+      if (holdsCallable(Parameter->getType(), Function->getASTContext()))
+        Kept.push_back(Parameter);
+  return Kept;
+}
+
+bool keepsGivenFunctionAt(const FunctionDecl *Function, unsigned iParameter) {
+  return llvm::any_of(keptFunctionParameters(Function),
+                      [&](const ParmVarDecl *Parameter) {
+                        return Parameter->getFunctionScopeIndex() == iParameter;
+                      });
+}
+
+std::optional<unsigned>
+misplacedKeepsGivenFunction(const FunctionDecl *Function) {
+  if (!Function || isTemplateInstantiation(Function->getTemplateSpecializationKind()) ||
+      !llvm::any_of(Function->specific_attrs<AnnotateAttr>(),
+                    [](const AnnotateAttr *Attribute) {
+                      return Attribute->getAnnotation() ==
+                                 AnnotationKeepsGivenFunction &&
+                             !Attribute->isInherited();
+                    }))
+    return std::nullopt;
+  // Stated on a parameter too, which says which one.
+  for (const ParmVarDecl *Parameter : Function->parameters())
+    if (keepsGivenFunctionParameter(Function, Parameter->getFunctionScopeIndex()))
+      return std::nullopt;
+  const unsigned Count = callableParameters(Function).size();
+  if (Count == 1)
+    return std::nullopt;
+  return Count;
+}
+
 bool keepsGivenFunctionVerified(const FunctionDecl *Function,
                                 const ASTContext &Context) {
   if (!keepsGivenFunction(Function) || !isVerifiedRoot(Function, Context))
@@ -3378,82 +3518,27 @@ bool keepsGivenFunctionVerified(const FunctionDecl *Function,
   return true;
 }
 
-/// The instantiations of \p Pattern, a function template or a member of a
-/// class template, with a body.
-static llvm::SmallVector<const FunctionDecl *, 4>
-instantiationsOf(const FunctionDecl *Pattern) {
-  llvm::SmallVector<const FunctionDecl *, 4> Instantiations;
-  auto Add = [&](const FunctionDecl *Each) {
-    if (const FunctionDecl *Definition = Each->getDefinition();
-        Definition && Definition->getBody() &&
-        isTemplateInstantiation(Definition->getTemplateSpecializationKind()))
-      Instantiations.push_back(Definition);
-  };
-  const FunctionTemplateDecl *Template =
-      Pattern->getDescribedFunctionTemplate();
-  if (Template)
-    for (const FunctionDecl *Each : Template->specializations())
-      Add(Each);
-  const auto *Method = dyn_cast<CXXMethodDecl>(Pattern);
-  const ClassTemplateDecl *Class =
-      Method ? Method->getParent()->getDescribedClassTemplate() : nullptr;
-  if (!Class)
-    return Instantiations;
-  for (const ClassTemplateSpecializationDecl *Specialization :
-       Class->specializations())
-    for (const Decl *Member : Specialization->decls()) {
-      if (const auto *Each = dyn_cast<CXXMethodDecl>(Member);
-          Each && Each->getInstantiatedFromMemberFunction() == Pattern)
-        Add(Each);
-      if (const auto *Each = dyn_cast<FunctionTemplateDecl>(Member);
-          Each && Template &&
-          Each->getInstantiatedFromMemberTemplate() == Template)
-        for (const FunctionDecl *Instance : Each->specializations())
-          Add(Instance);
-    }
-  return Instantiations;
-}
-
 /// Whether what is awaited at \p Await, whose operand is the call of the
-/// callable, is of one of the types of FutureTypes; of a template whose type
-/// it depends on, in each instantiation, by where it is written.
-static bool awaitsFuture(const Expr *Await, const FunctionDecl *Function,
-                         const CKeepsOptions &Options, ASTContext &Context) {
-  const Expr *Operand = nullptr;
-  if (const auto *Suspend = dyn_cast<CoroutineSuspendExpr>(Await))
-    Operand = Suspend->getOperand();
-  else if (const auto *Dependent = dyn_cast<DependentCoawaitExpr>(Await))
-    Operand = Dependent->getOperand();
-  if (!Operand)
-    return false;
-  if (!Operand->isInstantiationDependent())
-    return !Operand->getType().isNull() &&
-           matchesTypeName(Operand->getType(), Options.FutureTypes, Context);
-  // Of a template with no instantiation here, what it awaits can't be told
-  // as written: not judged, as any expression that depends on a parameter.
-  const SourceLocation Loc = Await->getBeginLoc();
-  for (const FunctionDecl *Instance : instantiationsOf(Function)) {
-    for (const Stmt *S : bodyOf(Instance, Context).Order) {
-      const auto *Each = dyn_cast<CoawaitExpr>(S);
-      if (!Each || Each->getBeginLoc() != Loc)
-        continue;
-      if (!matchesTypeName(Each->getOperand()->getType(), Options.FutureTypes,
-                           Context))
-        return false;
-    }
-  }
-  return true;
+/// callable, is of one of the types of FutureTypes.
+static bool awaitsFuture(const Expr *Await, const CKeepsOptions &Options,
+                         ASTContext &Context) {
+  const auto *Suspend = dyn_cast<CoroutineSuspendExpr>(Await);
+  const Expr *Operand = Suspend ? Suspend->getOperand() : nullptr;
+  return Operand && !Operand->isInstantiationDependent() &&
+         !Operand->getType().isNull() &&
+         matchesTypeName(Operand->getType(), Options.FutureTypes, Context);
 }
 
 /// Whether \p Callee vouches for what is given to its parameter \p Index
-/// (C1): declared `DMibKeepsGivenFunction`, or still listed by name in
-/// SafeCallees, `fg_CallSafe` for its first parameter only.
+/// (C1): declared `DMibKeepsGivenFunction` for that parameter
+/// (keptFunctionParameters), or still listed by name in SafeCallees,
+/// `fg_CallSafe` for its first parameter only.
 static bool vouches(const FunctionDecl *Callee, unsigned Index,
                     const CKeepsOptions &Options) {
   if (!Callee)
     return false;
   if (keepsGivenFunction(Callee))
-    return true;
+    return keepsGivenFunctionAt(Callee, Index);
   const auto *Constructor = dyn_cast<CXXConstructorDecl>(Callee);
   const NamedDecl *Named =
       Constructor ? static_cast<const NamedDecl *>(Constructor->getParent())
@@ -3466,26 +3551,11 @@ static bool vouches(const FunctionDecl *Callee, unsigned Index,
   return llvm::is_contained(Options.SafeCallees, Name);
 }
 
-/// Whether the class of \p Type, made with the callable, vouches for it: a
-/// class declared so, or still listed by name.
-static bool classVouches(QualType Type, const CKeepsOptions &Options) {
-  const CXXRecordDecl *Record = Type->getAsCXXRecordDecl();
-  if (!Record)
-    if (const auto *Specialization =
-            Type->getAs<TemplateSpecializationType>())
-      if (const auto *Template = dyn_cast_or_null<ClassTemplateDecl>(
-              Specialization->getTemplateName().getAsTemplateDecl()))
-        Record = Template->getTemplatedDecl();
-  return Record &&
-         (keepsGivenFunction(Record) ||
-          (Record->getIdentifier() &&
-           llvm::is_contained(Options.SafeCallees, Record->getName())));
-}
-
 /// Where a use \p Ref of the callable parameter of \p Function is let go
 /// (C): anything but giving it, as it is, moved or forwarded, to a parameter
 /// of what vouches for it, or calling it in a coroutine that takes it by
-/// value and awaiting a future of the call in the same expression.
+/// value and awaiting a future of the call in the same expression. What is
+/// dependent, in the body of a generic lambda as written, isn't judged.
 static const Stmt *letGo(const DeclRefExpr *Ref, const ParmVarDecl *Parameter,
                          const FunctionDecl *Function, const CBody &Body,
                          const CKeepsOptions &Options, ASTContext &Context) {
@@ -3523,6 +3593,9 @@ static const Stmt *letGo(const DeclRefExpr *Ref, const ParmVarDecl *Parameter,
   }
   const CNode Parent = Body.parentOf(Given);
   const Stmt *Up = Parent.get<Stmt>();
+  if (const auto *Dependent = dyn_cast_or_null<Expr>(Up);
+      Dependent && Dependent->isInstantiationDependent())
+    return nullptr;
   // Captured by a lambda: called in place, judged by its uses in it.
   if (const auto *Lambda = dyn_cast_or_null<LambdaExpr>(Up)) {
     const LambdaCapture *Capture = Body.captureOf(Given);
@@ -3549,13 +3622,6 @@ static const Stmt *letGo(const DeclRefExpr *Ref, const ParmVarDecl *Parameter,
             dyn_cast_or_null<CXXMemberCallExpr>(aboveIn(Body, Member));
         Call && Call->getCallee() == Member)
       Called = Call;
-  } else if (const auto *Dependent =
-                 dyn_cast_or_null<CXXDependentScopeMemberExpr>(Up);
-             Dependent && Dependent->getBase() == Given &&
-             Dependent->getMember().getCXXOverloadedOperator() == OO_Call) {
-    if (const auto *Call = dyn_cast_or_null<CallExpr>(aboveIn(Body, Dependent));
-        Call && Call->getCallee() == Dependent)
-      Called = Call;
   }
   if (Called) {
     const Expr *Awaited = Called;
@@ -3566,41 +3632,20 @@ static const Stmt *letGo(const DeclRefExpr *Ref, const ParmVarDecl *Parameter,
       Awaited = cast<Expr>(Above);
       Above = aboveIn(Body, Above);
     }
-    const bool Await =
-        Above && ((isa<CoawaitExpr>(Above) &&
-                   cast<CoawaitExpr>(Above)->getOperand() == Awaited) ||
-                  (isa<DependentCoawaitExpr>(Above) &&
-                   cast<DependentCoawaitExpr>(Above)->getOperand() == Awaited));
+    const bool Await = isa_and_nonnull<CoawaitExpr>(Above) &&
+                       cast<CoawaitExpr>(Above)->getOperand() == Awaited;
     if (Await && isa_and_nonnull<CoroutineBodyStmt>(Function->getBody()) &&
         !Parameter->getType()->isReferenceType() &&
-        awaitsFuture(cast<Expr>(Above), Function, Options, Context))
+        awaitsFuture(cast<Expr>(Above), Options, Context))
       return nullptr;
     return Called;
   }
   // C1: given to a parameter of what vouches for it.
   if (const auto *Call = dyn_cast_or_null<CallExpr>(Up)) {
-    if (const FunctionDecl *Callee = Call->getDirectCallee()) {
-      const ParmVarDecl *Bound = parameterOfArgument(Call, Callee, Given);
-      return Bound && vouches(Callee, Bound->getFunctionScopeIndex(), Options)
-                 ? nullptr
-                 : Given;
-    }
-    // Of a template, every function the call can resolve to.
-    const auto Candidates = candidatesOf(Call->getCallee());
-    unsigned Index = 0;
-    while (Index < Call->getNumArgs() && Call->getArg(Index) != Given)
-      ++Index;
-    return !Candidates.empty() &&
-                   llvm::all_of(Candidates,
-                                [&](const FunctionDecl *Each) {
-                                  return (Index < Each->getNumParams() ||
-                                          llvm::any_of(
-                                              Each->parameters(),
-                                              [](const ParmVarDecl *P) {
-                                                return P->isParameterPack();
-                                              })) &&
-                                         vouches(Each, Index, Options);
-                                })
+    const FunctionDecl *Callee = Call->getDirectCallee();
+    const ParmVarDecl *Bound =
+        Callee ? parameterOfArgument(Call, Callee, Given) : nullptr;
+    return Bound && vouches(Callee, Bound->getFunctionScopeIndex(), Options)
                ? nullptr
                : Given;
   }
@@ -3610,19 +3655,6 @@ static const Stmt *letGo(const DeclRefExpr *Ref, const ParmVarDecl *Parameter,
       if (Construct->getArg(i) == Given && i < Constructor->getNumParams())
         return vouches(Constructor, i, Options) ? nullptr : Given;
     return Given;
-  }
-  // Of a template, a class made with it whose type is told by its name.
-  if (isa_and_nonnull<CXXUnresolvedConstructExpr>(Up))
-    return classVouches(cast<CXXUnresolvedConstructExpr>(Up)->getTypeAsWritten(),
-                        Options)
-               ? nullptr
-               : Given;
-  if (const auto *List = dyn_cast_or_null<ParenListExpr>(Up)) {
-    const CNode Made = Body.parentOf(List);
-    if (const auto *Variable = Made.get<VarDecl>())
-      return classVouches(Variable->getType(), Options) ? nullptr : Given;
-    if (const auto *New = Made.get<CXXNewExpr>())
-      return classVouches(New->getAllocatedType(), Options) ? nullptr : Given;
   }
   return Given;
 }
@@ -3635,9 +3667,8 @@ void verifyKeepsGivenFunction(
     return;
   const CAsIsParents AsIs(Context);
   const CBody &Body = bodyOf(Function, Context);
-  for (const ParmVarDecl *Parameter : Function->parameters()) {
-    if (!holdsCallable(Parameter->getType(), Context))
-      continue;
+  // Only the parameter it is declared to keep (keptFunctionParameters).
+  for (const ParmVarDecl *Parameter : keptFunctionParameters(Function)) {
     llvm::SmallPtrSet<const Stmt *, 4> Reported;
     for (const DeclRefExpr *Ref : Body.refs(Parameter))
       if (const Stmt *Use =

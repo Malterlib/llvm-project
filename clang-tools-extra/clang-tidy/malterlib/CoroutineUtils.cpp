@@ -10,6 +10,7 @@
 #include "UseClassifier.h"
 #include "CheckedAccess.h"
 #include "ActorAnnotations.h"
+#include "AnnotationVerifier.h"
 #include "HeldData.h"
 #include "MalterlibCheck.h"
 #include "NamingUtils.h"
@@ -14186,8 +14187,11 @@ static void addClosureConsumers(const Expr *E, const CXXRecordDecl *Closure,
           // An assignment operator declared to keep what it is given
           // (DMibKeepsGivenFunction), as when it is called by name.
           if (const FunctionDecl *Keeping = Operator->getDirectCallee();
-              Keeping && keepsGivenFunction(Keeping) &&
-              parameterOfArgument(Operator, Keeping, Operator->getArg(1))) {
+              Keeping && keepsGivenFunction(Keeping))
+            if (const ParmVarDecl *Bound = parameterOfArgument(
+                    Operator, Keeping, Operator->getArg(1));
+                Bound && keepsGivenFunctionAt(Keeping,
+                                              Bound->getFunctionScopeIndex())) {
             Add(ClosureUse::SafeCallee, Operator);
             return;
           }
@@ -14237,14 +14241,19 @@ static void addClosureConsumers(const Expr *E, const CXXRecordDecl *Closure,
       }
       const StringRef Name = callTargetName(Call);
       // Declared to keep what it is given (DMibKeepsGivenFunction), by the
-      // declaration the call resolves to, given it as an argument of one of
-      // its parameters (the binder): credited whatever the name rules below
-      // say of the name, which only a still-listed callee goes by.
+      // declaration the call resolves to, given it as the argument of the
+      // parameter it keeps (keptFunctionParameters, the binder): credited
+      // whatever the name rules below say of the name, which only a
+      // still-listed callee goes by.
       if (const FunctionDecl *Keeping = Call->getDirectCallee();
           Keeping && keepsGivenFunction(Keeping) &&
           llvm::any_of(Call->arguments(), [&](const Expr *Argument) {
-            return isOperand(Argument, Child) &&
-                   parameterOfArgument(Call, Keeping, Argument);
+            if (!isOperand(Argument, Child))
+              return false;
+            const ParmVarDecl *Bound =
+                parameterOfArgument(Call, Keeping, Argument);
+            return Bound && keepsGivenFunctionAt(
+                                Keeping, Bound->getFunctionScopeIndex());
           })) {
         Add(ClosureUse::SafeCallee, Call);
         return;
@@ -14391,8 +14400,10 @@ static void addClosureConsumers(const Expr *E, const CXXRecordDecl *Closure,
       if (MadeBy)
         bindConstructArguments(MadeBy, Bound);
       if (MadeBy && keepsGivenFunction(MadeBy->getConstructor()) &&
-          llvm::any_of(Bound, [&](const Expr *Argument) {
-            return Argument && isOperand(Argument, Child);
+          llvm::any_of(llvm::enumerate(Bound), [&](const auto &Argument) {
+            return Argument.value() && isOperand(Argument.value(), Child) &&
+                   keepsGivenFunctionAt(MadeBy->getConstructor(),
+                                        Argument.index());
           }))
         Add(ClosureUse::SafeCallee, ParentExpr);
       else if (!Name.empty() && llvm::is_contained(SafeCallees, Name))

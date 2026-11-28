@@ -52,9 +52,14 @@ void CoroutineLambdaCallCheck::registerMatchers(MatchFinder *Finder) {
   Finder->addMatcher(
       functionDecl(isDefinition(),
                    anyOf(hasAttr(attr::Annotate),
+                         hasAnyParameter(hasAttr(attr::Annotate)),
                          cxxMethodDecl(ofClass(hasAttr(attr::Annotate)))))
           .bind("keeps"),
       this);
+  // Each declaration declared so itself, whose callable parameter is told by
+  // it (keptFunctionParameters).
+  Finder->addMatcher(
+      functionDecl(hasAttr(attr::Annotate)).bind("keepsDeclaration"), this);
   Finder->addMatcher(cxxMethodDecl(isOverride()).bind("keepsOverride"), this);
 }
 
@@ -178,6 +183,20 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
   // the callable it is given, nor of its overrides.
   if (hasUncompilableErrors(*Result.Context))
     return;
+  if (const auto *Function =
+          Result.Nodes.getNodeAs<FunctionDecl>("keepsDeclaration")) {
+    // On the function, it names its one parameter that can hold a callable;
+    // with none or several, it names none: put it on the parameter.
+    if (const std::optional<unsigned> Count =
+            misplacedKeepsGivenFunction(Function))
+      diag(Function->getLocation(),
+           "%0 is declared to keep the callable it is given "
+           "(DMibKeepsGivenFunction), but has %select{no parameter|%2 "
+           "parameters}1 that can hold a callable, so which one it keeps "
+           "isn't told; declare the parameter it keeps so instead")
+          << Function << (*Count != 0) << *Count;
+    return;
+  }
   if (const auto *Function = Result.Nodes.getNodeAs<FunctionDecl>("keeps")) {
     // Stated on a later declaration alone, which the calls that see only the
     // first don't know: credited nowhere, and its body isn't verified.
@@ -188,9 +207,9 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
            "so the calls that see only that declaration don't know it; "
            "declare it so there")
           << Function;
-    // Verified where its body is written, as written (VERIFY-GRAMMAR C):
-    // each parameter that can hold the callable is only given on to what
-    // vouches for it, or called in its coroutine and awaited there.
+    // Verified in each body clang made of it (VERIFY-GRAMMAR C): the
+    // parameter it keeps is only given on to what vouches for it, or called
+    // in its coroutine and awaited there.
     llvm::SmallVector<StringRef, 16> Safe(SafeCallees.begin(),
                                           SafeCallees.end());
     const CKeepsOptions Keeps{Safe, FutureTypeList};
@@ -206,7 +225,7 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
                  "what it started still runs; give it on only to what keeps "
                  "it, or hold it by value in a coroutine frame and await what "
                  "it starts there")
-                << Function << Parameter;
+                << diagnosticDecl(Function) << Parameter;
         });
     return;
   }

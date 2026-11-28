@@ -52,7 +52,8 @@ struct DMibKeepsGivenFunction CEllipsis
 };
 struct CEllipsisCtor
 {
-	DMibKeepsGivenFunction CEllipsisCtor(...);
+	DMibKeepsGivenFunction CEllipsisCtor(...); // W (no parameter that can hold a callable: which one it keeps isn't told)
+// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'CEllipsisCtor' is declared to keep the callable it is given (DMibK{{.*}}
 };
 struct CNamedCtor
 {

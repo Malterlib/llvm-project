@@ -8,7 +8,7 @@ namespace NE
 {
 	template <typename T> struct TCPool { T &f_InsertLast(); T *f_GetFirst(); T *f_Get(); T &operator [] (int); };
 	template <typename T> struct TCFree { T *f_Pop(); void f_InsertLast(T *_p); };
-	template <typename T> struct TCIndex { T &operator [] (int); T &f_Get(int); void f_Insert(T const &); };
+	template <typename T> struct TCIndex { T &operator [] (int); T const &operator [] (int) const; T &f_Get(int); T const &f_Get(int) const; void f_Insert(T const &); };
 }
 inline CEntry g_Foreign;
 template <typename K, typename V> struct TCPair { K first; V second; };
@@ -27,9 +27,10 @@ struct CState : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 		mp_Index.f_FindPair(0)->second = &Local; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
-		mp_Index[0] = &Local; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
-		mp_Index[1] = &mp_Pool[0]; // C
+		mp_Index[0] = &Local; // W (a map's operator [] has no const twin: it can make an entry of its own)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+		mp_Index[1] = &mp_Pool[0]; // W (a map's operator [] has no const twin: it can make an entry of its own)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 		mp_Index.f_GetPair(2).second = &mp_Pool[0]; // W (intended: a pair slot is not a listed form)
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 	}

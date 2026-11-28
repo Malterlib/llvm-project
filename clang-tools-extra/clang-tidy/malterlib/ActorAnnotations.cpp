@@ -231,6 +231,11 @@ bool keepsGivenFunction(const FunctionDecl *Function) {
   // own.
   if (firstDeclarationFact(Function, AnnotationKeepsGivenFunction))
     return true;
+  // On one of its parameters, the callable it keeps.
+  for (unsigned iParameter = 0; iParameter < Function->getNumParams();
+       ++iParameter)
+    if (parameterFact(Function, iParameter, AnnotationKeepsGivenFunction))
+      return true;
   // Of a class declared so, its constructors and operators.
   if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
       Method && (isa<CXXConstructorDecl>(Method) ||
@@ -313,6 +318,15 @@ bool statedOnlyLater(const FunctionDecl *Function, StringRef Kind) {
                         return Attribute->getAnnotation() == Kind;
                       }) &&
          !firstDeclarationFact(Function->getFirstDecl(), Kind);
+}
+
+bool keepsGivenFunctionItself(const FunctionDecl *Function) {
+  return firstDeclarationFact(Function, AnnotationKeepsGivenFunction);
+}
+
+bool keepsGivenFunctionParameter(const FunctionDecl *Function,
+                                 unsigned iParameter) {
+  return parameterFact(Function, iParameter, AnnotationKeepsGivenFunction);
 }
 
 bool keepsArgument(const FunctionDecl *Function, unsigned iParameter) {

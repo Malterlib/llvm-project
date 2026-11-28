@@ -137,3 +137,28 @@ CDescription const *&fg_ReturnsSlot(COperation &_Operation)
 	return _Operation.m_pDescription; // W returned as a slot that isn't const
 // CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'm_pDescription' is declared to point to what has static sto{{.*}}
 }
+
+// Templates: verified in what clang instantiated, never as written; the
+// member bodies of a class template are verified in each instantiation.
+template <typename T> struct TCStaticHolder
+{
+	void f_Set(T const *_p)
+	{
+		m_p = _p; // W in its instantiation: a parameter not annotated
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'm_p' is declared to point to what has static storage duratio{{.*}}
+	}
+	void f_SetStatic()
+	{
+		m_p = &gc_Description; // C
+	}
+	void f_NeverCalled(T const *_p)
+	{
+		m_p = _p; // C never instantiated
+	}
+	DMibStaticStorage T const *m_p = nullptr;
+};
+void fg_InstantiateStatic(TCStaticHolder<CDescription> &_Holder, CDescription const *_p)
+{
+	_Holder.f_Set(_p);
+	_Holder.f_SetStatic();
+}

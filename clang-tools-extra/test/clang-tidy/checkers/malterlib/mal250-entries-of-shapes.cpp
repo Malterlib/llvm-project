@@ -22,6 +22,7 @@ namespace NShapes
 	struct TCIndex
 	{
 		t_CValue &f_Get(int _iIndex);
+		t_CValue const &f_Get(int _iIndex) const;
 		t_CValue f_PopLast();
 		void f_Insert(t_CValue const &_Value);
 	};
@@ -352,6 +353,7 @@ namespace NRest
 	struct CInheritedIndex : CIndexBase
 	{
 		CPoolEntry *&f_Get(int _iIndex);
+		CPoolEntry *const &f_Get(int _iIndex) const;
 	};
 
 	template <typename t_CValue>
@@ -416,6 +418,7 @@ struct CRest : CPhaseActor
 		// Must warn: given no entry, it can put one in; clean: taking, and a
 		// removal.
 		mp_Plain.f_Emplace(1);
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'mp_Plain' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 		(void)mp_Plain.f_Pop();
 		mp_Plain.f_Clear();
 		// Must warn: assigned an entry, then what isn't one.
@@ -486,6 +489,7 @@ namespace NR320
 	struct TCIndex
 	{
 		t_CValue &f_Get(int _iIndex);
+		t_CValue const &f_Get(int _iIndex) const;
 		t_CValue const &f_Find(CPoolEntry const &_Entry);
 	};
 }

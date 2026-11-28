@@ -60,3 +60,34 @@ DMibReturnsThreadLocal inline CPlain &fg_ThroughConversion()
 {
 	return *g_PerThreadPlain; // C a conversion function declared so
 }
+
+// An explicit cast of a proven pointer to another pointer type designates the
+// same storage (the platform slot cast from `void *`, f_GetJumpBuffer).
+DMibReturnsThreadLocal void *fg_Slot();
+void *fg_NotSlot();
+DMibReturnsThreadLocal inline CPlain *fg_FromVoid()
+{
+	return (CPlain *)fg_Slot(); // C a C-style cast from `void *`
+}
+DMibReturnsThreadLocal inline CPlain *fg_StaticFromVoid()
+{
+	return static_cast<CPlain *>(fg_Slot()); // C
+}
+DMibReturnsThreadLocal inline char *fg_Reinterpreted()
+{
+	return reinterpret_cast<char *>(&fg_Hidden()); // C
+}
+DMibReturnsThreadLocal inline CDerived *fg_ToDerived()
+{
+	return static_cast<CDerived *>(&fg_Hidden()); // C to a derived class: the same storage
+}
+DMibReturnsThreadLocal inline CPlain *fg_CastOfUnproven()
+{
+	return (CPlain *)fg_NotSlot(); // W what is cast isn't proven
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'fg_CastOfUnproven' is declared to return thread-local data o{{.*}}
+}
+DMibReturnsThreadLocal inline CPlain *fg_ConstRemoved()
+{
+	return const_cast<CPlain *>(static_cast<CPlain const *>(&fg_Hidden())); // W a cast that removes const isn't followed
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'fg_ConstRemoved' is declared to return thread-local data of{{.*}}
+}

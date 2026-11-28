@@ -1278,7 +1278,8 @@ void ActorPhaseCheck::reportVerification(const CVerifyFinding &Finding,
   case EVerifyFinding::Fixed:
   case EVerifyFinding::FixedHolder: {
     const auto *Field = cast<FieldDecl>(Declared);
-    const NamedDecl *Where = Finding.Where ? Finding.Where : madeClassOf(Field);
+    const NamedDecl *Where =
+        Finding.Where ? Finding.Where : diagnosticDecl(madeClassOf(Field));
     if (Finding.Kind == EVerifyFinding::Fixed)
       diag(Loc, "%0 is declared to change only while its object is made "
                 "(DMibSetInConstructor), but is changed here in %select{|a "
@@ -1286,7 +1287,8 @@ void ActorPhaseCheck::reportVerification(const CVerifyFinding &Finding,
                 "change it only in a constructor or the destructor of %3, of "
                 "the object it makes or ends, and use it elsewhere as if it "
                 "were const")
-          << Field << Finding.WhereKind << Where << madeClassOf(Field);
+          << Field << Finding.WhereKind << Where
+          << diagnosticDecl(madeClassOf(Field));
     else
       diag(Loc, "%0 is declared to change only while its object is made "
                 "(DMibSetInConstructor), but is changed here in %select{|a "
@@ -1294,7 +1296,8 @@ void ActorPhaseCheck::reportVerification(const CVerifyFinding &Finding,
                 "replaced or moved from by its defaulted operation, a swap or "
                 "an exchange; change it only in a constructor or the "
                 "destructor of %3")
-          << Field << Finding.WhereKind << Where << madeClassOf(Field);
+          << Field << Finding.WhereKind << Where
+          << diagnosticDecl(madeClassOf(Field));
     return;
   }
   case EVerifyFinding::EntriesHolder: {

@@ -2,15 +2,22 @@
 
 // VERIFY-GRAMMAR C, the body of a function declared DMibKeepsGivenFunction:
 // one case for each line of the list (accepted, marked C) and one for each
-// "otherwise" family (reported, marked W).
+// "otherwise" family (reported, marked W). Verified in what clang
+// instantiated (each template is instantiated at the end), never in a
+// template as written.
 #include "malterlib-concurrency.h"
 
 using NMib::fg_Move;
 using NMib::fg_Forward;
 
+// A callable that isn't a closure, so the calls at the end are about the
+// verification, not the credit.
+struct CRun { TCFuture<int> operator () () const; };
+
 template <typename F> DMibKeepsGivenFunction TCFuture<int> fg_Keeps(F _f);
-template <typename F> TCFuture<int> fg_Drops(F _f);
+template <typename F> TCFuture<int> fg_Drops(F _f) { return {}; }
 template <typename F> TCFuture<int> fg_Variadic(int, ...);
+template <typename... P> TCFuture<int> fg_Sink(P &&...p_Params) { return {}; }
 TCFuture<int> fg_Pointer(TCFuture<int> (*_f)());
 template <typename F> struct DMibKeepsGivenFunction TCKeeper
 {
@@ -108,14 +115,12 @@ DMibKeepsGivenFunction TCFuture<int> fg_Inherited(CDerived _f)
 // CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'fg_Inherited' is declared to keep the callable it is given {{.*}}
 }
 
-// Verified as written: a template that is never instantiated, also with a
-// type that doesn't depend on its parameters (round 321 V67).
+// Templates: only what clang instantiated is verified.
 using FRun = TCFuture<int> (*)();
 template <typename Unused>
 DMibKeepsGivenFunction TCFuture<int> fg_NeverInstantiated(FRun _f)
 {
-	return _f(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'fg_NeverInstantiated' is declared to keep the callable it i{{.*}}
+	return _f(); // C nothing instantiates it (was reported when the template was verified as written)
 }
 template <typename T>
 struct TCApp
@@ -123,8 +128,13 @@ struct TCApp
 	template <typename F>
 	DMibKeepsGivenFunction TCFuture<int> f_Wrapper(F _f)
 	{
-		return fg_Drops(fg_Move(_f)); // W a member template of a class template
+		return fg_Drops(fg_Move(_f)); // W a member template of a class template, in its instantiation
 // CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'f_Wrapper' is declared to keep the callable it is given (DM{{.*}}
+	}
+	DMibKeepsGivenFunction TCFuture<int> f_Member(T _f)
+	{
+		return _f(); // W a member of a class template, whose type is the class's parameter
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'f_Member' is declared to keep the callable it is given (DMi{{.*}}
 	}
 };
 
@@ -149,14 +159,63 @@ DMibKeepsGivenFunction TCFuture<int> fg_ListedType(F _f)
 	return CListed(fg_Move(_f)).f_Run(); // C V74 a constructor of a type still listed
 }
 template <typename F>
-DMibKeepsGivenFunction TCFuture<int> fg_Conditional(F _f, F _g, bool _b)
+TCFuture<int> fg_Conditional(DMibKeepsGivenFunction F _f, F _g, bool _b)
 {
-	return fg_Keeps(_b ? _f : _g); // W V75 a conditional
+	return fg_Keeps(_b ? _f : _g); // W V75 a conditional (only the parameter declared so is verified)
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'fg_Conditional' is declared to keep the callable it is give{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:28: warning: 'fg_Conditional' is declared to keep the callable it is give{{.*}}
 }
 template <typename F>
 DMibKeepsGivenFunction TCFuture<int> fg_Named(F _f)
 {
 	co_return co_await _f.operator()(); // C V77 the call operator named
+}
+
+// Which parameter is the callable: the one declared so, or of a function
+// declared so the one that can hold a callable; a parameter pack never
+// counts. With none or several the annotation is reported where it is.
+template <typename F, typename... P>
+DMibKeepsGivenFunction TCFuture<int> fg_Pack(F _f, P &&...p_Params)
+{
+	(void)fg_Sink(fg_Forward<P>(p_Params)...); // C the pack isn't the callable
+	co_return co_await _f(); // C
+}
+DMibKeepsGivenFunction TCFuture<int> fg_Beside(TCActor<> _Actor, CRun _f); // W an actor handle can be called too
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'fg_Beside' is declared to keep the callable it is given (DMi{{.*}}
+DMibKeepsGivenFunction TCFuture<int> fg_NoCallable(int _Value); // W none
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'fg_NoCallable' is declared to keep the callable it is give{{.*}}
+template <typename F>
+TCFuture<int> fg_OnParameter(TCActor<> _Actor, DMibKeepsGivenFunction F _f)
+{
+	(void)fg_Drops(fg_Move(_Actor)); // C not the parameter declared so
+	return fg_Drops(fg_Move(_f)); // W the parameter declared so
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'fg_OnParameter' is declared to keep the callable it is give{{.*}}
+}
+
+void fg_Instantiate(CRun _Run, TCActor<> _Actor, bool _b)
+{
+	TCApp<CRun> App;
+	(void)fg_GivesOn(_Run, _b);
+	(void)fg_Awaits(_Run);
+	(void)fg_LetsGo(_Run, _b);
+	(void)fg_Splits(_Run);
+	(void)fg_ByReference(_Run);
+	(void)App.f_Wrapper(_Run);
+	(void)App.f_Member(_Run);
+	(void)fg_Receiver(CPlus{});
+	(void)fg_ListedType(_Run);
+	(void)fg_Conditional(_Run, _Run, _b);
+	(void)fg_Named(_Run);
+	(void)fg_Pack(_Run, 1, _b);
+	(void)fg_OnParameter(_Actor, _Run);
+}
+
+// Credit: only a closure given as the argument of the parameter it keeps.
+TCFuture<int> fg_Pause();
+void fg_Credit(int _n, TCActor<> _Actor)
+{
+	auto fClosure = [_n]() -> TCFuture<int> { co_await fg_Pause(); co_return _n; };
+	(void)fg_Pack(fClosure, 1); // C given as the parameter it keeps
+	(void)fg_Pack(CRun{}, fClosure); // W given to the pack beside it
+// CHECK-MESSAGES: :[[@LINE-1]]:8: warning: the closure of a lambda coroutine that uses its captures aft{{.*}}
+	(void)fg_OnParameter(_Actor, fClosure); // C the parameter declared so
 }

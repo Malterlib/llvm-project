@@ -142,12 +142,13 @@ struct CDatabaseClient
 		return fsp_WithTransaction(mp_Backend, m_nPipelineLength, fg_Move(_fFunction));
 	}
 
+	// The backend actor beside the closure can be called too, so the
+	// annotation is on the closure's parameter, the one it keeps; only that
+	// one is verified (VERIFY-GRAMMAR C).
 	template <typename tf_FFunction>
-	DMibKeepsGivenFunction static TCFuture<int> fsp_WithTransaction(TCActor<CBackendActor> _Backend, unsigned _nPipelineLength, tf_FFunction _fFunction)
+	static TCFuture<int> fsp_WithTransaction(TCActor<CBackendActor> _Backend, unsigned _nPipelineLength, DMibKeepsGivenFunction tf_FFunction _fFunction)
 	{
-		auto Transaction = co_await fg_BeginTransaction(fg_Move(_Backend));
-// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'fsp_WithTransaction' is declared to keep the callable it is{{.*}}
-// CHECK-MESSAGES-SAFE: :[[@LINE-2]]:51: warning: 'fsp_WithTransaction' is declared to keep the callable it is{{.*}}
+		auto Transaction = co_await fg_BeginTransaction(fg_Move(_Backend)); // C (the actor handle isn't the callable it keeps)
 		auto CallbackTransaction = Transaction.fp_CopyHandleForScope();
 		auto Result = co_await fg_CallSafe(fg_Move(_fFunction), fg_Move(CallbackTransaction)).f_Wrap();
 		co_await Transaction.f_CreateSavepoint();

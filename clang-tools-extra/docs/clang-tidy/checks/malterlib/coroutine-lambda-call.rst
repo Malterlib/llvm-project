@@ -520,34 +520,45 @@ Options
    an instantiation as its template, or the partial specialization it
    instantiates), as its first declaration states it (one stated only on a
    later declaration is reported and credits nothing), given the closure as
-   the argument of one of its parameters (not through ``...``), before any
+   the argument of the parameter it keeps (not through ``...``), before any
    rule of a name listed here; an explicit specialization only when it is
    declared so itself, and aggregate initialization of a class declared so
    not at all, which runs no constructor. An override must be declared so as
    what it overrides is, which is reported otherwise.
 
-   The body of a function declared so itself is verified like the other
-   annotations (:doc:`malterlib-actor-phase <actor-phase>`), as written, once,
-   by a closed list; the constructors and operators of a class declared so are
-   trusted, not verified (the class annotation is a statement about the
-   class, as its ``SafeCallees`` entry was). Each parameter that can hold a
-   callable (of a template parameter type, also a pack of one, a function
-   pointer or reference, or a class with a call operator found by member
-   lookup, inherited or a template one, like a ``TCFunction`` or a
-   ``TCActor``) may only be:
+   Which parameter is the callable it keeps is stated by the declaration:
+   ``DMibKeepsGivenFunction`` on a parameter names that one; on the function
+   it names the one parameter that can hold a callable (of a template
+   parameter type, a function pointer or reference, or a class with a call
+   operator found by member lookup, inherited or a template one, like a
+   ``TCFunction`` or a ``TCActor``; a parameter pack never counts), told on
+   the declaration as written. On a function with none or several such
+   parameters, like one given an actor handle beside its closure, the
+   annotation is reported where it is: put it on the parameter. Only a
+   closure given as the argument of that parameter is credited at a call, so
+   the forwarded arguments of ``fg_CallSafe``, and an actor handle beside the
+   closure, are not; of a constructor or an operator of a class declared so,
+   each parameter that can hold a callable.
+
+   The body of a function declared so itself, or on a parameter, is verified
+   like the other annotations (:doc:`malterlib-actor-phase <actor-phase>`),
+   by a closed list, in each body clang made of it: of a template, each
+   instantiation, never the template as written, so a template nothing
+   instantiates isn't verified. The constructors and operators of a class
+   declared so are trusted, not verified (the class annotation is a statement
+   about the class, as its ``SafeCallees`` entry was). Only the parameter it
+   keeps is verified, and may only be:
 
    1. given on, as it is or through a recognised move or forward (as clang
       knows the standard's, or by the MoveFunctions and ForwardFunctions
       options), also copied or moved into a by-value parameter, to a parameter
       of a callee whose declaration vouches: a function declared so, a
       constructor of a class declared so, or a name still listed here (of
-      ``fg_CallSafe``, the first parameter only); in a template, every
-      function the call can resolve to must vouch;
+      ``fg_CallSafe``, the first parameter only), for that parameter;
    2. in a coroutine that takes it by value, called and awaited in one
       expression, ``co_await _fFunction(...)`` (also through a recognised
       move, or ``.operator()``), where what is awaited is of one of the types
-      of ``FutureTypes``; of a template whose awaited type depends on its
-      parameters, in each instantiation of it.
+      of ``FutureTypes``.
 
    Anything else is reported where it is: called and let go,
    ``return _fFunction()``, called and awaited in two statements, a local

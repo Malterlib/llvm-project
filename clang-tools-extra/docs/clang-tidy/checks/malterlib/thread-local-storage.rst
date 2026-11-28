@@ -292,9 +292,16 @@ Options
    a part of it by containment, what a function declared so (or listed and
    called with nothing but its object) gives, or a local reference or local
    pointer each of whose values is one of those, through conditionals, commas
-   and conversions; one of ``DMibReturnsGivenThreadLocal`` must give what a
+   and conversions, also an explicit cast of such a pointer to another
+   pointer type (it designates the same storage, like a slot cast from
+   ``void *``); one of ``DMibReturnsGivenThreadLocal`` must give what a
    function declared so, or listed and given the thread, gives, the same way,
    never the calling thread's. Anything else is reported at the ``return``.
+   The primitives themselves (a platform slot turned into a pointer, raw
+   per-thread storage, a given-thread function that returns the caller's data
+   when the thread named is the caller) can't be proven by any list: they are
+   the axioms, and each states so with a ``NOLINT`` at its ``return`` that
+   says it is the primitive.
    A reference or pointer to a thread-local type alone proves nothing there,
    nor does a function whose body gives the data without the annotation. The
    annotation must be on the first declaration and alike on an override;

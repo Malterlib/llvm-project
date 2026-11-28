@@ -2941,8 +2941,9 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
 /// of a thread named called with the thread (isExplicitThread); a local
 /// reference, or a tracked local (isTrackedLocal), each of whose reaching
 /// values is proven; both sides of a conditional, the right one of a comma,
-/// an implicit, const-adding or derived-to-base conversion, and a recognised
-/// move or forward (isRecognisedMoveOrForward). Otherwise not.
+/// an implicit, const-adding or derived-to-base conversion, an explicit cast
+/// of a proven pointer to another pointer type, and a recognised move or
+/// forward (isRecognisedMoveOrForward). Otherwise not.
 static bool provenThreadLocal(const Expr *E, bool Given,
                               const CThreadLocalData &Data,
                               ASTContext &Context, int Depth = 0) {
@@ -2972,6 +2973,13 @@ static bool provenThreadLocal(const Expr *E, bool Given,
           !(Context.hasSameUnqualifiedType(To, From) &&
             To.isAtLeastAsQualifiedAs(From, Context)))
         return false;
+      // A proven pointer cast to another pointer type designates the same
+      // storage.
+      if (Written->getType()->isPointerType() &&
+          Written->getSubExpr()->getType()->isPointerType() &&
+          (Written->getCastKind() == CK_BitCast ||
+           Written->getCastKind() == CK_BaseToDerived))
+        return Next(Written->getSubExpr());
     }
     switch (Cast->getCastKind()) {
     case CK_NoOp:

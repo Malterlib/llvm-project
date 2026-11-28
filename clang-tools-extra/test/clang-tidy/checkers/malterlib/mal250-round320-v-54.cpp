@@ -8,13 +8,14 @@ namespace NE
 {
 	template <typename T> struct TCPool { T &f_InsertLast(); T *f_GetFirst(); T *f_Get(); T &operator [] (int); };
 	template <typename T> struct TCFree { T *f_Pop(); void f_InsertLast(T *_p); };
-	template <typename T> struct TCIndex { T &operator [] (int); T &f_Get(int); void f_Insert(T const &); };
+	template <typename T> struct TCIndex { T &operator [] (int); T const &operator [] (int) const; T &f_Get(int); T const &f_Get(int) const; void f_Insert(T const &); };
 }
 inline CEntry g_Foreign;
 template <class T> struct TCShallow
 {
 	using value_type = T *;
 	T *&f_Slot(int);
+	T *const &f_Slot(int) const;
 	T **f_Data() const;
 	struct CIterator { T *&operator * () const; };
 	CIterator begin() const;

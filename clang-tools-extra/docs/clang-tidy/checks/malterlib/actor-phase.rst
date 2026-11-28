@@ -238,13 +238,24 @@ direct form.
   (``std::move``, ``std::forward``, ``std::addressof``) and by the
   MoveFunctions and ForwardFunctions options for Malterlib's free functions;
   no callee is recognised by reading its body or by any other name.
-- Templates are verified as written, once: the template, where what is written
-  doesn't depend on its parameters, and code that isn't a template. An
-  instantiation isn't verified again, and what depends on a parameter isn't
-  judged (in a class template, the members used through ``this``). Code that
-  can't run, a branch an ``if constexpr`` discards or a constant condition
-  never takes, isn't verified. Nothing is verified in a translation unit that
-  doesn't compile.
+- Templates are verified as clang instantiated them, as the rest of these
+  checks decide: code that isn't a template, and each instantiation, never an
+  uninstantiated template, so a template nothing instantiates isn't
+  verified. In an instantiation ``this`` isn't dependent, so the member bodies
+  of a class template are verified like any other. A report is made once for
+  each place and message, whatever number of instantiations make it. Code
+  that can't run, a branch an ``if constexpr`` discards or a constant
+  condition never takes, isn't verified. Nothing is verified in a translation
+  unit that doesn't compile.
+- Generic code, for the holder operations (a defaulted copy or move, a swap or
+  an exchange of what holds an annotated member), is decided on the
+  instantiation: such an operation is exempt only where the function it is
+  written in is an instantiation and the type of the holder there is a
+  parameter of that function's template, or of a class template it is a
+  member of, substituted, like a container moving its elements. A holder whose
+  type came out of another template's argument, ``TCPair<CState,
+  int>::m_First`` or what ``std::array<CState, 2>::operator []`` gives, is
+  judged.
 
 **DMibSetInConstructor** (a member that only its constructors and destructor
 change). Outside a constructor or the destructor of its class acting on
@@ -255,7 +266,8 @@ or a reference, an element), or of a view of it that isn't const, must be:
 
 1. a read: loaded, not evaluated (``sizeof``), or discarded;
 2. made const: bound to a reference to const, converted to a pointer to const,
-   or given to a parameter by value or by reference or pointer to const;
+   or given to a parameter by value or by reference or pointer to const (a
+   pointer view given to a ``T const *`` parameter is this case);
 3. a member function: const (or static) is a read whose result isn't followed;
    one that isn't const is accepted only with a declared, callable const twin
    (same name and parameters, found by member lookup), and then its result is
@@ -269,8 +281,10 @@ or a reference, an element), or of a view of it that isn't const, must be:
    &m_Array[0]``, ``auto i = m_Range.begin()``): each use of it is a use of the
    view; ``*p``, ``p->x``, ``p[i]`` and ``*h``, ``h->``, ``h[i]`` of a handle
    give the member; stepping, comparing and copying read; a const member
-   function of a handle reads; any other member function of a handle, and
-   giving a view or a handle to a parameter, are changes;
+   function of a handle reads; any other member function of a handle, giving
+   a view to a parameter that isn't a reference or pointer to const, and
+   giving a handle by value to a parameter, which could write through it, are
+   changes;
 6. a range-for over it: the loop variable by value or by reference to const
    reads; by non-const reference it is a view;
 7. a holder operation on an object that holds the member by containment and
@@ -326,16 +340,20 @@ argument that is a pointer or a reference to the element type given to one of
 its non-const member functions, and a whole copy, move or assignment of it
 from anything but a collection on the same path annotated with the same member
 (or one made empty). A non-const member function of an annotated collection
-may give back nothing, a number, a ``T *``, a pointer or reference to ``T``,
+must be an insert (given at least one pointer or reference to the element
+type, each verified), a removal (one of ``RemovingMethods``), or an accessor
+(with a declared, callable const twin); any other, like ``f_Emplace(1)``,
+could make entries of its own and is reported at the call. It may give back
+nothing, a number, a ``T *``, a pointer or reference to ``T``,
 or a reference to a slot that is loaded at once or assigned what is proven;
 anything else it gives back (a view, a proxy, a pointer to a slot, an iterator
 outside a range-for whose loop variable is by value) is reported at the call,
 and so is an argument of the element type by value. A const member function of
 it is a read, also of a class with ``mutable`` members. A defaulted copy or
 move, by construction or assignment, of an object that holds a
-``DMibActorEntriesOf`` member is reported wherever it is written, the
-function's own objects included (the copy's entries would be the source's
-member's). Also reported: a non-const reference or pointer to an annotated
+``DMibActorEntriesOf`` member is reported wherever it is written but in
+generic code (above), the function's own objects included (the copy's entries
+would be the source's member's). Also reported: a non-const reference or pointer to an annotated
 slot or collection given to a parameter that isn't const, stored, returned, or
 captured by reference in a lambda that leaves; a pointer to an annotated
 member formed, also to const; the annotation where it isn't for (reported at

@@ -28,6 +28,7 @@
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include <optional>
 
 namespace clang::tidy::malterlib {
 
@@ -65,9 +66,9 @@ struct CVerifyFinding {
 /// Whether \p Root is a body the verification reads: a function with a body
 /// written (not implicit, defaulted or a lambda's call operator, which is
 /// read with the function that makes it), a member with a default
-/// initializer, or a variable outside a function with an initializer; not in
-/// an instantiation of a template, whose template is read as written, nor in
-/// a system header.
+/// initializer, or a variable outside a function with an initializer; of a
+/// template, each instantiation clang made, never the uninstantiated pattern
+/// (a template nothing instantiates isn't read); not in a system header.
 bool isVerifiedRoot(const Decl *Root, const ASTContext &Context);
 
 /// Verifies what \p Root (isVerifiedRoot) does with the declarations
@@ -84,15 +85,38 @@ struct CKeepsOptions {
   llvm::ArrayRef<llvm::StringRef> FutureTypes;
 };
 
+/// The parameters of \p Function whose argument is the callable it is
+/// declared to keep (VERIFY-GRAMMAR C): the parameter declared
+/// `DMibKeepsGivenFunction`; of a function declared so, the one parameter
+/// that can hold a callable (of a template parameter type, a function pointer
+/// or reference, or a class with a call operator found by member lookup, a
+/// parameter pack never), told on its declaration as written, of an
+/// instantiation the parameter made from it; none when it has none or
+/// several; of a constructor or an operator of a class declared so, each
+/// that can hold a callable.
+llvm::SmallVector<const ParmVarDecl *, 1>
+keptFunctionParameters(const FunctionDecl *Function);
+
+/// Whether the parameter \p iParameter of \p Function is one of
+/// keptFunctionParameters: only a closure given as its argument is credited.
+bool keepsGivenFunctionAt(const FunctionDecl *Function, unsigned iParameter);
+
+/// Of a declaration of \p Function that is itself declared
+/// `DMibKeepsGivenFunction`, not on a parameter, as written (not an
+/// instantiation): the number of its parameters that can hold a callable
+/// when that isn't one, which says the annotation belongs on the parameter.
+std::optional<unsigned> misplacedKeepsGivenFunction(const FunctionDecl *Function);
+
 /// Whether the body of \p Function is verified for `DMibKeepsGivenFunction`:
-/// declared so itself, not only as a constructor or operator of a class
-/// declared so, which is trusted; read as written (isVerifiedRoot).
+/// declared so itself or on a parameter, not only as a constructor or
+/// operator of a class declared so, which is trusted; of a template, each
+/// instantiation (isVerifiedRoot).
 bool keepsGivenFunctionVerified(const FunctionDecl *Function,
                                 const ASTContext &Context);
 
 /// Verifies the body of \p Function (VERIFY-GRAMMAR C): each use of a
-/// parameter that can hold a callable that isn't one of the list is reported
-/// with the parameter.
+/// parameter of keptFunctionParameters that isn't one of the list is
+/// reported with the parameter.
 void verifyKeepsGivenFunction(
     const FunctionDecl *Function, const CKeepsOptions &Options,
     ASTContext &Context,

@@ -19,6 +19,8 @@ void fg_Twin(int &);
 void fg_Twin(int const &);
 int *g_pKept;
 int &fg_Kept();
+struct CHandle;
+void fg_ReadHandle(CHandle);
 
 struct CBox
 {
@@ -195,6 +197,28 @@ struct CA : CActor
 	void f_Throw() { throw &mp_Value; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 
+	void f_PointerViews()
+	{
+		int *p = &mp_Value;
+		fg_ReadPtr(p);             // C A2 a pointer view given to a parameter of pointer to const
+		fg_ReadPtr(&mp_Array[1]);  // C A2
+		fg_ReadPtr(p + 1);         // C A2 stepped, still to const there
+	}
+
+	void f_PointerViewWritten()
+	{
+		int *p = &mp_Value;
+		fg_WritePtr(p);            // W a non-const pointer view
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+	}
+
+	void f_HandleGiven()
+	{
+		auto i = mp_Range.begin();
+		fg_ReadHandle(i);          // W a handle given by value to a parameter that could write through it
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Range' is declared to change only while its object is ma{{.*}}
+	}
+
 	void f_Untracked()
 	{
 		int *p = &mp_Value;
@@ -223,3 +247,55 @@ struct CA : CActor
 	CHeld mp_Held;
 	int *mp_pAlias = nullptr;
 };
+
+// Templates: verified in what clang instantiated, never as written; in an
+// instantiation `this` isn't dependent, so the member bodies of a class
+// template are verified like any other.
+template <typename T>
+struct TCA : CActor
+{
+	void f_Change(T _Value)
+	{
+		mp_Value = _Value; // W in its instantiation
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+	}
+	void f_NeverCalled()
+	{
+		mp_Value = 2; // C never instantiated
+	}
+	DMibSetInConstructor T mp_Value = 0;
+};
+
+// A7 in generic code, decided on the instantiation: exempt only when the
+// holder's type is a parameter of the function's own template (or of a class
+// template it is a member of) substituted.
+template <typename T> void fg_AssignGeneric(T &_To, T const &_From)
+{
+	_To = _From; // C generic code: the holder's type is the function's parameter
+}
+template <typename T> struct TCMoveAll
+{
+	static void fs_Move(T &_To, T &_From)
+	{
+		_To = static_cast<T &&>(_From); // C generic code: a parameter of the class template it is a member of
+	}
+};
+template <typename T> struct TCPair { T m_First; int m_Second; };
+template <typename T> void fg_AssignFirst(TCPair<T> &_Pair, T const &_From)
+{
+	_Pair.m_First = _From; // W the holder's type came out of another template's argument
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
+}
+void fg_AssignPlainFirst(TCPair<CHeld> &_Pair, CHeld const &_From)
+{
+	_Pair.m_First = _From; // W a template's member used in plain code isn't generic code
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
+}
+
+void fg_InstantiateA(TCA<int> &_A, CHeld &_To, CHeld &_From, TCPair<CHeld> &_Pair)
+{
+	_A.f_Change(1);
+	fg_AssignGeneric(_To, _From);
+	TCMoveAll<CHeld>::fs_Move(_To, _From);
+	fg_AssignFirst(_Pair, _From);
+}

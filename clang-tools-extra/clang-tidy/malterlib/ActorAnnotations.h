@@ -113,13 +113,25 @@ bool keepsArgument(const FunctionDecl *Function, unsigned iParameter);
 
 /// Whether \p Function is `DMibKeepsGivenFunction`, on its first declaration
 /// or what it was instantiated from: it keeps the callable it is given alive
-/// for as long as what it starts from it runs, or only runs it on an actor.
-/// A constructor or an operator also when its class is declared so.
+/// for as long as what it starts from it runs, or only runs it on an actor;
+/// also when one of its parameters is declared so. A constructor or an
+/// operator also when its class is declared so. Which argument is the
+/// callable: keptFunctionParameters.
 bool keepsGivenFunction(const FunctionDecl *Function);
 
 /// Whether \p Record, or what it was instantiated from, is declared
 /// `DMibKeepsGivenFunction`, which covers its constructors and operators.
 bool keepsGivenFunction(const CXXRecordDecl *Record);
+
+/// Whether \p Function itself, not its class, is `DMibKeepsGivenFunction`,
+/// on its first declaration or what it was instantiated from.
+bool keepsGivenFunctionItself(const FunctionDecl *Function);
+
+/// Whether the parameter \p iParameter of \p Function is declared
+/// `DMibKeepsGivenFunction`, on any declaration of it or of what it was
+/// instantiated from: it is the callable the function keeps.
+bool keepsGivenFunctionParameter(const FunctionDecl *Function,
+                                 unsigned iParameter);
 
 /// Whether \p Function is `DMibReturnsThreadLocal`, on its first declaration
 /// or what it was instantiated from: what it returns, by reference, pointer
