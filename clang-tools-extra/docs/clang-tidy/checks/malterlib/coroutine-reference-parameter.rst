@@ -166,10 +166,6 @@ Pointers and references to classes that derive from ``CActor``,
 ``CActorInternal`` or ``CAllowUnsafeThis`` are used like ``this``, like the
 ``CInternal *_pThis`` of a static function, and are not reported.
 
-The explicit object parameter of a member coroutine of an actor stands for its
-object, like ``this``, only declared as an actor class; declared as any other
-base it is an ordinary parameter.
-
 A pointer or reference parameter declared ``DMibStaticStorage`` points or
 refers to what is null or has static storage duration. It is credited, never
 reported and nothing derived from it followed, only when what it refers to is

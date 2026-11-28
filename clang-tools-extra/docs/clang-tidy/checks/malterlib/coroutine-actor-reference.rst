@@ -842,8 +842,9 @@ pointer subscripted is the pointer stepped):
   ``DMibSetInConstructor`` on a fixed path, of the actor itself or of what
   never changes (each by-value member between the actor and it const or
   ``DMibSetInConstructor``, and each base it is inherited from an actor class;
-  the explicit object parameter stands for the actor only declared as an actor
-  class, as any other base it is an ordinary parameter;
+  an explicit object parameter declared as the actor's class or any base of
+  it stands for the actor, and the fixed path is judged from the coroutine's
+  class down to the member, whatever it is declared as;
   a holder that is neither can be replaced as a whole), nor
   does a member held by value of
   what never changes that isn't ``mutable``, a reference or of a union, nor an

@@ -563,12 +563,8 @@ void CoroutineReferenceParameterCheck::checkFunction(
   const CStaticStorageIgnored Ignored(NotDeeplyStatic);
   for (const ParmVarDecl *Parameter : Function->parameters()) {
     // The explicit object of a member function of an actor, `this CApp
-    // &_Self`, is its object, like `this`, which the actor keeps: only
-    // declared as an actor class; as any other base it is an ordinary
-    // parameter (round 328).
-    if (Parameter->isExplicitObjectParameter() && ActorClass &&
-        isActorClass(
-            Parameter->getType().getNonReferenceType()->getAsCXXRecordDecl()))
+    // &_Self`, is its object, like `this`, which the actor keeps.
+    if (Parameter->isExplicitObjectParameter() && ActorClass)
       continue;
     const QualType Type = Parameter->getType();
     const bool Reference = Type->isReferenceType();

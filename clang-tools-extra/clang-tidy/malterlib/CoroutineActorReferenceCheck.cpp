@@ -558,6 +558,24 @@ static bool keptThroughEntriesOf(const FieldDecl *Of) {
   return Phases && !(*Phases & ActorPhase_Owner);
 }
 
+/// Whether \p Parameter is the explicit object of a member function of an
+/// actor class, declared as that class or any base of it: the actor's
+/// object, like `this` (round 328).
+static bool explicitActorObject(const ParmVarDecl *Parameter) {
+  const auto *Method =
+      dyn_cast_or_null<CXXMethodDecl>(Parameter->getDeclContext());
+  if (!Method || !Parameter->isExplicitObjectParameter() ||
+      !isActorClass(Method->getParent()) ||
+      !Parameter->getType()->isReferenceType())
+    return false;
+  const CXXRecordDecl *Declared =
+      Parameter->getType().getNonReferenceType()->getAsCXXRecordDecl();
+  const CXXRecordDecl *Own = Method->getParent();
+  return Declared && Own->hasDefinition() &&
+         (Declared->getCanonicalDecl() == Own->getCanonicalDecl() ||
+          Own->getDefinition()->isDerivedFrom(Declared));
+}
+
 /// Whether a member of \p Owner, reached from an object of the class \p Of
 /// (a pointer to it, or it), is on a fixed path through the bases between
 /// them (VERIFY-GRAMMAR A7, round 327): each an actor class, which can't be
@@ -9093,14 +9111,16 @@ public:
         Of = Star->getSubExpr()->IgnoreParenImpCasts();
       const auto *Method = dyn_cast_or_null<CXXMethodDecl>(CurrentCoroutine);
       const auto *Self = dyn_cast<DeclRefExpr>(Of);
-      // The explicit object only declared as an actor class (round 328).
       const bool OfActor =
           isa<CXXThisExpr>(Of) ||
           (Self && Method && Method->isExplicitObjectMemberFunction() &&
            Method->getNumParams() >= 1 &&
-           Self->getDecl() == Method->getParamDecl(0) &&
-           isActorClass(
-               Self->getType().getNonReferenceType()->getAsCXXRecordDecl()));
+           Self->getDecl() == Method->getParamDecl(0));
+      // The fixed path is judged from the coroutine's class down to the
+      // member, whatever the explicit object is declared as (round 328).
+      const QualType OwnClass =
+          Method && Context ? Context->getCanonicalTagType(Method->getParent())
+                            : Of->getType();
       bool NeverChanges = false;
       for (const FieldDecl *Field : Fields) {
         if (Field->getType()->isReferenceType() ||
@@ -9114,8 +9134,7 @@ public:
             (Field->getType().isConstQualified() ||
              (setInConstructor(Field) &&
               (Base == EStable::Stable ||
-               (OfActor &&
-                fixedThroughBases(Of->getType(), Field->getParent()))))))
+               (OfActor && fixedThroughBases(OwnClass, Field->getParent()))))))
           NeverChanges = true;
       }
       return Base == EStable::Stable || NeverChanges ? EStable::Stable
@@ -9156,9 +9175,7 @@ public:
                        Method->getNumParams() >= 1 &&
                        Method->getParamDecl(0) == Parameter &&
                        !namesCopy(Ref, Parameter) && isActorClass(Own) &&
-                       // Declared as an actor class; as any other base it is
-                       // an ordinary parameter (round 328).
-                       Named && isActorClass(Named) && Own->hasDefinition() &&
+                       Named && Own->hasDefinition() &&
                        (Named->getCanonicalDecl() == Own->getCanonicalDecl() ||
                         Own->getDefinition()->isDerivedFrom(Named))
                    ? EStable::Placed
@@ -10320,7 +10337,8 @@ bool intoActorAtCapture(const VarDecl *Variable, const LambdaExpr *Lambda,
   // The objects of actors that its parameters point to, and `this` of a
   // member of an actor.
   for (const ParmVarDecl *Parameter : Outer->parameters()) {
-    if (refersToActorClass(Parameter->getType()))
+    if (refersToActorClass(Parameter->getType()) ||
+        explicitActorObject(Parameter))
       Collector.ActorObjects.insert(Parameter);
   }
   if (const auto *Method = dyn_cast<CXXMethodDecl>(Outer);
@@ -10904,7 +10922,8 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
   // *_pOther` of a member of an actor too, which can remove their entries
   // while it is suspended.
   for (const ParmVarDecl *Parameter : Function->parameters()) {
-    if (refersToActorClass(Parameter->getType()))
+    if (refersToActorClass(Parameter->getType()) ||
+        explicitActorObject(Parameter))
       Collector.ActorObjects.insert(Parameter);
   }
   // Of a lambda, only one that captures `this`, by copy or by reference,
