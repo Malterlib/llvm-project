@@ -2745,13 +2745,12 @@ CProof::CArgument CProof::argument(QualType Type, const Expr *Argument,
   } else {
     // An allow-list (round 328): a number, an enumeration, bool, or an
     // object of a key class; anything else, a pointer to member too, isn't
-    // proven. A key class (round 329) isn't polymorphic, has no call
-    // operator, no conversion to a function pointer or reference or to a
-    // class with a call operator, and can't refer; of the parameter's type
-    // and of the argument's own, before a conversion to a base.
-    // The key test asks the one walk of what can refer (cantRefer, round
-    // 330); its conversions only to a number, an enumeration, bool or
-    // another key class, never a conversion function template.
+    // proven. A key class isn't polymorphic, has no call operator, can't
+    // refer by the one walk of what can (cantRefer, round 330), and has
+    // conversion functions only to a number, an enumeration, bool or
+    // another key class, no conversion function template; of the
+    // parameter's type and of the argument's own, before a conversion to a
+    // base.
     TCRecursive<bool(QualType, int)> KeyClass = [&](QualType Type,
                                                     int Depth) -> bool {
       Type = Type.getNonReferenceType().getCanonicalType();
