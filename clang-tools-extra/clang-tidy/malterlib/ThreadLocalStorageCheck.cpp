@@ -2921,7 +2921,14 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
          {std::pair{AnnotationReturnsThreadLocal, "DMibReturnsThreadLocal"},
           std::pair{AnnotationReturnsGivenThreadLocal,
                     "DMibReturnsGivenThreadLocal"}})
-      if (const FunctionDecl *Misused = coroutineMisuseAt(Annotated)) {
+      // With no body of its own to verify, a misuse credited nowhere
+      // (bodilessMisuse, round 334).
+      if (bodilessMisuse(Annotated, Kind))
+        diag(Annotated->getLocation(),
+             "%0 is declared %1, but has no body of its own to verify, being "
+             "defaulted or deleted, which is a misuse: it credits nothing")
+            << Annotated << Name;
+      else if (const FunctionDecl *Misused = coroutineMisuseAt(Annotated)) {
         // On a coroutine by its result type a misuse, credited nowhere
         // (round 326); decided on the instantiation by the one routine,
         // reported where it is written (round 328).
@@ -3037,14 +3044,13 @@ static bool provenThreadLocal(const Expr *E, bool Given,
                               ASTContext &Context, int Depth = 0) {
   if (!E || (Depth > 32 && depthCutOff()) || E->getType().isNull())
     return false;
-  E = E->IgnoreParens();
+  // The one look-through of every proof (ignoreParenNoOp, round 334).
+  E = ignoreParenNoOp(E);
   auto Next = [&](const Expr *Sub) {
     return provenThreadLocal(Sub, Given, Data, Context, Depth + 1);
   };
   if (E->isNullPointerConstant(Context, Expr::NPC_ValueDependentIsNotNull))
     return true;
-  if (const auto *Full = dyn_cast<FullExpr>(E))
-    return Next(Full->getSubExpr());
   // A temporary is never thread-local data as a place, a reference to a
   // temporary pointer slot; only the value loaded from it is judged (round
   // 331).
@@ -3173,6 +3179,36 @@ static bool provenThreadLocal(const Expr *E, bool Given,
                  CTrackedValues::EKind::NotSlot &&
              Next(Variable->getInit());
     return false;
+  }
+  // A copy or move of an iterator or a handle, `return It;`, of a tracked
+  // local of class type by the one routine of the lists (round 334).
+  if (const auto *Construct = dyn_cast<CXXConstructExpr>(E);
+      Construct && Construct->getNumArgs() == 1 &&
+      Construct->getConstructor() &&
+      Construct->getConstructor()->isCopyOrMoveConstructor() &&
+      isSlotType(Construct->getType(), Context)) {
+    const Expr *Of = ignoreParenNoOp(Construct->getArg(0));
+    if (const auto *Moved = dyn_cast<CallExpr>(Of);
+        Moved && isRecognisedMoveOrForward(Moved))
+      Of = ignoreParenNoOp(Moved->getArg(0));
+    const auto *Ref = dyn_cast<DeclRefExpr>(Of);
+    const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
+    if (!Local || standsFor(Ref, Context) != Local ||
+        !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
+        Local->getType()->isReferenceType())
+      return Next(Construct->getArg(0));
+    return ProvenLocals.get(
+        std::make_tuple(Local, static_cast<const Stmt *>(Ref), Given), true,
+        [&] {
+          const CTrackedValues Values = trackedValuesAt(Local, Ref);
+          return Values.Kind == CTrackedValues::EKind::Values &&
+                 !Values.Given && !Values.Values.empty() &&
+                 llvm::all_of(Values.Values, [&](const auto &Value) {
+                   return !Value.second && provenThreadLocal(Value.first, Given,
+                                                             Data, Context, 0);
+                 });
+        },
+        [](bool A, bool B) { return A && B; });
   }
   if (isa<CallExpr>(E)) {
     if (isRecognisedMoveOrForward(cast<CallExpr>(E)))

@@ -541,9 +541,11 @@ Options
    the declaration, of an instantiation on its own types (a parameter whose
    type depends on a template parameter, like ``TCFunction<TCFuture<R> ()>``,
    whose call operator is in a partial specialization, is decided there); a
-   specialization of a class template that isn't an explicit one by the
-   template and its partial specializations, whatever the translation unit
-   instantiates. On
+   specialization of a class template by the instantiated class, with its
+   bases, when the translation unit has one, and else by the template and its
+   partial specializations, failing closed (a base it can't follow counts as
+   callable), so a declaration can get the report of none or several in one
+   translation unit and not in another. On
    a function with none or several such
    parameters, like one given an actor handle beside its closure, the
    annotation is reported where it is: put it on the parameter. Only a
@@ -561,6 +563,18 @@ Options
    verification and the credit alike. The report of none or several is given on the
    instantiation also when the template has a separate definition, or is an
    out-of-line member of a class template.
+
+   The class form is an axiom about the objects of the class: an object of
+   a class declared so keeps the callable it was constructed from, or given
+   by ``operator =`` or an operator, alive for as long as what the object
+   starts from it runs, wherever the object lives and also across its own
+   destruction (a local keeper, a temporary), so a constructor taking the
+   callable vouches wherever the constructed object goes (C1(b)); a copy or
+   move constructor of the class copies a keeper and doesn't vouch for a kept
+   parameter that is itself of the class. A verified annotation, in the
+   function or the parameter form, on a function with no body of its own
+   (defaulted or deleted) is a misuse reported at the declaration, credited
+   nowhere.
 
    The body of a function declared so itself, or on a parameter, is verified
    like the other annotations (:doc:`malterlib-actor-phase <actor-phase>`),

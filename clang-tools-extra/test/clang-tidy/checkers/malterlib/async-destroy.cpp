@@ -2472,7 +2472,9 @@ TCFuture<int> fg_Member() {
 }
 
 namespace NRound212 {
-struct CResource : CActor {
+// Of the copyable test CActorInternal: the test CActor, like Malterlib's,
+// isn't copyable (round 334).
+struct CResource : CActorInternal {
   TCFuture<int> f_Destroy();
 };
 extern int g_nFinished;

@@ -5815,6 +5815,48 @@ bool isActorClass(const CXXRecordDecl *Record) {
   return derivesFrom(Record, {"CActor", "CActorInternal"});
 }
 
+bool isFixedActorClass(const CXXRecordDecl *Record) {
+  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Visited;
+  llvm::SmallVector<const CXXRecordDecl *, 8> Worklist{Record};
+  while (!Worklist.empty()) {
+    const CXXRecordDecl *Current = Worklist.pop_back_val();
+    if (!Current || !Visited.insert(Current->getCanonicalDecl()).second ||
+        !Current->hasDefinition())
+      continue;
+    Current = Current->getDefinition();
+    if (Current->getIdentifier() &&
+        (identifierTextOf(Current) == "CActor" ||
+         identifierTextOf(Current) == "CActorInternal")) {
+      // Its own declarations, written deleted; a move it declares that
+      // isn't deleted moves it.
+      bool CopyDeleted = false;
+      bool AssignDeleted = false;
+      bool Moves = false;
+      for (const Decl *Member : Current->decls()) {
+        const auto *Method = dyn_cast<CXXMethodDecl>(Member);
+        if (!Method || Method->isImplicit())
+          continue;
+        const auto *Constructor = dyn_cast<CXXConstructorDecl>(Method);
+        if ((Constructor && Constructor->isMoveConstructor()) ||
+            Method->isMoveAssignmentOperator())
+          Moves |= !Method->isDeleted();
+        if (!Method->isDeleted())
+          continue;
+        if (Constructor && Constructor->isCopyConstructor())
+          CopyDeleted = true;
+        if (Method->isCopyAssignmentOperator())
+          AssignDeleted = true;
+      }
+      if (CopyDeleted && AssignDeleted && !Moves)
+        return true;
+      continue;
+    }
+    for (const CXXBaseSpecifier &Base : Current->bases())
+      Worklist.push_back(Base.getType()->getAsCXXRecordDecl());
+  }
+  return false;
+}
+
 /// Where \p Element is in the source: its statement, or what it ends or
 /// destroys, a local or a temporary.
 static SourceLocation elementLocation(const CFGElement &Element) {
@@ -11812,6 +11854,31 @@ templateTypeArguments(const CXXRecordDecl *Record) {
   return Types;
 }
 
+/// What \p Use names, past nothing: of a name the declaration it stands for,
+/// null when it stands for a copy (standsFor); of a member the member.
+static const ValueDecl *namedAt(const Expr *Use, ASTContext &Context) {
+  if (const auto *Ref = dyn_cast_or_null<DeclRefExpr>(Use))
+    return standsFor(Ref, Context) == Ref->getDecl() ? Ref->getDecl() : nullptr;
+  if (const auto *Member = dyn_cast_or_null<MemberExpr>(Use))
+    return Member->getMemberDecl();
+  return nullptr;
+}
+
+bool staticStorageAt(const Expr *Use, ASTContext &Context) {
+  const ValueDecl *Named = namedAt(Use, Context);
+  return Named && staticStorageOfDeclaration(Named);
+}
+
+const FieldDecl *entriesOfAt(const Expr *Use, ASTContext &Context) {
+  const ValueDecl *Named = namedAt(Use, Context);
+  return Named ? entriesOfDeclaration(Named) : nullptr;
+}
+
+bool setInConstructorAt(const MemberExpr *Use) {
+  const auto *Field = Use ? dyn_cast<FieldDecl>(Use->getMemberDecl()) : nullptr;
+  return Field && setInConstructorOfDeclaration(Field);
+}
+
 const Expr *objectBeforeBase(const Expr *Receiver) {
   for (int Step = 0; Receiver && Step < 64; ++Step) {
     Receiver = Receiver->IgnoreParens();
@@ -11828,10 +11895,18 @@ const Expr *objectBeforeBase(const Expr *Receiver) {
 const Expr *ignoreParenNoOp(const Expr *E) {
   for (int Step = 0; E && Step < 64; ++Step) {
     E = E->IgnoreParens();
-    const auto *Cast = dyn_cast<ImplicitCastExpr>(E);
-    if (!Cast || Cast->getCastKind() != CK_NoOp)
+    // Clang's bookkeeping, which changes no value: the full-expression and
+    // cleanup wrappers, constant-expression wrappers, the binding of a
+    // temporary to its destructor (round 334).
+    if (const auto *Full = dyn_cast<FullExpr>(E))
+      E = Full->getSubExpr();
+    else if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(E))
+      E = Bind->getSubExpr();
+    else if (const auto *Cast = dyn_cast<ImplicitCastExpr>(E);
+             Cast && Cast->getCastKind() == CK_NoOp)
+      E = Cast->getSubExpr();
+    else
       break;
-    E = Cast->getSubExpr();
   }
   return E;
 }
@@ -11912,7 +11987,8 @@ bool cantRefer(QualType Type, const ASTContext &Context) {
     for (const FieldDecl *Field : Record->fields()) {
       const QualType FieldType = Field->getType();
       if ((FieldType->isPointerType() || FieldType->isReferenceType()) &&
-          !FieldType->isFunctionPointerType() && staticStorage(Field))
+          !FieldType->isFunctionPointerType() &&
+          staticStorageOfDeclaration(Field))
         continue;
       if (!CantRefer(FieldType))
         return false;
@@ -12117,7 +12193,7 @@ EEntriesOfMisuse entriesOfMisuse(const Decl *Declared,
                                  const ASTContext &Context) {
   if (!Declared || !entriesOfName(Declared))
     return EEntriesOfMisuse::None;
-  const FieldDecl *Of = entriesOf(Declared);
+  const FieldDecl *Of = entriesOfDeclaration(Declared);
   if (!Of)
     return EEntriesOfMisuse::Unresolved;
   if (!annotatedPhases(Of, AnnotationActorEntries))
@@ -12175,7 +12251,7 @@ EEntriesOfMisuse entriesOfMisuse(const Decl *Declared,
 const FieldDecl *creditedEntriesOf(const Decl *Declared) {
   if (!Declared)
     return nullptr;
-  const FieldDecl *Of = entriesOf(Declared);
+  const FieldDecl *Of = entriesOfDeclaration(Declared);
   return Of && entriesOfMisuse(Declared, Declared->getASTContext()) ==
                    EEntriesOfMisuse::None
              ? Of
@@ -12546,8 +12622,7 @@ static EStatic loadedStatic(const Expr *Loaded, ASTContext &Context, int Depth) 
         Address && Address->getOpcode() == UO_AddrOf)
       return loadedStatic(Address->getSubExpr(), Context, Depth + 1);
   if (const auto *Member = dyn_cast<MemberExpr>(Loaded))
-    return staticStorage(Member->getMemberDecl()) ? EStatic::Static
-                                                  : EStatic::None;
+    return staticStorageAt(Member, Context) ? EStatic::Static : EStatic::None;
   const auto *Ref = dyn_cast<DeclRefExpr>(Loaded);
   if (!Ref)
     return EStatic::None;
@@ -12555,7 +12630,7 @@ static EStatic loadedStatic(const Expr *Loaded, ASTContext &Context, int Depth) 
   // What the name stands for first (standsFor, rounds 329, 330).
   if (standsFor(Ref, Context) != Named)
     return EStatic::None;
-  if (staticStorage(Named))
+  if (staticStorageAt(Ref, Context))
     return EStatic::Static;
   const auto *Variable = dyn_cast<VarDecl>(Named);
   // A parameter not declared so holds what it is given, which isn't told.
@@ -12578,7 +12653,9 @@ static EStatic loadedStatic(const Expr *Loaded, ASTContext &Context, int Depth) 
             return Variable->getInit()
                        ? loadedStatic(Variable->getInit(), Context, Depth + 1)
                        : EStatic::None;
-          if (Reaching.Of && staticStorage(Reaching.Of))
+          // The slot the one routine resolved by its bare name, which
+          // stands for it (trackedValuesAt).
+          if (Reaching.Of && staticStorageOfDeclaration(Reaching.Of))
             return EStatic::Static;
         }
         if (Reaching.Kind != CTrackedValues::EKind::Values || Reaching.Given ||
@@ -12735,7 +12812,7 @@ static EStatic staticIn(const Expr *E, ASTContext &Context, int Depth) {
       // reference is the closure's own copy (standsFor, round 329).
       if (standsFor(Ref, Context) != Variable)
         return EStatic::None;
-      if (staticStorage(Variable))
+      if (staticStorageAt(Ref, Context))
         return EStatic::Static;
       if (isa<ParmVarDecl>(Variable))
         return EStatic::None;
@@ -12755,10 +12832,9 @@ static EStatic staticIn(const Expr *E, ASTContext &Context, int Depth) {
     // reference, what it is bound to, not its own storage.
     if (const auto *Variable = dyn_cast<VarDecl>(Named)) {
       if (Variable->getType()->isReferenceType())
-        return staticStorage(Variable) ? EStatic::Static
+        return staticStorageAt(Member, Context) ? EStatic::Static
                : Variable->getAnyInitializer()
-                   ? staticIn(Variable->getAnyInitializer(), Context,
-                              Depth + 1)
+                   ? staticIn(Variable->getAnyInitializer(), Context, Depth + 1)
                    : EStatic::None;
       return Variable->hasGlobalStorage() &&
                      Variable->getTLSKind() == VarDecl::TLS_None
@@ -12770,7 +12846,7 @@ static EStatic staticIn(const Expr *E, ASTContext &Context, int Depth) {
       return EStatic::None;
     // What a reference member refers to: only of one declared so.
     if (Field->getType()->isReferenceType())
-      return staticStorage(Field) ? EStatic::Static : EStatic::None;
+      return staticStorageAt(Member, Context) ? EStatic::Static : EStatic::None;
     // A member held by value of what is static.
     return staticIn(Member->getBase(), Context, Depth + 1) ==
                    EStatic::Static
@@ -12801,13 +12877,14 @@ static EStatic staticIn(const Expr *E, ASTContext &Context, int Depth) {
     }
     const auto *Call = dyn_cast_or_null<CallExpr>(Operand);
     const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
-    return Callee && returnsMalterlibFuture(Callee) && staticStorage(Callee)
+    return Callee && returnsMalterlibFuture(Callee) &&
+                   staticStorageOfDeclaration(Callee)
                ? EStatic::Static
                : EStatic::None;
   }
   if (const auto *Call = dyn_cast<CallExpr>(E)) {
     const FunctionDecl *Callee = Call->getDirectCallee();
-    if (Callee && staticStorage(Callee))
+    if (Callee && staticStorageOfDeclaration(Callee))
       return returnsMalterlibFuture(Callee) ? EStatic::None : EStatic::Static;
     // A recognised move, forward or address of: what it is given.
     if (givesFirstArgumentProven(Call))

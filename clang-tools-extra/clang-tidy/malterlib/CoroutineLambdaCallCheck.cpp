@@ -206,6 +206,16 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
     return;
   }
   if (const auto *Function = Result.Nodes.getNodeAs<FunctionDecl>("keeps")) {
+    // With no body of its own to verify, a misuse credited nowhere
+    // (bodilessMisuse, round 334).
+    if (bodilessMisuse(Function, AnnotationKeepsGivenFunction)) {
+      diag(Function->getLocation(),
+           "%0 is declared DMibKeepsGivenFunction, but has no body of its own "
+           "to verify, being defaulted or deleted, which is a misuse: it "
+           "credits nothing")
+          << Function;
+      return;
+    }
     // Stated on a later declaration alone, which the calls that see only the
     // first don't know: credited nowhere, and its body isn't verified.
     if (statedOnlyLater(Function, AnnotationKeepsGivenFunction))

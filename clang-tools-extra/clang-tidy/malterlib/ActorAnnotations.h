@@ -169,6 +169,25 @@ private:
 /// shared cache whose content depends on it is keyed by (round 333).
 unsigned listedThreadLocalKey();
 
+/// Whether \p Function has no body of its own to verify: defaulted or
+/// deleted, on any of its declarations or of what it is instantiated from
+/// (round 334).
+bool bodilessFunction(const FunctionDecl *Function);
+
+/// Whether an annotation of \p Kind, on a function or with \p OnParameter on
+/// one of its parameters, is verified in the function's body, so that on a
+/// bodiless function (bodilessFunction) it is a misuse credited nowhere
+/// (round 334): DMibReturnsPart, the thread-local result annotations,
+/// DMibStaticStorage and DMibActorEntriesOf on a result,
+/// DMibKeepsGivenFunction in the function and parameter form.
+bool verifiedOnBody(StringRef Kind, bool OnParameter);
+
+/// The annotation of \p Kind written on \p Function or one of its
+/// parameters, of a bodiless function, verified in a body (verifiedOnBody):
+/// the one rule of the misuse report at the declaration (round 334).
+const AnnotateAttr *bodilessMisuse(const FunctionDecl *Function,
+                                   StringRef Kind);
+
 /// Whether \p Function is `DMibReturnsThreadLocal`, on its first declaration
 /// or what it was instantiated from: what it returns, by reference, pointer
 /// or view, is data of the thread that calls it, whatever it is given. Not
@@ -286,8 +305,11 @@ bool setByOwnClass(const FieldDecl *Field);
 /// Whether \p Field is `DMibSetInConstructor`, also as the member of what its
 /// class was instantiated from: only the constructors and the destructor of
 /// its class change it, which malterlib-actor-phase verifies where it is
-/// changed. Read once for each declaration.
-bool setInConstructor(const FieldDecl *Field);
+/// changed. Read once for each declaration. Of the declaration, for
+/// declaration-level reports (misuse, first declaration, overrides) and the
+/// verification of what is given to it; the credit at a use asks
+/// setInConstructorAt (round 334).
+bool setInConstructorOfDeclaration(const FieldDecl *Field);
 
 /// Whether \p Record, also as what it is instantiated from, is declared
 /// `DMibIntrusiveLink`: its objects hold only the links of an intrusive
@@ -299,8 +321,11 @@ bool intrusiveLink(const CXXRecordDecl *Record);
 /// what it was instantiated from: a pointer or reference parameter, member or
 /// variable, or a function of its result, that points or refers to what is
 /// null or has static storage duration, which malterlib-actor-phase verifies
-/// where it is given a value. Read once for each declaration.
-bool staticStorage(const Decl *D);
+/// where it is given a value. Read once for each declaration. Of the
+/// declaration, for declaration-level reports and the verification of what
+/// is given to it, and of a function's result; the credit at a use of a
+/// name or a member asks staticStorageAt (round 334).
+bool staticStorageOfDeclaration(const Decl *D);
 
 /// While it is alive, DMibStaticStorage on each of \p Ignored credits nothing
 /// (staticStorage): of a parameter of a coroutine whose referent isn't
@@ -346,8 +371,10 @@ std::optional<llvm::StringRef> entriesOfName(const Decl *D);
 /// member of that name of the class that declares \p D, of its member
 /// function for a parameter, or of a base of it. Null when it isn't declared
 /// so, or when the class has no such member (entriesOfName tells what it
-/// names). Read once for each declaration.
-const FieldDecl *entriesOf(const Decl *D);
+/// names). Read once for each declaration. Of the declaration, for
+/// declaration-level reports and the verification of what is given to it;
+/// the credit at a use asks entriesOfAt (round 334).
+const FieldDecl *entriesOfDeclaration(const Decl *D);
 
 /// The names of \p Phases, like "Destroy and StopApp".
 std::string phaseNames(unsigned Phases);

@@ -330,7 +330,12 @@ Options
    checks share of the walks it changes is kept per list); a
    materialized temporary is never thread-local data as a place, a
    reference to a temporary pointer slot, only the value loaded from it is
-   judged;
+   judged; a reference that extends a temporary is a local holding its value;
+   a tracked local of class type, an iterator or handle, is proven by the
+   lists' routine, also through the copy or move at its return; a reference
+   to plain data is judged by its initializer; clang's bookkeeping nodes
+   around a call, also the binding of a temporary with a destructor, are
+   looked through;
    a callee declared both ways is proven by its thread-local annotation; in
    the given-thread form one declared ``DMibReturnsThreadLocal`` is never
    proven, whatever else it carries, and symmetrically one declared

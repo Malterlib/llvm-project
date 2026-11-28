@@ -579,8 +579,9 @@ static bool explicitActorObject(const ParmVarDecl *Parameter) {
 
 /// Whether a member of \p Owner, reached from an object of the class \p Of
 /// (a pointer to it, or it), is on a fixed path through the bases between
-/// them (VERIFY-GRAMMAR A7, round 327): each an actor class, which can't be
-/// copied, moved or assigned.
+/// them (VERIFY-GRAMMAR A7, round 327): \p Of and each base an actor class
+/// that can't be copied, moved or assigned, as checked, not taken from its
+/// name (isFixedActorClass, round 334).
 static bool fixedThroughBases(QualType Of, const RecordDecl *Owner) {
   if (Of.isNull())
     return false;
@@ -588,7 +589,7 @@ static bool fixedThroughBases(QualType Of, const RecordDecl *Owner) {
     Of = Of->getPointeeType();
   const CXXRecordDecl *Derived = Of.getNonReferenceType()->getAsCXXRecordDecl();
   const auto *Base = dyn_cast_or_null<CXXRecordDecl>(Owner);
-  if (!Derived || !Base)
+  if (!Derived || !Base || !isFixedActorClass(Derived))
     return false;
   if (Derived->getCanonicalDecl() == Base->getCanonicalDecl())
     return true;
@@ -599,7 +600,7 @@ static bool fixedThroughBases(QualType Of, const RecordDecl *Owner) {
   for (const CXXBasePath &Path : Paths)
     for (const CXXBasePathElement &Element : Path) {
       const CXXRecordDecl *Step = Element.Base->getType()->getAsCXXRecordDecl();
-      if (!Step || !isActorClass(Step))
+      if (!Step || !isFixedActorClass(Step))
         return false;
     }
   return true;
@@ -637,7 +638,10 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
     // member's rules; its own slots by its own. An entry it gives as a value,
     // or a slot loaded (\p Loaded), is never kept by its own rules, which
     // keep its slots, not what they point to.
-    if (const FieldDecl *Of = Field ? entriesOf(Field) : nullptr;
+    if (const FieldDecl *Of =
+            Field ? entriesOfAt(Member, const_cast<ASTContext &>(
+                                            Field->getASTContext()))
+                  : nullptr;
         Of && Field && annotatedPhases(Field, AnnotationActorEntries) &&
         Lookup) {
       if (!OldLocal && creditedEntriesOf(Field) == Of &&
@@ -8823,7 +8827,7 @@ public:
       if (Of == EStable::Stable ||
           (Of == EStable::Placed &&
            (Member->getType().isConstQualified() ||
-            (setInConstructor(Member) && OfActor &&
+            (setInConstructorOfDeclaration(Member) && OfActor &&
              fixedThroughBases(*OwnClass, Member->getParent())))))
         return EStable::Stable;
       return EStable::None;
@@ -9106,7 +9110,7 @@ public:
         // (round 326).
         if (!Field->isMutable() &&
             (Field->getType().isConstQualified() ||
-             (setInConstructor(Field) &&
+             (setInConstructorOfDeclaration(Field) &&
               (Base == EStable::Stable ||
                (OfActor && fixedThroughBases(*OwnClass, Field->getParent()))))))
           NeverChanges = true;
@@ -9340,12 +9344,13 @@ private:
           Declared && isa<ParmVarDecl>(Declared)
               ? dyn_cast<CXXMethodDecl>(Declared->getDeclContext())
               : nullptr;
-      if (const FieldDecl *Of = Declared ? entriesOf(Declared) : nullptr;
+      if (const FieldDecl *Of =
+              Declared ? entriesOfDeclaration(Declared) : nullptr;
           Of &&
           (isActorClass(dyn_cast<CXXRecordDecl>(Of->getParent())) ||
-           (Member && reachesOwnActorObject(
-                          Member->getBase(),
-                          const_cast<ASTContext *>(Context))) ||
+           (Member &&
+            reachesOwnActorObject(Member->getBase(),
+                                  const_cast<ASTContext *>(Context))) ||
            (Method && isActorClass(Method->getParent()))) &&
           (Declared->getType()->isPointerType() ||
            Declared->getType()->isReferenceType()))
@@ -10978,10 +10983,11 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
   // (DMibActorEntriesOf) holds a lookup into its data as it is given.
   // Of the actor's class, also a member of a base that isn't one.
   for (const ParmVarDecl *Parameter : Function->parameters())
-    if (const FieldDecl *Of = entriesOf(Parameter);
+    if (const FieldDecl *Of = entriesOfDeclaration(Parameter);
         Of && pointsToEntryOf(Parameter->getType(), Of) &&
         isa<CXXMethodDecl>(Parameter->getDeclContext()) &&
-        isActorClass(cast<CXXMethodDecl>(Parameter->getDeclContext())->getParent()))
+        isActorClass(
+            cast<CXXMethodDecl>(Parameter->getDeclContext())->getParent()))
       Collector.addLookup(Parameter);
   for (size_t nLookups = SIZE_MAX; nLookups != Collector.Lookups.size();) {
     nLookups = Collector.Lookups.size();
@@ -11005,7 +11011,7 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
       // to point to an entry (DMibActorEntriesOf), captured as it is, a
       // tracked lookup in the lambda as by an init capture (round 333).
       if (const auto *Parameter = dyn_cast<ParmVarDecl>(Variable))
-        if (const FieldDecl *Of = entriesOf(Parameter);
+        if (const FieldDecl *Of = entriesOfDeclaration(Parameter);
             Of && pointsToEntryOf(Parameter->getType(), Of) &&
             isa<CXXMethodDecl>(Parameter->getDeclContext()) &&
             isActorClass(
@@ -11992,9 +11998,9 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
   // data as it is given.
   for (const auto &[Variable, Index] : Tracked)
     if (const auto *Parameter = dyn_cast<ParmVarDecl>(Variable);
-        Parameter && !(entriesOf(Parameter) &&
+        Parameter && !(entriesOfDeclaration(Parameter) &&
                        pointsToEntryOf(Parameter->getType(),
-                                       entriesOf(Parameter))))
+                                       entriesOfDeclaration(Parameter))))
       EntryInto.reset(Index);
   if (Lambda) {
     for (const LambdaCapture &Capture : Lambda->captures()) {
@@ -12009,8 +12015,9 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
       const auto *Parameter = dyn_cast<ParmVarDecl>(Variable);
       if (auto It = Tracked.find(Variable); It != Tracked.end())
         EntryInto[It->second] =
-            (Parameter && entriesOf(Parameter) &&
-             pointsToEntryOf(Parameter->getType(), entriesOf(Parameter))) ||
+            (Parameter && entriesOfDeclaration(Parameter) &&
+             pointsToEntryOf(Parameter->getType(),
+                             entriesOfDeclaration(Parameter))) ||
             intoActorAtCapture(Variable, Lambda, Context);
         }
   }

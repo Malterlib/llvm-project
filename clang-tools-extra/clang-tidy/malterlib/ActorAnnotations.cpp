@@ -282,9 +282,54 @@ bool keepsGivenFunctionByClass(const FunctionDecl *Function) {
 /// explicit specialization, its own first declaration, not what it is given
 /// of its template; of anything else, its first declaration. What a later
 /// declaration alone states counts nowhere (statedOnlyLater).
+bool bodilessFunction(const FunctionDecl *Function) {
+  if (!Function)
+    return false;
+  if (const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern())
+    Function = Pattern;
+  return llvm::any_of(Function->redecls(), [](const FunctionDecl *Each) {
+    return Each->isDeleted() || Each->isDefaulted();
+  });
+}
+
+bool verifiedOnBody(StringRef Kind, bool OnParameter) {
+  if (Kind == AnnotationReturnsPart || Kind == AnnotationKeepsGivenFunction)
+    return true;
+  return !OnParameter &&
+         (Kind == AnnotationReturnsThreadLocal ||
+          Kind == AnnotationReturnsGivenThreadLocal ||
+          Kind == AnnotationStaticStorage || Kind == AnnotationActorEntriesOf);
+}
+
+const AnnotateAttr *bodilessMisuse(const FunctionDecl *Function,
+                                   StringRef Kind) {
+  if (!Function || Function->getTemplateInstantiationPattern() ||
+      !bodilessFunction(Function))
+    return nullptr;
+  auto Written = [&](const Decl *D, bool OnParameter) -> const AnnotateAttr * {
+    if (!verifiedOnBody(Kind, OnParameter))
+      return nullptr;
+    for (const auto *Attribute : D->specific_attrs<AnnotateAttr>())
+      if (Attribute->getAnnotation() == Kind && !Attribute->isInherited())
+        return Attribute;
+    return nullptr;
+  };
+  if (const AnnotateAttr *Attribute = Written(Function, false))
+    return Attribute;
+  for (const ParmVarDecl *Parameter : Function->parameters())
+    if (const AnnotateAttr *Attribute = Written(Parameter, true))
+      return Attribute;
+  return nullptr;
+}
+
 const AnnotateAttr *statedAnnotation(const FunctionDecl *Function,
                                      std::optional<unsigned> iParameter,
                                      StringRef Kind) {
+  // A verified annotation of a function with no body of its own to verify,
+  // defaulted or deleted, is a misuse credited nowhere (round 334).
+  if (bodilessFunction(Function) &&
+      verifiedOnBody(Kind, iParameter.has_value()))
+    return nullptr;
   for (int Depth = 0; Function && Depth < 8; ++Depth) {
     const TemplateSpecializationKind Specialization =
         Function->getTemplateSpecializationKind();
@@ -356,9 +401,13 @@ const AnnotateAttr *statedAnnotation(const FunctionDecl *Function,
 bool statedOnlyLater(const FunctionDecl *Function,
                      std::optional<unsigned> iParameter, StringRef Kind) {
   // Not of an instantiation, whose declarations are its pattern's; of an
-  // explicit specialization alike, against its own first declaration.
+  // explicit specialization alike, against its own first declaration. Not
+  // of a bodiless function, whose annotation is reported as a misuse
+  // (bodilessMisuse, round 334).
   if (!Function ||
-      isTemplateInstantiation(Function->getTemplateSpecializationKind()))
+      isTemplateInstantiation(Function->getTemplateSpecializationKind()) ||
+      (bodilessFunction(Function) &&
+       verifiedOnBody(Kind, iParameter.has_value())))
     return false;
   const Decl *Of =
       iParameter ? static_cast<const Decl *>(parameterAt(Function, *iParameter))
@@ -646,7 +695,7 @@ bool intrusiveLink(const CXXRecordDecl *Record) {
   return false;
 }
 
-bool setInConstructor(const FieldDecl *Field) {
+bool setInConstructorOfDeclaration(const FieldDecl *Field) {
   return statedFact(Field, AnnotationSetInConstructor);
 }
 
@@ -710,7 +759,7 @@ CStaticStorageIgnored::~CStaticStorageIgnored() {
   IgnoredStaticStorage = Previous;
 }
 
-bool staticStorage(const Decl *D) {
+bool staticStorageOfDeclaration(const Decl *D) {
   if (IgnoredStaticStorage && D && IgnoredStaticStorage->contains(D))
     return false;
   return staticStorageStated(D) && !staticStorageMisuse(D);
@@ -778,7 +827,7 @@ struct CEntriesOf {
 };
 } // namespace
 
-const FieldDecl *entriesOf(const Decl *D) {
+const FieldDecl *entriesOfDeclaration(const Decl *D) {
   const std::optional<StringRef> Name = entriesOfName(D);
   if (!Name || Name->empty())
     return nullptr;

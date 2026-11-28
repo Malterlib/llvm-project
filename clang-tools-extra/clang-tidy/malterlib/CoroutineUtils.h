@@ -341,6 +341,14 @@ bool implicitAssignmentDeleted(const CXXRecordDecl *Record, bool Move,
 
 bool isActorClass(const CXXRecordDecl *Record);
 
+/// Whether \p Record is an actor class whose objects can't be copied, moved or
+/// assigned, for the credit of a DMibSetInConstructor member (round 334):
+/// the named actor base it derives from (CActor, CActorInternal) itself
+/// declares its copy constructor and its copy assignment operator deleted,
+/// which also leaves it no implicit move. A test of that base's own
+/// declarations; the implicit members of the derived class aren't computed.
+bool isFixedActorClass(const CXXRecordDecl *Record);
+
 /// Adds to \p Graph, built without exception edges, which clang can't build
 /// in the condition of a range-based `for` of an iterator, `__begin !=
 /// __end`, an edge to the block that dispatches to the handlers of each
@@ -454,6 +462,14 @@ bool returnsMalterlibFuture(const FunctionDecl *Function);
 /// `mutable` and the declaration isn't a reference variable; null otherwise,
 /// an ordinary local of a lambda.
 const ValueDecl *standsFor(const DeclRefExpr *Ref, ASTContext &Context);
+
+/// The one accessor of the credit of an annotation at a USE (round 334): of
+/// a name, the declaration it stands for (standsFor), declared so; of a
+/// member, the member. Null or false of any other expression. Every credit
+/// path asks these, never the accessors of a declaration.
+bool staticStorageAt(const Expr *Use, ASTContext &Context);
+const FieldDecl *entriesOfAt(const Expr *Use, ASTContext &Context);
+bool setInConstructorAt(const MemberExpr *Use);
 
 bool coroutineResult(const FunctionDecl *Function);
 
@@ -1710,8 +1726,10 @@ templateTypeArguments(const CXXRecordDecl *Record);
 /// 332).
 const Expr *objectBeforeBase(const Expr *Receiver);
 
-/// \p E past parentheses and implicit no-op conversions only: the one way
-/// into a proof, which never looks through an explicit cast (round 331).
+/// \p E past parentheses, implicit no-op conversions and clang's bookkeeping
+/// (full-expression and cleanup wrappers, constant-expression wrappers,
+/// CXXBindTemporaryExpr) only: the one way into a proof, in every list,
+/// which never looks through an explicit cast (rounds 331, 334).
 const Expr *ignoreParenNoOp(const Expr *E);
 
 /// Whether \p Type is an owner of any kind, which owns its data: of an owner

@@ -842,6 +842,11 @@ pointer subscripted is the pointer stepped):
   ``DMibSetInConstructor`` on a fixed path, of the actor itself or of what
   never changes (each by-value member between the actor and it const or
   ``DMibSetInConstructor``, and each base it is inherited from an actor class;
+  a ``DMibSetInConstructor`` member is credited only of a class whose named
+  actor base (``CActor``, ``CActorInternal``) itself declares its copy
+  constructor and copy assignment deleted, as checked, not assumed from the
+  name (else its object can be replaced as a whole and the lookup is
+  reported; ``const`` members don't depend on it);
   an explicit object parameter declared as the actor's class or any base of
   it stands for the actor, also for what a call of a member function declared
   ``DMibReturnsPart(Member)`` on it gives, and the fixed path is judged from

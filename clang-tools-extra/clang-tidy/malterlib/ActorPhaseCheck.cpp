@@ -407,7 +407,7 @@ static QualType ownedType(const CXXRecordDecl *Record);
 /// of the object. A member that is const itself the compiler verifies.
 static bool isFixedField(const FieldDecl *Field) {
   return !Field->isMutable() && !Field->getType()->isReferenceType() &&
-         setInConstructor(Field);
+         setInConstructorOfDeclaration(Field);
 }
 
 /// Whether \p E can't be answered: absent, dependent on a template's
@@ -539,13 +539,14 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       // gives, which a virtual call is credited by.
       if (entriesOfName(Override).has_value() !=
               entriesOfName(Overridden).has_value() ||
-          entriesOf(Override) != entriesOf(Overridden))
+          entriesOfDeclaration(Override) != entriesOfDeclaration(Overridden))
         diag(Override->getLocation(),
              "%0 isn't declared to give an entry (DMibActorEntriesOf) of the "
              "same member as %1, which it overrides, is; declare them the "
              "same")
             << Override << Overridden;
-      if (staticStorage(Overridden) != staticStorage(Override))
+      if (staticStorageOfDeclaration(Overridden) !=
+          staticStorageOfDeclaration(Override))
         diag(Override->getLocation(),
              "%0 isn't declared to give what has static storage duration "
              "(DMibStaticStorage) as %1, which it overrides, is; declare them "
@@ -555,8 +556,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            iParameter < Override->getNumParams() &&
            iParameter < Overridden->getNumParams();
            ++iParameter)
-        if (staticStorage(Overridden->getParamDecl(iParameter)) !=
-            staticStorage(Override->getParamDecl(iParameter)))
+        if (staticStorageOfDeclaration(Overridden->getParamDecl(iParameter)) !=
+            staticStorageOfDeclaration(Override->getParamDecl(iParameter)))
           diag(Override->getParamDecl(iParameter)->getLocation(),
                "%0 of %1 isn't declared to point to what has static storage "
                "duration (DMibStaticStorage) as the same parameter of %2, "
@@ -574,7 +575,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         const ParmVarDecl *Theirs = Overridden->getParamDecl(iParameter);
         if (entriesOfName(Own).has_value() ==
                 entriesOfName(Theirs).has_value() &&
-            entriesOf(Own) == entriesOf(Theirs))
+            entriesOfDeclaration(Own) == entriesOfDeclaration(Theirs))
           continue;
         diag(Own->getLocation(),
              "%0 of %1 isn't declared to hold entries (DMibActorEntriesOf) as "
@@ -592,10 +593,9 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
         Method && Method->isImplicitObjectMemberFunction() &&
         !Unevaluated(Ref) &&
-        llvm::any_of(Method->parameters(),
-                     [](const ParmVarDecl *Parameter) {
-                       return entriesOf(Parameter) != nullptr;
-                     })) {
+        llvm::any_of(Method->parameters(), [](const ParmVarDecl *Parameter) {
+          return entriesOfDeclaration(Parameter) != nullptr;
+        })) {
       const SourceLocation Loc =
           reportLocation(Ref->getBeginLoc(), Context.getSourceManager());
       if (Loc.isValid())
@@ -629,6 +629,20 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
                                  !Attribute->isInherited();
                         }) &&
            !staticStorageStated(First);
+  };
+  // A verified annotation of a function with no body of its own to verify,
+  // defaulted or deleted, on it or a parameter: a misuse credited nowhere,
+  // reported at the function (bodilessMisuse, round 334).
+  auto ReportBodiless = [&](const FunctionDecl *Function) {
+    for (const auto &[Kind, Name] :
+         {std::pair{AnnotationReturnsPart, "DMibReturnsPart"},
+          std::pair{AnnotationStaticStorage, "DMibStaticStorage"},
+          std::pair{AnnotationActorEntriesOf, "DMibActorEntriesOf"}})
+      if (bodilessMisuse(Function, Kind))
+        diag(Function->getLocation(),
+             "%0 is declared %1, but has no body of its own to verify, being "
+             "defaulted or deleted, which is a misuse: it credits nothing")
+            << Function << Name;
   };
   // DMibStaticStorage where it is a misuse (staticStorageMisuse), credited
   // nowhere: reported where it is written, not where it is inherited or
@@ -720,6 +734,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     const auto *Method = dyn_cast<CXXMethodDecl>(Function);
     if (!Function->getTemplateInstantiationPattern())
       ReportStaticMisuse(Function);
+    ReportBodiless(Function);
     // A result annotation on a coroutine by its result type
     // (coroutineResult) is a misuse, credited nowhere: what its future gives
     // crosses a suspension before the caller sees it. DMibStaticStorage is
@@ -787,7 +802,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       }
     }
     if (entriesOfName(Function) && Method &&
-        Method->isImplicitObjectMemberFunction() && entriesOf(Function))
+        Method->isImplicitObjectMemberFunction() &&
+        entriesOfDeclaration(Function))
       checkEntriesOfDeclaration(Function, Context);
     // A name that member lookup in its class doesn't resolve to one
     // non-static data member, also on the result of a member function.
@@ -825,6 +841,11 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   // DMibReturnsPart on a parameter: of a pointer, a reference, a view or an
   // iterator, which what is returned can be part of, of a function whose
   // result can refer to it.
+  if (const auto *Parameter =
+          Result.Nodes.getNodeAs<ParmVarDecl>("annotatedParameter"))
+    if (const auto *Function =
+            dyn_cast<FunctionDecl>(Parameter->getDeclContext()))
+      ReportBodiless(Function);
   if (const auto *Parameter =
           Result.Nodes.getNodeAs<ParmVarDecl>("annotatedParameter");
       Parameter && writtenAnnotation(Parameter, AnnotationReturnsPart))
@@ -948,7 +969,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       const std::optional<StringRef> Name = entriesOfName(Declared);
       if (!Name)
         return;
-      if (!entriesOf(Declared)) {
+      if (!entriesOfDeclaration(Declared)) {
         const DeclContext *Class = Declared->getDeclContext();
         if (const auto *Method = dyn_cast<CXXMethodDecl>(Class))
           Class = Method->getParent();
@@ -1082,9 +1103,9 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     // `DMibActorEntriesOf`, through which what isn't verified can be put in
     // it (S5).
     const bool Fixed = !Flag && !Entries && isFixedField(Field);
-    const bool EntriesOfField = !Flag && !Entries &&
-                                !Field->getType()->isReferenceType() &&
-                                (entriesOf(Field) || staticStorage(Field));
+    const bool EntriesOfField =
+        !Flag && !Entries && !Field->getType()->isReferenceType() &&
+        (entriesOfDeclaration(Field) || staticStorageOfDeclaration(Field));
     if ((!Flag && !Entries && !Fixed && !EntriesOfField) || Unevaluated(Ref))
       return;
     const Expr *Child = nullptr;
@@ -1099,13 +1120,13 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       return;
     // Also to const: a pointer to an annotated member formed (B).
     if (EntriesOfField) {
-      if (entriesOf(Field))
+      if (entriesOfDeclaration(Field))
         diag(Ref->getBeginLoc(),
              "a pointer to %0, a member declared to hold entries of %1 "
              "(DMibActorEntriesOf), is taken here, through which what isn't "
              "one can be put in it or its slots given away; use the member "
              "directly")
-            << Field << entriesOf(Field);
+            << Field << entriesOfDeclaration(Field);
       else
         diag(Ref->getBeginLoc(),
              "a pointer to %0, a member declared to point to what has static "
@@ -1544,7 +1565,7 @@ void ActorPhaseCheck::reportVerification(const CVerifyFinding &Finding,
   const auto *Function = dyn_cast<FunctionDecl>(Declared);
   const QualType Type = Function ? Function->getReturnType()
                                  : cast<ValueDecl>(Declared)->getType();
-  if (staticStorage(Declared)) {
+  if (staticStorageOfDeclaration(Declared)) {
     if (Function)
       diag(Loc, "%0 is declared to give what has static storage duration "
                 "(DMibStaticStorage), but what it returns here may not; "
@@ -1566,20 +1587,20 @@ void ActorPhaseCheck::reportVerification(const CVerifyFinding &Finding,
   }
   const bool Points = Type->isPointerType() ||
                       (Type->isReferenceType() &&
-                       entriesOfShape(Type, entriesOf(Declared), Context) ==
-                           EEntriesOfShape::Points);
+                       entriesOfShape(Type, entriesOfDeclaration(Declared),
+                                      Context) == EEntriesOfShape::Points);
   if (Unproven)
     diag(Loc, "%0 is declared to %select{hold entries|point to an entry}1 of "
               "%2 (DMibActorEntriesOf), but what is given to it here may not "
               "be one; give it only an entry of %2, or null")
         << (Function ? diagnosticDecl(Function) : Declared) << Points
-        << entriesOf(Declared);
+        << entriesOfDeclaration(Declared);
   else
     diag(Loc, "%0 is declared to %select{hold entries|point to an entry}1 of "
               "%2 (DMibActorEntriesOf), but is changed or given here where "
               "what is put in it can't be told; put in it only entries of %2, "
               "or null")
-        << Declared << Points << entriesOf(Declared);
+        << Declared << Points << entriesOfDeclaration(Declared);
 }
 
 void ActorPhaseCheck::checkPhaseUse(const Expr *Use,
@@ -1904,7 +1925,7 @@ void ActorPhaseCheck::checkEntriesOfClass(const CXXRecordDecl *Record) {
     return;
   const FieldDecl *Annotated = nullptr;
   for (const FieldDecl *Field : Record->fields())
-    if (entriesOf(Field)) {
+    if (entriesOfDeclaration(Field)) {
       Annotated = Field;
       break;
     }
@@ -1925,7 +1946,7 @@ void ActorPhaseCheck::checkEntriesOfClass(const CXXRecordDecl *Record) {
               "constructor|copy assignment|move assignment}3 has no body of "
               "its own, so a copy holds the source's entries; delete it or "
               "write it")
-        << Record << Annotated << entriesOf(Annotated) << Kind;
+        << Record << Annotated << entriesOfDeclaration(Annotated) << Kind;
     // Of the implicit ones, the first, once for the class.
     if (At == Record->getLocation())
       ReportedAtClass = true;
@@ -1984,7 +2005,7 @@ void ActorPhaseCheck::checkEntriesOfClass(const CXXRecordDecl *Record) {
 
 void ActorPhaseCheck::checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
                                                 ASTContext &Context) {
-  const FieldDecl *Of = entriesOf(Declared);
+  const FieldDecl *Of = entriesOfDeclaration(Declared);
   if (!Of)
     return;
   const SourceLocation Loc = Declared->getLocation();

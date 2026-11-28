@@ -252,7 +252,17 @@ direct form.
   an assignment, compound assignment or step of the whole local, a
   comparison, binding to a reference to const (and of a class-typed one the
   reads above); any other appearance of its name, an inline-asm operand
-  included, makes it prove nothing. The credit side gets
+  included, makes it prove nothing. The walk outward through lambdas for a
+  local's values stops at the lambda whose body declares it. A local
+  reference is a reference to a slot by its own referent type alone (a
+  reference to plain data, ``CPlain &r = *p``, is judged by its initializer
+  where it is made), and one that extends a temporary's lifetime is a local
+  holding its value. One helper looks through what changes no value on the
+  way into every proof: parentheses, implicit no-op conversions and clang's
+  full-expression, cleanup, constant-expression and temporary-binding
+  wrappers. The credit of an annotation at a use of a name is asked through
+  one accessor that resolves the name, never of the declaration a name
+  merely refers to (a copy a lambda holds isn't the annotated declaration). The credit side gets
   a local's values from the same routine, a local it doesn't track
   unresolved. A local reference is followed as a reference to a slot by its
   referent type, a pointer, an iterator or a handle (a class with ``*`` or
@@ -503,7 +513,20 @@ initializer or a default member initializer a member of the same object
 declared at or after the member being initialized. A by-reference init
 capture is a local reference made where the lambda is made, judged by its
 initializer there. A materialized temporary is never a proven place unless
-the reference it initializes extends it.
+the reference it initializes extends it. "Before it has its value" names
+the object by its object path, ``(*this).m`` too, and in a base initializer
+every member of the class is before its value. A default argument is
+judged where it is written, as the argument it will be at every call that
+uses it: a non-const reference or pointer parameter defaulted to a
+``DMibSetInConstructor`` member or a part of it is reported there. An
+implicit construction of an annotated collection member (no initializer
+written, by an implicit or defaulted default constructor or one that omits
+it) is judged like the same constructor call written out. The pimpl path is
+formed through ``operator->`` and ``operator*`` whether const or not. A
+verified annotation (``DMibReturnsPart``, ``DMibStaticStorage`` or
+``DMibActorEntriesOf`` on a result, and the others the checks verify) on a
+function with no body of its own, defaulted or deleted, is a misuse
+reported at the declaration and credited nowhere.
 Stated limit: linking an object into an intrusive collection through a link
 member directly (``Other.m_Link.f_LinkAfter(&pEntry->m_Link)``), without
 naming the collection, is not followed, like an entry carrying its links when

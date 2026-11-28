@@ -582,7 +582,9 @@ static CStorageRoot parameterRoot(const ParmVarDecl *Parameter,
   // call gives the copy it makes (staticStorageMisuse).
   // What it points or refers to itself (\p Direct), not what is loaded
   // from that, `**_ppValue`.
-  if (Direct && staticStorage(Parameter))
+  // The credit at the use, the name as it stands (staticStorageAt, round
+  // 334): not of a copy a lambda holds.
+  if (Direct && staticStorageAt(dyn_cast_or_null<DeclRefExpr>(At), Context))
     return rootOf(ERootKind::Static);
   if (Class && isActorClass(Class) &&
       (Parameter->getType()->isReferenceType() ||
@@ -1264,7 +1266,7 @@ CStorageRoots storageRootsOf(const Expr *E, ASTContext &Context,
           // what a function declared so on its result gives.
           if (const auto *Member = dyn_cast<MemberExpr>(Inner);
               Member && isa<FieldDecl>(Member->getMemberDecl()) &&
-              staticStorage(Member->getMemberDecl()) &&
+              staticStorageAt(Member, Context) &&
               (Member->getMemberDecl()->getType()->isReferenceType()
                    ? AtLevel == 0
                    : AtLevel == 1 && Member->getType()->isPointerType())) {
@@ -1273,7 +1275,7 @@ CStorageRoots storageRootsOf(const Expr *E, ASTContext &Context,
           }
           if (const auto *Call = dyn_cast<CallExpr>(Inner);
               Call && AtLevel == 0 && Call->getDirectCallee() &&
-              staticStorage(Call->getDirectCallee()) &&
+              staticStorageOfDeclaration(Call->getDirectCallee()) &&
               (Call->isGLValue() || Call->getType()->isPointerType())) {
             Add(rootOf(ERootKind::Static));
             return EReach::Root;
@@ -1662,7 +1664,7 @@ CStorageRoots storageRootsOf(const Expr *E, ASTContext &Context,
           // What a pointer declared `DMibStaticStorage` points to is
           // static.
           if (AtLevel == 1 && Type->isPointerType() &&
-              staticStorage(Variable)) {
+              staticStorageAt(Inner, Context)) {
             Add(rootOf(ERootKind::Static));
             return EReach::Root;
           }

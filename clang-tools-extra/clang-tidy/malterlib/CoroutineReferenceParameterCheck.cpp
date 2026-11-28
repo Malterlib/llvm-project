@@ -179,7 +179,7 @@ static std::optional<CNotStatic> deeplyStatic(QualType Type,
           Result->isEnumeralType())
         continue;
       if (Result->isPointerType() || Result->isReferenceType()) {
-        if (!staticStorage(Method))
+        if (!staticStorageOfDeclaration(Method))
           return CNotStatic{Method, Record,
                             "is virtual and gives a pointer or reference not "
                             "declared DMibStaticStorage"};
@@ -259,7 +259,7 @@ static std::optional<CNotStatic> deeplyStatic(QualType Type,
       // A pointer or reference member declared so, not an array of them.
       if ((FieldType->isPointerType() || FieldType->isReferenceType()) &&
           !FieldType->isMemberPointerType()) {
-        if (!staticStorage(Field))
+        if (!staticStorageOfDeclaration(Field))
           return CNotStatic{Field, Record, "isn't declared DMibStaticStorage"};
         if (std::optional<CNotStatic> Found = Pointee(FieldType, Field, Record))
           return Found;
@@ -507,7 +507,7 @@ void CoroutineReferenceParameterCheck::checkFunction(
   for (const ParmVarDecl *Parameter : Function->parameters())
     if ((Parameter->getType()->isReferenceType() ||
          Parameter->getType()->isPointerType()) &&
-        staticStorage(Parameter) &&
+        staticStorageOfDeclaration(Parameter) &&
         deeplyStatic(Parameter->getType()->getPointeeType(), Context))
       NotDeeplyStatic.insert(Parameter);
   const CStaticStorageIgnored Ignored(NotDeeplyStatic);
@@ -533,7 +533,8 @@ void CoroutineReferenceParameterCheck::checkFunction(
     // (deeplyStatic): nothing derived from it is then followed. Else the
     // annotation credits nothing here, the parameter is judged as one not
     // declared so, and a note names what prevents it.
-    const bool PastStatic = (Pointer || Reference) && staticStorage(Parameter);
+    const bool PastStatic =
+        (Pointer || Reference) && staticStorageOfDeclaration(Parameter);
     std::optional<CNotStatic> NotStatic;
     if (NotDeeplyStatic.contains(Parameter))
       NotStatic = deeplyStatic(Type->getPointeeType(), Context);

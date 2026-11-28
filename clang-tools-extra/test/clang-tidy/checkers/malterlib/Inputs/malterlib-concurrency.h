@@ -318,6 +318,12 @@ namespace NMib::NConcurrency
 
 	struct CActor
 	{
+		// As the real one: it can't be copied, moved or assigned (round 334,
+		// isFixedActorClass).
+		CActor() = default;
+		CActor(CActor const &) = delete;
+		CActor &operator = (CActor const &) = delete;
+
 		CThisActor self;
 
 		template <typename t_CReturn, typename ...tp_CParams>

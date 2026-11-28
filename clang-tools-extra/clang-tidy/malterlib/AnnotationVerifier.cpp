@@ -184,6 +184,19 @@ public:
   const FunctionDecl *functionOf(const Stmt *S) const;
   /// The lambda whose body \p S is in, innermost first, up to the root.
   llvm::SmallVector<const LambdaExpr *, 2> lambdasAround(const Stmt *S) const;
+  /// The lambdas around \p S inside the scope of \p Local: the walk outward
+  /// stops at the lambda whose body declares it (round 334).
+  llvm::SmallVector<const LambdaExpr *, 2>
+  lambdasAround(const Stmt *S, const VarDecl *Local) const {
+    llvm::SmallVector<const LambdaExpr *, 2> Lambdas = lambdasAround(S);
+    for (size_t i = 0; i < Lambdas.size(); ++i)
+      if (Local && !Local->isInitCapture() &&
+          Local->getDeclContext() == Lambdas[i]->getCallOperator()) {
+        Lambdas.resize(i);
+        break;
+      }
+    return Lambdas;
+  }
   /// Whether \p Lambda is called where it is made.
   bool calledInPlace(const LambdaExpr *Lambda) const;
   /// Whether \p S isn't evaluated: in `sizeof`, `noexcept`, a `typeid` of
@@ -502,7 +515,7 @@ void CBody::localFacts(const VarDecl *Local) const {
     // Assigned or stepped: inside a lambda, called in place or not, it is
     // untracked (round 323, VERIFY-GRAMMAR tracked locals); elsewhere the
     // flow follows it.
-    const bool InLambda = !lambdasAround(Ref).empty();
+    const bool InLambda = !lambdasAround(Ref, Local).empty();
     auto Assign = [&](const Stmt *At) {
       if (InLambda)
         Untrack(At);
@@ -836,7 +849,9 @@ static CPath objectPath(const Expr *E, const CBody &Body, int Depth = 0) {
 /// pointer, dereferenced, designates: `mp_pInternal->`, `*mp_pInternal`.
 static CPath dereferencedPath(const Expr *Member, const CBody &Body,
                               int Depth) {
-  const auto *Named = dyn_cast<MemberExpr>(Member->IgnoreParens());
+  // Also of a const operator, past the conversion to const of its object
+  // (round 334).
+  const auto *Named = dyn_cast<MemberExpr>(ignoreParenNoOp(Member));
   const auto *Field =
       Named ? dyn_cast<FieldDecl>(Named->getMemberDecl()) : nullptr;
   if (!Field || Field->getType()->isReferenceType())
@@ -1031,7 +1046,7 @@ static CReaching reachingAt(const VarDecl *Local, const Stmt *At,
                             const CBody &Body) {
   CReaching Result;
   // In a lambda called in place, by reference: where it is called.
-  for (const LambdaExpr *Lambda : Body.lambdasAround(At)) {
+  for (const LambdaExpr *Lambda : Body.lambdasAround(At, Local)) {
     if (!Body.calledInPlace(Lambda))
       return Result;
     At = aboveIn(Body, Lambda);
@@ -1068,16 +1083,35 @@ static CReaching reachingAt(const VarDecl *Local, const Stmt *At,
   return Result;
 }
 
+bool isSlotType(QualType Type, const ASTContext &Context) {
+  if (Type.isNull())
+    return false;
+  if (Type->isPointerType() || isIteratorType(Type))
+    return true;
+  const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
+  if (!Class || !Class->hasDefinition())
+    return false;
+  for (const OverloadedOperatorKind Kind : {OO_Star, OO_Arrow}) {
+    llvm::SmallVector<const NamedDecl *, 4> Found;
+    lookupMember(Class->getDefinition(),
+                 Context.DeclarationNames.getCXXOperatorName(Kind),
+                 /*NonStatic=*/false, Found);
+    if (!Found.empty())
+      return true;
+  }
+  return false;
+}
+
 CTrackedValues trackedValuesAt(const VarDecl *Local, const Stmt *At) {
   CTrackedValues Result;
   const Decl *Root = Local ? rootOf(Local) : nullptr;
   if (!Root || !At)
     return Result;
   const CBody &Body = bodyOf(Root, Local->getASTContext());
-  // A local reference to a slot: followed to the local whose name, or that
-  // of another such reference, is its initializer, and judged by its values
-  // at the use; another initializer naming a local slot proves nothing; one
-  // naming none isn't this rule's.
+  // A local reference to a slot, by its own referent type: followed to the
+  // local whose name, or that of another such reference, is its
+  // initializer, and judged by its values at the use; bound to a
+  // conditional, a comma or a cast, nothing; else by its initializer.
   if (Local->getType()->isReferenceType()) {
     const Expr *Init = Local->getInit();
     if (!Init || isa<ParmVarDecl>(Local))
@@ -1086,26 +1120,29 @@ CTrackedValues trackedValuesAt(const VarDecl *Local, const Stmt *At) {
     // pointer, an iterator or a handle, a class with `*` or `->` (A5); a
     // reference to plain data is followed like any reference.
     auto IsSlot = [](const VarDecl *Variable) {
-      if (!Variable || !Variable->hasLocalStorage())
-        return false;
-      const QualType Referent = Variable->getType().getNonReferenceType();
-      if (Referent->isPointerType() || isIteratorType(Referent))
-        return true;
-      const CXXRecordDecl *Class = Referent->getAsCXXRecordDecl();
-      if (!Class || !Class->hasDefinition())
-        return false;
-      const ASTContext &Context = Variable->getASTContext();
-      for (const OverloadedOperatorKind Kind : {OO_Star, OO_Arrow}) {
-        llvm::SmallVector<const NamedDecl *, 4> Found;
-        lookupMember(Class->getDefinition(),
-                     Context.DeclarationNames.getCXXOperatorName(Kind),
-                     /*NonStatic=*/false, Found);
-        if (!Found.empty())
-          return true;
-      }
-      return false;
+      return Variable && Variable->hasLocalStorage() &&
+             isSlotType(Variable->getType().getNonReferenceType(),
+                        Variable->getASTContext());
     };
-    if (const auto *Bound = dyn_cast<DeclRefExpr>(ignoreParenNoOp(Init));
+    const Expr *Bare = ignoreParenNoOp(Init);
+    // One that extends the lifetime of a temporary is a local holding its
+    // value (round 334).
+    if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Bare);
+        Temporary && Temporary->getExtendingDecl() == Local) {
+      Result.Kind = CTrackedValues::EKind::Values;
+      Result.Of = Local;
+      Result.Values.push_back({Temporary->getSubExpr(), false});
+      return Result;
+    }
+    // By its own referent type alone (round 334): a reference to plain
+    // data is judged by its initializer where it is made.
+    if (!IsSlot(Local)) {
+      Result.Kind = CTrackedValues::EKind::NotSlot;
+      return Result;
+    }
+    // A reference to a slot bound to the bare name of a local slot: that
+    // local's values at the use.
+    if (const auto *Bound = dyn_cast<DeclRefExpr>(Bare);
         Bound && IsSlot(dyn_cast<VarDecl>(Bound->getDecl()))) {
       const auto *Slot = cast<VarDecl>(Bound->getDecl());
       if (Slot == Local)
@@ -1117,19 +1154,14 @@ CTrackedValues trackedValuesAt(const VarDecl *Local, const Stmt *At) {
         Of.Of = Slot;
       return Of;
     }
-    bool NamesSlot = false;
-    TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *S) {
-      if (!S || NamesSlot)
-        return;
-      if (const auto *Ref = dyn_cast<DeclRefExpr>(S);
-          Ref && IsSlot(dyn_cast<VarDecl>(Ref->getDecl())))
-        NamesSlot = true;
-      for (const Stmt *Child : S->children())
-        Visit(Child);
-    };
-    Visit(Init);
-    Result.Kind = NamesSlot ? CTrackedValues::EKind::Nothing
-                            : CTrackedValues::EKind::NotSlot;
+    // Bound to a conditional, a comma or a cast, which can choose a local
+    // slot whose value at the use can't be told from here, nothing; to
+    // anything else, a member or what a call gives, by its initializer.
+    Result.Kind = isa<AbstractConditionalOperator, ExplicitCastExpr>(Bare) ||
+                          (isa<BinaryOperator>(Bare) &&
+                           cast<BinaryOperator>(Bare)->isCommaOp())
+                      ? CTrackedValues::EKind::Nothing
+                      : CTrackedValues::EKind::NotSlot;
     return Result;
   }
   Result.Kind = CTrackedValues::EKind::Nothing;
@@ -1161,8 +1193,8 @@ CTrackedValues trackedValuesAt(const VarDecl *Local, const Stmt *At) {
 /// Whether \p Field is verified as `DMibSetInConstructor`: as a const
 /// member would be, so not `mutable` nor a reference.
 static bool isFixedField(const FieldDecl *Field) {
-  return Field && !Field->isMutable() &&
-         !Field->getType()->isReferenceType() && setInConstructor(Field);
+  return Field && !Field->isMutable() && !Field->getType()->isReferenceType() &&
+         setInConstructorOfDeclaration(Field);
 }
 
 /// Whether \p Callee, a free function given a non-const reference as \p
@@ -1344,6 +1376,15 @@ const Stmt *CFixedUses::object(const Expr *E, int Depth) {
   if (E->getType().isConstQualified() && !E->getType()->isReferenceType())
     return nullptr;
   const CNode Parent = Body.parentOf(E);
+  // A default argument, judged where written as the argument it will be
+  // (round 334): bound to a reference to what isn't const, or copied.
+  if (const auto *Parameter = Parent.get<ParmVarDecl>())
+    return Parameter->getType()->isReferenceType() &&
+                   !Parameter->getType()
+                        .getNonReferenceType()
+                        .isConstQualified()
+               ? E
+               : nullptr;
   if (const auto *Variable = Parent.get<VarDecl>())
     return initialized(Variable, E, EView::Object, Depth);
   // A reference member or parameter bound to it: only to const.
@@ -1517,6 +1558,10 @@ const Stmt *CFixedUses::pointer(const Expr *E, int Depth) {
   if (pointeeConst(E->getType()))
     return nullptr;
   const CNode Parent = Body.parentOf(E);
+  // A default argument, judged where written as the argument it will be
+  // (round 334): a pointer to what isn't const given to the function.
+  if (const auto *Parameter = Parent.get<ParmVarDecl>())
+    return pointeeConst(Parameter->getType()) ? nullptr : E;
   if (const auto *Variable = Parent.get<VarDecl>())
     return initialized(Variable, E, EView::Pointer, Depth);
   const Stmt *P = Parent.get<Stmt>();
@@ -2154,7 +2199,7 @@ private:
 
 /// Whether \p Declared is a valid `DMibStaticStorage` declaration.
 static bool staticAnnotated(const Decl *Declared) {
-  return staticStorage(Declared) && !staticStorageMisuse(Declared);
+  return staticStorageOfDeclaration(Declared) && !staticStorageMisuse(Declared);
 }
 
 /// Whether \p Use, of \p Declared, comes before \p Declared has its value
@@ -2164,14 +2209,17 @@ static bool staticAnnotated(const Decl *Declared) {
 static bool beforeItsValue(const CBody &Body, const Expr *Use,
                            const ValueDecl *Declared) {
   const FieldDecl *Initialized = nullptr;
+  // In a base initializer every member of the class (round 334).
+  bool InBase = false;
   const Stmt *At = Use;
-  for (int Depth = 0; At && Depth < 256 && !Initialized; ++Depth) {
+  for (int Depth = 0; At && Depth < 256 && !Initialized && !InBase; ++Depth) {
     const CNode Parent = Body.parentOf(At);
     if (const auto *Variable = Parent.get<VarDecl>())
       return Variable == Declared;
-    if (const auto *Initializer = Parent.get<CXXCtorInitializer>())
+    if (const auto *Initializer = Parent.get<CXXCtorInitializer>()) {
       Initialized = Initializer->getMember();
-    else if (const auto *Field = Parent.get<FieldDecl>())
+      InBase = !Initialized;
+    } else if (const auto *Field = Parent.get<FieldDecl>())
       Initialized = Field;
     else
       At = Parent.get<Stmt>();
@@ -2179,9 +2227,16 @@ static bool beforeItsValue(const CBody &Body, const Expr *Use,
   const auto *Field = dyn_cast<FieldDecl>(Declared);
   const auto *Member =
       dyn_cast_or_null<MemberExpr>(Use ? Use->IgnoreParenImpCasts() : nullptr);
-  return Initialized && Field && Member &&
-         isa<CXXThisExpr>(Member->getBase()->IgnoreParenImpCasts()) &&
-         Field->getParent() == Initialized->getParent() &&
+  // Of the same object, by its object path, `(*this).m` too (round 334).
+  if (!Field || !Member ||
+      !receiverPath(Member->getBase(), Member->isArrow(), Body).isThis())
+    return false;
+  if (InBase) {
+    const auto *Constructor = dyn_cast<CXXConstructorDecl>(Body.Root);
+    return Constructor && Field->getParent()->getCanonicalDecl() ==
+                              Constructor->getParent()->getCanonicalDecl();
+  }
+  return Initialized && Field->getParent() == Initialized->getParent() &&
          Field->getFieldIndex() >= Initialized->getFieldIndex();
 }
 
@@ -2195,6 +2250,15 @@ bool CProof::annotatedAlike(const ValueDecl *Declared, const Expr *Use) {
   // Not before it has its value (round 333).
   if (Use && beforeItsValue(Body, Use, Declared))
     return false;
+  // The credit at the use (staticStorageAt, entriesOfAt, round 334): of a
+  // name the declaration it stands for, of a member the member.
+  if (Use && isa<DeclRefExpr, MemberExpr>(Use->IgnoreParenImpCasts())) {
+    const Expr *Named = Use->IgnoreParenImpCasts();
+    if (Static)
+      return staticStorageAt(Named, Context) && !staticStorageMisuse(Declared);
+    if (!entriesOfAt(Named, Context))
+      return false;
+  }
   if (Static)
     return staticAnnotated(Declared);
   if (creditedEntriesOf(Declared) != Of)
@@ -2329,13 +2393,10 @@ CProof::EAccess CProof::access(const Expr *E) {
 CProof::EAccess CProof::iterator(const Expr *E, int Depth) {
   if (!E || (Depth > 16 && depthCutOff()))
     return EAccess::None;
-  E = E->IgnoreParens();
-  if (const auto *Full = dyn_cast<FullExpr>(E))
-    return iterator(Full->getSubExpr(), Depth + 1);
+  // The one look-through of every proof (ignoreParenNoOp, round 334).
+  E = ignoreParenNoOp(E);
   if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
     return iterator(Temporary->getSubExpr(), Depth + 1);
-  if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(E))
-    return iterator(Bind->getSubExpr(), Depth + 1);
   if (const auto *Cast = dyn_cast<ImplicitCastExpr>(E);
       Cast && (Cast->getCastKind() == CK_NoOp ||
                Cast->getCastKind() == CK_LValueToRValue))
@@ -2436,7 +2497,8 @@ bool CProof::value(const Expr *E, int Depth) {
   if (!E || (Depth > 32 && depthCutOff()) || E->getType().isNull() ||
       E->isInstantiationDependent())
     return false;
-  E = E->IgnoreParens();
+  // The one look-through of every proof (ignoreParenNoOp, round 334).
+  E = ignoreParenNoOp(E);
   if (Static && awaitedStaticCall(E))
     return true;
   if (E->isNullPointerConstant(Context, Expr::NPC_ValueDependentIsNotNull))
@@ -2449,8 +2511,6 @@ bool CProof::value(const Expr *E, int Depth) {
       return E->getType()->isPointerType();
     return List->getNumInits() == 1 && value(List->getInit(0), Depth + 1);
   }
-  if (const auto *Full = dyn_cast<FullExpr>(E))
-    return value(Full->getSubExpr(), Depth + 1);
   if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
     return value(Temporary->getSubExpr(), Depth + 1);
   // A template's pointer parameter in an instantiation is what it was given
@@ -2529,7 +2589,8 @@ static bool beforeItsValue(const CBody &Body, const Expr *Use,
 bool CProof::load(const Expr *G, int Depth) {
   if (!G || (Depth > 32 && depthCutOff()) || G->isInstantiationDependent())
     return false;
-  G = G->IgnoreParens();
+  // The one look-through of every proof (ignoreParenNoOp, round 334).
+  G = ignoreParenNoOp(G);
   // The awaited pointer a coroutine declared so gives, as a glvalue (round
   // 327).
   if (Static && awaitedStaticCall(G))
@@ -2668,12 +2729,11 @@ bool CProof::load(const Expr *G, int Depth) {
 bool CProof::designates(const Expr *E, int Depth) {
   if (!E || (Depth > 32 && depthCutOff()) || E->isInstantiationDependent())
     return false;
-  E = E->IgnoreParens();
+  // The one look-through of every proof (ignoreParenNoOp, round 334).
+  E = ignoreParenNoOp(E);
   // The awaited reference a coroutine declared so gives (round 327).
   if (Static && E->isGLValue() && awaitedStaticCall(E))
     return true;
-  if (const auto *Full = dyn_cast<FullExpr>(E))
-    return designates(Full->getSubExpr(), Depth + 1);
   // A template's reference parameter in an instantiation names what it was
   // given, `&tf_Subquery` of `template <auto &tf_Subquery>`, which the
   // language binds only to an object with static storage duration.
@@ -2941,13 +3001,10 @@ bool CProof::collection(const Expr *E) {
   if (!E || E->isInstantiationDependent())
     return false;
   for (int Depth = 0; Depth < 16; ++Depth) {
-    E = E->IgnoreParens();
-    if (const auto *Full = dyn_cast<FullExpr>(E))
-      E = Full->getSubExpr();
-    else if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
+    // The one look-through of every proof (ignoreParenNoOp, round 334).
+    E = ignoreParenNoOp(E);
+    if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
       E = Temporary->getSubExpr();
-    else if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(E))
-      E = Bind->getSubExpr();
     // Also written as a functional or other explicit cast that keeps the
     // value, `TCFree<CEntry>{}` (round 324).
     else if (const auto *Cast = dyn_cast<CastExpr>(E);
@@ -3222,9 +3279,8 @@ bool CPartProof::call(const CallExpr *Call, int Depth) {
 bool CPartProof::part(const Expr *E, int Depth) {
   if (!E || (Depth > 32 && depthCutOff()) || E->isInstantiationDependent())
     return false;
-  E = E->IgnoreParens();
-  if (const auto *Full = dyn_cast<FullExpr>(E))
-    return part(Full->getSubExpr(), Depth + 1);
+  // The one look-through of every proof (ignoreParenNoOp, round 334).
+  E = ignoreParenNoOp(E);
   if (const auto *Cast = dyn_cast<ImplicitCastExpr>(E)) {
     switch (Cast->getCastKind()) {
     case CK_NoOp:
@@ -3296,11 +3352,10 @@ bool CPartProof::part(const Expr *E, int Depth) {
 bool CPartProof::pointer(const Expr *E, int Depth) {
   if (!E || (Depth > 32 && depthCutOff()) || E->isInstantiationDependent())
     return false;
-  E = E->IgnoreParens();
+  // The one look-through of every proof (ignoreParenNoOp, round 334).
+  E = ignoreParenNoOp(E);
   if (E->isNullPointerConstant(Context, Expr::NPC_ValueDependentIsNotNull))
     return true;
-  if (const auto *Full = dyn_cast<FullExpr>(E))
-    return pointer(Full->getSubExpr(), Depth + 1);
   if (isa<CXXThisExpr>(E))
     return returnsPartOfObject(Function) && !Member;
   if (const auto *Cast = dyn_cast<ImplicitCastExpr>(E)) {
@@ -3364,13 +3419,10 @@ bool CPartProof::pointer(const Expr *E, int Depth) {
 
 bool CPartProof::handle(const Expr *E, int Depth) {
   for (int Step = 0; E && Step < 16; ++Step) {
-    E = E->IgnoreParens();
-    if (const auto *Full = dyn_cast<FullExpr>(E))
-      E = Full->getSubExpr();
-    else if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
+    // The one look-through of every proof (ignoreParenNoOp, round 334).
+    E = ignoreParenNoOp(E);
+    if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
       E = Temporary->getSubExpr();
-    else if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(E))
-      E = Bind->getSubExpr();
     else if (const auto *Cast = dyn_cast<ImplicitCastExpr>(E);
              Cast && (Cast->getCastKind() == CK_NoOp ||
                       Cast->getCastKind() == CK_LValueToRValue ||
@@ -3421,6 +3473,7 @@ public:
             llvm::function_ref<void(const CVerifyFinding &)> Report)
       : Body(Body), Context(Body.Context), Report(Report) {}
   void run();
+  void members();
 
 private:
   void report(EVerifyFinding Kind, const Stmt *At, const NamedDecl *Declared);
@@ -4071,18 +4124,31 @@ void CVerifier::aggregate(const Expr *List) {
   }
 }
 
-void CVerifier::run() {
-  // What a member, a function or a variable is initialized or given.
+void CVerifier::members() {
+  // What a member is initialized with, also where no initializer is written
+  // (round 334): an implicit construction of an annotated collection is
+  // judged as the same constructor call written out; a default member
+  // initializer is judged at the member.
   if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Body.Root))
     for (const CXXCtorInitializer *Initializer : Constructor->inits())
       if (const FieldDecl *Field = Initializer->getMember();
-          Field && Initializer->isWritten() && Initializer->getInit())
+          Field && Initializer->getInit() &&
+          (Initializer->isWritten() ||
+           (!isa<CXXDefaultInitExpr>(Initializer->getInit()) &&
+            creditedEntriesOf(Field) &&
+            entriesOfShape(Field->getType(), creditedEntriesOf(Field),
+                           Context) != EEntriesOfShape::Points)))
         given(Field, Initializer->getInit(),
               creditedEntriesOf(Field)
                   ? memberPath(thisPath(),
                                dyn_cast<CXXRecordDecl>(Field->getParent()),
                                creditedEntriesOf(Field))
                   : CPath());
+}
+
+void CVerifier::run() {
+  // What a member, a function or a variable is initialized or given.
+  members();
   if (const auto *Field = dyn_cast<FieldDecl>(Body.Root))
     given(Field, Field->getInClassInitializer(),
           creditedEntriesOf(Field)
@@ -4192,6 +4258,20 @@ bool isVerifiedRoot(const Decl *Root, const ASTContext &Context) {
 
 void verifyAnnotations(const Decl *Root, ASTContext &Context,
                        llvm::function_ref<void(const CVerifyFinding &)> Report) {
+  // Of a constructor clang declares or one defaulted, which has no body to
+  // verify, the members it makes (round 334).
+  if (const auto *Constructor = dyn_cast_or_null<CXXConstructorDecl>(Root);
+      Constructor &&
+      (Constructor->isImplicit() || Constructor->isDefaulted()) &&
+      Constructor->isDefaultConstructor() &&
+      Constructor->isThisDeclarationADefinition() &&
+      !Constructor->isInvalidDecl() && !Constructor->isTemplated() &&
+      !Context.getSourceManager().isInSystemHeader(
+          Constructor->getParent()->getLocation())) {
+    const CAsIsParents AsIs(Context);
+    CVerifier(bodyOf(Root, Context), Report).members();
+    return;
+  }
   if (!isVerifiedRoot(Root, Context))
     return;
   const CAsIsParents AsIs(Context);
