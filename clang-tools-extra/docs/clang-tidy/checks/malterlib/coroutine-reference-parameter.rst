@@ -168,8 +168,9 @@ Pointers and references to classes that derive from ``CActor``,
 
 A pointer or reference parameter declared ``DMibStaticStorage`` points or
 refers to what is null or has static storage duration. It is credited, never
-reported and nothing derived from it followed, only when what it refers to is
-deeply static by its type, the analog of ``T: 'static``: the referent's type
+reported and nothing derived from it followed, by this check and every other
+alike at all times (a fact of the declaration, decided once), only when what
+it refers to is deeply static by its type, the analog of ``T: 'static``: the referent's type
 is const at the parameter, and walking it by containment (by-value members and
 bases, elements of arrays) every pointer or reference member is declared
 ``DMibStaticStorage`` and points or refers to what is const, whose type is

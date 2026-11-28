@@ -790,9 +790,16 @@ EReach CThreadLocalData::rootAt(const Expr *E, unsigned Level) const {
                                                : EReach::Continue;
     if (Typed(cast<CallExpr>(E)->getCallReturnType(Context))) {
       const Expr *Object = callObject(E, Context);
-      return (!Object || !OfExplicitThread(Object)) &&
-                     !givesExplicitThread(E, OfExplicitThread)
-                 ? EReach::Root
+      if ((!Object || !OfExplicitThread(Object)) &&
+          !givesExplicitThread(E, OfExplicitThread))
+        return EReach::Root;
+      // Of a named thread, but a callee that names DMibReturnsPart parts
+      // never stops the walk before they are added (round 335); one
+      // declared DMibReturnsGivenThreadLocal is the one exception.
+      const FunctionDecl *Callee = callTarget(E, Context);
+      return !returnedParts(cast<CallExpr>(E)).empty() &&
+                     !(Callee && returnsGivenThreadLocal(Callee))
+                 ? EReach::Continue
                  : EReach::Stop;
     }
     // What its body gives (givesData), the rule from before this work; and
@@ -923,8 +930,17 @@ bool CThreadLocalData::isRoot(const Expr *E) const {
     if (!Typed(cast<CallExpr>(E)->getCallReturnType(Context)))
       return givesData(callTarget(E, Context));
     const Expr *Object = callObject(E, Context);
-    return (!Object || !OfExplicitThread(Object)) &&
-           !givesExplicitThread(E, OfExplicitThread);
+    if ((!Object || !OfExplicitThread(Object)) &&
+        !givesExplicitThread(E, OfExplicitThread))
+      return true;
+    // Of a named thread, but the parts a callee names are added on top
+    // (round 335), the callee declared DMibReturnsGivenThreadLocal aside.
+    const FunctionDecl *Callee = callTarget(E, Context);
+    if (Callee && returnsGivenThreadLocal(Callee))
+      return false;
+    return llvm::any_of(
+        returnedParts(cast<CallExpr>(E)),
+        [&](const Expr *Part) { return isRoot(Part) || isData(Part); });
   }
   // A parameter or a variable that isn't local by its type, also a pointer
   // parameter its function points into the data; not a local, whose values

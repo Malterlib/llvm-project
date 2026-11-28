@@ -55,15 +55,18 @@ struct CState : CPhaseActor
 	{
 		mp_Free.f_InsertLast(mp_Free.f_Find(CNumberKey{})); // C a conversion to a number
 		mp_Free.f_InsertLast(mp_Free.f_Find(CTemplateConversion{})); // W (not reported by c921b064707b)
-// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'mp_Free' is declared to hold entries of 'mp_Pool'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be one{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:39: warning: 'mp_Free' is declared to hold entries of 'mp_Pool'{{.*}}
 		mp_Free.f_InsertLast(mp_Free.f_Find(CToPointer{})); // W (not reported by c921b064707b)
-// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'mp_Free' is declared to hold entries of 'mp_Pool'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be one{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:39: warning: 'mp_Free' is declared to hold entries of 'mp_Pool'{{.*}}
 		NR330::TCVariantLike<int, CEntry *> Variant;
 		mp_Free.f_InsertLast(mp_Free.f_Find(Variant)); // W (not reported by c921b064707b) a pointer as a template argument
 // CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool'{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:39: warning: 'mp_Free' is declared to hold entries of 'mp_Pool'{{.*}}
 		mp_Free.f_InsertLast(mp_Free.f_Find(TCWrap<CVisit>{})); // W (not reported by c921b064707b) a call operator through a template-parameter base
-// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'mp_Free' is declared to hold entries of 'mp_Pool'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be one{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:39: warning: 'mp_Free' is declared to hold entries of 'mp_Pool'{{.*}}
 	}
 	DMibSetInConstructor int mp_Int = 0;
 	DMibStaticStorage int const *m_pStatic = nullptr;

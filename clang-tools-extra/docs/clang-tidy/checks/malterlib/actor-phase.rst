@@ -476,7 +476,9 @@ annotated collection is accepted only when its loop variable holds by value
 the stored ``T *`` (or ``T`` of the intrusive form), not a proxy. The
 arguments of a call on an annotated collection pass without a proof only from
 an allow-list: numbers, enumerations, ``bool`` and objects of a class without a
-call operator that can't refer (a key: not polymorphic, without a call
+call operator that can't refer, the one test also of "this argument can't
+give anything back" for an accessor, so a callable given to an accessor can
+give back whatever it returns (a key: not polymorphic, without a call
 operator, with conversion functions only to a number, an enumeration,
 ``bool`` or another key class and no conversion function template, that
 can't refer by the one walk of a by-value result of
@@ -515,10 +517,14 @@ capture is a local reference made where the lambda is made, judged by its
 initializer there. A materialized temporary is never a proven place unless
 the reference it initializes extends it. "Before it has its value" names
 the object by its object path, ``(*this).m`` too, and in a base initializer
-every member of the class is before its value. A default argument is
+every member of the class is before its value; it covers what is reached
+through the variable being initialized, ``CPair X{X.m_pB}``. A
+collection-shaped function result declared ``DMibActorEntriesOf`` is a
+misuse at the declaration: collections are annotated as members only. A default argument is
 judged where it is written, as the argument it will be at every call that
-uses it: a non-const reference or pointer parameter defaulted to a
-``DMibSetInConstructor`` member or a part of it is reported there. An
+uses it, once before the object, pointer and handle cases divide: a
+non-const reference or pointer parameter, or a handle by value, defaulted to
+a ``DMibSetInConstructor`` member or a part of it is reported there. An
 implicit construction of an annotated collection member (no initializer
 written, by an implicit or defaulted default constructor or one that omits
 it) is judged like the same constructor call written out. The pimpl path is

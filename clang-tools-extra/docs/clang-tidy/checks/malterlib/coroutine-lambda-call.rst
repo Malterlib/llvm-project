@@ -571,7 +571,10 @@ Options
    destruction (a local keeper, a temporary), so a constructor taking the
    callable vouches wherever the constructed object goes (C1(b)); a copy or
    move constructor of the class copies a keeper and doesn't vouch for a kept
-   parameter that is itself of the class. A verified annotation, in the
+   parameter that is itself of the class; a parameter of the keeper's own
+   class is never one of the class form's kept parameters, so a copy or move
+   assignment, and a forwarding constructor template chosen for a keeper
+   argument, are looked through like the copy constructor. A verified annotation, in the
    function or the parameter form, on a function with no body of its own
    (defaulted or deleted) is a misuse reported at the declaration, credited
    nowhere.

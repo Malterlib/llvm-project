@@ -341,13 +341,13 @@ bool implicitAssignmentDeleted(const CXXRecordDecl *Record, bool Move,
 
 bool isActorClass(const CXXRecordDecl *Record);
 
-/// Whether \p Record is an actor class whose objects can't be copied, moved or
-/// assigned, for the credit of a DMibSetInConstructor member (round 334):
-/// the named actor base it derives from (CActor, CActorInternal) itself
-/// declares its copy constructor and its copy assignment operator deleted,
-/// which also leaves it no implicit move. A test of that base's own
-/// declarations; the implicit members of the derived class aren't computed.
-bool isFixedActorClass(const CXXRecordDecl *Record);
+/// Whether an object of \p Record can't be replaced as a whole by a defaulted
+/// operation, for the credit of a DMibSetInConstructor member (VERIFY-GRAMMAR
+/// A7, round 335): no copy assignment, move assignment or move constructor
+/// of it is implicit or defaulted and not deleted, by what clang computed for
+/// the class itself; one not declared yet counts as usable, one with a body
+/// the user wrote doesn't count. No class-name test.
+bool notReplaceable(const CXXRecordDecl *Record);
 
 /// Adds to \p Graph, built without exception edges, which clang can't build
 /// in the condition of a range-based `for` of an iterator, `__begin !=
@@ -462,6 +462,21 @@ bool returnsMalterlibFuture(const FunctionDecl *Function);
 /// `mutable` and the declaration isn't a reference variable; null otherwise,
 /// an ordinary local of a lambda.
 const ValueDecl *standsFor(const DeclRefExpr *Ref, ASTContext &Context);
+
+/// Why the referent of a parameter declared `DMibStaticStorage` isn't deeply
+/// static (deeplyStatic): the first member on the way, of which record, and
+/// what about it.
+struct CNotStatic {
+  const NamedDecl *Member = nullptr;
+  const RecordDecl *Of = nullptr;
+  StringRef Why;
+};
+
+/// Whether what a parameter declared `DMibStaticStorage` refers to, of type
+/// \p Type, is deeply static by its type (VERIFY-GRAMMAR F): none when it is,
+/// else why not (round 326; moved here, the fact staticStorageAt asks of a
+/// coroutine parameter, round 335).
+std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context);
 
 /// The one accessor of the credit of an annotation at a USE (round 334): of
 /// a name, the declaration it stands for (standsFor), declared so; of a
@@ -1843,7 +1858,10 @@ enum class EEntriesOfMisuse {
   Owns,
   // The intrusive form whose element doesn't hold a member of a class
   // declared DMibIntrusiveLink (round 327).
-  NoLink
+  NoLink,
+  // A collection-shaped function result: collections are annotated as
+  // members only (round 335).
+  CollectionResult
 };
 EEntriesOfMisuse entriesOfMisuse(const Decl *Declared,
                                  const ASTContext &Context);

@@ -1376,15 +1376,6 @@ const Stmt *CFixedUses::object(const Expr *E, int Depth) {
   if (E->getType().isConstQualified() && !E->getType()->isReferenceType())
     return nullptr;
   const CNode Parent = Body.parentOf(E);
-  // A default argument, judged where written as the argument it will be
-  // (round 334): bound to a reference to what isn't const, or copied.
-  if (const auto *Parameter = Parent.get<ParmVarDecl>())
-    return Parameter->getType()->isReferenceType() &&
-                   !Parameter->getType()
-                        .getNonReferenceType()
-                        .isConstQualified()
-               ? E
-               : nullptr;
   if (const auto *Variable = Parent.get<VarDecl>())
     return initialized(Variable, E, EView::Object, Depth);
   // A reference member or parameter bound to it: only to const.
@@ -1558,10 +1549,6 @@ const Stmt *CFixedUses::pointer(const Expr *E, int Depth) {
   if (pointeeConst(E->getType()))
     return nullptr;
   const CNode Parent = Body.parentOf(E);
-  // A default argument, judged where written as the argument it will be
-  // (round 334): a pointer to what isn't const given to the function.
-  if (const auto *Parameter = Parent.get<ParmVarDecl>())
-    return pointeeConst(Parameter->getType()) ? nullptr : E;
   if (const auto *Variable = Parent.get<VarDecl>())
     return initialized(Variable, E, EView::Pointer, Depth);
   const Stmt *P = Parent.get<Stmt>();
@@ -1852,6 +1839,26 @@ const Stmt *CFixedUses::named(const Expr *E, EView View, int Depth) {
 
 const Stmt *CFixedUses::initialized(const VarDecl *Variable, const Expr *E,
                                     EView View, int Depth) {
+  // A default argument, judged once where it is written, as the argument it
+  // will be (rounds 334, 335), before the views divide: the object bound to
+  // a reference that isn't const, a pointer to what isn't const, a handle
+  // by value, which can write through it; else made const or copied.
+  if (const auto *Parameter = dyn_cast<ParmVarDecl>(Variable)) {
+    const QualType Type = Parameter->getType();
+    switch (View) {
+    case EView::Object:
+      return Type->isReferenceType() &&
+                     !Type.getNonReferenceType().isConstQualified()
+                 ? E
+                 : nullptr;
+    case EView::Pointer:
+    case EView::PointerLocal:
+      return pointeeConst(Type) ? nullptr : E;
+    case EView::Handle:
+    case EView::HandleLocal:
+      return E;
+    }
+  }
   // A range-for over it (A6): over a declared owner or an array, its loop
   // variable by value or by reference to const reads; by a non-const
   // reference, it is a view. Over anything else its `begin` and `end` are
@@ -2214,8 +2221,20 @@ static bool beforeItsValue(const CBody &Body, const Expr *Use,
   const Stmt *At = Use;
   for (int Depth = 0; At && Depth < 256 && !Initialized && !InBase; ++Depth) {
     const CNode Parent = Body.parentOf(At);
-    if (const auto *Variable = Parent.get<VarDecl>())
-      return Variable == Declared;
+    if (const auto *Variable = Parent.get<VarDecl>()) {
+      if (Variable == Declared)
+        return true;
+      // What is reached through the variable being initialized, its own
+      // member by containment, `CPair X{X.m_pB}` (round 335).
+      const Expr *Object = Use ? Use->IgnoreParenImpCasts() : nullptr;
+      while (const auto *Member = dyn_cast_or_null<MemberExpr>(Object)) {
+        if (Member->isArrow())
+          return false;
+        Object = Member->getBase()->IgnoreParenImpCasts();
+      }
+      const auto *Ref = dyn_cast_or_null<DeclRefExpr>(Object);
+      return Ref && Ref->getDecl() == Variable && Use != Object;
+    }
     if (const auto *Initializer = Parent.get<CXXCtorInitializer>()) {
       Initialized = Initializer->getMember();
       InBase = !Initialized;
@@ -2866,6 +2885,70 @@ bool CProof::designates(const Expr *E, int Depth) {
 
 static bool holdsCallable(QualType Type, const ASTContext &Context);
 
+bool isKeyType(QualType Of, const ASTContext &Context) {
+  Of = Of.getNonReferenceType().getCanonicalType();
+  if (Of->isArithmeticType() || Of->isEnumeralType())
+    return true;
+  TCRecursive<bool(QualType, int)> HoldsCallable = [&](QualType Type,
+                                                       int Depth) -> bool {
+    Type = Type.getCanonicalType();
+    if (Depth > 16)
+      return true;
+    if (const ArrayType *Array = Context.getAsArrayType(Type))
+      return HoldsCallable(Array->getElementType(), Depth + 1);
+    if (Type->isFunctionPointerType() || Type->isFunctionReferenceType() ||
+        Type->isMemberFunctionPointerType() || Type->isFunctionType())
+      return true;
+    const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
+    if (!Class || !Class->hasDefinition())
+      return false;
+    Class = Class->getDefinition();
+    if (Class->isLambda() || holdsCallable(Type, Context))
+      return true;
+    for (const QualType Argument : templateTypeArguments(Class))
+      if (HoldsCallable(Argument, Depth + 1))
+        return true;
+    for (const CXXBaseSpecifier &Base : Class->bases())
+      if (HoldsCallable(Base.getType(), Depth + 1))
+        return true;
+    for (const FieldDecl *Field : Class->fields())
+      if (HoldsCallable(Field->getType(), Depth + 1))
+        return true;
+    return false;
+  };
+  TCRecursive<bool(QualType, int)> KeyClass = [&](QualType Type,
+                                                  int Depth) -> bool {
+    Type = Type.getNonReferenceType().getCanonicalType();
+    const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
+    if (!Class || !Class->hasDefinition() || Depth > 8)
+      return false;
+    Class = Class->getDefinition();
+    if (Class->isPolymorphic() || HoldsCallable(Type, 0) ||
+        !cantRefer(Type, Context) || isIteratorType(Type))
+      return false;
+    for (const NamedDecl *Each : Class->getVisibleConversionFunctions()) {
+      if (isa<FunctionTemplateDecl>(Each->getUnderlyingDecl()))
+        return false;
+      const auto *Conversion =
+          dyn_cast<CXXConversionDecl>(Each->getUnderlyingDecl());
+      if (!Conversion)
+        return false;
+      const QualType To = Conversion->getConversionType()
+                              .getNonReferenceType()
+                              .getCanonicalType();
+      if (To->isArithmeticType() || To->isEnumeralType())
+        continue;
+      if (To->isRecordType() &&
+          To.getUnqualifiedType() != Type.getUnqualifiedType() &&
+          KeyClass(To, Depth + 1))
+        continue;
+      return false;
+    }
+    return true;
+  };
+  return Of->isRecordType() && KeyClass(Of, 0);
+}
+
 CProof::CArgument CProof::argument(QualType Type, const Expr *Argument,
                                    QualType Collection) {
   CArgument Judged;
@@ -2920,63 +3003,6 @@ CProof::CArgument CProof::argument(QualType Type, const Expr *Argument,
     // closure type, a class with a call operator, a function pointer or
     // reference as a member, a base, an element or a template type
     // argument, captures or not; of a key only, not F's by-value result.
-    TCRecursive<bool(QualType, int)> HoldsCallable = [&](QualType Type,
-                                                         int Depth) -> bool {
-      Type = Type.getCanonicalType();
-      if (Depth > 16)
-        return true;
-      if (const ArrayType *Array = Context.getAsArrayType(Type))
-        return HoldsCallable(Array->getElementType(), Depth + 1);
-      if (Type->isFunctionPointerType() || Type->isFunctionReferenceType() ||
-          Type->isMemberFunctionPointerType() || Type->isFunctionType())
-        return true;
-      const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
-      if (!Class || !Class->hasDefinition())
-        return false;
-      Class = Class->getDefinition();
-      if (Class->isLambda() || holdsCallable(Type, Context))
-        return true;
-      for (const QualType Argument : templateTypeArguments(Class))
-        if (HoldsCallable(Argument, Depth + 1))
-          return true;
-      for (const CXXBaseSpecifier &Base : Class->bases())
-        if (HoldsCallable(Base.getType(), Depth + 1))
-          return true;
-      for (const FieldDecl *Field : Class->fields())
-        if (HoldsCallable(Field->getType(), Depth + 1))
-          return true;
-      return false;
-    };
-    TCRecursive<bool(QualType, int)> KeyClass = [&](QualType Type,
-                                                    int Depth) -> bool {
-      Type = Type.getNonReferenceType().getCanonicalType();
-      const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
-      if (!Class || !Class->hasDefinition() || Depth > 8)
-        return false;
-      Class = Class->getDefinition();
-      if (Class->isPolymorphic() || HoldsCallable(Type, 0) ||
-          !cantRefer(Type, Context) || isIteratorType(Type))
-        return false;
-      for (const NamedDecl *Each : Class->getVisibleConversionFunctions()) {
-        if (isa<FunctionTemplateDecl>(Each->getUnderlyingDecl()))
-          return false;
-        const auto *Conversion =
-            dyn_cast<CXXConversionDecl>(Each->getUnderlyingDecl());
-        if (!Conversion)
-          return false;
-        const QualType To = Conversion->getConversionType()
-                                .getNonReferenceType()
-                                .getCanonicalType();
-        if (To->isArithmeticType() || To->isEnumeralType())
-          continue;
-        if (To->isRecordType() &&
-            To.getUnqualifiedType() != Type.getUnqualifiedType() &&
-            KeyClass(To, Depth + 1))
-          continue;
-        return false;
-      }
-      return true;
-    };
     const QualType Value = Referent.getCanonicalType();
     const Expr *Own = Argument->IgnoreParens();
     while (true)
@@ -2990,9 +3016,9 @@ CProof::CArgument CProof::argument(QualType Type, const Expr *Argument,
         Own = Temporary->getSubExpr()->IgnoreParens();
       else
         break;
-    Judged.Proven = Value->isArithmeticType() || Value->isEnumeralType() ||
-                    (Value->isRecordType() && KeyClass(Value, 0) &&
-                     KeyClass(Own->getType(), 0));
+    Judged.Proven =
+        isKeyType(Value, Context) &&
+        (!Value->isRecordType() || isKeyType(Own->getType(), Context));
   }
   return Judged;
 }
@@ -4368,6 +4394,21 @@ static bool callableTold(const ParmVarDecl *Parameter) {
          isa<TemplateTypeParmType>(Type.getCanonicalType());
 }
 
+/// Whether \p Parameter of \p Function, of the class form, is of the
+/// keeper's own class, reference and const stripped, on the instantiation
+/// (round 335): a copy or move constructor or assignment, or a forwarding
+/// constructor template chosen for a keeper argument, copies a keeper and
+/// is never one of the kept parameters.
+static bool ownClassParameter(const FunctionDecl *Function,
+                              const ParmVarDecl *Parameter) {
+  const CXXRecordDecl *Own = nonMemberOperatorClass(Function);
+  if (const auto *Method = dyn_cast<CXXMethodDecl>(Function); !Own && Method)
+    Own = Method->getParent();
+  const CXXRecordDecl *Of =
+      Parameter->getType().getNonReferenceType()->getAsCXXRecordDecl();
+  return Own && Of && Of->getCanonicalDecl() == Own->getCanonicalDecl();
+}
+
 /// Whether \p Parameter of \p Function is its object operand, never a kept
 /// parameter however declared (round 333): the first parameter of a
 /// non-member operator, an explicit object parameter.
@@ -4437,10 +4478,12 @@ keptFunctionParameters(const FunctionDecl *Function) {
   // A constructor or an operator of a class declared so: each parameter that
   // can hold a callable, by the one routine of the function form
   // (callableParameters, round 331): one made of a parameter pack never.
-  // Never the object operand (callableParameters, rounds 332, 333).
+  // Never the object operand (callableParameters, rounds 332, 333), nor a
+  // parameter of the keeper's own class (ownClassParameter, round 335).
   if (keepsGivenFunction(Function))
     for (const unsigned Index : callableParameters(Function))
-      Kept.push_back(Function->getParamDecl(Index));
+      if (!ownClassParameter(Function, Function->getParamDecl(Index)))
+        Kept.push_back(Function->getParamDecl(Index));
   return Kept;
 }
 
@@ -4618,11 +4661,15 @@ static const Stmt *letGo(const DeclRefExpr *Ref, const ParmVarDecl *Parameter,
       Given = Call;
       continue;
     }
-    // A copy or a move of it gives it.
+    // A copy or a move of it gives it, also by a forwarding constructor
+    // template chosen for it (ownClassParameter, round 335).
     if (const auto *Construct = dyn_cast_or_null<CXXConstructExpr>(Up);
         Construct && Construct->getNumArgs() >= 1 &&
         Construct->getArg(0) == Given && Construct->getConstructor() &&
-        Construct->getConstructor()->isCopyOrMoveConstructor()) {
+        (Construct->getConstructor()->isCopyOrMoveConstructor() ||
+         (Construct->getConstructor()->getNumParams() >= 1 &&
+          ownClassParameter(Construct->getConstructor(),
+                            Construct->getConstructor()->getParamDecl(0))))) {
       Given = Construct;
       continue;
     }

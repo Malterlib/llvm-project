@@ -46,7 +46,8 @@ struct CState : CPhaseActor
 	void f_Keys()
 	{
 		mp_Free.f_InsertLast(mp_Free.f_Find(CWrappedClosure{g_Lambda})); // W (not reported by 71f421aa469d)
-// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'mp_Free' is declared to hold entries of 'mp_Pool'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be one{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:39: warning: 'mp_Free' is declared to hold entries of 'mp_Pool'{{.*}}
 		mp_Free.f_InsertLast(mp_Free.f_Find(CPlainKey{})); // C
 	}
 	// 4: a brace construction of an aggregate collection, like the constructor form.

@@ -34,9 +34,8 @@ struct CActorB : CPhaseActor, CHolder, CFixedHolder
 		int const *p = &mp_Fixed[0];
 		int const *q = &mp_Kept[0];
 		co_await fg_Suspend();
-		co_return *p + *q; // W for p (not reported by 6d2991ef8181), and for q (round 327): only a base that is an actor class is fixed
+		co_return *p + *q; // W for p (not reported by 6d2991ef8181); C for q (round 335: CFixedHolder can't be replaced by a defaulted operation, its copy assignment deleted and no implicit move)
 // CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'p' refers into the data of the actor and is used after a su{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:19: warning: 'q' refers into the data of the actor and is used after a su{{.*}}
 	}
 	// 2: bindings of a range-for loop variable are followed.
 	void f_Loop()

@@ -61,219 +61,6 @@ static bool refersToSafeThisClass(QualType Type) {
 /// `this`: of an actor, its internals, or a class that allows it.
 static bool refersToSafeThisClass(QualType Type);
 
-namespace {
-/// Why the referent of a parameter declared `DMibStaticStorage` isn't deeply
-/// static (deeplyStatic): the first member on the way, of which record, and
-/// what about it.
-struct CNotStatic {
-  const NamedDecl *Member = nullptr;
-  const RecordDecl *Of = nullptr;
-  StringRef Why;
-};
-} // namespace
-
-
-/// Whether what a parameter declared `DMibStaticStorage` refers to, of type
-/// \p Type, is deeply static by its type (VERIFY-GRAMMAR F), the analog of
-/// `T: 'static`: const, and every way of leaving it by containment declared
-/// safe. Walked by containment, by-value members and bases, elements of
-/// arrays: a pointer or reference member must be declared DMibStaticStorage,
-/// and what it points to is const and walked alike (not a pointer to a
-/// function, which is fine); a member of a class declared DMibIntrusiveLink
-/// is fine; a pointer or reference met anywhere else (the referent itself, an
-/// element, a template argument, an atomic), an owner of any kind, a view, an
-/// iterator, a `mutable` member of anything but a number or an enumeration,
-/// a union, or an incomplete type isn't; a class with virtual functions only
-/// when each it declares gives nothing that can refer to what isn't static
-/// (void, a number, a value of a deeply static type, or a pointer or
-/// reference declared DMibStaticStorage on the function). Each type once.
-/// None when it is; else why not (round 326).
-static std::optional<CNotStatic> deeplyStatic(QualType Type,
-                                              ASTContext &Context) {
-  llvm::SmallPtrSet<const clang::Type *, 8> Seen;
-  const CVocabulary &Vocabulary = vocabulary();
-  TCRecursive<std::optional<CNotStatic>(QualType, const NamedDecl *,
-                                        const RecordDecl *)>
-      Walk;
-  // What an annotated pointer or reference, a member or a function's
-  // result, points to: const, and walked alike; a function is fine.
-  auto Pointee = [&](QualType Pointer, const NamedDecl *Member,
-                     const RecordDecl *In) -> std::optional<CNotStatic> {
-    const QualType To = Pointer->getPointeeType();
-    if (To->isFunctionType())
-      return std::nullopt;
-    if (!To.isConstQualified())
-      return CNotStatic{Member, In, "points or refers to what isn't const"};
-    return Walk(To, Member, In);
-  };
-  // A value returned by value is the caller's own: owners in it own their
-  // data; it must only not refer elsewhere, holding by containment or as an
-  // element of an owner it holds no pointer, reference, view or iterator
-  // that isn't declared DMibStaticStorage (a pointer to a function and a
-  // member of a class declared DMibIntrusiveLink don't count; round 326).
-  // The one walk, shared with list B's keys and the credit's arguments
-  // (cantRefer, round 330).
-  auto CantRefer = [&](QualType Of) { return cantRefer(Of, Context); };
-  Walk = [&](QualType Of, const NamedDecl *Member,
-             const RecordDecl *In) -> std::optional<CNotStatic> {
-    auto Not = [&](StringRef Why) { return CNotStatic{Member, In, Why}; };
-    if (Of.isNull())
-      return Not("isn't complete");
-    Of = Of.getCanonicalType();
-    if (const ArrayType *Array = Context.getAsArrayType(Of))
-      return Walk(Array->getElementType(), Member, In);
-    if (const auto *Atomic = Of->getAs<AtomicType>())
-      return Atomic->getValueType()->isPointerType()
-                 ? std::optional(Not("is an atomic of a pointer"))
-                 : Walk(Atomic->getValueType(), Member, In);
-    if (Of->isPointerType() || Of->isReferenceType() ||
-        Of->isMemberPointerType())
-      return Not("is a pointer or reference that isn't a member declared "
-                 "DMibStaticStorage");
-    if (!Of->isRecordType()) {
-      if (Of->isDependentType() || Of->isIncompleteType())
-        return Not("isn't complete");
-      // A closed list of plain values (round 330): any other kind, a block
-      // or an Objective-C pointer, refuses.
-      return isPlainValueType(Of, Context)
-                 ? std::nullopt
-                 : std::optional(Not("is a kind of value that can refer"));
-    }
-    if (!Seen.insert(Of.getUnqualifiedType().getTypePtr()).second)
-      return std::nullopt;
-    const auto *Record = Of->getAsCXXRecordDecl();
-    if (!Record || !Record->hasDefinition() || Of->isIncompleteType())
-      return Not("isn't complete");
-    Record = Record->getDefinition();
-    if (Record->isUnion())
-      return Not("is a union");
-    if (intrusiveLink(Record))
-      return std::nullopt;
-    if (isDefaultViewType(Of, Context) ||
-        matchesTypeName(Of, Vocabulary.ViewTypes.names(), Context))
-      return Not("is a view");
-    if (isIteratorType(Of))
-      return Not("is an iterator");
-    // An owner of any kind keeps its data on the heap, where other code with
-    // access to the same static object that isn't const can change it.
-    if (isOwnerOfAnyKind(Of, Context))
-      return Not("is an owner, whose data other code can change");
-    // Each template type argument, packs expanded and nested
-    // specializations too, deeply static itself, however the class stores
-    // them, as a variant or an optional keeps its value in bytes (round
-    // 327).
-    for (const QualType Given : templateTypeArguments(Record)) {
-      if (Given->isPointerType() || Given->isReferenceType() ||
-          Given->isMemberPointerType())
-        return Not("is given a pointer or reference as a template argument");
-      if (Walk(Given, Member, In))
-        return Not("is given a template argument that isn't deeply static");
-    }
-    // Each virtual function it declares gives nothing that can refer to
-    // what isn't static (inherited ones by its bases, walked below).
-    for (const CXXMethodDecl *Method : Record->methods()) {
-      if (!Method->isVirtual() || isa<CXXDestructorDecl>(Method))
-        continue;
-      const QualType Result = Method->getReturnType().getCanonicalType();
-      if (Result->isVoidType() || Result->isArithmeticType() ||
-          Result->isEnumeralType())
-        continue;
-      if (Result->isPointerType() || Result->isReferenceType()) {
-        if (!staticStorageOfDeclaration(Method))
-          return CNotStatic{Method, Record,
-                            "is virtual and gives a pointer or reference not "
-                            "declared DMibStaticStorage"};
-        if (std::optional<CNotStatic> Found = Pointee(Result, Method, Record))
-          return Found;
-        continue;
-      }
-      if (!CantRefer(Result))
-        return CNotStatic{Method, Record,
-                          "is virtual and gives a value that can refer to "
-                          "what isn't static"};
-    }
-    // Nor what it can hand out through a parameter: EVERY parameter of a
-    // virtual function, reference, pointer and const stripped, can't refer
-    // by the test of a by-value result, and holds no callable (round 329).
-    auto HoldsCallable = [&](QualType Type) {
-      Type = Type.getCanonicalType();
-      if (Type->isFunctionPointerType() || Type->isFunctionReferenceType() ||
-          Type->isMemberFunctionPointerType() || Type->isFunctionType())
-        return true;
-      const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
-      if (!Class || !Class->hasDefinition())
-        return false;
-      Class = Class->getDefinition();
-      if (Class->isLambda())
-        return true;
-      llvm::SmallVector<const NamedDecl *, 2> Found;
-      lookupMember(Class, Context.DeclarationNames.getCXXOperatorName(OO_Call),
-                   /*NonStatic=*/false, Found);
-      return !Found.empty();
-    };
-    for (const CXXMethodDecl *Method : Record->methods()) {
-      if (!Method->isVirtual())
-        continue;
-      // A C-variadic one can be given anything to hand it out through
-      // (round 331).
-      if (Method->isVariadic())
-        return CNotStatic{Method, Record,
-                          "is virtual and C-variadic, which can be given "
-                          "anything to hand out"};
-      for (const ParmVarDecl *Parameter : Method->parameters()) {
-        QualType Type = Parameter->getType().getCanonicalType();
-        // One level, the reference or else the pointer: `int const *&`
-        // stays a pointer, which can refer.
-        if (Type->isReferenceType())
-          Type = Type.getNonReferenceType();
-        else if (Type->isPointerType() && !Type->isFunctionPointerType())
-          Type = Type->getPointeeType();
-        Type = Type.getUnqualifiedType();
-        if (HoldsCallable(Type))
-          return CNotStatic{Parameter, Record,
-                            "is a parameter of a virtual function that holds "
-                            "a callable"};
-        if (!CantRefer(Type))
-          return CNotStatic{Parameter, Record,
-                            "is a parameter of a virtual function through "
-                            "which it can give what can refer to what isn't "
-                            "static"};
-      }
-    }
-    for (const CXXBaseSpecifier &Base : Record->bases())
-      if (std::optional<CNotStatic> Found =
-              Walk(Base.getType(), Member ? Member : Record, Record))
-        return Found;
-    for (const FieldDecl *Field : Record->fields()) {
-      const QualType FieldType = Field->getType();
-      const QualType Element =
-          Context.getBaseElementType(FieldType).getCanonicalType();
-      // A mutable member only of a number or an enumeration.
-      if (Field->isMutable() && !Element->isArithmeticType() &&
-          !Element->isEnumeralType())
-        return CNotStatic{Field, Record,
-                          "is mutable and not a number or an enumeration"};
-      if (Element->isFunctionPointerType() ||
-          Element->isMemberFunctionPointerType())
-        continue;
-      // A pointer or reference member declared so, not an array of them.
-      if ((FieldType->isPointerType() || FieldType->isReferenceType()) &&
-          !FieldType->isMemberPointerType()) {
-        if (!staticStorageOfDeclaration(Field))
-          return CNotStatic{Field, Record, "isn't declared DMibStaticStorage"};
-        if (std::optional<CNotStatic> Found = Pointee(FieldType, Field, Record))
-          return Found;
-        continue;
-      }
-      if (std::optional<CNotStatic> Found = Walk(FieldType, Field, Record))
-        return Found;
-    }
-    return std::nullopt;
-  };
-  if (!Type.isConstQualified())
-    return CNotStatic{nullptr, nullptr, "isn't const"};
-  return Walk(Type, nullptr, nullptr);
-}
 
 const Stmt *CoroutineReferenceParameterCheck::borrowedUse(
     const FunctionDecl *Function, const ParmVarDecl *Parameter,
@@ -501,16 +288,6 @@ void CoroutineReferenceParameterCheck::checkFunction(
     return Used;
   };
 
-  // The parameters declared DMibStaticStorage whose referent isn't deeply
-  // static: judged, here and in what the check asks, as not declared so.
-  llvm::SmallPtrSet<const Decl *, 2> NotDeeplyStatic;
-  for (const ParmVarDecl *Parameter : Function->parameters())
-    if ((Parameter->getType()->isReferenceType() ||
-         Parameter->getType()->isPointerType()) &&
-        staticStorageOfDeclaration(Parameter) &&
-        deeplyStatic(Parameter->getType()->getPointeeType(), Context))
-      NotDeeplyStatic.insert(Parameter);
-  const CStaticStorageIgnored Ignored(NotDeeplyStatic);
   for (const ParmVarDecl *Parameter : Function->parameters()) {
     // The explicit object of a member function of an actor, `this CApp
     // &_Self`, is its object, like `this`, which the actor keeps.
@@ -533,11 +310,13 @@ void CoroutineReferenceParameterCheck::checkFunction(
     // (deeplyStatic): nothing derived from it is then followed. Else the
     // annotation credits nothing here, the parameter is judged as one not
     // declared so, and a note names what prevents it.
-    const bool PastStatic =
-        (Pointer || Reference) && staticStorageOfDeclaration(Parameter);
+    // Declared so, and whether it credits anything, the one fact of the
+    // declaration (staticStorageAt, round 335).
     std::optional<CNotStatic> NotStatic;
-    if (NotDeeplyStatic.contains(Parameter))
+    if ((Pointer || Reference) && staticStorageOfDeclaration(Parameter))
       NotStatic = deeplyStatic(Type->getPointeeType(), Context);
+    const bool PastStatic = (Pointer || Reference) &&
+                            staticStorageOfDeclaration(Parameter) && !NotStatic;
     const SourceLocation Loc = reportLocation(
         Parameter->getIdentifier() ? Parameter->getLocation()
                                    : Parameter->getBeginLoc(),

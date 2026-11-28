@@ -2036,6 +2036,13 @@ void ActorPhaseCheck::checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
     return;
   // A parameter that holds a collection by value has a copy, whose elements
   // are its own.
+  case EEntriesOfMisuse::CollectionResult:
+    diag(Loc, "%0 is declared to give entries of %1 (DMibActorEntriesOf), "
+              "but its result is a collection, which is a misuse: a "
+              "collection is annotated as a member only, so it credits "
+              "nothing")
+        << Declared << Of;
+    return;
   case EEntriesOfMisuse::ByValue:
     diag(Loc, "%0 is declared to hold entries of %1 (DMibActorEntriesOf), "
               "but a parameter that takes a collection by value has a copy "

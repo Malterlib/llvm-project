@@ -579,9 +579,9 @@ static bool explicitActorObject(const ParmVarDecl *Parameter) {
 
 /// Whether a member of \p Owner, reached from an object of the class \p Of
 /// (a pointer to it, or it), is on a fixed path through the bases between
-/// them (VERIFY-GRAMMAR A7, round 327): \p Of and each base an actor class
-/// that can't be copied, moved or assigned, as checked, not taken from its
-/// name (isFixedActorClass, round 334).
+/// them (VERIFY-GRAMMAR A7, round 327): every class from \p Of down to the
+/// class that declares the member can't be replaced as a whole by a
+/// defaulted operation (notReplaceable, round 335).
 static bool fixedThroughBases(QualType Of, const RecordDecl *Owner) {
   if (Of.isNull())
     return false;
@@ -589,7 +589,7 @@ static bool fixedThroughBases(QualType Of, const RecordDecl *Owner) {
     Of = Of->getPointeeType();
   const CXXRecordDecl *Derived = Of.getNonReferenceType()->getAsCXXRecordDecl();
   const auto *Base = dyn_cast_or_null<CXXRecordDecl>(Owner);
-  if (!Derived || !Base || !isFixedActorClass(Derived))
+  if (!Derived || !Base || !notReplaceable(Derived))
     return false;
   if (Derived->getCanonicalDecl() == Base->getCanonicalDecl())
     return true;
@@ -600,7 +600,7 @@ static bool fixedThroughBases(QualType Of, const RecordDecl *Owner) {
   for (const CXXBasePath &Path : Paths)
     for (const CXXBasePathElement &Element : Path) {
       const CXXRecordDecl *Step = Element.Base->getType()->getAsCXXRecordDecl();
-      if (!Step || !isFixedActorClass(Step))
+      if (!Step || !notReplaceable(Step))
         return false;
     }
   return true;

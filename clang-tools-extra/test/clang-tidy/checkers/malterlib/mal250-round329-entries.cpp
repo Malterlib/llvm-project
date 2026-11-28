@@ -57,12 +57,14 @@ struct CState : CPhaseActor
 	{
 		mp_Free.f_InsertLast(mp_Free.f_Find(CKey{})); // C
 		mp_Free.f_InsertLast(mp_Free.f_Find(CPolymorphicKey{})); // W (not reported by 7424ffa413ed) polymorphic
-// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'mp_Free' is declared to hold entries of 'mp_Pool'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be one{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:39: warning: 'mp_Free' is declared to hold entries of 'mp_Pool'{{.*}}
 		CForeignKey Foreign;
 		mp_Free.f_InsertLast(mp_Free.f_Find(static_cast<CKey const &>(Foreign))); // W (not reported by 7424ffa413ed) the object given refers
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'mp_Free' is declared to hold entries of 'mp_Pool'{{.*}}
 		mp_Free.f_InsertLast(mp_Free.f_Find(CConvertible{})); // W (not reported by 7424ffa413ed) a conversion to a function pointer
-// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'mp_Free' is declared to hold entries of 'mp_Pool'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be one{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:39: warning: 'mp_Free' is declared to hold entries of 'mp_Pool'{{.*}}
 	}
 	DMibActorEntries(Destroy) NR329::TCPool<CEntry> mp_Pool;
 	DMibActorEntriesOf(mp_Pool) NR329::TCFree<CEntry> mp_Free;

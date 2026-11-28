@@ -332,7 +332,12 @@ Options
    reference to a temporary pointer slot, only the value loaded from it is
    judged; a reference that extends a temporary is a local holding its value;
    a tracked local of class type, an iterator or handle, is proven by the
-   lists' routine, also through the copy or move at its return; a reference
+   lists' routine, also through the copy or move at its return, and a copy
+   or move of one out of any other place (a ``thread_local`` variable, a
+   member) is a load of that place, judged as a pointer read from it; a
+   callee that names ``DMibReturnsPart`` parts never stops the walk before
+   they are added, also when its object is of a named thread (the callee
+   declared ``DMibReturnsGivenThreadLocal`` aside); a reference
    to plain data is judged by its initializer; clang's bookkeeping nodes
    around a call, also the binding of a temporary with a destructor, are
    looked through;

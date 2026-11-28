@@ -327,22 +327,6 @@ bool intrusiveLink(const CXXRecordDecl *Record);
 /// name or a member asks staticStorageAt (round 334).
 bool staticStorageOfDeclaration(const Decl *D);
 
-/// While it is alive, DMibStaticStorage on each of \p Ignored credits nothing
-/// (staticStorage): of a parameter of a coroutine whose referent isn't
-/// deeply static, judged by malterlib-coroutine-reference-parameter as one
-/// not declared so (VERIFY-GRAMMAR F).
-class CStaticStorageIgnored {
-public:
-  explicit CStaticStorageIgnored(
-      const llvm::SmallPtrSetImpl<const Decl *> &Ignored);
-  ~CStaticStorageIgnored();
-  CStaticStorageIgnored(const CStaticStorageIgnored &) = delete;
-  CStaticStorageIgnored &operator=(const CStaticStorageIgnored &) = delete;
-
-private:
-  const llvm::SmallPtrSetImpl<const Decl *> *Previous;
-};
-
 /// Whether the first declaration of \p D states `DMibStaticStorage`, also
 /// where it is a misuse (staticStorageMisuse), which credits nothing.
 bool staticStorageStated(const Decl *D);

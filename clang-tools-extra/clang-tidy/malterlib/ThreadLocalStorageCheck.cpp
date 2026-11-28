@@ -3193,10 +3193,17 @@ static bool provenThreadLocal(const Expr *E, bool Given,
       Of = ignoreParenNoOp(Moved->getArg(0));
     const auto *Ref = dyn_cast<DeclRefExpr>(Of);
     const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
+    // Out of a prvalue, what it is; out of a place that isn't a tracked
+    // local (a thread_local variable, a member), a load of that place,
+    // judged exactly as a pointer read from it is: not proven (round 335).
     if (!Local || standsFor(Ref, Context) != Local ||
         !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
-        Local->getType()->isReferenceType())
-      return Next(Construct->getArg(0));
+        Local->getType()->isReferenceType()) {
+      const Expr *Value = Of;
+      if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Value))
+        Value = ignoreParenNoOp(Temporary->getSubExpr());
+      return Value->isPRValue() && Next(Value);
+    }
     return ProvenLocals.get(
         std::make_tuple(Local, static_cast<const Stmt *>(Ref), Given), true,
         [&] {

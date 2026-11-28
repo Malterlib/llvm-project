@@ -163,6 +163,14 @@ CTrackedValues trackedValuesAt(const VarDecl *Local, const Stmt *At);
 /// class with `*` or `->` (A5, rounds 331, 334).
 bool isSlotType(QualType Type, const ASTContext &Context);
 
+/// Whether a value of \p Type can't give back anything: a number, an
+/// enumeration, bool, or a key class (no pointer, reference, view or
+/// iterator and no callable anywhere the walk goes, captures or not; not
+/// polymorphic; conversions only to those). The one test of the argument
+/// allow-list of lists B and E and of "this argument can't give anything
+/// back" (canGiveBack, round 335).
+bool isKeyType(QualType Type, const ASTContext &Context);
+
 /// Whether \p Call is a move or a forward recognised by its declaration:
 /// `std::move`, `std::forward` and the like as clang knows them, or a free
 /// function of the MoveFunctions or ForwardFunctions options.
