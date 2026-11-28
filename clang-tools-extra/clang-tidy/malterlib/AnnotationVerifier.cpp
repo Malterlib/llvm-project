@@ -913,6 +913,16 @@ static CPath pointerPath(const Expr *E, const CBody &Body, int Depth) {
           Local->getInit() && !Body.assigned(Local) &&
           !Body.untracking(Local))
         return pointerPath(Local->getInit(), Body, Depth + 1);
+      // A reference that extends a pointer temporary is a pointer local
+      // holding its value (round 336).
+      if (Local && Local->hasLocalStorage() && !isa<ParmVarDecl>(Local) &&
+          Local->getType()->isReferenceType() &&
+          Local->getType().getNonReferenceType()->isPointerType() &&
+          Local->getInit())
+        if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(
+                ignoreParenNoOp(Local->getInit()));
+            Temporary && Temporary->getExtendingDecl() == Local)
+          return pointerPath(Temporary->getSubExpr(), Body, Depth + 1);
       return {};
     }
     default:
@@ -1152,6 +1162,8 @@ CTrackedValues trackedValuesAt(const VarDecl *Local, const Stmt *At) {
         Of.Kind = CTrackedValues::EKind::Nothing;
       if (!Of.Of)
         Of.Of = Slot;
+      if (!Of.OfUse)
+        Of.OfUse = Bound;
       return Of;
     }
     // Bound to a conditional, a comma or a cast, which can choose a local
@@ -1275,6 +1287,32 @@ namespace {
 /// of it, a pointer into it, a handle into it, or a local that holds one of
 /// those, named.
 enum class EView { Object, Pointer, Handle, PointerLocal, HandleLocal };
+
+/// Whether \p Loop, the loop variable of a range-for, stands for an element
+/// (round 336): its initializer, past the one look-through
+/// (ignoreParenNoOp), is a glvalue of the element with no temporary
+/// materialized; with \p Loaded, held by value, the value loaded from such
+/// a glvalue. A converted element, or an `operator*` that returns by value,
+/// gives a per-iteration temporary: a local, not a part and not an entry.
+/// The one helper of every list that judges a range-for.
+static bool boundToElement(const VarDecl *Loop, bool Loaded) {
+  const Expr *Init = Loop ? Loop->getInit() : nullptr;
+  if (!Init)
+    return false;
+  Init = ignoreParenNoOp(Init);
+  if (Loaded) {
+    if (const auto *Load = dyn_cast<ImplicitCastExpr>(Init);
+        Load && Load->getCastKind() == CK_LValueToRValue)
+      Init = ignoreParenNoOp(Load->getSubExpr());
+    else if (const auto *Copy = dyn_cast<CXXConstructExpr>(Init);
+             Copy && Copy->getNumArgs() == 1 && Copy->getConstructor() &&
+             Copy->getConstructor()->isCopyOrMoveConstructor())
+      Init = ignoreParenNoOp(Copy->getArg(0));
+    else
+      return false;
+  }
+  return Init->isGLValue() && !isa<MaterializeTemporaryExpr>(Init);
+}
 
 /// The uses of one member declared `DMibSetInConstructor` (VERIFY-GRAMMAR
 /// A): each function returns where the use is a change, null where it is a
@@ -1879,6 +1917,16 @@ const Stmt *CFixedUses::initialized(const VarDecl *Variable, const Expr *E,
     if (!Loop->getType()->isReferenceType() ||
         Loop->getType().getNonReferenceType().isConstQualified())
       return nullptr;
+    // Bound to a temporary, not to an element (boundToElement, round 336):
+    // a local, which writes through only as a handle into it.
+    if (!boundToElement(Loop, /*Loaded=*/false)) {
+      if (!isSlotType(Loop->getType().getNonReferenceType(), Context))
+        return nullptr;
+      for (const DeclRefExpr *Ref : Body.refs(Loop))
+        if (const Stmt *Found = handle(Ref, Depth + 1))
+          return Found;
+      return nullptr;
+    }
     // Structured bindings of the loop variable, like those of any other
     // (round 326).
     if (isa<DecompositionDecl>(Loop))
@@ -2460,6 +2508,10 @@ bool CProof::range(const CXXForRangeStmt *Range, bool Loaded) {
     return false;
   const QualType Type = Range->getLoopVariable()->getType();
   const QualType Held = Type.getNonReferenceType();
+  // Of the element itself (boundToElement, round 336).
+  if (!boundToElement(Range->getLoopVariable(),
+                      /*Loaded=*/!Type->isReferenceType()))
+    return false;
   if (Loaded)
     return Held->isPointerType() &&
            isElementTypeOf(Held->getPointeeType(), Of->getType(), Context);
@@ -2593,6 +2645,11 @@ bool CProof::value(const Expr *E, int Depth) {
       return designates(Call->getArg(0), Depth + 1);
     if (annotatedCall(Call) && Call->getType()->isPointerType())
       return true;
+    // A future of a function declared alike, its value static, given back
+    // by a function whose result is a future too (round 336).
+    if (Static && annotatedCall(Call) && Call->getDirectCallee() &&
+        returnsMalterlibFuture(Call->getDirectCallee()))
+      return true;
     if (!Static) {
       return access(Call) == EAccess::Entry &&
              Call->getType()->isPointerType();
@@ -2698,22 +2755,10 @@ bool CProof::load(const Expr *G, int Depth) {
           Range && Range->getLoopVariable() == Variable)
         return range(Range, /*Loaded=*/true);
       const CTrackedValues Of = trackedValuesAt(Variable, Ref);
-      // The name of the slot it is followed to, which stands for what that
-      // name stands for (standsFor, round 329).
-      const DeclRefExpr *SlotName = nullptr;
-      for (const VarDecl *Each = Variable; Each && Each->getInit();) {
-        const auto *Bound =
-            dyn_cast<DeclRefExpr>(ignoreParenNoOp(Each->getInit()));
-        if (!Bound)
-          break;
-        SlotName = Bound;
-        const auto *Next = dyn_cast<VarDecl>(Bound->getDecl());
-        Each = Next && Next->getType()->isReferenceType() && Next != Each
-                   ? Next
-                   : nullptr;
-      }
+      // The use of the slot's name it is followed to, which the one routine
+      // hands back (OfUse, round 336), standing for what it stands for.
       const Expr *SlotUse =
-          SlotName ? static_cast<const Expr *>(SlotName) : Ref;
+          Of.OfUse ? static_cast<const Expr *>(Of.OfUse) : Ref;
       switch (Of.Kind) {
       case CTrackedValues::EKind::NotSlot:
         return load(Init, Depth + 1);
@@ -3367,6 +3412,7 @@ bool CPartProof::part(const Expr *E, int Depth) {
       if (const CXXForRangeStmt *Range = Body.rangeForOf(Variable);
           Range && Range->getLoopVariable() == Variable)
         return Range->getRangeInit() && ownedRange(Range, Context) &&
+               boundToElement(Variable, /*Loaded=*/false) &&
                part(Range->getRangeInit(), Depth + 1);
       return part(Variable->getInit(), Depth + 1);
     }
@@ -3395,8 +3441,12 @@ bool CPartProof::pointer(const Expr *E, int Depth) {
     case CK_ArrayToPointerDecay:
       return part(Cast->getSubExpr(), Depth + 1);
     case CK_LValueToRValue: {
-      // Past the xvalue a return of a local or a parameter makes of it.
+      // Past the xvalue a return of a local or a parameter makes of it, also
+      // an explicit recognised move, which is that value (round 336).
       const Expr *Loaded = ignoreParenNoOp(Cast->getSubExpr());
+      if (const auto *Moved = dyn_cast<CallExpr>(Loaded);
+          Moved && isRecognisedMoveOrForward(Moved) && Moved->getNumArgs() == 1)
+        Loaded = ignoreParenNoOp(Moved->getArg(0));
       const auto *Ref = dyn_cast<DeclRefExpr>(Loaded);
       const auto *Variable = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
       // What the name stands for first (standsFor, round 330).
@@ -3449,6 +3499,11 @@ bool CPartProof::handle(const Expr *E, int Depth) {
     E = ignoreParenNoOp(E);
     if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
       E = Temporary->getSubExpr();
+    // An explicit recognised move of it is that value (round 336).
+    else if (const auto *Moved = dyn_cast<CallExpr>(E);
+             Moved && isRecognisedMoveOrForward(Moved) &&
+             Moved->getNumArgs() == 1)
+      E = Moved->getArg(0);
     else if (const auto *Cast = dyn_cast<ImplicitCastExpr>(E);
              Cast && (Cast->getCastKind() == CK_NoOp ||
                       Cast->getCastKind() == CK_LValueToRValue ||
@@ -3807,7 +3862,9 @@ void CVerifier::slotResult(const Expr *Call, const ValueDecl *Declared,
 /// round 326); not a proxy or anything else by value.
 static bool storedByValue(const VarDecl *Loop, const FieldDecl *Of,
                           const ASTContext &Context) {
-  if (!Loop || !Of || Loop->getType()->isReferenceType())
+  // Loaded from the element itself (boundToElement, round 336).
+  if (!Loop || !Of || Loop->getType()->isReferenceType() ||
+      !boundToElement(Loop, /*Loaded=*/true))
     return false;
   const QualType Type = Loop->getType().getCanonicalType();
   return isElementTypeOf(Type, Of->getType(), Context) ||
@@ -4409,6 +4466,26 @@ static bool ownClassParameter(const FunctionDecl *Function,
   return Own && Of && Of->getCanonicalDecl() == Own->getCanonicalDecl();
 }
 
+/// Whether \p Construct copies a keeper as a copy constructor does, besides
+/// a copy or move constructor (round 336): a constructor of a class declared
+/// DMibKeepsGivenFunction with exactly one parameter, as written (no pack),
+/// of the class's own type, given exactly that one argument; every other
+/// constructor is judged by the C1 constructor branch.
+static bool keeperCopyConstructor(const CXXConstructExpr *Construct) {
+  const CXXConstructorDecl *Constructor = Construct->getConstructor();
+  if (!Constructor || Construct->getNumArgs() != 1 ||
+      Constructor->getNumParams() != 1 ||
+      !keepsGivenFunction(Constructor->getParent()))
+    return false;
+  const FunctionDecl *Written = Constructor;
+  if (const FunctionTemplateDecl *Template = Constructor->getPrimaryTemplate())
+    Written = Template->getTemplatedDecl();
+  if (Written->getNumParams() != 1 ||
+      Written->getParamDecl(0)->isParameterPack())
+    return false;
+  return ownClassParameter(Constructor, Constructor->getParamDecl(0));
+}
+
 /// Whether \p Parameter of \p Function is its object operand, never a kept
 /// parameter however declared (round 333): the first parameter of a
 /// non-member operator, an explicit object parameter.
@@ -4667,9 +4744,7 @@ static const Stmt *letGo(const DeclRefExpr *Ref, const ParmVarDecl *Parameter,
         Construct && Construct->getNumArgs() >= 1 &&
         Construct->getArg(0) == Given && Construct->getConstructor() &&
         (Construct->getConstructor()->isCopyOrMoveConstructor() ||
-         (Construct->getConstructor()->getNumParams() >= 1 &&
-          ownClassParameter(Construct->getConstructor(),
-                            Construct->getConstructor()->getParamDecl(0))))) {
+         keeperCopyConstructor(Construct))) {
       Given = Construct;
       continue;
     }

@@ -11,9 +11,9 @@ namespace NR329 { template <typename T> struct TCVector { T &operator [] (int); 
 // The declaration is a misuse, credited nowhere (not reported by
 // 7424ffa413ed), and the body is no longer accepted as a part.
 CEntry *fg_Load(DMibReturnsPart() CEntry *const &_rpSlot) { return _rpSlot; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: '_rpSlot' is declared to be what 'fg_Load' returns a part of (DMibReturnsPart), but it refers to a pointer{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: '_rpSlot' is declared to be what 'fg_Load' returns a part of (DMibReturnsPart), but it refers or points to a pointer{{.*}}
 CEntry *fg_LoadMutable(DMibReturnsPart() CEntry *&_rpSlot) { return _rpSlot; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: '_rpSlot' is declared to be what 'fg_LoadMutable' returns a part of (DMibReturnsPart), but it refers to a pointer{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: '_rpSlot' is declared to be what 'fg_LoadMutable' returns a part of (DMibReturnsPart), but it refers or points to a pointer{{.*}}
 CEntry *const &fg_Slot(DMibReturnsPart() CEntry *const &_rpSlot) { return _rpSlot; } // C a reference to the slot is a part of it
 CEntry *fg_Pointer(DMibReturnsPart() CEntry *_pEntry) { return _pEntry; } // C
 struct CStable : CPhaseActor

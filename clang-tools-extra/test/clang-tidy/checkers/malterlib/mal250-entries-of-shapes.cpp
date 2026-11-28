@@ -42,7 +42,7 @@ namespace NShapes
 	};
 
 	template <typename t_CValue>
-	struct TCFreeList
+	struct DMibIntrusiveCollection TCFreeList
 	{
 		t_CValue *f_Pop();
 		void f_InsertLast(t_CValue *_pValue);
@@ -357,7 +357,7 @@ namespace NRest
 	};
 
 	template <typename t_CValue>
-	struct TCStash
+	struct DMibIntrusiveCollection TCStash
 	{
 		void f_Stash(t_CValue *_pValue) const;
 		bool f_IsEmpty() const;
@@ -365,7 +365,7 @@ namespace NRest
 	};
 
 	template <typename t_CValue>
-	struct TCPlainList
+	struct DMibIntrusiveCollection TCPlainList
 	{
 		t_CValue *f_Pop();
 		void f_Insert(t_CValue *_pValue);

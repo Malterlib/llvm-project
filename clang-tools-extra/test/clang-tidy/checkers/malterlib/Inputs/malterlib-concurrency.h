@@ -11,6 +11,7 @@
 #define DMibSetInConstructor [[clang::annotate("malterlib-set-in-constructor")]]
 #define DMibStaticStorage [[clang::annotate("malterlib-static-storage")]]
 #define DMibIntrusiveLink [[clang::annotate("malterlib-intrusive-link")]]
+#define DMibIntrusiveCollection [[clang::annotate("malterlib-intrusive-collection")]]
 #define DMibReturnsThreadLocal [[clang::annotate("malterlib-returns-thread-local")]]
 #define DMibReturnsGivenThreadLocal [[clang::annotate("malterlib-returns-given-thread-local")]]
 #define DMibReturnsPart(...) [[clang::annotate("malterlib-returns-part", #__VA_ARGS__)]]

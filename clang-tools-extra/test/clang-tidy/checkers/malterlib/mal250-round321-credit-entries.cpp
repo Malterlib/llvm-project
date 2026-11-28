@@ -7,7 +7,7 @@ TCFuture<int> fg_Suspend();
 namespace NT
 {
 	template <class E> struct TCLinkedList { using value_type = E; E *f_GetFirst(); E &f_InsertLast(); };
-	template <class E> struct TCFree { E *f_Pop(); void f_InsertLast(E *_p); };
+	template <class E> struct DMibIntrusiveCollection TCFree { E *f_Pop(); void f_InsertLast(E *_p); };
 	template <class E> struct TCIndex
 	{
 		using value_type = E *;

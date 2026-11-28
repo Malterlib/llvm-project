@@ -9,7 +9,7 @@ inline CEntry g_Foreign;
 namespace NR326
 {
 	template <typename T> struct TCPool { T &f_InsertLast(); T *f_GetFirst(); };
-	template <typename T> struct TCFree
+	template <typename T> struct DMibIntrusiveCollection TCFree
 	{
 		TCFree();
 		explicit TCFree(int _nReserve);
@@ -18,7 +18,7 @@ namespace NR326
 		T *f_Pop();
 	};
 	// Iterating gives a proxy by value.
-	template <typename T> struct TCIndex
+	template <typename T> struct DMibIntrusiveCollection TCIndex
 	{
 		struct CProxy { CProxy &operator = (T *_p); };
 		struct CIterator { CProxy operator * () const; bool operator != (CIterator const &) const; CIterator &operator ++ (); };
@@ -26,7 +26,7 @@ namespace NR326
 		CIterator end();
 		void f_Insert(T *_p);
 	};
-	template <typename T> struct TCPointers
+	template <typename T> struct DMibIntrusiveCollection TCPointers
 	{
 		T **begin();
 		T **end();

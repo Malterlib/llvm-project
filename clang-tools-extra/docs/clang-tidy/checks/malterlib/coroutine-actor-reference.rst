@@ -845,13 +845,15 @@ pointer subscripted is the pointer stepped):
   a ``DMibSetInConstructor`` member is credited only when every class from
   the object's class down to the class declaring it can't be replaced as a
   whole by a defaulted operation, computed on the classes themselves, no
-  class name tested: no copy assignment, move assignment or move constructor
-  of it is implicit or defaulted (in the class or out of line) and not
-  deleted, one clang hasn't declared yet counting as usable and one with a
-  body the user wrote not counting (a class of the real ``CActor``, whose
-  operations are deleted, passes; a class with a ``const`` member keeps an
-  implicit move constructor and doesn't); else its lookups are reported;
-  ``const`` members don't depend on it;
+  class name tested: each copy assignment, move assignment and move
+  constructor it declares, by clang or by the user, with or without a body,
+  is deleted, and one clang hasn't declared yet counts as usable (from a
+  declaration an out-of-line ``= default`` can't be told from a written
+  body; a class of the real ``CActor``, whose operations are deleted,
+  passes; a class with a ``const`` member keeps an implicit move constructor
+  and doesn't); else its lookups are reported; ``const`` members don't depend
+  on it; the member steps creditable are one test (not ``mutable``, not a
+  reference, not a member of a union), also of ``DMibReturnsPart(Member)``;
   an explicit object parameter declared as the actor's class or any base of
   it stands for the actor, also for what a call of a member function declared
   ``DMibReturnsPart(Member)`` on it gives, and the fixed path is judged from

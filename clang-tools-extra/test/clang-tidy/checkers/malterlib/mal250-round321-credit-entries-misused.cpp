@@ -6,7 +6,7 @@ struct CEntry { int m_Value = 0; CIntrusiveTestLink m_TestLink; };
 namespace NT
 {
 	template <class E> struct TCLinkedList { using value_type = E; E *f_GetFirst(); E &f_InsertLast(); };
-	template <class E> struct TCFree { E *f_Pop(); void f_InsertLast(E *_p); };
+	template <class E> struct DMibIntrusiveCollection TCFree { E *f_Pop(); void f_InsertLast(E *_p); };
 }
 // C11: what a collection misused as one of entries gives isn't an entry.
 struct CMisused : CPhaseActor

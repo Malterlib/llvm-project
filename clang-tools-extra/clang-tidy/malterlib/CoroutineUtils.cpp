@@ -5826,24 +5826,18 @@ bool notReplaceable(const CXXRecordDecl *Record) {
       Record->needsImplicitMoveAssignment() ||
       Record->needsImplicitMoveConstructor())
     return false;
-  // Each declared one that is implicit or defaulted, in the class or out of
-  // line, deleted; one with a body the user wrote doesn't count, verified by
-  // list A like any function.
+  // Each declared one, by clang or by the user, with or without a body,
+  // deleted (round 336): from a declaration an out-of-line `= default` can't
+  // be told from a written body, so no exemption for one.
   for (const Decl *Member : Record->decls()) {
     const auto *Method = dyn_cast<CXXMethodDecl>(Member);
     if (!Method)
       continue;
     const auto *Constructor = dyn_cast<CXXConstructorDecl>(Method);
-    if (!Method->isCopyAssignmentOperator() &&
-        !Method->isMoveAssignmentOperator() &&
-        !(Constructor && Constructor->isMoveConstructor()))
-      continue;
-    const bool Defaulted =
-        Method->isImplicit() ||
-        llvm::any_of(Method->redecls(), [](const FunctionDecl *Each) {
-          return Each->isDefaulted();
-        });
-    if (Defaulted && !Method->isDeleted())
+    if ((Method->isCopyAssignmentOperator() ||
+         Method->isMoveAssignmentOperator() ||
+         (Constructor && Constructor->isMoveConstructor())) &&
+        !Method->isDeleted())
       return false;
   }
   return true;
@@ -12095,6 +12089,25 @@ const FieldDecl *entriesOfAt(const Expr *Use, ASTContext &Context) {
   return Named ? entriesOfDeclaration(Named) : nullptr;
 }
 
+bool setInConstructorStep(const MemberExpr *Use, const FieldDecl *Step) {
+  if (!Use || !Step)
+    return false;
+  bool OnWay = Use->getMemberDecl() == Step;
+  if (const auto *Indirect = dyn_cast<IndirectFieldDecl>(Use->getMemberDecl()))
+    OnWay = llvm::is_contained(Indirect->chain(), Step);
+  return OnWay && setInConstructorOfDeclaration(Step);
+}
+
+bool creditableMemberStep(const FieldDecl *Field) {
+  return Field && !Field->isMutable() && !Field->getType()->isReferenceType() &&
+         !Field->getParent()->isUnion();
+}
+
+const FieldDecl *creditedEntriesOfAt(const Expr *Use, ASTContext &Context) {
+  const ValueDecl *Named = namedAt(Use, Context);
+  return Named ? creditedEntriesOf(Named) : nullptr;
+}
+
 bool setInConstructorAt(const MemberExpr *Use) {
   const auto *Field = Use ? dyn_cast<FieldDecl>(Use->getMemberDecl()) : nullptr;
   return Field && setInConstructorOfDeclaration(Field);
@@ -12362,55 +12375,6 @@ bool canGiveBack(QualType Parameter, QualType Referent,
   return (OfClass || Of->isArrayType()) && Holds(Of, 0);
 }
 
-/// Whether \p Collection, of the intrusive form for entries of \p Of, is of
-/// an element (a template type argument of it that is an element type of
-/// \p Of) that holds by containment a member of a class declared
-/// DMibIntrusiveLink.
-static bool intrusiveElementLinked(QualType Collection, const FieldDecl *Of,
-                                   const ASTContext &Context) {
-  llvm::SmallPtrSet<const Decl *, 8> Seen;
-  TCRecursive<bool(QualType, int)> Linked = [&](QualType Type,
-                                                int Depth) -> bool {
-    Type = Context.getBaseElementType(Type);
-    const CXXRecordDecl *Record = Type->getAsCXXRecordDecl();
-    if (!Record || !Record->hasDefinition() || Depth > 16 ||
-        !Seen.insert(Record->getCanonicalDecl()).second)
-      return false;
-    Record = Record->getDefinition();
-    if (intrusiveLink(Record))
-      return true;
-    for (const CXXBaseSpecifier &Base : Record->bases())
-      if (Linked(Base.getType(), Depth + 1))
-        return true;
-    for (const FieldDecl *Field : Record->fields())
-      if (!Field->getType()->isReferenceType() &&
-          !Field->getType()->isPointerType() &&
-          Linked(Field->getType(), Depth + 1))
-        return true;
-    return false;
-  };
-  const auto *Specialization =
-      dyn_cast_or_null<ClassTemplateSpecializationDecl>(
-          Collection->getAsCXXRecordDecl());
-  if (!Specialization)
-    return false;
-  bool Found = false;
-  TCRecursive<void(const TemplateArgument &)> Each =
-      [&](const TemplateArgument &Argument) {
-        if (Argument.getKind() == TemplateArgument::Pack)
-          for (const TemplateArgument &Element : Argument.pack_elements())
-            Each(Element);
-        else if (Argument.getKind() == TemplateArgument::Type &&
-                 isElementTypeOf(Argument.getAsType(), Of->getType(),
-                                 Context) &&
-                 Linked(Argument.getAsType(), 0))
-          Found = true;
-      };
-  for (const TemplateArgument &Argument :
-       Specialization->getTemplateArgs().asArray())
-    Each(Argument);
-  return Found;
-}
 
 EEntriesOfMisuse entriesOfMisuse(const Decl *Declared,
                                  const ASTContext &Context) {
@@ -12464,12 +12428,12 @@ EEntriesOfMisuse entriesOfMisuse(const Decl *Declared,
                        Context) ||
        isFixedArrayType(Type, Context)))
     return EEntriesOfMisuse::Owns;
-  // A collection of the intrusive form: only of an element that holds, by
-  // containment, a member of a class declared DMibIntrusiveLink, the sign of
-  // an intrusive collection; else an owning container not on the owner
-  // lists would pass for one (round 327).
-  if (Shape == EEntriesOfShape::Intrusive && Type->isRecordType() &&
-      !intrusiveElementLinked(Type, Of, Context))
+  // A collection of the intrusive form: only of a collection class declared
+  // DMibIntrusiveCollection, which links the objects it is given and never
+  // copies or owns them (round 336); the element having a link says nothing
+  // about the collection.
+  if (Shape == EEntriesOfShape::Intrusive &&
+      !intrusiveCollection(Type->getAsCXXRecordDecl()))
     return EEntriesOfMisuse::NoLink;
   return EEntriesOfMisuse::None;
 }
@@ -12879,9 +12843,9 @@ static EStatic loadedStatic(const Expr *Loaded, ASTContext &Context, int Depth) 
             return Variable->getInit()
                        ? loadedStatic(Variable->getInit(), Context, Depth + 1)
                        : EStatic::None;
-          // The slot the one routine resolved by its bare name, which
-          // stands for it (trackedValuesAt).
-          if (Reaching.Of && staticStorageOfDeclaration(Reaching.Of))
+          // The use of the slot's name the one routine hands back
+          // (trackedValuesAt), as it stands (staticStorageAt, round 336).
+          if (Reaching.OfUse && staticStorageAt(Reaching.OfUse, Context))
             return EStatic::Static;
         }
         if (Reaching.Kind != CTrackedValues::EKind::Values || Reaching.Given ||

@@ -9,7 +9,7 @@ inline CEntry g_Foreign;
 namespace NR331
 {
 	template <typename T> struct TCPool { T *f_GetFirst(); T *&f_Cursor(); T *f_Get(); };
-	template <typename T> struct TCFree
+	template <typename T> struct DMibIntrusiveCollection TCFree
 	{
 		T *f_GetFirst();
 		void f_InsertLast(T *_p);

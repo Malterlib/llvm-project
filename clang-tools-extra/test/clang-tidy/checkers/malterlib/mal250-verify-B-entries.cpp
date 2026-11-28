@@ -21,7 +21,7 @@ namespace NB
 		T *f_Find(T const &_Like);
 	};
 	template <typename T> struct TCFreeBase { T *f_PopBase(); };
-	template <typename T> struct TCFree : TCFreeBase<T>
+	template <typename T> struct DMibIntrusiveCollection TCFree : TCFreeBase<T>
 	{
 		using value_type = T;
 		T *f_Pop();

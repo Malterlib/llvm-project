@@ -485,6 +485,16 @@ std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context);
 bool staticStorageAt(const Expr *Use, ASTContext &Context);
 const FieldDecl *entriesOfAt(const Expr *Use, ASTContext &Context);
 bool setInConstructorAt(const MemberExpr *Use);
+/// Whether \p Step, a member \p Use names or one of the anonymous members
+/// on its way, is declared `DMibSetInConstructor`: the credit at the use.
+bool setInConstructorStep(const MemberExpr *Use, const FieldDecl *Step);
+
+/// Whether a member step \p Field is creditable: not `mutable`, not a
+/// reference, not a member of a union. The one helper of stabilityIn,
+/// declaredGiven's DMibReturnsPart(Member) and the entries-of credit (round
+/// 336).
+bool creditableMemberStep(const FieldDecl *Field);
+const FieldDecl *creditedEntriesOfAt(const Expr *Use, ASTContext &Context);
 
 bool coroutineResult(const FunctionDecl *Function);
 
@@ -1856,8 +1866,8 @@ enum class EEntriesOfMisuse {
   ByValue,
   Invalid,
   Owns,
-  // The intrusive form whose element doesn't hold a member of a class
-  // declared DMibIntrusiveLink (round 327).
+  // The intrusive form of a collection class not declared
+  // DMibIntrusiveCollection (round 336).
   NoLink,
   // A collection-shaped function result: collections are annotated as
   // members only (round 335).

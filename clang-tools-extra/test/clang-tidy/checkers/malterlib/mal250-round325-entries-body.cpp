@@ -15,7 +15,7 @@ struct CEntry
 namespace NR325
 {
 	template <typename T> struct TCLinkedList { T &f_InsertLast(); T *f_GetFirst(); void f_Clear(); };
-	template <typename T> struct TCPopList { T *f_Pop(); void f_InsertLast(T *_p); };
+	template <typename T> struct DMibIntrusiveCollection TCPopList { T *f_Pop(); void f_InsertLast(T *_p); };
 }
 struct CBodies : CPhaseActor
 {

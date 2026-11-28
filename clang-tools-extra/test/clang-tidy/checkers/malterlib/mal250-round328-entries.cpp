@@ -11,7 +11,7 @@ struct CChanger { void f_Change(CEntry *&_p); };
 namespace NR328
 {
 	template <typename T> struct TCPool { T *f_GetFirst(); };
-	template <typename T> struct TCFree
+	template <typename T> struct DMibIntrusiveCollection TCFree
 	{
 		void f_VisitMember(void (CChanger::*_pChange)(T *&), CChanger _Changer);
 		void f_VisitMember(void (CChanger::*_pChange)(T *&), CChanger _Changer) const;

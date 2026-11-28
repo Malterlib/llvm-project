@@ -65,6 +65,8 @@ inline constexpr llvm::StringLiteral AnnotationSetInConstructor =
     "malterlib-set-in-constructor";
 inline constexpr llvm::StringLiteral AnnotationIntrusiveLink =
     "malterlib-intrusive-link";
+inline constexpr llvm::StringLiteral AnnotationIntrusiveCollection =
+    "malterlib-intrusive-collection";
 inline constexpr llvm::StringLiteral AnnotationStaticStorage =
     "malterlib-static-storage";
 inline constexpr llvm::StringLiteral AnnotationReturnsThreadLocal =
@@ -218,6 +220,16 @@ bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter);
 /// Whether DMibReturnsPart on the parameter \p iParameter of \p Function, a
 /// reference to a pointer, is a misuse: the function gives no reference or
 /// pointer to that slot, so what it gives can't be a part of it (round 329).
+/// Whether DMibReturnsPart naming a part of type \p Slot, a slot (a pointer,
+/// an iterator, a view or a handle; not an owner), is a misuse on \p Function:
+/// its result's referent is neither the slot type nor something the slot
+/// holds by value, only what is loaded from it (round 336).
+bool returnsPartSlotMisuse(QualType Slot, const FunctionDecl *Function);
+
+/// Of the object form, or the member form naming a member, the same misuse
+/// (round 336).
+bool returnsPartOfObjectSlotMisuse(const FunctionDecl *Function);
+
 bool returnsPartOfSlotMisuse(const FunctionDecl *Function, unsigned iParameter);
 
 /// Whether \p Function is `DMibReturnsPart` on itself or a parameter.
@@ -316,6 +328,12 @@ bool setInConstructorOfDeclaration(const FieldDecl *Field);
 /// collection, referring to the other objects linked into it and never to a
 /// value they were given. Trusted, not verified.
 bool intrusiveLink(const CXXRecordDecl *Record);
+
+/// Whether \p Record, also as what it is instantiated from (the class
+/// template it specializes), is declared `DMibIntrusiveCollection`: it links
+/// the objects it is given and never copies or owns them, the sign of the
+/// intrusive form of DMibActorEntriesOf (round 336). Trusted, not verified.
+bool intrusiveCollection(const CXXRecordDecl *Record);
 
 /// Whether \p D is `DMibStaticStorage`, also on another declaration of it or
 /// what it was instantiated from: a pointer or reference parameter, member or

@@ -7,7 +7,7 @@ struct CEntry { int m_Client = 0; CIntrusiveTestLink m_TestLink; };
 namespace NE
 {
 	template <typename T> struct TCPool { T &f_InsertLast(); T *f_GetFirst(); T *f_Get(); T &operator [] (int); };
-	template <typename T> struct TCFree { T *f_Pop(); void f_InsertLast(T *_p); };
+	template <typename T> struct DMibIntrusiveCollection TCFree { T *f_Pop(); void f_InsertLast(T *_p); };
 	template <typename T> struct TCIndex { T &operator [] (int); T &f_Get(int); void f_Insert(T const &); };
 }
 inline CEntry g_Foreign;

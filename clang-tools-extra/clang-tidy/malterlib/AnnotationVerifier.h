@@ -150,6 +150,10 @@ struct CTrackedValues {
   llvm::SmallVector<std::pair<const Expr *, bool>, 4> Values;
   /// The local the values are of (of a reference, the slot it names).
   const VarDecl *Of = nullptr;
+  /// Of a reference followed to a slot, the USE of the slot's name it is
+  /// bound to (round 336): the credit asks the annotation of that use
+  /// (staticStorageAt), never of the declaration alone.
+  const DeclRefExpr *OfUse = nullptr;
 };
 
 /// The values of \p Local at the use \p At: of a tracked pointer local, what

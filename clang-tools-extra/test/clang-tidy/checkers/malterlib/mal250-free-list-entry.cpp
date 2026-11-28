@@ -244,7 +244,7 @@ struct CRealShape : CPhaseActor
 namespace NMal250
 {
 	template <typename t_CData, typename t_CTranslator>
-	struct TCDLinkList
+	struct DMibIntrusiveCollection TCDLinkList
 	{
 		t_CData *f_Pop();
 		void f_InsertFirst(t_CData *_pData);
@@ -492,7 +492,7 @@ struct CRealBackendEntriesOf : CPhaseActor
 namespace NMal250
 {
 	template <typename t_CValue>
-	struct TCPopList
+	struct DMibIntrusiveCollection TCPopList
 	{
 		t_CValue *f_Pop();
 		t_CValue *f_PopOr(t_CValue *_pDefault);

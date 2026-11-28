@@ -10,7 +10,7 @@ namespace NR324
 	{
 		T *f_GetFirst();
 	};
-	template <typename T> struct TCList
+	template <typename T> struct DMibIntrusiveCollection TCList
 	{
 		T *f_GetFirst();
 		void f_InsertAfter(TCList &_OtherList, T *_pToInsertAfter);

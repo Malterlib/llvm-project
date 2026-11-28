@@ -9,7 +9,7 @@ struct CEntry { int m_Value = 0; CIntrusiveTestLink m_Link; };
 namespace NR333
 {
 	template <typename T> struct TCLinkedList { T &f_InsertLast(); T *f_GetFirst(); };
-	template <typename T> struct TCFree { T *f_GetFirst(); T const *f_GetFirst() const; void f_InsertLast(T *_p); };
+	template <typename T> struct DMibIntrusiveCollection TCFree { T *f_GetFirst(); T const *f_GetFirst() const; void f_InsertLast(T *_p); };
 }
 struct CBackend : CPhaseActor
 {

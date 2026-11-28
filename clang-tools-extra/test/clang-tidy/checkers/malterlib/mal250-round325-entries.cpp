@@ -12,7 +12,7 @@ namespace NR325
 		T *f_GetFirst();
 		T *f_FindLike(int, ...);
 	};
-	template <typename T> struct TCFree
+	template <typename T> struct DMibIntrusiveCollection TCFree
 	{
 		TCFree(T *_pFirst = nullptr);
 		TCFree(TCFree const &_Other, T *_pExtra = nullptr);

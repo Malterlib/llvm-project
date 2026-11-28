@@ -491,11 +491,15 @@ parameter's); anything else (a callable, with or without
 captures, a function pointer or reference, a pointer to member, an object of a
 class with a call operator) is reported unless a line here proves it, every
 argument judged, also those past the parameters of a C-variadic one. The intrusive form (a
-collection whose element type is ``T`` itself) is accepted only when ``T``
-holds, by containment, a member of a class declared ``DMibIntrusiveLink``;
-otherwise the annotation is a misuse reported at the declaration and credited
-nowhere (an owning container not on the owner lists would otherwise pass for
-an intrusive one). An assignment through a structured binding by value of a
+collection whose element type is ``T`` itself) is accepted only when the
+collection's class, or the class template it specializes, is declared
+``DMibIntrusiveCollection``, a class-level axiom that it links the objects it
+is given and never copies or owns them; otherwise the annotation is a misuse
+reported at the declaration and credited nowhere (an owning container of
+copies would otherwise pass for an intrusive one). A range-for loop variable
+stands for an element only when bound to the element itself (its
+initializer a glvalue of the element with no temporary materialized), in
+every list. An assignment through a structured binding by value of a
 member declared ``DMibStaticStorage`` or ``DMibActorEntriesOf`` is verified
 like one to the member of any other object; what a coroutine declared
 ``DMibStaticStorage`` on its result gives, awaited, is proven static, and so
@@ -600,7 +604,13 @@ parameter itself, an iterator or a handle by value or by reference to const
 that the body neither changes nor gives where it can be, returned as it is or
 copied.
 A call of a function so declared is judged exactly as the same expression
-written on the argument itself, never more leniently.
+written on the argument itself, never more leniently. Naming a slot (a
+``T *&``, a ``T **``, a reference or pointer to an iterator or handle, or in
+the member and object forms a pointer, iterator, view or handle) while the
+result's referent is neither the slot type nor something the slot holds by
+value is a misuse at the declaration, credited nowhere: what a slot points
+to is never a part of it; owners are not slots. An explicit recognised move
+of a root parameter is its value.
 Anything else is reported at the ``return``. The annotation on a parameter
 that isn't a pointer, a reference, a view or an iterator, on a function whose
 result can't refer to anything or is a declared owner by value, or, for the object, on what isn't a

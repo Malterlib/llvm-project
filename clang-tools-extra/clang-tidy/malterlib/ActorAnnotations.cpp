@@ -504,31 +504,108 @@ bool returnsPartOfObject(const FunctionDecl *Function) {
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
   if (!Method || Method->isStatic() || !returnsPartAnnotation(Function))
     return false;
+  // Not of an object or member that is a slot whose referent is returned
+  // (returnsPartOfObjectSlotMisuse, round 336).
+  if (returnsPartOfObjectSlotMisuse(Function))
+    return false;
   // Naming a member, only one that is a part (returnsPartMember).
   const std::optional<StringRef> Name = returnsPartName(Function);
   return !Name || Name->empty() || returnsPartMember(Function);
+}
+
+/// Whether \p Type is that of a slot, for DMibReturnsPart's misuse (round
+/// 336): a pointer, an iterator, a view or a handle (a class with `*` or
+/// `->`); never an owner, what it owns being a part of it.
+static bool slotPartType(QualType Type, const ASTContext &Context) {
+  Type = Type.getCanonicalType().getUnqualifiedType();
+  if (Type->isPointerType())
+    return true;
+  if (!Type->isRecordType() || isOwnerOfAnyKind(Type, Context) ||
+      isDeclaredOwnerType(Type, Context))
+    return false;
+  if (isIteratorType(Type) || isDefaultViewType(Type, Context) ||
+      matchesTypeName(Type, vocabulary().ViewTypes.names(), Context))
+    return true;
+  const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
+  if (!Class || !Class->hasDefinition())
+    return false;
+  for (const OverloadedOperatorKind Kind : {OO_Star, OO_Arrow}) {
+    llvm::SmallVector<const NamedDecl *, 4> Found;
+    lookupMember(Class->getDefinition(),
+                 Context.DeclarationNames.getCXXOperatorName(Kind),
+                 /*NonStatic=*/false, Found);
+    if (!Found.empty())
+      return true;
+  }
+  return false;
+}
+
+/// Whether \p Holder holds \p Held by value: itself, or by containment in
+/// its by-value members, bases and elements.
+static bool holdsByValue(QualType Holder, QualType Held,
+                         const ASTContext &Context, int Depth = 0) {
+  Holder = Holder.getCanonicalType().getUnqualifiedType();
+  Held = Held.getCanonicalType().getUnqualifiedType();
+  if (Holder == Held)
+    return true;
+  if (Depth > 16)
+    return false;
+  if (const ArrayType *Array = Context.getAsArrayType(Holder))
+    return holdsByValue(Array->getElementType(), Held, Context, Depth + 1);
+  const CXXRecordDecl *Record = Holder->getAsCXXRecordDecl();
+  if (!Record || !Record->hasDefinition())
+    return false;
+  Record = Record->getDefinition();
+  for (const CXXBaseSpecifier &Base : Record->bases())
+    if (holdsByValue(Base.getType(), Held, Context, Depth + 1))
+      return true;
+  for (const FieldDecl *Field : Record->fields())
+    if (!Field->getType()->isReferenceType() &&
+        holdsByValue(Field->getType(), Held, Context, Depth + 1))
+      return true;
+  return false;
+}
+
+bool returnsPartSlotMisuse(QualType Slot, const FunctionDecl *Function) {
+  // What a slot points to is never a part of it: the result's referent must
+  // be the slot type itself or something the slot holds by value (round
+  // 336, generalizing round 329's reference to a pointer).
+  if (!Function || Slot.isNull() || Slot->isDependentType() ||
+      !slotPartType(Slot, Function->getASTContext()))
+    return false;
+  const QualType Result = Function->getReturnType();
+  if (Result->isDependentType() ||
+      (!Result->isReferenceType() && !Result->isPointerType()))
+    return false;
+  return !holdsByValue(Slot, Result->getPointeeType(),
+                       Function->getASTContext());
 }
 
 bool returnsPartOfSlotMisuse(const FunctionDecl *Function,
                              unsigned iParameter) {
   if (!Function || iParameter >= Function->getNumParams())
     return false;
+  // The slot a parameter refers or points to (round 336): `T *&`, `T **`,
+  // a reference or a pointer to an iterator or a handle.
   const QualType Type = Function->getParamDecl(iParameter)->getType();
-  if (Type->isDependentType() || !Type->isReferenceType() ||
-      !Type.getNonReferenceType()->isPointerType())
+  if (Type->isDependentType() ||
+      (!Type->isReferenceType() && !Type->isPointerType()))
     return false;
-  // A part of a pointer slot designates the slot: a reference or a pointer
-  // to it; a pointer given by value is the value loaded from it, never a
-  // part of it (round 329).
-  const QualType Slot =
-      Type.getNonReferenceType().getCanonicalType().getUnqualifiedType();
-  const QualType Result = Function->getReturnType();
-  if (Result->isDependentType())
+  return returnsPartSlotMisuse(Type->getPointeeType(), Function);
+}
+
+bool returnsPartOfObjectSlotMisuse(const FunctionDecl *Function) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
+  if (!Method || Method->isStatic())
     return false;
-  if (!Result->isReferenceType() && !Result->isPointerType())
-    return false;
-  const QualType Referent = Result->getPointeeType();
-  return Referent.getCanonicalType().getUnqualifiedType() != Slot;
+  const std::optional<StringRef> Name = returnsPartName(Function);
+  if (Name && !Name->empty()) {
+    const auto *Field = dyn_cast_or_null<FieldDecl>(returnsPartNamed(Function));
+    return Field && returnsPartSlotMisuse(Field->getType(), Function);
+  }
+  return returnsPartSlotMisuse(
+      Function->getASTContext().getCanonicalTagType(Method->getParent()),
+      Function);
 }
 
 bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter) {
@@ -577,7 +654,8 @@ const FieldDecl *returnsPartMember(const FunctionDecl *Function) {
   // A data member held by value that isn't `mutable`: a reference, mutable
   // or static member is a misuse, credited nowhere.
   const auto *Field = dyn_cast_or_null<FieldDecl>(returnsPartNamed(Function));
-  if (!Field || Field->isMutable() || Field->getType()->isReferenceType())
+  if (!Field || Field->isMutable() || Field->getType()->isReferenceType() ||
+      returnsPartSlotMisuse(Field->getType(), Function))
     return nullptr;
   return Field->getCanonicalDecl();
 }
@@ -690,6 +768,30 @@ bool intrusiveLink(const CXXRecordDecl *Record) {
     const CXXRecordDecl *Pattern = Record->getTemplateInstantiationPattern();
     if (!Pattern || Pattern == Record)
       return false;
+    Record = Pattern;
+  }
+  return false;
+}
+
+bool intrusiveCollection(const CXXRecordDecl *Record) {
+  for (int Depth = 0; Record && Depth < 8; ++Depth) {
+    if (statedFact(Record->getCanonicalDecl(), AnnotationIntrusiveCollection) ||
+        (Record->getDefinition() &&
+         statedFact(Record->getDefinition(), AnnotationIntrusiveCollection)))
+      return true;
+    const CXXRecordDecl *Pattern = Record->getTemplateInstantiationPattern();
+    if (!Pattern || Pattern == Record) {
+      // Of a specialization not instantiated, its template.
+      if (const auto *Specialization =
+              dyn_cast<ClassTemplateSpecializationDecl>(Record);
+          Specialization && Specialization->getSpecializedTemplate() &&
+          Specialization->getSpecializedTemplate()->getTemplatedDecl() !=
+              Record) {
+        Record = Specialization->getSpecializedTemplate()->getTemplatedDecl();
+        continue;
+      }
+      return false;
+    }
     Record = Pattern;
   }
   return false;

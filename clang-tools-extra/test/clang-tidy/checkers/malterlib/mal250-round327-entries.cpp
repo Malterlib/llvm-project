@@ -16,7 +16,7 @@ namespace NR327
 		CIterator f_GetIterator();
 		CIterator f_GetIterator() const;
 	};
-	template <typename T> struct TCFree
+	template <typename T> struct DMibIntrusiveCollection TCFree
 	{
 		// Each with a const twin, an accessor's shape.
 		template <typename F> void f_Visit(F &&_fVisit);
@@ -77,10 +77,10 @@ struct CState : CPhaseActor
 	DMibActorEntriesOf(mp_Pool) NR327::TCFree<CEntry> mp_Free;
 	DMibActorEntriesOf(mp_Pool) CEntry *m_pCurrent = nullptr;
 };
-// Entries 2: the intrusive form only of an element that holds a link.
+// Entries 2: the intrusive form only of a collection declared DMibIntrusiveCollection (round 336).
 struct CCopies : CPhaseActor
 {
 	DMibActorEntries(Destroy) NR327::TCPool<CCopyEntry> mp_Pool;
 	DMibActorEntriesOf(mp_Pool) NR327::TCCopies<CCopyEntry> mp_Copies; // W (not reported by e4550d16414b)
-// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'mp_Copies' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf) as an intrusive collection, but its element holds no member{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'mp_Copies' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf) as an intrusive collection, but its class isn't declared DMibIntrusiveCollection{{.*}}
 };

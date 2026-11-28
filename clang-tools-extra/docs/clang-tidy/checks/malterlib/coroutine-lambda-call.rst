@@ -573,8 +573,11 @@ Options
    move constructor of the class copies a keeper and doesn't vouch for a kept
    parameter that is itself of the class; a parameter of the keeper's own
    class is never one of the class form's kept parameters, so a copy or move
-   assignment, and a forwarding constructor template chosen for a keeper
-   argument, are looked through like the copy constructor. A verified annotation, in the
+   assignment, and a constructor of a class declared so with exactly one
+   parameter, of its own class, given exactly that one argument (a
+   forwarding constructor template chosen for a keeper), are looked through
+   like the copy constructor; every other constructor is judged as one that
+   takes the callable. A verified annotation, in the
    function or the parameter form, on a function with no body of its own
    (defaulted or deleted) is a misuse reported at the declaration, credited
    nowhere.

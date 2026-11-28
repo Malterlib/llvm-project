@@ -27,7 +27,7 @@ void fg_Captures()
 namespace NR330
 {
 	template <typename T> struct TCPool { T *f_GetFirst(); };
-	template <typename T> struct TCFree
+	template <typename T> struct DMibIntrusiveCollection TCFree
 	{
 		template <typename K> T *f_Find(K const &_Key);
 		template <typename K> T *f_Find(K const &_Key) const;

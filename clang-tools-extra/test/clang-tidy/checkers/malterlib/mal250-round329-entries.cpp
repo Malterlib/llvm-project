@@ -20,7 +20,7 @@ namespace NR329
 		CIterator f_Begin();
 		CIterator f_Begin() const;
 	};
-	template <typename T> struct TCFree
+	template <typename T> struct DMibIntrusiveCollection TCFree
 	{
 		template <typename K> T *f_Find(K const &_Key);
 		template <typename K> T *f_Find(K const &_Key) const;

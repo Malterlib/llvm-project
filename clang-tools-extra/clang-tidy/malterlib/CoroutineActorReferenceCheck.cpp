@@ -644,7 +644,9 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
                   : nullptr;
         Of && Field && annotatedPhases(Field, AnnotationActorEntries) &&
         Lookup) {
-      if (!OldLocal && creditedEntriesOf(Field) == Of &&
+      if (!OldLocal &&
+          creditedEntriesOfAt(
+              Member, const_cast<ASTContext &>(Field->getASTContext())) == Of &&
           keptThroughEntriesOf(Of) &&
           givesEntryOfMember(Lookup, Field, Of, Field->getASTContext(),
                              Loaded)) {
@@ -670,7 +672,10 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
     // from it, without \p Lookup, removes nothing from that member.
     // Never by the Owner rule, whose key of the member a lookup through
     // another collection can't show (S6).
-    if (const FieldDecl *Of = Field ? creditedEntriesOf(Field) : nullptr;
+    if (const FieldDecl *Of =
+            Field ? creditedEntriesOfAt(Member, const_cast<ASTContext &>(
+                                                    Field->getASTContext()))
+                  : nullptr;
         Of && !OldLocal && keptThroughEntriesOf(Of) && Lookup &&
         givesEntryOfMember(Lookup, Field, Of, Field->getASTContext(), Loaded)) {
       ++EntriesOfCredits;
@@ -858,7 +863,11 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
         // A pointer member declared to point to an entry of a member of the
         // same object, `DMibActorEntriesOf(mp_Pool) CEntry *m_pCurrent`.
         if (const FieldDecl *Of =
-                Member ? creditedEntriesOf(Member->getMemberDecl()) : nullptr;
+                Member
+                    ? creditedEntriesOfAt(
+                          Member, const_cast<ASTContext &>(
+                                      Member->getMemberDecl()->getASTContext()))
+                    : nullptr;
             Of && keptThroughEntriesOf(Of) &&
             pointsToEntryOf(Member->getMemberDecl()->getType(), Of)) {
           ++EntriesOfCredits;
@@ -924,7 +933,9 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
     if (const auto *Member = dyn_cast<MemberExpr>(Referred))
       if (const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
           Field && Field->getType()->isReferenceType())
-        if (const FieldDecl *Of = creditedEntriesOf(Field);
+        if (const FieldDecl *Of = creditedEntriesOfAt(
+                Member, const_cast<ASTContext &>(
+                            Member->getMemberDecl()->getASTContext()));
             Of && keptThroughEntriesOf(Of) &&
             pointsToEntryOf(Field->getType(), Of)) {
           ++EntriesOfCredits;
@@ -996,9 +1007,15 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
       // (DMibActorEntriesOf), whose entry is followed.
       if (const auto *Member = dyn_cast<MemberExpr>(E))
         return isa<FieldDecl>(Member->getMemberDecl()) &&
-               !(creditedEntriesOf(Member->getMemberDecl()) &&
-                 pointsToEntryOf(Member->getMemberDecl()->getType(),
-                                 creditedEntriesOf(Member->getMemberDecl())));
+               !(creditedEntriesOfAt(
+                     Member, const_cast<ASTContext &>(
+                                 Member->getMemberDecl()->getASTContext())) &&
+                 pointsToEntryOf(
+                     Member->getMemberDecl()->getType(),
+                     creditedEntriesOfAt(
+                         Member,
+                         const_cast<ASTContext &>(
+                             Member->getMemberDecl()->getASTContext()))));
       if (const auto *Through = dyn_cast<BinaryOperator>(E);
           Through && Through->isPtrMemOp())
         return true;
@@ -1153,7 +1170,8 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
     // As the value at the use: of one held by value, only when nothing can
     // make it hold something else (changedAnywhere).
     // Not a copy a `mutable` lambda holds (round 328).
-    if (const FieldDecl *Of = creditedEntriesOf(Ref->getDecl());
+    if (const FieldDecl *Of = creditedEntriesOfAt(
+            Ref, const_cast<ASTContext &>(Ref->getDecl()->getASTContext()));
         Of && isa<ParmVarDecl>(Ref->getDecl()) &&
         standsFor(Ref,
                   const_cast<ASTContext &>(Ref->getDecl()->getASTContext())) ==
@@ -8822,7 +8840,8 @@ public:
         Object ? actorObjectClass(Object) : std::nullopt;
     const bool OfActor = OwnClass.has_value();
     auto MemberOf = [&](const FieldDecl *Member, EStable Of) {
-      if (Member->isMutable() || Member->getType()->isReferenceType())
+      // The one test of a creditable step (creditableMemberStep, round 336).
+      if (!creditableMemberStep(Member))
         return EStable::None;
       if (Of == EStable::Stable ||
           (Of == EStable::Placed &&
@@ -9101,16 +9120,19 @@ public:
       const bool OfActor = OwnClass.has_value();
       bool NeverChanges = false;
       for (const FieldDecl *Field : Fields) {
-        if (Field->getType()->isReferenceType() ||
-            Field->getParent()->isUnion())
-          return EStable::None;
-        if (Base == EStable::Stable && Field->isMutable())
-          return EStable::None;
+        // The one test of a creditable step (creditableMemberStep, round
+        // 336); a mutable member of a placed object is placed, never what
+        // never changes.
+        if (!creditableMemberStep(Field)) {
+          if (Field->getType()->isReferenceType() ||
+              Field->getParent()->isUnion() || Base == EStable::Stable)
+            return EStable::None;
+          continue;
+        }
         // A base it is inherited from is on the path like a by-value member
         // (round 326).
-        if (!Field->isMutable() &&
-            (Field->getType().isConstQualified() ||
-             (setInConstructorOfDeclaration(Field) &&
+        if ((Field->getType().isConstQualified() ||
+             (setInConstructorStep(Member, Field) &&
               (Base == EStable::Stable ||
                (OfActor && fixedThroughBases(*OwnClass, Field->getParent()))))))
           NeverChanges = true;
@@ -9345,7 +9367,9 @@ private:
               ? dyn_cast<CXXMethodDecl>(Declared->getDeclContext())
               : nullptr;
       if (const FieldDecl *Of =
-              Declared ? entriesOfDeclaration(Declared) : nullptr;
+              Declared ? entriesOfAt(E, const_cast<ASTContext &>(
+                                            Declared->getASTContext()))
+                       : nullptr;
           Of &&
           (isActorClass(dyn_cast<CXXRecordDecl>(Of->getParent())) ||
            (Member &&

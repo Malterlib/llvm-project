@@ -10,7 +10,7 @@ namespace NR334
 {
 	template <typename T> struct TCVector { T &operator [] (int); T const &operator [] (int) const; };
 	template <typename T> struct TCLinkedList { T *f_GetFirst(); };
-	template <typename T> struct TCSeeded { TCSeeded(T *_pFirst = &g_Foreign); T *f_GetFirst(); };
+	template <typename T> struct DMibIntrusiveCollection TCSeeded { TCSeeded(T *_pFirst = &g_Foreign); T *f_GetFirst(); };
 }
 
 // Stable 3: a default argument is judged where written, as the argument.

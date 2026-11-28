@@ -784,6 +784,18 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
              "refer to anything|an owner by value, a new object and not a "
              "part}2")
             << Function << Function->getReturnType() << ownerResult(Function);
+      else if (returnsPartOfObjectSlotMisuse(Function))
+        diag(Function->getLocation(),
+             "%0 is declared to return a part of %select{the object it is "
+             "called on|its member '%2'}1 (DMibReturnsPart), which is a "
+             "pointer, iterator, view or handle, but it returns %3, what is "
+             "reached by loading from it, never a part of it, so it credits "
+             "nothing")
+            << Function
+            << (returnsPartName(Function) &&
+                !returnsPartName(Function)->empty())
+            << returnsPartName(Function).value_or("")
+            << Function->getReturnType();
       else if (const std::optional<StringRef> Name = returnsPartName(Function);
                Name && !Name->empty() && !returnsPartMember(Function)) {
         if (returnsPartNamed(Function))
@@ -903,9 +915,9 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
                                        Parameter->getFunctionScopeIndex()))
         diag(Parameter->getLocation(),
              "%0 is declared to be what %1 returns a part of "
-             "(DMibReturnsPart), but it refers to a pointer and %1 returns "
-             "%2, the value loaded from it, never a part of it, so it credits "
-             "nothing; take the pointer by value")
+             "(DMibReturnsPart), but it refers or points to a pointer, "
+             "iterator, view or handle and %1 returns %2, what is reached by "
+             "loading from it, never a part of it, so it credits nothing")
             << Parameter << Function << Function->getReturnType();
     }
   for (const char *Bound : {"annotatedField", "annotatedParameter"})
@@ -1964,6 +1976,14 @@ void ActorPhaseCheck::checkEntriesOfClass(const CXXRecordDecl *Record) {
       if (Method->isDeleted() || (Method->isImplicit() && ReportedAtClass))
         continue;
       const FunctionDecl *Definition = Method->getDefinition();
+      // Of a member of a class template, also an out-of-line `= default` of
+      // the pattern not instantiated (round 336).
+      if (!Definition || !Definition->isDefaulted())
+        if (const FunctionDecl *Pattern =
+                Method->getInstantiatedFromMemberFunction())
+          for (const FunctionDecl *Each : Pattern->redecls())
+            if (Each->isDefaulted())
+              Definition = Each;
       const bool Defaulted = Method->isImplicit() ||
                              Method->isExplicitlyDefaulted() ||
                              (Definition && Definition->isDefaulted());
@@ -2062,12 +2082,12 @@ void ActorPhaseCheck::checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
         << Declared << Of
         << (entriesOfMisuse(Declared, Context) == EEntriesOfMisuse::Owns);
     return;
-  // The intrusive form only of an element that holds a link (round 327).
+  // The intrusive form only of a collection declared so (round 336).
   case EEntriesOfMisuse::NoLink:
     diag(Loc, "%0 is declared to hold entries of %1 (DMibActorEntriesOf) as "
-              "an intrusive collection, but its element holds no member of a "
-              "class declared DMibIntrusiveLink, so it may own copies of its "
-              "own; it credits nothing")
+              "an intrusive collection, but its class isn't declared "
+              "DMibIntrusiveCollection, so it may own copies of its own; it "
+              "credits nothing")
         << Declared << Of;
     return;
   }
