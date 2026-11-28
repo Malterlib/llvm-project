@@ -373,10 +373,13 @@ function.
 **DMibReturnsPart** (on a parameter, or on a non-static member function for
 the object it is called on: what the function returns, by pointer, reference,
 view or iterator, is that argument or object or a part of it by containment,
-or null; of a coroutine, what its future gives). Each ``return`` and
+or null; of a coroutine, what its future gives; ``DMibReturnsPart(Member)`` on
+a member function: a part of that member of the object, which must resolve to
+one non-static data member, and an entry of it for ``DMibActorEntriesOf``).
+Written ``DMibReturnsPart()`` without a member. Each ``return`` and
 ``co_return`` of a function declared so must give, by these lines only: null;
-the parameter declared so (a pointer one never pointed elsewhere in the body)
-or ``*this``; a part of one by containment: a by-value member that isn't
+the parameter declared so (a pointer one never pointed elsewhere in the body),
+``*this``, or of the member form ``this->Member``; a part of one by containment: a by-value member that isn't
 ``mutable`` or a reference, an element of a built-in array, an entry an
 accessor of a declared owner gives (recognised by its declared result, given
 no pointer or reference to an element), the loop variable of a range-for over

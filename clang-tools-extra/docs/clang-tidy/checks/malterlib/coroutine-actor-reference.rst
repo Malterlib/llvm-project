@@ -812,8 +812,7 @@ neither is a pointer converted to an integer and back,
 What never changes while the actor lives isn't a lookup, proven step by
 step, where every step that isn't one of these, or that can't be told, ends
 it (not for a static local, which another call of another actor can have
-made, nor through an ``await_transform`` of the awaiting promise that doesn't
-give back what it is given, unchanged, nor a temporary
+made, nor a temporary
 that holds a pointer, which ends with its full expression; an accessor given
 an object by reference or pointer that holds a pointer, a view or a
 ``mutable`` member, or a pointer slot by reference, is credited only when
@@ -872,12 +871,18 @@ pointer subscripted is the pointer stepped):
   ``fg_FindMigration(mp_Migrations, Key)`` of
   ``CMigration const *fg_FindMigration(DMibReturnsPart TCVector<CMigration>
   const &_Migrations, ...)``; of a member function declared
+  ``DMibReturnsPart(Member)``, as a lookup into ``Member`` of the object
+  written at the call would be (never changes when ``Member`` is const or
+  ``DMibSetInConstructor``, by its ``DMibActorEntries`` rules otherwise); of a
+  member function declared
   ``DMibActorEntriesOf(Member)`` on its result, called on what is placed, an
   entry that never changes when ``Member`` is const or ``DMibSetInConstructor``,
   ``fp_FindMigration(Key)`` of the actor; of an awaited future of
   :option:`FutureTypes`, also one a local holds it was made with,
   ``co_await fg_Find(mp_Migrations)``, what the declaration of the coroutine
-  says the same way; of ``std::move``, ``std::forward`` and ``std::addressof``
+  says the same way (the await is taken to give what the coroutine returned;
+  no ``await_transform`` body is read, and one that gives something else is a
+  limit); of ``std::move``, ``std::forward`` and ``std::addressof``
   as clang knows them, and the MoveFunctions and ForwardFunctions options for
   Malterlib's, what they are given. Anything else a call gives, also of a
   lambda called in place (only its captures are followed), a member function
