@@ -166,6 +166,10 @@ Pointers and references to classes that derive from ``CActor``,
 ``CActorInternal`` or ``CAllowUnsafeThis`` are used like ``this``, like the
 ``CInternal *_pThis`` of a static function, and are not reported.
 
+The explicit object parameter of a member coroutine of an actor stands for its
+object, like ``this``, only declared as an actor class; declared as any other
+base it is an ordinary parameter.
+
 A pointer or reference parameter declared ``DMibStaticStorage`` points or
 refers to what is null or has static storage duration. It is credited, never
 reported and nothing derived from it followed, only when what it refers to is
@@ -182,8 +186,12 @@ access to the same static object that isn't const can change it), a view, an
 iterator, any other ``mutable`` member, a union or an incomplete type isn't.
 A class template specialization qualifies only when each of its template type
 arguments (packs expanded, nested specializations too) does, however the class
-stores them, as a variant or an optional keeps its value in bytes; a class
-that isn't a template and erases a type in raw storage is a limit.
+stores them, as a variant or an optional keeps its value in bytes, and a
+class nested in a class template specialization answers for the arguments of
+every specialization it is nested in; a class that isn't a template and
+erases a type in raw storage is a limit. A virtual function's parameter that
+is a reference or pointer to what isn't const disqualifies the class unless
+what it refers to can't refer by the test below.
 A class with virtual functions qualifies only when each it declares or
 inherits gives ``void``, a number, a pointer or reference declared
 ``DMibStaticStorage`` on the function (which an override must declare too, and
@@ -192,7 +200,8 @@ caller's own object, whose owners own their data, holding by containment or
 as an element of an owner no pointer, reference, view or iterator that isn't
 declared ``DMibStaticStorage`` (a pointer to a function and a member of a
 class declared ``DMibIntrusiveLink`` don't count), the template type arguments
-of a specialization in it alike; a cast of
+of a specialization in it alike, of an owner its elements and its keys, not
+its traits, allocator or comparison; a cast of
 the referent to a derived class in the coroutine is a limit. When
 the referent isn't deeply static, the annotation credits nothing on that
 parameter: it is judged as one not declared so, and its report has a note

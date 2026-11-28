@@ -323,8 +323,13 @@ Options
    its result is in addition thread-local data when the parts it names are;
    a callee declared both ways is proven by its thread-local annotation; in
    the given-thread form one declared ``DMibReturnsThreadLocal`` is never
-   proven, whatever else it carries. Both thread annotations on one function
-   are a misuse, reported at the declaration and credited as neither. On a
+   proven, whatever else it carries, and symmetrically one declared
+   ``DMibReturnsGivenThreadLocal`` gives the given thread's data everywhere,
+   its ``DMibReturnsPart`` parts not followed for thread purposes. Both thread
+   annotations on one function are a misuse, reported at the declaration and
+   credited as neither. The value of a local at a use is told by the one
+   routine of :doc:`malterlib-actor-phase <actor-phase>` (tracked locals): a
+   loaded conditional's arms are the pointers stored, not the slots. On a
    coroutine, a function whose declared result type is a future of
    ``FutureTypes`` or a class with a ``promise_type``, the two annotations
    are a misuse, reported at the declaration and credited nowhere: what its

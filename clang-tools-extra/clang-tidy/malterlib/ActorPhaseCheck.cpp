@@ -669,20 +669,21 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     // the one that applies (round 326).
     // Of a template whose result type is dependent, decided on the
     // instantiation (round 327).
-    const bool Coroutine =
-        coroutineResult(Function) || writtenCoroutineResult(Function);
-    if (Coroutine && !Function->getTemplateInstantiationPattern() &&
-        !isLambdaFunction(Function))
+    // The one routine, decided on the instantiation, reported where it is
+    // written (coroutineMisuseAt, round 328).
+    const FunctionDecl *Misused = coroutineMisuseAt(Function);
+    const bool Coroutine = Misused != nullptr;
+    if (Misused && !isLambdaFunction(Function))
       for (const auto &[Kind, Which] : {std::pair{AnnotationReturnsPart, 0},
                                         std::pair{AnnotationActorEntriesOf, 1}})
-        if (writtenAnnotation(Function, Kind))
-          diag(Function->getLocation(),
+        if (writtenAnnotation(Misused, Kind))
+          diag(Misused->getLocation(),
                "%0 is a coroutine declared %select{to return a part of what "
                "it is given (DMibReturnsPart)|to give an entry "
                "(DMibActorEntriesOf)}1, which on a coroutine is a misuse: "
                "what its future gives crosses a suspension before the caller "
                "sees it, so nothing is credited")
-              << Function << Which;
+              << Misused << Which;
     // Stated on a later declaration alone, on the function or a parameter:
     // what sees only the first doesn't know it.
     if (statedOnlyLater(Function, AnnotationReturnsPart) ||
@@ -772,23 +773,16 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     if (const auto *Function =
             dyn_cast<FunctionDecl>(Parameter->getDeclContext());
         Function && !isLambdaFunction(Function) &&
-        // Of a template whose result type is dependent, on the
-        // instantiation, whose parameter the matcher sees (round 327).
         (!Function->getTemplateInstantiationPattern() ||
-         (coroutineResult(Function) &&
-          Function->getTemplateInstantiationPattern()
-              ->getReturnType()
-              ->isDependentType()))) {
-      if (coroutineResult(Function) || writtenCoroutineResult(Function)) {
+         coroutineMisuseAt(Function))) {
+      // The one routine (coroutineMisuseAt, round 328).
+      if (const FunctionDecl *Misused = coroutineMisuseAt(Function)) {
         diag(Parameter->getLocation(),
              "%0 is declared to be what %1 returns a part of "
              "(DMibReturnsPart), but %1 is a coroutine, on which that is a "
              "misuse: what its future gives crosses a suspension before the "
              "caller sees it, so nothing is credited")
-            << Parameter
-            << (Function->getTemplateInstantiationPattern()
-                    ? Function->getTemplateInstantiationPattern()
-                    : Function);
+            << Parameter << Misused;
         return;
       }
       if (parameterStatedOnlyLater(Function, AnnotationReturnsPart))

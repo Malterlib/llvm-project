@@ -77,10 +77,6 @@ struct CNotStatic {
 static llvm::SmallVector<QualType, 4>
 templateTypeArguments(const CXXRecordDecl *Record) {
   llvm::SmallVector<QualType, 4> Types;
-  const auto *Specialization =
-      dyn_cast_or_null<ClassTemplateSpecializationDecl>(Record);
-  if (!Specialization)
-    return Types;
   TCRecursive<void(const TemplateArgument &)> Add =
       [&](const TemplateArgument &Argument) {
         if (Argument.getKind() == TemplateArgument::Type)
@@ -89,9 +85,15 @@ templateTypeArguments(const CXXRecordDecl *Record) {
           for (const TemplateArgument &Each : Argument.pack_elements())
             Add(Each);
       };
-  for (const TemplateArgument &Argument :
-       Specialization->getTemplateArgs().asArray())
-    Add(Argument);
+  // Its own, and those of every class template specialization it is nested
+  // in, which it answers for too (round 328).
+  for (const DeclContext *Context = Record; Context;
+       Context = Context->getParent())
+    if (const auto *Specialization =
+            dyn_cast<ClassTemplateSpecializationDecl>(Context))
+      for (const TemplateArgument &Argument :
+           Specialization->getTemplateArgs().asArray())
+        Add(Argument);
   return Types;
 }
 
@@ -169,8 +171,15 @@ static std::optional<CNotStatic> deeplyStatic(QualType Type,
     const bool Owner =
         ownerKindOf(Of, Context) != EOwnerKind::None ||
         matchesTypeName(Of, Vocabulary.NodeStableContainers.names(), Context);
+    // Of an owner its elements and its keys (heldTypesOf, round 328), not
+    // its traits, allocator or comparison.
+    llvm::SmallVector<QualType, 4> Held;
+    if (Owner)
+      heldTypesOf(Of, Context, Held);
     for (const QualType Argument : templateTypeArguments(Record))
-      if ((!Owner || isElementTypeOf(Argument, Of, Context)) &&
+      if ((!Owner ||
+           llvm::is_contained(
+               Held, Argument.getCanonicalType().getUnqualifiedType())) &&
           !CantRefer(Argument))
         return false;
     if (Owner)
@@ -261,6 +270,25 @@ static std::optional<CNotStatic> deeplyStatic(QualType Type,
         return CNotStatic{Method, Record,
                           "is virtual and gives a value that can refer to "
                           "what isn't static"};
+    }
+    // Nor an out-parameter: a reference or pointer to what isn't const
+    // whose referent can refer, by the same test (round 328).
+    for (const CXXMethodDecl *Method : Record->methods()) {
+      if (!Method->isVirtual())
+        continue;
+      for (const ParmVarDecl *Parameter : Method->parameters()) {
+        const QualType Type = Parameter->getType().getCanonicalType();
+        if (!Type->isPointerType() && !Type->isReferenceType())
+          continue;
+        const QualType Referent = Type->getPointeeType();
+        if (Referent.isConstQualified() || Referent->isFunctionType())
+          continue;
+        if (!CantRefer(Referent))
+          return CNotStatic{Parameter, Record,
+                            "is a parameter of a virtual function through "
+                            "which it can give what can refer to what isn't "
+                            "static"};
+      }
     }
     for (const CXXBaseSpecifier &Base : Record->bases())
       if (std::optional<CNotStatic> Found =
@@ -535,8 +563,12 @@ void CoroutineReferenceParameterCheck::checkFunction(
   const CStaticStorageIgnored Ignored(NotDeeplyStatic);
   for (const ParmVarDecl *Parameter : Function->parameters()) {
     // The explicit object of a member function of an actor, `this CApp
-    // &_Self`, is its object, like `this`, which the actor keeps.
-    if (Parameter->isExplicitObjectParameter() && ActorClass)
+    // &_Self`, is its object, like `this`, which the actor keeps: only
+    // declared as an actor class; as any other base it is an ordinary
+    // parameter (round 328).
+    if (Parameter->isExplicitObjectParameter() && ActorClass &&
+        isActorClass(
+            Parameter->getType().getNonReferenceType()->getAsCXXRecordDecl()))
       continue;
     const QualType Type = Parameter->getType();
     const bool Reference = Type->isReferenceType();

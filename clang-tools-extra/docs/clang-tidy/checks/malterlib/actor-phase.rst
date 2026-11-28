@@ -220,7 +220,20 @@ direct form.
   lambda that isn't called where it is made. At a use of such a local, the
   values that can reach the use count. A local that isn't tracked proves
   nothing, and holding a view of an annotated member, it is reported where it
-  becomes untracked (``int **pp = &p``).
+  becomes untracked (``int **pp = &p``). One routine tells the value of a local
+  at a use for every list here and for
+  :doc:`malterlib-thread-local-storage <thread-local-storage>`: a local of
+  class type, an iterator or a handle, is tracked only while no member
+  function that isn't const is called on it by any syntax (``It.f_Repoint(X)``,
+  ``It.operator=(X)``; ``*``, ``->`` and const ones read, a step is followed),
+  and with one initializer and no change it is judged by that initializer; a
+  local reference to a slot is followed to the local, judged by its values at
+  the use, only when its initializer is the bare name of a tracked local or of
+  another such reference (a conditional, a comma or a cast naming a local slot
+  proves nothing); a conditional value keeps its value category and its load,
+  so an arm of a loaded conditional is the pointer stored, never the slot; and
+  a copy a ``mutable`` lambda captures is an ordinary local of the lambda,
+  neither the annotated declaration it was copied from nor proven.
 - Everything else is a boundary, decided by the declaration on the other side,
   never by a body: an argument and its parameter, what a call gives back, a
   store into a member, a global or a static, a ``return``, ``co_return``,
@@ -398,12 +411,13 @@ anything else (a number, a callable, a foreign pointer, a defaulted argument
 used) is reported. A constructor reached through ``using Base::Base`` is
 judged as the base's, for ``DMibStaticStorage`` too. A range-for over an
 annotated collection is accepted only when its loop variable holds by value
-the stored ``T *`` (or ``T`` of the intrusive form), not a proxy. An argument
-that is a callable (a closure, with or without captures, a function pointer or
-reference, an object of a class with a call operator) given to a call on an
-annotated collection is reported: the collection would run it on its slots;
-only numbers, enumerations, ``bool`` and objects of a class without a call
-operator that can't refer pass without a proof. The intrusive form (a
+the stored ``T *`` (or ``T`` of the intrusive form), not a proxy. The
+arguments of a call on an annotated collection pass without a proof only from
+an allow-list: numbers, enumerations, ``bool`` and objects of a class without a
+call operator that can't refer; anything else (a callable, with or without
+captures, a function pointer or reference, a pointer to member, an object of a
+class with a call operator) is reported unless a line here proves it, every
+argument judged, also those past the parameters of a C-variadic one. The intrusive form (a
 collection whose element type is ``T`` itself) is accepted only when ``T``
 holds, by containment, a member of a class declared ``DMibIntrusiveLink``;
 otherwise the annotation is a misuse reported at the declaration and credited
@@ -411,7 +425,14 @@ nowhere (an owning container not on the owner lists would otherwise pass for
 an intrusive one). An assignment through a structured binding by value of a
 member declared ``DMibStaticStorage`` or ``DMibActorEntriesOf`` is verified
 like one to the member of any other object; what a coroutine declared
-``DMibStaticStorage`` on its result gives, awaited, is proven static.
+``DMibStaticStorage`` on its result gives, awaited, is proven static, and so
+is what a conversion function declared so gives, also as an implicit
+conversion; a ``co_return`` of an annotated pointer reads it. Stated limit: a
+flow into an annotated declaration through the body of a function in a system
+header (``std::make_unique<CHolder>(&Local)``, ``emplace``, ``construct_at``)
+isn't verified: bodies in system headers are not verified, and a report could
+only point into the library; Malterlib's own helpers aren't system headers and
+are verified as instantiations.
 Stated limit: linking an object into an intrusive collection through a link
 member directly (``Other.m_Link.f_LinkAfter(&pEntry->m_Link)``), without
 naming the collection, is not followed, like an entry carrying its links when

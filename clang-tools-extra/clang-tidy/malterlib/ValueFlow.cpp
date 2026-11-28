@@ -8971,7 +8971,9 @@ void CProvenance::step(
   // VERIFY-GRAMMAR E): each part it names, by the declaration alone; of a
   // walk with the parts on top (setPartsOnTop), those as well as what the
   // walk from before this work follows below.
-  if (Call)
+  // Of the thread-local checks' walk, a callee declared to give the data of
+  // the thread it names gives that, its parts aside (round 328).
+  if (Call && !(bPartsOnTop && Of.Callee && returnsGivenThreadLocal(Of.Callee)))
     if (const llvm::SmallVector<const Expr *, 2> Parts = returnedParts(Call);
         !Parts.empty()) {
       for (const Expr *Each : Parts)

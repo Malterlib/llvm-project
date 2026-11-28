@@ -129,6 +129,36 @@ void verifyKeepsGivenFunction(
 /// lambda that isn't called in place.
 bool isTrackedLocal(const VarDecl *Local);
 
+/// The value of a local at a use, the one routine of VERIFY-GRAMMAR's tracked
+/// locals that lists A, B, D and E share (round 328).
+struct CTrackedValues {
+  enum class EKind {
+    /// A reference that isn't to a local slot: judged by what it is bound
+    /// to, by each list's own lines.
+    NotSlot,
+    /// It proves nothing: not tracked, a reference to a slot not by its
+    /// bare name, or a class-typed local that changes.
+    Nothing,
+    /// The values that reach the use.
+    Values
+  };
+  EKind Kind = EKind::Nothing;
+  /// What a parameter is given can reach too.
+  bool Given = false;
+  /// Each value, and whether it is a step of what reached the step, at
+  /// which the first is then.
+  llvm::SmallVector<std::pair<const Expr *, bool>, 4> Values;
+  /// The local the values are of (of a reference, the slot it names).
+  const VarDecl *Of = nullptr;
+};
+
+/// The values of \p Local at the use \p At: of a tracked pointer local, what
+/// the flow says reaches it; of a tracked iterator or handle local nothing
+/// changes, its initializer; of a local reference to a slot named bare, the
+/// slot's at the use. A conditional value is given whole, keeping its value
+/// category and the load around it.
+CTrackedValues trackedValuesAt(const VarDecl *Local, const Stmt *At);
+
 /// Whether \p Call is a move or a forward recognised by its declaration:
 /// `std::move`, `std::forward` and the like as clang knows them, or a free
 /// function of the MoveFunctions or ForwardFunctions options.

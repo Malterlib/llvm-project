@@ -246,6 +246,14 @@ bool coroutineResult(const FunctionDecl *Function) {
               .empty();
 }
 
+const FunctionDecl *coroutineMisuseAt(const FunctionDecl *Function) {
+  if (!Function)
+    return nullptr;
+  if (const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern())
+    return coroutineResult(Function) ? Pattern : nullptr;
+  return writtenCoroutineResult(Function) ? Function : nullptr;
+}
+
 bool writtenCoroutineResult(const FunctionDecl *Function) {
   if (!Function)
     return false;
@@ -1354,6 +1362,20 @@ static const LambdaExpr *enclosingClosure(const Stmt *At,
   for (const Stmt *Each : Passed)
     Known[Each] = Found;
   return Found;
+}
+
+bool copiedIntoMutableLambda(const DeclRefExpr *Ref, ASTContext &Context) {
+  if (!Ref || !Ref->refersToEnclosingVariableOrCapture())
+    return false;
+  const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
+  if (!Variable)
+    return false;
+  for (const LambdaExpr *Lambda = enclosingClosure(Ref, Context); Lambda;
+       Lambda = enclosingClosure(Lambda, Context))
+    for (const LambdaCapture &Capture : Lambda->captures())
+      if (Capture.capturesVariable() && Capture.getCapturedVar() == Variable)
+        return Capture.getCaptureKind() == LCK_ByCopy && Lambda->isMutable();
+  return false;
 }
 
 const LambdaExpr *closureCopying(const VarDecl *Local, const Stmt *At) {
@@ -11604,6 +11626,48 @@ void elementTypesOf(QualType Collection, const ASTContext &Context,
   }
 }
 
+void heldTypesOf(QualType Collection, const ASTContext &Context,
+                 llvm::SmallVectorImpl<QualType> &Held) {
+  elementTypesOf(Collection, Context, Held);
+  const auto *Record = Collection.getNonReferenceType()->getAsCXXRecordDecl();
+  if (!Record || !Record->hasDefinition())
+    return;
+  Record = Record->getDefinition();
+  // Its keys too: `key_type`, and the type arguments that aren't policies.
+  llvm::SmallVector<const NamedDecl *, 2> Found;
+  if (lookupMember(
+          Record,
+          DeclarationName(
+              &const_cast<ASTContext &>(Context).Idents.get("key_type")),
+          /*NonStatic=*/false, Found) &&
+      Found.size() == 1)
+    if (const auto *Alias = dyn_cast<TypedefNameDecl>(Found.front()))
+      Held.push_back(
+          Alias->getUnderlyingType().getCanonicalType().getUnqualifiedType());
+  const auto *Specialization =
+      dyn_cast<ClassTemplateSpecializationDecl>(Record);
+  if (!Specialization)
+    return;
+  const TemplateParameterList *Parameters =
+      Specialization->getSpecializedTemplate()->getTemplateParameters();
+  const llvm::ArrayRef<TemplateArgument> Arguments =
+      Specialization->getTemplateArgs().asArray();
+  for (unsigned iArgument = 0; iArgument < Arguments.size(); ++iArgument) {
+    if (Arguments[iArgument].getKind() != TemplateArgument::Type)
+      continue;
+    const NamedDecl *Parameter = iArgument < Parameters->size()
+                                     ? Parameters->getParam(iArgument)
+                                     : nullptr;
+    if (Parameter && Parameter->getIdentifier() &&
+        isPolicyParameterName(Parameter->getName()))
+      continue;
+    Held.push_back(Arguments[iArgument]
+                       .getAsType()
+                       .getCanonicalType()
+                       .getUnqualifiedType());
+  }
+}
+
 EEntriesOfShape entriesOfShape(QualType Declared, const FieldDecl *Of,
                                const ASTContext &Context) {
   if (!Of)
@@ -12233,8 +12297,10 @@ static EStatic loadedStatic(const Expr *Loaded, ASTContext &Context, int Depth) 
   if (!Ref)
     return EStatic::None;
   const ValueDecl *Named = Ref->getDecl();
+  // Not a copy a `mutable` lambda holds, an ordinary local of it (round 328).
   if (staticStorage(Named))
-    return EStatic::Static;
+    return copiedIntoMutableLambda(Ref, Context) ? EStatic::None
+                                                 : EStatic::Static;
   const auto *Variable = dyn_cast<VarDecl>(Named);
   // A local reference to a slot, the slot it is bound to; not to a local
   // that isn't declared so, whose value where the reference is read can't be

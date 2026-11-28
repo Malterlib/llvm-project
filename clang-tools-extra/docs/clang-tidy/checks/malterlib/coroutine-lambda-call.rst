@@ -526,7 +526,9 @@ Options
    handles), is judged by its name first, so declaring it so changes no
    report; an explicit specialization only when it is declared so itself
    (also a constructor or an operator explicitly specialized for one
-   instantiation of a class declared so), and aggregate initialization of a
+   instantiation of a class declared so, which is then verified like a
+   function; the verification asks the credit's own test of what the class
+   form covers, also for an ``operator =`` in C1), and aggregate initialization of a
    class declared so not at all, which runs no constructor. An override must be declared so as
    what it overrides is, which is reported otherwise.
 

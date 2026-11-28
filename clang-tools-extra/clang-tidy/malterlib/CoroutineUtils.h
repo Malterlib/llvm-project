@@ -363,12 +363,24 @@ bool returnsMalterlibFuture(const FunctionDecl *Function);
 /// Whether \p Function is a coroutine by its declared result type: a future
 /// of Malterlib, or a class with a `promise_type`. A result annotation on it,
 /// but DMibStaticStorage, is a misuse credited nowhere (round 326).
+/// Whether \p Ref names a copy a `mutable` lambda captured by copy, an
+/// ordinary local of the lambda: not the annotated declaration it was copied
+/// from (VERIFY-GRAMMAR tracked locals, round 328).
+bool copiedIntoMutableLambda(const DeclRefExpr *Ref, ASTContext &Context);
+
 bool coroutineResult(const FunctionDecl *Function);
 
 /// Whether \p Function, as written, is a coroutine by its result type
 /// (coroutineResult): of a template whose result type is dependent, as one
 /// of its instantiations in the translation unit is (round 327).
 bool writtenCoroutineResult(const FunctionDecl *Function);
+
+/// The one routine for the coroutine misuse of a result annotation (round
+/// 328): the declaration where it is written, of \p Function or of what
+/// it was instantiated from, when \p Function is a coroutine by its result
+/// type, decided on the instantiation; null when it isn't. Of a template
+/// whose result type is dependent, as its instantiations are.
+const FunctionDecl *coroutineMisuseAt(const FunctionDecl *Function);
 
 /// Whether the awaiter of \p Suspend never suspends: `CSuspendNever`, or one
 /// whose `await_ready` that isn't virtual only returns true.
@@ -1597,6 +1609,11 @@ bool lookupMember(const CXXRecordDecl *Record, DeclarationName Name,
 void elementTypesOf(QualType Collection, const ASTContext &Context,
                     llvm::SmallVectorImpl<QualType> &Elements,
                     bool *pGuessed = nullptr);
+
+/// What \p Collection holds: its element types (elementTypesOf) and its
+/// keys, `key_type` and the type arguments that aren't policies (round 328).
+void heldTypesOf(QualType Collection, const ASTContext &Context,
+                 llvm::SmallVectorImpl<QualType> &Held);
 
 /// Whether a template parameter named \p Name is a policy of a collection,
 /// not what it holds: a comparator, an allocator, a hash, traits.

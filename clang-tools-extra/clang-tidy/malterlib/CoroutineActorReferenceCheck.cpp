@@ -1103,12 +1103,16 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
     // member of its object, `DMibActorEntriesOf(mp_Pool) CEntry *_pEntry`.
     // As the value at the use: of one held by value, only when nothing can
     // make it hold something else (changedAnywhere).
+    // Not a copy a `mutable` lambda holds (round 328).
     if (const FieldDecl *Of = creditedEntriesOf(Ref->getDecl());
-        Of && isa<ParmVarDecl>(Ref->getDecl()) && keptThroughEntriesOf(Of) &&
+        Of && isa<ParmVarDecl>(Ref->getDecl()) &&
+        !copiedIntoMutableLambda(
+            Ref, const_cast<ASTContext &>(Ref->getDecl()->getASTContext())) &&
+        keptThroughEntriesOf(Of) &&
         pointsToEntryOf(Ref->getDecl()->getType(), Of) &&
         (Ref->getDecl()->getType()->isReferenceType() ||
-         !useClassifier(const_cast<ASTContext &>(
-                            Ref->getDecl()->getASTContext()))
+         !useClassifier(
+              const_cast<ASTContext &>(Ref->getDecl()->getASTContext()))
               .changedAnywhere(cast<VarDecl>(Ref->getDecl())))) {
       ++EntriesOfCredits;
       Key = nullptr;
@@ -9089,11 +9093,14 @@ public:
         Of = Star->getSubExpr()->IgnoreParenImpCasts();
       const auto *Method = dyn_cast_or_null<CXXMethodDecl>(CurrentCoroutine);
       const auto *Self = dyn_cast<DeclRefExpr>(Of);
+      // The explicit object only declared as an actor class (round 328).
       const bool OfActor =
           isa<CXXThisExpr>(Of) ||
           (Self && Method && Method->isExplicitObjectMemberFunction() &&
            Method->getNumParams() >= 1 &&
-           Self->getDecl() == Method->getParamDecl(0));
+           Self->getDecl() == Method->getParamDecl(0) &&
+           isActorClass(
+               Self->getType().getNonReferenceType()->getAsCXXRecordDecl()));
       bool NeverChanges = false;
       for (const FieldDecl *Field : Fields) {
         if (Field->getType()->isReferenceType() ||
@@ -9149,7 +9156,9 @@ public:
                        Method->getNumParams() >= 1 &&
                        Method->getParamDecl(0) == Parameter &&
                        !namesCopy(Ref, Parameter) && isActorClass(Own) &&
-                       Named && Own->hasDefinition() &&
+                       // Declared as an actor class; as any other base it is
+                       // an ordinary parameter (round 328).
+                       Named && isActorClass(Named) && Own->hasDefinition() &&
                        (Named->getCanonicalDecl() == Own->getCanonicalDecl() ||
                         Own->getDefinition()->isDerivedFrom(Named))
                    ? EStable::Placed

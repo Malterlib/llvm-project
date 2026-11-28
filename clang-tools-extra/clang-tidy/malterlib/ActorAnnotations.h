@@ -123,6 +123,12 @@ bool keepsArgument(const FunctionDecl *Function, unsigned iParameter);
 /// callable: keptFunctionParameters.
 bool keepsGivenFunction(const FunctionDecl *Function);
 
+/// Whether the class form of DMibKeepsGivenFunction covers \p Function: a
+/// constructor or an operator of a class declared so, not one explicitly
+/// specialized, which only its own annotation covers. The one test of the
+/// credit and the verification (round 328).
+bool keepsGivenFunctionByClass(const FunctionDecl *Function);
+
 /// Whether \p Record, or what it was instantiated from, is declared
 /// `DMibKeepsGivenFunction`, which covers its constructors and operators.
 bool keepsGivenFunction(const CXXRecordDecl *Record);

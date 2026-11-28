@@ -2915,24 +2915,21 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
          {std::pair{AnnotationReturnsThreadLocal, "DMibReturnsThreadLocal"},
           std::pair{AnnotationReturnsGivenThreadLocal,
                     "DMibReturnsGivenThreadLocal"}})
-      if (writtenCoroutineResult(Annotated) ||
-          (Annotated->getTemplateInstantiationPattern() &&
-           coroutineResult(Annotated))) {
+      if (const FunctionDecl *Misused = coroutineMisuseAt(Annotated)) {
         // On a coroutine by its result type a misuse, credited nowhere
-        // (round 326); of a template whose result type is dependent, as its
-        // instantiations are (round 327). Reported where it is written.
-        if (!Annotated->getTemplateInstantiationPattern() &&
-            llvm::any_of(Annotated->specific_attrs<AnnotateAttr>(),
+        // (round 326); decided on the instantiation by the one routine,
+        // reported where it is written (round 328).
+        if (llvm::any_of(Misused->specific_attrs<AnnotateAttr>(),
                          [&](const AnnotateAttr *Attribute) {
                            return Attribute->getAnnotation() == Kind &&
                                   !Attribute->isInherited();
                          }))
-          diag(Annotated->getLocation(),
+          diag(Misused->getLocation(),
                "%0 is a coroutine declared %1, which on a coroutine is a "
                "misuse: what its future gives crosses a suspension, and "
                "possibly a thread, before the caller sees it, so nothing is "
                "credited")
-              << Annotated << Name;
+              << Misused << Name;
       } else if (statedOnlyLater(Annotated, Kind))
         diag(Annotated->getLocation(),
              "%0 is declared %1 here, but not where it is first declared, so "
@@ -3098,13 +3095,17 @@ static bool provenThreadLocal(const Expr *E, bool Given,
         const auto *Ref = dyn_cast<DeclRefExpr>(G);
         const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
         if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
-            !Local->getType()->isPointerType() || !isTrackedLocal(Local))
+            !Local->getType().getNonReferenceType()->isPointerType())
           return false;
-        const std::optional<llvm::SmallVector<const Expr *, 4>> Values =
-            localValuesAt(Local, Ref);
-        return Values && !Values->empty() &&
-               llvm::all_of(*Values,
-                            [&](const Expr *Value) { return Next(Value); });
+        // Its values at the use, by the one routine the lists share
+        // (trackedValuesAt), each whole, a conditional with its load
+        // (round 328).
+        const CTrackedValues Values = trackedValuesAt(Local, Ref);
+        return Values.Kind == CTrackedValues::EKind::Values && !Values.Given &&
+               !Values.Values.empty() &&
+               llvm::all_of(Values.Values, [&](const auto &Value) {
+                 return !Value.second && Next(Value.first);
+               });
       };
       return Loaded(Cast->getSubExpr(), 0);
     }
@@ -3137,10 +3138,13 @@ static bool provenThreadLocal(const Expr *E, bool Given,
       return false;
     if (Variable->getTLSKind() != VarDecl::TLS_None)
       return !Given && !Variable->getType()->isReferenceType();
-    // A local reference is what it is bound to.
+    // A local reference is what it is bound to, not of a local slot
+    // (trackedValuesAt).
     if (Variable->hasLocalStorage() && !isa<ParmVarDecl>(Variable) &&
         Variable->getType()->isReferenceType() && Variable->getInit())
-      return Next(Variable->getInit());
+      return trackedValuesAt(Variable, Ref).Kind ==
+                 CTrackedValues::EKind::NotSlot &&
+             Next(Variable->getInit());
     return false;
   }
   if (isa<CallExpr>(E)) {
@@ -3154,6 +3158,11 @@ static bool provenThreadLocal(const Expr *E, bool Given,
       if (Given ? returnsGivenThreadLocal(Callee) : returnsThreadLocal(Callee))
         return true;
       if (Given && returnsThreadLocal(Callee))
+        return false;
+      // Symmetrically, one declared to give the given thread's data is
+      // never the calling thread's, its DMibReturnsPart parts aside (round
+      // 328).
+      if (!Given && returnsGivenThreadLocal(Callee))
         return false;
     }
     // Declared to give a part of what it is given (DMibReturnsPart):

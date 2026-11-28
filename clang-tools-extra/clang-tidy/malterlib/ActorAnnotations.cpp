@@ -245,15 +245,19 @@ bool keepsGivenFunction(const FunctionDecl *Function) {
     if (firstDeclarationParameterFact(Function, iParameter,
                                       AnnotationKeepsGivenFunction))
       return true;
+  return keepsGivenFunctionByClass(Function);
+}
+
+bool keepsGivenFunctionByClass(const FunctionDecl *Function) {
   // Of a class declared so, its constructors and operators; not one
   // explicitly specialized for one instantiation, which is credited only by
   // its own declaration.
-  if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
-      Method &&
-      (isa<CXXConstructorDecl>(Method) || Method->isOverloadedOperator()) &&
-      Method->getTemplateSpecializationKind() != TSK_ExplicitSpecialization)
-    return keepsGivenFunction(Method->getParent());
-  return false;
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
+  return Method &&
+         (isa<CXXConstructorDecl>(Method) || Method->isOverloadedOperator()) &&
+         Method->getTemplateSpecializationKind() !=
+             TSK_ExplicitSpecialization &&
+         keepsGivenFunction(Method->getParent());
 }
 
 /// The annotation of \p Kind that counts for \p Function, or with \p

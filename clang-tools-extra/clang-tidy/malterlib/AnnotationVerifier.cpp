@@ -437,9 +437,25 @@ static bool keepsDesignating(const Stmt *Up) {
   return false;
 }
 
+/// Whether calling \p Method on a local changes nothing of it: const, or
+/// `*` or `->`, which read.
+static bool changesNothing(const CXXMethodDecl *Method) {
+  if (Method->isConst())
+    return true;
+  if (Method->isExplicitObjectMemberFunction() && Method->getNumParams() >= 1) {
+    const QualType Object = Method->getParamDecl(0)->getType();
+    if (!Object->isReferenceType() ||
+        Object.getNonReferenceType().isConstQualified())
+      return true;
+  }
+  return Method->getOverloadedOperator() == OO_Star ||
+         Method->getOverloadedOperator() == OO_Arrow;
+}
+
 void CBody::localFacts(const VarDecl *Local) const {
   CLocalFacts &Fact = Facts[Local];
   const bool Reference = Local->getType()->isReferenceType();
+  const bool ClassLocal = !Reference && Local->getType()->isRecordType();
   auto Untrack = [&](const Stmt *At) {
     if (!Fact.Untracking ||
         Context.getSourceManager().isBeforeInTranslationUnit(
@@ -503,12 +519,43 @@ void CBody::localFacts(const VarDecl *Local) const {
         Assign(Binary);
       continue;
     }
+    // `It.f_Repoint(X)`: the base of a member function that changes it.
+    if (const auto *Member = dyn_cast<MemberExpr>(Up);
+        Member && ClassLocal &&
+        Member->getBase()->IgnoreParenImpCasts() ==
+            Named->IgnoreParenImpCasts()) {
+      if (const auto *Method = dyn_cast<CXXMethodDecl>(Member->getMemberDecl());
+          Method && !Method->isStatic() && !changesNothing(Method) &&
+          Method->getOverloadedOperator() != OO_PlusPlus &&
+          Method->getOverloadedOperator() != OO_MinusMinus &&
+          Method->getOverloadedOperator() != OO_PlusEqual &&
+          Method->getOverloadedOperator() != OO_MinusEqual)
+        Untrack(Member);
+      continue;
+    }
     if (const auto *Call = dyn_cast<CallExpr>(Up)) {
       if (isBuiltinAddressOf(Call) || isAddressOfCall(Call)) {
         Untrack(Call);
         continue;
       }
       const FunctionDecl *Callee = Call->getDirectCallee();
+      // Of a local of class type, an iterator or a handle, a member function
+      // that isn't const called on it by any syntax, `It = X`,
+      // `It.operator=(X)`, `It.f_Repoint(X)`, is a change not followed: it
+      // untracks it; `*`, `->` and a const member function read
+      // (VERIFY-GRAMMAR tracked locals, round 328). A step, `++It`, `It +=
+      // 2`, is followed as one (A5 reads it); after it the local's values
+      // aren't its initializer (trackedValuesAt).
+      if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+          ClassLocal && Method && !Method->isStatic() &&
+          receiverOf(Call, Callee).Object == Named && !changesNothing(Method) &&
+          Method->getOverloadedOperator() != OO_PlusPlus &&
+          Method->getOverloadedOperator() != OO_MinusMinus &&
+          Method->getOverloadedOperator() != OO_PlusEqual &&
+          Method->getOverloadedOperator() != OO_MinusEqual) {
+        Untrack(Call);
+        continue;
+      }
       // Assigned or stepped by an operator of its class, `It = ...`,
       // `++It`; any other member function is told by what is followed.
       if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call);
@@ -930,6 +977,76 @@ static CReaching reachingAt(const VarDecl *Local, const Stmt *At,
       return CReaching();
     }
   }
+  return Result;
+}
+
+CTrackedValues trackedValuesAt(const VarDecl *Local, const Stmt *At) {
+  CTrackedValues Result;
+  const Decl *Root = Local ? rootOf(Local) : nullptr;
+  if (!Root || !At)
+    return Result;
+  const CBody &Body = bodyOf(Root, Local->getASTContext());
+  // A local reference to a slot: followed to the local whose name, or that
+  // of another such reference, is its initializer, and judged by its values
+  // at the use; another initializer naming a local slot proves nothing; one
+  // naming none isn't this rule's.
+  if (Local->getType()->isReferenceType()) {
+    const Expr *Init = Local->getInit();
+    if (!Init || isa<ParmVarDecl>(Local))
+      return Result;
+    auto IsSlot = [](const VarDecl *Variable) {
+      return Variable && Variable->hasLocalStorage() &&
+             (Variable->getType()->isReferenceType() ||
+              Variable->getType()->isPointerType() ||
+              Variable->getType()->isRecordType());
+    };
+    if (const auto *Bound = dyn_cast<DeclRefExpr>(Init->IgnoreParenNoopCasts(
+            const_cast<ASTContext &>(Local->getASTContext())));
+        Bound && IsSlot(dyn_cast<VarDecl>(Bound->getDecl()))) {
+      const auto *Slot = cast<VarDecl>(Bound->getDecl());
+      if (Slot == Local)
+        return Result;
+      CTrackedValues Of = trackedValuesAt(Slot, At);
+      if (Of.Kind == CTrackedValues::EKind::NotSlot)
+        Of.Kind = CTrackedValues::EKind::Nothing;
+      if (!Of.Of)
+        Of.Of = Slot;
+      return Of;
+    }
+    bool NamesSlot = false;
+    TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *S) {
+      if (!S || NamesSlot)
+        return;
+      if (const auto *Ref = dyn_cast<DeclRefExpr>(S);
+          Ref && IsSlot(dyn_cast<VarDecl>(Ref->getDecl())))
+        NamesSlot = true;
+      for (const Stmt *Child : S->children())
+        Visit(Child);
+    };
+    Visit(Init);
+    Result.Kind = NamesSlot ? CTrackedValues::EKind::Nothing
+                            : CTrackedValues::EKind::NotSlot;
+    return Result;
+  }
+  Result.Kind = CTrackedValues::EKind::Nothing;
+  if (!isTrackedLocal(Local))
+    return Result;
+  Result.Of = Local;
+  // Of class type, an iterator or a handle, which the flow doesn't tell: by
+  // its one initializer when nothing changes it.
+  if (Local->getType()->isRecordType()) {
+    if (Body.assigned(Local) || !Local->getInit())
+      return Result;
+    Result.Kind = CTrackedValues::EKind::Values;
+    Result.Values.push_back({Local->getInit(), false});
+    return Result;
+  }
+  const CReaching Reaching = reachingAt(Local, At, Body);
+  if (!Reaching.Told)
+    return Result;
+  Result.Kind = CTrackedValues::EKind::Values;
+  Result.Given = Reaching.Given;
+  Result.Values = Reaching.Values;
   return Result;
 }
 
@@ -2063,16 +2180,13 @@ CProof::EAccess CProof::iterator(const Expr *E, int Depth) {
     return EAccess::Iterator;
   const auto *Ref = dyn_cast<DeclRefExpr>(E);
   const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
-  if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
-      Local->getType()->isReferenceType() || !isTrackedLocal(Local))
+  if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local))
     return EAccess::None;
-  const CReaching Reaching = reachingAt(Local, Ref, Body);
-  // The flow tells the values of scalar slots only, never of an iterator
-  // object, so this branch never succeeded: an iterator never assigned nor
-  // stepped is what initialized it (round 327).
-  if (!Reaching.Told && !Body.assigned(Local) && Local->getInit())
-    return iterator(Local->getInit(), Depth + 1);
-  if (!Reaching.Told || Reaching.Given || Reaching.Values.empty())
+  // Its values at the use, by the one routine (trackedValuesAt): of an
+  // iterator nothing changes, its initializer.
+  const CTrackedValues Reaching = trackedValuesAt(Local, Ref);
+  if (Reaching.Kind != CTrackedValues::EKind::Values || Reaching.Given ||
+      Reaching.Values.empty())
     return EAccess::None;
   EAccess Kind = EAccess::None;
   for (const auto &[Value, Stepped] : Reaching.Values) {
@@ -2110,10 +2224,9 @@ bool CProof::local(const VarDecl *Local, const Stmt *At, int Depth) {
     return true;
   const llvm::scope_exit Done(
       [&] { InProgress.erase({Local, At}); });
-  if (!isTrackedLocal(Local))
-    return false;
-  const CReaching Reaching = reachingAt(Local, At, Body);
-  if (!Reaching.Told || Reaching.Given)
+  // Its values at the use, by the one routine (trackedValuesAt).
+  const CTrackedValues Reaching = trackedValuesAt(Local, At);
+  if (Reaching.Kind != CTrackedValues::EKind::Values || Reaching.Given)
     return false;
   const CXXForRangeStmt *Range = Body.rangeForOf(Local);
   for (const auto &[Value, Stepped] : Reaching.Values) {
@@ -2177,6 +2290,10 @@ bool CProof::value(const Expr *E, int Depth) {
     case CK_BitCast:
     case CK_DerivedToBase:
     case CK_UncheckedDerivedToBase:
+      return value(Cast->getSubExpr(), Depth + 1);
+    // Through a conversion function, the call it is: declared
+    // DMibStaticStorage, as the explicit call (round 328).
+    case CK_UserDefinedConversion:
       return value(Cast->getSubExpr(), Depth + 1);
     case CK_NullToPointer:
       return true;
@@ -2302,7 +2419,9 @@ bool CProof::load(const Expr *G, int Depth) {
       return true;
     if (!Variable->hasLocalStorage())
       return false;
-    // A local reference to a pointer: what the slot it is bound to holds.
+    // A local reference to a slot: the slot's values at the use, when it is
+    // bound to its bare name (trackedValuesAt); bound otherwise to a local
+    // slot, nothing; else what it is bound to.
     if (Variable->getType()->isReferenceType()) {
       const Expr *Init = Variable->getInit();
       if (!Init || isa<ParmVarDecl>(Variable))
@@ -2310,12 +2429,18 @@ bool CProof::load(const Expr *G, int Depth) {
       if (const CXXForRangeStmt *Range = Body.rangeForOf(Variable);
           Range && Range->getLoopVariable() == Variable)
         return range(Range, /*Loaded=*/true);
-      const auto *Bound = dyn_cast<DeclRefExpr>(Init->IgnoreParenImpCasts());
-      const auto *Slot = Bound ? dyn_cast<VarDecl>(Bound->getDecl()) : nullptr;
-      if (Slot && Slot->hasLocalStorage() &&
-          !Slot->getType()->isReferenceType() && !annotatedAlike(Slot, Bound))
-        return local(Slot, Ref, Depth + 1);
-      return load(Init, Depth + 1);
+      const CTrackedValues Of = trackedValuesAt(Variable, Ref);
+      switch (Of.Kind) {
+      case CTrackedValues::EKind::NotSlot:
+        return load(Init, Depth + 1);
+      case CTrackedValues::EKind::Nothing:
+        return Of.Of && annotatedAlike(Of.Of, Ref);
+      case CTrackedValues::EKind::Values:
+        if (Of.Of && annotatedAlike(Of.Of, Ref))
+          return true;
+        return Of.Of && local(Of.Of, Ref, Depth + 1);
+      }
+      return false;
     }
     return local(Variable, Ref, Depth + 1);
   }
@@ -2510,6 +2635,14 @@ CProof::CArgument CProof::argument(QualType Type, const Expr *Argument,
     // _pAnchor)`, `f_Swap(_Foreign)`): only a collection on the same path
     // annotated with the same member, or one made empty (round 324).
     Judged.Proven = collection(Argument);
+  } else {
+    // An allow-list (round 328): a number, an enumeration, bool, or an
+    // object of a class without a call operator that can't refer; anything
+    // else, a pointer to member too, isn't proven.
+    const QualType Value = Referent.getCanonicalType();
+    Judged.Proven = Value->isArithmeticType() || Value->isEnumeralType() ||
+                    (Value->isRecordType() && !canReferBack(Value, Context) &&
+                     !isIteratorType(Value));
   }
   return Judged;
 }
@@ -2688,15 +2821,15 @@ private:
 
 bool CPartProof::local(const VarDecl *Local, const Stmt *At, int Depth,
                        bool (CPartProof::*Each)(const Expr *, int)) {
-  if (!isTrackedLocal(Local))
-    return false;
   // A step of it, `++p`, `p += 2`, stays in what the values that reach the
   // step are in, each step once (a loop steps it again).
   llvm::SmallPtrSet<const Expr *, 4> Stepped;
   bool Valued = false;
   TCRecursive<bool(const Stmt *)> Reaches = [&](const Stmt *Where) -> bool {
-    const CReaching Reaching = reachingAt(Local, Where, Body);
-    if (!Reaching.Told || Reaching.Given || Reaching.Values.empty())
+    // Its values there, by the one routine (trackedValuesAt).
+    const CTrackedValues Reaching = trackedValuesAt(Local, Where);
+    if (Reaching.Kind != CTrackedValues::EKind::Values || Reaching.Given ||
+        Reaching.Values.empty())
       return false;
     for (const auto &Value : Reaching.Values) {
       if (Value.second) {
@@ -2868,13 +3001,15 @@ bool CPartProof::pointer(const Expr *E, int Depth) {
       const Expr *Loaded = Cast->getSubExpr()->IgnoreParenNoopCasts(Context);
       const auto *Ref = dyn_cast<DeclRefExpr>(Loaded);
       const auto *Variable = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
-      if (!Variable || !Variable->getType()->isPointerType())
+      if (!Variable ||
+          !Variable->getType().getNonReferenceType()->isPointerType())
         return false;
       // The pointer parameter declared so, never pointed elsewhere.
       if (rootParameter(Variable))
         return !Body.assigned(Variable) && !Body.untracking(Variable);
       if (!Variable->hasLocalStorage() || isa<ParmVarDecl>(Variable))
         return false;
+      // Also a local reference to a pointer local, by the one routine.
       return local(Variable, Ref, Depth, &CPartProof::pointer);
     }
     default:
@@ -3196,6 +3331,11 @@ void CVerifier::slotUse(const Expr *E, const ValueDecl *Declared,
       return report(EVerifyFinding::Unfollowed, Return, Declared);
     return;
   }
+  // A `co_return` of it reads it: what the promise is given is a copy (of a
+  // coroutine declared DMibStaticStorage on its result verified like a
+  // return; round 328).
+  if (isa<CoreturnStmt>(P))
+    return;
   if (const auto *Cast = dyn_cast<ExplicitCastExpr>(P)) {
     if (Cast->getTypeAsWritten()->isVoidType() ||
         (Cast->getTypeAsWritten()->isReferenceType() &&
@@ -3299,6 +3439,20 @@ void CVerifier::collectionCall(const CallExpr *Call, const ValueDecl *Declared,
     }
     if (!Judged.Proven)
       report(EVerifyFinding::Unproven, Argument, Declared);
+    Inserts = Inserts || Judged.Asked;
+  }
+  // The arguments past the parameters of a C-variadic one, each judged by
+  // its own type (round 328).
+  for (unsigned i = argumentShift(Call, Method) + Arguments.size();
+       i < Call->getNumArgs(); ++i) {
+    const Expr *Argument = Call->getArg(i);
+    CProof Proof(Body, false, Of, Path);
+    const CProof::CArgument Judged =
+        Proof.argument(Argument->getType(), Argument, Collection);
+    if (Judged.ByValue || !Judged.Proven)
+      report(Judged.ByValue ? EVerifyFinding::Unfollowed
+                            : EVerifyFinding::Unproven,
+             Argument, Declared);
     Inserts = Inserts || Judged.Asked;
   }
   // Only an insert, given an entry; a removal (RemovingMethods); or an
@@ -3882,14 +4036,10 @@ bool keepsGivenFunctionVerified(const FunctionDecl *Function,
                                 const ASTContext &Context) {
   if (!keepsGivenFunction(Function) || !isVerifiedRoot(Function, Context))
     return false;
-  // A constructor or an operator of a class declared so: the class
-  // annotation is trusted.
-  if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
-      Method &&
-      (isa<CXXConstructorDecl>(Method) || Method->isOverloadedOperator()) &&
-      keepsGivenFunction(Method->getParent()))
-    return false;
-  return true;
+  // A constructor or an operator the class annotation covers is trusted,
+  // by the credit side's own test; one explicitly specialized is covered
+  // only by its own annotation and verified (round 328).
+  return !keepsGivenFunctionByClass(Function);
 }
 
 /// Whether what is awaited at \p Await, whose operand is the call of the
@@ -3970,13 +4120,12 @@ static bool vouchedCall(const CallExpr *Call, const Expr *Given,
   if (!Callee)
     return false;
   // An assignment: only declared so, or of a class declared so.
+  // Declared so itself, or of a class whose annotation covers it, by the
+  // credit side's own test (keepsGivenFunctionByClass, round 328).
   if (Callee->getOverloadedOperator() == OO_Equal) {
-    const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
     const ParmVarDecl *Bound = parameterOfArgument(Call, Callee, Given);
-    return Bound &&
-           ((Method && keepsGivenFunction(Method->getParent())) ||
-            (keepsGivenFunction(Callee) &&
-             keepsGivenFunctionAt(Callee, Bound->getFunctionScopeIndex())));
+    return Bound && keepsGivenFunction(Callee) &&
+           keepsGivenFunctionAt(Callee, Bound->getFunctionScopeIndex());
   }
   const ParmVarDecl *Bound = parameterOfArgument(Call, Callee, Given);
   return Bound &&
