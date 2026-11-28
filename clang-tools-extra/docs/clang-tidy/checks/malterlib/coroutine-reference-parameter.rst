@@ -185,7 +185,11 @@ these), whether the body can be seen or not, also of a callee declared
 (``_Holder.m_Map.f_FindEqual(1)``, ``fg_Front(_pHolder->m_Vector)``,
 ``CView View(*_pHolder)``, a lambda called in place that captures them);
 only what a callee declared ``DMibStaticStorage`` on its result gives, and a
-value that can't refer, isn't. Such a value is borrowed from where it is
+value that can't refer, isn't. A record can refer only when it holds, by
+containment, a pointer, reference, view or iterator member not declared
+``DMibStaticStorage`` (what is stored into one declared so is verified
+static); an owner keeps what it owns, and a pointer to a function points to
+code, so neither refers by that. Such a value is borrowed from where it is
 obtained: it is reported where it is used after a suspension that came after
 that, held in a tracked local (a local variable, a local reference, a
 structured binding, a by-copy capture of a lambda made in the function, the

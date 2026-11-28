@@ -83,3 +83,11 @@ struct CActorHolds : CActor
 	DMibSetInConstructor CCow mp_Cow;
 	DMibSetInConstructor NR324::TCVector<int> mp_Values;
 };
+
+// Static storage given through a template's reference parameter, which the
+// language binds only to an object with static storage duration.
+struct CSubquery { int m_Value = 0; };
+inline CSubquery const gc_Subquery{1};
+struct CPredicate { DMibStaticStorage CSubquery const *m_pSubquery = nullptr; };
+template <auto &tf_Subquery> CPredicate fg_MakePredicate() { return {.m_pSubquery = &tf_Subquery}; } // C
+inline CPredicate g_Predicate = fg_MakePredicate<gc_Subquery>();

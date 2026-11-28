@@ -93,12 +93,55 @@ public:
   // What can hold a borrowed value: a pointer, a reference or a view, also in
   // an array or a record, not only in an owner, which keeps what it owns
   // (holdsBorrowed); of a future, what it gives.
+  // Refined by declarations (round 324): a pointer, reference or view member
+  // declared DMibStaticStorage can't carry a borrowed value, since what is
+  // stored into it is verified static (list B); so a record can refer only
+  // when it holds, by containment, a pointer, reference, view or iterator
+  // member not declared so; a pointer to a function, which points to code,
+  // never.
   bool refers(QualType Type) const override {
+    llvm::SmallPtrSet<const RecordDecl *, 8> Seen;
+    return refersIn(Type, Seen);
+  }
+  bool refersIn(QualType Type,
+                llvm::SmallPtrSetImpl<const RecordDecl *> &Seen) const {
     if (Type.isNull())
       return false;
+    Type = Type.getCanonicalType();
+    if (Type->isDependentType())
+      return true;
     if (const QualType Given = futureValueType(Type); !Given.isNull())
-      return !Given->isVoidType() && refers(Given);
-    return holdsBorrowed(Type, Context);
+      return !Given->isVoidType() && refersIn(Given, Seen);
+    if (Type->isFunctionPointerType() || Type->isFunctionReferenceType() ||
+        Type->isMemberFunctionPointerType())
+      return false;
+    if (Type->isPointerType() || Type->isReferenceType() ||
+        Type->isMemberPointerType() || Type->isBlockPointerType())
+      return true;
+    if (const ArrayType *Array = Context.getAsArrayType(Type))
+      return refersIn(Array->getElementType(), Seen);
+    const auto *Record = Type->getAsCXXRecordDecl();
+    if (!Record)
+      return false;
+    // An owner keeps what it owns (holdsBorrowed); a view or an iterator
+    // refers by what it is.
+    const EOwnerKind Kind = ownerKindOf(Type, Context);
+    if (Kind != EOwnerKind::None && Kind != EOwnerKind::Weak)
+      return false;
+    if (isDefaultViewType(Type, Context) || isIteratorType(Type))
+      return true;
+    if (!Record->hasDefinition())
+      return true;
+    Record = Record->getDefinition();
+    if (!Seen.insert(Record).second)
+      return false;
+    for (const CXXBaseSpecifier &Base : Record->bases())
+      if (refersIn(Base.getType(), Seen))
+        return true;
+    for (const FieldDecl *Field : Record->fields())
+      if (!staticStorage(Field) && refersIn(Field->getType(), Seen))
+        return true;
+    return false;
   }
   // Nothing is borrowed from the start, nor is a scope of the data.
   bool isType(QualType) const override { return false; }

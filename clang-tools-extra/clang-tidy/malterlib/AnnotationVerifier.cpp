@@ -2447,6 +2447,11 @@ bool CProof::designates(const Expr *E, int Depth) {
   E = E->IgnoreParens();
   if (const auto *Full = dyn_cast<FullExpr>(E))
     return designates(Full->getSubExpr(), Depth + 1);
+  // A template's reference parameter in an instantiation names what it was
+  // given, `&tf_Subquery` of `template <auto &tf_Subquery>`, which the
+  // language binds only to an object with static storage duration.
+  if (const auto *Substituted = dyn_cast<SubstNonTypeTemplateParmExpr>(E))
+    return designates(Substituted->getReplacement(), Depth + 1);
   if (const auto *Default = dyn_cast<CXXDefaultArgExpr>(E))
     return designates(Default->getExpr(), Depth + 1);
   if (const auto *Default = dyn_cast<CXXDefaultInitExpr>(E))

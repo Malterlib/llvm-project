@@ -1076,6 +1076,9 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
           Step.Definitions.push_back(
               {Of->Variable, Operator->getArg(1),
                !Of->Whole || !Of->Also.empty() || Of->Weak});
+        // Of a model that reports escapes, into what isn't tracked, a store.
+        else if (Model.reportsEscapes() && Model.carries(Operator->getArg(1)))
+          Step.Escapes.push_back(Operator->getArg(1));
     // Of a model that tracks records, a closure holds what it copies, above
     // its own storage: a pointer what it points to, a record what its parts
     // refer to.
@@ -1599,9 +1602,13 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
               addOrigins(Found, Origin);
         return Found;
       };
-      for (const Expr *Escape : Step.Escapes)
+      for (const Expr *Escape : Step.Escapes) {
         for (const COrigin &Origin : Borrowed(Escape))
           OnEscape(Escape, Origin);
+        // A copy of what the model makes a root of copied (copies).
+        if (Escape->isGLValue() && Model.copies(Escape))
+          OnEscape(Escape, COrigin{KeyOf(Escape), Escape, false, false});
+      }
       COrigins GivenToCall;
       if (!Step.OutParameters.empty()) {
         for (const Expr *Operand : Step.CallOperands)
