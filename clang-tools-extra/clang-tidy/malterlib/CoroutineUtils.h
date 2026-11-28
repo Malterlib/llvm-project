@@ -1704,6 +1704,12 @@ void elementTypesOf(QualType Collection, const ASTContext &Context,
 llvm::SmallVector<QualType, 4>
 templateTypeArguments(const CXXRecordDecl *Record);
 
+/// The object \p Receiver of a member call is, past parentheses and the
+/// implicit conversion to the base class the member function was inherited
+/// from: whether it is a declared owner is asked of its own type (round
+/// 332).
+const Expr *objectBeforeBase(const Expr *Receiver);
+
 /// \p E past parentheses and implicit no-op conversions only: the one way
 /// into a proof, which never looks through an explicit cast (round 331).
 const Expr *ignoreParenNoOp(const Expr *E);

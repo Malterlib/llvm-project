@@ -611,7 +611,8 @@ struct CRound318 : CActor
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_List' is declared to change only while its object is mad{{.*}}
 		(void)mp_List.f_Get();
 // CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'mp_List' is declared to change only while its object is mad{{.*}}
-		(void)static_cast<NRound318::CList &&>(mp_List).f_Get();
+		(void)static_cast<NRound318::CList &&>(mp_List).f_Get(); // W (not reported by e07b8e655b6f): M as an xvalue is a change wherever it is (round 332)
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'mp_List' is declared to change only while its object is mad{{.*}}
 	}
 
 	// What a step gives is what it is in in turn.
@@ -869,7 +870,7 @@ struct CRound319Fixed : CActor
 	TCFuture<NRound319::CMovable> f_Moved()
 	{
 		co_return fg_Move(mp_Movable);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Movable' is declared to change only while its object is {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Movable' is declared to change only while its object is {{.*}}
 	}
 
 	NRound319::CMovable f_Taken()
@@ -881,7 +882,7 @@ struct CRound319Fixed : CActor
 	TCFuture<NRound319::CEditable> f_MovedTrivial()
 	{
 		co_return fg_Move(mp_Editable);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Editable' is declared to change only while its object is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Editable' is declared to change only while its object is{{.*}}
 	}
 
 	// A member comparison that isn't const, a free one given what isn't

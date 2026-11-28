@@ -11812,6 +11812,19 @@ templateTypeArguments(const CXXRecordDecl *Record) {
   return Types;
 }
 
+const Expr *objectBeforeBase(const Expr *Receiver) {
+  for (int Step = 0; Receiver && Step < 64; ++Step) {
+    Receiver = Receiver->IgnoreParens();
+    const auto *Cast = dyn_cast<ImplicitCastExpr>(Receiver);
+    if (!Cast || (Cast->getCastKind() != CK_DerivedToBase &&
+                  Cast->getCastKind() != CK_UncheckedDerivedToBase &&
+                  Cast->getCastKind() != CK_NoOp))
+      break;
+    Receiver = Cast->getSubExpr();
+  }
+  return Receiver;
+}
+
 const Expr *ignoreParenNoOp(const Expr *E) {
   for (int Step = 0; E && Step < 64; ++Step) {
     E = E->IgnoreParens();

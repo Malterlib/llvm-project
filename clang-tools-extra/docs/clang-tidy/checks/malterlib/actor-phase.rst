@@ -247,7 +247,12 @@ direct form.
   once per (local, use), a pair met again while decided contributing nothing,
   so a loop stepping a pointer, ``p = p + 1``, costs as many steps as pairs;
   each pair is decided from depth 0, and one cut off by a depth limit isn't
-  kept, so no answer depends on the order of the uses. The credit side gets
+  kept, so no answer depends on the order of the uses. Every tracked local,
+  a pointer too, stays tracked only through a closed list of uses: a load,
+  an assignment, compound assignment or step of the whole local, a
+  comparison, binding to a reference to const (and of a class-typed one the
+  reads above); any other appearance of its name, an inline-asm operand
+  included, makes it prove nothing. The credit side gets
   a local's values from the same routine, a local it doesn't track
   unresolved. A local reference is followed as a reference to a slot by its
   referent type, a pointer, an iterator or a handle (a class with ``*`` or
@@ -317,7 +322,11 @@ change). Outside a constructor or the destructor of its class acting on
 ``this`` (which covers the whole body, the member initializers, the default
 member initializers, and a lambda called there that isn't a coroutine), each
 use of the member, of a part of it (a by-value member that isn't ``mutable``
-or a reference, an element), or of a view of it that isn't const, must be:
+or a reference, an element), or of a view of it that isn't const, must be
+one of these; as an xvalue (through ``std::move``, ``fg_Move``, a cast to an
+rvalue reference) it is a change wherever it is and whatever it is given to,
+a reference to const, an actor call's forwarded argument or a ``co_return``
+into a promise that takes its value by value included:
 
 1. a read: loaded, not evaluated (``sizeof``), or discarded;
 2. made const: bound to a reference to const, converted to a pointer to const,
@@ -325,8 +334,10 @@ or a reference, an element), or of a view of it that isn't const, must be:
    pointer view given to a ``T const *`` parameter is this case);
 3. a member function: const (or static) is a read whose result isn't followed;
    one that isn't const is accepted only with a declared, callable const twin
-   (same name and parameters, found by member lookup) on a declared owner or
-   one of its iterators or handles (on any other class the non-const
+   (same name and parameters, found by member lookup, also inherited) on a
+   declared owner or one of its iterators or handles, of the object's own
+   type before the conversion to the base the function is inherited from
+   (on any other class the non-const
    overload may do something else, like a copy-on-write detach, so there it
    is a change whatever twins exist), and then its result is
    a view of the member when it is a reference or a pointer, a handle when it
@@ -368,11 +379,11 @@ to it to an integer. When correct code is reported: make the view ``const``,
 declare the const twin, or use the member directly.
 
 **DMibActorEntriesOf(Member)** and **DMibStaticStorage**. A declaration so
-annotated of pointer type is given a value: a local by an initializer, a
-non-static member by a default member initializer or a member initializer in
-every user-provided constructor (of a class with none, by the default member
-initializer); else it is reported at the declaration or the constructor, an
-indeterminate pointer not being what the annotation says. What is put into an
+annotated of pointer type is given a value by the declaration alone: a local
+by an initializer, a non-static member by a default member initializer,
+whatever its constructors do (of a class template decided on each
+instantiation); else it is reported at the declaration, an indeterminate
+pointer not being what the annotation says. What is put into an
 annotated declaration must be proven, by these lines only; only parentheses
 and implicit no-op conversions are looked through on the way into a proof:
 
@@ -384,7 +395,10 @@ and implicit no-op conversions are looked through on the way into a proof:
   credit side tells it: no pointer or reference to the element type or a base
   of it, no ``void *``, no reference to such a pointer; one giving a
   reference to a pointer to the element type gives a slot ``Member`` keeps,
-  what is loaded from it no entry), its address
+  what is loaded from it no entry; a slot an annotated collection's
+  non-const accessor gives is judged as an annotated pointer named directly,
+  loaded at once or assigned a proven value, anything else, a use without a
+  parent such as a member initializer included, reported), its address
   or dereference, the loop variable of a range-for over ``Member``, or a
   ``T *`` obtained the same way from a collection on that path annotated with
   the same member (``mp_Free.f_Pop()``, a slot loaded at once);

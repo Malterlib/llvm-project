@@ -275,7 +275,7 @@ struct CApp : CActor
 	TCVector<int> f_TakeValues()
 	{
 		TCVector<int> Taken(fg_Move(mp_Values));
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Values' is declared to change only while its object is m{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'mp_Values' is declared to change only while its object is m{{.*}}
 		return Taken;
 	}
 
@@ -317,6 +317,6 @@ CState::CState()
 
 CState::CState(CState &&_Other)
 	: m_Values(fg_Move(_Other.m_Values))
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 {
 }

@@ -86,7 +86,7 @@ struct CCell { DMibActorEntriesOf(mp_Pool) CEntry *m_pEntry = &g_Foreign; DMibAc
 // CHECK-MESSAGES: :[[@LINE-2]]:63: warning: 'm_pEntry' is declared to point to an entry of 'mp_Pool' (DM{{.*}}
 struct CPair { DMibActorEntriesOf(mp_Pool) CEntry *m_pEntry; DMibActorEntries(Destroy) NV::TCPool<CEntry> mp_Pool; };
 // CHECK-MESSAGES: :[[@LINE-1]]:8: warning: 'CPair' declares 'm_pEntry', a member declared to hold entri{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:52: warning: 'm_pEntry' is declared to point to an entry (DMibActorEntriesOf), but 'CPair' has no constructor that gives it a value{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:52: warning: 'm_pEntry' is declared to point to an entry (DMibActorEntriesOf), but has no default member initializer{{.*}}
 inline void fg_Aggregates(NV::TCPool<CEntry> &_Pool)
 {
 	CPair Brace{&_Pool[0]}; // W V08
@@ -207,7 +207,7 @@ struct CReturns : CActor
 		};
 	};
 	CResult f() { co_return static_cast<int &&>(m_Value); } // W V46 co_return as non-const
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Value' is declared to change only while its object is mad{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'm_Value' is declared to change only while its object is mad{{.*}}
 	DMibSetInConstructor int m_Value = 0;
 };
 

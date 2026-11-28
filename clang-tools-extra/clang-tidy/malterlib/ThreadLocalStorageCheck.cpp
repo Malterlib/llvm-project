@@ -2785,6 +2785,12 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
     return;
   ASTContext &Context = *Result.Context;
   const CThreadLocalData Data(Context, Lists);
+  // A function still listed has no thread annotations (round 332); the
+  // predicate outlives the scope that refers to it.
+  const auto IsListed = [&](const FunctionDecl *Function) {
+    return namedFunction(Function, Lists.Functions);
+  };
+  const CListedThreadLocalScope Listed(IsListed);
   Classifier = &Data;
   const SourceManager &SM = Context.getSourceManager();
   // What is held for each thread, a class that isn't one of ThreadLocalTypes,

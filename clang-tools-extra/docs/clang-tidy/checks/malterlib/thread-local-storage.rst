@@ -324,8 +324,9 @@ Options
    a call of a callee so declared is judged exactly as the same expression
    written on the argument itself, never more leniently (the fall back to
    the type rule is decided from what is found without the parts, also
-   through a reference member); a function still on ThreadLocalFunctions is
-   judged by the listed rule first, whatever annotations it carries; a
+   through a reference member); a function still on ThreadLocalFunctions has
+   no thread annotations, at the one place they are looked up, in the credit
+   and the verification alike, and the listed rule applies to it; a
    materialized temporary is never thread-local data as a place, a
    reference to a temporary pointer slot, only the value loaded from it is
    judged;

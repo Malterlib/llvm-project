@@ -248,15 +248,30 @@ bool keepsGivenFunction(const FunctionDecl *Function) {
   return keepsGivenFunctionByClass(Function);
 }
 
+const CXXRecordDecl *nonMemberOperatorClass(const FunctionDecl *Function) {
+  if (!Function || isa<CXXMethodDecl>(Function) ||
+      !Function->isOverloadedOperator() || Function->getNumParams() < 1)
+    return nullptr;
+  return Function->getParamDecl(0)
+      ->getType()
+      .getNonReferenceType()
+      ->getAsCXXRecordDecl();
+}
+
 bool keepsGivenFunctionByClass(const FunctionDecl *Function) {
   // Of a class declared so, its constructors and operators; not one
   // explicitly specialized for one instantiation, which is credited only by
-  // its own declaration.
-  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
+  // its own declaration. Also every operator whose object operand is of the
+  // class, a non-member one, a hidden friend or a free function, as the
+  // name rule covers them for a listed class (round 332).
+  if (!Function ||
+      Function->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
+    return false;
+  if (const CXXRecordDecl *Object = nonMemberOperatorClass(Function))
+    return keepsGivenFunction(Object);
+  const auto *Method = dyn_cast<CXXMethodDecl>(Function);
   return Method &&
          (isa<CXXConstructorDecl>(Method) || Method->isOverloadedOperator()) &&
-         Method->getTemplateSpecializationKind() !=
-             TSK_ExplicitSpecialization &&
          keepsGivenFunction(Method->getParent());
 }
 
@@ -384,17 +399,38 @@ bool statedThreadLocalBoth(const FunctionDecl *Function) {
          firstDeclarationFact(Function, AnnotationReturnsGivenThreadLocal);
 }
 
+/// The functions still on ThreadLocalFunctions of the check that runs
+/// (CListedThreadLocalScope).
+static thread_local llvm::function_ref<bool(const FunctionDecl *)>
+    s_ListedThreadLocal;
+
+CListedThreadLocalScope::CListedThreadLocalScope(
+    llvm::function_ref<bool(const FunctionDecl *)> Listed)
+    : Outer(s_ListedThreadLocal) {
+  s_ListedThreadLocal = Listed;
+}
+
+CListedThreadLocalScope::~CListedThreadLocalScope() {
+  s_ListedThreadLocal = Outer;
+}
+
+/// Whether \p Function is still on ThreadLocalFunctions: it has no thread
+/// annotations then (round 332).
+static bool listedThreadLocal(const FunctionDecl *Function) {
+  return s_ListedThreadLocal && s_ListedThreadLocal(Function);
+}
+
 // Both on one function credit neither (round 327).
 bool returnsThreadLocal(const FunctionDecl *Function) {
   return !isLambdaFunction(Function) && !coroutineResult(Function) &&
          firstDeclarationFact(Function, AnnotationReturnsThreadLocal) &&
-         !statedThreadLocalBoth(Function);
+         !statedThreadLocalBoth(Function) && !listedThreadLocal(Function);
 }
 
 bool returnsGivenThreadLocal(const FunctionDecl *Function) {
   return !isLambdaFunction(Function) && !coroutineResult(Function) &&
          firstDeclarationFact(Function, AnnotationReturnsGivenThreadLocal) &&
-         !statedThreadLocalBoth(Function);
+         !statedThreadLocalBoth(Function) && !listedThreadLocal(Function);
 }
 
 static const AnnotateAttr *returnsPartAnnotation(const FunctionDecl *Function);

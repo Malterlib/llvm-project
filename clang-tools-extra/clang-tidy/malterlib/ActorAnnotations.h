@@ -129,6 +129,10 @@ bool keepsGivenFunction(const FunctionDecl *Function);
 /// credit and the verification (round 328).
 bool keepsGivenFunctionByClass(const FunctionDecl *Function);
 
+/// Of a non-member operator, a hidden friend or a free function, the class
+/// of its object operand, its first parameter; else null (round 332).
+const CXXRecordDecl *nonMemberOperatorClass(const FunctionDecl *Function);
+
 /// Whether \p Record, or what it was instantiated from, is declared
 /// `DMibKeepsGivenFunction`, which covers its constructors and operators.
 bool keepsGivenFunction(const CXXRecordDecl *Record);
@@ -143,9 +147,26 @@ bool keepsGivenFunctionItself(const FunctionDecl *Function);
 bool keepsGivenFunctionParameter(const FunctionDecl *Function,
                                  unsigned iParameter);
 
+/// While it lives, the functions still on ThreadLocalFunctions of the check
+/// that runs, in this thread: such a function has no thread annotations, at
+/// the one place they are looked up (returnsThreadLocal,
+/// returnsGivenThreadLocal), and the listed rule applies to it (round 332).
+class CListedThreadLocalScope {
+public:
+  explicit CListedThreadLocalScope(
+      llvm::function_ref<bool(const FunctionDecl *)> Listed);
+  ~CListedThreadLocalScope();
+  CListedThreadLocalScope(const CListedThreadLocalScope &) = delete;
+  CListedThreadLocalScope &operator=(const CListedThreadLocalScope &) = delete;
+
+private:
+  llvm::function_ref<bool(const FunctionDecl *)> Outer;
+};
+
 /// Whether \p Function is `DMibReturnsThreadLocal`, on its first declaration
 /// or what it was instantiated from: what it returns, by reference, pointer
-/// or view, is data of the thread that calls it, whatever it is given.
+/// or view, is data of the thread that calls it, whatever it is given. Not
+/// of a function still listed (CListedThreadLocalScope).
 bool returnsThreadLocal(const FunctionDecl *Function);
 
 /// Whether \p Function is `DMibReturnsGivenThreadLocal`, on its first

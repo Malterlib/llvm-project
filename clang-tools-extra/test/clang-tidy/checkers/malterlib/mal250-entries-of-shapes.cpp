@@ -116,8 +116,7 @@ struct CShapes : CPhaseActor
 	TCFuture<int> f_Slot()
 	{
 		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
-		CPoolEntry *const &rpSlot = mp_Index.f_Get(0);
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:31: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+		CPoolEntry *const &rpSlot = mp_Index.f_Get(0); // C in the phase check (reported by e07b8e655b6f): a slot is a slot, bound to a reference to const as an annotated pointer named directly (round 332)
 		co_await fg_Connect();
 		co_return rpSlot->m_Client;
 // CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'rpSlot' refers into the data of the actor and is used after{{.*}}

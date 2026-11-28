@@ -13,7 +13,7 @@ struct CDescription
 {
 	int m_QueryID;
 	DMibStaticStorage char const *m_pSql; // What the description points to is static too: loaded through a parameter declared so, it is credited only so (round 321, C30).
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:32: warning: 'm_pSql' is declared to point to what has static storage duration (DMibStaticStorage), but 'CDescription' has no constructor that gives it a value and it has no default member initializer{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:32: warning: 'm_pSql' is declared to point to what has static storage duration (DMibStaticStorage), but has no default member initializer{{.*}}
 };
 
 static constexpr CDescription gc_SelectUsers{1, "SELECT * FROM Users"};
@@ -483,7 +483,9 @@ struct CStaticInitialized
 	}
 
 	DMibStaticStorage CDescription const *m_pFirst;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:40: warning: 'm_pFirst' is declared to point to what has static storage duration (DMibStaticStorage), but has no default member initializer{{.*}}
 	DMibStaticStorage CDescription const *m_pSecond;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:40: warning: 'm_pSecond' is declared to point to what has static storage duration (DMibStaticStorage), but has no default member initializer{{.*}}
 	DMibStaticStorage CDescription const *m_pDefault = fg_Opaque();
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:53: warning: 'm_pDefault' is declared to point to what has static storage{{.*}}
 };

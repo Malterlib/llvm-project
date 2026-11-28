@@ -77,6 +77,12 @@ void CoroutineThreadLocalReferenceCheck::check(
     return;
   ASTContext &Context = *Result.Context;
   const CThreadLocalData Data(Context, Lists);
+  // A function still listed has no thread annotations (round 332); the
+  // predicate outlives the scope that refers to it.
+  const auto IsListed = [&](const FunctionDecl *Function) {
+    return namedFunction(Function, Lists.Functions);
+  };
+  const CListedThreadLocalScope Listed(IsListed);
   // What a template is instantiated as, not the template, whose types and
   // calls its instantiations tell.
   auto ForEachChecked = [&](const FunctionDecl *Function, auto &&Check) {

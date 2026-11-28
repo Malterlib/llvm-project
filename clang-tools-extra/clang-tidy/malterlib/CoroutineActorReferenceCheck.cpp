@@ -8847,11 +8847,13 @@ public:
   EStable entryOfOwner(const CallExpr *Call, const CXXMethodDecl *Method,
                        const Expr *Object, EStable Of,
                        int Depth) const {
-    if (!isDeclaredOwner(Object->getType()) ||
+    // Of the object's own type, before a conversion to the base the member
+    // function was inherited from (round 332).
+    const QualType Own = objectBeforeBase(Object)->getType();
+    if (!isDeclaredOwner(Own) ||
         !(Of == EStable::Stable ||
           (Of == EStable::Placed &&
-           isFixedArrayType(Object->getType().getNonReferenceType(),
-                            *Context))))
+           isFixedArrayType(Own.getNonReferenceType(), *Context))))
       return EStable::None;
     if (Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
         !Method->getParent()->hasAttr<FinalAttr>())

@@ -452,6 +452,8 @@ static bool changesNothing(const CXXMethodDecl *Method) {
          Method->getOverloadedOperator() == OO_Arrow;
 }
 
+static bool discards(const Stmt *S, const Stmt *Child);
+
 void CBody::localFacts(const VarDecl *Local) const {
   CLocalFacts &Fact = Facts[Local];
   const bool Reference = Local->getType()->isReferenceType();
@@ -599,16 +601,31 @@ void CBody::localFacts(const VarDecl *Local) const {
       Untrack(Up);
       continue;
     }
+    // Of any other local, a pointer too, a closed list of uses keeps it
+    // tracked (round 332): a load; an assignment, a compound assignment or a
+    // step of the whole local, which the flow follows; a comparison; a
+    // discarded or unevaluated use; binding to a reference to const (a
+    // by-value or reference-to-const parameter, a return by value or by
+    // reference to const). Any other appearance of its name, an inline-asm
+    // operand, its address, a non-const reference, untracks it.
+    if (const auto *Load = dyn_cast<ImplicitCastExpr>(Up);
+        Load && Load->getCastKind() == CK_LValueToRValue)
+      continue;
+    if (unevaluated(Named) || discards(Up, Named))
+      continue;
     if (const auto *Unary = dyn_cast<UnaryOperator>(Up)) {
-      if (Unary->getOpcode() == UO_AddrOf)
-        Untrack(Unary);
-      else if (Unary->isIncrementDecrementOp())
+      if (Unary->isIncrementDecrementOp())
         Assign(Unary);
+      else
+        Untrack(Unary);
       continue;
     }
     if (const auto *Binary = dyn_cast<BinaryOperator>(Up)) {
       if (Binary->isAssignmentOp() && Binary->getLHS() == Named)
         Assign(Binary);
+      else if (!Binary->isComparisonOp() &&
+               !(Binary->isCommaOp() && Binary->getLHS() == Named))
+        Untrack(Binary);
       continue;
     }
     if (const auto *Call = dyn_cast<CallExpr>(Up)) {
@@ -671,9 +688,15 @@ void CBody::localFacts(const VarDecl *Local) const {
         Untrack(Return);
       continue;
     }
-    if (isa<InitListExpr, CXXParenListInitExpr>(Up) && Named->isGLValue() &&
-        !Named->getType().isConstQualified())
-      Untrack(Up);
+    if (isa<InitListExpr, CXXParenListInitExpr>(Up)) {
+      if (Named->isGLValue() && !Named->getType().isConstQualified())
+        Untrack(Up);
+      continue;
+    }
+    // What a `co_return` gives the promise, which ends with it.
+    if (isa<CoreturnStmt>(Up))
+      continue;
+    Untrack(Up);
   }
 }
 
@@ -1312,6 +1335,11 @@ static bool neverChosen(const AbstractConditionalOperator *Conditional,
 
 const Stmt *CFixedUses::object(const Expr *E, int Depth) {
   if (Depth > 64)
+    return E;
+  // M as an xvalue, through a recognised move or a cast to an rvalue
+  // reference, wherever it is and whatever it is given to: moving out of it
+  // is a change (round 332).
+  if (E->isXValue() && !Body.unevaluated(E))
     return E;
   if (E->getType().isConstQualified() && !E->getType()->isReferenceType())
     return nullptr;
@@ -1959,10 +1987,16 @@ const Stmt *CFixedUses::method(const CallExpr *Call,
   // Only on a declared owner, or one of its iterators or handles: on any
   // other class the non-const overload may do something else, like a
   // copy-on-write detach, so there a non-const call is a change whatever
-  // twins exist (round 324).
-  if (Object.isNull() ||
-      !(isDeclaredOwnerType(Object.getNonReferenceType(), Context) ||
-        isIteratorType(Object.getNonReferenceType())))
+  // twins exist (round 324). Of the object's own type, before a conversion
+  // to the base the member function was inherited from (round 332).
+  const Expr *Own = Receiver ? objectBeforeBase(Receiver) : nullptr;
+  const QualType OwnType =
+      Own ? (Own->getType()->isPointerType() ? Own->getType()->getPointeeType()
+                                             : Own->getType())
+          : QualType();
+  if (OwnType.isNull() ||
+      !(isDeclaredOwnerType(OwnType.getNonReferenceType(), Context) ||
+        isIteratorType(OwnType.getNonReferenceType())))
     return Call;
   // Not callable where a deleted const overload that isn't volatile would be
   // chosen instead.
@@ -3357,6 +3391,9 @@ private:
   ASTContext &Context;
   llvm::function_ref<void(const CVerifyFinding &)> Report;
   llvm::DenseSet<std::pair<const Stmt *, const NamedDecl *>> Reported;
+  /// Whether slotUse follows a slot of an annotated collection
+  /// (slotResult): what is assigned to it is judged as an entry.
+  bool ElementSlot = false;
 };
 } // namespace
 
@@ -3541,7 +3578,12 @@ void CVerifier::slotUse(const Expr *E, const ValueDecl *Declared,
                  ? void()
                  : slotUse(Binary, Declared, Path, Depth + 1);
     if (Binary->getOpcode() == BO_Assign && Binary->getLHS() == E) {
-      given(Declared, Binary->getRHS(), Path);
+      if (ElementSlot) {
+        CProof Proof(Body, false, creditedEntriesOf(Declared), Path);
+        if (!Proof.value(Binary->getRHS()))
+          report(EVerifyFinding::Unproven, Binary->getRHS(), Declared);
+      } else
+        given(Declared, Binary->getRHS(), Path);
       return slotUse(Binary, Declared, Path, Depth + 1);
     }
     if (Static && (Binary->getOpcode() == BO_AddAssign ||
@@ -3615,38 +3657,15 @@ void CVerifier::slotUse(const Expr *E, const ValueDecl *Declared,
 }
 
 /// What a non-const member function of an annotated collection gives back
-/// as a reference to a slot: loaded at once, or assigned what is proven.
+/// as a reference to a slot: a slot is a slot (round 332), judged by the
+/// routine of an annotated pointer named directly (slotUse), what is
+/// assigned to it as an entry.
 void CVerifier::slotResult(const Expr *Call, const ValueDecl *Declared,
                            const CPath &Path) {
-  const Expr *At = Call;
-  for (int Depth = 0; Depth < 8; ++Depth) {
-    if (Body.parentOf(At).get<VarDecl>())
-      break;
-    const Stmt *P = aboveIn(Body, At);
-    if (!P || discards(P, At) || Body.unevaluated(At))
-      return;
-    if (isa<ParenExpr, ExprWithCleanups, ConstantExpr>(P)) {
-      At = cast<Expr>(P);
-      continue;
-    }
-    if (const auto *Cast = dyn_cast<ImplicitCastExpr>(P)) {
-      if (Cast->getCastKind() == CK_LValueToRValue)
-        return;
-      if (Cast->getCastKind() == CK_NoOp) {
-        At = Cast;
-        continue;
-      }
-    }
-    if (const auto *Binary = dyn_cast<BinaryOperator>(P);
-        Binary && Binary->getOpcode() == BO_Assign && Binary->getLHS() == At) {
-      CProof Proof(Body, false, creditedEntriesOf(Declared), Path);
-      if (!Proof.value(Binary->getRHS()))
-        report(EVerifyFinding::Unproven, Binary->getRHS(), Declared);
-      return;
-    }
-    break;
-  }
-  report(EVerifyFinding::Unfollowed, Call, Declared);
+  const bool Outer = ElementSlot;
+  ElementSlot = true;
+  slotUse(Call, Declared, Path, 0);
+  ElementSlot = Outer;
 }
 
 /// Whether the loop variable \p Loop of a range-for over an annotated
@@ -4269,9 +4288,11 @@ keptFunctionParameters(const FunctionDecl *Function) {
   // A constructor or an operator of a class declared so: each parameter that
   // can hold a callable, by the one routine of the function form
   // (callableParameters, round 331): one made of a parameter pack never.
+  // Of a non-member operator, not its object operand (round 332).
   if (keepsGivenFunction(Function))
     for (const unsigned Index : callableParameters(Function))
-      Kept.push_back(Function->getParamDecl(Index));
+      if (!(Index == 0 && nonMemberOperatorClass(Function)))
+        Kept.push_back(Function->getParamDecl(Index));
   return Kept;
 }
 

@@ -14,18 +14,21 @@ template <typename T> struct THolder
 	THolder(T const *_p) : m_p(_p) {} // W (instantiated: verified in each instantiation, `&Local` isn't static)
 // CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'm_p' is declared to point to what has static storage durati{{.*}}
 	DMibStaticStorage T const *m_p;
+// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but has no default member initializer{{.*}}
 };
 template <typename T> struct THolderFixed
 {
 	THolderFixed(CDescription const *_p) : m_p(_p) {} // W
 // CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'm_p' is declared to point to what has static storage durati{{.*}}
 	DMibStaticStorage CDescription const *m_p;
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but has no default member initializer{{.*}}
 };
 struct CPlain
 {
 	template <typename T> CPlain(T const *_p) : m_p(_p) {} // W (instantiated: verified in its instantiation)
 // CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'm_p' is declared to point to what has static storage durati{{.*}}
 	DMibStaticStorage void const *m_p;
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but has no default member initializer{{.*}}
 };
 template <typename T> struct THolderOnlyPattern
 {

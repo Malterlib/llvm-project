@@ -658,11 +658,10 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
           << Declared;
   };
   // A declaration of pointer type declared DMibStaticStorage or
-  // DMibActorEntriesOf is given a value (round 331): a local by an
-  // initializer; a non-static member by a default member initializer or a
-  // member initializer in every user-provided constructor, of a class with
-  // none by the default member initializer. An indeterminate pointer isn't
-  // what the annotation says.
+  // DMibActorEntriesOf is given a value, by the declaration alone (rounds
+  // 331, 332): a local by an initializer; a non-static member by a default
+  // member initializer. An indeterminate pointer isn't what the annotation
+  // says.
   auto ReportNotGiven = [&](const DeclaratorDecl *Declared) {
     const QualType Type = Declared->getType();
     // Not where the annotation is a misuse, credited nowhere.
@@ -682,50 +681,19 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
             << Variable << Which;
       return;
     }
+    // Of a member the declaration alone tells (round 332): a default member
+    // initializer, whatever its constructors do; of a class template on
+    // each instantiation, where its type is told.
     const auto *Field = dyn_cast<FieldDecl>(Declared);
-    const auto *Record =
-        Field ? dyn_cast<CXXRecordDecl>(Field->getParent()) : nullptr;
-    if (!Field || !Record || !Record->hasDefinition() ||
-        Field->hasInClassInitializer() || Record->isUnion() ||
-        Record->getTemplateInstantiationPattern() || Record->isLambda())
+    if (!Field || Field->hasInClassInitializer() ||
+        Field->getParent()->isUnion() || Field->getParent()->isLambda())
       return;
-    llvm::SmallVector<const CXXConstructorDecl *, 4> Constructors;
-    for (const Decl *Member : Record->decls()) {
-      const Decl *Made = Member;
-      if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Member))
-        Made = Template->getTemplatedDecl();
-      if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Made);
-          Constructor && Constructor->isUserProvided())
-        Constructors.push_back(Constructor);
-    }
-    if (Constructors.empty()) {
-      diag(Field->getLocation(),
-           "%0 is declared to point to %select{what has static storage "
-           "duration (DMibStaticStorage)|an entry (DMibActorEntriesOf)}1, but "
-           "%2 has no constructor that gives it a value and it has no default "
-           "member initializer, so it holds an indeterminate pointer; give it "
-           "one, null is enough")
-          << Field << Which << Record;
-      return;
-    }
-    for (const CXXConstructorDecl *Constructor : Constructors) {
-      const FunctionDecl *Definition = nullptr;
-      if (!Constructor->hasBody(Definition) || !Definition)
-        continue;
-      const auto *Made = cast<CXXConstructorDecl>(Definition);
-      if (Made->isDelegatingConstructor() ||
-          llvm::any_of(Made->inits(), [&](const CXXCtorInitializer *Init) {
-            return Init->isWritten() && Init->getMember() == Field;
-          }))
-        continue;
-      diag(Made->getLocation(),
-           "%0 is declared to point to %select{what has static storage "
-           "duration (DMibStaticStorage)|an entry (DMibActorEntriesOf)}1, but "
-           "this constructor doesn't give it a value and it has no default "
-           "member initializer, so it holds an indeterminate pointer; give it "
-           "one, null is enough")
-          << Field << Which;
-    }
+    diag(Field->getLocation(),
+         "%0 is declared to point to %select{what has static storage "
+         "duration (DMibStaticStorage)|an entry (DMibActorEntriesOf)}1, but "
+         "has no default member initializer, so it can hold an indeterminate "
+         "pointer; give it one, null is enough")
+        << Field << Which;
   };
   if (const auto *Variable =
           Result.Nodes.getNodeAs<VarDecl>("annotatedVariable")) {

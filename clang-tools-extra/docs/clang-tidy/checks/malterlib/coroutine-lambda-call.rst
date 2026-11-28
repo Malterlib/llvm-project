@@ -552,7 +552,11 @@ Options
    closure, are not; of a constructor or an operator of a class declared so,
    each parameter that can hold a callable, by the same one routine, a
    parameter pack never (a closure in the forwarded pack is neither credited
-   nor vouched for). The report of none or several is given on the
+   nor vouched for); the class form covers every operator whose object
+   operand (the left operand, or the object of ``operator()`` and
+   ``operator[]``) is of a class declared so, member or not (a hidden friend,
+   a free function), as the name rule covers them for a listed class, in the
+   verification and the credit alike. The report of none or several is given on the
    instantiation also when the template has a separate definition, or is an
    out-of-line member of a class template.
 

@@ -8,6 +8,7 @@ struct CA : CPhaseActor
 {
 	DMibActorEntries(Destroy) TCPoolList<CE> mp_Pool;
 	DMibStaticStorage DMibActorEntriesOf(mp_Pool) CE *m_p;
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but has no default member initializer{{.*}}
 	CA() : m_p(mp_Pool.f_GetFirst()) {} // W
 // CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'm_p' is declared to point to what has static storage durati{{.*}}
 	void fp_Take(DMibStaticStorage DMibActorEntriesOf(mp_Pool) CE *_p);
