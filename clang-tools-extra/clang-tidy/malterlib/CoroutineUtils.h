@@ -363,10 +363,13 @@ bool returnsMalterlibFuture(const FunctionDecl *Function);
 /// Whether \p Function is a coroutine by its declared result type: a future
 /// of Malterlib, or a class with a `promise_type`. A result annotation on it,
 /// but DMibStaticStorage, is a misuse credited nowhere (round 326).
-/// Whether \p Ref names a copy a `mutable` lambda captured by copy, an
-/// ordinary local of the lambda: not the annotated declaration it was copied
-/// from (VERIFY-GRAMMAR tracked locals, round 328).
-bool copiedIntoMutableLambda(const DeclRefExpr *Ref, ASTContext &Context);
+/// The declaration \p Ref stands for at its use, the one function of the
+/// verification and the credit side (VERIFY-GRAMMAR tracked locals, round
+/// 329): walking every lambda between the use and the declaration, the
+/// declaration only when each captures it by reference, or by copy while not
+/// `mutable` and the declaration isn't a reference variable; null otherwise,
+/// an ordinary local of a lambda.
+const ValueDecl *standsFor(const DeclRefExpr *Ref, ASTContext &Context);
 
 bool coroutineResult(const FunctionDecl *Function);
 

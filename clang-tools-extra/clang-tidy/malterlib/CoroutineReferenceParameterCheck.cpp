@@ -271,19 +271,42 @@ static std::optional<CNotStatic> deeplyStatic(QualType Type,
                           "is virtual and gives a value that can refer to "
                           "what isn't static"};
     }
-    // Nor an out-parameter: a reference or pointer to what isn't const
-    // whose referent can refer, by the same test (round 328).
+    // Nor what it can hand out through a parameter: EVERY parameter of a
+    // virtual function, reference, pointer and const stripped, can't refer
+    // by the test of a by-value result, and holds no callable (round 329).
+    auto HoldsCallable = [&](QualType Type) {
+      Type = Type.getCanonicalType();
+      if (Type->isFunctionPointerType() || Type->isFunctionReferenceType() ||
+          Type->isMemberFunctionPointerType() || Type->isFunctionType())
+        return true;
+      const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
+      if (!Class || !Class->hasDefinition())
+        return false;
+      Class = Class->getDefinition();
+      if (Class->isLambda())
+        return true;
+      llvm::SmallVector<const NamedDecl *, 2> Found;
+      lookupMember(Class, Context.DeclarationNames.getCXXOperatorName(OO_Call),
+                   /*NonStatic=*/false, Found);
+      return !Found.empty();
+    };
     for (const CXXMethodDecl *Method : Record->methods()) {
       if (!Method->isVirtual())
         continue;
       for (const ParmVarDecl *Parameter : Method->parameters()) {
-        const QualType Type = Parameter->getType().getCanonicalType();
-        if (!Type->isPointerType() && !Type->isReferenceType())
-          continue;
-        const QualType Referent = Type->getPointeeType();
-        if (Referent.isConstQualified() || Referent->isFunctionType())
-          continue;
-        if (!CantRefer(Referent))
+        QualType Type = Parameter->getType().getCanonicalType();
+        // One level, the reference or else the pointer: `int const *&`
+        // stays a pointer, which can refer.
+        if (Type->isReferenceType())
+          Type = Type.getNonReferenceType();
+        else if (Type->isPointerType() && !Type->isFunctionPointerType())
+          Type = Type->getPointeeType();
+        Type = Type.getUnqualifiedType();
+        if (HoldsCallable(Type))
+          return CNotStatic{Parameter, Record,
+                            "is a parameter of a virtual function that holds "
+                            "a callable"};
+        if (!CantRefer(Type))
           return CNotStatic{Parameter, Record,
                             "is a parameter of a virtual function through "
                             "which it can give what can refer to what isn't "

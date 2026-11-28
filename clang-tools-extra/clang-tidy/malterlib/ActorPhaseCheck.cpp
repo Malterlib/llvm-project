@@ -818,6 +818,14 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
              "(DMibReturnsPart), but %1 returns %2, which can't refer to "
              "anything")
             << Parameter << Function << Function->getReturnType();
+      else if (returnsPartOfSlotMisuse(Function,
+                                       Parameter->getFunctionScopeIndex()))
+        diag(Parameter->getLocation(),
+             "%0 is declared to be what %1 returns a part of "
+             "(DMibReturnsPart), but it refers to a pointer and %1 returns "
+             "%2, the value loaded from it, never a part of it, so it credits "
+             "nothing; take the pointer by value")
+            << Parameter << Function << Function->getReturnType();
     }
   for (const char *Bound : {"annotatedField", "annotatedParameter"})
     if (const auto *Declared = Result.Nodes.getNodeAs<DeclaratorDecl>(Bound);

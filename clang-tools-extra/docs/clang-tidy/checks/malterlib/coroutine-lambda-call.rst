@@ -577,12 +577,19 @@ Options
       ``Actor(&C::f, ...)`` only when the parameter of ``f`` that receives
       it is itself declared ``DMibKeepsGivenFunction``, or ``f`` is the
       still-listed ``f_DispatchWithReturn`` and it is the function it runs,
-      not an argument it forwards. The credit side's leniencies for
+      not an argument it forwards. A closure written directly into such an
+      actor call is judged by the credit side's own, older actor-call rules,
+      which can report it although the verification vouches for the same call
+      through a kept parameter: stated, not a defect. The credit side's leniencies for
       ordinary closures (any ``operator /`` or ``operator >`` being safe, an
       actor call's target being a coroutine by its body, the target's
       parameter having another type) never vouch here, and no target body is
       read for this verification;
-   2. in a coroutine that takes it by value, called and awaited in one
+   2. of a coroutine (a definition whose body is a coroutine) the kept
+      parameter must be held by value, decided on the instantiation: one
+      taken by reference, also a forwarding reference, is reported at the
+      parameter, since the coroutine can suspend before it hands it on; so
+      in a coroutine that takes it by value, called and awaited in one
       expression, ``co_await _fFunction(...)`` (also through a recognised
       move, or ``.operator()`` of it, not ``->operator()`` through a pointer
       to it), where what is awaited is of one of the types of

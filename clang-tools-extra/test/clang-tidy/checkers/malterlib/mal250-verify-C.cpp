@@ -98,9 +98,9 @@ DMibKeepsGivenFunction TCFuture<int> fg_Splits(F _f)
 }
 template <typename F>
 DMibKeepsGivenFunction TCFuture<int> fg_ByReference(F &_f)
+// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'fg_ByReference' is declared to keep the callable it is give{{.*}}
 {
-	co_return co_await _f(); // W not held by value in the frame
-// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'fg_ByReference' is declared to keep the callable it is give{{.*}}
+	co_return co_await _f(); // C (round 329: a coroutine keeps its callable only by value, reported at the parameter) not held by value in the frame
 }
 DMibKeepsGivenFunction TCFuture<int> fg_NotFuture(CNotFuture (*_f)())
 {
@@ -180,9 +180,9 @@ DMibKeepsGivenFunction TCFuture<int> fg_Pack(F _f, P &&...p_Params)
 	co_return co_await _f(); // C
 }
 DMibKeepsGivenFunction TCFuture<int> fg_Beside(TCActor<> _Actor, CRun _f); // W an actor handle can be called too
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'fg_Beside' is declared to keep the callable it is given (DMi{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'fg_Beside' is declared to keep the callable it is given (DM{{.*}}
 DMibKeepsGivenFunction TCFuture<int> fg_NoCallable(int _Value); // W none
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'fg_NoCallable' is declared to keep the callable it is give{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'fg_NoCallable' is declared to keep the callable it is given{{.*}}
 template <typename F>
 TCFuture<int> fg_OnParameter(TCActor<> _Actor, DMibKeepsGivenFunction F _f)
 {

@@ -169,6 +169,11 @@ bool returnsPartOfObject(const FunctionDecl *Function);
 /// function returns is that argument or a part of it by containment, or null.
 bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter);
 
+/// Whether DMibReturnsPart on the parameter \p iParameter of \p Function, a
+/// reference to a pointer, is a misuse: the function gives no reference or
+/// pointer to that slot, so what it gives can't be a part of it (round 329).
+bool returnsPartOfSlotMisuse(const FunctionDecl *Function, unsigned iParameter);
+
 /// Whether \p Function is `DMibReturnsPart` on itself or a parameter.
 bool returnsPart(const FunctionDecl *Function);
 

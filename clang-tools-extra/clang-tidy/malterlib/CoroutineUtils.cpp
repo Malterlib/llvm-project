@@ -225,25 +225,113 @@ bool returnsMalterlibFuture(const FunctionDecl *Function) {
   return Function && isMalterlibFutureType(Function->getReturnType());
 }
 
+/// Whether a specialization of `std::coroutine_traits`, partial ones
+/// included, is declared for the result type \p Result, matched by its class
+/// or its class template.
+static bool coroutineTraitsFor(QualType Result, ASTContext &Context) {
+  const CXXRecordDecl *Record = Result->getAsCXXRecordDecl();
+  if (!Record)
+    return false;
+  const auto *Specialized = dyn_cast<ClassTemplateSpecializationDecl>(Record);
+  const ClassTemplateDecl *ResultTemplate =
+      Specialized ? Specialized->getSpecializedTemplate() : nullptr;
+  // `std::coroutine_traits`, also in an inline namespace of `std`.
+  llvm::SmallVector<const ClassTemplateDecl *, 2> Traits;
+  TCRecursive<void(const DeclContext *, int)> Find = [&](const DeclContext *In,
+                                                         int Depth) {
+    if (Depth > 4)
+      return;
+    for (const Decl *Each : In->decls())
+      if (const auto *Template = dyn_cast<ClassTemplateDecl>(Each);
+          Template && Template->getIdentifier() &&
+          Template->getName() == "coroutine_traits")
+        Traits.push_back(Template->getCanonicalDecl());
+      else if (const auto *Inline = dyn_cast<NamespaceDecl>(Each);
+               Inline && Inline->isInline())
+        Find(Inline, Depth + 1);
+  };
+  for (const Decl *Each : Context.getTranslationUnitDecl()->decls())
+    if (const auto *Std = dyn_cast<NamespaceDecl>(Each);
+        Std && Std->getIdentifier() && Std->getName() == "std")
+      Find(Std, 0);
+  auto Matches = [&](const TemplateArgument &First) {
+    if (First.getKind() != TemplateArgument::Type)
+      return false;
+    const QualType Type = First.getAsType();
+    if (!Type->isDependentType())
+      return Context.hasSameUnqualifiedType(Type, Result);
+    if (const auto *Written = Type->getAs<TemplateSpecializationType>())
+      if (const TemplateDecl *Template =
+              Written->getTemplateName().getAsTemplateDecl())
+        return ResultTemplate && Template->getCanonicalDecl() ==
+                                     ResultTemplate->getCanonicalDecl();
+    return false;
+  };
+  for (const ClassTemplateDecl *Template : Traits) {
+    for (const ClassTemplateSpecializationDecl *Specialization :
+         Template->specializations())
+      if (Specialization->getTemplateArgs().size() >= 1 &&
+          Specialization->getSpecializationKind() ==
+              TSK_ExplicitSpecialization &&
+          Matches(Specialization->getTemplateArgs()[0]))
+        return true;
+    llvm::SmallVector<ClassTemplatePartialSpecializationDecl *, 4> Partials;
+    const_cast<ClassTemplateDecl *>(Template)->getPartialSpecializations(
+        Partials);
+    for (const ClassTemplatePartialSpecializationDecl *Partial : Partials)
+      if (Partial->getTemplateArgs().size() >= 1 &&
+          Matches(Partial->getTemplateArgs()[0]))
+        return true;
+  }
+  return false;
+}
+
+namespace {
+/// Of each function, whether it is a coroutine (coroutineResult).
+struct CCoroutineResults {
+  llvm::DenseMap<const FunctionDecl *, bool> Of;
+};
+} // namespace
+
 bool coroutineResult(const FunctionDecl *Function) {
   if (!Function)
     return false;
-  const QualType Result = Function->getReturnType();
-  if (Result.isNull() || Result->isDependentType())
-    return false;
-  if (isMalterlibFutureType(Result))
-    return true;
-  const CXXRecordDecl *Record = Result->getAsCXXRecordDecl();
-  if (const auto *Specialization =
-          dyn_cast_or_null<ClassTemplateSpecializationDecl>(Record);
-      Specialization && !Specialization->hasDefinition())
-    Record = Specialization->getSpecializedTemplate()->getTemplatedDecl();
-  if (!Record || !Record->hasDefinition())
-    return false;
   ASTContext &Context = const_cast<ASTContext &>(Function->getASTContext());
-  return !Record->getDefinition()
-              ->lookup(DeclarationName(&Context.Idents.get("promise_type")))
-              .empty();
+  auto [It, Inserted] =
+      astCache<CCoroutineResults>(Context).Of.try_emplace(Function, false);
+  if (!Inserted)
+    return It->second;
+  // The one routine of what a coroutine is (VERIFY-GRAMMAR, round 329): a
+  // definition whose body is a coroutine; from a declaration, a result type
+  // for which the language finds a promise: a future of Malterlib, a class
+  // that declares or inherits `promise_type`, or one a specialization of
+  // `std::coroutine_traits` is declared for.
+  bool Coroutine = false;
+  if (const FunctionDecl *Definition = Function->getDefinition();
+      Definition && isa_and_nonnull<CoroutineBodyStmt>(Definition->getBody()))
+    Coroutine = true;
+  const QualType Result = Function->getReturnType();
+  if (!Coroutine && !Result.isNull() && !Result->isDependentType()) {
+    if (isMalterlibFutureType(Result))
+      Coroutine = true;
+    else if (const CXXRecordDecl *Record = Result->getAsCXXRecordDecl()) {
+      if (const auto *Specialization =
+              dyn_cast<ClassTemplateSpecializationDecl>(Record);
+          Specialization && !Specialization->hasDefinition())
+        Record = Specialization->getSpecializedTemplate()->getTemplatedDecl();
+      llvm::SmallVector<const NamedDecl *, 2> Found;
+      if (Record && Record->hasDefinition() &&
+          lookupMember(Record->getDefinition(),
+                       DeclarationName(&Context.Idents.get("promise_type")),
+                       /*NonStatic=*/false, Found) &&
+          !Found.empty())
+        Coroutine = true;
+      if (!Coroutine && coroutineTraitsFor(Result, Context))
+        Coroutine = true;
+    }
+  }
+  astCache<CCoroutineResults>(Context).Of[Function] = Coroutine;
+  return Coroutine;
 }
 
 const FunctionDecl *coroutineMisuseAt(const FunctionDecl *Function) {
@@ -1364,18 +1452,49 @@ static const LambdaExpr *enclosingClosure(const Stmt *At,
   return Found;
 }
 
-bool copiedIntoMutableLambda(const DeclRefExpr *Ref, ASTContext &Context) {
-  if (!Ref || !Ref->refersToEnclosingVariableOrCapture())
-    return false;
-  const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
-  if (!Variable)
-    return false;
-  for (const LambdaExpr *Lambda = enclosingClosure(Ref, Context); Lambda;
-       Lambda = enclosingClosure(Lambda, Context))
-    for (const LambdaCapture &Capture : Lambda->captures())
-      if (Capture.capturesVariable() && Capture.getCapturedVar() == Variable)
-        return Capture.getCaptureKind() == LCK_ByCopy && Lambda->isMutable();
-  return false;
+const ValueDecl *standsFor(const DeclRefExpr *Ref, ASTContext &Context) {
+  if (!Ref)
+    return nullptr;
+  const ValueDecl *Named = Ref->getDecl();
+  const auto *Variable = dyn_cast<VarDecl>(Named);
+  if (!Variable || !Ref->refersToEnclosingVariableOrCapture())
+    return Named;
+  // Each lambda between the use and the declaration that captures it, by
+  // its closure class (whichever node the parents reach it by): by
+  // reference, or by copy while not `mutable` and not of a reference
+  // variable; else the name is an ordinary local of a lambda (VERIFY-GRAMMAR
+  // tracked locals, round 329).
+  llvm::SmallPtrSet<const CXXRecordDecl *, 4> Seen;
+  auto Judge = [&](const CXXRecordDecl *Closure,
+                   const CXXMethodDecl *Operator) -> bool {
+    if (!Closure || !Closure->isLambda() || !Seen.insert(Closure).second)
+      return true;
+    for (const LambdaCapture &Capture : Closure->captures())
+      if (Capture.capturesVariable() && Capture.getCapturedVar() == Variable &&
+          Capture.getCaptureKind() == LCK_ByCopy &&
+          ((Operator && !Operator->isConst()) ||
+           Variable->getType()->isReferenceType()))
+        return false;
+    return true;
+  };
+  DynTypedNode Node = DynTypedNode::create(*Ref);
+  for (int Step = 0; Step < 2048; ++Step) {
+    const auto Parents = Context.getParents(Node);
+    if (Parents.empty())
+      break;
+    Node = Parents[0];
+    if (const auto *Lambda = Node.get<LambdaExpr>()) {
+      if (!Judge(Lambda->getLambdaClass(), Lambda->getCallOperator()))
+        return nullptr;
+    } else if (const auto *Method = Node.get<CXXMethodDecl>();
+               Method && Method->getParent()->isLambda()) {
+      if (!Judge(Method->getParent(), Method))
+        return nullptr;
+    } else if (const auto *Function = Node.get<FunctionDecl>();
+               Function && Function == Variable->getParentFunctionOrMethod())
+      break;
+  }
+  return Named;
 }
 
 const LambdaExpr *closureCopying(const VarDecl *Local, const Stmt *At) {
@@ -12297,10 +12416,9 @@ static EStatic loadedStatic(const Expr *Loaded, ASTContext &Context, int Depth) 
   if (!Ref)
     return EStatic::None;
   const ValueDecl *Named = Ref->getDecl();
-  // Not a copy a `mutable` lambda holds, an ordinary local of it (round 328).
+  // Only as what the name stands for at the use (standsFor, round 329).
   if (staticStorage(Named))
-    return copiedIntoMutableLambda(Ref, Context) ? EStatic::None
-                                                 : EStatic::Static;
+    return standsFor(Ref, Context) == Named ? EStatic::Static : EStatic::None;
   const auto *Variable = dyn_cast<VarDecl>(Named);
   // A local reference to a slot, the slot it is bound to; not to a local
   // that isn't declared so, whose value where the reference is read can't be
@@ -12462,6 +12580,10 @@ static EStatic staticIn(const Expr *E, ASTContext &Context, int Depth) {
     // actor, which staticStorageMisuse tells: an actor call binds it to the
     // copy it makes).
     if (Variable->getType()->isReferenceType()) {
+      // Only as what the name stands for at the use: a by-copy capture of a
+      // reference is the closure's own copy (standsFor, round 329).
+      if (standsFor(Ref, Context) != Variable)
+        return EStatic::None;
       if (staticStorage(Variable))
         return EStatic::Static;
       if (isa<ParmVarDecl>(Variable))

@@ -231,6 +231,19 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
     verifyKeepsGivenFunction(
         Function, Keeps, *Result.Context,
         [&](const Stmt *Use, const ParmVarDecl *Parameter) {
+          // Of a coroutine, a kept parameter taken by reference (round 329).
+          if (!Use) {
+            const SourceLocation Loc = reportLocation(
+                Parameter->getLocation(), Result.Context->getSourceManager());
+            if (Loc.isValid())
+              diag(Loc,
+                   "%0 is declared to keep the callable it is given "
+                   "(DMibKeepsGivenFunction), but it is a coroutine that takes "
+                   "%1 by reference, which can be gone when it resumes; take "
+                   "it by value, so that it lives in the coroutine frame")
+                  << diagnosticDecl(Function) << Parameter;
+            return;
+          }
           const SourceLocation Loc = reportLocation(
               Use->getBeginLoc(), Result.Context->getSourceManager());
           if (Loc.isValid())

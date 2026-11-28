@@ -408,9 +408,32 @@ bool returnsPartOfObject(const FunctionDecl *Function) {
   return !Name || Name->empty() || returnsPartMember(Function);
 }
 
+bool returnsPartOfSlotMisuse(const FunctionDecl *Function,
+                             unsigned iParameter) {
+  if (!Function || iParameter >= Function->getNumParams())
+    return false;
+  const QualType Type = Function->getParamDecl(iParameter)->getType();
+  if (Type->isDependentType() || !Type->isReferenceType() ||
+      !Type.getNonReferenceType()->isPointerType())
+    return false;
+  // A part of a pointer slot designates the slot: a reference or a pointer
+  // to it; a pointer given by value is the value loaded from it, never a
+  // part of it (round 329).
+  const QualType Slot =
+      Type.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+  const QualType Result = Function->getReturnType();
+  if (Result->isDependentType())
+    return false;
+  if (!Result->isReferenceType() && !Result->isPointerType())
+    return false;
+  const QualType Referent = Result->getPointeeType();
+  return Referent.getCanonicalType().getUnqualifiedType() != Slot;
+}
+
 bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter) {
   return Function && !isLambdaFunction(Function) &&
          !coroutineResult(Function) &&
+         !returnsPartOfSlotMisuse(Function, iParameter) &&
          firstDeclarationParameterFact(Function, iParameter,
                                        AnnotationReturnsPart);
 }

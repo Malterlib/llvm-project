@@ -70,6 +70,7 @@ DMibKeepsGivenFunction TCFuture<int> fg_NothingToKeep(CNotCallable _Value); // W
 template <typename t_FSignature> struct TCMyMovable : TCMyFunction<t_FSignature> {};
 DMibKeepsGivenFunction TCFuture<int> fg_RunMovable(TCMyMovable<TCFuture<int> ()> _f); // C
 template <class F> DMibKeepsGivenFunction TCFuture<int> fg_IntoState(F &&_f)
+// CHECK-MESSAGES: :[[@LINE-1]]:74: warning: 'fg_IntoState' is declared to keep the callable it is given {{.*}}
 {
 	struct DMibKeepsGivenFunction CState
 	{

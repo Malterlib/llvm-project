@@ -507,6 +507,98 @@ void CBody::localFacts(const VarDecl *Local) const {
       else
         Fact.Assigned = true;
     };
+    // Of a local of class type, an iterator or a handle, a closed list of
+    // reads keeps it tracked (round 329): `*It`, `It->`, a const member
+    // function, a comparison, copying it (another local, a by-value or
+    // reference-to-const argument, its return), and a step, after which its
+    // value proves nothing; any other use, a member function that isn't
+    // const by any syntax, a data member named for anything but a load,
+    // `.*`, `->*`, its address, a non-const reference, untracks it.
+    if (ClassLocal) {
+      auto IsStep = [](OverloadedOperatorKind Kind) {
+        return Kind == OO_PlusPlus || Kind == OO_MinusMinus ||
+               Kind == OO_PlusEqual || Kind == OO_MinusEqual;
+      };
+      auto IsComparison = [](OverloadedOperatorKind Kind) {
+        return Kind == OO_EqualEqual || Kind == OO_ExclaimEqual ||
+               Kind == OO_Less || Kind == OO_Greater || Kind == OO_LessEqual ||
+               Kind == OO_GreaterEqual || Kind == OO_Spaceship;
+      };
+      auto ByValueOrConst = [](const ParmVarDecl *Parameter) {
+        return Parameter &&
+               (!Parameter->getType()->isReferenceType() ||
+                Parameter->getType().getNonReferenceType().isConstQualified());
+      };
+      if (const auto *Member = dyn_cast<MemberExpr>(Up);
+          Member && Member->getBase()->IgnoreParenImpCasts() ==
+                        Named->IgnoreParenImpCasts()) {
+        if (const auto *Method =
+                dyn_cast<CXXMethodDecl>(Member->getMemberDecl())) {
+          if (Method->isStatic() || changesNothing(Method))
+            continue;
+          if (IsStep(Method->getOverloadedOperator()))
+            Assign(Member);
+          else
+            Untrack(Member);
+          continue;
+        }
+        const Stmt *Above = aboveIn(*this, Member);
+        while (isa_and_nonnull<ParenExpr>(Above))
+          Above = aboveIn(*this, Above);
+        if (const auto *Load = dyn_cast_or_null<ImplicitCastExpr>(Above);
+            !Load || Load->getCastKind() != CK_LValueToRValue)
+          Untrack(Member);
+        continue;
+      }
+      if (const auto *Call = dyn_cast<CallExpr>(Up)) {
+        const FunctionDecl *Callee = Call->getDirectCallee();
+        if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+            Method && !Method->isStatic() &&
+            receiverOf(Call, Callee).Object == Named) {
+          if (changesNothing(Method) ||
+              IsComparison(Method->getOverloadedOperator()))
+            continue;
+          if (IsStep(Method->getOverloadedOperator()))
+            Assign(Call);
+          else
+            Untrack(Call);
+          continue;
+        }
+        if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call);
+            Operator && IsComparison(Operator->getOperator()))
+          continue;
+        if (!ByValueOrConst(Callee ? parameterOfArgument(Call, Callee, Named)
+                                   : nullptr))
+          Untrack(Call);
+        continue;
+      }
+      if (const auto *Construct = dyn_cast<CXXConstructExpr>(Up)) {
+        const CXXConstructorDecl *Constructor = Construct->getConstructor();
+        bool Read = false;
+        if (Constructor && Constructor->isCopyConstructor())
+          Read = true;
+        // The implicit move of a returned local, which ends with it.
+        if (Constructor && Constructor->isMoveConstructor()) {
+          const Stmt *Above = parentOf(Construct).get<Stmt>();
+          while (isa_and_nonnull<ExprWithCleanups, CXXBindTemporaryExpr,
+                                 ImplicitCastExpr, ParenExpr>(Above))
+            Above = parentOf(Above).get<Stmt>();
+          Read = isa_and_nonnull<ReturnStmt>(Above);
+        }
+        for (unsigned i = 0;
+             !Read && Constructor && i < Construct->getNumArgs() &&
+             i < Constructor->getNumParams();
+             ++i)
+          if (Construct->getArg(i) == Named &&
+              ByValueOrConst(Constructor->getParamDecl(i)))
+            Read = true;
+        if (!Read)
+          Untrack(Construct);
+        continue;
+      }
+      Untrack(Up);
+      continue;
+    }
     if (const auto *Unary = dyn_cast<UnaryOperator>(Up)) {
       if (Unary->getOpcode() == UO_AddrOf)
         Untrack(Unary);
@@ -519,43 +611,12 @@ void CBody::localFacts(const VarDecl *Local) const {
         Assign(Binary);
       continue;
     }
-    // `It.f_Repoint(X)`: the base of a member function that changes it.
-    if (const auto *Member = dyn_cast<MemberExpr>(Up);
-        Member && ClassLocal &&
-        Member->getBase()->IgnoreParenImpCasts() ==
-            Named->IgnoreParenImpCasts()) {
-      if (const auto *Method = dyn_cast<CXXMethodDecl>(Member->getMemberDecl());
-          Method && !Method->isStatic() && !changesNothing(Method) &&
-          Method->getOverloadedOperator() != OO_PlusPlus &&
-          Method->getOverloadedOperator() != OO_MinusMinus &&
-          Method->getOverloadedOperator() != OO_PlusEqual &&
-          Method->getOverloadedOperator() != OO_MinusEqual)
-        Untrack(Member);
-      continue;
-    }
     if (const auto *Call = dyn_cast<CallExpr>(Up)) {
       if (isBuiltinAddressOf(Call) || isAddressOfCall(Call)) {
         Untrack(Call);
         continue;
       }
       const FunctionDecl *Callee = Call->getDirectCallee();
-      // Of a local of class type, an iterator or a handle, a member function
-      // that isn't const called on it by any syntax, `It = X`,
-      // `It.operator=(X)`, `It.f_Repoint(X)`, is a change not followed: it
-      // untracks it; `*`, `->` and a const member function read
-      // (VERIFY-GRAMMAR tracked locals, round 328). A step, `++It`, `It +=
-      // 2`, is followed as one (A5 reads it); after it the local's values
-      // aren't its initializer (trackedValuesAt).
-      if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
-          ClassLocal && Method && !Method->isStatic() &&
-          receiverOf(Call, Callee).Object == Named && !changesNothing(Method) &&
-          Method->getOverloadedOperator() != OO_PlusPlus &&
-          Method->getOverloadedOperator() != OO_MinusMinus &&
-          Method->getOverloadedOperator() != OO_PlusEqual &&
-          Method->getOverloadedOperator() != OO_MinusEqual) {
-        Untrack(Call);
-        continue;
-      }
       // Assigned or stepped by an operator of its class, `It = ...`,
       // `++It`; any other member function is told by what is followed.
       if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call);
@@ -2029,6 +2090,12 @@ static bool staticAnnotated(const Decl *Declared) {
 }
 
 bool CProof::annotatedAlike(const ValueDecl *Declared, const Expr *Use) {
+  // Only where its name stands for it: not a copy a lambda holds of it as an
+  // ordinary local of its own (standsFor, round 329).
+  if (const auto *Ref = dyn_cast_or_null<DeclRefExpr>(
+          Use ? Use->IgnoreParenImpCasts() : nullptr);
+      Ref && Ref->getDecl() == Declared && standsFor(Ref, Context) != Declared)
+    return false;
   if (Static)
     return staticAnnotated(Declared);
   if (creditedEntriesOf(Declared) != Of)
@@ -2430,13 +2497,29 @@ bool CProof::load(const Expr *G, int Depth) {
           Range && Range->getLoopVariable() == Variable)
         return range(Range, /*Loaded=*/true);
       const CTrackedValues Of = trackedValuesAt(Variable, Ref);
+      // The name of the slot it is followed to, which stands for what that
+      // name stands for (standsFor, round 329).
+      const DeclRefExpr *SlotName = nullptr;
+      for (const VarDecl *Each = Variable; Each && Each->getInit();) {
+        const auto *Bound = dyn_cast<DeclRefExpr>(
+            Each->getInit()->IgnoreParenNoopCasts(Context));
+        if (!Bound)
+          break;
+        SlotName = Bound;
+        const auto *Next = dyn_cast<VarDecl>(Bound->getDecl());
+        Each = Next && Next->getType()->isReferenceType() && Next != Each
+                   ? Next
+                   : nullptr;
+      }
+      const Expr *SlotUse =
+          SlotName ? static_cast<const Expr *>(SlotName) : Ref;
       switch (Of.Kind) {
       case CTrackedValues::EKind::NotSlot:
         return load(Init, Depth + 1);
       case CTrackedValues::EKind::Nothing:
-        return Of.Of && annotatedAlike(Of.Of, Ref);
+        return Of.Of && annotatedAlike(Of.Of, SlotUse);
       case CTrackedValues::EKind::Values:
-        if (Of.Of && annotatedAlike(Of.Of, Ref))
+        if (Of.Of && annotatedAlike(Of.Of, SlotUse))
           return true;
         return Of.Of && local(Of.Of, Ref, Depth + 1);
       }
@@ -2637,12 +2720,49 @@ CProof::CArgument CProof::argument(QualType Type, const Expr *Argument,
     Judged.Proven = collection(Argument);
   } else {
     // An allow-list (round 328): a number, an enumeration, bool, or an
-    // object of a class without a call operator that can't refer; anything
-    // else, a pointer to member too, isn't proven.
+    // object of a key class; anything else, a pointer to member too, isn't
+    // proven. A key class (round 329) isn't polymorphic, has no call
+    // operator, no conversion to a function pointer or reference or to a
+    // class with a call operator, and can't refer; of the parameter's type
+    // and of the argument's own, before a conversion to a base.
+    auto KeyClass = [&](QualType Type) {
+      Type = Type.getNonReferenceType().getCanonicalType();
+      const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
+      if (!Class || !Class->hasDefinition())
+        return false;
+      Class = Class->getDefinition();
+      if (Class->isPolymorphic() || holdsCallable(Type, Context) ||
+          canReferBack(Type, Context) || isIteratorType(Type))
+        return false;
+      for (const NamedDecl *Each : Class->getVisibleConversionFunctions()) {
+        const auto *Conversion =
+            dyn_cast<CXXConversionDecl>(Each->getUnderlyingDecl());
+        if (!Conversion)
+          continue;
+        const QualType To = Conversion->getConversionType().getCanonicalType();
+        if (To->isFunctionPointerType() || To->isFunctionReferenceType() ||
+            To->isMemberFunctionPointerType() ||
+            holdsCallable(To.getNonReferenceType(), Context))
+          return false;
+      }
+      return true;
+    };
     const QualType Value = Referent.getCanonicalType();
-    Judged.Proven = Value->isArithmeticType() || Value->isEnumeralType() ||
-                    (Value->isRecordType() && !canReferBack(Value, Context) &&
-                     !isIteratorType(Value));
+    const Expr *Own = Argument->IgnoreParens();
+    while (true)
+      if (const auto *Cast = dyn_cast<CastExpr>(Own);
+          Cast && (Cast->getCastKind() == CK_NoOp ||
+                   Cast->getCastKind() == CK_DerivedToBase ||
+                   Cast->getCastKind() == CK_UncheckedDerivedToBase ||
+                   Cast->getCastKind() == CK_LValueToRValue))
+        Own = Cast->getSubExpr()->IgnoreParens();
+      else if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Own))
+        Own = Temporary->getSubExpr()->IgnoreParens();
+      else
+        break;
+    Judged.Proven =
+        Value->isArithmeticType() || Value->isEnumeralType() ||
+        (Value->isRecordType() && KeyClass(Value) && KeyClass(Own->getType()));
   }
   return Judged;
 }
@@ -3004,9 +3124,12 @@ bool CPartProof::pointer(const Expr *E, int Depth) {
       if (!Variable ||
           !Variable->getType().getNonReferenceType()->isPointerType())
         return false;
-      // The pointer parameter declared so, never pointed elsewhere.
+      // The pointer parameter declared so, never pointed elsewhere; only of
+      // a pointer type itself, not a reference to a pointer, whose load is
+      // the value in the caller's slot (round 329).
       if (rootParameter(Variable))
-        return !Body.assigned(Variable) && !Body.untracking(Variable);
+        return Variable->getType()->isPointerType() &&
+               !Body.assigned(Variable) && !Body.untracking(Variable);
       if (!Variable->hasLocalStorage() || isa<ParmVarDecl>(Variable))
         return false;
       // Also a local reference to a pointer local, by the one routine.
@@ -3791,7 +3914,7 @@ void CVerifier::run() {
     // (round 326).
     if (const auto *Return = dyn_cast<CoreturnStmt>(S))
       if (const FunctionDecl *Function = Body.functionOf(Return);
-          Function && returnsMalterlibFuture(Function))
+          Function && coroutineResult(Function))
         givenToFunction(Function, Return->getOperand());
     if (isa<InitListExpr, CXXParenListInitExpr>(S))
       aggregate(cast<Expr>(S));
@@ -4218,8 +4341,9 @@ static const Stmt *letGo(const DeclRefExpr *Ref, const ParmVarDecl *Parameter,
     }
     const bool Await = isa_and_nonnull<CoawaitExpr>(Above) &&
                        cast<CoawaitExpr>(Above)->getOperand() == Awaited;
+    // Held by value in the coroutine frame: the one rule of a coroutine's
+    // kept parameter, checked in verifyKeepsGivenFunction (round 329).
     if (Await && isa_and_nonnull<CoroutineBodyStmt>(Function->getBody()) &&
-        !Parameter->getType()->isReferenceType() &&
         awaitsFuture(cast<Expr>(Above), Options, Context))
       return nullptr;
     return Called;
@@ -4248,8 +4372,17 @@ void verifyKeepsGivenFunction(
     return;
   const CAsIsParents AsIs(Context);
   const CBody &Body = bodyOf(Function, Context);
-  // Only the parameter it is declared to keep (keptFunctionParameters).
+  // Only the parameter it is declared to keep (keptFunctionParameters). Of
+  // a coroutine, held by value, decided on the instantiation: a reference,
+  // also a forwarding reference bound to an lvalue, is reported at the
+  // parameter, since it can suspend before it hands it on (round 329).
+  const bool Coroutine =
+      isa_and_nonnull<CoroutineBodyStmt>(Function->getBody());
   for (const ParmVarDecl *Parameter : keptFunctionParameters(Function)) {
+    if (Coroutine && Parameter->getType()->isReferenceType()) {
+      Report(nullptr, Parameter);
+      continue;
+    }
     llvm::SmallPtrSet<const Stmt *, 4> Reported;
     for (const DeclRefExpr *Ref : Body.refs(Parameter))
       if (const Stmt *Use =

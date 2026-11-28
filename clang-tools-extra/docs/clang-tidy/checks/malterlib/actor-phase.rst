@@ -223,17 +223,26 @@ direct form.
   becomes untracked (``int **pp = &p``). One routine tells the value of a local
   at a use for every list here and for
   :doc:`malterlib-thread-local-storage <thread-local-storage>`: a local of
-  class type, an iterator or a handle, is tracked only while no member
-  function that isn't const is called on it by any syntax (``It.f_Repoint(X)``,
-  ``It.operator=(X)``; ``*``, ``->`` and const ones read, a step is followed),
-  and with one initializer and no change it is judged by that initializer; a
+  class type, an iterator or a handle, is tracked only while every use of it
+  is one of a closed list of reads (``*It``, ``It->``, a const member function,
+  a comparison, copying it, and a step, after which its value proves nothing);
+  any other use (a member function that isn't const by any syntax, a data
+  member named for anything but a load, ``.*`` or ``->*``, its address, a
+  non-const reference) makes it prove nothing; with one initializer and only
+  reads it is judged by that initializer; a
   local reference to a slot is followed to the local, judged by its values at
   the use, only when its initializer is the bare name of a tracked local or of
   another such reference (a conditional, a comma or a cast naming a local slot
   proves nothing); a conditional value keeps its value category and its load,
   so an arm of a loaded conditional is the pointer stored, never the slot; and
-  a copy a ``mutable`` lambda captures is an ordinary local of the lambda,
-  neither the annotated declaration it was copied from nor proven.
+  one function tells which declaration a name stands for at a use, for the
+  verification and the credit alike: walking every lambda between the use and
+  the declaration, the declaration only when each captures it by reference, or
+  by copy while not ``mutable`` and not of a reference variable (a by-copy
+  capture of a reference is the closure's own copy of the object); a local
+  reference followed to a slot stands for what the slot's name stands for;
+  otherwise the name is an ordinary local of the lambda, neither the
+  annotated declaration nor proven.
 - Everything else is a boundary, decided by the declaration on the other side,
   never by a body: an argument and its parameter, what a call gives back, a
   store into a member, a global or a static, a ``return``, ``co_return``,
@@ -271,8 +280,12 @@ direct form.
   that can't run, a branch an ``if constexpr`` discards or a constant
   condition never takes, isn't verified. Nothing is verified in a translation
   unit that doesn't compile.
-A result annotation on a coroutine, a function whose declared result type is
-a future of :option:`FutureTypes` or a class with a ``promise_type``, is a
+A result annotation on a coroutine, a function whose definition's body is a
+coroutine or, from a declaration, whose result type the language finds a
+promise for (a future of :option:`FutureTypes`, a class that declares or
+inherits ``promise_type``, or one a specialization of
+``std::coroutine_traits`` is declared for, partial ones included, as
+Malterlib's ``TCAsyncGenerator`` and ``TCWrapped``), is a
 misuse reported at the declaration and credited nowhere: ``DMibReturnsPart``
 (on the function, with or without a member, or on a parameter) and
 ``DMibActorEntriesOf``, like ``DMibReturnsThreadLocal`` and
@@ -414,7 +427,10 @@ annotated collection is accepted only when its loop variable holds by value
 the stored ``T *`` (or ``T`` of the intrusive form), not a proxy. The
 arguments of a call on an annotated collection pass without a proof only from
 an allow-list: numbers, enumerations, ``bool`` and objects of a class without a
-call operator that can't refer; anything else (a callable, with or without
+call operator that can't refer (a key: not polymorphic, without a call
+operator or a conversion to a function pointer or reference or to a class
+with a call operator, judged by the argument's own type as well as the
+parameter's); anything else (a callable, with or without
 captures, a function pointer or reference, a pointer to member, an object of a
 class with a call operator) is reported unless a line here proves it, every
 argument judged, also those past the parameters of a C-variadic one. The intrusive form (a
@@ -476,7 +492,10 @@ reported at the declaration and credits nothing), and an entry of it for
 ``DMibActorEntriesOf``). With several roots declared, the member and
 parameters declared so, the result is credited with only what all of them
 have.
-Written ``DMibReturnsPart()`` without a member. Each ``return`` of a function
+Written ``DMibReturnsPart()`` without a member. On a reference to a pointer
+the annotation is a misuse unless the function gives a reference or a pointer
+to that slot: a pointer given by value is the value loaded from it, never a
+part of it. Each ``return`` of a function
 declared so must give, by these lines only: null;
 the parameter declared so (a pointer one never pointed elsewhere in the body),
 ``*this`` (also the explicit object parameter), or of the member form

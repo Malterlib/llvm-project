@@ -185,9 +185,11 @@ arguments (packs expanded, nested specializations too) does, however the class
 stores them, as a variant or an optional keeps its value in bytes, and a
 class nested in a class template specialization answers for the arguments of
 every specialization it is nested in; a class that isn't a template and
-erases a type in raw storage is a limit. A virtual function's parameter that
-is a reference or pointer to what isn't const disqualifies the class unless
-what it refers to can't refer by the test below.
+erases a type in raw storage is a limit. Every parameter of a virtual
+function, one reference or pointer and const stripped, is judged by the
+"can't refer" test of a by-value result below, and one that holds a callable
+(a closure, a function pointer, a class with a call operator, a type-erased
+function) disqualifies the class.
 A class with virtual functions qualifies only when each it declares or
 inherits gives ``void``, a number, a pointer or reference declared
 ``DMibStaticStorage`` on the function (which an override must declare too, and

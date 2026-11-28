@@ -1124,8 +1124,9 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
     // Not a copy a `mutable` lambda holds (round 328).
     if (const FieldDecl *Of = creditedEntriesOf(Ref->getDecl());
         Of && isa<ParmVarDecl>(Ref->getDecl()) &&
-        !copiedIntoMutableLambda(
-            Ref, const_cast<ASTContext &>(Ref->getDecl()->getASTContext())) &&
+        standsFor(Ref,
+                  const_cast<ASTContext &>(Ref->getDecl()->getASTContext())) ==
+            Ref->getDecl() &&
         keptThroughEntriesOf(Of) &&
         pointsToEntryOf(Ref->getDecl()->getType(), Of) &&
         (Ref->getDecl()->getType()->isReferenceType() ||
@@ -9118,9 +9119,12 @@ public:
            Self->getDecl() == Method->getParamDecl(0));
       // The fixed path is judged from the coroutine's class down to the
       // member, whatever the explicit object is declared as (round 328).
+      // Of `this`, its type (also of a lambda coroutine capturing it); of
+      // the explicit object parameter, the method's class (round 329).
       const QualType OwnClass =
-          Method && Context ? Context->getCanonicalTagType(Method->getParent())
-                            : Of->getType();
+          isa<CXXThisExpr>(Of) || !Method || !Context
+              ? Of->getType()
+              : QualType(Context->getCanonicalTagType(Method->getParent()));
       bool NeverChanges = false;
       for (const FieldDecl *Field : Fields) {
         if (Field->getType()->isReferenceType() ||
