@@ -26,8 +26,7 @@ struct CState : CPhaseActor
 	}
 	DMibActorEntries(Destroy) NE::TCPool<CEntry> mp_Pool;
 	DMibActorEntriesOf(mp_Pool) TCAgg<CEntry> mp_Empty{}; // C
-	DMibActorEntriesOf(mp_Pool) TCAgg<CEntry> mp_FromPool{mp_Pool.f_Get()}; // W (round 321 rewrite: B: a braced list is not proven)
-// CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'mp_FromPool' is declared to hold entries of 'mp_Pool' (DMib{{.*}}
+	DMibActorEntriesOf(mp_Pool) TCAgg<CEntry> mp_FromPool{mp_Pool.f_Get()}; // C (reported by 71f421aa469d; round 331: a brace construction of an aggregate is judged like the constructor form)
 	DMibActorEntriesOf(mp_Pool) TCAgg<CEntry> mp_Foreign{&g_Foreign}; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'mp_Foreign' is declared to hold entries of 'mp_Pool' (DMibA{{.*}}
 	DMibActorEntriesOf(mp_Pool) TCAggDefault<CEntry> mp_DefaultForeign{}; // W

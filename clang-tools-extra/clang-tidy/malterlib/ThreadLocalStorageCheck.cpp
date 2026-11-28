@@ -3029,7 +3029,7 @@ static thread_local TCCycleMemo<std::tuple<const VarDecl *, const Stmt *, bool>,
 static bool provenThreadLocal(const Expr *E, bool Given,
                               const CThreadLocalData &Data,
                               ASTContext &Context, int Depth = 0) {
-  if (!E || Depth > 32 || E->getType().isNull())
+  if (!E || (Depth > 32 && depthCutOff()) || E->getType().isNull())
     return false;
   E = E->IgnoreParens();
   auto Next = [&](const Expr *Sub) {
@@ -3039,9 +3039,11 @@ static bool provenThreadLocal(const Expr *E, bool Given,
     return true;
   if (const auto *Full = dyn_cast<FullExpr>(E))
     return Next(Full->getSubExpr());
-  if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
-    return Temporary->getType()->isPointerType() &&
-           Next(Temporary->getSubExpr());
+  // A temporary is never thread-local data as a place, a reference to a
+  // temporary pointer slot; only the value loaded from it is judged (round
+  // 331).
+  if (isa<MaterializeTemporaryExpr>(E))
+    return false;
   if (const auto *Cast = dyn_cast<CastExpr>(E)) {
     // Written, only one that adds const or converts to a base.
     if (const auto *Written = dyn_cast<ExplicitCastExpr>(Cast)) {
@@ -3086,9 +3088,11 @@ static bool provenThreadLocal(const Expr *E, bool Given,
       // side, loaded alike (round 326).
       TCRecursive<bool(const Expr *, int)> Loaded = [&](const Expr *G,
                                                         int Steps) -> bool {
-        if (!G || Steps > 16)
+        if (!G || (Steps > 16 && depthCutOff()))
           return false;
-        G = G->IgnoreParenNoopCasts(Context);
+        G = ignoreParenNoOp(G);
+        if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(G))
+          return Next(Temporary->getSubExpr());
         if (const auto *Moved = dyn_cast<CallExpr>(G);
             Moved && isRecognisedMoveOrForward(Moved))
           return Loaded(Moved->getArg(0), Steps + 1);
@@ -3115,7 +3119,10 @@ static bool provenThreadLocal(const Expr *E, bool Given,
               return Values.Kind == CTrackedValues::EKind::Values &&
                      !Values.Given && !Values.Values.empty() &&
                      llvm::all_of(Values.Values, [&](const auto &Value) {
-                       return !Value.second && Next(Value.first);
+                       // Its depth anew (TCCycleMemo, round 331).
+                       return !Value.second &&
+                              provenThreadLocal(Value.first, Given, Data,
+                                                Context, 0);
                      });
             },
             [](bool A, bool B) { return A && B; });
@@ -3169,6 +3176,12 @@ static bool provenThreadLocal(const Expr *E, bool Given,
     // never proven, whatever else it carries (round 327).
     if (const FunctionDecl *Callee = cast<CallExpr>(E)->getDirectCallee();
         Callee) {
+      // One still on ThreadLocalFunctions by the listed rule first,
+      // whatever annotations it carries (round 331).
+      if (namedFunction(Callee, Data.functions()) &&
+          (Given ? Data.isExplicitThread(E)
+                 : isThreadLocalData(Context, E, Data.functions())))
+        return true;
       if (Given ? returnsGivenThreadLocal(Callee) : returnsThreadLocal(Callee))
         return true;
       if (Given && returnsThreadLocal(Callee))

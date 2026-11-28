@@ -321,9 +321,14 @@ Options
    the thread-local types identify of its result, and what its bodies give
    back of thread-local data, of any argument or its object, stay told, and
    its result is in addition thread-local data when the parts it names are:
-   every report given with the annotation ignored is given with it honoured
-   (the fall back to the type rule is decided from what is found without the
-   parts, also through a reference member);
+   a call of a callee so declared is judged exactly as the same expression
+   written on the argument itself, never more leniently (the fall back to
+   the type rule is decided from what is found without the parts, also
+   through a reference member); a function still on ThreadLocalFunctions is
+   judged by the listed rule first, whatever annotations it carries; a
+   materialized temporary is never thread-local data as a place, a
+   reference to a temporary pointer slot, only the value loaded from it is
+   judged;
    a callee declared both ways is proven by its thread-local annotation; in
    the given-thread form one declared ``DMibReturnsThreadLocal`` is never
    proven, whatever else it carries, and symmetrically one declared

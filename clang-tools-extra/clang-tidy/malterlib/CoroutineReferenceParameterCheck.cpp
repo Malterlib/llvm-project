@@ -156,8 +156,7 @@ static std::optional<CNotStatic> deeplyStatic(QualType Type,
       return Not("is an iterator");
     // An owner of any kind keeps its data on the heap, where other code with
     // access to the same static object that isn't const can change it.
-    if (ownerKindOf(Of, Context) != EOwnerKind::None ||
-        matchesTypeName(Of, Vocabulary.NodeStableContainers.names(), Context))
+    if (isOwnerOfAnyKind(Of, Context))
       return Not("is an owner, whose data other code can change");
     // Each template type argument, packs expanded and nested
     // specializations too, deeply static itself, however the class stores
@@ -215,6 +214,12 @@ static std::optional<CNotStatic> deeplyStatic(QualType Type,
     for (const CXXMethodDecl *Method : Record->methods()) {
       if (!Method->isVirtual())
         continue;
+      // A C-variadic one can be given anything to hand it out through
+      // (round 331).
+      if (Method->isVariadic())
+        return CNotStatic{Method, Record,
+                          "is virtual and C-variadic, which can be given "
+                          "anything to hand out"};
       for (const ParmVarDecl *Parameter : Method->parameters()) {
         QualType Type = Parameter->getType().getCanonicalType();
         // One level, the reference or else the pointer: `int const *&`

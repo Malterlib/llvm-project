@@ -36,12 +36,26 @@ class CFGBlock;
 
 namespace clang::tidy::malterlib {
 
+/// How many times, in this thread, a walk was cut off by its depth limit
+/// (depthCutOff): a result decided while it grew is not memoized
+/// (TCCycleMemo), so no answer depends on the order of the uses (round 331).
+inline thread_local unsigned g_DepthCutOffs = 0;
+
+/// Notes that a walk is cut off by its depth limit; true, for the limit's
+/// test, `Depth > 32 && depthCutOff()`.
+inline bool depthCutOff() {
+  ++g_DepthCutOffs;
+  return true;
+}
+
 /// The values of what is decided by following the values of locals, a
 /// memo per key, typically a (local, use) pair, bounded by the number of
 /// keys, not by depth (round 330): a key met again while it is decided
 /// gives \p Pending, which joins as nothing; the keys of a cycle are decided
 /// when its first key is, each as the join (\p Join) of its own value and
-/// the first's.
+/// the first's. What \p Compute decides starts its depth limits anew, and
+/// a value decided under a depth limit's cut-off (depthCutOff) isn't kept,
+/// so no answer depends on the order of the uses (round 331).
 template <typename t_CKey, typename t_CValue> class TCCycleMemo {
 public:
   template <typename t_FCompute, typename t_FJoin>
@@ -61,8 +75,21 @@ public:
     OnStack[Key] = Index;
     const unsigned Outer = Lowest;
     Lowest = ~0u;
-    const t_CValue Value = Compute();
+    const unsigned CutOffs = g_DepthCutOffs;
+    // On a new stack segment when needed: a key's walk starts at depth 0,
+    // its value of the key alone, not of where it is first met (round 331).
+    const t_CValue Value = withStack(Compute);
     OnStack.erase(Key);
+    // Cut off by a depth limit: nothing decided under it is kept.
+    if (g_DepthCutOffs != CutOffs) {
+      for (auto It = Provisional.begin(); It != Provisional.end();)
+        if (It->second.second >= Index)
+          It = Provisional.erase(It);
+        else
+          ++It;
+      Lowest = std::min(Outer, Lowest);
+      return Value;
+    }
     if (Lowest < Index) {
       Provisional[Key] = {Value, Lowest};
       Lowest = std::min(Outer, Lowest);
@@ -1676,6 +1703,14 @@ void elementTypesOf(QualType Collection, const ASTContext &Context,
 /// every class template specialization it is nested in.
 llvm::SmallVector<QualType, 4>
 templateTypeArguments(const CXXRecordDecl *Record);
+
+/// \p E past parentheses and implicit no-op conversions only: the one way
+/// into a proof, which never looks through an explicit cast (round 331).
+const Expr *ignoreParenNoOp(const Expr *E);
+
+/// Whether \p Type is an owner of any kind, which owns its data: of an owner
+/// kind of the vocabulary (ownerKindOf) or a node-stable container.
+bool isOwnerOfAnyKind(QualType Type, const ASTContext &Context);
 
 /// Whether \p Type is a plain value, a closed list (round 330): arithmetic
 /// (bool too), an enumeration, nullptr_t, a vector or complex of those, an

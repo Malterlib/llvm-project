@@ -429,23 +429,40 @@ static bool writtenAnnotation(const Decl *D, StringRef Kind) {
 
 /// Whether what \p Function returns can be part of what it is given
 /// (DMibReturnsPart): a pointer, a reference, a view or an iterator; of a
-/// future, what it gives.
+/// future, what it gives; never a declared owner by value, a new object
+/// (round 331).
 static bool resultCanBePart(const FunctionDecl *Function) {
   const QualType Result = Function->getReturnType();
   const ASTContext &Context = Function->getASTContext();
   if (Result->isDependentType() || Result->isUndeducedType() ||
       Result->isPointerType() || Result->isReferenceType())
     return true;
+  if (isDeclaredOwnerType(Result, Context))
+    return false;
   if (const auto *Future = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
           Result->getAsCXXRecordDecl());
       Future && Future->getTemplateArgs().size() >= 1 &&
       Future->getTemplateArgs()[0].getKind() == TemplateArgument::Type) {
     const QualType Given = Future->getTemplateArgs()[0].getAsType();
     if (Given->isPointerType() || Given->isReferenceType() ||
-        canReferBack(Given, Context))
+        (!isDeclaredOwnerType(Given, Context) && canReferBack(Given, Context)))
       return true;
   }
   return !Result->isVoidType() && canReferBack(Result, Context);
+}
+
+/// Whether \p Function returns a declared owner by value, also as what its
+/// future gives (resultCanBePart, round 331).
+static bool ownerResult(const FunctionDecl *Function) {
+  const QualType Result = Function->getReturnType();
+  const ASTContext &Context = Function->getASTContext();
+  if (isDeclaredOwnerType(Result, Context))
+    return true;
+  const auto *Future = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      Result->getAsCXXRecordDecl());
+  return Future && Future->getTemplateArgs().size() >= 1 &&
+         Future->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
+         isDeclaredOwnerType(Future->getTemplateArgs()[0].getAsType(), Context);
 }
 
 void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
@@ -640,10 +657,81 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            "credits nothing here")
           << Declared;
   };
+  // A declaration of pointer type declared DMibStaticStorage or
+  // DMibActorEntriesOf is given a value (round 331): a local by an
+  // initializer; a non-static member by a default member initializer or a
+  // member initializer in every user-provided constructor, of a class with
+  // none by the default member initializer. An indeterminate pointer isn't
+  // what the annotation says.
+  auto ReportNotGiven = [&](const DeclaratorDecl *Declared) {
+    const QualType Type = Declared->getType();
+    // Not where the annotation is a misuse, credited nowhere.
+    if (Type.isNull() || !Type->isPointerType() ||
+        (!staticStorageStated(Declared) && !entriesOfName(Declared)) ||
+        (staticStorageStated(Declared) && staticStorageMisuse(Declared)))
+      return;
+    const unsigned Which = staticStorageStated(Declared) ? 0 : 1;
+    if (const auto *Variable = dyn_cast<VarDecl>(Declared)) {
+      if (Variable->hasLocalStorage() && !isa<ParmVarDecl>(Variable) &&
+          !Variable->getInit() && !Variable->isInitCapture())
+        diag(Variable->getLocation(),
+             "%0 is declared to point to %select{what has static storage "
+             "duration (DMibStaticStorage)|an entry (DMibActorEntriesOf)}1, "
+             "but is given no value, so it holds an indeterminate pointer; "
+             "give it a value where it is declared, null is enough")
+            << Variable << Which;
+      return;
+    }
+    const auto *Field = dyn_cast<FieldDecl>(Declared);
+    const auto *Record =
+        Field ? dyn_cast<CXXRecordDecl>(Field->getParent()) : nullptr;
+    if (!Field || !Record || !Record->hasDefinition() ||
+        Field->hasInClassInitializer() || Record->isUnion() ||
+        Record->getTemplateInstantiationPattern() || Record->isLambda())
+      return;
+    llvm::SmallVector<const CXXConstructorDecl *, 4> Constructors;
+    for (const Decl *Member : Record->decls()) {
+      const Decl *Made = Member;
+      if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Member))
+        Made = Template->getTemplatedDecl();
+      if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Made);
+          Constructor && Constructor->isUserProvided())
+        Constructors.push_back(Constructor);
+    }
+    if (Constructors.empty()) {
+      diag(Field->getLocation(),
+           "%0 is declared to point to %select{what has static storage "
+           "duration (DMibStaticStorage)|an entry (DMibActorEntriesOf)}1, but "
+           "%2 has no constructor that gives it a value and it has no default "
+           "member initializer, so it holds an indeterminate pointer; give it "
+           "one, null is enough")
+          << Field << Which << Record;
+      return;
+    }
+    for (const CXXConstructorDecl *Constructor : Constructors) {
+      const FunctionDecl *Definition = nullptr;
+      if (!Constructor->hasBody(Definition) || !Definition)
+        continue;
+      const auto *Made = cast<CXXConstructorDecl>(Definition);
+      if (Made->isDelegatingConstructor() ||
+          llvm::any_of(Made->inits(), [&](const CXXCtorInitializer *Init) {
+            return Init->isWritten() && Init->getMember() == Field;
+          }))
+        continue;
+      diag(Made->getLocation(),
+           "%0 is declared to point to %select{what has static storage "
+           "duration (DMibStaticStorage)|an entry (DMibActorEntriesOf)}1, but "
+           "this constructor doesn't give it a value and it has no default "
+           "member initializer, so it holds an indeterminate pointer; give it "
+           "one, null is enough")
+          << Field << Which;
+    }
+  };
   if (const auto *Variable =
           Result.Nodes.getNodeAs<VarDecl>("annotatedVariable")) {
     if (!Variable->getTemplateInstantiationPattern())
       ReportStaticMisuse(Variable);
+    ReportNotGiven(Variable);
     if (entriesOfName(Variable))
       diag(Variable->getLocation(),
            "%0 is declared to hold entries (DMibActorEntriesOf), but only a "
@@ -708,9 +796,10 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       else if (!resultCanBePart(Function))
         diag(Function->getLocation(),
              "%0 is declared to return a part of what it is given "
-             "(DMibReturnsPart), but it returns %1, which can't refer to "
-             "anything")
-            << Function << Function->getReturnType();
+             "(DMibReturnsPart), but it returns %1, %select{which can't "
+             "refer to anything|an owner by value, a new object and not a "
+             "part}2")
+            << Function << Function->getReturnType() << ownerResult(Function);
       else if (const std::optional<StringRef> Name = returnsPartName(Function);
                Name && !Name->empty() && !returnsPartMember(Function)) {
         if (returnsPartNamed(Function))
@@ -815,9 +904,11 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       else if (!resultCanBePart(Function))
         diag(Parameter->getLocation(),
              "%0 is declared to be what %1 returns a part of "
-             "(DMibReturnsPart), but %1 returns %2, which can't refer to "
-             "anything")
-            << Parameter << Function << Function->getReturnType();
+             "(DMibReturnsPart), but %1 returns %2, %select{which can't "
+             "refer to anything|an owner by value, a new object and not a "
+             "part}3")
+            << Parameter << Function << Function->getReturnType()
+            << ownerResult(Function);
       else if (returnsPartOfSlotMisuse(Function,
                                        Parameter->getFunctionScopeIndex()))
         diag(Parameter->getLocation(),
@@ -834,6 +925,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         // constructor `using Base::Base` inherits (round 326).
         !(isa<FunctionDecl>(Declared->getDeclContext()) &&
           cast<FunctionDecl>(Declared->getDeclContext())->isImplicit())) {
+      if (isa<FieldDecl>(Declared))
+        ReportNotGiven(Declared);
       // DMibStaticStorage where it is a misuse, credited nowhere.
       if (staticStorageStated(Declared) && staticStorageMisuse(Declared)) {
         if (staticStorageOnActorReference(Declared))

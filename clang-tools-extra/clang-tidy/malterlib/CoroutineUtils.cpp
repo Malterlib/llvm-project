@@ -11812,6 +11812,23 @@ templateTypeArguments(const CXXRecordDecl *Record) {
   return Types;
 }
 
+const Expr *ignoreParenNoOp(const Expr *E) {
+  for (int Step = 0; E && Step < 64; ++Step) {
+    E = E->IgnoreParens();
+    const auto *Cast = dyn_cast<ImplicitCastExpr>(E);
+    if (!Cast || Cast->getCastKind() != CK_NoOp)
+      break;
+    E = Cast->getSubExpr();
+  }
+  return E;
+}
+
+bool isOwnerOfAnyKind(QualType Type, const ASTContext &Context) {
+  return ownerKindOf(Type, Context) != EOwnerKind::None ||
+         matchesTypeName(Type, vocabulary().NodeStableContainers.names(),
+                         Context);
+}
+
 bool isPlainValueType(QualType Type, const ASTContext &Context) {
   Type = Type.getCanonicalType();
   if (Type->isArithmeticType() || Type->isEnumeralType() ||
@@ -11862,9 +11879,7 @@ bool cantRefer(QualType Type, const ASTContext &Context) {
     // owner's own business); of any other class template specialization,
     // each type argument, packs expanded, however the class stores them
     // (round 327).
-    const bool Owner =
-        ownerKindOf(Of, Context) != EOwnerKind::None ||
-        matchesTypeName(Of, Vocabulary.NodeStableContainers.names(), Context);
+    const bool Owner = isOwnerOfAnyKind(Of, Context);
     // Of an owner its elements and its keys (heldTypesOf, round 328), not
     // its traits, allocator or comparison.
     llvm::SmallVector<QualType, 4> Held;
@@ -12487,14 +12502,6 @@ static EStatic mergeStatic(llvm::ArrayRef<EStatic> Values) {
   return Any ? EStatic::Static : EStatic::Null;
 }
 
-/// Whether \p Variable, an init capture held by value, can be made to hold
-/// something else than what it is given, in the body it is in: the one
-/// answer of the classifier of its uses (changedAnywhere).
-static bool changedHere(const VarDecl *Variable, ASTContext &Context) {
-  return !Variable->getType()->isReferenceType() &&
-         useClassifier(Context).changedAnywhere(Variable);
-}
-
 static EStatic staticIn(const Expr *E, ASTContext &Context, int Depth);
 
 /// What a load of the pointer \p Loaded gives, a glvalue: what a variable
@@ -12510,7 +12517,7 @@ struct CLoadedStatics {
 } // namespace
 
 static EStatic loadedStatic(const Expr *Loaded, ASTContext &Context, int Depth) {
-  if (Depth > 64)
+  if (Depth > 64 && depthCutOff())
     return EStatic::None;
   Loaded = Loaded->IgnoreParenImpCasts();
   // Either slot of a conditional, `bFirst ? pA : pB`, and `*&pA`.
@@ -12538,50 +12545,48 @@ static EStatic loadedStatic(const Expr *Loaded, ASTContext &Context, int Depth) 
   if (staticStorage(Named))
     return EStatic::Static;
   const auto *Variable = dyn_cast<VarDecl>(Named);
-  // A local reference to a slot, the slot it is bound to; not to a local
-  // that isn't declared so, whose value where the reference is read can't be
-  // told (VERIFY-GRAMMAR, tracked locals: the binding untracks it).
-  if (Variable && Variable->getType()->isReferenceType() &&
-      Variable->hasLocalStorage() && !isa<ParmVarDecl>(Variable) &&
-      Variable->getInit()) {
-    if (const auto *Slot =
-            dyn_cast<DeclRefExpr>(Variable->getInit()->IgnoreParenImpCasts());
-        Slot && !staticStorage(Slot->getDecl()))
-      if (const auto *Bound = dyn_cast<VarDecl>(Slot->getDecl());
-          Bound && Bound->hasLocalStorage())
-        return EStatic::None;
-    return loadedStatic(Variable->getInit(), Context, Depth + 1);
-  }
-  if (!Variable || Variable->getType()->isReferenceType())
-    return EStatic::None;
   // A parameter not declared so holds what it is given, which isn't told.
-  if (isa<ParmVarDecl>(Variable))
+  if (!Variable || isa<ParmVarDecl>(Variable) ||
+      (!Variable->hasLocalStorage() && !Variable->isInitCapture()))
     return EStatic::None;
-  if (Variable->isInitCapture()) {
-    if (!Variable->getInit() || changedHere(Variable, Context))
-      return EStatic::None;
-    return staticIn(Variable->getInit(), Context, Depth + 1);
-  }
-  if (!Variable->hasLocalStorage())
-    return EStatic::None;
-  // Memoized per (local, use), bounded by the pairs (TCCycleMemo, round
-  // 330): a pair met again while decided contributes nothing (Null).
+  // Its values at the use by the one routine of the lists (trackedValuesAt,
+  // round 331); a local it doesn't track is unresolved. Memoized per (local,
+  // use), bounded by the pairs (TCCycleMemo, round 330): a pair met again
+  // while decided contributes nothing (Null).
   return astCache<CLoadedStatics>(Context).Memo.get(
       std::make_pair(static_cast<const VarDecl *>(Variable),
                      static_cast<const Expr *>(Ref)),
       EStatic::Null,
       [&] {
-        const std::optional<llvm::SmallVector<const Expr *, 4>> Reaching =
-            localValuesAt(Variable, Ref);
-        if (!Reaching || Reaching->empty())
+        const CTrackedValues Reaching = trackedValuesAt(Variable, Ref);
+        // A local reference followed to no slot: what it is bound to.
+        if (Variable->getType()->isReferenceType()) {
+          if (Reaching.Kind == CTrackedValues::EKind::NotSlot)
+            return Variable->getInit()
+                       ? loadedStatic(Variable->getInit(), Context, Depth + 1)
+                       : EStatic::None;
+          if (Reaching.Of && staticStorage(Reaching.Of))
+            return EStatic::Static;
+        }
+        if (Reaching.Kind != CTrackedValues::EKind::Values || Reaching.Given ||
+            Reaching.Values.empty())
           return EStatic::None;
         // Each value reaching, of a slot what is loaded from it, not the
-        // slot.
+        // slot; of a step by a number what it held there.
         llvm::SmallVector<EStatic, 4> Of;
-        for (const Expr *Value : *Reaching)
+        for (const auto &[Value, Stepped] : Reaching.Values) {
+          // Its depth anew (TCCycleMemo, round 331).
+          if (Stepped) {
+            const EStatic Held = loadedStatic(Value, Context, 0);
+            Of.push_back(Held == EStatic::Static || Held == EStatic::Null
+                             ? Held
+                             : EStatic::None);
+            continue;
+          }
           Of.push_back(Value->isGLValue() && Value->getType()->isPointerType()
-                           ? loadedStatic(Value, Context, Depth + 1)
-                           : staticIn(Value, Context, Depth + 1));
+                           ? loadedStatic(Value, Context, 0)
+                           : staticIn(Value, Context, 0));
+        }
         return mergeStatic(Of);
       },
       [](EStatic A, EStatic B) { return mergeStatic({A, B}); });
@@ -12594,7 +12599,7 @@ static EStatic loadedStatic(const Expr *Loaded, ASTContext &Context, int Depth) 
 
 static EStatic staticIn(const Expr *E, ASTContext &Context, int Depth) {
   // Nothing of a pattern, nor of what has no type.
-  if (!E || Depth > 64 || E->getType().isNull() ||
+  if (!E || (Depth > 64 && depthCutOff()) || E->getType().isNull() ||
       E->isInstantiationDependent())
     return EStatic::None;
   if (stackNearlyExhausted())

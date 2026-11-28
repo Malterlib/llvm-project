@@ -86,6 +86,7 @@ struct CCell { DMibActorEntriesOf(mp_Pool) CEntry *m_pEntry = &g_Foreign; DMibAc
 // CHECK-MESSAGES: :[[@LINE-2]]:63: warning: 'm_pEntry' is declared to point to an entry of 'mp_Pool' (DM{{.*}}
 struct CPair { DMibActorEntriesOf(mp_Pool) CEntry *m_pEntry; DMibActorEntries(Destroy) NV::TCPool<CEntry> mp_Pool; };
 // CHECK-MESSAGES: :[[@LINE-1]]:8: warning: 'CPair' declares 'm_pEntry', a member declared to hold entri{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:52: warning: 'm_pEntry' is declared to point to an entry (DMibActorEntriesOf), but 'CPair' has no constructor that gives it a value{{.*}}
 inline void fg_Aggregates(NV::TCPool<CEntry> &_Pool)
 {
 	CPair Brace{&_Pool[0]}; // W V08

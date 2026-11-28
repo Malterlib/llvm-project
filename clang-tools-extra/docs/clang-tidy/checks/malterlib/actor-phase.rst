@@ -245,7 +245,16 @@ direct form.
   annotated declaration nor proven. Every name met in a proof is resolved
   this way before anything else. The values of a local at a use are decided
   once per (local, use), a pair met again while decided contributing nothing,
-  so a loop stepping a pointer, ``p = p + 1``, costs as many steps as pairs.
+  so a loop stepping a pointer, ``p = p + 1``, costs as many steps as pairs;
+  each pair is decided from depth 0, and one cut off by a depth limit isn't
+  kept, so no answer depends on the order of the uses. The credit side gets
+  a local's values from the same routine, a local it doesn't track
+  unresolved. A local reference is followed as a reference to a slot by its
+  referent type, a pointer, an iterator or a handle (a class with ``*`` or
+  ``->``); a reference to plain data is followed like any reference. A
+  ``co_return`` reads what it names when the promise takes it by value; of a
+  future giving a reference it is judged as ``return``. A brace construction
+  of an aggregate collection is judged like the constructor form.
   A value is discarded only in a closed list of statement positions: an
   expression statement in a compound statement or as the body or else of an
   ``if``, a ``while``, a ``do``, a ``for``, a range-for, a ``switch``, a
@@ -358,8 +367,14 @@ that isn't called in place, a pointer to the member formed, a cast of a pointer
 to it to an integer. When correct code is reported: make the view ``const``,
 declare the const twin, or use the member directly.
 
-**DMibActorEntriesOf(Member)** and **DMibStaticStorage**. What is put into an
-annotated declaration must be proven, by these lines only:
+**DMibActorEntriesOf(Member)** and **DMibStaticStorage**. A declaration so
+annotated of pointer type is given a value: a local by an initializer, a
+non-static member by a default member initializer or a member initializer in
+every user-provided constructor (of a class with none, by the default member
+initializer); else it is reported at the declaration or the constructor, an
+indeterminate pointer not being what the annotation says. What is put into an
+annotated declaration must be proven, by these lines only; only parentheses
+and implicit no-op conversions are looked through on the way into a proof:
 
 - null (a null pointer constant, a value-initialized pointer);
 - of ``DMibActorEntriesOf``: an entry of ``Member`` on the destination's object
@@ -367,7 +382,9 @@ annotated declaration must be proven, by these lines only:
   declared result, a pointer or a reference to the element type or an iterator
   of it, and given nothing that can give back what isn't an entry, as the
   credit side tells it: no pointer or reference to the element type or a base
-  of it, no ``void *``, no reference to such a pointer), its address
+  of it, no ``void *``, no reference to such a pointer; one giving a
+  reference to a pointer to the element type gives a slot ``Member`` keeps,
+  what is loaded from it no entry), its address
   or dereference, the loop variable of a range-for over ``Member``, or a
   ``T *`` obtained the same way from a collection on that path annotated with
   the same member (``mp_Free.f_Pop()``, a slot loaded at once);
@@ -440,8 +457,11 @@ operator, with conversion functions only to a number, an enumeration,
 ``bool`` or another key class and no conversion function template, that
 can't refer by the one walk of a by-value result of
 :doc:`malterlib-coroutine-reference-parameter <coroutine-reference-parameter>`,
-template type arguments included, which the credit asks of its arguments too;
-judged by the argument's own type as well as the parameter's); anything else (a callable, with or without
+template type arguments included, which the credit asks of its arguments too,
+and that holds no callable anywhere that walk goes, a closure type, a class
+with a call operator or a function pointer as a member, a base, an element or
+a template type argument; judged by the argument's own type as well as the
+parameter's); anything else (a callable, with or without
 captures, a function pointer or reference, a pointer to member, an object of a
 class with a call operator) is reported unless a line here proves it, every
 argument judged, also those past the parameters of a C-variadic one. The intrusive form (a
@@ -521,10 +541,13 @@ buffer kind of OwnerTypes laid out on the heap, NodeStableContainers and
 FixedArrayTypes), what a callee declared ``DMibReturnsPart`` gives given such
 parts, a pointer stepped by a number; a tracked local each of whose reaching
 values is one of those, also stepped by ``++``, ``--`` or ``+=``, both arms of
-a conditional, the conversions above.
+a conditional, the conversions above; a copy or a move is looked through only
+of an iterator or a handle, never of an owner, a new object.
+A call of a function so declared is judged exactly as the same expression
+written on the argument itself, never more leniently.
 Anything else is reported at the ``return``. The annotation on a parameter
 that isn't a pointer, a reference, a view or an iterator, on a function whose
-result can't refer to anything, or, for the object, on what isn't a
+result can't refer to anything or is a declared owner by value, or, for the object, on what isn't a
 non-static member function, is reported at the declaration, and an override
 must be declared as what it overrides.
 

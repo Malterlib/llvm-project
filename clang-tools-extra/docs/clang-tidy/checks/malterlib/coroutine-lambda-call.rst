@@ -550,7 +550,11 @@ Options
    closure given as the argument of that parameter is credited at a call, so
    the forwarded arguments of ``fg_CallSafe``, and an actor handle beside the
    closure, are not; of a constructor or an operator of a class declared so,
-   each parameter that can hold a callable.
+   each parameter that can hold a callable, by the same one routine, a
+   parameter pack never (a closure in the forwarded pack is neither credited
+   nor vouched for). The report of none or several is given on the
+   instantiation also when the template has a separate definition, or is an
+   out-of-line member of a class template.
 
    The body of a function declared so itself, or on a parameter, is verified
    like the other annotations (:doc:`malterlib-actor-phase <actor-phase>`),

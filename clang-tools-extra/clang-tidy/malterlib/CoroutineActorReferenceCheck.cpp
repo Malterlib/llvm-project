@@ -8,6 +8,7 @@
 
 #include "CoroutineActorReferenceCheck.h"
 #include "ActorAnnotations.h"
+#include "AnnotationVerifier.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
 #include "NamingUtils.h"
@@ -8525,16 +8526,6 @@ public:
     return false;
   }
 
-  /// Whether \p Variable, an init capture held by value, is changed in the
-  /// body it is in: assigned, stepped, its address taken, or bound or given
-  /// to a reference that isn't const, after which what it holds where it is
-  /// used can't be told from what it is made with.
-  bool changedHere(const VarDecl *Variable) const {
-    return !Context ||
-           useClassifier(const_cast<ASTContext &>(*Context))
-               .changedAnywhere(Variable);
-  }
-
 
   /// The arguments of \p Call for the parameters of \p Callee, each or null,
   /// and the object it is called on: of a member function the object, also
@@ -8677,130 +8668,49 @@ public:
     if (!Local || Local->getType()->isReferenceType())
       return EStable::None;
     const QualType Type = Local->getType();
-    if (Local->isInitCapture()) {
-      if (!Local->getInit() || changedHere(Local))
-        return EStable::None;
-      return isIteratorType(Type)
-                 ? iteratorAt(Local->getInit(), Depth + 1)
-                 : stabilityIn(Local->getInit(), Depth + 1);
-    }
-    if (!Local->hasLocalStorage())
+    if (!Local->hasLocalStorage() && !Local->isInitCapture())
       return EStable::None;
-    if (stableLoopOf(Local, Depth))
+    if (!Local->isInitCapture() && !Type->isPointerType() &&
+        !isIteratorType(Type))
+      return EStable::None;
+    // Its values at the use by the one routine of the lists
+    // (trackedValuesAt, round 331); a local it doesn't track is unresolved.
+    const CTrackedValues Reaching = trackedValuesAt(Local, Ref);
+    if (Reaching.Kind != CTrackedValues::EKind::Values || Reaching.Given ||
+        Reaching.Values.empty())
+      return EStable::None;
+    if (!Local->isInitCapture() && stableLoopOf(Local, Depth))
       return EStable::Stable;
-    if (!Type->isPointerType() && !isIteratorType(Type))
-      return EStable::None;
-    const std::optional<llvm::SmallVector<const Expr *, 4>> Reaching =
-        localValuesAt(Local, Ref);
-    // A pointer only read and stepped by a number, `++pValue`, stays in the
-    // array it is made to point into (the step of a pointer).
-    if ((!Reaching || Reaching->empty()) && Type->isPointerType() &&
-        Local->getInit() && onlySteppedPointer(Local))
-      return stabilityIn(Local->getInit(), Depth + 1) ==
-                     EStable::Stable
-                 ? EStable::Stable
-                 : EStable::None;
-    if (!Reaching || Reaching->empty())
-      return EStable::None;
     llvm::SmallVector<EStable, 4> Of;
-    for (const Expr *Value : *Reaching)
-      Of.push_back(isIteratorType(Type)
-                       ? iteratorAt(Value, Depth + 1)
-                       : stabilityIn(Value, Depth + 1));
+    for (const auto &[Value, Stepped] : Reaching.Values) {
+      // Stepped by a number: what it held at the step, which the language
+      // keeps in the same array.
+      if (Stepped) {
+        const auto *At = dyn_cast<DeclRefExpr>(Value->IgnoreParenImpCasts());
+        const EStable Held = At ? loadedValue(At, 0) : EStable::None;
+        Of.push_back(Held == EStable::Stable || Held == EStable::Null
+                         ? Held
+                         : EStable::None);
+        continue;
+      }
+      // Its depth anew (TCCycleMemo, round 331).
+      Of.push_back(isIteratorType(Type) ? iteratorAt(Value, 0)
+                                        : stabilityIn(Value, 0));
+    }
     return mergeStable(Of);
   }
 
-  /// Whether \p Variable, a local, can be set where the flow can't follow
-  /// it: its address taken, or given by reference to what isn't const, also
-  /// bound to such a reference; what never changes of what it is made with
-  /// isn't credited then, as what it holds can be anything (the one answer,
-  /// changedAnywhere, but for the assignments the flow follows).
+  /// Whether \p Variable, a local, isn't tracked by the one routine of the
+  /// lists (trackedValuesAt, round 331): what never changes of what it is
+  /// made with isn't credited then, as what it holds can be anything.
   bool givenToBeSet(const VarDecl *Variable) const {
-    const auto *Function =
-        dyn_cast_or_null<FunctionDecl>(Variable->getParentFunctionOrMethod());
-    if (!Context || !Function || !Variable->hasLocalStorage() ||
-        Variable->getType()->isReferenceType())
+    if (!Variable->hasLocalStorage() || Variable->getType()->isReferenceType())
       return false;
-    ASTContext &Ast = const_cast<ASTContext &>(*Context);
-    const CAsIsParents AsIs(Ast);
-    for (const DeclRefExpr *Use :
-         useClassifier(Ast).referencesTo(Function, Variable)) {
-      auto Parents = instantiatedParents(*Use, Ast);
-      const Expr *Child = Use;
-      while (!Parents.empty() && Parents[0].get<ParenExpr>()) {
-        Child = Parents[0].get<ParenExpr>();
-        Parents = instantiatedParents(Parents[0], Ast);
-      }
-      if (Parents.empty())
-        return true;
-      if (const auto *Unary = Parents[0].get<UnaryOperator>();
-          Unary && Unary->getOpcode() == UO_AddrOf)
-        return true;
-      if (const auto *Bound = Parents[0].get<VarDecl>();
-          Bound && Bound->getType()->isReferenceType() &&
-          !Bound->getType().getNonReferenceType().isConstQualified())
-        return true;
-      // The object of a member function of it that isn't const, which can
-      // make it hold anything, `It.f_Set(...)`; not an assignment, nor a
-      // step by a number, which the flow follows.
-      if (const auto *Member = Parents[0].get<MemberExpr>();
-          Member && Member->getBase()->IgnoreParenImpCasts() == Use)
-        if (const auto *Method = dyn_cast<CXXMethodDecl>(Member->getMemberDecl());
-            Method && !Method->isStatic() && !Method->isConst() &&
-            Method->getOverloadedOperator() != OO_Equal &&
-            !Method->isCopyAssignmentOperator() &&
-            !Method->isMoveAssignmentOperator())
-          return true;
-      if (const auto *Call = Parents[0].get<CallExpr>()) {
-        const FunctionDecl *Callee = Call->getDirectCallee();
-        const ParmVarDecl *Parameter =
-            Callee ? parameterOfArgument(Call, Callee, Child) : nullptr;
-        if (llvm::is_contained(Call->arguments(), Child) &&
-            (!Parameter ||
-             (Parameter->getType()->isReferenceType() &&
-              !Parameter->getType().getNonReferenceType().isConstQualified())))
-          return true;
-      }
-    }
-    return false;
-  }
-
-  /// Whether \p Local, a local pointer, is only read and stepped by a number
-  /// where it is named: `++p`, `p--`, `p += 1`.
-  bool onlySteppedPointer(const VarDecl *Local) const {
-    const auto *Function =
-        dyn_cast_or_null<FunctionDecl>(Local->getParentFunctionOrMethod());
-    if (!Context || !Function || !Local->hasLocalStorage() ||
-        Local->isInitCapture())
-      return false;
-    ASTContext &Ast = const_cast<ASTContext &>(*Context);
-    const CAsIsParents AsIs(Ast);
-    for (const DeclRefExpr *Use :
-         useClassifier(Ast).referencesTo(Function, Local)) {
-      DynTypedNode Node = DynTypedNode::create(*Use);
-      const Expr *Child = Use;
-      auto Parents = instantiatedParents(Node, Ast);
-      while (!Parents.empty() && Parents[0].get<ParenExpr>()) {
-        Child = Parents[0].get<ParenExpr>();
-        Parents = instantiatedParents(Parents[0], Ast);
-      }
-      if (Parents.empty())
-        return false;
-      if (const auto *Cast = Parents[0].get<ImplicitCastExpr>();
-          Cast && Cast->getCastKind() == CK_LValueToRValue)
-        continue;
-      if (const auto *Unary = Parents[0].get<UnaryOperator>();
-          Unary && Unary->isIncrementDecrementOp())
-        continue;
-      if (const auto *Compound = Parents[0].get<CompoundAssignOperator>();
-          Compound && Compound->getLHS() == Child &&
-          (Compound->getOpcode() == BO_AddAssign ||
-           Compound->getOpcode() == BO_SubAssign) &&
-          Compound->getRHS()->getType()->isIntegerType())
-        continue;
-      return false;
-    }
-    return true;
+    if (!isTrackedLocal(Variable))
+      return true;
+    return Variable->getType()->isRecordType() &&
+           trackedValuesAt(Variable, Variable->getInit()).Kind !=
+               CTrackedValues::EKind::Values;
   }
 
   /// Whether \p Ref names a variable that holds a pointer or an iterator by
@@ -9017,7 +8927,7 @@ public:
   ///   loaded from a slot that never changes, through a reference, is a
   ///   value apart from it.
   EStable stabilityIn(const Expr *E, int Depth) const {
-    if (!E || Depth > 64 || !Context)
+    if (!E || (Depth > 64 && depthCutOff()) || !Context)
       return EStable::None;
     if (stackNearlyExhausted())
       return withStack(

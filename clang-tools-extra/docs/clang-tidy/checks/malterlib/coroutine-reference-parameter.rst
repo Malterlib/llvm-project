@@ -193,7 +193,7 @@ erases a type in raw storage is a limit. Every parameter of a virtual
 function, one reference or pointer and const stripped, is judged by the
 "can't refer" test of a by-value result below, and one that holds a callable
 (a closure, a function pointer, a class with a call operator, a type-erased
-function) disqualifies the class.
+function) disqualifies the class, as a C-variadic virtual function does.
 A class with virtual functions qualifies only when each it declares or
 inherits gives ``void``, a number, a pointer or reference declared
 ``DMibStaticStorage`` on the function (which an override must declare too, and
