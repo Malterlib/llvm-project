@@ -7,36 +7,28 @@ struct CDerived : CHolder
 {
 	CDerived &operator = (CDerived const &_Other)
 	{
-		CHolder::operator = (_Other); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_V' is declared to change only while its object is made (D{{.*}}
+		CHolder::operator = (_Other); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
 		return *this;
 	}
 	void f_Implicit(CHolder const &_O)
 	{
 		operator = (CDerived{}); // C (user-provided CDerived::operator=, its body verified on its own)
-		this->CHolder::operator = (_O); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_V' is declared to change only while its object is made (D{{.*}}
+		this->CHolder::operator = (_O); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
 	}
 };
 void fg_Ptr(CHolder *p, CHolder const &_O)
 {
-	p->operator = (_O); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'm_V' is declared to change only while its object is made (D{{.*}}
-	p->operator = (CHolder{}); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'm_V' is declared to change only while its object is made (D{{.*}}
-	*p = CHolder{}; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'm_V' is declared to change only while its object is made (D{{.*}}
+	p->operator = (_O); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
+	p->operator = (CHolder{}); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
+	*p = CHolder{}; // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
 }
 struct CUser : CHolder
 {
-	void f_X(CHolder const &_O) { CHolder::operator = (_O); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'm_V' is declared to change only while its object is made (D{{.*}}
+	void f_X(CHolder const &_O) { CHolder::operator = (_O); } // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
 };
 struct CPlain
 {
 	DMibSetInConstructor int m_V = 0;
-	void f_X(CPlain const &_O) { operator = (_O); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'm_V' is declared to change only while its object is made (D{{.*}}
+	void f_X(CPlain const &_O) { operator = (_O); } // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
 };
-void fg_Ctl(CHolder &r) { r = CHolder{}; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'm_V' is declared to change only while its object is made (D{{.*}}
+void fg_Ctl(CHolder &r) { r = CHolder{}; } // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)

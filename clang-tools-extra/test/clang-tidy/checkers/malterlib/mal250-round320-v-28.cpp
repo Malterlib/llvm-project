@@ -16,7 +16,5 @@ namespace std
 	template <> struct tuple_size<Tuple> { static constexpr unsigned value = 1; };
 	template <> struct tuple_element<0, Tuple> { using type = H; };
 }
-void fg_Safe() { auto [x] = Tuple{}; x = H{}; } // W (intended: x is what get<0>() gives, a reference no declaration vouches for)
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'm' is declared to change only while its object is made (DMi{{.*}}
-void fg_Bad(Tuple &t) { auto &[x] = t; x = H{}; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'm' is declared to change only while its object is made (DMi{{.*}}
+void fg_Safe() { auto [x] = Tuple{}; x = H{}; } // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) (intended: x is what get<0>() gives, a reference no declaration vouches for)
+void fg_Bad(Tuple &t) { auto &[x] = t; x = H{}; } // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)

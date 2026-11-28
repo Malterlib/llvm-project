@@ -23,18 +23,15 @@ struct CA : CActor
 {
 	void f_Exchange()
 	{
-		(void)std::exchange(mp_Holder, CHolder{}); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+		(void)std::exchange(mp_Holder, CHolder{}); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
 	}
 	void f_Swap(CHolder &_Other)
 	{
-		std::swap(mp_Holder, _Other); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+		std::swap(mp_Holder, _Other); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
 	}
 	void f_SwapControl(CDefault &_Other)
 	{
-		std::swap(mp_Default, _Other); // W control
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+		std::swap(mp_Default, _Other); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) control
 	}
 	CHolder mp_Holder;
 	CDefault mp_Default;

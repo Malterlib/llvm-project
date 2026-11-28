@@ -51,6 +51,7 @@ namespace NB
 }
 
 struct CState
+// CHECK-MESSAGES: :[[@LINE-1]]:8: warning: 'CState' declares 'mp_Free', a member declared to hold entri{{.*}}
 {
 	void f_Bind()
 	{
@@ -187,8 +188,7 @@ struct CApp : CPhaseActor
 		CState Made{{}, {}, mp_Pool.f_GetFirst()}; // W aggregate initialization of a new object (mp_Free made empty, round 324)
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
 		CState Null{{}, {}, nullptr};              // C (mp_Free made empty, round 324)
-		CState Copied = mp_State;                  // W a defaulted copy of what holds the annotated members
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
+		CState Copied = mp_State;                  // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) a defaulted copy of what holds the annotated members
 		(void)Made;
 		(void)Null;
 		(void)Copied;
@@ -217,13 +217,13 @@ struct CApp : CPhaseActor
 // holder's type is a parameter of the function's own template substituted.
 template <typename T> void fg_CopyGeneric(T &_To, T const &_From)
 {
-	_To = _From; // C generic code (the phase rule of mp_Pool, not this list, reports the copy)
+	_To = _From; // W (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) generic code (the phase rule of mp_Pool, not this list, reports the copy)
 // CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Pool' is declared to lose entries only in Destroy, but i{{.*}}
 }
 template <typename T> struct TCBox { T m_Value; };
 template <typename T> void fg_CopyBoxed(TCBox<T> &_To, TCBox<T> const &_From)
 {
-	_To.m_Value = _From.m_Value; // C generic code for this list: the holder's type is a template argument of the specialization, decided by types (round 324); the phase rule of mp_Pool reports the copy
+	_To.m_Value = _From.m_Value; // W (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) generic code for this list: the holder's type is a template argument of the specialization, decided by types (round 324); the phase rule of mp_Pool reports the copy
 // CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Pool' is declared to lose entries only in Destroy, but i{{.*}}
 }
 void fg_InstantiateHolders(CState &_To, CState const &_From, TCBox<CState> &_BoxTo, TCBox<CState> const &_BoxFrom)

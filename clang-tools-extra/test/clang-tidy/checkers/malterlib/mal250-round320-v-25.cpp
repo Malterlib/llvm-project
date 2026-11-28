@@ -15,11 +15,7 @@ struct CMovable { CMovable(); CMovable(CMovable &&); CMovable(CMovable const &);
 struct CInnerConst { CMovable const m_C; };
 struct CConstHolder { DMibSetInConstructor CInnerConst m_N; };
 struct CRealMove { DMibSetInConstructor CMovable m_M; };
-void fg_A(CArrayHolder &x) { CArrayHolder Taken(static_cast<CArrayHolder &&>(x)); (void)Taken; } // W (intended: a defaulted move moves every member that isn't trivially copyable)
-// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'm_Elements' is declared to change only while its object is {{.*}}
-void fg_B(CFieldHolder &x) { CFieldHolder Taken(static_cast<CFieldHolder &&>(x)); (void)Taken; } // W (intended: a defaulted move moves every member that isn't trivially copyable)
-// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'm_F' is declared to change only while its object is made (D{{.*}}
-void fg_C(CConstHolder &x) { CConstHolder Taken(static_cast<CConstHolder &&>(x)); (void)Taken; } // W (intended: a defaulted move moves every member that isn't trivially copyable)
-// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'm_N' is declared to change only while its object is made (D{{.*}}
-void fg_D(CRealMove &x) { CRealMove Taken(static_cast<CRealMove &&>(x)); (void)Taken; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'm_M' is declared to change only while its object is made (D{{.*}}
+void fg_A(CArrayHolder &x) { CArrayHolder Taken(static_cast<CArrayHolder &&>(x)); (void)Taken; } // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) (intended: a defaulted move moves every member that isn't trivially copyable)
+void fg_B(CFieldHolder &x) { CFieldHolder Taken(static_cast<CFieldHolder &&>(x)); (void)Taken; } // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) (intended: a defaulted move moves every member that isn't trivially copyable)
+void fg_C(CConstHolder &x) { CConstHolder Taken(static_cast<CConstHolder &&>(x)); (void)Taken; } // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) (intended: a defaulted move moves every member that isn't trivially copyable)
+void fg_D(CRealMove &x) { CRealMove Taken(static_cast<CRealMove &&>(x)); (void)Taken; } // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)

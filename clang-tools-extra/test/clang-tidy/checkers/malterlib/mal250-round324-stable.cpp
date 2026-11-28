@@ -11,7 +11,9 @@ namespace NR324
 	template <typename T> struct TCIntrusive { T *f_GetFirst(); T const *f_GetFirst() const; };
 	template <typename K, typename V> struct TCMap { V *f_FindEqual(K const &); V const *f_FindEqual(K const &) const; V *f_GetFirst(); V const *f_GetFirst() const; };
 }
-struct CStable : CPhaseActor
+// The two classes copied below, `[*this]` and `[Self]`, derive from the
+// copyable test CActor (Malterlib's actors aren't copyable).
+struct CStable : CActor
 {
 	// Stable 1: `this` of a lambda that captures `*this` names a copy.
 	TCFuture<int> f_CopyThis()
@@ -52,7 +54,7 @@ struct CStable : CPhaseActor
 	DMibSetInConstructor DMibActorEntries(Destroy) NR324::TCMap<int, CEntry> mp_Map;
 };
 // Stable 1: a by-copy capture of the explicit object parameter is a copy.
-struct CSelf : CPhaseActor
+struct CSelf : CActor
 {
 	TCFuture<int> f_CopySelf(this CSelf &Self)
 	{

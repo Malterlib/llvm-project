@@ -21,7 +21,7 @@ struct CQuery { CItem m_Like; };
 struct CFinder
 {
 	DMibReturnsPart(mp_Items) CItem const *fp_Find(CQuery const &_Query) const { return mp_Items.f_FindOr(_Query); } // W the query can be handed back
-// CHECK-MESSAGES: :[[@LINE-1]]:86: warning: 'fp_Find' is declared to return a part of what it is given (DMib{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:86: warning: 'fp_Find' is declared to return a part of what it is given ({{.*}}
 	DMibReturnsPart(mp_Items) CItem const *fp_FindInt(int const &_Key) const { return mp_Items.f_FindOr(_Key); } // C
 	NR324::TCVector<CItem> mp_Items;
 };
@@ -61,14 +61,10 @@ struct CActorHolds : CActor
 {
 	void f_Generic()
 	{
-		fg_Reset(mp_State); // W handed to generic code
-// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
-		fg_Assign(mp_State, CState{}); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
-		mp_Box.f_Set(CState{}); // W a non-const member function of a holder of the annotated member's type
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
-		mp_States.f_Fill(CState{}); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
+		fg_Reset(mp_State); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) handed to generic code
+		fg_Assign(mp_State, CState{}); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
+		mp_Box.f_Set(CState{}); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) a non-const member function of a holder of the annotated member's type
+		mp_States.f_Fill(CState{}); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
 		CState Local;
 		fg_Reset(Local); // C its own
 		(void)mp_Box.f_Get(); // C const

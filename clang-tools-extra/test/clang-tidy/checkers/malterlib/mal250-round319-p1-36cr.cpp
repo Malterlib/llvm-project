@@ -21,12 +21,14 @@ struct CA : CActor
 		auto p = mp_Outer.m_Inner.m_Values.data();
 		co_await fg_Suspend();
 		co_return *p; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'p' refers into the data of the actor and is used after a su{{.*}}
 	}
 	TCFuture<int> f_Plain()
 	{
 		auto p = mp_Plain.m_Inner.m_Values.data();
 		co_await fg_Suspend();
-		co_return *p; // C control
+		co_return *p; // W (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) control
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'p' refers into the data of the actor and is used after a su{{.*}}
 	}
 	COuter mp_Outer;
 	CPlainOuter mp_Plain;

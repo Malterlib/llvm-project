@@ -57,8 +57,7 @@ struct COutOfLineSwap
 COutOfLineSwap &COutOfLineSwap::operator = (COutOfLineSwap const &_Other) = default;
 void fg_SwapOutOfLine(COutOfLineSwap &_Left, COutOfLineSwap &_Right)
 {
-	std::swap(_Left, _Right); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
+	std::swap(_Left, _Right); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
 }
 
 // The exemption of a constructor ends where it starts a coroutine of its

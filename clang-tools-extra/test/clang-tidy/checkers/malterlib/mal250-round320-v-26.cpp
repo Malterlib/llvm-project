@@ -23,9 +23,6 @@ namespace F
 		friend void swap(H &a, H &b) { int n = a.m_Flexible; a.m_Flexible = b.m_Flexible; b.m_Flexible = n; }
 	};
 }
-void fg_Missed(N::H &a, N::H &b) { std::ranges::swap(a, b); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
-void fg_Control(M::H &a, M::H &b) { std::ranges::swap(a, b); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
-void fg_Valid(F::H &a, F::H &b) { std::ranges::swap(a, b); } // W (round 321 rewrite: A7: std::ranges::swap is a recognised helper)
-// CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
+void fg_Missed(N::H &a, N::H &b) { std::ranges::swap(a, b); } // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
+void fg_Control(M::H &a, M::H &b) { std::ranges::swap(a, b); } // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
+void fg_Valid(F::H &a, F::H &b) { std::ranges::swap(a, b); } // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) (round 321 rewrite: A7: std::ranges::swap is a recognised helper)

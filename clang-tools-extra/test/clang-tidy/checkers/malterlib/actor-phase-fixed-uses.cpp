@@ -126,7 +126,6 @@ struct COuter
 	COuter(COuter &&_Other)
 	{
 		*this = fg_Move(_Other);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Value' is declared to change only while its object is mad{{.*}}
 	}
 	COuter &operator = (COuter &&_Other) = default;
 
@@ -229,7 +228,6 @@ struct CHolderActor : CActor
 		// Must warn: assigning a member in the body replaces it, which the
 		// constructor of the actor doesn't make.
 		mp_Other = fg_Move(Local);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 	}
 
 	void f_Own(CDefaultState _Parameter)
@@ -246,9 +244,7 @@ struct CHolderActor : CActor
 		} Pair;
 		CDefaultState FromMember(fg_Move(Pair.m_State));
 		fg_MoveEach(Locals, Locals + 1, 1);
-		fg_MoveEach(&mp_Other, &mp_Default, 1); // W holders that aren't its own handed to generic code (7b, round 324)
-// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:26: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+		fg_MoveEach(&mp_Other, &mp_Default, 1); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) holders that aren't its own handed to generic code (7b, round 324)
 	}
 
 	// Through a reference or a pointer, a member, or an element of an array
@@ -256,15 +252,10 @@ struct CHolderActor : CActor
 	void f_NotOwn(CDefaultState &_State, CDefaultState *_pState)
 	{
 		CDefaultState FromReference(fg_Move(_State));
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 		CDefaultState FromPointer(fg_Move(*_pState));
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 		*_pState = fg_MakeDefault();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 		CDefaultState FromMemberElement(fg_Move(mp_Defaults[1]));
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 		mp_Other = fg_MakeDefault();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 	}
 
 	CDefaultState mp_Default;
@@ -434,13 +425,9 @@ struct CFixedActor : CActor
 	void f_DefaultHolder(CDefaultState &&_State, CDefaultState (&_States)[2])
 	{
 		mp_Default = CDefaultState();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 		CDefaultState Taken(fg_Move(mp_Default));
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 		CDefaultState FromParameter(fg_Move(_State));
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 		CDefaultState FromElement(fg_Move(_States[0]));
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 	}
 
 	// Clean, not followed: ending or making again in place what holds a const
@@ -766,7 +753,6 @@ struct CRound318 : CActor
 	void f_Defaulted(NRound318::COuterQuiet const &_Other, NRound318::CMovedInt &_Moved)
 	{
 		mp_Outer = _Other;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Value' is declared to change only while its object is mad{{.*}}
 		NRound318::CMovedInt Taken(fg_Move(_Moved));
 		(void)Taken;
 	}
@@ -775,7 +761,6 @@ struct CRound318 : CActor
 	void f_AssignmentPointer(CDefaultState const &_Other)
 	{
 		auto pAssign = static_cast<CDefaultState &(CDefaultState::*)(CDefaultState const &)>(&CDefaultState::operator =);
-// CHECK-MESSAGES: :[[@LINE-1]]:89: warning: a pointer to the defaulted assignment of 'CDefaultState', wh{{.*}}
 		(mp_State.*pAssign)(_Other);
 	}
 
@@ -991,13 +976,11 @@ struct CAudit : CActor
 	{
 		CAuditRef Ref{mp_State};
 		Ref.m_rState = CDefaultState();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 	}
 
 	void f_MovedArray()
 	{
 		auto [First, Second] = fg_Move(mp_aStates);
-// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 		(void)First;
 		(void)Second;
 	}
@@ -1062,13 +1045,11 @@ struct CAuditOperations : CActor
 	void f_Replace()
 	{
 		mp_Outer = CAuditOuter{};
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 	}
 
 	void f_MoveCopyOnly()
 	{
 		CAuditCopyOuter Taken(fg_Move(mp_CopyOuter));
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 		(void)Taken;
 	}
 
@@ -1145,8 +1126,7 @@ struct CRuleDerived : CRuleBase
 {
 	CRuleDerived &operator = (CRuleDerived const &_Other)
 	{
-		CRuleBase::operator = (_Other); // W (the base's defaulted assignment)
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+		CRuleBase::operator = (_Other); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) (the base's defaulted assignment)
 		return *this;
 	}
 };
@@ -1170,30 +1150,25 @@ struct CRuleActor : CActor
 {
 	void f_Pointer(CRuleBase *_pOther)
 	{
-		mp_Base.operator = (*_pOther); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+		mp_Base.operator = (*_pOther); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
 		CRuleBase *pBase = &mp_Base;
-		pBase->operator = (*_pOther); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+		pBase->operator = (*_pOther); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
 	}
 
 	void f_OutOfLine(COutOfLine const &_Other)
 	{
-		mp_OutOfLine = _Other; // W (defaulted out of line)
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+		mp_OutOfLine = _Other; // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) (defaulted out of line)
 	}
 
 	void f_Move()
 	{
-		mp_MoveOuter = CMoveOuter{}; // W (round 321 rewrite: VERIFY-GRAMMAR A7: the list does not look into the subobject operation)
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+		mp_MoveOuter = CMoveOuter{}; // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) (round 321 rewrite: VERIFY-GRAMMAR A7: the list does not look into the subobject operation)
 	}
 
 	void f_SelfBound()
 	{
 		CRuleBase &Self = Self;
-		Self = CRuleBase{}; // W (not proven the function's own)
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+		Self = CRuleBase{}; // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) (not proven the function's own)
 	}
 
 	CRuleBase mp_Base;

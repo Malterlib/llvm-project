@@ -11,6 +11,7 @@ void fg_X()
 		Self = CHolder{1}; // C (never runs: not reported by design, as f_Discarded in actor-phase-fixed-uses.cpp)
 	}
 	CHolder &Self2 = Self2;
-	Self2 = CHolder{1}; // W
+	Self2 = CHolder{1}; // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
+	Self2.m_V = 2; // W the alias is followed and ends
 // CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'm_V' is declared to change only while its object is made (D{{.*}}
 }

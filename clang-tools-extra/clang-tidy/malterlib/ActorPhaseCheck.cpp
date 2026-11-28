@@ -587,26 +587,6 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
                   "what isn't verified to be one; call it directly")
             << Method;
     }
-    // A pointer to the defaulted assignment of an object that holds members
-    // declared `DMibSetInConstructor`, through which it can be replaced
-    // anywhere.
-    if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
-        Method && Method->isDefaulted() &&
-        (Method->isCopyAssignmentOperator() ||
-         Method->isMoveAssignmentOperator()) &&
-        !Unevaluated(Ref)) {
-      const Expr *Child = nullptr;
-      const auto *Address = parentOf(Ref, Context, Child).get<UnaryOperator>();
-      const llvm::SmallVector<const FieldDecl *, 2> Fields =
-          setInConstructorHeld(Method->getParent());
-      if (Address && Address->getOpcode() == UO_AddrOf && !Fields.empty())
-        diag(Ref->getBeginLoc(),
-             "a pointer to the defaulted assignment of %0, which replaces %1, "
-             "declared to change only while its object is made "
-             "(DMibSetInConstructor), is taken here, through which it can be "
-             "replaced anywhere")
-            << Method->getParent() << Fields.front();
-    }
     // Also of such an assignment, its phases, as of any function.
     if (std::optional<unsigned> Phases =
             annotatedPhases(Function, AnnotationActorPhase);
@@ -871,6 +851,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         return;
       }
       checkEntriesOfDeclaration(Declared, Context);
+      if (const auto *Field = dyn_cast<FieldDecl>(Declared))
+        checkEntriesOfClass(dyn_cast<CXXRecordDecl>(Field->getParent()));
       return;
     }
   if (const auto *Cast = Result.Nodes.getNodeAs<ExplicitCastExpr>("constCast")) {
@@ -1418,42 +1400,18 @@ void ActorPhaseCheck::reportVerification(const CVerifyFinding &Finding,
     return;
   const NamedDecl *Declared = Finding.Declared;
   switch (Finding.Kind) {
-  case EVerifyFinding::Fixed:
-  case EVerifyFinding::FixedHolder: {
+  case EVerifyFinding::Fixed: {
     const auto *Field = cast<FieldDecl>(Declared);
     const NamedDecl *Where =
         Finding.Where ? Finding.Where : diagnosticDecl(madeClassOf(Field));
-    if (Finding.Kind == EVerifyFinding::Fixed)
-      diag(Loc, "%0 is declared to change only while its object is made "
-                "(DMibSetInConstructor), but is changed here in %select{|a "
-                "lambda in |the initializer of }1%2, or given where it can be; "
-                "change it only in a constructor or the destructor of %3, of "
-                "the object it makes or ends, and use it elsewhere as if it "
-                "were const")
-          << Field << Finding.WhereKind << Where
-          << diagnosticDecl(madeClassOf(Field));
-    else
-      diag(Loc, "%0 is declared to change only while its object is made "
-                "(DMibSetInConstructor), but is changed here in %select{|a "
-                "lambda in |the initializer of }1%2, where what holds it is "
-                "replaced or moved from by its defaulted operation, a swap or "
-                "an exchange; change it only in a constructor or the "
-                "destructor of %3")
-          << Field << Finding.WhereKind << Where
-          << diagnosticDecl(madeClassOf(Field));
-    return;
-  }
-  case EVerifyFinding::EntriesHolder: {
-    const auto *Field = cast<FieldDecl>(Declared);
-    diag(Loc, "%0 is declared to %select{hold entries|point to an entry}1 of "
-              "%2 (DMibActorEntriesOf), but what holds it is copied or moved "
-              "here by its defaulted operation, a swap or an exchange, which "
-              "gives the copy what the source holds, not entries of its own; "
-              "write the operation for the class, or don't copy it")
-        << Field
-        << (Field->getType()->isPointerType() ||
-            Field->getType()->isReferenceType())
-        << entriesOf(Field);
+    diag(Loc, "%0 is declared to change only while its object is made "
+              "(DMibSetInConstructor), but is changed here in %select{|a "
+              "lambda in |the initializer of }1%2, or given where it can be; "
+              "change it only in a constructor or the destructor of %3, of "
+              "the object it makes or ends, and use it elsewhere as if it "
+              "were const")
+        << Field << Finding.WhereKind << Where
+        << diagnosticDecl(madeClassOf(Field));
     return;
   }
   case EVerifyFinding::NotPart:
@@ -1822,6 +1780,135 @@ static bool isConstantTrue(const Expr *Value, const ASTContext &Context);
 static bool setsFlag(const Expr *Made, const FieldDecl *Flag,
                      const ASTContext &Context, int Depth = 0);
 
+/// Whether the implicit copy (or with \p Move the move) assignment of \p
+/// Record is deleted: a member that is a reference or const and not of a
+/// class, a member or base whose assignment is deleted, also implicitly, or a
+/// move declared by the class (which deletes the implicit copy operations).
+static bool implicitAssignmentDeleted(const CXXRecordDecl *Record, bool Move,
+                                      int Depth = 0) {
+  if (!Record || !Record->hasDefinition() || Depth > 16)
+    return false;
+  Record = Record->getDefinition();
+  if (!Move && (Record->hasUserDeclaredMoveConstructor() ||
+                Record->hasUserDeclaredMoveAssignment()))
+    return true;
+  auto Deleted = [&](const CXXRecordDecl *Class) {
+    if (!Class || !Class->hasDefinition())
+      return false;
+    Class = Class->getDefinition();
+    bool Declared = false;
+    for (const CXXMethodDecl *Method : Class->methods())
+      if (Move ? Method->isMoveAssignmentOperator()
+               : Method->isCopyAssignmentOperator()) {
+        Declared = true;
+        if (Method->isDeleted() || Method->getAccess() == AS_private)
+          return true;
+      }
+    return !Declared && implicitAssignmentDeleted(Class, Move, Depth + 1);
+  };
+  for (const CXXBaseSpecifier &Base : Record->bases())
+    if (Deleted(Base.getType()->getAsCXXRecordDecl()))
+      return true;
+  for (const FieldDecl *Field : Record->fields()) {
+    const QualType Type = Field->getType();
+    if (Type->isReferenceType())
+      return true;
+    const QualType Element = Record->getASTContext().getBaseElementType(Type);
+    if (const CXXRecordDecl *Class = Element->getAsCXXRecordDecl()) {
+      if (Deleted(Class))
+        return true;
+    } else if (Element.isConstQualified())
+      return true;
+  }
+  return false;
+}
+
+void ActorPhaseCheck::checkEntriesOfClass(const CXXRecordDecl *Record) {
+  if (!Record || !Record->hasDefinition() || Record->isDependentContext() ||
+      Record->isLambda())
+    return;
+  Record = Record->getDefinition();
+  if (!EntriesOfClassesChecked.insert(Record).second)
+    return;
+  const FieldDecl *Annotated = nullptr;
+  for (const FieldDecl *Field : Record->fields())
+    if (entriesOf(Field)) {
+      Annotated = Field;
+      break;
+    }
+  if (!Annotated)
+    return;
+  const SourceManager &SM = Record->getASTContext().getSourceManager();
+  bool ReportedAtClass = false;
+  // Each of the four, declared (user-declared or already implicitly) or
+  // implicit to come: deleted or user-provided with a body of its own, else
+  // reported, at the defaulted declaration or definition, or at the class.
+  for (unsigned Kind = 0; Kind < 4; ++Kind) {
+    const FunctionDecl *Declared = nullptr;
+    for (const CXXMethodDecl *Method : Record->methods()) {
+      const auto *Constructor = dyn_cast<CXXConstructorDecl>(Method);
+      if ((Kind == 0 && Constructor && Constructor->isCopyConstructor()) ||
+          (Kind == 1 && Constructor && Constructor->isMoveConstructor()) ||
+          (Kind == 2 && Method->isCopyAssignmentOperator()) ||
+          (Kind == 3 && Method->isMoveAssignmentOperator())) {
+        Declared = Method;
+        break;
+      }
+    }
+    SourceLocation At;
+    if (Declared) {
+      if (Declared->isDeleted() || (Declared->isImplicit() && ReportedAtClass))
+        continue;
+      const FunctionDecl *Definition = Declared->getDefinition();
+      const bool Defaulted = Declared->isImplicit() ||
+                             Declared->isExplicitlyDefaulted() ||
+                             (Definition && Definition->isDefaulted());
+      if (!Defaulted)
+        continue;
+      At = Declared->isImplicit() ? Record->getLocation()
+                                  : (Definition && Definition->isDefaulted()
+                                         ? Definition->getLocation()
+                                         : Declared->getLocation());
+    } else {
+      const bool UserMove = Record->hasUserDeclaredMoveConstructor() ||
+                            Record->hasUserDeclaredMoveAssignment();
+      bool Implicit = false;
+      switch (Kind) {
+      case 0:
+        Implicit = Record->needsImplicitCopyConstructor() && !UserMove &&
+                   !Record->defaultedCopyConstructorIsDeleted();
+        break;
+      case 1:
+        Implicit = Record->needsImplicitMoveConstructor() &&
+                   !Record->defaultedMoveConstructorIsDeleted();
+        break;
+      case 2:
+        Implicit = Record->needsImplicitCopyAssignment() &&
+                   !implicitAssignmentDeleted(Record, false);
+        break;
+      case 3:
+        Implicit = Record->needsImplicitMoveAssignment() &&
+                   !implicitAssignmentDeleted(Record, true);
+        break;
+      }
+      if (!Implicit || ReportedAtClass)
+        continue;
+      At = Record->getLocation();
+    }
+    const SourceLocation Loc = reportLocation(At, SM);
+    if (Loc.isInvalid())
+      continue;
+    diag(Loc, "%0 declares %1, a member declared to hold entries of %2 "
+              "(DMibActorEntriesOf), but its %select{copy constructor|move "
+              "constructor|copy assignment|move assignment}3 has no body of "
+              "its own, so a copy holds the source's entries; delete it or "
+              "write it")
+        << Record << Annotated << entriesOf(Annotated) << Kind;
+    // Of the implicit ones, the first, once for the class.
+    if (At == Record->getLocation())
+      ReportedAtClass = true;
+  }
+}
 
 void ActorPhaseCheck::checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
                                                 ASTContext &Context) {

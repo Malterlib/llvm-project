@@ -62,9 +62,7 @@ struct CEntries : CPhaseActor
 		[this](CEntry *_p) { m_pCurrent = _p; }(&mp_Pool[1]); // W V15 a parameter of an in-place lambda is a boundary
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
 		m_pCurrent = __builtin_addressof(mp_Pool[0]); // C V16 clang's addressof
-		*this = _Source; // W V17 a defaulted copy of what holds DMibActorEntriesOf members
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:3: warning: 'mp_Pool' is declared to lose entries only in Destroy, but i{{.*}}
+		// V17 (round 325): an actor isn't copyable; a class with such members is told by the class rule of B
 		auto &[Slot] = mp_One; // W V18 a non-const reference to an annotated collection
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_One' is declared to hold entries of 'mp_Pool' (DMibActor{{.*}}
 		Slot = &g_Foreign;
@@ -84,8 +82,10 @@ struct CEntries : CPhaseActor
 
 // V07, V08: aggregate initialization of a new object is on no path.
 struct CCell { DMibActorEntriesOf(mp_Pool) CEntry *m_pEntry = &g_Foreign; DMibActorEntries(Destroy) NV::TCPool<CEntry> mp_Pool; }; // W V07 a default member initializer
-// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'm_pEntry' is declared to point to an entry of 'mp_Pool' (DM{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:8: warning: 'CCell' declares 'm_pEntry', a member declared to hold entri{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:63: warning: 'm_pEntry' is declared to point to an entry of 'mp_Pool' (DM{{.*}}
 struct CPair { DMibActorEntriesOf(mp_Pool) CEntry *m_pEntry; DMibActorEntries(Destroy) NV::TCPool<CEntry> mp_Pool; };
+// CHECK-MESSAGES: :[[@LINE-1]]:8: warning: 'CPair' declares 'm_pEntry', a member declared to hold entri{{.*}}
 inline void fg_Aggregates(NV::TCPool<CEntry> &_Pool)
 {
 	CPair Brace{&_Pool[0]}; // W V08
@@ -98,6 +98,7 @@ inline void fg_Aggregates(NV::TCPool<CEntry> &_Pool)
 
 // V09: two non-virtual base subobjects aren't one object path.
 struct CStore { DMibActorEntries(Destroy) NV::TCPool<CEntry> mp_Pool; DMibActorEntriesOf(mp_Pool) CEntry *m_pSlot = nullptr; void f_Put(DMibActorEntriesOf(mp_Pool) CEntry *_p); };
+// CHECK-MESSAGES: :[[@LINE-1]]:8: warning: 'CStore' declares 'm_pSlot', a member declared to hold entri{{.*}}
 struct CLeft : CStore {};
 struct CRight : CStore {};
 struct CBoth : CLeft, CRight
@@ -180,17 +181,10 @@ struct CHolders : CActor
 	struct COuter { CInner m_Inner; };
 	void f_Moves(COuter &_Other)
 	{
-		COuter Taken(static_cast<COuter &&>(_Other)); // W V42 a defaulted move of what holds it
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'm_Reset' is declared to change only while its object is mad{{.*}}
-		std::exchange(m_Outer, COuter{}); // W V44
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Reset' is declared to change only while its object is mad{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:3: warning: 'm_Value' is declared to change only while its object is mad{{.*}}
-		std::swap(m_Array, m_Array); // W V45 an array of holders
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Reset' is declared to change only while its object is mad{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:3: warning: 'm_Value' is declared to change only while its object is mad{{.*}}
-		m_Pair.m_Inner = CInner(); // W V48 not generic code
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Reset' is declared to change only while its object is mad{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:3: warning: 'm_Value' is declared to change only while its object is mad{{.*}}
+		COuter Taken(static_cast<COuter &&>(_Other)); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) V42 a defaulted move of what holds it
+		std::exchange(m_Outer, COuter{}); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) V44
+		std::swap(m_Array, m_Array); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) V45 an array of holders
+		m_Pair.m_Inner = CInner(); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) V48 not generic code
 		(void)Taken;
 	}
 	COuter m_Outer;

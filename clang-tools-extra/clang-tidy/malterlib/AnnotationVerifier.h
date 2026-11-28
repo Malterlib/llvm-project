@@ -37,16 +37,12 @@ enum class EVerifyFinding {
   /// A member declared `DMibSetInConstructor` changed, or given where it can
   /// be, outside the construction of its object.
   Fixed,
-  /// Such a member replaced or moved out by an operation on what holds it.
-  FixedHolder,
   /// What is given to a declaration annotated `DMibActorEntriesOf` or
   /// `DMibStaticStorage` isn't proven to be what it states.
   Unproven,
   /// Such a declaration changed or given where what is put in it can't be
   /// told.
   Unfollowed,
-  /// A defaulted copy or move of what holds a `DMibActorEntriesOf` member.
-  EntriesHolder,
   /// What a function declared `DMibReturnsPart` returns isn't proven to be
   /// what it names or a part of it (VERIFY-GRAMMAR E).
   NotPart,
@@ -60,7 +56,7 @@ struct CVerifyFinding {
   /// The annotated declaration: a member, a parameter, a variable, or a
   /// function for its result.
   const NamedDecl *Declared = nullptr;
-  /// Of Fixed and FixedHolder, where the change is: what is named, and 0 in
+  /// Of Fixed, where the change is: what is named, and 0 in
   /// it, 1 in a lambda in it, 2 in its initializer.
   const NamedDecl *Where = nullptr;
   unsigned WhereKind = 0;
@@ -137,12 +133,6 @@ bool isTrackedLocal(const VarDecl *Local);
 /// `std::move`, `std::forward` and the like as clang knows them, or a free
 /// function of the MoveFunctions or ForwardFunctions options.
 bool isRecognisedMoveOrForward(const CallExpr *Call);
-
-/// The members declared `DMibSetInConstructor` an object of \p Record holds
-/// by containment: its own, its bases', those of its by-value members and of
-/// their arrays.
-llvm::SmallVector<const FieldDecl *, 2>
-setInConstructorHeld(const CXXRecordDecl *Record);
 
 /// The class whose constructors and destructor make and end \p Field: the
 /// class that declares it, past the anonymous structs and unions it is in.

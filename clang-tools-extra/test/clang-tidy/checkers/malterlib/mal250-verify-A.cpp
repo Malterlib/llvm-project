@@ -86,8 +86,7 @@ struct CA : CActor
 		mp_Value = 1;                // C
 		g_pKept = &mp_Value;         // C
 		[this] { mp_Value = 2; }();  // C (an in-place lambda that isn't a coroutine counts as here)
-		mp_Held = CHeld{};           // W (a member's own class's member, not this class's)
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
+		mp_Held = CHeld{};           // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) (a member's own class's member, not this class's)
 		(void)f_Start();
 		mp_Value = 3;                // C (round 321 V25-V35: what a constructor starts or gives `this` to isn't followed, a limit)
 		[this]() -> TCFuture<int>
@@ -231,13 +230,10 @@ struct CA : CActor
 
 	void f_Holders(CHeld &_Other, CHeld const &_Source, CMoveHeld &_Moved)
 	{
-		_Other = _Source; // W A7 a defaulted copy assignment
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
-		CMoveHeld Taken(static_cast<CMoveHeld &&>(_Moved)); // W A7 a defaulted move of what isn't trivially copyable
-// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+		_Other = _Source; // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) A7 a defaulted copy assignment
+		CMoveHeld Taken(static_cast<CMoveHeld &&>(_Moved)); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) A7 a defaulted move of what isn't trivially copyable
 		(void)Taken;
-		NMib::fg_Swap(_Other, mp_Held); // W A7 a swap
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
+		NMib::fg_Swap(_Other, mp_Held); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) A7 a swap
 		CHeld Own;
 		Own = _Source; // C A7 the function's own object
 	}
@@ -289,18 +285,13 @@ template <typename T> void fg_AssignFirst(TCPair<T> &_Pair, T const &_From)
 }
 void fg_AssignPlainFirst(TCPair<CHeld> &_Pair, CHeld const &_From)
 {
-	_Pair.m_First = _From; // W a template's member used in plain code isn't generic code
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
+	_Pair.m_First = _From; // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) a template's member used in plain code isn't generic code
 }
 
 void fg_InstantiateA(TCA<int> &_A, CHeld &_To, CHeld &_From, TCPair<CHeld> &_Pair)
 {
 	_A.f_Change(1);
-	fg_AssignGeneric(_To, _From); // W a holder handed to generic code (7b, round 324)
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
-	TCMoveAll<CHeld>::fs_Move(_To, _From); // W both, as above
-// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:33: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
-	fg_AssignFirst(_Pair, _From); // W as above
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
+	fg_AssignGeneric(_To, _From); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) a holder handed to generic code (7b, round 324)
+	TCMoveAll<CHeld>::fs_Move(_To, _From); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) both, as above
+	fg_AssignFirst(_Pair, _From); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) as above
 }

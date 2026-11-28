@@ -24,7 +24,5 @@ struct B
 	B &operator = (B &) { return *this; }
 	B &operator = (const B &) = default;
 };
-void fg_A(A &a, A &b) { std::swap(a, b); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
-void fg_B(B &a, B &b) { std::swap(a, b); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'm_Fixed' is declared to change only while its object is mad{{.*}}
+void fg_A(A &a, A &b) { std::swap(a, b); } // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
+void fg_B(B &a, B &b) { std::swap(a, b); } // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)

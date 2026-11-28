@@ -234,13 +234,11 @@ struct CApp : CActor
 	void f_ReplaceHolder()
 	{
 		mp_Default = CDefaultState();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 	}
 
 	CDefaultState f_TakeHolder()
 	{
 		CDefaultState Taken(fg_Move(mp_Default));
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 		// Clean: the local moved out is the function's own.
 		return Taken;
 	}

@@ -141,6 +141,13 @@ namespace NMib::NConcurrency
 
 	struct CPhaseActor : CActor
 	{
+		// As Malterlib's actors: never copied or moved.
+		CPhaseActor() = default;
+		CPhaseActor(CPhaseActor &&_Other) = delete;
+		CPhaseActor(CPhaseActor const &_Other) = delete;
+		CPhaseActor &operator = (CPhaseActor &&_Other) = delete;
+		CPhaseActor &operator = (CPhaseActor const &_Other) = delete;
+
 		DMibActorPhaseFlag(Destroy) bool f_IsDestroyed() const;
 		DMibActorPhaseGuard(Destroy) TCFuture<COnResumeScope> f_CheckDestroyedOnResume() const;
 

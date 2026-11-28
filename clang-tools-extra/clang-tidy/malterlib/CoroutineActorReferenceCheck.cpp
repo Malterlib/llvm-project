@@ -8753,12 +8753,19 @@ public:
     // A member held by value, not `mutable` nor a reference (the fixed-member
     // test of the rest, isFixedField), that never changes of a placed object
     // (const or DMibSetInConstructor), or any of what never changes.
+    // A DMibSetInConstructor one only on a fixed path, of the actor itself
+    // (round 325).
+    const Expr *Own = Object ? Object->IgnoreParenImpCasts() : nullptr;
+    if (const auto *Star = dyn_cast_or_null<UnaryOperator>(Own);
+        Star && Star->getOpcode() == UO_Deref)
+      Own = Star->getSubExpr()->IgnoreParenImpCasts();
+    const bool OfActor = Own && isa<CXXThisExpr>(Own);
     auto MemberOf = [&](const FieldDecl *Member, EStable Of) {
       if (Member->isMutable() || Member->getType()->isReferenceType())
         return EStable::None;
       if (Of == EStable::Stable ||
           (Of == EStable::Placed && (Member->getType().isConstQualified() ||
-                                     setInConstructor(Member))))
+                                     (setInConstructor(Member) && OfActor))))
         return EStable::Stable;
       return EStable::None;
     };
@@ -9017,6 +9024,21 @@ public:
       const EStable Base = stabilityIn(Member->getBase(), Depth + 1);
       if (Base != EStable::Placed && Base != EStable::Stable)
         return EStable::None;
+      // A member declared DMibSetInConstructor only on a fixed path: of the
+      // actor itself, or of what never changes, each by-value member on the
+      // way const or DMibSetInConstructor; a const one through any holder
+      // (VERIFY-GRAMMAR A7, round 325).
+      const Expr *Of = Member->getBase()->IgnoreParenImpCasts();
+      if (const auto *Star = dyn_cast<UnaryOperator>(Of);
+          Star && Star->getOpcode() == UO_Deref)
+        Of = Star->getSubExpr()->IgnoreParenImpCasts();
+      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(CurrentCoroutine);
+      const auto *Self = dyn_cast<DeclRefExpr>(Of);
+      const bool OfActor =
+          isa<CXXThisExpr>(Of) ||
+          (Self && Method && Method->isExplicitObjectMemberFunction() &&
+           Method->getNumParams() >= 1 &&
+           Self->getDecl() == Method->getParamDecl(0));
       bool NeverChanges = false;
       for (const FieldDecl *Field : Fields) {
         if (Field->getType()->isReferenceType() ||
@@ -9024,8 +9046,9 @@ public:
           return EStable::None;
         if (Base == EStable::Stable && Field->isMutable())
           return EStable::None;
-        if (!Field->isMutable() && (Field->getType().isConstQualified() ||
-                                    setInConstructor(Field)))
+        if (!Field->isMutable() &&
+            (Field->getType().isConstQualified() ||
+             (setInConstructor(Field) && (Base == EStable::Stable || OfActor))))
           NeverChanges = true;
       }
       return Base == EStable::Stable || NeverChanges ? EStable::Stable

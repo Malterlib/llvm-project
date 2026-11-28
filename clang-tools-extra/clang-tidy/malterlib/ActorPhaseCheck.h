@@ -38,6 +38,7 @@ public:
   void check(const ast_matchers::MatchFinder::MatchResult &Result) override;
   void onStartOfTranslationUnit() override {
     Repeated.invalidate();
+    EntriesOfClassesChecked.clear();
     References.clear();
   }
   std::optional<TraversalKind> getCheckTraversalKind() const override {
@@ -69,6 +70,11 @@ private:
   void reportVerification(const CVerifyFinding &Finding, ASTContext &Context);
   /// Reports a declaration made `DMibActorEntriesOf(Member)` that can't hold
   /// entries of \p Member (S1, S3).
+  /// The class rule of DMibActorEntriesOf (VERIFY-GRAMMAR B): a class that
+  /// declares such a member has each copy and move constructor and
+  /// assignment deleted or user-provided.
+  void checkEntriesOfClass(const CXXRecordDecl *Record);
+  llvm::DenseSet<const CXXRecordDecl *> EntriesOfClassesChecked;
   void checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
                                  ASTContext &Context);
 

@@ -27,8 +27,7 @@ struct CA : CActor
 {
 	void f_Copy(COuter const &_Other)
 	{
-		mp_Outer = _Other; // W copy-assign selects inner defaulted copy
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+		mp_Outer = _Other; // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) copy-assign selects inner defaulted copy
 	}
 	void f_MoveFrom()
 	{
@@ -36,8 +35,7 @@ struct CA : CActor
 	}
 	void f_Control(COuterPlain const &_Other)
 	{
-		mp_Plain = _Other; // W control
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
+		mp_Plain = _Other; // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) control
 	}
 	COuter mp_Outer;
 	COuterPlain mp_Plain;

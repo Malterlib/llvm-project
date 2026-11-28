@@ -376,6 +376,7 @@ namespace NRest
 	};
 
 	struct CHolder
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:9: warning: 'CHolder' declares 'm_pEntry', a member declared to hold entries of 'mp_Pool' (DMibActorEntriesOf){{.*}}
 	{
 		DMibActorEntries(Destroy) TCLinkedList<CPoolEntry> mp_Pool;
 		DMibActorEntriesOf(mp_Pool) CPoolEntry *m_pEntry = nullptr;
