@@ -113,3 +113,49 @@ struct CChoose : CDistributedAppActor
 			};
 	}
 };
+
+// Static 2: an iterator, a handle or a view in a static slot says nothing of
+// what it points to: a lookup given one that points at changing data isn't
+// credited. Both the round 323 snapshot and the current binary report these,
+// so they pin the behaviour without showing the earlier miss.
+struct CItemIterator { CItem *m_pItem = nullptr; CItem &operator * () const; };
+struct CItemHandle { CItem *m_pItem = nullptr; };
+struct CItemStrPtr { CItem const *m_pItem = nullptr; };
+template <typename K, typename V> struct TCLookup { V const *f_Find(K const &_Key) const; };
+inline CItemIterator g_Iterator;
+inline CItemHandle g_Handle;
+inline CItemStrPtr g_View;
+struct CStaticSlots : CPhaseActor
+{
+	TCFuture<int> f_Iterator()
+	{
+		CItem const *p = mp_ByIterator.f_Find(g_Iterator);
+		co_await fg_Suspend();
+		co_return p->m_Value; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'p' refers into the data of the actor and is used after a su{{.*}}
+	}
+	TCFuture<int> f_Handle()
+	{
+		CItem const *p = mp_ByHandle.f_Find(g_Handle);
+		co_await fg_Suspend();
+		co_return p->m_Value; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'p' refers into the data of the actor and is used after a su{{.*}}
+	}
+	TCFuture<int> f_View()
+	{
+		CItem const *p = mp_ByView.f_Find(g_View);
+		co_await fg_Suspend();
+		co_return p->m_Value; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'p' refers into the data of the actor and is used after a su{{.*}}
+	}
+	void f_Point()
+	{
+		g_Iterator.m_pItem = &mp_Items[0];
+		g_Handle.m_pItem = &mp_Items[0];
+		g_View.m_pItem = &mp_Items[0];
+	}
+	NR323::TCVector<CItem> mp_Items;
+	TCLookup<CItemIterator, CItem> const mp_ByIterator;
+	TCLookup<CItemHandle, CItem> const mp_ByHandle;
+	TCLookup<CItemStrPtr, CItem> const mp_ByView;
+};

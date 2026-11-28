@@ -1,9 +1,11 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-coroutine-reference-parameter %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
-// Round 323, static-storage 1: a DMibStaticStorage parameter stays the root;
-// only a use proven to read the referent or a part of it by containment is
-// exempt, anything else derived from it is borrowed data (lines marked // W
-// must warn, // C must stay clean).
+// Round 323, static-storage 1: of a DMibStaticStorage parameter, the
+// parameter and its referent by containment are never gone, also through
+// aliases; a value obtained from it by leaving containment (an alias's load,
+// a helper's, a static member function's or an operator's result) is borrowed
+// from where it is obtained, reported when used after a later suspension
+// (lines marked // W must warn, // C must stay clean).
 #include "malterlib-actor-phase.h"
 TCFuture<int> fg_Wait();
 struct CHolder
@@ -80,8 +82,7 @@ TCFuture<int> fg_Values(DMibStaticStorage CHolder const *_pHolder) // C given to
 		co_return 0;
 	co_return fg_Count(_pHolder).m_Count;
 }
-TCFuture<int> fg_DerivedAfter(DMibStaticStorage CHolder const *_pHolder) // W what a helper gives can refer, made after a suspension
-// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: TCFuture coroutine 'fg_DerivedAfter' uses '_pHolder' after a {{.*}}
+TCFuture<int> fg_DerivedAfter(DMibStaticStorage CHolder const *_pHolder) // C what a helper gives can refer, but is obtained after the suspension
 {
 	co_await fg_Wait();
 	CDerived Derived = fg_Derive(_pHolder);

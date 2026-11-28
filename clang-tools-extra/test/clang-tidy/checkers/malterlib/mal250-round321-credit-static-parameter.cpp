@@ -19,8 +19,7 @@ TCFuture<int> fg_LoadedPlain(int **_ppValue) // W
 	co_await fg_Suspend();
 	co_return *pValue;
 }
-TCFuture<int> fg_Slot(DMibStaticStorage int **_ppValue) // W (what the static slot holds can be anything)
-// CHECK-MESSAGES: :[[@LINE-1]]:47: warning: TCFuture coroutine 'fg_Slot' uses '_ppValue' after a suspens{{.*}}
+TCFuture<int> fg_Slot(DMibStaticStorage int **_ppValue) // C what the static slot holds can be anything, but it is loaded after the suspension (round 323)
 {
 	co_await fg_Suspend();
 	co_return **_ppValue;

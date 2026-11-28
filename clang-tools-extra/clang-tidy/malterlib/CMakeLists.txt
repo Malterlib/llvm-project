@@ -35,6 +35,7 @@ add_clang_library(clangTidyMalterlibModule STATIC
   NamingUtils.cpp
   MemberOrderCheck.cpp
   NoZeroBitScanCheck.cpp
+  OriginFlow.cpp
   ParameterNamingCheck.cpp
   ParameterOwnershipCheck.cpp
   RunsToCompletion.cpp

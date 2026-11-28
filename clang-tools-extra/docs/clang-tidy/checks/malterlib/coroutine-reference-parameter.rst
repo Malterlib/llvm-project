@@ -167,21 +167,28 @@ Pointers and references to classes that derive from ``CActor``,
 ``CInternal *_pThis`` of a static function, and are not reported.
 
 A pointer or reference parameter declared ``DMibStaticStorage`` points or
-refers to what is null or has static storage duration. It stays the root of
-what is derived from it: a use after a suspension is exempt only where it is
-proven, by the same steps the static proof takes, to read what it points or
-refers to or a part of that by containment (its by-value members and the
-elements of its arrays), a pointer member declared so itself, or to only test
-the pointer, the referent or such a part, or give it to a call whose result
-is only tested or discarded or can't refer to anything (a value holding no
-pointer, reference or view, also in a future): ``_pHolder->m_Value``,
-``_pHolder != nullptr``, ``fg_Record(_pHolder)``, ``if (fg_Find(_pHolder))``.
-Everything else derived from it, a local alias (``CHolder const *pHolder =
-_pHolder;``), what a helper, a static member function or an operator gives of
-it, a pointer or a view stored there (``_pHolder->m_pName``), what a reference
-member there refers to, an entry of an owner or an iterator
-(``_Holder.m_Map.f_FindEqual(1)``), is borrowed data, followed as for a
-parameter that isn't declared so; what is given to it is
+refers to what is null or has static storage duration. The parameter and
+what it points or refers to, with what is in that by containment (its
+by-value members and the elements of its arrays), are never gone, also
+through a local reference or pointer to them (``CHolder const &Holder =
+*_pHolder;``): using them is fine before and after a suspension, reading
+them, giving them to a call, deriving from them. What is borrowed is a value
+obtained from them by leaving containment: a pointer loaded from them
+(``_pHolder->m_pName``), unless its member is declared so itself; what a
+reference member of them refers to; what a call given them gives when that
+can refer to anything, an owner's entry, an iterator, a handle or a view
+(``_Holder.m_Map.f_FindEqual(1)``, ``fg_Front(_pHolder->m_Vector)``), unless
+the callee is declared to give a part of what it is given
+(``DMibReturnsPart``) or what has static storage duration; a copy of a
+record of them that can refer. Such a value is borrowed from where it is
+obtained: it is reported where it is used after a suspension that came after
+that, wherever it is held (a local, a reference, a structured binding, a
+record, a lambda that copies it), and not when it is obtained after the last
+suspension before its use (``co_await ...; auto Entry =
+fp_Get(_pDescription);``). This is the flow of
+:doc:`malterlib-coroutine-thread-local-reference
+<coroutine-thread-local-reference>`, shared, with what leaves containment as
+its roots. What is given to it is
 verified by :doc:`malterlib-actor-phase <actor-phase>`, function by function
 against declarations: a call gives what its declaration says, so a helper
 that hands on a static pointer needs ``DMibStaticStorage`` on its result. The same holds through

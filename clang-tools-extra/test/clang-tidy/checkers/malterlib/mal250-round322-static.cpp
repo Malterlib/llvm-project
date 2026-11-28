@@ -42,7 +42,8 @@ TCFuture<int> fg_OwnerEntry(DMibStaticStorage CHolder *_pHolder) // W an entry o
 	co_await fg_Wait();
 	co_return rValue;
 }
-TCFuture<int> fg_MapEntry(DMibStaticStorage CHolder const &_Holder) // C as for an unannotated parameter, which this check doesn't follow into what a lookup gives (round 323: the annotated parameter is judged as an unannotated one but for what is proven contained)
+TCFuture<int> fg_MapEntry(DMibStaticStorage CHolder const &_Holder) // W what a lookup gives, obtained before the suspension (round 323)
+// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: TCFuture coroutine 'fg_MapEntry' uses '_Holder' after a suspe{{.*}}
 {
 	int const *pValue = _Holder.m_Map.f_FindEqual(1);
 	co_await fg_Wait();
