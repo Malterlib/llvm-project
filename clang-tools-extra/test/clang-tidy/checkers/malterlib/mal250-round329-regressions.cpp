@@ -8,12 +8,13 @@ struct CEntry { int m_Value = 0; };
 namespace NR329 { template <typename T> struct TCVector { T &operator [] (int); T const &operator [] (int) const; }; }
 // 1: a root parameter of a reference to a pointer gives the caller's slot's
 // value, not a part.
-// The declaration is a misuse, credited nowhere (not reported by
-// 7424ffa413ed), and the body is no longer accepted as a part.
+// The body is no longer accepted as a part. Since round 344 the declaration
+// isn't a misuse: its result is the value the slot holds (returnsLoadedPart),
+// judged as a load of the argument; the load returned is still refused.
 CEntry *fg_Load(DMibReturnsPart() CEntry *const &_rpSlot) { return _rpSlot; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: '_rpSlot' is declared to be what 'fg_Load' returns a part of (DMibReturnsPart), but it refers or points to a pointer{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:68: warning: 'fg_Load' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be{{.*}}
 CEntry *fg_LoadMutable(DMibReturnsPart() CEntry *&_rpSlot) { return _rpSlot; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: '_rpSlot' is declared to be what 'fg_LoadMutable' returns a part of (DMibReturnsPart), but it refers or points to a pointer{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:69: warning: 'fg_LoadMutable' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here may not be{{.*}}
 CEntry *const &fg_Slot(DMibReturnsPart() CEntry *const &_rpSlot) { return _rpSlot; } // C a reference to the slot is a part of it
 CEntry *fg_Pointer(DMibReturnsPart() CEntry *_pEntry) { return _pEntry; } // C
 struct CStable : CPhaseActor

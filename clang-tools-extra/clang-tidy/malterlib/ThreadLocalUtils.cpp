@@ -938,9 +938,14 @@ bool CThreadLocalData::isRoot(const Expr *E) const {
     const FunctionDecl *Callee = callTarget(E, Context);
     if (Callee && returnsGivenThreadLocal(Callee))
       return false;
+    // By the one classification (returnsLoadedPart, round 344): of the
+    // value a part holds, the slot it is loaded from, which may hold such
+    // data; a root here is reported, so what can't be told stays the part.
     return llvm::any_of(
-        returnedParts(cast<CallExpr>(E)),
-        [&](const Expr *Part) { return isRoot(Part) || isData(Part); });
+        returnedPartsOf(cast<CallExpr>(E)), [&](const CReturnedPart &Part) {
+          const Expr *Of = Part.Loaded && Part.Slot ? Part.Slot : Part.Argument;
+          return isRoot(Of) || isData(Of);
+        });
   }
   // A parameter or a variable that isn't local by its type, also a pointer
   // parameter its function points into the data; not a local, whose values

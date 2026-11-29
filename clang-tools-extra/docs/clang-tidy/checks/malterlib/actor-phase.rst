@@ -269,11 +269,13 @@ direct form.
   ``->``); a reference to plain data is followed like any reference. A
   ``co_return`` reads what it names when the promise takes it by value; of a
   future giving a reference it is judged as ``return``. A brace construction
-  of an aggregate collection is judged like the constructor form; it is
-  empty when every field is value-initialized or default-initialized to null
-  or to a value that can't be an entry (of an arithmetic, enumeration or
-  ``nullptr_t`` type), ``int m_Count = 0;`` beside ``T *m_pFirst =
-  nullptr;``.
+  of an aggregate collection is judged like the constructor form: what is
+  value-initialized is empty, and each field or element, written or by its
+  default member initializer, is judged by the same routine as a
+  collection-call argument: null of any pointer type (also ``void *``, a
+  function or member pointer), a proven entry, a key (``int m_Count = 0;``),
+  a nested aggregate walked the same way, or the collection's own type made
+  empty; a default-constructed object of any other class isn't empty.
   A value is discarded only in a closed list of statement positions: an
   expression statement in a compound statement or as the body or else of an
   ``if``, a ``while``, a ``do``, a ``for``, a range-for, a ``switch``, a
@@ -444,7 +446,8 @@ and implicit no-op conversions are looked through on the way into a proof:
   element alike, never a pointer value it stores and hands out (a ``T *&``
   slot, a ``T *`` element by value);
 - of ``DMibStaticStorage``: the address of, or a reference to, a variable of
-  static storage duration that isn't ``thread_local``, a string literal, a
+  static storage duration that isn't ``thread_local``, a string literal or
+  ``__func__`` (and the other predefined function-name variables), a
   part of such by containment, a proven pointer stepped by a number, and of an
   annotated pointer ``A``: ``*A``, a part of it and its address; a call of a
   function declared so is proven by its declared result, also one that
@@ -518,8 +521,10 @@ a declared owner all of whose element and key types are plain data (a
 string, a vector of numbers), or a class that isn't polymorphic, has no call
 operator and no conversion to anything that isn't plain, whose bases,
 fields and template type arguments are all plain data (also those of the
-class templates it is nested in and of the function template specialization
-or generic lambda call operator a local class is defined in); no pointer of any
+class templates it is nested in, of the function template specialization or
+generic lambda call operator a local class is defined in, and of the
+variable template its lambda is written in; one local to a lambda of an
+alias template isn't plain); no pointer of any
 kind (owning, shared, annotated static), no link, view, iterator or
 callable; judged by the argument's own type before a conversion to a base as
 well as the parameter's, so a callable given to an accessor can give back
@@ -567,6 +572,10 @@ base, not inside an anonymous struct or a sub-object), named directly on
 ``this`` (implicitly or ``this->m``), declared strictly before the member
 being initialized; the path a function declared
 ``DMibActorEntriesOf(Member)`` stands for goes through ``Member`` alike. A
+call made on the object being initialized or given it (``f_Get()``,
+``this->f_Get()``, ``V.f_Get()``, ``fg_Read(*this)``) proves nothing by its
+result annotation then, ``DMibStaticStorage`` and ``DMibActorEntriesOf``
+alike, whatever members are made before; a call on another object does. A
 by-reference init capture is a local reference made where the lambda is
 made, judged by its initializer there. A materialized temporary is never a
 proven place unless the reference it initializes extends it. An annotation of this work on
@@ -579,7 +588,11 @@ then the function. A lambda written in a type (the operand of a
 type) is reached by no body walk and is a root of its own, judged as a
 lambda that leaves (one in a template's parameter list is a pattern, not
 verified). A non-const call on M given a callable argument is a change
-whatever twins exist.
+whatever twins exist, a member call (A3) and a free function with a const
+twin (A4) alike, by the one "holds a callable anywhere" test: a closure, a
+function pointer or reference, a pointer to member function, a class with a
+call operator, or any of those wrapped in a struct, base, element or
+template argument.
 The body walk visits every child of every statement, a lambda's and a
 block's bodies aside, also the size expression of a variable-length array
 wherever its type appears (a local, a typedef, behind a pointer or
@@ -679,18 +692,24 @@ parameter itself, an iterator or a handle by value or by reference to const
 that the body neither changes nor gives where it can be, returned as it is or
 copied.
 A call of a function so declared is judged exactly as the same expression
-written on the argument itself, never more leniently. Naming a slot (a
-``T *&``, a ``T **``, a reference or pointer to an iterator or handle, or in
-the member and object forms a pointer, iterator, view or handle) while the
-result's referent is neither the slot type nor something the slot holds by
-value is a misuse at the declaration, credited nowhere: what a slot points
-to is never a part of it; owners are not slots. In the member and object
-forms an iterator or handle returned by value of such a slot,
-``DMibReturnsPart(m_It) CIt f_It() const``, is the same misuse: it is the
-position loaded from the slot. In the parameter form such a result (the
-iterator root parameter returned by value) is credited as the value the
-argument holds: a stored iterator given to it as when it is read directly,
-never by the place it sits in. An explicit recognised move
+written on the argument itself, never more leniently. What such a result
+IS is one classification every consumer uses (this credit, list D, the
+thread-local credit and store walks, and this verification of a nested
+call): a PLACE, judged as the part is, when it is a reference or pointer to
+the part itself, or into what a part that isn't a slot holds or owns (an
+iterator or handle by value into it too); otherwise the VALUE the part
+holds, judged as a load of it is: a result by value of a slot or a record
+copy, and a reference or pointer into what a slot (a pointer, iterator,
+view or handle) points to, ``int &fg_Deref(DMibReturnsPart() CIt const
+&_It) { return *_It; }``. A nested call of the value kind is the root's
+own value only, ``return fg_Deref(_It);``, never a part of what holds a
+slot, ``return fg_Deref(_h.m_It);``. In the member and object forms naming
+a slot (a pointer, iterator, view or handle) while the result's referent is
+neither the slot type nor something the slot holds by value, or an
+iterator or handle returned by value of it, ``DMibReturnsPart(m_It) CIt
+f_It() const``, is a misuse at the declaration, credited nowhere: what a
+slot points to is never a part of it; owners are not slots. The parameter
+form has no such misuse. An explicit recognised move
 of a root parameter is its value.
 Anything else is reported at the ``return``. The annotation on a parameter
 that isn't a pointer, a reference, a view or an iterator, on a function whose

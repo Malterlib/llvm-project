@@ -6,18 +6,18 @@
 // while the result can only be what is loaded from it is a misuse at the
 // declaration, credited nowhere (no // W or // C marks: the pins are the
 // result; each declaration is reported, and each call is judged as one of
-// a function not declared so).
+// a function not declared so). Since round 344 the parameter form isn't a
+// misuse: its result is the value the slot holds (returnsLoadedPart),
+// judged as a load of the argument, which the calls below still aren't
+// proven by.
 #include "malterlib-actor-phase.h"
 struct CPlain { int m_Value; CPlain *m_pNext; };
 struct CIter { CPlain *m_p; CPlain &operator*() const; CPlain *operator->() const; CIter &operator++(); bool operator==(CIter const &) const; };
 struct CHolder { CPlain *m_pData; DMibReturnsPart(m_pData) CPlain *f_Get(); };
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:68: warning: 'f_Get' is declared to return a part of its member 'm_pData' (DMibReturnsPart), which is a{{.*}}
 CPlain *fg_Load(DMibReturnsPart() CPlain **_pp);              // (a) pointer to a slot
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:44: warning: '_pp' is declared to be what 'fg_Load' returns a part of (DMibReturnsPart), but it refers {{.*}}
 CPlain &fg_Elem(DMibReturnsPart() CIter const &_It);          // (b) reference to an iterator slot
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:48: warning: '_It' is declared to be what 'fg_Elem' returns a part of (DMibReturnsPart), but it refers {{.*}}
 CPlain *fg_LoadRef(DMibReturnsPart() CPlain *&_rp);           // control: the round 329 misuse
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:47: warning: '_rp' is declared to be what 'fg_LoadRef' returns a part of (DMibReturnsPart), but it refe{{.*}}
 thread_local CPlain *t_pData;
 thread_local CIter t_It;
 thread_local CHolder t_Holder;

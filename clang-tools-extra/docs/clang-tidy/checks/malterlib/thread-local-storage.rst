@@ -334,7 +334,12 @@ Options
    list, so neither thread-local check sees what was worked out under the
    other's list. Null is the lists' one
    definition: a null pointer constant or a value-initialized pointer,
-   ``return {};``, ``P()``, ``CPlain *p{}``. ``DMibReturnsPart`` on a callee
+   ``return {};``, ``P()``, ``CPlain *p{}``. What a ``DMibReturnsPart``
+   result is follows the one classification of :doc:`malterlib-actor-phase
+   <actor-phase>`: a place is judged as the part is; the value a part holds
+   (a copy of an iterator or a record, a reference into what a slot points
+   to) as a load of the part, so a copy out of a thread-local place through
+   such a callee is not proven, as written directly. ``DMibReturnsPart`` on a callee
    is applied on top of what the checks find without it, never inside, and
    gives SOME part of the argument, not which: a member read through its
    result is at an unknown place in the argument's object, anything stored

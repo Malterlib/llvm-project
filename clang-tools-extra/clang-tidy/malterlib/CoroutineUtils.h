@@ -1658,6 +1658,22 @@ const Expr *preservedValue(const Expr *E);
 /// isn't given. What the call gives has only what all of them have.
 llvm::SmallVector<const Expr *, 2> returnedParts(const CallExpr *Call);
 
+/// A part a call is declared to give (returnedPartsOf, round 344): the
+/// argument or object it names; whether the result is the VALUE that part
+/// holds (returnsLoadedPart), judged as a load of it is, rather than a place
+/// judged as the part is; and of a value, the slot whose value it is: the
+/// argument, or what a pointer argument `&Slot` points to; null where that
+/// can't be told (another pointer, the member form), which proves nothing.
+struct CReturnedPart {
+  const Expr *Argument = nullptr;
+  bool Loaded = false;
+  const Expr *Slot = nullptr;
+};
+
+/// returnedParts with the one classification of each (returnsLoadedPart):
+/// the form every consumer judges a DMibReturnsPart result by.
+llvm::SmallVector<CReturnedPart, 2> returnedPartsOf(const CallExpr *Call);
+
 /// What an expression designates, of a pointer value what it points to, for
 /// `DMibStaticStorage` (staticStorageOf): what can't be told, null, or what
 /// has static storage duration.
@@ -1743,9 +1759,12 @@ void elementTypesOf(QualType Collection, const ASTContext &Context,
 /// The template type arguments of \p Record, packs expanded, of it and of
 /// every class template specialization it is nested in, and of every
 /// function template specialization or generic lambda's call operator it is
-/// defined in (round 343).
+/// defined in (round 343), and of the variable template specialization a
+/// lambda it is local to is written in (round 344). \p Told, when given, is
+/// cleared where they can't be told: of a class local to a lambda an alias
+/// template is instantiated with, which the type walks refuse.
 llvm::SmallVector<QualType, 4>
-templateTypeArguments(const CXXRecordDecl *Record);
+templateTypeArguments(const CXXRecordDecl *Record, bool *Told = nullptr);
 
 /// The object \p Receiver of a member call is, past parentheses and the
 /// implicit conversion to the base class the member function was inherited

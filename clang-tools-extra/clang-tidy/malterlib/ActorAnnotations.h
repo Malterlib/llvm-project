@@ -217,23 +217,29 @@ bool returnsPartOfObject(const FunctionDecl *Function);
 /// function returns is that argument or a part of it by containment, or null.
 bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter);
 
-/// Whether DMibReturnsPart on the parameter \p iParameter of \p Function, a
-/// reference to a pointer, is a misuse: the function gives no reference or
-/// pointer to that slot, so what it gives can't be a part of it (round 329).
-/// Whether DMibReturnsPart naming a part of type \p Slot, a slot (a pointer,
-/// an iterator, a view or a handle; not an owner), is a misuse on \p Function:
-/// its result's referent is neither the slot type nor something the slot
-/// holds by value, only what is loaded from it (round 336); of the member and
-/// the object form (\p Member), also a slot-typed value returned by value,
-/// a copy of the position it holds (round 343).
-bool returnsPartSlotMisuse(QualType Slot, const FunctionDecl *Function,
-                           bool Member = false);
+/// Whether DMibReturnsPart of the member or the object form naming a part of
+/// type \p Slot, a slot (a pointer, an iterator, a view or a handle; not an
+/// owner), is a misuse on \p Function: its result's referent is neither the
+/// slot type nor something the slot holds by value, only what is loaded from
+/// it (round 336), or it is a slot-typed value returned by value, a copy of
+/// the position it holds (round 343). The parameter form has no such misuse:
+/// returnsLoadedPart tells what its result is (round 344).
+bool returnsPartSlotMisuse(QualType Slot, const FunctionDecl *Function);
 
 /// Of the object form, or the member form naming a member, the same misuse
 /// (round 336).
 bool returnsPartOfObjectSlotMisuse(const FunctionDecl *Function);
 
-bool returnsPartOfSlotMisuse(const FunctionDecl *Function, unsigned iParameter);
+/// What a result of \p Function, declared `DMibReturnsPart` on the parameter
+/// \p iParameter or (without one) on the object, is (round 344), the ONE
+/// classification every consumer uses: true when it is the VALUE the part
+/// holds, judged as a load of the part is (a result by value, but an
+/// iterator, handle or pointer into a part that isn't a slot; a reference or
+/// pointer into what a slot points to); false when it is a PLACE judged as
+/// the part is (a reference or pointer to the part itself, or into what a
+/// part that isn't a slot holds or owns).
+bool returnsLoadedPart(const FunctionDecl *Function,
+                       std::optional<unsigned> iParameter);
 
 /// Whether \p Function is `DMibReturnsPart` on itself or a parameter.
 bool returnsPart(const FunctionDecl *Function);

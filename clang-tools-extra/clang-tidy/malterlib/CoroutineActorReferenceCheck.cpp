@@ -8876,36 +8876,31 @@ public:
     llvm::SmallVector<EStable, 2> Of;
     const FieldDecl *Member = returnsPartMember(Callee);
     if (Member) {
-      if (!Object)
+      // Of the value the member holds, what that is at, which the member
+      // form can't name: nothing (returnsLoadedPart, round 344).
+      if (!Object || returnsLoadedPart(Callee, std::nullopt))
         return EStable::None;
       const EStable OfMember = MemberOf(Member, stabilityIn(Object, Depth + 1));
       if (OfMember != EStable::Stable)
         return EStable::None;
       Of.push_back(OfMember);
     }
-    if (const llvm::SmallVector<const Expr *, 2> Parts = returnedParts(Call);
+    if (const llvm::SmallVector<CReturnedPart, 2> Parts = returnedPartsOf(Call);
         Member || !Parts.empty()) {
       // Only what never changes carries through a call: a part of what is
       // placed can be an entry of a collection in it (round 322). Of the
       // member form the object's part is the member, told above.
-      // A slot-typed value returned by value, an iterator, a handle or a
-      // pointer, of a part of its type: what the value the argument holds
-      // is at, as when it is read directly (iteratorAt, loadedValue), never
-      // where the argument sits (round 343). Of the member and the object
-      // form it is a misuse (returnsPartSlotMisuse).
-      const QualType Result =
-          Callee->getReturnType().getCanonicalType().getUnqualifiedType();
-      for (const Expr *Part : Parts) {
-        if (Member && Part == Object)
+      // By the one classification (returnsLoadedPart, round 344): a place as
+      // the part is; the value a part holds as a load of it is, what that
+      // value is at (iteratorAt, loadedValue), never where the part sits
+      // (round 343); of a slot that can't be told, nothing.
+      for (const CReturnedPart &Part : Parts) {
+        if (Member && Part.Argument == Object)
           continue;
-        const bool HeldValue =
-            (Result->isPointerType() || Result->isRecordType()) &&
-            Part->getType()
-                    .getNonReferenceType()
-                    .getCanonicalType()
-                    .getUnqualifiedType() == Result;
-        const EStable Each = HeldValue ? valueHeldBy(Part, Depth + 1)
-                                       : stabilityIn(Part, Depth + 1);
+        const EStable Each = !Part.Loaded
+                                 ? stabilityIn(Part.Argument, Depth + 1)
+                             : Part.Slot ? valueHeldBy(Part.Slot, Depth + 1)
+                                         : EStable::None;
         if (Each != EStable::Stable && Each != EStable::Null)
           return EStable::None;
         Of.push_back(Each);

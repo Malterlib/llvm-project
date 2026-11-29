@@ -9134,15 +9134,33 @@ void CProvenance::step(
   if (Call && Parts != EParts::Ignored &&
       !(Parts == EParts::OnTop && Of.Callee &&
         returnsGivenThreadLocal(Of.Callee)))
-    if (const llvm::SmallVector<const Expr *, 2> Named = returnedParts(Call);
+    if (const llvm::SmallVector<CReturnedPart, 2> Named = returnedPartsOf(Call);
         !Named.empty()) {
       // SOME part of what it is given, not which (round 339): what is taken
       // of it past the call is at an unknown place in that object, as an
       // element at no index is, read as can't be told and written as a
-      // change of what may be anywhere in it.
+      // change of what may be anywhere in it. By the one classification
+      // (returnsLoadedPart, round 344): a place, the part at the call's
+      // level; the value a part holds, a load of the slot: of a record copy
+      // at the same level, else a level down (a pointer loaded, what an
+      // iterator points to); of a slot that can't be told, an end that
+      // can't be told.
+      const QualType Result = Call->getType();
+      const unsigned LoadedLevel =
+          !Call->isGLValue() &&
+                  (Result->isRecordType() || Result->isArrayType())
+              ? AtLevel
+              : AtLevel + 1;
       Taking(EProject::Element);
-      for (const Expr *Each : Named)
-        Next(Each, AtLevel, /*Part=*/true);
+      for (const CReturnedPart &Each : Named)
+        if (!Each.Loaded)
+          Next(Each.Argument, AtLevel, /*Part=*/true);
+        else if (Each.Slot) {
+          Hop = EHop::Load;
+          Next(Each.Slot, LoadedLevel, /*Part=*/true);
+          Hop = EHop::None;
+        } else
+          Next(nullptr, AtLevel, /*Part=*/true);
       Taking(EProject::None);
       // Of a callee whose body can't be seen, nothing but its parts: what
       // the declaration says is all it can give (round 340).

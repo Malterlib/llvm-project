@@ -908,9 +908,11 @@ pointer subscripted is the pointer stepped):
   so a part of what never changes never changes, the other arguments aside
   (with several named, only what all of them are; only what never changes
   carries through the call, not what is placed, a part of which can be an
-  entry of a collection in it; of a result that is an iterator, handle or
-  pointer by value, of a part of its type, what the value the argument holds
-  is at, as when read directly, never the place it sits in),
+  entry of a collection in it; of a result that is the value a part holds by
+  the one classification of :doc:`malterlib-actor-phase <actor-phase>`, a
+  result by value of a slot or a reference into what a slot points to, what
+  the value the argument holds is at, as when read directly, never the place
+  it sits in),
   ``fg_FindMigration(mp_Migrations, Key)`` of
   ``CMigration const *fg_FindMigration(DMibReturnsPart TCVector<CMigration>
   const &_Migrations, ...)``; of a member function declared

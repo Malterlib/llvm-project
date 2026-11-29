@@ -2314,6 +2314,25 @@ const Stmt *CFixedUses::stored(const VarDecl *Local, const Expr *Origin,
   return nullptr;
 }
 
+/// Whether \p Call is given a callable (A3, A4) by the one "holds a callable
+/// anywhere" test (holdsCallableAnywhere, round 344): a closure, a function
+/// pointer or reference, a pointer to member function, a class with a call
+/// operator, or any of those wrapped; of any argument but \p Except, the
+/// object or the owner it is called with.
+static bool givenCallable(const Expr *Call, const Expr *Except,
+                          const ASTContext &Context) {
+  llvm::ArrayRef<const Expr *> Arguments;
+  if (const auto *Function = dyn_cast<CallExpr>(Call))
+    Arguments = llvm::ArrayRef(Function->getArgs(), Function->getNumArgs());
+  else if (const auto *Construct = dyn_cast<CXXConstructExpr>(Call))
+    Arguments = llvm::ArrayRef(Construct->getArgs(), Construct->getNumArgs());
+  return llvm::any_of(Arguments, [&](const Expr *Argument) {
+    return (!Except ||
+            Argument->IgnoreParenImpCasts() != Except->IgnoreParenImpCasts()) &&
+           holdsCallableAnywhere(Argument->getType(), Context);
+  });
+}
+
 /// A member function called on it (A3).
 static bool holdsCallable(QualType Type, const ASTContext &Context);
 
@@ -2336,12 +2355,10 @@ const Stmt *CFixedUses::method(const CallExpr *Call,
   } else if (Method->isConst())
     return nullptr;
   // Not a call given a callable, which the non-const overload may hand
-  // non-const elements (round 342): a change.
-  if (llvm::any_of(Call->arguments(), [&](const Expr *Argument) {
-        return (!Receiver || Argument->IgnoreParenImpCasts() !=
-                                 Receiver->IgnoreParenImpCasts()) &&
-               holdsCallable(Argument->getType(), Context);
-      }))
+  // non-const elements (round 342): a change; by the one "holds a callable
+  // anywhere" test (holdsCallableAnywhere, round 344), a pointer to member
+  // function and a wrapped one too.
+  if (givenCallable(Call, Receiver, Context))
     return Call;
   const CXXMethodDecl *Twin = constTwinOf(Method, Context, Receiver);
   // Also one that is the same but const, beside a const volatile one, which
@@ -2471,8 +2488,11 @@ const Stmt *CFixedUses::argument(const Expr *Call, const Expr *Argument,
       return nullptr;
     if (Parameter.getNonReferenceType().isConstQualified())
       return nullptr;
-    // A4 only of a declared owner (round 324).
-    if (!isDeclaredOwnerType(Parameter.getNonReferenceType(), Context))
+    // A4 only of a declared owner (round 324), never of a call given a
+    // callable, which the non-const overload may hand non-const elements
+    // (round 344), as of a member call (A3).
+    if (!isDeclaredOwnerType(Parameter.getNonReferenceType(), Context) ||
+        givenCallable(Call, Argument, Context))
       return Call;
     if (const auto *Function = dyn_cast<CallExpr>(Call);
         Function && Callee && Bound && Parameter->isLValueReferenceType() &&
@@ -2603,6 +2623,21 @@ bool CProof::annotatedCall(const CallExpr *Call) {
   const FunctionDecl *Callee = Call->getDirectCallee();
   if (!Callee)
     return false;
+  // While an object is being initialized (the allow-list of round 342), a
+  // call made on it or given it, `f_Get()`, `V.f_Get()`, `fg_Read(*this)`,
+  // proves nothing by its result annotation: it may read what has no value
+  // yet (round 344). Of the object, also an implicit `this`, and each
+  // argument.
+  {
+    const Expr *Object = nullptr;
+    llvm::SmallVector<const Expr *, 4> Arguments;
+    bindCallArguments(Call, Callee, Object, Arguments);
+    if (Object && beforeItsValueUse(Body, Object))
+      return false;
+    for (const Expr *Argument : Arguments)
+      if (Argument && beforeItsValueUse(Body, Argument))
+        return false;
+  }
   if (Static)
     return staticAnnotated(Callee);
   const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
@@ -3176,7 +3211,9 @@ bool CProof::designates(const Expr *E, int Depth) {
     }
     return false;
   }
-  if (isa<StringLiteral>(E))
+  // A string literal, and `__func__` and the other predefined function-name
+  // variables, which have static storage duration (round 344).
+  if (isa<StringLiteral, PredefinedExpr>(E))
     return Static;
   if (const auto *Member = dyn_cast<MemberExpr>(E)) {
     if (const auto *Variable = dyn_cast<VarDecl>(Member->getMemberDecl()))
@@ -3226,9 +3263,12 @@ bool holdsCallableAnywhere(QualType Of, const ASTContext &Context) {
     Class = Class->getDefinition();
     if (Class->isLambda() || holdsCallable(Type, Context))
       return true;
-    for (const QualType Argument : templateTypeArguments(Class))
+    bool ArgumentsTold = true;
+    for (const QualType Argument : templateTypeArguments(Class, &ArgumentsTold))
       if (HoldsCallable(Argument, Depth + 1))
         return true;
+    if (!ArgumentsTold)
+      return true;
     for (const CXXBaseSpecifier &Base : Class->bases())
       if (HoldsCallable(Base.getType(), Depth + 1))
         return true;
@@ -3292,9 +3332,12 @@ bool isKeyType(QualType Of, const ASTContext &Context) {
     }
     // Each template type argument too, however the class stores it, as a
     // variant or an optional keeps its value in bytes.
-    for (const QualType Given : templateTypeArguments(Class))
+    bool ArgumentsTold = true;
+    for (const QualType Given : templateTypeArguments(Class, &ArgumentsTold))
       if (!Plain(Given, Depth + 1))
         return false;
+    if (!ArgumentsTold)
+      return false;
     for (const CXXBaseSpecifier &Base : Class->bases())
       if (!Plain(Base.getType(), Depth + 1))
         return false;
@@ -3475,11 +3518,12 @@ bool CProof::collection(const Expr *E, QualType Own) {
   if (isa<ImplicitValueInitExpr>(E))
     return OwnType;
   // Made by braces, of an aggregate too, judged like the constructor form
-  // (round 331): what is value-initialized, `{}`, also a base or a member
-  // made so, is empty; a default member initializer and each element written
-  // is a proven entry or null, of a pointer to the element type, or a value
-  // that can't be an entry, of an arithmetic, enumeration or nullptr_t type
-  // (round 343).
+  // (round 331): what is value-initialized, `{}`, is empty; each field or
+  // element, written or by its default member initializer, by the SAME
+  // routine as a collection-call argument (argument, round 344): null of any
+  // pointer type, a proven entry, a key, a nested aggregate walked the same
+  // way, or the collection's own type made empty; a default-constructed
+  // object of any other class isn't empty.
   TCRecursive<bool(const Expr *)> Made = [&](const Expr *Init) -> bool {
     if (!Init)
       return true;
@@ -3490,15 +3534,12 @@ bool CProof::collection(const Expr *E, QualType Own) {
       return Made(Default->getExpr());
     if (const auto *Inner = dyn_cast<InitListExpr>(Init))
       return llvm::all_of(Inner->inits(), Made);
-    if (const auto *Construct = dyn_cast<CXXConstructExpr>(Init))
-      return Construct->getConstructor() && Construct->getNumArgs() == 0;
     const QualType Type = Init->getType();
-    if (Type->isArithmeticType() || Type->isEnumeralType() ||
-        Type->isNullPtrType())
+    if ((Type->isAnyPointerType() || Type->isMemberPointerType() ||
+         Type->isNullPtrType() || Type->isBlockPointerType()) &&
+        isNullPointerValue(Init, Context))
       return true;
-    return Type->isPointerType() &&
-           isElementTypeOf(Type->getPointeeType(), Of->getType(), Context) &&
-           value(Init);
+    return argument(Type, Init, Own).Proven;
   };
   if (const auto *List = dyn_cast<InitListExpr>(E); List && OwnType)
     return Made(List);
@@ -3646,11 +3687,17 @@ bool CPartProof::call(const CallExpr *Call, int Depth) {
   if (isRecognisedMoveOrForward(Call) || isBuiltinAddressOf(Call))
     return Call->getArg(0)->isGLValue() ? part(Call->getArg(0), Depth + 1)
                                         : pointer(Call->getArg(0), Depth + 1);
-  if (const llvm::SmallVector<const Expr *, 2> Parts = returnedParts(Call);
+  // By the one classification (returnsLoadedPart, round 344): a place, a
+  // part when the part is; the value a part holds, as a load of it is: the
+  // root's own value only, as `*_It` or a copy of `_It` is (handle), never a
+  // part of what holds the slot, `fg_Deref(_h.m_It)`.
+  if (const llvm::SmallVector<CReturnedPart, 2> Parts = returnedPartsOf(Call);
       !Parts.empty())
-    return llvm::all_of(Parts, [&](const Expr *Each) {
-      return Each->isGLValue() ? part(Each, Depth + 1)
-                               : pointer(Each, Depth + 1);
+    return llvm::all_of(Parts, [&](const CReturnedPart &Each) {
+      if (Each.Loaded)
+        return Each.Slot && handle(Each.Slot, Depth + 1);
+      return Each.Argument->isGLValue() ? part(Each.Argument, Depth + 1)
+                                        : pointer(Each.Argument, Depth + 1);
     });
   const auto *Method =
       dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());

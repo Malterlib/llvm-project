@@ -70,7 +70,8 @@ struct CLater : CPhaseActor
 	DMibActorEntriesOf(mp_Pool) CEntry *m_pReference = &fp_FirstReference(); // W (not reported by 2cf11641e6c3)
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:53: warning: 'm_pReference' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but wha{{.*}}
 	DMibActorEntries(Destroy) NB::TCPool<CEntry> mp_Pool;
-	DMibActorEntriesOf(mp_Pool) CEntry *m_pLate = fp_First(); // C
+	DMibActorEntriesOf(mp_Pool) CEntry *m_pLate = fp_First(); // W (round 344): a call on the object while it is being initialized proves nothing by its result annotation, mp_Pool made before or not
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:48: warning: 'm_pLate' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is{{.*}}
 };
 struct CApp : CPhaseActor
 {

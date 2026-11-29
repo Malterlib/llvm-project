@@ -3278,11 +3278,46 @@ static bool provenThreadLocal(const Expr *E, bool Given,
         return false;
     }
     // Declared to give a part of what it is given (DMibReturnsPart):
-    // thread-local data when each part named is (VERIFY-GRAMMAR E).
-    if (const llvm::SmallVector<const Expr *, 2> Parts =
-            returnedParts(cast<CallExpr>(E));
+    // thread-local data when each part named is (VERIFY-GRAMMAR E); by the
+    // one classification (returnsLoadedPart, round 344), a place as the
+    // part is, the value a part holds as a load of it is: of a value, what
+    // it is; of a tracked local, each value it holds there; of any other
+    // place, a thread_local variable or a member, not proven, as a pointer
+    // or a copy read from it (rounds 335, 344).
+    if (const llvm::SmallVector<CReturnedPart, 2> Parts =
+            returnedPartsOf(cast<CallExpr>(E));
         !Parts.empty())
-      return llvm::all_of(Parts, Next);
+      return llvm::all_of(Parts, [&](const CReturnedPart &Part) {
+        if (!Part.Loaded)
+          return Next(Part.Argument);
+        if (!Part.Slot)
+          return false;
+        const Expr *Slot = ignoreParenNoOp(Part.Slot);
+        if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Slot))
+          Slot = ignoreParenNoOp(Temporary->getSubExpr());
+        if (Slot->isPRValue())
+          return Next(Slot);
+        const auto *Ref = dyn_cast<DeclRefExpr>(Slot);
+        const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
+        if (!Local || standsFor(Ref, Context) != Local ||
+            !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
+            (Local->getType()->isReferenceType() &&
+             !isExtendingReference(Local)))
+          return false;
+        return ProvenLocals.get(
+            std::make_tuple(Local, static_cast<const Stmt *>(Ref), Given), true,
+            [&] {
+              const CTrackedValues Values = trackedValuesAt(Local, Ref);
+              return Values.Kind == CTrackedValues::EKind::Values &&
+                     !Values.Given && !Values.Values.empty() &&
+                     llvm::all_of(Values.Values, [&](const auto &Value) {
+                       return !Value.second &&
+                              provenThreadLocal(Value.first, Given, Data,
+                                                Context, 0);
+                     });
+            },
+            [](bool A, bool B) { return A && B; });
+      });
     const FunctionDecl *Callee = cast<CallExpr>(E)->getDirectCallee();
     if (Given)
       return Data.isExplicitThread(E);

@@ -977,14 +977,9 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
                  "part}3")
                 << WrittenParameter << Written << Function->getReturnType()
                 << ownerResult(Function);
-        } else if (returnsPartOfSlotMisuse(Function, Index) &&
-                   Once(WrittenParameter, 5))
-          diag(WrittenParameter->getLocation(),
-               "%0 is declared to be what %1 returns a part of "
-               "(DMibReturnsPart), but it refers or points to a pointer, "
-               "iterator, view or handle and %1 returns %2, what is reached "
-               "by loading from it, never a part of it, so it credits nothing")
-              << WrittenParameter << Written << Function->getReturnType();
+        }
+        // Of a slot it refers or points to, what it gives is told by the
+        // one classification (returnsLoadedPart, round 344), no misuse.
         return;
       }
       if (parameterStatedOnlyLater(Function, AnnotationReturnsPart))
@@ -1024,15 +1019,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
                "part}3")
               << Parameter << Function << Function->getReturnType()
               << ownerResult(Function);
-      } else if (returnsPartOfSlotMisuse(Function,
-                                         Parameter->getFunctionScopeIndex()) &&
-                 Once(Parameter, 5))
-        diag(Parameter->getLocation(),
-             "%0 is declared to be what %1 returns a part of "
-             "(DMibReturnsPart), but it refers or points to a pointer, "
-             "iterator, view or handle and %1 returns %2, what is reached by "
-             "loading from it, never a part of it, so it credits nothing")
-            << Parameter << Function << Function->getReturnType();
+      }
     }
   for (const char *Bound : {"annotatedField", "annotatedParameter"})
     if (const auto *Declared = Result.Nodes.getNodeAs<DeclaratorDecl>(Bound);

@@ -11826,7 +11826,7 @@ void heldTypesOf(QualType Collection, const ASTContext &Context,
 /// The template type arguments of \p Record, a class template
 /// specialization, packs expanded.
 llvm::SmallVector<QualType, 4>
-templateTypeArguments(const CXXRecordDecl *Record) {
+templateTypeArguments(const CXXRecordDecl *Record, bool *Told) {
   llvm::SmallVector<QualType, 4> Types;
   TCRecursive<void(const TemplateArgument &)> Add =
       [&](const TemplateArgument &Argument) {
@@ -11852,6 +11852,24 @@ templateTypeArguments(const CXXRecordDecl *Record) {
               Function->getTemplateSpecializationArgs())
         for (const TemplateArgument &Argument : Arguments->asArray())
           Add(Argument);
+    // Of a lambda, the variable template specialization it is written in,
+    // its context declaration (round 344); one with no context declaration
+    // that no written code holds, a lambda an alias template is
+    // instantiated with, can't be told.
+    if (const auto *Closure = dyn_cast<CXXRecordDecl>(Context);
+        Closure && Closure->isLambda()) {
+      const Decl *Of = Closure->getLambdaContextDecl();
+      if (const auto *Variable =
+              dyn_cast_or_null<VarTemplateSpecializationDecl>(Of))
+        for (const TemplateArgument &Argument :
+             Variable->getTemplateArgs().asArray())
+          Add(Argument);
+      else if (!Of && Told &&
+               const_cast<ASTContext &>(Closure->getASTContext())
+                   .getParents(*Closure)
+                   .empty())
+        *Told = false;
+    }
   }
   return Types;
 }
@@ -11976,8 +11994,16 @@ std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
     // specializations too, deeply static itself, however the class stores
     // them, as a variant or an optional keeps its value in bytes (round
     // 327).
-    for (const QualType Given : Link ? llvm::SmallVector<QualType, 4>()
-                                     : templateTypeArguments(Record)) {
+    bool ArgumentsTold = true;
+    const llvm::SmallVector<QualType, 4> Arguments =
+        Link ? llvm::SmallVector<QualType, 4>()
+             : templateTypeArguments(Record, &ArgumentsTold);
+    // Of a class local to a lambda an alias template is instantiated with,
+    // whose template arguments can't be told (round 344).
+    if (!ArgumentsTold)
+      return Not("is local to a lambda written in an alias template, whose "
+                 "template arguments can't be told");
+    for (const QualType Given : Arguments) {
       if (Given->isPointerType() || Given->isReferenceType() ||
           Given->isMemberPointerType())
         return Not("is given a pointer or reference as a template argument");
@@ -12300,7 +12326,12 @@ bool cantRefer(QualType Type, const ASTContext &Context) {
     llvm::SmallVector<QualType, 4> Held;
     if (Owner)
       heldTypesOf(Of, Context, Held);
-    for (const QualType Argument : templateTypeArguments(Record))
+    bool ArgumentsTold = true;
+    const llvm::SmallVector<QualType, 4> Arguments =
+        templateTypeArguments(Record, &ArgumentsTold);
+    if (!ArgumentsTold)
+      return false;
+    for (const QualType Argument : Arguments)
       if ((!Owner ||
            llvm::is_contained(
                Held, Argument.getCanonicalType().getUnqualifiedType())) &&
@@ -12888,6 +12919,51 @@ llvm::SmallVector<const Expr *, 2> returnedParts(const CallExpr *Call) {
       if (iParameter >= Bound.size() || !Bound[iParameter])
         return {};
       Parts.push_back(Bound[iParameter]);
+    }
+  return Parts;
+}
+
+llvm::SmallVector<CReturnedPart, 2> returnedPartsOf(const CallExpr *Call) {
+  llvm::SmallVector<CReturnedPart, 2> Parts;
+  const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
+  if (!Callee || !returnsPart(Callee))
+    return Parts;
+  const Expr *Object = nullptr;
+  llvm::SmallVector<const Expr *, 4> Bound;
+  bindCallArguments(Call, Callee, Object, Bound);
+  // Of a value, the slot it is loaded from: the argument itself, or what a
+  // pointer to it points to, `&m_It`.
+  auto SlotOf = [](const Expr *Argument, bool ThroughPointer) -> const Expr * {
+    if (!ThroughPointer)
+      return Argument;
+    const auto *Address =
+        dyn_cast<UnaryOperator>(Argument->IgnoreParenImpCasts());
+    return Address && Address->getOpcode() == UO_AddrOf ? Address->getSubExpr()
+                                                        : nullptr;
+  };
+  if (returnsPartOfObject(Callee)) {
+    if (!Object)
+      return {};
+    const bool Loaded = returnsLoadedPart(Callee, std::nullopt);
+    const std::optional<StringRef> Name = returnsPartName(Callee);
+    const bool Member = Name && !Name->empty();
+    Parts.push_back({Object, Loaded,
+                     Loaded && !Member
+                         ? SlotOf(Object, Object->getType()->isPointerType())
+                         : nullptr});
+  }
+  for (unsigned iParameter = 0; iParameter < Callee->getNumParams();
+       ++iParameter)
+    if (returnsPartOfParameter(Callee, iParameter)) {
+      if (iParameter >= Bound.size() || !Bound[iParameter])
+        return {};
+      const bool Loaded = returnsLoadedPart(Callee, iParameter);
+      Parts.push_back(
+          {Bound[iParameter], Loaded,
+           Loaded ? SlotOf(Bound[iParameter], Callee->getParamDecl(iParameter)
+                                                  ->getType()
+                                                  ->isPointerType())
+                  : nullptr});
     }
   return Parts;
 }

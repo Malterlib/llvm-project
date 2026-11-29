@@ -590,8 +590,7 @@ static bool holdsByValue(QualType Holder, QualType Held,
   return false;
 }
 
-bool returnsPartSlotMisuse(QualType Slot, const FunctionDecl *Function,
-                           bool Member) {
+bool returnsPartSlotMisuse(QualType Slot, const FunctionDecl *Function) {
   // What a slot points to is never a part of it: the result's referent must
   // be the slot type itself or something the slot holds by value (round
   // 336, generalizing round 329's reference to a pointer).
@@ -601,28 +600,60 @@ bool returnsPartSlotMisuse(QualType Slot, const FunctionDecl *Function,
   const QualType Result = Function->getReturnType();
   if (Result->isDependentType())
     return false;
-  // A slot-typed value, an iterator or a handle returned by value, of the
-  // member and the object form: a copy of the position the slot holds,
-  // which is what is loaded from it, as of a pointer member (round 343).
-  // Of the parameter form it is credited as the value the argument holds
-  // (declaredGiven).
+  // A slot-typed value, an iterator or a handle returned by value: a copy of
+  // the position the slot holds, which is what is loaded from it, as of a
+  // pointer member (round 343).
   if (!Result->isReferenceType() && !Result->isPointerType())
-    return Member && slotPartType(Result, Function->getASTContext());
+    return slotPartType(Result, Function->getASTContext());
   return !holdsByValue(Slot, Result->getPointeeType(),
                        Function->getASTContext());
 }
 
-bool returnsPartOfSlotMisuse(const FunctionDecl *Function,
-                             unsigned iParameter) {
-  if (!Function || iParameter >= Function->getNumParams())
+/// The type of the part \p Function names: of the parameter \p iParameter
+/// what it refers or points to, or itself by value; of the object form the
+/// member named, or the class.
+static QualType namedPartType(const FunctionDecl *Function,
+                              std::optional<unsigned> iParameter) {
+  if (iParameter) {
+    if (*iParameter >= Function->getNumParams())
+      return {};
+    const QualType Type = Function->getParamDecl(*iParameter)->getType();
+    return Type->isReferenceType() || Type->isPointerType()
+               ? Type->getPointeeType()
+               : Type;
+  }
+  const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+  if (!Method)
+    return {};
+  if (const auto *Field =
+          dyn_cast_or_null<FieldDecl>(returnsPartNamed(Function)))
+    return Field->getType();
+  return Function->getASTContext().getCanonicalTagType(Method->getParent());
+}
+
+bool returnsLoadedPart(const FunctionDecl *Function,
+                       std::optional<unsigned> iParameter) {
+  if (!Function)
     return false;
-  // The slot a parameter refers or points to (round 336): `T *&`, `T **`,
-  // a reference or a pointer to an iterator or a handle.
-  const QualType Type = Function->getParamDecl(iParameter)->getType();
-  if (Type->isDependentType() ||
-      (!Type->isReferenceType() && !Type->isPointerType()))
+  const QualType Part = namedPartType(Function, iParameter);
+  const QualType Result = Function->getReturnType();
+  if (Part.isNull() || Part->isDependentType() || Result->isDependentType())
     return false;
-  return returnsPartSlotMisuse(Type->getPointeeType(), Function);
+  const ASTContext &Context = Function->getASTContext();
+  const bool Slot = slotPartType(Part, Context);
+  auto Same = [](QualType A, QualType B) {
+    return A.getCanonicalType().getUnqualifiedType() ==
+           B.getCanonicalType().getUnqualifiedType();
+  };
+  // (place) a reference or pointer to the part itself, or of a part that
+  // isn't a slot to what it holds by containment or owns; an iterator or a
+  // handle by value into what isn't a slot, which a pointer is too.
+  if (Result->isReferenceType() || Result->isPointerType())
+    return Slot && !Same(Result->getPointeeType(), Part);
+  if (slotPartType(Result, Context))
+    return Slot;
+  // (value) anything else by value, a record copy.
+  return true;
 }
 
 bool returnsPartOfObjectSlotMisuse(const FunctionDecl *Function) {
@@ -632,17 +663,16 @@ bool returnsPartOfObjectSlotMisuse(const FunctionDecl *Function) {
   const std::optional<StringRef> Name = returnsPartName(Function);
   if (Name && !Name->empty()) {
     const auto *Field = dyn_cast_or_null<FieldDecl>(returnsPartNamed(Function));
-    return Field && returnsPartSlotMisuse(Field->getType(), Function, true);
+    return Field && returnsPartSlotMisuse(Field->getType(), Function);
   }
   return returnsPartSlotMisuse(
       Function->getASTContext().getCanonicalTagType(Method->getParent()),
-      Function, true);
+      Function);
 }
 
 bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter) {
   return Function && !isLambdaFunction(Function) &&
          !coroutineResult(Function) &&
-         !returnsPartOfSlotMisuse(Function, iParameter) &&
          firstDeclarationParameterFact(Function, iParameter,
                                        AnnotationReturnsPart);
 }
@@ -686,7 +716,7 @@ const FieldDecl *returnsPartMember(const FunctionDecl *Function) {
   // or static member is a misuse, credited nowhere.
   const auto *Field = dyn_cast_or_null<FieldDecl>(returnsPartNamed(Function));
   if (!Field || Field->isMutable() || Field->getType()->isReferenceType() ||
-      returnsPartSlotMisuse(Field->getType(), Function, true))
+      returnsPartSlotMisuse(Field->getType(), Function))
     return nullptr;
   return Field->getCanonicalDecl();
 }
