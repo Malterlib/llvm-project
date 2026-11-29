@@ -163,6 +163,9 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
                      this);
   Finder->addMatcher(functionDecl(hasAttr(attr::Annotate)).bind("annotatedFunction"),
                      this);
+  // An annotation of this work on a structured binding: a misuse.
+  Finder->addMatcher(
+      bindingDecl(hasAttr(attr::Annotate)).bind("annotatedBinding"), this);
   // DMibReturnsPart on a lambda or its parameter: a misuse.
   Finder->addMatcher(lambdaExpr().bind("annotatedLambda"), this);
   // The bodies the verification of the annotations reads (verifyAnnotations):
@@ -719,6 +722,22 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
          "pointer; give it one, null is enough")
         << Field << Which;
   };
+  // An annotation of this work written on a structured binding is a misuse
+  // reported at the binding and credited nowhere (round 340).
+  if (const auto *Binding =
+          Result.Nodes.getNodeAs<BindingDecl>("annotatedBinding")) {
+    for (const auto *Attribute : Binding->specific_attrs<AnnotateAttr>())
+      if (Attribute->getAnnotation().starts_with("malterlib-")) {
+        diag(Binding->getLocation(),
+             "%0 is a structured binding declared with an annotation "
+             "('%1'), which on a binding is a misuse: a binding names a part "
+             "of what it decomposes and isn't verified as a declaration, so "
+             "it credits nothing; annotate the member it names instead")
+            << Binding << Attribute->getAnnotation();
+        break;
+      }
+    return;
+  }
   if (const auto *Variable =
           Result.Nodes.getNodeAs<VarDecl>("annotatedVariable")) {
     const VarDecl *Written = Variable->getTemplateInstantiationPattern();
@@ -1635,8 +1654,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
 
 void ActorPhaseCheck::reportVerification(const CVerifyFinding &Finding,
                                           ASTContext &Context) {
-  const SourceLocation Loc =
-      reportLocation(Finding.At->getBeginLoc(), Context.getSourceManager());
+  // Never dropped for lack of a location (findingLocation, round 340).
+  const SourceLocation Loc = findingLocation(Finding.At, Context);
   if (Loc.isInvalid())
     return;
   const NamedDecl *Declared = Finding.Declared;

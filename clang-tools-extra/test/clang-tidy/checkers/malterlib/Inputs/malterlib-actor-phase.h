@@ -42,6 +42,8 @@ namespace NMib::NContainer
 		CIterator f_GetIterator(t_CKey const &_Key);
 		t_CValue *begin();
 		t_CValue *end();
+		t_CValue const *begin() const;
+		t_CValue const *end() const;
 	};
 
 	// A container a loop goes over through free functions, like Malterlib's.

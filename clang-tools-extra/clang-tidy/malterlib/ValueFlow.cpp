@@ -622,6 +622,36 @@ static bool canBeSlotValue(QualType Written, QualType Slot) {
              Slot->getPointeeType().getUnqualifiedType();
 }
 
+/// The paths of the members, by value at any depth (through bases too), of
+/// a record of type \p Holder whose type can be what a slot of type \p Want
+/// holds (canBeSlotValue): where in it something of that type can be (round
+/// 340). Empty when none can.
+static llvm::SmallVector<llvm::SmallVector<const FieldDecl *, 2>, 4>
+fittingPaths(QualType Holder, QualType Want) {
+  llvm::SmallVector<llvm::SmallVector<const FieldDecl *, 2>, 4> Found;
+  llvm::SmallVector<const FieldDecl *, 2> Path;
+  TCRecursive<void(QualType, int)> Walk = [&](QualType Of, int Depth) {
+    const auto *Record = Of.getNonReferenceType()->getAsCXXRecordDecl();
+    if (!Record || !Record->hasDefinition() || Depth > 6 || Found.size() > 32)
+      return;
+    Record = Record->getDefinition();
+    for (const CXXBaseSpecifier &Base : Record->bases())
+      Walk(Base.getType(), Depth + 1);
+    for (const FieldDecl *Field : Record->fields()) {
+      if (Field->getType()->isReferenceType())
+        continue;
+      Path.push_back(Field);
+      if (canBeSlotValue(Field->getType(), Want))
+        Found.push_back(Path);
+      else
+        Walk(Field->getType(), Depth + 1);
+      Path.pop_back();
+    }
+  };
+  Walk(Holder, 0);
+  return Found;
+}
+
 const Expr *projected(const Expr *Made, llvm::ArrayRef<const FieldDecl *> Path) {
   // Of a member a constructor whose body is seen makes as an aggregate, the
   // constructor and its call, whose parameters the members are given.
@@ -3388,9 +3418,7 @@ struct CFlowSummaries {
   // priming yet (CLocalFlow::primeTargets), which only orders what is worked
   // out.
   llvm::DenseMap<const FunctionDecl *, unsigned> Primed;
-  TCSummaries<const FunctionDecl *, std::optional<CReturnedRoots>>
-      ReturnedRoots;
-  // The same of the walks with the parts on top (CProvenance::setPartsOnTop),
+  // Of the walks, the parts on top (CProvenance::EParts::OnTop),
   // keyed also by the ThreadLocalFunctions of the check that runs
   // (listedThreadLocalKey), which tells whether a callee is declared
   // DMibReturnsGivenThreadLocal (round 333).
@@ -6188,7 +6216,37 @@ CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
     const llvm::SmallVector<CSlot, 2> Sources =
         Copied ? designatedSlots(Copied, Context, &Told)
                : llvm::SmallVector<CSlot, 2>();
-    if (!Told || Sources.size() != 1 || Sources.front().Element)
+    if (!Told || Sources.size() != 1)
+      return false;
+    // Copied from an element at no index of what holds it, a place in it
+    // that can't be told (a part a call declared DMibReturnsPart gives):
+    // its member can hold anything of fitting type stored anywhere in that
+    // (round 340).
+    if (Sources.front().Element && !Sources.front().Index && !Path.empty() &&
+        Sources.front().Variable) {
+      const CSlot &Holder = Sources.front();
+      const QualType HolderType = Holder.Path.empty()
+                                      ? Holder.Variable->getType()
+                                      : Holder.Path.back()->getType();
+      const auto Fitting = fittingPaths(HolderType, Path.back()->getType());
+      if (Fitting.empty())
+        return false;
+      for (const auto &Each : Fitting) {
+        CSlot Member{Holder.Variable, Holder.Path, false, Holder.Place};
+        llvm::append_range(Member.Path, Each);
+        const CSlotValues Values = valuesAt(Member, Copied);
+        // One that can't be told adds what can't be told, beside what it
+        // is seen to hold.
+        if (!Values.Told)
+          Facts->Definitions.push_back(
+              {At->Block, At->Index, {}, false, true, At->Target, true});
+        for (const CSlotValue &Value : Values.Values)
+          Facts->Definitions.push_back(
+              {At->Block, At->Index, Value, true, true, At->Target, true});
+      }
+      return true;
+    }
+    if (Sources.front().Element)
       return false;
     CSlot Member = Sources.front();
     llvm::append_range(Member.Path, Path);
@@ -6313,6 +6371,42 @@ CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
           !crossesPointer(Slot.Path, Target.Path.size()) && Known &&
           Value.Kind == CSlotValue::EKind::Value &&
           canBeSlotValue(Value.Value->getType(), Slot.Path.back()->getType());
+      // A record written there: each of its members' values may be in any
+      // slot of fitting type inside what holds it (round 340); none fits,
+      // the write doesn't reach the slot.
+      if (!AnyPlace && Target.Element && !Target.Index &&
+          Slot.Path.size() > Target.Path.size() &&
+          !crossesPointer(Slot.Path, Target.Path.size()) && Known &&
+          Value.Value &&
+          (Value.Kind == CSlotValue::EKind::Value ||
+           Value.Kind == CSlotValue::EKind::Stored) &&
+          Value.Value->getType().getNonReferenceType()->isRecordType()) {
+        for (const auto &Each : fittingPaths(Value.Value->getType(),
+                                             Slot.Path.back()->getType())) {
+          const Expr *Made = Value.Kind == CSlotValue::EKind::Value
+                                 ? projected(Value.Value, Each)
+                                 : nullptr;
+          if (Made) {
+            Facts->Definitions.push_back({Write.Block,
+                                          Write.Index,
+                                          {CSlotValue::EKind::Value, Made},
+                                          true,
+                                          true,
+                                          Write.Target,
+                                          false});
+            continue;
+          }
+          if (!CopiedMembers(Value.Value, Each, true))
+            Facts->Definitions.push_back({Write.Block,
+                                          Write.Index,
+                                          {},
+                                          false,
+                                          true,
+                                          Write.Target,
+                                          false});
+        }
+        continue;
+      }
       // Of a member of what a member it assigns points to, what that
       // points to after it can't be told.
       if (AnyPlace) {
@@ -7305,7 +7399,7 @@ static CReturnedRoots
 valueRoots(const FunctionDecl *Definition,
            llvm::ArrayRef<std::pair<const Expr *, unsigned>> Values,
            ASTContext &Context, bool UntilOther = false,
-           CProvenance::EParts Parts = CProvenance::EParts::Only);
+           CProvenance::EParts Parts = CProvenance::EParts::OnTop);
 
 /// How many values a fact of a function summary keeps (CFlowFact::Sources)
 /// before what it holds can't be told, reason Budget.
@@ -9004,7 +9098,7 @@ void CProvenance::step(
   // below.
   // What is declared to give a part of what it is given (DMibReturnsPart,
   // VERIFY-GRAMMAR E): each part it names, by the declaration alone; of a
-  // walk with the parts on top (setPartsOnTop), those as well as what the
+  // walk, with the parts on top (EParts::OnTop), those as well as what the
   // walk from before this work follows below.
   // Of the thread-local checks' walk, a callee declared to give the data of
   // the thread it names gives that, its parts aside (round 328).
@@ -9021,7 +9115,10 @@ void CProvenance::step(
       for (const Expr *Each : Named)
         Next(Each, AtLevel, /*Part=*/true);
       Taking(EProject::None);
-      if (Parts == EParts::Only)
+      // Of a callee whose body can't be seen, nothing but its parts: what
+      // the declaration says is all it can give (round 340).
+      const FunctionDecl *Definition = nullptr;
+      if (!Of.Callee || !Of.Callee->hasBody(Definition))
         return;
     }
   CCalledRoots Called;
@@ -9382,8 +9479,7 @@ const CReturnedRoots *CProvenance::returnedRoots(const FunctionDecl *Function,
   const std::optional<CReturnedRoots> &Roots =
       Mode == EParts::OnTop ? Summaries.ReturnedRootsOnTop.get(std::make_pair(
                                   Definition, listedThreadLocalKey()))
-      : Mode == EParts::Ignored ? Summaries.ReturnedRootsIgnored.get(Definition)
-                                : Summaries.ReturnedRoots.get(Definition);
+                            : Summaries.ReturnedRootsIgnored.get(Definition);
   return Roots ? &*Roots : nullptr;
 }
 
@@ -10088,11 +10184,25 @@ static llvm::SmallVector<CSlot, 2> designationOf(const Expr *E,
       },
       &Ended);
   Told = Complete && !Ended;
-  // Each once.
+  // Each once; a slot an element at no index of what holds it covers, a
+  // place in it that can't be told, is that element (a part a call declared
+  // DMibReturnsPart gives, on top of what its body gives, round 340).
+  auto Covered = [&](const CSlot &Slot) {
+    return llvm::any_of(Out, [&](const CSlot &Element) {
+      return &Element != &Slot && Element.Element && !Element.Index &&
+             Element.Variable == Slot.Variable && Element.Place == Slot.Place &&
+             Slot.Path.size() >= Element.Path.size() &&
+             llvm::equal(
+                 llvm::ArrayRef(Slot.Path).take_front(Element.Path.size()),
+                 Element.Path) &&
+             !(Slot.Element && !Slot.Index &&
+               Slot.Path.size() == Element.Path.size());
+    });
+  };
   llvm::SmallVector<CSlot, 2> Unique;
   for (CSlot &Slot : Out)
-    if (!llvm::is_contained(Unique, Slot))
-      Unique.push_back(std::move(Slot));
+    if (!Covered(Slot) && !llvm::is_contained(Unique, Slot))
+      Unique.push_back(Slot);
   return Unique;
 }
 
@@ -10835,12 +10945,6 @@ CFlowSummaries::CFlowSummaries(ASTContext &Context)
             return llvm::SmallVector<CSlot, 2>{
                 CSlot{Key.Variable, Key.Path, false, Key.Place}};
           }),
-      ReturnedRoots(
-          [&Context](const FunctionDecl *const &Definition) {
-            return returnedRootsUncached(Definition, Context,
-                                         CProvenance::EParts::Only);
-          },
-          std::optional<CReturnedRoots>(), std::optional<CReturnedRoots>()),
       ReturnedRootsOnTop(
           [&Context](const std::pair<const FunctionDecl *, unsigned> &Key) {
             return returnedRootsUncached(Key.first, Context,

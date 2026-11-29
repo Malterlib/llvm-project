@@ -12150,6 +12150,24 @@ const Expr *objectBeforeBase(const Expr *Receiver) {
   return Receiver;
 }
 
+SourceLocation findingLocation(const Stmt *At, ASTContext &Context) {
+  if (!At)
+    return {};
+  SourceLocation Loc = At->getBeginLoc();
+  DynTypedNode Node = DynTypedNode::create(*At);
+  for (int Depth = 0; Loc.isInvalid() && Depth < 64; ++Depth) {
+    const auto Parents = Context.getParents(Node);
+    if (Parents.empty())
+      break;
+    Node = Parents[0];
+    if (const auto *S = Node.get<Stmt>())
+      Loc = S->getBeginLoc();
+    else if (const auto *D = Node.get<Decl>())
+      Loc = D->getLocation();
+  }
+  return reportLocation(Loc, Context.getSourceManager());
+}
+
 bool isNullPointerValue(const Expr *E, ASTContext &Context) {
   if (!E || E->getType().isNull())
     return false;
@@ -12360,6 +12378,35 @@ const ParmVarDecl *parameterOfArgument(const CallExpr *Call,
   return nullptr;
 }
 
+const Expr *argumentOwnObject(const Expr *Argument) {
+  const Expr *Own = Argument ? Argument->IgnoreParens() : nullptr;
+  while (Own)
+    if (const auto *Cast = dyn_cast<CastExpr>(Own);
+        Cast && (Cast->getCastKind() == CK_NoOp ||
+                 Cast->getCastKind() == CK_DerivedToBase ||
+                 Cast->getCastKind() == CK_UncheckedDerivedToBase ||
+                 Cast->getCastKind() == CK_LValueToRValue))
+      Own = Cast->getSubExpr()->IgnoreParens();
+    else if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Own))
+      Own = Temporary->getSubExpr()->IgnoreParens();
+    else
+      break;
+  return Own;
+}
+
+bool argumentCanGiveBack(QualType Parameter, const Expr *Argument,
+                         QualType Referent, const ASTContext &Context) {
+  if (canGiveBack(Parameter, Referent, Context) ||
+      (Referent->isPointerType() &&
+       canGiveBack(Parameter, Referent->getPointeeType(), Context)))
+    return true;
+  const Expr *Own = argumentOwnObject(Argument);
+  if (!Own || Own->getType().isNull())
+    return false;
+  const QualType OwnType = Own->getType().getNonReferenceType();
+  return OwnType->isRecordType() && !isKeyType(OwnType, Context);
+}
+
 bool canGiveBack(QualType Parameter, QualType Referent,
                  const ASTContext &Context) {
   const QualType Referred = Parameter.getNonReferenceType();
@@ -12556,10 +12603,10 @@ bool givesEntryOfMember(const CallExpr *Call, const FieldDecl *Collection,
     const ParmVarDecl *Parameter = Method->getParamDecl(iParameter);
     if (Parameter == Receiver || !Bound[iParameter])
       continue;
-    // Also as the entry a slot it gives holds, `CEntry const *const &`.
-    if (canGiveBack(Parameter->getType(), Element, Context) ||
-        (Element->isPointerType() &&
-         canGiveBack(Parameter->getType(), Element->getPointeeType(), Context)))
+    // Also as the entry a slot it gives holds, `CEntry const *const &`; of
+    // the argument's own type too (argumentCanGiveBack, round 340).
+    if (argumentCanGiveBack(Parameter->getType(), Bound[iParameter], Element,
+                            Context))
       return false;
   }
   // Arguments past the parameters, of a variadic function.
@@ -12880,7 +12927,7 @@ static EStatic loadedStatic(const Expr *Loaded, ASTContext &Context, int Depth) 
         if (Variable->getType()->isReferenceType()) {
           if (Reaching.Kind == CTrackedValues::EKind::NotSlot)
             return Variable->getInit()
-                       ? loadedStatic(Variable->getInit(), Context, Depth + 1)
+                       ? loadedStatic(Variable->getInit(), Context, 0)
                        : EStatic::None;
           // The use of the slot's name the one routine hands back
           // (trackedValuesAt), as it stands (staticStorageAt, round 336).

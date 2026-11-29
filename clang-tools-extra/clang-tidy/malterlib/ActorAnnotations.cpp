@@ -808,6 +808,9 @@ bool staticStorageOnActorReference(const Decl *D) {
 }
 
 bool staticStorageMisuse(const Decl *D) {
+  // On a structured binding, a misuse credited nowhere (round 340).
+  if (isa_and_nonnull<BindingDecl>(D))
+    return true;
   // A reference parameter of a non-static member function of an actor: an
   // actor call binds it to the copy it makes.
   if (staticStorageOnActorReference(D))
@@ -909,6 +912,9 @@ struct CEntriesOf {
 } // namespace
 
 const FieldDecl *entriesOfDeclaration(const Decl *D) {
+  // On a structured binding, a misuse credited nowhere (round 340).
+  if (isa_and_nonnull<BindingDecl>(D))
+    return nullptr;
   const std::optional<StringRef> Name = entriesOfName(D);
   if (!Name || Name->empty())
     return nullptr;

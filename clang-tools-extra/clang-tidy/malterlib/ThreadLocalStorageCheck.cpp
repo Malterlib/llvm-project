@@ -3311,8 +3311,7 @@ void ThreadLocalStorageCheck::checkDeclaredReturns(
   for (const Expr *Value : Returned) {
     if (!Value || provenThreadLocal(Value, /*Given=*/!Calling, Data, Context))
       continue;
-    const SourceLocation Loc =
-        reportLocation(Value->getBeginLoc(), Context.getSourceManager());
+    const SourceLocation Loc = findingLocation(Value, Context);
     if (Loc.isInvalid())
       continue;
     if (Calling)

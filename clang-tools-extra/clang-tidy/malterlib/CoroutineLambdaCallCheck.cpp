@@ -278,8 +278,7 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
                   << diagnosticDecl(Function) << Parameter;
             return;
           }
-          const SourceLocation Loc = reportLocation(
-              Use->getBeginLoc(), Result.Context->getSourceManager());
+          const SourceLocation Loc = findingLocation(Use, *Result.Context);
           if (Loc.isValid())
             diag(Loc,
                  "%0 is declared to keep the callable it is given "

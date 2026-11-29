@@ -378,11 +378,17 @@ into a promise that takes its value by value included:
    a view to a parameter that isn't a reference or pointer to const, and
    giving a handle by value to a parameter, which could write through it, are
    changes;
-6. a range-for over a declared owner or an array: the loop variable by value
-   or by reference to const reads; by non-const reference it is a view, also
-   through its structured bindings, ``for (auto &[a, b] : mp_Pairs)``. Over
-   anything else the loop's ``begin`` and ``end`` are the calls they are,
-   judged by 3 and 4.
+6. a range-for has no rule of its own: its range is a local reference to
+   what it ranges over, its ``begin`` and ``end`` are the calls they are
+   (3 and 4) and its hidden iterator an iterator of the range, and its loop
+   variable is a local made from the current element, judged by exactly the
+   rules of the same declaration written by hand: by value a copy (a read,
+   unless what makes it, a converting constructor, a conversion function,
+   a copy constructor from a reference to non-const, changes the element),
+   by reference to const a read of what it binds (a temporary made from the
+   element is judged as that use of it), by non-const reference a view, also
+   through its structured bindings, ``for (auto &[a, b] : mp_Pairs)``; what a
+   proxy ``operator*`` gives is a handle.
 
 Assigning, moving or swapping an object that holds the member by value is an
 ordinary use that isn't const, judged by the list above (a defaulted
@@ -426,9 +432,13 @@ and implicit no-op conversions are looked through on the way into a proof:
   non-const accessor gives is judged as an annotated pointer named directly,
   loaded at once or assigned a proven value, anything else, a use without a
   parent such as a member initializer included, reported), its address
-  or dereference, the loop variable of a range-for over ``Member``, or a
-  ``T *`` obtained the same way from a collection on that path annotated with
-  the same member (``mp_Free.f_Pop()``, a slot loaded at once);
+  or dereference, the loop variable of a range-for over ``Member`` bound to
+  an element, or a ``T *`` obtained the same way from a collection on that
+  path annotated with the same member (``mp_Free.f_Pop()``, a slot loaded at
+  once); what ``Member`` itself gives is an entry only when it IS an
+  element, by an accessor, by dereferencing its iterator, or as a range-for
+  element alike, never a pointer value it stores and hands out (a ``T *&``
+  slot, a ``T *`` element by value);
 - of ``DMibStaticStorage``: the address of, or a reference to, a variable of
   static storage duration that isn't ``thread_local``, a string literal, a
   part of such by containment, a proven pointer stepped by a number, and of an
@@ -503,7 +513,10 @@ operator, with conversion functions only to a number, an enumeration,
 ``bool`` or another key class and no conversion function template, that
 can't refer by the one walk of a by-value result of
 :doc:`malterlib-coroutine-reference-parameter <coroutine-reference-parameter>`,
-template type arguments included, a class declared ``DMibIntrusiveLink``
+template type arguments included, of the argument's own type before a
+conversion to a base as well as the parameter's (one test, for accessors
+in the verification and the credit as for collection-call arguments), a
+class declared ``DMibIntrusiveLink``
 fine only as a by-value member or a base, as the deep-static walk has it,
 which the credit asks of its arguments too,
 and that holds no callable anywhere that walk goes, a closure type, a class
@@ -525,9 +538,7 @@ when the primary template or the partial specialization it is instantiated
 from carries it, a specialization nothing was declared for yet has the
 primary template's, and an explicit or partial specialization, also an
 explicitly specialized member class, ``template <> struct
-TCOuter<int>::CInner``, has it only by its own. A range-for loop variable by value over a ``DMibSetInConstructor``
-member reads the element unless the constructor that copies it takes it by a
-reference to non-const, which is a change. A range-for loop variable
+TCOuter<int>::CInner``, has it only by its own. A range-for loop variable
 stands for an element only when bound to the element itself (its
 initializer a glvalue of the element with no temporary materialized), in
 every list. An assignment through a structured binding by value of a
@@ -554,11 +565,20 @@ the reference it initializes extends it. "Before it has its value" names
 the object by its object path, ``(*this).m`` too, and in the initializer of
 a base B the class's own members, those of B and its bases, and those of the
 bases initialized after B are before their value; it covers what is reached
-through the variable being initialized, ``CPair X{X.m_pB}``, and every
-object path formed in a member initializer or a default member initializer:
-a path through a member declared at or after the member being initialized
-proves nothing (an accessor of ``Member``, a copy of a collection annotated
-alike, a range over it). A
+through the variable being initialized, ``CPair X{X.m_pB}``, and lives
+inside the construction of every object path: in a member initializer or a
+default member initializer a path whose first step, named or dereferenced,
+is a member declared at or after the member being initialized can't be
+formed, also the path a function declared ``DMibActorEntriesOf(Member)``
+stands for, which goes through ``Member``, so no proof line uses one (an
+accessor of ``Member``, a call of a function annotated alike, a copy of a
+collection annotated alike, a range over it). An annotation of this work on
+a structured binding is a misuse reported at the binding, credited
+nowhere. A finding at a node without a source location, the implicit object
+of ``p->f()`` or of a call on implicit ``this``, is reported at the call.
+The body walk visits every child of every statement, a lambda's and a
+block's bodies aside, also the size expression of a variable-length array
+(a local, a typedef, ``sizeof(T[n])``), evaluated code. A
 collection-shaped function result declared ``DMibActorEntriesOf`` is a
 misuse at the declaration: collections are annotated as members only. A default argument is
 judged where it is written, as the argument it will be at every call that

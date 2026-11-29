@@ -99,8 +99,7 @@ public:
       : Context(Context), Lists(Lists), Functions(Lists.Functions),
         Provenance(Context) {
     // DMibReturnsPart on top of the walk from before this work, never
-    // inside it (round 326).
-    Provenance.setPartsOnTop(true);
+    // inside it (round 326), as every walk (round 340).
   }
 
   /// Whether \p Type, also through a pointer or a reference to it when \p

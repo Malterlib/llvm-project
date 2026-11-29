@@ -1,0 +1,110 @@
+// RUN: %check_clang_tidy -check-suffix=PHASE -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -check-suffix=ACTOR -std=c++23-or-later %s malterlib-coroutine-actor-reference %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+
+// Round 340, entries-of findings 1-3: "before it has its value" lives inside
+// the construction of an object path, also the path a function annotated
+// with Member stands for; what Member itself gives is an entry only when it
+// IS an element (accessor, iterator dereference, range-for element alike);
+// the "can't give anything back" test takes the argument's own type too
+// (lines marked // W must warn in one of the two checks, // C must stay
+// clean in both).
+#include "malterlib-actor-phase.h"
+TCFuture<int> fg_Suspend();
+struct CEntry { int m_Value = 0; CIntrusiveTestLink m_TestLink; };
+inline CEntry g_Foreign;
+struct CKey { int m_Key = 0; };
+struct CDerivedKey : CKey { CEntry *m_pHidden = &g_Foreign; };
+namespace NB
+{
+	template <typename T> struct TCPool
+	{
+		struct CIterator
+		{
+			T &operator * () const;
+			CIterator &operator ++ ();
+			bool operator != (CIterator const &) const;
+		};
+		struct CSlotIterator
+		{
+			T *&operator * () const;
+			CSlotIterator &operator ++ ();
+			bool operator != (CSlotIterator const &) const;
+		};
+		TCPool();
+		T &f_InsertLast();
+		T *f_GetFirst();
+		T const *f_GetFirst() const;
+		T *&f_Slot();
+		T *const &f_Slot() const;
+		CIterator f_Iterate();
+		CIterator f_Iterate() const;
+		CSlotIterator f_IterateSlots();
+		CSlotIterator f_IterateSlots() const;
+		CSlotIterator begin();
+		CSlotIterator begin() const;
+		CSlotIterator end();
+		CSlotIterator end() const;
+		T *f_Find(CKey const &_Key);
+		T const *f_Find(CKey const &_Key) const;
+	};
+	template <typename T> struct DMibIntrusiveCollection TCFree
+	{
+		TCFree();
+		TCFree(T *_pFirst);
+		using value_type = T;
+		T *f_Pop();
+		void f_InsertLast(T *_p);
+	};
+}
+struct CLater : CPhaseActor
+{
+	CLater() : m_pInit(fp_First()), mp_Made(fp_First()) {} // W (not reported by 2cf11641e6c3)
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:21: warning: 'm_pInit' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is {{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:34: warning: 'mp_Made' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given{{.*}}
+	DMibActorEntriesOf(mp_Pool) CEntry *fp_First();
+	DMibActorEntriesOf(mp_Pool) CEntry &fp_FirstReference();
+	DMibActorEntriesOf(mp_Pool) CEntry *m_pInit = nullptr;
+	DMibActorEntriesOf(mp_Pool) NB::TCFree<CEntry> mp_Made;
+	DMibActorEntriesOf(mp_Pool) CEntry *m_pEarly = fp_First(); // W (not reported by 2cf11641e6c3)
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:49: warning: 'm_pEarly' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is{{.*}}
+	DMibActorEntriesOf(mp_Pool) CEntry *m_pReference = &fp_FirstReference(); // W (not reported by 2cf11641e6c3)
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:53: warning: 'm_pReference' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but wha{{.*}}
+	DMibActorEntries(Destroy) NB::TCPool<CEntry> mp_Pool;
+	DMibActorEntriesOf(mp_Pool) CEntry *m_pLate = fp_First(); // C
+};
+struct CApp : CPhaseActor
+{
+	void f_Slots()
+	{
+		m_pCurrent = *mp_Pool.f_IterateSlots(); // W (not reported by 2cf11641e6c3) a pointer Member stores
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what {{.*}}
+		auto It = mp_Pool.f_IterateSlots();
+		m_pCurrent = *It; // W (not reported by 2cf11641e6c3)
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what {{.*}}
+		for (CEntry *p : mp_Pool)
+			m_pCurrent = p; // W (not reported by 2cf11641e6c3)
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:17: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what {{.*}}
+		m_pCurrent = mp_Pool.f_Slot(); // W
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what {{.*}}
+		m_pCurrent = &*mp_Pool.f_Iterate(); // C an element
+		m_pCurrent = mp_Pool.f_GetFirst(); // C
+	}
+	void f_Keys()
+	{
+		CDerivedKey Derived;
+		m_pCurrent = mp_Pool.f_Find(Derived); // W (not reported by 2cf11641e6c3) the argument's own type can refer
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what {{.*}}
+		m_pCurrent = mp_Pool.f_Find(CKey{}); // C
+	}
+	TCFuture<int> f_Credit()
+	{
+		auto Guard = co_await f_CheckDestroyedOnResume();
+		CDerivedKey Derived;
+		CEntry *p = mp_Pool.f_Find(Derived);
+		co_await fg_Suspend();
+		co_return p->m_Value; // W
+// CHECK-MESSAGES-ACTOR: :[[@LINE-1]]:13: warning: 'p' refers into the data of the actor and is used after a suspension, during which other c{{.*}}
+	}
+	DMibActorEntries(Destroy) NB::TCPool<CEntry> mp_Pool;
+	DMibActorEntriesOf(mp_Pool) CEntry *m_pCurrent = nullptr;
+};

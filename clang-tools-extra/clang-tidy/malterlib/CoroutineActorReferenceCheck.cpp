@@ -8477,7 +8477,8 @@ public:
       if (Parameter == Receiver || !Argument)
         continue;
       const QualType Type = Parameter->getType();
-      if (!canGiveBack(Type, Referent, *Context))
+      // The one test of an argument (argumentCanGiveBack, round 340).
+      if (!argumentCanGiveBack(Type, Argument, Referent, *Context))
         continue;
       // An object given by reference or pointer that holds a pointer, a
       // view or a `mutable` member: the callee can give back what those lead
@@ -8733,7 +8734,8 @@ public:
     // 1), stepped by the loop alone, which nothing else names: asked before
     // the one routine's "stepped, so it proves nothing" (round 337), of a
     // class iterator as of a pointer.
-    if (!Local->isInitCapture() && stableLoopOf(Local, Depth))
+    // Its depth anew, as the memo's contract says (TCCycleMemo, round 340).
+    if (!Local->isInitCapture() && stableLoopOf(Local, 0))
       return EStable::Stable;
     // Its values at the use by the one routine of the lists
     // (trackedValuesAt, round 331); a local it doesn't track is unresolved.

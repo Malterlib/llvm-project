@@ -304,10 +304,15 @@ void CBody::add(const Stmt *S, CNode Parent) {
     return Child(Pseudo->getSyntacticForm());
   if (const auto *Rewritten = dyn_cast<CXXRewrittenBinaryOperator>(S))
     return Child(Rewritten->getSemanticForm());
+  // Every child of every statement (round 340): of a declaration also
+  // what isn't a variable's initializer, the size expression of a
+  // variable-length array of a local or a typedef, evaluated code.
   if (const auto *Declaration = dyn_cast<DeclStmt>(S)) {
     for (const Decl *Each : Declaration->decls())
       if (const auto *Variable = dyn_cast<VarDecl>(Each))
         addVariable(Variable, S);
+    for (const Stmt *Each : Declaration->children())
+      Child(Each);
     return;
   }
   if (const auto *Range = dyn_cast<CXXForRangeStmt>(S)) {
@@ -465,6 +470,12 @@ bool CBody::calledInPlace(const LambdaExpr *Lambda) const {
 bool CBody::unevaluated(const Stmt *S) const {
   const Stmt *At = S;
   for (int Depth = 0; At && Depth < 256; ++Depth) {
+    // Not the size expression of a variable-length array a `sizeof` names,
+    // `sizeof(char[n])`, which is evaluated (round 340).
+    if (const auto *Trait = dyn_cast<UnaryExprOrTypeTraitExpr>(At);
+        Trait && Trait->isArgumentType() &&
+        Trait->getArgumentType()->isVariablyModifiedType())
+      return false;
     if (isa<UnaryExprOrTypeTraitExpr, CXXNoexceptExpr, RequiresExpr>(At))
       return At != S;
     if (const auto *Typeid = dyn_cast<CXXTypeidExpr>(At);
@@ -852,8 +863,13 @@ struct CPath {
 } // namespace
 
 static CPath pointerPath(const Expr *E, const CBody &Body, int Depth = 0);
+static bool memberBeforeItsValueAt(const CBody &Body, const Stmt *At,
+                                   const FieldDecl *Field);
 
-/// The path of the object \p E designates, invalid when it isn't one.
+/// The path of the object \p E designates, invalid when it isn't one: also
+/// one whose first step is a member before its value where it is formed, in
+/// a member initializer or a default member initializer (round 340), which
+/// no proof line can use.
 static CPath objectPath(const Expr *E, const CBody &Body, int Depth = 0) {
   if (!E || Depth > 32)
     return {};
@@ -889,6 +905,8 @@ static CPath objectPath(const Expr *E, const CBody &Body, int Depth = 0) {
     CPath Path = Member->isArrow()
                      ? pointerPath(Member->getBase(), Body, Depth + 1)
                      : objectPath(Member->getBase(), Body, Depth + 1);
+    if (Path.isThis() && memberBeforeItsValueAt(Body, Member, Field))
+      return {};
     if (!Field->isAnonymousStructOrUnion())
       Path.Steps.push_back({Field->getCanonicalDecl(), CPath::Member});
     return Path;
@@ -931,6 +949,9 @@ static CPath dereferencedPath(const Expr *Member, const CBody &Body,
   CPath Path = Named->isArrow()
                    ? pointerPath(Named->getBase(), Body, Depth + 1)
                    : objectPath(Named->getBase(), Body, Depth + 1);
+  // Not of a member before its value (round 340).
+  if (Path.isThis() && memberBeforeItsValueAt(Body, Named, Field))
+    return {};
   Path.Steps.push_back({Field->getCanonicalDecl(), CPath::Deref});
   return Path;
 }
@@ -1014,10 +1035,15 @@ static CPath receiverPath(const Expr *Object, bool Arrow, const CBody &Body) {
 }
 
 /// \p Path, of an object of \p From, followed to its member \p Of, through
-/// the bases to the class that declares it.
+/// the bases to the class that declares it; of the path a use \p At in
+/// \p Body stands for (a function annotated with Of), none when Of is before
+/// its value there, as any path (round 340).
 static CPath memberPath(CPath Path, const CXXRecordDecl *From,
-                        const FieldDecl *Of) {
+                        const FieldDecl *Of, const Stmt *At = nullptr,
+                        const CBody *Body = nullptr) {
   if (!Path.Valid || !From || !Of)
+    return {};
+  if (At && Body && Path.isThis() && memberBeforeItsValueAt(*Body, At, Of))
     return {};
   const auto *Owner = dyn_cast<CXXRecordDecl>(Of->getParent());
   if (!Owner)
@@ -1454,8 +1480,9 @@ static bool discards(const Stmt *S, const Stmt *Child) {
   if (const auto *For = dyn_cast<ForStmt>(S))
     return Child == For->getBody() || Child == For->getInit() ||
            Child == For->getInc();
+  // Also the hidden iterator's step, a discarded value (round 340).
   if (const auto *Range = dyn_cast<CXXForRangeStmt>(S))
-    return Child == Range->getBody();
+    return Child == Range->getBody() || Child == Range->getInc();
   if (const auto *Switch = dyn_cast<SwitchStmt>(S))
     return Child == Switch->getBody();
   if (const auto *Case = dyn_cast<SwitchCase>(S))
@@ -1986,57 +2013,10 @@ const Stmt *CFixedUses::initialized(const VarDecl *Variable, const Expr *E,
       return E;
     }
   }
-  // A range-for over it (A6): over a declared owner or an array, its loop
-  // variable by value or by reference to const reads; by a non-const
-  // reference, it is a view. Over anything else its `begin` and `end` are
-  // judged as the calls they are, by A3 (round 325).
-  if (const CXXForRangeStmt *Range = Body.rangeForOf(Variable);
-      Range && View == EView::Object &&
-      Range->getRangeStmt() == Body.declaredIn(Variable)) {
-    const QualType Ranged =
-        Range->getRangeInit()->getType().getNonReferenceType();
-    if (!Ranged->isArrayType() && !isFixedArrayType(Ranged, Context) &&
-        !isDeclaredOwnerType(Ranged, Context)) {
-      for (const DeclRefExpr *Ref : Body.refs(Variable))
-        if (const Stmt *Found = object(Ref, Depth + 1))
-          return Found;
-      return nullptr;
-    }
-    const VarDecl *Loop = Range->getLoopVariable();
-    // By value, a copy, which reads the element unless the constructor it
-    // is made by takes it by a reference to non-const and can change it
-    // (round 337).
-    if (!Loop->getType()->isReferenceType()) {
-      const auto *Copy = dyn_cast_or_null<CXXConstructExpr>(
-          Loop->getInit() ? ignoreParenNoOp(Loop->getInit()) : nullptr);
-      const CXXConstructorDecl *Constructor =
-          Copy ? Copy->getConstructor() : nullptr;
-      if (Constructor && Constructor->getNumParams() >= 1) {
-        const QualType Parameter = Constructor->getParamDecl(0)->getType();
-        if (Parameter->isReferenceType() &&
-            !Parameter.getNonReferenceType().isConstQualified())
-          return Copy;
-      }
-      return nullptr;
-    }
-    if (Loop->getType().getNonReferenceType().isConstQualified())
-      return nullptr;
-    // Bound to a temporary, not to an element (boundToElement, round 336):
-    // a local, which writes through only as a handle into it.
-    if (!boundToElement(Loop, /*Loaded=*/false)) {
-      if (!isSlotType(Loop->getType().getNonReferenceType(), Context))
-        return nullptr;
-      for (const DeclRefExpr *Ref : Body.refs(Loop))
-        if (const Stmt *Found = handle(Ref, Depth + 1))
-          return Found;
-      return nullptr;
-    }
-    // Structured bindings of the loop variable, like those of any other
-    // (round 326).
-    if (isa<DecompositionDecl>(Loop))
-      return initialized(Loop, E, EView::Object, Depth + 1);
-    return stored(Loop, nullptr, EView::Object, Depth);
-  }
+  // A range-for has no rule of its own (A6, round 340): its range is a
+  // local reference to it, its hidden iterator an iterator of it, and its
+  // loop variable a local made from the current element, each judged by the
+  // rules of the same declarations written by hand.
   // Kept beyond the function, in what has static storage duration.
   if (!Variable->hasLocalStorage() && !Variable->isInitCapture())
     return E;
@@ -2334,7 +2314,11 @@ private:
   /// What an accessor gives: an entry, a slot of a collection holding one,
   /// a slot Member itself keeps (OwnerSlot, whose load isn't a proven entry,
   /// round 331), an iterator.
-  enum class EAccess { None, Entry, Slot, OwnerSlot, Iterator };
+  /// What an accessor gives: an entry, a slot holding one (of a collection
+  /// annotated with the member), a slot Member itself keeps, an iterator of
+  /// such a collection, or one of Member itself (round 340: what Member
+  /// gives is an entry only when it IS an element).
+  enum class EAccess { None, Entry, Slot, OwnerSlot, Iterator, OwnerIterator };
   bool load(const Expr *G, int Depth);
   bool local(const VarDecl *Local, const Stmt *At, int Depth);
   bool localUncached(const VarDecl *Local, const Stmt *At, int Depth);
@@ -2346,7 +2330,7 @@ private:
   /// Whether \p Object, the object a call or a range-for is on, is the
   /// member Of on the expected path, or (\p Index) a collection on it
   /// annotated with it.
-  bool onPath(const CPath &Object, const Stmt *At, bool &Index,
+  bool onPath(const CPath &Object, bool &Index,
               const FieldDecl **Collection = nullptr);
 
   const CBody &Body;
@@ -2413,31 +2397,20 @@ static bool memberBeforeItsValue(const CBody &Body,
          Field->getFieldIndex() >= Initialized->getFieldIndex();
 }
 
-/// Whether the object path \p Path, formed at \p At, goes through a member
-/// before its value (memberBeforeItsValue): in a member initializer or a
-/// default member initializer, whose first member from the object is being
-/// made after it; it proves nothing then (round 338).
-static bool pathBeforeItsValue(const CBody &Body, const Stmt *At,
-                               const CPath &Path) {
-  // The first step from the object whatever it is, a member named or one
-  // dereferenced (round 339).
-  const FieldDecl *First = nullptr;
-  for (const auto &[Step, Kind] : Path.Steps) {
-    if (Kind == CPath::Base)
-      continue;
-    First = dyn_cast<FieldDecl>(Step);
-    break;
-  }
-  if (!Path.Valid || !First)
-    return false;
+/// Whether \p Field, the first member of a path from the object, is before
+/// its value at \p At (memberBeforeItsValue): in a member initializer or a
+/// default member initializer of the object being made (round 340, inside
+/// the construction of every object path).
+static bool memberBeforeItsValueAt(const CBody &Body, const Stmt *At,
+                                   const FieldDecl *Field) {
   for (int Depth = 0; At && Depth < 256; ++Depth) {
     const CNode Parent = Body.parentOf(At);
     if (const auto *Initializer = Parent.get<CXXCtorInitializer>())
       return memberBeforeItsValue(
           Body, Initializer->getMember(),
-          Initializer->getMember() ? nullptr : Initializer, First);
-    if (const auto *Field = Parent.get<FieldDecl>())
-      return memberBeforeItsValue(Body, Field, nullptr, First);
+          Initializer->getMember() ? nullptr : Initializer, Field);
+    if (const auto *Initialized = Parent.get<FieldDecl>())
+      return memberBeforeItsValue(Body, Initialized, nullptr, Field);
     At = aboveIn(Body, At);
   }
   return false;
@@ -2539,18 +2512,14 @@ bool CProof::annotatedCall(const CallExpr *Call) {
   const CReceiver Receiver = receiverOf(Call, Method);
   const auto *Member = dyn_cast<MemberExpr>(Call->getCallee()->IgnoreParens());
   return Receiver.Object &&
-         memberPath(receiverPath(Receiver.Object, Member && Member->isArrow(),
-                                 Body),
-                    Method->getParent(), Of) == Expected;
+         memberPath(
+             receiverPath(Receiver.Object, Member && Member->isArrow(), Body),
+             Method->getParent(), Of, Call, &Body) == Expected;
 }
 
-bool CProof::onPath(const CPath &Given, const Stmt *At, bool &Index,
+bool CProof::onPath(const CPath &Given, bool &Index,
                     const FieldDecl **Collection) {
   Index = false;
-  // Not through a member before its value where the path is formed (round
-  // 338).
-  if (pathBeforeItsValue(Body, At, Given))
-    return false;
   // A base of the collection, whose member function is called, is it.
   CPath Object = Given;
   while (!Object.Steps.empty() && Object.Steps.back().second == CPath::Base)
@@ -2590,7 +2559,7 @@ CProof::EAccess CProof::access(const Expr *E) {
   bool Index = false;
   const FieldDecl *Collection = nullptr;
   if (!onPath(receiverPath(Receiver.Object, Member && Member->isArrow(), Body),
-              Call, Index, &Collection))
+              Index, &Collection))
     return EAccess::None;
   // A C-variadic one gives nothing, as the credit side (round 325).
   if (Method->isVariadic())
@@ -2599,16 +2568,20 @@ CProof::EAccess CProof::access(const Expr *E) {
   const QualType Referent = Result->isPointerType()
                                 ? Result->getPointeeType()
                                 : Result.getNonReferenceType();
-  // Given nothing it can give back as what it gives, by the credit side's
-  // test (canGiveBack): one predicate (round 323).
-  for (const ParmVarDecl *Parameter : Method->parameters()) {
-    if (Parameter == Receiver.Parameter)
-      continue;
-    const QualType Type = Parameter->getType();
-    if (canGiveBack(Type, Referent, Context) ||
-        (Referent->isPointerType() &&
-         canGiveBack(Type, Referent->getPointeeType(), Context)))
-      return EAccess::None;
+  // Given nothing it can give back as what it gives, by the one test of an
+  // argument (argumentCanGiveBack, rounds 323, 340).
+  {
+    const Expr *Object = nullptr;
+    llvm::SmallVector<const Expr *, 4> Arguments;
+    bindCallArguments(Call, Method, Object, Arguments);
+    for (unsigned i = 0; i < Arguments.size(); ++i) {
+      const ParmVarDecl *Parameter = Method->getParamDecl(i);
+      if (Parameter == Receiver.Parameter)
+        continue;
+      if (argumentCanGiveBack(Parameter->getType(), Arguments[i], Referent,
+                              Context))
+        return EAccess::None;
+    }
   }
   // Of a collection annotated with the member, an entry by the credit
   // side's predicate for its shape (givesEntryOfMember): of a collection of
@@ -2632,13 +2605,13 @@ CProof::EAccess CProof::access(const Expr *E) {
   }
   // An iterator of the owner, by the test the credit uses.
   return Result->isRecordType() &&
-                 isEntryOfOwnerType(Result,
-                                    Receiver.Object->getType()->isPointerType()
-                                        ? Receiver.Object->getType()
-                                              ->getPointeeType()
-                                        : Receiver.Object->getType(),
-                                    Context)
-             ? EAccess::Iterator
+                 isEntryOfOwnerType(
+                     Result,
+                     Receiver.Object->getType()->isPointerType()
+                         ? Receiver.Object->getType()->getPointeeType()
+                         : Receiver.Object->getType(),
+                     Context)
+             ? (Index ? EAccess::Iterator : EAccess::OwnerIterator)
              : EAccess::None;
 }
 
@@ -2659,8 +2632,9 @@ CProof::EAccess CProof::iterator(const Expr *E, int Depth) {
       Construct && Construct->getNumArgs() == 1 &&
       Construct->getConstructor()->isCopyOrMoveConstructor())
     return iterator(Construct->getArg(0), Depth + 1);
-  if (access(E) == EAccess::Iterator)
-    return EAccess::Iterator;
+  if (const EAccess Kind = access(E);
+      Kind == EAccess::Iterator || Kind == EAccess::OwnerIterator)
+    return Kind;
   const auto *Ref = dyn_cast<DeclRefExpr>(E);
   const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
   if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local))
@@ -2691,8 +2665,7 @@ bool CProof::range(const CXXForRangeStmt *Range, bool Loaded) {
        !selectsOwnerAccessors(Range, Context)))
     return false;
   bool Index = false;
-  if (!onPath(objectPath(Range->getRangeInit(), Body), Range->getRangeInit(),
-              Index))
+  if (!onPath(objectPath(Range->getRangeInit(), Body), Index))
     return false;
   const QualType Type = Range->getLoopVariable()->getType();
   const QualType Held = Type.getNonReferenceType();
@@ -2700,8 +2673,10 @@ bool CProof::range(const CXXForRangeStmt *Range, bool Loaded) {
   if (!boundToElement(Range->getLoopVariable(),
                       /*Loaded=*/!Type->isReferenceType()))
     return false;
+  // A pointer by value only of a collection annotated with the member: of
+  // Member itself a pointer it stores, not an element (round 340).
   if (Loaded)
-    return Held->isPointerType() &&
+    return Index && Held->isPointerType() &&
            isElementTypeOf(Held->getPointeeType(), Of->getType(), Context);
   return Type->isReferenceType() &&
          isElementTypeOf(Held, Of->getType(), Context);
@@ -2977,7 +2952,9 @@ bool CProof::load(const Expr *G, int Depth) {
       return false;
     if (access(Call) == EAccess::Slot)
       return true;
-    // `*It` of an iterator of the annotated collection, a slot.
+    // `*It` of an iterator of a collection annotated with the member, a
+    // slot; of Member's own iterator a pointer it stores, not an element
+    // (round 340).
     if (const auto *Star = dyn_cast<CXXOperatorCallExpr>(Call);
         Star && Star->getOperator() == OO_Star && Star->getNumArgs() == 1 &&
         Star->getType()->isPointerType())
@@ -3064,8 +3041,10 @@ bool CProof::designates(const Expr *E, int Depth) {
       return true;
     if (const auto *Star = dyn_cast<CXXOperatorCallExpr>(Call);
         Star && Star->getOperator() == OO_Star && Star->getNumArgs() == 1 &&
-        isElementTypeOf(Star->getType(), Of->getType(), Context))
-      return iterator(Star->getArg(0), Depth + 1) == EAccess::Iterator;
+        isElementTypeOf(Star->getType(), Of->getType(), Context)) {
+      const EAccess Kind = iterator(Star->getArg(0), Depth + 1);
+      return Kind == EAccess::Iterator || Kind == EAccess::OwnerIterator;
+    }
     return false;
   }
   if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
@@ -3246,18 +3225,7 @@ CProof::CArgument CProof::argument(QualType Type, const Expr *Argument,
     // reference as a member, a base, an element or a template type
     // argument, captures or not; of a key only, not F's by-value result.
     const QualType Value = Referent.getCanonicalType();
-    const Expr *Own = Argument->IgnoreParens();
-    while (true)
-      if (const auto *Cast = dyn_cast<CastExpr>(Own);
-          Cast && (Cast->getCastKind() == CK_NoOp ||
-                   Cast->getCastKind() == CK_DerivedToBase ||
-                   Cast->getCastKind() == CK_UncheckedDerivedToBase ||
-                   Cast->getCastKind() == CK_LValueToRValue))
-        Own = Cast->getSubExpr()->IgnoreParens();
-      else if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Own))
-        Own = Temporary->getSubExpr()->IgnoreParens();
-      else
-        break;
+    const Expr *Own = argumentOwnObject(Argument);
     Judged.Proven =
         isKeyType(Value, Context) &&
         (!Value->isRecordType() || isKeyType(Own->getType(), Context));
@@ -3353,7 +3321,7 @@ bool CProof::collection(const Expr *E) {
     return Made(List);
   // A collection on the same path annotated with the same member.
   bool Index = false;
-  return onPath(objectPath(E, Body), E, Index) && Index;
+  return onPath(objectPath(E, Body), Index) && Index;
 }
 
 //===----------------------------------------------------------------------===//
@@ -3528,16 +3496,20 @@ bool CPartProof::call(const CallExpr *Call, int Depth) {
          isElementTypeOf(Referent, Owner, Context)) ||
         (!Result->isReferenceType() && isIteratorType(Result))))
     return false;
-  // Given nothing it can give back as what it gives, by the credit side's
-  // test (canGiveBack), as B's accessor test (round 324).
-  for (const ParmVarDecl *Parameter : Method->parameters()) {
-    if (Parameter == Receiver.Parameter)
-      continue;
-    const QualType Type = Parameter->getType();
-    if (canGiveBack(Type, Referent, Context) ||
-        (Referent->isPointerType() &&
-         canGiveBack(Type, Referent->getPointeeType(), Context)))
-      return false;
+  // Given nothing it can give back as what it gives, by the one test of an
+  // argument (argumentCanGiveBack, rounds 324, 340), as B's accessor test.
+  {
+    const Expr *Object = nullptr;
+    llvm::SmallVector<const Expr *, 4> Arguments;
+    bindCallArguments(Call, Method, Object, Arguments);
+    for (unsigned i = 0; i < Arguments.size(); ++i) {
+      const ParmVarDecl *Parameter = Method->getParamDecl(i);
+      if (Parameter == Receiver.Parameter)
+        continue;
+      if (argumentCanGiveBack(Parameter->getType(), Arguments[i], Referent,
+                              Context))
+        return false;
+    }
   }
   return Receiver.Object->getType()->isPointerType()
              ? pointer(Receiver.Object, Depth + 1)
@@ -4962,6 +4934,10 @@ static bool vouchedCall(const CallExpr *Call, const Expr *Given,
            keepsGivenFunctionAt(Callee, Bound->getFunctionScopeIndex());
   }
   const ParmVarDecl *Bound = parameterOfArgument(Call, Callee, Given);
+  // Never the object operand, which neither a declaration nor a name
+  // vouches for, whatever class is listed (round 340).
+  if (Bound && objectOperand(Callee, Bound))
+    return false;
   return Bound &&
          vouches(Call, Callee, Bound->getFunctionScopeIndex(), Given, Options);
 }

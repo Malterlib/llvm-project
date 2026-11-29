@@ -557,7 +557,8 @@ Options
    nor vouched for), and the object operand of an operator never, however
    declared (an explicit object parameter too); ``DMibKeepsGivenFunction``
    on an object operand is a misuse reported at the declaration that keeps
-   nothing, and a function that merely has an annotated parameter never
+   nothing, the object operand is never what a name vouches for either,
+   whatever class is listed, and a function that merely has an annotated parameter never
    falls under the class form's rule; of a non-member operator template whose
    first parameter's type is dependent, "none or several" is decided on each
    instantiation; the class form covers every

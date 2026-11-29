@@ -330,7 +330,11 @@ Options
    gives SOME part of the argument, not which: a member read through its
    result is at an unknown place in the argument's object, anything stored
    anywhere in it, and a store through it can be in any slot of the
-   object whose type its value can be; what
+   object whose type its value can be, of a record each member's value in
+   any slot of fitting type, and a record copied through it may hold in
+   each member anything of fitting type stored anywhere in the object;
+   every walk follows the parts on top of what it followed before this
+   work, and of a callee whose body can't be seen the parts alone; what
    the thread-local types identify of its result, and what its bodies give
    back of thread-local data, of any argument or its object, stay told, and
    its result is in addition thread-local data when the parts it names are:

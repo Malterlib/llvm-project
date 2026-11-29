@@ -1761,6 +1761,12 @@ const Expr *ignoreParenNoOp(const Expr *E);
 /// pointer constant, or a pointer value-initialized, `{}`, `P()`, `int *p{}`.
 bool isNullPointerValue(const Expr *E, ASTContext &Context);
 
+/// Where a finding at \p At is reported (reportLocation): at \p At, or,
+/// where it has no source location (the implicit object argument of `p->f()`
+/// or of a call on implicit `this`), at the nearest node around it that has
+/// one, the call; never dropped for lack of a location (round 340).
+SourceLocation findingLocation(const Stmt *At, ASTContext &Context);
+
 /// Whether \p Type is an owner of any kind, which owns its data: of an owner
 /// kind of the vocabulary (ownerKindOf) or a node-stable container.
 bool isOwnerOfAnyKind(QualType Type, const ASTContext &Context);
@@ -1826,6 +1832,19 @@ const ParmVarDecl *parameterOfArgument(const CallExpr *Call,
 /// const of the same type, a base or a class derived from it.
 bool canGiveBack(QualType Parameter, QualType Referent,
                  const ASTContext &Context);
+
+/// \p Argument past parentheses and the conversions that keep its object
+/// (no-op, to a base, a load, a temporary): what is given as it is.
+const Expr *argumentOwnObject(const Expr *Argument);
+
+/// The one "can't give anything back" test of a call's argument (round
+/// 340), wherever it is asked: \p Argument, given to a parameter of type
+/// \p Parameter, can give back what it is given as a pointer or a reference
+/// to \p Referent, also to what that points to, by the parameter's type
+/// (canGiveBack) or by the argument's own type before a conversion to a
+/// base, of a class that isn't a key (isKeyType).
+bool argumentCanGiveBack(QualType Parameter, const Expr *Argument,
+                         QualType Referent, const ASTContext &Context);
 
 /// While it lives, the parents of the nodes as they are, also the implicit
 /// ones, whatever the traversal of the check that asks.
