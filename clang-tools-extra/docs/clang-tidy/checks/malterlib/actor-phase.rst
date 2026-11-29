@@ -220,12 +220,20 @@ the callee of a direct call and in an actor call, ``Actor(&C::f, ...)``,
 ``Actor.f_Bind<&C::f>(...)`` or ``Actor.f_BindByValue<&C::f>(...)``, whose
 arguments are verified as the member function's parameters: a call through
 a pointer to it can't be verified. Such a bound call holds REFERENCES to its
-arguments and gives them to the target when it runs; kept beyond its full
-expression (stored, returned, captured), an argument is proven only by what
-can't change before then (a static designation, the value of an annotated
-declaration, a prvalue), never a local's current value;
-``f_BindByValue<&C::f>`` copies them at the bind and is judged where it is
-written. A stated limit: a callee given a temporary bound call that keeps it
+arguments and gives them to the target when it runs. It is a temporary of
+its full expression only as the operand of ``co_await`` (through
+parentheses and recognised moves), the object or an argument of a call, or
+a discarded value; anywhere else (braces, an aggregate's field, a
+conditional, a comma, ``new``, any initializer or assignment, a return) it is
+kept, and then an argument is proven only by an lvalue naming an annotated
+declaration: never a prvalue, whose temporary is gone when the call runs, nor
+a local's current value; ``f_BindByValue<&C::f>`` copies them at the bind
+and is judged where it is written. The key exception of the pointer form of
+``DMibActorEntriesOf`` is decided on the template as written: only the
+argument given for a parameter its own ``value_type``, ``mapped_type`` or
+``element_type`` is written as a pointer to. Annotated slots read through a
+conditional are a load of each arm; a member of a declared owner is stepped
+into alike through ``.`` and ``->``. A stated limit: a callee given a temporary bound call that keeps it
 beyond the full expression. Every constructor clang makes, the inheriting
 constructor of ``using Base::Base`` too, is verified for the members it
 makes, reported at what declares it. The pointer form of

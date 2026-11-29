@@ -810,7 +810,10 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
                                Branches, Offset, OldLocal);
   if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
     const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
-    if (!Variable || !Variable->hasLocalStorage() || isa<ParmVarDecl>(Variable))
+    // What the name stands for first (standsFor, round 357).
+    if (!Variable || !Variable->hasLocalStorage() ||
+        isa<ParmVarDecl>(Variable) ||
+        standsFor(Ref, Variable->getASTContext()) != Variable)
       return nullptr;
     // A reference is what it is bound to; one that extends a temporary is a
     // local of the temporary's type (round 337).
@@ -895,9 +898,12 @@ lookupCollection(const Expr *Init, const Expr *&Key, const Expr *&Owner,
         for (int Level = 0; Level < 32; ++Level) {
           const auto *Ref = dyn_cast<DeclRefExpr>(Read);
           const auto *Alias = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
+          // What the name stands for first, as every credit-side name
+          // (standsFor, round 357): a lambda's own copy isn't the alias.
           if (!Alias || !Alias->getType()->isReferenceType() ||
               !Alias->hasLocalStorage() || isa<ParmVarDecl>(Alias) ||
-              !Alias->getInit())
+              !Alias->getInit() ||
+              standsFor(Ref, Alias->getASTContext()) != Alias)
             break;
           Read = Alias->getInit()->IgnoreParenImpCasts();
         }

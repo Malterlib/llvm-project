@@ -6,9 +6,9 @@
 // TCBoundActorCall with t_bByValue false). An argument is judged where the
 // call is written only when the bound call is a temporary of its full
 // expression; KEPT (a variable, a member, a capture, returned), it is proven
-// only by what can't change before the call runs: a static designation, the
-// value of an annotated declaration, a prvalue; never a tracked local's
-// current value, also not through a const reference to it. f_BindByValue
+// only by an lvalue naming an annotated declaration (round 357: a prvalue
+// proves nothing, its temporary is gone when the call runs); never a
+// tracked local's current value, also not through a const reference to it. f_BindByValue
 // copies at the bind (t_bByValue true, TCDecay'd parameters) and is judged
 // where written. For every verified parameter annotation (lines marked // W
 // must warn, // C must stay clean).
@@ -62,7 +62,8 @@ TCFuture<int> fg_ByValue(TCActor<CApp> _App)
 }
 TCFuture<int> fg_KeptStatic(TCActor<CApp> _App)
 {
-	auto Bound = _App.f_Bind<&CApp::f_Do>(&g_Plain); // C: kept, given a prvalue of a static designation
+	auto Bound = _App.f_Bind<&CApp::f_Do>(&g_Plain); // W (round 357): kept, given a prvalue of a static designation, whose temporary is gone when the call runs
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it her{{.*}}
 	co_return co_await fg_Move(Bound);
 }
 TCFuture<int> fg_KeptAnnotated(TCActor<CApp> _App)
@@ -87,7 +88,8 @@ struct CApp2 : CActor
 	}
 	TCFuture<int> f_EntriesNull(TCActor<CApp> _App)
 	{
-		auto Bound = _App.f_Bind<&CApp::f_Take>(nullptr); // C: kept, given a prvalue null
+		auto Bound = _App.f_Bind<&CApp::f_Take>(nullptr); // W (round 357): kept, given a prvalue null, whose temporary is gone when the call runs
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: '_pEntry' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may{{.*}}
 		co_return co_await fg_Move(Bound);
 	}
 };

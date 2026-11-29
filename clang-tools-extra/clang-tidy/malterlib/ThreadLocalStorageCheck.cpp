@@ -443,13 +443,16 @@ void CWalk::into(const CDestination &Into, const Stmt *Parent,
     // the explicit object: where the call's result ends up, the object
     // itself of the place class, a copy of it of the value class, as for a
     // recognised move (rounds 346, 347; the one classification,
-    // returnedPartsOf).
+    // returnedPartsOf). The parts ADD where the result goes; what the call
+    // does with what it is given, the rules below, runs all the same
+    // (round 357): no early exit.
+    bool PartsFollowed = false;
     if (const auto *Call = dyn_cast_or_null<CallExpr>(Parent);
         Call && Into.Callee &&
         returnsPartOfParameter(Into.Callee, Into.Index) &&
         !walkParts(Call, Context).empty()) {
       endsUp(Parent, Index, Whole, Out, Seen);
-      return;
+      PartsFollowed = true;
     }
     // What a member function with an explicit object parameter is called on,
     // its own use.
@@ -492,6 +495,11 @@ void CWalk::into(const CDestination &Into, const Stmt *Parent,
       Push(EWhere::Heap);
       return;
     }
+    // The fallback for a callee whose use of the result can't be told,
+    // replaced by the parts (round 350's required point (1)); every rule
+    // above about what it does with what it is given has run.
+    if (PartsFollowed)
+      return;
     Push(EWhere::Given);
     return;
   }

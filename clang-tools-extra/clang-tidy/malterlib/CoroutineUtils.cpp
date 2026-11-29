@@ -7,21 +7,21 @@
 //===----------------------------------------------------------------------===//
 
 #include "CoroutineUtils.h"
-#include "UseClassifier.h"
-#include "CheckedAccess.h"
 #include "ActorAnnotations.h"
 #include "AnnotationVerifier.h"
+#include "CheckedAccess.h"
 #include "HeldData.h"
 #include "MalterlibCheck.h"
 #include "NamingUtils.h"
 #include "OncePerTypeVisitor.h"
 #include "SourceOrder.h"
 #include "StorageModel.h"
+#include "UseClassifier.h"
 #include "ValueFlow.h"
-#include "clang/AST/CXXInheritance.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTLambda.h"
 #include "clang/AST/Attr.h"
+#include "clang/AST/CXXInheritance.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/IgnoreExpr.h"
@@ -37,7 +37,6 @@
 #include "clang/Serialization/ASTWriter.h"
 #include "clang/Serialization/ModuleFile.h"
 #include "clang/Serialization/ModuleFileExtension.h"
-#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
@@ -45,9 +44,11 @@
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/SmallSet.h"
 #include "llvm/Bitstream/BitstreamReader.h"
 #include "llvm/Bitstream/BitstreamWriter.h"
 #include "llvm/Support/Endian.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include <cstdlib>
 #include <functional>
 
@@ -12501,42 +12502,57 @@ EEntriesOfShape entriesOfShape(QualType Declared, const FieldDecl *Of,
       };
       if (const auto *Specialization =
               dyn_cast<ClassTemplateSpecializationDecl>(Record)) {
-        llvm::SmallVector<QualType, 4> Declares;
-        for (const StringRef Name :
-             {"value_type", "mapped_type", "element_type"}) {
-          llvm::SmallVector<const NamedDecl *, 2> Found;
-          if (lookupMember(
-                  Record,
-                  DeclarationName(
-                      &const_cast<ASTContext &>(Context).Idents.get(Name)),
-                  /*NonStatic=*/false, Found) &&
-              Found.size() == 1)
-            if (const auto *Alias = dyn_cast<TypedefNameDecl>(Found.front()))
-              Declares.push_back(Alias->getUnderlyingType()
-                                     .getCanonicalType()
-                                     .getUnqualifiedType());
-        }
-        TCRecursive<bool(const TemplateArgument &)> IsKey =
-            [&](const TemplateArgument &Argument) -> bool {
-          if (Argument.getKind() == TemplateArgument::Pack)
-            return llvm::any_of(Argument.pack_elements(), IsKey);
+        // Decided on the TEMPLATE AS WRITTEN (round 357): the parameters
+        // the class template's own declaration of value_type, mapped_type
+        // or element_type is written as a pointer to, `using value_type =
+        // T *`; of a partial specialization, or a pattern that can't be
+        // read, none.
+        llvm::SmallSet<unsigned, 4> Exempt;
+        const ClassTemplateDecl *Template =
+            Specialization->getSpecializedTemplate();
+        const CXXRecordDecl *Pattern =
+            Template && !isa<ClassTemplatePartialSpecializationDecl *>(
+                            Specialization->getSpecializedTemplateOrPartial())
+                ? Template->getTemplatedDecl()
+                : nullptr;
+        if (Pattern)
+          for (const StringRef Name :
+               {"value_type", "mapped_type", "element_type"})
+            for (const NamedDecl *Found : Pattern->lookup(
+                     &const_cast<ASTContext &>(Context).Idents.get(Name)))
+              if (const auto *Alias = dyn_cast<TypedefNameDecl>(Found))
+                if (const auto *Pointer =
+                        Alias->getUnderlyingType()->getAs<PointerType>())
+                  if (const auto *Parameter =
+                          Pointer->getPointeeType()
+                              ->getAs<TemplateTypeParmType>();
+                      Parameter &&
+                      Parameter->getDepth() ==
+                          Template->getTemplateParameters()->getDepth())
+                    Exempt.insert(Parameter->getIndex());
+        auto IsKey = [&](const TemplateArgument &Argument,
+                         unsigned iParameter) -> bool {
           if (Argument.getKind() != TemplateArgument::Type)
             return false;
           const QualType Key = Argument.getAsType()
                                    .getNonReferenceType()
                                    .getCanonicalType()
                                    .getUnqualifiedType();
-          if (Key->isPointerType() || !Related(Key))
-            return false;
-          return llvm::none_of(Declares, [&](QualType Stored) {
-            return Stored->isPointerType() &&
-                   Stored->getPointeeType()
-                           .getCanonicalType()
-                           .getUnqualifiedType() == Key;
-          });
+          return !Key->isPointerType() && Related(Key) &&
+                 !Exempt.contains(iParameter);
         };
-        if (llvm::any_of(Specialization->getTemplateArgs().asArray(), IsKey))
-          return EEntriesOfShape::Invalid;
+        const llvm::ArrayRef<TemplateArgument> Arguments =
+            Specialization->getTemplateArgs().asArray();
+        for (unsigned iArgument = 0; iArgument < Arguments.size();
+             ++iArgument) {
+          if (Arguments[iArgument].getKind() == TemplateArgument::Pack) {
+            for (const TemplateArgument &Each :
+                 Arguments[iArgument].pack_elements())
+              if (IsKey(Each, iArgument))
+                return EEntriesOfShape::Invalid;
+          } else if (IsKey(Arguments[iArgument], iArgument))
+            return EEntriesOfShape::Invalid;
+        }
       }
       if (Record->hasDefinition()) {
         const CXXRecordDecl *Definition = Record->getDefinition();
@@ -13856,6 +13872,63 @@ const FunctionDecl *actorCallTarget(const CallExpr *Call, unsigned &iFirst) {
     return nullptr;
   iFirst = Offset;
   return Method;
+}
+
+bool boundCallKept(const CallExpr *Call, ASTContext &Context) {
+  // An ALLOW-LIST of where it is a temporary of its full expression (round
+  // 357): the operand of `co_await` (through parentheses and recognised
+  // moves), the object or an argument of a call, a discarded value; kept
+  // in every other context, braces, an aggregate's field, a conditional, a
+  // comma, `new`, any initializer or assignment, a return.
+  const Expr *E = Call;
+  for (int Depth = 0; E && Depth < 32; ++Depth) {
+    const DynTypedNodeList Parents = Context.getParents(*E);
+    if (Parents.empty())
+      return true;
+    const auto *P = Parents[0].get<Stmt>();
+    if (!P)
+      return true;
+    if (isa<ParenExpr, MaterializeTemporaryExpr, CXXBindTemporaryExpr,
+            ExprWithCleanups>(P)) {
+      E = cast<Expr>(P);
+      continue;
+    }
+    if (const auto *Cast = dyn_cast<ImplicitCastExpr>(P)) {
+      if (Cast->getCastKind() == CK_ToVoid)
+        return false;
+      E = Cast;
+      continue;
+    }
+    if (const auto *Cast = dyn_cast<ExplicitCastExpr>(P);
+        Cast && Cast->getCastKind() == CK_ToVoid)
+      return false;
+    if (const auto *Await = dyn_cast<CoroutineSuspendExpr>(P))
+      return Await->getOperand() != E;
+    if (const auto *Outer = dyn_cast<CallExpr>(P)) {
+      // A recognised move of it is it.
+      if (isRecognisedMoveOrForward(Outer)) {
+        E = Outer;
+        continue;
+      }
+      // The object or an argument of a call.
+      return false;
+    }
+    if (const auto *Member = dyn_cast<MemberExpr>(P);
+        Member && Member->getBase() == E)
+      return false;
+    if (const auto *Construct = dyn_cast<CXXConstructExpr>(P);
+        Construct && Construct->getNumArgs() >= 1 &&
+        Construct->getArg(0) == E && Construct->getConstructor() &&
+        Construct->getConstructor()->isCopyOrMoveConstructor()) {
+      E = Construct;
+      continue;
+    }
+    // A discarded value, an expression statement.
+    if (isa<CompoundStmt, LabelStmt, CaseStmt, DefaultStmt, AttributedStmt>(P))
+      return false;
+    return true;
+  }
+  return true;
 }
 
 bool actorCallCopiesArguments(const CallExpr *Call) {

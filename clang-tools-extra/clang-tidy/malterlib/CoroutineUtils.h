@@ -1742,6 +1742,14 @@ const FunctionDecl *actorCallTarget(const CallExpr *Call, unsigned &iFirst);
 /// and gives them to the target when it runs (round 356).
 bool actorCallCopiesArguments(const CallExpr *Call);
 
+/// Whether the bound actor call \p Call is KEPT beyond its full expression
+/// (round 357): every context but the allow-list of where it is a
+/// temporary of it, the operand of `co_await` (through parentheses and
+/// recognised moves), the object or an argument of a call, a discarded
+/// value. Part of what the argument binder gives for every actor call, read
+/// by lists B and C (list A keeps every actor call's argument already).
+bool boundCallKept(const CallExpr *Call, ASTContext &Context);
+
 /// The member function an actor call of \p Call runs (actorCallTarget), and
 /// in \p Bound the argument of the call for each of its parameters, or null:
 /// the one mapping of the arguments of an actor call to the parameters they

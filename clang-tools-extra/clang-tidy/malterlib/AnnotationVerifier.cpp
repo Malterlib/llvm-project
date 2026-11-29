@@ -1906,6 +1906,8 @@ public:
   const Stmt *object(const Expr *E, int Depth);
   const Stmt *pointer(const Expr *E, int Depth);
   const Stmt *handle(const Expr *E, int Depth);
+  const Stmt *field(const MemberExpr *Member, const FieldDecl *Field,
+                    int Depth);
   const Stmt *named(const Expr *E, EView View, int Depth);
 
 private:
@@ -2119,23 +2121,8 @@ const Stmt *CFixedUses::object(const Expr *E, int Depth) {
   if (const auto *Member = dyn_cast<MemberExpr>(P)) {
     if (Member->getBase() != E)
       return Member;
-    if (const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl())) {
-      // `.x` of it for a by-value member that isn't `mutable` or a
-      // reference is a part of it; one that is, isn't.
-      if (Field->isMutable() || Field->getType()->isReferenceType())
-        return nullptr;
-      // The loaded value of a pointer member of a declared owner (its
-      // internals) is a view of what it owns, with the pointee's constness,
-      // followed like the result of the owner's own accessor (round 356),
-      // `mp_Outer.m_pData->f_Clear()`.
-      if (Field->getType()->isPointerType() && !Member->isArrow() &&
-          isDeclaredOwnerType(E->getType().getNonReferenceType(), Context))
-        if (const auto *Load = dyn_cast_or_null<ImplicitCastExpr>(
-                Body.parentOf(Member).get<Stmt>());
-            Load && Load->getCastKind() == CK_LValueToRValue)
-          return pointer(Load, Depth + 1);
-      return object(Member, Depth + 1);
-    }
+    if (const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl()))
+      return field(Member, Field, Depth);
     if (isa<VarDecl>(Member->getMemberDecl()))
       return nullptr;
     const auto *Method = dyn_cast<CXXMethodDecl>(Member->getMemberDecl());
@@ -2230,6 +2217,28 @@ const Stmt *CFixedUses::object(const Expr *E, int Depth) {
   if (isa<CXXNoexceptExpr, UnaryExprOrTypeTraitExpr>(P))
     return nullptr;
   return P;
+}
+
+/// The step into a field \p Field of M or a view of it, ONE function for
+/// `.` and `->` (round 357): the base's own class decides, for `->` the
+/// pointee's. A `mutable` or reference member isn't a part of it; the
+/// loaded value of a pointer member of a declared owner (its internals) is
+/// a view of what it owns, with the pointee's constness, followed like the
+/// result of the owner's own accessor (round 356), `mp_Outer.m_pData->
+/// f_Clear()`, `(&mp_Values)->m_pData`; any other member is a part of it.
+const Stmt *CFixedUses::field(const MemberExpr *Member, const FieldDecl *Field,
+                              int Depth) {
+  if (Field->isMutable() || Field->getType()->isReferenceType())
+    return nullptr;
+  QualType Class = Member->getBase()->getType().getNonReferenceType();
+  if (Member->isArrow() && Class->isPointerType())
+    Class = Class->getPointeeType();
+  if (Field->getType()->isPointerType() && isDeclaredOwnerType(Class, Context))
+    if (const auto *Load = dyn_cast_or_null<ImplicitCastExpr>(
+            Body.parentOf(Member).get<Stmt>());
+        Load && Load->getCastKind() == CK_LValueToRValue)
+      return pointer(Load, Depth + 1);
+  return object(Member, Depth + 1);
 }
 
 const Stmt *CFixedUses::pointer(const Expr *E, int Depth) {
@@ -2332,9 +2341,7 @@ const Stmt *CFixedUses::pointer(const Expr *E, int Depth) {
     if (Member->getBase() != E || !Member->isArrow())
       return Member;
     if (const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl()))
-      return Field->isMutable() || Field->getType()->isReferenceType()
-                 ? nullptr
-                 : object(Member, Depth + 1);
+      return field(Member, Field, Depth);
     if (isa<VarDecl>(Member->getMemberDecl()))
       return nullptr;
     const auto *Method = dyn_cast<CXXMethodDecl>(Member->getMemberDecl());
@@ -4785,6 +4792,19 @@ void CVerifier::given(const ValueDecl *Declared, const Expr *Value,
   if (!Static && !Of)
     return;
   const QualType Type = Declared->getType();
+  // A bound actor call (`App(&C::f, ...)`, `f_Bind<&C::f>(...)`) holds
+  // REFERENCES to its arguments and gives them to the target when it RUNS:
+  // of one KEPT beyond its full expression (HeldByReference, rounds 356,
+  // 357) only an lvalue naming an annotated declaration proves what it is
+  // given, never a prvalue, whose temporary is gone when the call runs, nor
+  // a tracked local's current value.
+  if (HeldByReference &&
+      !(Value->isGLValue() &&
+        !isa<MaterializeTemporaryExpr>(ignoreParenNoOp(Value)) &&
+        namesAnnotatedValue(Value, Static, Of))) {
+    report(EVerifyFinding::Unproven, Value, Declared);
+    return;
+  }
   CProof Proof(Body, Static, Of, Path);
   bool Proven = false;
   if (!Static && entriesOfShape(Type, Of, Context) != EEntriesOfShape::Points)
@@ -4792,20 +4812,12 @@ void CVerifier::given(const ValueDecl *Declared, const Expr *Value,
   else if (Type->isReferenceType())
     Proven = Proof.designates(Value);
   else
-    // A glvalue given by value is loaded where it is read: a bound actor
-    // call (`App(&C::f, ...)`, `f_Bind<&C::f>(...)`) holds a REFERENCE to
-    // it and reads it when it RUNS (round 356), so of one that is kept
-    // beyond its full expression only an annotated declaration's value
-    // proves it, never a tracked local's current value (HeldByReference);
-    // an array, a string literal or a static one, decays there to a
-    // pointer to what it designates.
+    // A glvalue given by value is loaded where it is read; an array, a
+    // string literal or a static one, decays there to a pointer to what it
+    // designates.
     Proven = !Value->isGLValue()               ? Proof.value(Value)
              : Value->getType()->isArrayType() ? Proof.designates(Value)
-             : HeldByReference &&
-                     !isa<MaterializeTemporaryExpr>(ignoreParenNoOp(Value)) &&
-                     !namesAnnotatedValue(Value, Static, Of)
-                 ? false
-                 : Proof.loaded(Value);
+                                               : Proof.loaded(Value);
   if (!Proven)
     report(EVerifyFinding::Unproven, Value, Declared);
 }
@@ -4987,6 +4999,21 @@ void CVerifier::slotUse(const Expr *E, const ValueDecl *Declared,
     return;
   if (isa<ParenExpr, ExprWithCleanups, ConstantExpr>(P))
     return slotUse(cast<Expr>(P), Declared, Path, Depth + 1);
+  // Either arm of a glvalue conditional, judged by what uses the
+  // conditional, as the collection rule does (round 357): read, a load of
+  // each arm; its object path is then none; written through, never
+  // followed.
+  if (const auto *Conditional = dyn_cast<AbstractConditionalOperator>(P);
+      Conditional && Conditional->isGLValue() && Conditional->getCond() != E) {
+    const Stmt *Above = aboveIn(Body, Conditional);
+    while (isa_and_nonnull<ParenExpr>(Above))
+      Above = aboveIn(Body, Above);
+    if (const auto *Assign = dyn_cast_or_null<BinaryOperator>(Above);
+        Assign && Assign->isAssignmentOp() &&
+        Assign->getLHS()->IgnoreParens() == Conditional)
+      return report(EVerifyFinding::Unfollowed, Conditional, Declared);
+    return slotUse(Conditional, Declared, CPath(), Depth + 1);
+  }
   if (const auto *Cast = dyn_cast<ImplicitCastExpr>(P)) {
     if (Cast->getCastKind() == CK_LValueToRValue)
       return;
@@ -5310,54 +5337,6 @@ void CVerifier::annotatedUse(const Expr *Use, const ValueDecl *Declared) {
 /// The arguments a call gives annotated parameters (B): of an entries one,
 /// an entry on the path of the object the member function is called on; of
 /// a static one, what is static.
-/// Whether the bound actor call \p Call is KEPT beyond the full expression
-/// it is made in (round 356): it initializes or is assigned to a variable,
-/// a member or a capture, or is returned or co_returned; else it is a
-/// temporary of the full expression, awaited, continued or handed on there.
-static bool keptBoundCall(const CBody &Body, const Expr *Call) {
-  const Expr *E = Call;
-  for (int Depth = 0; E && Depth < 32; ++Depth) {
-    const CNode Parent = Body.parentOf(E);
-    if (Parent.get<VarDecl>() || Parent.get<CXXCtorInitializer>() ||
-        Parent.get<FieldDecl>())
-      return true;
-    const Stmt *P = Parent.get<Stmt>();
-    if (!P)
-      return false;
-    if (isa<ReturnStmt, CoreturnStmt>(P))
-      return true;
-    if (const auto *Assign = dyn_cast<BinaryOperator>(P);
-        Assign && Assign->isAssignmentOp() && Assign->getRHS() == E)
-      return true;
-    if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(P);
-        Operator && Operator->getOperator() == OO_Equal &&
-        Operator->getNumArgs() == 2 && Operator->getArg(1) == E)
-      return true;
-    if (isa<LambdaExpr>(P))
-      return true;
-    if (isa<ParenExpr, ImplicitCastExpr, MaterializeTemporaryExpr,
-            CXXBindTemporaryExpr, ExprWithCleanups, CXXFunctionalCastExpr>(P)) {
-      E = cast<Expr>(P);
-      continue;
-    }
-    // A copy or a move of it, also by a recognised move, is it.
-    if (const auto *Construct = dyn_cast<CXXConstructExpr>(P);
-        Construct && Construct->getNumArgs() >= 1 &&
-        Construct->getArg(0) == E && Construct->getConstructor() &&
-        Construct->getConstructor()->isCopyOrMoveConstructor()) {
-      E = Construct;
-      continue;
-    }
-    if (const auto *Moved = dyn_cast<CallExpr>(P);
-        Moved && isRecognisedMoveOrForward(Moved)) {
-      E = Moved;
-      continue;
-    }
-    return false;
-  }
-  return false;
-}
-
 bool verifiedParameterAnnotation(const ParmVarDecl *Parameter) {
   // The ONE list (round 355): DMibStaticStorage, DMibActorEntriesOf.
   return Parameter &&
@@ -5433,7 +5412,7 @@ void CVerifier::calls(const Expr *Call) {
   const llvm::SaveAndRestore<bool> Held(
       HeldByReference, Actor &&
                            !actorCallCopiesArguments(cast<CallExpr>(Call)) &&
-                           keptBoundCall(Body, Call));
+                           boundCallKept(cast<CallExpr>(Call), Context));
   for (unsigned i = 0; i < Bound.size() && i < Callee->getNumParams(); ++i) {
     const ParmVarDecl *Parameter = Callee->getParamDecl(i);
     if (!Bound[i] || !verifiedParameterAnnotation(Parameter))
@@ -6148,9 +6127,14 @@ static bool vouches(const Expr *Call, const FunctionDecl *Callee,
 /// credits; (a, b, d) else the kept parameter of a callee declared so, also
 /// an operator of a class declared so.
 static bool vouchedCall(const CallExpr *Call, const Expr *Given,
-                        const CKeepsOptions &Options, bool Keeper) {
+                        const CKeepsOptions &Options, bool Keeper,
+                        ASTContext &Context) {
   const FunctionDecl *Callee = Call->getDirectCallee();
   const StringRef Name = callTargetName(Call);
+  // C1(e)'s amendment of round 357 (a kept by-reference bound call doesn't
+  // vouch) is held back: it turns mal250-round326-keeps' fg_ToKept and
+  // mal250-round327-keeps' fg_Runs into reports (STOP rule).
+  (void)Context;
   if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call);
       Operator && Operator->getOperator() == OO_Call &&
       Operator->getNumArgs() >= 3 &&
@@ -6305,7 +6289,7 @@ static const Stmt *letGo(const DeclRefExpr *Ref, const ParmVarDecl *Parameter,
   // (round 326): never the credit side's leniencies for closures, never a
   // target's body.
   if (const auto *Call = dyn_cast_or_null<CallExpr>(Up))
-    return vouchedCall(Call, Given, Options, Keeper) ? nullptr : Given;
+    return vouchedCall(Call, Given, Options, Keeper, Context) ? nullptr : Given;
   if (const auto *Construct = dyn_cast_or_null<CXXConstructExpr>(Up)) {
     const CXXConstructorDecl *Constructor = Construct->getConstructor();
     for (unsigned i = 0; Constructor && i < Construct->getNumArgs(); ++i)

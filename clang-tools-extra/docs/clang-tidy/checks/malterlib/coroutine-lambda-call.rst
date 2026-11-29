@@ -606,7 +606,9 @@ Options
    keeper), vouches whatever it is given; only then the class form, which
    never vouches for a keeper, the one test of every C1 path; an actor call
    vouches only by its target parameter itself declared kept, never by the
-   class form: a copy or move ASSIGNMENT of a keeper doesn't
+   class form (whether a kept by-reference bound call, ``auto Call =
+   Actor(&C::f, _f); return Call;``, vouches is not yet decided for this
+   check): a copy or move ASSIGNMENT of a keeper doesn't
    vouch and its result isn't followed: the copy it makes is reported like a
    copy into a local, ``fg_Keeps(Local = _f)``. Every other constructor is judged as one that
    takes the callable. A verified annotation, in the
