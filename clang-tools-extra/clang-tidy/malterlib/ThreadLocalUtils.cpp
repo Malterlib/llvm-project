@@ -944,7 +944,10 @@ bool CThreadLocalData::isRoot(const Expr *E) const {
     return llvm::any_of(
         returnedPartsOf(cast<CallExpr>(E)), [&](const CReturnedPart &Part) {
           const Expr *Of = Part.Loaded && Part.Slot ? Part.Slot : Part.Argument;
-          return isRoot(Of) || isData(Of);
+          // Of both readings, either (round 347).
+          return isRoot(Of) || isData(Of) ||
+                 (Part.Both &&
+                  (isRoot(Part.Argument) || isData(Part.Argument)));
         });
   }
   // A parameter or a variable that isn't local by its type, also a pointer

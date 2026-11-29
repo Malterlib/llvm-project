@@ -12074,6 +12074,9 @@ std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
           !Element->isEnumeralType())
         return CNotStatic{Field, Record,
                           "is mutable and not a number or an enumeration"};
+      // A function pointer or member function pointer member needs no
+      // DMibStaticStorage, a function never being gone (list F, round 347);
+      // only data pointers do.
       if (Element->isFunctionPointerType() ||
           Element->isMemberFunctionPointerType())
         continue;
@@ -12941,25 +12944,27 @@ llvm::SmallVector<CReturnedPart, 2> returnedPartsOf(const CallExpr *Call) {
   if (returnsPartOfObject(Callee)) {
     if (!Object)
       return {};
-    const bool Loaded = returnsLoadedPart(Callee, std::nullopt);
+    const EPartResult Kind = partResultKind(Callee, std::nullopt);
+    const bool Loaded = Kind != EPartResult::Place;
     const std::optional<StringRef> Name = returnsPartName(Callee);
     const bool Member = Name && !Name->empty();
-    Parts.push_back({Object, Loaded,
-                     !Member
-                         ? SlotOf(Object, Object->getType()->isPointerType())
-                         : nullptr});
+    Parts.push_back(
+        {Object, Loaded,
+         !Member ? SlotOf(Object, Object->getType()->isPointerType()) : nullptr,
+         Kind == EPartResult::Both});
   }
   for (unsigned iParameter = 0; iParameter < Callee->getNumParams();
        ++iParameter)
     if (returnsPartOfParameter(Callee, iParameter)) {
       if (iParameter >= Bound.size() || !Bound[iParameter])
         return {};
-      const bool Loaded = returnsLoadedPart(Callee, iParameter);
+      const EPartResult Kind = partResultKind(Callee, iParameter);
+      const bool Loaded = Kind != EPartResult::Place;
       Parts.push_back(
           {Bound[iParameter], Loaded,
-           SlotOf(
-               Bound[iParameter],
-               Callee->getParamDecl(iParameter)->getType()->isPointerType())});
+           SlotOf(Bound[iParameter],
+                  Callee->getParamDecl(iParameter)->getType()->isPointerType()),
+           Kind == EPartResult::Both});
     }
   return Parts;
 }

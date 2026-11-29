@@ -439,6 +439,18 @@ void CWalk::into(const CDestination &Into, const Stmt *Parent,
       return;
     }
     const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Into.Callee);
+    // Given to a callee that names it as a part (DMibReturnsPart), also as
+    // the explicit object: where the call's result ends up, the object
+    // itself of the place class, a copy of it of the value class, as for a
+    // recognised move (rounds 346, 347; the one classification,
+    // returnedPartsOf).
+    if (const auto *Call = dyn_cast_or_null<CallExpr>(Parent);
+        Call && Into.Callee &&
+        returnsPartOfParameter(Into.Callee, Into.Index) &&
+        !returnedPartsOf(Call).empty()) {
+      endsUp(Parent, Index, Whole, Out, Seen);
+      return;
+    }
     // What a member function with an explicit object parameter is called on,
     // its own use.
     if (Method && Method->isExplicitObjectMemberFunction() && Into.Index == 0)
@@ -465,15 +477,6 @@ void CWalk::into(const CDestination &Into, const Stmt *Parent,
     if (Parent && Into.Index == 0 &&
         effectsOf(Parent, Context).Statement == EStatement::Call &&
         givesItsArgument(cast<CallExpr>(Parent))) {
-      endsUp(Parent, Index, Whole, Out, Seen);
-      return;
-    }
-    // Given to a callee that names it as a part (DMibReturnsPart): where
-    // the call's result ends up, the object itself of the place class, a
-    // copy of it of the value class (returnsLoadedPart), as for a
-    // recognised move (round 346).
-    if (Parent && Into.Callee && isa<CallExpr>(Parent) &&
-        returnsPartOfParameter(Into.Callee, Into.Index)) {
       endsUp(Parent, Index, Whole, Out, Seen);
       return;
     }
@@ -597,10 +600,16 @@ void CWalk::endsUp(const Stmt *Made, const CEffectIndex &Index, EFollow Follow,
       // An object made that a member function declared to give a part of
       // it is called on (DMibReturnsPart): where the call's result ends up,
       // as given to a parameter so declared (round 346).
+      // Of the object form and the explicit-object form alike, by the one
+      // classification's parts (returnedPartsOf, round 347).
       if (Follow == EFollow::Made && Use.Effect->Use == EUse::CallObject)
         if (const auto *Call = dyn_cast_or_null<CallExpr>(Use.Parent);
-            Call && Call->getDirectCallee() &&
-            returnsPartOfObject(Call->getDirectCallee())) {
+            Call &&
+            llvm::any_of(returnedPartsOf(Call), [&](const CReturnedPart &Part) {
+              return Part.Argument &&
+                     Part.Argument->IgnoreParenImpCasts() ==
+                         cast<Expr>(Use.Effect->Operand)->IgnoreParenImpCasts();
+            })) {
           endsUp(Call, Index, Follow, Out, Seen);
           break;
         }
@@ -3309,6 +3318,9 @@ static bool provenThreadLocal(const Expr *E, bool Given,
       return llvm::all_of(Parts, [&](const CReturnedPart &Part) {
         if (!Part.Loaded)
           return Next(Part.Argument);
+        // Of both readings (round 347), proven only when both are.
+        if (Part.Both && !Next(Part.Argument))
+          return false;
         if (!Part.Slot)
           return false;
         const Expr *Slot = ignoreParenNoOp(Part.Slot);

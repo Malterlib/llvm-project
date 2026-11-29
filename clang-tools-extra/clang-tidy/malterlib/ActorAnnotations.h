@@ -241,8 +241,21 @@ bool returnsPartOfObjectSlotMisuse(const FunctionDecl *Function);
 bool returnsLoadedPart(const FunctionDecl *Function,
                        std::optional<unsigned> iParameter);
 
+/// The kinds of the one classification (round 347): a place, the value a
+/// slot holds, or both, of a slot of class type given back by reference or
+/// pointer, which can be a member of it or what it points to.
+enum class EPartResult { Place, Value, Both };
+EPartResult partResultKind(const FunctionDecl *Function,
+                           std::optional<unsigned> iParameter);
+
 /// Whether \p Function is `DMibReturnsPart` on itself or a parameter.
 bool returnsPart(const FunctionDecl *Function);
+
+/// The function whose code runs for \p Function (round 347): of a
+/// constructor reached through `using Base::Base`, the base's constructor;
+/// itself otherwise. The class form of DMibKeepsGivenFunction goes by it (an
+/// operator inherited from a base already is the base's own declaration).
+const FunctionDecl *functionThatRuns(const FunctionDecl *Function);
 
 /// Whether \p D comes from a specialization the user wrote for one
 /// instantiation (round 345), the ONE answer for every annotation and every

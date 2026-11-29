@@ -607,7 +607,9 @@ Options
       options), also copied or moved into a by-value parameter, to a callee
       whose declaration vouches, and nothing else: (a) the kept parameter of
       a function declared so; (b) a constructor or ``operator =`` of a class
-      declared so; (c) a name still listed here (or hard-coded), in exactly
+      declared so (the class whose code runs: of a constructor reached
+      through ``using Base::Base`` the base); (c) a name still listed here
+      (or hard-coded), in exactly
       the argument position the name rule credits for that name (of
       ``fg_CallSafe``, ``f_Invoke`` and ``f_DispatchWithReturn`` the first,
       of a dispatch the function it dispatches), decided by the name alone,
@@ -616,8 +618,8 @@ Options
       here, by ``malterlib-coroutine-lambda-call.SafeCallees``, vouches for
       nothing; a name added here alone doesn't vouch; the per-check edits in
       the other crediting checks aren't seen); (d) an operator (``/``, ``>``, ``%`` and the
-      like) only when the class of the object it is called on is declared so
-      or still listed (``Scope % fg_Move(_f)``); (e) an actor call
+      like) only when the class that declares the operator is declared so
+      or still listed (of an operator inherited from a base, the base) (``Scope % fg_Move(_f)``); (e) an actor call
       ``Actor(&C::f, ...)`` only when the parameter of ``f`` that receives
       it is itself declared ``DMibKeepsGivenFunction``, or ``f`` is the
       still-listed ``f_DispatchWithReturn`` and it is the function it runs,

@@ -1669,6 +1669,9 @@ struct CReturnedPart {
   const Expr *Argument = nullptr;
   bool Loaded = false;
   const Expr *Slot = nullptr;
+  /// Both readings (EPartResult::Both, round 347): Loaded is set too; every
+  /// consumer gives every report of either and credits only when both do.
+  bool Both = false;
 };
 
 /// returnedParts with the one classification of each (returnsLoadedPart):

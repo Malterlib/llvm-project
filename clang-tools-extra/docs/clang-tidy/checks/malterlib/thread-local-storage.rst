@@ -338,9 +338,12 @@ Options
    ``return {};``, ``P()``, ``CPlain *p{}``. What a ``DMibReturnsPart``
    result is follows the one classification of :doc:`malterlib-actor-phase
    <actor-phase>`: a place is judged as the part is; the value a part holds
-   (a copy of an iterator or a record, a reference into what a slot points
-   to) as a load of the part, so a copy out of a thread-local place through
-   such a callee is not proven, as written directly. A local initialized,
+   (a copy of an iterator or a record, a reference into what a raw pointer
+   slot points to) as a load of the part, so a copy out of a thread-local
+   place through such a callee is not proven, as written directly; of a
+   handle or iterator part given back by reference or pointer, both: every
+   report of either reading, the place and what it points to, also of a
+   callee with no body in the translation unit. A local initialized,
    assigned or copied from such a call (also a member of an aggregate made
    of one, a lifetime-extended reference, a structured binding) holds what a
    copy of the argument would hold, of an unknown part of it when the types

@@ -74,7 +74,8 @@ struct CApp : CPhaseActor
 		CIt It = fg_Copy(m_Stable.begin());
 		int const *p = &fg_Deref(m_Stable.begin());
 		co_await fg_Suspend();
-		co_return *It + *p; // C what the argument holds never changes (p reported by 2d6580b4a66a, fg_Deref a misuse there)
+		co_return *It + *p; // C It; W p (round 347): fg_Deref of an iterator, of class type, gives both readings, and a member of the temporary iterator is gone
+// CHECK-MESSAGES-REFERENCE: :[[@LINE-1]]:20: warning: 'p' refers into the data of the actor and is used after a suspension, during which other c{{.*}}
 	}
 	void f_Change() { m_Vec.f_Clear(); }
 	NR344::TCVector<int> m_Vec;

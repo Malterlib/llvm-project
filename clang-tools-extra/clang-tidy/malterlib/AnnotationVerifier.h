@@ -204,6 +204,31 @@ bool isKeyType(QualType Type, const ASTContext &Context);
 /// (rounds 331, 341), wrapped in a struct included.
 bool holdsCallableAnywhere(QualType Type, const ASTContext &Context);
 
+/// Whether \p Call, of \p Method on an object of type \p Owner, is an
+/// accessor of a declared owner that gives one of its elements (round 347),
+/// the ONE test of the credit (entryOfOwner), list B (CProof::access) and
+/// list E (CPartProof::call): \p Owner is a declared owner; the result is a
+/// pointer or reference to one of its element types or its iterator, of THAT
+/// owner (isEntryOfOwnerType, never a class name); the accessor isn't
+/// C-variadic, nor virtual unless final; its arguments, but the one bound to
+/// \p Receiver, can't give anything back (argumentCanGiveBack), unless \p
+/// Arguments is false: the stability credit asks instead that what one can
+/// give back never changes (givenOnlyStable), which a lookup given its own
+/// stable element is.
+/// Whether \p Object, what a member access or call (of `->` when \p Arrow) is
+/// on, is on an object path, the notion the verification uses (round 347):
+/// `this`; a by-value member; a pointer or a shared or unique owner member
+/// dereferenced; not `operator->` or `operator *` of another class. The test
+/// of the entries-of credit's object.
+bool onObjectPath(const Expr *Object, bool Arrow, ASTContext &Context);
+
+bool ownerAccessorGivesElement(const CallExpr *Call,
+                               const CXXMethodDecl *Method, QualType Owner,
+                               const ParmVarDecl *Receiver,
+                               const ASTContext &Context,
+                               llvm::ArrayRef<llvm::StringRef> NodeStable = {},
+                               bool Arguments = true);
+
 /// Whether \p Call is a move or a forward recognised by its declaration:
 /// `std::move`, `std::forward` and the like as clang knows them, or a free
 /// function of the MoveFunctions or ForwardFunctions options.

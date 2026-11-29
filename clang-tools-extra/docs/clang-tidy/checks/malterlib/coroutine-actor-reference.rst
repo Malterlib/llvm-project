@@ -937,7 +937,11 @@ pointer subscripted is the pointer stepped):
   ``DMibActorEntriesOf`` declaration credits, whose credit never reads a
   body; of a
   member function declared
-  ``DMibActorEntriesOf(Member)`` on its result, called on what is placed, as
+  ``DMibActorEntriesOf(Member)`` on its result, called on what is placed on an
+  object path (the verification's notion: ``this``, a by-value member, a
+  pointer or a shared or unique owner member dereferenced; never through
+  ``operator->`` or ``operator *`` of another class, an optional-like
+  wrapper; an annotated member or collection alike, round 347), as
   the lookup into ``Member`` written at the call would be: an entry that never
   changes only when ``Member`` is const or ``DMibSetInConstructor`` and a
   declared owner, by its ``DMibActorEntries`` rules otherwise,

@@ -6256,7 +6256,9 @@ CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
       const FunctionDecl *Callee = Call->getDirectCallee();
       const FieldDecl *Named = Callee ? returnsPartMember(Callee) : nullptr;
       for (const CReturnedPart &Part : Parts) {
-        if (Part.Loaded != Loaded)
+        // Of both readings (round 347), by the designation of the call's
+        // result, which follows both (CProvenance::step).
+        if (Part.Loaded != Loaded || Part.Both)
           return false;
         // The member form: of the member named, on the object.
         if (!Part.Slot && Named && Part.Argument) {
@@ -6334,8 +6336,9 @@ CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
       Copied = Same;
     if (const auto *Call = dyn_cast_or_null<CallExpr>(
             Copied ? Copied->IgnoreParens() : nullptr);
-        Call && Call->isGLValue() && !returnedParts(Call).empty())
-      return ThroughParts(Call, false);
+        Call && Call->isGLValue() && !returnedParts(Call).empty() &&
+        ThroughParts(Call, false))
+      return true;
     // Assigned or copied from a temporary such a call made, `D =
     // fg_Copy(Inner);`.
     if (const CallExpr *Call = valuePartCall(Copied))
@@ -9376,6 +9379,14 @@ void CProvenance::step(
           Of.Callee ? returnsPartMember(Of.Callee) : nullptr;
       for (const CReturnedPart &Each : Named) {
         Taking(EProject::Element);
+        // Of both readings (round 347): the place too, beside the value
+        // below; of the member form the member as the place.
+        if (Each.Both) {
+          if (NamedMember)
+            Taking(EProject::Field, NamedMember);
+          Next(Each.Argument, AtLevel, /*Part=*/true);
+          Taking(EProject::Element);
+        }
         if (!Each.Loaded)
           Next(Each.Argument, AtLevel, /*Part=*/true);
         else if (Each.Slot && LoadedLevel == AtLevel && AtLevel > 0 &&
@@ -9399,6 +9410,13 @@ void CProvenance::step(
           // the object, as `Object.Member` is (round 345).
           Taking(EProject::Field, NamedMember);
           Next(Each.Argument, AtLevel, /*Part=*/true);
+        } else if (Each.Argument && NamedMember) {
+          // The member form of the value a slot member holds, what it points
+          // to: `Object.Member` loaded (round 347).
+          Taking(EProject::Field, NamedMember);
+          Hop = EHop::Load;
+          Next(Each.Argument, LoadedLevel, /*Part=*/true);
+          Hop = EHop::None;
         } else
           Next(nullptr, AtLevel, /*Part=*/true);
         Taking(EProject::None);

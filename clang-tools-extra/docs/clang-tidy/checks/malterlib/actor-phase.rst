@@ -715,19 +715,29 @@ call): a PLACE, judged as the part is, when it is a reference or pointer to
 the part itself, or into what a part that isn't a slot holds or owns (an
 iterator or handle by value into it too); otherwise the VALUE the part
 holds, judged as a load of it is: a result by value of a slot or a record
-copy, and a reference or pointer into what a slot (a pointer, iterator,
-view or handle) points to, ``int &fg_Deref(DMibReturnsPart() CIt const
-&_It) { return *_It; }``. A declaration of the value kind may return the
+copy, and a reference or pointer into what a raw pointer slot points to;
+and BOTH, of a slot of class type (an iterator, a view or a handle, which
+can hold data by value too) given back by reference or pointer to what
+isn't the slot itself, ``int &fg_Deref(DMibReturnsPart() CIt const &_It)``:
+the declaration can't tell a member of it from what it points to, so the
+result gets every report of either reading and is credited only when both
+credit it, and either kind of body is accepted. A declaration of the value kind may return the
 value its slot part holds or what it points to, of an iterator or handle
 as of a pointer slot (const, ``int *const &``, ``int *const *``): ``return
 _Slot;``, ``return *_Slot;``, ``return *_pSlot;``. A nested call of the value kind is the root's
 own value only, ``return fg_Deref(_It);``, never a part of what holds a
 slot, ``return fg_Deref(_h.m_It);``. In the member and object forms naming
-a slot (a pointer, iterator, view or handle) while the result's referent is
-neither the slot type nor something the slot holds by value, or an
-iterator or handle returned by value of it, ``DMibReturnsPart(m_It) CIt
-f_It() const``, is a misuse at the declaration, credited nowhere: what a
-slot points to is never a part of it; owners are not slots. The parameter
+a raw pointer slot while the result's referent isn't the slot type, or a
+slot whose iterator or handle is returned by value, ``DMibReturnsPart(m_It)
+CIt f_It() const``, is a misuse at the declaration, credited nowhere: what a
+slot points to is never a part of it; owners are not slots (a slot of class
+type given back by reference is of both readings, no misuse, round 347).
+Whether a call is an accessor of a declared owner that gives one of its
+elements is one test for this verification, list B and the credit: the
+result is a pointer or reference to one of its element types or its
+iterator, of that owner; the accessor isn't C-variadic, nor virtual unless
+final; its arguments can't give anything back (the credit asks instead that
+what one can give back never changes). The parameter
 form has no such misuse. An explicit recognised move
 of a root parameter is its value.
 Anything else is reported at the ``return``. The annotation on a parameter

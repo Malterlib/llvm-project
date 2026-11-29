@@ -404,7 +404,25 @@ bool isLambdaFunction(const FunctionDecl *Function) {
   return Method && Method->getParent()->isLambda();
 }
 
+const FunctionDecl *functionThatRuns(const FunctionDecl *Function) {
+  // A constructor reached through `using Base::Base` is the base's (round
+  // 347): its code runs, by its declarations and its class.
+  for (int Depth = 0; Depth < 8; ++Depth) {
+    const auto *Inheriting = dyn_cast_or_null<CXXConstructorDecl>(Function);
+    if (!Inheriting || !Inheriting->isInheritingConstructor())
+      break;
+    const CXXConstructorDecl *Base =
+        Inheriting->getInheritedConstructor().getConstructor();
+    if (!Base || Base == Inheriting)
+      break;
+    Function = Base;
+  }
+  return Function;
+}
+
 bool keepsGivenFunction(const FunctionDecl *Function) {
+  // Of the code that runs (functionThatRuns, round 347).
+  Function = functionThatRuns(Function);
   // On a lambda or its parameter, a misuse credited nowhere.
   if (!Function || isLambdaFunction(Function))
     return false;
@@ -440,7 +458,9 @@ bool keepsGivenFunctionByClass(const FunctionDecl *Function) {
   // name rule covers them for a listed class (round 332).
   // Of a declaration that comes from a specialization the user wrote, also
   // a member template specialized for one instantiation of its class, only
-  // its own annotation (fromExplicitSpecialization, round 345).
+  // its own annotation (fromExplicitSpecialization, round 345). Of the code
+  // that runs (functionThatRuns, round 347).
+  Function = functionThatRuns(Function);
   if (!Function || fromExplicitSpecialization(Function))
     return false;
   if (const CXXRecordDecl *Object = nonMemberOperatorClass(Function))
@@ -714,32 +734,6 @@ static bool slotPartType(QualType Type, const ASTContext &Context) {
   return false;
 }
 
-/// Whether \p Holder holds \p Held by value: itself, or by containment in
-/// its by-value members, bases and elements.
-static bool holdsByValue(QualType Holder, QualType Held,
-                         const ASTContext &Context, int Depth = 0) {
-  Holder = Holder.getCanonicalType().getUnqualifiedType();
-  Held = Held.getCanonicalType().getUnqualifiedType();
-  if (Holder == Held)
-    return true;
-  if (Depth > 16)
-    return false;
-  if (const ArrayType *Array = Context.getAsArrayType(Holder))
-    return holdsByValue(Array->getElementType(), Held, Context, Depth + 1);
-  const CXXRecordDecl *Record = Holder->getAsCXXRecordDecl();
-  if (!Record || !Record->hasDefinition())
-    return false;
-  Record = Record->getDefinition();
-  for (const CXXBaseSpecifier &Base : Record->bases())
-    if (holdsByValue(Base.getType(), Held, Context, Depth + 1))
-      return true;
-  for (const FieldDecl *Field : Record->fields())
-    if (!Field->getType()->isReferenceType() &&
-        holdsByValue(Field->getType(), Held, Context, Depth + 1))
-      return true;
-  return false;
-}
-
 bool returnsPartSlotMisuse(QualType Slot, const FunctionDecl *Function) {
   // What a slot points to is never a part of it: the result's referent must
   // be the slot type itself or something the slot holds by value (round
@@ -755,8 +749,12 @@ bool returnsPartSlotMisuse(QualType Slot, const FunctionDecl *Function) {
   // pointer member (round 343).
   if (!Result->isReferenceType() && !Result->isPointerType())
     return slotPartType(Result, Function->getASTContext());
-  return !holdsByValue(Slot, Result->getPointeeType(),
-                       Function->getASTContext());
+  // A reference or pointer result: of a raw pointer slot, unless the slot
+  // itself, what is loaded from it; of a slot of class type, both readings
+  // (partResultKind, round 347), no misuse.
+  return Slot.getCanonicalType()->isPointerType() &&
+         Slot.getCanonicalType().getUnqualifiedType() !=
+             Result->getPointeeType().getCanonicalType().getUnqualifiedType();
 }
 
 /// The type of the part \p Function names: of the parameter \p iParameter
@@ -783,12 +781,17 @@ static QualType namedPartType(const FunctionDecl *Function,
 
 bool returnsLoadedPart(const FunctionDecl *Function,
                        std::optional<unsigned> iParameter) {
+  return partResultKind(Function, iParameter) != EPartResult::Place;
+}
+
+EPartResult partResultKind(const FunctionDecl *Function,
+                           std::optional<unsigned> iParameter) {
   if (!Function)
-    return false;
+    return EPartResult::Place;
   const QualType Part = namedPartType(Function, iParameter);
   const QualType Result = Function->getReturnType();
   if (Part.isNull() || Part->isDependentType() || Result->isDependentType())
-    return false;
+    return EPartResult::Place;
   const ASTContext &Context = Function->getASTContext();
   const bool Slot = slotPartType(Part, Context);
   auto Same = [](QualType A, QualType B) {
@@ -798,12 +801,20 @@ bool returnsLoadedPart(const FunctionDecl *Function,
   // (place) a reference or pointer to the part itself, or of a part that
   // isn't a slot to what it holds by containment or owns; an iterator or a
   // handle by value into what isn't a slot, which a pointer is too.
-  if (Result->isReferenceType() || Result->isPointerType())
-    return Slot && !Same(Result->getPointeeType(), Part);
+  // Of a slot of class type (an iterator, a handle, a view), which can hold
+  // data by value too, a reference or pointer into what isn't the slot
+  // itself can be a member of it or what it points to: both (round 347),
+  // every report of either reading and a credit only when both credit. A
+  // raw pointer slot has nothing inside to give: what it points to.
+  if (Result->isReferenceType() || Result->isPointerType()) {
+    if (!Slot || Same(Result->getPointeeType(), Part))
+      return EPartResult::Place;
+    return Part->isPointerType() ? EPartResult::Value : EPartResult::Both;
+  }
   if (slotPartType(Result, Context))
-    return Slot;
+    return Slot ? EPartResult::Value : EPartResult::Place;
   // (value) anything else by value, a record copy.
-  return true;
+  return EPartResult::Value;
 }
 
 bool returnsPartOfObjectSlotMisuse(const FunctionDecl *Function) {

@@ -859,8 +859,13 @@ bool CBody::assigned(const VarDecl *Local) const {
 static bool operatorOfLambdaInType(const CXXMethodDecl *Method,
                                    ASTContext &Context);
 
+static const Decl *rootOfContext(const DeclContext *Context, ASTContext &Ast);
+
 static const Decl *rootOf(const VarDecl *Local) {
-  const DeclContext *Context = Local->getDeclContext();
+  return rootOfContext(Local->getDeclContext(), Local->getASTContext());
+}
+
+static const Decl *rootOfContext(const DeclContext *Context, ASTContext &Ast) {
   for (int Depth = 0; Context && Depth < 64; ++Depth) {
     // An Objective-C method, a root like a function (round 341).
     if (const auto *Method = dyn_cast<ObjCMethodDecl>(Context))
@@ -871,7 +876,7 @@ static const Decl *rootOf(const VarDecl *Local) {
     // own (lambdaInType, round 342).
     if (Function && !(Method && Method->getParent()->isLambda() &&
                       !Method->isFunctionTemplateSpecialization() &&
-                      !operatorOfLambdaInType(Method, Local->getASTContext())))
+                      !operatorOfLambdaInType(Method, Ast)))
       return Function;
     Context = Context->getParent();
   }
@@ -1233,6 +1238,28 @@ static CPath pointerPath(const Expr *E, const CBody &Body, int Depth) {
 /// \p Arrow) is on.
 static CPath receiverPath(const Expr *Object, bool Arrow, const CBody &Body) {
   return Arrow ? pointerPath(Object, Body) : objectPath(Object, Body);
+}
+
+bool onObjectPath(const Expr *Object, bool Arrow, ASTContext &Context) {
+  if (!Object)
+    return false;
+  // The root of the body it is in, as of a local (rootOf).
+  const DeclContext *In = nullptr;
+  llvm::SmallVector<DynTypedNode, 2> Nodes{DynTypedNode::create(*Object)};
+  for (int Depth = 0; !Nodes.empty() && !In && Depth < 256; ++Depth) {
+    const DynTypedNodeList Parents = Context.getParents(Nodes.front());
+    if (Parents.empty())
+      break;
+    if (const auto *Function = Parents[0].get<FunctionDecl>())
+      In = Function;
+    else if (const auto *Method = Parents[0].get<ObjCMethodDecl>())
+      In = Method;
+    else if (const auto *Declared = Parents[0].get<Decl>())
+      In = Declared->getDeclContext();
+    Nodes.assign(1, Parents[0]);
+  }
+  const Decl *Root = In ? rootOfContext(In, Context) : nullptr;
+  return Root && receiverPath(Object, Arrow, bodyOf(Root, Context)).Valid;
 }
 
 /// \p Path, of an object of \p From, followed to its member \p Of, through
@@ -2701,8 +2728,12 @@ CProof::EAccess CProof::access(const Expr *E) {
   if (!onPath(receiverPath(Receiver.Object, Member && Member->isArrow(), Body),
               Index, &Collection))
     return EAccess::None;
-  // A C-variadic one gives nothing, as the credit side (round 325).
-  if (Method->isVariadic())
+  // A C-variadic one gives nothing, as the credit side (round 325), nor a
+  // virtual one that isn't final, whose override can give anything (round
+  // 347, the gates of ownerAccessorGivesElement).
+  if (Method->isVariadic() ||
+      (Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
+       !Method->getParent()->hasAttr<FinalAttr>()))
     return EAccess::None;
   const QualType Result = Method->getReturnType();
   const QualType Referent = Result->isPointerType()
@@ -3252,6 +3283,45 @@ bool CProof::designates(const Expr *E, int Depth) {
 
 static bool holdsCallable(QualType Type, const ASTContext &Context);
 
+bool ownerAccessorGivesElement(const CallExpr *Call,
+                               const CXXMethodDecl *Method, QualType Owner,
+                               const ParmVarDecl *Receiver,
+                               const ASTContext &Context,
+                               llvm::ArrayRef<llvm::StringRef> NodeStable,
+                               bool CheckArguments) {
+  if (!Call || !Method)
+    return false;
+  Owner = Owner.getNonReferenceType();
+  if (Owner->isPointerType())
+    Owner = Owner->getPointeeType();
+  if (!isDeclaredOwnerType(Owner, Context, NodeStable) ||
+      Method->isVariadic() ||
+      (Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
+       !Method->getParent()->hasAttr<FinalAttr>()))
+    return false;
+  const QualType Result = Method->getReturnType();
+  if (!isEntryOfOwnerType(Result, Owner, Context))
+    return false;
+  if (!CheckArguments)
+    return true;
+  const QualType Referent = Result->isPointerType()
+                                ? Result->getPointeeType()
+                                : Result.getNonReferenceType();
+  const Expr *Object = nullptr;
+  llvm::SmallVector<const Expr *, 4> Arguments;
+  bindCallArguments(Call, Method, Object, Arguments);
+  for (unsigned i = 0; i < Arguments.size() && i < Method->getNumParams();
+       ++i) {
+    const ParmVarDecl *Parameter = Method->getParamDecl(i);
+    if (Parameter == Receiver || !Arguments[i])
+      continue;
+    if (argumentCanGiveBack(Parameter->getType(), Arguments[i], Referent,
+                            Context))
+      return false;
+  }
+  return true;
+}
+
 bool holdsCallableAnywhere(QualType Of, const ASTContext &Context) {
   TCRecursive<bool(QualType, int)> HoldsCallable = [&](QualType Type,
                                                        int Depth) -> bool {
@@ -3775,6 +3845,11 @@ bool CPartProof::call(const CallExpr *Call, int Depth) {
   if (const llvm::SmallVector<CReturnedPart, 2> Parts = returnedPartsOf(Call);
       !Parts.empty())
     return llvm::all_of(Parts, [&](const CReturnedPart &Each) {
+      // Of both readings (round 347), a part by each.
+      if (Each.Both &&
+          !(Each.Argument->isGLValue() ? part(Each.Argument, Depth + 1)
+                                       : pointer(Each.Argument, Depth + 1)))
+        return false;
       if (Each.Loaded)
         return Each.Slot && handle(Each.Slot, Depth + 1);
       return Each.Argument->isGLValue() ? part(Each.Argument, Depth + 1)
@@ -3797,31 +3872,11 @@ bool CPartProof::call(const CallExpr *Call, int Depth) {
       Method->getNumParams() == 0 &&
       !Receiver.Object->getType()->isPointerType() && isIteratorType(Owner))
     return handle(Receiver.Object, Depth + 1);
-  if (!declaredOwner(Owner, Context))
+  // The one test of an accessor of a declared owner that gives one of its
+  // elements (ownerAccessorGivesElement, round 347).
+  if (!ownerAccessorGivesElement(Call, Method, Owner, Receiver.Parameter,
+                                 Context))
     return false;
-  const QualType Result = Method->getReturnType();
-  const QualType Referent = Result->isPointerType()
-                                ? Result->getPointeeType()
-                                : Result.getNonReferenceType();
-  if (!(((Result->isPointerType() || Result->isReferenceType()) &&
-         isElementTypeOf(Referent, Owner, Context)) ||
-        (!Result->isReferenceType() && isIteratorType(Result))))
-    return false;
-  // Given nothing it can give back as what it gives, by the one test of an
-  // argument (argumentCanGiveBack, rounds 324, 340), as B's accessor test.
-  {
-    const Expr *Object = nullptr;
-    llvm::SmallVector<const Expr *, 4> Arguments;
-    bindCallArguments(Call, Method, Object, Arguments);
-    for (unsigned i = 0; i < Arguments.size(); ++i) {
-      const ParmVarDecl *Parameter = Method->getParamDecl(i);
-      if (Parameter == Receiver.Parameter)
-        continue;
-      if (argumentCanGiveBack(Parameter->getType(), Arguments[i], Referent,
-                              Context))
-        return false;
-    }
-  }
   return Receiver.Object->getType()->isPointerType()
              ? pointer(Receiver.Object, Depth + 1)
              : part(Receiver.Object, Depth + 1);
@@ -5098,6 +5153,9 @@ static const FunctionDecl *declaredFrom(const FunctionDecl *Function) {
 llvm::SmallVector<const ParmVarDecl *, 1>
 keptFunctionParameters(const FunctionDecl *Function) {
   llvm::SmallVector<const ParmVarDecl *, 1> Kept;
+  // Of the code that runs, the base's constructor of an inheriting one
+  // (functionThatRuns, round 347), whose parameters are at the same places.
+  Function = functionThatRuns(Function);
   if (!Function)
     return Kept;
   // On a parameter: that one, never the object operand (objectOperand).

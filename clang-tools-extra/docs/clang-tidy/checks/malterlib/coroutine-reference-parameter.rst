@@ -174,7 +174,9 @@ it refers to is deeply static by its type, the analog of ``T: 'static``: the ref
 is const at the parameter, and walking it by containment (by-value members and
 bases, elements of arrays) every pointer or reference member is declared
 ``DMibStaticStorage`` and points or refers to what is const, whose type is
-walked alike; a pointer to a function, a ``mutable`` member of a number or an
+walked alike (only a data pointer: a function pointer or a member function
+pointer member needs no ``DMibStaticStorage``, a function is never gone); a
+pointer to a function, a ``mutable`` member of a number or an
 enumeration, and the own data members of a class declared
 ``DMibIntrusiveLink`` where it is a by-value member or a base, are fine (the
 virtual functions it declares or inherits are judged as any class's, and a

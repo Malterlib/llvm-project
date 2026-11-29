@@ -648,6 +648,8 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
           creditedEntriesOfAt(
               Member, const_cast<ASTContext &>(Field->getASTContext())) == Of &&
           keptThroughEntriesOf(Of) &&
+          onObjectPath(Member->getBase(), Member->isArrow(),
+                       const_cast<ASTContext &>(Field->getASTContext())) &&
           givesEntryOfMember(Lookup, Field, Of, Field->getASTContext(),
                              Loaded)) {
         ++EntriesOfCredits;
@@ -677,6 +679,9 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
                                                     Field->getASTContext()))
                   : nullptr;
         Of && !OldLocal && keptThroughEntriesOf(Of) && Lookup &&
+        // Credited only on an object path (onObjectPath, round 347).
+        onObjectPath(Member->getBase(), Member->isArrow(),
+                     const_cast<ASTContext &>(Field->getASTContext())) &&
         givesEntryOfMember(Lookup, Field, Of, Field->getASTContext(), Loaded)) {
       ++EntriesOfCredits;
       return Of;
@@ -871,7 +876,10 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
                                       Member->getMemberDecl()->getASTContext()))
                     : nullptr;
             Of && keptThroughEntriesOf(Of) &&
-            pointsToEntryOf(Member->getMemberDecl()->getType(), Of)) {
+            pointsToEntryOf(Member->getMemberDecl()->getType(), Of) &&
+            onObjectPath(Member->getBase(), Member->isArrow(),
+                         const_cast<ASTContext &>(
+                             Member->getMemberDecl()->getASTContext()))) {
           ++EntriesOfCredits;
           Key = nullptr;
           Owner = Member->getBase()->IgnoreParenImpCasts();
@@ -900,7 +908,16 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
       if (const FieldDecl *Of = creditedEntriesOf(Method);
           Of && keptThroughEntriesOf(Of) &&
           pointsToEntryOf(Method->getReturnType(), Of))
-        if (const Expr *Object = receiverOf(Call, Method).Object) {
+        if (const Expr *Object = receiverOf(Call, Method).Object;
+            Object &&
+            // Credited only on an object path, the verification's notion
+            // (onObjectPath, round 347): not through `operator->` of a
+            // class that isn't a declared owner.
+            onObjectPath(Object,
+                         isa<MemberExpr>(Call->getCallee()->IgnoreParens()) &&
+                             cast<MemberExpr>(Call->getCallee()->IgnoreParens())
+                                 ->isArrow(),
+                         const_cast<ASTContext &>(Method->getASTContext()))) {
           ++EntriesOfCredits;
           Key = nullptr;
           Owner = Object->IgnoreParenImpCasts();
@@ -925,7 +942,10 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
                 Member, const_cast<ASTContext &>(
                             Member->getMemberDecl()->getASTContext()));
             Of && keptThroughEntriesOf(Of) &&
-            pointsToEntryOf(Field->getType(), Of)) {
+            pointsToEntryOf(Field->getType(), Of) &&
+            onObjectPath(Member->getBase(), Member->isArrow(),
+                         const_cast<ASTContext &>(
+                             Member->getMemberDecl()->getASTContext()))) {
           ++EntriesOfCredits;
           Key = nullptr;
           Owner = Member->getBase()->IgnoreParenImpCasts();
@@ -1138,7 +1158,9 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
     // the declaration stands for. Else by its body only of an entry not
     // credited by a DMibActorEntriesOf declaration, whose credit never reads
     // a body (round 325).
-    if (Method && returnsPartOfObject(Method))
+    if (Method && (returnsPartOfObject(Method) ||
+                   (Method->isExplicitObjectMemberFunction() &&
+                    returnsPartOfParameter(Method, 0))))
       return nullptr;
     if (Definition && Definition->getBody() && Object &&
         (Call->isGLValue() || Call->getType()->isPointerType())) {
@@ -8943,10 +8965,13 @@ public:
       for (const CReturnedPart &Part : Parts) {
         if (Member && Part.Argument == Object)
           continue;
-        const EStable Each = !Part.Loaded
-                                 ? stabilityIn(Part.Argument, Depth + 1)
-                             : Part.Slot ? valueHeldBy(Part.Slot, Depth + 1)
-                                         : EStable::None;
+        // Of both readings (round 347), only what both credit.
+        EStable Each = !Part.Loaded ? stabilityIn(Part.Argument, Depth + 1)
+                       : Part.Slot  ? valueHeldBy(Part.Slot, Depth + 1)
+                                    : EStable::None;
+        if (Part.Both && Each == EStable::Stable &&
+            stabilityIn(Part.Argument, Depth + 1) != EStable::Stable)
+          Each = EStable::None;
         if (Each != EStable::Stable && Each != EStable::Null)
           return EStable::None;
         Of.push_back(Each);
@@ -8981,8 +9006,15 @@ public:
           (Of == EStable::Placed &&
            isFixedArrayType(Own.getNonReferenceType(), *Context))))
       return EStable::None;
-    if (Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
-        !Method->getParent()->hasAttr<FinalAttr>())
+    // The one test of an accessor of a declared owner that gives one of its
+    // elements (ownerAccessorGivesElement, round 347): not C-variadic, not
+    // virtual unless final, of that owner's elements or iterators, given
+    // nothing it can give back; its arguments also only what never changes
+    // (givenOnlyStable, below).
+    if (!ownerAccessorGivesElement(Call, Method, Own,
+                                   receiverOf(Call, Method).Parameter, *Context,
+                                   NodeStableContainers,
+                                   /*Arguments=*/false))
       return EStable::None;
     // Const also by an explicit object parameter to const or by value.
     const bool ConstObject =
