@@ -231,9 +231,9 @@ public:
 
 private:
   void add(const Stmt *Operand, EUse Use, unsigned Sequence,
-           CDestination Into = {}) {
+           CDestination Into = {}, bool bPointee = false) {
     if (Operand)
-      Result.Operands.push_back({Operand, Use, Into, Sequence});
+      Result.Operands.push_back({Operand, Use, Into, Sequence, bPointee});
   }
   /// \p Value given to \p Into: bound when it is a glvalue, which only a
   /// reference takes, made from by value otherwise.
@@ -246,6 +246,7 @@ private:
       add(Child, EUse::Opaque, 0);
   }
   void castOperand(const CastExpr *E);
+  void variableSizes(QualType Type, unsigned Sequence);
   void call(const CallExpr *E, unsigned FirstArgument, const Expr *Object);
   void initializers(const Expr *Made, llvm::ArrayRef<const Expr *> Inits,
                     const Expr *Filler, const FieldDecl *UnionField);
@@ -262,12 +263,30 @@ void CEffectsBuilder::of(const WhileStmt *S) {
   add(S->getBody(), EUse::Statement, 2);
 }
 
+/// Whether \p S is an expression, also labelled or with attributes, whose
+/// value is the statement's, which a statement expression it ends gives
+/// (CompoundStmt).
+static bool isValueStatement(const Stmt *S) {
+  while (true) {
+    if (const auto *Label = dyn_cast<LabelStmt>(S))
+      S = Label->getSubStmt();
+    else if (const auto *Attributed = dyn_cast<AttributedStmt>(S))
+      S = Attributed->getSubStmt();
+    else
+      return isa<Expr>(S);
+  }
+}
+
+// An expression labelled, or with attributes, is the statement's value; a
+// statement's value is dropped otherwise.
 void CEffectsBuilder::of(const LabelStmt *S) {
-  add(S->getSubStmt(), EUse::Statement, 0);
+  add(S->getSubStmt(),
+      isValueStatement(S->getSubStmt()) ? EUse::Forward : EUse::Statement, 0);
 }
 
 void CEffectsBuilder::of(const AttributedStmt *S) {
-  add(S->getSubStmt(), EUse::Statement, 0);
+  add(S->getSubStmt(),
+      isValueStatement(S->getSubStmt()) ? EUse::Forward : EUse::Statement, 0);
 }
 
 void CEffectsBuilder::of(const SwitchStmt *S) {
@@ -352,6 +371,14 @@ void CEffectsBuilder::of(const DeclStmt *S) {
     case EHolder::ImplicitParameter:
       if (const Expr *Init = cast<VarDecl>(Declared)->getInit())
         give(Init, {EDestination::Variable, Declared}, Sequence);
+      // A binding of a tuple-like type is a variable of its own, a holding
+      // variable, initialized after what is decomposed, in order, from its
+      // `get`: `auto &&[a, b] = t;` holds `get<0>(t)` and `get<1>(t)`.
+      if (const auto *Decomposition = dyn_cast<DecompositionDecl>(Declared))
+        for (const BindingDecl *Binding : Decomposition->bindings())
+          if (const VarDecl *Holding = Binding->getHoldingVar())
+            if (const Expr *Init = Holding->getInit())
+              give(Init, {EDestination::Variable, Holding}, ++Sequence);
       break;
     case EHolder::Statement:
       add(cast<CXXExpansionStmtDecl>(Declared)->getInstantiations(),
@@ -372,60 +399,108 @@ void CEffectsBuilder::of(const DeclStmt *S) {
   // The sizes of the arrays of variable length of what it declares, also
   // through a type it declares, `typedef int CRow[n];`, evaluated first.
   for (const Decl *Declared : S->decls()) {
-    QualType Type;
     if (const auto *Value = dyn_cast<ValueDecl>(Declared))
-      Type = Value->getType();
+      variableSizes(Value->getType(), 0);
     else if (const auto *Name = dyn_cast<TypedefNameDecl>(Declared))
-      Type = Name->getUnderlyingType();
-    for (int Depth = 0; !Type.isNull() && Depth < 16; ++Depth) {
-      const ArrayType *Array = Context.getAsArrayType(Type);
-      if (!Array)
-        break;
-      if (const auto *Variable = dyn_cast<VariableArrayType>(Array))
-        add(Variable->getSizeExpr(), EUse::Value, 0);
-      Type = Array->getElementType();
-    }
+      variableSizes(Name->getUnderlyingType(), 0);
+  }
+}
+
+/// The size of each array of variable length \p Type is, or is an array of,
+/// evaluated where the type is: `int a[n]`, `sizeof(int[n][m])`.
+void CEffectsBuilder::variableSizes(QualType Type, unsigned Sequence) {
+  // Each level strips one array, so that this ends.
+  while (!Type.isNull()) {
+    const ArrayType *Array = Context.getAsArrayType(Type);
+    if (!Array)
+      return;
+    if (const auto *Variable = dyn_cast<VariableArrayType>(Array))
+      add(Variable->getSizeExpr(), EUse::Value, Sequence);
+    Type = Array->getElementType();
   }
 }
 
 void CEffectsBuilder::of(const CoroutineBodyStmt *S) {
   Result.Statement = EStatement::CoroutineBody;
-  // What runs of the coroutine, as its parts: the promise, the parameters
-  // moved, the initial suspension, the body, the final suspension, the
-  // handlers and what makes and returns what it gives.
-  unsigned Sequence = 0;
+  // What runs of the coroutine, in the order the language gives: the frame
+  // allocated, the parameters copied into it, the promise made (of the
+  // copies), what the caller gets made of it (get_return_object), the
+  // initial suspension, the body, falling off its end (return_void) or the
+  // handler of an exception thrown out of it (unhandled_exception), which are
+  // the two ways to the final suspension, the frame deallocated when the
+  // coroutine is destroyed; then the return of what the caller gets, which
+  // happens at the first suspension or the end, and the one of a failed
+  // allocation.
   using CParts = std::initializer_list<const Stmt *>;
-  for (const Stmt *Part : CParts{S->getAllocate(), S->getResultDecl(),
-                                 S->getPromiseDeclStmt()})
-    add(Part, EUse::Statement, Sequence++);
+  add(S->getAllocate(), EUse::Statement, 0);
   for (const Stmt *Move : S->getParamMoves())
-    add(Move, EUse::Statement, Sequence);
-  ++Sequence;
-  for (const Stmt *Part :
-       CParts{S->getInitSuspendStmt(), S->getBody(), S->getFallthroughHandler(),
-              S->getExceptionHandler(), S->getFinalSuspendStmt(),
-              S->getDeallocate(), S->getReturnValueInit(), S->getReturnStmt(),
-              S->getReturnStmtOnAllocFailure()})
+    add(Move, EUse::Statement, 1);
+  add(S->getPromiseDeclStmt(), EUse::Statement, 2);
+  // The result declaration is initialized from get_return_object, when
+  // there is one.
+  add(S->getReturnValueInit(), EUse::Statement, 3);
+  add(S->getResultDecl(), EUse::Statement, 3);
+  unsigned Sequence = 4;
+  for (const Stmt *Part : CParts{S->getInitSuspendStmt(), S->getBody()})
     add(Part, EUse::Statement, Sequence++);
+  add(S->getFallthroughHandler(), EUse::Statement, Sequence);
+  add(S->getExceptionHandler(), EUse::Statement, Sequence++);
+  for (const Stmt *Part :
+       CParts{S->getFinalSuspendStmt(), S->getDeallocate(), S->getReturnStmt()})
+    add(Part, EUse::Statement, Sequence++);
+  add(S->getReturnStmtOnAllocFailure(), EUse::Statement, Sequence);
+}
+
+/// What `co_return` gives the promise, \p Argument of its `return_value`,
+/// in its converted form, as what is returned: past the temporary a
+/// reference parameter binds it to, `return_value(T &&)` given a prvalue.
+static const Expr *returnedByPromise(const Expr *Argument) {
+  if (const auto *Temporary =
+          dyn_cast_or_null<MaterializeTemporaryExpr>(Argument))
+    return Temporary->getSubExpr();
+  return Argument;
 }
 
 void CEffectsBuilder::of(const CoreturnStmt *S) {
   Result.Statement = EStatement::Coreturn;
   Result.bLeaves = true;
-  give(S->getOperand(), {EDestination::Return}, 0);
-  // The call of the promise's `return_value` or `return_void`, given the
-  // operand.
+  const Expr *Operand = S->getOperand();
+  const auto *Call = dyn_cast_or_null<CallExpr>(
+      S->getPromiseCall() ? S->getPromiseCall()->IgnoreImplicit() : nullptr);
+  const auto *Method =
+      Call ? dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee()) : nullptr;
+  // What is returned is what the promise's `return_value` is given, in the
+  // form converted to its parameter: the operand, past implicit casts that
+  // keep it, or what is made of it, of braces the list made of them, which
+  // the operand, the braces as written, isn't evaluated besides. Of
+  // `return_void`, an operand is a discarded value.
+  if (Method && Method->getIdentifier() &&
+      identifierTextOf(Method) == "return_void")
+    add(Operand, EUse::Discarded, 0);
+  else if (const Expr *Returned =
+               Call && Call->getNumArgs() > 0
+                   ? returnedByPromise(Call->getArg(Call->getNumArgs() - 1))
+                   : nullptr;
+           Returned && Operand &&
+           Returned->IgnoreImplicit() != Operand->IgnoreImplicit()) {
+    add(Operand, EUse::Unevaluated, 0);
+    give(Returned, {EDestination::Return}, 0);
+  } else
+    give(Operand, {EDestination::Return}, 0);
+  // The call of the promise's `return_value` or `return_void`, given what is
+  // returned.
   add(S->getPromiseCall(), EUse::Discarded, 1);
 }
 
 void CEffectsBuilder::of(const CompoundStmt *S) {
   // The last is the value of a statement expression, which the compound
-  // statement gives on; a statement's value is dropped otherwise.
+  // statement gives on, also labelled or with attributes (LabelStmt); a
+  // statement's value is dropped otherwise.
   unsigned Sequence = 0;
   for (const Stmt *Child : S->body())
     add(Child,
-        Child == S->body_back() && isa<Expr>(Child) ? EUse::Forward
-                                                    : EUse::Statement,
+        Child == S->body_back() && isValueStatement(Child) ? EUse::Forward
+                                                           : EUse::Statement,
         Sequence++);
 }
 
@@ -439,14 +514,15 @@ void CEffectsBuilder::of(const CXXTryStmt *S) {
 
 void CEffectsBuilder::of(const CXXForRangeStmt *S) {
   Result.Statement = EStatement::RangeLoop;
+  // The begin iterator is made before the end one.
   add(S->getInit(), EUse::Statement, 0);
   add(S->getRangeStmt(), EUse::Statement, 1);
   add(S->getBeginStmt(), EUse::Statement, 2);
-  add(S->getEndStmt(), EUse::Statement, 2);
-  add(S->getCond(), EUse::Condition, 3);
-  add(S->getLoopVarStmt(), EUse::Statement, 4);
-  add(S->getBody(), EUse::Statement, 5);
-  add(S->getInc(), EUse::Discarded, 6);
+  add(S->getEndStmt(), EUse::Statement, 3);
+  add(S->getCond(), EUse::Condition, 4);
+  add(S->getLoopVarStmt(), EUse::Statement, 5);
+  add(S->getBody(), EUse::Statement, 6);
+  add(S->getInc(), EUse::Discarded, 7);
 }
 
 void CEffectsBuilder::of(const CXXExpansionStmtPattern *S) {
@@ -464,6 +540,9 @@ void CEffectsBuilder::of(const CXXExpansionStmtInstantiation *S) {
 }
 
 void CEffectsBuilder::of(const CXXCatchStmt *S) {
+  // The parameter, initialized from the exception, which no expression is.
+  if (const VarDecl *Parameter = S->getExceptionDecl())
+    Result.Declares.push_back(Parameter);
   add(S->getHandlerBlock(), EUse::Statement, 0);
 }
 
@@ -490,7 +569,8 @@ void CEffectsBuilder::of(const UnresolvedSYCLKernelCallStmt *S) { opaque(S); }
 // Expressions.
 
 void CEffectsBuilder::of(const VAArgExpr *E) {
-  add(E->getSubExpr(), EUse::Access, 0);
+  // The list is read and moved on to the next argument.
+  add(E->getSubExpr(), EUse::Update, 0);
 }
 
 void CEffectsBuilder::of(const UnaryOperator *E) {
@@ -545,6 +625,9 @@ void CEffectsBuilder::of(const UnaryExprOrTypeTraitExpr *E) {
                          E->getTypeOfArgument()->isVariableArrayType();
   if (!E->isArgumentType())
     add(E->getArgumentExpr(), Evaluated ? EUse::Value : EUse::Unevaluated, 0);
+  // Of a type, `sizeof(int[n])`, its sizes, which aren't children.
+  else if (Evaluated)
+    variableSizes(E->getArgumentType(), 0);
 }
 
 void CEffectsBuilder::of(const TypeTraitExpr *) {}
@@ -645,12 +728,15 @@ void CEffectsBuilder::of(const MemberExpr *E) {
   // or what a pointer to it points to; a reference member is read from it,
   // and what it refers to is elsewhere; a member function is bound to the
   // object, which the call uses (CXXMemberCallExpr); a static member or an
-  // enumerator only names it, the object is evaluated and dropped.
+  // enumerator only names it, the object is evaluated and dropped. Through
+  // `->` the object is what the base points to, the same of each kind: the
+  // pointer is followed to a data member or a member function, and what it
+  // points to is read of a reference member.
   switch (holderKind(Member)) {
   case EHolder::Field:
   case EHolder::IndirectField:
     if (Member->getType()->isReferenceType())
-      add(Base, EUse::Access, 0);
+      add(Base, EUse::Access, 0, {}, E->isArrow());
     else
       add(Base, E->isArrow() ? EUse::Dereference : EUse::Forward, 0);
     return;
@@ -659,8 +745,9 @@ void CEffectsBuilder::of(const MemberExpr *E) {
   case EHolder::Function:
     if (const auto *Method = dyn_cast<CXXMethodDecl>(Member))
       add(Base,
-          Method->isImplicitObjectMemberFunction() ? EUse::Forward
-                                                   : EUse::Discarded,
+          !Method->isImplicitObjectMemberFunction() ? EUse::Discarded
+          : E->isArrow()                            ? EUse::Dereference
+                                                    : EUse::Forward,
           0);
     else
       add(Base, EUse::Opaque, 0);
@@ -874,9 +961,9 @@ void CEffectsBuilder::of(const DeclRefExpr *) {
   Result.Statement = EStatement::Name;
 }
 
-/// Of `co_await` and `co_yield`: what is awaited, the awaiter made of it,
-/// which holds it while the coroutine is suspended, whether it is ready, the
-/// suspension, and the result.
+/// Of `co_await` and `co_yield`: the awaiter, the common expression, which
+/// holds what it is made of while the coroutine is suspended, whether it is
+/// ready, the suspension, and the result.
 static void suspension(const CoroutineSuspendExpr *E,
                        llvm::function_ref<void(const Stmt *, EUse, unsigned,
                                                CDestination)>
@@ -886,12 +973,19 @@ static void suspension(const CoroutineSuspendExpr *E,
   const CDestination Awaiter{EDestination::Temporary, nullptr, nullptr, E};
   if (Common)
     Add(Common, Common->isGLValue() ? EUse::Bind : EUse::Copy, 0, Awaiter);
-  // The operand is evaluated first, which the awaiter, unless it is it, is
-  // made of, and holds.
+  // The operand, unless it is the common expression, is evaluated once, in
+  // it: given to `await_transform` or `yield_value`, to `operator co_await`,
+  // or materialized, as the common expression tells.
   if (Operand && Operand != Common)
-    Add(Operand, Operand->isGLValue() ? EUse::Bind : EUse::Copy, 0, Awaiter);
+    Add(Operand, EUse::Unevaluated, 0, {});
   Add(E->getReadyExpr(), EUse::Condition, 1, {});
-  Add(E->getSuspendExpr(), EUse::Discarded, 2, {});
+  // What `await_suspend` gives decides whether the coroutine suspends, or
+  // which coroutine is resumed; of one that gives nothing, it suspends.
+  const Expr *Suspend = E->getSuspendExpr();
+  Add(Suspend,
+      Suspend && !Suspend->getType()->isVoidType() ? EUse::Condition
+                                                   : EUse::Discarded,
+      2, {});
   Add(E->getResumeExpr(), EUse::Forward, 3, {});
 }
 
@@ -1215,11 +1309,19 @@ void CEffectsBuilder::of(const CXXOperatorCallExpr *E) {
 }
 
 // The object, which the member expression called is bound to, is used where
-// the call is, after the arguments.
+// the call is, after the arguments; through `->` it is what the pointer
+// given points to.
 void CEffectsBuilder::of(const CXXMemberCallExpr *E) {
   call(E, 0, nullptr);
+  const auto *Member = dyn_cast<MemberExpr>(E->getCallee()->IgnoreParens());
+  const bool Pointee = Member ? Member->isArrow()
+                              : E->getImplicitObjectArgument() &&
+                                    E->getImplicitObjectArgument()
+                                        ->getType()
+                                        ->isPointerType();
   add(E->getImplicitObjectArgument(),
-      isPromiseCall(E) ? EUse::Discarded : EUse::CallObject, 0);
+      isPromiseCall(E) ? EUse::Discarded : EUse::CallObject, 0, {},
+      Pointee && !isPromiseCall(E));
 }
 
 void CEffectsBuilder::of(const CUDAKernelCallExpr *E) {
@@ -1268,6 +1370,9 @@ void CEffectsBuilder::of(const CXXReflectExpr *) {
 }
 
 void CEffectsBuilder::of(const CXXPseudoDestructorExpr *E) {
+  // Called, it ends the lifetime of the scalar its base designates, or points
+  // to.
+  Result.bEndsLifetime = true;
   add(E->getBase(), E->isArrow() ? EUse::Dereference : EUse::Discarded, 0);
 }
 
@@ -1291,6 +1396,7 @@ void CEffectsBuilder::of(const CXXNewExpr *E) {
   // After the size, and the alignment of an over-aligned type, which the
   // allocation function is given before them.
   const FunctionDecl *Allocator = E->getOperatorNew();
+  Result.LanguageCalls = {Allocator, nullptr};
   const unsigned nImplicit = E->passAlignment() ? 2 : 1;
   for (unsigned iArgument = 0; iArgument < E->getNumPlacementArgs();
        ++iArgument) {
@@ -1304,10 +1410,11 @@ void CEffectsBuilder::of(const CXXNewExpr *E) {
     give(Init, {EDestination::Heap, nullptr, nullptr, E}, 1);
 }
 
-void CEffectsBuilder::of(const CXXInheritedCtorInitExpr *) {
+void CEffectsBuilder::of(const CXXInheritedCtorInitExpr *E) {
   // The constructor inherited, given the parameters of the one it is in as
   // they are (storesParameter), which aren't expressions.
   Result.Statement = EStatement::InheritedConstruction;
+  Result.LanguageCalls = {E->getConstructor(), nullptr};
 }
 void CEffectsBuilder::of(const CXXFoldExpr *E) { opaque(E); }
 
@@ -1319,6 +1426,17 @@ void CEffectsBuilder::of(const CXXExpansionSelectExpr *E) {
 void CEffectsBuilder::of(const CXXDependentScopeMemberExpr *E) { opaque(E); }
 
 void CEffectsBuilder::of(const CXXDeleteExpr *E) {
+  // What the pointer points to is destroyed, by its destructor, and its
+  // storage given to the deallocation function.
+  Result.bEndsLifetime = true;
+  const CXXDestructorDecl *Destructor = nullptr;
+  if (const CXXRecordDecl *Class =
+          E->getDestroyedType().isNull()
+              ? nullptr
+              : E->getDestroyedType()->getAsCXXRecordDecl();
+      Class && Class->hasDefinition())
+    Destructor = Class->getDestructor();
+  Result.LanguageCalls = {Destructor, E->getOperatorDelete()};
   add(E->getArgument(), EUse::Dereference, 0);
 }
 
@@ -1340,6 +1458,7 @@ void CEffectsBuilder::of(const CXXConstructExpr *E) {
   Result.Statement = EStatement::Construction;
   // Each argument given to the constructor; in braces, in order.
   const CXXConstructorDecl *Constructor = E->getConstructor();
+  Result.LanguageCalls = {Constructor, nullptr};
   for (unsigned iArgument = 0; iArgument < E->getNumArgs(); ++iArgument)
     give(E->getArg(iArgument),
          {EDestination::Parameter,
@@ -1367,17 +1486,16 @@ void CEffectsBuilder::of(const BlockExpr *E) { opaque(E); }
 void CEffectsBuilder::of(const BinaryOperator *E) {
   const Expr *Left = E->getLHS();
   const Expr *Right = E->getRHS();
-  // Of a pointer to a member function, what it is called on, bound, which
-  // the call uses (CXXMemberCallExpr).
-  const bool Called =
-      E->getType()->isSpecificPlaceholderType(BuiltinType::BoundMember);
+  // Of a pointer to a member function, what it is called on is bound, which
+  // the call uses (CXXMemberCallExpr); through `->*`, what the pointer
+  // points to, as of a pointer to a data member.
   switch (E->getOpcode()) {
   case BO_PtrMemD:
     add(Left, EUse::Forward, 0);
     add(Right, EUse::Value, 1);
     return;
   case BO_PtrMemI:
-    add(Left, Called ? EUse::Forward : EUse::Dereference, 0);
+    add(Left, EUse::Dereference, 0);
     add(Right, EUse::Value, 1);
     return;
   // Pointer arithmetic gives a pointer into what the pointer points to.
@@ -1492,11 +1610,13 @@ void CEffectsBuilder::of(const ArraySubscriptExpr *E) {
 void CEffectsBuilder::of(const ArraySectionExpr *E) { opaque(E); }
 
 void CEffectsBuilder::of(const ArrayInitLoopExpr *E) {
-  // The array the common expression stands for, evaluated once, then each
-  // element of what is made, by the subexpression, which reads an element of
-  // that, by the index, or constructs one from it.
+  // The array the common expression stands for, evaluated once and read, each
+  // element where the subexpression reads it through the common expression
+  // (OpaqueValueExpr gives it on); then each element of what is made, by the
+  // subexpression, which reads an element of that, by the index, or
+  // constructs one from it.
   if (const OpaqueValueExpr *Common = E->getCommonExpr())
-    add(Common->getSourceExpr(), EUse::Discarded, 0);
+    add(Common->getSourceExpr(), EUse::Access, 0);
   add(E->getCommonExpr(), EUse::Unevaluated, 0);
   give(E->getSubExpr(), {EDestination::Element, nullptr, nullptr, E}, 1);
 }
@@ -1518,19 +1638,29 @@ void CEffectsBuilder::of(const ConditionalOperator *E) {
 }
 
 void CEffectsBuilder::of(const BinaryConditionalOperator *E) {
-  // `x ?: y`: x is the condition and, when it holds, the result; the opaque
-  // values stand for it.
+  // `x ?: y`: x, the common expression, is evaluated once and decides; the
+  // opaque value that stands for it in the condition (its conversion to
+  // `bool`) and in the true arm gives it on (OpaqueValueExpr); the result is
+  // that arm or the false one, as of `x ? x : y`. When the true arm is the
+  // opaque value itself, it is x, as the same value; of a class it is a copy
+  // made of it, which is the result, not x.
   // Of a constant one, only the value it chooses runs.
   bool Taken = false;
   const bool Constant = !E->getCommon()->isValueDependent() &&
                         !E->getCommon()->HasSideEffects(Context) &&
                         foldsCondition(E->getCommon(), Taken, Context);
   add(E->getCommon(), EUse::Condition, 0);
-  add(E->getCommon(), Constant && !Taken ? EUse::Discarded : EUse::Forward,
-      0);
-  add(E->getOpaqueValue(), EUse::Unevaluated, 0);
-  add(E->getCond(), EUse::Unevaluated, 0);
-  add(E->getTrueExpr(), EUse::Unevaluated, 0);
+  if (E->getTrueExpr()->IgnoreParens() == E->getOpaqueValue()) {
+    add(E->getCommon(), Constant && !Taken ? EUse::Discarded : EUse::Forward,
+        0);
+    add(E->getOpaqueValue(), EUse::Unevaluated, 0);
+    add(E->getCond(), EUse::Unevaluated, 0);
+    add(E->getTrueExpr(), EUse::Unevaluated, 0);
+  } else {
+    add(E->getCond(), EUse::Condition, 0);
+    add(E->getTrueExpr(),
+        Constant && !Taken ? EUse::Unevaluated : EUse::Forward, 1);
+  }
   add(E->getFalseExpr(), Constant && Taken ? EUse::Unevaluated : EUse::Forward,
       1);
 }

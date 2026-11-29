@@ -15,6 +15,7 @@
 #include "clang/AST/Stmt.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include <array>
 
 namespace clang::tidy::malterlib {
 
@@ -116,6 +117,10 @@ struct COperandEffect {
   /// a lower sequence is evaluated before, one with the same is unsequenced
   /// to it, or indeterminately sequenced, like the arguments of a call.
   unsigned Sequence = 0;
+  /// Whether the use is of what the operand, a pointer, points to rather
+  /// than of the operand: the object of `p->f()`, which the call is given as
+  /// the pointer, is `*p`, as `x` is of `x.f()`.
+  bool bPointee = false;
 };
 
 /// What a statement is, of what the checks tell apart, from its class
@@ -176,9 +181,18 @@ struct CEffects {
   bool bSuspends = false;
   /// Whether it leaves the function: `return`, `co_return` or `throw`.
   bool bLeaves = false;
+  /// Whether it ends the lifetime of the object its operand designates, or
+  /// points to: a pseudo destructor, `p->~T()` of a scalar T, and `delete`.
+  bool bEndsLifetime = false;
   /// Of a call, the function it calls, also through an unchanged local
   /// pointer to it (callTarget).
   const FunctionDecl *Callee = nullptr;
+  /// The functions the language calls for it that no call expression names,
+  /// in the order they run: of a construction, the constructor; of `new`,
+  /// the allocation function (the constructor is its initializer's); of
+  /// `delete`, the destructor and the deallocation function. Not Callee,
+  /// which is of calls.
+  std::array<const FunctionDecl *, 2> LanguageCalls{};
 };
 
 /// What \p S does with each of its operands, one entry for each class of

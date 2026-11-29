@@ -2137,6 +2137,23 @@ void ThreadLocalStorageCheck::debugFlow(const Stmt *Root, const Decl *Owner,
       if (Effects->bLeaves)
         Show(At,
              (Twine("statement ") + S->getStmtClassName() + " leaves").str());
+      if (Effects->bEndsLifetime)
+        Show(At, (Twine("statement ") + S->getStmtClassName() +
+                  " ends a lifetime")
+                     .str());
+      for (const FunctionDecl *Called : Effects->LanguageCalls)
+        if (Called)
+          Show(At, (Twine("statement ") + S->getStmtClassName() + " calls " +
+                    Called->getQualifiedNameAsString())
+                       .str());
+      // What a statement that isn't a declaration statement declares, the
+      // parameter of a handler.
+      if (!isa<DeclStmt>(S))
+        for (const Decl *Declared : Effects->Declares)
+          if (const auto *Named = dyn_cast<NamedDecl>(Declared))
+            Show(At, (Twine("statement ") + S->getStmtClassName() +
+                      " declares " + Named->getNameAsString())
+                         .str());
       // The initializers of a constructor a derived class inherits, which
       // aren't written, that it calls.
       if (const auto *Construct = Effects->Statement == EStatement::Construction
@@ -2165,7 +2182,7 @@ void ThreadLocalStorageCheck::debugFlow(const Stmt *Root, const Decl *Owner,
              (Twine("effect ") + S->getStmtClassName() + " " +
               useName(Effect.Use) + " " + Effect.Operand->getStmtClassName() +
               " '" + Text(Effect.Operand) + "'" + Into + " seq " +
-              Twine(Effect.Sequence))
+              Twine(Effect.Sequence) + (Effect.bPointee ? " pointee" : ""))
                  .str());
       }
       for (const Stmt *Missing : Index.unclassifiedChildren(S))

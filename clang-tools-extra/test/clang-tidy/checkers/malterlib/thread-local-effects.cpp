@@ -258,10 +258,10 @@ namespace N0 { void f(int x) { while (x) --x; } }
 // CHECK-DAG: :[[@LINE-2]]:{{[0-9]+}}: warning: effect WhileStmt Statement UnaryOperator '--x' seq 2
 // LabelStmt
 namespace N1 { void f(int x) { Label: ++x; } }
-// CHECK-DAG: :[[@LINE-1]]:{{[0-9]+}}: warning: effect LabelStmt Statement UnaryOperator '++x' seq 0
+// CHECK-DAG: :[[@LINE-1]]:{{[0-9]+}}: warning: effect LabelStmt Forward UnaryOperator '++x' seq 0
 // AttributedStmt
 namespace N2 { void f(int x) { [[likely]] ++x; } }
-// CHECK-DAG: :[[@LINE-1]]:{{[0-9]+}}: warning: effect AttributedStmt Statement UnaryOperator '++x' seq 0
+// CHECK-DAG: :[[@LINE-1]]:{{[0-9]+}}: warning: effect AttributedStmt Forward UnaryOperator '++x' seq 0
 // SwitchStmt
 namespace N3 { void f(int x) { switch (int y = x; y) { case 1: break; default: break; } } }
 // CHECK-DAG: :[[@LINE-1]]:{{[0-9]+}}: warning: effect SwitchStmt Statement DeclStmt 'int y = x;' seq 0
@@ -335,7 +335,7 @@ namespace N20 { void f(int x) { try { ++x; } catch (...) { --x; } } }
 namespace N21 { void f(int (&a)[2]) { for (int &e : a) ++e; } }
 // CHECK-DAG: :[[@LINE-1]]:{{[0-9]+}}: warning: effect CXXForRangeStmt Statement DeclStmt
 // CHECK-DAG: :[[@LINE-2]]:{{[0-9]+}}: warning: effect CXXForRangeStmt Condition BinaryOperator
-// CHECK-DAG: :[[@LINE-3]]:{{[0-9]+}}: warning: effect CXXForRangeStmt Statement UnaryOperator '++e' seq 5
+// CHECK-DAG: :[[@LINE-3]]:{{[0-9]+}}: warning: effect CXXForRangeStmt Statement UnaryOperator '++e' seq 6
 // CHECK-DAG: :[[@LINE-4]]:{{[0-9]+}}: warning: effect CXXForRangeStmt Discarded UnaryOperator
 // CXXExpansionStmtInstantiation
 namespace N22 { void f() { template for (int e : {1, 2}) (void)e; } }
@@ -346,7 +346,7 @@ namespace N23 { void f(int x) { asm volatile("" : "+r"(x)); } }
 // CHECK-DAG: :[[@LINE-1]]:{{[0-9]+}}: warning: effect GCCAsmStmt Opaque DeclRefExpr 'x' seq 0
 // VAArgExpr
 namespace N24 { int f(int n, ...) { __builtin_va_list l; __builtin_va_start(l, n); int v = __builtin_va_arg(l, int); __builtin_va_end(l); return v; } }
-// CHECK-DAG: :[[@LINE-1]]:{{[0-9]+}}: warning: effect VAArgExpr Access DeclRefExpr 'l' seq 0
+// CHECK-DAG: :[[@LINE-1]]:{{[0-9]+}}: warning: effect VAArgExpr Update DeclRefExpr 'l' seq 0
 // UnaryOperator
 namespace N25 { void f(int x, int *p) { x++; ++x; (void)&x; (void)*p; (void)-x; (void)!x; (void)+p; } }
 // CHECK-DAG: :[[@LINE-1]]:{{[0-9]+}}: warning: effect UnaryOperator Update DeclRefExpr 'x' seq 0
@@ -613,7 +613,7 @@ namespace N99 { int f(int *p, int i) { return p[i] + i[p]; } }
 // CHECK-DAG: :[[@LINE-4]]:{{[0-9]+}}: warning: effect ArraySubscriptExpr Dereference ImplicitCastExpr 'p' seq 1
 // ArrayInitLoopExpr
 namespace N100 { void f() { int a[2]{}; (void)[a] { return a[0]; }; } }
-// CHECK-DAG: :[[@LINE-1]]:{{[0-9]+}}: warning: effect ArrayInitLoopExpr Discarded DeclRefExpr 'a' seq 0
+// CHECK-DAG: :[[@LINE-1]]:{{[0-9]+}}: warning: effect ArrayInitLoopExpr Access DeclRefExpr 'a' seq 0
 // CHECK-DAG: :[[@LINE-2]]:{{[0-9]+}}: warning: effect ArrayInitLoopExpr Copy ImplicitCastExpr 'a' into Element/ObjectOf seq 1
 // CHECK-DAG: :[[@LINE-3]]:{{[0-9]+}}: warning: effect OpaqueValueExpr Forward DeclRefExpr 'a' seq 0
 // ArrayInitIndexExpr
