@@ -64,10 +64,34 @@ TCFuture<int> fg_FreeElsewhere() { COuter Local{&t_P, {nullptr}}; CPlain *p = fg
 TCFuture<int> fg_Whole() { COuter Local{&t_P, {nullptr}}; CPlain *p = fg_Same(&Local)->m_p; co_await fg_Suspend(); co_return p->m_x; } // W
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:41: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
 // CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:126: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
-// The store through the part: NOT reported, the stated gap of round 339 (a
-// write through it isn't yet seen by a read of the member it may be).
-TCFuture<int> fg_StoreThrough() { COuter Local{nullptr, {nullptr}}; fg_Inner(&Local)->m_p = &t_P; CPlain *p = Local.m_Inner.m_p; co_await fg_Suspend(); co_return p->m_x; }
+// A store through the part: what it writes can be any slot of its type in the
+// object, also one read later by its own path.
+struct CMixed { CPlain *m_p; int m_Count; };
+struct CHolder { CPlain *m_pFirst; CMixed m_Mixed; };
+CMixed *fg_Mixed(DMibReturnsPart() CHolder *_p) { return &_p->m_Mixed; }
+TCFuture<int> fg_StoreThrough() { COuter Local{nullptr, {nullptr}}; fg_Inner(&Local)->m_p = &t_P; CPlain *p = Local.m_Inner.m_p; co_await fg_Suspend(); co_return p->m_x; } // W (not reported by e4c9b727d984)
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:93: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
+// CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:163: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
+TCFuture<int> fg_StoreThroughPlain() { COuter Local{nullptr, {nullptr}}; fg_InnerPlain(&Local)->m_p = &t_P; CPlain *p = Local.m_Inner.m_p; co_await fg_Suspend(); co_return p->m_x; } // W
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:103: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
+// CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:173: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
 TCFuture<int> fg_StoreThroughWritten() { COuter Local{nullptr, {nullptr}}; Local.m_Inner.m_p = &t_P; CPlain *p = Local.m_Inner.m_p; co_await fg_Suspend(); co_return p->m_x; } // W
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:96: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
 // CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:166: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
+TCFuture<int> fg_StoreSibling() { COuter Local{nullptr, {nullptr}}; fg_Inner(&Local)->m_p = &t_P; CPlain *p = Local.m_p; co_await fg_Suspend(); co_return p->m_x; } // W (not reported by e4c9b727d984) which part isn't known
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:93: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
+// CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:155: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
+TCFuture<int> fg_StoreOtherType() { CHolder Local{nullptr, {nullptr, 0}}; fg_Mixed(&Local)->m_Count = 1; CPlain *p = Local.m_pFirst; co_await fg_Suspend(); co_return p->m_x; } // C an int written reaches no pointer slot
+TCFuture<int> fg_StoreOtherTypeShared() { CHolder Local{nullptr, {nullptr, 0}}; fg_Mixed(&Local)->m_p = &t_P; CPlain *p = Local.m_pFirst; co_await fg_Suspend(); co_return p->m_x; } // W (not reported by e4c9b727d984)
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:105: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
+// CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:172: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
+void fg_StoreThroughGlobal() { COuter Local{nullptr, {nullptr}}; fg_Inner(&Local)->m_p = &t_P; g_p = Local.m_Inner.m_p; } // W
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:90: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
+// CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:102: warning: a pointer to thread-local data is stored in the variable 'g_p', which can outlive the expr{{.*}}
+void fg_StoreThroughGlobalPlain() { COuter Local{nullptr, {nullptr}}; fg_InnerPlain(&Local)->m_p = &t_P; g_p = Local.m_Inner.m_p; } // W
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:100: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
+// CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:112: warning: a pointer to thread-local data is stored in the variable 'g_p', which can outlive the expr{{.*}}
+void fg_StoreThroughGlobalWritten() { COuter Local{nullptr, {nullptr}}; Local.m_Inner.m_p = &t_P; g_p = Local.m_Inner.m_p; } // W
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:93: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
+// CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:105: warning: a pointer to thread-local data is stored in the variable 'g_p', which can outlive the expr{{.*}}
+void fg_StoreOtherTypeGlobal() { CHolder Local{nullptr, {nullptr, 0}}; fg_Mixed(&Local)->m_Count = 1; g_p = Local.m_pFirst; } // C

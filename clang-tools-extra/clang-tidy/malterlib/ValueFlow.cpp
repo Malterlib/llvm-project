@@ -606,6 +606,22 @@ bool crossesPointer(llvm::ArrayRef<const FieldDecl *> Path, size_t From) {
 // it gives the member of a parameter, the argument, `CView(int *&_pValue) :
 // m_pValue(_pValue) {}`, and of one whose body does nothing but initialize,
 // a member made of nothing it is given; else null.
+/// Whether a value of type \p Written can be what a slot of type \p Slot
+/// holds: the same type, qualifiers aside, also of what a pointer points to
+/// (round 339).
+static bool canBeSlotValue(QualType Written, QualType Slot) {
+  if (Written.isNull() || Slot.isNull())
+    return false;
+  Written =
+      Written.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+  Slot = Slot.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+  if (Written == Slot)
+    return true;
+  return Written->isPointerType() && Slot->isPointerType() &&
+         Written->getPointeeType().getUnqualifiedType() ==
+             Slot->getPointeeType().getUnqualifiedType();
+}
+
 const Expr *projected(const Expr *Made, llvm::ArrayRef<const FieldDecl *> Path) {
   // Of a member a constructor whose body is seen makes as an aggregate, the
   // constructor and its call, whose parameters the members are given.
@@ -6286,9 +6302,21 @@ CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
       bool Known = (Write.Kind == CWrite::EKind::Assign ||
                     Write.Kind == CWrite::EKind::Closure) &&
                    Value.Value;
+      // Written to an element at no index of what holds the slot, a place
+      // in it that can't be told (a part a call declared DMibReturnsPart
+      // gives, round 339): what is written can be the slot itself, of a
+      // value whose type can be the slot's, and stays a value that may be
+      // there, not taken along the slot's path.
+      const bool AnyPlace =
+          Target.Element && !Target.Index &&
+          Slot.Path.size() > Target.Path.size() &&
+          !crossesPointer(Slot.Path, Target.Path.size()) && Known &&
+          Value.Kind == CSlotValue::EKind::Value &&
+          canBeSlotValue(Value.Value->getType(), Slot.Path.back()->getType());
       // Of a member of what a member it assigns points to, what that
       // points to after it can't be told.
-      if (crossesPointer(Slot.Path, Target.Path.size())) {
+      if (AnyPlace) {
+      } else if (crossesPointer(Slot.Path, Target.Path.size())) {
         Value = {};
         Known = false;
       } else if (Slot.Path.size() > Target.Path.size()) {
@@ -6317,7 +6345,7 @@ CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
                                             Write.Sets || Write.Referent);
       Facts->Definitions.push_back(
           {Write.Block, Write.Index, Value, Known, !Strong && !Unreached,
-           Write.Target, Slot.Path.size() > Target.Path.size(),
+           Write.Target, !AnyPlace && Slot.Path.size() > Target.Path.size(),
            Write.Kind == CWrite::EKind::Opaque ||
                Write.Kind == CWrite::EKind::Through ||
                (Write.Kind == CWrite::EKind::Closure && !Write.Known),

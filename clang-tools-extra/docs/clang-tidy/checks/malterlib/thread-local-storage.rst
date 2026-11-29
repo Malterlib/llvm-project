@@ -329,8 +329,8 @@ Options
    is applied on top of what the checks find without it, never inside, and
    gives SOME part of the argument, not which: a member read through its
    result is at an unknown place in the argument's object, anything stored
-   anywhere in it (a store through the result isn't yet followed into the
-   member of the object it may be, a stated gap); what
+   anywhere in it, and a store through it can be in any slot of the
+   object whose type its value can be; what
    the thread-local types identify of its result, and what its bodies give
    back of thread-local data, of any argument or its object, stay told, and
    its result is in addition thread-local data when the parts it names are:
