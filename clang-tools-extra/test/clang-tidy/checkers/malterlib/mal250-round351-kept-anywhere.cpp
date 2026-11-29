@@ -25,8 +25,10 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in {{.*}}
 		mp_Fixed.f_Keep(); // W (not reported by 81043598c645): a keeping explicit object, though a const twin exists
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in {{.*}}
-		fg_Look(mp_Fixed); // C the const twin allowance of a declared owner
-		mp_Fixed.f_Look(); // C
+		fg_Look(mp_Fixed); // W (audit of the differential) the const twin allowance of a declared owner
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but{{.*}}
+		mp_Fixed.f_Look(); // W (audit of the differential)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but{{.*}}
 	}
 	DMibSetInConstructor CVector mp_Fixed;
 };

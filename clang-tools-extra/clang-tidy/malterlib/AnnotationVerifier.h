@@ -37,6 +37,13 @@ enum class EVerifyFinding {
   /// A member declared `DMibSetInConstructor` changed, or given where it can
   /// be, outside the construction of its object.
   Fixed,
+  /// Such a member replaced or moved from by a memberwise operation on what
+  /// holds it, a swap or an exchange (A7, restored after the audit of the
+  /// differential).
+  FixedHolder,
+  /// A member that is const itself changed through a cast that takes its
+  /// const away (restored after the audit of the differential).
+  ConstCast,
   /// What is given to a declaration annotated `DMibActorEntriesOf` or
   /// `DMibStaticStorage` isn't proven to be what it states.
   Unproven,
@@ -56,8 +63,8 @@ struct CVerifyFinding {
   /// The annotated declaration: a member, a parameter, a variable, or a
   /// function for its result.
   const NamedDecl *Declared = nullptr;
-  /// Of Fixed, where the change is: what is named, and 0 in
-  /// it, 1 in a lambda in it, 2 in its initializer.
+  /// Of Fixed, FixedHolder and ConstCast, where the change is: what is named,
+  /// and 0 in it, 1 in a lambda in it, 2 in its initializer.
   const NamedDecl *Where = nullptr;
   unsigned WhereKind = 0;
 };

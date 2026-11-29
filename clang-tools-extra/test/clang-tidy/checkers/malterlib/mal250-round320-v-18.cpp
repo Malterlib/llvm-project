@@ -25,7 +25,8 @@ struct CA : CActor
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Box' is declared to change only while its object is made{{.*}}
 		fg_Free(mp_I); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_I' is declared to change only while its object is made ({{.*}}
-		mp_Box.f_Plain(1); // C
+		mp_Box.f_Plain(1); // W (audit of the differential)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Box' is declared to change only while its object is made (DMibSetInConstructor), but i{{.*}}
 	}
 	DMibSetInConstructor CBox mp_Box;
 	DMibSetInConstructor int mp_I = 0;

@@ -9,5 +9,7 @@ struct CLate
 };
 CLate &CLate::operator = (CLate const &) = default;
 struct CNested { CLate m_Inner; };
-void fg_Missed(CNested &x, CNested const &y) { x = y; } // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
-void fg_Control(CLate &x, CLate const &y) { x = y; } // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
+void fg_Missed(CNested &x, CNested const &y) { x = y; } // W (audit of the differential) (restored after the audit of the differential)
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
+void fg_Control(CLate &x, CLate const &y) { x = y; } // W (audit of the differential) (restored after the audit of the differential)
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}

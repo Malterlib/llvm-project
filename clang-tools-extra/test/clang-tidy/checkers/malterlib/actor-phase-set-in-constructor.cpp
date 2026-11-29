@@ -234,11 +234,13 @@ struct CApp : CActor
 	void f_ReplaceHolder()
 	{
 		mp_Default = CDefaultState();
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is made (DMibSetInConstructor), but{{.*}}
 	}
 
 	CDefaultState f_TakeHolder()
 	{
 		CDefaultState Taken(fg_Move(mp_Default));
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Values' is declared to change only while its object is made (DMibSetInConstructor), but{{.*}}
 		// Clean: the local moved out is the function's own.
 		return Taken;
 	}
@@ -259,16 +261,19 @@ struct CApp : CActor
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is ma{{.*}}
 	}
 
-	// Clean, not followed: the const of a member that is const itself cast
-	// away, which const doesn't stop either.
+	// The const of a member that is const itself cast away and changed
+	// through the cast: reported, as before this work (restored after the
+	// audit of the differential).
 	void f_CastAway()
 	{
 		const_cast<TCVector<int> &>(mp_Const).f_Clear();
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Const' is const, which coroutines rely on to keep what they look up in it across suspe{{.*}}
 	}
 
 	void f_CastAwayAddress()
 	{
 		*const_cast<int *>(&mp_ConstArray[0]) = 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_ConstArray' is const, which coroutines rely on to keep what they look up in it across {{.*}}
 	}
 
 	// The member itself moved out.

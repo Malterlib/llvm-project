@@ -27,15 +27,18 @@ struct CA : CActor
 {
 	void f_Copy(COuter const &_Other)
 	{
-		mp_Outer = _Other; // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) copy-assign selects inner defaulted copy
+		mp_Outer = _Other; // W (audit of the differential) (restored after the audit of the differential) copy-assign selects inner defaulted copy
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is made (DMibSetInConstructor), but{{.*}}
 	}
 	void f_MoveFrom()
 	{
 		COuter Taken(fg_Move(mp_Outer)); // W inner defaulted move ctor
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'm_Values' is declared to change only while its object is made (DMibSetInConstructor), but{{.*}}
 	}
 	void f_Control(COuterPlain const &_Other)
 	{
-		mp_Plain = _Other; // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) control
+		mp_Plain = _Other; // W (audit of the differential) (restored after the audit of the differential) control
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is made (DMibSetInConstructor), but{{.*}}
 	}
 	COuter mp_Outer;
 	COuterPlain mp_Plain;

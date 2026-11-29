@@ -12,13 +12,14 @@ struct CA : CActor
 	{
 		CInner Local;
 		auto &rLocal = Local;
-		rLocal = _Other; // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) (round 321 rewrite: A7: a local reference is not the function's own)
+		rLocal = _Other; // C (audit of the differential: a local reference to the function's own object) (round 321 rewrite: A7: a local reference is not the function's own)
 		Local = _Other; // C control
 	}
 	void f_AliasMember(CInner const &_Other)
 	{
 		auto &rMember = mp_Inner;
-		rMember = _Other; // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) control
+		rMember = _Other; // W (audit of the differential) (restored after the audit of the differential) control
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is made (DMibSetInConstructor), but{{.*}}
 	}
 	CInner mp_Inner;
 };

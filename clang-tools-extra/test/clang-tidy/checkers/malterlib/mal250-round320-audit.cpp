@@ -15,6 +15,8 @@ namespace std
 {
 	template <class T> T &&move(T &_Value);
 	template <class T> void swap(T &_Left, T &_Right) { T Temp(std::move(_Left)); _Left = std::move(_Right); _Right = std::move(Temp); }
+// CHECK-MESSAGES: :[[@LINE-1]]:80: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:107: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
 }
 TCFuture<int> fg_Suspend();
 
@@ -57,7 +59,8 @@ struct COutOfLineSwap
 COutOfLineSwap &COutOfLineSwap::operator = (COutOfLineSwap const &_Other) = default;
 void fg_SwapOutOfLine(COutOfLineSwap &_Left, COutOfLineSwap &_Right)
 {
-	std::swap(_Left, _Right); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
+	std::swap(_Left, _Right); // W (audit of the differential) (restored after the audit of the differential)
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
 }
 
 // The exemption of a constructor ends where it starts a coroutine of its

@@ -44,6 +44,8 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but{{.*}}
 	void f_FreePointer() { NR344::fg_EachPointer(mp_Fixed, &fg_Reset); } // W (not reported by 2d6580b4a66a)
 // CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but{{.*}}
-	int f_Sizes() { return mp_Fixed.f_Size() + NR344::fg_Size(mp_Fixed); } // C a const twin given no callable
+	int f_Sizes() { return mp_Fixed.f_Size() + NR344::fg_Size(mp_Fixed); } // W (audit of the differential) a const twin given no callable
+// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:45: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but{{.*}}
 	DMibSetInConstructor NR344::TCVector<CElem> mp_Fixed;
 };

@@ -156,7 +156,8 @@ struct CFixed : CActor
 	{
 		(void)m_Twins.f(); // W V38 a deleted const twin isn't callable
 // CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'm_Twins' is declared to change only while its object is mad{{.*}}
-		(void)m_Twins.g(); // C V38 an unambiguous const twin beside a const volatile one
+		(void)m_Twins.g(); // W (audit of the differential) V38 an unambiguous const twin beside a const volatile one
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'm_Twins' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
 	}
 	struct CGet { int *get(); void get() const; };
 	int f_VoidTwin() { return *m_Get.get(); } // C V41 the result is the call's
@@ -184,10 +185,16 @@ struct CHolders : CActor
 	struct COuter { CInner m_Inner; };
 	void f_Moves(COuter &_Other)
 	{
-		COuter Taken(static_cast<COuter &&>(_Other)); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) V42 a defaulted move of what holds it
-		std::exchange(m_Outer, COuter{}); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) V44
-		std::swap(m_Array, m_Array); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) V45 an array of holders
-		m_Pair.m_Inner = CInner(); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) V48 not generic code
+		COuter Taken(static_cast<COuter &&>(_Other)); // C (audit of the differential: runs a user-written move constructor, judged in its own body) V42 a defaulted move of what holds it
+		std::exchange(m_Outer, COuter{}); // W (audit of the differential) (restored after the audit of the differential) V44
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Reset' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:3: warning: 'm_Value' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
+		std::swap(m_Array, m_Array); // W (audit of the differential) (restored after the audit of the differential) V45 an array of holders
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Reset' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:3: warning: 'm_Value' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
+		m_Pair.m_Inner = CInner(); // W (audit of the differential) (restored after the audit of the differential) V48 not generic code
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Reset' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:3: warning: 'm_Value' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
 		(void)Taken;
 	}
 	COuter m_Outer;

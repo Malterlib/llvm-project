@@ -472,10 +472,11 @@ into a promise that takes its value by value included:
    inherited from (the handles an owner's accessor gives are judged by 5)
    (on any other class the non-const
    overload may do something else, like a copy-on-write detach, so there it
-   is a change whatever twins exist), and then its result is
+   is a change whatever twins exist), and only as an ACCESSOR: its result is
    a view of the member when it is a reference or a pointer, a handle when it
-   is a class by value, nothing otherwise; any other, and one qualified
-   ``&&`` on an rvalue of it, is a change;
+   is a class by value, followed; one that gives no view (``void``, a value)
+   is a change, twin or not, as no callee's body is read; any other, and one
+   qualified ``&&`` on an rvalue of it, is a change;
 4. a free function given it by non-const reference, only when it is a
    declared owner and with a declared, callable overload that takes that
    parameter by reference to const and is otherwise the same (its result as
@@ -484,7 +485,11 @@ into a promise that takes its value by value included:
    &m_Array[0]``, ``auto i = m_Range.begin()``): each use of it is a use of the
    view; ``*p``, ``p->x``, ``p[i]`` and ``*h``, ``h->``, ``h[i]`` of a handle
    give the member; stepping, comparing and copying read; a const member
-   function of a handle reads; any other member function of a handle, giving
+   function of a handle is judged by what it gives: one that gives a pointer
+   or a reference to non-const (a conversion function ``operator T *()
+   const`` like Malterlib's vector iterator's, ``operator*``, ``operator->``,
+   any accessor) is a view of what the handle points into, followed, any
+   other reads; any other member function of a handle, giving
    a view to a parameter that isn't a reference or pointer to const, and
    giving a handle by value to a parameter, which could write through it, are
    changes;
@@ -502,7 +507,24 @@ into a promise that takes its value by value included:
 
 Assigning, moving or swapping an object that holds the member by value is an
 ordinary use that isn't const, judged by the list above (a defaulted
-assignment is a member function that isn't const). The credit by
+assignment is a member function that isn't const). Beside it, the HOLDER
+REPORT, as before this work: where what holds the member, the object that
+holds it or the member's own class object, is replaced (the target of an
+implicit or defaulted copy or move assignment) or moved from (the source of
+an implicit or defaulted move construction or move assignment), or given to
+a swap or an exchange (``std::swap``, ``std::exchange``, ``fg_Swap``,
+``std::ranges::swap`` unless the class has a swap of its own), outside a
+constructor or the destructor of the member's class, the member is changed
+there and that is reported. At each level the operation clang selects
+decides: a user-written one is judged in its own body, a move that copies
+(no move, a const member) leaves its source unchanged, a trivially copyable
+source is unchanged, an owner of OwnerTypes moved from is changed. A copy's
+source isn't changed, and the function's own object (a local, a by-value
+parameter, a temporary, a local reference bound to one of them, their parts)
+isn't reported. The report also fires inside instantiated generic code, as it
+did before this work: a container relocating or assigning the elements of a
+class that has such a member is reported in its instantiated body. The
+credit doesn't rely on this report. The credit by
 coroutine-actor-reference is only on a fixed path: every by-value member
 between the actor and the annotated one is const or
 ``DMibSetInConstructor`` itself, and each class from the object's class down
@@ -512,7 +534,12 @@ constructor it declares, and each copy constructor from a reference to
 non-const, is deleted, by clang or by the user (as coroutine-actor-reference
 has it). A member inherited from a base that can be replaced isn't credited,
 whatever the base is called, an actor class too. A const member is credited
-through any by-value holders.
+through any by-value holders; a write to it through a cast that takes its
+const away (``const_cast``, a C-style or functional cast that removes const,
+also of its address) is reported, as before this work: what the cast gives is
+followed as a view that isn't const, not into a call it is given to, and a
+cast to a reference to a pointer member isn't followed (stated limits kept
+from before this work).
 
 Anything else is reported where it happens: a write, a store of a view into a
 member, a global, a static or an out-parameter, a ``return``, ``co_return``,
@@ -916,7 +943,8 @@ non-static member function, is reported at the declaration, and an override
 must be declared as what it overrides.
 
 Deliberate limits: a const member function is a read, also of a class with
-``mutable`` members, and a cast that removes const isn't followed; a callee not
+``mutable`` members, unless it is a handle's giving a view that isn't const; a
+cast that removes const is followed only from a member that is const itself; a callee not
 declared ``DMibKeepsArgument`` keeps nothing it is given; a collection made by
 its default constructor is empty; what a constructor starts or gives ``this``
 to isn't followed (its exemption covers its whole body); a pointer or owner

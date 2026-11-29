@@ -22,11 +22,13 @@ struct CA : CActor
 {
 	int f_Read()
 	{
-		return mp_Priv.f_Get(); // C private twin callable by friend
+		return mp_Priv.f_Get(); // W (audit of the differential) private twin callable by friend
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_Priv' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
 	}
 	int f_ReadPub()
 	{
-		return mp_Pub.f_Get(); // C control
+		return mp_Pub.f_Get(); // W (audit of the differential) control
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_Pub' is declared to change only while its object is made (DMibSetInConstructor), but i{{.*}}
 	}
 	DMibSetInConstructor CPriv mp_Priv;
 	DMibSetInConstructor CPub mp_Pub;

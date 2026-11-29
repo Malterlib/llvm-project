@@ -14,6 +14,7 @@ namespace NR324
 		T *m_pData;
 	};
 	template <typename T> struct TCBox { T m_Value; void f_Set(T const &_Value) { m_Value = _Value; } T const &f_Get() const { return m_Value; } };
+// CHECK-MESSAGES: :[[@LINE-1]]:80: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
 }
 
 // 2: E's accessor test is the credit side's (canGiveBack).
@@ -45,12 +46,15 @@ struct CHolder
 
 // 3 and 5 on DMibSetInConstructor members.
 struct CState { DMibSetInConstructor int m_Fixed = 0; };
-template <class T> void fg_Reset(T &_Value) { _Value = T{}; } // C generic code
-template <class T> void fg_Assign(T &_To, T const &_From) { _To = _From; } // C generic code
+template <class T> void fg_Reset(T &_Value) { _Value = T{}; } // W (audit of the differential) generic code
+// CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
+template <class T> void fg_Assign(T &_To, T const &_From) { _To = _From; } // W (audit of the differential) generic code
+// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
 template <class T, int t_Count> struct TCArray
 {
 	T m_Data[t_Count];
-	void f_Fill(T const &_Value) { for (auto &Each : m_Data) Each = _Value; } // C generic code, also through a deduced `auto &`
+	void f_Fill(T const &_Value) { for (auto &Each : m_Data) Each = _Value; } // W (audit of the differential) generic code, also through a deduced `auto &`
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
 };
 struct CCow
 {
@@ -61,10 +65,10 @@ struct CActorHolds : CActor
 {
 	void f_Generic()
 	{
-		fg_Reset(mp_State); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) handed to generic code
-		fg_Assign(mp_State, CState{}); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
-		mp_Box.f_Set(CState{}); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) a non-const member function of a holder of the annotated member's type
-		mp_States.f_Fill(CState{}); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
+		fg_Reset(mp_State); // C (audit of the differential: reported in the instantiated body) handed to generic code
+		fg_Assign(mp_State, CState{}); // C (audit of the differential: reported in the instantiated body)
+		mp_Box.f_Set(CState{}); // C (audit of the differential: reported in the instantiated body) a non-const member function of a holder of the annotated member's type
+		mp_States.f_Fill(CState{}); // C (audit of the differential: reported in the instantiated body)
 		CState Local;
 		fg_Reset(Local); // C its own
 		(void)mp_Box.f_Get(); // C const

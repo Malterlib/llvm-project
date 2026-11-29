@@ -30,7 +30,7 @@ struct CA : CActor
 {
 	void f_Ranges(NUser::CState &_Other)
 	{
-		std::ranges::swap(mp_State, _Other); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) (round 321 rewrite: A7: std::ranges::swap is a recognised helper)
+		std::ranges::swap(mp_State, _Other); // C (audit of the differential: std::ranges::swap calls the class's own swap) (round 321 rewrite: A7: std::ranges::swap is a recognised helper)
 	}
 	void f_Adl(NUser::CState &_Other)
 	{

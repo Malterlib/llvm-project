@@ -64,7 +64,8 @@ struct CA : CActor
 	{
 		mp_Def.f();                // W
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Def' is declared to change only while its object is made{{.*}}
-		mp_Def.f(1);               // C
+		mp_Def.f(1);               // W (audit of the differential)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Def' is declared to change only while its object is made (DMibSetInConstructor), but i{{.*}}
 	}
 	DMibSetInConstructor CRef mp_aRef[2];
 	DMibSetInConstructor CRef mp_Ref;

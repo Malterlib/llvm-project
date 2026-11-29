@@ -15,7 +15,8 @@ struct CMovable { CMovable(); CMovable(CMovable &&); CMovable(CMovable const &);
 struct CInnerConst { CMovable const m_C; };
 struct CConstHolder { DMibSetInConstructor CInnerConst m_N; };
 struct CRealMove { DMibSetInConstructor CMovable m_M; };
-void fg_A(CArrayHolder &x) { CArrayHolder Taken(static_cast<CArrayHolder &&>(x)); (void)Taken; } // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) (intended: a defaulted move moves every member that isn't trivially copyable)
-void fg_B(CFieldHolder &x) { CFieldHolder Taken(static_cast<CFieldHolder &&>(x)); (void)Taken; } // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) (intended: a defaulted move moves every member that isn't trivially copyable)
-void fg_C(CConstHolder &x) { CConstHolder Taken(static_cast<CConstHolder &&>(x)); (void)Taken; } // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) (intended: a defaulted move moves every member that isn't trivially copyable)
-void fg_D(CRealMove &x) { CRealMove Taken(static_cast<CRealMove &&>(x)); (void)Taken; } // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
+void fg_A(CArrayHolder &x) { CArrayHolder Taken(static_cast<CArrayHolder &&>(x)); (void)Taken; } // C (audit of the differential: the defaulted move copies the member; the source unchanged) (intended: a defaulted move moves every member that isn't trivially copyable)
+void fg_B(CFieldHolder &x) { CFieldHolder Taken(static_cast<CFieldHolder &&>(x)); (void)Taken; } // C (audit of the differential: the defaulted move copies the member; the source unchanged) (intended: a defaulted move moves every member that isn't trivially copyable)
+void fg_C(CConstHolder &x) { CConstHolder Taken(static_cast<CConstHolder &&>(x)); (void)Taken; } // C (audit of the differential: the defaulted move copies the member; the source unchanged) (intended: a defaulted move moves every member that isn't trivially copyable)
+void fg_D(CRealMove &x) { CRealMove Taken(static_cast<CRealMove &&>(x)); (void)Taken; } // W (audit of the differential) (restored after the audit of the differential)
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}

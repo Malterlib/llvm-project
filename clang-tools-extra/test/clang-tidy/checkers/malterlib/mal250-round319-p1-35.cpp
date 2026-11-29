@@ -27,11 +27,12 @@ struct CA : CActor
 {
 	void f_Move()
 	{
-		CHolder Copy(static_cast<CHolder &&>(mp_Holder)); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) (round 321 rewrite: A7: a defaulted move of a member that is not trivially copyable)
+		CHolder Copy(static_cast<CHolder &&>(mp_Holder)); // C (audit of the differential: the member has no move constructor; copied, the source unchanged) (round 321 rewrite: A7: a defaulted move of a member that is not trivially copyable)
 	}
 	void f_Control()
 	{
-		CHolder2 Copy(static_cast<CHolder2 &&>(mp_Holder2)); // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) control
+		CHolder2 Copy(static_cast<CHolder2 &&>(mp_Holder2)); // W (audit of the differential) (restored after the audit of the differential) control
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_Resource' is declared to change only while its object is made (DMibSetInConstructor), b{{.*}}
 	}
 	CHolder mp_Holder;
 	CHolder2 mp_Holder2;

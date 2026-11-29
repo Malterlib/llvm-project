@@ -9,5 +9,6 @@ struct CMixed
 	CMixed &operator = (CMixed &&) = default;
 };
 struct COuter { CMixed m_M; };
-void fg_Valid(COuter &x, COuter const &y) { x = y; } // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) (round 321 rewrite: A7: a defaulted assignment, the list does not look into the subobject operation)
-void fg_Invalid(COuter &x, COuter &&y) { x = static_cast<COuter &&>(y); } // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
+void fg_Valid(COuter &x, COuter const &y) { x = y; } // C (audit of the differential: runs a user-written copy assignment) (round 321 rewrite: A7: a defaulted assignment, the list does not look into the subobject operation)
+void fg_Invalid(COuter &x, COuter &&y) { x = static_cast<COuter &&>(y); } // W (audit of the differential) (restored after the audit of the differential)
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}

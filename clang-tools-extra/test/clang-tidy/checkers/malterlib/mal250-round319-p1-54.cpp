@@ -29,7 +29,8 @@ struct CA : CActor
 	void f_Write()
 	{
 		auto i = mp_Values.f_GetIterator();
-		*i = 3; // C (round 321 rewrite: A5: a const member function (the conversion) of a handle is a read)
+		*i = 3; // W (audit of the differential) (round 321 rewrite: A5: a const member function (the conversion) of a handle is a read)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Values' is declared to change only while its object is made (DMibSetInConstructor), bu{{.*}}
 	}
 	DMibSetInConstructor NV::TCVector<int> mp_Values;
 };

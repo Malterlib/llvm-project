@@ -1782,6 +1782,70 @@ static bool isFixedField(const FieldDecl *Field) {
          setInConstructorOfDeclaration(Field);
 }
 
+/// Whether \p Field is a member that is const itself, which the credit
+/// treats as never changing.
+static bool isConstField(const FieldDecl *Field) {
+  return Field && !Field->isMutable() && !Field->getType()->isReferenceType() &&
+         Field->getType().isConstQualified();
+}
+
+/// The explicit cast that takes const away from what \p Member, a const
+/// member, designates, or a part of it (decided after the audit of the
+/// differential, as before this work): `const_cast`, or a C-style or
+/// functional cast that removes const, to a reference or a pointer, of it,
+/// a by-value member of it that isn't `mutable` or a reference, an element
+/// of it, or its address. Null for any other use.
+static const ExplicitCastExpr *castAway(const MemberExpr *Member,
+                                        const CBody &Body) {
+  const Expr *Child = Member;
+  for (int Depth = 0; Depth < 64; ++Depth) {
+    const Stmt *Parent = Body.parentOf(Child).get<Stmt>();
+    if (!Parent)
+      return nullptr;
+    if (const auto *Cast = dyn_cast<ExplicitCastExpr>(Parent)) {
+      if (!isa<CXXConstCastExpr, CStyleCastExpr, CXXFunctionalCastExpr>(Cast))
+        return nullptr;
+      const QualType To = Cast->getTypeAsWritten();
+      const bool Pointer = To->isPointerType();
+      if (!Pointer && !To->isReferenceType())
+        return nullptr;
+      const QualType Target =
+          Pointer ? To->getPointeeType() : To.getNonReferenceType();
+      const QualType From =
+          Pointer ? Child->getType()->getPointeeType() : Child->getType();
+      return !From.isNull() && From.isConstQualified() &&
+                     !Target.isConstQualified()
+                 ? Cast
+                 : nullptr;
+    }
+    if (const auto *Implicit = dyn_cast<ImplicitCastExpr>(Parent)) {
+      switch (Implicit->getCastKind()) {
+      case CK_NoOp:
+      case CK_ArrayToPointerDecay:
+      case CK_DerivedToBase:
+      case CK_UncheckedDerivedToBase:
+        break;
+      default:
+        return nullptr;
+      }
+    } else if (const auto *Outer = dyn_cast<MemberExpr>(Parent)) {
+      const auto *Field = dyn_cast<FieldDecl>(Outer->getMemberDecl());
+      if (Outer->getBase() != Child || Outer->isArrow() || !Field ||
+          Field->isMutable() || Field->getType()->isReferenceType())
+        return nullptr;
+    } else if (const auto *Element = dyn_cast<ArraySubscriptExpr>(Parent)) {
+      if (Element->getBase() != Child)
+        return nullptr;
+    } else if (const auto *Unary = dyn_cast<UnaryOperator>(Parent)) {
+      if (Unary->getOpcode() != UO_AddrOf)
+        return nullptr;
+    } else if (!isa<ParenExpr>(Parent))
+      return nullptr;
+    Child = cast<Expr>(Parent);
+  }
+  return nullptr;
+}
+
 /// Whether \p Callee, a free function given a non-const reference as \p
 /// Parameter by \p Call, has a const twin (A4): an overload declared before
 /// the call, in the same scope (through the same using-declaration when the
@@ -1903,6 +1967,12 @@ public:
   CFixedUses(const CBody &Body, bool Constructing = false)
       : Body(Body), Context(Body.Context), Constructing(Constructing) {}
 
+  /// Of the cast that takes const away from a const member (decided after
+  /// the audit of the differential, as before this work): what the cast
+  /// gives is followed as a non-const view, but not into a call it is an
+  /// argument of.
+  bool CastAway = false;
+
   const Stmt *object(const Expr *E, int Depth);
   const Stmt *pointer(const Expr *E, int Depth);
   const Stmt *handle(const Expr *E, int Depth);
@@ -1918,6 +1988,7 @@ private:
   const Stmt *method(const CallExpr *Call, const CXXMethodDecl *Method,
                      const Expr *Receiver, int Depth);
   const Stmt *result(const Expr *Call, int Depth);
+  const Stmt *accessor(const Expr *Call, int Depth);
   const Stmt *argument(const Expr *Call, const Expr *Argument, EView View,
                        int Depth);
   const Stmt *handleOperator(const CallExpr *Call, const Expr *Handle,
@@ -2266,6 +2337,9 @@ const Stmt *CFixedUses::pointer(const Expr *E, int Depth) {
     case CK_UncheckedDerivedToBase:
     case CK_BaseToDerived:
       return pointer(Cast, Depth + 1);
+    // What a conversion function gives, the pointer itself, `int *p = h;`.
+    case CK_UserDefinedConversion:
+      return Cast->getType()->isPointerType() ? pointer(Cast, Depth + 1) : Cast;
     case CK_PointerToBoolean:
     case CK_ToVoid:
       return nullptr;
@@ -2406,7 +2480,13 @@ const Stmt *CFixedUses::handle(const Expr *E, int Depth) {
 
 /// The operators and member functions of a handle (A5) called on \p Handle
 /// by \p Call: `*` and `->` give what it is a handle into; stepping and
-/// comparing it, and a const member function, read; any other changes.
+/// comparing it read; any other changes. A const member function is judged
+/// by what it GIVES, not by its own constness (decided after the audit of
+/// the differential): one that gives a pointer or a reference to non-const,
+/// a conversion function `operator T *() const` like Malterlib's vector
+/// iterator's, or any accessor, is a non-const view of what the handle
+/// points into, followed; only one whose result can't change the data
+/// reads.
 const Stmt *CFixedUses::handleOperator(const CallExpr *Call,
                                        const Expr *Handle, int Depth) {
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
@@ -2469,9 +2549,17 @@ const Stmt *CFixedUses::handleOperator(const CallExpr *Call,
       break;
     }
   }
-  if (Receiver)
-    return Method->isConst() || Method->isStatic() ? nullptr
-                                                   : changed(Call, Call, Depth);
+  if (Receiver) {
+    if (Method->isStatic())
+      return nullptr;
+    if (!Method->isConst())
+      return changed(Call, Call, Depth);
+    if (Call->isGLValue())
+      return object(Call, Depth + 1);
+    if (Call->getType()->isPointerType())
+      return pointer(Call, Depth + 1);
+    return nullptr;
+  }
   return Call;
 }
 
@@ -2890,6 +2978,17 @@ const Stmt *CFixedUses::method(const CallExpr *Call,
                              std::get<1>(Pair)->getType());
                        }))
         return changed(Call, Call, Depth);
+  return accessor(Call, Depth);
+}
+
+/// What a non-const call with a const twin gives (A3, A4), allowed only as
+/// an ACCESSOR (decided after the audit of the differential): a reference
+/// or a pointer is a view, a class by value a handle, followed; one that
+/// gives no view (void, a value) is a change, twin or not.
+const Stmt *CFixedUses::accessor(const Expr *Call, int Depth) {
+  if (!Call->isGLValue() && !Call->getType()->isPointerType() &&
+      !Call->getType()->isRecordType())
+    return changed(Call, Call, Depth);
   return result(Call, Depth);
 }
 
@@ -2911,6 +3010,8 @@ const Stmt *CFixedUses::result(const Expr *Call, int Depth) {
 /// with a const twin.
 const Stmt *CFixedUses::argument(const Expr *Call, const Expr *Argument,
                                  EView View, int Depth) {
+  if (CastAway)
+    return nullptr;
   QualType Parameter;
   const FunctionDecl *Callee = nullptr;
   const ParmVarDecl *Bound = nullptr;
@@ -2993,11 +3094,11 @@ const Stmt *CFixedUses::argument(const Expr *Call, const Expr *Argument,
         Function && Callee && Bound && Parameter->isLValueReferenceType() &&
         !isa<CXXOperatorCallExpr>(Function) &&
         freeConstTwin(Function, Callee, Bound, Context))
-      return result(Function, Depth);
+      return accessor(Function, Depth);
     if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call);
         Operator && Callee && Bound && !isa<CXXMethodDecl>(Callee) &&
         freeConstTwin(Operator, Callee, Bound, Context))
-      return result(Operator, Depth);
+      return accessor(Operator, Depth);
     return changed(Call, Gives, Depth);
   case EView::Pointer:
     return pointeeConst(Parameter.getNonReferenceType())
@@ -3008,7 +3109,411 @@ const Stmt *CFixedUses::argument(const Expr *Call, const Expr *Argument,
   }
 }
 
+//===----------------------------------------------------------------------===//
+// Holder operations (A7, the report restored after the audit of the
+// differential; brought back from before round 325, cb05c0d90314, and
+// trimmed): the credit of a DMibSetInConstructor member stays on a fixed
+// path and doesn't rely on this report.
+//===----------------------------------------------------------------------===//
 
+namespace {
+/// What a memberwise operation does to an object: the target of a copy or
+/// move assignment, or the source of a move construction or move
+/// assignment.
+enum class EMemberwise {
+  CopyTarget,
+  MoveTarget,
+  MoveConstructSource,
+  MoveAssignSource
+};
+
+/// The special member function an operation of a kind selects on a class:
+/// declared and not deleted, or one clang declares implicitly when it is
+/// needed (Implicit); of a move, the copy when there is no move (Copy).
+struct CSelected {
+  const CXXMethodDecl *Method = nullptr;
+  bool Implicit = false;
+  bool Copy = false;
+  bool Found = false;
+};
+} // namespace
+
+static bool isMoveKind(EMemberwise Kind) {
+  return Kind != EMemberwise::CopyTarget;
+}
+
+static bool isTargetKind(EMemberwise Kind) {
+  return Kind == EMemberwise::CopyTarget || Kind == EMemberwise::MoveTarget;
+}
+
+/// The operation \p Kind selects on an object of \p Class (an rvalue for a
+/// move, so a move when there is one, else the copy).
+static CSelected selectedOperation(const CXXRecordDecl *Class,
+                                   EMemberwise Kind) {
+  CSelected Result;
+  if (!Class || !Class->hasDefinition())
+    return Result;
+  Class = Class->getDefinition();
+  const bool Construct = Kind == EMemberwise::MoveConstructSource;
+  // Of a copy, the one an rvalue or a const source binds to (a parameter
+  // by value or a reference to const) before one taking a reference to
+  // non-const.
+  auto Declared = [&](bool Move) -> const CXXMethodDecl * {
+    const CXXMethodDecl *Other = nullptr;
+    auto Consider = [&](const CXXMethodDecl *Method) -> bool {
+      if (Method->isDeleted())
+        return false;
+      const QualType Parameter =
+          Method->getParamDecl(Method->isExplicitObjectMemberFunction() ? 1 : 0)
+              ->getType();
+      if (Move || !Parameter->isReferenceType() ||
+          Parameter.getNonReferenceType().isConstQualified())
+        return true;
+      if (!Other)
+        Other = Method;
+      return false;
+    };
+    if (Construct) {
+      for (const CXXConstructorDecl *Constructor : Class->ctors())
+        if ((Move ? Constructor->isMoveConstructor()
+                  : Constructor->isCopyConstructor()) &&
+            Consider(Constructor))
+          return Constructor;
+      return Other;
+    }
+    for (const CXXMethodDecl *Method : Class->methods())
+      if ((Move ? Method->isMoveAssignmentOperator()
+                : Method->isCopyAssignmentOperator()) &&
+          Consider(Method))
+        return Method;
+    return Other;
+  };
+  auto NeedsImplicit = [&](bool Move) {
+    if (Construct)
+      return Move ? Class->needsImplicitMoveConstructor()
+                  : Class->needsImplicitCopyConstructor();
+    return Move ? Class->needsImplicitMoveAssignment()
+                : Class->needsImplicitCopyAssignment();
+  };
+  if (isMoveKind(Kind)) {
+    if ((Result.Method = Declared(true)) || NeedsImplicit(true)) {
+      Result.Implicit = !Result.Method;
+      Result.Found = true;
+      return Result;
+    }
+  }
+  Result.Method = Declared(false);
+  Result.Implicit = !Result.Method && NeedsImplicit(false);
+  Result.Found = Result.Method || Result.Implicit;
+  Result.Copy = isMoveKind(Kind);
+  return Result;
+}
+
+/// Whether \p Method, the operation a call resolved to, is defaulted,
+/// wherever it is defaulted (also out of line), or implicit.
+static bool defaultedOperation(const FunctionDecl *Method) {
+  if (!Method)
+    return false;
+  if (const FunctionDecl *Definition = Method->getDefinition())
+    return Definition->isDefaulted();
+  return !Method->isUserProvided();
+}
+
+static bool defaultedSelection(const CSelected &Selected) {
+  return Selected.Found &&
+         (Selected.Implicit || defaultedOperation(Selected.Method));
+}
+
+/// The kind the members of an object get when \p Selected runs on it as
+/// \p Kind: a move that falls back to the copy copies them.
+static EMemberwise memberKind(EMemberwise Kind, const CSelected &Selected) {
+  if (!Selected.Copy)
+    return Kind;
+  return isTargetKind(Kind) ? EMemberwise::CopyTarget : Kind;
+}
+
+static bool sourceChanged(QualType Type, EMemberwise Kind,
+                          const ASTContext &Context, int Depth);
+
+/// Of an object of \p Class on which the DEFAULTED operation \p Kind runs,
+/// memberwise, the members declared DMibSetInConstructor it changes, at any
+/// depth through members and bases whose own operation of that kind is
+/// defaulted too (a user-written one is judged in its own body; a move that
+/// copies doesn't change the source).
+static void memberwiseChanged(const CXXRecordDecl *Class, EMemberwise Kind,
+                              const ASTContext &Context,
+                              llvm::SmallVectorImpl<const FieldDecl *> &Out,
+                              int Depth) {
+  if (!Class || !Class->hasDefinition() || Depth > 16)
+    return;
+  Class = Class->getDefinition();
+  auto Into = [&](QualType Type) {
+    Type = Context.getBaseElementType(Type);
+    if (Type.isConstQualified() && !isTargetKind(Kind))
+      return;
+    const CXXRecordDecl *Inner = Type->getAsCXXRecordDecl();
+    if (!Inner)
+      return;
+    const CSelected Selected = selectedOperation(Inner, Kind);
+    if (!defaultedSelection(Selected) || (Selected.Copy && !isTargetKind(Kind)))
+      return;
+    memberwiseChanged(Inner, memberKind(Kind, Selected), Context, Out,
+                      Depth + 1);
+  };
+  for (const CXXBaseSpecifier &Base : Class->bases())
+    Into(Base.getType());
+  for (const FieldDecl *Field : Class->fields()) {
+    if (Field->getType()->isReferenceType())
+      continue;
+    if (isFixedField(Field) &&
+        (isTargetKind(Kind) ||
+         sourceChanged(Field->getType(), Kind, Context, Depth + 1)))
+      Out.push_back(Field);
+    Into(Field->getType());
+  }
+}
+
+/// Whether an object of \p Type, the source of the move \p Kind, is changed
+/// by it: not one trivially copyable, nor one the move copies (a const one,
+/// one with no move); one whose move is written for it is (it moves out of
+/// it); a defaulted one when it changes a member or a base.
+static bool sourceChanged(QualType Type, EMemberwise Kind,
+                          const ASTContext &Context, int Depth) {
+  Type = Context.getBaseElementType(Type);
+  if (Depth > 16 || Type.isConstQualified())
+    return false;
+  // An owner (OwnerTypes) moved from gives what it owns away, whatever its
+  // declaration in a translation unit shows of its layout.
+  if (Type->isRecordType()) {
+    const CVocabulary &Vocabulary = vocabulary();
+    for (const CNameList *Owners :
+         {&Vocabulary.SharedOwnerTypes, &Vocabulary.WeakOwnerTypes,
+          &Vocabulary.UniqueOwnerTypes, &Vocabulary.BufferOwnerTypes,
+          &Vocabulary.SharedBufferOwnerTypes})
+      if (matchesTypeName(Type, Owners->names(), Context))
+        return true;
+  }
+  if (Type.isTriviallyCopyableType(Context))
+    return false;
+  const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
+  if (!Class || !Class->hasDefinition())
+    return false;
+  const CSelected Selected = selectedOperation(Class, Kind);
+  if (!Selected.Found || Selected.Copy)
+    return false;
+  if (!defaultedSelection(Selected))
+    return true;
+  Class = Class->getDefinition();
+  for (const CXXBaseSpecifier &Base : Class->bases())
+    if (sourceChanged(Base.getType(), Kind, Context, Depth + 1))
+      return true;
+  for (const FieldDecl *Field : Class->fields())
+    if (!Field->getType()->isReferenceType() &&
+        sourceChanged(Field->getType(), Kind, Context, Depth + 1))
+      return true;
+  return false;
+}
+
+/// Whether \p Object is the function's own (A7): a local object, a by-value
+/// parameter, a temporary, a local reference bound to one of them, and
+/// their by-containment parts.
+static bool functionsOwn(const Expr *Object, int Depth = 0) {
+  for (; Object && Depth < 32; ++Depth) {
+    Object = Object->IgnoreParens();
+    if (Object->isPRValue() || isa<MaterializeTemporaryExpr>(Object))
+      return true;
+    if (const auto *Cast = dyn_cast<CastExpr>(Object);
+        Cast && (Cast->getCastKind() == CK_NoOp ||
+                 Cast->getCastKind() == CK_DerivedToBase ||
+                 Cast->getCastKind() == CK_UncheckedDerivedToBase)) {
+      Object = Cast->getSubExpr();
+      continue;
+    }
+    if (const auto *Call = dyn_cast<CallExpr>(Object);
+        Call && isRecognisedMoveOrForward(Call)) {
+      Object = Call->getArg(0);
+      continue;
+    }
+    if (const auto *Member = dyn_cast<MemberExpr>(Object);
+        Member && !Member->isArrow() &&
+        isa<FieldDecl>(Member->getMemberDecl()) &&
+        !Member->getMemberDecl()->getType()->isReferenceType()) {
+      Object = Member->getBase();
+      continue;
+    }
+    if (const auto *Element = dyn_cast<ArraySubscriptExpr>(Object)) {
+      const auto *Decay = dyn_cast<ImplicitCastExpr>(Element->getBase());
+      if (!Decay || Decay->getCastKind() != CK_ArrayToPointerDecay)
+        return false;
+      Object = Decay->getSubExpr();
+      continue;
+    }
+    const auto *Ref = dyn_cast<DeclRefExpr>(Object);
+    if (!Ref)
+      return false;
+    if (const auto *Binding = dyn_cast<BindingDecl>(Ref->getDecl())) {
+      const auto *Decomposed =
+          dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
+      const VarDecl *Holding = Binding->getHoldingVar();
+      return Decomposed && Decomposed->hasLocalStorage() &&
+             !Decomposed->getType()->isReferenceType() &&
+             !(Holding && Holding->getType()->isReferenceType()) &&
+             !Binding->getType()->isReferenceType();
+    }
+    const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
+    if (!Local || !Local->hasLocalStorage())
+      return false;
+    if (!Local->getType()->isReferenceType())
+      return true;
+    // A local reference bound to the function's own object (not a
+    // parameter, not one bound to itself), `auto &rLocal = Local;`.
+    const Expr *Init = Local->getInit();
+    if (isa<ParmVarDecl>(Local) || !Init)
+      return false;
+    if (const auto *Named = dyn_cast<DeclRefExpr>(Init->IgnoreParenImpCasts());
+        Named && Named->getDecl() == Local)
+      return false;
+    Object = Init;
+  }
+  return false;
+}
+
+/// Whether \p Class has a `swap` of its own that a `std::ranges::swap` of
+/// two of its objects finds and calls (declared in its namespace or a
+/// friend of it, not deleted): then that function is what runs, judged in
+/// its own body.
+static bool ownSwap(const CXXRecordDecl *Class) {
+  if (!Class || !Class->hasDefinition())
+    return false;
+  Class = Class->getDefinition();
+  auto Takes = [&](const FunctionDecl *Function) {
+    if (!Function || !Function->getIdentifier() ||
+        Function->getName() != "swap" || Function->getNumParams() != 2)
+      return false;
+    for (const ParmVarDecl *Parameter : Function->parameters()) {
+      const QualType Type = Parameter->getType();
+      if (!Type->isLValueReferenceType())
+        return false;
+      const CXXRecordDecl *Of =
+          Type.getNonReferenceType()->getAsCXXRecordDecl();
+      if (!Of || Of->getCanonicalDecl() != Class->getCanonicalDecl())
+        return false;
+    }
+    return true;
+  };
+  auto Usable = [&](const NamedDecl *Each) {
+    const auto *Function = dyn_cast<FunctionDecl>(Each->getUnderlyingDecl());
+    if (const auto *Template =
+            dyn_cast<FunctionTemplateDecl>(Each->getUnderlyingDecl()))
+      Function = Template->getTemplatedDecl();
+    return Takes(Function) && !Function->isDeleted();
+  };
+  for (const FriendDecl *Friend : Class->friends())
+    if (const NamedDecl *Named = Friend->getFriendDecl();
+        Named && Usable(Named))
+      return true;
+  const DeclContext *Namespace = Class->getDeclContext()->getRedeclContext();
+  if (!Namespace->isNamespace() && !Namespace->isTranslationUnit())
+    return false;
+  const IdentifierInfo &Swap = Class->getASTContext().Idents.get("swap");
+  for (const NamedDecl *Each : Namespace->lookup(&Swap))
+    if (Usable(Each))
+      return true;
+  return false;
+}
+
+namespace {
+/// An operation on an object as a whole that changes what it holds.
+struct CHolderOperation {
+  const Expr *At = nullptr;
+  /// The objects it changes, each with the kinds it does to it.
+  llvm::SmallVector<std::pair<const Expr *, llvm::SmallVector<EMemberwise, 2>>,
+                    2>
+      Changed;
+  /// Of a swap or an exchange, which selects the operations on the class:
+  /// they count where they are defaulted.
+  bool Helper = false;
+};
+} // namespace
+
+/// The holder operation \p S is (A7): a defaulted copy or move assignment
+/// (its target, and of a move its source), a defaulted move construction
+/// (its source), or a swap or an exchange through the helpers recognised by
+/// name (SwapFunctions, ExchangeFunctions), not one written for the class,
+/// which move-construct from and move-assign what they are given.
+static std::optional<CHolderOperation> holderOperation(const Stmt *S) {
+  CHolderOperation Operation;
+  if (const auto *Construct = dyn_cast<CXXConstructExpr>(S)) {
+    const CXXConstructorDecl *Constructor = Construct->getConstructor();
+    if (!Constructor || !Constructor->isMoveConstructor() ||
+        Construct->getNumArgs() < 1 || !defaultedOperation(Constructor))
+      return std::nullopt;
+    Operation.At = Construct;
+    Operation.Changed.push_back(
+        {Construct->getArg(0), {EMemberwise::MoveConstructSource}});
+    return Operation;
+  }
+  const auto *Call = dyn_cast<CallExpr>(S);
+  if (!Call)
+    return std::nullopt;
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
+  if (Method &&
+      (Method->isCopyAssignmentOperator() ||
+       Method->isMoveAssignmentOperator()) &&
+      defaultedOperation(Method)) {
+    const CReceiver Receiver = receiverOf(Call, Method);
+    if (!Receiver.Object)
+      return std::nullopt;
+    const bool Move = Method->isMoveAssignmentOperator();
+    Operation.At = Call;
+    Operation.Changed.push_back(
+        {Receiver.Object,
+         {Move ? EMemberwise::MoveTarget : EMemberwise::CopyTarget}});
+    if (Move && Call->getNumArgs() >= 1)
+      Operation.Changed.push_back({Call->getArg(Call->getNumArgs() - 1),
+                                   {EMemberwise::MoveAssignSource}});
+    return Operation;
+  }
+  // A swap or an exchange through the recognised helpers, not one written
+  // for the class.
+  const FunctionDecl *Callee = Call->getDirectCallee();
+  const bool RangesSwap =
+      isa<CXXOperatorCallExpr>(Call) && Call->getNumArgs() == 3 &&
+      cast<CXXOperatorCallExpr>(Call)->getOperator() == OO_Call && [&] {
+        const auto *Object =
+            dyn_cast<DeclRefExpr>(Call->getArg(0)->IgnoreParenImpCasts());
+        return Object && Object->getDecl()->getIdentifier() &&
+               Object->getDecl()->getName() == "swap";
+      }();
+  if (!Callee || (isa<CXXMethodDecl>(Callee) && !RangesSwap))
+    return std::nullopt;
+  const StringRef Name =
+      Callee->getIdentifier() ? identifierTextOf(Callee) : StringRef();
+  const bool Swap =
+      RangesSwap || (Call->getNumArgs() == 2 && isSwapFunction(Name));
+  const bool Exchange = Call->getNumArgs() == 2 && isExchangeFunction(Name);
+  if (!Swap && !Exchange)
+    return std::nullopt;
+  if (!RangesSwap && !Callee->isInStdNamespace() &&
+      !Callee->isTemplateInstantiation() && Name != "fg_Swap" &&
+      Name != "fg_Exchange")
+    return std::nullopt;
+  const unsigned First = RangesSwap ? 1 : 0;
+  // `std::ranges::swap` calls the class's own swap when it has one.
+  if (RangesSwap) {
+    QualType Type = Call->getArg(First)->getType().getNonReferenceType();
+    if (ownSwap(Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl()))
+      return std::nullopt;
+  }
+  Operation.At = Call;
+  Operation.Helper = true;
+  const llvm::SmallVector<EMemberwise, 2> Both{EMemberwise::MoveConstructSource,
+                                               EMemberwise::MoveTarget};
+  Operation.Changed.push_back({Call->getArg(First), Both});
+  if (Swap)
+    Operation.Changed.push_back({Call->getArg(First + 1), Both});
+  return Operation;
+}
 
 //===----------------------------------------------------------------------===//
 // B. What may be put into DMibActorEntriesOf and DMibStaticStorage
@@ -4678,6 +5183,8 @@ public:
 private:
   void report(EVerifyFinding Kind, const Stmt *At, const NamedDecl *Declared);
   void fixedUse(const Expr *Use, const FieldDecl *Field, bool OnThis = false);
+  void constCastUse(const MemberExpr *Member, const FieldDecl *Field);
+  void holder(const CHolderOperation &Operation);
   void annotatedUse(const Expr *Use, const ValueDecl *Declared);
   bool formsView(const Expr *E, const CNode &Parent, const ValueDecl *Declared);
   void slotUse(const Expr *E, const ValueDecl *Declared, const CPath &Path,
@@ -4723,7 +5230,8 @@ void CVerifier::report(EVerifyFinding Kind, const Stmt *At,
   Finding.Kind = Kind;
   Finding.At = At;
   Finding.Declared = Declared;
-  if (Kind == EVerifyFinding::Fixed) {
+  if (Kind == EVerifyFinding::Fixed || Kind == EVerifyFinding::FixedHolder ||
+      Kind == EVerifyFinding::ConstCast) {
     const CWhere Where = whereIn(Body, At);
     Finding.Where = Where.Where;
     Finding.WhereKind = Where.WhereKind;
@@ -4742,6 +5250,80 @@ void CVerifier::fixedUse(const Expr *Use, const FieldDecl *Field, bool OnThis) {
   CFixedUses Uses(Body, Constructing);
   if (const Stmt *Change = Uses.object(Use, 0))
     report(EVerifyFinding::Fixed, Change, Field);
+}
+
+void CVerifier::constCastUse(const MemberExpr *Member, const FieldDecl *Field) {
+  // A member that is const itself, which the credit treats as never
+  // changing: changed only where its const is cast away, what the cast
+  // gives followed as a non-const view of it (decided after the audit of
+  // the differential, as before this work), not into a call it is given
+  // to, nor what a pointer it is points to.
+  const ExplicitCastExpr *Cast = castAway(Member, Body);
+  if (!Cast)
+    return;
+  const CWhere Where = whereIn(Body, Member);
+  const bool Constructing = Where.Makes && Where.Makes == madeClassOf(Field) &&
+                            objectOfUse(Member, Body).isThis();
+  CFixedUses Uses(Body, Constructing);
+  Uses.CastAway = true;
+  const QualType To = Cast->getTypeAsWritten();
+  const Stmt *Change = nullptr;
+  if (To->isPointerType())
+    Change = Uses.pointer(Cast, 0);
+  else if (!To.getNonReferenceType()->isPointerType())
+    Change = Uses.object(Cast, 0);
+  if (Change)
+    report(EVerifyFinding::ConstCast, Change, Field);
+}
+
+void CVerifier::holder(const CHolderOperation &Operation) {
+  // Not in what a constant condition never runs (report), nor in a
+  // defaulted function, whose operations are the operation that calls it.
+  if (const FunctionDecl *Function = Body.functionOf(Operation.At);
+      Function && Function->isDefaulted())
+    return;
+  const CWhere Where = whereIn(Body, Operation.At);
+  for (const auto &[Object, Kinds] : Operation.Changed) {
+    if (!Object || Object->isInstantiationDependent())
+      continue;
+    QualType Type = Object->getType().getNonReferenceType();
+    const bool Pointer = Type->isPointerType();
+    if (Pointer)
+      Type = Type->getPointeeType();
+    const CXXRecordDecl *Class =
+        Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+    // Of what isn't the function's own: a local, a by-value parameter, a
+    // temporary, and their parts.
+    if (!Class || (!Pointer && functionsOwn(Object)))
+      continue;
+    const bool OnThis = Pointer ? pointerPath(Object, Body).isThis()
+                                : objectPath(Object, Body).isThis();
+    llvm::SmallVector<const FieldDecl *, 4> Fields;
+    for (const EMemberwise Kind : Kinds) {
+      // At the top the operation the call runs; of a swap or an exchange
+      // the one it selects on the class, when that is defaulted.
+      if (Operation.Helper) {
+        const CSelected Selected = selectedOperation(Class, Kind);
+        if (!defaultedSelection(Selected) ||
+            (Selected.Copy && !isTargetKind(Kind)))
+          continue;
+        memberwiseChanged(Class, memberKind(Kind, Selected), Context, Fields,
+                          0);
+        continue;
+      }
+      memberwiseChanged(Class, Kind, Context, Fields, 0);
+    }
+    llvm::SmallPtrSet<const FieldDecl *, 4> Seen;
+    for (const FieldDecl *Field : Fields) {
+      if (!Seen.insert(Field).second)
+        continue;
+      // Not in a constructor or the destructor of the member's class on
+      // `this`, where it is made or ended.
+      if (OnThis && Where.Makes && Where.Makes == madeClassOf(Field))
+        continue;
+      report(EVerifyFinding::FixedHolder, Operation.At, Field);
+    }
+  }
 }
 
 /// The object path what is put in \p Declared is asked to be an entry on,
@@ -5507,6 +6089,9 @@ void CVerifier::run() {
       if (const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
           Field && isFixedField(Field))
         fixedUse(Member, Field);
+      if (const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
+          Field && isConstField(Field))
+        constCastUse(Member, Field);
       if (const auto *Declared = dyn_cast<ValueDecl>(Member->getMemberDecl());
           Declared && isa<FieldDecl, VarDecl>(Declared) &&
           (staticAnnotated(Declared) || creditedEntriesOf(Declared)))
@@ -5556,6 +6141,9 @@ void CVerifier::run() {
     }
     if (isa<CallExpr, CXXConstructExpr, CXXNewExpr>(S))
       calls(cast<Expr>(S));
+    if (std::optional<CHolderOperation> Operation = holderOperation(S))
+      if (!Body.unevaluated(cast<Expr>(S)))
+        holder(*Operation);
     // The calls the language makes of a resolved declaration without a
     // written call (round 352): a co_await operand given to the promise's
     // await_transform, a coroutine's parameters given to the promise's

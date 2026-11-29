@@ -1883,6 +1883,31 @@ void ActorPhaseCheck::reportVerification(const CVerifyFinding &Finding,
         << diagnosticDecl(madeClassOf(Field));
     return;
   }
+  case EVerifyFinding::FixedHolder: {
+    const auto *Field = cast<FieldDecl>(Declared);
+    const NamedDecl *Where =
+        Finding.Where ? Finding.Where : diagnosticDecl(madeClassOf(Field));
+    diag(Loc, "%0 is declared to change only while its object is made "
+              "(DMibSetInConstructor), but is changed here in %select{|a "
+              "lambda in |the initializer of }1%2, where what holds it is "
+              "replaced or moved from by its defaulted operation, a swap or "
+              "an exchange; change it only in a constructor or the "
+              "destructor of %3")
+        << Field << Finding.WhereKind << Where
+        << diagnosticDecl(madeClassOf(Field));
+    return;
+  }
+  case EVerifyFinding::ConstCast: {
+    const auto *Field = cast<FieldDecl>(Declared);
+    const NamedDecl *Where =
+        Finding.Where ? Finding.Where : diagnosticDecl(madeClassOf(Field));
+    diag(Loc,
+         "%0 is const, which coroutines rely on to keep what they look "
+         "up in it across suspensions, but its const is cast away and it "
+         "is changed here in %select{|a lambda in |the initializer of }1%2")
+        << Field << Finding.WhereKind << Where;
+    return;
+  }
   case EVerifyFinding::NotPart:
     diag(Loc, "%0 is declared to return a part of what it is given "
               "(DMibReturnsPart), but what it returns here may not be; return "

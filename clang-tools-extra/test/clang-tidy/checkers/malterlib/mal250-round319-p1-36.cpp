@@ -14,7 +14,8 @@ struct CA : CActor
 {
 	void f_Assign(COuter const &_Other)
 	{
-		mp_Outer = _Other; // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path)
+		mp_Outer = _Other; // W (audit of the differential) (restored after the audit of the differential)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Values' is declared to change only while its object is made (DMibSetInConstructor), but{{.*}}
 	}
 	void f_Direct()
 	{
