@@ -153,11 +153,54 @@ static bool misplacedKind(const Decl *D, StringRef Kind) {
   return false;
 }
 
+/// Whether \p Ref, naming \p Function, is only where a call of it is made
+/// that the argument binder sees (round 355): the callee of a direct call,
+/// also with operator syntax, or the member function of a call form the
+/// binder models, an actor call `Actor(&C::f, ...)`, `Actor.f_Call(&C::f,
+/// ...)` or `Actor.f_Bind<&C::f>(...)` (actorCallTarget).
+static bool formedOnlyForCall(const DeclRefExpr *Ref,
+                              const FunctionDecl *Function,
+                              ASTContext &Context) {
+  DynTypedNode Node = DynTypedNode::create(*Ref);
+  for (int Depth = 0; Depth < 8; ++Depth) {
+    const DynTypedNodeList Parents = Context.getParents(Node);
+    if (Parents.empty())
+      return false;
+    for (const DynTypedNode &Parent : Parents)
+      if (const auto *Call = Parent.get<CallExpr>()) {
+        if (Call->getCallee()->IgnoreParenImpCasts() == Ref)
+          return true;
+        unsigned iFirst = 0;
+        if (const FunctionDecl *Target = actorCallTarget(Call, iFirst);
+            Target &&
+            Target->getCanonicalDecl() == Function->getCanonicalDecl())
+          return true;
+        return false;
+      }
+    Node = Parents[0];
+    // Past what keeps naming it: decay, parentheses, `&`, the template
+    // argument of f_Bind.
+    if (const auto *E = Node.get<Expr>()) {
+      if (!isa<ImplicitCastExpr, ParenExpr, UnaryOperator, MemberExpr,
+               SubstNonTypeTemplateParmExpr, MaterializeTemporaryExpr>(E))
+        return false;
+    } else if (!Node.get<TemplateArgumentLoc>() &&
+               !Node.get<TemplateArgument>())
+      return false;
+  }
+  return false;
+}
+
 void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   // What refers to an annotated function, and to an annotated field. Whether
   // it is evaluated is told in `check`, after what it refers to is known to be
   // annotated, since most references aren't, and telling it walks the parents.
   Finder->addMatcher(declRefExpr(to(functionDecl())).bind("functionRef"), this);
+  // A capture-less lambda converted to a function pointer (round 355).
+  Finder->addMatcher(cxxMemberCallExpr(callee(cxxConversionDecl(
+                                           ofClass(cxxRecordDecl(isLambda())))))
+                         .bind("lambdaPointer"),
+                     this);
   Finder->addMatcher(cxxMethodDecl(isOverride()).bind("overrideMethod"), this);
   Finder->addMatcher(memberExpr().bind("member"), this);
   // A structured binding of an annotated member, like `Items` of `auto
@@ -685,33 +728,67 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       }
     return;
   }
+  // A capture-less lambda whose call operator has a parameter whose
+  // arguments list B verifies, converted to a function pointer: calls
+  // through it can't be verified, reported where it is converted (round
+  // 355).
+  if (const auto *Conversion =
+          Result.Nodes.getNodeAs<CXXMemberCallExpr>("lambdaPointer")) {
+    const CXXRecordDecl *Closure = Conversion->getRecordDecl();
+    const CXXMethodDecl *Operator =
+        Closure ? Closure->getLambdaCallOperator() : nullptr;
+    const ParmVarDecl *Verified = nullptr;
+    for (const ParmVarDecl *Parameter :
+         Operator ? Operator->parameters() : llvm::ArrayRef<ParmVarDecl *>())
+      if (verifiedParameterAnnotation(Parameter)) {
+        Verified = Parameter;
+        break;
+      }
+    if (Verified && !Unevaluated(Conversion)) {
+      const SourceLocation Loc =
+          reportLocation(Conversion->getBeginLoc(), Context.getSourceManager());
+      if (Loc.isValid())
+        diag(Loc, "a pointer to the lambda's call operator, which has a "
+                  "parameter declared %0, can call it with what isn't "
+                  "verified; call the lambda directly")
+            << verifiedParameterAnnotationName(Verified);
+    }
+    return;
+  }
   if (const auto *Ref = Result.Nodes.getNodeAs<DeclRefExpr>("functionRef")) {
     const auto *Function = cast<FunctionDecl>(Ref->getDecl());
-    // A pointer to a member function with a parameter declared
-    // `DMibActorEntriesOf`, through which it can be called with what isn't
-    // verified (S5).
-    // A direct call written with operator syntax, `*this << e`, is a
-    // direct call: its callee reference isn't a pointer (round 350).
-    bool OperatorCallee = false;
-    for (const DynTypedNode &Up : Context.getParents(*Ref))
-      if (const auto *Decay = Up.get<ImplicitCastExpr>())
-        for (const DynTypedNode &Call : Context.getParents(*Decay))
-          if (const auto *Operator = Call.get<CXXOperatorCallExpr>();
-              Operator && Operator->getCallee()->IgnoreImpCasts() == Ref)
-            OperatorCallee = true;
-    if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
-        Method && Method->isImplicitObjectMemberFunction() && !OperatorCallee &&
-        !Unevaluated(Ref) &&
-        llvm::any_of(Method->parameters(), [](const ParmVarDecl *Parameter) {
-          return entriesOfDeclaration(Parameter) != nullptr;
-        })) {
+    // A pointer to a function with a parameter whose arguments list B
+    // verifies (verifiedParameterAnnotation, the one list, round 355): a
+    // function, a member function, also through a forwarding helper, can be
+    // called through it with what isn't verified (S5). Reported where it is
+    // written, but as the callee of a direct call (also with operator syntax,
+    // `*this << e`, round 350) and in a call form the argument binder models
+    // (an actor call, `Actor(&C::f, ...)`, `Actor.f_Bind<&C::f>(...)`,
+    // actorCallTarget), whose arguments are verified at the call.
+    const ParmVarDecl *Verified = nullptr;
+    for (const ParmVarDecl *Parameter : Function->parameters())
+      if (verifiedParameterAnnotation(Parameter)) {
+        Verified = Parameter;
+        break;
+      }
+    if (Verified && !Unevaluated(Ref) &&
+        !formedOnlyForCall(Ref, Function, Context)) {
       const SourceLocation Loc =
           reportLocation(Ref->getBeginLoc(), Context.getSourceManager());
-      if (Loc.isValid())
-        diag(Loc, "a pointer to %0, which has a parameter declared to hold "
-                  "entries of a member (DMibActorEntriesOf), can call it with "
-                  "what isn't verified to be one; call it directly")
-            << Method;
+      if (Loc.isValid()) {
+        if (creditedEntriesOf(Verified))
+          diag(Loc,
+               "a pointer to %0, which has a parameter declared to hold "
+               "entries of a member (DMibActorEntriesOf), can call it with "
+               "what isn't verified to be one; call it directly")
+              << Function;
+        else
+          diag(Loc, "a pointer to %0, which has a parameter declared to point "
+                    "to what has static storage duration (DMibStaticStorage), "
+                    "can call it with what isn't verified to be so; call it "
+                    "directly")
+              << Function;
+      }
     }
     // Also of such an assignment, its phases, as of any function.
     if (std::optional<unsigned> Phases =

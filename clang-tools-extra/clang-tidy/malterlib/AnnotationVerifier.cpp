@@ -27,6 +27,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include <memory>
 
 namespace clang::tidy::malterlib {
@@ -1216,25 +1217,46 @@ static bool beforeItsValueUse(const CBody &Body, const Expr *Use) {
 /// into a new value or untracked (a stepped local names nothing, round 353).
 /// None of anything else.
 static CPath objectPath(const Expr *E, const CBody &Body, int Depth = 0);
-static CPath localPath(const VarDecl *Local, bool Loaded, const CBody &Body,
-                       int Depth) {
+/// What \p Local is made from, by the conditions of localPath, null where
+/// it names nothing.
+static const Expr *localSource(const VarDecl *Local, bool Loaded,
+                               const CBody &Body) {
   if (!Local || !Local->getInit() || isa<ParmVarDecl>(Local))
-    return {};
+    return nullptr;
   if (!Loaded)
     return (Local->hasLocalStorage() || Local->isInitCapture()) &&
                    Local->getType()->isReferenceType()
-               ? objectPath(Local->getInit(), Body, Depth + 1)
-               : CPath{};
+               ? Local->getInit()
+               : nullptr;
   if (!Local->hasLocalStorage() || Local->isInitCapture() ||
       !(Local->getType()->isPointerType() ||
         (isExtendingReference(Local) &&
          Local->getType().getNonReferenceType()->isPointerType())) ||
       Body.assigned(Local) || Body.untracking(Local))
-    return {};
+    return nullptr;
   const Expr *Init = ignoreParenNoOp(Local->getInit());
   if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Init))
     Init = Temporary->getSubExpr();
-  return pointerPath(Init, Body, Depth + 1);
+  return Init;
+}
+
+static CPath localPath(const VarDecl *Local, bool Loaded, const CBody &Body,
+                       int Depth) {
+  const Expr *Source = localSource(Local, Loaded, Body);
+  if (!Source)
+    return {};
+  return Loaded ? pointerPath(Source, Body, Depth + 1)
+                : objectPath(Source, Body, Depth + 1);
+}
+
+const Expr *localNamedSource(const VarDecl *Local) {
+  const Decl *Root = Local ? rootOf(Local) : nullptr;
+  if (!Root)
+    return nullptr;
+  const bool Pointer =
+      Local->getType().getNonReferenceType()->isPointerType() &&
+      (!Local->getType()->isReferenceType() || isExtendingReference(Local));
+  return localSource(Local, Pointer, bodyOf(Root, Local->getASTContext()));
 }
 
 bool localNamesThis(const VarDecl *Local) {
@@ -1900,10 +1922,16 @@ private:
                              int Depth);
   const Stmt *changed(const Stmt *At, const Expr *Gives, int Depth);
   bool reaches(const VarDecl *Local, const Expr *Origin, const Stmt *At);
+  static bool changeWhileConstructing(const Expr *Call,
+                                      const FunctionDecl *Callee,
+                                      const ParmVarDecl *Bound, bool Object,
+                                      bool ActorCall);
 
   const CBody &Body;
   ASTContext &Context;
-  const bool Constructing;
+  /// Cleared for what a call that isn't on the allow-list
+  /// (changeWhileConstructing) is given: judged as outside a constructor.
+  bool Constructing;
   llvm::DenseSet<std::pair<const VarDecl *, const Expr *>> Followed;
 };
 } // namespace
@@ -2067,8 +2095,14 @@ const Stmt *CFixedUses::object(const Expr *E, int Depth) {
           Call = cast<Expr>(Up.get<Stmt>());
         const auto *Made = dyn_cast_or_null<CXXMemberCallExpr>(
             Body.parentOf(Call).get<Stmt>());
-        // A call that can't be found isn't dropped: reported.
-        if (!Made || Made->getCallee()->IgnoreParens() != Binary)
+        // A call that can't be found isn't dropped: reported; through a
+        // pointer to member the callee isn't known directly, off the
+        // allow-list (changeWhileConstructing, round 355): a view that
+        // leaves, in a constructor too.
+        if (!Made || Made->getCallee()->IgnoreParens() != Binary ||
+            (Constructing &&
+             !changeWhileConstructing(Made, Made->getDirectCallee(), nullptr,
+                                      /*Object=*/true, /*ActorCall=*/false)))
           return Binary;
         return changed(Binary, Made, Depth);
       }
@@ -2427,6 +2461,41 @@ const Stmt *CFixedUses::handleOperator(const CallExpr *Call,
   return Call;
 }
 
+/// Whether, in a constructor, a non-const view of M given to \p Call is only a
+/// change made while constructing (round 355): the ONE allow-list, of
+/// argument(), method() and the pointer-to-member call alike. The callee is
+/// known directly (\p Callee, not through a function pointer, a reference
+/// to function, a pointer to member or any callee that can't be told); what
+/// is given is bound to a declared parameter (\p Bound, or the object, \p
+/// Object), not an extra argument of a variadic function; that parameter
+/// isn't declared kept; the callee's declared result isn't a future or
+/// another coroutine type; and it isn't an actor call. Anything else is a
+/// view that leaves.
+bool CFixedUses::changeWhileConstructing(const Expr *Call,
+                                         const FunctionDecl *Callee,
+                                         const ParmVarDecl *Bound, bool Object,
+                                         bool ActorCall) {
+  if (!Call || !Callee || ActorCall || (!Bound && !Object))
+    return false;
+  if (const auto *Function = dyn_cast<CallExpr>(Call)) {
+    if (Function->getDirectCallee() != Callee)
+      return false;
+  } else if (const auto *Construct = dyn_cast<CXXConstructExpr>(Call)) {
+    if (Construct->getConstructor() != Callee)
+      return false;
+  } else
+    return false;
+  if (Bound && keepsArgument(Callee, Bound->getFunctionScopeIndex()))
+    return false;
+  if (Object) {
+    const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+    if (!Method ||
+        (Method->isExplicitObjectMemberFunction() && keepsArgument(Method, 0)))
+      return false;
+  }
+  return !coroutineResult(Callee);
+}
+
 /// A change of M at \p At (a write, a non-const call, a move out): reported;
 /// while it is made dropped, what it gives, \p Gives, followed on as a view
 /// of it (round 349).
@@ -2688,8 +2757,9 @@ static bool givenCallable(const Expr *Call, const Expr *Except,
            // By its own type too, before any conversion (argumentOwnType,
            // round 354).
            (holdsCallableAnywhere(Argument->getType(), Context) ||
-            (!argumentOwnType(Argument).isNull() &&
-             holdsCallableAnywhere(argumentOwnType(Argument), Context)));
+            llvm::any_of(argumentOwnTypes(Argument), [&](QualType Own) {
+              return holdsCallableAnywhere(Own, Context);
+            }));
   });
 }
 
@@ -2701,6 +2771,11 @@ const Stmt *CFixedUses::method(const CallExpr *Call,
                                const Expr *Receiver, int Depth) {
   if (Method->isStatic())
     return nullptr;
+  // Off the allow-list, judged as outside a constructor (round 355).
+  llvm::SaveAndRestore<bool> Judged(
+      Constructing, Constructing && changeWhileConstructing(
+                                        Call, Method, nullptr, /*Object=*/true,
+                                        /*ActorCall=*/false));
   if (isa<CXXDestructorDecl>(Method))
     return changed(Call, nullptr, Depth);
   const bool Rvalue = Receiver && !Receiver->getType()->isPointerType() &&
@@ -2854,6 +2929,11 @@ const Stmt *CFixedUses::argument(const Expr *Call, const Expr *Argument,
   }
   if (Bound)
     Parameter = Bound->getType();
+  // Off the allow-list, judged as outside a constructor (round 355).
+  llvm::SaveAndRestore<bool> Judged(
+      Constructing,
+      Constructing && changeWhileConstructing(Call, Callee, Bound,
+                                              /*Object=*/false, ActorCall));
   // Given to a callee that keeps it as a view that isn't const, it leaves
   // (rounds 348-351), anywhere, before the const twin allowance; made const
   // or copied there, it doesn't.
@@ -3737,8 +3817,8 @@ CProof::CArgument CProof::argument(QualType Type, const Expr *Argument,
   // before any conversion (argumentOwnType, round 354).
   if (holdsCallable(Type, Context) ||
       holdsCallable(Argument->getType(), Context) ||
-      (!argumentOwnType(Argument).isNull() &&
-       holdsCallable(argumentOwnType(Argument), Context))) {
+      llvm::any_of(argumentOwnTypes(Argument),
+                   [&](QualType Own) { return holdsCallable(Own, Context); })) {
     Judged.Proven = false;
     return Judged;
   }
@@ -3779,11 +3859,14 @@ CProof::CArgument CProof::argument(QualType Type, const Expr *Argument,
   // pointer too, an argument that may be an element is a proven entry
   // (round 346).
   if ((Type->isPointerType() || Type->isReferenceType()) && !Judged.Inserts) {
-    const QualType OwnType = argumentOwnType(Argument);
-    const bool Pointer = !OwnType.isNull() && OwnType->isPointerType();
-    if (!OwnType.isNull() &&
-        ElementOrDerived(Pointer ? OwnType->getPointeeType()
-                                 : OwnType.getNonReferenceType())) {
+    // Of each own object, the worst (argumentOwnTypes, round 355).
+    const llvm::SmallVector<QualType, 2> OwnTypes = argumentOwnTypes(Argument);
+    const bool Pointer = !OwnTypes.empty() && OwnTypes.front()->isPointerType();
+    if (llvm::any_of(OwnTypes, [&](QualType OwnType) {
+          return ElementOrDerived(OwnType->isPointerType()
+                                      ? OwnType->getPointeeType()
+                                      : OwnType.getNonReferenceType());
+        })) {
       Judged.Asked = true;
       Judged.Proven =
           Pointer ? (Argument->isGLValue() ? loaded(Argument) : value(Argument))
@@ -4106,11 +4189,34 @@ private:
     return Named->isArrow() ? objectPointer(Named->getBase(), 0)
                             : objectGlvalue(Named->getBase(), 0);
   }
+  /// What \p E converts to a base of, the object seen through it, an
+  /// inherited Member (round 355): an implicit or written conversion to a
+  /// base, `static_cast<CBase const *>(this)`, that removes no const; else
+  /// null.
+  const Expr *toBase(const Expr *E) const {
+    const auto *Cast = dyn_cast<CastExpr>(E);
+    if (!Cast)
+      return nullptr;
+    // The written cast, also its no-op part, `static_cast<CBase const *>`.
+    if (const auto *Written = dyn_cast<ExplicitCastExpr>(Cast))
+      return (Cast->getCastKind() == CK_NoOp ||
+              Cast->getCastKind() == CK_DerivedToBase ||
+              Cast->getCastKind() == CK_UncheckedDerivedToBase) &&
+                     keepsOrAddsConst(Written, Context)
+                 ? Cast->getSubExpr()
+                 : nullptr;
+    return Cast->getCastKind() == CK_DerivedToBase ||
+                   Cast->getCastKind() == CK_UncheckedDerivedToBase
+               ? Cast->getSubExpr()
+               : nullptr;
+  }
   /// Whether the pointer \p E points to exactly the object (objectBase).
   bool objectPointer(const Expr *E, int Depth) {
     if (!E || Depth > 32)
       return false;
     E = E->IgnoreParens();
+    if (const Expr *Through = toBase(E))
+      return objectPointer(Through, Depth + 1);
     if (const auto *Cast = dyn_cast<ImplicitCastExpr>(E);
         Cast && (Cast->getCastKind() == CK_NoOp ||
                  Cast->getCastKind() == CK_LValueToRValue))
@@ -4138,6 +4244,8 @@ private:
     if (!E || Depth > 32)
       return false;
     E = E->IgnoreParens();
+    if (const Expr *Through = toBase(E))
+      return objectGlvalue(Through, Depth + 1);
     if (const auto *Cast = dyn_cast<ImplicitCastExpr>(E);
         Cast && Cast->getCastKind() == CK_NoOp)
       return objectGlvalue(Cast->getSubExpr(), Depth + 1);
@@ -5123,6 +5231,20 @@ void CVerifier::annotatedUse(const Expr *Use, const ValueDecl *Declared) {
 /// The arguments a call gives annotated parameters (B): of an entries one,
 /// an entry on the path of the object the member function is called on; of
 /// a static one, what is static.
+bool verifiedParameterAnnotation(const ParmVarDecl *Parameter) {
+  // The ONE list (round 355): DMibStaticStorage, DMibActorEntriesOf.
+  return Parameter &&
+         (staticAnnotated(Parameter) || creditedEntriesOf(Parameter));
+}
+
+const char *verifiedParameterAnnotationName(const ParmVarDecl *Parameter) {
+  if (Parameter && creditedEntriesOf(Parameter))
+    return "DMibActorEntriesOf";
+  if (Parameter && staticAnnotated(Parameter))
+    return "DMibStaticStorage";
+  return nullptr;
+}
+
 void CVerifier::calls(const Expr *Call) {
   const FunctionDecl *Callee = nullptr;
   llvm::SmallVector<const Expr *, 4> Bound;
@@ -5161,8 +5283,8 @@ void CVerifier::calls(const Expr *Call) {
           if (const auto *Original = dyn_cast<DeclRefExpr>(
                   Variable->getInit()->IgnoreImplicit()->IgnoreParenImpCasts());
               Original && isa<ParmVarDecl>(Original->getDecl()) &&
-              (staticAnnotated(Original->getDecl()) ||
-               creditedEntriesOf(Original->getDecl())))
+              verifiedParameterAnnotation(
+                  cast<ParmVarDecl>(Original->getDecl())))
             // Proven by the parameter's own annotation; any other is
             // reported where the copy is, the coroutine's parameter.
             Argument = Original;
@@ -5180,8 +5302,7 @@ void CVerifier::calls(const Expr *Call) {
     return;
   for (unsigned i = 0; i < Bound.size() && i < Callee->getNumParams(); ++i) {
     const ParmVarDecl *Parameter = Callee->getParamDecl(i);
-    if (!Bound[i] || (!staticAnnotated(Parameter) &&
-                      !creditedEntriesOf(Parameter)))
+    if (!Bound[i] || !verifiedParameterAnnotation(Parameter))
       continue;
     CPath Path;
     if (const FieldDecl *Of = creditedEntriesOf(Parameter); Of && !Actor)

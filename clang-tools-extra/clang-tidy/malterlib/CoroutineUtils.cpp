@@ -12539,10 +12539,18 @@ const ParmVarDecl *parameterOfArgument(const CallExpr *Call,
   return nullptr;
 }
 
-const Expr *argumentOwnObject(const Expr *Argument) {
-  const Expr *Own = Argument ? Argument->IgnoreParens() : nullptr;
-  while (Own)
-    if (const auto *Cast = dyn_cast<CastExpr>(Own);
+void argumentOwnObjects(const Expr *Argument,
+                        llvm::SmallVectorImpl<const Expr *> &Own) {
+  llvm::SmallPtrSet<const Expr *, 8> Seen;
+  TCRecursive<void(const Expr *, int)> Walk = [&](const Expr *E, int Depth) {
+    if (!E)
+      return;
+    if (Depth > 32 || !Seen.insert(E).second) {
+      Own.push_back(E);
+      return;
+    }
+    E = E->IgnoreParens();
+    if (const auto *Cast = dyn_cast<CastExpr>(E);
         Cast &&
         (Cast->getCastKind() == CK_NoOp ||
          Cast->getCastKind() == CK_DerivedToBase ||
@@ -12550,34 +12558,67 @@ const Expr *argumentOwnObject(const Expr *Argument) {
          Cast->getCastKind() == CK_LValueToRValue ||
          (isa<ImplicitCastExpr>(Cast) && Cast->getCastKind() == CK_BitCast &&
           Cast->getType()->isVoidPointerType())))
-      Own = Cast->getSubExpr()->IgnoreParens();
-    else if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Own))
-      Own = Temporary->getSubExpr()->IgnoreParens();
-    else if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(Own))
-      Own = Bind->getSubExpr()->IgnoreParens();
-    else if (const auto *Construct = dyn_cast<CXXConstructExpr>(Own);
-             Construct && Construct->getNumArgs() == 1 &&
-             Construct->getConstructor() &&
-             Construct->getConstructor()->isCopyOrMoveConstructor() &&
-             !Construct->isListInitialization() &&
-             Construct->getParenOrBraceRange().isInvalid())
+      return Walk(Cast->getSubExpr(), Depth + 1);
+    if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
+      return Walk(Temporary->getSubExpr(), Depth + 1);
+    if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(E))
+      return Walk(Bind->getSubExpr(), Depth + 1);
+    if (const auto *Construct = dyn_cast<CXXConstructExpr>(E);
+        Construct && Construct->getNumArgs() == 1 &&
+        Construct->getConstructor() &&
+        Construct->getConstructor()->isCopyOrMoveConstructor() &&
+        !Construct->isListInitialization() &&
+        Construct->getParenOrBraceRange().isInvalid())
       // The implicit copy into a by-value parameter, also of a base.
-      Own = Construct->getArg(0)->IgnoreParens();
-    else
-      break;
-  return Own;
+      return Walk(Construct->getArg(0), Depth + 1);
+    // Each arm of a conditional, the worst counting.
+    if (const auto *Conditional = dyn_cast<AbstractConditionalOperator>(E)) {
+      Walk(Conditional->getTrueExpr(), Depth + 1);
+      Walk(Conditional->getFalseExpr(), Depth + 1);
+      return;
+    }
+    // A local reference or pointer, by what it names (the verifier's
+    // localPath); past a pointer's `*`, the pointer it is loaded through.
+    if (const auto *Ref = dyn_cast<DeclRefExpr>(E))
+      if (const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
+          Local && !isa<ParmVarDecl>(Local) &&
+          (Local->hasLocalStorage() || Local->isInitCapture()))
+        if (const Expr *Source = localNamedSource(Local))
+          return Walk(Source, Depth + 1);
+    if (const auto *Star = dyn_cast<UnaryOperator>(E);
+        Star && Star->getOpcode() == UO_Deref) {
+      llvm::SmallVector<const Expr *, 2> Pointers;
+      argumentOwnObjects(Star->getSubExpr(), Pointers);
+      for (const Expr *Pointer : Pointers)
+        if (const auto *Address =
+                dyn_cast<UnaryOperator>(Pointer->IgnoreParens());
+            Address && Address->getOpcode() == UO_AddrOf)
+          Walk(Address->getSubExpr(), Depth + 1);
+        else
+          Own.push_back(E);
+      return;
+    }
+    Own.push_back(E);
+  };
+  Walk(Argument, 0);
 }
 
-QualType argumentOwnType(const Expr *Argument) {
-  const Expr *Own = argumentOwnObject(Argument);
-  if (!Own || Own->getType().isNull())
-    return QualType();
-  return Own->getType().getNonReferenceType();
+llvm::SmallVector<QualType, 2> argumentOwnTypes(const Expr *Argument) {
+  llvm::SmallVector<const Expr *, 2> Objects;
+  argumentOwnObjects(Argument, Objects);
+  llvm::SmallVector<QualType, 2> Types;
+  for (const Expr *Object : Objects)
+    if (!Object->getType().isNull())
+      Types.push_back(Object->getType().getNonReferenceType());
+  return Types;
 }
 
-QualType argumentOwnReferent(const Expr *Argument) {
-  const QualType Own = argumentOwnType(Argument);
-  return !Own.isNull() && Own->isPointerType() ? Own->getPointeeType() : Own;
+llvm::SmallVector<QualType, 2> argumentOwnReferents(const Expr *Argument) {
+  llvm::SmallVector<QualType, 2> Types = argumentOwnTypes(Argument);
+  for (QualType &Type : Types)
+    if (Type->isPointerType())
+      Type = Type->getPointeeType();
+  return Types;
 }
 
 /// Whether \p Of is plain data, the one definition of a key (rounds 342,
@@ -12747,14 +12788,14 @@ bool argumentCanGiveBack(QualType Parameter, const Expr *Argument,
   // The same test on the argument's OWN type, before any conversion to a
   // base (round 353): not plain data, or holding by containment what can be
   // given back.
-  const QualType OwnType = argumentOwnType(Argument);
-  if (OwnType.isNull())
-    return false;
-  return OwnType->isRecordType() &&
-         (!plainData(OwnType, Context) ||
-          holdsContained(OwnType, Referent, Context) ||
-          (Referent->isPointerType() &&
-           holdsContained(OwnType, Referent->getPointeeType(), Context)));
+  // Of each own object, the worst (argumentOwnTypes, round 355).
+  return llvm::any_of(argumentOwnTypes(Argument), [&](QualType OwnType) {
+    return OwnType->isRecordType() &&
+           (!plainData(OwnType, Context) ||
+            holdsContained(OwnType, Referent, Context) ||
+            (Referent->isPointerType() &&
+             holdsContained(OwnType, Referent->getPointeeType(), Context)));
+  });
 }
 
 bool relatedByInheritance(QualType Of, QualType To) {
@@ -13046,15 +13087,36 @@ bool isEntryOfOwnerType(QualType Result, QualType OwnerType,
         return true;
     return false;
   }
-  if (!isIteratorType(Result))
+  // An iterator of it by structure, never by its class's name (round 355):
+  // the type one of its own `begin` / `end` forms returns, `begin`, `end`,
+  // `cbegin`, `cend`, `rbegin`, `rend`, `crbegin`, `crend`, and Malterlib's
+  // `f_GetIterator...`, which the free `begin` of a range-for returns, also
+  // through its bases; or a class declared in it, or a type it declares,
+  // `std::vector<int>::iterator`, `TCMap<...>::CIterator`, that can be
+  // dereferenced (`*` or `->`).
+  const auto *Record = Result.getNonReferenceType()->getAsCXXRecordDecl();
+  if (!Record)
     return false;
-  // A type it declares, `std::vector<int>::iterator`.
+  auto Dereferenced = [&] {
+    if (!Record->hasDefinition())
+      return false;
+    for (const OverloadedOperatorKind Kind : {OO_Star, OO_Arrow}) {
+      llvm::SmallVector<const NamedDecl *, 2> Found;
+      lookupMember(Record->getDefinition(),
+                   Context.DeclarationNames.getCXXOperatorName(Kind),
+                   /*NonStatic=*/true, Found);
+      if (!Found.empty())
+        return true;
+    }
+    return false;
+  };
   QualType Sugared = Result;
   for (int Step = 0; Step < 8; ++Step) {
     if (const auto *Typedef = dyn_cast<TypedefType>(Sugared.getTypePtr())) {
       if (const auto *Class =
               dyn_cast<CXXRecordDecl>(Typedef->getDecl()->getDeclContext());
-          Class && Classes.contains(Class->getCanonicalDecl()))
+          Class && Classes.contains(Class->getCanonicalDecl()) &&
+          Dereferenced())
         return true;
       Sugared = Typedef->desugar();
       continue;
@@ -13064,14 +13126,45 @@ bool isEntryOfOwnerType(QualType Result, QualType OwnerType,
       break;
     Sugared = Next;
   }
-  // A class declared in it, `TCMap<...>::CIterator`.
-  if (const CXXRecordDecl *Record = Result->getAsCXXRecordDecl())
-    for (const DeclContext *Around = Record->getDeclContext(); Around;
-         Around = Around->getParent())
-      if (const auto *Class = dyn_cast<CXXRecordDecl>(Around);
-          Class && Classes.contains(Class->getCanonicalDecl()))
-        return true;
-  return false;
+  for (const DeclContext *Around = Record->getDeclContext(); Around;
+       Around = Around->getParent())
+    if (const auto *Class = dyn_cast<CXXRecordDecl>(Around);
+        Class && Classes.contains(Class->getCanonicalDecl()) && Dereferenced())
+      return true;
+  const QualType Iterator =
+      Result.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+  auto IteratorForm = [](const CXXMethodDecl *Method) {
+    if (!Method->getIdentifier())
+      return false;
+    const StringRef Name = identifierTextOf(Method);
+    return Name == "begin" || Name == "end" || Name == "cbegin" ||
+           Name == "cend" || Name == "rbegin" || Name == "rend" ||
+           Name == "crbegin" || Name == "crend" ||
+           Name.starts_with("f_GetIterator");
+  };
+  bool Found = false;
+  auto Returns = [&](const CXXRecordDecl *Class) {
+    for (const Decl *Member : Class->decls()) {
+      const auto *Method = dyn_cast<CXXMethodDecl>(Member);
+      if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Member))
+        Method = dyn_cast<CXXMethodDecl>(Template->getTemplatedDecl());
+      if (Method && IteratorForm(Method) &&
+          !Method->getReturnType()->isDependentType() &&
+          Method->getReturnType()
+                  .getNonReferenceType()
+                  .getCanonicalType()
+                  .getUnqualifiedType() == Iterator)
+        Found = true;
+    }
+  };
+  Returns(Owner);
+  if (!Found)
+    Owner->forallBases([&](const CXXRecordDecl *Base) {
+      if (Base->hasDefinition())
+        Returns(Base->getDefinition());
+      return !Found;
+    });
+  return Found;
 }
 
 bool selectsOwnerAccessors(const CXXForRangeStmt *Range,
@@ -13605,18 +13698,42 @@ EStatic staticValueOf(const Expr *E, ASTContext &Context) {
 const FunctionDecl *actorCallTarget(const CallExpr *Call, unsigned &iFirst) {
   // `Actor(&CApp::f_Run, Args...)`, of a call operator, and `Actor.f_Call(
   // &CApp::f_Run, Args...)`: the member function, its arguments after it.
-  const unsigned Offset = isa<CXXOperatorCallExpr>(Call) ? 1 : 0;
-  if (Call->getNumArgs() <= Offset)
-    return nullptr;
-  const auto *Address =
-      dyn_cast<UnaryOperator>(Call->getArg(Offset)->IgnoreParenImpCasts());
-  if (!Address || Address->getOpcode() != UO_AddrOf)
-    return nullptr;
-  const auto *Ref =
-      dyn_cast<DeclRefExpr>(Address->getSubExpr()->IgnoreParenImpCasts());
-  const auto *Method = Ref ? dyn_cast<CXXMethodDecl>(Ref->getDecl()) : nullptr;
-  if (!Method || Method->isStatic())
-    return nullptr;
+  // Also `Actor.f_Bind<&CApp::f_Run>(Args...)` and f_BindByValue (round
+  // 355): Malterlib declares them `template <auto tf_fFunctionPointer, ...,
+  // typename ...tfp_CCallParams> f_Bind(tfp_CCallParams &&...)` requiring
+  // the member function callable with exactly those arguments
+  // (cActorCallableWithFunctor), so argument i is its parameter i.
+  const CXXMethodDecl *Method = nullptr;
+  unsigned Offset = isa<CXXOperatorCallExpr>(Call) ? 1 : 0;
+  if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Call)) {
+    const CXXMethodDecl *Bind = Member->getMethodDecl();
+    const TemplateArgumentList *Arguments =
+        Bind ? Bind->getTemplateSpecializationArgs() : nullptr;
+    if (Bind && Bind->getIdentifier() &&
+        (identifierTextOf(Bind) == "f_Bind" ||
+         identifierTextOf(Bind) == "f_BindByValue") &&
+        Arguments && Arguments->size() >= 1 &&
+        Arguments->get(0).getKind() == TemplateArgument::Declaration) {
+      Method = dyn_cast<CXXMethodDecl>(Arguments->get(0).getAsDecl());
+      if (!Method || Method->isStatic())
+        return nullptr;
+      Offset = 0;
+    }
+  }
+  if (!Method) {
+    if (Call->getNumArgs() <= Offset)
+      return nullptr;
+    const auto *Address =
+        dyn_cast<UnaryOperator>(Call->getArg(Offset)->IgnoreParenImpCasts());
+    if (!Address || Address->getOpcode() != UO_AddrOf)
+      return nullptr;
+    const auto *Ref =
+        dyn_cast<DeclRefExpr>(Address->getSubExpr()->IgnoreParenImpCasts());
+    Method = Ref ? dyn_cast<CXXMethodDecl>(Ref->getDecl()) : nullptr;
+    if (!Method || Method->isStatic())
+      return nullptr;
+    ++Offset;
+  }
   // Only a call on an actor handle, `TCActor`, `TCWeakActor`,
   // `TCDistributedActor` or a class derived from one, of a member function
   // of an actor; any other function given a pointer to a member function,
@@ -13649,7 +13766,7 @@ const FunctionDecl *actorCallTarget(const CallExpr *Call, unsigned &iFirst) {
     });
   if (!OnHandle || !isActorClass(Method->getParent()))
     return nullptr;
-  iFirst = Offset + 1;
+  iFirst = Offset;
   return Method;
 }
 

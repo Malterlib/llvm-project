@@ -616,7 +616,8 @@ void fg_Static320(bool _bFirst, CStaticRef320 &_Ref, CBase320 &_Base, CBox320 _B
 	fg_Accept320(_Box); // W
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:15: warning: '_pDescription' is declared to point to what has static stor{{.*}}
 	CActorCall320 Actor;
-	fg_Invoke320(&CActorCall320::f_Run, Actor, &Local); // C (not an actor call)
+	fg_Invoke320(&CActorCall320::f_Run, Actor, &Local); // W (round 355): not an actor call, a pointer to a function with a DMibStaticStorage parameter formed
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:16: warning: a pointer to 'f_Run', which has a parameter declared to point to what has static storage duration (DMibStaticStorage){{.*}}
 }
 
 // Round 320 declaration rows 78, 79: stated only on a later declaration of a

@@ -8570,18 +8570,22 @@ public:
       // Of the argument's own class, before any conversion to a base or to
       // `void *` (argumentOwnReferent, round 354), given by reference or
       // pointer.
+      // Of each own object, the worst (round 355).
       {
-        const QualType Own = argumentOwnReferent(Argument);
-        const QualType Pointee = !Own.isNull() ? Own
-                                 : Type->isPointerType()
-                                     ? Type->getPointeeType()
-                                     : Type.getNonReferenceType();
-        const CXXRecordDecl *Record = Pointee->getAsCXXRecordDecl();
-        if ((Type->isPointerType() || Type->isReferenceType()) && Record &&
-            !isIteratorType(Pointee) &&
-            (canReferBack(Pointee, *Context) ||
-             (Record->hasDefinition() &&
-              Record->getDefinition()->hasMutableFields()))) {
+        llvm::SmallVector<QualType, 2> Pointees =
+            argumentOwnReferents(Argument);
+        if (Pointees.empty())
+          Pointees.push_back(Type->isPointerType()
+                                 ? Type->getPointeeType()
+                                 : Type.getNonReferenceType());
+        if ((Type->isPointerType() || Type->isReferenceType()) &&
+            llvm::any_of(Pointees, [&](QualType Pointee) {
+              const CXXRecordDecl *Record = Pointee->getAsCXXRecordDecl();
+              return Record && !isIteratorType(Pointee) &&
+                     (canReferBack(Pointee, *Context) ||
+                      (Record->hasDefinition() &&
+                       Record->getDefinition()->hasMutableFields()));
+            })) {
           if (stabilityIn(Argument, Depth + 1) == EStable::Null)
             continue;
           return false;
@@ -8593,18 +8597,21 @@ public:
       // (staticValueOf): of an annotated slot only the loaded value is.
       {
         ASTContext &Ast = const_cast<ASTContext &>(*Context);
-        // Its own type (argumentOwnType, round 354).
-        const QualType Own = argumentOwnType(Argument);
-        const QualType Given =
-            !Own.isNull() ? Own : Argument->getType().getNonReferenceType();
+        // Its own types, each of them (argumentOwnTypes, rounds 354, 355).
+        llvm::SmallVector<QualType, 2> Owns = argumentOwnTypes(Argument);
+        if (Owns.empty())
+          Owns.push_back(Argument->getType().getNonReferenceType());
         // Of an iterator, a handle or a view, the slot having static storage
         // says nothing of where it points: only a loaded pointer (round 323).
-        if (Argument->isGLValue() && Given->isPointerType()
-                ? staticValueOf(Argument, Ast) != EStatic::None &&
-                      staticStorageOf(Argument, Ast) != EStatic::None
-                : !(Argument->isGLValue() &&
-                    (isIteratorType(Given) || canReferBack(Given, Ast))) &&
-                      staticStorageOf(Argument, Ast) != EStatic::None)
+        if (llvm::all_of(Owns, [&](QualType Given) {
+              return Argument->isGLValue() && Given->isPointerType()
+                         ? staticValueOf(Argument, Ast) != EStatic::None &&
+                               staticStorageOf(Argument, Ast) != EStatic::None
+                         : !(Argument->isGLValue() &&
+                             (isIteratorType(Given) ||
+                              canReferBack(Given, Ast))) &&
+                               staticStorageOf(Argument, Ast) != EStatic::None;
+            }))
           continue;
       }
       // A temporary of a value that refers to nothing, a key, `f_FindEqual(
@@ -8622,12 +8629,13 @@ public:
       // Given by reference, of the parameter's referent and the argument's
       // own type (argumentOwnType, round 354).
       const QualType Referred = Type.getNonReferenceType();
-      const QualType OwnReferred = argumentOwnType(Argument);
       auto Refers = [&](QualType Of) {
         return !Of.isNull() && (Of->isPointerType() || isIteratorType(Of) ||
                                 canReferBack(Of, *Context));
       };
-      if (Type->isReferenceType() && (Refers(Referred) || Refers(OwnReferred)))
+      if (Type->isReferenceType() &&
+          (Refers(Referred) ||
+           llvm::any_of(argumentOwnTypes(Argument), Refers)))
         return false;
       if (Of != EStable::Stable)
         return false;

@@ -228,6 +228,20 @@ bool beforeItsValue(const Expr *Use, ASTContext &Context);
 /// of verification and credit (round 354).
 bool localNamesThis(const VarDecl *Local);
 
+/// Whether \p Parameter carries an annotation whose ARGUMENTS list B
+/// verifies at each call (round 355): the ONE list, `DMibStaticStorage` and
+/// `DMibActorEntriesOf`, read by the call binder (CVerifier::calls) and the
+/// pointer-formation rule alike; verifiedParameterAnnotationName, the one
+/// it carries (DMibActorEntriesOf first), null of none.
+bool verifiedParameterAnnotation(const ParmVarDecl *Parameter);
+const char *verifiedParameterAnnotationName(const ParmVarDecl *Parameter);
+
+/// What the local reference or pointer \p Local is made from where it names
+/// it, by the conditions of the verifier's localPath (made once, never
+/// assigned, stepped or untracked): a local reference's initializer, a local
+/// pointer's value; null otherwise (round 355, argumentOwnObjects).
+const Expr *localNamedSource(const VarDecl *Local);
+
 bool ownerAccessorGivesElement(const CallExpr *Call,
                                const CXXMethodDecl *Method, QualType Owner,
                                const ParmVarDecl *Receiver,

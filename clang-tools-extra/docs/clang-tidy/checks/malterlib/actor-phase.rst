@@ -212,7 +212,22 @@ How ``DMibSetInConstructor``, ``DMibActorEntriesOf`` and ``DMibStaticStorage``
 are verified, like Rust's borrow checker: one function body at a time, by a
 closed list of what each may do. Everything the list doesn't name is reported;
 when correct code is reported, the answer is a ``const``, an annotation, or the
-direct form.
+direct form. A function, a member function, or a capture-less lambda
+converted to a function pointer, with a parameter declared
+``DMibStaticStorage`` or ``DMibActorEntriesOf`` (the annotations whose
+arguments are verified at each call) is reported where it is named, but as
+the callee of a direct call and in an actor call, ``Actor(&C::f, ...)``,
+``Actor.f_Bind<&C::f>(...)`` or ``Actor.f_BindByValue<&C::f>(...)``, whose
+arguments are verified as the member function's parameters: a call through
+a pointer to it can't be verified. What an argument holds is judged by its
+own object, found through the body's local references and pointers and
+both arms of a conditional; at a declaration (a parameter, a member, a
+global, a call's result) by its declared type: that an object reached
+through a declaration of a base type may be of a derived class is beyond
+what one body can know (a stated limit). An iterator of an owner is told by
+structure, never by its class's name: what the owner's ``begin`` / ``end``
+forms (also ``f_GetIterator...``) return, or a class it declares that can be
+dereferenced.
 
 - Within a body a value is followed through tracked locals: a local or
   parameter of pointer, iterator or reference type that nothing takes the
@@ -358,7 +373,13 @@ by these annotations and no ``co_return`` is verified for them.
 change). In a constructor or the destructor of its class acting on ``this``
 (the whole body, the member initializers, the default member initializers,
 and a lambda called there that isn't a coroutine), the same analysis runs as
-anywhere else, following views through what calls give (free functions
+anywhere else (a non-const view of the member given to a call is only a
+change made while constructing when the callee is known directly, what is
+given is bound to a declared parameter, not an extra argument of a variadic
+function, that parameter isn't declared kept, the callee's result isn't a
+future or another coroutine type and it isn't an actor call; through a
+function pointer, a reference to function or a pointer to member it is a
+view that leaves), following views through what calls give (free functions
 too), objects made from it (``CWrap(m_Fixed)``, ``new CWrap(m_Fixed)``),
 built-in assignments and steps, xvalues, actor calls and pointers to the
 member applied to ``this``; only the verdict differs by the nature of what
@@ -653,7 +674,8 @@ arguments of ``new`` to ``operator new`` (after the size and an alignment),
 a coroutine's parameters to the promise's constructor, the operand of
 ``co_await`` to ``await_transform``. The member form of ``DMibReturnsPart``
 names the object as the object form does, also through a local reference
-or pointer made from ``this``. User-written
+or pointer made from ``this``, and through a conversion of ``this`` to a base
+(an inherited member, ``CBase::m_Y``, ``static_cast<CBase const *>(this)->m_Y``). User-written
 code is read in its semantic form, each once: of a ``co_return`` the
 initialization of the returned value in the promise's ``return_value``
 call (braces to an aggregate with an annotated member, braces or a

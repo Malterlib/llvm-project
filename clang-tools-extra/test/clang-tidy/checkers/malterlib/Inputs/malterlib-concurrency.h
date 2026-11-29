@@ -380,14 +380,17 @@ namespace NMib::NConcurrency
 			return {};
 		}
 
-		template <auto t_pFunction, typename t_FFunction, typename ...tp_CParams>
-		TCFuture<int> f_Bind(t_FFunction &&, tp_CParams &&...) const
+		// As Malterlib declares them: the member function as the template
+		// argument, called with exactly the arguments given
+		// (cActorCallableWithFunctor).
+		template <auto tf_fFunctionPointer, int tf_BindOptions = 0, typename ...tfp_CCallParams>
+		TCFuture<int> f_Bind(tfp_CCallParams &&...) const
 		{
 			return {};
 		}
 
-		template <auto t_pFunction, int t_Options = 0, typename t_FFunction, typename ...tp_CParams>
-		TCFuture<int> f_BindByValue(t_FFunction &&, tp_CParams &&...) const
+		template <auto tf_fFunctionPointer, int tf_BindOptions = 0, typename ...tfp_CCallParams>
+		TCFuture<int> f_BindByValue(tfp_CCallParams &&...) const
 		{
 			return {};
 		}

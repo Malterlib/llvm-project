@@ -1896,19 +1896,24 @@ bool relatedByInheritance(QualType Of, QualType To);
 bool canGiveBack(QualType Parameter, QualType Referent,
                  const ASTContext &Context);
 
-/// \p Argument past parentheses and the conversions that keep its object
-/// (no-op, to a base, a load, a temporary, an implicit conversion of a
-/// pointer to `void *`, the slicing copy into a by-value parameter of a
-/// base): what is given as it is.
-const Expr *argumentOwnObject(const Expr *Argument);
+/// Each object \p Argument may be given as (round 355): past parentheses and
+/// the conversions that keep its object (no-op, to a base, a load, a
+/// temporary, an implicit conversion of a pointer to `void *`, the slicing
+/// copy into a by-value parameter of a base), THROUGH the body's locals, a
+/// local reference or pointer by what it names (localNamedSource, the
+/// verifier's localPath), and each arm of a conditional. At a declaration
+/// boundary, a parameter, a member, a global, a call's result, that
+/// expression: its DECLARED type is the answer (a stated limit).
+void argumentOwnObjects(const Expr *Argument,
+                        llvm::SmallVectorImpl<const Expr *> &Own);
 
-/// The ONE source of an argument's own type for every gate judging what an
-/// argument can hold or refer to (round 354): the type of \p Argument as
-/// written, before any implicit conversion (argumentOwnObject), reference
-/// stripped; argumentOwnReferent, of a pointer its pointee (the pointee's
-/// own class), else the same.
-QualType argumentOwnType(const Expr *Argument);
-QualType argumentOwnReferent(const Expr *Argument);
+/// The ONE source of an argument's own types for every gate judging what an
+/// argument can hold or refer to (rounds 354, 355): of each own object
+/// (argumentOwnObjects) its type, reference stripped; every gate takes the
+/// worst. argumentOwnReferents: of a pointer its pointee (the pointee's own
+/// class), else the same.
+llvm::SmallVector<QualType, 2> argumentOwnTypes(const Expr *Argument);
+llvm::SmallVector<QualType, 2> argumentOwnReferents(const Expr *Argument);
 
 /// The one "can't give anything back" test of a call's argument (round
 /// 340), wherever it is asked: \p Argument, given to a parameter of type
