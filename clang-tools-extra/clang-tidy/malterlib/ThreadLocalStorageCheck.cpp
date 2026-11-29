@@ -1028,7 +1028,7 @@ CStores storesParameterUncached(const FunctionDecl *Definition,
       if (!Init)
         continue;
       CWhere Where;
-      if (const FieldDecl *Field = Initializer->getMember()) {
+      if (const FieldDecl *Field = Initializer->getAnyMember()) {
         Where.Kind = EWhere::Member;
         Where.Field = Field;
         Where.Exempt = Data.isExempt(Field->getParent());
@@ -2279,7 +2279,7 @@ void ThreadLocalStorageCheck::checkRoot(const Stmt *Root,
           !Each->isWritten() && Kind != EStatement::Default &&
           Kind != EStatement::Construction)
         continue;
-      if (const FieldDecl *Field = Each->getMember())
+      if (const FieldDecl *Field = Each->getAnyMember())
         AddRoot(Init, "the member " + Name(Field),
                 Data.isExempt(Field->getParent()), Field->getType());
       else if (Each->isBaseInitializer())

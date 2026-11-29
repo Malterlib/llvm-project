@@ -374,7 +374,7 @@ static CStorageRoots memberValueRootsUncached(const FieldDecl *const &Field) {
         continue;
       if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Body))
         for (const CXXCtorInitializer *Initializer : Constructor->inits())
-          if (Initializer->getMember() == Field && Initializer->isWritten())
+          if (Initializer->getAnyMember() == Field && Initializer->isWritten())
             Given(Initializer->getInit());
       TCRecursive<void(const Stmt *)> Visit = [&](const Stmt *S) {
         if (!S || !Told)
@@ -433,7 +433,7 @@ CStorageRoots borrowedPartRoots(const Expr *Record,
         continue;
       if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Body))
         for (const CXXCtorInitializer *Initializer : Constructor->inits())
-          if (Initializer->getMember() == First && Initializer->isWritten())
+          if (Initializer->getAnyMember() == First && Initializer->isWritten())
             Initializers.push_back(Initializer->getInit());
       if (isa<CXXConstructorDecl, CXXDestructorDecl>(Body))
         continue;
@@ -2780,7 +2780,7 @@ static EOwns madeMemberValues(const COwnerValue &Made,
       // to or that of the base it is of: what that construction makes it.
       for (const CXXCtorInitializer *Initializer : Definition->inits()) {
         const Expr *Init = Initializer->getInit();
-        if (Initializer->getMember() == Made.Part)
+        if (Initializer->getAnyMember() == Made.Part)
           Next = ownerValueOf(Init, Context);
         else if (const Type *Base = Initializer->getBaseClass();
                  (Initializer->isDelegatingInitializer() ||
@@ -6991,7 +6991,7 @@ static CStorageUses usesOf(const Expr *Use, unsigned Level,
     // A member a constructor initializes is of its object, a copy of what
     // a glvalue at 0 designates reads it (Rule R tells the caller).
     if (const auto *Initializer = Node.get<CXXCtorInitializer>()) {
-      const FieldDecl *Field = Initializer->getMember();
+      const FieldDecl *Field = Initializer->getAnyMember();
       if (E->isGLValue() && At == 0 && Field &&
           !Field->getType()->isReferenceType())
         Uses.bRead = true;

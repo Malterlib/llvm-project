@@ -803,7 +803,7 @@ const Expr *projected(const Expr *Made, llvm::ArrayRef<const FieldDecl *> Path) 
       if (Definition && Definition->getParent() == Field->getParent() &&
           BodyKeeps())
         for (const CXXCtorInitializer *Initializer : Definition->inits())
-          if (Initializer->getMember() == Field && Initializer->getInit()) {
+          if (Initializer->getAnyMember() == Field && Initializer->getInit()) {
             const Expr *Init = Initializer->getInit()->IgnoreImplicit();
             if (const ParmVarDecl *Parameter =
                     ParameterOf(Initializer->getInit());

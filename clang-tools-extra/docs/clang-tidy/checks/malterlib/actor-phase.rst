@@ -370,8 +370,14 @@ pointer, reference, iterator or handle that can change it) leaves is
 reported there like anywhere else: stored in a member or a global (by a
 member initializer or a default member initializer too), returned, captured
 by a closure that leaves, given to a callee that keeps it
-(``DMibKeepsArgument``, also through an actor call); a copy or a move of it,
-another object, isn't a view. Elsewhere, each
+(``DMibKeepsArgument``, also through an actor call or an explicit object
+parameter, also outside a constructor, before the allowance of a const
+twin); a copy or a move of it, another object, isn't a view. A local
+reference that stands for a local holding a view (by the designation of its
+initializer) is another name for it whatever ``const`` the reference or the
+slot carries; what the view can change is told by the pointee's constness.
+A constructor's member initializer is read by the member it initializes,
+also one reached through anonymous structs or unions. Elsewhere, each
 use of the member, of a part of it (a by-value member that isn't ``mutable``
 or a reference, an element), or of a view of it that isn't const, must be
 one of these; as an xvalue (through ``std::move``, ``fg_Move``, a cast to an
@@ -458,7 +464,11 @@ and implicit no-op conversions are looked through on the way into a proof:
   declared result, a pointer or a reference to the element type or an iterator
   of it, and given nothing that can give back what isn't an entry, as the
   credit side tells it: no pointer or reference to the element type or a base
-  of it, no ``void *``, no reference to such a pointer; one giving a
+  of it, no ``void *``, no reference to such a pointer, nor anything that
+  holds by containment, by value, in an array, or as an element or key of a
+  declared owner inside it at any depth, what is related to the element type
+  by inheritance either way or a pointer to it, an owner of unrelated plain
+  data such as a string staying a key; one giving a
   reference to a pointer to the element type gives a slot ``Member`` keeps,
   what is loaded from it no entry; a slot an annotated collection's
   non-const accessor gives is judged as an annotated pointer named directly,
@@ -703,11 +713,19 @@ binds to its copy, and on a reference whose referent is a pointer, another
 reference, a view, an iterator or a handle, which only refers on, the
 annotation vouching for it and not for what it shows, of a parameter, a
 member or a result alike, a reference to an ordinary class object staying
-valid; any annotation of this work on a declaration kind it isn't for, a
-type alias, an enumeration, or a class where it has no class form, which
-only ``DMibKeepsGivenFunction``, ``DMibIntrusiveLink`` and
-``DMibIntrusiveCollection`` have); an override annotated differently from
-what it overrides.
+valid; any annotation of this work on a declaration kind it isn't for, by
+one table: ``DMibSetInConstructor`` on members, ``DMibActorEntriesOf`` on
+members and on parameters and results of member functions,
+``DMibStaticStorage`` on parameters, variables, members and results,
+``DMibReturnsPart`` on parameters and functions, ``DMibKeepsGivenFunction``
+on functions, parameters and classes, ``DMibReturnsThreadLocal`` and
+``DMibReturnsGivenThreadLocal`` on functions, ``DMibIntrusiveLink`` and
+``DMibIntrusiveCollection`` on classes, and on any other kind, a type alias
+and an enumeration included, reported once; a function with no body of its
+own to verify, defaulted or deleted, also in a template, reported on the
+template's own declaration whether or not it is instantiated; a static data
+member of a class template specialized explicitly is covered only by its own
+annotation); an override annotated differently from what it overrides.
 When correct code is reported: annotate the helper's parameter or result, or
 write the direct form (the lookup, the address of the static object) in the
 function.

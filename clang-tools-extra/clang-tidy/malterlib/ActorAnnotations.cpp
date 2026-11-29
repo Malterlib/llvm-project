@@ -112,6 +112,11 @@ static const Decl *specializedOriginal(const Decl *D) {
 /// specialization; a member template specialized for one instantiation of
 /// its class.
 static bool writtenSpecialization(const Decl *D) {
+  // A static data member specialized explicitly, `template <> int const
+  // *CS<int>::ms_p = ...;` (round 351), or a variable template's.
+  if (const auto *Variable = dyn_cast_or_null<VarDecl>(D))
+    return Variable->getTemplateSpecializationKind() ==
+           TSK_ExplicitSpecialization;
   if (const auto *Function = dyn_cast_or_null<FunctionDecl>(D)) {
     if (Function->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
       return true;
@@ -137,6 +142,8 @@ static bool writtenSpecialization(const Decl *D) {
 /// instantiation the pattern, primary or partial; of a member class the
 /// member of the template.
 static const Decl *instantiatedFromOneStep(const Decl *D) {
+  if (const auto *Variable = dyn_cast_or_null<VarDecl>(D))
+    return Variable->getInstantiatedFromStaticDataMember();
   if (const auto *Function = dyn_cast_or_null<FunctionDecl>(D)) {
     if (const FunctionDecl *Pattern =
             Function->getTemplateInstantiationPattern();
@@ -1078,6 +1085,21 @@ bool staticStorageStated(const Decl *D) {
                         });
   };
   if (const auto *Variable = dyn_cast<VarDecl>(D)) {
+    // A static data member of a class template specialized explicitly is
+    // covered only by its own annotation (round 351): on its own
+    // declaration, written out of the class, not the member clang made in
+    // the class's instantiation from the template's.
+    if (Variable->isStaticDataMember() &&
+        Variable->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
+      return llvm::any_of(Variable->redecls(), [&](const VarDecl *Each) {
+        return Each->isOutOfLine() &&
+               llvm::any_of(Each->specific_attrs<AnnotateAttr>(),
+                            [](const AnnotateAttr *Attribute) {
+                              return !Attribute->isInherited() &&
+                                     Attribute->getAnnotation() ==
+                                         AnnotationStaticStorage;
+                            });
+      });
     const VarDecl *First = Variable->getFirstDecl();
     if (const VarDecl *Pattern = First->getTemplateInstantiationPattern())
       First = Pattern->getFirstDecl();

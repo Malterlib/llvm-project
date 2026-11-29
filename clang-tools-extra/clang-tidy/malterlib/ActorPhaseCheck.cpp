@@ -105,6 +105,54 @@ void ActorPhaseCheck::storeCheckOptions(ClangTidyOptions::OptionMap &Opts) {
   Options.store(Opts, "NodeStableContainers", NodeStableContainers);
 }
 
+/// Whether \p D is what clang made of a template's declaration in an
+/// instantiation, not one written: of a function, a parameter, a member, a
+/// variable, also inside an instantiated function or class.
+static bool instantiatedDeclaration(const Decl *D) {
+  for (const Decl *At = D; At;) {
+    if (const auto *Function = dyn_cast<FunctionDecl>(At);
+        Function && Function->getTemplateInstantiationPattern())
+      return true;
+    if (const auto *Variable = dyn_cast<VarDecl>(At);
+        Variable && Variable->getTemplateInstantiationPattern())
+      return true;
+    if (const auto *Record = dyn_cast<CXXRecordDecl>(At)) {
+      if (Record->getTemplateInstantiationPattern())
+        return true;
+      if (const auto *Specialization =
+              dyn_cast<ClassTemplateSpecializationDecl>(Record);
+          Specialization && !Specialization->isExplicitSpecialization())
+        return true;
+    }
+    const DeclContext *Context = At->getDeclContext();
+    At = Context ? dyn_cast<Decl>(Context) : nullptr;
+  }
+  return false;
+}
+
+/// Whether the annotation \p Kind of this work on \p D is on a declaration
+/// kind it isn't for, by the one table (round 351, PROOF-AUDIT), of the
+/// kinds no other rule reports: DMibSetInConstructor is for members only,
+/// DMibReturnsPart for parameters and functions, DMibKeepsGivenFunction for
+/// functions, parameters and classes, the thread annotations for functions
+/// only, the intrusive ones for classes only.
+static bool misplacedKind(const Decl *D, StringRef Kind) {
+  const bool Parameter = isa<ParmVarDecl>(D);
+  const bool Variable = isa<VarDecl>(D) && !Parameter;
+  const bool Field = isa<FieldDecl>(D);
+  const bool Function = isa<FunctionDecl>(D);
+  if (Kind == AnnotationSetInConstructor)
+    return Parameter || Variable || Function;
+  if (Kind == AnnotationReturnsPart || Kind == AnnotationKeepsGivenFunction)
+    return Variable || Field;
+  if (Kind == AnnotationReturnsThreadLocal ||
+      Kind == AnnotationReturnsGivenThreadLocal)
+    return Parameter || Variable || Field;
+  if (Kind == AnnotationIntrusiveLink || Kind == AnnotationIntrusiveCollection)
+    return Parameter || Variable || Field || Function;
+  return false;
+}
+
 void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   // What refers to an annotated function, and to an annotated field. Whether
   // it is evaluated is told in `check`, after what it refers to is known to be
@@ -509,6 +557,40 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     });
     return;
   }
+  // An annotation of this work on a declaration kind it isn't for, by the one
+  // table (misplacedKind, round 351), of the declarations kinds that no other
+  // rule here reports for it: once, at the written declaration, a template's
+  // pattern too.
+  for (const char *Id : {"annotatedParameter", "annotatedVariable",
+                         "annotatedField", "annotatedFunction"})
+    if (const auto *Declared = Result.Nodes.getNodeAs<DeclaratorDecl>(Id);
+        Declared && !instantiatedDeclaration(Declared))
+      for (const auto *Attribute : Declared->specific_attrs<AnnotateAttr>())
+        if (!Attribute->isInherited() &&
+            misplacedKind(Declared, Attribute->getAnnotation())) {
+          diag(Declared->getLocation(),
+               "%0 is declared with an annotation ('%1') on a declaration "
+               "kind it isn't for: it credits nothing; see the annotation's "
+               "documentation for where it is written")
+              << Declared << Attribute->getAnnotation();
+          break;
+        }
+  // What a template's own declaration tells, a function with no body of its
+  // own to verify (`= delete`, `= default`), reported on the pattern once,
+  // whether or not it is instantiated (bodilessMisuse, round 351); every
+  // other rule by what the template is instantiated as.
+  if (const auto *Function =
+          Result.Nodes.getNodeAs<FunctionDecl>("annotatedFunction");
+      Function && Function->isTemplated())
+    for (const auto &[Kind, Name] :
+         {std::pair{AnnotationReturnsPart, "DMibReturnsPart"},
+          std::pair{AnnotationStaticStorage, "DMibStaticStorage"},
+          std::pair{AnnotationActorEntriesOf, "DMibActorEntriesOf"}})
+      if (bodilessMisuse(Function, Kind))
+        diag(Function->getLocation(),
+             "%0 is declared %1, but has no body of its own to verify, being "
+             "defaulted or deleted, which is a misuse: it credits nothing")
+            << Function << Name;
   // What a template is instantiated as, not the template, whose types and
   // calls its instantiations tell.
   // A member initializer has no parent of its own: by its initializer.

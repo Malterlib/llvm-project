@@ -209,11 +209,10 @@ public:
   /// The first place in the body that makes \p Local untracked (\p
   /// isTrackedLocal), and whether anything assigns or steps it.
   const Stmt *untracking(const VarDecl *Local) const;
-  /// What untracks \p Local but the local references bound to it, its other
-  /// names, in \p Aliases (round 349).
-  const Stmt *
-  untrackingBut(const VarDecl *Local,
-                llvm::SmallVectorImpl<const VarDecl *> &Aliases) const;
+  /// What untracks \p Local but binding a local reference to it (rounds
+  /// 349, 351): what the reference names is told by the designation, not
+  /// here.
+  const Stmt *untrackingButReferences(const VarDecl *Local) const;
   bool assigned(const VarDecl *Local) const;
 
   const Decl *Root;
@@ -242,7 +241,6 @@ private:
   struct CLocalFacts {
     const Stmt *Untracking = nullptr;
     const Stmt *UntrackingOther = nullptr;
-    llvm::SmallVector<const VarDecl *, 1> Aliases;
     bool Assigned = false;
   };
   mutable llvm::DenseMap<const VarDecl *, CLocalFacts> Facts;
@@ -735,7 +733,6 @@ void CBody::localFacts(const VarDecl *Local) const {
             Variable->getInit()->IgnoreParenImpCasts() ==
                 Named->IgnoreParenImpCasts()) {
           Earliest(Fact.Untracking, Named);
-          Fact.Aliases.push_back(Variable);
         } else
           Untrack(Named);
       }
@@ -950,12 +947,9 @@ const Stmt *CBody::untracking(const VarDecl *Local) const {
   return Facts[Local].Untracking;
 }
 
-const Stmt *
-CBody::untrackingBut(const VarDecl *Local,
-                     llvm::SmallVectorImpl<const VarDecl *> &Aliases) const {
+const Stmt *CBody::untrackingButReferences(const VarDecl *Local) const {
   if (!Facts.count(Local))
     localFacts(Local);
-  llvm::append_range(Aliases, Facts[Local].Aliases);
   return Facts[Local].UntrackingOther;
 }
 
@@ -1888,7 +1882,7 @@ const Stmt *CFixedUses::object(const Expr *E, int Depth) {
     return initialized(Variable, E, EView::Object, Depth);
   // A reference member or parameter bound to it: only to const.
   if (const auto *Initializer = Parent.get<CXXCtorInitializer>()) {
-    const FieldDecl *Member = Initializer->getMember();
+    const FieldDecl *Member = Initializer->getAnyMember();
     return Member && Member->getType()->isReferenceType() &&
                    Member->getType().getNonReferenceType().isConstQualified()
                ? nullptr
@@ -2469,10 +2463,27 @@ const Stmt *CFixedUses::stored(const VarDecl *Local, const Expr *Origin,
   if (Local->isInitCapture() &&
       !isa_and_nonnull<LambdaExpr>(Body.declaredIn(Local)))
     return Origin;
-  // Also through the local references bound to it, its other names, whose
-  // uses are followed alike (rounds 348, 349).
+  // Also through the local references that stand for it, its other names,
+  // whose uses are followed alike (rounds 348-351): by the shared
+  // designation of their initializers (designatedSlots), whatever `const`
+  // the reference or the slot carries; what the view can change is told by
+  // the pointee's constness where it is used.
   llvm::SmallVector<const VarDecl *, 2> Names{Local};
-  if (const Stmt *Escape = Body.untrackingBut(Local, Names))
+  for (const VarDecl *Variable : Body.Variables) {
+    if (Variable == Local || !Variable->getType()->isReferenceType() ||
+        !Variable->hasLocalStorage() || isa<ParmVarDecl>(Variable) ||
+        Variable->isInitCapture() || !Variable->getInit() ||
+        isExtendingReference(Variable))
+      continue;
+    bool Told = true;
+    const llvm::SmallVector<CSlot, 2> Slots =
+        designatedSlots(Variable->getInit(), Context, &Told);
+    if (Told && Slots.size() == 1 && Slots.front().Variable == Local &&
+        Slots.front().Path.empty() && !Slots.front().Element &&
+        Slots.front().Place == EPlace::Variable)
+      Names.push_back(Variable);
+  }
+  if (const Stmt *Escape = Body.untrackingButReferences(Local))
     return Escape;
   for (const VarDecl *Name : Names) {
     for (const DeclRefExpr *Ref : Body.refs(Name)) {
@@ -2484,9 +2495,9 @@ const Stmt *CFixedUses::stored(const VarDecl *Local, const Expr *Origin,
         continue;
       }
       // The name another one is bound to, which is that name (round 349).
-      if (Name == Local &&
-          llvm::any_of(llvm::drop_begin(Names), [&](const VarDecl *Alias) {
-            return Alias->getInit()->IgnoreParenImpCasts() == Ref;
+      if (llvm::any_of(llvm::drop_begin(Names), [&](const VarDecl *Alias) {
+            return Alias != Name &&
+                   Alias->getInit()->IgnoreParenImpCasts() == Ref;
           }))
         continue;
       // Of the other name, every use: what it holds isn't followed.
@@ -2545,10 +2556,10 @@ const Stmt *CFixedUses::method(const CallExpr *Call,
     if (!Self->isReferenceType() ||
         Self.getNonReferenceType().isConstQualified())
       return nullptr;
-    // The object is a use like any argument (round 350): given to an
+    // The object is a use like any argument (rounds 350, 351): given to an
     // explicit object parameter declared to keep it, it leaves, also of an
-    // operator.
-    if (Constructing && keepsArgument(Method, 0))
+    // operator, anywhere, before the const twin allowance.
+    if (keepsArgument(Method, 0))
       return Call;
   } else if (Method->isConst())
     return nullptr;
@@ -2681,8 +2692,9 @@ const Stmt *CFixedUses::argument(const Expr *Call, const Expr *Argument,
   if (Bound)
     Parameter = Bound->getType();
   // Given to a callee that keeps it as a view that isn't const, it leaves
-  // (rounds 348-350); made const or copied there, it doesn't.
-  if (Constructing && Callee && Bound &&
+  // (rounds 348-351), anywhere, before the const twin allowance; made const
+  // or copied there, it doesn't.
+  if (Callee && Bound &&
       keepsArgument(Callee, Bound->getFunctionScopeIndex()) &&
       (View == EView::Object
            ? Parameter->isReferenceType() &&
@@ -4989,7 +5001,7 @@ void CVerifier::members() {
   // initializer is judged at the member.
   if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Body.Root))
     for (const CXXCtorInitializer *Initializer : Constructor->inits())
-      if (const FieldDecl *Field = Initializer->getMember();
+      if (const FieldDecl *Field = Initializer->getAnyMember();
           Field && Initializer->getInit() &&
           (Initializer->isWritten() ||
            (!isa<CXXDefaultInitExpr>(Initializer->getInit()) &&
@@ -5317,6 +5329,31 @@ static bool ownClassParameter(const FunctionDecl *Function,
          });
 }
 
+/// Whether \p Argument, given to \p Function of the class form, is a keeper
+/// by the class of the argument as written, before any conversion to a base
+/// (round 351): of the keeper's own class, declared DMibKeepsGivenFunction,
+/// or derived from such a class; never by the parameter's class.
+static bool keeperArgument(const FunctionDecl *Function, const Expr *Argument) {
+  const CXXRecordDecl *Own = nonMemberOperatorClass(Function);
+  if (const auto *Method = dyn_cast<CXXMethodDecl>(Function); !Own && Method)
+    Own = Method->getParent();
+  if (!Own || !Argument)
+    return false;
+  const Expr *Written = Argument->IgnoreImplicit()->IgnoreParenImpCasts();
+  const CXXRecordDecl *Of =
+      Written->getType().getNonReferenceType()->getAsCXXRecordDecl();
+  if (!Of)
+    return false;
+  if (Of->getCanonicalDecl() == Own->getCanonicalDecl() ||
+      keepsGivenFunction(Of))
+    return true;
+  const CXXRecordDecl *Definition = Of->getDefinition();
+  return Definition && Definition->hasDefinition() &&
+         !Definition->forallBases([](const CXXRecordDecl *Base) {
+           return !keepsGivenFunction(Base);
+         });
+}
+
 /// Whether \p Construct copies a keeper as a copy constructor does, besides
 /// a copy or move constructor (round 336): a constructor of a class declared
 /// DMibKeepsGivenFunction with exactly one parameter, as written (no pack),
@@ -5334,7 +5371,8 @@ static bool keeperCopyConstructor(const CXXConstructExpr *Construct) {
   if (Written->getNumParams() != 1 ||
       Written->getParamDecl(0)->isParameterPack())
     return false;
-  return ownClassParameter(Constructor, Constructor->getParamDecl(0));
+  return ownClassParameter(Constructor, Constructor->getParamDecl(0)) ||
+         keeperArgument(Constructor, Construct->getArg(0));
 }
 
 /// Whether \p Parameter of \p Function is its object operand, never a kept
@@ -5573,6 +5611,10 @@ static bool vouchedCall(const CallExpr *Call, const Expr *Given,
   // credit side's own test (keepsGivenFunctionByClass, round 328).
   if (Callee->getOverloadedOperator() == OO_Equal) {
     const ParmVarDecl *Bound = parameterOfArgument(Call, Callee, Given);
+    // A keeper assigned from a keeper, by the argument's own class, is a
+    // copy assignment of one, which doesn't vouch (rounds 335, 351).
+    if (keeperArgument(Callee, Given))
+      return false;
     return Bound && keepsGivenFunction(Callee) &&
            keepsGivenFunctionAt(Callee, Bound->getFunctionScopeIndex());
   }

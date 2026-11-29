@@ -3529,7 +3529,7 @@ parameterKeptUncached(const std::pair<const FunctionDecl *, unsigned> &Key) {
   if (OwnObject) {
     if (Constructor)
       for (const CXXCtorInitializer *Initializer : Constructor->inits())
-        if (const FieldDecl *Field = Initializer->getMember())
+        if (const FieldDecl *Field = Initializer->getAnyMember())
           Defined[Field].push_back(Initializer);
     const CEffectIndex &Index = sharedFlowCache().indexOf(Body, Context);
     forEachRunning(Definition, Body, Body, Context, [&](const Stmt *S) {
@@ -4017,7 +4017,7 @@ parameterKeptUncached(const std::pair<const FunctionDecl *, unsigned> &Key) {
                      : nullptr;
       Locals.clear();
       FollowNames(Parameter);
-      const FieldDecl *Field = Initializer->getMember();
+      const FieldDecl *Field = Initializer->getAnyMember();
       if (!Field)
         continue;
       COperandEffect Given;
@@ -12518,19 +12518,32 @@ bool canGiveBack(QualType Parameter, QualType Referent,
   if (relatedByInheritance(Of, To))
     return true;
   const auto *OfClass = Of->getAsCXXRecordDecl();
-  // Also as a subobject it holds by value, `&_Query.m_Fallback`, or an
-  // element of an array of one, in it or its bases.
+  // Also as what it holds by containment (section E, round 351): a
+  // subobject by value, `&_Query.m_Fallback`, an element of an array, in it
+  // or its bases, and the elements and keys of every declared owner in it,
+  // at any depth, related to the element by inheritance either way, also a
+  // pointer one holds to such; an owner of unrelated plain data, a string or
+  // a vector of numbers, gives nothing back.
   TCRecursive<bool(QualType, int)> Holds = [&](QualType Type, int Depth) {
     Type = Type.getCanonicalType().getUnqualifiedType();
-    if (Type == To)
+    if (relatedByInheritance(Type, To))
       return true;
     if (Depth > 8)
       return true;
     if (const ArrayType *Array = Type->getAsArrayTypeUnsafe())
       return Holds(Array->getElementType(), Depth + 1);
+    if (Depth > 0 && Type->isPointerType())
+      return relatedByInheritance(Type->getPointeeType(), To);
     const auto *Record = Type->getAsCXXRecordDecl();
     if (!Record || !Record->hasDefinition())
       return false;
+    if (isDeclaredOwnerType(Type, Context)) {
+      llvm::SmallVector<QualType, 4> Held;
+      heldTypesOf(Type, Context, Held);
+      for (const QualType Each : Held)
+        if (Holds(Each, Depth + 1))
+          return true;
+    }
     Record = Record->getDefinition();
     for (const FieldDecl *Field : Record->fields())
       if (!Field->getType()->isReferenceType() &&
