@@ -2221,13 +2221,11 @@ const Stmt *CFixedUses::object(const Expr *E, int Depth) {
 
 /// The step into a field \p Field of M or a view of it, ONE function for
 /// `.` and `->` (round 357): the base's own class decides, for `->` the
-/// pointee's. A `mutable` or reference member isn't a part of it; the
-/// loaded value of a pointer member of a declared owner (its internals) is
-/// a view of what it owns, with the pointee's constness, followed like the
-/// result of the owner's own accessor (round 356), `mp_Outer.m_pData->
-/// f_Clear()`, `(&mp_Values)->m_pData`; any other member is a part of it.
-/// (Round 358's replacement by one report at the naming is held: it turns
-/// mal250-verify-A's `(void)mp_Box.m_Cache` into a report.)
+/// pointee's. A `mutable` or reference member isn't a part of it. A data
+/// member of a DECLARED OWNER that is a part of it, named on M's path, is
+/// reported where it is named: the owner's internals aren't followed,
+/// whatever is then done with them (round 359, replacing the following of
+/// rounds 356 and 357). Any other member is a part of it.
 const Stmt *CFixedUses::field(const MemberExpr *Member, const FieldDecl *Field,
                               int Depth) {
   if (Field->isMutable() || Field->getType()->isReferenceType())
@@ -2235,11 +2233,8 @@ const Stmt *CFixedUses::field(const MemberExpr *Member, const FieldDecl *Field,
   QualType Class = Member->getBase()->getType().getNonReferenceType();
   if (Member->isArrow() && Class->isPointerType())
     Class = Class->getPointeeType();
-  if (Field->getType()->isPointerType() && isDeclaredOwnerType(Class, Context))
-    if (const auto *Load = dyn_cast_or_null<ImplicitCastExpr>(
-            Body.parentOf(Member).get<Stmt>());
-        Load && Load->getCastKind() == CK_LValueToRValue)
-      return pointer(Load, Depth + 1);
+  if (isDeclaredOwnerType(Class, Context))
+    return Member;
   return object(Member, Depth + 1);
 }
 

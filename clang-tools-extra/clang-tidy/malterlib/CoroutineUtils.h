@@ -1746,8 +1746,11 @@ bool actorCallCopiesArguments(const CallExpr *Call);
 /// (round 357): every context but the allow-list of where it is a
 /// temporary of it, the operand of `co_await` (through parentheses and
 /// recognised moves), the object or an argument of a call, a discarded
-/// value. Part of what the argument binder gives for every actor call, read
-/// by lists B and C (list A keeps every actor call's argument already).
+/// value. It follows the bound call into every object whose type holds it
+/// by containment or can refer to it (round 359), `App(&C::f, r) % "msg"`;
+/// a call giving anything else, a future, runs or takes it. Part of what the
+/// argument binder gives for every actor call, read by lists B and C (list
+/// A keeps every actor call's argument already).
 bool boundCallKept(const CallExpr *Call, ASTContext &Context);
 
 /// The member function an actor call of \p Call runs (actorCallTarget), and

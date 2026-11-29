@@ -612,7 +612,12 @@ Options
    on, discarded, or converted to a future, which runs it there) or copies
    its arguments: a bound call kept as itself, ``auto Call = Actor(&C::f,
    _f); return Call;`` or returned from an ``auto`` function, holds a
-   reference to the keeper's own parameter and lets it go; the listed
+   reference to the keeper's own parameter and lets it go, also kept in
+   an object whose type holds it or can refer to it, returned from an
+   ``auto`` function as ``Actor(&C::f, fg_Move(_f)) % "Failed"`` (a
+   ``TCFutureWithExceptionTransformer``), a ``TCFuturePack`` or a
+   ``.f_Wrap()``, while ``return (Actor(&C::f, fg_Move(_f)) %
+   "Failed").f_Dispatch();`` runs it there; the listed
    ``f_DispatchWithReturn`` alike; an actor call the binder can't bind (a
    target not written ``&C::f``, not a member of an actor class, or that
    can't be told) vouches for nothing, the name rule of ``TCActor`` and its

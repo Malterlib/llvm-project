@@ -2,6 +2,8 @@
 
 // A minimal model of the Malterlib concurrency API for the coroutine checks.
 
+#define MAL250_CONCURRENCY_INCLUDED
+
 // The annotations of Mib/Core/TidyAnnotations that state what the checks can't
 // see.
 #define DMibRunsGivenFunction [[clang::annotate("malterlib-runs-given-function")]]
@@ -375,9 +377,31 @@ namespace NMib::NConcurrency
 		operator TCFuture<t_CReturn> () &&;
 		t_CReturn f_CallSync() &&;
 		t_CReturn f_CallSync(double _Timeout) &&;
-		// Not as Malterlib's (round 358, held): its f_Wrap gives an object
-		// holding a pointer to it, its `%` a TCFutureWithExceptionTransformer
-		// holding it by value, and its `+` a TCFuturePack; those names clash
+#ifdef MAL250_BOUND_CALL_COMPOSITION
+		// As Malterlib's, for the tests that include
+		// malterlib-bound-call-composition.h first (round 359): its f_Wrap
+		// gives an object holding a pointer to it, its `%` a
+		// TCFutureWithExceptionTransformer holding it by value, its `+` a
+		// TCFuturePack holding both.
+		struct CNoUnwrapAsyncResult
+		{
+			TCAwaiter<t_CReturn> operator co_await () &&;
+
+			TCBoundActorCall *m_pWrapped;
+		};
+		CNoUnwrapAsyncResult f_Wrap() &&;
+		template <typename t_CMessage>
+		auto operator % (t_CMessage const &) && -> TCFutureWithExceptionTransformer<t_CReturn, TCBoundActorCall>;
+		template <typename tf_COther>
+		auto operator + (tf_COther &&_Other) && -> TCFuturePack<TCBoundActorCall, tf_COther>;
+		template <typename tf_CRight>
+		void operator > (tf_CRight &&_Right) &&;
+#else
+		// Not as Malterlib's: its f_Wrap gives an object holding a pointer
+		// to it, its `%` a TCFutureWithExceptionTransformer holding it by
+		// value, and its `+` a TCFuturePack. Those are declared as
+		// Malterlib's under MAL250_BOUND_CALL_COMPOSITION
+		// (malterlib-bound-call-composition.h, round 359); their names clash
 		// with definitions of their own in runs-to-completion.cpp and
 		// coroutine-reference-capture.cpp.
 		TCFuture<t_CReturn> f_Wrap() &&;
@@ -386,6 +410,7 @@ namespace NMib::NConcurrency
 		{
 			return {};
 		}
+#endif
 		void f_DiscardResult() &&;
 	};
 

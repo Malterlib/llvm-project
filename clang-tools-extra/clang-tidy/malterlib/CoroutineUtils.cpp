@@ -13878,12 +13878,40 @@ const FunctionDecl *actorCallTarget(const CallExpr *Call, unsigned &iFirst) {
   return Method;
 }
 
+/// Whether a value of \p Of holds the bound call of type \p Bound by
+/// containment or can refer to it, by its TYPE (round 359): the type
+/// itself, or a class related to it by inheritance, a pointer or a
+/// reference to one, at any depth of the containment walk (walkContained),
+/// `TCFutureWithExceptionTransformer` holding it by value, `TCFuturePack`,
+/// `CNoUnwrapAsyncResult` holding a pointer to it.
+static bool holdsOrRefersTo(QualType Of, QualType Bound,
+                            const ASTContext &Context) {
+  Bound = Bound.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+  return walkContained(
+      Of.getNonReferenceType(), Context, [&](QualType Type, int) -> EContained {
+        if (Type->isReferenceType() || Type->isPointerType())
+          return relatedByInheritance(Type->getPointeeType(), Bound)
+                     ? EContained::Found
+                     : EContained::Leaf;
+        if (relatedByInheritance(Type, Bound))
+          return EContained::Found;
+        return EContained::Into;
+      });
+}
+
 bool boundCallKept(const CallExpr *Call, ASTContext &Context) {
   // An ALLOW-LIST of where it is a temporary of its full expression (round
   // 357): the operand of `co_await` (through parentheses and recognised
   // moves), the object or an argument of a call, a discarded value; kept
   // in every other context, braces, an aggregate's field, a conditional, a
-  // comma, `new`, any initializer or assignment, a return.
+  // comma, `new`, any initializer or assignment, a return. KEPT FOLLOWS the
+  // bound call into every object whose type holds it by containment or can
+  // refer to it (holdsOrRefersTo, round 359): what a call, a member access
+  // or a constructor of it gives, `App(&C::f, r) % "msg"`,
+  // `App(&C::f, r).f_Wrap()`, `App(&C::f, r) + App(&C::g)`, judged by the
+  // same list; a call that gives anything else, a future (`f_Call`,
+  // `f_Dispatch`, the conversion to a future), runs or takes it there.
+  const QualType Bound = Call->getType();
   const Expr *E = Call;
   for (int Depth = 0; E && Depth < 32; ++Depth) {
     const DynTypedNodeList Parents = Context.getParents(*E);
@@ -13925,16 +13953,42 @@ bool boundCallKept(const CallExpr *Call, ASTContext &Context) {
         E = Outer;
         continue;
       }
-      // The object or an argument of a call.
+      // The object or an argument of a call: what it gives, if it holds or
+      // can refer to the bound call.
+      if (holdsOrRefersTo(Outer->getType(), Bound, Context)) {
+        E = Outer;
+        continue;
+      }
       return false;
     }
     if (const auto *Member = dyn_cast<MemberExpr>(P);
-        Member && Member->getBase() == E)
+        Member && Member->getBase() == E) {
+      // The object of a member call, or a member of it: what it gives, if
+      // it holds or can refer to the bound call.
+      const Expr *Up = Member;
+      if (const DynTypedNodeList Above = Context.getParents(*Member);
+          !Above.empty())
+        if (const auto *MemberCall = Above[0].get<CXXMemberCallExpr>();
+            MemberCall && MemberCall->getCallee() == Member)
+          Up = MemberCall;
+      if (holdsOrRefersTo(Up->getType(), Bound, Context)) {
+        E = Up;
+        continue;
+      }
       return false;
+    }
     if (const auto *Construct = dyn_cast<CXXConstructExpr>(P);
         Construct && Construct->getNumArgs() >= 1 &&
         Construct->getArg(0) == E && Construct->getConstructor() &&
         Construct->getConstructor()->isCopyOrMoveConstructor()) {
+      E = Construct;
+      continue;
+    }
+    // Made into an object that holds or can refer to it, judged where that
+    // object is.
+    if (const auto *Construct = dyn_cast<CXXConstructExpr>(P);
+        Construct && llvm::is_contained(Construct->arguments(), E) &&
+        holdsOrRefersTo(Construct->getType(), Bound, Context)) {
       E = Construct;
       continue;
     }

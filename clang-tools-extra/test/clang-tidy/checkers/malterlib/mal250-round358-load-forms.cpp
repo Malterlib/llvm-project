@@ -40,7 +40,7 @@ struct CApp : CPhaseActor
 		int const *&rp = p;
 		int const *q = rp;
 		co_await fg_Suspend();
-		co_return *q; // W: a reference that isn't const bound to p untracks it in the shared routine, which the credit follows
+		co_return *q; // W (decided round 359): `int const *&rp = p` is a reference that isn't const to the pointer local, which makes the shared routine stop tracking p; that fails closed, the routine's rule, and the credit follows it
 // CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'q' refers into the data of the actor and is used after a suspension, during which other calls of the actor ca{{.*}}
 	}
 	TCFuture<int> f_ConstLocalReference()

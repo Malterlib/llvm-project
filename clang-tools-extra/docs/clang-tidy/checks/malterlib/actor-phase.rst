@@ -232,7 +232,18 @@ through braces, a conditional, a comma or ``new``, or returned from a
 function returning it) is kept, and then an argument is proven only by an lvalue naming an annotated
 declaration: never a prvalue, whose temporary is gone when the call runs, nor
 a local's current value; ``f_BindByValue<&C::f>`` copies them at the bind
-and is judged where it is written. A stated limit: the LIFETIME of what a
+and is judged where it is written. Kept FOLLOWS the bound call into every
+object whose type holds it by containment or can refer to it, by its type:
+what a call, a member access or a constructor of it gives, Malterlib's
+``Actor(&C::f, r) % "msg"`` (a ``TCFutureWithExceptionTransformer`` holding
+it by value), ``Actor(&C::f, r) + Actor(&C::g)`` (a ``TCFuturePack``) and
+``.f_Wrap()`` (a ``CNoUnwrapAsyncResult`` holding a pointer to it), is judged
+by the same list, so ``co_await (Actor(&C::f, r) % "msg")`` and
+``(Actor(&C::f, r) % "msg").f_Dispatch()`` run it in their full expression
+and ``auto Kept = Actor(&C::f, r) % "msg";`` keeps it; a call giving
+anything else, a future, runs or takes it there. An object that refers to it
+in a way its type doesn't show (through ``void *`` or a type-erased
+callable) isn't followed. A stated limit: the LIFETIME of what a
 kept by-reference bound call refers to isn't verified by these annotations;
 one that outlives an automatic variable it was given, annotated or not,
 dangles, and the annotation vouches for the value only. The key exception of the pointer form of
@@ -254,8 +265,11 @@ that what it stores is a pointer to it (``value_type``, ``mapped_type`` or
 type isn't one; and its fields and bases may hold no entry by value. The object and parameter forms of
 ``DMibReturnsPart`` prove nothing through ``this``, a parameter's address or
 a local naming the object once it is indexed or offset (``this[1]``, ``p +
-1``). The loaded value of a pointer member of a declared owner on the path
-of a ``DMibSetInConstructor`` member is a view of what the member owns. What an argument holds is judged by its
+1``). Naming a data member of a declared owner on the path of a
+``DMibSetInConstructor`` member, one that is a part of it (not ``mutable``,
+not a reference), is reported where it is named, whatever is then done with
+it, also only read and also in a constructor: the owner's internals aren't
+followed. What an argument holds is judged by its
 own object, found through the body's local references and pointers and
 both arms of a conditional; at a declaration (a parameter, a member, a
 global, a call's result) by its declared type: that an object reached
