@@ -17,7 +17,8 @@ struct CHolder : CBaseOfHolder
 struct CLater { DMibStaticStorage int const *m_pLater = &gc_X; };
 struct CDerived : CFirst, CHolder, CLater
 {
-	CDerived(int) : CHolder(m_pFirst) {} // C
+	CDerived(int) : CHolder(m_pFirst) {} // W (redecided after round 342: nothing through the object in a base initializer)
+// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: '_p' is declared to point to what has static storage duration (DMibStaticSt{{.*}}
 	CDerived(long) : CHolder(m_p) {} // W (not reported by 31f22b1feb8a)
 // CHECK-MESSAGES: :[[@LINE-1]]:27: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but wha{{.*}}
 	CDerived(short) : CHolder(m_pBelow) {} // W (not reported by 31f22b1feb8a)

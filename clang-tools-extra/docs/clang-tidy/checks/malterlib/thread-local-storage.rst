@@ -330,7 +330,9 @@ Options
    ``thread_local`` decomposition names what it binds, a part by containment
    when that is a member or an element held in it, also of a reference
    decomposition bound to a ``thread_local`` variable, ``auto &[a, b] =
-   t_Array``. Null is the lists' one
+   t_Array``. The shared summaries of the flow are kept per ThreadLocalFunctions
+   list, so neither thread-local check sees what was worked out under the
+   other's list. Null is the lists' one
    definition: a null pointer constant or a value-initialized pointer,
    ``return {};``, ``P()``, ``CPlain *p{}``. ``DMibReturnsPart`` on a callee
    is applied on top of what the checks find without it, never inside, and

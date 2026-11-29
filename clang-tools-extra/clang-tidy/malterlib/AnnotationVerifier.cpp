@@ -856,6 +856,9 @@ bool CBody::assigned(const VarDecl *Local) const {
 
 /// The root of the body \p Local is in: its function, not a lambda's call
 /// operator, which is read with what makes it.
+static bool operatorOfLambdaInType(const CXXMethodDecl *Method,
+                                   ASTContext &Context);
+
 static const Decl *rootOf(const VarDecl *Local) {
   const DeclContext *Context = Local->getDeclContext();
   for (int Depth = 0; Context && Depth < 64; ++Depth) {
@@ -864,8 +867,11 @@ static const Decl *rootOf(const VarDecl *Local) {
       return Method;
     const auto *Function = dyn_cast<FunctionDecl>(Context);
     const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
+    // Also the call operator of a lambda written in a type, a root of its
+    // own (lambdaInType, round 342).
     if (Function && !(Method && Method->getParent()->isLambda() &&
-                      !Method->isFunctionTemplateSpecialization()))
+                      !Method->isFunctionTemplateSpecialization() &&
+                      !operatorOfLambdaInType(Method, Local->getASTContext())))
       return Function;
     Context = Context->getParent();
   }
@@ -919,8 +925,141 @@ struct CPath {
 } // namespace
 
 static CPath pointerPath(const Expr *E, const CBody &Body, int Depth = 0);
-static bool memberBeforeItsValueAt(const CBody &Body, const Stmt *At,
-                                   const FieldDecl *Field);
+
+namespace {
+/// What is being initialized where a node is (initializingAt): of a member
+/// initializer or a default member initializer, the member; of a base or a
+/// delegating initializer, only that it is one.
+struct CInitializing {
+  bool Any = false;
+  const FieldDecl *Member = nullptr;
+};
+} // namespace
+
+/// What is being initialized of the object of \p Body at \p At: inside a
+/// constructor's member, base or delegating initializer, or a default
+/// member initializer (round 342).
+static CInitializing initializingAt(const CBody &Body, const Stmt *At) {
+  CInitializing Result;
+  for (int Depth = 0; At && Depth < 256; ++Depth) {
+    const CNode Parent = Body.parentOf(At);
+    if (const auto *Initializer = Parent.get<CXXCtorInitializer>()) {
+      Result.Any = true;
+      Result.Member = Initializer->isAnyMemberInitializer()
+                          ? Initializer->getAnyMember()
+                          : nullptr;
+      return Result;
+    }
+    if (const auto *Field = Parent.get<FieldDecl>()) {
+      Result.Any = true;
+      Result.Member = Field;
+      return Result;
+    }
+    if (const auto *Variable = Parent.get<VarDecl>())
+      At = Body.declaredIn(Variable);
+    else
+      At = Parent.get<Stmt>();
+  }
+  return Result;
+}
+
+/// The one allowed exception while an object is being initialized (round
+/// 342): in a member initializer or a default member initializer of a
+/// constructor that doesn't delegate, a non-static data member \p Field of
+/// that same class (not of a base, not inside an anonymous struct or a
+/// sub-object), named directly on `this` (\p NamedOnThis), declared strictly
+/// before the member being initialized.
+static bool allowedWhileInitializing(const CBody &Body, const CInitializing &In,
+                                     const FieldDecl *Field, bool NamedOnThis) {
+  if (!In.Member || !Field || !NamedOnThis)
+    return false;
+  if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Body.Root);
+      Constructor && Constructor->isDelegatingConstructor())
+    return false;
+  const RecordDecl *Class = In.Member->getParent();
+  if (!Class || Class->isAnonymousStructOrUnion() ||
+      Field->getParent() != Class)
+    return false;
+  return Field->getFieldIndex() < In.Member->getFieldIndex();
+}
+
+/// Whether \p Use is before what it is reached through has its value
+/// (round 342, an allow-list): reached through a variable inside its own
+/// initializer, or through the object being initialized while it is, but
+/// the allowed member (allowedWhileInitializing).
+static bool beforeItsValueUse(const CBody &Body, const Expr *Use) {
+  if (!Use)
+    return false;
+  // The member closest to the root, and how many members by containment
+  // lead from it to the use (a member of a sub-object is past one), since
+  // the last step through a pointer.
+  const Expr *E = Use;
+  const MemberExpr *First = nullptr;
+  int Contained = 0;
+  for (int Depth = 0; E && Depth < 64; ++Depth) {
+    E = E->IgnoreParenImpCasts();
+    if (const auto *Member = dyn_cast<MemberExpr>(E)) {
+      First = Member;
+      ++Contained;
+      E = Member->getBase();
+      // Through a pointer that isn't `this`: what is before is in the
+      // pointee, another object.
+      if (Member->isArrow() &&
+          !isa<CXXThisExpr>(Member->getBase()->IgnoreParenImpCasts()))
+        Contained = 0;
+    } else if (const auto *Unary = dyn_cast<UnaryOperator>(E);
+               Unary && (Unary->getOpcode() == UO_Deref ||
+                         Unary->getOpcode() == UO_AddrOf)) {
+      First = nullptr;
+      E = Unary->getSubExpr();
+    } else if (const auto *Element = dyn_cast<ArraySubscriptExpr>(E)) {
+      if (Element->getBase()->IgnoreParenImpCasts()->getType()->isPointerType())
+        Contained = 0;
+      First = nullptr;
+      E = Element->getBase();
+    } else if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(E);
+               Operator && Operator->getNumArgs() >= 1 &&
+               (Operator->getOperator() == OO_Star ||
+                Operator->getOperator() == OO_Arrow ||
+                Operator->getOperator() == OO_Subscript)) {
+      Contained = 0;
+      First = nullptr;
+      E = Operator->getArg(0);
+    } else
+      break;
+  }
+  if (!E)
+    return false;
+  // A variable in its own initializer, also what is reached through it,
+  // `CPair X{X.m_pB}`, `(&Y)->m_pB`.
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
+    const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
+    if (!Variable)
+      return false;
+    for (const Stmt *At = Use; At;) {
+      const CNode Parent = Body.parentOf(At);
+      if (const auto *Declared = Parent.get<VarDecl>()) {
+        if (Declared == Variable)
+          return true;
+        At = Body.declaredIn(Declared);
+      } else
+        At = Parent.get<Stmt>();
+    }
+    return false;
+  }
+  if (!isa<CXXThisExpr>(E))
+    return false;
+  const CInitializing In = initializingAt(Body, Use);
+  if (!In.Any)
+    return false;
+  const auto *Field =
+      First ? dyn_cast<FieldDecl>(First->getMemberDecl()) : nullptr;
+  // The member itself, not a member of it by containment (a sub-object's).
+  const bool NamedOnThis =
+      First && First->isArrow() && Contained <= 1 &&
+      isa<CXXThisExpr>(First->getBase()->IgnoreParenImpCasts());
+  return !allowedWhileInitializing(Body, In, Field, NamedOnThis);
+}
 
 /// The path of the object \p E designates, invalid when it isn't one: also
 /// one whose first step is a member before its value where it is formed, in
@@ -961,7 +1100,13 @@ static CPath objectPath(const Expr *E, const CBody &Body, int Depth = 0) {
     CPath Path = Member->isArrow()
                      ? pointerPath(Member->getBase(), Body, Depth + 1)
                      : objectPath(Member->getBase(), Body, Depth + 1);
-    if (Path.isThis() && memberBeforeItsValueAt(Body, Member, Field))
+    if (Path.isThis() && beforeItsValueUse(Body, Member))
+      return {};
+    // A member of a sub-object of the object while it is initialized, past
+    // the one allowed member (round 342).
+    if (!Path.isThis() && Path.Valid && !Path.Steps.empty() &&
+        Path.Steps.back().second == CPath::Member &&
+        initializingAt(Body, Member).Any)
       return {};
     if (!Field->isAnonymousStructOrUnion())
       Path.Steps.push_back({Field->getCanonicalDecl(), CPath::Member});
@@ -1006,7 +1151,7 @@ static CPath dereferencedPath(const Expr *Member, const CBody &Body,
                    ? pointerPath(Named->getBase(), Body, Depth + 1)
                    : objectPath(Named->getBase(), Body, Depth + 1);
   // Not of a member before its value (round 340).
-  if (Path.isThis() && memberBeforeItsValueAt(Body, Named, Field))
+  if (Path.isThis() && beforeItsValueUse(Body, Named))
     return {};
   Path.Steps.push_back({Field->getCanonicalDecl(), CPath::Deref});
   return Path;
@@ -1099,8 +1244,10 @@ static CPath memberPath(CPath Path, const CXXRecordDecl *From,
                         const CBody *Body = nullptr) {
   if (!Path.Valid || !From || !Of)
     return {};
-  if (At && Body && Path.isThis() && memberBeforeItsValueAt(*Body, At, Of))
-    return {};
+  if (At && Body && Path.isThis())
+    if (const CInitializing In = initializingAt(*Body, At);
+        In.Any && !allowedWhileInitializing(*Body, In, Of, true))
+      return {};
   const auto *Owner = dyn_cast<CXXRecordDecl>(Of->getParent());
   if (!Owner)
     return {};
@@ -2168,6 +2315,8 @@ const Stmt *CFixedUses::stored(const VarDecl *Local, const Expr *Origin,
 }
 
 /// A member function called on it (A3).
+static bool holdsCallable(QualType Type, const ASTContext &Context);
+
 const Stmt *CFixedUses::method(const CallExpr *Call,
                                const CXXMethodDecl *Method,
                                const Expr *Receiver, int Depth) {
@@ -2186,6 +2335,14 @@ const Stmt *CFixedUses::method(const CallExpr *Call,
       return nullptr;
   } else if (Method->isConst())
     return nullptr;
+  // Not a call given a callable, which the non-const overload may hand
+  // non-const elements (round 342): a change.
+  if (llvm::any_of(Call->arguments(), [&](const Expr *Argument) {
+        return (!Receiver || Argument->IgnoreParenImpCasts() !=
+                                 Receiver->IgnoreParenImpCasts()) &&
+               holdsCallable(Argument->getType(), Context);
+      }))
+    return Call;
   const CXXMethodDecl *Twin = constTwinOf(Method, Context, Receiver);
   // Also one that is the same but const, beside a const volatile one, which
   // a call on what is const doesn't choose: the one const overload that isn't
@@ -2405,122 +2562,6 @@ static bool staticAnnotated(const Decl *Declared) {
   return staticStorageOfDeclaration(Declared) && !staticStorageMisuse(Declared);
 }
 
-/// Whether \p Field, a member of the object a constructor or a default
-/// member initializer makes, is before its value there: being initialized
-/// \p Initialized, a member declared at or after it; in the initializer of
-/// the base \p BaseInitializer, a member of the class itself, of that base
-/// and its bases, and of the bases initialized after it and theirs (round
-/// 337).
-static bool memberBeforeItsValue(const CBody &Body,
-                                 const FieldDecl *Initialized,
-                                 const CXXCtorInitializer *BaseInitializer,
-                                 const FieldDecl *Field) {
-  if (BaseInitializer) {
-    const auto *Constructor = dyn_cast<CXXConstructorDecl>(Body.Root);
-    if (!Constructor)
-      return false;
-    const Decl *Of = Field->getParent()->getCanonicalDecl();
-    if (Of == Constructor->getParent()->getCanonicalDecl())
-      return true;
-    // The classes of B and of the bases after it, each with its bases.
-    llvm::SmallVector<const CXXRecordDecl *, 8> Pending;
-    bool Reached = false;
-    for (const CXXCtorInitializer *Each : Constructor->inits()) {
-      Reached = Reached || Each == BaseInitializer;
-      if (Reached && Each->isBaseInitializer())
-        if (const CXXRecordDecl *Base =
-                Each->getBaseClass()->getAsCXXRecordDecl())
-          Pending.push_back(Base);
-    }
-    // Not among the initializers listed (a dependent base): every base.
-    if (!Reached)
-      for (const CXXBaseSpecifier &Base : Constructor->getParent()->bases())
-        if (const CXXRecordDecl *Record = Base.getType()->getAsCXXRecordDecl())
-          Pending.push_back(Record);
-    llvm::SmallPtrSet<const Decl *, 8> Seen;
-    while (!Pending.empty()) {
-      const CXXRecordDecl *Record = Pending.pop_back_val();
-      if (!Seen.insert(Record->getCanonicalDecl()).second)
-        continue;
-      if (Record->getCanonicalDecl() == Of)
-        return true;
-      if (const CXXRecordDecl *Definition = Record->getDefinition())
-        for (const CXXBaseSpecifier &Base : Definition->bases())
-          if (const CXXRecordDecl *Next = Base.getType()->getAsCXXRecordDecl())
-            Pending.push_back(Next);
-    }
-    return false;
-  }
-  return Initialized && Field->getParent() == Initialized->getParent() &&
-         Field->getFieldIndex() >= Initialized->getFieldIndex();
-}
-
-/// Whether \p Field, the first member of a path from the object, is before
-/// its value at \p At (memberBeforeItsValue): in a member initializer or a
-/// default member initializer of the object being made (round 340, inside
-/// the construction of every object path).
-static bool memberBeforeItsValueAt(const CBody &Body, const Stmt *At,
-                                   const FieldDecl *Field) {
-  for (int Depth = 0; At && Depth < 256; ++Depth) {
-    const CNode Parent = Body.parentOf(At);
-    if (const auto *Initializer = Parent.get<CXXCtorInitializer>())
-      return memberBeforeItsValue(
-          Body, Initializer->getMember(),
-          Initializer->getMember() ? nullptr : Initializer, Field);
-    if (const auto *Initialized = Parent.get<FieldDecl>())
-      return memberBeforeItsValue(Body, Initialized, nullptr, Field);
-    At = aboveIn(Body, At);
-  }
-  return false;
-}
-
-/// Whether \p Use, of \p Declared, comes before \p Declared has its value
-/// (round 333): a local read in its own initializer; in a member initializer
-/// or a default member initializer, a member of the same object declared at
-/// or after the member being initialized; in the initializer of a base B,
-/// a member of the class itself, of B and its bases, and of the bases
-/// initialized after B and theirs (round 337).
-static bool beforeItsValue(const CBody &Body, const Expr *Use,
-                           const ValueDecl *Declared) {
-  const FieldDecl *Initialized = nullptr;
-  const CXXCtorInitializer *BaseInitializer = nullptr;
-  bool InBase = false;
-  const Stmt *At = Use;
-  for (int Depth = 0; At && Depth < 256 && !Initialized && !InBase; ++Depth) {
-    const CNode Parent = Body.parentOf(At);
-    if (const auto *Variable = Parent.get<VarDecl>()) {
-      if (Variable == Declared)
-        return true;
-      // What is reached through the variable being initialized, its own
-      // member by containment, `CPair X{X.m_pB}` (round 335).
-      const Expr *Object = Use ? Use->IgnoreParenImpCasts() : nullptr;
-      while (const auto *Member = dyn_cast_or_null<MemberExpr>(Object)) {
-        if (Member->isArrow())
-          return false;
-        Object = Member->getBase()->IgnoreParenImpCasts();
-      }
-      const auto *Ref = dyn_cast_or_null<DeclRefExpr>(Object);
-      return Ref && Ref->getDecl() == Variable && Use != Object;
-    }
-    if (const auto *Initializer = Parent.get<CXXCtorInitializer>()) {
-      Initialized = Initializer->getMember();
-      InBase = !Initialized;
-      BaseInitializer = InBase ? Initializer : nullptr;
-    } else if (const auto *Field = Parent.get<FieldDecl>())
-      Initialized = Field;
-    else
-      At = Parent.get<Stmt>();
-  }
-  const auto *Field = dyn_cast<FieldDecl>(Declared);
-  const auto *Member =
-      dyn_cast_or_null<MemberExpr>(Use ? Use->IgnoreParenImpCasts() : nullptr);
-  // Of the same object, by its object path, `(*this).m` too (round 334).
-  if (!Field || !Member ||
-      !receiverPath(Member->getBase(), Member->isArrow(), Body).isThis())
-    return false;
-  return memberBeforeItsValue(Body, Initialized, BaseInitializer, Field);
-}
-
 bool CProof::annotatedAlike(const ValueDecl *Declared, const Expr *Use) {
   // Only where its name stands for it: not a copy a lambda holds of it as an
   // ordinary local of its own (standsFor, round 329).
@@ -2529,7 +2570,7 @@ bool CProof::annotatedAlike(const ValueDecl *Declared, const Expr *Use) {
       Ref && Ref->getDecl() == Declared && standsFor(Ref, Context) != Declared)
     return false;
   // Not before it has its value (round 333).
-  if (Use && beforeItsValue(Body, Use, Declared))
+  if (Use && beforeItsValueUse(Body, Use))
     return false;
   // The credit at the use (staticStorageAt, entriesOfAt, round 334): of a
   // name the declaration it stands for, of a member the member.
@@ -2876,8 +2917,6 @@ bool CProof::value(const Expr *E, int Depth) {
   return false;
 }
 
-static bool beforeItsValue(const CBody &Body, const Expr *Use,
-                           const ValueDecl *Declared);
 
 bool CProof::load(const Expr *G, int Depth) {
   if (!G || (Depth > 32 && depthCutOff()) || G->isInstantiationDependent())
@@ -2922,7 +2961,7 @@ bool CProof::load(const Expr *G, int Depth) {
     if (!Variable || standsFor(Ref, Context) != Declared)
       return false;
     // Read in its own initializer, before it has its value (round 333).
-    if (beforeItsValue(Body, Ref, Variable))
+    if (beforeItsValueUse(Body, Ref))
       return false;
     // A by-reference init capture is a local reference like any other, on
     // exactly its path below (round 339); a by-copy one is the copy made
@@ -3202,43 +3241,70 @@ bool holdsCallableAnywhere(QualType Of, const ASTContext &Context) {
 }
 
 bool isKeyType(QualType Of, const ASTContext &Context) {
-  Of = Of.getNonReferenceType().getCanonicalType();
-  if (Of->isArithmeticType() || Of->isEnumeralType())
-    return true;
-  auto HoldsCallable = [&](QualType Type, int) {
-    return holdsCallableAnywhere(Type, Context);
-  };
-  TCRecursive<bool(QualType, int)> KeyClass = [&](QualType Type,
-                                                  int Depth) -> bool {
-    Type = Type.getNonReferenceType().getCanonicalType();
+  // PLAIN DATA, a closed definition of its own (round 342), not list F's
+  // walk of a by-value result: arithmetic, an enumeration, bool,
+  // `nullptr_t`; an array of plain data; a declared owner all of whose
+  // element and key types are plain data; a class that isn't polymorphic,
+  // has no call operator and no conversion to anything that isn't plain,
+  // whose bases and fields are all plain data. Nothing else: no pointer of
+  // any kind, no reference, no link, view or iterator, no callable.
+  llvm::SmallPtrSet<const clang::Type *, 8> Seen;
+  TCRecursive<bool(QualType, int)> Plain = [&](QualType Type,
+                                               int Depth) -> bool {
+    if (Type.isNull() || Depth > 16)
+      return false;
+    Type = Type.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+    if (Type->isArithmeticType() || Type->isEnumeralType() ||
+        Type->isNullPtrType())
+      return true;
+    if (const ArrayType *Array = Context.getAsArrayType(Type))
+      return Plain(Array->getElementType(), Depth + 1);
     const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
-    if (!Class || !Class->hasDefinition() || Depth > 8)
+    if (!Class || !Class->hasDefinition() || Type->isIncompleteType() ||
+        Type->isDependentType())
       return false;
     Class = Class->getDefinition();
-    if (Class->isPolymorphic() || HoldsCallable(Type, 0) ||
-        !cantRefer(Type, Context) || isIteratorType(Type))
+    if (!Seen.insert(Type.getTypePtr()).second)
+      return true;
+    if (Class->isLambda() || Class->isPolymorphic() || Class->isUnion())
+      return false;
+    // A declared owner, a string or a vector of numbers: by what it holds.
+    if (isDeclaredOwnerType(Type, Context)) {
+      llvm::SmallVector<QualType, 4> Held;
+      heldTypesOf(Type, Context, Held);
+      return !Held.empty() && llvm::all_of(Held, [&](QualType Each) {
+        return Plain(Each, Depth + 1);
+      });
+    }
+    llvm::SmallVector<const NamedDecl *, 2> Calls;
+    lookupMember(Class, Context.DeclarationNames.getCXXOperatorName(OO_Call),
+                 /*NonStatic=*/false, Calls);
+    if (!Calls.empty())
       return false;
     for (const NamedDecl *Each : Class->getVisibleConversionFunctions()) {
-      if (isa<FunctionTemplateDecl>(Each->getUnderlyingDecl()))
-        return false;
       const auto *Conversion =
           dyn_cast<CXXConversionDecl>(Each->getUnderlyingDecl());
-      if (!Conversion)
+      if (!Conversion || !Plain(Conversion->getConversionType(), Depth + 1))
         return false;
-      const QualType To = Conversion->getConversionType()
-                              .getNonReferenceType()
-                              .getCanonicalType();
-      if (To->isArithmeticType() || To->isEnumeralType())
-        continue;
-      if (To->isRecordType() &&
-          To.getUnqualifiedType() != Type.getUnqualifiedType() &&
-          KeyClass(To, Depth + 1))
-        continue;
-      return false;
+      if (Conversion->getConversionType()->isReferenceType() ||
+          Conversion->getConversionType()->isPointerType())
+        return false;
     }
+    // Each template type argument too, however the class stores it, as a
+    // variant or an optional keeps its value in bytes.
+    for (const QualType Given : templateTypeArguments(Class))
+      if (!Plain(Given, Depth + 1))
+        return false;
+    for (const CXXBaseSpecifier &Base : Class->bases())
+      if (!Plain(Base.getType(), Depth + 1))
+        return false;
+    for (const FieldDecl *Field : Class->fields())
+      if (Field->getType()->isReferenceType() ||
+          !Plain(Field->getType(), Depth + 1))
+        return false;
     return true;
   };
-  return Of->isRecordType() && KeyClass(Of, 0);
+  return Plain(Of, 0);
 }
 
 CProof::CArgument CProof::argument(QualType Type, const Expr *Argument,
@@ -4629,6 +4695,42 @@ void CVerifier::run() {
   }
 }
 
+bool lambdaInType(const LambdaExpr *Lambda, ASTContext &Context) {
+  if (!Lambda)
+    return false;
+  DynTypedNode Node = DynTypedNode::create(*Lambda);
+  for (int Depth = 0; Depth < 256; ++Depth) {
+    const auto Parents = Context.getParents(Node);
+    if (Parents.empty())
+      return false;
+    Node = Parents[0];
+    if (Node.get<TypeLoc>() || Node.get<QualType>())
+      return true;
+    if (Node.get<Decl>())
+      return false;
+  }
+  return false;
+}
+
+/// Whether the call operator \p Method is of a lambda written in a type
+/// (lambdaInType), found through the parents of its body.
+static bool operatorOfLambdaInType(const CXXMethodDecl *Method,
+                                   ASTContext &Context) {
+  const Stmt *Body = Method ? Method->getBody() : nullptr;
+  if (!Body)
+    return false;
+  for (const DynTypedNode &Parent : Context.getParents(*Body))
+    if (const auto *Lambda = Parent.get<LambdaExpr>();
+        Lambda && Lambda->getLambdaClass() == Method->getParent())
+      return lambdaInType(Lambda, Context);
+  // The closure class, whose parent is the lambda expression where the body
+  // is the method's (a lambda at namespace or class scope).
+  for (const DynTypedNode &Parent : Context.getParents(*Method->getParent()))
+    if (const auto *Lambda = Parent.get<LambdaExpr>())
+      return lambdaInType(Lambda, Context);
+  return lambdaInType(lambdaOfCallOperator(Method, Context), Context);
+}
+
 bool isVerifiedRoot(const Decl *Root, const ASTContext &Context) {
   if (!Root || Root->isImplicit() || Root->isInvalidDecl())
     return false;
@@ -4639,10 +4741,13 @@ bool isVerifiedRoot(const Decl *Root, const ASTContext &Context) {
     // A lambda's call operator is read with the function that makes it, but
     // the instantiated call operator of a generic lambda, whose body that
     // function holds only as a pattern, is a body of its own.
+    // Also the call operator of a lambda written in a type, which no body
+    // walk reaches (lambdaInType, round 342).
     if (!Function->doesThisDeclarationHaveABody() || Function->isDefaulted() ||
         Function->isDeleted() ||
         (Method && Method->getParent()->isLambda() &&
-         !Method->isFunctionTemplateSpecialization()))
+         !Method->isFunctionTemplateSpecialization() &&
+         !operatorOfLambdaInType(Method, const_cast<ASTContext &>(Context))))
       return false;
   } else if (const auto *Method = dyn_cast<ObjCMethodDecl>(Root)) {
     // An Objective-C method definition, a root like a function's (round

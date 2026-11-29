@@ -11179,8 +11179,15 @@ CFlowCache &sharedFlowCache() {
           +[](void *Kept) { static_cast<CShared *>(Kept)->release(); }, this);
     }
   };
-  static thread_local CShared s_Cache;
-  return s_Cache;
+  // The cache as a WHOLE, every summary in it, kept per ThreadLocalFunctions
+  // list of the check that runs (listedThreadLocalKey, round 342): no result
+  // worked out under one check's list is seen under another's.
+  static thread_local llvm::DenseMap<unsigned, std::unique_ptr<CShared>>
+      s_Caches;
+  std::unique_ptr<CShared> &Cache = s_Caches[listedThreadLocalKey()];
+  if (!Cache)
+    Cache = std::make_unique<CShared>();
+  return *Cache;
 }
 
 } // namespace clang::tidy::malterlib

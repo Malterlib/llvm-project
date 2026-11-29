@@ -1767,6 +1767,14 @@ bool isNullPointerValue(const Expr *E, ASTContext &Context);
 /// one, the call; never dropped for lack of a location (round 340).
 SourceLocation findingLocation(const Stmt *At, ASTContext &Context);
 
+/// The one location helper of every verification report (round 342): of a
+/// finding at \p Loc (or at \p At, when given), never dropped while the
+/// function it is in is in user code: the spelling (rejected in a system
+/// header or token-paste scratch space), else the macro's expansion point,
+/// else the enclosing nodes', else the function's (\p Function).
+SourceLocation findingLocation(SourceLocation Loc, const Stmt *At,
+                               const Decl *Function, ASTContext &Context);
+
 /// Whether \p Type is an owner of any kind, which owns its data: of an owner
 /// kind of the vocabulary (ownerKindOf) or a node-stable container.
 bool isOwnerOfAnyKind(QualType Type, const ASTContext &Context);

@@ -12149,22 +12149,51 @@ const Expr *objectBeforeBase(const Expr *Receiver) {
   return Receiver;
 }
 
-SourceLocation findingLocation(const Stmt *At, ASTContext &Context) {
-  if (!At)
+SourceLocation findingLocation(SourceLocation Loc, const Stmt *At,
+                               const Decl *Function, ASTContext &Context) {
+  const SourceManager &SM = Context.getSourceManager();
+  // A location, or the expansion point of the macro it is written in.
+  auto Usable = [&](SourceLocation Each) -> SourceLocation {
+    if (Each.isInvalid())
+      return {};
+    if (const SourceLocation Found = reportLocation(Each, SM); Found.isValid())
+      return Found;
+    if (Each.isMacroID())
+      return reportLocation(SM.getExpansionLoc(Each), SM);
     return {};
-  SourceLocation Loc = At->getBeginLoc();
-  DynTypedNode Node = DynTypedNode::create(*At);
-  for (int Depth = 0; Loc.isInvalid() && Depth < 64; ++Depth) {
-    const auto Parents = Context.getParents(Node);
-    if (Parents.empty())
-      break;
-    Node = Parents[0];
-    if (const auto *S = Node.get<Stmt>())
-      Loc = S->getBeginLoc();
-    else if (const auto *D = Node.get<Decl>())
-      Loc = D->getLocation();
+  };
+  if (const SourceLocation Found = Usable(Loc); Found.isValid())
+    return Found;
+  // The enclosing nodes, up to the function they are in.
+  if (At) {
+    DynTypedNode Node = DynTypedNode::create(*At);
+    if (const SourceLocation Found = Usable(At->getBeginLoc()); Found.isValid())
+      return Found;
+    for (int Depth = 0; Depth < 64; ++Depth) {
+      const auto Parents = Context.getParents(Node);
+      if (Parents.empty())
+        break;
+      Node = Parents[0];
+      if (const auto *S = Node.get<Stmt>()) {
+        if (const SourceLocation Found = Usable(S->getBeginLoc());
+            Found.isValid())
+          return Found;
+        continue;
+      }
+      if (const auto *D = Node.get<Decl>()) {
+        if (!Function)
+          Function = D;
+        break;
+      }
+    }
   }
-  return reportLocation(Loc, Context.getSourceManager());
+  // The function, when it is in user code.
+  return Function ? Usable(Function->getLocation()) : SourceLocation();
+}
+
+SourceLocation findingLocation(const Stmt *At, ASTContext &Context) {
+  return At ? findingLocation(At->getBeginLoc(), At, nullptr, Context)
+            : SourceLocation();
 }
 
 bool isNullPointerValue(const Expr *E, ASTContext &Context) {

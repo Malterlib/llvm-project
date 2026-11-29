@@ -505,24 +505,19 @@ judged as the base's, for ``DMibStaticStorage`` too. A range-for over an
 annotated collection is accepted only when its loop variable holds by value
 the stored ``T *`` (or ``T`` of the intrusive form), not a proxy. The
 arguments of a call on an annotated collection pass without a proof only from
-an allow-list: numbers, enumerations, ``bool`` and objects of a class without a
-call operator that can't refer, the one test also of "this argument can't
-give anything back" for an accessor, so a callable given to an accessor can
-give back whatever it returns (a key: not polymorphic, without a call
-operator, with conversion functions only to a number, an enumeration,
-``bool`` or another key class and no conversion function template, that
-can't refer by the one walk of a by-value result of
-:doc:`malterlib-coroutine-reference-parameter <coroutine-reference-parameter>`,
-template type arguments included, of the argument's own type before a
-conversion to a base as well as the parameter's (one test, for accessors
-in the verification and the credit as for collection-call arguments), a
-class declared ``DMibIntrusiveLink``
-fine only as a by-value member or a base, as the deep-static walk has it,
-which the credit asks of its arguments too,
-and that holds no callable anywhere that walk goes, a closure type, a class
-with a call operator or a function pointer as a member, a base, an element or
-a template type argument; judged by the argument's own type as well as the
-parameter's); anything else (a callable, with or without
+an allow-list, PLAIN DATA, the one "can't give anything back" test of a key
+(its own closed definition, the verification's and the credit's alike for
+accessors and collection-call arguments, not the walk of a by-value result
+of :doc:`malterlib-coroutine-reference-parameter <coroutine-reference-parameter>`):
+a number, an enumeration, ``bool``, ``nullptr_t``, an array of plain data,
+a declared owner all of whose element and key types are plain data (a
+string, a vector of numbers), or a class that isn't polymorphic, has no call
+operator and no conversion to anything that isn't plain, whose bases,
+fields and template type arguments are all plain data; no pointer of any
+kind (owning, shared, annotated static), no link, view, iterator or
+callable; judged by the argument's own type before a conversion to a base as
+well as the parameter's, so a callable given to an accessor can give back
+whatever it returns); anything else (a callable, with or without
 captures, a function pointer or reference, a pointer to member, an object of a
 class with a call operator) is reported unless a line here proves it, every
 argument judged, also those past the parameters of a C-variadic one. The intrusive form (a
@@ -555,27 +550,30 @@ are verified as instantiations.
 Stated limit: writing an object's whole representation (``memcpy`` into a
 holder, ``__builtin_bit_cast`` to one, a union, a ``reinterpret_cast`` of it)
 is not followed in any list; a ``memcpy`` into the annotated member itself is
-reported. An annotated declaration is not proven by its own annotation before
-it has its value: a local read in its own initializer, and in a member
-initializer or a default member initializer a member of the same object
-declared at or after the member being initialized. A by-reference init
-capture is a local reference made where the lambda is made, judged by its
-initializer there. A materialized temporary is never a proven place unless
-the reference it initializes extends it. "Before it has its value" names
-the object by its object path, ``(*this).m`` too, and in the initializer of
-a base B the class's own members, those of B and its bases, and those of the
-bases initialized after B are before their value; it covers what is reached
-through the variable being initialized, ``CPair X{X.m_pB}``, and lives
-inside the construction of every object path: in a member initializer or a
-default member initializer a path whose first step, named or dereferenced,
-is a member declared at or after the member being initialized can't be
-formed, also the path a function declared ``DMibActorEntriesOf(Member)``
-stands for, which goes through ``Member``, so no proof line uses one (an
-accessor of ``Member``, a call of a function annotated alike, a copy of a
-collection annotated alike, a range over it). An annotation of this work on
+reported. "Before it has its value" is an allow-list: while an object is being
+initialized (a member, base or delegating initializer of a constructor, a
+default member initializer, a variable's own initializer, ``CPair
+X{X.m_pB}``, ``(&Y)->m_pB``), nothing reached through it is proven by an
+annotation and no object path through it is formed, with one exception: in
+a member initializer or a default member initializer of a constructor that
+doesn't delegate, a non-static data member of that same class (not of a
+base, not inside an anonymous struct or a sub-object), named directly on
+``this`` (implicitly or ``this->m``), declared strictly before the member
+being initialized; the path a function declared
+``DMibActorEntriesOf(Member)`` stands for goes through ``Member`` alike. A
+by-reference init capture is a local reference made where the lambda is
+made, judged by its initializer there. A materialized temporary is never a
+proven place unless the reference it initializes extends it. An annotation of this work on
 a structured binding is a misuse reported at the binding, credited
-nowhere. A finding at a node without a source location, the implicit object
-of ``p->f()`` or of a call on implicit ``this``, is reported at the call.
+nowhere. A finding in a function in user code is never dropped: its location falls
+back from the node's spelling (rejected in a system header or token-paste
+scratch space) to the macro's expansion point, then the enclosing nodes,
+then the function. A lambda written in a type (the operand of a
+``decltype``: an alias, a member's or a variable's type, a trailing return
+type) is reached by no body walk and is a root of its own, judged as a
+lambda that leaves (one in a template's parameter list is a pattern, not
+verified). A non-const call on M given a callable argument is a change
+whatever twins exist.
 The body walk visits every child of every statement, a lambda's and a
 block's bodies aside, also the size expression of a variable-length array
 wherever its type appears (a local, a typedef, behind a pointer or

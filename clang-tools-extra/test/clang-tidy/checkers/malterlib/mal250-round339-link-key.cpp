@@ -48,7 +48,8 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:17: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what{{.*}}
 		mp_pCurrent = mp_Pool.f_EntryOfBox(TCBox<CIntrusiveTestLink>()); // W (not reported by 0303f031ecec)
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:17: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what{{.*}}
-		mp_pCurrent = mp_Pool.f_EntryOfHas(g_HasLink); // C a by-value link member
+		mp_pCurrent = mp_Pool.f_EntryOfHas(g_HasLink); // W (redecided after round 342: a key is plain data, a link isn't)
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:17: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what{{.*}}
 		mp_pCurrent = mp_Pool.f_EntryOfNot(g_NotLink); // W
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:17: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what{{.*}}
 	}

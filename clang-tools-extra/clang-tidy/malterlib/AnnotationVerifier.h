@@ -70,6 +70,14 @@ struct CVerifyFinding {
 /// (a template nothing instantiates isn't read); not in a system header.
 bool isVerifiedRoot(const Decl *Root, const ASTContext &Context);
 
+/// Whether \p Lambda is written in a type, the operand of a `decltype` (an
+/// alias, a trailing return type, a default template argument, a
+/// variable's declared type): no body walk of the function or initializer
+/// it is written in reaches it, and its closure type can be made and called
+/// elsewhere, so its call operator is a verification root of its own, a
+/// lambda that leaves (round 342).
+bool lambdaInType(const LambdaExpr *Lambda, ASTContext &Context);
+
 /// Verifies what \p Root (isVerifiedRoot) does with the declarations
 /// annotated `DMibSetInConstructor`, `DMibActorEntriesOf` and
 /// `DMibStaticStorage` (VERIFY-GRAMMAR A and B), and what a function
