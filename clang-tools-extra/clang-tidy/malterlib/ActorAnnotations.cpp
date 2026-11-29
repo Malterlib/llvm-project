@@ -1037,9 +1037,17 @@ bool staticStorageMisuse(const Decl *D) {
   // Of a pack, `tp_CValue const *...p_pValues`, each of its parameters.
   if (const auto *Expansion = Type->getAs<PackExpansionType>())
     Type = Expansion->getPattern();
-  if (Type->isReferenceType())
-    return Type.getNonReferenceType()->isPointerType() ||
-           Type.getNonReferenceType()->isReferenceType();
+  // A reference to a pointer, another reference, a view, an iterator or a
+  // handle (slotPartType, the one classification): such a referent only
+  // refers on, the annotation would vouch for it, not for what it shows
+  // (round 349, RULES section 5).
+  if (Type->isReferenceType()) {
+    const QualType Referent = Type.getNonReferenceType();
+    return Referent->isPointerType() || Referent->isReferenceType() ||
+           Referent->isMemberPointerType() ||
+           (!Referent->isDependentType() &&
+            slotPartType(Referent, D->getASTContext()));
+  }
   return !Type->isPointerType() && !Type->isDependentType();
 }
 

@@ -1320,6 +1320,18 @@ bool CThreadLocalData::pointsTo(const Expr *E) const {
 }
 
 const VarDecl *CThreadLocalData::boundLocal(const VarDecl *Reference) const {
+  bool Part = false;
+  return boundLocal(Reference, Part);
+}
+
+bool CThreadLocalData::boundToPart(const VarDecl *Reference) const {
+  bool Part = false;
+  return boundLocal(Reference, Part) && Part;
+}
+
+const VarDecl *CThreadLocalData::boundLocal(const VarDecl *Reference,
+                                            bool &ThroughPart) const {
+  ThroughPart = false;
   if (!Reference)
     return nullptr;
   // A local, also a parameter held by value.
@@ -1353,9 +1365,10 @@ const VarDecl *CThreadLocalData::boundLocal(const VarDecl *Reference) const {
         if (!Local || !Local->hasLocalStorage() ||
             Local->getType()->isReferenceType())
           return EReach::Continue;
-        if (Level == 0 && (!Part || OfPart) && (!Found || Found == Local))
+        if (Level == 0 && (!Part || OfPart) && (!Found || Found == Local)) {
           Found = Local;
-        else
+          ThroughPart |= Part;
+        } else
           Other = true;
         return EReach::Root;
       },

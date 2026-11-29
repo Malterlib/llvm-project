@@ -614,16 +614,25 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
       // Above level 0, what is stored in it designates, `*ppValue`.
       if (Level != 0)
         return EReach::Continue;
-      if (!Found) {
-        const auto *Name = effectsOf(Of, Context).Statement == EStatement::Name
-                               ? cast<DeclRefExpr>(Of)
-                               : nullptr;
-        Found = CDesignated{*Index, !Part, Name, {}, false};
-      } else if (Found->Variable != *Index &&
-                 !llvm::is_contained(Found->Also, *Index))
+      // Named by a reference bound to a part of it at a place that can't be
+      // told, never the whole of it (boundToPart, round 349).
+      const auto *Name = effectsOf(Of, Context).Statement == EStatement::Name
+                             ? cast<DeclRefExpr>(Of)
+                             : nullptr;
+      const ValueDecl *Named = Name ? Name->getDecl() : nullptr;
+      if (const auto *Binding = dyn_cast_or_null<BindingDecl>(Named))
+        Named = Binding->getDecomposedDecl();
+      const auto *Reference = dyn_cast_or_null<VarDecl>(Named);
+      const bool Whole =
+          !Part && !(Reference && Reference->getType()->isReferenceType() &&
+                     Model.boundToPart(Reference));
+      if (!Found)
+        Found = CDesignated{*Index, Whole, Name, {}, false};
+      else if (Found->Variable != *Index &&
+               !llvm::is_contained(Found->Also, *Index))
         Found->Also.push_back(*Index);
       else
-        Found->Whole &= !Part;
+        Found->Whole &= Whole;
       return EReach::Root;
     }, &Ended);
     if (Found)

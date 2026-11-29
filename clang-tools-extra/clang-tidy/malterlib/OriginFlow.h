@@ -47,6 +47,9 @@ public:
   virtual bool isHandler(const CXXRecordDecl *Record) const = 0;
   /// The local, not a reference, a local reference is bound to (boundLocal).
   virtual const VarDecl *boundLocal(const VarDecl *Reference) const = 0;
+  /// Whether it is bound to a part at a place that can't be told
+  /// (boundToPart), which never designates the whole local.
+  virtual bool boundToPart(const VarDecl *Reference) const = 0;
   /// What \p Capture, made with \p Init, is (CCaptured).
   virtual CCaptured capturedBy(const LambdaCapture &Capture,
                                const Expr *Init) const = 0;

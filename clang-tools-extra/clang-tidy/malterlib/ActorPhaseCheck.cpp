@@ -166,6 +166,16 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   // An annotation of this work on a structured binding: a misuse.
   Finder->addMatcher(
       bindingDecl(hasAttr(attr::Annotate)).bind("annotatedBinding"), this);
+  // One on a declaration kind it isn't for, a type alias, an enumeration, a
+  // class where it has no class form: a misuse (round 349).
+  Finder->addMatcher(
+      typedefNameDecl(hasAttr(attr::Annotate)).bind("annotatedKind"), this);
+  Finder->addMatcher(enumDecl(hasAttr(attr::Annotate)).bind("annotatedKind"),
+                     this);
+  Finder->addMatcher(
+      cxxRecordDecl(hasAttr(attr::Annotate), unless(isImplicit()))
+          .bind("annotatedKind"),
+      this);
   // DMibReturnsPart on a lambda or its parameter: a misuse.
   Finder->addMatcher(lambdaExpr().bind("annotatedLambda"), this);
   // The bodies the verification of the annotations reads (verifyAnnotations):
@@ -726,6 +736,45 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   };
   // An annotation of this work written on a structured binding is a misuse
   // reported at the binding and credited nowhere (round 340).
+  if (const auto *Declared =
+          Result.Nodes.getNodeAs<NamedDecl>("annotatedKind")) {
+    // Of an instantiation the written declaration is reported.
+    if (const auto *Record = dyn_cast<CXXRecordDecl>(Declared);
+        Record &&
+        (Record->getTemplateInstantiationPattern() ||
+         isa<ClassTemplateSpecializationDecl>(Record)) &&
+        !isa<ClassTemplatePartialSpecializationDecl>(Record) &&
+        Record->getTemplateSpecializationKind() != TSK_ExplicitSpecialization)
+      return;
+    const bool Class = isa<CXXRecordDecl>(Declared);
+    for (const auto *Attribute : Declared->specific_attrs<AnnotateAttr>()) {
+      if (Attribute->isInherited())
+        continue;
+      const StringRef Name = Attribute->getAnnotation();
+      // The annotations of this work, and the ones with a class form.
+      const bool Ours = llvm::is_contained(
+          {AnnotationSetInConstructor, AnnotationActorEntriesOf,
+           AnnotationStaticStorage, AnnotationReturnsPart,
+           AnnotationReturnsThreadLocal, AnnotationReturnsGivenThreadLocal,
+           AnnotationKeepsGivenFunction, AnnotationIntrusiveLink,
+           AnnotationIntrusiveCollection},
+          Name);
+      const bool ClassForm = llvm::is_contained({AnnotationKeepsGivenFunction,
+                                                 AnnotationIntrusiveLink,
+                                                 AnnotationIntrusiveCollection},
+                                                Name);
+      if (!Ours || (Class && ClassForm))
+        continue;
+      diag(Declared->getLocation(),
+           "%0 is declared with an annotation ('%1') on a declaration kind "
+           "it isn't for (a type alias, an enumeration, or a class where it "
+           "has no class form): it credits nothing; annotate the member, "
+           "parameter, variable or function instead")
+          << Declared << Name;
+      break;
+    }
+    return;
+  }
   if (const auto *Binding =
           Result.Nodes.getNodeAs<BindingDecl>("annotatedBinding")) {
     for (const auto *Attribute : Binding->specific_attrs<AnnotateAttr>())

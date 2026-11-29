@@ -389,7 +389,14 @@ Options
    of a slot, and a record copied through it may hold in
    each member anything of fitting type stored anywhere in the object, also
    through a local reference, pointer or structured binding bound to the
-   result, read and written exactly as the inline form; what
+   result, read and written exactly as the inline form: such a binding to a
+   part at a place that can't be told never designates the whole object, a
+   write through it being a weak update whatever the object is (a record, an
+   array of pointers, a scalar slot). The object a pointer argument points to
+   is found through the flow, as the access written on the argument
+   (``pH->m_Ref``) finds it, not only when the argument is written
+   ``&Local``; where the flow can't tell either, the call is judged as
+   without the annotation; what
    the thread-local types identify of its result, and what its bodies give
    back of thread-local data, of any argument or its object, stay told, and
    its result is in addition thread-local data when the parts it names are:

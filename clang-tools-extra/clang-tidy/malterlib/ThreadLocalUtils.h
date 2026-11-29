@@ -170,6 +170,11 @@ public:
   /// Reference itself when it is a local that isn't one, also a parameter
   /// held by value; null otherwise.
   const VarDecl *boundLocal(const VarDecl *Reference) const;
+  /// Whether boundLocal binds \p Reference to a part of its local at a
+  /// place that can't be told, a place-class DMibReturnsPart result whose
+  /// annotation supplies the answer, which never designates the whole of it
+  /// (round 349): a write through it is a weak update.
+  bool boundToPart(const VarDecl *Reference) const;
 
   /// What a capture of a lambda is, as both thread-local checks take it
   /// (capturedBy).
@@ -278,6 +283,7 @@ public:
   bool isVariableUncached(const VarDecl *Variable) const;
 
 private:
+  const VarDecl *boundLocal(const VarDecl *Reference, bool &ThroughPart) const;
   /// Whether \p Function, whose body can be seen, gives back a reference or
   /// a pointer to thread-local data of its own, as its body tells, whatever
   /// it is called on.

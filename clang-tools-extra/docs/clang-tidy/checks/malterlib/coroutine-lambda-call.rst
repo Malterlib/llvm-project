@@ -585,6 +585,10 @@ Options
    move constructors, and a constructor of a class declared so with exactly
    one parameter, of its own class, given exactly that one argument (a
    forwarding constructor template chosen for a keeper), are looked through;
+   a keeper constructed from a keeper is such a copy whatever the exact
+   types: the argument's own class declared ``DMibKeepsGivenFunction``, or
+   derived from such a class (a derived keeper, another specialization of
+   the keeper template), counts as the keeper's own class;
    a copy or move ASSIGNMENT of a keeper doesn't vouch and its result isn't
    followed: the copy it makes is reported like a copy into a local,
    ``fg_Keeps(Local = _f)``. Every other constructor is judged as one that

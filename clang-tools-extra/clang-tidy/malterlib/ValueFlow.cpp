@@ -6277,6 +6277,26 @@ CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
             return false;
           continue;
         }
+        // Of a pointer argument not written `&Local`, what it points to by
+        // the flow, the designation the access written on it, `pH->m_Ref`,
+        // uses (round 349); where that can't be told, as before.
+        if (!Part.Slot && Part.Argument &&
+            Part.Argument->getType()->isPointerType()) {
+          bool Told = true;
+          const llvm::SmallVector<CSlot, 2> Sources =
+              pointedSlots(Part.Argument, Context, &Told);
+          if (!Told || Sources.size() != 1 || Sources.front().Element ||
+              !Sources.front().Variable)
+            return false;
+          const CSlot &Holder = Sources.front();
+          const QualType HolderType = Holder.Path.empty()
+                                          ? Holder.Variable->getType()
+                                          : Holder.Path.back()->getType();
+          if (!FromHolder(Holder, HolderType.getNonReferenceType(), Copy,
+                          Part.Argument, Weak))
+            return false;
+          continue;
+        }
         if (!Part.Slot)
           return false;
         const Expr *Slot = Part.Slot->IgnoreParens();
@@ -9473,6 +9493,20 @@ void CProvenance::step(
           Hop = EHop::Load;
           Next(Each.Argument, LoadedLevel, /*Part=*/true);
           Hop = EHop::None;
+        } else if (Each.Argument && Each.Argument->getType()->isPointerType()) {
+          // Of a pointer not written `&Local`, the slots it points to by the
+          // flow, the designation `pH->m_Ref` uses, an unknown part of each
+          // (StoredIn); where that can't be told, as before (round 349).
+          bool Told = true;
+          llvm::SmallVector<CSlot, 2> Slots =
+              pointedSlots(Each.Argument, Context, &Told);
+          if (!Told || Slots.empty())
+            Next(nullptr, AtLevel, /*Part=*/true);
+          for (CSlot &Slot : Slots) {
+            Slot.Element = true;
+            Slot.Index.reset();
+            Stored(Slot, false, LoadedLevel);
+          }
         } else
           Next(nullptr, AtLevel, /*Part=*/true);
         Taking(EProject::None);

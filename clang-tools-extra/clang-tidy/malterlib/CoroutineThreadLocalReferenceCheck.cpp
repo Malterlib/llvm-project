@@ -151,6 +151,9 @@ public:
   const VarDecl *boundLocal(const VarDecl *Reference) const override {
     return Data.boundLocal(Reference);
   }
+  bool boundToPart(const VarDecl *Reference) const override {
+    return Data.boundToPart(Reference);
+  }
   CCaptured capturedBy(const LambdaCapture &Capture,
                        const Expr *Init) const override {
     return Data.capturedBy(Capture, Init);

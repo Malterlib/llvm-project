@@ -1268,11 +1268,15 @@ pointers, ``for (CEntry *pEntry : mp_Index)`` or ``*mp_Index.begin()``) is
 verified by :doc:`malterlib-actor-phase <actor-phase>` but not credited here,
 which credits the results of the collection's accessors: used after a
 suspension it is reported like any pointer into the actor's data (fails
-closed). A pointer loaded from a slot an accessor reaches, by
-``operator[]`` or by ``*`` on a pointer to the slot it gives
-(``*Index.f_FindEqual(1)`` of a ``CEntry *const *``), is an entry of the
-member and needs that member's phases, also of a collection declared
-``DMibActorEntries`` as well.
+closed). Of a collection declared both ``DMibActorEntries`` and
+``DMibActorEntriesOf(Member)``, whether a slot or what it holds is asked is
+decided once, at the load, by what the variable holds (a pointer held by
+value loads it), whatever expressions lead to the lookup: a pointer loaded
+from a slot (by ``operator[]``, ``*`` on a pointer to the slot an accessor
+gives, through a pointer-to-slot local, in each arm of a conditional, also
+a folded one, on a comma's right side) is an entry of ``Member`` and needs
+its phases; the slot itself (a reference to it, a pointer to it) is kept by
+the collection's own rules.
 
 Relying on the verifying checks
 -------------------------------

@@ -357,15 +357,21 @@ by these annotations and no ``co_return`` is verified for them.
 **DMibSetInConstructor** (a member that only its constructors and destructor
 change). In a constructor or the destructor of its class acting on ``this``
 (the whole body, the member initializers, the default member initializers,
-and a lambda called there that isn't a coroutine), writes to the member and
-member functions that aren't const called on it are exempt, but a view of it
-that isn't const (a pointer, reference, iterator or handle that can change
-it) that leaves is reported there like anywhere else: stored in a member or
-a global (by a member initializer or a default member initializer too),
-returned, captured by a closure that leaves, given to a callee that keeps it
-(``DMibKeepsArgument``) or made into a member; a const view, or one that
-stays in the constructor's locals, also through a local reference to such a
-local, is fine. Elsewhere, each
+and a lambda called there that isn't a coroutine), the same analysis runs as
+anywhere else, following views through what calls give (free functions
+too), objects made from it (``CWrap(m_Fixed)``, ``new CWrap(m_Fixed)``),
+built-in assignments and steps, xvalues, actor calls and pointers to the
+member applied to ``this``; only the verdict differs by the nature of what
+is found: that the member is changed there (a write, a non-const call, a
+move out, also through a view that stays in the constructor's locals, also
+through local references to such a local) is dropped, and what the change
+gives is followed on as a view; that a view of it that isn't const (a
+pointer, reference, iterator or handle that can change it) leaves is
+reported there like anywhere else: stored in a member or a global (by a
+member initializer or a default member initializer too), returned, captured
+by a closure that leaves, given to a callee that keeps it
+(``DMibKeepsArgument``, also through an actor call); a copy or a move of it,
+another object, isn't a view. Elsewhere, each
 use of the member, of a part of it (a by-value member that isn't ``mutable``
 or a reference, an element), or of a view of it that isn't const, must be
 one of these; as an xvalue (through ``std::move``, ``fg_Move``, a cast to an
@@ -434,7 +440,10 @@ that isn't called in place, a pointer to the member formed, a cast of a pointer
 to it to an integer. When correct code is reported: make the view ``const``,
 declare the const twin, or use the member directly.
 
-**DMibActorEntriesOf(Member)** and **DMibStaticStorage**. A declaration so
+**DMibActorEntriesOf(Member)** and **DMibStaticStorage**. The declaration
+that carries ``DMibActorEntriesOf`` may itself be ``mutable`` or a reference
+member; the steps on the path to it from the object are what must be
+creditable. A declaration so
 annotated of pointer type is given a value by the declaration alone: a local
 by an initializer, a non-static member by a default member initializer,
 whatever its constructors do (of a class template decided on each
@@ -677,7 +686,15 @@ captured by reference in a lambda that leaves; a pointer to an annotated
 member formed, also to const; the annotation where it isn't for (reported at
 the declaration and credited nowhere: ``DMibStaticStorage`` on a reference
 parameter of a non-static member function of an actor, which an actor call
-binds to its copy); an override annotated differently from what it overrides.
+binds to its copy, and on a reference whose referent is a pointer, another
+reference, a view, an iterator or a handle, which only refers on, the
+annotation vouching for it and not for what it shows, of a parameter, a
+member or a result alike, a reference to an ordinary class object staying
+valid; any annotation of this work on a declaration kind it isn't for, a
+type alias, an enumeration, or a class where it has no class form, which
+only ``DMibKeepsGivenFunction``, ``DMibIntrusiveLink`` and
+``DMibIntrusiveCollection`` have); an override annotated differently from
+what it overrides.
 When correct code is reported: annotate the helper's parameter or result, or
 write the direct form (the lookup, the address of the static object) in the
 function.
@@ -688,8 +705,9 @@ view or iterator, is that argument or object or a part of it by containment,
 or null; of a coroutine, what its future gives; ``DMibReturnsPart(Member)`` on
 a member function: a part of that member of the object, which must resolve to
 one non-static data member that isn't a reference or ``mutable`` (else it is
-reported at the declaration and credits nothing), and an entry of it for
-``DMibActorEntriesOf``). With several roots declared, the member and
+reported at the declaration and credits nothing); a part of it is never an
+entry of it for ``DMibActorEntriesOf``, whose proof such a result doesn't
+give, reported where it is put into a declaration so). With several roots declared, the member and
 parameters declared so, the result is credited with only what all of them
 have.
 Written ``DMibReturnsPart()`` without a member. On a reference to a pointer
