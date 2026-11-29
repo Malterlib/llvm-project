@@ -13624,6 +13624,32 @@ const FunctionDecl *functionCalledBy(const CallExpr *Call) {
   return functionDesignatedBy(Call->getCallee());
 }
 
+const FunctionDecl *functionInitializedFor(const Expr *Callee) {
+  // The model of what a call does (effectsOf), which the flow is built
+  // from, can't ask the flow (round 352): what an unchanged local is made
+  // with, `auto fRun = &fg_Run;`, also through unchanged copies, each once.
+  llvm::SmallPtrSet<const VarDecl *, 4> Followed;
+  for (Callee = Callee->IgnoreParenImpCasts();;) {
+    if (const auto *Deref = dyn_cast<UnaryOperator>(Callee);
+        Deref && Deref->getOpcode() == UO_Deref)
+      Callee = Deref->getSubExpr()->IgnoreParenImpCasts();
+    if (const auto *Address = dyn_cast<UnaryOperator>(Callee);
+        Address && Address->getOpcode() == UO_AddrOf)
+      Callee = Address->getSubExpr()->IgnoreParenImpCasts();
+    const auto *Ref = dyn_cast<DeclRefExpr>(Callee);
+    if (!Ref)
+      return nullptr;
+    if (const auto *Function = dyn_cast<FunctionDecl>(Ref->getDecl()))
+      return Function;
+    const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
+    if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
+        !Local->getInit() || isChangedVariable(Local) ||
+        !Followed.insert(Local).second)
+      return nullptr;
+    Callee = Local->getInit()->IgnoreParenImpCasts();
+  }
+}
+
 // Of a local, by the shared tracked-local routine (trackedValuesAt, round
 // 352): the one function every value that reaches \p Ref designates; none
 // where any value is another function, a step, or can't be told.
@@ -13655,15 +13681,10 @@ functionDesignatedBy(const Expr *Callee,
   if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
       !Followed.insert(Local).second)
     return nullptr;
+  // Where the routine can't answer, nothing (round 352): no other reading.
   const CTrackedValues Values = trackedValuesAt(Local, Ref);
-  // Where the routine can't tell yet, inside the flow's own summary of the
-  // body, by an initializer nothing changes (isChangedVariable).
-  if (Values.Kind != CTrackedValues::EKind::Values) {
-    if (!Local->getInit() || isChangedVariable(Local))
-      return nullptr;
-    return functionDesignatedBy(Local->getInit(), Followed);
-  }
-  if (Values.Given || Values.Values.empty())
+  if (Values.Kind != CTrackedValues::EKind::Values || Values.Given ||
+      Values.Values.empty())
     return nullptr;
   const FunctionDecl *Same = nullptr;
   for (const auto &[Value, Stepped] : Values.Values) {

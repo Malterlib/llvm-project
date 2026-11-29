@@ -1104,13 +1104,15 @@ static unsigned operatorSequence(OverloadedOperatorKind Operator,
 /// to a function or a member function, `fStore(p)` of `auto fStore =
 /// &fg_Store`, `(Object.*pmSet)(p)` (functionDesignatedBy).
 static const FunctionDecl *resolvedCallee(const CallExpr *E) {
-  if (const FunctionDecl *Callee = functionCalledBy(E))
+  // Not by the flow, which is built from these effects and would answer
+  // while it is (round 352): by what an unchanged local is made with.
+  if (const FunctionDecl *Callee = E->getDirectCallee())
     return Callee;
   if (const auto *Member =
           dyn_cast<BinaryOperator>(E->getCallee()->IgnoreParens());
       Member && Member->isPtrMemOp())
-    return functionDesignatedBy(Member->getRHS());
-  return nullptr;
+    return functionInitializedFor(Member->getRHS());
+  return functionInitializedFor(E->getCallee());
 }
 
 /// Each argument of \p E from \p FirstArgument on, given to the parameter of
@@ -1668,7 +1670,20 @@ const ValueDecl *memberDecl(const Expr *E, const ASTContext &Context) {
 
 const FunctionDecl *callTarget(const Expr *E, const ASTContext &Context) {
   const CEffects &Of = effectsOf(E, Context);
-  return Of.Statement == EStatement::Call ? Of.Callee : nullptr;
+  if (Of.Statement != EStatement::Call)
+    return nullptr;
+  // Through a local pointer to a function or a member function, what the
+  // shared tracked-local routine says it holds, every value the same
+  // function, else none (functionDesignatedBy, round 352): the effects'
+  // own callee is the model's, which can't ask the flow it builds.
+  const auto *Call = dyn_cast<CallExpr>(E);
+  if (!Call || Call->getDirectCallee())
+    return Of.Callee;
+  if (const auto *Member =
+          dyn_cast<BinaryOperator>(Call->getCallee()->IgnoreParens());
+      Member && Member->isPtrMemOp())
+    return functionDesignatedBy(Member->getRHS());
+  return functionDesignatedBy(Call->getCallee());
 }
 
 const FunctionDecl *calledFunction(const Expr *E, const ASTContext &Context) {

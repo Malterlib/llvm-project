@@ -47,8 +47,7 @@ DMibReturnsThreadLocal CPlain &fg_Same(bool _b)
 	FGet fGet = &fg_TL;
 	if (_b)
 		fGet = &fg_TL;
-	return fGet(); // W (as d30e1c652e01, fails closed): the routine can't tell inside the body's own summary, and an assigned local's initializer isn't trusted
-// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:9: warning: 'fg_Same' is declared to return thread-local data of the thread that calls it (DMibReturnsThreadLocal), but wh{{.*}}
+	return fGet(); // C (reported by d30e1c652e01): every value the same annotated function, by the shared routine
 }
 DMibReturnsThreadLocal CPlain &fg_Plain()
 {
@@ -64,4 +63,55 @@ TCFuture<int> fg_Credit(bool _b)
 	CPlain *p = &fGet();
 	co_await fg_Suspend();
 	co_return p->m_Value; // C (as d30e1c652e01): values of different functions prove nothing, the credit not given (a limit, recorded)
+}
+// A recursive list D function calling through a local pointer, in both
+// definition orders: the same result.
+namespace NFirst
+{
+	DMibReturnsThreadLocal CPlain &fg_RecA(int n);
+	DMibReturnsThreadLocal CPlain &fg_RecB(int n)
+	{
+		FGet fGet = &fg_TL;
+		if (n)
+			return fg_RecA(n - 1);
+		return fGet(); // C
+	}
+	DMibReturnsThreadLocal CPlain &fg_RecA(int n)
+	{
+		using FRec = CPlain &(*)(int);
+		FRec fRec = &fg_RecB;
+		return fRec(n); // C
+	}
+}
+namespace NSecond
+{
+	DMibReturnsThreadLocal CPlain &fg_RecB(int n);
+	DMibReturnsThreadLocal CPlain &fg_RecA(int n)
+	{
+		using FRec = CPlain &(*)(int);
+		FRec fRec = &fg_RecB;
+		return fRec(n); // C
+	}
+	DMibReturnsThreadLocal CPlain &fg_RecB(int n)
+	{
+		FGet fGet = &fg_TL;
+		if (n)
+			return fg_RecA(n - 1);
+		return fGet(); // C
+	}
+}
+namespace NChangedRecursion
+{
+	DMibReturnsThreadLocal CPlain &fg_RecA(int n);
+	DMibReturnsThreadLocal CPlain &fg_RecB(int n)
+	{
+		FGet fGet = &fg_TL;
+		FGet &rfGet{fGet};
+		rfGet = &fg_Shared;
+		if (n)
+			return fg_RecA(n - 1);
+		return fGet(); // W changed, in a recursion
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:10: warning: 'fg_RecB' is declared to return thread-local data of the thread that calls it (DMibReturnsThreadLocal), but wh{{.*}}
+	}
+	DMibReturnsThreadLocal CPlain &fg_RecA(int n) { return fg_RecB(n); }
 }

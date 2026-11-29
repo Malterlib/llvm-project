@@ -2049,6 +2049,11 @@ const FunctionDecl *functionCalledBy(const CallExpr *Call);
 /// The function \p Callee designates: a function, its address, or, through
 /// an unchanged local made from it, also a pointer to a member function,
 /// `auto pmSet = &CView::f_Set`, and its unchanged copies; null otherwise.
+/// For the model of what a call does only (effectsOf), which the flow is
+/// built from and which can't ask it: the function an unchanged local
+/// pointer is made with (round 352). Every list and credit asks
+/// functionDesignatedBy, the shared tracked-local routine's answer.
+const FunctionDecl *functionInitializedFor(const Expr *Callee);
 const FunctionDecl *functionDesignatedBy(const Expr *Callee);
 
 /// Whether \p Await awaits an ownership transfer: its operand is one, or the
