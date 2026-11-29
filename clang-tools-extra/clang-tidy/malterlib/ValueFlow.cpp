@@ -6155,6 +6155,35 @@ untoldWrites(const CSlot &Slot, const Expr *Target, bool Pointer,
                       {}, Then, Function);
 }
 
+/// The call \p E is, a record or a handle by value past temporaries and
+/// copies the compiler elides, when it is declared DMibReturnsPart (round
+/// 345); null otherwise.
+static const CallExpr *valuePartCall(const Expr *E) {
+  for (int Depth = 0; E && Depth < 8; ++Depth) {
+    E = E->IgnoreParens();
+    if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
+      E = Temporary->getSubExpr();
+    else if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(E))
+      E = Bind->getSubExpr();
+    else if (const auto *Full = dyn_cast<FullExpr>(E))
+      E = Full->getSubExpr();
+    else if (const auto *Cast = dyn_cast<ImplicitCastExpr>(E);
+             Cast && Cast->getCastKind() == CK_NoOp)
+      E = Cast->getSubExpr();
+    else if (const auto *Construct = dyn_cast<CXXConstructExpr>(E);
+             Construct && Construct->isElidable() &&
+             Construct->getNumArgs() == 1)
+      E = Construct->getArg(0);
+    else
+      break;
+  }
+  const auto *Call = dyn_cast_or_null<CallExpr>(E);
+  if (!Call || !Call->isPRValue() || !(Call->getType()->isRecordType()) ||
+      returnedParts(Call).empty())
+    return nullptr;
+  return Call;
+}
+
 CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
   CFacts Result;
   CFacts *Facts = &Result;
@@ -6238,8 +6267,131 @@ CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
   // definition each, the first a strong one unless \p Weak; false when it
   // can't be told.
   const CWrite *At = nullptr;
-  auto CopiedMembers = [&](const Expr *Made, llvm::ArrayRef<const FieldDecl *> Path,
-                           bool Weak) {
+  TCRecursive<bool(const Expr *, llvm::ArrayRef<const FieldDecl *>, bool)>
+      CopiedMembers;
+  CopiedMembers = [&](const Expr *Made, llvm::ArrayRef<const FieldDecl *> Path,
+                      bool Weak) -> bool {
+    // A record copied out of what a call declared DMibReturnsPart gives
+    // (round 345): of a record or handle by value of the value class
+    // (returnsLoadedPart), what a copy of the argument would hold; of a
+    // reference of the place class, alike of the part it designates. Of the
+    // same type that member of it, else what an unknown part of it holds,
+    // anything of fitting type in it; as the expression half has it
+    // (CProvenance::step).
+    // What a record of the call's type copied from \p Holder, or from an
+    // unknown part of it of another type, holds at \p Path: each value of
+    // the member at Path, or of every slot of fitting type in it.
+    auto FromHolder = [&](const CSlot &Holder, QualType HolderType,
+                          QualType Copy, const Expr *ReadAt, bool &Weakly) {
+      if (HolderType.getCanonicalType().getUnqualifiedType() ==
+          Copy.getCanonicalType().getUnqualifiedType()) {
+        CSlot Member = Holder;
+        llvm::append_range(Member.Path, Path);
+        const CSlotValues Values = valuesAt(Member, ReadAt);
+        if (!Values.Told || Values.Values.empty())
+          return false;
+        for (const CSlotValue &Each : Values.Values) {
+          Facts->Definitions.push_back(
+              {At->Block, At->Index, Each, true, Weakly, At->Target, true});
+          Weakly = true;
+        }
+        return true;
+      }
+      for (const CFitting &Each :
+           fittingPaths(HolderType, Path.back()->getType())) {
+        CSlot Member{Holder.Variable, Holder.Path, Each.Element, Holder.Place};
+        llvm::append_range(Member.Path, Each.Path);
+        const CSlotValues Values = valuesAt(Member, ReadAt);
+        if (!Values.Told)
+          Facts->Definitions.push_back(
+              {At->Block, At->Index, {}, false, true, At->Target, true});
+        for (const CSlotValue &Value : Values.Values)
+          Facts->Definitions.push_back(
+              {At->Block, At->Index, Value, true, true, At->Target, true});
+      }
+      Weakly = true;
+      return true;
+    };
+    auto ThroughParts = [&](const CallExpr *Call, bool Loaded) -> bool {
+      const llvm::SmallVector<CReturnedPart, 2> Parts = returnedPartsOf(Call);
+      if (Parts.empty() || Path.empty())
+        return false;
+      const QualType Copy = Call->getType()
+                                .getNonReferenceType()
+                                .getCanonicalType()
+                                .getUnqualifiedType();
+      const FunctionDecl *Callee = Call->getDirectCallee();
+      const FieldDecl *Named = Callee ? returnsPartMember(Callee) : nullptr;
+      for (const CReturnedPart &Part : Parts) {
+        if (Part.Loaded != Loaded)
+          return false;
+        // The member form: of the member named, on the object.
+        if (!Part.Slot && Named && Part.Argument) {
+          bool Told = true;
+          const llvm::SmallVector<CSlot, 2> Sources =
+              Part.Argument->getType()->isPointerType()
+                  ? pointedSlots(Part.Argument, Context, &Told)
+                  : designatedSlots(Part.Argument, Context, &Told);
+          if (!Told || Sources.size() != 1 || Sources.front().Element ||
+              !Sources.front().Variable)
+            return false;
+          CSlot Holder = Sources.front();
+          Holder.Path.push_back(Named);
+          if (!FromHolder(Holder, Named->getType(), Copy, Part.Argument, Weak))
+            return false;
+          continue;
+        }
+        if (!Part.Slot)
+          return false;
+        const Expr *Slot = Part.Slot->IgnoreParens();
+        if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Slot))
+          Slot = Temporary->getSubExpr()->IgnoreParens();
+        const bool SameType =
+            Slot->getType().getCanonicalType().getUnqualifiedType() == Copy;
+        if (SameType && Slot->isPRValue()) {
+          if (const Expr *Member = projected(Slot, Path)) {
+            Facts->Definitions.push_back({At->Block,
+                                          At->Index,
+                                          {CSlotValue::EKind::Value, Member},
+                                          true,
+                                          Weak,
+                                          At->Target,
+                                          true});
+            Weak = true;
+            continue;
+          }
+          if (!CopiedMembers(Slot, Path, Weak))
+            return false;
+          Weak = true;
+          continue;
+        }
+        // A place: what it holds, or of another type an unknown part of it.
+        bool Told = true;
+        const llvm::SmallVector<CSlot, 2> Sources =
+            Slot->isGLValue() ? designatedSlots(Slot, Context, &Told)
+                              : llvm::SmallVector<CSlot, 2>();
+        if (!Told || Sources.size() != 1 || Sources.front().Element ||
+            !Sources.front().Variable)
+          return false;
+        const CSlot &Holder = Sources.front();
+        const QualType HolderType = Holder.Path.empty()
+                                        ? Holder.Variable->getType()
+                                        : Holder.Path.back()->getType();
+        if (!FromHolder(Holder, HolderType.getNonReferenceType(), Copy, Slot,
+                        Weak))
+          return false;
+      }
+      return true;
+    };
+    if (const CallExpr *Call = valuePartCall(Made))
+      return ThroughParts(Call, true);
+    // A member made of such a call, `COuter O{fg_Copy(Inner)}`: past the
+    // members it is projected to (projected), the rest of the way.
+    if (Made && Path.size() > 1)
+      for (size_t Taken = Path.size() - 1; Taken > 0; --Taken)
+        if (const Expr *Inner = projected(Made, Path.take_front(Taken));
+            Inner && valuePartCall(Inner))
+          return CopiedMembers(Inner, Path.drop_front(Taken), Weak);
     // A copy made, or the record itself, a glvalue, also past what only
     // gives it on (sameValue).
     const Expr *Same = Made ? sameValue(Made, Context) : nullptr;
@@ -6247,6 +6399,14 @@ CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
     if (!Copied && Same && Same->isGLValue() &&
         Same->getType()->isRecordType())
       Copied = Same;
+    if (const auto *Call = dyn_cast_or_null<CallExpr>(
+            Copied ? Copied->IgnoreParens() : nullptr);
+        Call && Call->isGLValue() && !returnedParts(Call).empty())
+      return ThroughParts(Call, false);
+    // Assigned or copied from a temporary such a call made, `D =
+    // fg_Copy(Inner);`.
+    if (const CallExpr *Call = valuePartCall(Copied))
+      return ThroughParts(Call, true);
     bool Told = true;
     const llvm::SmallVector<CSlot, 2> Sources =
         Copied ? designatedSlots(Copied, Context, &Told)
@@ -9151,17 +9311,34 @@ void CProvenance::step(
                   (Result->isRecordType() || Result->isArrayType())
               ? AtLevel
               : AtLevel + 1;
-      Taking(EProject::Element);
-      for (const CReturnedPart &Each : Named)
+      const FieldDecl *NamedMember =
+          Of.Callee ? returnsPartMember(Of.Callee) : nullptr;
+      for (const CReturnedPart &Each : Named) {
+        Taking(EProject::Element);
         if (!Each.Loaded)
           Next(Each.Argument, AtLevel, /*Part=*/true);
         else if (Each.Slot) {
+          // A copy of a record of the same type, the slot as it is, read by
+          // what the way takes of the copy (round 345).
+          if (LoadedLevel == AtLevel &&
+              Each.Slot->IgnoreParenImpCasts()
+                      ->getType()
+                      .getCanonicalType()
+                      .getUnqualifiedType() ==
+                  Result.getCanonicalType().getUnqualifiedType())
+            Taking(EProject::None);
           Hop = EHop::Load;
           Next(Each.Slot, LoadedLevel, /*Part=*/true);
           Hop = EHop::None;
+        } else if (Each.Argument && LoadedLevel == AtLevel && NamedMember) {
+          // The member form, of a record by value: a copy of that member of
+          // the object, as `Object.Member` is (round 345).
+          Taking(EProject::Field, NamedMember);
+          Next(Each.Argument, AtLevel, /*Part=*/true);
         } else
           Next(nullptr, AtLevel, /*Part=*/true);
-      Taking(EProject::None);
+        Taking(EProject::None);
+      }
       // Of a callee whose body can't be seen, nothing but its parts: what
       // the declaration says is all it can give (round 340).
       const FunctionDecl *Definition = nullptr;

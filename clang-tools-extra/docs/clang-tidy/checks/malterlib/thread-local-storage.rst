@@ -318,8 +318,9 @@ Options
    clang instantiates, every instantiated member function that overrides,
    also without the ``override`` keyword, of a nested class of a class
    template, of a partial specialization, and of a local class in an
-   instantiated body, a generic lambda's too. An explicit specialization is
-   told by its own first declaration; stated only on a later one, it is
+   instantiated body, a generic lambda's too. An explicit specialization, and
+   anything instantiated from a member template specialized for one
+   instantiation of its class, is told by its own first declaration; stated only on a later one, it is
    reported and credits nothing. Conversions are as in B, an
    implicit one to ``void *`` included. A tracked local is proven by its
    reaching values, also loaded through a conditional, a comma or a
@@ -339,7 +340,12 @@ Options
    <actor-phase>`: a place is judged as the part is; the value a part holds
    (a copy of an iterator or a record, a reference into what a slot points
    to) as a load of the part, so a copy out of a thread-local place through
-   such a callee is not proven, as written directly. ``DMibReturnsPart`` on a callee
+   such a callee is not proven, as written directly. A local initialized,
+   assigned or copied from such a call (also a member of an aggregate made
+   of one, a lifetime-extended reference, a structured binding) holds what a
+   copy of the argument would hold, of an unknown part of it when the types
+   differ; of the member form what that member of the object holds. An init
+   capture made of such a call isn't followed, a stated gap. ``DMibReturnsPart`` on a callee
    is applied on top of what the checks find without it, never inside, and
    gives SOME part of the argument, not which: a member read through its
    result is at an unknown place in the argument's object, anything stored

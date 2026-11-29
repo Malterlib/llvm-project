@@ -244,6 +244,16 @@ bool returnsLoadedPart(const FunctionDecl *Function,
 /// Whether \p Function is `DMibReturnsPart` on itself or a parameter.
 bool returnsPart(const FunctionDecl *Function);
 
+/// Whether \p D comes from a specialization the user wrote for one
+/// instantiation (round 345), the ONE answer for every annotation and every
+/// kind of declaration: \p D itself, or any template or member it was
+/// instantiated from along its whole chain, is an explicit specialization (a
+/// class, a member class, a non-template member, a function template's), a
+/// partial specialization, or a member template specialized for one
+/// instantiation of its class. Such a declaration is covered only by its own
+/// annotation.
+bool fromExplicitSpecialization(const Decl *D);
+
 /// Whether \p Function is a lambda's call operator, on which (and on whose
 /// parameters) the annotations of this work are a misuse, credited nowhere.
 bool isLambdaFunction(const FunctionDecl *Function);

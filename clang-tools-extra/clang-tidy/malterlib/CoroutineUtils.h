@@ -1661,9 +1661,10 @@ llvm::SmallVector<const Expr *, 2> returnedParts(const CallExpr *Call);
 /// A part a call is declared to give (returnedPartsOf, round 344): the
 /// argument or object it names; whether the result is the VALUE that part
 /// holds (returnsLoadedPart), judged as a load of it is, rather than a place
-/// judged as the part is; and of a value, the slot whose value it is: the
-/// argument, or what a pointer argument `&Slot` points to; null where that
-/// can't be told (another pointer, the member form), which proves nothing.
+/// judged as the part is; and the slot or object the part is (of a value,
+/// the slot whose value it is): the argument, or what a pointer argument
+/// `&Slot` points to; null where that can't be told (another pointer, the
+/// member form), which proves nothing.
 struct CReturnedPart {
   const Expr *Argument = nullptr;
   bool Loaded = false;
@@ -1759,10 +1760,9 @@ void elementTypesOf(QualType Collection, const ASTContext &Context,
 /// The template type arguments of \p Record, packs expanded, of it and of
 /// every class template specialization it is nested in, and of every
 /// function template specialization or generic lambda's call operator it is
-/// defined in (round 343), and of the variable template specialization a
-/// lambda it is local to is written in (round 344). \p Told, when given, is
-/// cleared where they can't be told: of a class local to a lambda an alias
-/// template is instantiated with, which the type walks refuse.
+/// defined in (round 343). \p Told, when given, is cleared where they can't
+/// be told: of a class defined inside a lambda's body, at any depth, which
+/// the type walks refuse (round 345).
 llvm::SmallVector<QualType, 4>
 templateTypeArguments(const CXXRecordDecl *Record, bool *Told = nullptr);
 
@@ -1859,6 +1859,13 @@ const ParmVarDecl *parameterOfArgument(const CallExpr *Call,
 /// as a pointer or a reference to \p Referent: a pointer, an iterator, a
 /// view or a handle, a reference to what isn't const, and a reference to
 /// const of the same type, a base or a class derived from it.
+/// Whether \p Of and \p To, references and qualifiers aside, are the same
+/// type or classes related by inheritance in either direction (round 345):
+/// what an object of the one type may be of the other. The one test, for
+/// the verification of what is given to a collection (CProof::argument) and
+/// the credit's canGiveBack alike.
+bool relatedByInheritance(QualType Of, QualType To);
+
 bool canGiveBack(QualType Parameter, QualType Referent,
                  const ASTContext &Context);
 

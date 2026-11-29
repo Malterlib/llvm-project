@@ -60,6 +60,151 @@ static const AnnotateAttr *ownAnnotation(const Decl *D, StringRef Kind) {
   return nullptr;
 }
 
+/// What \p D, a specialization the user wrote for one instantiation, is
+/// written over (round 345): of an explicit specialization of a function or
+/// class template, the template; of an explicitly specialized member of a
+/// class template's instantiation, the member it is instantiated from; of a
+/// member template specialized for one instantiation of its class, the
+/// member template of the class template; of a member partial
+/// specialization, the one of the class template. Null when \p D isn't one,
+/// or it specializes nothing that is written elsewhere.
+static const Decl *specializedOriginal(const Decl *D) {
+  if (const auto *Function = dyn_cast_or_null<FunctionDecl>(D)) {
+    if (Function->getTemplateSpecializationKind() ==
+        TSK_ExplicitSpecialization) {
+      if (const FunctionTemplateDecl *Primary = Function->getPrimaryTemplate())
+        return Primary->getTemplatedDecl();
+      return Function->getInstantiatedFromMemberFunction();
+    }
+    if (const FunctionTemplateDecl *Template =
+            Function->getDescribedFunctionTemplate();
+        Template && Template->isMemberSpecialization())
+      if (const FunctionTemplateDecl *From =
+              Template->getInstantiatedFromMemberTemplate())
+        return From->getTemplatedDecl();
+    return nullptr;
+  }
+  const auto *Record = dyn_cast_or_null<CXXRecordDecl>(D);
+  if (!Record)
+    return nullptr;
+  if (const auto *Partial =
+          dyn_cast<ClassTemplatePartialSpecializationDecl>(Record))
+    return Partial->getInstantiatedFromMember();
+  if (const auto *Specialization =
+          dyn_cast<ClassTemplateSpecializationDecl>(Record)) {
+    if (Specialization->getSpecializationKind() == TSK_ExplicitSpecialization)
+      return Specialization->getSpecializedTemplate()->getTemplatedDecl();
+    return nullptr;
+  }
+  if (Record->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
+    return Record->getInstantiatedFromMemberClass();
+  if (const ClassTemplateDecl *Template = Record->getDescribedClassTemplate();
+      Template && Template->isMemberSpecialization())
+    if (const ClassTemplateDecl *From =
+            Template->getInstantiatedFromMemberTemplate())
+      return From->getTemplatedDecl();
+  return nullptr;
+}
+
+/// Whether \p D itself is a specialization the user wrote for one
+/// instantiation (round 345): an explicit specialization of a class, a
+/// member class, a non-template member or a function template; a partial
+/// specialization; a member template specialized for one instantiation of
+/// its class.
+static bool writtenSpecialization(const Decl *D) {
+  if (const auto *Function = dyn_cast_or_null<FunctionDecl>(D)) {
+    if (Function->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
+      return true;
+    const FunctionTemplateDecl *Template =
+        Function->getDescribedFunctionTemplate();
+    return Template && Template->isMemberSpecialization();
+  }
+  const auto *Record = dyn_cast_or_null<CXXRecordDecl>(D);
+  if (!Record)
+    return false;
+  if (isa<ClassTemplatePartialSpecializationDecl>(Record) ||
+      Record->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
+    return true;
+  const ClassTemplateDecl *Template = Record->getDescribedClassTemplate();
+  return Template && Template->isMemberSpecialization();
+}
+
+/// What \p D was instantiated from, one step (fromExplicitSpecialization): of
+/// a function template's instantiation the template's pattern, as clang
+/// selects it (a member specialization stops the way); of a member template
+/// of a class template's instantiation the member template it is made from;
+/// of a member function the member of the template; of a class template's
+/// instantiation the pattern, primary or partial; of a member class the
+/// member of the template.
+static const Decl *instantiatedFromOneStep(const Decl *D) {
+  if (const auto *Function = dyn_cast_or_null<FunctionDecl>(D)) {
+    if (const FunctionDecl *Pattern =
+            Function->getTemplateInstantiationPattern();
+        Pattern && Pattern != Function)
+      return Pattern;
+    if (const FunctionTemplateDecl *Template =
+            Function->getDescribedFunctionTemplate())
+      if (const FunctionTemplateDecl *From =
+              Template->getInstantiatedFromMemberTemplate())
+        return From->getTemplatedDecl();
+    return Function->getInstantiatedFromMemberFunction();
+  }
+  const auto *Record = dyn_cast_or_null<CXXRecordDecl>(D);
+  if (!Record)
+    return nullptr;
+  if (const auto *Specialization =
+          dyn_cast<ClassTemplateSpecializationDecl>(Record);
+      Specialization && !isa<ClassTemplatePartialSpecializationDecl>(Record)) {
+    if (Specialization->getSpecializationKind() == TSK_ExplicitSpecialization)
+      return nullptr;
+    const llvm::PointerUnion<ClassTemplateDecl *,
+                             ClassTemplatePartialSpecializationDecl *>
+        From = Specialization->getSpecializedTemplateOrPartial();
+    if (auto *Partial =
+            dyn_cast<ClassTemplatePartialSpecializationDecl *>(From))
+      return Partial;
+    return cast<ClassTemplateDecl *>(From)->getTemplatedDecl();
+  }
+  if (const ClassTemplateDecl *Template = Record->getDescribedClassTemplate())
+    if (const ClassTemplateDecl *From =
+            Template->getInstantiatedFromMemberTemplate())
+      return From->getTemplatedDecl();
+  return Record->getInstantiatedFromMemberClass();
+}
+
+bool fromExplicitSpecialization(const Decl *D) {
+  for (int Depth = 0; D && Depth < 16; ++Depth) {
+    if (writtenSpecialization(D))
+      return true;
+    const Decl *Next = instantiatedFromOneStep(D);
+    if (Next == D)
+      return false;
+    D = Next;
+  }
+  return false;
+}
+
+/// The annotation of \p Kind on \p D itself as written: of a specialization
+/// the user wrote (writtenSpecialization), on its own declarations only,
+/// not one clang made at the place of what it specializes, whose
+/// annotations it doesn't have (round 345).
+static const AnnotateAttr *ownWrittenAnnotation(const Decl *D, StringRef Kind) {
+  const Decl *Original = specializedOriginal(D);
+  if (!Original)
+    return ownAnnotation(D, Kind);
+  llvm::SmallVector<SourceLocation, 2> Places;
+  for (const Decl *Each : Original->redecls())
+    Places.push_back(Each->getLocation());
+  for (const Decl *Redeclaration : D->redecls()) {
+    if (llvm::is_contained(Places, Redeclaration->getLocation()))
+      continue;
+    for (const auto *Attribute : Redeclaration->specific_attrs<AnnotateAttr>())
+      if (Attribute->getAnnotation() == Kind && !Attribute->isInherited())
+        return Attribute;
+  }
+  return nullptr;
+}
+
 /// The annotation of \p Kind on \p D, or on what it was instantiated from.
 static const AnnotateAttr *ownOrPatternAnnotation(const Decl *D,
                                                   StringRef Kind) {
@@ -203,8 +348,14 @@ static bool parameterFact(const FunctionDecl *Function, unsigned iParameter,
 /// class of a class template has its pattern's.
 static bool classFact(const CXXRecordDecl *Record, StringRef Kind) {
   for (int Depth = 0; Record && Depth < 8; ++Depth) {
-    if (ownAnnotation(Record, Kind))
+    if (ownWrittenAnnotation(Record, Kind))
       return true;
+    // A specialization the user wrote, by its own annotation only (the one
+    // test, writtenSpecialization, round 345): a class, a partial
+    // specialization, a member class, a member class template specialized
+    // for one instantiation of its class.
+    if (writtenSpecialization(Record))
+      return false;
     if (const auto *Specialization =
             dyn_cast<ClassTemplateSpecializationDecl>(Record)) {
       if (isa<ClassTemplatePartialSpecializationDecl>(Specialization))
@@ -229,11 +380,10 @@ static bool classFact(const CXXRecordDecl *Record, StringRef Kind) {
       }
       return false;
     }
-    // An explicitly specialized member class, `template <> struct
-    // TCOuter<int>::CInner`, only by its own (round 338).
-    if (Record->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
-      return false;
-    const CXXRecordDecl *Member = Record->getInstantiatedFromMemberClass();
+    // A member class or member class template of a class template's
+    // instantiation, by the member of the template.
+    const CXXRecordDecl *Member =
+        dyn_cast_or_null<CXXRecordDecl>(instantiatedFromOneStep(Record));
     if (!Member || Member == Record)
       return false;
     Record = Member;
@@ -288,8 +438,10 @@ bool keepsGivenFunctionByClass(const FunctionDecl *Function) {
   // its own declaration. Also every operator whose object operand is of the
   // class, a non-member one, a hidden friend or a free function, as the
   // name rule covers them for a listed class (round 332).
-  if (!Function ||
-      Function->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
+  // Of a declaration that comes from a specialization the user wrote, also
+  // a member template specialized for one instantiation of its class, only
+  // its own annotation (fromExplicitSpecialization, round 345).
+  if (!Function || fromExplicitSpecialization(Function))
     return false;
   if (const CXXRecordDecl *Object = nonMemberOperatorClass(Function))
     return keepsGivenFunction(Object);
@@ -379,13 +531,13 @@ const AnnotateAttr *statedAnnotation(const FunctionDecl *Function,
     // its places, which the declaration deduction made of it is given; and
     // its own first declaration, the first written, not one deduction made
     // at the template's place.
+    // Of a member template specialized for one instantiation of its class
+    // alike (writtenSpecialization, round 345).
     llvm::SmallVector<SourceLocation, 2> Inherited;
     const FunctionDecl *First = Function->getFirstDecl();
-    if (Specialization == TSK_ExplicitSpecialization) {
-      const FunctionDecl *Template =
-          Function->getPrimaryTemplate()
-              ? Function->getPrimaryTemplate()->getTemplatedDecl()
-              : Function->getInstantiatedFromMemberFunction();
+    if (writtenSpecialization(Function)) {
+      const auto *Template =
+          dyn_cast_or_null<FunctionDecl>(specializedOriginal(Function));
       llvm::SmallVector<SourceLocation, 2> TemplatePlaces;
       if (Template)
         for (const FunctionDecl *Redeclaration : Template->redecls()) {
@@ -438,11 +590,9 @@ bool statedOnlyLater(const FunctionDecl *Function,
                  : Function;
   // Its own, not what an explicit specialization is given of its template.
   llvm::SmallVector<SourceLocation, 2> Inherited;
-  if (Function->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
-    if (const FunctionDecl *Template =
-            Function->getPrimaryTemplate()
-                ? Function->getPrimaryTemplate()->getTemplatedDecl()
-                : Function->getInstantiatedFromMemberFunction())
+  if (writtenSpecialization(Function))
+    if (const auto *Template =
+            dyn_cast_or_null<FunctionDecl>(specializedOriginal(Function)))
       for (const FunctionDecl *Redeclaration : Template->redecls())
         if (const Decl *Each =
                 iParameter ? static_cast<const Decl *>(

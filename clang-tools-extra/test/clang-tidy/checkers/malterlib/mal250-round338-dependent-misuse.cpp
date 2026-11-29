@@ -8,9 +8,8 @@
 // must stay clean).
 #include "malterlib-actor-phase.h"
 // The parameter form.
-template <typename T> T fg_Slot(DMibReturnsPart() T const &_p) { return _p; } // W (not reported by 4ee9b306f758); of T a pointer, since round 344 not a misuse but the value the slot holds, its load returned refused
+template <typename T> T fg_Slot(DMibReturnsPart() T const &_p) { return _p; } // W (not reported by 4ee9b306f758); of T a pointer, since round 344 not a misuse but the value the slot holds, accepted since round 345
 // CHECK-MESSAGES: :[[@LINE-1]]:60: warning: '_p' is declared to be what 'fg_Slot' returns a part of (DMibReturnsPart), but 'fg_Slot' r{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:73: warning: 'fg_Slot' is declared to return a part of what it is given (DMibReturnsPart), but what it{{.*}}
 template <typename T> int const *fg_ByValue(DMibReturnsPart() T _Value) { return nullptr; } // W (not reported by 4ee9b306f758)
 // CHECK-MESSAGES: :[[@LINE-1]]:65: warning: '_Value' is declared to be what 'fg_ByValue' returns a part of (DMibReturnsPart), but it i{{.*}}
 template <typename R> R fg_Result(DMibReturnsPart() int const *_p) { return R(); } // W (not reported by 4ee9b306f758)

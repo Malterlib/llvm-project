@@ -524,7 +524,10 @@ Options
    listed here, or one the checks know by name (``fg_CallSafe``, the
    dispatches, ``f_Bind``, ``f_Invoke``, ``f_DispatchWithReturn``, the actor
    handles), is judged by its name first, so declaring it so changes no
-   report; an explicit specialization only when it is declared so itself
+   report; a declaration that comes from a specialization the user wrote (an
+   explicit specialization, a partial specialization, a member class, a
+   non-template member, a member template specialized for one instantiation
+   of its class) only when it is declared so itself
    (also a constructor or an operator explicitly specialized for one
    instantiation of a class declared so, which is then verified like a
    function; the verification asks the credit's own test of what the class

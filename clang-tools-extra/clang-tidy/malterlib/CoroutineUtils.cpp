@@ -11852,24 +11852,13 @@ templateTypeArguments(const CXXRecordDecl *Record, bool *Told) {
               Function->getTemplateSpecializationArgs())
         for (const TemplateArgument &Argument : Arguments->asArray())
           Add(Argument);
-    // Of a lambda, the variable template specialization it is written in,
-    // its context declaration (round 344); one with no context declaration
-    // that no written code holds, a lambda an alias template is
-    // instantiated with, can't be told.
+    // A class defined inside a lambda's body, at any depth, is refused by
+    // the type walks (round 345): the template arguments it answers for
+    // can't be told by its contexts, a lambda being writable in a function
+    // template's body, a variable or alias template, a template's signature.
     if (const auto *Closure = dyn_cast<CXXRecordDecl>(Context);
-        Closure && Closure->isLambda()) {
-      const Decl *Of = Closure->getLambdaContextDecl();
-      if (const auto *Variable =
-              dyn_cast_or_null<VarTemplateSpecializationDecl>(Of))
-        for (const TemplateArgument &Argument :
-             Variable->getTemplateArgs().asArray())
-          Add(Argument);
-      else if (!Of && Told &&
-               const_cast<ASTContext &>(Closure->getASTContext())
-                   .getParents(*Closure)
-                   .empty())
-        *Told = false;
-    }
+        Closure && Closure->isLambda() && Context != Record && Told)
+      *Told = false;
   }
   return Types;
 }
@@ -11998,11 +11987,11 @@ std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
     const llvm::SmallVector<QualType, 4> Arguments =
         Link ? llvm::SmallVector<QualType, 4>()
              : templateTypeArguments(Record, &ArgumentsTold);
-    // Of a class local to a lambda an alias template is instantiated with,
-    // whose template arguments can't be told (round 344).
+    // Of a class defined inside a lambda's body, whose template arguments
+    // can't be told (round 345).
     if (!ArgumentsTold)
-      return Not("is local to a lambda written in an alias template, whose "
-                 "template arguments can't be told");
+      return Not("is defined inside a lambda's body, whose template arguments "
+                 "can't be told");
     for (const QualType Given : Arguments) {
       if (Given->isPointerType() || Given->isReferenceType() ||
           Given->isMemberPointerType())
@@ -12474,6 +12463,18 @@ bool argumentCanGiveBack(QualType Parameter, const Expr *Argument,
   return OwnType->isRecordType() && !isKeyType(OwnType, Context);
 }
 
+bool relatedByInheritance(QualType Of, QualType To) {
+  Of = Of.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+  To = To.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+  if (Of == To)
+    return true;
+  const auto *OfClass = Of->getAsCXXRecordDecl();
+  const auto *ToClass = To->getAsCXXRecordDecl();
+  return OfClass && ToClass && OfClass->hasDefinition() &&
+         ToClass->hasDefinition() &&
+         (OfClass->isDerivedFrom(ToClass) || ToClass->isDerivedFrom(OfClass));
+}
+
 bool canGiveBack(QualType Parameter, QualType Referent,
                  const ASTContext &Context) {
   const QualType Referred = Parameter.getNonReferenceType();
@@ -12490,17 +12491,13 @@ bool canGiveBack(QualType Parameter, QualType Referent,
   if (!Parameter->isReferenceType())
     return false;
   // A reference to const can be given back as what it refers to, also as a
-  // base or a class derived from it.
+  // base or a class derived from it: the one test of what may be an element
+  // (relatedByInheritance, round 345), the verification's too.
   const QualType Of = Referred.getCanonicalType().getUnqualifiedType();
   const QualType To = Referent.getCanonicalType().getUnqualifiedType();
-  if (Of == To)
+  if (relatedByInheritance(Of, To))
     return true;
   const auto *OfClass = Of->getAsCXXRecordDecl();
-  const auto *ToClass = To->getAsCXXRecordDecl();
-  if (OfClass && ToClass && OfClass->hasDefinition() &&
-      ToClass->hasDefinition() &&
-      (OfClass->isDerivedFrom(ToClass) || ToClass->isDerivedFrom(OfClass)))
-    return true;
   // Also as a subobject it holds by value, `&_Query.m_Fallback`, or an
   // element of an array of one, in it or its bases.
   TCRecursive<bool(QualType, int)> Holds = [&](QualType Type, int Depth) {
@@ -12948,7 +12945,7 @@ llvm::SmallVector<CReturnedPart, 2> returnedPartsOf(const CallExpr *Call) {
     const std::optional<StringRef> Name = returnsPartName(Callee);
     const bool Member = Name && !Name->empty();
     Parts.push_back({Object, Loaded,
-                     Loaded && !Member
+                     !Member
                          ? SlotOf(Object, Object->getType()->isPointerType())
                          : nullptr});
   }
@@ -12960,10 +12957,9 @@ llvm::SmallVector<CReturnedPart, 2> returnedPartsOf(const CallExpr *Call) {
       const bool Loaded = returnsLoadedPart(Callee, iParameter);
       Parts.push_back(
           {Bound[iParameter], Loaded,
-           Loaded ? SlotOf(Bound[iParameter], Callee->getParamDecl(iParameter)
-                                                  ->getType()
-                                                  ->isPointerType())
-                  : nullptr});
+           SlotOf(
+               Bound[iParameter],
+               Callee->getParamDecl(iParameter)->getType()->isPointerType())});
     }
   return Parts;
 }

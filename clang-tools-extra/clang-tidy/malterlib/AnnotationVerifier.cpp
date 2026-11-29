@@ -3371,22 +3371,20 @@ CProof::CArgument CProof::argument(QualType Type, const Expr *Argument,
     Judged.Proven = false;
     return Judged;
   }
-  // An argument whose own type is the element type, or derived from it, IS
-  // an element: a proven entry whatever the parameter's type, a reference
-  // or pointer to a base of it too, never a key (round 341).
+  // An argument given by reference or pointer whose own type is related to
+  // the element type by inheritance in either direction, the element type,
+  // derived from it or a base of it, may be an element: a proven entry
+  // whatever the parameter's type, never a key (rounds 341, 345), by the one
+  // test the credit's canGiveBack uses (relatedByInheritance).
   auto ElementOrDerived = [&](QualType Object) {
     if (Object.isNull())
       return false;
     if (ElementOf(Object))
       return true;
-    const CXXRecordDecl *Record = Object->getAsCXXRecordDecl();
-    if (!Record || !Record->hasDefinition())
-      return false;
     llvm::SmallVector<QualType, 4> Elements;
     elementTypesOf(Of->getType(), Context, Elements);
     return llvm::any_of(Elements, [&](QualType Element) {
-      const CXXRecordDecl *Base = Element->getAsCXXRecordDecl();
-      return Base && Record->isDerivedFrom(Base);
+      return relatedByInheritance(Object, Element);
     });
   };
   if ((Type->isPointerType() || Type->isReferenceType()) &&
@@ -3524,17 +3522,46 @@ bool CProof::collection(const Expr *E, QualType Own) {
   // pointer type, a proven entry, a key, a nested aggregate walked the same
   // way, or the collection's own type made empty; a default-constructed
   // object of any other class isn't empty.
-  TCRecursive<bool(const Expr *)> Made = [&](const Expr *Init) -> bool {
+  // Each by the field's or element's DECLARED type, of a reference field a
+  // reference (round 345).
+  TCRecursive<bool(const Expr *, QualType)> Made =
+      [&](const Expr *Init, QualType Declared) -> bool {
     if (!Init)
       return true;
     Init = Init->IgnoreParens();
+    if (Declared.isNull())
+      Declared = Init->getType();
     if (isa<ImplicitValueInitExpr, CXXScalarValueInitExpr>(Init))
       return true;
     if (const auto *Default = dyn_cast<CXXDefaultInitExpr>(Init))
-      return Made(Default->getExpr());
-    if (const auto *Inner = dyn_cast<InitListExpr>(Init))
-      return llvm::all_of(Inner->inits(), Made);
-    const QualType Type = Init->getType();
+      return Made(Default->getExpr(), Default->getField()->getType());
+    if (const auto *Inner = dyn_cast<InitListExpr>(Init)) {
+      const QualType Type = Inner->getType();
+      if (const ArrayType *Array = Context.getAsArrayType(Type))
+        return llvm::all_of(Inner->inits(), [&](const Expr *Each) {
+          return Made(Each, Array->getElementType());
+        });
+      const auto *Record = Type->getAsCXXRecordDecl();
+      if (!Record || !Record->hasDefinition())
+        return llvm::all_of(Inner->inits(), [&](const Expr *Each) {
+          return Made(Each, QualType());
+        });
+      Record = Record->getDefinition();
+      if (const FieldDecl *Union = Inner->getInitializedFieldInUnion())
+        return Inner->getNumInits() == 0 ||
+               Made(Inner->getInit(0), Union->getType());
+      llvm::SmallVector<QualType, 8> Types;
+      for (const CXXBaseSpecifier &Base : Record->bases())
+        Types.push_back(Base.getType());
+      for (const FieldDecl *Field : Record->fields())
+        if (!Field->isUnnamedBitField())
+          Types.push_back(Field->getType());
+      for (unsigned i = 0; i < Inner->getNumInits(); ++i)
+        if (!Made(Inner->getInit(i), i < Types.size() ? Types[i] : QualType()))
+          return false;
+      return true;
+    }
+    const QualType Type = Declared;
     if ((Type->isAnyPointerType() || Type->isMemberPointerType() ||
          Type->isNullPtrType() || Type->isBlockPointerType()) &&
         isNullPointerValue(Init, Context))
@@ -3542,7 +3569,7 @@ bool CProof::collection(const Expr *E, QualType Own) {
     return argument(Type, Init, Own).Proven;
   };
   if (const auto *List = dyn_cast<InitListExpr>(E); List && OwnType)
-    return Made(List);
+    return Made(List, QualType());
   // A collection on the same path annotated with the same member.
   bool Index = false;
   return onPath(objectPath(E, Body), Index) && Index;
@@ -3585,6 +3612,12 @@ public:
   bool returned(const Expr *E) {
     if (!E)
       return true;
+    // Of a declaration of the value class (returnsLoadedPart, round 345),
+    // the value a pointer slot part holds or what it points to, `return
+    // _Slot;`, `return *_Slot;`, `return *_pSlot;`, as for the iterator form
+    // (handle).
+    if (slotValue(E))
+      return true;
     if (E->isGLValue())
       return part(E, 0);
     if (E->getType()->isPointerType() || E->getType()->isNullPtrType())
@@ -3593,6 +3626,47 @@ public:
   }
 
 private:
+  /// Whether \p E is the value a pointer slot that a root parameter of the
+  /// value class names holds (a prvalue, its load), or what that value
+  /// points to (a glvalue, `*` of its load): of a reference to the slot the
+  /// parameter itself, of a pointer to it `*` of the parameter; the slot
+  /// const, the parameter neither changed nor given where it can be.
+  bool slotValue(const Expr *E) const {
+    E = ignoreParenNoOp(E);
+    bool Pointee = false;
+    if (const auto *Star = dyn_cast<UnaryOperator>(E);
+        Star && Star->getOpcode() == UO_Deref && E->isGLValue()) {
+      Pointee = true;
+      E = ignoreParenNoOp(Star->getSubExpr());
+    } else if (E->isGLValue())
+      return false;
+    // The load of the slot.
+    const auto *Load = dyn_cast<ImplicitCastExpr>(E);
+    if (!Load || Load->getCastKind() != CK_LValueToRValue)
+      return false;
+    const Expr *Slot = ignoreParenNoOp(Load->getSubExpr());
+    bool ThroughPointer = false;
+    if (const auto *Star = dyn_cast<UnaryOperator>(Slot);
+        Star && Star->getOpcode() == UO_Deref) {
+      ThroughPointer = true;
+      Slot = Star->getSubExpr()->IgnoreParenImpCasts();
+    }
+    const auto *Ref = dyn_cast<DeclRefExpr>(Slot);
+    const auto *Parameter =
+        Ref ? dyn_cast<ParmVarDecl>(Ref->getDecl()) : nullptr;
+    if (!Parameter || Parameter->getDeclContext() != Function ||
+        standsFor(Ref, Context) != Parameter || !rootParameter(Parameter) ||
+        !returnsLoadedPart(Function, Parameter->getFunctionScopeIndex()) ||
+        Body.untracking(Parameter) || Body.assigned(Parameter))
+      return false;
+    const QualType Type = Parameter->getType();
+    if (ThroughPointer ? !Type->isPointerType() : !Type->isReferenceType())
+      return false;
+    // Of what it points to, `*` of the load; else the load, a pointer.
+    const QualType Held = Type->getPointeeType();
+    return Held->isPointerType() && Held.isConstQualified() &&
+           (Pointee || E->getType()->isPointerType());
+  }
   bool part(const Expr *E, int Depth);
   bool pointer(const Expr *E, int Depth);
   bool handle(const Expr *E, int Depth);

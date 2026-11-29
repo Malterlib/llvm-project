@@ -271,8 +271,9 @@ direct form.
   future giving a reference it is judged as ``return``. A brace construction
   of an aggregate collection is judged like the constructor form: what is
   value-initialized is empty, and each field or element, written or by its
-  default member initializer, is judged by the same routine as a
-  collection-call argument: null of any pointer type (also ``void *``, a
+  default member initializer, is judged by its DECLARED type (a reference
+  field as a reference) by the same routine as a collection-call argument:
+  null of any pointer type (also ``void *``, a
   function or member pointer), a proven entry, a key (``int m_Count = 0;``),
   a nested aggregate walked the same way, or the collection's own type made
   empty; a default-constructed object of any other class isn't empty.
@@ -300,7 +301,15 @@ direct form.
   address or a non-const reference to it untracks it.
 - ``DMibKeepsGivenFunction``, ``DMibReturnsPart``, ``DMibReturnsThreadLocal``
   and ``DMibReturnsGivenThreadLocal`` on a lambda or a lambda's parameter are
-  a misuse, reported at the lambda and credited nowhere. Every declaration
+  a misuse, reported at the lambda and credited nowhere. Whether a
+  declaration comes from a specialization the user wrote is one test for
+  every annotation and every kind of declaration: it does when it, or
+  anything it was instantiated from, is an explicit specialization (a class,
+  a member class, a non-template member, a function template's), a partial
+  specialization, or a member template specialized for one instantiation of
+  its class, ``template <> template <class F> TCBox<int>::TCBox(F)``; such a
+  declaration is covered only by its own annotation, in the class, the
+  function and the parameter form alike. Every declaration
   rule (first declaration only, an explicit specialization only when it is
   annotated itself, an override annotated like what it overrides, down to
   which parameter and which member) holds alike for the function and the
@@ -521,10 +530,9 @@ a declared owner all of whose element and key types are plain data (a
 string, a vector of numbers), or a class that isn't polymorphic, has no call
 operator and no conversion to anything that isn't plain, whose bases,
 fields and template type arguments are all plain data (also those of the
-class templates it is nested in, of the function template specialization or
-generic lambda call operator a local class is defined in, and of the
-variable template its lambda is written in; one local to a lambda of an
-alias template isn't plain); no pointer of any
+class templates it is nested in and of the function template
+specialization an ordinary local class is defined in; a class defined
+inside a lambda's body isn't plain); no pointer of any
 kind (owning, shared, annotated static), no link, view, iterator or
 callable; judged by the argument's own type before a conversion to a base as
 well as the parameter's, so a callable given to an accessor can give back
@@ -603,9 +611,11 @@ blocks and lambdas walked as in a function. ``DMibActorEntriesOf`` on a local
 is a misuse (members, parameters and results of member functions only). The
 "empty collection" axiom applies to a construction of the annotated
 collection's own type only, a default-constructed record of any other class
-judged like any argument; an argument whose own type is the element type
-or derived from it is an element, a proven entry whatever the parameter's
-type (a reference or pointer to a base of it too), never a key. A by-copy
+judged like any argument; an argument given by reference or pointer whose
+own type is related to the element type by inheritance in either direction
+(the element type, derived from it, or a base of it, ``CPlainBase &rLocal =
+Local``) may be an element: a proven entry whatever the parameter's type,
+never a key, by the one test the credit's "can give an entry back" uses. A by-copy
 capture of a by-copy capture stands for what the outer copy stood for where
 the outer lambda is made, each non-mutable level resolved through the next. A
 collection-shaped function result declared ``DMibActorEntriesOf`` is a
@@ -701,7 +711,10 @@ iterator or handle by value into it too); otherwise the VALUE the part
 holds, judged as a load of it is: a result by value of a slot or a record
 copy, and a reference or pointer into what a slot (a pointer, iterator,
 view or handle) points to, ``int &fg_Deref(DMibReturnsPart() CIt const
-&_It) { return *_It; }``. A nested call of the value kind is the root's
+&_It) { return *_It; }``. A declaration of the value kind may return the
+value its slot part holds or what it points to, of an iterator or handle
+as of a pointer slot (const, ``int *const &``, ``int *const *``): ``return
+_Slot;``, ``return *_Slot;``, ``return *_pSlot;``. A nested call of the value kind is the root's
 own value only, ``return fg_Deref(_It);``, never a part of what holds a
 slot, ``return fg_Deref(_h.m_It);``. In the member and object forms naming
 a slot (a pointer, iterator, view or handle) while the result's referent is
