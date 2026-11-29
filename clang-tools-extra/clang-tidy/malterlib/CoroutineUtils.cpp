@@ -12062,6 +12062,10 @@ std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
       if (Result->isVoidType() || Result->isArithmeticType() ||
           Result->isEnumeralType())
         continue;
+      // A function pointer is never a pointer that can be gone, a virtual
+      // function's result as much as a member (rounds 347, 358).
+      if (Result->isFunctionPointerType() || Result->isMemberPointerType())
+        continue;
       if (Result->isPointerType() || Result->isReferenceType()) {
         if (!staticStorageOfDeclaration(Method))
           return CNotStatic{Method, Record,

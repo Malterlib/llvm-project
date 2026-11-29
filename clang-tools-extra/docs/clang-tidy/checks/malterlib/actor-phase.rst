@@ -232,7 +232,10 @@ through braces, a conditional, a comma or ``new``, or returned from a
 function returning it) is kept, and then an argument is proven only by an lvalue naming an annotated
 declaration: never a prvalue, whose temporary is gone when the call runs, nor
 a local's current value; ``f_BindByValue<&C::f>`` copies them at the bind
-and is judged where it is written. The key exception of the pointer form of
+and is judged where it is written. A stated limit: the LIFETIME of what a
+kept by-reference bound call refers to isn't verified by these annotations;
+one that outlives an automatic variable it was given, annotated or not,
+dangles, and the annotation vouches for the value only. The key exception of the pointer form of
 ``DMibActorEntriesOf`` is decided on the template as written: only the
 argument given for a parameter its own ``value_type``, ``mapped_type`` or
 ``element_type`` is written as a pointer to. Annotated slots read through a

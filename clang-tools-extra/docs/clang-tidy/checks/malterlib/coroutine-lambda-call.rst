@@ -613,7 +613,10 @@ Options
    its arguments: a bound call kept as itself, ``auto Call = Actor(&C::f,
    _f); return Call;`` or returned from an ``auto`` function, holds a
    reference to the keeper's own parameter and lets it go; the listed
-   ``f_DispatchWithReturn`` alike: a copy or move ASSIGNMENT of a keeper doesn't
+   ``f_DispatchWithReturn`` alike; an actor call the binder can't bind (a
+   target not written ``&C::f``, not a member of an actor class, or that
+   can't be told) vouches for nothing, the name rule of ``TCActor`` and its
+   forms never applying to an actor call: a copy or move ASSIGNMENT of a keeper doesn't
    vouch and its result isn't followed: the copy it makes is reported like a
    copy into a local, ``fg_Keeps(Local = _f)``. Every other constructor is judged as one that
    takes the callable. A verified annotation, in the

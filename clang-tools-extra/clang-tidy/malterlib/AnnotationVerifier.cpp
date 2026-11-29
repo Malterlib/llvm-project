@@ -2226,6 +2226,8 @@ const Stmt *CFixedUses::object(const Expr *E, int Depth) {
 /// a view of what it owns, with the pointee's constness, followed like the
 /// result of the owner's own accessor (round 356), `mp_Outer.m_pData->
 /// f_Clear()`, `(&mp_Values)->m_pData`; any other member is a part of it.
+/// (Round 358's replacement by one report at the naming is held: it turns
+/// mal250-verify-A's `(void)mp_Box.m_Cache` into a report.)
 const Stmt *CFixedUses::field(const MemberExpr *Member, const FieldDecl *Field,
                               int Depth) {
   if (Field->isMutable() || Field->getType()->isReferenceType())
@@ -6157,6 +6159,13 @@ static bool vouchedCall(const CallExpr *Call, const Expr *Given,
         return vouchesForOrigin(Target, i, Keeper, /*ClassForm=*/false);
     return false;
   }
+  // An actor call the binder can't bind (a target not written `&C::f`, not
+  // a member of an actor class, or that can't be told) vouches for NOTHING
+  // (round 358): the name rule of TCActor and its forms (C1(c)) never
+  // applies to an actor call, as the credit gives "can't tell" there.
+  if (Name == "TCActor" || Name == "TCWeakActor" ||
+      Name == "TCDistributedActor")
+    return false;
   if (!Callee)
     return false;
   // An assignment: only declared so, or of a class declared so.

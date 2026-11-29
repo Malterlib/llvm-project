@@ -6,16 +6,28 @@
 // see.
 #define DMibRunsGivenFunction [[clang::annotate("malterlib-runs-given-function")]]
 #define DMibKeepsArgument [[clang::annotate("malterlib-keeps-argument")]]
-#define DMibKeepsGivenFunction [[clang::annotate("malterlib-keeps-given-function")]]
 #define DMibSetByOwnClass [[clang::annotate("malterlib-set-by-own-class")]]
 #define DMibSetInConstructor [[clang::annotate("malterlib-set-in-constructor")]]
+// The annotations of MAL-250, none of them with -DMAL250_ANNOTATIONS_OFF: the
+// differential against the build before that work, which runs the same
+// inputs unannotated (round 358).
+#ifdef MAL250_ANNOTATIONS_OFF
+#define DMibKeepsGivenFunction
+#define DMibStaticStorage
+#define DMibIntrusiveLink
+#define DMibIntrusiveCollection
+#define DMibReturnsThreadLocal
+#define DMibReturnsGivenThreadLocal
+#else
+#define DMibKeepsGivenFunction [[clang::annotate("malterlib-keeps-given-function")]]
 #define DMibStaticStorage [[clang::annotate("malterlib-static-storage")]]
 #define DMibIntrusiveLink [[clang::annotate("malterlib-intrusive-link")]]
 #define DMibIntrusiveCollection [[clang::annotate("malterlib-intrusive-collection")]]
 #define DMibReturnsThreadLocal [[clang::annotate("malterlib-returns-thread-local")]]
 #define DMibReturnsGivenThreadLocal [[clang::annotate("malterlib-returns-given-thread-local")]]
+#endif
 // A test can make it nothing (-DMAL_UNANNOTATED, the twins of round 348).
-#ifdef MAL_UNANNOTATED
+#if defined(MAL_UNANNOTATED) || defined(MAL250_ANNOTATIONS_OFF)
 #define DMibReturnsPart(...)
 #else
 #define DMibReturnsPart(...) [[clang::annotate("malterlib-returns-part", #__VA_ARGS__)]]
@@ -363,6 +375,11 @@ namespace NMib::NConcurrency
 		operator TCFuture<t_CReturn> () &&;
 		t_CReturn f_CallSync() &&;
 		t_CReturn f_CallSync(double _Timeout) &&;
+		// Not as Malterlib's (round 358, held): its f_Wrap gives an object
+		// holding a pointer to it, its `%` a TCFutureWithExceptionTransformer
+		// holding it by value, and its `+` a TCFuturePack; those names clash
+		// with definitions of their own in runs-to-completion.cpp and
+		// coroutine-reference-capture.cpp.
 		TCFuture<t_CReturn> f_Wrap() &&;
 		template <typename t_CMessage>
 		TCFuture<t_CReturn> operator % (t_CMessage const &) &&

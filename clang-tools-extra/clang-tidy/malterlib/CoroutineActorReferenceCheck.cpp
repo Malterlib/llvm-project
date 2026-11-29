@@ -8823,6 +8823,34 @@ public:
   /// (Null, which the join and a step pass by); the pairs of a cycle are
   /// decided when its first pair is, each as the join of its own value and
   /// that of the first.
+  /// What a load of the glvalue \p Slot gives is at (round 358): of a local
+  /// by the shared routine (loadedValue, also a local reference to a
+  /// pointer local, which it follows), of a conditional each arm, of a comma
+  /// its last; none of anything else.
+  EStable loadStability(const Expr *Slot, int Depth) const {
+    if (!Slot || !Context || Depth > 64)
+      return EStable::None;
+    Slot = Slot->IgnoreParens();
+    if (const auto *Cast = dyn_cast<ImplicitCastExpr>(Slot);
+        Cast && Cast->getCastKind() == CK_NoOp)
+      return loadStability(Cast->getSubExpr(), Depth + 1);
+    if (const auto *Ref = dyn_cast<DeclRefExpr>(Slot))
+      return loadedValue(Ref, Depth);
+    if (const auto *Binary = dyn_cast<BinaryOperator>(Slot);
+        Binary && Binary->isCommaOp())
+      return loadStability(Binary->getRHS(), Depth + 1);
+    if (const auto *Conditional = dyn_cast<AbstractConditionalOperator>(Slot)) {
+      ASTContext &Ast = const_cast<ASTContext &>(*Context);
+      if (const Expr *Chosen = chosenValue(Conditional, &Ast))
+        return loadStability(Chosen, Depth + 1);
+      llvm::SmallVector<EStable, 2> Arms;
+      for (const Expr *Arm : keptArms(Conditional, &Ast))
+        Arms.push_back(loadStability(Arm, Depth + 1));
+      return Arms.empty() ? EStable::None : mergeStable(Arms);
+    }
+    return EStable::None;
+  }
+
   EStable loadedValue(const DeclRefExpr *Ref, int Depth) const {
     return Loaded.get(
         std::make_pair(Ref->getDecl(), Ref), EStable::Null,
@@ -8845,9 +8873,10 @@ public:
       return EStable::None;
     // One that extends a temporary is a local of the temporary's type
     // (round 337).
+    // Also a local reference to a pointer local, which the shared routine
+    // follows to that local (trackedValuesAt, round 358).
     const auto *Local = dyn_cast<VarDecl>(Named);
-    if (!Local ||
-        (Local->getType()->isReferenceType() && !isExtendingReference(Local)))
+    if (!Local)
       return EStable::None;
     const QualType Type = Local->getType().getNonReferenceType();
     if (!Local->hasLocalStorage() && !Local->isInitCapture())
@@ -9252,14 +9281,14 @@ public:
           return stabilityIn(Cast->getSubExpr(), Depth + 1);
         return EStable::None;
       case CK_LValueToRValue:
-        // The value of a pointer or an iterator where a variable holds it by
-        // value, of what reaches it there; loaded from anywhere else, a
-        // reference to a slot, a member, it points apart from what holds it.
+        // The value of a pointer or an iterator a local holds, of what
+        // reaches it there, by the shared tracked-local routine in every
+        // form it handles (round 358): a variable held by value, a local
+        // reference to a pointer local, each arm of a conditional, the last
+        // of a comma; loaded from anywhere else, a member, it points apart
+        // from what holds it.
         if (To->isPointerType() || isIteratorType(To))
-          if (const auto *Ref = dyn_cast<DeclRefExpr>(
-                  Cast->getSubExpr()->IgnoreParenImpCasts());
-              Ref && heldByValue(Ref))
-            return loadedValue(Ref, Depth + 1);
+          return loadStability(Cast->getSubExpr(), Depth + 1);
         return EStable::None;
       default:
         return EStable::None;
@@ -11805,7 +11834,10 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
   // a comma, the right of an assignment, and the address of a part of the
   // entry, `&pEntry->m_Value`, `&(*pEntry).m_Values[1]`; not a pointer loaded
   // from it, `pEntry->m_pOther`, which points elsewhere. Null otherwise.
-  auto SameEntryAs = [&](const Expr *E) -> const Expr * {
+  // Of a glvalue use, \p Place, a REFERENCE bound to it (round 358): an
+  // assignment's result is the place its left side names, never what was
+  // assigned, which only a load of the result gives.
+  auto SameEntryAs = [&](const Expr *E, bool Place) -> const Expr * {
     bool Designating = false;
     for (int Depth = 0; E && Depth < 16; ++Depth) {
       E = skipWrappers(E)->IgnoreParens();
@@ -11828,7 +11860,8 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
         continue;
       }
       if (const auto *Binary = dyn_cast<BinaryOperator>(E)) {
-        if (Binary->isCommaOp() || Binary->getOpcode() == BO_Assign) {
+        if (Binary->isCommaOp() ||
+            (Binary->getOpcode() == BO_Assign && !Place)) {
           E = Binary->getRHS();
           continue;
         }
@@ -11930,7 +11963,11 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
     // data: a cast, an offset, a move, `&pEntry->m_Value`, the right of an
     // assignment (SameEntryAs); what is loaded through a reference to a slot
     // is the value in the slot, told as a lookup.
-    const auto *Ref = dyn_cast_or_null<DeclRefExpr>(SameEntryAs(Bare));
+    // A reference bound to a glvalue result is judged by the place it names
+    // (round 358).
+    const bool Place =
+        Variable->getType()->isReferenceType() && Bare->isGLValue();
+    const auto *Ref = dyn_cast_or_null<DeclRefExpr>(SameEntryAs(Bare, Place));
     if (auto Source =
             Ref && !Ref->getDecl()->getType()->isReferenceType()
                 ? Tracked.find(resolveReferenceCapture(Ref->getDecl()))
@@ -11953,12 +11990,14 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
     if (Bare->isNullPointerConstant(Context,
                                     Expr::NPC_ValueDependentIsNotNull))
       return;
-    // What an assignment gives, `q = mp_Free.f_Pop()` of `p = q = ...`.
+    // What an assignment gives, `q = mp_Free.f_Pop()` of `p = q = ...`,
+    // where its result is LOADED; to a reference the place its left side
+    // names (round 358), `CEntry *&r = (mp_Slots["A"] = q)`.
     for (int Depth = 0; Depth < 8; ++Depth)
       if (const auto *Assign =
               dyn_cast<BinaryOperator>(skipWrappers(Value)->IgnoreParenImpCasts());
           Assign && Assign->getOpcode() == BO_Assign)
-        Value = Assign->getRHS();
+        Value = Place ? Assign->getLHS() : Assign->getRHS();
       else
         break;
     const FieldDecl *Field = nullptr;
