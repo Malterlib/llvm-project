@@ -229,6 +229,10 @@ static bool classFact(const CXXRecordDecl *Record, StringRef Kind) {
       }
       return false;
     }
+    // An explicitly specialized member class, `template <> struct
+    // TCOuter<int>::CInner`, only by its own (round 338).
+    if (Record->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
+      return false;
     const CXXRecordDecl *Member = Record->getInstantiatedFromMemberClass();
     if (!Member || Member == Record)
       return false;

@@ -2329,7 +2329,7 @@ private:
   /// Whether \p Object, the object a call or a range-for is on, is the
   /// member Of on the expected path, or (\p Index) a collection on it
   /// annotated with it.
-  bool onPath(const CPath &Object, bool &Index,
+  bool onPath(const CPath &Object, const Stmt *At, bool &Index,
               const FieldDecl **Collection = nullptr);
 
   const CBody &Body;
@@ -2344,6 +2344,85 @@ private:
 /// Whether \p Declared is a valid `DMibStaticStorage` declaration.
 static bool staticAnnotated(const Decl *Declared) {
   return staticStorageOfDeclaration(Declared) && !staticStorageMisuse(Declared);
+}
+
+/// Whether \p Field, a member of the object a constructor or a default
+/// member initializer makes, is before its value there: being initialized
+/// \p Initialized, a member declared at or after it; in the initializer of
+/// the base \p BaseInitializer, a member of the class itself, of that base
+/// and its bases, and of the bases initialized after it and theirs (round
+/// 337).
+static bool memberBeforeItsValue(const CBody &Body,
+                                 const FieldDecl *Initialized,
+                                 const CXXCtorInitializer *BaseInitializer,
+                                 const FieldDecl *Field) {
+  if (BaseInitializer) {
+    const auto *Constructor = dyn_cast<CXXConstructorDecl>(Body.Root);
+    if (!Constructor)
+      return false;
+    const Decl *Of = Field->getParent()->getCanonicalDecl();
+    if (Of == Constructor->getParent()->getCanonicalDecl())
+      return true;
+    // The classes of B and of the bases after it, each with its bases.
+    llvm::SmallVector<const CXXRecordDecl *, 8> Pending;
+    bool Reached = false;
+    for (const CXXCtorInitializer *Each : Constructor->inits()) {
+      Reached = Reached || Each == BaseInitializer;
+      if (Reached && Each->isBaseInitializer())
+        if (const CXXRecordDecl *Base =
+                Each->getBaseClass()->getAsCXXRecordDecl())
+          Pending.push_back(Base);
+    }
+    // Not among the initializers listed (a dependent base): every base.
+    if (!Reached)
+      for (const CXXBaseSpecifier &Base : Constructor->getParent()->bases())
+        if (const CXXRecordDecl *Record = Base.getType()->getAsCXXRecordDecl())
+          Pending.push_back(Record);
+    llvm::SmallPtrSet<const Decl *, 8> Seen;
+    while (!Pending.empty()) {
+      const CXXRecordDecl *Record = Pending.pop_back_val();
+      if (!Seen.insert(Record->getCanonicalDecl()).second)
+        continue;
+      if (Record->getCanonicalDecl() == Of)
+        return true;
+      if (const CXXRecordDecl *Definition = Record->getDefinition())
+        for (const CXXBaseSpecifier &Base : Definition->bases())
+          if (const CXXRecordDecl *Next = Base.getType()->getAsCXXRecordDecl())
+            Pending.push_back(Next);
+    }
+    return false;
+  }
+  return Initialized && Field->getParent() == Initialized->getParent() &&
+         Field->getFieldIndex() >= Initialized->getFieldIndex();
+}
+
+/// Whether the object path \p Path, formed at \p At, goes through a member
+/// before its value (memberBeforeItsValue): in a member initializer or a
+/// default member initializer, whose first member from the object is being
+/// made after it; it proves nothing then (round 338).
+static bool pathBeforeItsValue(const CBody &Body, const Stmt *At,
+                               const CPath &Path) {
+  const FieldDecl *First = nullptr;
+  for (const auto &[Step, Kind] : Path.Steps) {
+    if (Kind == CPath::Base)
+      continue;
+    if (Kind == CPath::Member)
+      First = dyn_cast<FieldDecl>(Step);
+    break;
+  }
+  if (!Path.Valid || !First)
+    return false;
+  for (int Depth = 0; At && Depth < 256; ++Depth) {
+    const CNode Parent = Body.parentOf(At);
+    if (const auto *Initializer = Parent.get<CXXCtorInitializer>())
+      return memberBeforeItsValue(
+          Body, Initializer->getMember(),
+          Initializer->getMember() ? nullptr : Initializer, First);
+    if (const auto *Field = Parent.get<FieldDecl>())
+      return memberBeforeItsValue(Body, Field, nullptr, First);
+    At = aboveIn(Body, At);
+  }
+  return false;
 }
 
 /// Whether \p Use, of \p Declared, comes before \p Declared has its value
@@ -2390,44 +2469,7 @@ static bool beforeItsValue(const CBody &Body, const Expr *Use,
   if (!Field || !Member ||
       !receiverPath(Member->getBase(), Member->isArrow(), Body).isThis())
     return false;
-  if (InBase) {
-    const auto *Constructor = dyn_cast<CXXConstructorDecl>(Body.Root);
-    if (!Constructor)
-      return false;
-    const Decl *Of = Field->getParent()->getCanonicalDecl();
-    if (Of == Constructor->getParent()->getCanonicalDecl())
-      return true;
-    // The classes of B and of the bases after it, each with its bases.
-    llvm::SmallVector<const CXXRecordDecl *, 8> Pending;
-    bool Reached = false;
-    for (const CXXCtorInitializer *Each : Constructor->inits()) {
-      Reached = Reached || Each == BaseInitializer;
-      if (Reached && Each->isBaseInitializer())
-        if (const CXXRecordDecl *Base =
-                Each->getBaseClass()->getAsCXXRecordDecl())
-          Pending.push_back(Base);
-    }
-    // Not among the initializers listed (a dependent base): every base.
-    if (!Reached)
-      for (const CXXBaseSpecifier &Base : Constructor->getParent()->bases())
-        if (const CXXRecordDecl *Record = Base.getType()->getAsCXXRecordDecl())
-          Pending.push_back(Record);
-    llvm::SmallPtrSet<const Decl *, 8> Seen;
-    while (!Pending.empty()) {
-      const CXXRecordDecl *Record = Pending.pop_back_val();
-      if (!Seen.insert(Record->getCanonicalDecl()).second)
-        continue;
-      if (Record->getCanonicalDecl() == Of)
-        return true;
-      if (const CXXRecordDecl *Definition = Record->getDefinition())
-        for (const CXXBaseSpecifier &Base : Definition->bases())
-          if (const CXXRecordDecl *Next = Base.getType()->getAsCXXRecordDecl())
-            Pending.push_back(Next);
-    }
-    return false;
-  }
-  return Initialized && Field->getParent() == Initialized->getParent() &&
-         Field->getFieldIndex() >= Initialized->getFieldIndex();
+  return memberBeforeItsValue(Body, Initialized, BaseInitializer, Field);
 }
 
 bool CProof::annotatedAlike(const ValueDecl *Declared, const Expr *Use) {
@@ -2484,9 +2526,13 @@ bool CProof::annotatedCall(const CallExpr *Call) {
                     Method->getParent(), Of) == Expected;
 }
 
-bool CProof::onPath(const CPath &Given, bool &Index,
+bool CProof::onPath(const CPath &Given, const Stmt *At, bool &Index,
                     const FieldDecl **Collection) {
   Index = false;
+  // Not through a member before its value where the path is formed (round
+  // 338).
+  if (pathBeforeItsValue(Body, At, Given))
+    return false;
   // A base of the collection, whose member function is called, is it.
   CPath Object = Given;
   while (!Object.Steps.empty() && Object.Steps.back().second == CPath::Base)
@@ -2526,7 +2572,7 @@ CProof::EAccess CProof::access(const Expr *E) {
   bool Index = false;
   const FieldDecl *Collection = nullptr;
   if (!onPath(receiverPath(Receiver.Object, Member && Member->isArrow(), Body),
-              Index, &Collection))
+              Call, Index, &Collection))
     return EAccess::None;
   // A C-variadic one gives nothing, as the credit side (round 325).
   if (Method->isVariadic())
@@ -2627,7 +2673,8 @@ bool CProof::range(const CXXForRangeStmt *Range, bool Loaded) {
        !selectsOwnerAccessors(Range, Context)))
     return false;
   bool Index = false;
-  if (!onPath(objectPath(Range->getRangeInit(), Body), Index))
+  if (!onPath(objectPath(Range->getRangeInit(), Body), Range->getRangeInit(),
+              Index))
     return false;
   const QualType Type = Range->getLoopVariable()->getType();
   const QualType Held = Type.getNonReferenceType();
@@ -2695,16 +2742,12 @@ bool CProof::value(const Expr *E, int Depth) {
   E = ignoreParenNoOp(E);
   if (Static && awaitedStaticCall(E))
     return true;
-  if (E->isNullPointerConstant(Context, Expr::NPC_ValueDependentIsNotNull))
+  // Null by the lists' one definition (isNullPointerValue, round 338).
+  if (isNullPointerValue(E, Context))
     return true;
-  if (isa<ImplicitValueInitExpr, CXXScalarValueInitExpr>(E))
-    return E->getType()->isPointerType();
   if (const auto *List = dyn_cast<InitListExpr>(E);
-      List && !E->getType()->isRecordType()) {
-    if (List->getNumInits() == 0)
-      return E->getType()->isPointerType();
+      List && !E->getType()->isRecordType())
     return List->getNumInits() == 1 && value(List->getInit(0), Depth + 1);
-  }
   if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
     return value(Temporary->getSubExpr(), Depth + 1);
   // A template's pointer parameter in an instantiation is what it was given
@@ -3293,7 +3336,7 @@ bool CProof::collection(const Expr *E) {
     return Made(List);
   // A collection on the same path annotated with the same member.
   bool Index = false;
-  return onPath(objectPath(E, Body), Index) && Index;
+  return onPath(objectPath(E, Body), E, Index) && Index;
 }
 
 //===----------------------------------------------------------------------===//
@@ -3563,7 +3606,7 @@ bool CPartProof::pointer(const Expr *E, int Depth) {
     return false;
   // The one look-through of every proof (ignoreParenNoOp, round 334).
   E = ignoreParenNoOp(E);
-  if (E->isNullPointerConstant(Context, Expr::NPC_ValueDependentIsNotNull))
+  if (isNullPointerValue(E, Context))
     return true;
   if (isa<CXXThisExpr>(E))
     return returnsPartOfObject(Function) && !Member;
@@ -4020,14 +4063,46 @@ void CVerifier::collectionCall(const CallExpr *Call, const ValueDecl *Declared,
   const FieldDecl *Of = creditedEntriesOf(Declared);
   if (Method->isStatic() || Method->isConst() || !Of)
     return;
+  const QualType Collection = Declared->getType().getNonReferenceType();
+  // A result that is a non-const reference or pointer to the collection's
+  // own type gives the collection back, `operator=`, compound assignment, a
+  // fluent member function: judged as a use of it there (round 338).
+  auto GivesBack = [&]() -> bool {
+    const QualType Result = Method->getReturnType();
+    const QualType To = Result->isReferenceType() ? Result.getNonReferenceType()
+                        : Result->isPointerType() ? Result->getPointeeType()
+                                                  : QualType();
+    if (To.isNull() || To.isConstQualified())
+      return false;
+    const CXXRecordDecl *Own = Collection->getAsCXXRecordDecl();
+    const CXXRecordDecl *Given = To->getAsCXXRecordDecl();
+    return Own && Given && Own->getCanonicalDecl() == Given->getCanonicalDecl();
+  };
+  auto Back = [&]() {
+    if (Method->getReturnType()->isReferenceType())
+      return collectionUse(Call, Declared, Path, 1);
+    // A pointer to it: called on, or converted to one to const.
+    const Stmt *Above = aboveIn(Body, Call);
+    while (isa_and_nonnull<ParenExpr>(Above))
+      Above = aboveIn(Body, Above);
+    if (!Above || Body.unevaluated(Call) || discards(Above, Call))
+      return;
+    if (isa<MemberExpr>(Above))
+      return collectionUse(Call, Declared, Path, 1);
+    if (const auto *Cast = dyn_cast<ImplicitCastExpr>(Above);
+        Cast && Cast->getCastKind() == CK_NoOp && pointeeConst(Cast->getType()))
+      return;
+    report(EVerifyFinding::Unfollowed, Call, Declared);
+  };
   // Replaced as a whole.
   if (Method->getOverloadedOperator() == OO_Equal ||
       Method->isCopyAssignmentOperator() || Method->isMoveAssignmentOperator()) {
     if (Call->getNumArgs() >= 1)
       given(Declared, Call->getArg(Call->getNumArgs() - 1), Path);
+    if (GivesBack())
+      Back();
     return;
   }
-  const QualType Collection = Declared->getType().getNonReferenceType();
   auto ElementOf = [&](QualType Type) {
     return isElementTypeOf(Type, Of->getType(), Context);
   };
@@ -4086,6 +4161,8 @@ void CVerifier::collectionCall(const CallExpr *Call, const ValueDecl *Declared,
   if (Result->isReferenceType() && Referent->isPointerType() &&
       ElementOf(Referent->getPointeeType()))
     return slotResult(Call, Declared, Path);
+  if (GivesBack())
+    return Back();
   // The begin and end of a range-for whose loop variable is by value.
   if (Result->isRecordType())
     for (const Stmt *At = aboveIn(Body, Call); At; At = aboveIn(Body, At)) {

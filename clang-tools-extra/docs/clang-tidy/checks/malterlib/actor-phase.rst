@@ -298,7 +298,12 @@ direct form.
   rule (first declaration only, an explicit specialization only when it is
   annotated itself, an override annotated like what it overrides, down to
   which parameter and which member) holds alike for the function and the
-  parameter form, also on instantiations.
+  parameter form, also on instantiations. A misuse that the types decide
+  (of ``DMibReturnsPart`` a slot, a parameter by value, a result that can't
+  be a part or an owner by value; of ``DMibStaticStorage`` a reference to a
+  pointer or another value) is decided on each instantiation when the
+  written declaration is a template's, and reported once at the written
+  declaration.
 - The same object is told by an object path: ``this`` (also ``this->`` and
   ``(*this).``), a by-value member of a path, a pointer or owner member of a
   path dereferenced (``mp_pInternal->``, the pimpl form, on the stated
@@ -508,8 +513,9 @@ copies would otherwise pass for an intrusive one). A class-level annotation,
 ``DMibKeepsGivenFunction``, is read one way: an implicit instantiation has it
 when the primary template or the partial specialization it is instantiated
 from carries it, a specialization nothing was declared for yet has the
-primary template's, and an explicit or partial specialization has it only by
-its own. A range-for loop variable by value over a ``DMibSetInConstructor``
+primary template's, and an explicit or partial specialization, also an
+explicitly specialized member class, ``template <> struct
+TCOuter<int>::CInner``, has it only by its own. A range-for loop variable by value over a ``DMibSetInConstructor``
 member reads the element unless the constructor that copies it takes it by a
 reference to non-const, which is a change. A range-for loop variable
 stands for an element only when bound to the element itself (its
@@ -538,7 +544,11 @@ the reference it initializes extends it. "Before it has its value" names
 the object by its object path, ``(*this).m`` too, and in the initializer of
 a base B the class's own members, those of B and its bases, and those of the
 bases initialized after B are before their value; it covers what is reached
-through the variable being initialized, ``CPair X{X.m_pB}``. A
+through the variable being initialized, ``CPair X{X.m_pB}``, and every
+object path formed in a member initializer or a default member initializer:
+a path through a member declared at or after the member being initialized
+proves nothing (an accessor of ``Member``, a copy of a collection annotated
+alike, a range over it). A
 collection-shaped function result declared ``DMibActorEntriesOf`` is a
 misuse at the declaration: collections are annotated as members only. A default argument is
 judged where it is written, as the argument it will be at every call that
@@ -569,7 +579,10 @@ nothing, a number, a ``T *``, a pointer or reference to ``T``,
 or a reference to a slot that is loaded at once or assigned what is proven;
 anything else it gives back (a view, a proxy, a pointer to a slot, an iterator
 outside a range-for whose loop variable is by value) is reported at the call,
-and so is an argument of the element type by value. A const member function of
+and so is an argument of the element type by value. A result that is a
+non-const reference or pointer to the collection's own type, of
+``operator=``, a compound assignment or a fluent member function, gives the
+collection back and is judged as a use of it there. A const member function of
 it is a read, also of a class with ``mutable`` members. A class that declares a
 ``DMibActorEntriesOf`` member must have each copy and move constructor and
 copy and move assignment it declares, every one of each kind, deleted or

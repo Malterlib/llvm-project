@@ -11864,8 +11864,9 @@ static const ValueDecl *namedAt(const Expr *Use, ASTContext &Context) {
 /// safe. Walked by containment, by-value members and bases, elements of
 /// arrays: a pointer or reference member must be declared DMibStaticStorage,
 /// and what it points to is const and walked alike (not a pointer to a
-/// function, which is fine); a member of a class declared DMibIntrusiveLink
-/// is fine; a pointer or reference met anywhere else (the referent itself, an
+/// function, which is fine); a by-value member or a base of a class declared
+/// DMibIntrusiveLink is fine (reached any other way, it is walked like any
+/// class); a pointer or reference met anywhere else (the referent itself, an
 /// element, a template argument, an atomic), an owner of any kind, a view, an
 /// iterator, a `mutable` member of anything but a number or an enumeration,
 /// a union, or an incomplete type isn't; a class with virtual functions only
@@ -11876,8 +11877,9 @@ static const ValueDecl *namedAt(const Expr *Use, ASTContext &Context) {
 std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
   llvm::SmallPtrSet<const clang::Type *, 8> Seen;
   const CVocabulary &Vocabulary = vocabulary();
+  // \p Part: reached as the type of a by-value member or a base (round 338).
   TCRecursive<std::optional<CNotStatic>(QualType, const NamedDecl *,
-                                        const RecordDecl *)>
+                                        const RecordDecl *, bool)>
       Walk;
   // What an annotated pointer or reference, a member or a function's
   // result, points to: const, and walked alike; a function is fine.
@@ -11888,7 +11890,7 @@ std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
       return std::nullopt;
     if (!To.isConstQualified())
       return CNotStatic{Member, In, "points or refers to what isn't const"};
-    return Walk(To, Member, In);
+    return Walk(To, Member, In, false);
   };
   // A value returned by value is the caller's own: owners in it own their
   // data; it must only not refer elsewhere, holding by containment or as an
@@ -11898,18 +11900,18 @@ std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
   // The one walk, shared with list B's keys and the credit's arguments
   // (cantRefer, round 330).
   auto CantRefer = [&](QualType Of) { return cantRefer(Of, Context); };
-  Walk = [&](QualType Of, const NamedDecl *Member,
-             const RecordDecl *In) -> std::optional<CNotStatic> {
+  Walk = [&](QualType Of, const NamedDecl *Member, const RecordDecl *In,
+             bool Part) -> std::optional<CNotStatic> {
     auto Not = [&](StringRef Why) { return CNotStatic{Member, In, Why}; };
     if (Of.isNull())
       return Not("isn't complete");
     Of = Of.getCanonicalType();
     if (const ArrayType *Array = Context.getAsArrayType(Of))
-      return Walk(Array->getElementType(), Member, In);
+      return Walk(Array->getElementType(), Member, In, Part);
     if (const auto *Atomic = Of->getAs<AtomicType>())
       return Atomic->getValueType()->isPointerType()
                  ? std::optional(Not("is an atomic of a pointer"))
-                 : Walk(Atomic->getValueType(), Member, In);
+                 : Walk(Atomic->getValueType(), Member, In, Part);
     if (Of->isPointerType() || Of->isReferenceType() ||
         Of->isMemberPointerType())
       return Not("is a pointer or reference that isn't a member declared "
@@ -11923,6 +11925,13 @@ std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
                  ? std::nullopt
                  : std::optional(Not("is a kind of value that can refer"));
     }
+    // A class declared DMibIntrusiveLink is fine only as a by-value member
+    // or a base; reached any other way it is walked like any class (round
+    // 338).
+    if (const auto *Link = Of->getAsCXXRecordDecl();
+        Part && Link && Link->hasDefinition() &&
+        intrusiveLink(Link->getDefinition()))
+      return std::nullopt;
     if (!Seen.insert(Of.getUnqualifiedType().getTypePtr()).second)
       return std::nullopt;
     const auto *Record = Of->getAsCXXRecordDecl();
@@ -11931,8 +11940,6 @@ std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
     Record = Record->getDefinition();
     if (Record->isUnion())
       return Not("is a union");
-    if (intrusiveLink(Record))
-      return std::nullopt;
     if (isDefaultViewType(Of, Context) ||
         matchesTypeName(Of, Vocabulary.ViewTypes.names(), Context))
       return Not("is a view");
@@ -11950,7 +11957,7 @@ std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
       if (Given->isPointerType() || Given->isReferenceType() ||
           Given->isMemberPointerType())
         return Not("is given a pointer or reference as a template argument");
-      if (Walk(Given, Member, In))
+      if (Walk(Given, Member, In, false))
         return Not("is given a template argument that isn't deeply static");
     }
     // Each virtual function it declares gives nothing that can refer to
@@ -12026,7 +12033,7 @@ std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
     }
     for (const CXXBaseSpecifier &Base : Record->bases())
       if (std::optional<CNotStatic> Found =
-              Walk(Base.getType(), Member ? Member : Record, Record))
+              Walk(Base.getType(), Member ? Member : Record, Record, true))
         return Found;
     for (const FieldDecl *Field : Record->fields()) {
       const QualType FieldType = Field->getType();
@@ -12049,14 +12056,15 @@ std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
           return Found;
         continue;
       }
-      if (std::optional<CNotStatic> Found = Walk(FieldType, Field, Record))
+      if (std::optional<CNotStatic> Found =
+              Walk(FieldType, Field, Record, true))
         return Found;
     }
     return std::nullopt;
   };
   if (!Type.isConstQualified())
     return CNotStatic{nullptr, nullptr, "isn't const"};
-  return Walk(Type, nullptr, nullptr);
+  return Walk(Type, nullptr, nullptr, false);
 }
 
 namespace {
@@ -12132,6 +12140,19 @@ const Expr *objectBeforeBase(const Expr *Receiver) {
     Receiver = Cast->getSubExpr();
   }
   return Receiver;
+}
+
+bool isNullPointerValue(const Expr *E, ASTContext &Context) {
+  if (!E || E->getType().isNull())
+    return false;
+  if (E->isNullPointerConstant(Context, Expr::NPC_ValueDependentIsNotNull))
+    return true;
+  if (!E->isPRValue() || !E->getType()->isPointerType())
+    return false;
+  if (isa<ImplicitValueInitExpr, CXXScalarValueInitExpr>(E))
+    return true;
+  const auto *List = dyn_cast<InitListExpr>(E);
+  return List && List->getNumInits() == 0;
 }
 
 const Expr *ignoreParenNoOp(const Expr *E) {
@@ -12896,13 +12917,9 @@ static EStatic staticIn(const Expr *E, ASTContext &Context, int Depth) {
     return staticIn(Paren->getSubExpr(), Context, Depth + 1);
   if (const auto *Full = dyn_cast<FullExpr>(E))
     return staticIn(Full->getSubExpr(), Context, Depth + 1);
+  // Null by the lists' one definition (isNullPointerValue, round 338).
   if (E->isPRValue() && E->getType()->isPointerType() &&
-      E->isNullPointerConstant(Context, Expr::NPC_ValueDependentIsNotNull))
-    return EStatic::Null;
-  // A pointer value-initialized, `int *p{}`, `P()`, `{}`, is null.
-  if (E->isPRValue() && E->getType()->isPointerType() &&
-      (isa<ImplicitValueInitExpr, CXXScalarValueInitExpr>(E) ||
-       (isa<InitListExpr>(E) && cast<InitListExpr>(E)->getNumInits() == 0)))
+      isNullPointerValue(E, Context))
     return EStatic::Null;
   // A literal of static storage, `"SELECT"`, `__func__`, a compound literal
   // at namespace scope.

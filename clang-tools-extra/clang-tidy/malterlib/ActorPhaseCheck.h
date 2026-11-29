@@ -39,6 +39,7 @@ public:
   void onStartOfTranslationUnit() override {
     Repeated.invalidate();
     EntriesOfClassesChecked.clear();
+    WrittenMisuses.clear();
     References.clear();
   }
   std::optional<TraversalKind> getCheckTraversalKind() const override {
@@ -75,6 +76,9 @@ private:
   /// assignment deleted or user-provided.
   void checkEntriesOfClass(const CXXRecordDecl *Record);
   llvm::DenseSet<const CXXRecordDecl *> EntriesOfClassesChecked;
+  /// The declaration misuses reported at a written declaration, each once,
+  /// also when decided on an instantiation (round 338).
+  llvm::DenseSet<std::pair<const Decl *, unsigned>> WrittenMisuses;
   void checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
                                  ASTContext &Context);
 

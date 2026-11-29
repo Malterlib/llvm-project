@@ -647,15 +647,24 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   // DMibStaticStorage where it is a misuse (staticStorageMisuse), credited
   // nowhere: reported where it is written, not where it is inherited or
   // instantiated.
-  auto ReportStaticMisuse = [&](const DeclaratorDecl *Declared) {
+  // Every declaration misuse rule is decided on the instantiation when the
+  // written declaration is a template's, whose types can be dependent, and
+  // reported once at the written declaration (round 338).
+  auto Once = [&](const Decl *Written, unsigned Kind) {
+    return WrittenMisuses.insert({Written->getCanonicalDecl(), Kind}).second;
+  };
+  auto ReportStaticMisuse = [&](const DeclaratorDecl *Declared,
+                                const DeclaratorDecl *Written) {
     if (!staticStorageStated(Declared) || !staticStorageMisuse(Declared) ||
         llvm::none_of(Declared->specific_attrs<AnnotateAttr>(),
                       [](const AnnotateAttr *Attribute) {
                         return Attribute->getAnnotation() ==
                                    AnnotationStaticStorage &&
                                !Attribute->isInherited();
-                      }))
+                      }) ||
+        !Once(Written, 0))
       return;
+    Declared = Written;
     if (staticStorageOnActorReference(Declared))
       diag(Declared->getLocation(),
            "%0 is declared to point to what has static storage duration "
@@ -712,8 +721,9 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   };
   if (const auto *Variable =
           Result.Nodes.getNodeAs<VarDecl>("annotatedVariable")) {
-    if (!Variable->getTemplateInstantiationPattern())
-      ReportStaticMisuse(Variable);
+    const VarDecl *Written = Variable->getTemplateInstantiationPattern();
+    if (!Written || Written->isTemplated())
+      ReportStaticMisuse(Variable, Written ? Written : Variable);
     ReportNotGiven(Variable);
     if (entriesOfName(Variable))
       diag(Variable->getLocation(),
@@ -732,8 +742,14 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   if (const auto *Function =
           Result.Nodes.getNodeAs<FunctionDecl>("annotatedFunction")) {
     const auto *Method = dyn_cast<CXXMethodDecl>(Function);
-    if (!Function->getTemplateInstantiationPattern())
-      ReportStaticMisuse(Function);
+    // The written declaration, and whether this is an instantiation of it,
+    // on which the rules its types decide are decided (round 338).
+    const FunctionDecl *Written =
+        Function->getTemplateInstantiationPattern()
+            ? Function->getTemplateInstantiationPattern()
+            : Function;
+    const bool Instance = Written != Function;
+    ReportStaticMisuse(Function, Written);
     ReportBodiless(Function);
     // A result annotation on a coroutine by its result type
     // (coroutineResult) is a misuse, credited nowhere: what its future gives
@@ -768,8 +784,42 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
           << Function;
     // DMibReturnsPart on a function names the object it is called on: only
     // of a non-static member function, whose result can refer to it.
-    if (!Function->getTemplateInstantiationPattern() &&
-        !isLambdaFunction(Function) && !Coroutine &&
+    if (Instance && !isLambdaFunction(Function) && !Coroutine &&
+        writtenAnnotation(Written, AnnotationReturnsPart)) {
+      // What the types decide, of the instantiation, at the written one.
+      if (!resultCanBePart(Function)) {
+        if (Once(Written, 1))
+          diag(Written->getLocation(),
+               "%0 is declared to return a part of what it is given "
+               "(DMibReturnsPart), but it returns %1, %select{which can't "
+               "refer to anything|an owner by value, a new object and not a "
+               "part}2")
+              << Written << Function->getReturnType() << ownerResult(Function);
+      } else if (returnsPartOfObjectSlotMisuse(Function)) {
+        if (Once(Written, 2))
+          diag(Written->getLocation(),
+               "%0 is declared to return a part of %select{the object it is "
+               "called on|its member '%2'}1 (DMibReturnsPart), which is a "
+               "pointer, iterator, view or handle, but it returns %3, what is "
+               "reached by loading from it, never a part of it, so it credits "
+               "nothing")
+              << Written
+              << (returnsPartName(Function) &&
+                  !returnsPartName(Function)->empty())
+              << returnsPartName(Function).value_or("")
+              << Function->getReturnType();
+      } else if (const std::optional<StringRef> Name =
+                     returnsPartName(Function);
+                 Name && !Name->empty() && !returnsPartMember(Function) &&
+                 returnsPartNamed(Function) && Once(Written, 6))
+        diag(Written->getLocation(),
+             "%0 is declared to return a part of its member '%1' "
+             "(DMibReturnsPart), but that is a reference, mutable or static "
+             "member, which isn't a part of the object by containment; it "
+             "credits nothing")
+            << Written << *Name;
+    }
+    if (!Instance && !isLambdaFunction(Function) && !Coroutine &&
         writtenAnnotation(Function, AnnotationReturnsPart)) {
       if (!Method || Method->isStatic())
         diag(Function->getLocation(),
@@ -777,35 +827,40 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
              "(DMibReturnsPart), but it is called on no object; declare the "
              "parameter whose part it returns so instead")
             << Function;
-      else if (!resultCanBePart(Function))
-        diag(Function->getLocation(),
-             "%0 is declared to return a part of what it is given "
-             "(DMibReturnsPart), but it returns %1, %select{which can't "
-             "refer to anything|an owner by value, a new object and not a "
-             "part}2")
-            << Function << Function->getReturnType() << ownerResult(Function);
-      else if (returnsPartOfObjectSlotMisuse(Function))
-        diag(Function->getLocation(),
-             "%0 is declared to return a part of %select{the object it is "
-             "called on|its member '%2'}1 (DMibReturnsPart), which is a "
-             "pointer, iterator, view or handle, but it returns %3, what is "
-             "reached by loading from it, never a part of it, so it credits "
-             "nothing")
-            << Function
-            << (returnsPartName(Function) &&
-                !returnsPartName(Function)->empty())
-            << returnsPartName(Function).value_or("")
-            << Function->getReturnType();
-      else if (const std::optional<StringRef> Name = returnsPartName(Function);
-               Name && !Name->empty() && !returnsPartMember(Function)) {
-        if (returnsPartNamed(Function))
+      else if (!resultCanBePart(Function)) {
+        if (Once(Function, 1))
           diag(Function->getLocation(),
-               "%0 is declared to return a part of its member '%1' "
-               "(DMibReturnsPart), but that is a reference, mutable or static "
-               "member, which isn't a part of the object by containment; it "
-               "credits nothing")
-              << Function << *Name;
-        else
+               "%0 is declared to return a part of what it is given "
+               "(DMibReturnsPart), but it returns %1, %select{which can't "
+               "refer to anything|an owner by value, a new object and not a "
+               "part}2")
+              << Function << Function->getReturnType() << ownerResult(Function);
+      } else if (returnsPartOfObjectSlotMisuse(Function)) {
+        if (Once(Function, 2))
+          diag(Function->getLocation(),
+               "%0 is declared to return a part of %select{the object it is "
+               "called on|its member '%2'}1 (DMibReturnsPart), which is a "
+               "pointer, iterator, view or handle, but it returns %3, what is "
+               "reached by loading from it, never a part of it, so it credits "
+               "nothing")
+              << Function
+              << (returnsPartName(Function) &&
+                  !returnsPartName(Function)->empty())
+              << returnsPartName(Function).value_or("")
+              << Function->getReturnType();
+      } else if (const std::optional<StringRef> Name =
+                     returnsPartName(Function);
+                 Name && !Name->empty() && !returnsPartMember(Function)) {
+        if (returnsPartNamed(Function)) {
+          if (Once(Function, 6))
+            diag(
+                Function->getLocation(),
+                "%0 is declared to return a part of its member '%1' "
+                "(DMibReturnsPart), but that is a reference, mutable or static "
+                "member, which isn't a part of the object by containment; it "
+                "credits nothing")
+                << Function << *Name;
+        } else
           diag(Function->getLocation(),
                "%0 is declared to return a part of its member '%1' "
                "(DMibReturnsPart), but %2 has no one non-static data member "
@@ -863,9 +918,15 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       Parameter && writtenAnnotation(Parameter, AnnotationReturnsPart))
     if (const auto *Function =
             dyn_cast<FunctionDecl>(Parameter->getDeclContext());
-        Function && !isLambdaFunction(Function) &&
-        (!Function->getTemplateInstantiationPattern() ||
-         coroutineMisuseAt(Function))) {
+        Function && !isLambdaFunction(Function)) {
+      // The written declaration: on an instantiation the rules its types
+      // decide, reported once at the written parameter (round 338).
+      const FunctionDecl *Written = Function->getTemplateInstantiationPattern();
+      const unsigned Index = Parameter->getFunctionScopeIndex();
+      const ParmVarDecl *WrittenParameter =
+          Written && Index < Written->getNumParams()
+              ? Written->getParamDecl(Index)
+              : Parameter;
       // The one routine (coroutineMisuseAt, round 328).
       if (const FunctionDecl *Misused = coroutineMisuseAt(Function)) {
         diag(Parameter->getLocation(),
@@ -874,6 +935,35 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
              "misuse: what its future gives crosses a suspension before the "
              "caller sees it, so nothing is credited")
             << Parameter << Misused;
+        return;
+      }
+      if (Written) {
+        const QualType Type = Parameter->getType();
+        if (!Type->isPointerType() && !Type->isReferenceType() &&
+            !Type->isDependentType() && !canReferBack(Type, Context)) {
+          if (Once(WrittenParameter, 3))
+            diag(WrittenParameter->getLocation(),
+                 "%0 is declared to be what %1 returns a part of "
+                 "(DMibReturnsPart), but it is %2 by value, which what is "
+                 "returned can't be part of; take it by pointer or reference")
+                << WrittenParameter << Written << Type;
+        } else if (!resultCanBePart(Function)) {
+          if (Once(WrittenParameter, 4))
+            diag(WrittenParameter->getLocation(),
+                 "%0 is declared to be what %1 returns a part of "
+                 "(DMibReturnsPart), but %1 returns %2, %select{which can't "
+                 "refer to anything|an owner by value, a new object and not a "
+                 "part}3")
+                << WrittenParameter << Written << Function->getReturnType()
+                << ownerResult(Function);
+        } else if (returnsPartOfSlotMisuse(Function, Index) &&
+                   Once(WrittenParameter, 5))
+          diag(WrittenParameter->getLocation(),
+               "%0 is declared to be what %1 returns a part of "
+               "(DMibReturnsPart), but it refers or points to a pointer, "
+               "iterator, view or handle and %1 returns %2, what is reached "
+               "by loading from it, never a part of it, so it credits nothing")
+              << WrittenParameter << Written << Function->getReturnType();
         return;
       }
       if (parameterStatedOnlyLater(Function, AnnotationReturnsPart))
@@ -897,22 +987,25 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
                    "function")
                   << Parameter << Function << Text->trim();
       if (!Type->isPointerType() && !Type->isReferenceType() &&
-          !Type->isDependentType() && !canReferBack(Type, Context))
-        diag(Parameter->getLocation(),
-             "%0 is declared to be what %1 returns a part of "
-             "(DMibReturnsPart), but it is %2 by value, which what is "
-             "returned can't be part of; take it by pointer or reference")
-            << Parameter << Function << Type;
-      else if (!resultCanBePart(Function))
-        diag(Parameter->getLocation(),
-             "%0 is declared to be what %1 returns a part of "
-             "(DMibReturnsPart), but %1 returns %2, %select{which can't "
-             "refer to anything|an owner by value, a new object and not a "
-             "part}3")
-            << Parameter << Function << Function->getReturnType()
-            << ownerResult(Function);
-      else if (returnsPartOfSlotMisuse(Function,
-                                       Parameter->getFunctionScopeIndex()))
+          !Type->isDependentType() && !canReferBack(Type, Context)) {
+        if (Once(Parameter, 3))
+          diag(Parameter->getLocation(),
+               "%0 is declared to be what %1 returns a part of "
+               "(DMibReturnsPart), but it is %2 by value, which what is "
+               "returned can't be part of; take it by pointer or reference")
+              << Parameter << Function << Type;
+      } else if (!resultCanBePart(Function)) {
+        if (Once(Parameter, 4))
+          diag(Parameter->getLocation(),
+               "%0 is declared to be what %1 returns a part of "
+               "(DMibReturnsPart), but %1 returns %2, %select{which can't "
+               "refer to anything|an owner by value, a new object and not a "
+               "part}3")
+              << Parameter << Function << Function->getReturnType()
+              << ownerResult(Function);
+      } else if (returnsPartOfSlotMisuse(Function,
+                                         Parameter->getFunctionScopeIndex()) &&
+                 Once(Parameter, 5))
         diag(Parameter->getLocation(),
              "%0 is declared to be what %1 returns a part of "
              "(DMibReturnsPart), but it refers or points to a pointer, "

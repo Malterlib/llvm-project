@@ -175,7 +175,10 @@ is const at the parameter, and walking it by containment (by-value members and
 bases, elements of arrays) every pointer or reference member is declared
 ``DMibStaticStorage`` and points or refers to what is const, whose type is
 walked alike; a pointer to a function, a ``mutable`` member of a number or an
-enumeration, and a member of a class declared ``DMibIntrusiveLink``, are fine.
+enumeration, and a by-value member or a base of a class declared
+``DMibIntrusiveLink``, are fine; a link class reached any other way (the
+referent itself, the pointee of an annotated pointer member, a template
+argument) is walked like any class.
 A pointer or reference met anywhere else (the referent itself, an array of
 pointers, a template argument, an atomic of a pointer), an owner of any kind
 (a container or string keeps its data on the heap, where other code with

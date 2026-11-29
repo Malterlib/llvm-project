@@ -3049,7 +3049,8 @@ static bool provenThreadLocal(const Expr *E, bool Given,
   auto Next = [&](const Expr *Sub) {
     return provenThreadLocal(Sub, Given, Data, Context, Depth + 1);
   };
-  if (E->isNullPointerConstant(Context, Expr::NPC_ValueDependentIsNotNull))
+  // Null by the lists' one definition (isNullPointerValue, round 338).
+  if (isNullPointerValue(E, Context))
     return true;
   // A temporary is never thread-local data as a place, a reference to a
   // temporary pointer slot; only the value loaded from it is judged (round
@@ -3170,6 +3171,15 @@ static bool provenThreadLocal(const Expr *E, bool Given,
     return Element->getBase()->IgnoreParenImpCasts()->getType()->isArrayType() &&
            Next(Element->getBase());
   if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
+    // A structured binding of a thread_local decomposition names what it
+    // binds, a part by containment when that is a member or an element held
+    // in it, as the credit side has it (round 338).
+    if (const auto *Binding = dyn_cast<BindingDecl>(Ref->getDecl())) {
+      const auto *Decomposed =
+          dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
+      return Decomposed && Decomposed->getTLSKind() != VarDecl::TLS_None &&
+             Binding->getBinding() && Next(Binding->getBinding());
+    }
     const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
     // What the name stands for first (standsFor, round 330).
     if (!Variable || standsFor(Ref, Context) != Variable)

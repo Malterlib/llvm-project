@@ -1757,6 +1757,10 @@ const Expr *objectBeforeBase(const Expr *Receiver);
 /// which never looks through an explicit cast (rounds 331, 334).
 const Expr *ignoreParenNoOp(const Expr *E);
 
+/// Whether \p E is null, the lists' one definition (round 338): a null
+/// pointer constant, or a pointer value-initialized, `{}`, `P()`, `int *p{}`.
+bool isNullPointerValue(const Expr *E, ASTContext &Context);
+
 /// Whether \p Type is an owner of any kind, which owns its data: of an owner
 /// kind of the vocabulary (ownerKindOf) or a node-stable container.
 bool isOwnerOfAnyKind(QualType Type, const ASTContext &Context);

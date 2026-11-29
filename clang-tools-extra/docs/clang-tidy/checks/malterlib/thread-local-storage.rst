@@ -319,7 +319,11 @@ Options
    recognised move, ``return b ? p : q;``, and a copy of a conditional of
    iterator or handle locals by each arm alike, ``return b ? It1 : It2;``. A
    static ``thread_local`` data member named through member access,
-   ``g_Holder.ms_Plain``, is that variable. ``DMibReturnsPart`` on a callee
+   ``g_Holder.ms_Plain``, is that variable, and a structured binding of a
+   ``thread_local`` decomposition names what it binds, a part by containment
+   when that is a member or an element held in it. Null is the lists' one
+   definition: a null pointer constant or a value-initialized pointer,
+   ``return {};``, ``P()``, ``CPlain *p{}``. ``DMibReturnsPart`` on a callee
    is applied on top of what the checks find without it, never inside: what
    the thread-local types identify of its result, and what its bodies give
    back of thread-local data, of any argument or its object, stay told, and
