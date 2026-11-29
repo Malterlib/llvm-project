@@ -269,7 +269,11 @@ direct form.
   ``->``); a reference to plain data is followed like any reference. A
   ``co_return`` reads what it names when the promise takes it by value; of a
   future giving a reference it is judged as ``return``. A brace construction
-  of an aggregate collection is judged like the constructor form.
+  of an aggregate collection is judged like the constructor form; it is
+  empty when every field is value-initialized or default-initialized to null
+  or to a value that can't be an entry (of an arithmetic, enumeration or
+  ``nullptr_t`` type), ``int m_Count = 0;`` beside ``T *m_pFirst =
+  nullptr;``.
   A value is discarded only in a closed list of statement positions: an
   expression statement in a compound statement or as the body or else of an
   ``if``, a ``while``, a ``do``, a ``for``, a range-for, a ``switch``, a
@@ -513,7 +517,9 @@ a number, an enumeration, ``bool``, ``nullptr_t``, an array of plain data,
 a declared owner all of whose element and key types are plain data (a
 string, a vector of numbers), or a class that isn't polymorphic, has no call
 operator and no conversion to anything that isn't plain, whose bases,
-fields and template type arguments are all plain data; no pointer of any
+fields and template type arguments are all plain data (also those of the
+class templates it is nested in and of the function template specialization
+or generic lambda call operator a local class is defined in); no pointer of any
 kind (owning, shared, annotated static), no link, view, iterator or
 callable; judged by the argument's own type before a conversion to a base as
 well as the parameter's, so a callable given to an accessor can give back
@@ -678,7 +684,13 @@ written on the argument itself, never more leniently. Naming a slot (a
 the member and object forms a pointer, iterator, view or handle) while the
 result's referent is neither the slot type nor something the slot holds by
 value is a misuse at the declaration, credited nowhere: what a slot points
-to is never a part of it; owners are not slots. An explicit recognised move
+to is never a part of it; owners are not slots. In the member and object
+forms an iterator or handle returned by value of such a slot,
+``DMibReturnsPart(m_It) CIt f_It() const``, is the same misuse: it is the
+position loaded from the slot. In the parameter form such a result (the
+iterator root parameter returned by value) is credited as the value the
+argument holds: a stored iterator given to it as when it is read directly,
+never by the place it sits in. An explicit recognised move
 of a root parameter is its value.
 Anything else is reported at the ``return``. The annotation on a parameter
 that isn't a pointer, a reference, a view or an iterator, on a function whose

@@ -1741,7 +1741,9 @@ void elementTypesOf(QualType Collection, const ASTContext &Context,
 /// What \p Collection holds: its element types (elementTypesOf) and its
 /// keys, `key_type` and the type arguments that aren't policies (round 328).
 /// The template type arguments of \p Record, packs expanded, of it and of
-/// every class template specialization it is nested in.
+/// every class template specialization it is nested in, and of every
+/// function template specialization or generic lambda's call operator it is
+/// defined in (round 343).
 llvm::SmallVector<QualType, 4>
 templateTypeArguments(const CXXRecordDecl *Record);
 

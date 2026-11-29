@@ -908,20 +908,30 @@ pointer subscripted is the pointer stepped):
   so a part of what never changes never changes, the other arguments aside
   (with several named, only what all of them are; only what never changes
   carries through the call, not what is placed, a part of which can be an
-  entry of a collection in it),
+  entry of a collection in it; of a result that is an iterator, handle or
+  pointer by value, of a part of its type, what the value the argument holds
+  is at, as when read directly, never the place it sits in),
   ``fg_FindMigration(mp_Migrations, Key)`` of
   ``CMigration const *fg_FindMigration(DMibReturnsPart TCVector<CMigration>
   const &_Migrations, ...)``; of a member function declared
   ``DMibReturnsPart(Member)``, as a lookup into ``Member`` of the object
-  written at the call would be (never changes when ``Member`` is const or
-  ``DMibSetInConstructor``, by its ``DMibActorEntries`` rules otherwise; with
+  written at the call would be, only when ``Member`` never changes (const or
+  ``DMibSetInConstructor``; with
   parameters also declared ``DMibReturnsPart``, only what all of them and the
   member are; a reference or ``mutable`` member credits nothing; an explicit
   specialization only when it is declared so itself; a virtual one too, which
-  every override must be declared like); a
-  member function of an entry gives a part of it only when it is declared
-  ``DMibReturnsPart``, whatever its body, for an entry a
-  ``DMibActorEntriesOf`` declaration credits; of a
+  every override must be declared like). ``DMibReturnsPart`` gives the "never
+  changes" credit only: of a collection only kept by its ``DMibActorEntries``
+  phases, or called on an object merely kept alive (an entry kept by a phase
+  guard, placed data), its result gets no credit and is judged like any
+  lookup into that object, the part possibly an element of an owner inside
+  it, which can change while the object stays; its body isn't read then
+  either, so a getter of a by-value member's address declared so is
+  reported on an entry (a containment-only form of the annotation would be
+  needed to credit it). A member function of an entry not declared so gives
+  a part of it by its body, ``return m_Name;``, except for an entry a
+  ``DMibActorEntriesOf`` declaration credits, whose credit never reads a
+  body; of a
   member function declared
   ``DMibActorEntriesOf(Member)`` on its result, called on what is placed, as
   the lookup into ``Member`` written at the call would be: an entry that never

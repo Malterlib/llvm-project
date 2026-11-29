@@ -38,8 +38,9 @@ TCFuture<int const *> fg_FindUndeclared(TCVec<int> const &_Values);
 struct CCredit : CPhaseActor
 {
 	DMibActorEntriesOf(mp_Fixed) int const *fp_Entry() const;
-	// DMibReturnsPart(Member): credited as a lookup into Member written at the
-	// call would be.
+	// DMibReturnsPart(Member): credited only where Member never changes, as a
+	// lookup into it written at the call would be (round 343: no entries
+	// credit of a collection only kept by phases).
 	DMibReturnsPart(mp_Fixed) int const *fp_PartOfFixed() const;
 	DMibReturnsPart(mp_Set) int const *fp_PartOfSet() const;
 	DMibReturnsPart(mp_Changing) int const *fp_PartOfChanging() const;
@@ -122,7 +123,8 @@ struct CCredit : CPhaseActor
 		int const *p = fp_PartOfMap();
 		int const *q = mp_Map.f_FindEqual(1);
 		co_await fg_Suspend();
-		co_return *p + *q; // C by mp_Map's rules (it loses entries only in Destroy, guarded), as the lookup written here
+		co_return *p + *q; // W p (round 343: DMibReturnsPart gives the "never changes" credit only, and mp_Map changes; the part can be an element of an owner in an entry), C q by mp_Map's rules (it loses entries only in Destroy, guarded)
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'p' refers into the data of the actor and is used after a s{{.*}}
 	}
 	TCFuture<int> f_PartOfMapUnguarded()
 	{

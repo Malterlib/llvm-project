@@ -88,10 +88,15 @@ void verifyAnnotations(const Decl *Root, ASTContext &Context,
 
 /// What the verification of `DMibKeepsGivenFunction` is told by the options.
 struct CKeepsOptions {
-  /// The callees still listed by name (SafeCallees).
+  /// The callees still listed by name that vouch: on the shared SafeCallees
+  /// list and on the verifying check's own effective list (round 343).
   llvm::ArrayRef<llvm::StringRef> SafeCallees;
   /// The futures an await of the callable's result may wait for.
   llvm::ArrayRef<llvm::StringRef> FutureTypes;
+  /// The shared SafeCallees list, which tells the names judged by name
+  /// (judgedByName): one removed by the verifying check alone is still judged
+  /// so, and vouches for nothing.
+  llvm::ArrayRef<llvm::StringRef> SharedSafeCallees;
 };
 
 /// The parameters of \p Function whose argument is the callable it is

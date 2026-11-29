@@ -3477,7 +3477,9 @@ bool CProof::collection(const Expr *E, QualType Own) {
   // Made by braces, of an aggregate too, judged like the constructor form
   // (round 331): what is value-initialized, `{}`, also a base or a member
   // made so, is empty; a default member initializer and each element written
-  // is a proven entry or null, of a pointer to the element type.
+  // is a proven entry or null, of a pointer to the element type, or a value
+  // that can't be an entry, of an arithmetic, enumeration or nullptr_t type
+  // (round 343).
   TCRecursive<bool(const Expr *)> Made = [&](const Expr *Init) -> bool {
     if (!Init)
       return true;
@@ -3491,6 +3493,9 @@ bool CProof::collection(const Expr *E, QualType Own) {
     if (const auto *Construct = dyn_cast<CXXConstructExpr>(Init))
       return Construct->getConstructor() && Construct->getNumArgs() == 0;
     const QualType Type = Init->getType();
+    if (Type->isArithmeticType() || Type->isEnumeralType() ||
+        Type->isNullPtrType())
+      return true;
     return Type->isPointerType() &&
            isElementTypeOf(Type->getPointeeType(), Of->getType(), Context) &&
            value(Init);
@@ -5103,7 +5108,7 @@ static bool vouches(const Expr *Call, const FunctionDecl *Callee,
   else if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Callee);
            Constructor && Constructor->getParent()->getIdentifier())
     Name = Constructor->getParent()->getName();
-  if (judgedByName(Name, Options.SafeCallees))
+  if (judgedByName(Name, Options.SharedSafeCallees))
     return llvm::is_contained(Options.SafeCallees, Name) &&
            (!Function || namedCalleeCredits(Function, Name, Given));
   return keepsGivenFunction(Callee) && keepsGivenFunctionAt(Callee, Index);

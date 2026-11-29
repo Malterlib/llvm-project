@@ -340,7 +340,11 @@ Options
    result is at an unknown place in the argument's object, anything stored
    anywhere in it, and a store through it can be in any slot of the
    object whose type its value can be, of a record each member's value in
-   any slot of fitting type, and a record copied through it may hold in
+   any slot of fitting type, the slots found through by-value members,
+   bases and arrays at any depth by their element type; such a store at an
+   unknown position is a weak update, which only adds a possible value to
+   each slot it could have hit and never replaces or covers what is known
+   of a slot, and a record copied through it may hold in
    each member anything of fitting type stored anywhere in the object;
    every walk follows the parts on top of what it followed before this
    work, and of a callee whose body can't be seen the parts alone; what

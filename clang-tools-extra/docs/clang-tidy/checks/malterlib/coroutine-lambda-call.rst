@@ -606,8 +606,11 @@ Options
       the argument position the name rule credits for that name (of
       ``fg_CallSafe``, ``f_Invoke`` and ``f_DispatchWithReturn`` the first,
       of a dispatch the function it dispatches), decided by the name alone,
-      only under the current options (``fg_CallSafe`` removed from this list
-      vouches for nothing); (d) an operator (``/``, ``>``, ``%`` and the
+      only when the name is on the shared ``SafeCallees`` list of the options
+      file and on this check's own effective list (``fg_CallSafe`` removed
+      here, by ``malterlib-coroutine-lambda-call.SafeCallees``, vouches for
+      nothing; a name added here alone doesn't vouch; the per-check edits in
+      the other crediting checks aren't seen); (d) an operator (``/``, ``>``, ``%`` and the
       like) only when the class of the object it is called on is declared so
       or still listed (``Scope % fg_Move(_f)``); (e) an actor call
       ``Actor(&C::f, ...)`` only when the parameter of ``f`` that receives

@@ -279,8 +279,11 @@ The annotations of the Malterlib checks are verified by one check each and
 credited by others from their declarations alone: ``DMibSetInConstructor``,
 ``DMibActorEntries``, ``DMibActorEntriesOf``, ``DMibStaticStorage`` and
 ``DMibReturnsPart`` by ``malterlib-actor-phase``, ``DMibKeepsGivenFunction``
-by ``malterlib-coroutine-lambda-call`` (against the shared ``SafeCallees``
-list of the options file, never one check's own edits of it), and
+by ``malterlib-coroutine-lambda-call`` (a name vouches in a keeper's body
+only when it is on the shared ``SafeCallees`` list and on that check's own
+effective list: a removal in ``malterlib-coroutine-lambda-call.SafeCallees``
+stops it vouching, an addition there doesn't start it; the per-check edits
+in the other crediting checks aren't seen by the verification), and
 ``DMibReturnsThreadLocal`` and ``DMibReturnsGivenThreadLocal`` by
 ``malterlib-thread-local-storage``. A configuration that enables a crediting
 check without the verifying one credits annotations nothing verifies.

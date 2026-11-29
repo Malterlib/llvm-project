@@ -11837,14 +11837,22 @@ templateTypeArguments(const CXXRecordDecl *Record) {
             Add(Each);
       };
   // Its own, and those of every class template specialization it is nested
-  // in, which it answers for too (round 328).
+  // in, which it answers for too (round 328), and of every function template
+  // specialization or generic lambda's call operator it is defined in, a
+  // local class (round 343).
   for (const DeclContext *Context = Record; Context;
-       Context = Context->getParent())
+       Context = Context->getParent()) {
     if (const auto *Specialization =
             dyn_cast<ClassTemplateSpecializationDecl>(Context))
       for (const TemplateArgument &Argument :
            Specialization->getTemplateArgs().asArray())
         Add(Argument);
+    else if (const auto *Function = dyn_cast<FunctionDecl>(Context))
+      if (const TemplateArgumentList *Arguments =
+              Function->getTemplateSpecializationArgs())
+        for (const TemplateArgument &Argument : Arguments->asArray())
+          Add(Argument);
+  }
   return Types;
 }
 

@@ -223,8 +223,11 @@ bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter);
 /// Whether DMibReturnsPart naming a part of type \p Slot, a slot (a pointer,
 /// an iterator, a view or a handle; not an owner), is a misuse on \p Function:
 /// its result's referent is neither the slot type nor something the slot
-/// holds by value, only what is loaded from it (round 336).
-bool returnsPartSlotMisuse(QualType Slot, const FunctionDecl *Function);
+/// holds by value, only what is loaded from it (round 336); of the member and
+/// the object form (\p Member), also a slot-typed value returned by value,
+/// a copy of the position it holds (round 343).
+bool returnsPartSlotMisuse(QualType Slot, const FunctionDecl *Function,
+                           bool Member = false);
 
 /// Of the object form, or the member form naming a member, the same misuse
 /// (round 336).

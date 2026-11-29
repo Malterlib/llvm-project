@@ -590,7 +590,8 @@ static bool holdsByValue(QualType Holder, QualType Held,
   return false;
 }
 
-bool returnsPartSlotMisuse(QualType Slot, const FunctionDecl *Function) {
+bool returnsPartSlotMisuse(QualType Slot, const FunctionDecl *Function,
+                           bool Member) {
   // What a slot points to is never a part of it: the result's referent must
   // be the slot type itself or something the slot holds by value (round
   // 336, generalizing round 329's reference to a pointer).
@@ -598,9 +599,15 @@ bool returnsPartSlotMisuse(QualType Slot, const FunctionDecl *Function) {
       !slotPartType(Slot, Function->getASTContext()))
     return false;
   const QualType Result = Function->getReturnType();
-  if (Result->isDependentType() ||
-      (!Result->isReferenceType() && !Result->isPointerType()))
+  if (Result->isDependentType())
     return false;
+  // A slot-typed value, an iterator or a handle returned by value, of the
+  // member and the object form: a copy of the position the slot holds,
+  // which is what is loaded from it, as of a pointer member (round 343).
+  // Of the parameter form it is credited as the value the argument holds
+  // (declaredGiven).
+  if (!Result->isReferenceType() && !Result->isPointerType())
+    return Member && slotPartType(Result, Function->getASTContext());
   return !holdsByValue(Slot, Result->getPointeeType(),
                        Function->getASTContext());
 }
@@ -625,11 +632,11 @@ bool returnsPartOfObjectSlotMisuse(const FunctionDecl *Function) {
   const std::optional<StringRef> Name = returnsPartName(Function);
   if (Name && !Name->empty()) {
     const auto *Field = dyn_cast_or_null<FieldDecl>(returnsPartNamed(Function));
-    return Field && returnsPartSlotMisuse(Field->getType(), Function);
+    return Field && returnsPartSlotMisuse(Field->getType(), Function, true);
   }
   return returnsPartSlotMisuse(
       Function->getASTContext().getCanonicalTagType(Method->getParent()),
-      Function);
+      Function, true);
 }
 
 bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter) {
@@ -679,7 +686,7 @@ const FieldDecl *returnsPartMember(const FunctionDecl *Function) {
   // or static member is a misuse, credited nowhere.
   const auto *Field = dyn_cast_or_null<FieldDecl>(returnsPartNamed(Function));
   if (!Field || Field->isMutable() || Field->getType()->isReferenceType() ||
-      returnsPartSlotMisuse(Field->getType(), Function))
+      returnsPartSlotMisuse(Field->getType(), Function, true))
     return nullptr;
   return Field->getCanonicalDecl();
 }

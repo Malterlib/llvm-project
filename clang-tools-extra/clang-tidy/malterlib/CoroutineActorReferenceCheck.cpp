@@ -906,25 +906,11 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
           Owner = Object->IgnoreParenImpCasts();
           return Of;
         }
-  // What a member function declared to give a part of a member of its
-  // object gives (DMibReturnsPart(Member)), of a collection that owns its
-  // entries: a lookup into that member, kept by its rules; not when a
-  // parameter is declared so too, whose argument it can give instead.
-  if (const auto *Call = dyn_cast<CallExpr>(E))
-    if (const auto *Method =
-            dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee()))
-      if (const FieldDecl *Of = returnsPartMember(Method);
-          Of && annotatedPhases(Of, AnnotationActorEntries) &&
-          keptThroughEntriesOf(Of) &&
-          llvm::none_of(Method->parameters(), [&](const ParmVarDecl *Each) {
-            return returnsPartOfParameter(Method,
-                                          Each->getFunctionScopeIndex());
-          }))
-        if (const Expr *Object = receiverOf(Call, Method).Object) {
-          Key = nullptr;
-          Owner = Object->IgnoreParenImpCasts();
-          return Of;
-        }
+  // DMibReturnsPart gives the "never changes" credit only (round 343): a
+  // function declared to give a part of a member of its object, of a
+  // collection only kept by phases, gives no entry kept by them; the part can
+  // be an element of an owner inside an entry, which can change while the
+  // entry stays (declaredGiven credits it where the member never changes).
   // A reference member declared to refer to an entry of a member of the
   // same object (DMibActorEntriesOf), also its address, `&m_rCurrent`.
   {
@@ -1145,13 +1131,15 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
     const CXXMethodDecl *Method = Call->getMethodDecl();
     const FunctionDecl *Definition =
         Method && !callsOverride(Call) ? Method->getDefinition() : nullptr;
-    // Declared to give a part of its object (DMibReturnsPart), by that
-    // alone; else by its body only of an entry not credited by a
-    // DMibActorEntriesOf declaration, whose credit never reads a body (round
-    // 325).
-    if (Method && returnsPartOfObject(Method) && Object &&
-        (Call->isGLValue() || Call->getType()->isPointerType()))
-      return lookupCollection(Object, Key, Owner, Depth + 1, false, Parameter);
+    // Declared to give a part of its object (DMibReturnsPart): the "never
+    // changes" credit only (round 343), no entry of what keeps its object
+    // alive, a part being possibly an element of an owner inside it, which
+    // can change while the object stays; its body isn't read either, which
+    // the declaration stands for. Else by its body only of an entry not
+    // credited by a DMibActorEntriesOf declaration, whose credit never reads
+    // a body (round 325).
+    if (Method && returnsPartOfObject(Method))
+      return nullptr;
     if (Definition && Definition->getBody() && Object &&
         (Call->isGLValue() || Call->getType()->isPointerType())) {
       const llvm::SmallVector<const Expr *, 4> Values =
@@ -8687,6 +8675,21 @@ public:
     return stabilityIn(E, Depth + 1);
   }
 
+  /// What the value \p Slot holds is at, a pointer or an iterator or handle
+  /// it is given to a function declared to return a part of it by value
+  /// (declaredGiven, round 343): of a pointer, a value, what it points to,
+  /// and of a variable held by value, what it holds where it is read
+  /// (loadedValue); of an iterator or a handle, as iteratorAt tells; none of
+  /// one held in an object or bound to a reference.
+  EStable valueHeldBy(const Expr *Slot, int Depth) const {
+    if (!Slot->getType().getNonReferenceType()->isPointerType())
+      return iteratorAt(Slot, Depth);
+    if (Slot->isPRValue())
+      return stabilityIn(Slot, Depth);
+    const auto *Ref = dyn_cast<DeclRefExpr>(Slot->IgnoreParens());
+    return Ref && heldByValue(Ref) ? loadedValue(Ref, Depth) : EStable::None;
+  }
+
   /// What the value \p Ref holds is at, \p Ref naming a variable that holds a
   /// pointer or an iterator by value (heldByValue), where it is read: of a
   /// local, each value the flow tells reaches the use, also the hidden
@@ -8885,10 +8888,24 @@ public:
       // Only what never changes carries through a call: a part of what is
       // placed can be an entry of a collection in it (round 322). Of the
       // member form the object's part is the member, told above.
+      // A slot-typed value returned by value, an iterator, a handle or a
+      // pointer, of a part of its type: what the value the argument holds
+      // is at, as when it is read directly (iteratorAt, loadedValue), never
+      // where the argument sits (round 343). Of the member and the object
+      // form it is a misuse (returnsPartSlotMisuse).
+      const QualType Result =
+          Callee->getReturnType().getCanonicalType().getUnqualifiedType();
       for (const Expr *Part : Parts) {
         if (Member && Part == Object)
           continue;
-        const EStable Each = stabilityIn(Part, Depth + 1);
+        const bool HeldValue =
+            (Result->isPointerType() || Result->isRecordType()) &&
+            Part->getType()
+                    .getNonReferenceType()
+                    .getCanonicalType()
+                    .getUnqualifiedType() == Result;
+        const EStable Each = HeldValue ? valueHeldBy(Part, Depth + 1)
+                                       : stabilityIn(Part, Depth + 1);
         if (Each != EStable::Stable && Each != EStable::Null)
           return EStable::None;
         Of.push_back(Each);

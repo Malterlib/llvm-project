@@ -259,11 +259,17 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
     // Verified in each body clang made of it (VERIFY-GRAMMAR C): the
     // parameter it keeps is only given on to what vouches for it, or called
     // in its coroutine and awaited there.
-    // The SHARED list (round 341): the keeper is credited by several
-    // checks, none of which sees this check's own edits of it.
+    // A name vouches only on the SHARED list (round 341: the keeper is
+    // credited by several checks, none of which sees this check's own
+    // additions) and on this check's own effective list (round 343: a removal
+    // here stops it vouching). The other crediting checks' own edits aren't
+    // seen.
     const llvm::ArrayRef<StringRef> Shared = vocabulary().SafeCallees.names();
-    llvm::SmallVector<StringRef, 16> Safe(Shared.begin(), Shared.end());
-    const CKeepsOptions Keeps{Safe, FutureTypeList};
+    llvm::SmallVector<StringRef, 16> Safe;
+    for (const StringRef Name : Shared)
+      if (llvm::is_contained(SafeCallees, Name))
+        Safe.push_back(Name);
+    const CKeepsOptions Keeps{Safe, FutureTypeList, Shared};
     verifyKeepsGivenFunction(
         Function, Keeps, *Result.Context,
         [&](const Stmt *Use, const ParmVarDecl *Parameter) {

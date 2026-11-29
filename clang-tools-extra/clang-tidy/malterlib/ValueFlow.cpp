@@ -622,13 +622,24 @@ static bool canBeSlotValue(QualType Written, QualType Slot) {
              Slot->getPointeeType().getUnqualifiedType();
 }
 
-/// The paths of the members, by value at any depth (through bases too), of
-/// a record of type \p Holder whose type can be what a slot of type \p Want
-/// holds (canBeSlotValue): where in it something of that type can be (round
-/// 340). Empty when none can.
-static llvm::SmallVector<llvm::SmallVector<const FieldDecl *, 2>, 4>
-fittingPaths(QualType Holder, QualType Want) {
-  llvm::SmallVector<llvm::SmallVector<const FieldDecl *, 2>, 4> Found;
+namespace {
+/// A place inside a record where something of a type can be
+/// (fittingPaths): the members to it, and whether it is an element of the
+/// array the last of them is.
+struct CFitting {
+  llvm::SmallVector<const FieldDecl *, 2> Path;
+  bool Element = false;
+};
+} // namespace
+
+/// The places, by value at any depth (through bases, by-value members and
+/// arrays of any depth by their element type), of a record of type \p
+/// Holder whose type can be what a slot of type \p Want holds
+/// (canBeSlotValue): where in it something of that type can be (rounds
+/// 340, 343). Empty when none can.
+static llvm::SmallVector<CFitting, 4> fittingPaths(QualType Holder,
+                                                   QualType Want) {
+  llvm::SmallVector<CFitting, 4> Found;
   llvm::SmallVector<const FieldDecl *, 2> Path;
   TCRecursive<void(QualType, int)> Walk = [&](QualType Of, int Depth) {
     const auto *Record = Of.getNonReferenceType()->getAsCXXRecordDecl();
@@ -641,15 +652,39 @@ fittingPaths(QualType Holder, QualType Want) {
       if (Field->getType()->isReferenceType())
         continue;
       Path.push_back(Field);
-      if (canBeSlotValue(Field->getType(), Want))
-        Found.push_back(Path);
-      else
-        Walk(Field->getType(), Depth + 1);
+      QualType Type = Field->getType();
+      bool Element = false;
+      while (const ArrayType *Array = Type->getAsArrayTypeUnsafe()) {
+        Type = Array->getElementType();
+        Element = true;
+      }
+      if (canBeSlotValue(Type, Want))
+        Found.push_back({Path, Element});
+      else if (!Element)
+        Walk(Type, Depth + 1);
       Path.pop_back();
     }
   };
   Walk(Holder, 0);
   return Found;
+}
+
+/// What a local slot holds, of its type: the last member's, or the
+/// variable's; of an element, the element type of what it is in; of an
+/// array, at any depth, its elements' (what a write at an unknown position
+/// in it can hit, round 343).
+static QualType slotHeldType(const CSlot &Slot) {
+  QualType Type = !Slot.Path.empty() ? Slot.Path.back()->getType()
+                  : Slot.Variable    ? Slot.Variable->getType()
+                                     : QualType();
+  if (Type.isNull())
+    return Type;
+  Type = Type.getNonReferenceType();
+  if (Slot.Element && Type->isPointerType())
+    return Type->getPointeeType();
+  while (const ArrayType *Array = Type->getAsArrayTypeUnsafe())
+    Type = Array->getElementType();
+  return Type;
 }
 
 const Expr *projected(const Expr *Made, llvm::ArrayRef<const FieldDecl *> Path) {
@@ -6231,9 +6266,9 @@ CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
       const auto Fitting = fittingPaths(HolderType, Path.back()->getType());
       if (Fitting.empty())
         return false;
-      for (const auto &Each : Fitting) {
-        CSlot Member{Holder.Variable, Holder.Path, false, Holder.Place};
-        llvm::append_range(Member.Path, Each);
+      for (const CFitting &Each : Fitting) {
+        CSlot Member{Holder.Variable, Holder.Path, Each.Element, Holder.Place};
+        llvm::append_range(Member.Path, Each.Path);
         const CSlotValues Values = valuesAt(Member, Copied);
         // One that can't be told adds what can't be told, beside what it
         // is seen to hold.
@@ -6362,55 +6397,49 @@ CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
                    Value.Value;
       // Written to an element at no index of what holds the slot, a place
       // in it that can't be told (a part a call declared DMibReturnsPart
-      // gives, round 339): what is written can be the slot itself, of a
-      // value whose type can be the slot's, and stays a value that may be
-      // there, not taken along the slot's path.
-      const bool AnyPlace =
-          Target.Element && !Target.Index &&
-          Slot.Path.size() > Target.Path.size() &&
-          !crossesPointer(Slot.Path, Target.Path.size()) && Known &&
-          Value.Kind == CSlotValue::EKind::Value &&
-          canBeSlotValue(Value.Value->getType(), Slot.Path.back()->getType());
-      // A record written there: each of its members' values may be in any
-      // slot of fitting type inside what holds it (round 340); none fits,
-      // the write doesn't reach the slot.
-      if (!AnyPlace && Target.Element && !Target.Index &&
+      // gives): a WEAK update (round 343), which only adds a possible value
+      // to each slot it could have hit, never a definition that replaces or
+      // covers what is known of one: of a value whose type can be the
+      // slot's (through arrays by the element type), that value; of a
+      // record, each of its members' values that can (fittingPaths); else
+      // nothing.
+      if (Target.Element && !Target.Index &&
           Slot.Path.size() > Target.Path.size() &&
           !crossesPointer(Slot.Path, Target.Path.size()) && Known &&
           Value.Value &&
           (Value.Kind == CSlotValue::EKind::Value ||
-           Value.Kind == CSlotValue::EKind::Stored) &&
-          Value.Value->getType().getNonReferenceType()->isRecordType()) {
-        for (const auto &Each : fittingPaths(Value.Value->getType(),
-                                             Slot.Path.back()->getType())) {
-          const Expr *Made = Value.Kind == CSlotValue::EKind::Value
-                                 ? projected(Value.Value, Each)
-                                 : nullptr;
-          if (Made) {
-            Facts->Definitions.push_back({Write.Block,
-                                          Write.Index,
-                                          {CSlotValue::EKind::Value, Made},
-                                          true,
-                                          true,
-                                          Write.Target,
-                                          false});
-            continue;
-          }
-          if (!CopiedMembers(Value.Value, Each, true))
-            Facts->Definitions.push_back({Write.Block,
-                                          Write.Index,
-                                          {},
-                                          false,
-                                          true,
-                                          Write.Target,
-                                          false});
+           Value.Kind == CSlotValue::EKind::Stored)) {
+        const QualType Held = slotHeldType(Slot);
+        if (Value.Kind == CSlotValue::EKind::Value &&
+            canBeSlotValue(Value.Value->getType(), Held)) {
+          Facts->Definitions.push_back({Write.Block, Write.Index, Value, true,
+                                        true, Write.Target, false});
+          continue;
         }
+        if (Value.Value->getType().getNonReferenceType()->isRecordType())
+          for (const CFitting &Each :
+               fittingPaths(Value.Value->getType(), Held)) {
+            if (Each.Element)
+              continue;
+            if (const Expr *Made = Value.Kind == CSlotValue::EKind::Value
+                                       ? projected(Value.Value, Each.Path)
+                                       : nullptr) {
+              Facts->Definitions.push_back({Write.Block,
+                                            Write.Index,
+                                            {CSlotValue::EKind::Value, Made},
+                                            true,
+                                            true,
+                                            Write.Target,
+                                            false});
+              continue;
+            }
+            CopiedMembers(Value.Value, Each.Path, true);
+          }
         continue;
       }
       // Of a member of what a member it assigns points to, what that
       // points to after it can't be told.
-      if (AnyPlace) {
-      } else if (crossesPointer(Slot.Path, Target.Path.size())) {
+      if (crossesPointer(Slot.Path, Target.Path.size())) {
         Value = {};
         Known = false;
       } else if (Slot.Path.size() > Target.Path.size()) {
@@ -6439,7 +6468,7 @@ CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
                                             Write.Sets || Write.Referent);
       Facts->Definitions.push_back(
           {Write.Block, Write.Index, Value, Known, !Strong && !Unreached,
-           Write.Target, !AnyPlace && Slot.Path.size() > Target.Path.size(),
+           Write.Target, Slot.Path.size() > Target.Path.size(),
            Write.Kind == CWrite::EKind::Opaque ||
                Write.Kind == CWrite::EKind::Through ||
                (Write.Kind == CWrite::EKind::Closure && !Write.Known),
@@ -10185,18 +10214,20 @@ static llvm::SmallVector<CSlot, 2> designationOf(const Expr *E,
       &Ended);
   Told = Complete && !Ended;
   // Each once; a slot an element at no index of what holds it covers, a
-  // place in it that can't be told, is that element (a part a call declared
-  // DMibReturnsPart gives, on top of what its body gives, round 340).
+  // place in it that can't be told (a part a call declared DMibReturnsPart
+  // gives, on top of what its body gives, round 340), is that element, but
+  // an element of an array, which the element at no index can't stand for
+  // in a read of it (round 343).
   auto Covered = [&](const CSlot &Slot) {
+    if (Slot.Element)
+      return false;
     return llvm::any_of(Out, [&](const CSlot &Element) {
       return &Element != &Slot && Element.Element && !Element.Index &&
              Element.Variable == Slot.Variable && Element.Place == Slot.Place &&
              Slot.Path.size() >= Element.Path.size() &&
              llvm::equal(
                  llvm::ArrayRef(Slot.Path).take_front(Element.Path.size()),
-                 Element.Path) &&
-             !(Slot.Element && !Slot.Index &&
-               Slot.Path.size() == Element.Path.size());
+                 Element.Path);
     });
   };
   llvm::SmallVector<CSlot, 2> Unique;

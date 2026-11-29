@@ -2,8 +2,9 @@
 
 // Round 325, entries-of finding 5: the DMibActorEntriesOf credit never
 // depends on a callee's body; a member function of an entry gives a part of
-// it only declared DMibReturnsPart (lines marked // W must warn, // C must
-// stay clean).
+// it only declared DMibReturnsPart, and since round 343 not even then:
+// DMibReturnsPart gives the "never changes" credit only (lines marked // W
+// must warn, // C must stay clean).
 #include "malterlib-actor-phase.h"
 TCFuture<int> fg_Suspend();
 struct CEntry
@@ -32,7 +33,8 @@ struct CBodies : CPhaseActor
 		auto Guard = co_await f_CheckDestroyedOnResume();
 		int *p = &mp_Free.f_Pop()->f_Declared();
 		co_await fg_Suspend();
-		co_return *p; // C an entry of mp_Pool, which loses entries only in Destroy, guarded
+		co_return *p; // W (round 343): DMibReturnsPart gives the "never changes" credit only; called on an entry merely kept alive, its part can be an element of an owner in it, which can change while the entry stays
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'p' refers into the data of the actor and is used after a su{{.*}}
 	}
 	TCFuture<int> f_ByMember()
 	{

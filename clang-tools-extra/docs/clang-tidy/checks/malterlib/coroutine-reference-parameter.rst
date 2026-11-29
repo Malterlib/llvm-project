@@ -195,7 +195,10 @@ when each of its template type
 arguments (packs expanded, nested specializations too) does, however the class
 stores them, as a variant or an optional keeps its value in bytes, and a
 class nested in a class template specialization answers for the arguments of
-every specialization it is nested in; a class that isn't a template and
+every specialization it is nested in, and a local class for those of the
+function template specialization or generic lambda call operator it is
+defined in, ``decltype(fg_MakeStorage<int const *>())`` (the same for the
+key test and the callable test); a class that isn't a template and
 erases a type in raw storage is a limit. Every parameter of a virtual
 function, one reference or pointer and const stripped, is judged by the
 "can't refer" test of a by-value result below, and one that holds a callable
