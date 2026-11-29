@@ -344,8 +344,14 @@ Options
    assigned or copied from such a call (also a member of an aggregate made
    of one, a lifetime-extended reference, a structured binding) holds what a
    copy of the argument would hold, of an unknown part of it when the types
-   differ; of the member form what that member of the object holds. An init
-   capture made of such a call isn't followed, a stated gap. ``DMibReturnsPart`` on a callee
+   differ; of the member form what that member of the object holds; an init
+   capture made of such a call alike. A read written inline on such a call
+   goes the same way as through a local, of a copy of a named local what
+   its member holds, of another type each member of fitting type of the
+   argument. A conditional between two records isn't followed, with or
+   without the annotation, and the coroutine check doesn't follow a member
+   two levels deep in a temporary, with or without it (known gaps).
+   ``DMibReturnsPart`` on a callee
    is applied on top of what the checks find without it, never inside, and
    gives SOME part of the argument, not which: a member read through its
    result is at an unknown place in the argument's object, anything stored

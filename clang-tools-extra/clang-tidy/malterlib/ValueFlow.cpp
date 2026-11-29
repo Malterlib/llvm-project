@@ -6195,73 +6195,6 @@ CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
     Facts->Told = !Escaped.contains(Slot.Variable);
   else if (Slot.Place == EPlace::Referent)
     Facts->Told = !EscapedReferents.contains(Slot.Variable);
-  // What it starts with: what a parameter is given, or what the object of
-  // the function or what a parameter refers to holds where the function is
-  // entered; of a copy a closure keeps, what it copies where the closure is
-  // made.
-  if (Slot.Place != EPlace::Variable ||
-      (isa<ParmVarDecl>(Slot.Variable) &&
-       Slot.Variable->getDeclContext() == Function))
-    Facts->Definitions.push_back({Entry,
-                                  ~0u,
-                                  {CSlotValue::EKind::Given, nullptr},
-                                  true,
-                                  false,
-                                  nullptr,
-                                  !Slot.Path.empty()});
-  else if (Closure && (Slot.Variable->getDeclContext() != Function ||
-                       Slot.Variable->isInitCapture()))
-    for (const LambdaCapture &Capture : Closure->captures())
-      if (Capture.capturesVariable() &&
-          Capture.getCapturedVar() == Slot.Variable) {
-        const Expr *Init = captureInitOf(Closure, Capture);
-        // Of an init capture of this closure its initializer; one of a
-        // closure around it is copied like any variable.
-        const Expr *Made = Slot.Variable->isInitCapture() &&
-                                   Slot.Variable->getDeclContext() == Function
-                               ? Slot.Variable->getInit()
-                               : Init;
-        if (!Slot.Path.empty()) {
-          const Expr *Copied = Made;
-          Made = projected(Made, Slot.Path);
-          // Of a member of a copy of a local record, what that member of
-          // the record holds where the closure is made, in the flow of the
-          // function it is a slot of there (localSlotValues).
-          const Expr *Same =
-              Copied && !Made
-                  ? sameValue(ownerValueSource(Copied, Context), Context)
-                  : nullptr;
-          if (const Expr *From = Same ? copiedFrom(Same, Context) : nullptr)
-            Same = From;
-          bool Told = true;
-          const llvm::SmallVector<CSlot, 2> Sources =
-              Same && Same->isGLValue() && Same->getType()->isRecordType()
-                  ? designatedSlots(Same, Context, &Told)
-                  : llvm::SmallVector<CSlot, 2>();
-          if (Told && Sources.size() == 1 && !Sources.front().Element) {
-            CSlot Member = Sources.front();
-            llvm::append_range(Member.Path, Slot.Path);
-            const CSlotValues Values = localSlotValues(Member, Same, Context);
-            if (Values.Told && !Values.Values.empty()) {
-              bool Weak = false;
-              for (const CSlotValue &Each : Values.Values) {
-                Facts->Definitions.push_back(
-                    {Entry, ~0u, Each, true, Weak, nullptr, true});
-                Weak = true;
-              }
-              continue;
-            }
-          }
-        }
-        Facts->Definitions.push_back(
-            {Entry, ~0u,
-             {Slot.Variable->getType().getNonReferenceType()->isArrayType() &&
-                      Slot.Path.empty()
-                  ? CSlotValue::EKind::Stored
-                  : CSlotValue::EKind::Value,
-              Made},
-             Made != nullptr, false, nullptr, !Slot.Path.empty()});
-      }
   // Of a member, \p Path, of a copy of a local record, `auto Copy = View;`
   // or `Copy = View;`, what that member of the record copied holds there, a
   // definition each, the first a strong one unless \p Weak; false when it
@@ -6455,6 +6388,88 @@ CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
     }
     return true;
   };
+  // What it starts with: what a parameter is given, or what the object of
+  // the function or what a parameter refers to holds where the function is
+  // entered; of a copy a closure keeps, what it copies where the closure is
+  // made.
+  if (Slot.Place != EPlace::Variable ||
+      (isa<ParmVarDecl>(Slot.Variable) &&
+       Slot.Variable->getDeclContext() == Function))
+    Facts->Definitions.push_back({Entry,
+                                  ~0u,
+                                  {CSlotValue::EKind::Given, nullptr},
+                                  true,
+                                  false,
+                                  nullptr,
+                                  !Slot.Path.empty()});
+  else if (Closure && (Slot.Variable->getDeclContext() != Function ||
+                       Slot.Variable->isInitCapture()))
+    for (const LambdaCapture &Capture : Closure->captures())
+      if (Capture.capturesVariable() &&
+          Capture.getCapturedVar() == Slot.Variable) {
+        const Expr *Init = captureInitOf(Closure, Capture);
+        // Of an init capture of this closure its initializer; one of a
+        // closure around it is copied like any variable.
+        const Expr *Made = Slot.Variable->isInitCapture() &&
+                                   Slot.Variable->getDeclContext() == Function
+                               ? Slot.Variable->getInit()
+                               : Init;
+        if (!Slot.Path.empty()) {
+          const Expr *Copied = Made;
+          Made = projected(Made, Slot.Path);
+          // Made of a call declared DMibReturnsPart of a record or handle by
+          // value: as a local initialized from it (CopiedMembers, round 345).
+          if (!Made && Copied && valuePartCall(Copied)) {
+            const CWrite EntryWrite{CWrite::EKind::Declare, Entry, ~0u,
+                                    Slot.Variable};
+            At = &EntryWrite;
+            const bool Done = CopiedMembers(Copied, Slot.Path, false);
+            At = nullptr;
+            if (Done)
+              continue;
+          }
+          // Of a member of a copy of a local record, what that member of
+          // the record holds where the closure is made, in the flow of the
+          // function it is a slot of there (localSlotValues).
+          const Expr *Same =
+              Copied && !Made
+                  ? sameValue(ownerValueSource(Copied, Context), Context)
+                  : nullptr;
+          if (const Expr *From = Same ? copiedFrom(Same, Context) : nullptr)
+            Same = From;
+          bool Told = true;
+          const llvm::SmallVector<CSlot, 2> Sources =
+              Same && Same->isGLValue() && Same->getType()->isRecordType()
+                  ? designatedSlots(Same, Context, &Told)
+                  : llvm::SmallVector<CSlot, 2>();
+          if (Told && Sources.size() == 1 && !Sources.front().Element) {
+            CSlot Member = Sources.front();
+            llvm::append_range(Member.Path, Slot.Path);
+            const CSlotValues Values = localSlotValues(Member, Same, Context);
+            if (Values.Told && !Values.Values.empty()) {
+              bool Weak = false;
+              for (const CSlotValue &Each : Values.Values) {
+                Facts->Definitions.push_back(
+                    {Entry, ~0u, Each, true, Weak, nullptr, true});
+                Weak = true;
+              }
+              continue;
+            }
+          }
+        }
+        Facts->Definitions.push_back(
+            {Entry,
+             ~0u,
+             {Slot.Variable->getType().getNonReferenceType()->isArrayType() &&
+                      Slot.Path.empty()
+                  ? CSlotValue::EKind::Stored
+                  : CSlotValue::EKind::Value,
+              Made},
+             Made != nullptr,
+             false,
+             nullptr,
+             !Slot.Path.empty()});
+      }
   // What \p Write, the write \p iWrite or, \p Composed, what its call
   // leaves in the members of what it is called on (summaryWrites), gives
   // the slot; \p Infeasible of a call that ends a way the function doesn't
@@ -9291,6 +9306,52 @@ void CProvenance::step(
   // walk from before this work follows below.
   // Of the thread-local checks' walk, a callee declared to give the data of
   // the thread it names gives that, its parts aside (round 328).
+  // A record or handle by value of the value class read through, inline,
+  // as through a local initialized from the call (round 345, the local
+  // path's logic, CopiedMembers): the place the slot copies, past a copy made
+  // of it, as it is named there: of the same type read by what the way takes
+  // of the copy; of another type an unknown part of it, each member of it of
+  // the type the way reads (fittingPaths), as that member written on it. False
+  // where it copies no place.
+  auto throughLocalCopy = [&](const Expr *Slot, QualType Copy) -> bool {
+    const Expr *Source = Slot->IgnoreParens();
+    for (int Depth = 0; Source && Depth < 8; ++Depth)
+      if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Source))
+        Source = Temporary->getSubExpr()->IgnoreParens();
+      else if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(Source))
+        Source = Bind->getSubExpr()->IgnoreParens();
+      else if (const auto *Construct = dyn_cast<CXXConstructExpr>(Source);
+               Construct && Construct->getNumArgs() == 1 &&
+               Construct->getConstructor() &&
+               Construct->getConstructor()->isCopyOrMoveConstructor() &&
+               !Construct->getConstructor()->isUserProvided())
+        Source = Construct->getArg(0)->IgnoreParens();
+      else if (const auto *Cast = dyn_cast<ImplicitCastExpr>(Source);
+               Cast && Cast->getCastKind() == CK_NoOp)
+        Source = Cast->getSubExpr()->IgnoreParens();
+      else
+        break;
+    if (!Source || !Source->isGLValue())
+      return false;
+    const QualType Type =
+        Source->getType().getCanonicalType().getUnqualifiedType();
+    if (Type == Copy.getCanonicalType().getUnqualifiedType() || !Taken ||
+        Taken->Path.empty()) {
+      Taking(Type == Copy.getCanonicalType().getUnqualifiedType()
+                 ? EProject::None
+                 : EProject::Element);
+      Next(Source, AtLevel, /*Part=*/true);
+      Taking(EProject::None);
+      return true;
+    }
+    for (const CFitting &Each :
+         fittingPaths(Type, Taken->Path.back()->getType())) {
+      Taking(EProject::Path, nullptr, nullptr, Each.Path);
+      Next(Source, AtLevel, /*Part=*/true);
+      Taking(EProject::None);
+    }
+    return true;
+  };
   if (Call && Parts != EParts::Ignored &&
       !(Parts == EParts::OnTop && Of.Callee &&
         returnsGivenThreadLocal(Of.Callee)))
@@ -9317,7 +9378,10 @@ void CProvenance::step(
         Taking(EProject::Element);
         if (!Each.Loaded)
           Next(Each.Argument, AtLevel, /*Part=*/true);
-        else if (Each.Slot) {
+        else if (Each.Slot && LoadedLevel == AtLevel && AtLevel > 0 &&
+                 throughLocalCopy(Each.Slot, Result)) {
+          // Done as through a local (throughLocalCopy).
+        } else if (Each.Slot) {
           // A copy of a record of the same type, the slot as it is, read by
           // what the way takes of the copy (round 345).
           if (LoadedLevel == AtLevel &&

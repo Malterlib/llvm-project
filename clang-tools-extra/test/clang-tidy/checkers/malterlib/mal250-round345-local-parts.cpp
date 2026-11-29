@@ -46,6 +46,12 @@ void fg_NamedDirect() { CInner C(&t_Plain); CInner D = C; g_pOut = D.m_p; } // W
 void fg_NamedPart() { CInner C(&t_Plain); CInner D = fg_Copy(C); g_pOut = D.m_p; } // W (not reported by 9a278adf2dd9)
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:32: warning: a pointer to thread-local data is stored in the 'CInner' made of it, which can outlive the{{.*}}
 // CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:75: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
+void fg_NamedInline() { CInner C(&t_Plain); g_pOut = fg_Copy(C).m_p; } // W (not reported by c7922575a7de): as through a local
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:34: warning: a pointer to thread-local data is stored in the 'CInner' made of it, which can outlive the{{.*}}
+// CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:54: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
+void fg_NamedInlineDirect() { CInner C(&t_Plain); g_pOut = C.m_p; } // W
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:40: warning: a pointer to thread-local data is stored in the 'CInner' made of it, which can outlive the{{.*}}
+// CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:60: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
 // The member and the object form, and a holder of another type.
 struct CPair { CPlain *m_p; };
 CPair fg_CopyPair(DMibReturnsPart() CPair _Pair) { return _Pair; }
@@ -71,6 +77,12 @@ void fg_ObjectPart() { CBox B(&t_Plain); CPair I = B.f_Whole(); g_pOut = I.m_p; 
 void fg_OtherType() { CBox B(&t_Plain); CPair I = fg_FromBox(B); g_pOut = I.m_p; } // W (not reported by 9a278adf2dd9)
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:30: warning: a pointer to thread-local data is stored in the 'CBox' made of it, which can outlive the e{{.*}}
 // CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:75: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
+void fg_OtherTypeInline() { CBox B(&t_Plain); g_pOut = fg_FromBox(B).m_p; } // W (not reported by c7922575a7de): an unknown part of B, as through a local
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:36: warning: a pointer to thread-local data is stored in the 'CBox' made of it, which can outlive the e{{.*}}
+// CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:56: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
+void fg_OtherTypeDirect() { CBox B(&t_Plain); g_pOut = B.m_Pair.m_p; } // W
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:36: warning: a pointer to thread-local data is stored in the 'CBox' made of it, which can outlive the e{{.*}}
+// CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:56: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
 // The coroutine check, by a pointer taken before the suspension.
 TCFuture<int> fg_CoHandlePart() { CHandle D = fg_Same(CHandle(&t_Plain)); CPlain *p = &*D; co_await fg_Suspend(); co_return p->m_Value; } // W (through the handle's operator *)
 // CHECK-MESSAGES-COROUTINE: :[[@LINE-1]]:125: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
@@ -109,7 +121,49 @@ void fg_HolderMember() { CPairHolder O{fg_CopyPairDeclared(CPair{&t_Plain})}; g_
 void fg_HolderMemberDirect() { CPairHolder O{CPair{&t_Plain}}; g_pOut = O.m_Pair.m_p; } // W
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:52: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
 // CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:73: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
-// A stated gap: an init capture made of such a call isn't followed (its direct twin is).
-void fg_Captured() { [D = fg_CopyPair(CPair{&t_Plain})] { g_pOut = D.m_p; }(); } // C (a stated gap)
+// An init capture made of such a call is a local initialized from it.
+void fg_Captured() { [D = fg_CopyPair(CPair{&t_Plain})] { g_pOut = D.m_p; }(); } // W (not reported by c7922575a7de)
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:68: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
+void fg_CapturedLocal() { CPair L = fg_CopyPair(CPair{&t_Plain}); [D = L] { g_pOut = D.m_p; }(); } // W
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:86: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
 void fg_CapturedDirect() { [D = CPair{&t_Plain}] { g_pOut = D.m_p; }(); } // W
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:61: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
+// Left for MAL-244: a conditional between two records isn't followed, with or without the annotation (it predates this work).
+void fg_Conditional(bool _b) { CPair D = _b ? fg_CopyPair(CPair{&t_Plain}) : CPair{nullptr}; g_pOut = D.m_p; } // C (a known gap)
+void fg_ConditionalDirect(bool _b) { CPair D = _b ? CPair{&t_Plain} : CPair{nullptr}; g_pOut = D.m_p; } // C (a known gap)
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:59: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
+// The three in the coroutine check, each next to its through-a-local twin and the direct form.
+TCFuture<int> fg_CoNamedInline() { CInner C(&t_Plain); CPlain *p = fg_Copy(C).m_p; co_await fg_Suspend(); co_return p->m_Value; } // W (not reported by c7922575a7de)
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:45: warning: a pointer to thread-local data is stored in the 'CInner' made of it, which can outlive the{{.*}}
+// CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:117: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
+TCFuture<int> fg_CoNamedLocal() { CInner C(&t_Plain); CInner D = fg_Copy(C); CPlain *p = D.m_p; co_await fg_Suspend(); co_return p->m_Value; } // W (not reported by 9a278adf2dd9)
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:44: warning: a pointer to thread-local data is stored in the 'CInner' made of it, which can outlive the{{.*}}
+// CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:130: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
+TCFuture<int> fg_CoNamedDirect() { CInner C(&t_Plain); CPlain *p = C.m_p; co_await fg_Suspend(); co_return p->m_Value; } // W
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:45: warning: a pointer to thread-local data is stored in the 'CInner' made of it, which can outlive the{{.*}}
+// CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:108: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
+TCFuture<int> fg_CoOtherInline() { CBox B(&t_Plain); CPlain *p = fg_FromBox(B).m_p; co_await fg_Suspend(); co_return p->m_Value; } // C a known gap of this check: a member two levels deep in a temporary isn't followed, as of its unannotated twin below
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:43: warning: a pointer to thread-local data is stored in the 'CBox' made of it, which can outlive the e{{.*}}
+TCFuture<int> fg_CoTemporaryCopy() { CBox B(&t_Plain); CPlain *p = CBox(B).m_Pair.m_p; co_await fg_Suspend(); co_return p->m_Value; } // C the same gap, unannotated
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:45: warning: a pointer to thread-local data is stored in the 'CBox' made of it, which can outlive the e{{.*}}
+struct CFlat { CFlat(CPlain *_p) : m_p(_p) {} CPlain *m_p; int m_Count = 0; };
+CPair fg_FromFlat(DMibReturnsPart() CFlat const &_Flat);
+TCFuture<int> fg_CoFlatInline() { CFlat B(&t_Plain); CPlain *p = fg_FromFlat(B).m_p; co_await fg_Suspend(); co_return p->m_Value; } // W an unknown part of B
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:43: warning: a pointer to thread-local data is stored in the 'CFlat' made of it, which can outlive the {{.*}}
+// CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:119: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
+TCFuture<int> fg_CoFlatLocal() { CFlat B(&t_Plain); CPair I = fg_FromFlat(B); CPlain *p = I.m_p; co_await fg_Suspend(); co_return p->m_Value; } // W (not reported by 9a278adf2dd9)
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:42: warning: a pointer to thread-local data is stored in the 'CFlat' made of it, which can outlive the {{.*}}
+// CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:131: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
+TCFuture<int> fg_CoFlatDirect() { CFlat B(&t_Plain); CPlain *p = B.m_p; co_await fg_Suspend(); co_return p->m_Value; } // W
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:43: warning: a pointer to thread-local data is stored in the 'CFlat' made of it, which can outlive the {{.*}}
+// CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:106: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
+TCFuture<int> fg_CoOtherLocal() { CBox B(&t_Plain); CPair I = fg_FromBox(B); CPlain *p = I.m_p; co_await fg_Suspend(); co_return p->m_Value; } // W (not reported by 9a278adf2dd9)
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:42: warning: a pointer to thread-local data is stored in the 'CBox' made of it, which can outlive the e{{.*}}
+// CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:130: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
+TCFuture<int> fg_CoOtherDirect() { CBox B(&t_Plain); CPlain *p = B.m_Pair.m_p; co_await fg_Suspend(); co_return p->m_Value; } // W
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:43: warning: a pointer to thread-local data is stored in the 'CBox' made of it, which can outlive the e{{.*}}
+// CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:113: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
+TCFuture<int> fg_CoCaptured() { return [D = fg_CopyPair(CPair{&t_Plain})]() -> TCFuture<int> { CPlain *p = D.m_p; co_await fg_Suspend(); co_return p->m_Value; }(); } // W (not reported by c7922575a7de)
+// CHECK-MESSAGES-COROUTINE: :[[@LINE-1]]:148: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
+TCFuture<int> fg_CoCapturedDirect() { return [D = CPair{&t_Plain}]() -> TCFuture<int> { CPlain *p = D.m_p; co_await fg_Suspend(); co_return p->m_Value; }(); } // W
+// CHECK-MESSAGES-COROUTINE: :[[@LINE-1]]:141: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
