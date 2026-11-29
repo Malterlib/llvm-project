@@ -11875,6 +11875,14 @@ templateTypeArguments(const CXXRecordDecl *Record, bool *Told) {
       [&](const TemplateArgument &Argument) {
         if (Argument.getKind() == TemplateArgument::Type)
           Types.push_back(Argument.getAsType());
+        // A template TEMPLATE argument, or an expansion of one, names no
+        // type the walks can enumerate, `TCBox<TCPlain>` keeping a
+        // `TCPlain<int const *>` in bytes: can't be told, refused by every
+        // user (round 354).
+        else if ((Argument.getKind() == TemplateArgument::Template ||
+                  Argument.getKind() == TemplateArgument::TemplateExpansion) &&
+                 Told)
+          *Told = false;
         else if (Argument.getKind() == TemplateArgument::Pack)
           for (const TemplateArgument &Each : Argument.pack_elements())
             Add(Each);
@@ -12030,11 +12038,13 @@ std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
     const llvm::SmallVector<QualType, 4> Arguments =
         Link ? llvm::SmallVector<QualType, 4>()
              : templateTypeArguments(Record, &ArgumentsTold);
-    // Of a class defined inside a lambda's body, whose template arguments
-    // can't be told (round 345).
+    // Of a class defined inside a lambda's body (round 345), or given a
+    // template template argument (round 354), whose template arguments
+    // can't be told.
     if (!ArgumentsTold)
-      return Not("is defined inside a lambda's body, whose template arguments "
-                 "can't be told");
+      return Not("has template arguments that can't be told (it is defined "
+                 "inside a lambda's body or given a template template "
+                 "argument)");
     for (const QualType Given : Arguments) {
       if (Given->isPointerType() || Given->isReferenceType() ||
           Given->isMemberPointerType())
@@ -12533,16 +12543,41 @@ const Expr *argumentOwnObject(const Expr *Argument) {
   const Expr *Own = Argument ? Argument->IgnoreParens() : nullptr;
   while (Own)
     if (const auto *Cast = dyn_cast<CastExpr>(Own);
-        Cast && (Cast->getCastKind() == CK_NoOp ||
-                 Cast->getCastKind() == CK_DerivedToBase ||
-                 Cast->getCastKind() == CK_UncheckedDerivedToBase ||
-                 Cast->getCastKind() == CK_LValueToRValue))
+        Cast &&
+        (Cast->getCastKind() == CK_NoOp ||
+         Cast->getCastKind() == CK_DerivedToBase ||
+         Cast->getCastKind() == CK_UncheckedDerivedToBase ||
+         Cast->getCastKind() == CK_LValueToRValue ||
+         (isa<ImplicitCastExpr>(Cast) && Cast->getCastKind() == CK_BitCast &&
+          Cast->getType()->isVoidPointerType())))
       Own = Cast->getSubExpr()->IgnoreParens();
     else if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Own))
       Own = Temporary->getSubExpr()->IgnoreParens();
+    else if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(Own))
+      Own = Bind->getSubExpr()->IgnoreParens();
+    else if (const auto *Construct = dyn_cast<CXXConstructExpr>(Own);
+             Construct && Construct->getNumArgs() == 1 &&
+             Construct->getConstructor() &&
+             Construct->getConstructor()->isCopyOrMoveConstructor() &&
+             !Construct->isListInitialization() &&
+             Construct->getParenOrBraceRange().isInvalid())
+      // The implicit copy into a by-value parameter, also of a base.
+      Own = Construct->getArg(0)->IgnoreParens();
     else
       break;
   return Own;
+}
+
+QualType argumentOwnType(const Expr *Argument) {
+  const Expr *Own = argumentOwnObject(Argument);
+  if (!Own || Own->getType().isNull())
+    return QualType();
+  return Own->getType().getNonReferenceType();
+}
+
+QualType argumentOwnReferent(const Expr *Argument) {
+  const QualType Own = argumentOwnType(Argument);
+  return !Own.isNull() && Own->isPointerType() ? Own->getPointeeType() : Own;
 }
 
 /// Whether \p Of is plain data, the one definition of a key (rounds 342,
@@ -12712,10 +12747,9 @@ bool argumentCanGiveBack(QualType Parameter, const Expr *Argument,
   // The same test on the argument's OWN type, before any conversion to a
   // base (round 353): not plain data, or holding by containment what can be
   // given back.
-  const Expr *Own = argumentOwnObject(Argument);
-  if (!Own || Own->getType().isNull())
+  const QualType OwnType = argumentOwnType(Argument);
+  if (OwnType.isNull())
     return false;
-  const QualType OwnType = Own->getType().getNonReferenceType();
   return OwnType->isRecordType() &&
          (!plainData(OwnType, Context) ||
           holdsContained(OwnType, Referent, Context) ||

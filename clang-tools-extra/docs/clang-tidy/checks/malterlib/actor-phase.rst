@@ -572,8 +572,9 @@ kind (owning, shared, annotated static), no link, view, iterator or
 callable; plain data and what a type holds by containment are one walk over
 the type: by-value members, bases, array elements, the elements of declared
 owners at any depth and template type arguments (an optional keeps its value
-in bytes); judged by the argument's own type before a conversion to a base as
-well as the parameter's, a key of a derived class that holds an entry, or an
+in bytes); judged by the argument's own type before any implicit conversion
+(to a base, to ``void *``, of a pointer its pointee's class), in every gate
+judging an argument, the credits' too, as well as the parameter's, a key of a derived class that holds an entry, or an
 optional of an entry, can give it back, and a callable given to an accessor
 can give back whatever it returns); anything else (a callable, with or without
 captures, a function pointer or reference, a pointer to member, an object of a
@@ -631,7 +632,18 @@ or reference that names the object (``this``, a path) and is then stepped,
 indexed or offset names nothing in the member and object forms of
 ``DMibReturnsPart``. A
 by-reference init capture is a local reference made where the lambda is
-made, judged by its initializer there. A materialized temporary is never a
+made, judged by its initializer there; an init capture is a local declared
+with its initializer for every list and every kind of view: by copy a new
+local holding a copy of the view (a handle, a pointer), followed as
+``auto J = It;`` is, by a non-const reference a local reference, reported at
+the binding as ``auto &r = ...;`` is, for an annotated slot and an annotated
+collection alike (one classification of how a non-const view is formed).
+An element-wise copy of an array (a structured binding by value, a capture
+by copy) is the copy of one element, judged by the element class's copy
+constructor. Every element of an aggregate collection is judged, written or
+not: the array filler, what is value-initialized and the default member
+initializers they run. A class given a template template argument is never
+plain data, deeply static, unable to refer or free of a callable. A materialized temporary is never a
 proven place unless the reference it initializes extends it. An annotated
 declaration read before it has its value is credited nowhere, in the credit
 and the verification alike (the use-site accessors decide it), judged as

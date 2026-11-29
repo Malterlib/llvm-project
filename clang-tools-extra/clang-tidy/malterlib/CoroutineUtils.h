@@ -1787,8 +1787,9 @@ void elementTypesOf(QualType Collection, const ASTContext &Context,
 /// every class template specialization it is nested in, and of every
 /// function template specialization or generic lambda's call operator it is
 /// defined in (round 343). \p Told, when given, is cleared where they can't
-/// be told: of a class defined inside a lambda's body, at any depth, which
-/// the type walks refuse (round 345).
+/// be told: of a class defined inside a lambda's body, at any depth (round
+/// 345), and of a template template argument or an expansion of one (round
+/// 354), which the type walks refuse.
 llvm::SmallVector<QualType, 4>
 templateTypeArguments(const CXXRecordDecl *Record, bool *Told = nullptr);
 
@@ -1896,8 +1897,18 @@ bool canGiveBack(QualType Parameter, QualType Referent,
                  const ASTContext &Context);
 
 /// \p Argument past parentheses and the conversions that keep its object
-/// (no-op, to a base, a load, a temporary): what is given as it is.
+/// (no-op, to a base, a load, a temporary, an implicit conversion of a
+/// pointer to `void *`, the slicing copy into a by-value parameter of a
+/// base): what is given as it is.
 const Expr *argumentOwnObject(const Expr *Argument);
+
+/// The ONE source of an argument's own type for every gate judging what an
+/// argument can hold or refer to (round 354): the type of \p Argument as
+/// written, before any implicit conversion (argumentOwnObject), reference
+/// stripped; argumentOwnReferent, of a pointer its pointee (the pointee's
+/// own class), else the same.
+QualType argumentOwnType(const Expr *Argument);
+QualType argumentOwnReferent(const Expr *Argument);
 
 /// The one "can't give anything back" test of a call's argument (round
 /// 340), wherever it is asked: \p Argument, given to a parameter of type

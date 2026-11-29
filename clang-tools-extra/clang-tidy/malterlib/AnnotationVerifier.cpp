@@ -1207,7 +1207,48 @@ static bool beforeItsValueUse(const CBody &Body, const Expr *Use) {
 /// one whose first step is a member before its value where it is formed, in
 /// a member initializer or a default member initializer (round 340), which
 /// no proof line can use.
-static CPath objectPath(const Expr *E, const CBody &Body, int Depth = 0) {
+/// The path the local \p Local stands for, the ONE routine of which locals
+/// name an object path, of verification and credit alike (localNamesThis,
+/// round 354): its glvalue (\p Loaded false) of a local reference made once
+/// from a path, also a by-reference init capture (round 339); the value it
+/// holds (\p Loaded) of a local pointer made once from a path, also one that
+/// extends a pointer temporary (round 337), never assigned, stepped, indexed
+/// into a new value or untracked (a stepped local names nothing, round 353).
+/// None of anything else.
+static CPath objectPath(const Expr *E, const CBody &Body, int Depth = 0);
+static CPath localPath(const VarDecl *Local, bool Loaded, const CBody &Body,
+                       int Depth) {
+  if (!Local || !Local->getInit() || isa<ParmVarDecl>(Local))
+    return {};
+  if (!Loaded)
+    return (Local->hasLocalStorage() || Local->isInitCapture()) &&
+                   Local->getType()->isReferenceType()
+               ? objectPath(Local->getInit(), Body, Depth + 1)
+               : CPath{};
+  if (!Local->hasLocalStorage() || Local->isInitCapture() ||
+      !(Local->getType()->isPointerType() ||
+        (isExtendingReference(Local) &&
+         Local->getType().getNonReferenceType()->isPointerType())) ||
+      Body.assigned(Local) || Body.untracking(Local))
+    return {};
+  const Expr *Init = ignoreParenNoOp(Local->getInit());
+  if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Init))
+    Init = Temporary->getSubExpr();
+  return pointerPath(Init, Body, Depth + 1);
+}
+
+bool localNamesThis(const VarDecl *Local) {
+  const Decl *Root = Local ? rootOf(Local) : nullptr;
+  if (!Root)
+    return false;
+  const CBody &Body = bodyOf(Root, Local->getASTContext());
+  const bool Pointer =
+      Local->getType().getNonReferenceType()->isPointerType() &&
+      (!Local->getType()->isReferenceType() || isExtendingReference(Local));
+  return localPath(Local, Pointer, Body, 0).isThis();
+}
+
+static CPath objectPath(const Expr *E, const CBody &Body, int Depth) {
   if (!E || Depth > 32)
     return {};
   E = E->IgnoreParens();
@@ -1261,14 +1302,9 @@ static CPath objectPath(const Expr *E, const CBody &Body, int Depth = 0) {
       return {};
     if (const auto *Binding = dyn_cast<BindingDecl>(Ref->getDecl()))
       return objectPath(Binding->getBinding(), Body, Depth + 1);
-    // A local reference made once from a path.
-    const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
-    // Also a by-reference init capture, a local reference like any other
-    // (round 339).
-    if (Local && (Local->hasLocalStorage() || Local->isInitCapture()) &&
-        !isa<ParmVarDecl>(Local) && Local->getType()->isReferenceType() &&
-        Local->getInit())
-      return objectPath(Local->getInit(), Body, Depth + 1);
+    // A local reference made once from a path (localPath).
+    if (const auto *Local = dyn_cast<VarDecl>(Ref->getDecl()))
+      return localPath(Local, /*Loaded=*/false, Body, Depth);
   }
   return {};
 }
@@ -1336,24 +1372,12 @@ static CPath pointerPath(const Expr *E, const CBody &Body, int Depth) {
       const Expr *Loaded = Cast->getSubExpr()->IgnoreParens();
       if (isa<MemberExpr>(Loaded))
         return dereferencedPath(Loaded, Body, Depth);
-      // A local pointer made once from a path and never assigned.
+      // A local pointer made once from a path and never assigned
+      // (localPath).
       const auto *Ref = dyn_cast<DeclRefExpr>(Loaded);
       const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
-      // Also one that extends a pointer temporary, a pointer local on
-      // exactly that path (round 337).
-      if (Local && Local->hasLocalStorage() && !isa<ParmVarDecl>(Local) &&
-          !Local->isInitCapture() &&
-          (Local->getType()->isPointerType() ||
-           (isExtendingReference(Local) &&
-            Local->getType().getNonReferenceType()->isPointerType())) &&
-          Local->getInit() && !Body.assigned(Local) &&
-          !Body.untracking(Local)) {
-        const Expr *Init = ignoreParenNoOp(Local->getInit());
-        if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Init))
-          Init = Temporary->getSubExpr();
-        return pointerPath(Init, Body, Depth + 1);
-      }
-
+      if (Local && standsFor(Ref, Body.Context) == Local)
+        return localPath(Local, /*Loaded=*/true, Body, Depth);
       return {};
     }
     default:
@@ -2132,7 +2156,34 @@ const Stmt *CFixedUses::object(const Expr *E, int Depth) {
       return initialized(Variable, E, EView::Object, Depth);
     return Lambda;
   }
-  if (isa<ArrayInitLoopExpr, CXXNoexceptExpr, UnaryExprOrTypeTraitExpr>(P))
+  if (const auto *Loop = dyn_cast<ArrayInitLoopExpr>(P)) {
+    // An element-wise copy of an array, `auto [a, b] = M`, a capture by
+    // copy (round 354): the copy of one element, judged by the element
+    // class's copy constructor as the copy of a single member is: given to
+    // a reference that isn't const, a change; what it gives is another
+    // object.
+    const Expr *Element = Loop->getSubExpr();
+    for (int Level = 0; Element && Level < 16; ++Level) {
+      Element = Element->IgnoreImplicit();
+      if (const auto *Inner = dyn_cast<ArrayInitLoopExpr>(Element))
+        Element = Inner->getSubExpr();
+      else
+        break;
+    }
+    const auto *Construct = dyn_cast_or_null<CXXConstructExpr>(Element);
+    const CXXConstructorDecl *Constructor =
+        Construct ? Construct->getConstructor() : nullptr;
+    if (!Constructor)
+      return nullptr;
+    if (Constructor->getNumParams() == 0)
+      return Loop;
+    const QualType Parameter = Constructor->getParamDecl(0)->getType();
+    return Parameter->isReferenceType() &&
+                   !Parameter.getNonReferenceType().isConstQualified()
+               ? changed(Loop, nullptr, Depth)
+               : nullptr;
+  }
+  if (isa<CXXNoexceptExpr, UnaryExprOrTypeTraitExpr>(P))
     return nullptr;
   return P;
 }
@@ -2446,9 +2497,23 @@ const Stmt *CFixedUses::named(const Expr *E, EView View, int Depth) {
   if (const auto *Call = dyn_cast<CallExpr>(P);
       Call && isRecognisedMoveOrForward(Call))
     return named(Call, View, Depth + 1);
-  // Copied by value into a lambda called in place.
+  // Copied by value into a lambda called in place, its uses there the
+  // local's own. An INIT CAPTURE is a local declared with its initializer
+  // (round 354): by copy a new local holding a copy of the view, followed
+  // as `auto J = It;` is; by reference a local reference.
   if (const auto *Lambda = dyn_cast<LambdaExpr>(P)) {
     const LambdaCapture *Capture = Body.captureOf(E);
+    const auto *Variable = Capture && Capture->capturesVariable()
+                               ? dyn_cast<VarDecl>(Capture->getCapturedVar())
+                               : nullptr;
+    if (Variable && Variable->isInitCapture())
+      return Body.calledInPlace(Lambda)
+                 ? initialized(Variable, E,
+                               View == EView::HandleLocal    ? EView::Handle
+                               : View == EView::PointerLocal ? EView::Pointer
+                                                             : View,
+                               Depth)
+                 : Lambda;
     return Capture && Capture->getCaptureKind() == LCK_ByCopy &&
                    Body.calledInPlace(Lambda)
                ? nullptr
@@ -2620,7 +2685,11 @@ static bool givenCallable(const Expr *Call, const Expr *Except,
   return llvm::any_of(Arguments, [&](const Expr *Argument) {
     return (!Except ||
             Argument->IgnoreParenImpCasts() != Except->IgnoreParenImpCasts()) &&
-           holdsCallableAnywhere(Argument->getType(), Context);
+           // By its own type too, before any conversion (argumentOwnType,
+           // round 354).
+           (holdsCallableAnywhere(Argument->getType(), Context) ||
+            (!argumentOwnType(Argument).isNull() &&
+             holdsCallableAnywhere(argumentOwnType(Argument), Context)));
   });
 }
 
@@ -3664,8 +3733,12 @@ CProof::CArgument CProof::argument(QualType Type, const Expr *Argument,
   // A callable, a closure with or without captures, a function pointer or
   // reference, an object of a class with a call operator: the collection
   // would run it on its slots (round 327).
+  // Of the parameter, the converted argument and the argument's own type,
+  // before any conversion (argumentOwnType, round 354).
   if (holdsCallable(Type, Context) ||
-      holdsCallable(Argument->getType(), Context)) {
+      holdsCallable(Argument->getType(), Context) ||
+      (!argumentOwnType(Argument).isNull() &&
+       holdsCallable(argumentOwnType(Argument), Context))) {
     Judged.Proven = false;
     return Judged;
   }
@@ -3706,8 +3779,7 @@ CProof::CArgument CProof::argument(QualType Type, const Expr *Argument,
   // pointer too, an argument that may be an element is a proven entry
   // (round 346).
   if ((Type->isPointerType() || Type->isReferenceType()) && !Judged.Inserts) {
-    const Expr *Own = argumentOwnObject(Argument);
-    const QualType OwnType = Own ? Own->getType() : QualType();
+    const QualType OwnType = argumentOwnType(Argument);
     const bool Pointer = !OwnType.isNull() && OwnType->isPointerType();
     if (!OwnType.isNull() &&
         ElementOrDerived(Pointer ? OwnType->getPointeeType()
@@ -3836,24 +3908,53 @@ bool CProof::collection(const Expr *E, QualType Own) {
   // way, or the collection's own type made empty; a default-constructed
   // object of any other class isn't empty.
   // Each by the field's or element's DECLARED type, of a reference field a
-  // reference (round 345).
-  TCRecursive<bool(const Expr *, QualType)> Made =
-      [&](const Expr *Init, QualType Declared) -> bool {
+  // reference (round 345). Every element is judged, written or not (round
+  // 354): the array filler, and of what is value-initialized each default
+  // member initializer it runs, by the same routine.
+  TCRecursive<bool(const Expr *, QualType)> Made;
+  TCRecursive<bool(QualType, int)> ValueInitialized = [&](QualType Type,
+                                                          int Level) -> bool {
+    if (Level > 16)
+      return false;
+    if (Type.isNull())
+      return true;
+    if (const ArrayType *Array = Context.getAsArrayType(Type))
+      return ValueInitialized(Array->getElementType(), Level + 1);
+    const auto *Record = Type->getAsCXXRecordDecl();
+    if (!Record || !Record->hasDefinition())
+      return true;
+    Record = Record->getDefinition();
+    for (const CXXBaseSpecifier &Base : Record->bases())
+      if (!ValueInitialized(Base.getType(), Level + 1))
+        return false;
+    for (const FieldDecl *Field : Record->fields())
+      if (Field->hasInClassInitializer() && Field->getInClassInitializer()
+              ? !Made(Field->getInClassInitializer(), Field->getType())
+              : !ValueInitialized(Field->getType(), Level + 1))
+        return false;
+    return true;
+  };
+  Made = [&](const Expr *Init, QualType Declared) -> bool {
     if (!Init)
       return true;
     Init = Init->IgnoreParens();
     if (Declared.isNull())
       Declared = Init->getType();
-    if (isa<ImplicitValueInitExpr, CXXScalarValueInitExpr>(Init))
+    if (isa<ImplicitValueInitExpr>(Init))
+      return ValueInitialized(Init->getType(), 0);
+    if (isa<CXXScalarValueInitExpr>(Init))
       return true;
     if (const auto *Default = dyn_cast<CXXDefaultInitExpr>(Init))
       return Made(Default->getExpr(), Default->getField()->getType());
     if (const auto *Inner = dyn_cast<InitListExpr>(Init)) {
       const QualType Type = Inner->getType();
       if (const ArrayType *Array = Context.getAsArrayType(Type))
-        return llvm::all_of(Inner->inits(), [&](const Expr *Each) {
-          return Made(Each, Array->getElementType());
-        });
+        return llvm::all_of(Inner->inits(),
+                            [&](const Expr *Each) {
+                              return Made(Each, Array->getElementType());
+                            }) &&
+               (!Inner->hasArrayFiller() ||
+                Made(Inner->getArrayFiller(), Array->getElementType()));
       const auto *Record = Type->getAsCXXRecordDecl();
       if (!Record || !Record->hasDefinition())
         return llvm::all_of(Inner->inits(), [&](const Expr *Each) {
@@ -4415,6 +4516,7 @@ private:
   void report(EVerifyFinding Kind, const Stmt *At, const NamedDecl *Declared);
   void fixedUse(const Expr *Use, const FieldDecl *Field, bool OnThis = false);
   void annotatedUse(const Expr *Use, const ValueDecl *Declared);
+  bool formsView(const Expr *E, const CNode &Parent, const ValueDecl *Declared);
   void slotUse(const Expr *E, const ValueDecl *Declared, const CPath &Path,
                int Depth = 0);
   void collectionUse(const Expr *E, const ValueDecl *Declared,
@@ -4583,18 +4685,111 @@ static bool coreturnGivesSlot(const CBody &Body, const CoreturnStmt *Return) {
          !Given.getNonReferenceType().isConstQualified();
 }
 
+/// The ONE classification of how a use \p E of an annotated declaration,
+/// a slot or a collection, forms a view of it (round 354), shared by the
+/// slot rule (slotUse) and the collection rule (collectionUse); whether \p
+/// Parent is such a place, reporting a non-const view where it is formed.
+/// Bound to a local reference, also an INIT CAPTURE by reference (a local
+/// reference declared with its initializer, `[&r = M]`, round 339), only to
+/// const; captured by reference into a lambda that leaves never; by copy,
+/// also an init capture by copy (a new local holding a copy), reads; given
+/// to a parameter or a constructor, only by value or to const; returned,
+/// also by `co_return`, only as const or by value; its address only to
+/// const; cast only to `void` or to const; `sizeof`, `noexcept` read.
+bool CVerifier::formsView(const Expr *E, const CNode &Parent,
+                          const ValueDecl *Declared) {
+  auto NonConstReference = [](QualType Type) {
+    return Type->isReferenceType() &&
+           !Type.getNonReferenceType().isConstQualified();
+  };
+  if (const auto *Variable = Parent.get<VarDecl>()) {
+    if (!(Variable->getType()->isReferenceType() &&
+          Variable->getType().getNonReferenceType().isConstQualified()))
+      report(EVerifyFinding::Unfollowed, E, Declared);
+    return true;
+  }
+  const Stmt *P = Parent.get<Stmt>();
+  if (!P)
+    return false;
+  if (const auto *Lambda = dyn_cast<LambdaExpr>(P)) {
+    const LambdaCapture *Capture = Body.captureOf(E);
+    if (Capture && Capture->getCaptureKind() == LCK_ByRef &&
+        !Body.calledInPlace(Lambda)) {
+      report(EVerifyFinding::Unfollowed, Lambda, Declared);
+      return true;
+    }
+    const auto *Variable = Capture && Capture->capturesVariable()
+                               ? dyn_cast<VarDecl>(Capture->getCapturedVar())
+                               : nullptr;
+    if (Variable && Variable->isInitCapture() &&
+        NonConstReference(Variable->getType()))
+      report(EVerifyFinding::Unfollowed, Lambda, Declared);
+    return true;
+  }
+  if (const auto *Call = dyn_cast<CallExpr>(P)) {
+    if (!takesConst(boundParameter(Call, E)))
+      report(EVerifyFinding::Unfollowed, Call, Declared);
+    return true;
+  }
+  if (const auto *Construct = dyn_cast<CXXConstructExpr>(P)) {
+    // Copied: the copy is the function's, not annotated.
+    bool Const = false;
+    for (unsigned i = 0; i < Construct->getNumArgs(); ++i)
+      if (Construct->getArg(i) == E && Construct->getConstructor() &&
+          i < Construct->getConstructor()->getNumParams()) {
+        const QualType Type =
+            Construct->getConstructor()->getParamDecl(i)->getType();
+        Const = Type->isReferenceType() &&
+                Type.getNonReferenceType().isConstQualified();
+      }
+    if (!Const)
+      report(EVerifyFinding::Unfollowed, Construct, Declared);
+    return true;
+  }
+  if (const auto *Unary = dyn_cast<UnaryOperator>(P);
+      Unary && Unary->getOpcode() == UO_AddrOf) {
+    const Stmt *Above = aboveIn(Body, Unary);
+    const auto *Cast = dyn_cast_or_null<ImplicitCastExpr>(Above);
+    if (!(Cast && Cast->getCastKind() == CK_NoOp &&
+          pointeeConst(Cast->getType())))
+      report(EVerifyFinding::Unfollowed, Unary, Declared);
+    return true;
+  }
+  if (const auto *Return = dyn_cast<ReturnStmt>(P)) {
+    const FunctionDecl *Function = Body.functionOf(Return);
+    if (Function && NonConstReference(Function->getReturnType()))
+      report(EVerifyFinding::Unfollowed, Return, Declared);
+    return true;
+  }
+  // A `co_return` of it reads it when the promise takes it by value, a copy
+  // (of a coroutine declared DMibStaticStorage on its result verified like a
+  // return; round 328); of a future that gives a reference that isn't
+  // const, as `return` of it (coreturnGivesSlot, round 331).
+  if (const auto *Return = dyn_cast<CoreturnStmt>(P)) {
+    if (coreturnGivesSlot(Body, Return))
+      report(EVerifyFinding::Unfollowed, Return, Declared);
+    return true;
+  }
+  if (const auto *Cast = dyn_cast<ExplicitCastExpr>(P)) {
+    if (!(Cast->getTypeAsWritten()->isVoidType() ||
+          (Cast->getTypeAsWritten()->isReferenceType() &&
+           Cast->getTypeAsWritten().getNonReferenceType().isConstQualified())))
+      report(EVerifyFinding::Unfollowed, Cast, Declared);
+    return true;
+  }
+  return isa<UnaryExprOrTypeTraitExpr, CXXNoexceptExpr>(P);
+}
+
 void CVerifier::slotUse(const Expr *E, const ValueDecl *Declared,
                         const CPath &Path, int Depth) {
   if (Depth > 32 && depthCutOff())
     return report(EVerifyFinding::Unfollowed, E, Declared);
   const bool Static = staticAnnotated(Declared);
   const CNode Parent = Body.parentOf(E);
-  if (const auto *Variable = Parent.get<VarDecl>()) {
-    // Bound to a reference to the const slot.
-    if (Variable->getType()->isReferenceType() &&
-        Variable->getType().getNonReferenceType().isConstQualified())
-      return;
-    return report(EVerifyFinding::Unfollowed, E, Declared);
+  // Bound to a local reference: the one classification (formsView).
+  if (Parent.get<VarDecl>()) {
+    formsView(E, Parent, Declared);
+    return;
   }
   const Stmt *P = Parent.get<Stmt>();
   if (!P)
@@ -4639,62 +4834,14 @@ void CVerifier::slotUse(const Expr *E, const ValueDecl *Declared,
     if (Static && Unary->isIncrementDecrementOp())
       return Unary->isPrefix() ? slotUse(Unary, Declared, Path, Depth + 1)
                                : void();
-    // A pointer to the slot, only to const.
-    if (Unary->getOpcode() == UO_AddrOf) {
-      const Stmt *Above = aboveIn(Body, Unary);
-      if (const auto *Cast = dyn_cast_or_null<ImplicitCastExpr>(Above);
-          Cast && Cast->getCastKind() == CK_NoOp &&
-          pointeeConst(Cast->getType()))
-        return;
-    }
-    return report(EVerifyFinding::Unfollowed, Unary, Declared);
+    if (Unary->getOpcode() != UO_AddrOf)
+      return report(EVerifyFinding::Unfollowed, Unary, Declared);
   }
-  if (const auto *Call = dyn_cast<CallExpr>(P)) {
-    if (isRecognisedMoveOrForward(Call))
-      return slotUse(Call, Declared, Path, Depth + 1);
-    if (takesConst(boundParameter(Call, E)))
-      return;
-    return report(EVerifyFinding::Unfollowed, Call, Declared);
-  }
-  if (const auto *Lambda = dyn_cast<LambdaExpr>(P)) {
-    const LambdaCapture *Capture = Body.captureOf(E);
-    if (Capture && Capture->getCaptureKind() == LCK_ByRef &&
-        !Body.calledInPlace(Lambda))
-      return report(EVerifyFinding::Unfollowed, Lambda, Declared);
-    if (Capture && !Capture->capturesVariable())
-      return;
-    const auto *Variable =
-        Capture ? dyn_cast<VarDecl>(Capture->getCapturedVar()) : nullptr;
-    if (Variable && Variable->isInitCapture() &&
-        Variable->getType()->isReferenceType() &&
-        !Variable->getType().getNonReferenceType().isConstQualified())
-      return report(EVerifyFinding::Unfollowed, Lambda, Declared);
-    return;
-  }
-  if (const auto *Return = dyn_cast<ReturnStmt>(P)) {
-    const FunctionDecl *Function = Body.functionOf(Return);
-    if (Function && Function->getReturnType()->isReferenceType() &&
-        !Function->getReturnType().getNonReferenceType().isConstQualified())
-      return report(EVerifyFinding::Unfollowed, Return, Declared);
-    return;
-  }
-  // A `co_return` of it reads it when the promise takes it by value, a copy
-  // (of a coroutine declared DMibStaticStorage on its result verified like a
-  // return; round 328); of a future that gives a reference that isn't
-  // const, as `return` of it (coreturnGivesSlot, round 331).
-  if (const auto *Return = dyn_cast<CoreturnStmt>(P)) {
-    if (coreturnGivesSlot(Body, Return))
-      return report(EVerifyFinding::Unfollowed, Return, Declared);
-    return;
-  }
-  if (const auto *Cast = dyn_cast<ExplicitCastExpr>(P)) {
-    if (Cast->getTypeAsWritten()->isVoidType() ||
-        (Cast->getTypeAsWritten()->isReferenceType() &&
-         Cast->getTypeAsWritten().getNonReferenceType().isConstQualified()))
-      return;
-    return report(EVerifyFinding::Unfollowed, Cast, Declared);
-  }
-  if (isa<UnaryExprOrTypeTraitExpr, CXXNoexceptExpr>(P))
+  if (const auto *Call = dyn_cast<CallExpr>(P);
+      Call && isRecognisedMoveOrForward(Call))
+    return slotUse(Call, Declared, Path, Depth + 1);
+  // How a view of it is formed: the one classification (formsView).
+  if (formsView(E, Parent, Declared))
     return;
   report(EVerifyFinding::Unfollowed, P, Declared);
 }
@@ -4873,10 +5020,8 @@ void CVerifier::collectionUse(const Expr *E, const ValueDecl *Declared,
         return;
       return report(EVerifyFinding::Unfollowed, E, Declared);
     }
-    if (Variable->getType()->isReferenceType() &&
-        Variable->getType().getNonReferenceType().isConstQualified())
-      return;
-    return report(EVerifyFinding::Unfollowed, E, Declared);
+    formsView(E, Parent, Declared);
+    return;
   }
   const Stmt *P = Parent.get<Stmt>();
   if (!P)
@@ -4921,54 +5066,12 @@ void CVerifier::collectionUse(const Expr *E, const ValueDecl *Declared,
       return collectionCall(Call, Declared, Path);
     if (isRecognisedMoveOrForward(Call))
       return collectionUse(Call, Declared, Path, Depth + 1);
-    const ParmVarDecl *Parameter = boundParameter(Call, E);
-    if (Parameter && Parameter->getType()->isReferenceType() &&
-        Parameter->getType().getNonReferenceType().isConstQualified())
-      return;
-    return report(EVerifyFinding::Unfollowed, Call, Declared);
-  }
-  if (const auto *Construct = dyn_cast<CXXConstructExpr>(P)) {
-    // Copied: the copy is the function's, not annotated.
-    for (unsigned i = 0; i < Construct->getNumArgs(); ++i)
-      if (Construct->getArg(i) == E && Construct->getConstructor() &&
-          i < Construct->getConstructor()->getNumParams()) {
-        const QualType Type =
-            Construct->getConstructor()->getParamDecl(i)->getType();
-        if (Type->isReferenceType() &&
-            Type.getNonReferenceType().isConstQualified())
-          return;
-      }
-    return report(EVerifyFinding::Unfollowed, Construct, Declared);
   }
   if (const auto *Unary = dyn_cast<UnaryOperator>(P);
-      Unary && Unary->getOpcode() == UO_AddrOf) {
-    const Stmt *Above = aboveIn(Body, Unary);
-    if (const auto *Cast = dyn_cast_or_null<ImplicitCastExpr>(Above);
-        Cast && Cast->getCastKind() == CK_NoOp && pointeeConst(Cast->getType()))
-      return;
+      Unary && Unary->getOpcode() != UO_AddrOf)
     return report(EVerifyFinding::Unfollowed, Unary, Declared);
-  }
-  if (const auto *Lambda = dyn_cast<LambdaExpr>(P)) {
-    const LambdaCapture *Capture = Body.captureOf(E);
-    if (Capture && Capture->getCaptureKind() == LCK_ByRef &&
-        !Body.calledInPlace(Lambda))
-      return report(EVerifyFinding::Unfollowed, Lambda, Declared);
-    return;
-  }
-  if (const auto *Return = dyn_cast<ReturnStmt>(P)) {
-    const FunctionDecl *Function = Body.functionOf(Return);
-    if (Function && Function->getReturnType()->isReferenceType() &&
-        !Function->getReturnType().getNonReferenceType().isConstQualified())
-      return report(EVerifyFinding::Unfollowed, Return, Declared);
-    return;
-  }
-  // A `co_return` of it alike (coreturnGivesSlot, round 331).
-  if (const auto *Return = dyn_cast<CoreturnStmt>(P)) {
-    if (coreturnGivesSlot(Body, Return))
-      return report(EVerifyFinding::Unfollowed, Return, Declared);
-    return;
-  }
-  if (isa<UnaryExprOrTypeTraitExpr, CXXNoexceptExpr>(P))
+  // How a view of it is formed: the one classification (formsView).
+  if (formsView(E, Parent, Declared))
     return;
   report(EVerifyFinding::Unfollowed, P, Declared);
 }
@@ -5722,6 +5825,24 @@ static bool awaitsFuture(const Expr *Await, const CKeepsOptions &Options,
          matchesTypeName(Operand->getType(), Options.FutureTypes, Context);
 }
 
+/// Whether \p Callee vouches by its declaration for what started from a
+/// keeper or not (\p Keeper, keeperOrigin) given to its parameter \p Index:
+/// the ONE test of every C1 path (round 354), a direct call, a constructor,
+/// `operator =`, other operators and an actor call. A parameter kept by the
+/// callee's own declaration (the function or the parameter form) vouches
+/// whatever it is given; only then the class form (\p ClassForm), never for
+/// a keeper. An actor call (C1(e)) only by its target's own declaration.
+static bool vouchesForOrigin(const FunctionDecl *Callee, unsigned Index,
+                             bool Keeper, bool ClassForm) {
+  if (!Callee)
+    return false;
+  if (keptByOwnDeclaration(Callee, Index))
+    return keepsGivenFunction(Callee);
+  if (!ClassForm || Keeper)
+    return false;
+  return keepsGivenFunction(Callee) && keepsGivenFunctionAt(Callee, Index);
+}
+
 /// Whether \p Callee vouches for what is given to its parameter \p Index
 /// (C1): declared `DMibKeepsGivenFunction` for that parameter
 /// (keptFunctionParameters), or still listed by name in SafeCallees in the
@@ -5747,14 +5868,7 @@ static bool vouches(const Expr *Call, const FunctionDecl *Callee,
   if (judgedByName(Name, Options.SharedSafeCallees))
     return llvm::is_contained(Options.SafeCallees, Name) &&
            (!Function || namedCalleeCredits(Function, Name, Given));
-  // Order of C1 (round 353): a parameter kept by the callee's own
-  // declaration vouches whatever it is given; only then the class form,
-  // which never vouches for what started from a keeper (keeperOrigin).
-  if (keptByOwnDeclaration(Callee, Index))
-    return keepsGivenFunction(Callee);
-  if (Keeper && keepsGivenFunctionByClass(Callee))
-    return false;
-  return keepsGivenFunction(Callee) && keepsGivenFunctionAt(Callee, Index);
+  return vouchesForOrigin(Callee, Index, Keeper, /*ClassForm=*/true);
 }
 
 /// Whether \p Call vouches for the callable \p Given to it, by declaration
@@ -5790,7 +5904,7 @@ static bool vouchedCall(const CallExpr *Call, const Expr *Given,
              !Arguments.empty() && Arguments[0] == Given;
     for (unsigned i = 0; i < Arguments.size(); ++i)
       if (Arguments[i] == Given)
-        return keepsGivenFunction(Target) && keepsGivenFunctionAt(Target, i);
+        return vouchesForOrigin(Target, i, Keeper, /*ClassForm=*/false);
     return false;
   }
   if (!Callee)
@@ -5800,17 +5914,10 @@ static bool vouchedCall(const CallExpr *Call, const Expr *Given,
   // credit side's own test (keepsGivenFunctionByClass, round 328).
   if (Callee->getOverloadedOperator() == OO_Equal) {
     const ParmVarDecl *Bound = parameterOfArgument(Call, Callee, Given);
-    if (!Bound)
-      return false;
-    // Declared kept by its own declaration, also on a class that isn't a
-    // keeper, whatever it is given; by the class form never what started
-    // from a keeper, a copy assignment of one (rounds 335, 351, 353).
-    if (keptByOwnDeclaration(Callee, Bound->getFunctionScopeIndex()))
-      return keepsGivenFunction(Callee);
-    if (Keeper && keepsGivenFunctionByClass(Callee))
-      return false;
-    return keepsGivenFunction(Callee) &&
-           keepsGivenFunctionAt(Callee, Bound->getFunctionScopeIndex());
+    // By the one test (vouchesForOrigin): never what started from a keeper
+    // by the class form, a copy assignment of one (rounds 335, 351, 353).
+    return Bound && vouchesForOrigin(Callee, Bound->getFunctionScopeIndex(),
+                                     Keeper, /*ClassForm=*/true);
   }
   const ParmVarDecl *Bound = parameterOfArgument(Call, Callee, Given);
   // Never the object operand, which neither a declaration nor a name

@@ -222,6 +222,12 @@ bool onObjectPath(const Expr *Object, bool Arrow, ASTContext &Context);
 /// setInConstructorAt, round 352).
 bool beforeItsValue(const Expr *Use, ASTContext &Context);
 
+/// Whether the local reference or pointer \p Local names the object of the
+/// body it is in, `this`: made once from it and never assigned, stepped or
+/// untracked, by the verifier's own object path (localPath), the one notion
+/// of verification and credit (round 354).
+bool localNamesThis(const VarDecl *Local);
+
 bool ownerAccessorGivesElement(const CallExpr *Call,
                                const CXXMethodDecl *Method, QualType Owner,
                                const ParmVarDecl *Receiver,

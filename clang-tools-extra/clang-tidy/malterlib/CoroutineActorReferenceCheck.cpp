@@ -8567,8 +8567,13 @@ public:
       // view or a `mutable` member: the callee can give back what those lead
       // to, which where the object itself is doesn't tell (only null tells
       // nothing is given).
+      // Of the argument's own class, before any conversion to a base or to
+      // `void *` (argumentOwnReferent, round 354), given by reference or
+      // pointer.
       {
-        const QualType Pointee = Type->isPointerType()
+        const QualType Own = argumentOwnReferent(Argument);
+        const QualType Pointee = !Own.isNull() ? Own
+                                 : Type->isPointerType()
                                      ? Type->getPointeeType()
                                      : Type.getNonReferenceType();
         const CXXRecordDecl *Record = Pointee->getAsCXXRecordDecl();
@@ -8588,7 +8593,10 @@ public:
       // (staticValueOf): of an annotated slot only the loaded value is.
       {
         ASTContext &Ast = const_cast<ASTContext &>(*Context);
-        const QualType Given = Argument->getType().getNonReferenceType();
+        // Its own type (argumentOwnType, round 354).
+        const QualType Own = argumentOwnType(Argument);
+        const QualType Given =
+            !Own.isNull() ? Own : Argument->getType().getNonReferenceType();
         // Of an iterator, a handle or a view, the slot having static storage
         // says nothing of where it points: only a loaded pointer (round 323).
         if (Argument->isGLValue() && Given->isPointerType()
@@ -8611,10 +8619,15 @@ public:
       const EStable Of = stabilityIn(Argument, Depth + 1);
       if (Of == EStable::Null)
         continue;
+      // Given by reference, of the parameter's referent and the argument's
+      // own type (argumentOwnType, round 354).
       const QualType Referred = Type.getNonReferenceType();
-      if (Type->isReferenceType() &&
-          (Referred->isPointerType() || isIteratorType(Referred) ||
-           canReferBack(Referred, *Context)))
+      const QualType OwnReferred = argumentOwnType(Argument);
+      auto Refers = [&](QualType Of) {
+        return !Of.isNull() && (Of->isPointerType() || isIteratorType(Of) ||
+                                canReferBack(Of, *Context));
+      };
+      if (Type->isReferenceType() && (Refers(Referred) || Refers(OwnReferred)))
         return false;
       if (Of != EStable::Stable)
         return false;
@@ -8967,6 +8980,17 @@ public:
       return std::nullopt;
     if (isa<CXXThisExpr>(Of))
       return Of->getType();
+    // A local reference or pointer made once from `this` and never assigned
+    // or stepped, by the verifier's own object path (localNamesThis, round
+    // 354): of a lambda coroutine capturing it, its class.
+    if (const auto *Load = dyn_cast<ImplicitCastExpr>(Of);
+        Load && Load->getCastKind() == CK_LValueToRValue)
+      Of = Load->getSubExpr()->IgnoreParens();
+    if (const auto *Ref = dyn_cast<DeclRefExpr>(Of))
+      if (const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
+          Local && !isa<ParmVarDecl>(Local) && localNamesThis(Local) &&
+          standsFor(Ref, Local->getASTContext()) == Local)
+        return Local->getType().getNonReferenceType();
     const auto *Method = dyn_cast_or_null<CXXMethodDecl>(CurrentCoroutine);
     const auto *Self = dyn_cast<DeclRefExpr>(Of);
     if (Self && Method && Context && Method->isExplicitObjectMemberFunction() &&

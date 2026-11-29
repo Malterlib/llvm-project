@@ -841,7 +841,11 @@ pointer subscripted is the pointer stepped):
   destroyed without the coroutine being ended);
 - a member of a placed object that is const itself,
   ``TCVector<CMigration> const mp_Migrations``, never changes, and one declared
-  ``DMibSetInConstructor`` on a fixed path, of the actor itself or of what
+  ``DMibSetInConstructor`` on a fixed path, of the actor itself (``this``,
+  ``*this``, the explicit object, or a local reference or pointer made once
+  from ``this`` and never assigned or stepped, the verification's own notion
+  of a local naming the object; a member inside an anonymous struct of the
+  actor isn't credited, a stated limit) or of what
   never changes (each by-value member between the actor and it const or
   ``DMibSetInConstructor``, and each base it is inherited from one that
   can't be replaced, as below; a ``DMibSetInConstructor`` member is credited

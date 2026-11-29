@@ -598,7 +598,9 @@ Options
    a callee whose own parameter is declared kept, in the function or the
    parameter form (also an ``operator =`` so declared on a class that isn't a
    keeper), vouches whatever it is given; only then the class form, which
-   never vouches for a keeper: a copy or move ASSIGNMENT of a keeper doesn't
+   never vouches for a keeper, the one test of every C1 path; an actor call
+   vouches only by its target parameter itself declared kept, never by the
+   class form: a copy or move ASSIGNMENT of a keeper doesn't
    vouch and its result isn't followed: the copy it makes is reported like a
    copy into a local, ``fg_Keeps(Local = _f)``. Every other constructor is judged as one that
    takes the callable. A verified annotation, in the
