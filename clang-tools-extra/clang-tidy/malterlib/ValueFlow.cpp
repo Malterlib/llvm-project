@@ -9450,7 +9450,8 @@ void CProvenance::step(
   };
   if (Call && Parts != EParts::Ignored &&
       !(Parts == EParts::OnTop && Of.Callee &&
-        returnsGivenThreadLocal(Of.Callee)))
+        returnsGivenThreadLocal(Of.Callee) &&
+        resultAnnotationHolds(Call, Context)))
     if (const llvm::SmallVector<CReturnedPart, 2> Named =
             walkParts(Call, Context);
         !Named.empty()) {

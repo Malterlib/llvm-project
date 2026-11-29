@@ -2032,9 +2032,21 @@ const Stmt *CFixedUses::object(const Expr *E, int Depth) {
         const auto *Function =
             Pointer ? Pointer->getPointeeType()->getAs<FunctionProtoType>()
                     : nullptr;
-        return Function && Function->getMethodQuals().hasConst()
-                   ? nullptr
-                   : changed(Binary, nullptr, Depth);
+        if (Function && Function->getMethodQuals().hasConst())
+          return nullptr;
+        // What the call made through it gives, followed on as a view as of
+        // a member call (method), `(M.*pmGet)()` (round 353).
+        const Expr *Call = Binary;
+        for (CNode Up = Body.parentOf(Call);
+             Up.get<Stmt>() && isa<ParenExpr>(Up.get<Stmt>());
+             Up = Body.parentOf(Call))
+          Call = cast<Expr>(Up.get<Stmt>());
+        const auto *Made = dyn_cast_or_null<CXXMemberCallExpr>(
+            Body.parentOf(Call).get<Stmt>());
+        // A call that can't be found isn't dropped: reported.
+        if (!Made || Made->getCallee()->IgnoreParens() != Binary)
+          return Binary;
+        return changed(Binary, Made, Depth);
       }
       return object(Binary, Depth + 1);
     }
@@ -2343,7 +2355,7 @@ const Stmt *CFixedUses::handleOperator(const CallExpr *Call,
       // it is assigned to.
       if (Operator->getNumArgs() == 2 && Operator->getArg(0) == Handle)
         return Method && Method->isConst() ? nullptr
-                                           : changed(Call, nullptr, Depth);
+                                           : changed(Call, Call, Depth);
       if (Operator->getNumArgs() == 2) {
         const auto *Target =
             dyn_cast<DeclRefExpr>(Operator->getArg(0)->IgnoreParenImpCasts());
@@ -2947,24 +2959,12 @@ bool CProof::annotatedAlike(const ValueDecl *Declared, const Expr *Use) {
 }
 
 bool CProof::annotatedCall(const CallExpr *Call) {
-  const FunctionDecl *Callee = Call->getDirectCallee();
+  // By the one accessor of a call's result annotation, which holds the rule
+  // of a call made on, or given, an object still being initialized (round
+  // 353).
+  const FunctionDecl *Callee = resultAnnotatedCallee(Call, Context);
   if (!Callee)
     return false;
-  // While an object is being initialized (the allow-list of round 342), a
-  // call made on it or given it, `f_Get()`, `V.f_Get()`, `fg_Read(*this)`,
-  // proves nothing by its result annotation: it may read what has no value
-  // yet (round 344). Of the object, also an implicit `this`, and each
-  // argument.
-  {
-    const Expr *Object = nullptr;
-    llvm::SmallVector<const Expr *, 4> Arguments;
-    bindCallArguments(Call, Callee, Object, Arguments);
-    if (Object && beforeItsValueUse(Body, Object))
-      return false;
-    for (const Expr *Argument : Arguments)
-      if (Argument && beforeItsValueUse(Body, Argument))
-        return false;
-  }
   if (Static)
     return staticAnnotated(Callee);
   const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
@@ -3188,7 +3188,12 @@ static const CallExpr *awaitedStaticCall(const Expr *E) {
     return nullptr;
   const auto *Call =
       dyn_cast<CallExpr>(Await->getOperand()->IgnoreImplicit()->IgnoreParens());
-  const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
+  // By the one accessor of a call's result annotation (round 353).
+  const FunctionDecl *Callee =
+      Call && Call->getDirectCallee()
+          ? resultAnnotatedCallee(Call,
+                                  Call->getDirectCallee()->getASTContext())
+          : nullptr;
   return Callee && returnsMalterlibFuture(Callee) && staticAnnotated(Callee)
              ? Call
              : nullptr;
@@ -4066,6 +4071,34 @@ private:
 };
 } // namespace
 
+/// Whether \p Value is the address of a whole object, not of an element of
+/// an array: `this`, `&*this`, `&Object`, `&Object.m_Member`, past no-op and
+/// base casts, which a step, an index or an offset leaves (round 353).
+static bool namesWholeObject(const Expr *Value) {
+  const Expr *E = Value ? Value->IgnoreParens() : nullptr;
+  for (int Depth = 0; E && Depth < 16; ++Depth) {
+    const auto *Cast = dyn_cast<CastExpr>(E);
+    if (!Cast || !(Cast->getCastKind() == CK_NoOp ||
+                   Cast->getCastKind() == CK_DerivedToBase ||
+                   Cast->getCastKind() == CK_UncheckedDerivedToBase))
+      break;
+    E = Cast->getSubExpr()->IgnoreParens();
+  }
+  if (!E)
+    return false;
+  if (isa<CXXThisExpr>(E))
+    return true;
+  const auto *Address = dyn_cast<UnaryOperator>(E);
+  if (!Address || Address->getOpcode() != UO_AddrOf)
+    return false;
+  const Expr *Object = Address->getSubExpr()->IgnoreParens();
+  if (const auto *Star = dyn_cast<UnaryOperator>(Object);
+      Star && Star->getOpcode() == UO_Deref)
+    return isa<CXXThisExpr>(Star->getSubExpr()->IgnoreParenImpCasts());
+  return isa<DeclRefExpr, MemberExpr>(Object) &&
+         !Object->getType()->isArrayType();
+}
+
 bool CPartProof::local(const VarDecl *Local, const Stmt *At, int Depth,
                        bool (CPartProof::*Each)(const Expr *, int)) {
   // Memoized per (local, use, what each value is asked), bounded by those: a
@@ -4085,9 +4118,13 @@ bool CPartProof::localUncached(const VarDecl *Local, const Stmt *At, int Depth,
                                bool (CPartProof::*Each)(const Expr *, int)) {
   // A step of it, `++p`, `p += 2`, stays in what the values that reach the
   // step are in, each step once (a loop steps it again).
+  // One that names the object, `this` or a path, and is then stepped,
+  // indexed or offset names nothing (round 353): the object form never
+  // follows a step, and under a step no value may be a whole object.
   llvm::SmallPtrSet<const Expr *, 4> Stepped;
   bool Valued = false;
-  TCRecursive<bool(const Stmt *)> Reaches = [&](const Stmt *Where) -> bool {
+  TCRecursive<bool(const Stmt *, bool)> Reaches = [&](const Stmt *Where,
+                                                      bool Under) -> bool {
     // Its values there, by the one routine (trackedValuesAt).
     const CTrackedValues Reaching = trackedValuesAt(Local, Where);
     if (Reaching.Kind != CTrackedValues::EKind::Values || Reaching.Given ||
@@ -4095,10 +4132,14 @@ bool CPartProof::localUncached(const VarDecl *Local, const Stmt *At, int Depth,
       return false;
     for (const auto &Value : Reaching.Values) {
       if (Value.second) {
-        if (Stepped.insert(Value.first).second && !Reaches(Value.first))
+        if (Each == &CPartProof::objectPointer)
+          return false;
+        if (Stepped.insert(Value.first).second && !Reaches(Value.first, true))
           return false;
         continue;
       }
+      if (Under && namesWholeObject(Value.first))
+        return false;
       // Its depth anew (TCCycleMemo, round 331).
       if (!(this->*Each)(Value.first, 0))
         return false;
@@ -4106,7 +4147,7 @@ bool CPartProof::localUncached(const VarDecl *Local, const Stmt *At, int Depth,
     }
     return true;
   };
-  return Reaches(At) && Valued;
+  return Reaches(At, false) && Valued;
 }
 
 /// A call (E): a recognised move or forward of a part; what a callee
@@ -5436,23 +5477,18 @@ static bool ownClassParameter(const FunctionDecl *Function,
          });
 }
 
-/// Whether \p Argument, given to \p Function of the class form, is a keeper
-/// by the class of the argument as written, before any conversion to a base
-/// (round 351): of the keeper's own class, declared DMibKeepsGivenFunction,
-/// or derived from such a class; never by the parameter's class.
-static bool keeperArgument(const FunctionDecl *Function, const Expr *Argument) {
-  const CXXRecordDecl *Own = nonMemberOperatorClass(Function);
-  if (const auto *Method = dyn_cast<CXXMethodDecl>(Function); !Own && Method)
-    Own = Method->getParent();
-  if (!Own || !Argument)
-    return false;
-  const Expr *Written = Argument->IgnoreImplicit()->IgnoreParenImpCasts();
+/// Whether what the walk of a kept parameter \p Parameter starts from is a
+/// keeper (round 353): the class of the kept parameter itself, before any
+/// copy, slicing or conversion, is, or derives from, a class declared
+/// DMibKeepsGivenFunction. Decided once, at the origin.
+static bool keeperOrigin(const ParmVarDecl *Parameter) {
   const CXXRecordDecl *Of =
-      Written->getType().getNonReferenceType()->getAsCXXRecordDecl();
+      Parameter
+          ? Parameter->getType().getNonReferenceType()->getAsCXXRecordDecl()
+          : nullptr;
   if (!Of)
     return false;
-  if (Of->getCanonicalDecl() == Own->getCanonicalDecl() ||
-      keepsGivenFunction(Of))
+  if (keepsGivenFunction(Of))
     return true;
   const CXXRecordDecl *Definition = Of->getDefinition();
   return Definition && Definition->hasDefinition() &&
@@ -5461,12 +5497,20 @@ static bool keeperArgument(const FunctionDecl *Function, const Expr *Argument) {
          });
 }
 
+/// Whether parameter \p Index of \p Function is kept by its own declaration,
+/// the function or the parameter form, not the class form (round 353).
+static bool keptByOwnDeclaration(const FunctionDecl *Function, unsigned Index);
+
 /// Whether \p Construct copies a keeper as a copy constructor does, besides
 /// a copy or move constructor (round 336): a constructor of a class declared
 /// DMibKeepsGivenFunction with exactly one parameter, as written (no pack),
 /// of the class's own type, given exactly that one argument; every other
-/// constructor is judged by the C1 constructor branch.
-static bool keeperCopyConstructor(const CXXConstructExpr *Construct) {
+/// constructor is judged by the C1 constructor branch. Given what started
+/// from a keeper (\p Keeper, keeperOrigin), any such constructor is looked
+/// through, but one whose parameter is kept by its own declaration, which
+/// vouches (round 353).
+static bool keeperCopyConstructor(const CXXConstructExpr *Construct,
+                                  bool Keeper) {
   const CXXConstructorDecl *Constructor = Construct->getConstructor();
   if (!Constructor || Construct->getNumArgs() != 1 ||
       Constructor->getNumParams() != 1 ||
@@ -5478,8 +5522,9 @@ static bool keeperCopyConstructor(const CXXConstructExpr *Construct) {
   if (Written->getNumParams() != 1 ||
       Written->getParamDecl(0)->isParameterPack())
     return false;
-  return ownClassParameter(Constructor, Constructor->getParamDecl(0)) ||
-         keeperArgument(Constructor, Construct->getArg(0));
+  if (keptByOwnDeclaration(Constructor, 0))
+    return false;
+  return ownClassParameter(Constructor, Constructor->getParamDecl(0)) || Keeper;
 }
 
 /// Whether \p Parameter of \p Function is its object operand, never a kept
@@ -5525,9 +5570,13 @@ static const FunctionDecl *declaredFrom(const FunctionDecl *Function) {
   return Function;
 }
 
-llvm::SmallVector<const ParmVarDecl *, 1>
-keptFunctionParameters(const FunctionDecl *Function) {
+/// Of keptFunctionParameters, what the function's own declaration states:
+/// the parameter or the function form; \p Stated whether either is written
+/// (then no class form applies).
+static llvm::SmallVector<const ParmVarDecl *, 1>
+keptDeclaredParameters(const FunctionDecl *Function, bool &Stated) {
   llvm::SmallVector<const ParmVarDecl *, 1> Kept;
+  Stated = false;
   // Of the code that runs, the base's constructor of an inheriting one
   // (functionThatRuns, round 347), whose parameters are at the same places.
   Function = functionThatRuns(Function);
@@ -5539,18 +5588,44 @@ keptFunctionParameters(const FunctionDecl *Function) {
         keepsGivenFunctionParameter(Function,
                                     Parameter->getFunctionScopeIndex()))
       Kept.push_back(Parameter);
-  if (!Kept.empty())
+  if (!Kept.empty()) {
+    Stated = true;
     return Kept;
+  }
   if (keepsGivenFunctionItself(Function)) {
     // On the function: the one parameter that can hold a callable, decided
     // on the function itself, of an instantiation on its own types
     // (callableParameters).
+    Stated = true;
     const llvm::SmallVector<unsigned, 2> Callable =
         callableParameters(Function);
     if (Callable.size() == 1)
       Kept.push_back(Function->getParamDecl(Callable.front()));
-    return Kept;
   }
+  return Kept;
+}
+
+static bool keptByOwnDeclaration(const FunctionDecl *Function, unsigned Index) {
+  bool Stated = false;
+  return Function &&
+         llvm::any_of(keptDeclaredParameters(Function, Stated),
+                      [&](const ParmVarDecl *Parameter) {
+                        return Parameter->getFunctionScopeIndex() == Index;
+                      });
+}
+
+llvm::SmallVector<const ParmVarDecl *, 1>
+keptFunctionParameters(const FunctionDecl *Function) {
+  // Of the code that runs, the base's constructor of an inheriting one
+  // (functionThatRuns, round 347), whose parameters are at the same places.
+  Function = functionThatRuns(Function);
+  if (!Function)
+    return {};
+  bool Stated = false;
+  llvm::SmallVector<const ParmVarDecl *, 1> Kept =
+      keptDeclaredParameters(Function, Stated);
+  if (Stated)
+    return Kept;
   // A constructor or an operator of a class declared so: each parameter that
   // can hold a callable, by the one routine of the function form
   // (callableParameters, round 331): one made of a parameter pack never.
@@ -5654,7 +5729,7 @@ static bool awaitsFuture(const Expr *Await, const CKeepsOptions &Options,
 /// for its first parameter only.
 static bool vouches(const Expr *Call, const FunctionDecl *Callee,
                     unsigned Index, const Expr *Given,
-                    const CKeepsOptions &Options) {
+                    const CKeepsOptions &Options, bool Keeper) {
   if (!Callee)
     return false;
   // By name first, exactly as the credit side (judgedByName): the name of
@@ -5672,6 +5747,13 @@ static bool vouches(const Expr *Call, const FunctionDecl *Callee,
   if (judgedByName(Name, Options.SharedSafeCallees))
     return llvm::is_contained(Options.SafeCallees, Name) &&
            (!Function || namedCalleeCredits(Function, Name, Given));
+  // Order of C1 (round 353): a parameter kept by the callee's own
+  // declaration vouches whatever it is given; only then the class form,
+  // which never vouches for what started from a keeper (keeperOrigin).
+  if (keptByOwnDeclaration(Callee, Index))
+    return keepsGivenFunction(Callee);
+  if (Keeper && keepsGivenFunctionByClass(Callee))
+    return false;
   return keepsGivenFunction(Callee) && keepsGivenFunctionAt(Callee, Index);
 }
 
@@ -5685,7 +5767,7 @@ static bool vouches(const Expr *Call, const FunctionDecl *Callee,
 /// credits; (a, b, d) else the kept parameter of a callee declared so, also
 /// an operator of a class declared so.
 static bool vouchedCall(const CallExpr *Call, const Expr *Given,
-                        const CKeepsOptions &Options) {
+                        const CKeepsOptions &Options, bool Keeper) {
   const FunctionDecl *Callee = Call->getDirectCallee();
   const StringRef Name = callTargetName(Call);
   if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call);
@@ -5718,11 +5800,16 @@ static bool vouchedCall(const CallExpr *Call, const Expr *Given,
   // credit side's own test (keepsGivenFunctionByClass, round 328).
   if (Callee->getOverloadedOperator() == OO_Equal) {
     const ParmVarDecl *Bound = parameterOfArgument(Call, Callee, Given);
-    // A keeper assigned from a keeper, by the argument's own class, is a
-    // copy assignment of one, which doesn't vouch (rounds 335, 351).
-    if (keeperArgument(Callee, Given))
+    if (!Bound)
       return false;
-    return Bound && keepsGivenFunction(Callee) &&
+    // Declared kept by its own declaration, also on a class that isn't a
+    // keeper, whatever it is given; by the class form never what started
+    // from a keeper, a copy assignment of one (rounds 335, 351, 353).
+    if (keptByOwnDeclaration(Callee, Bound->getFunctionScopeIndex()))
+      return keepsGivenFunction(Callee);
+    if (Keeper && keepsGivenFunctionByClass(Callee))
+      return false;
+    return keepsGivenFunction(Callee) &&
            keepsGivenFunctionAt(Callee, Bound->getFunctionScopeIndex());
   }
   const ParmVarDecl *Bound = parameterOfArgument(Call, Callee, Given);
@@ -5730,8 +5817,8 @@ static bool vouchedCall(const CallExpr *Call, const Expr *Given,
   // vouches for, whatever class is listed (round 340).
   if (Bound && objectOperand(Callee, Bound))
     return false;
-  return Bound &&
-         vouches(Call, Callee, Bound->getFunctionScopeIndex(), Given, Options);
+  return Bound && vouches(Call, Callee, Bound->getFunctionScopeIndex(), Given,
+                          Options, Keeper);
 }
 
 /// Where a use \p Ref of the callable parameter of \p Function is let go
@@ -5748,6 +5835,9 @@ static const Stmt *letGo(const DeclRefExpr *Ref, const ParmVarDecl *Parameter,
   // capture written, it leaves with it (round 337).
   if (const Expr *Capture = Body.leavingCapture(Ref))
     return isa<BlockExpr>(Capture) ? Ref : nullptr;
+  // Whether what is let go is a keeper, decided once, at the origin
+  // (keeperOrigin, round 353).
+  const bool Keeper = keeperOrigin(Parameter);
   const Expr *Given = Ref;
   for (int Step = 0; Step < 16; ++Step) {
     const Stmt *Up = aboveIn(Body, Given);
@@ -5774,7 +5864,7 @@ static const Stmt *letGo(const DeclRefExpr *Ref, const ParmVarDecl *Parameter,
                        return isa<CXXDefaultArgExpr>(Argument);
                      }) &&
         (Construct->getConstructor()->isCopyOrMoveConstructor() ||
-         keeperCopyConstructor(Construct))) {
+         keeperCopyConstructor(Construct, Keeper))) {
       Given = Construct;
       continue;
     }
@@ -5837,13 +5927,14 @@ static const Stmt *letGo(const DeclRefExpr *Ref, const ParmVarDecl *Parameter,
   // (round 326): never the credit side's leniencies for closures, never a
   // target's body.
   if (const auto *Call = dyn_cast_or_null<CallExpr>(Up))
-    return vouchedCall(Call, Given, Options) ? nullptr : Given;
+    return vouchedCall(Call, Given, Options, Keeper) ? nullptr : Given;
   if (const auto *Construct = dyn_cast_or_null<CXXConstructExpr>(Up)) {
     const CXXConstructorDecl *Constructor = Construct->getConstructor();
     for (unsigned i = 0; Constructor && i < Construct->getNumArgs(); ++i)
       if (Construct->getArg(i) == Given && i < Constructor->getNumParams())
-        return vouches(Construct, Constructor, i, Given, Options) ? nullptr
-                                                                  : Given;
+        return vouches(Construct, Constructor, i, Given, Options, Keeper)
+                   ? nullptr
+                   : Given;
     return Given;
   }
   return Given;

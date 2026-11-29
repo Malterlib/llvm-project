@@ -467,7 +467,11 @@ unsigned guardedPhases(const LambdaExpr *Lambda);
 /// The function a call through a pointer to one calls, `fStop(this)`: the
 /// one an unchanged local or capture it is read from was made from, `auto
 /// fStop = &fg_Stop`. Null when that can't be told.
-const FunctionDecl *calleeThroughPointer(const CallExpr *Call);
+/// \p Proven: as a proof, a credit or an exemption, only what the shared
+/// routine tells (functionProvenCalledBy); else to recognise, with the older
+/// answer where it can't tell (functionCalledBy, round 353).
+const FunctionDecl *calleeThroughPointer(const CallExpr *Call,
+                                         bool Proven = false);
 
 /// The phases that \p S starts or runs: the phase entries and the functions
 /// of phases it calls, also in the lambdas it makes, which it can call, and

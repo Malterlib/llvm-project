@@ -175,8 +175,11 @@ function given a reference to a pointer that it reads stores the pointer's
 value, not the storage it refers to. What a default argument or a default member
 initializer gives, also what it evaluates, is checked where it is used and
 reported there, of a default constructor the compiler defines where what it
-makes is constructed, once for each place, and a call through an unchanged local pointer to a function
-or a member function as a call of that function. A pointer stepped, ``++pValue`` or ``pValue += 1``, points
+makes is constructed, once for each place, and a call through a local pointer to a function
+or a member function as a call of that function: to recognise thread-local data, the function the shared
+tracked-local routine says it holds, or where that can't be told (a local captured by reference) the one
+an unchanged local is made with; as a proof (a return declared ``DMibReturnsThreadLocal``, the given-thread
+exemption), only what the routine tells. A pointer stepped, ``++pValue`` or ``pValue += 1``, points
 where it did. A generic lambda is checked as instantiated. A function of
 :option:`ThreadLocalFunctions` may return it by any type, and the member
 functions of :option:`ThreadLocalTemplates` aren't checked.

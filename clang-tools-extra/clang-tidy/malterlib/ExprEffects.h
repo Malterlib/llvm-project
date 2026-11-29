@@ -227,6 +227,11 @@ const FunctionDecl *calledFunction(const Expr *E, const ASTContext &Context);
 /// to a function or a member function, `(Object.*pmGet)()`; null otherwise.
 const FunctionDecl *callTarget(const Expr *E, const ASTContext &Context);
 
+/// The function the call \p E calls as a PROOF, a credit or an exemption
+/// (round 353): through a local pointer only what the shared tracked-local
+/// routine says it holds; callTarget, to recognise, adds the older answer.
+const FunctionDecl *provenCallTarget(const Expr *E, const ASTContext &Context);
+
 /// The object \p E, a call, is called on (EUse::CallObject); null otherwise.
 const Expr *callObject(const Expr *E, const ASTContext &Context);
 

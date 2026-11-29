@@ -12207,6 +12207,47 @@ const FieldDecl *creditedEntriesOfAt(const Expr *Use, ASTContext &Context) {
                                                 : nullptr;
 }
 
+namespace {
+/// Of each call, whether its result annotation holds at it
+/// (resultAnnotationHolds).
+struct CResultAnnotationHolds {
+  llvm::DenseMap<const CallExpr *, bool> Calls;
+};
+} // namespace
+
+bool resultAnnotationHolds(const CallExpr *Call, const ASTContext &Context) {
+  if (!Call)
+    return false;
+  ASTContext &Mutable = const_cast<ASTContext &>(Context);
+  auto [It, Inserted] =
+      astCache<CResultAnnotationHolds>(Mutable).Calls.try_emplace(Call, true);
+  if (!Inserted)
+    return It->second;
+  // Of the object, also an implicit `this`, and each argument, by the
+  // callee the arguments are bound to; one through a pointer by what the
+  // shared routine tells (provenCallTarget).
+  const FunctionDecl *Callee = Call->getDirectCallee();
+  if (!Callee)
+    Callee = provenCallTarget(Call, Context);
+  const Expr *Object = nullptr;
+  llvm::SmallVector<const Expr *, 4> Arguments;
+  if (Callee)
+    bindCallArguments(Call, Callee, Object, Arguments);
+  else
+    Arguments.append(Call->arg_begin(), Call->arg_end());
+  bool Holds = !(Object && beforeItsValue(Object, Mutable));
+  for (const Expr *Argument : Arguments)
+    if (Holds && Argument && beforeItsValue(Argument, Mutable))
+      Holds = false;
+  return astCache<CResultAnnotationHolds>(Mutable).Calls[Call] = Holds;
+}
+
+const FunctionDecl *resultAnnotatedCallee(const CallExpr *Call,
+                                          const ASTContext &Context) {
+  const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
+  return Callee && resultAnnotationHolds(Call, Context) ? Callee : nullptr;
+}
+
 bool setInConstructorAt(const MemberExpr *Use) {
   const auto *Field = Use ? dyn_cast<FieldDecl>(Use->getMemberDecl()) : nullptr;
   return Field && setInConstructorOfDeclaration(Field) &&
@@ -12506,74 +12547,160 @@ const Expr *argumentOwnObject(const Expr *Argument) {
 
 /// Whether \p Of is plain data, the one definition of a key (rounds 342,
 /// 352), private to the one argument test (argumentCanGiveBack).
+namespace {
+/// What the visit of one type in the containment walk (walkContained) says.
+enum class EContained {
+  /// The type the walk looks for: the walk ends, found.
+  Found,
+  /// Nothing to look for in it or in what it holds.
+  Leaf,
+  /// Walk on into what it holds.
+  Into,
+};
+} // namespace
+
+/// The ONE walk over what a type holds by containment (round 353), of both
+/// "plain data" and "holds by containment": the type itself, and of each
+/// type walked into its by-value members (a reference member as its
+/// reference type, which the visit judges), its bases, the elements of an
+/// array, the element and key types of a declared owner (heldTypesOf) at
+/// any depth, and each template type argument, as a class may keep a `T` in
+/// bytes (an optional, a variant). Whether \p Visit finds a type in it;
+/// past the depth bound, or of template arguments that can't be told, as
+/// found.
+static bool
+walkContained(QualType Of, const ASTContext &Context,
+              llvm::function_ref<EContained(QualType Type, int Depth)> Visit) {
+  llvm::SmallPtrSet<const clang::Type *, 8> Seen;
+  TCRecursive<bool(QualType, int)> Walk = [&](QualType Type,
+                                              int Depth) -> bool {
+    if (Type.isNull() || Depth > 16)
+      return true;
+    if (!Type->isReferenceType())
+      Type = Type.getCanonicalType().getUnqualifiedType();
+    switch (Visit(Type, Depth)) {
+    case EContained::Found:
+      return true;
+    case EContained::Leaf:
+      return false;
+    case EContained::Into:
+      break;
+    }
+    if (Type->isReferenceType())
+      return false;
+    if (const ArrayType *Array = Context.getAsArrayType(Type))
+      return Walk(Array->getElementType(), Depth + 1);
+    const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
+    if (!Class || !Class->hasDefinition())
+      return false;
+    Class = Class->getDefinition();
+    if (!Seen.insert(Type.getTypePtr()).second)
+      return false;
+    if (isDeclaredOwnerType(Type, Context)) {
+      llvm::SmallVector<QualType, 4> Held;
+      heldTypesOf(Type, Context, Held);
+      for (const QualType Each : Held)
+        if (Walk(Each, Depth + 1))
+          return true;
+      return false;
+    }
+    bool ArgumentsTold = true;
+    for (const QualType Given : templateTypeArguments(Class, &ArgumentsTold))
+      if (Walk(Given, Depth + 1))
+        return true;
+    if (!ArgumentsTold)
+      return true;
+    for (const CXXBaseSpecifier &Base : Class->bases())
+      if (Walk(Base.getType(), Depth + 1))
+        return true;
+    for (const FieldDecl *Field : Class->fields())
+      if (Walk(Field->getType(), Depth + 1))
+        return true;
+    return false;
+  };
+  return Walk(Of, 0);
+}
+
 static bool plainData(QualType Of, const ASTContext &Context) {
   // PLAIN DATA, a closed definition of its own (round 342), not list F's
   // walk of a by-value result: arithmetic, an enumeration, bool,
   // `nullptr_t`; an array of plain data; a declared owner all of whose
   // element and key types are plain data; a class that isn't polymorphic,
   // has no call operator and no conversion to anything that isn't plain,
-  // whose bases and fields are all plain data. Nothing else: no pointer of
-  // any kind, no reference, no link, view or iterator, no callable.
-  llvm::SmallPtrSet<const clang::Type *, 8> Seen;
-  TCRecursive<bool(QualType, int)> Plain = [&](QualType Type,
-                                               int Depth) -> bool {
-    if (Type.isNull() || Depth > 16)
-      return false;
-    Type = Type.getNonReferenceType().getCanonicalType().getUnqualifiedType();
-    if (Type->isArithmeticType() || Type->isEnumeralType() ||
-        Type->isNullPtrType())
-      return true;
-    if (const ArrayType *Array = Context.getAsArrayType(Type))
-      return Plain(Array->getElementType(), Depth + 1);
-    const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
-    if (!Class || !Class->hasDefinition() || Type->isIncompleteType() ||
-        Type->isDependentType())
-      return false;
-    Class = Class->getDefinition();
-    if (!Seen.insert(Type.getTypePtr()).second)
-      return true;
-    if (Class->isLambda() || Class->isPolymorphic() || Class->isUnion())
-      return false;
-    // A declared owner, a string or a vector of numbers: by what it holds.
-    if (isDeclaredOwnerType(Type, Context)) {
-      llvm::SmallVector<QualType, 4> Held;
-      heldTypesOf(Type, Context, Held);
-      return !Held.empty() && llvm::all_of(Held, [&](QualType Each) {
-        return Plain(Each, Depth + 1);
+  // whose bases, fields and template type arguments are all plain data.
+  // Nothing else: no pointer of any kind, no reference, no link, view or
+  // iterator, no callable. By the one containment walk (walkContained,
+  // round 353): what isn't plain is what it looks for.
+  if (Of.isNull())
+    return false;
+  return !walkContained(
+      Of.getNonReferenceType(), Context, [&](QualType Type, int) -> EContained {
+        if (Type->isReferenceType())
+          return EContained::Found;
+        if (Type->isArithmeticType() || Type->isEnumeralType() ||
+            Type->isNullPtrType())
+          return EContained::Leaf;
+        if (Context.getAsArrayType(Type))
+          return EContained::Into;
+        const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
+        if (!Class || !Class->hasDefinition() || Type->isIncompleteType() ||
+            Type->isDependentType())
+          return EContained::Found;
+        Class = Class->getDefinition();
+        if (Class->isLambda() || Class->isPolymorphic() || Class->isUnion())
+          return EContained::Found;
+        // A declared owner, a string or a vector of numbers: by what it
+        // holds, of which there is some.
+        if (isDeclaredOwnerType(Type, Context)) {
+          llvm::SmallVector<QualType, 4> Held;
+          heldTypesOf(Type, Context, Held);
+          return Held.empty() ? EContained::Found : EContained::Into;
+        }
+        llvm::SmallVector<const NamedDecl *, 2> Calls;
+        lookupMember(Class,
+                     Context.DeclarationNames.getCXXOperatorName(OO_Call),
+                     /*NonStatic=*/false, Calls);
+        if (!Calls.empty())
+          return EContained::Found;
+        for (const NamedDecl *Each : Class->getVisibleConversionFunctions()) {
+          const auto *Conversion =
+              dyn_cast<CXXConversionDecl>(Each->getUnderlyingDecl());
+          if (!Conversion ||
+              Conversion->getConversionType()->isReferenceType() ||
+              Conversion->getConversionType()->isPointerType() ||
+              !plainData(Conversion->getConversionType(), Context))
+            return EContained::Found;
+        }
+        return EContained::Into;
       });
-    }
-    llvm::SmallVector<const NamedDecl *, 2> Calls;
-    lookupMember(Class, Context.DeclarationNames.getCXXOperatorName(OO_Call),
-                 /*NonStatic=*/false, Calls);
-    if (!Calls.empty())
-      return false;
-    for (const NamedDecl *Each : Class->getVisibleConversionFunctions()) {
-      const auto *Conversion =
-          dyn_cast<CXXConversionDecl>(Each->getUnderlyingDecl());
-      if (!Conversion || !Plain(Conversion->getConversionType(), Depth + 1))
-        return false;
-      if (Conversion->getConversionType()->isReferenceType() ||
-          Conversion->getConversionType()->isPointerType())
-        return false;
-    }
-    // Each template type argument too, however the class stores it, as a
-    // variant or an optional keeps its value in bytes.
-    bool ArgumentsTold = true;
-    for (const QualType Given : templateTypeArguments(Class, &ArgumentsTold))
-      if (!Plain(Given, Depth + 1))
-        return false;
-    if (!ArgumentsTold)
-      return false;
-    for (const CXXBaseSpecifier &Base : Class->bases())
-      if (!Plain(Base.getType(), Depth + 1))
-        return false;
-    for (const FieldDecl *Field : Class->fields())
-      if (Field->getType()->isReferenceType() ||
-          !Plain(Field->getType(), Depth + 1))
-        return false;
-    return true;
-  };
-  return Plain(Of, 0);
+}
+
+/// Whether \p Of holds by containment what can be given back as \p To
+/// (section E, round 351), by the one containment walk (walkContained,
+/// round 353): a subobject by value, `&_Query.m_Fallback`, an element of an
+/// array, in it or its bases, the elements and keys of every declared owner
+/// in it, at any depth, a template type argument, related to \p To by
+/// inheritance either way, also a pointer one holds to such; an owner of
+/// unrelated plain data, a string or a vector of numbers, gives nothing
+/// back.
+static bool holdsContained(QualType Of, QualType To,
+                           const ASTContext &Context) {
+  To = To.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+  return walkContained(Of.getNonReferenceType(), Context,
+                       [&](QualType Type, int Depth) -> EContained {
+                         // A reference member refers elsewhere, judged by its
+                         // own walk.
+                         if (Type->isReferenceType())
+                           return EContained::Leaf;
+                         if (relatedByInheritance(Type, To))
+                           return EContained::Found;
+                         if (Depth > 0 && Type->isPointerType())
+                           return relatedByInheritance(Type->getPointeeType(),
+                                                       To)
+                                      ? EContained::Found
+                                      : EContained::Leaf;
+                         return EContained::Into;
+                       });
 }
 
 bool argumentCanGiveBack(QualType Parameter, const Expr *Argument,
@@ -12582,11 +12709,18 @@ bool argumentCanGiveBack(QualType Parameter, const Expr *Argument,
       (Referent->isPointerType() &&
        canGiveBack(Parameter, Referent->getPointeeType(), Context)))
     return true;
+  // The same test on the argument's OWN type, before any conversion to a
+  // base (round 353): not plain data, or holding by containment what can be
+  // given back.
   const Expr *Own = argumentOwnObject(Argument);
   if (!Own || Own->getType().isNull())
     return false;
   const QualType OwnType = Own->getType().getNonReferenceType();
-  return OwnType->isRecordType() && !plainData(OwnType, Context);
+  return OwnType->isRecordType() &&
+         (!plainData(OwnType, Context) ||
+          holdsContained(OwnType, Referent, Context) ||
+          (Referent->isPointerType() &&
+           holdsContained(OwnType, Referent->getPointeeType(), Context)));
 }
 
 bool relatedByInheritance(QualType Of, QualType To) {
@@ -12623,45 +12757,11 @@ bool canGiveBack(QualType Parameter, QualType Referent,
   const QualType To = Referent.getCanonicalType().getUnqualifiedType();
   if (relatedByInheritance(Of, To))
     return true;
-  const auto *OfClass = Of->getAsCXXRecordDecl();
-  // Also as what it holds by containment (section E, round 351): a
-  // subobject by value, `&_Query.m_Fallback`, an element of an array, in it
-  // or its bases, and the elements and keys of every declared owner in it,
-  // at any depth, related to the element by inheritance either way, also a
-  // pointer one holds to such; an owner of unrelated plain data, a string or
-  // a vector of numbers, gives nothing back.
-  TCRecursive<bool(QualType, int)> Holds = [&](QualType Type, int Depth) {
-    Type = Type.getCanonicalType().getUnqualifiedType();
-    if (relatedByInheritance(Type, To))
-      return true;
-    if (Depth > 8)
-      return true;
-    if (const ArrayType *Array = Type->getAsArrayTypeUnsafe())
-      return Holds(Array->getElementType(), Depth + 1);
-    if (Depth > 0 && Type->isPointerType())
-      return relatedByInheritance(Type->getPointeeType(), To);
-    const auto *Record = Type->getAsCXXRecordDecl();
-    if (!Record || !Record->hasDefinition())
-      return false;
-    if (isDeclaredOwnerType(Type, Context)) {
-      llvm::SmallVector<QualType, 4> Held;
-      heldTypesOf(Type, Context, Held);
-      for (const QualType Each : Held)
-        if (Holds(Each, Depth + 1))
-          return true;
-    }
-    Record = Record->getDefinition();
-    for (const FieldDecl *Field : Record->fields())
-      if (!Field->getType()->isReferenceType() &&
-          Holds(Field->getType(), Depth + 1))
-        return true;
-    for (const CXXBaseSpecifier &Base : Record->bases())
-      if (Holds(Base.getType(), Depth + 1))
-        return true;
-    return false;
-  };
-  // Also of an array given by reference, `int const (&_Fallback)[2]`.
-  return (OfClass || Of->isArrayType()) && Holds(Of, 0);
+  // Also as what it holds by containment (holdsContained, the one walk of
+  // plain data too, round 353), of a class or an array given by reference,
+  // `int const (&_Fallback)[2]`.
+  return (Of->getAsCXXRecordDecl() || Of->isArrayType()) &&
+         holdsContained(Of, To, Context);
 }
 
 
@@ -13412,14 +13512,16 @@ static EStatic staticIn(const Expr *E, ASTContext &Context, int Depth) {
         break;
     }
     const auto *Call = dyn_cast_or_null<CallExpr>(Operand);
-    const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
+    const FunctionDecl *Callee =
+        Call ? resultAnnotatedCallee(Call, Context) : nullptr;
     return Callee && returnsMalterlibFuture(Callee) &&
                    staticStorageOfDeclaration(Callee)
                ? EStatic::Static
                : EStatic::None;
   }
   if (const auto *Call = dyn_cast<CallExpr>(E)) {
-    const FunctionDecl *Callee = Call->getDirectCallee();
+    // By the one accessor of a call's result annotation (round 353).
+    const FunctionDecl *Callee = resultAnnotatedCallee(Call, Context);
     if (Callee && staticStorageOfDeclaration(Callee))
       return returnsMalterlibFuture(Callee) ? EStatic::None : EStatic::Static;
     // A recognised move, forward or address of: what it is given.
@@ -13619,6 +13721,14 @@ bool sameLocalPart(const Expr *Left, const Expr *Right) {
 }
 
 const FunctionDecl *functionCalledBy(const CallExpr *Call) {
+  if (const FunctionDecl *Callee = Call->getDirectCallee())
+    return Callee;
+  if (const FunctionDecl *Held = functionDesignatedBy(Call->getCallee()))
+    return Held;
+  return functionInitializedFor(Call->getCallee());
+}
+
+const FunctionDecl *functionProvenCalledBy(const CallExpr *Call) {
   if (const FunctionDecl *Callee = Call->getDirectCallee())
     return Callee;
   return functionDesignatedBy(Call->getCallee());

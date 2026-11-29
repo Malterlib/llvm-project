@@ -2039,21 +2039,40 @@ const FunctionDecl *setterCalled(const CallExpr *Call, unsigned &Offset);
 /// member of it, `Result.m_pValue`, or it itself.
 bool sameLocalPart(const Expr *Left, const Expr *Right);
 
-/// The function \p Call calls: its direct callee, or the one an unchanged
-/// local pointer it calls through is made from, also dereferenced, `auto
-/// fDestroy = &fg_AsyncDestroy<CResource &>; (*fDestroy)(Resource)`, and
-/// through unchanged local copies of that, `auto fCopy = fDestroy;`. Null
-/// when that can't be told.
+/// Whether the RESULT annotation of what \p Call calls (DMibStaticStorage,
+/// DMibActorEntriesOf, DMibReturnsPart, DMibReturnsThreadLocal,
+/// DMibReturnsGivenThreadLocal) may be read at this call as a proof, a credit
+/// or an exemption: the one use-site accessor of a call's result annotation,
+/// read by verification and credit alike (round 353). A call made on, or
+/// given, an object that is still being initialized (beforeItsValue of its
+/// object, also an implicit `this`, and of each argument) proves nothing by
+/// its result annotation: it may read what has no value yet (round 344).
+bool resultAnnotationHolds(const CallExpr *Call, const ASTContext &Context);
+/// The direct callee of \p Call when its result annotation holds at it
+/// (resultAnnotationHolds), else null.
+const FunctionDecl *resultAnnotatedCallee(const CallExpr *Call,
+                                          const ASTContext &Context);
+
+/// The function \p Call calls, to RECOGNISE what it gives (round 353): its
+/// direct callee, or the one a local pointer it calls through holds by the
+/// shared tracked-local routine (functionDesignatedBy), or where that can't
+/// tell, the one an unchanged local is made with (functionInitializedFor),
+/// one-sided: never a proof, a credit or an exemption.
 const FunctionDecl *functionCalledBy(const CallExpr *Call);
 
-/// The function \p Callee designates: a function, its address, or, through
-/// an unchanged local made from it, also a pointer to a member function,
-/// `auto pmSet = &CView::f_Set`, and its unchanged copies; null otherwise.
+/// The function \p Call calls, as a PROOF, a credit or an exemption (round
+/// 353): its direct callee, or what the shared routine says a local pointer
+/// holds; none where it can't tell.
+const FunctionDecl *functionProvenCalledBy(const CallExpr *Call);
+
 /// For the model of what a call does only (effectsOf), which the flow is
-/// built from and which can't ask it: the function an unchanged local
-/// pointer is made with (round 352). Every list and credit asks
-/// functionDesignatedBy, the shared tracked-local routine's answer.
+/// built from and which can't ask it, and as the older answer of a
+/// recognition: the function an unchanged local pointer is made with, also
+/// dereferenced and through unchanged copies (round 352).
 const FunctionDecl *functionInitializedFor(const Expr *Callee);
+/// The function \p Callee designates by the shared tracked-local routine:
+/// a function, its address, or a local every value of which is that one
+/// function (round 352); null where the routine can't tell or values differ.
 const FunctionDecl *functionDesignatedBy(const Expr *Callee);
 
 /// Whether \p Await awaits an ownership transfer: its operand is one, or the

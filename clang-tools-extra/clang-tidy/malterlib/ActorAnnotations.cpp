@@ -1870,7 +1870,7 @@ unsigned guardedPhases(const LambdaExpr *Lambda) {
   return Phases ? Phases & ~startedPhases(Body, Context) : 0;
 }
 
-const FunctionDecl *calleeThroughPointer(const CallExpr *Call) {
+const FunctionDecl *calleeThroughPointer(const CallExpr *Call, bool Proven) {
   // By the one routine of what a local function pointer holds
   // (functionDesignatedBy, round 352), of a local only.
   const auto *Ref =
@@ -1878,7 +1878,9 @@ const FunctionDecl *calleeThroughPointer(const CallExpr *Call) {
   const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
   if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local))
     return nullptr;
-  return functionDesignatedBy(Call->getCallee());
+  // To recognise, never weaker than before this work; as a proof, what the
+  // routine tells only (round 353).
+  return Proven ? functionProvenCalledBy(Call) : functionCalledBy(Call);
 }
 
 /// Whether \p E is `this`, also through unchanged local aliases of it, `auto
@@ -2145,8 +2147,10 @@ unsigned startedPhases(const Stmt *S, const ASTContext &Context,
       // local or capture it is read from was made from, `auto fStop =
       // &fg_Stop`, or any, when it is given the object.
       if (!Callee && !Member && !isa<CXXOperatorCallExpr>(Call)) {
+        // Started: what the older answer recognises, and where the routine
+        // can't tell, any when it is given the object (round 353).
         Callee = calleeThroughPointer(Call);
-        if (!Callee &&
+        if (!calleeThroughPointer(Call, /*Proven=*/true) &&
             llvm::any_of(Call->arguments(),
                          [&](const Expr *Argument) { return Own(Argument); }))
           Phases = ~0u;

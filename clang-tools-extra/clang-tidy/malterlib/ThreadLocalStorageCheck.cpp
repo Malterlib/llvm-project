@@ -3289,6 +3289,10 @@ static bool provenThreadLocal(const Expr *E, bool Given,
     // Declared alike itself, also beside DMibReturnsPart (round 325); in the
     // given-thread form one declared to give the calling thread's data is
     // never proven, whatever else it carries (round 327).
+    // By the one accessor of a call's result annotation (round 353): one
+    // made on, or given, what is still being initialized proves nothing.
+    if (!resultAnnotationHolds(cast<CallExpr>(E), Context))
+      return false;
     if (const FunctionDecl *Callee = cast<CallExpr>(E)->getDirectCallee();
         Callee) {
       // One still on ThreadLocalFunctions by the listed rule alone,
@@ -3352,6 +3356,11 @@ static bool provenThreadLocal(const Expr *E, bool Given,
             [](bool A, bool B) { return A && B; });
       });
     const FunctionDecl *Callee = cast<CallExpr>(E)->getDirectCallee();
+    // A proof: a call through a local pointer only by what the shared
+    // routine tells (provenCallTarget, round 353), never the older answer
+    // recognition adds.
+    if (!Callee && !provenCallTarget(E, Context))
+      return false;
     if (Given)
       return Data.isExplicitThread(E);
     return (Callee && returnsThreadLocal(Callee)) ||

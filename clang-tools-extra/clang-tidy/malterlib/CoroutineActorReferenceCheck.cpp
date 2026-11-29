@@ -946,8 +946,11 @@ lookupCollection(const Expr *Init, const Expr *&Key, const Expr *&Owner,
   // object (DMibActorEntriesOf) gives, by its declaration, also an operator,
   // `(*this)()`.
   if (const auto *Call = dyn_cast<CallExpr>(E))
-    if (const auto *Method =
-            dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee()))
+    if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(
+            Call->getDirectCallee()
+                ? resultAnnotatedCallee(
+                      Call, Call->getDirectCallee()->getASTContext())
+                : nullptr))
       if (const FieldDecl *Of = creditedEntriesOf(Method);
           Of && keptThroughEntriesOf(Of) &&
           pointsToEntryOf(Method->getReturnType(), Of))
@@ -8138,9 +8141,11 @@ private:
       }
       // Also one called through an unchanged local pointer to it, `fNoOp(p)`
       // of `auto fNoOp = &fg_NoOp`.
+      // An exemption (a body that doesn't look it up again): what the
+      // shared routine tells only (round 353).
       const FunctionDecl *Callee = Call->getDirectCallee();
       if (!Callee && !isMemberOrOperatorCall(Call))
-        Callee = calleeThroughPointer(Call);
+        Callee = calleeThroughPointer(Call, /*Proven=*/true);
       for (unsigned iArgument = 0; iArgument < Call->getNumArgs(); ++iArgument) {
         if (!Callee) {
           add(Call->getArg(iArgument));
@@ -8982,7 +8987,8 @@ public:
   /// `DMibSetInConstructor`. Nothing otherwise.
   EStable declaredGiven(const CallExpr *Call, const FunctionDecl *Callee,
                         const Expr *Object, int Depth) const {
-    if (!Callee)
+    // By the one accessor of a call's result annotation (round 353).
+    if (!Callee || !resultAnnotationHolds(Call, Callee->getASTContext()))
       return EStable::None;
     // A member held by value, not `mutable` nor a reference (the fixed-member
     // test of the rest, isFixedField), that never changes of a placed object
@@ -13941,9 +13947,12 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
             isOwnActorObject(Member->getImplicitObjectArgument()))
           bUnknownGivenObject = true;
         if (!Callee && !Member && !isa<CXXOperatorCallExpr>(Call)) {
+          // Started: what the older answer recognises, and where the
+          // routine can't tell, any when it is given the object (round 353).
           Callee = calleeThroughPointer(Call);
           bUnknownGivenObject =
-              !Callee && llvm::any_of(Call->arguments(), [](const Expr *Argument) {
+              !calleeThroughPointer(Call, /*Proven=*/true) &&
+              llvm::any_of(Call->arguments(), [](const Expr *Argument) {
                 const QualType Type = Argument->getType();
                 return (Type->isPointerType() || Argument->isGLValue()) &&
                        Type->getPointeeOrArrayElementType()->getAsCXXRecordDecl() &&

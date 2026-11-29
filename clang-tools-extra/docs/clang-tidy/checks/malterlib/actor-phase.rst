@@ -569,9 +569,13 @@ class templates it is nested in and of the function template
 specialization an ordinary local class is defined in; a class defined
 inside a lambda's body isn't plain); no pointer of any
 kind (owning, shared, annotated static), no link, view, iterator or
-callable; judged by the argument's own type before a conversion to a base as
-well as the parameter's, so a callable given to an accessor can give back
-whatever it returns); anything else (a callable, with or without
+callable; plain data and what a type holds by containment are one walk over
+the type: by-value members, bases, array elements, the elements of declared
+owners at any depth and template type arguments (an optional keeps its value
+in bytes); judged by the argument's own type before a conversion to a base as
+well as the parameter's, a key of a derived class that holds an entry, or an
+optional of an entry, can give it back, and a callable given to an accessor
+can give back whatever it returns); anything else (a callable, with or without
 captures, a function pointer or reference, a pointer to member, an object of a
 class with a call operator) is reported unless a line here proves it, every
 argument judged, also those past the parameters of a C-variadic one. The intrusive form (a
@@ -617,8 +621,15 @@ being initialized; the path a function declared
 ``DMibActorEntriesOf(Member)`` stands for goes through ``Member`` alike. A
 call made on the object being initialized or given it (``f_Get()``,
 ``this->f_Get()``, ``V.f_Get()``, ``fg_Read(*this)``) proves nothing by its
-result annotation then, ``DMibStaticStorage`` and ``DMibActorEntriesOf``
-alike, whatever members are made before; a call on another object does. A
+result annotation then, ``DMibStaticStorage``, ``DMibActorEntriesOf``,
+``DMibReturnsPart`` and the thread-local ones alike, whatever members are made
+before, in the verification and in every credit (one accessor of a call's
+result annotation); a call on another object does. A member function called
+on a ``DMibSetInConstructor`` member through a pointer to member in a
+constructor is followed by what it gives, as a direct call. A local pointer
+or reference that names the object (``this``, a path) and is then stepped,
+indexed or offset names nothing in the member and object forms of
+``DMibReturnsPart``. A
 by-reference init capture is a local reference made where the lambda is
 made, judged by its initializer there. A materialized temporary is never a
 proven place unless the reference it initializes extends it. An annotated

@@ -214,9 +214,13 @@ bool isThreadLocalData(const ASTContext &Context, const Expr *E,
   // Declared so, whatever it is given: of the caller's thread
   // (DMibReturnsThreadLocal), or of the thread it names
   // (DMibReturnsGivenThreadLocal).
+  // A source recognised by its declaration, never weaker; the exemption of
+  // the given thread's data only where the call's result annotation holds
+  // (resultAnnotationHolds, round 353).
   if (returnsThreadLocal(Callee))
     return true;
-  if (returnsGivenThreadLocal(Callee))
+  if (returnsGivenThreadLocal(Callee) &&
+      resultAnnotationHolds(dyn_cast<CallExpr>(E), Context))
     return false;
   // Given nothing but its object (EUse::CallObject), also an explicit object
   // parameter: no argument given to another parameter.
@@ -498,11 +502,15 @@ bool CThreadLocalData::isTemplate(const CXXRecordDecl *Record) const {
 bool CThreadLocalData::isExplicitThread(const Expr *Call) const {
   if (!Call)
     return false;
-  const FunctionDecl *Callee = calleeOf(Call, Context);
+  // A proof (the given-thread form) and an exemption alike: by what the
+  // shared routine tells only (provenCallTarget, round 353).
+  const FunctionDecl *Callee = provenCallTarget(Call, Context);
   if (!Callee || returnsThreadLocal(Callee))
     return false;
+  // By its result annotation where that holds (resultAnnotationHolds,
+  // round 353); else as the same function unannotated.
   if (returnsGivenThreadLocal(Callee))
-    return true;
+    return resultAnnotationHolds(dyn_cast<CallExpr>(Call), Context);
   return namedFunction(Callee, Functions) &&
          !isThreadLocalData(Context, Call, Functions);
 }
@@ -796,9 +804,10 @@ EReach CThreadLocalData::rootAt(const Expr *E, unsigned Level) const {
       // Of a named thread, but a callee that names DMibReturnsPart parts
       // never stops the walk before they are added (round 335); one
       // declared DMibReturnsGivenThreadLocal is the one exception.
-      const FunctionDecl *Callee = callTarget(E, Context);
+      const FunctionDecl *Callee = provenCallTarget(E, Context);
       return !walkParts(cast<CallExpr>(E), Context).empty() &&
-                     !(Callee && returnsGivenThreadLocal(Callee))
+                     !(Callee && returnsGivenThreadLocal(Callee) &&
+                       resultAnnotationHolds(cast<CallExpr>(E), Context))
                  ? EReach::Continue
                  : EReach::Stop;
     }
@@ -839,7 +848,8 @@ bool CThreadLocalData::givesExplicitThread(
     llvm::function_ref<bool(const Expr *)> OfExplicitThread) const {
   if (stackNearlyExhausted())
     return withStack([&] { return givesExplicitThread(Call, OfExplicitThread); });
-  const FunctionDecl *Callee = callTarget(Call, Context);
+  // An exemption, another thread's data: proven only (round 353).
+  const FunctionDecl *Callee = provenCallTarget(Call, Context);
   const FunctionDecl *Definition = Callee ? Callee->getDefinition() : nullptr;
   if (!Definition || !Definition->getBody() ||
       isa<CoroutineBodyStmt>(Definition->getBody()))
@@ -935,8 +945,9 @@ bool CThreadLocalData::isRoot(const Expr *E) const {
       return true;
     // Of a named thread, but the parts a callee names are added on top
     // (round 335), the callee declared DMibReturnsGivenThreadLocal aside.
-    const FunctionDecl *Callee = callTarget(E, Context);
-    if (Callee && returnsGivenThreadLocal(Callee))
+    const FunctionDecl *Callee = provenCallTarget(E, Context);
+    if (Callee && returnsGivenThreadLocal(Callee) &&
+        resultAnnotationHolds(cast<CallExpr>(E), Context))
       return false;
     // By the one classification (returnsLoadedPart, round 344): of the
     // value a part holds, the slot it is loaded from, which may hold such
@@ -1207,7 +1218,8 @@ bool CThreadLocalData::thisCopied(const Expr *This) const {
 bool CThreadLocalData::relatedToObject(const Expr *E) const {
   const auto *Call = dyn_cast<CallExpr>(E);
   const auto *Method =
-      Call ? dyn_cast_or_null<CXXMethodDecl>(callTarget(E, Context)) : nullptr;
+      Call ? dyn_cast_or_null<CXXMethodDecl>(provenCallTarget(E, Context))
+           : nullptr;
   if (!Method || Method->isStatic() || !callObject(E, Context) ||
       mayRunOverride(Call, Method))
     return false;

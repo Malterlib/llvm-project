@@ -589,16 +589,18 @@ Options
    move constructors, and a constructor of a class declared so with exactly
    one parameter, of its own class, given exactly that one argument (a
    forwarding constructor template chosen for a keeper), are looked through;
-   a keeper constructed from a keeper is such a copy whatever the exact
-   types: the argument's own class declared ``DMibKeepsGivenFunction``, or
-   derived from such a class (a derived keeper, another specialization of
-   the keeper template), counts as the keeper's own class, by the class of
-   the argument as written, before any conversion to a base, never the
-   parameter's class, in the constructor look-through and the assignment
-   alike;
-   a copy or move ASSIGNMENT of a keeper doesn't vouch and its result isn't
-   followed: the copy it makes is reported like a copy into a local,
-   ``fg_Keeps(Local = _f)``. Every other constructor is judged as one that
+   whether what is let go is a keeper is decided once, at the origin: the
+   class of the kept parameter itself, before any copy, slicing or
+   conversion, declared ``DMibKeepsGivenFunction`` or derived from such a
+   class (a derived keeper, another specialization of the keeper template);
+   a keeper given to a constructor of a class declared so is a copy whatever
+   the parameter's type (also a base taken by value), looked through;
+   a callee whose own parameter is declared kept, in the function or the
+   parameter form (also an ``operator =`` so declared on a class that isn't a
+   keeper), vouches whatever it is given; only then the class form, which
+   never vouches for a keeper: a copy or move ASSIGNMENT of a keeper doesn't
+   vouch and its result isn't followed: the copy it makes is reported like a
+   copy into a local, ``fg_Keeps(Local = _f)``. Every other constructor is judged as one that
    takes the callable. A verified annotation, in the
    function or the parameter form, on a function with no body of its own
    (defaulted or deleted) is a misuse reported at the declaration, credited

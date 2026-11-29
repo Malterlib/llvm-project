@@ -1676,14 +1676,34 @@ const FunctionDecl *callTarget(const Expr *E, const ASTContext &Context) {
   // shared tracked-local routine says it holds, every value the same
   // function, else none (functionDesignatedBy, round 352): the effects'
   // own callee is the model's, which can't ask the flow it builds.
+  // To recognise what it gives (round 353): the shared routine's answer,
+  // where it can't tell the older one, the effects' own (an unchanged
+  // local's initializer), one-sided; a proof asks provenCallTarget.
   const auto *Call = dyn_cast<CallExpr>(E);
   if (!Call || Call->getDirectCallee())
     return Of.Callee;
-  if (const auto *Member =
-          dyn_cast<BinaryOperator>(Call->getCallee()->IgnoreParens());
-      Member && Member->isPtrMemOp())
-    return functionDesignatedBy(Member->getRHS());
-  return functionDesignatedBy(Call->getCallee());
+  const auto *Member =
+      dyn_cast<BinaryOperator>(Call->getCallee()->IgnoreParens());
+  if (const FunctionDecl *Held = functionDesignatedBy(
+          Member && Member->isPtrMemOp() ? Member->getRHS()
+                                         : Call->getCallee()))
+    return Held;
+  return Of.Callee;
+}
+
+const FunctionDecl *provenCallTarget(const Expr *E, const ASTContext &Context) {
+  const CEffects &Of = effectsOf(E, Context);
+  if (Of.Statement != EStatement::Call)
+    return nullptr;
+  // As a proof, a credit or an exemption (round 353): what the shared
+  // routine says a local pointer holds, none where it can't tell.
+  const auto *Call = dyn_cast<CallExpr>(E);
+  if (!Call || Call->getDirectCallee())
+    return Of.Callee;
+  const auto *Member =
+      dyn_cast<BinaryOperator>(Call->getCallee()->IgnoreParens());
+  return functionDesignatedBy(
+      Member && Member->isPtrMemOp() ? Member->getRHS() : Call->getCallee());
 }
 
 const FunctionDecl *calledFunction(const Expr *E, const ASTContext &Context) {

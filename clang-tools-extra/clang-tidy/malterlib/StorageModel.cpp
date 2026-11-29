@@ -1274,7 +1274,7 @@ CStorageRoots storageRootsOf(const Expr *E, ASTContext &Context,
             return EReach::Root;
           }
           if (const auto *Call = dyn_cast<CallExpr>(Inner);
-              Call && AtLevel == 0 && Call->getDirectCallee() &&
+              Call && AtLevel == 0 && resultAnnotatedCallee(Call, Context) &&
               staticStorageOfDeclaration(Call->getDirectCallee()) &&
               (Call->isGLValue() || Call->getType()->isPointerType())) {
             Add(rootOf(ERootKind::Static));
