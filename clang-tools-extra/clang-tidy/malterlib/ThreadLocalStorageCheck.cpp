@@ -468,6 +468,15 @@ void CWalk::into(const CDestination &Into, const Stmt *Parent,
       endsUp(Parent, Index, Whole, Out, Seen);
       return;
     }
+    // Given to a callee that names it as a part (DMibReturnsPart): where
+    // the call's result ends up, the object itself of the place class, a
+    // copy of it of the value class (returnsLoadedPart), as for a
+    // recognised move (round 346).
+    if (Parent && Into.Callee && isa<CallExpr>(Parent) &&
+        returnsPartOfParameter(Into.Callee, Into.Index)) {
+      endsUp(Parent, Index, Whole, Out, Seen);
+      return;
+    }
     // What a copy or a move made of it ends up in, `CView(View{&t_Value})`.
     if (const auto *Constructor =
             dyn_cast_or_null<CXXConstructorDecl>(Into.Callee);
@@ -585,6 +594,16 @@ void CWalk::endsUp(const Stmt *Made, const CEffectIndex &Index, EFollow Follow,
     case EUse::Update:
     case EUse::AddressOf:
     case EUse::CallObject:
+      // An object made that a member function declared to give a part of
+      // it is called on (DMibReturnsPart): where the call's result ends up,
+      // as given to a parameter so declared (round 346).
+      if (Follow == EFollow::Made && Use.Effect->Use == EUse::CallObject)
+        if (const auto *Call = dyn_cast_or_null<CallExpr>(Use.Parent);
+            Call && Call->getDirectCallee() &&
+            returnsPartOfObject(Call->getDirectCallee())) {
+          endsUp(Call, Index, Follow, Out, Seen);
+          break;
+        }
       if (Follow != EFollow::Derived)
         break;
       if ((Use.Effect->Use == EUse::Access || Use.Effect->Use == EUse::Update) &&

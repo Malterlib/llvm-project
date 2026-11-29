@@ -832,7 +832,9 @@ pointer subscripted is the pointer stepped):
   judged where they are made, as of no actor), or its explicit object
   parameter, ``this CApp &_Self`` (never ``this`` in a lambda that captures
   ``*this``, nor a copy of the explicit object a lambda captures by copy,
-  ``[Self]``, which name copies), is placed where
+  ``[Self]``, which name copies), also any of those through an explicit cast
+  to a base that removes no const, ``static_cast<CBase const *>(this)`` (the
+  one test of the fixed path and ``DMibReturnsPart(Member)``), is placed where
   it is for as long as the actor; so is a member it holds by value, and an
   element of an array of one, also of a ``std::array`` (not another object of
   the actor's class, also one a static coroutine is given, which can be

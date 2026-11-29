@@ -8813,6 +8813,39 @@ public:
            matchesTypeName(Type, FutureTypes, *Context);
   }
 
+  /// Whether \p Cast keeps designating the object it is given, or a base of
+  /// it, and takes no const away (round 346): an implicit no-op or
+  /// derived-to-base conversion or array decay, or such a written cast that
+  /// keeps const, not a reinterpret or bit cast; the one test of the actor's
+  /// object (actorObjectClass) and of the steps of stabilityIn. Of a cast
+  /// that designates, `const_cast<int *&>(Slot)`, the object itself, a
+  /// pointer slot too; of a pointer, what it points to.
+  static bool keepsDesignating(const CastExpr *Cast) {
+    switch (Cast->getCastKind()) {
+    case CK_NoOp:
+    case CK_DerivedToBase:
+    case CK_UncheckedDerivedToBase:
+    case CK_ArrayToPointerDecay:
+      break;
+    default:
+      return false;
+    }
+    if (isa<ImplicitCastExpr>(Cast))
+      return true;
+    if (isa<CXXReinterpretCastExpr>(Cast) || isa<BuiltinBitCastExpr>(Cast))
+      return false;
+    const QualType From = Cast->getSubExpr()->getType();
+    const QualType To = Cast->getType();
+    auto Pointee = [](QualType Type) {
+      return Type->isPointerType() ? Type->getPointeeType()
+                                   : Type.getNonReferenceType();
+    };
+    return Cast->isGLValue() ? !From.isConstQualified() ||
+                                   To.getNonReferenceType().isConstQualified()
+                             : !Pointee(From).isConstQualified() ||
+                                   Pointee(To).isConstQualified();
+  }
+
   /// Of \p Object, past a dereference, the actor's own object of the
   /// coroutine, `this` or its explicit object parameter: the class its fixed
   /// paths are judged from, of `this` its type (also in a lambda coroutine
@@ -8820,10 +8853,23 @@ public:
   /// anything else. The one test of declaredGiven and stabilityIn (round
   /// 330).
   std::optional<QualType> actorObjectClass(const Expr *Object) const {
-    const Expr *Of = Object->IgnoreParenImpCasts();
-    if (const auto *Star = dyn_cast<UnaryOperator>(Of);
-        Star && Star->getOpcode() == UO_Deref)
-      Of = Star->getSubExpr()->IgnoreParenImpCasts();
+    // Past what keeps designating it (keepsDesignating, round 346), also an
+    // explicit cast to a base that removes no const, `static_cast<CBase const
+    // *>(this)`, and `*`.
+    const Expr *Of = Object;
+    for (int Depth = 0; Of && Depth < 16; ++Depth) {
+      Of = Of->IgnoreParens();
+      if (const auto *Cast = dyn_cast<CastExpr>(Of);
+          Cast && keepsDesignating(Cast))
+        Of = Cast->getSubExpr();
+      else if (const auto *Star = dyn_cast<UnaryOperator>(Of);
+               Star && Star->getOpcode() == UO_Deref)
+        Of = Star->getSubExpr();
+      else
+        break;
+    }
+    if (!Of)
+      return std::nullopt;
     if (isa<CXXThisExpr>(Of))
       return Of->getType();
     const auto *Method = dyn_cast_or_null<CXXMethodDecl>(CurrentCoroutine);
@@ -9050,30 +9096,15 @@ public:
         E->isNullPointerConstant(Ast, Expr::NPC_ValueDependentIsNotNull))
       return EStable::Null;
     // Casts: what keeps designating the same object or a base of it, not
-    // taking const away.
+    // taking const away (keepsDesignating, the one test, round 346).
     if (const auto *Cast = dyn_cast<CastExpr>(E)) {
-      const QualType From = Cast->getSubExpr()->getType();
       const QualType To = Cast->getType();
-      auto Pointee = [](QualType Type) {
-        return Type->isPointerType() ? Type->getPointeeType()
-                                     : Type.getNonReferenceType();
-      };
-      // Of a cast that designates, `const_cast<int *&>(Slot)`, the object
-      // itself, a pointer slot too; of a pointer, what it points to.
-      const bool KeepsConst =
-          Cast->isGLValue()
-              ? !From.isConstQualified() ||
-                    To.getNonReferenceType().isConstQualified()
-              : !Pointee(From).isConstQualified() ||
-                    Pointee(To).isConstQualified();
       switch (Cast->getCastKind()) {
       case CK_NoOp:
       case CK_DerivedToBase:
       case CK_UncheckedDerivedToBase:
       case CK_ArrayToPointerDecay:
-        if (isa<ImplicitCastExpr>(Cast) ||
-            (KeepsConst && !isa<CXXReinterpretCastExpr>(Cast) &&
-             !isa<BuiltinBitCastExpr>(Cast)))
+        if (keepsDesignating(Cast))
           return stabilityIn(Cast->getSubExpr(), Depth + 1);
         return EStable::None;
       case CK_LValueToRValue:

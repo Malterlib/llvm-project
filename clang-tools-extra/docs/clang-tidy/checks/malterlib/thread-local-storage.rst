@@ -345,7 +345,10 @@ Options
    of one, a lifetime-extended reference, a structured binding) holds what a
    copy of the argument would hold, of an unknown part of it when the types
    differ; of the member form what that member of the object holds; an init
-   capture made of such a call alike. A read written inline on such a call
+   capture made of such a call alike. An object made in an argument given to
+   a parameter declared a part, or that a member function declared so is
+   called on, ends up where the call's result does, as through a recognised
+   move (round 346). A read written inline on such a call
    goes the same way as through a local, of a copy of a named local what
    its member holds, of another type each member of fitting type of the
    argument. A conditional between two records isn't followed, with or

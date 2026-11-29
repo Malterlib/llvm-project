@@ -611,7 +611,10 @@ blocks and lambdas walked as in a function. ``DMibActorEntriesOf`` on a local
 is a misuse (members, parameters and results of member functions only). The
 "empty collection" axiom applies to a construction of the annotated
 collection's own type only, a default-constructed record of any other class
-judged like any argument; an argument given by reference or pointer whose
+judged like any argument, by the one routine of what is given to an
+annotated collection (a call's arguments, a constructor's, where each must
+be a proven entry, and brace fields), whatever the parameter's spelling (a
+base pointer, a reference to a pointer); an argument given by reference or pointer whose
 own type is related to the element type by inheritance in either direction
 (the element type, derived from it, or a base of it, ``CPlainBase &rLocal =
 Local``) may be an element: a proven entry whatever the parameter's type,
@@ -640,8 +643,11 @@ From a collection of ``T *`` annotated with the member only a stored ``T *``
 is an entry (by the same predicate the credit uses); any other pointer or
 reference to ``T`` it gives is a lookup, and a C-variadic accessor gives
 nothing. A non-const member function of an annotated collection
-must be an insert (given at least one pointer or reference to the element
-type, each verified), a removal (one of ``RemovingMethods``), or an accessor
+must be an insert (a parameter declared a pointer or reference to the
+element type itself, also a reference to such a pointer, given an argument,
+each verified; an argument related to the element type by inheritance given
+to a parameter of another type, a base, must be a proven entry but makes no
+insert, ``f_AddCopyOf(CPlainBase const &)``), a removal (one of ``RemovingMethods``), or an accessor
 (with a declared, callable const twin); any other, like ``f_Emplace(1)``,
 could make entries of its own and is reported at the call. It may give back
 nothing, a number, a ``T *``, a pointer or reference to ``T``,

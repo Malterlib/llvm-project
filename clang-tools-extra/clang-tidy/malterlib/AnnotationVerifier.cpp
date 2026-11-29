@@ -2539,8 +2539,14 @@ public:
   struct CArgument {
     /// An element by value, which can't be an entry.
     bool ByValue = false;
-    /// Asked as an entry or a slot (an insert).
+    /// Asked as an entry or a slot: of a parameter declared a pointer or a
+    /// reference to the element type itself (also a reference to such a
+    /// pointer), an insert; of another (a base), only a proven entry, not
+    /// an insert (round 346).
     bool Asked = false;
+    /// Whether the parameter is declared a pointer or reference to the
+    /// element type itself, which makes the call an insert.
+    bool Inserts = false;
     bool Proven = true;
   };
   CArgument argument(QualType Type, const Expr *Argument, QualType Collection);
@@ -3387,10 +3393,17 @@ CProof::CArgument CProof::argument(QualType Type, const Expr *Argument,
       return relatedByInheritance(Object, Element);
     });
   };
-  if ((Type->isPointerType() || Type->isReferenceType()) &&
-      !(Type->isPointerType() && ElementOf(Type->getPointeeType())) &&
-      !(Type->isReferenceType() && ElementOf(Referent)) &&
-      !(Type->isReferenceType() && Referent->isPointerType())) {
+  // Of a parameter declared a pointer or a reference to the element type
+  // itself, also a reference to such a pointer: an insert (round 346).
+  Judged.Inserts =
+      (Type->isPointerType() && ElementOf(Type->getPointeeType())) ||
+      (Type->isReferenceType() && ElementOf(Referent)) ||
+      (Type->isReferenceType() && Referent->isPointerType() &&
+       ElementOf(Referent->getPointeeType()));
+  // Whatever the parameter's spelling, a base pointer or a reference to a
+  // pointer too, an argument that may be an element is a proven entry
+  // (round 346).
+  if ((Type->isPointerType() || Type->isReferenceType()) && !Judged.Inserts) {
     const Expr *Own = argumentOwnObject(Argument);
     const QualType OwnType = Own ? Own->getType() : QualType();
     const bool Pointer = !OwnType.isNull() && OwnType->isPointerType();
@@ -3398,7 +3411,9 @@ CProof::CArgument CProof::argument(QualType Type, const Expr *Argument,
         ElementOrDerived(Pointer ? OwnType->getPointeeType()
                                  : OwnType.getNonReferenceType())) {
       Judged.Asked = true;
-      Judged.Proven = Pointer ? value(Argument) : designates(Argument);
+      Judged.Proven =
+          Pointer ? (Argument->isGLValue() ? loaded(Argument) : value(Argument))
+                  : designates(Argument);
       return Judged;
     }
   }
@@ -3493,22 +3508,14 @@ bool CProof::collection(const Expr *E, QualType Own) {
       return false;
     if (Constructor->isCopyOrMoveConstructor() && Construct->getNumArgs() == 1)
       return collection(Construct->getArg(0), Own);
-    auto ElementOf = [&](QualType Element) {
-      return isElementTypeOf(Element, Of->getType(), Context);
-    };
+    // Each argument by the one routine of what is given to an annotated
+    // collection (argument, round 346), whatever the parameter's spelling: a
+    // proven entry; a key or a number isn't, which a constructor, passing no
+    // gate of a call, could make entries of its own from (round 326).
     for (unsigned i = 0; i < Construct->getNumArgs(); ++i) {
-      const Expr *Argument = Construct->getArg(i);
-      const QualType Type = Constructor->getParamDecl(i)->getType();
-      const QualType Referent = Type.getNonReferenceType();
-      bool Proven = false;
-      if (Type->isPointerType() && ElementOf(Type->getPointeeType()))
-        Proven = value(Argument);
-      else if (Type->isReferenceType() && Referent->isPointerType() &&
-               ElementOf(Referent->getPointeeType()))
-        Proven = Argument->isGLValue() ? loaded(Argument) : value(Argument);
-      else if (Type->isReferenceType() && ElementOf(Referent))
-        Proven = designates(Argument);
-      if (!Proven)
+      const CArgument Judged = argument(Constructor->getParamDecl(i)->getType(),
+                                        Construct->getArg(i), Own);
+      if (!Judged.Proven || !Judged.Asked)
         return false;
     }
     return true;
@@ -4419,7 +4426,7 @@ void CVerifier::collectionCall(const CallExpr *Call, const ValueDecl *Declared,
     }
     if (!Judged.Proven)
       report(EVerifyFinding::Unproven, Argument, Declared);
-    Inserts = Inserts || Judged.Asked;
+    Inserts = Inserts || (Judged.Asked && Judged.Inserts);
   }
   // The arguments past the parameters of a C-variadic one, each judged by
   // its own type (round 328).
@@ -4433,7 +4440,7 @@ void CVerifier::collectionCall(const CallExpr *Call, const ValueDecl *Declared,
       report(Judged.ByValue ? EVerifyFinding::Unfollowed
                             : EVerifyFinding::Unproven,
              Argument, Declared);
-    Inserts = Inserts || Judged.Asked;
+    Inserts = Inserts || (Judged.Asked && Judged.Inserts);
   }
   // Only an insert, given an entry; a removal (RemovingMethods); or an
   // accessor, with a const twin. Any other could make entries of its own.
