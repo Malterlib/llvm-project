@@ -82,8 +82,7 @@ void RunsToCompletionCheck::checkUse(const Expr *Use,
   // unless a jump to a label or a case in it can reach it.
   for (DynTypedNode Node = DynTypedNode::create(*Use);;) {
     const auto Parents = instantiatedParents(Node, Context);
-    if (Parents.empty() || Parents[0].get<LambdaExpr>() ||
-        Parents[0].get<FunctionDecl>())
+    if (Parents.empty() || endsOwnCode(Parents[0]))
       break;
     if (const auto *If = Parents[0].get<IfStmt>();
         If && !If->isConsteval() && If->getCond() &&

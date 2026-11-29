@@ -612,60 +612,73 @@ static bool fixedThroughBases(QualType Of, const RecordDecl *Owner) {
 /// (round 325).
 static thread_local unsigned EntriesOfCredits = 0;
 
-namespace {
-/// What is asked of a lookup (round 349): the value or the place a
-/// variable holds, of its type, whatever expressions lead from it to the
-/// lookup. Whether it is a slot of a collection of pointers or what a slot
-/// holds is decided once, by it, where the slot is loaded (a variable that
-/// holds a pointer by value loads it), not passed on through each kind of
-/// expression.
-struct CJudged {
-  QualType Type;
-  /// A place, what a reference is bound to, not a value.
-  bool Place = false;
-};
-} // namespace
-
-/// Of \p Init, what it is, unless asked of a variable: of a load the value
-/// loaded, of a glvalue the place.
-static CJudged judgedOf(const Expr *Init) {
-  const Expr *Read = Init;
-  while (true)
-    if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(Read))
-      Read = Cleanups->getSubExpr();
-    else if (const auto *Paren = dyn_cast<ParenExpr>(Read))
-      Read = Paren->getSubExpr();
-    else
-      break;
-  if (const auto *Cast = dyn_cast<ImplicitCastExpr>(Read);
-      Cast && Cast->getCastKind() == CK_LValueToRValue)
-    return {Cast->getType(), false};
-  return {Read->getType().getNonReferenceType(), Read->isGLValue()};
+/// \p E past the wrappers and implicit conversions lookupCollection looks
+/// through (skipWrappers), \p Offset changed by the levels they move
+/// (round 350): an lvalue-to-rvalue load one down, a temporary materialized
+/// for a value that isn't a class one up; any other conversion keeps the
+/// level, so a slot stays a slot under it.
+static const Expr *strippedLevels(const Expr *E, int &Offset) {
+  for (int Step = 0; E && Step < 64; ++Step) {
+    const Expr *Next = E;
+    if (const auto *Paren = dyn_cast<ParenExpr>(E))
+      Next = Paren->getSubExpr();
+    else if (const auto *Cast = dyn_cast<ImplicitCastExpr>(E)) {
+      if (Cast->getCastKind() == CK_LValueToRValue)
+        --Offset;
+      Next = Cast->getSubExpr();
+    } else if (const auto *Full = dyn_cast<FullExpr>(E))
+      Next = Full->getSubExpr();
+    else if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E)) {
+      if (!Temporary->getType()->isRecordType())
+        ++Offset;
+      Next = Temporary->getSubExpr();
+    } else if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(E))
+      Next = Bind->getSubExpr();
+    else if (const auto *Construct = dyn_cast<CXXConstructExpr>(E);
+             Construct && Construct->getNumArgs() == 1 &&
+             !isa<CXXTemporaryObjectExpr>(Construct))
+      Next = Construct->getArg(0);
+    if (Next == E)
+      return E;
+    E = Next;
+  }
+  return E;
 }
 
-/// Whether \p Judged is a slot of a collection of pointers, a pointer to
-/// one, or a reference to one, not what it holds.
-static bool judgedSlot(const CJudged &Judged) {
-  const QualType Type = Judged.Type.getNonReferenceType();
-  return Judged.Place
-             ? Type->isPointerType()
-             : Type->isPointerType() && Type->getPointeeType()->isPointerType();
+/// The level of what is asked, at \p Offset from what \p Lookup gives,
+/// against a slot of the collection of pointers it is a lookup into (round
+/// 350): the slot as a place 0 (a `T *&` result), a pointer to it or an
+/// iterator at it 1 (`T *const *`, a class), what it holds -1 (a `T *`
+/// result). Of 0 or more the slot is asked, below 0 what it holds: only a
+/// load of the slot turns it into its entry, never the type of what holds
+/// the value or of the outermost expression.
+static int askedLevel(const CallExpr *Lookup, int Offset) {
+  const QualType Type = Lookup->getType();
+  int Level = 0;
+  if (!Lookup->isGLValue()) {
+    if (Type->isPointerType())
+      Level = Type->getPointeeType()->isPointerType() ? 1 : -1;
+    else if (Type->isRecordType())
+      Level = 1;
+  }
+  return Level + Offset;
 }
 
 /// The collection that \p Object designates, when it is a field declared
 /// with `DMibActorEntries`, also through local references and pointers to it,
 /// through up to 64 of them and addresses and dereferences, and both values of
 /// up to 4 nested conditionals, \p Branches, which each look at two. Of a
-/// lookup, \p Judged tells whether its slot or what it holds is asked.
+/// lookup, \p Offset is where what is asked is from what it gives
+/// (askedLevel).
 static const FieldDecl *annotatedCollection(const Expr *Object,
                                             const Expr *&Owner,
                                             const CallExpr *Lookup = nullptr,
                                             int Depth = 0, int Branches = 0,
-                                            const CJudged *Judged = nullptr,
+                                            const int *Offset = nullptr,
                                             bool OldLocal = false) {
   if (stackNearlyExhausted())
     return withStack([&] {
-      return annotatedCollection(Object, Owner, Lookup, Depth, Branches, Judged,
+      return annotatedCollection(Object, Owner, Lookup, Depth, Branches, Offset,
                                  OldLocal);
     });
   if (!Object || Depth > 64 || Branches > 4)
@@ -677,7 +690,7 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
     // Of one declared both to own entries and to hold entries of another
     // member, what a lookup gives of that member's entries is kept by that
     // member's rules; its own slots by its own. An entry it gives as a value,
-    // or a slot loaded (\p Judged, round 349), is never kept by its own
+    // or a slot loaded (askedLevel, rounds 349, 350), is never kept by its own
     // rules, which keep its slots, not what they point to.
     if (const FieldDecl *Of =
             Field ? entriesOfAt(Member, const_cast<ASTContext &>(
@@ -686,11 +699,11 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
         Of && Field && annotatedPhases(Field, AnnotationActorEntries) &&
         Lookup) {
       const bool Slot =
-          Judged ? judgedSlot(*Judged)
+          Offset ? askedLevel(Lookup, *Offset) >= 0
                  : Lookup->getType()->isPointerType() &&
                        (Lookup->isGLValue() ||
                         Lookup->getType()->getPointeeType()->isPointerType());
-      const bool Loaded = Judged && !Slot;
+      const bool Loaded = Offset && !Slot;
       if (!OldLocal &&
           creditedEntriesOfAt(
               Member, const_cast<ASTContext &>(Field->getASTContext())) == Of &&
@@ -727,7 +740,7 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
         onObjectPath(Member->getBase(), Member->isArrow(),
                      const_cast<ASTContext &>(Field->getASTContext())) &&
         givesEntryOfMember(Lookup, Field, Of, Field->getASTContext(),
-                           Judged && !judgedSlot(*Judged))) {
+                           Offset && askedLevel(Lookup, *Offset) < 0)) {
       ++EntriesOfCredits;
       return Of;
     }
@@ -737,7 +750,7 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
       Unary && (Unary->getOpcode() == UO_Deref ||
                 Unary->getOpcode() == UO_AddrOf))
     return annotatedCollection(Unary->getSubExpr(), Owner, Lookup, Depth + 1,
-                               Branches, Judged, OldLocal);
+                               Branches, Offset, OldLocal);
   // A conditional, `(bChoose ? mp_Items : mp_Other)`, when both values are
   // collections that lose entries in the same phases of the same object, what
   // a comma gives, `(void(0), mp_Items)`, and a cast to a reference to it.
@@ -746,15 +759,15 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
     if (const llvm::SmallVector<const Expr *, 2> Arms = keptArms(Conditional);
         Arms.size() == 1)
       return annotatedCollection(Arms.front(), Owner, Lookup, Depth + 1,
-                                 Branches, Judged, OldLocal);
+                                 Branches, Offset, OldLocal);
     const Expr *TrueOwner = nullptr;
     const Expr *FalseOwner = nullptr;
     const FieldDecl *TrueField =
         annotatedCollection(Conditional->getTrueExpr(), TrueOwner, Lookup,
-                            Depth + 1, Branches + 1, Judged, OldLocal);
+                            Depth + 1, Branches + 1, Offset, OldLocal);
     const FieldDecl *FalseField =
         annotatedCollection(Conditional->getFalseExpr(), FalseOwner, Lookup,
-                            Depth + 1, Branches + 1, Judged, OldLocal);
+                            Depth + 1, Branches + 1, Offset, OldLocal);
     // The same member of both (also through a collection of its entries,
     // DMibActorEntriesOf), whose rules, also the Owner rule's key, are one;
     // of two, ones that lose entries in the same phases, which keep both the
@@ -790,11 +803,11 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
   if (const auto *Comma = dyn_cast<BinaryOperator>(E);
       Comma && Comma->getOpcode() == BO_Comma)
     return annotatedCollection(Comma->getRHS(), Owner, Lookup, Depth + 1,
-                               Branches, Judged, OldLocal);
+                               Branches, Offset, OldLocal);
   if (const auto *Cast = dyn_cast<ExplicitCastExpr>(E);
       Cast && Cast->isGLValue())
     return annotatedCollection(Cast->getSubExpr(), Owner, Lookup, Depth + 1,
-                               Branches, Judged, OldLocal);
+                               Branches, Offset, OldLocal);
   if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
     const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
     if (!Variable || !Variable->hasLocalStorage() || isa<ParmVarDecl>(Variable))
@@ -804,7 +817,7 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
     if (Variable->getInit() && Variable->getType()->isReferenceType() &&
         !isExtendingReference(Variable))
       return annotatedCollection(Variable->getInit(), Owner, Lookup, Depth + 1,
-                                 Branches, Judged, OldLocal);
+                                 Branches, Offset, OldLocal);
     if (!Variable->getType().getNonReferenceType()->isPointerType())
       return nullptr;
     // Of a pointer, for the credit of a collection of entries of another
@@ -817,7 +830,7 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
         Values.Values.size() == 1 && !Values.Values.front().second)
       Shared =
           annotatedCollection(Values.Values.front().first, SharedOwner, Lookup,
-                              Depth + 1, Branches, Judged, OldLocal);
+                              Depth + 1, Branches, Offset, OldLocal);
     // Of a DMibActorEntries collection as before this work: unchanged, what
     // it is made with; changed, what it was last assigned on every path,
     // like `pItems = pSaved` (recorded for MAL-244); never the credit of
@@ -828,7 +841,7 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
     const Expr *OldOwner = nullptr;
     if (const FieldDecl *Old =
             Value ? annotatedCollection(Value, OldOwner, Lookup, Depth + 1,
-                                        Branches, Judged, /*OldLocal=*/true)
+                                        Branches, Offset, /*OldLocal=*/true)
                   : nullptr) {
       Owner = OldOwner;
       return Old;
@@ -850,21 +863,21 @@ static bool pointsToEntryOf(QualType Type, const FieldDecl *Of) {
          EEntriesOfShape::Points;
 }
 
-/// \p Asked, what is asked of the lookup (CJudged), when not what \p Init
-/// is, as of a variable that holds it (round 349); \p Parameter, when given,
-/// is set to the parameter declared to point to an entry
-/// (DMibActorEntriesOf) that the value is reached from.
+/// \p Level, the level of what is asked against \p Init (askedLevel, round
+/// 350): each expression on the way to the lookup adds its own, a load one
+/// down, `*` one down, `&` one up, a local held by value one up, a cast none;
+/// \p Parameter, when given, is set to the parameter declared to point to an
+/// entry (DMibActorEntriesOf) that the value is reached from.
 static const FieldDecl *
 lookupCollection(const Expr *Init, const Expr *&Key, const Expr *&Owner,
                  int Depth = 0, const ParmVarDecl **Parameter = nullptr,
-                 std::optional<CJudged> Asked = std::nullopt) {
+                 int Level = 0) {
   if (stackNearlyExhausted())
     return withStack([&] {
-      return lookupCollection(Init, Key, Owner, Depth, Parameter, Asked);
+      return lookupCollection(Init, Key, Owner, Depth, Parameter, Level);
     });
   if (!Init || Depth > 8)
     return nullptr;
-  const CJudged Judged = Asked ? *Asked : judgedOf(Init);
   // The value of a pointer member of an entry, `int *pValue =
   // mp_Items[Key].m_pValue`, points to an object of its own, which can be
   // replaced while the entry stays.
@@ -928,7 +941,7 @@ lookupCollection(const Expr *Init, const Expr *&Key, const Expr *&Owner,
     } else
       break;
   }
-  const Expr *E = skipWrappers(Init)->IgnoreParenImpCasts();
+  const Expr *E = strippedLevels(Init, Level);
   // What a member function declared to give an entry of a member of its
   // object (DMibActorEntriesOf) gives, by its declaration, also an operator,
   // `(*this)()`.
@@ -988,7 +1001,7 @@ lookupCollection(const Expr *Init, const Expr *&Key, const Expr *&Owner,
   if (const auto *Comma = dyn_cast<BinaryOperator>(E);
       Comma && Comma->getOpcode() == BO_Comma)
     return lookupCollection(preservedValue(Comma), Key, Owner, Depth + 1,
-                            Parameter, Judged);
+                            Parameter, Level);
   // Either value of a conditional, of the same collection of the same
   // object, `bFirst ? mp_Items[1] : mp_Items[2]`, which have no one key;
   // each arm told with all it is asked, the parameter it is of too.
@@ -996,17 +1009,17 @@ lookupCollection(const Expr *Init, const Expr *&Key, const Expr *&Owner,
     if (const llvm::SmallVector<const Expr *, 2> Arms = keptArms(Conditional);
         Arms.size() == 1)
       return lookupCollection(Arms.front(), Key, Owner, Depth + 1, Parameter,
-                              Judged);
+                              Level);
     const Expr *TrueKey = nullptr;
     const Expr *TrueOwner = nullptr;
     const ParmVarDecl *TrueParameter = nullptr;
     const ParmVarDecl *FalseParameter = nullptr;
     const FieldDecl *True =
         lookupCollection(Conditional->getTrueExpr(), TrueKey, TrueOwner,
-                         Depth + 1, &TrueParameter, Judged);
+                         Depth + 1, &TrueParameter, Level);
     const FieldDecl *False =
         lookupCollection(Conditional->getFalseExpr(), Key, Owner, Depth + 1,
-                         &FalseParameter, Judged);
+                         &FalseParameter, Level);
     if (Parameter && !*Parameter)
       *Parameter = TrueParameter ? TrueParameter : FalseParameter;
     // Also of two collections of the object of the same type that lose entries
@@ -1075,62 +1088,64 @@ lookupCollection(const Expr *Init, const Expr *&Key, const Expr *&Owner,
     if (Unary->getOpcode() == UO_Deref && IsMemberOfEntry(Unary->getSubExpr()))
       return nullptr;
     return lookupCollection(Unary->getSubExpr(), Key, Owner, Depth + 1,
-                            Parameter, Judged);
+                            Parameter,
+                            Level + (Unary->getOpcode() == UO_Deref ? -1 : 1));
   }
   if (const auto *Member = dyn_cast<MemberExpr>(E);
       Member && isa<FieldDecl>(Member->getMemberDecl())) {
     if (Member->isArrow() && IsMemberOfEntry(Member->getBase()))
       return nullptr;
     return lookupCollection(Member->getBase(), Key, Owner, Depth + 1, Parameter,
-                            Judged);
+                            Level - (Member->isArrow() ? 1 : 0));
   }
   // Also through a cast to a reference, `static_cast<int &>(mp_Items[1].m_Value)`,
   // and a pointer to a member, `mp_Items[1].*pmValue`.
   if (const auto *Cast = dyn_cast<ExplicitCastExpr>(E); Cast && Cast->isGLValue())
     return lookupCollection(Cast->getSubExpr(), Key, Owner, Depth + 1,
-                            Parameter, Judged);
+                            Parameter, Level);
   if (const auto *Pointer = dyn_cast<BinaryOperator>(E);
       Pointer && Pointer->isPtrMemOp() && !Pointer->getType()->isFunctionType() &&
       !Pointer->getType()->isSpecificBuiltinType(BuiltinType::BoundMember))
     return Pointer->getOpcode() == BO_PtrMemI &&
                    IsMemberOfEntry(Pointer->getLHS())
                ? nullptr
-               : lookupCollection(Pointer->getLHS(), Key, Owner, Depth + 1,
-                                  Parameter, Judged);
+               : lookupCollection(
+                     Pointer->getLHS(), Key, Owner, Depth + 1, Parameter,
+                     Level - (Pointer->getOpcode() == BO_PtrMemI ? 1 : 0));
   // An element of an array in the entry, `mp_Items[1].m_Values[0]`, and the
   // entry offset, `&mp_Items[1] + 0`, are in the entry.
   if (const auto *Subscript = dyn_cast<ArraySubscriptExpr>(E);
       Subscript &&
       Subscript->getBase()->IgnoreParenImpCasts()->getType()->isArrayType())
     return lookupCollection(Subscript->getBase(), Key, Owner, Depth + 1,
-                            Parameter, Judged);
+                            Parameter, Level);
   if (const auto *Offset = dyn_cast<BinaryOperator>(E);
       Offset && Offset->isAdditiveOp() && Offset->getType()->isPointerType())
     return lookupCollection(Offset->getLHS()->getType()->isPointerType()
                                 ? Offset->getLHS()
                                 : Offset->getRHS(),
-                            Key, Owner, Depth + 1, Parameter, Judged);
+                            Key, Owner, Depth + 1, Parameter, Level);
   // A handle made from a single lookup, like `CHandle Handle{*pEntry}`, or a
   // copy of one.
   if (const auto *List = dyn_cast<InitListExpr>(E);
       List && isReferenceHandle(List->getType()))
     return List->getNumInits() == 1
                ? lookupCollection(preservedValue(List), Key, Owner, Depth + 1,
-                                  Parameter, Judged)
+                                  Parameter, Level)
                : nullptr;
   // Also with parentheses, `CHandle Handle(*pEntry)` of an aggregate.
   if (const auto *List = dyn_cast<CXXParenListInitExpr>(E);
       List && isReferenceHandle(List->getType()))
     return List->getInitExprs().size() == 1
                ? lookupCollection(preservedValue(List), Key, Owner, Depth + 1,
-                                  Parameter, Judged)
+                                  Parameter, Level)
                : nullptr;
   if (const auto *Construct = dyn_cast<CXXConstructExpr>(E);
       Construct && Construct->getNumArgs() == 1 &&
       isReferenceHandle(Construct->getType()) &&
       Construct->getConstructor()->isCopyOrMoveConstructor())
     return lookupCollection(Construct->getArg(0), Key, Owner, Depth + 1,
-                            Parameter, Judged);
+                            Parameter, Level);
   // A handle made with more arguments, of which one is bound to a reference
   // or pointer, like `CHandle Handle(Entry, Tag)`.
   if (const auto *Construct = dyn_cast<CXXConstructExpr>(E);
@@ -1148,7 +1163,7 @@ lookupCollection(const Expr *Init, const Expr *&Key, const Expr *&Owner,
       Borrowed = Construct->getArg(iArgument);
     }
     return Borrowed ? lookupCollection(Borrowed, Key, Owner, Depth + 1,
-                                       Parameter, Judged)
+                                       Parameter, Level)
                     : nullptr;
   }
   if (const auto *Call = dyn_cast<CXXOperatorCallExpr>(E)) {
@@ -1159,14 +1174,14 @@ lookupCollection(const Expr *Init, const Expr *&Key, const Expr *&Owner,
       if (!Call->isGLValue() && !canHoldLookup(Call->getType()))
         return nullptr;
       Key = Call->getNumArgs() >= 2 ? Call->getArg(1) : nullptr;
-      return annotatedCollection(Call->getArg(0), Owner, Call, 0, 0, &Judged);
+      return annotatedCollection(Call->getArg(0), Owner, Call, 0, 0, &Level);
     }
     if ((Call->getOperator() == OO_Star || Call->getOperator() == OO_Arrow) &&
         Call->getNumArgs() == 1)
       return IsMemberOfEntry(Call->getArg(0))
                  ? nullptr
                  : lookupCollection(Call->getArg(0), Key, Owner, Depth + 1,
-                                    Parameter, Judged);
+                                    Parameter, Level - 1);
     return nullptr;
   }
   // A free `begin(Container)`, like a loop over it uses.
@@ -1180,10 +1195,10 @@ lookupCollection(const Expr *Init, const Expr *&Key, const Expr *&Owner,
   if (const CMemberCall Call = memberCallOf(E)) {
     const Expr *Object = Call->getImplicitObjectArgument();
     if (isReferenceHandle(Object->IgnoreParenImpCasts()->getType()))
-      return lookupCollection(Object, Key, Owner, Depth + 1, Parameter, Judged);
+      return lookupCollection(Object, Key, Owner, Depth + 1, Parameter, Level);
     Key = Call->getNumArgs() >= 1 ? Call->getArg(0) : nullptr;
     if (const FieldDecl *Collection =
-            annotatedCollection(Object, Owner, Call, 0, 0, &Judged))
+            annotatedCollection(Object, Owner, Call, 0, 0, &Level))
       return Collection;
     // What a getter of an entry gives of it, `mp_Items[1].f_GetName()` of
     // `return m_Name;`, which is in the entry, like `mp_Items[1].m_Name`.
@@ -1208,8 +1223,9 @@ lookupCollection(const Expr *Init, const Expr *&Key, const Expr *&Owner,
       if (!Values.empty() &&
           givesOnlyMembers(Values, explicitObjectOf(Definition))) {
         const unsigned Before = EntriesOfCredits;
-        const FieldDecl *Of =
-            lookupCollection(Object, Key, Owner, Depth + 1, Parameter, Judged);
+        const FieldDecl *Of = lookupCollection(
+            Object, Key, Owner, Depth + 1, Parameter,
+            Level - (Object->getType()->isPointerType() ? 1 : 0));
         return EntriesOfCredits == Before ? Of : nullptr;
       }
     }
@@ -1243,21 +1259,21 @@ lookupCollection(const Expr *Init, const Expr *&Key, const Expr *&Owner,
     // A local reference keeps whether its referent is loaded where it is
     // read; a local pointer holds what it is made with.
     const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
-    // A pointer loaded from the slot the hidden iterator of a range-for is
-    // at, an element reached by iterating, isn't credited (round 341's
-    // limit, rounds 348, 349).
-    if (!judgedSlot(Judged) && Variable && Variable->isImplicit() &&
-        Variable->getIdentifier() &&
-        Variable->getName().starts_with("__begin") &&
-        Variable->getType()->isPointerType() &&
-        Variable->getType()->getPointeeType()->isPointerType())
-      return nullptr;
+    // An element reached by iterating, through the hidden iterator of a
+    // range-for, isn't credited (round 341's limit): its begin isn't a lookup
+    // that gives an entry (givesEntryOfMember).
     if (Variable && Variable->getInit() && !isa<ParmVarDecl>(Variable) &&
         (Variable->hasLocalStorage() || Variable->isInitCapture()) &&
         (Variable->getType()->isReferenceType() ||
          !isChangedVariable(Variable)))
-      return lookupCollection(Variable->getInit(), Key, Owner, Depth + 1,
-                              Parameter, Judged);
+      // Of a local held by value, its place holds the value it is made
+      // with, a level up (round 350); a reference is what it is bound to.
+      return lookupCollection(
+          Variable->getInit(), Key, Owner, Depth + 1, Parameter,
+          Level + (Variable->getType()->isReferenceType() ||
+                           Variable->getType()->isRecordType()
+                       ? 0
+                       : 1));
   }
   return nullptr;
 }
@@ -2918,8 +2934,7 @@ static bool removesOwnEntry(const VarDecl *Variable, const Expr *Key,
                           .empty();
     for (DynTypedNode Up = DynTypedNode::create(*Removal);;) {
       const auto UpParents = instantiatedParents(Up, Context);
-      if (UpParents.empty() || UpParents[0].get<FunctionDecl>() ||
-          UpParents[0].get<LambdaExpr>())
+      if (UpParents.empty() || endsOwnCode(UpParents[0]))
         break;
       Up = UpParents[0];
       const Stmt *Body = nullptr;
@@ -3063,10 +3078,14 @@ std::optional<unsigned> CoroutineActorReferenceCheck::requiredPhasesOf(
   const Expr *Key = nullptr;
   const Expr *Owner = nullptr;
   const ParmVarDecl *FromParameter = nullptr;
-  const FieldDecl *Field =
-      lookupCollection(Value, Key, Owner, 0, &FromParameter,
-                       CJudged{Variable->getType().getNonReferenceType(),
-                               Variable->getType()->isReferenceType()});
+  const FieldDecl *Field = lookupCollection(
+      Value, Key, Owner, 0, &FromParameter,
+      // A local held by value loads what it is given as a
+      // glvalue (round 350).
+      !Variable->getType()->isReferenceType() &&
+              !Variable->getType()->isRecordType() && Value->isGLValue()
+          ? -1
+          : 0);
   if (!Field)
     return std::nullopt;
   // Only the own actor's phases are guarded, and only its destruction ends

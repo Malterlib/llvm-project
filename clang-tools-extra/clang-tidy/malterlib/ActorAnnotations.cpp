@@ -1616,8 +1616,7 @@ bool isErrorResult(const Expr *E) {
         for (DynTypedNode Node = DynTypedNode::create(*Ref);;) {
           const auto Parents =
               instantiatedParents(Node, Local->getASTContext());
-          if (Parents.empty() || Parents[0].get<LambdaExpr>() ||
-              Parents[0].get<FunctionDecl>())
+          if (Parents.empty() || endsOwnCode(Parents[0]))
             break;
           InLoop |= Parents[0].get<ForStmt>() || Parents[0].get<WhileStmt>() ||
                     Parents[0].get<DoStmt>() ||

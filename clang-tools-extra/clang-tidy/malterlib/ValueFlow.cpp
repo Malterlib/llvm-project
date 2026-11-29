@@ -9283,6 +9283,24 @@ void CProvenance::step(
           Parts.push_back(Slot);
     llvm::erase_if(Slots, [](const CSlot &Slot) { return Slot.Element; });
     if (Slots.empty() && !Parts.empty()) {
+      // Each slot of the member's type anywhere in the record, read as
+      // taken to it (Fitted, round 350): the way's own projection doesn't
+      // have the member yet.
+      for (const CSlot &Slot : Parts) {
+        const QualType Holder =
+            (Slot.Path.empty() ? Slot.Variable->getType()
+                               : Slot.Path.back()->getType())
+                .getNonReferenceType();
+        for (const CFitting &Fitting :
+             fittingPaths(Holder, Field->getType().getNonReferenceType())) {
+          CSlot Member{Slot.Variable, Slot.Path, Fitting.Element, Slot.Place};
+          llvm::append_range(Member.Path, Fitting.Path);
+          const bool WasFitted = Fitted;
+          Fitted = true;
+          StoredIn(Member, Reference, AtLevel, true, nullptr);
+          Fitted = WasFitted;
+        }
+      }
       Taking(EProject::Field, Field);
       for (const CSlot &Slot : Parts)
         Stored(Slot, Reference, AtLevel);
@@ -9463,10 +9481,57 @@ void CProvenance::step(
           Next(Each.Argument, AtLevel, /*Part=*/true);
           Taking(EProject::Element);
         }
-        if (!Each.Loaded)
+        if (!Each.Loaded) {
           Next(Each.Argument, AtLevel, /*Part=*/true);
-        else if (Each.Slot && LoadedLevel == AtLevel && AtLevel > 0 &&
-                 throughLocalCopy(Each.Slot, Result)) {
+          // The hand-over to the flow of the argument (round 350): the place
+          // is somewhere in a record of another type, so what is read of it,
+          // the member the way takes or the place itself, is each slot of
+          // fitting type anywhere in the record, read by its path as the
+          // direct access `Local.m_p` is (fittingPaths), which an element at
+          // no index, discarding the way's member, can't tell.
+          const QualType Argument =
+              Each.Argument->getType()->isPointerType()
+                  ? Each.Argument->getType()->getPointeeType()
+                  : Each.Argument->getType().getNonReferenceType();
+          const QualType Read = Taken && !Taken->Path.empty()
+                                    ? Taken->Path.back()->getType()
+                                : Call->isGLValue() ? Call->getType()
+                                : Call->getType()->isPointerType()
+                                    ? Call->getType()->getPointeeType()
+                                    : QualType();
+          // What a slot holds, above level 0, as the member branch reads it.
+          if (AtLevel > 0 && !Read.isNull() && Argument->isRecordType() &&
+              !Read.getNonReferenceType()->isRecordType() &&
+              Argument.getCanonicalType().getUnqualifiedType() !=
+                  Read.getNonReferenceType()
+                      .getCanonicalType()
+                      .getUnqualifiedType()) {
+            bool Told = true;
+            const llvm::SmallVector<CSlot, 2> Holders =
+                Each.Argument->getType()->isPointerType()
+                    ? pointedSlots(Each.Argument, Context, &Told)
+                    : designatedSlots(Each.Argument, Context, &Told);
+            if (Told)
+              for (const CSlot &Holder : Holders) {
+                if (Holder.Element || !Holder.Variable)
+                  continue;
+                for (const CFitting &Fitting :
+                     fittingPaths(Argument, Read.getNonReferenceType())) {
+                  if (Fitting.Element)
+                    continue;
+                  CSlot Slot = Holder;
+                  llvm::append_range(Slot.Path, Fitting.Path);
+                  Taking(EProject::None);
+                  // Already taken to the member the way takes (Fitted).
+                  const bool WasFitted = Fitted;
+                  Fitted = Taken && !Taken->Path.empty();
+                  StoredIn(Slot, false, AtLevel, true, nullptr);
+                  Fitted = WasFitted;
+                }
+              }
+          }
+        } else if (Each.Slot && LoadedLevel == AtLevel && AtLevel > 0 &&
+                   throughLocalCopy(Each.Slot, Result)) {
           // Done as through a local (throughLocalCopy).
         } else if (Each.Slot) {
           // A copy of a record of the same type, the slot as it is, read by
@@ -9877,6 +9942,21 @@ const CReturnedRoots *CProvenance::returnedRoots(const FunctionDecl *Function,
                                   Definition, listedThreadLocalKey()))
                             : Summaries.ReturnedRootsIgnored.get(Definition);
   return Roots ? &*Roots : nullptr;
+}
+
+bool CProvenance::bodiesVisible(const CallExpr *Call,
+                                const FunctionDecl *Callee) const {
+  llvm::SmallVector<const FunctionDecl *, 2> Bodies{Callee};
+  if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+      Method && mayRunOverride(Call, Method))
+    return false;
+  for (const FunctionDecl *Body : Bodies) {
+    const FunctionDecl *Definition = nullptr;
+    if (!Body || !Body->hasBody(Definition) || !Definition ||
+        !Definition->getBody() || isa<CoroutineBodyStmt>(Definition->getBody()))
+      return false;
+  }
+  return true;
 }
 
 CCalledRoots CProvenance::calledRoots(const CallExpr *Call,
@@ -10640,8 +10720,11 @@ llvm::SmallVector<CReturnedPart, 2> walkParts(const CallExpr *Call,
   llvm::SmallVector<CReturnedPart, 2> Parts = returnedPartsOf(Call);
   if (Parts.empty() || listedThreadLocalKey() == 0)
     return Parts;
+  // By the bodies being visible, not by their summaries, one still being
+  // worked out (recursion) visible too, so the answer is the same whatever
+  // the order the walk reaches them in (round 350).
   const FunctionDecl *Callee = Call->getDirectCallee();
-  if (Callee && !CProvenance(Context).calledRoots(Call, Callee).open())
+  if (Callee && CProvenance(Context).bodiesVisible(Call, Callee))
     return {};
   return Parts;
 }

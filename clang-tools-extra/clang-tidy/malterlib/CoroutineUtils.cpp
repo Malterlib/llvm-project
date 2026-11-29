@@ -1273,6 +1273,10 @@ bool runsWhereItIs(const Stmt *S, ASTContext &Context) {
         Lambda && Child && Child == Lambda->getBody()) {
       Owner = Lambda->getCallOperator();
       MadeBy = Lambda;
+    } else if (closureOfCode(Node, Child)) {
+      // A block's code, its own place, which can run whenever the block is
+      // called (round 350).
+      return true;
     } else if (const auto *Function = Node.get<FunctionDecl>()) {
       if (!InInitializer && (!Child || Child != Function->getBody()))
         return OutsideBody();
@@ -1318,8 +1322,18 @@ bool runsWhereItIs(const Stmt *S, ASTContext &Context) {
   return Runs;
 }
 
+bool endsOwnCode(const DynTypedNode &Node) {
+  return Node.get<FunctionDecl>() || Node.get<LambdaExpr>() ||
+         Node.get<BlockDecl>() || Node.get<BlockExpr>();
+}
 
-
+bool closureOfCode(const DynTypedNode &Node, const Stmt *Child) {
+  if (const auto *Lambda = Node.get<LambdaExpr>())
+    return Child && Child == Lambda->getBody();
+  if (const auto *Block = Node.get<BlockDecl>())
+    return Child && Child == Block->getBody();
+  return false;
+}
 
 const FunctionDecl *bodyFunctionOf(const Stmt *S, ASTContext &Context) {
   DynTypedNode Node = DynTypedNode::create(*S);
@@ -1333,6 +1347,9 @@ const FunctionDecl *bodyFunctionOf(const Stmt *S, ASTContext &Context) {
     if (const auto *Lambda = Node.get<LambdaExpr>();
         Lambda && Child && Child == Lambda->getBody())
       return Lambda->getCallOperator();
+    // A block's code is its own place, of no function.
+    if (closureOfCode(Node, Child))
+      return nullptr;
     if (const auto *Function = Node.get<FunctionDecl>())
       return InInitializer || (Child && Child == Function->getBody())
                  ? Function
@@ -10548,7 +10565,7 @@ const Expr *assignedOnEveryPathBefore(const Stmt *Use,
     if (Parents.empty())
       return nullptr;
     const DynTypedNode &Parent = Parents[0];
-    if (Parent.get<LambdaExpr>() || Parent.get<FunctionDecl>())
+    if (endsOwnCode(Parent))
       return nullptr;
     if (const auto *Block = Parent.get<CompoundStmt>()) {
       const SourceManager &SM = Context.getSourceManager();
@@ -15697,6 +15714,9 @@ static const FunctionDecl *functionAround(const Stmt *S, ASTContext &Context) {
     if (const auto *Lambda = Parents[0].get<LambdaExpr>();
         Lambda && Node.get<Stmt>() == Lambda->getBody())
       return Lambda->getCallOperator();
+    // A block's code is its own place, of no function (round 350).
+    if (closureOfCode(Parents[0], Node.get<Stmt>()))
+      return nullptr;
     if (const auto *Function = Parents[0].get<FunctionDecl>())
       return Function;
     Node = Parents[0];
@@ -17226,7 +17246,7 @@ bool insideTryBlock(const Stmt *S, ASTContext &Context) {
       Found = true;
       break;
     }
-    if (Parents[0].get<LambdaExpr>() || Parents[0].get<FunctionDecl>())
+    if (endsOwnCode(Parents[0]))
       break;
     Node = Parents[0];
   }

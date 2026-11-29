@@ -144,8 +144,19 @@ llvm::BitVector reachableBlocks(const CFG &Graph);
 /// enum can hold a value no enumerator names (buildGraph).
 bool runsWhereItIs(const Stmt *S, ASTContext &Context);
 
+/// Whether a walk up from code reaches, at \p Node, where its place ends: a
+/// function, a lambda, an Objective-C block (round 350): the one answer of
+/// "which function's code is this", a closure that can run later being its
+/// own place.
+bool endsOwnCode(const DynTypedNode &Node);
+
+/// Whether \p Node is the closure \p Child is the code of, the body of a
+/// lambda or of an Objective-C block (endsOwnCode).
+bool closureOfCode(const DynTypedNode &Node, const Stmt *Child);
+
 /// The innermost function whose body or member initializer \p S is in, of a
-/// lambda its call operator; null outside one, of a default argument.
+/// lambda its call operator; null outside one, of a default argument, and
+/// in an Objective-C block, whose code is its own place (round 350).
 const FunctionDecl *bodyFunctionOf(const Stmt *S, ASTContext &Context);
 
 /// Whether \p S, in \p Body, the body of \p Owner when it is a function,
@@ -1682,10 +1693,11 @@ llvm::SmallVector<CReturnedPart, 2> returnedPartsOf(const CallExpr *Call);
 /// DMibReturnsPart (round 348, the ONE place this is decided): EITHER the
 /// older answer OR the annotation, never a mixture. Within those checks
 /// (listedThreadLocalKey, their scope), where the older walk can tell what
-/// the call gives, every body that can run seen and no override that can't
-/// (CCalledRoots::open false), no parts: the call is followed by its bodies
-/// alone, as if it weren't annotated. Else, and in every other walk, its
-/// parts (returnedPartsOf).
+/// the call gives, every body that can run visible and no override that
+/// can't (CProvenance::bodiesVisible, by the bodies, not their summaries, so
+/// a body whose summary is being worked out is visible, round 350), no parts:
+/// the call is followed by its bodies alone, as if it weren't annotated. Else,
+/// and in every other walk, its parts (returnedPartsOf).
 llvm::SmallVector<CReturnedPart, 2> walkParts(const CallExpr *Call,
                                               ASTContext &Context);
 

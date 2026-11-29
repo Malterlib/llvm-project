@@ -230,8 +230,7 @@ liveOnResumeHolders(const Stmt *S, ASTContext &Context) {
   DynTypedNode Node = DynTypedNode::create(*S);
   for (int Depth = 0; Depth < 64; ++Depth) {
     const auto Parents = instantiatedParents(Node, Context);
-    if (Parents.empty() || Parents[0].get<LambdaExpr>() ||
-        Parents[0].get<FunctionDecl>())
+    if (Parents.empty() || endsOwnCode(Parents[0]))
       break;
     if (const auto *Block = Parents[0].get<CompoundStmt>()) {
       for (const Stmt *Statement : Block->body())
@@ -1612,7 +1611,7 @@ public:
             Last = Assign;
         }
       }
-      if (Parents[0].get<LambdaExpr>() || Parents[0].get<FunctionDecl>())
+      if (endsOwnCode(Parents[0]))
         break;
       Node = Parents[0];
     }
@@ -1679,8 +1678,7 @@ public:
     DynTypedNode Around = DynTypedNode::create(*Use);
     for (int Step = 0; Step < 256; ++Step) {
       const auto Parents = Context.getParents(Around);
-      if (Parents.empty() || Parents[0].get<LambdaExpr>() ||
-          Parents[0].get<FunctionDecl>())
+      if (Parents.empty() || endsOwnCode(Parents[0]))
         break;
       Around = Parents[0];
       if (const auto *Loop = Around.get<Stmt>();

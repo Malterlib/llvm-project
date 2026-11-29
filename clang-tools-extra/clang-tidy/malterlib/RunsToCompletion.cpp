@@ -882,8 +882,7 @@ static bool inLoopAround(const Stmt *Site, SourceLocation Location,
   DynTypedNode Node = DynTypedNode::create(*Site);
   for (int Depth = 0; Depth < 256; ++Depth) {
     const auto Parents = instantiatedParents(Node, Context);
-    if (Parents.empty() || Parents[0].get<FunctionDecl>() ||
-        Parents[0].get<LambdaExpr>())
+    if (Parents.empty() || endsOwnCode(Parents[0]))
       return false;
     Node = Parents[0];
     if (Node.get<ForStmt>() || Node.get<WhileStmt>() || Node.get<DoStmt>() ||
@@ -949,7 +948,7 @@ static const VarDecl *findJoinGuard(const VarDecl *Collection, const Stmt *Site,
     const auto Parents = instantiatedParents(Node, Context);
     if (Parents.empty())
       return nullptr;
-    if (Parents[0].get<LambdaExpr>() || Parents[0].get<FunctionDecl>())
+    if (endsOwnCode(Parents[0]))
       return nullptr;
     if (const auto *Compound = Parents[0].get<CompoundStmt>()) {
       const Stmt *Child = Node.get<Stmt>();
@@ -1956,8 +1955,7 @@ static bool registersOnResume(const Stmt *S, ASTContext &Context) {
   const Expr *Full = nullptr;
   for (DynTypedNode Up = DynTypedNode::create(*S);;) {
     const auto Parents = instantiatedParents(Up, Context);
-    if (Parents.empty() || Parents[0].get<LambdaExpr>() ||
-        !Parents[0].get<Expr>())
+    if (Parents.empty() || endsOwnCode(Parents[0]) || !Parents[0].get<Expr>())
       break;
     Up = Parents[0];
     Full = Up.get<Expr>();
@@ -1980,8 +1978,7 @@ static bool registersOnResume(const Stmt *S, ASTContext &Context) {
   DynTypedNode Node = DynTypedNode::create(*S);
   for (int Depth = 0; Depth < 256; ++Depth) {
     const auto Parents = instantiatedParents(Node, Context);
-    if (Parents.empty() || Parents[0].get<LambdaExpr>() ||
-        Parents[0].get<FunctionDecl>())
+    if (Parents.empty() || endsOwnCode(Parents[0]))
       return false;
     Node = Parents[0];
     if (const auto *Block = Node.get<CompoundStmt>()) {
@@ -2325,8 +2322,7 @@ static bool insideTry(const Stmt *S, ASTContext &Context) {
   DynTypedNode Node = DynTypedNode::create(*S);
   for (int Depth = 0; Depth < 256; ++Depth) {
     const auto Parents = instantiatedParents(Node, Context);
-    if (Parents.empty() || Parents[0].get<LambdaExpr>() ||
-        Parents[0].get<FunctionDecl>())
+    if (Parents.empty() || endsOwnCode(Parents[0]))
       return false;
     if (const auto *Try = Parents[0].get<CXXTryStmt>();
         Try && Node.get<Stmt>() == Try->getTryBlock())

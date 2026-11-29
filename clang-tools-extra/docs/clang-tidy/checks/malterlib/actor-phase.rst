@@ -603,7 +603,20 @@ result annotation then, ``DMibStaticStorage`` and ``DMibActorEntriesOf``
 alike, whatever members are made before; a call on another object does. A
 by-reference init capture is a local reference made where the lambda is
 made, judged by its initializer there. A materialized temporary is never a
-proven place unless the reference it initializes extends it. An annotation of this work on
+proven place unless the reference it initializes extends it. User-written
+code is read in its semantic form, each once: of a ``co_return`` the
+initialization of the returned value in the promise's ``return_value``
+call (braces to an aggregate with an annotated member, braces or a
+conversion to a constructor with an annotated parameter), of a
+``co_await`` the conversion of its operand into ``await_transform``'s
+parameter; what no user wrote (the awaiter's ready, suspend and resume
+calls, the promise's machinery) isn't read. The code of a lambda and of an
+Objective-C block is its own place for every check, also in a constructor
+or a member initializer. The object a member function is called on is a
+use like any argument: given to an explicit object parameter declared
+``DMibKeepsArgument`` (also of an operator) it is kept. A direct call
+written with operator syntax, ``*this << e``, is a direct call, not a
+pointer to the function. An annotation of this work on
 a structured binding is a misuse reported at the binding, credited
 nowhere. A finding in a function in user code is never dropped: its location falls
 back from the node's spelling (rejected in a system header or token-paste

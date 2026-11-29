@@ -321,6 +321,81 @@ void CBody::addTypeSizes(QualType Type, const Stmt *S, int Depth) {
     addTypeSizes(Desugared, S, Depth + 1);
 }
 
+/// Whether \p Given is \p Written as it is, past what binds a temporary to
+/// a parameter and the conversions that keep the value (round 350): no other
+/// code is in it.
+static bool givenAsWritten(const Expr *Given, const Expr *Written) {
+  for (int Step = 0; Given && Step < 16; ++Step) {
+    if (Given->IgnoreParens() == Written->IgnoreParens())
+      return true;
+    Given = Given->IgnoreParens();
+    if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Given))
+      Given = Temporary->getSubExpr();
+    else if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(Given))
+      Given = Bind->getSubExpr();
+    else if (const auto *Cast = dyn_cast<ImplicitCastExpr>(Given);
+             Cast && (Cast->getCastKind() == CK_NoOp ||
+                      Cast->getCastKind() == CK_LValueToRValue))
+      Given = Cast->getSubExpr();
+    else
+      return false;
+  }
+  return false;
+}
+
+/// Of \p Return, the initialization of the value it returns as the
+/// promise's `return_value` is given it, which the written operand is part
+/// of, also braces' semantic form or the constructor they call; the operand
+/// where there is no such call (round 350).
+static const Expr *returnedInitialization(const CoreturnStmt *Return) {
+  const Expr *Operand = Return->getOperand();
+  const Expr *Promise = Return->getPromiseCall();
+  if (!Operand || !Promise)
+    return Operand;
+  if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(Promise))
+    Promise = Cleanups->getSubExpr();
+  const auto *Call = dyn_cast<CXXMemberCallExpr>(Promise->IgnoreParens());
+  if (!Call || Call->getNumArgs() != 1 ||
+      givenAsWritten(Call->getArg(0), Operand))
+    return Operand;
+  return Call->getArg(0);
+}
+
+/// Of \p Await, its operand as given to the promise's `await_transform`, the
+/// conversion into the parameter, which the written operand is part of; the
+/// operand where there is no such call (round 350).
+static const Expr *transformedOperand(const CoawaitExpr *Await) {
+  const Expr *Operand = Await->getOperand();
+  for (const Expr *At = Await->getCommonExpr(); At;) {
+    At = At->IgnoreParens();
+    if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(At))
+      At = Temporary->getSubExpr();
+    else if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(At))
+      At = Bind->getSubExpr();
+    else if (const auto *Cast = dyn_cast<ImplicitCastExpr>(At))
+      At = Cast->getSubExpr();
+    else if (const auto *Opaque = dyn_cast<OpaqueValueExpr>(At))
+      At = Opaque->getSourceExpr();
+    else if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(At);
+             Operator && Operator->getOperator() == OO_Coawait &&
+             Operator->getNumArgs() >= 1)
+      At = Operator->getArg(0);
+    else if (const auto *Member = dyn_cast<CXXMemberCallExpr>(At)) {
+      const CXXMethodDecl *Method = Member->getMethodDecl();
+      if (Method && Method->getIdentifier() &&
+          Method->getName() == "await_transform" && Member->getNumArgs() == 1)
+        return givenAsWritten(Member->getArg(0), Operand) ? Operand
+                                                          : Member->getArg(0);
+      if (Method && isa<CXXConversionDecl>(Method))
+        At = Member->getImplicitObjectArgument();
+      else
+        break;
+    } else
+      break;
+  }
+  return Operand;
+}
+
 void CBody::add(const Stmt *S, CNode Parent) {
   if (!S || !Parents.try_emplace(S, Parent).second)
     return;
@@ -335,17 +410,25 @@ void CBody::add(const Stmt *S, CNode Parent) {
       add(Opaque->getSourceExpr(), Self);
     add(Each, Self);
   };
-  // As written: the body of a coroutine, the operand of an await or a
-  // return, the syntactic form of a pseudo-object, the semantic form of a
-  // rewritten operator.
+  // User-written code in its semantic form, each once, and none of what no
+  // user wrote (round 350): the body of a coroutine, not the promise's
+  // machinery; of a `co_return` the initialization of the returned value in
+  // the promise's `return_value` call (braces, a conversion, a constructor
+  // call), of which the written operand is part, or the syntactic braces;
+  // of a `co_await` the conversion of its operand into `await_transform`'s
+  // parameter, not the awaiter's ready, suspend and resume calls; the
+  // syntactic form of a pseudo-object, the semantic form of a rewritten
+  // operator.
   if (const auto *Coroutine = dyn_cast<CoroutineBodyStmt>(S))
     return Child(Coroutine->getBody());
+  if (const auto *Await = dyn_cast<CoawaitExpr>(S))
+    return Child(transformedOperand(Await));
   if (const auto *Suspend = dyn_cast<CoroutineSuspendExpr>(S))
     return Child(Suspend->getOperand());
   if (const auto *Dependent = dyn_cast<DependentCoawaitExpr>(S))
     return Child(Dependent->getOperand());
   if (const auto *Return = dyn_cast<CoreturnStmt>(S))
-    return Child(Return->getOperand());
+    return Child(returnedInitialization(Return));
   if (const auto *Pseudo = dyn_cast<PseudoObjectExpr>(S))
     return Child(Pseudo->getSyntacticForm());
   if (const auto *Rewritten = dyn_cast<CXXRewrittenBinaryOperator>(S))
@@ -2462,6 +2545,11 @@ const Stmt *CFixedUses::method(const CallExpr *Call,
     if (!Self->isReferenceType() ||
         Self.getNonReferenceType().isConstQualified())
       return nullptr;
+    // The object is a use like any argument (round 350): given to an
+    // explicit object parameter declared to keep it, it leaves, also of an
+    // operator.
+    if (Constructing && keepsArgument(Method, 0))
+      return Call;
   } else if (Method->isConst())
     return nullptr;
   // Not a call given a callable, which the non-const overload may hand
@@ -2592,9 +2680,16 @@ const Stmt *CFixedUses::argument(const Expr *Call, const Expr *Argument,
   }
   if (Bound)
     Parameter = Bound->getType();
-  // Given to a callee that keeps it, it leaves (rounds 348, 349).
+  // Given to a callee that keeps it as a view that isn't const, it leaves
+  // (rounds 348-350); made const or copied there, it doesn't.
   if (Constructing && Callee && Bound &&
-      keepsArgument(Callee, Bound->getFunctionScopeIndex()))
+      keepsArgument(Callee, Bound->getFunctionScopeIndex()) &&
+      (View == EView::Object
+           ? Parameter->isReferenceType() &&
+                 !Parameter.getNonReferenceType().isConstQualified()
+       : View == EView::Pointer || View == EView::PointerLocal
+           ? !pointeeConst(Parameter.getNonReferenceType())
+           : true))
     return Call;
   // What a call it is changed by gives, a view of it, except a copy or a
   // move of it, or what is assigned from it, which is another object.

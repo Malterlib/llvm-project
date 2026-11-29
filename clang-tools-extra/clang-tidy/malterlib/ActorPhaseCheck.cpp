@@ -396,6 +396,9 @@ static QualType returnedType(const DynTypedNode &Parent, const Expr *Use,
     Node = Parents[0];
     if (const auto *Lambda = Node.get<LambdaExpr>())
       Enclosing = Lambda->getCallOperator();
+    else if (Node.get<BlockDecl>())
+      // A return of a block, its own place (round 350).
+      return QualType();
     else
       Enclosing = Node.get<FunctionDecl>();
   }
@@ -605,8 +608,17 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     // A pointer to a member function with a parameter declared
     // `DMibActorEntriesOf`, through which it can be called with what isn't
     // verified (S5).
+    // A direct call written with operator syntax, `*this << e`, is a
+    // direct call: its callee reference isn't a pointer (round 350).
+    bool OperatorCallee = false;
+    for (const DynTypedNode &Up : Context.getParents(*Ref))
+      if (const auto *Decay = Up.get<ImplicitCastExpr>())
+        for (const DynTypedNode &Call : Context.getParents(*Decay))
+          if (const auto *Operator = Call.get<CXXOperatorCallExpr>();
+              Operator && Operator->getCallee()->IgnoreImpCasts() == Ref)
+            OperatorCallee = true;
     if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
-        Method && Method->isImplicitObjectMemberFunction() &&
+        Method && Method->isImplicitObjectMemberFunction() && !OperatorCallee &&
         !Unevaluated(Ref) &&
         llvm::any_of(Method->parameters(), [](const ParmVarDecl *Parameter) {
           return entriesOfDeclaration(Parameter) != nullptr;
@@ -4033,6 +4045,10 @@ static bool inDeferredLambda(const Stmt *Site, ASTContext &Context) {
     const LambdaExpr *Lambda = Node.get<LambdaExpr>();
     if (Lambda && Child != Lambda->getBody())
       Lambda = nullptr;
+    // An Objective-C block's code, which can run after what makes it ends
+    // (round 350).
+    if (closureOfCode(Node, Child) && Node.get<BlockDecl>())
+      return true;
     const auto *Function = Node.get<FunctionDecl>();
     if (const auto *Operator = dyn_cast_or_null<CXXMethodDecl>(Function);
         Operator && Operator->getParent()->isLambda()) {

@@ -1268,15 +1268,22 @@ pointers, ``for (CEntry *pEntry : mp_Index)`` or ``*mp_Index.begin()``) is
 verified by :doc:`malterlib-actor-phase <actor-phase>` but not credited here,
 which credits the results of the collection's accessors: used after a
 suspension it is reported like any pointer into the actor's data (fails
-closed). Of a collection declared both ``DMibActorEntries`` and
-``DMibActorEntriesOf(Member)``, whether a slot or what it holds is asked is
-decided once, at the load, by what the variable holds (a pointer held by
-value loads it), whatever expressions lead to the lookup: a pointer loaded
+closed). Whether a slot of a collection of pointers or what it holds is
+asked is decided by the loads between the lookup and what is asked, never
+by the type of what holds the value or of the outermost expression: each
+expression on the way counts its own level (a load one down, ``*`` one
+down, ``&`` one up, a local held by value one up, a conversion none), so a
+slot stays a slot under every conversion of its address or of a reference
+to it (to ``void *``, to ``char *`` and back), and only a load of the slot
+turns it into the entry it holds. Of a collection declared both
+``DMibActorEntries`` and ``DMibActorEntriesOf(Member)``, a pointer loaded
 from a slot (by ``operator[]``, ``*`` on a pointer to the slot an accessor
 gives, through a pointer-to-slot local, in each arm of a conditional, also
 a folded one, on a comma's right side) is an entry of ``Member`` and needs
-its phases; the slot itself (a reference to it, a pointer to it) is kept by
-the collection's own rules.
+its phases; the slot itself (a reference to it, a pointer to it, its
+address converted) is kept by the collection's own rules. A collection
+declared ``DMibActorEntriesOf`` never gets fewer reports than the same code
+on the unannotated collection.
 
 Relying on the verifying checks
 -------------------------------

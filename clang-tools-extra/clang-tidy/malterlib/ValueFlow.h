@@ -1130,6 +1130,12 @@ public:
   CCalledRoots calledRoots(const CallExpr *Call,
                            const FunctionDecl *Callee) const;
 
+  // Whether every body \p Call of \p Callee can run is visible, by the
+  // bodies alone, whatever the state of their summaries (round 350): one
+  // whose summary is still being worked out, in recursion, is visible; no
+  // override that can't be seen can run; a coroutine's isn't followed.
+  bool bodiesVisible(const CallExpr *Call, const FunctionDecl *Callee) const;
+
   // Whether what a member function gives by reference or pointer where a
   // body it can run can't be seen is a part of its object that can't be told
   // (the default), or ends there, of a walk that tells it itself.

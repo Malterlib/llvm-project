@@ -233,6 +233,9 @@ static const FunctionDecl *enclosingFunction(DynTypedNode Node,
     Node = Parents[0];
     if (const auto *Lambda = Node.get<LambdaExpr>())
       return Lambda->getCallOperator();
+    // A block's code is its own place, of no function (round 350).
+    if (Node.get<BlockDecl>())
+      return nullptr;
     if (const auto *Function = Node.get<FunctionDecl>())
       return Function;
   }

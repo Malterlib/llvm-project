@@ -548,7 +548,11 @@ Options
    bases, when the translation unit has one, and else by the template and its
    partial specializations, failing closed (a base it can't follow counts as
    callable), so a declaration can get the report of none or several in one
-   translation unit and not in another. On
+   translation unit and not in another. A parameter of a class that is
+   incomplete in a translation unit can't hold a callable there, since no
+   closure can be given to it where its class is incomplete; where the class
+   is complete and callable, the declaration is reported and nothing is
+   credited. On
    a function with none or several such
    parameters, like one given an actor handle beside its closure, the
    annotation is reported where it is: put it on the parameter. Only a

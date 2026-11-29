@@ -4403,6 +4403,9 @@ static const FunctionDecl *executingFunction(const Stmt *Use,
       Closure = Lambda;
       return Lambda->getCallOperator();
     }
+    // A block's code is its own place, of no function (round 350).
+    if (closureOfCode(Parent, Child))
+      return nullptr;
     if (const auto *Function = Parent.get<FunctionDecl>())
       return Function;
     Node = Parent;

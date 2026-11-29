@@ -371,14 +371,22 @@ Options
    the annotation, never a mixture. Where the walk without it can tell what
    the call gives, every body that can run is seen and followed and no
    override that can't be seen can run (a non-virtual function, or a virtual
-   one whose call can only reach seen bodies), that answer is used alone,
+   one whose call can only reach seen bodies; decided by the bodies being
+   visible, not by their summaries, so a body whose summary is still being
+   worked out in a recursion or a mutual recursion is visible, and the
+   result doesn't depend on the order of definitions), that answer is used alone,
    exactly as if the function weren't annotated, so the annotation removes
    nothing these checks report without it; :doc:`malterlib-actor-phase
    <actor-phase>` still verifies the body against the annotation. Only
    where it can't tell (a declaration with no body in the translation unit,
    a virtual function that may be overridden) does the annotation supply
    the answer. There it
-   gives SOME part of the argument, not which: a member read through its
+   gives SOME part of the argument, not which (handed over to the flow of
+   the argument, a place in a record of another type is each slot of
+   fitting type anywhere in it, read by its path as the access written on
+   the argument is, also of a holder copied from another local or reached
+   through a pointer local, and a member read through a pointer to such a
+   part is taken to that member): a member read through its
    result is at an unknown place in the argument's object, anything stored
    anywhere in it, and a store through it can be in any slot of the
    object whose type its value can be, of a record each member's value in
