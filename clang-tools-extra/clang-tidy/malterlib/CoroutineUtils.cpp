@@ -12450,6 +12450,8 @@ bool cantRefer(QualType Type, const ASTContext &Context) {
   return CantRefer(Type, false);
 }
 
+static bool holdsByValue(QualType Of, QualType To, const ASTContext &Context);
+
 EEntriesOfShape entriesOfShape(QualType Declared, const FieldDecl *Of,
                                const ASTContext &Context) {
   if (!Of)
@@ -12478,57 +12480,74 @@ EEntriesOfShape entriesOfShape(QualType Declared, const FieldDecl *Of,
   const bool Intrusive = llvm::any_of(Stored, IsEntry);
   if (Pointers == Intrusive)
     return EEntriesOfShape::Invalid;
-  // The pointer form is refused on a collection any of whose KEY types is
-  // the element type or related to it by inheritance (round 356): it holds
-  // copies of entries in its own storage, `TCMap<CEntry, CEntry *>`. Its
-  // keys: `key_type`, and every template type argument but its policies,
-  // the pointers to entries, and what the pointers it declares it stores
-  // point to, of a parameter not named a key (`value_type = T *`).
+  // The pointer form is refused on a collection that holds copies of
+  // entries in its own storage, by structure, never by a template
+  // parameter's name (round 356): (1) a template type argument of its class,
+  // by value at the top level (packs expanded, default arguments as clang
+  // writes them), that is the element type or related to it by inheritance
+  // is a KEY, unless the class itself declares that what it stores is a
+  // pointer to it (value_type, mapped_type, element_type, which recognise
+  // the pointer form); a pointer, and what only mentions it inside another
+  // template (a comparator, an allocator), isn't one; (2) by the one
+  // containment walk, its fields and bases hold no entry by value
+  // (holdsByValue).
   if (Pointers)
-    if (const auto *Specialization =
-            dyn_cast_or_null<ClassTemplateSpecializationDecl>(
-                Declared.getNonReferenceType()->getAsCXXRecordDecl())) {
-      auto Related = [&](QualType Key) {
+    if (const auto *Record =
+            Declared.getNonReferenceType()->getAsCXXRecordDecl()) {
+      auto Related = [&](QualType Type) {
         return llvm::any_of(Entries, [&](QualType Entry) {
-          return relatedByInheritance(Key, Entry);
+          return relatedByInheritance(Type, Entry);
         });
       };
-      for (const NamedDecl *Found : Specialization->lookup(
-               &const_cast<ASTContext &>(Context).Idents.get("key_type")))
-        if (const auto *Alias = dyn_cast<TypedefNameDecl>(Found);
-            Alias && Related(Alias->getUnderlyingType()))
+      if (const auto *Specialization =
+              dyn_cast<ClassTemplateSpecializationDecl>(Record)) {
+        llvm::SmallVector<QualType, 4> Declares;
+        for (const StringRef Name :
+             {"value_type", "mapped_type", "element_type"}) {
+          llvm::SmallVector<const NamedDecl *, 2> Found;
+          if (lookupMember(
+                  Record,
+                  DeclarationName(
+                      &const_cast<ASTContext &>(Context).Idents.get(Name)),
+                  /*NonStatic=*/false, Found) &&
+              Found.size() == 1)
+            if (const auto *Alias = dyn_cast<TypedefNameDecl>(Found.front()))
+              Declares.push_back(Alias->getUnderlyingType()
+                                     .getCanonicalType()
+                                     .getUnqualifiedType());
+        }
+        TCRecursive<bool(const TemplateArgument &)> IsKey =
+            [&](const TemplateArgument &Argument) -> bool {
+          if (Argument.getKind() == TemplateArgument::Pack)
+            return llvm::any_of(Argument.pack_elements(), IsKey);
+          if (Argument.getKind() != TemplateArgument::Type)
+            return false;
+          const QualType Key = Argument.getAsType()
+                                   .getNonReferenceType()
+                                   .getCanonicalType()
+                                   .getUnqualifiedType();
+          if (Key->isPointerType() || !Related(Key))
+            return false;
+          return llvm::none_of(Declares, [&](QualType Stored) {
+            return Stored->isPointerType() &&
+                   Stored->getPointeeType()
+                           .getCanonicalType()
+                           .getUnqualifiedType() == Key;
+          });
+        };
+        if (llvm::any_of(Specialization->getTemplateArgs().asArray(), IsKey))
           return EEntriesOfShape::Invalid;
-      const TemplateParameterList *Parameters =
-          Specialization->getSpecializedTemplate()->getTemplateParameters();
-      const llvm::ArrayRef<TemplateArgument> Arguments =
-          Specialization->getTemplateArgs().asArray();
-      for (unsigned iArgument = 0; iArgument < Arguments.size(); ++iArgument) {
-        if (Arguments[iArgument].getKind() != TemplateArgument::Type)
-          continue;
-        const NamedDecl *Parameter = iArgument < Parameters->size()
-                                         ? Parameters->getParam(iArgument)
-                                         : nullptr;
-        const StringRef Name = Parameter && Parameter->getIdentifier()
-                                   ? Parameter->getName()
-                                   : StringRef();
-        if (isPolicyParameterName(Name))
-          continue;
-        const QualType Argument = Arguments[iArgument]
-                                      .getAsType()
-                                      .getCanonicalType()
-                                      .getUnqualifiedType();
-        if (Argument->isPointerType() && IsEntry(Argument->getPointeeType()))
-          continue;
-        if (!StringRef(Name.lower()).contains("key") &&
-            llvm::any_of(Stored, [&](QualType Each) {
-              return Each->isPointerType() &&
-                     Each->getPointeeType()
-                             .getCanonicalType()
-                             .getUnqualifiedType() == Argument;
-            }))
-          continue;
-        if (Related(Argument))
-          return EEntriesOfShape::Invalid;
+      }
+      if (Record->hasDefinition()) {
+        const CXXRecordDecl *Definition = Record->getDefinition();
+        for (const QualType Entry : Entries) {
+          for (const CXXBaseSpecifier &Base : Definition->bases())
+            if (holdsByValue(Base.getType(), Entry, Context))
+              return EEntriesOfShape::Invalid;
+          for (const FieldDecl *Field : Definition->fields())
+            if (holdsByValue(Field->getType(), Entry, Context))
+              return EEntriesOfShape::Invalid;
+        }
       }
     }
   return Pointers ? EEntriesOfShape::Pointers : EEntriesOfShape::Intrusive;
@@ -12812,6 +12831,22 @@ static bool plainData(QualType Of, const ASTContext &Context) {
 /// inheritance either way, also a pointer one holds to such; an owner of
 /// unrelated plain data, a string or a vector of numbers, gives nothing
 /// back.
+/// Whether \p Of holds \p To, or a class related to it by inheritance, BY
+/// VALUE, by the one containment walk (walkContained, round 356): by-value
+/// members, bases, array elements, the elements of declared owners and
+/// template type arguments; not through a pointer or a reference.
+static bool holdsByValue(QualType Of, QualType To, const ASTContext &Context) {
+  To = To.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+  return walkContained(Of, Context, [&](QualType Type, int) -> EContained {
+    if (Type->isReferenceType() || Type->isPointerType() ||
+        Type->isMemberPointerType())
+      return EContained::Leaf;
+    if (relatedByInheritance(Type, To))
+      return EContained::Found;
+    return EContained::Into;
+  });
+}
+
 static bool holdsContained(QualType Of, QualType To,
                            const ASTContext &Context) {
   To = To.getNonReferenceType().getCanonicalType().getUnqualifiedType();

@@ -229,9 +229,14 @@ written. A stated limit: a callee given a temporary bound call that keeps it
 beyond the full expression. Every constructor clang makes, the inheriting
 constructor of ``using Base::Base`` too, is verified for the members it
 makes, reported at what declares it. The pointer form of
-``DMibActorEntriesOf`` is a misuse on a collection a key type of which is
-the element type or related to it by inheritance, ``TCMap<CEntry, CEntry
-*>``: it holds copies of entries. The object and parameter forms of
+``DMibActorEntriesOf`` is a misuse, credited nowhere, on a collection that
+holds copies of entries in its own storage, told by structure, never by a
+template parameter's name: a template type argument of its class that is,
+by value at the top level, the element type or related to it by
+inheritance is a key, ``TCMap<CEntry, CEntry *>``, unless the class declares
+that what it stores is a pointer to it (``value_type``, ``mapped_type`` or
+``element_type``); a comparator or an allocator that mentions the element
+type isn't one; and its fields and bases may hold no entry by value. The object and parameter forms of
 ``DMibReturnsPart`` prove nothing through ``this``, a parameter's address or
 a local naming the object once it is indexed or offset (``this[1]``, ``p +
 1``). The loaded value of a pointer member of a declared owner on the path
