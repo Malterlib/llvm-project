@@ -72,8 +72,22 @@ namespace NMib::NContainer
 	template <typename t_CValue>
 	struct TCLinkedList
 	{
+		// As Malterlib_Container_LinkedList.h declares its iterator: another
+		// iterator at the same place from a const member function.
+		struct CIterator
+		{
+			CIterator f_GetIterator() const;
+			void f_Next();
+			void f_Remove();
+			t_CValue *f_GetCurrent() const;
+			operator t_CValue * () const;
+			t_CValue *operator -> () const;
+			void operator ++ ();
+		};
+
 		t_CValue *f_GetFirst();
 		void f_Clear();
+		CIterator f_GetIterator();
 	};
 
 	template <typename t_CValue>

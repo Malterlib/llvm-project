@@ -608,8 +608,11 @@ Options
    vouches only by its target parameter itself declared kept, never by the
    class form, in every form the argument binder models (``Actor(&C::f,
    ...)``, ``Actor.f_Bind<&C::f>(...)``, ``f_BindByValue``), and only when the
-   bound call is a temporary of its full expression (awaited, called, given
-   on, discarded, or converted to a future, which runs it there) or copies
+   bound call is a temporary of its full expression (awaited, a member
+   function or conversion of its own called on it, which runs it there, or
+   a discarded expression statement; not the value of a statement
+   expression, nor the right side of an assignment, ``_H.m_Bound =
+   Actor(...)``, which keep it) or copies
    its arguments: a bound call kept as itself, ``auto Call = Actor(&C::f,
    _f); return Call;`` or returned from an ``auto`` function, holds a
    reference to the keeper's own parameter and lets it go, also kept in
@@ -621,7 +624,9 @@ Options
    ``f_DispatchWithReturn`` alike; an actor call the binder can't bind (a
    target not written ``&C::f``, not a member of an actor class, or that
    can't be told) vouches for nothing, the name rule of ``TCActor`` and its
-   forms never applying to an actor call: a copy or move ASSIGNMENT of a keeper doesn't
+   forms never applying to an actor call (the call operator and the binder
+   forms of the handle; another operator or member function of its class,
+   ``_Actor / fg_Move(_f)``, is judged by C1(d)): a copy or move ASSIGNMENT of a keeper doesn't
    vouch and its result isn't followed: the copy it makes is reported like a
    copy into a local, ``fg_Keeps(Local = _f)``. Every other constructor is judged as one that
    takes the callable. A verified annotation, in the

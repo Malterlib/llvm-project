@@ -1485,7 +1485,18 @@ bool onObjectPath(const Expr *Object, bool Arrow, ASTContext &Context) {
     Nodes.assign(1, Parents[0]);
   }
   const Decl *Root = In ? rootOfContext(In, Context) : nullptr;
-  return Root && receiverPath(Object, Arrow, bodyOf(Root, Context)).Valid;
+  if (!Root)
+    return false;
+  const CPath Path = receiverPath(Object, Arrow, bodyOf(Root, Context));
+  // Every step on the path TO the annotated declaration by the one test of
+  // a creditable step (creditableMemberStep, rounds 336, 360): none through
+  // a `mutable` member or a member of a union; the annotated declaration
+  // itself, not on it, may be mutable (round 349).
+  return Path.Valid && llvm::all_of(Path.Steps, [](const auto &Step) {
+           const auto *Field = dyn_cast<FieldDecl>(Step.first);
+           return Step.second != CPath::Member || !Field ||
+                  creditableMemberStep(Field);
+         });
 }
 
 /// \p Path, of an object of \p From, followed to its member \p Of, through
@@ -2482,11 +2493,11 @@ const Stmt *CFixedUses::handle(const Expr *E, int Depth) {
 /// by \p Call: `*` and `->` give what it is a handle into; stepping and
 /// comparing it read; any other changes. A const member function is judged
 /// by what it GIVES, not by its own constness (decided after the audit of
-/// the differential): one that gives a pointer or a reference to non-const,
-/// a conversion function `operator T *() const` like Malterlib's vector
-/// iterator's, or any accessor, is a non-const view of what the handle
-/// points into, followed; only one whose result can't change the data
-/// reads.
+/// the differential, an allow-list since round 360): it reads only when its
+/// result can't refer back into the data; a pointer or a reference (a
+/// conversion function `operator T *() const` like Malterlib's vector
+/// iterator's, any accessor) is followed as a view, a class by value as
+/// another handle (`CIterator::f_GetIterator() const`).
 const Stmt *CFixedUses::handleOperator(const CallExpr *Call,
                                        const Expr *Handle, int Depth) {
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
@@ -2554,11 +2565,19 @@ const Stmt *CFixedUses::handleOperator(const CallExpr *Call,
       return nullptr;
     if (!Method->isConst())
       return changed(Call, Call, Depth);
+    // An ALLOW-LIST (round 360): a read only when what it gives can't
+    // refer back into the data (a number, a boolean, plain data by the
+    // can't-refer walk); anything else is followed as what it is, another
+    // handle by value too, `CIterator::f_GetIterator() const`.
     if (Call->isGLValue())
       return object(Call, Depth + 1);
     if (Call->getType()->isPointerType())
       return pointer(Call, Depth + 1);
-    return nullptr;
+    if (!canReferBack(Call->getType(), Context))
+      return nullptr;
+    if (Call->getType()->isRecordType())
+      return handle(Call, Depth + 1);
+    return Call;
   }
   return Call;
 }
@@ -5676,8 +5695,25 @@ void CVerifier::collectionCall(const CallExpr *Call, const ValueDecl *Declared,
                                const CPath &Path) {
   const auto *Method = cast<CXXMethodDecl>(Call->getDirectCallee());
   const FieldDecl *Of = creditedEntriesOf(Declared);
-  if (Method->isStatic() || Method->isConst() || !Of)
+  if (Method->isStatic() || !Of)
     return;
+  // A const member function that gives a SLOT (round 360), `T *&` or `T
+  // **` of a pointer to an element that isn't const, gives a slot like a
+  // non-const accessor: `T *&` judged by the slot rule, `T **` reported as
+  // the non-const accessor's is; any other const member function reads.
+  if (Method->isConst()) {
+    const QualType Result = Method->getReturnType();
+    const QualType Slot = Result->isLValueReferenceType()
+                              ? Result.getNonReferenceType()
+                          : Result->isPointerType() ? Result->getPointeeType()
+                                                    : QualType();
+    if (Slot.isNull() || Slot.isConstQualified() || !Slot->isPointerType() ||
+        !isElementTypeOf(Slot->getPointeeType(), Of->getType(), Context))
+      return;
+    if (Result->isLValueReferenceType())
+      return slotResult(Call, Declared, Path);
+    return report(EVerifyFinding::Unfollowed, Call, Declared);
+  }
   const QualType Collection = Declared->getType().getNonReferenceType();
   // A result that is a non-const reference or pointer to the collection's
   // own type gives the collection back, `operator=`, compound assignment, a
@@ -5834,8 +5870,17 @@ void CVerifier::collectionUse(const Expr *E, const ValueDecl *Declared,
     if (Cast->getCastKind() == CK_NoOp ||
         Cast->getCastKind() == CK_DerivedToBase ||
         Cast->getCastKind() == CK_UncheckedDerivedToBase) {
-      if (Cast->getType().isConstQualified())
+      if (Cast->getType().isConstQualified()) {
+        // The object of a const member function, which may give a slot
+        // (collectionCall, round 360).
+        if (const auto *Member = Body.parentOf(Cast).get<MemberExpr>();
+            Member && Member->getBase() == Cast &&
+            isa<CXXMethodDecl>(Member->getMemberDecl()))
+          if (const auto *Call = Body.parentOf(Member).get<CXXMemberCallExpr>();
+              Call && Call->getCallee() == Member)
+            return collectionCall(Call, Declared, Path);
         return;
+      }
       return collectionUse(Cast, Declared, Path, Depth + 1);
     }
     if (Cast->getCastKind() == CK_LValueToRValue)
@@ -6745,10 +6790,19 @@ static bool vouchedCall(const CallExpr *Call, const Expr *Given,
   // An actor call the binder can't bind (a target not written `&C::f`, not
   // a member of an actor class, or that can't be told) vouches for NOTHING
   // (round 358): the name rule of TCActor and its forms (C1(c)) never
-  // applies to an actor call, as the credit gives "can't tell" there.
+  // applies to an actor call, as the credit gives "can't tell" there. Only
+  // to ACTOR CALLS (round 360): the call operator and the binder forms of
+  // the handle; another operator or member function of its class is judged
+  // by C1(d) as before.
   if (Name == "TCActor" || Name == "TCWeakActor" ||
-      Name == "TCDistributedActor")
-    return false;
+      Name == "TCDistributedActor") {
+    const StringRef Called = Callee && Callee->getIdentifier()
+                                 ? identifierTextOf(Callee)
+                                 : StringRef();
+    if (!Callee || Callee->getOverloadedOperator() == OO_Call ||
+        Called == "f_Bind" || Called == "f_BindByValue" || Called == "f_Call")
+      return false;
+  }
   if (!Callee)
     return false;
   // An assignment: only declared so, or of a class declared so.

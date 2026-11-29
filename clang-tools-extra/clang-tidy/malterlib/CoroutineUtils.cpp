@@ -13562,6 +13562,33 @@ static EStatic loadedStatic(const Expr *Loaded, ASTContext &Context, int Depth) 
 /// what can't be told.
 /// At a call only its declaration decides, never a body (VERIFY-GRAMMAR E).
 
+namespace {
+/// Of each reference variable, what what it is bound to designates
+/// (referenceStatic, round 360).
+struct CReferenceStatic {
+  llvm::DenseMap<const VarDecl *, EStatic> Of;
+};
+} // namespace
+
+/// What the reference \p Variable refers to designates (staticIn of its
+/// initializer), once per variable (round 360): a chain of references each
+/// bound to a conditional over the one before, `int &r2 = b ? r1 : r1;`,
+/// was walked once per path, exponential in its length. A cycle, a
+/// reference bound to itself, gives nothing.
+static EStatic referenceStatic(const VarDecl *Variable, ASTContext &Context,
+                               int Depth) {
+  const Expr *Init = Variable->getAnyInitializer();
+  if (!Init)
+    return EStatic::None;
+  auto &Of = astCache<CReferenceStatic>(Context).Of;
+  if (const auto It = Of.find(Variable); It != Of.end())
+    return It->second;
+  Of[Variable] = EStatic::None;
+  const EStatic Result = staticIn(Init, Context, Depth + 1);
+  astCache<CReferenceStatic>(Context).Of[Variable] = Result;
+  return Result;
+}
+
 static EStatic staticIn(const Expr *E, ASTContext &Context, int Depth) {
   // Nothing of a pattern, nor of what has no type.
   if (!E || (Depth > 64 && depthCutOff()) || E->getType().isNull() ||
@@ -13687,9 +13714,7 @@ static EStatic staticIn(const Expr *E, ASTContext &Context, int Depth) {
         return EStatic::Static;
       if (isa<ParmVarDecl>(Variable))
         return EStatic::None;
-      return Variable->getAnyInitializer()
-                 ? staticIn(Variable->getAnyInitializer(), Context, Depth + 1)
-                 : EStatic::None;
+      return referenceStatic(Variable, Context, Depth);
     }
     // Its own storage: static, not of a thread.
     return Variable->hasGlobalStorage() &&
@@ -13885,32 +13910,62 @@ const FunctionDecl *actorCallTarget(const CallExpr *Call, unsigned &iFirst) {
 /// `TCFutureWithExceptionTransformer` holding it by value, `TCFuturePack`,
 /// `CNoUnwrapAsyncResult` holding a pointer to it.
 static bool holdsOrRefersTo(QualType Of, QualType Bound,
-                            const ASTContext &Context) {
+                            const ASTContext &Context, bool Itself = true) {
+  // With Itself false, only what it holds or refers to, not the type itself
+  // (round 360): of the object a bound call is given to.
   Bound = Bound.getNonReferenceType().getCanonicalType().getUnqualifiedType();
   return walkContained(
-      Of.getNonReferenceType(), Context, [&](QualType Type, int) -> EContained {
+      Of.getNonReferenceType(), Context,
+      [&](QualType Type, int Depth) -> EContained {
         if (Type->isReferenceType() || Type->isPointerType())
           return relatedByInheritance(Type->getPointeeType(), Bound)
                      ? EContained::Found
                      : EContained::Leaf;
-        if (relatedByInheritance(Type, Bound))
+        if ((Itself || Depth > 0) && relatedByInheritance(Type, Bound))
           return EContained::Found;
         return EContained::Into;
       });
 }
 
+/// Of a statement \p S in a compound statement, through the labels and
+/// attributes around it, the statement expression whose value it is (its
+/// last statement), or null when it is a discarded expression statement.
+static const StmtExpr *statementExpressionOf(const Stmt *S,
+                                             ASTContext &Context) {
+  for (int Depth = 0; S && Depth < 16; ++Depth) {
+    const DynTypedNodeList Parents = Context.getParents(*S);
+    if (Parents.empty())
+      return nullptr;
+    const Stmt *P = Parents[0].get<Stmt>();
+    if (isa_and_nonnull<LabelStmt, AttributedStmt>(P)) {
+      S = P;
+      continue;
+    }
+    const auto *Block = dyn_cast_or_null<CompoundStmt>(P);
+    if (!Block || Block->body_empty() || Block->body_back() != S)
+      return nullptr;
+    const DynTypedNodeList Above = Context.getParents(*Block);
+    return Above.empty() ? nullptr : Above[0].get<StmtExpr>();
+  }
+  return nullptr;
+}
+
 bool boundCallKept(const CallExpr *Call, ASTContext &Context) {
-  // An ALLOW-LIST of where it is a temporary of its full expression (round
-  // 357): the operand of `co_await` (through parentheses and recognised
-  // moves), the object or an argument of a call, a discarded value; kept
-  // in every other context, braces, an aggregate's field, a conditional, a
-  // comma, `new`, any initializer or assignment, a return. KEPT FOLLOWS the
-  // bound call into every object whose type holds it by containment or can
-  // refer to it (holdsOrRefersTo, round 359): what a call, a member access
-  // or a constructor of it gives, `App(&C::f, r) % "msg"`,
-  // `App(&C::f, r).f_Wrap()`, `App(&C::f, r) + App(&C::g)`, judged by the
-  // same list; a call that gives anything else, a future (`f_Call`,
-  // `f_Dispatch`, the conversion to a future), runs or takes it there.
+  // A TEMPORARY of its full expression in three uses only (round 360): (i)
+  // awaited, through parentheses and recognised moves; (ii) a member
+  // function or conversion of its OWN called on it, `f_Call`, the
+  // conversion to a future, `f_Dispatch`, and the operators that give an
+  // object holding it or able to refer to it (holdsOrRefersTo, round 359),
+  // `App(&C::f, r) % "msg"`, that object judged in turn; (iii) a discarded
+  // expression statement, not the value of a statement expression, which
+  // is handed on to what uses that value. Given as an ARGUMENT it is
+  // followed into a result that holds it, and kept when the object it is
+  // given to holds it: the left side of an assignment, an object under
+  // construction, a member function of an object whose type holds or can
+  // refer to the bound-call type; otherwise round 356's stated limit (a
+  // free function that keeps what it is given). Kept in every other
+  // context: braces, an aggregate's field, a conditional, a comma, `new`,
+  // any initializer, a return.
   const QualType Bound = Call->getType();
   const Expr *E = Call;
   for (int Depth = 0; E && Depth < 32; ++Depth) {
@@ -13927,10 +13982,6 @@ bool boundCallKept(const CallExpr *Call, ASTContext &Context) {
         P = Parent.get<Stmt>();
     if (!P)
       return true;
-    // KEPT is about the bound-call OBJECT (round 357 decision): converted to
-    // another type by its own conversion function (to a future), it runs
-    // there, a temporary; through a MemberExpr below, which the conversion
-    // calls on it.
     if (isa<ParenExpr, MaterializeTemporaryExpr, CXXBindTemporaryExpr,
             ExprWithCleanups>(P)) {
       E = cast<Expr>(P);
@@ -13945,26 +13996,13 @@ bool boundCallKept(const CallExpr *Call, ASTContext &Context) {
     if (const auto *Cast = dyn_cast<ExplicitCastExpr>(P);
         Cast && Cast->getCastKind() == CK_ToVoid)
       return false;
+    // (i)
     if (const auto *Await = dyn_cast<CoroutineSuspendExpr>(P))
       return Await->getOperand() != E;
-    if (const auto *Outer = dyn_cast<CallExpr>(P)) {
-      // A recognised move of it is it.
-      if (isRecognisedMoveOrForward(Outer)) {
-        E = Outer;
-        continue;
-      }
-      // The object or an argument of a call: what it gives, if it holds or
-      // can refer to the bound call.
-      if (holdsOrRefersTo(Outer->getType(), Bound, Context)) {
-        E = Outer;
-        continue;
-      }
-      return false;
-    }
+    // (ii) through a member expression: a member function or conversion of
+    // its own, or a member of it.
     if (const auto *Member = dyn_cast<MemberExpr>(P);
         Member && Member->getBase() == E) {
-      // The object of a member call, or a member of it: what it gives, if
-      // it holds or can refer to the bound call.
       const Expr *Up = Member;
       if (const DynTypedNodeList Above = Context.getParents(*Member);
           !Above.empty())
@@ -13977,23 +14015,69 @@ bool boundCallKept(const CallExpr *Call, ASTContext &Context) {
       }
       return false;
     }
+    if (const auto *Outer = dyn_cast<CallExpr>(P)) {
+      // A recognised move of it is it.
+      if (isRecognisedMoveOrForward(Outer)) {
+        E = Outer;
+        continue;
+      }
+      const auto *Method =
+          dyn_cast_or_null<CXXMethodDecl>(Outer->getDirectCallee());
+      // (ii) an operator of its own called on it.
+      if (Method && !Method->isStatic() && isa<CXXOperatorCallExpr>(Outer) &&
+          Outer->getNumArgs() >= 1 && Outer->getArg(0) == E) {
+        if (holdsOrRefersTo(Outer->getType(), Bound, Context)) {
+          E = Outer;
+          continue;
+        }
+        return false;
+      }
+      // An ARGUMENT: kept on the right of an assignment, `_H.m_Bound =
+      // App(...)`, `g_Bound = App(...)`.
+      if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Outer);
+          Operator && Operator->isAssignmentOp())
+        return true;
+      // Kept by a member function of an object that holds or can refer to
+      // it.
+      if (Method && !Method->isStatic())
+        if (const Expr *Of = receiverOf(Outer, Method).Object) {
+          QualType Type = Of->getType().getNonReferenceType();
+          if (Type->isPointerType())
+            Type = Type->getPointeeType();
+          if (holdsOrRefersTo(Type, Bound, Context, /*Itself=*/false))
+            return true;
+        }
+      // Followed into a result that holds or can refer to it.
+      if (holdsOrRefersTo(Outer->getType(), Bound, Context)) {
+        E = Outer;
+        continue;
+      }
+      // Round 356's stated limit: a free function that keeps what it is
+      // given.
+      return false;
+    }
+    // A copy or a move of it is it.
     if (const auto *Construct = dyn_cast<CXXConstructExpr>(P);
         Construct && Construct->getNumArgs() >= 1 &&
         Construct->getArg(0) == E && Construct->getConstructor() &&
-        Construct->getConstructor()->isCopyOrMoveConstructor()) {
+        Construct->getConstructor()->isCopyOrMoveConstructor() &&
+        Context.hasSameUnqualifiedType(Construct->getType(), E->getType())) {
       E = Construct;
       continue;
     }
-    // Made into an object that holds or can refer to it, judged where that
-    // object is.
-    if (const auto *Construct = dyn_cast<CXXConstructExpr>(P);
-        Construct && llvm::is_contained(Construct->arguments(), E) &&
-        holdsOrRefersTo(Construct->getType(), Bound, Context)) {
-      E = Construct;
-      continue;
+    // An object under construction given it keeps it.
+    if (isa<CXXConstructExpr>(P))
+      return true;
+    // (iii) an expression statement: discarded, or the value of a statement
+    // expression, handed on.
+    if (isa<CompoundStmt, LabelStmt, AttributedStmt>(P)) {
+      if (const StmtExpr *Statement = statementExpressionOf(E, Context)) {
+        E = Statement;
+        continue;
+      }
+      return false;
     }
-    // A discarded value, an expression statement.
-    if (isa<CompoundStmt, LabelStmt, CaseStmt, DefaultStmt, AttributedStmt>(P))
+    if (isa<CaseStmt, DefaultStmt>(P))
       return false;
     return true;
   }

@@ -221,12 +221,18 @@ the callee of a direct call and in an actor call, ``Actor(&C::f, ...)``,
 arguments are verified as the member function's parameters: a call through
 a pointer to it can't be verified. Such a bound call holds REFERENCES to its
 arguments and gives them to the target when it runs. Kept is about the bound-call
-object: it is a temporary of its full expression as the operand of
-``co_await`` (through parentheses and recognised moves), the object or an
-argument of a call (``f_Call()``), a discarded value, or converted to a
-future by its own conversion function, which runs the call there
-(``TCFuture<int> F = Actor(&C::f, r);``, ``return Actor(...);`` from a
-future-returning function); an object of the bound-call type outliving it
+object: it is a temporary of its full expression in three uses only: the
+operand of ``co_await`` (through parentheses and recognised moves); a member
+function or conversion of its own called on it (``f_Call()``, the conversion
+to a future, which runs the call there, ``TCFuture<int> F = Actor(&C::f,
+r);``, ``return Actor(...);`` from a future-returning function,
+``f_Dispatch``, and the operators that give an object holding it, judged in
+turn); a discarded expression statement, not the value of a statement
+expression, which is handed on. Given as an argument it is kept when what it
+is given to holds it: the left side of an assignment, ``g_Bound =
+Actor(...)``, an object under construction, a member function of an object
+whose type holds or can refer to it; given to a free function it isn't
+(a stated limit: a free function that keeps what it is given isn't seen); an object of the bound-call type outliving it
 (a variable, a member, a field, a capture of that type, also ``auto``,
 through braces, a conditional, a comma or ``new``, or returned from a
 function returning it) is kept, and then an argument is proven only by an lvalue naming an annotated
@@ -485,11 +491,13 @@ into a promise that takes its value by value included:
    &m_Array[0]``, ``auto i = m_Range.begin()``): each use of it is a use of the
    view; ``*p``, ``p->x``, ``p[i]`` and ``*h``, ``h->``, ``h[i]`` of a handle
    give the member; stepping, comparing and copying read; a const member
-   function of a handle is judged by what it gives: one that gives a pointer
-   or a reference to non-const (a conversion function ``operator T *()
-   const`` like Malterlib's vector iterator's, ``operator*``, ``operator->``,
-   any accessor) is a view of what the handle points into, followed, any
-   other reads; any other member function of a handle, giving
+   function of a handle is judged by what it gives, an allow-list: it reads
+   only when its result can't refer back into the data (a number, a
+   boolean, plain data); a pointer or a reference (a conversion function
+   ``operator T *() const`` like Malterlib's vector iterator's,
+   ``operator*``, ``operator->``, any accessor) is a view of what the handle
+   points into, a class by value another handle (``CIterator::f_GetIterator()
+   const``), both followed; any other member function of a handle, giving
    a view to a parameter that isn't a reference or pointer to const, and
    giving a handle by value to a parameter, which could write through it, are
    changes;
@@ -837,7 +845,9 @@ and so is an argument of the element type by value. A result that is a
 non-const reference or pointer to the collection's own type, of
 ``operator=``, a compound assignment or a fluent member function, gives the
 collection back and is judged as a use of it there. A const member function of
-it is a read, also of a class with ``mutable`` members. A class that declares a
+it is a read, also of a class with ``mutable`` members, unless it gives a SLOT
+(``T *&``, ``T **`` of a pointer to an element that isn't const): then it gives
+a slot like a non-const accessor does, judged by the slot rule. A class that declares a
 ``DMibActorEntriesOf`` member must have each copy and move constructor and
 copy and move assignment it declares, every one of each kind, deleted or
 user-provided (a copy's entries would be

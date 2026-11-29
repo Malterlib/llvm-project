@@ -3035,7 +3035,18 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
             TraverseDecl(Instance);
         return true;
       }
+      // Each type once (round 360): a type made of another twice at each of
+      // many levels, `using FLeft2 = FLeft1 (*)(FLeft1, FLeft1);`, is a tree
+      // exponential in its depth as a tree, linear as the types it is made
+      // of; an instantiation sees it desugared.
+      bool TraverseType(QualType Type, bool TraverseQualifier = true) {
+        if (!Type.isNull() && !SeenTypes.insert(Type.getAsOpaquePtr()).second)
+          return true;
+        return RecursiveASTVisitor<CInstantiatedOverrides>::TraverseType(
+            Type, TraverseQualifier);
+      }
       llvm::SmallPtrSet<const CXXMethodDecl *, 16> Seen;
+      llvm::SmallPtrSet<const void *, 32> SeenTypes;
       llvm::SmallVector<const CXXMethodDecl *, 16> Found;
     } Visitor;
     Visitor.TraverseDecl(const_cast<TranslationUnitDecl *>(Unit));
