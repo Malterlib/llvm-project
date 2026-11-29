@@ -18,6 +18,7 @@ struct CApp : CActor
 	TCFuture<int> f_Do(DMibStaticStorage CPlain const *_p) { co_await fg_Wait(); co_return _p->m_X; }
 };
 struct CHolder { TCFuture<int> m_Bound; };
+struct CBoundHolder { NMib::NConcurrency::TCBoundActorCall<int, false> m_Bound; };
 void fg_Take(TCFuture<int> &&_Bound);
 TCFuture<int> fg_Kept(TCActor<CApp> _App, bool _b)
 {
@@ -25,10 +26,12 @@ TCFuture<int> fg_Kept(TCActor<CApp> _App, bool _b)
 	CPlain const *const &r = p;
 	auto Braced{_App.f_Bind<&CApp::f_Do>(r)}; // W (not reported by 37a5e3e01ef3): kept by braces
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it her{{.*}}
-	TCFuture<int> Listed = {_App.f_Bind<&CApp::f_Do>(r)}; // W (not reported by 37a5e3e01ef3): kept by a braced initializer
-// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it her{{.*}}
-	CHolder Holder{_App.f_Bind<&CApp::f_Do>(r)}; // W (not reported by 37a5e3e01ef3): kept in an aggregate's field
-// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it her{{.*}}
+	TCFuture<int> Listed = {_App.f_Bind<&CApp::f_Do>(r)}; // C (round 357 follow-up): converted to a future in its full expression, which runs the call there
+	NMib::NConcurrency::TCBoundActorCall<int, false> ListedBound = {_App.f_Bind<&CApp::f_Do>(r)}; // W: kept by a braced initializer of the bound-call type
+// CHECK-MESSAGES: :[[@LINE-1]]:91: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it her{{.*}}
+	CHolder Holder{_App.f_Bind<&CApp::f_Do>(r)}; // C (round 357 follow-up): converted to the future field, which runs the call there
+	CBoundHolder BoundHolder{_App.f_Bind<&CApp::f_Do>(r)}; // W: kept in an aggregate's field of the bound-call type
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it her{{.*}}
 	auto Chosen = _b ? _App.f_Bind<&CApp::f_Do>(r) : _App.f_Bind<&CApp::f_Do>(g_pAnnotated); // W (not reported by 37a5e3e01ef3): kept through a conditional
 // CHECK-MESSAGES: :[[@LINE-1]]:46: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it her{{.*}}
 	Chosen = _b ? _App.f_Bind<&CApp::f_Do>(r) : _App.f_Bind<&CApp::f_Do>(g_pAnnotated); // W (not reported by 37a5e3e01ef3): assigned through a conditional
@@ -58,4 +61,28 @@ TCFuture<int> fg_Prvalue(TCActor<CApp> _App)
 	auto ByValue = _App.f_BindByValue<&CApp::f_Do>(&g_Plain); // C: f_BindByValue kept, a copy made at the bind
 	auto Annotated = _App.f_Bind<&CApp::f_Do>(g_pAnnotated); // C: kept, an lvalue naming an annotated declaration
 	co_return co_await fg_Move(Bound);
+}
+// Kept is about the bound-call OBJECT: converted to a future in its full
+// expression, the call runs there, judged where it is written.
+TCFuture<int> fg_Converted(TCActor<CApp> _App)
+{
+	CPlain Local;
+	CPlain const *p = &g_Plain;
+	CPlain const *const &r = p;
+	TCFuture<int> F = _App.f_Bind<&CApp::f_Do>(r); // C: converted to a future: the call ran there, given &g_Plain
+	p = &Local;
+	co_return co_await fg_Move(F);
+}
+TCFuture<int> fg_ConvertedReturn(TCActor<CApp> _App)
+{
+	CPlain const *p = &g_Plain;
+	CPlain const *const &r = p;
+	return _App(&CApp::f_Do, r); // C: returned from a future-returning function: converted there
+}
+auto fg_ReturnedBound(TCActor<CApp> _App)
+{
+	CPlain const *p = &g_Plain;
+	CPlain const *const &r = p;
+	return _App(&CApp::f_Do, r); // W: returned as the bound call itself, kept
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it her{{.*}}
 }

@@ -220,12 +220,16 @@ the callee of a direct call and in an actor call, ``Actor(&C::f, ...)``,
 ``Actor.f_Bind<&C::f>(...)`` or ``Actor.f_BindByValue<&C::f>(...)``, whose
 arguments are verified as the member function's parameters: a call through
 a pointer to it can't be verified. Such a bound call holds REFERENCES to its
-arguments and gives them to the target when it runs. It is a temporary of
-its full expression only as the operand of ``co_await`` (through
-parentheses and recognised moves), the object or an argument of a call, or
-a discarded value; anywhere else (braces, an aggregate's field, a
-conditional, a comma, ``new``, any initializer or assignment, a return) it is
-kept, and then an argument is proven only by an lvalue naming an annotated
+arguments and gives them to the target when it runs. Kept is about the bound-call
+object: it is a temporary of its full expression as the operand of
+``co_await`` (through parentheses and recognised moves), the object or an
+argument of a call (``f_Call()``), a discarded value, or converted to a
+future by its own conversion function, which runs the call there
+(``TCFuture<int> F = Actor(&C::f, r);``, ``return Actor(...);`` from a
+future-returning function); an object of the bound-call type outliving it
+(a variable, a member, a field, a capture of that type, also ``auto``,
+through braces, a conditional, a comma or ``new``, or returned from a
+function returning it) is kept, and then an argument is proven only by an lvalue naming an annotated
 declaration: never a prvalue, whose temporary is gone when the call runs, nor
 a local's current value; ``f_BindByValue<&C::f>`` copies them at the bind
 and is judged where it is written. The key exception of the pointer form of

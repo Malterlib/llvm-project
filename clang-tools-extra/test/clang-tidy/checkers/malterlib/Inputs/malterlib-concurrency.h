@@ -348,6 +348,30 @@ namespace NMib::NConcurrency
 	template <typename t_CActor = CActor>
 	struct TCActor;
 
+	// As Malterlib_Concurrency_BoundActorCall.h: what an actor call gives,
+	// holding references to its arguments (t_bByValue false) or copies of
+	// them (true), until it runs: awaited, called (f_Call), converted to a
+	// future, or given on.
+	template <typename t_CReturn, bool t_bByValue>
+	struct [[nodiscard]] TCBoundActorCall
+	{
+		TCAwaiter<t_CReturn> operator co_await () &&
+		{
+			return {};
+		}
+		TCFuture<t_CReturn> f_Call() &&;
+		operator TCFuture<t_CReturn> () &&;
+		t_CReturn f_CallSync() &&;
+		t_CReturn f_CallSync(double _Timeout) &&;
+		TCFuture<t_CReturn> f_Wrap() &&;
+		template <typename t_CMessage>
+		TCFuture<t_CReturn> operator % (t_CMessage const &) &&
+		{
+			return {};
+		}
+		void f_DiscardResult() &&;
+	};
+
 	template <typename t_CActor = CActor>
 	struct TCWeakActor
 	{
@@ -383,20 +407,22 @@ namespace NMib::NConcurrency
 		// As Malterlib declares them: the member function as the template
 		// argument, called with exactly the arguments given
 		// (cActorCallableWithFunctor).
+		// They give a bound call, by reference, and f_BindByValue by value
+		// (TCBoundActorCall).
 		template <auto tf_fFunctionPointer, int tf_BindOptions = 0, typename ...tfp_CCallParams>
-		TCFuture<int> f_Bind(tfp_CCallParams &&...) const
+		TCBoundActorCall<int, false> f_Bind(tfp_CCallParams &&...) const
 		{
 			return {};
 		}
 
 		template <auto tf_fFunctionPointer, int tf_BindOptions = 0, typename ...tfp_CCallParams>
-		TCFuture<int> f_BindByValue(tfp_CCallParams &&...) const
+		TCBoundActorCall<int, true> f_BindByValue(tfp_CCallParams &&...) const
 		{
 			return {};
 		}
 
 		template <typename t_CMemberFunction, typename ...tp_CParams>
-		TCFuture<int> operator () (t_CMemberFunction, tp_CParams &&...) const
+		TCBoundActorCall<int, false> operator () (t_CMemberFunction, tp_CParams &&...) const
 		{
 			return {};
 		}

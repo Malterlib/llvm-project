@@ -495,9 +495,15 @@ void CWalk::into(const CDestination &Into, const Stmt *Parent,
       Push(EWhere::Heap);
       return;
     }
-    // The fallback for a callee whose use of the result can't be told,
-    // replaced by the parts (round 350's required point (1)); every rule
-    // above about what it does with what it is given has run.
+    // The fallback for a made object given to an unseen callee reports
+    // because NOTHING is known of where it goes; a parameter declared
+    // DMibReturnsPart is the declaration saying where: into the result,
+    // followed above. So it is the unknown-use fallback the parts replace
+    // (rounds 345, 348, 356, 357), not a rule about what a callee does with
+    // its argument; the rules that come from the language or another
+    // declaration (an assignment operator stores its argument, the explicit
+    // object, copy and move constructors, the coroutine frame, a function
+    // declared to keep or store what it is given) have run above.
     if (PartsFollowed)
       return;
     Push(EWhere::Given);

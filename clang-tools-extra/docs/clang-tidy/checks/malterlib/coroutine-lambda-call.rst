@@ -606,9 +606,14 @@ Options
    keeper), vouches whatever it is given; only then the class form, which
    never vouches for a keeper, the one test of every C1 path; an actor call
    vouches only by its target parameter itself declared kept, never by the
-   class form (whether a kept by-reference bound call, ``auto Call =
-   Actor(&C::f, _f); return Call;``, vouches is not yet decided for this
-   check): a copy or move ASSIGNMENT of a keeper doesn't
+   class form, in every form the argument binder models (``Actor(&C::f,
+   ...)``, ``Actor.f_Bind<&C::f>(...)``, ``f_BindByValue``), and only when the
+   bound call is a temporary of its full expression (awaited, called, given
+   on, discarded, or converted to a future, which runs it there) or copies
+   its arguments: a bound call kept as itself, ``auto Call = Actor(&C::f,
+   _f); return Call;`` or returned from an ``auto`` function, holds a
+   reference to the keeper's own parameter and lets it go; the listed
+   ``f_DispatchWithReturn`` alike: a copy or move ASSIGNMENT of a keeper doesn't
    vouch and its result isn't followed: the copy it makes is reported like a
    copy into a local, ``fg_Keeps(Local = _f)``. Every other constructor is judged as one that
    takes the callable. A verified annotation, in the

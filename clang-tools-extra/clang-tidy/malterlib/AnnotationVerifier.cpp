@@ -6131,18 +6131,17 @@ static bool vouchedCall(const CallExpr *Call, const Expr *Given,
                         ASTContext &Context) {
   const FunctionDecl *Callee = Call->getDirectCallee();
   const StringRef Name = callTargetName(Call);
-  // C1(e)'s amendment of round 357 (a kept by-reference bound call doesn't
-  // vouch) is held back: it turns mal250-round326-keeps' fg_ToKept and
-  // mal250-round327-keeps' fg_Runs into reports (STOP rule).
-  (void)Context;
-  if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call);
-      Operator && Operator->getOperator() == OO_Call &&
-      Operator->getNumArgs() >= 3 &&
-      (Name == "TCActor" || Name == "TCWeakActor" ||
-       Name == "TCDistributedActor")) {
-    llvm::SmallVector<const Expr *, 4> Arguments;
-    const FunctionDecl *Target = bindActorCallArguments(Call, Arguments);
-    if (!Target)
+  // C1(e), of every actor-call form the binder models (`Actor(&C::f, ...)`,
+  // `Actor.f_Call(&C::f, ...)`, `f_Bind<&C::f>`, `f_BindByValue<&C::f>`):
+  // only the target's own declaration vouches, and (amended, round 357) only
+  // when the bound call is a temporary of its full expression (awaited,
+  // called, given on, discarded, or converted to a future, which runs it
+  // there) or copies its arguments (f_BindByValue): a kept by-reference
+  // bound call holds a reference to the keeper's own parameter and lets it
+  // go. Also for the listed f_DispatchWithReturn.
+  llvm::SmallVector<const Expr *, 4> Arguments;
+  if (const FunctionDecl *Target = bindActorCallArguments(Call, Arguments)) {
+    if (!actorCallCopiesArguments(Call) && boundCallKept(Call, Context))
       return false;
     const auto *Method = dyn_cast<CXXMethodDecl>(Target);
     if (Method && Method->getIdentifier() &&

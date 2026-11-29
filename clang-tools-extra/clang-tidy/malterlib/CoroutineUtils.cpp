@@ -13885,9 +13885,20 @@ bool boundCallKept(const CallExpr *Call, ASTContext &Context) {
     const DynTypedNodeList Parents = Context.getParents(*E);
     if (Parents.empty())
       return true;
-    const auto *P = Parents[0].get<Stmt>();
+    // Past an initializer list, of which the parents name both forms,
+    // where clang writes the conversions out (another parent), not the
+    // list as written.
+    const Stmt *P = Parents[0].get<Stmt>();
+    for (const DynTypedNode &Parent : Parents)
+      if (P && isa<InitListExpr>(P) && Parent.get<Stmt>() &&
+          !Parent.get<InitListExpr>())
+        P = Parent.get<Stmt>();
     if (!P)
       return true;
+    // KEPT is about the bound-call OBJECT (round 357 decision): converted to
+    // another type by its own conversion function (to a future), it runs
+    // there, a temporary; through a MemberExpr below, which the conversion
+    // calls on it.
     if (isa<ParenExpr, MaterializeTemporaryExpr, CXXBindTemporaryExpr,
             ExprWithCleanups>(P)) {
       E = cast<Expr>(P);

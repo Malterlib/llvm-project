@@ -1918,8 +1918,8 @@ DMibRunsToCompletion TCFuture<int *> fg_EdgePointedBack(int *_pValue)
 struct TCBoundActorCall
 {
 };
-CEdgePack operator + (TCFuture<int> &&_Left, TCBoundActorCall &&_Right) noexcept;
-TCBoundActorCall fg_EdgeBind() noexcept;
+CEdgePack operator + (TCFuture<int> &&_Left, ::TCBoundActorCall &&_Right) noexcept;
+::TCBoundActorCall fg_EdgeBind() noexcept;
 DMibRunsToCompletion TCFuture<int> fg_EdgeBoundPack(int const &_Value)
 {
 	co_await (fg_Read(_Value) + fg_EdgeBind());
