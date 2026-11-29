@@ -185,6 +185,12 @@ bool isExtendingReference(const VarDecl *Local);
 /// back" (canGiveBack, round 335).
 bool isKeyType(QualType Type, const ASTContext &Context);
 
+/// Whether \p Type holds a callable anywhere the key walk goes (isKeyType):
+/// a function pointer or reference, a closure type, a class with a call
+/// operator, as a member, a base, an element or a template type argument
+/// (rounds 331, 341), wrapped in a struct included.
+bool holdsCallableAnywhere(QualType Type, const ASTContext &Context);
+
 /// Whether \p Call is a move or a forward recognised by its declaration:
 /// `std::move`, `std::forward` and the like as clang knows them, or a free
 /// function of the MoveFunctions or ForwardFunctions options.

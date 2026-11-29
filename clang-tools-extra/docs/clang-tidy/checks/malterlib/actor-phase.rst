@@ -578,7 +578,19 @@ nowhere. A finding at a node without a source location, the implicit object
 of ``p->f()`` or of a call on implicit ``this``, is reported at the call.
 The body walk visits every child of every statement, a lambda's and a
 block's bodies aside, also the size expression of a variable-length array
-(a local, a typedef, ``sizeof(T[n])``), evaluated code. A
+wherever its type appears (a local, a typedef, behind a pointer or
+``__typeof__``, the type operand of ``sizeof``, a cast, and the operand of
+``sizeof(expr)`` of a variably modified type), evaluated code. An
+Objective-C method definition is a root like a function definition, its
+blocks and lambdas walked as in a function. ``DMibActorEntriesOf`` on a local
+is a misuse (members, parameters and results of member functions only). The
+"empty collection" axiom applies to a construction of the annotated
+collection's own type only, a default-constructed record of any other class
+judged like any argument; an argument whose own type is the element type
+or derived from it is an element, a proven entry whatever the parameter's
+type (a reference or pointer to a base of it too), never a key. A by-copy
+capture of a by-copy capture stands for what the outer copy stood for where
+the outer lambda is made, each non-mutable level resolved through the next. A
 collection-shaped function result declared ``DMibActorEntriesOf`` is a
 misuse at the declaration: collections are annotated as members only. A default argument is
 judged where it is written, as the argument it will be at every call that

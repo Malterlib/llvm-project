@@ -274,6 +274,13 @@ they store elsewhere still is):
   and that :doc:`malterlib-coroutine-thread-local-reference
   <coroutine-thread-local-reference>` reports alive across a suspension.
 
+Relying on the verifying checks
+-------------------------------
+
+The annotations this check credits are verified by another check, from
+their declarations alone at the uses here: its credit of ``DMibReturnsPart`` relies on :doc:`malterlib-actor-phase <actor-phase>`, which verifies it, being enabled. A configuration that
+enables this check without it credits annotations nothing verifies.
+
 Options
 -------
 

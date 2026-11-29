@@ -260,6 +260,13 @@ relied on.
     co_return {};
   }
 
+Relying on the verifying checks
+-------------------------------
+
+The annotations this check credits are verified by another check, from
+their declarations alone at the uses here: its credit of ``DMibReturnsThreadLocal`` and ``DMibReturnsGivenThreadLocal`` relies on :doc:`malterlib-thread-local-storage <thread-local-storage>`, and of ``DMibReturnsPart`` on :doc:`malterlib-actor-phase <actor-phase>`, which verify them, being enabled. A configuration that
+enables this check without it credits annotations nothing verifies.
+
 Options
 -------
 

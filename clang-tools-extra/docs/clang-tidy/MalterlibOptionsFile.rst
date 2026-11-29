@@ -272,6 +272,19 @@ then rely on it.
   of one keeps what the other owns by type; a factory whose body is seen is
   told by its body.
 
+Verified and crediting checks
+-----------------------------
+
+The annotations of the Malterlib checks are verified by one check each and
+credited by others from their declarations alone: ``DMibSetInConstructor``,
+``DMibActorEntries``, ``DMibActorEntriesOf``, ``DMibStaticStorage`` and
+``DMibReturnsPart`` by ``malterlib-actor-phase``, ``DMibKeepsGivenFunction``
+by ``malterlib-coroutine-lambda-call`` (against the shared ``SafeCallees``
+list of the options file, never one check's own edits of it), and
+``DMibReturnsThreadLocal`` and ``DMibReturnsGivenThreadLocal`` by
+``malterlib-thread-local-storage``. A configuration that enables a crediting
+check without the verifying one credits annotations nothing verifies.
+
 Fix-its
 -------
 

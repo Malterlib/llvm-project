@@ -474,6 +474,13 @@ relied on.
     }
   };
 
+Relying on the verifying checks
+-------------------------------
+
+The annotations this check credits are verified by another check, from
+their declarations alone at the uses here: its credit of ``DMibKeepsGivenFunction`` relies on :doc:`malterlib-coroutine-lambda-call <coroutine-lambda-call>`, which verifies the keepers' bodies against the shared ``SafeCallees`` list, being enabled. A configuration that
+enables this check without it credits annotations nothing verifies.
+
 Options
 -------
 

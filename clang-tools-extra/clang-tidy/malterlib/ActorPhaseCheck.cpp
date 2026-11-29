@@ -179,6 +179,8 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
       this);
   Finder->addMatcher(parmVarDecl(hasDefaultArgument()).bind("verifyRoot"),
                      this);
+  // An Objective-C method definition, a root like a function (round 341).
+  Finder->addMatcher(objcMethodDecl(isDefinition()).bind("verifyRoot"), this);
   // Moving a whole object out, like `CState Old = fg_Move(mp_State)`, which
   // takes the entries of the collections it holds.
   Finder->addMatcher(cxxConstructExpr(hasDeclaration(cxxConstructorDecl(

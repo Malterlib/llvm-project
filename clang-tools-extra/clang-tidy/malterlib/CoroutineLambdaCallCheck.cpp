@@ -259,8 +259,10 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
     // Verified in each body clang made of it (VERIFY-GRAMMAR C): the
     // parameter it keeps is only given on to what vouches for it, or called
     // in its coroutine and awaited there.
-    llvm::SmallVector<StringRef, 16> Safe(SafeCallees.begin(),
-                                          SafeCallees.end());
+    // The SHARED list (round 341): the keeper is credited by several
+    // checks, none of which sees this check's own edits of it.
+    const llvm::ArrayRef<StringRef> Shared = vocabulary().SafeCallees.names();
+    llvm::SmallVector<StringRef, 16> Safe(Shared.begin(), Shared.end());
     const CKeepsOptions Keeps{Safe, FutureTypeList};
     verifyKeepsGivenFunction(
         Function, Keeps, *Result.Context,

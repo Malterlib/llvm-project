@@ -663,3 +663,11 @@ What the address of a reference parameter points to, ``[pValue =
 &_Value]``, is what the caller keeps, and is reported like a reference to it,
 unless it is the object of a class of ``CAllowUnsafeThis`` or of the actor
 the closure runs on, or the closure holds a keeper of it, as above.
+
+Relying on the verifying checks
+-------------------------------
+
+The keepers this check credits (``DMibKeepsGivenFunction``) are verified by
+:doc:`malterlib-coroutine-lambda-call <coroutine-lambda-call>` against the
+shared ``SafeCallees`` list; a configuration that enables this check without
+it credits keepers nothing verifies.

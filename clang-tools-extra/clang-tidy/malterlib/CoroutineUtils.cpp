@@ -11889,6 +11889,8 @@ static bool linkExempt(QualType Of, bool Part) {
 /// None when it is; else why not (round 326).
 std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
   llvm::SmallPtrSet<const clang::Type *, 8> Seen;
+  // The link classes walked as a part only, their data members exempt.
+  llvm::SmallPtrSet<const clang::Type *, 4> SeenLinks;
   const CVocabulary &Vocabulary = vocabulary();
   // \p Part: reached as the type of a by-value member or a base (round 338).
   TCRecursive<std::optional<CNotStatic>(QualType, const NamedDecl *,
@@ -11938,9 +11940,13 @@ std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
                  ? std::nullopt
                  : std::optional(Not("is a kind of value that can refer"));
     }
-    if (linkExempt(Of, Part))
-      return std::nullopt;
-    if (!Seen.insert(Of.getUnqualifiedType().getTypePtr()).second)
+    // A class declared DMibIntrusiveLink reached as a by-value member or a
+    // base: its own data members are exempt, the virtual functions it
+    // declares or inherits are judged as any class's (round 341).
+    const bool Link = linkExempt(Of, Part);
+    const clang::Type *Key = Of.getUnqualifiedType().getTypePtr();
+    if (Seen.contains(Key) ||
+        !(Link ? SeenLinks.insert(Key).second : Seen.insert(Key).second))
       return std::nullopt;
     const auto *Record = Of->getAsCXXRecordDecl();
     if (!Record || !Record->hasDefinition() || Of->isIncompleteType())
@@ -11948,20 +11954,22 @@ std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
     Record = Record->getDefinition();
     if (Record->isUnion())
       return Not("is a union");
-    if (isDefaultViewType(Of, Context) ||
-        matchesTypeName(Of, Vocabulary.ViewTypes.names(), Context))
+    if (Link) {
+    } else if (isDefaultViewType(Of, Context) ||
+               matchesTypeName(Of, Vocabulary.ViewTypes.names(), Context))
       return Not("is a view");
-    if (isIteratorType(Of))
+    else if (isIteratorType(Of))
       return Not("is an iterator");
     // An owner of any kind keeps its data on the heap, where other code with
     // access to the same static object that isn't const can change it.
-    if (isOwnerOfAnyKind(Of, Context))
+    else if (isOwnerOfAnyKind(Of, Context))
       return Not("is an owner, whose data other code can change");
     // Each template type argument, packs expanded and nested
     // specializations too, deeply static itself, however the class stores
     // them, as a variant or an optional keeps its value in bytes (round
     // 327).
-    for (const QualType Given : templateTypeArguments(Record)) {
+    for (const QualType Given : Link ? llvm::SmallVector<QualType, 4>()
+                                     : templateTypeArguments(Record)) {
       if (Given->isPointerType() || Given->isReferenceType() ||
           Given->isMemberPointerType())
         return Not("is given a pointer or reference as a template argument");
@@ -11994,21 +12002,10 @@ std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
     // Nor what it can hand out through a parameter: EVERY parameter of a
     // virtual function, reference, pointer and const stripped, can't refer
     // by the test of a by-value result, and holds no callable (round 329).
+    // Anywhere the key walk goes, a callable wrapped in a struct included
+    // (holdsCallableAnywhere, round 341).
     auto HoldsCallable = [&](QualType Type) {
-      Type = Type.getCanonicalType();
-      if (Type->isFunctionPointerType() || Type->isFunctionReferenceType() ||
-          Type->isMemberFunctionPointerType() || Type->isFunctionType())
-        return true;
-      const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
-      if (!Class || !Class->hasDefinition())
-        return false;
-      Class = Class->getDefinition();
-      if (Class->isLambda())
-        return true;
-      llvm::SmallVector<const NamedDecl *, 2> Found;
-      lookupMember(Class, Context.DeclarationNames.getCXXOperatorName(OO_Call),
-                   /*NonStatic=*/false, Found);
-      return !Found.empty();
+      return holdsCallableAnywhere(Type, Context);
     };
     for (const CXXMethodDecl *Method : Record->methods()) {
       if (!Method->isVirtual())
@@ -12044,6 +12041,8 @@ std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
               Walk(Base.getType(), Member ? Member : Record, Record, true))
         return Found;
     for (const FieldDecl *Field : Record->fields()) {
+      if (Link)
+        break;
       const QualType FieldType = Field->getType();
       const QualType Element =
           Context.getBaseElementType(FieldType).getCanonicalType();

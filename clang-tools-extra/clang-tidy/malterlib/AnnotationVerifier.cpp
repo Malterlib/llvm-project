@@ -220,6 +220,11 @@ public:
 
 private:
   void add(const Stmt *S, CNode Parent);
+  /// The size expressions of the variable-length arrays in \p Type,
+  /// wherever they are in it (behind a pointer, a reference, `__typeof__`,
+  /// an array, a function's parameters or result), each a child of \p S:
+  /// evaluated code (round 341).
+  void addTypeSizes(QualType Type, const Stmt *S, int Depth = 0);
   void addVariable(const VarDecl *Variable, const Stmt *In);
   void localFacts(const VarDecl *Local) const;
 
@@ -258,7 +263,10 @@ CBody::CBody(const Decl *Root, ASTContext &Context)
         if (Initializer->isWritten() && Initializer->getInit())
           add(Initializer->getInit(), CNode::create(*Initializer));
     add(Function->getBody(), Top);
-  } else if (const auto *Field = dyn_cast<FieldDecl>(Root))
+  } else if (const auto *Method = dyn_cast<ObjCMethodDecl>(Root))
+    // An Objective-C method, a body like a function's (round 341).
+    add(Method->getBody(), Top);
+  else if (const auto *Field = dyn_cast<FieldDecl>(Root))
     add(Field->getInClassInitializer(), Top);
   else if (const auto *Parameter = dyn_cast<ParmVarDecl>(Root))
     add(Parameter->hasUninstantiatedDefaultArg() ? nullptr
@@ -273,6 +281,37 @@ void CBody::addVariable(const VarDecl *Variable, const Stmt *In) {
   Variables.push_back(Variable);
   if (Variable->getInit())
     add(Variable->getInit(), CNode::create(*Variable));
+}
+
+void CBody::addTypeSizes(QualType Type, const Stmt *S, int Depth) {
+  if (Type.isNull() || !S || Depth > 16 || !Type->isVariablyModifiedType())
+    return;
+  const CNode Self = CNode::create(*S);
+  const clang::Type *Of = Type.getTypePtr();
+  if (const auto *Variable = dyn_cast<VariableArrayType>(Of)) {
+    add(Variable->getSizeExpr(), Self);
+    return addTypeSizes(Variable->getElementType(), S, Depth + 1);
+  }
+  if (const auto *Array = dyn_cast<ArrayType>(Of))
+    return addTypeSizes(Array->getElementType(), S, Depth + 1);
+  if (const auto *Pointer = dyn_cast<PointerType>(Of))
+    return addTypeSizes(Pointer->getPointeeType(), S, Depth + 1);
+  if (const auto *Reference = dyn_cast<ReferenceType>(Of))
+    return addTypeSizes(Reference->getPointeeType(), S, Depth + 1);
+  if (const auto *Function = dyn_cast<FunctionProtoType>(Of)) {
+    addTypeSizes(Function->getReturnType(), S, Depth + 1);
+    for (const QualType Parameter : Function->getParamTypes())
+      addTypeSizes(Parameter, S, Depth + 1);
+    return;
+  }
+  if (const auto *TypeOf = dyn_cast<TypeOfExprType>(Of)) {
+    add(TypeOf->getUnderlyingExpr(), Self);
+    return;
+  }
+  // Sugar (`__typeof__(T)`, a typedef, parentheses, an elaborated name).
+  const QualType Desugared = Type.getSingleStepDesugaredType(Context);
+  if (Desugared != Type)
+    addTypeSizes(Desugared, S, Depth + 1);
 }
 
 void CBody::add(const Stmt *S, CNode Parent) {
@@ -309,12 +348,24 @@ void CBody::add(const Stmt *S, CNode Parent) {
   // variable-length array of a local or a typedef, evaluated code.
   if (const auto *Declaration = dyn_cast<DeclStmt>(S)) {
     for (const Decl *Each : Declaration->decls())
-      if (const auto *Variable = dyn_cast<VarDecl>(Each))
+      if (const auto *Variable = dyn_cast<VarDecl>(Each)) {
+        addTypeSizes(Variable->getType(), S);
         addVariable(Variable, S);
+      } else if (const auto *Alias = dyn_cast<TypedefNameDecl>(Each))
+        addTypeSizes(Alias->getUnderlyingType(), S);
     for (const Stmt *Each : Declaration->children())
       Child(Each);
     return;
   }
+  // The type operand of `sizeof` and the type of an explicit cast or a
+  // compound literal, wherever a variable-length array is in it.
+  if (const auto *Trait = dyn_cast<UnaryExprOrTypeTraitExpr>(S);
+      Trait && Trait->isArgumentType())
+    addTypeSizes(Trait->getArgumentType(), S);
+  if (const auto *Cast = dyn_cast<ExplicitCastExpr>(S))
+    addTypeSizes(Cast->getTypeAsWritten(), S);
+  if (const auto *Literal = dyn_cast<CompoundLiteralExpr>(S))
+    addTypeSizes(Literal->getType(), S);
   if (const auto *Range = dyn_cast<CXXForRangeStmt>(S)) {
     if (const VarDecl *Variable = Range->getLoopVariable())
       RangeFors[Variable] = Range;
@@ -473,8 +524,10 @@ bool CBody::unevaluated(const Stmt *S) const {
     // Not the size expression of a variable-length array a `sizeof` names,
     // `sizeof(char[n])`, which is evaluated (round 340).
     if (const auto *Trait = dyn_cast<UnaryExprOrTypeTraitExpr>(At);
-        Trait && Trait->isArgumentType() &&
-        Trait->getArgumentType()->isVariablyModifiedType())
+        Trait &&
+        (Trait->isArgumentType()
+             ? Trait->getArgumentType()->isVariablyModifiedType()
+             : Trait->getArgumentExpr()->getType()->isVariablyModifiedType()))
       return false;
     if (isa<UnaryExprOrTypeTraitExpr, CXXNoexceptExpr, RequiresExpr>(At))
       return At != S;
@@ -806,6 +859,9 @@ bool CBody::assigned(const VarDecl *Local) const {
 static const Decl *rootOf(const VarDecl *Local) {
   const DeclContext *Context = Local->getDeclContext();
   for (int Depth = 0; Context && Depth < 64; ++Depth) {
+    // An Objective-C method, a root like a function (round 341).
+    if (const auto *Method = dyn_cast<ObjCMethodDecl>(Context))
+      return Method;
     const auto *Function = dyn_cast<FunctionDecl>(Context);
     const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
     if (Function && !(Method && Method->getParent()->isLambda() &&
@@ -1119,7 +1175,9 @@ static CWhere whereIn(const CBody &Body, const Stmt *S) {
         }))
       Leaves = true;
   }
-  if (const auto *Function = dyn_cast<FunctionDecl>(Body.Root)) {
+  if (const auto *Method = dyn_cast<ObjCMethodDecl>(Body.Root))
+    Result.Where = Method;
+  else if (const auto *Function = dyn_cast<FunctionDecl>(Body.Root)) {
     Result.Where = diagnosticDecl(Function);
     if (!Leaves && isa<CXXConstructorDecl, CXXDestructorDecl>(Function))
       Result.Makes =
@@ -2295,7 +2353,7 @@ public:
   /// What a glvalue designates: static data, or an entry.
   bool designates(const Expr *E, int Depth = 0);
   /// A collection a whole annotated collection is made or assigned from.
-  bool collection(const Expr *E);
+  bool collection(const Expr *E, QualType Own);
   /// What the glvalue \p G holds, loaded.
   bool loaded(const Expr *G) { return load(G, 0); }
   /// How an argument of a call on an annotated collection of type \p
@@ -2878,7 +2936,11 @@ bool CProof::load(const Expr *G, int Depth) {
     }
     // Copied by a lambda: what it was where the lambda is made, of one that
     // isn't mutable.
-    if (Ref->refersToEnclosingVariableOrCapture())
+    // Of a copy of a copy, each non-mutable by-copy level resolved through
+    // the next one out, to where the OUTERMOST copying closure is made
+    // (round 341).
+    if (Ref->refersToEnclosingVariableOrCapture()) {
+      const Expr *Copying = nullptr;
       for (const Expr *Closure : Body.closuresAround(Ref)) {
         // A block copies what isn't `__block`, as it is where it is made
         // (round 337).
@@ -2887,11 +2949,8 @@ bool CProof::load(const Expr *G, int Depth) {
             continue;
           if (Variable->hasAttr<BlocksAttr>())
             break;
-          if (annotatedAlike(Variable, Ref))
-            return true;
-          return Variable->hasLocalStorage() &&
-                 !Variable->getType()->isReferenceType() &&
-                 local(Variable, Block, Depth + 1);
+          Copying = Block;
+          continue;
         }
         const auto *Lambda = cast<LambdaExpr>(Closure);
         const auto Capture =
@@ -2904,14 +2963,19 @@ bool CProof::load(const Expr *G, int Depth) {
         if (Capture->getCaptureKind() == LCK_ByCopy) {
           if (Lambda->isMutable())
             return false;
-          if (annotatedAlike(Variable, Ref))
-            return true;
-          return Variable->hasLocalStorage() &&
-                 !Variable->getType()->isReferenceType() &&
-                 local(Variable, Lambda, Depth + 1);
+          Copying = Lambda;
+          continue;
         }
         break;
       }
+      if (Copying) {
+        if (annotatedAlike(Variable, Ref))
+          return true;
+        return Variable->hasLocalStorage() &&
+               !Variable->getType()->isReferenceType() &&
+               local(Variable, Copying, Depth + 1);
+      }
+    }
     if (annotatedAlike(Variable, Ref))
       return true;
     if (!Variable->hasLocalStorage() && !Variable->isInitCapture())
@@ -3106,10 +3170,7 @@ bool CProof::designates(const Expr *E, int Depth) {
 
 static bool holdsCallable(QualType Type, const ASTContext &Context);
 
-bool isKeyType(QualType Of, const ASTContext &Context) {
-  Of = Of.getNonReferenceType().getCanonicalType();
-  if (Of->isArithmeticType() || Of->isEnumeralType())
-    return true;
+bool holdsCallableAnywhere(QualType Of, const ASTContext &Context) {
   TCRecursive<bool(QualType, int)> HoldsCallable = [&](QualType Type,
                                                        int Depth) -> bool {
     Type = Type.getCanonicalType();
@@ -3136,6 +3197,16 @@ bool isKeyType(QualType Of, const ASTContext &Context) {
       if (HoldsCallable(Field->getType(), Depth + 1))
         return true;
     return false;
+  };
+  return HoldsCallable(Of, 0);
+}
+
+bool isKeyType(QualType Of, const ASTContext &Context) {
+  Of = Of.getNonReferenceType().getCanonicalType();
+  if (Of->isArithmeticType() || Of->isEnumeralType())
+    return true;
+  auto HoldsCallable = [&](QualType Type, int) {
+    return holdsCallableAnywhere(Type, Context);
   };
   TCRecursive<bool(QualType, int)> KeyClass = [&](QualType Type,
                                                   int Depth) -> bool {
@@ -3191,6 +3262,39 @@ CProof::CArgument CProof::argument(QualType Type, const Expr *Argument,
     Judged.Proven = false;
     return Judged;
   }
+  // An argument whose own type is the element type, or derived from it, IS
+  // an element: a proven entry whatever the parameter's type, a reference
+  // or pointer to a base of it too, never a key (round 341).
+  auto ElementOrDerived = [&](QualType Object) {
+    if (Object.isNull())
+      return false;
+    if (ElementOf(Object))
+      return true;
+    const CXXRecordDecl *Record = Object->getAsCXXRecordDecl();
+    if (!Record || !Record->hasDefinition())
+      return false;
+    llvm::SmallVector<QualType, 4> Elements;
+    elementTypesOf(Of->getType(), Context, Elements);
+    return llvm::any_of(Elements, [&](QualType Element) {
+      const CXXRecordDecl *Base = Element->getAsCXXRecordDecl();
+      return Base && Record->isDerivedFrom(Base);
+    });
+  };
+  if ((Type->isPointerType() || Type->isReferenceType()) &&
+      !(Type->isPointerType() && ElementOf(Type->getPointeeType())) &&
+      !(Type->isReferenceType() && ElementOf(Referent)) &&
+      !(Type->isReferenceType() && Referent->isPointerType())) {
+    const Expr *Own = argumentOwnObject(Argument);
+    const QualType OwnType = Own ? Own->getType() : QualType();
+    const bool Pointer = !OwnType.isNull() && OwnType->isPointerType();
+    if (!OwnType.isNull() &&
+        ElementOrDerived(Pointer ? OwnType->getPointeeType()
+                                 : OwnType.getNonReferenceType())) {
+      Judged.Asked = true;
+      Judged.Proven = Pointer ? value(Argument) : designates(Argument);
+      return Judged;
+    }
+  }
   if (Type->isPointerType() && ElementOf(Type->getPointeeType())) {
     Judged.Asked = true;
     Judged.Proven = value(Argument);
@@ -3211,7 +3315,7 @@ CProof::CArgument CProof::argument(QualType Type, const Expr *Argument,
     // for an insert and a removal alike (`f_InsertAfter(_OtherList,
     // _pAnchor)`, `f_Swap(_Foreign)`): only a collection on the same path
     // annotated with the same member, or one made empty (round 324).
-    Judged.Proven = collection(Argument);
+    Judged.Proven = collection(Argument, Collection);
   } else {
     // An allow-list (round 328): a number, an enumeration, bool, or an
     // object of a key class; anything else, a pointer to member too, isn't
@@ -3233,7 +3337,7 @@ CProof::CArgument CProof::argument(QualType Type, const Expr *Argument,
   return Judged;
 }
 
-bool CProof::collection(const Expr *E) {
+bool CProof::collection(const Expr *E, QualType Own) {
   if (!E || E->isInstantiationDependent())
     return false;
   for (int Depth = 0; Depth < 16; ++Depth) {
@@ -3253,12 +3357,20 @@ bool CProof::collection(const Expr *E) {
     else
       break;
   }
+  // The axioms of what is made apply to the annotated collection's OWN type
+  // only (round 341): a record of another class, default-constructed too,
+  // is judged like any argument, as a collection on the same path annotated
+  // with the same member below.
+  const bool OwnType = !Own.isNull() && !E->getType().isNull() &&
+                       E->getType().getCanonicalType().getUnqualifiedType() ==
+                           Own.getCanonicalType().getUnqualifiedType();
   // Made by a constructor: empty only given nothing written, no defaulted
   // argument used; a copy or a move of a collection on the same path
   // annotated with the same member; or given arguments that are each a
   // proven entry. Anything else, a number, a callable, a foreign pointer,
   // isn't (round 326).
-  if (const auto *Construct = dyn_cast<CXXConstructExpr>(E)) {
+  if (const auto *Construct = dyn_cast<CXXConstructExpr>(E);
+      Construct && OwnType) {
     const CXXConstructorDecl *Constructor = Construct->getConstructor();
     if (const auto *Inheriting =
             dyn_cast_or_null<CXXConstructorDecl>(Constructor);
@@ -3273,7 +3385,7 @@ bool CProof::collection(const Expr *E) {
         }))
       return false;
     if (Constructor->isCopyOrMoveConstructor() && Construct->getNumArgs() == 1)
-      return collection(Construct->getArg(0));
+      return collection(Construct->getArg(0), Own);
     auto ElementOf = [&](QualType Element) {
       return isElementTypeOf(Element, Of->getType(), Context);
     };
@@ -3295,7 +3407,7 @@ bool CProof::collection(const Expr *E) {
     return true;
   }
   if (isa<ImplicitValueInitExpr>(E))
-    return true;
+    return OwnType;
   // Made by braces, of an aggregate too, judged like the constructor form
   // (round 331): what is value-initialized, `{}`, also a base or a member
   // made so, is empty; a default member initializer and each element written
@@ -3317,7 +3429,7 @@ bool CProof::collection(const Expr *E) {
            isElementTypeOf(Type->getPointeeType(), Of->getType(), Context) &&
            value(Init);
   };
-  if (const auto *List = dyn_cast<InitListExpr>(E))
+  if (const auto *List = dyn_cast<InitListExpr>(E); List && OwnType)
     return Made(List);
   // A collection on the same path annotated with the same member.
   bool Index = false;
@@ -3821,7 +3933,7 @@ void CVerifier::given(const ValueDecl *Declared, const Expr *Value,
   CProof Proof(Body, Static, Of, Path);
   bool Proven = false;
   if (!Static && entriesOfShape(Type, Of, Context) != EEntriesOfShape::Points)
-    Proven = Proof.collection(Value);
+    Proven = Proof.collection(Value, Type.getNonReferenceType());
   else if (Type->isReferenceType())
     Proven = Proof.designates(Value);
   else
@@ -4531,6 +4643,11 @@ bool isVerifiedRoot(const Decl *Root, const ASTContext &Context) {
         Function->isDeleted() ||
         (Method && Method->getParent()->isLambda() &&
          !Method->isFunctionTemplateSpecialization()))
+      return false;
+  } else if (const auto *Method = dyn_cast<ObjCMethodDecl>(Root)) {
+    // An Objective-C method definition, a root like a function's (round
+    // 341).
+    if (!Method->hasBody())
       return false;
   } else if (const auto *Field = dyn_cast<FieldDecl>(Root)) {
     if (!Field->getInClassInitializer())
