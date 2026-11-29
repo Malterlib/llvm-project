@@ -1318,11 +1318,18 @@ void runOriginFlow(const FunctionDecl *Function, const LambdaExpr *Lambda,
   auto Evaluate = [&](const CStep &Step, const Expr *E, const CState &State,
                       int Depth) {
     CValue Value;
+    // Each operand once, whatever levels read it (round 361): of a value
+    // read at each of several levels, nested parentheses, one per level of
+    // each, were evaluated once per path, exponential in the nesting.
+    llvm::SmallDenseMap<const Expr *, CValue, 4> Operands;
     for (unsigned Level = 0; Level < NumLevels; ++Level)
       for (const CFrom &From : Step.From[Level])
         switch (From.Kind) {
         case CFrom::EKind::Operand: {
-          const CValue Of = ValueOf(State, From.Operand, Depth + 1);
+          auto [Found, Inserted] = Operands.try_emplace(From.Operand);
+          if (Inserted)
+            Found->second = ValueOf(State, From.Operand, Depth + 1);
+          const CValue Of = Found->second;
           for (unsigned Each = 0; Each < NumLevels; ++Each)
             if (From.Levels & (1u << Each))
               addOrigins(Value.Levels[Level], Of.Levels[Each]);

@@ -1022,7 +1022,8 @@ CEntry *pEntry = Slot;``; a reference or a pointer to the slot is a lookup
 into the collection like into one that isn't declared so, and of one declared
 ``DMibActorEntries`` too, kept by its own phases, but an entry it gives or a
 slot loaded never is. The credit is only on an object path whose every step
-to the annotated declaration is a creditable one (round 360): not through a
+to the annotated declaration is a creditable one (rounds 360, 361), a by-value
+member and a pointer or owner member that is dereferenced alike: not through a
 ``mutable`` member or a member of a union (the annotated declaration itself
 may be ``mutable``). An annotation that malterlib-actor-phase reports as a
 misuse at its declaration credits nothing. Of a conditional of two collections, both are of

@@ -216,7 +216,10 @@ which is verified at its returns), or a value by value that can't refer: the
 caller's own object, whose owners own their data, holding by containment or
 as an element of an owner no pointer, reference, view or iterator that isn't
 declared ``DMibStaticStorage`` (a pointer to a function and a member of a
-class declared ``DMibIntrusiveLink`` don't count), the template type arguments
+class declared ``DMibIntrusiveLink`` don't count), and a pointer declared
+``DMibStaticStorage`` in it judged as everywhere (round 361): it points to
+const and what it points to is deeply static, also in a by-value result or a
+class an out-parameter fills, the template type arguments
 of a specialization in it alike, of an owner its elements and its keys, not
 its traits, allocator or comparison; a cast of
 the referent to a derived class in the coroutine is a limit. When

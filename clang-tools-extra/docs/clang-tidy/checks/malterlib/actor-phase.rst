@@ -845,9 +845,15 @@ and so is an argument of the element type by value. A result that is a
 non-const reference or pointer to the collection's own type, of
 ``operator=``, a compound assignment or a fluent member function, gives the
 collection back and is judged as a use of it there. A const member function of
-it is a read, also of a class with ``mutable`` members, unless it gives a SLOT
-(``T *&``, ``T **`` of a pointer to an element that isn't const): then it gives
-a slot like a non-const accessor does, judged by the slot rule. A class that declares a
+it is a read, also of a class with ``mutable`` members. The pointer form of
+``DMibActorEntriesOf`` is a misuse at the declaration, credited nowhere, on a
+collection whose class (bases included) has a const member function or
+operator that gives a non-const SLOT, ``T *&`` or ``T **`` of the element type
+(real collections give ``T *const &`` from their const members); nothing is
+followed through it. Declaration-level misuse (of ``DMibReturnsPart`` and
+``DMibActorEntriesOf``, the object form on what has no object, a member name
+that names no member) is decided on the instantiation of a template by the
+same rules as on a plain declaration, reported once at the written one. A class that declares a
 ``DMibActorEntriesOf`` member must have each copy and move constructor and
 copy and move assignment it declares, every one of each kind, deleted or
 user-provided (a copy's entries would be

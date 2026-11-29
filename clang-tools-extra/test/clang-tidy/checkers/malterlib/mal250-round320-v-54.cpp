@@ -24,12 +24,11 @@ struct CState : CPhaseActor
 {
 	void f_X(CEntry *_pForeign)
 	{
-		mp_Index.f_Slot(0) = _pForeign; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is give{{.*}}
-		*mp_Index.f_Data() = _pForeign; // W (round 360: a const member function that gives a slot, `T **`, gives a slot as a non-const accessor does)
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed o{{.*}}
+		mp_Index.f_Slot(0) = _pForeign; // C (round 361: the annotation is refused at the declaration, a const member gives a slot; nothing is verified through it)
+		*mp_Index.f_Data() = _pForeign; // C (round 361: the annotation is refused at the declaration, a const member gives a slot; nothing is verified through it)
 		*mp_Index.begin() = _pForeign; // C (round 321 rewrite: limits: a const member function is a read)
 	}
 	DMibActorEntries(Destroy) NE::TCPool<CEntry> mp_Pool;
-	DMibActorEntriesOf(mp_Pool) TCShallow<CEntry> mp_Index;
+	DMibActorEntriesOf(mp_Pool) TCShallow<CEntry> mp_Index; // W (round 361): `T **f_Data() const` gives a slot
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but its class ha{{.*}}
 };

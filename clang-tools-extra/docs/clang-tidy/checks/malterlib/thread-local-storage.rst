@@ -310,8 +310,9 @@ Options
    ``DMibReturnsThreadLocal`` must give null, a ``thread_local`` variable or
    a part of it by containment, what a function declared so (or listed and
    called with nothing but its object) gives, or a local reference or local
-   pointer each of whose values is one of those, through conditionals, commas
-   and conversions, also an explicit cast of such a pointer to another
+   pointer each of whose values is one of those, through conditionals, commas,
+   conversions and a braced initializer of one value (``T *p{nullptr}``, ``T
+   *p{&t_X}``, ``T &r{t_X}``, ``return {&t_X};``, round 361), also an explicit cast of such a pointer to another
    pointer type (it designates the same storage, like a slot cast from
    ``void *``); one of ``DMibReturnsGivenThreadLocal`` must give what a
    function declared so, or listed and given the thread, gives, the same way,

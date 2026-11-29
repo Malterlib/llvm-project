@@ -989,7 +989,6 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         Function->getTemplateInstantiationPattern()
             ? Function->getTemplateInstantiationPattern()
             : Function;
-    const bool Instance = Written != Function;
     ReportStaticMisuse(Function, Written);
     ReportBodiless(Function);
     // A result annotation on a coroutine by its result type
@@ -1024,11 +1023,20 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            "it; declare it so there")
           << Function;
     // DMibReturnsPart on a function names the object it is called on: only
-    // of a non-static member function, whose result can refer to it.
-    if (Instance && !isLambdaFunction(Function) && !Coroutine &&
+    // of a non-static member function, whose result can refer to it. ONE
+    // set of rules for a plain declaration and an instantiation, decided on
+    // what clang made (the instantiation's types), reported once at the
+    // written declaration (round 361).
+    if (!isLambdaFunction(Function) && !Coroutine &&
         writtenAnnotation(Written, AnnotationReturnsPart)) {
-      // What the types decide, of the instantiation, at the written one.
-      if (!resultCanBePart(Function)) {
+      if (!Method || Method->isStatic()) {
+        if (Once(Written, 7))
+          diag(Written->getLocation(),
+               "%0 is declared to return a part of the object it is called "
+               "on (DMibReturnsPart), but it is called on no object; declare "
+               "the parameter whose part it returns so instead")
+              << Written;
+      } else if (!resultCanBePart(Function)) {
         if (Once(Written, 1))
           diag(Written->getLocation(),
                "%0 is declared to return a part of what it is given "
@@ -1051,62 +1059,22 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
               << Function->getReturnType();
       } else if (const std::optional<StringRef> Name =
                      returnsPartName(Function);
-                 Name && !Name->empty() && !returnsPartMember(Function) &&
-                 returnsPartNamed(Function) && Once(Written, 6))
-        diag(Written->getLocation(),
-             "%0 is declared to return a part of its member '%1' "
-             "(DMibReturnsPart), but that is a reference, mutable or static "
-             "member, which isn't a part of the object by containment; it "
-             "credits nothing")
-            << Written << *Name;
-    }
-    if (!Instance && !isLambdaFunction(Function) && !Coroutine &&
-        writtenAnnotation(Function, AnnotationReturnsPart)) {
-      if (!Method || Method->isStatic())
-        diag(Function->getLocation(),
-             "%0 is declared to return a part of the object it is called on "
-             "(DMibReturnsPart), but it is called on no object; declare the "
-             "parameter whose part it returns so instead")
-            << Function;
-      else if (!resultCanBePart(Function)) {
-        if (Once(Function, 1))
-          diag(Function->getLocation(),
-               "%0 is declared to return a part of what it is given "
-               "(DMibReturnsPart), but it returns %1, %select{which can't "
-               "refer to anything|an owner by value, a new object and not a "
-               "part}2")
-              << Function << Function->getReturnType() << ownerResult(Function);
-      } else if (returnsPartOfObjectSlotMisuse(Function)) {
-        if (Once(Function, 2))
-          diag(Function->getLocation(),
-               "%0 is declared to return a part of %select{the object it is "
-               "called on|its member '%2'}1 (DMibReturnsPart), which is a "
-               "pointer, iterator, view or handle, but it returns %3, what is "
-               "reached by loading from it, never a part of it, so it credits "
-               "nothing")
-              << Function
-              << (returnsPartName(Function) &&
-                  !returnsPartName(Function)->empty())
-              << returnsPartName(Function).value_or("")
-              << Function->getReturnType();
-      } else if (const std::optional<StringRef> Name =
-                     returnsPartName(Function);
                  Name && !Name->empty() && !returnsPartMember(Function)) {
         if (returnsPartNamed(Function)) {
-          if (Once(Function, 6))
+          if (Once(Written, 6))
             diag(
-                Function->getLocation(),
+                Written->getLocation(),
                 "%0 is declared to return a part of its member '%1' "
                 "(DMibReturnsPart), but that is a reference, mutable or static "
                 "member, which isn't a part of the object by containment; it "
                 "credits nothing")
-                << Function << *Name;
-        } else
-          diag(Function->getLocation(),
+                << Written << *Name;
+        } else if (Once(Written, 8))
+          diag(Written->getLocation(),
                "%0 is declared to return a part of its member '%1' "
                "(DMibReturnsPart), but %2 has no one non-static data member "
                "named so")
-              << Function << *Name << Method->getParent();
+              << Written << *Name << Method->getParent();
       }
     }
     if (entriesOfName(Function) && Method &&
@@ -1114,21 +1082,25 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         entriesOfDeclaration(Function))
       checkEntriesOfDeclaration(Function, Context);
     // A name that member lookup in its class doesn't resolve to one
-    // non-static data member, also on the result of a member function.
+    // non-static data member, also on the result of a member function, of
+    // an instantiation as of a plain declaration, once at the written one
+    // (round 361).
     else if (entriesOfName(Function) && Method && !Coroutine &&
-             Method->isImplicitObjectMemberFunction() &&
-             !Method->getTemplateInstantiationPattern())
-      diag(Function->getLocation(),
-           "%0 is declared to give entries of '%1' (DMibActorEntriesOf), but "
-           "%2 has no one non-static data member named so")
-          << Function << *entriesOfName(Function) << Method->getParent();
+             Method->isImplicitObjectMemberFunction()) {
+      if (Once(Written, 9))
+        diag(Written->getLocation(),
+             "%0 is declared to give entries of '%1' (DMibActorEntriesOf), "
+             "but %2 has no one non-static data member named so")
+            << Written << *entriesOfName(Function) << Method->getParent();
+    }
     if (entriesOfName(Function) &&
-        (!Method || !Method->isImplicitObjectMemberFunction()))
-      diag(Function->getLocation(),
+        (!Method || !Method->isImplicitObjectMemberFunction()) &&
+        Once(Written, 10))
+      diag(Written->getLocation(),
            "%0 is declared to give an entry (DMibActorEntriesOf), but only a "
            "non-static member function without an explicit object parameter "
            "can be, of a member of the object it is called on")
-          << Function;
+          << Written;
     if (statedOnlyLater(Function, AnnotationStaticStorage))
       diag(Function->getLocation(),
            "%0 is declared to give what has static storage duration "
@@ -2428,6 +2400,20 @@ void ActorPhaseCheck::checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
         << Declared << Of
         << (entriesOfMisuse(Declared, Context) == EEntriesOfMisuse::Owns);
     return;
+  // The pointer form on a collection with a const member that gives a
+  // non-const slot (round 361).
+  case EEntriesOfMisuse::ConstSlot: {
+    const CXXMethodDecl *Slot = constSlotMember(
+        Declared->getType().getNonReferenceType()->getAsCXXRecordDecl(),
+        Of->getType(), Context);
+    diag(Loc, "%0 is declared to hold entries of %1 (DMibActorEntriesOf), "
+              "but its class has a const member function, %2, that gives a "
+              "slot through which a pointer that isn't an entry can be put "
+              "in, so it credits nothing; give a pointer to const from it "
+              "(`T *const &`)")
+        << Declared << Of << Slot;
+    return;
+  }
   // The intrusive form only of a collection declared so (round 336).
   case EEntriesOfMisuse::NoLink:
     diag(Loc, "%0 is declared to hold entries of %1 (DMibActorEntriesOf) as "
@@ -3228,28 +3214,38 @@ void ActorPhaseCheck::checkFlagUse(const Expr *Use, const ValueDecl *Flag,
 /// pointed at, may still point to it: it refers to the pointer itself or to
 /// the collection, like `bChoose ? pItems : &Local`.
 static bool mayStillPointTo(const Stmt *E, const VarDecl *Alias,
-                            const FieldDecl *Field, int Depth = 0) {
+                            const FieldDecl *Field,
+                            llvm::SmallPtrSetImpl<const VarDecl *> &Seen) {
   if (stackNearlyExhausted())
-    return withStack([&] { return mayStillPointTo(E, Alias, Field, Depth); });
-  if (!E || isa<LambdaExpr>(E) || Depth > 8)
+    return withStack([&] { return mayStillPointTo(E, Alias, Field, Seen); });
+  if (!E || isa<LambdaExpr>(E))
     return false;
   if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
     if (Ref->getDecl() == Alias)
       return true;
-    // Also a copy of it kept before, `auto *pSaved = pItems`.
+    // Also a copy of it kept before, `auto *pSaved = pItems`, each looked at
+    // once (round 361: an any-search, bounded by what it has seen, not by a
+    // depth whose cut-off said "no").
     if (const auto *Saved = dyn_cast<VarDecl>(Ref->getDecl());
         Saved && Saved->hasLocalStorage() && Saved->getInit() &&
         (Saved->getType()->isPointerType() ||
-         Saved->getType()->isReferenceType()))
-      return mayStillPointTo(Saved->getInit(), Alias, Field, Depth + 1);
+         Saved->getType()->isReferenceType()) &&
+        Seen.insert(Saved).second)
+      return mayStillPointTo(Saved->getInit(), Alias, Field, Seen);
     return false;
   }
   if (const auto *Member = dyn_cast<MemberExpr>(E);
       Member && Member->getMemberDecl() == Field)
     return true;
   return llvm::any_of(keptChildren(E), [&](const Stmt *Child) {
-    return mayStillPointTo(Child, Alias, Field, Depth + 1);
+    return mayStillPointTo(Child, Alias, Field, Seen);
   });
+}
+
+static bool mayStillPointTo(const Stmt *E, const VarDecl *Alias,
+                            const FieldDecl *Field) {
+  llvm::SmallPtrSet<const VarDecl *, 8> Seen;
+  return mayStillPointTo(E, Alias, Field, Seen);
 }
 
 /// Whether \p Ref, of a pointer, is what an assignment points elsewhere,

@@ -230,6 +230,8 @@ private:
   /// an array, a function's parameters or result), each a child of \p S:
   /// evaluated code (round 341).
   void addTypeSizes(QualType Type, const Stmt *S, int Depth = 0);
+  /// The (type, statement) pairs addTypeSizes has seen (round 361).
+  llvm::DenseSet<std::pair<const void *, const Stmt *>> SizedTypes;
   void addVariable(const VarDecl *Variable, const Stmt *In);
   void localFacts(const VarDecl *Local) const;
 
@@ -290,8 +292,13 @@ void CBody::addVariable(const VarDecl *Variable, const Stmt *In) {
 }
 
 void CBody::addTypeSizes(QualType Type, const Stmt *S, int Depth) {
-  if (Type.isNull() || !S || Depth > 16 || !Type->isVariablyModifiedType())
+  // Each type once for each statement (round 361): a function type names
+  // its parameter and result types, a DAG of types; by what it has seen,
+  // not by a depth.
+  if (Type.isNull() || !S || !Type->isVariablyModifiedType() ||
+      !SizedTypes.insert({Type.getAsOpaquePtr(), S}).second)
     return;
+  (void)Depth;
   const CNode Self = CNode::create(*S);
   const clang::Type *Of = Type.getTypePtr();
   if (const auto *Variable = dyn_cast<VariableArrayType>(Of)) {
@@ -1489,13 +1496,15 @@ bool onObjectPath(const Expr *Object, bool Arrow, ASTContext &Context) {
     return false;
   const CPath Path = receiverPath(Object, Arrow, bodyOf(Root, Context));
   // Every step on the path TO the annotated declaration by the one test of
-  // a creditable step (creditableMemberStep, rounds 336, 360): none through
-  // a `mutable` member or a member of a union; the annotated declaration
-  // itself, not on it, may be mutable (round 349).
+  // a creditable step (creditableMemberStep, rounds 336, 360, 361), of
+  // every kind: a by-value member, and a pointer or owner member that is
+  // dereferenced; none through a `mutable` member or a member of a union.
+  // The annotated declaration itself, not on it, may be mutable (round 349).
   return Path.Valid && llvm::all_of(Path.Steps, [](const auto &Step) {
            const auto *Field = dyn_cast<FieldDecl>(Step.first);
-           return Step.second != CPath::Member || !Field ||
-                  creditableMemberStep(Field);
+           return (Step.second != CPath::Member &&
+                   Step.second != CPath::Deref) ||
+                  !Field || creditableMemberStep(Field);
          });
 }
 
@@ -3252,7 +3261,21 @@ static EMemberwise memberKind(EMemberwise Kind, const CSelected &Selected) {
 }
 
 static bool sourceChanged(QualType Type, EMemberwise Kind,
-                          const ASTContext &Context, int Depth);
+                          const ASTContext &Context);
+
+namespace {
+/// Of each (class, kind), the members memberwiseChanged gives, and of each
+/// (type, kind), what sourceChanged answers (round 361): a class that
+/// holds another several times, at each of many levels, is a DAG of types,
+/// told once per type, not once per path. By-value containment has no
+/// cycles, so nothing is cut off and nothing cut off is kept.
+struct CMemberwiseFacts {
+  std::map<std::pair<const CXXRecordDecl *, int>,
+           llvm::SmallVector<const FieldDecl *, 2>>
+      Changed;
+  std::map<std::pair<const void *, int>, bool> Source;
+};
+} // namespace
 
 /// Of an object of \p Class on which the DEFAULTED operation \p Kind runs,
 /// memberwise, the members declared DMibSetInConstructor it changes, at any
@@ -3261,11 +3284,19 @@ static bool sourceChanged(QualType Type, EMemberwise Kind,
 /// copies doesn't change the source).
 static void memberwiseChanged(const CXXRecordDecl *Class, EMemberwise Kind,
                               const ASTContext &Context,
-                              llvm::SmallVectorImpl<const FieldDecl *> &Out,
-                              int Depth) {
-  if (!Class || !Class->hasDefinition() || Depth > 16)
+                              llvm::SmallVectorImpl<const FieldDecl *> &Out) {
+  if (!Class || !Class->hasDefinition())
     return;
   Class = Class->getDefinition();
+  auto &Changed = astCache<CMemberwiseFacts>(Context).Changed;
+  const std::pair<const CXXRecordDecl *, int> Key{Class,
+                                                  static_cast<int>(Kind)};
+  if (const auto It = Changed.find(Key); It != Changed.end()) {
+    Out.append(It->second.begin(), It->second.end());
+    return;
+  }
+  Changed[Key];
+  llvm::SmallVector<const FieldDecl *, 2> Found;
   auto Into = [&](QualType Type) {
     Type = Context.getBaseElementType(Type);
     if (Type.isConstQualified() && !isTargetKind(Kind))
@@ -3276,8 +3307,7 @@ static void memberwiseChanged(const CXXRecordDecl *Class, EMemberwise Kind,
     const CSelected Selected = selectedOperation(Inner, Kind);
     if (!defaultedSelection(Selected) || (Selected.Copy && !isTargetKind(Kind)))
       return;
-    memberwiseChanged(Inner, memberKind(Kind, Selected), Context, Out,
-                      Depth + 1);
+    memberwiseChanged(Inner, memberKind(Kind, Selected), Context, Found);
   };
   for (const CXXBaseSpecifier &Base : Class->bases())
     Into(Base.getType());
@@ -3285,21 +3315,26 @@ static void memberwiseChanged(const CXXRecordDecl *Class, EMemberwise Kind,
     if (Field->getType()->isReferenceType())
       continue;
     if (isFixedField(Field) &&
-        (isTargetKind(Kind) ||
-         sourceChanged(Field->getType(), Kind, Context, Depth + 1)))
-      Out.push_back(Field);
+        (isTargetKind(Kind) || sourceChanged(Field->getType(), Kind, Context)))
+      Found.push_back(Field);
     Into(Field->getType());
   }
+  llvm::SmallPtrSet<const FieldDecl *, 8> Seen;
+  llvm::SmallVector<const FieldDecl *, 2> Unique;
+  for (const FieldDecl *Field : Found)
+    if (Seen.insert(Field).second)
+      Unique.push_back(Field);
+  astCache<CMemberwiseFacts>(Context).Changed[Key] = Unique;
+  Out.append(Unique.begin(), Unique.end());
 }
 
 /// Whether an object of \p Type, the source of the move \p Kind, is changed
 /// by it: not one trivially copyable, nor one the move copies (a const one,
 /// one with no move); one whose move is written for it is (it moves out of
 /// it); a defaulted one when it changes a member or a base.
-static bool sourceChanged(QualType Type, EMemberwise Kind,
-                          const ASTContext &Context, int Depth) {
-  Type = Context.getBaseElementType(Type);
-  if (Depth > 16 || Type.isConstQualified())
+static bool sourceChangedOf(QualType Type, EMemberwise Kind,
+                            const ASTContext &Context) {
+  if (Type.isConstQualified())
     return false;
   // An owner (OwnerTypes) moved from gives what it owns away, whatever its
   // declaration in a translation unit shows of its layout.
@@ -3324,13 +3359,27 @@ static bool sourceChanged(QualType Type, EMemberwise Kind,
     return true;
   Class = Class->getDefinition();
   for (const CXXBaseSpecifier &Base : Class->bases())
-    if (sourceChanged(Base.getType(), Kind, Context, Depth + 1))
+    if (sourceChanged(Base.getType(), Kind, Context))
       return true;
   for (const FieldDecl *Field : Class->fields())
     if (!Field->getType()->isReferenceType() &&
-        sourceChanged(Field->getType(), Kind, Context, Depth + 1))
+        sourceChanged(Field->getType(), Kind, Context))
       return true;
   return false;
+}
+
+static bool sourceChanged(QualType Type, EMemberwise Kind,
+                          const ASTContext &Context) {
+  Type = Context.getBaseElementType(Type);
+  auto &Source = astCache<CMemberwiseFacts>(Context).Source;
+  const std::pair<const void *, int> Key{Type.getAsOpaquePtr(),
+                                         static_cast<int>(Kind)};
+  if (const auto It = Source.find(Key); It != Source.end())
+    return It->second;
+  Source[Key] = false;
+  const bool Changed = sourceChangedOf(Type, Kind, Context);
+  astCache<CMemberwiseFacts>(Context).Source[Key] = Changed;
+  return Changed;
 }
 
 /// Whether \p Object is the function's own (A7): a local object, a by-value
@@ -3601,6 +3650,20 @@ private:
   const FieldDecl *Of;
   CPath Expected;
   TCCycleMemo<std::pair<const VarDecl *, const Stmt *>, bool> LocalMemo;
+  /// Of each local reference, what load and designates find it bound to,
+  /// once per reference at depth 0 of it alone (round 361): a chain of
+  /// references each bound to a conditional over the one before was walked
+  /// once per path, and cut off by the depth limit.
+  TCCycleMemo<std::pair<const VarDecl *, int>, bool> ReferenceMemo;
+  bool referenceBound(const VarDecl *Variable, bool Loaded) {
+    return ReferenceMemo.get(
+        {Variable, Loaded ? 1 : 0}, false,
+        [&] {
+          return Loaded ? load(Variable->getInit(), 0)
+                        : designates(Variable->getInit(), 0);
+        },
+        [](bool A, bool B) { return A && B; });
+  }
 };
 } // namespace
 
@@ -3898,8 +3961,11 @@ bool CProof::value(const Expr *E, int Depth) {
   if (isNullPointerValue(E, Context))
     return true;
   if (const auto *List = dyn_cast<InitListExpr>(E);
-      List && !E->getType()->isRecordType())
-    return List->getNumInits() == 1 && value(List->getInit(0), Depth + 1);
+      List && !E->getType()->isRecordType()) {
+    // By the one definition of every list (bracedValue, round 361).
+    const Expr *Value = bracedValue(List);
+    return Value && value(Value, Depth + 1);
+  }
   if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
     return value(Temporary->getSubExpr(), Depth + 1);
   // A template's pointer parameter in an instantiation is what it was given
@@ -4096,7 +4162,7 @@ bool CProof::load(const Expr *G, int Depth) {
           Of.OfUse ? static_cast<const Expr *>(Of.OfUse) : Ref;
       switch (Of.Kind) {
       case CTrackedValues::EKind::NotSlot:
-        return load(Init, Depth + 1);
+        return referenceBound(Variable, /*Loaded=*/true);
       case CTrackedValues::EKind::Nothing:
         return Of.Of && annotatedAlike(Of.Of, SlotUse);
       case CTrackedValues::EKind::Values:
@@ -4232,7 +4298,7 @@ bool CProof::designates(const Expr *E, int Depth) {
       if (const CXXForRangeStmt *Range = Body.rangeForOf(Variable);
           Range && Range->getLoopVariable() == Variable)
         return range(Range, /*Loaded=*/false);
-      return designates(Variable->getInit(), Depth + 1);
+      return referenceBound(Variable, /*Loaded=*/false);
     }
     return false;
   }
@@ -4311,11 +4377,17 @@ bool ownerAccessorGivesElement(const CallExpr *Call,
 }
 
 bool holdsCallableAnywhere(QualType Of, const ASTContext &Context) {
+  // Each type once (round 361): an any-search, a type seen again holds
+  // nothing the first visit didn't find; a type DAG is walked in time
+  // linear in its types, not its paths.
+  llvm::SmallPtrSet<const clang::Type *, 16> Seen;
   TCRecursive<bool(QualType, int)> HoldsCallable = [&](QualType Type,
                                                        int Depth) -> bool {
     Type = Type.getCanonicalType();
     if (Depth > 16)
       return true;
+    if (!Seen.insert(Type.getTypePtr()).second)
+      return false;
     if (const ArrayType *Array = Context.getAsArrayType(Type))
       return HoldsCallable(Array->getElementType(), Depth + 1);
     if (Type->isFunctionPointerType() || Type->isFunctionReferenceType() ||
@@ -4533,27 +4605,39 @@ bool CProof::collection(const Expr *E, QualType Own) {
   // 354): the array filler, and of what is value-initialized each default
   // member initializer it runs, by the same routine.
   TCRecursive<bool(const Expr *, QualType)> Made;
+  // Each type and each default member initializer once (round 361): a
+  // class that holds another several times at each of many levels is a DAG
+  // of types; by-value containment has no cycles, so nothing is cut off.
+  llvm::DenseMap<const void *, bool> TypesTold;
+  llvm::DenseMap<const Expr *, bool> DefaultsTold;
   TCRecursive<bool(QualType, int)> ValueInitialized = [&](QualType Type,
                                                           int Level) -> bool {
-    if (Level > 16)
-      return false;
     if (Type.isNull())
       return true;
-    if (const ArrayType *Array = Context.getAsArrayType(Type))
-      return ValueInitialized(Array->getElementType(), Level + 1);
-    const auto *Record = Type->getAsCXXRecordDecl();
-    if (!Record || !Record->hasDefinition())
+    const void *Key = Type.getCanonicalType().getAsOpaquePtr();
+    if (const auto It = TypesTold.find(Key); It != TypesTold.end())
+      return It->second;
+    TypesTold[Key] = true;
+    auto Tell = [&]() -> bool {
+      if (const ArrayType *Array = Context.getAsArrayType(Type))
+        return ValueInitialized(Array->getElementType(), Level + 1);
+      const auto *Record = Type->getAsCXXRecordDecl();
+      if (!Record || !Record->hasDefinition())
+        return true;
+      Record = Record->getDefinition();
+      for (const CXXBaseSpecifier &Base : Record->bases())
+        if (!ValueInitialized(Base.getType(), Level + 1))
+          return false;
+      for (const FieldDecl *Field : Record->fields())
+        if (Field->hasInClassInitializer() && Field->getInClassInitializer()
+                ? !Made(Field->getInClassInitializer(), Field->getType())
+                : !ValueInitialized(Field->getType(), Level + 1))
+          return false;
       return true;
-    Record = Record->getDefinition();
-    for (const CXXBaseSpecifier &Base : Record->bases())
-      if (!ValueInitialized(Base.getType(), Level + 1))
-        return false;
-    for (const FieldDecl *Field : Record->fields())
-      if (Field->hasInClassInitializer() && Field->getInClassInitializer()
-              ? !Made(Field->getInClassInitializer(), Field->getType())
-              : !ValueInitialized(Field->getType(), Level + 1))
-        return false;
-    return true;
+    };
+    const bool Told = Tell();
+    TypesTold[Key] = Told;
+    return Told;
   };
   Made = [&](const Expr *Init, QualType Declared) -> bool {
     if (!Init)
@@ -4565,8 +4649,15 @@ bool CProof::collection(const Expr *E, QualType Own) {
       return ValueInitialized(Init->getType(), 0);
     if (isa<CXXScalarValueInitExpr>(Init))
       return true;
-    if (const auto *Default = dyn_cast<CXXDefaultInitExpr>(Init))
-      return Made(Default->getExpr(), Default->getField()->getType());
+    if (const auto *Default = dyn_cast<CXXDefaultInitExpr>(Init)) {
+      const Expr *Written = Default->getExpr();
+      if (const auto It = DefaultsTold.find(Written); It != DefaultsTold.end())
+        return It->second;
+      DefaultsTold[Written] = true;
+      const bool Told = Made(Written, Default->getField()->getType());
+      DefaultsTold[Written] = Told;
+      return Told;
+    }
     if (const auto *Inner = dyn_cast<InitListExpr>(Init)) {
       const QualType Type = Inner->getType();
       if (const ArrayType *Array = Context.getAsArrayType(Type))
@@ -4813,6 +4904,9 @@ private:
   bool localUncached(const VarDecl *Local, const Stmt *At, int Depth,
                      bool (CPartProof::*Each)(const Expr *, int));
   TCCycleMemo<std::tuple<const VarDecl *, const Stmt *, int>, bool> LocalMemo;
+  /// Of each local reference, what part finds it bound to, once per
+  /// reference at depth 0 of it alone (round 361).
+  TCCycleMemo<const VarDecl *, bool> ReferenceMemo;
 
   const CBody &Body;
   ASTContext &Context;
@@ -5055,7 +5149,9 @@ bool CPartProof::part(const Expr *E, int Depth) {
         return Range->getRangeInit() && ownedRange(Range, Context) &&
                boundToElement(Variable, /*Loaded=*/false) &&
                part(Range->getRangeInit(), Depth + 1);
-      return part(Variable->getInit(), Depth + 1);
+      return ReferenceMemo.get(
+          Variable, false, [&] { return part(Variable->getInit(), 0); },
+          [](bool A, bool B) { return A && B; });
     }
     return false;
   }
@@ -5326,11 +5422,10 @@ void CVerifier::holder(const CHolderOperation &Operation) {
         if (!defaultedSelection(Selected) ||
             (Selected.Copy && !isTargetKind(Kind)))
           continue;
-        memberwiseChanged(Class, memberKind(Kind, Selected), Context, Fields,
-                          0);
+        memberwiseChanged(Class, memberKind(Kind, Selected), Context, Fields);
         continue;
       }
-      memberwiseChanged(Class, Kind, Context, Fields, 0);
+      memberwiseChanged(Class, Kind, Context, Fields);
     }
     llvm::SmallPtrSet<const FieldDecl *, 4> Seen;
     for (const FieldDecl *Field : Fields) {
@@ -5695,25 +5790,8 @@ void CVerifier::collectionCall(const CallExpr *Call, const ValueDecl *Declared,
                                const CPath &Path) {
   const auto *Method = cast<CXXMethodDecl>(Call->getDirectCallee());
   const FieldDecl *Of = creditedEntriesOf(Declared);
-  if (Method->isStatic() || !Of)
+  if (Method->isStatic() || Method->isConst() || !Of)
     return;
-  // A const member function that gives a SLOT (round 360), `T *&` or `T
-  // **` of a pointer to an element that isn't const, gives a slot like a
-  // non-const accessor: `T *&` judged by the slot rule, `T **` reported as
-  // the non-const accessor's is; any other const member function reads.
-  if (Method->isConst()) {
-    const QualType Result = Method->getReturnType();
-    const QualType Slot = Result->isLValueReferenceType()
-                              ? Result.getNonReferenceType()
-                          : Result->isPointerType() ? Result->getPointeeType()
-                                                    : QualType();
-    if (Slot.isNull() || Slot.isConstQualified() || !Slot->isPointerType() ||
-        !isElementTypeOf(Slot->getPointeeType(), Of->getType(), Context))
-      return;
-    if (Result->isLValueReferenceType())
-      return slotResult(Call, Declared, Path);
-    return report(EVerifyFinding::Unfollowed, Call, Declared);
-  }
   const QualType Collection = Declared->getType().getNonReferenceType();
   // A result that is a non-const reference or pointer to the collection's
   // own type gives the collection back, `operator=`, compound assignment, a
@@ -5870,17 +5948,8 @@ void CVerifier::collectionUse(const Expr *E, const ValueDecl *Declared,
     if (Cast->getCastKind() == CK_NoOp ||
         Cast->getCastKind() == CK_DerivedToBase ||
         Cast->getCastKind() == CK_UncheckedDerivedToBase) {
-      if (Cast->getType().isConstQualified()) {
-        // The object of a const member function, which may give a slot
-        // (collectionCall, round 360).
-        if (const auto *Member = Body.parentOf(Cast).get<MemberExpr>();
-            Member && Member->getBase() == Cast &&
-            isa<CXXMethodDecl>(Member->getMemberDecl()))
-          if (const auto *Call = Body.parentOf(Member).get<CXXMemberCallExpr>();
-              Call && Call->getCallee() == Member)
-            return collectionCall(Call, Declared, Path);
+      if (Cast->getType().isConstQualified())
         return;
-      }
       return collectionUse(Cast, Declared, Path, Depth + 1);
     }
     if (Cast->getCastKind() == CK_LValueToRValue)
@@ -6350,12 +6419,22 @@ static bool holdsCallable(QualType Type, const ASTContext &Context) {
   // that depends on its parameters is followed to that base's template, and
   // one that can't be (a template parameter, an alias, a dependent nested
   // name) counts as possibly callable.
+  // Each record and template once (round 361): an any-search over the
+  // dependent bases and partial specializations, which branch at every
+  // level; a depth cap alone made it exponential, and its cut-off gave "no
+  // call". Past a depth no real code reaches it is possibly callable.
   TCRecursive<bool(const CXXRecordDecl *, int)> HasCall;
   TCRecursive<bool(const ClassTemplateDecl *, int)> TemplateHasCall;
+  llvm::SmallPtrSet<const CXXRecordDecl *, 16> SeenRecords;
+  llvm::SmallPtrSet<const ClassTemplateDecl *, 16> SeenTemplates;
   HasCall = [&](const CXXRecordDecl *Record, int Depth) -> bool {
-    if (!Record || !Record->hasDefinition() || Depth > 8)
+    if (!Record || !Record->hasDefinition())
       return false;
+    if (Depth > 64)
+      return true;
     Record = Record->getDefinition();
+    if (!SeenRecords.insert(Record).second)
+      return false;
     if (Record->isLambda())
       return true;
     llvm::SmallVector<const NamedDecl *, 4> Found;
@@ -6377,6 +6456,8 @@ static bool holdsCallable(QualType Type, const ASTContext &Context) {
     return false;
   };
   TemplateHasCall = [&](const ClassTemplateDecl *Template, int Depth) -> bool {
+    if (!SeenTemplates.insert(Template->getCanonicalDecl()).second)
+      return false;
     if (HasCall(Template->getTemplatedDecl(), Depth))
       return true;
     llvm::SmallVector<ClassTemplatePartialSpecializationDecl *, 4> Partials;

@@ -641,11 +641,31 @@ static llvm::SmallVector<CFitting, 4> fittingPaths(QualType Holder,
                                                    QualType Want) {
   llvm::SmallVector<CFitting, 4> Found;
   llvm::SmallVector<const FieldDecl *, 2> Path;
+  // A class whose walk found nothing and wasn't cut off below holds nothing
+  // that fits, wherever it is met again (round 361): a class that holds
+  // another several times at each of many levels is walked once per type,
+  // not once per path. A walk cut off by the depth is never remembered.
+  llvm::SmallPtrSet<const CXXRecordDecl *, 8> HoldsNone;
+  bool CutOff = false;
   TCRecursive<void(QualType, int)> Walk = [&](QualType Of, int Depth) {
     const auto *Record = Of.getNonReferenceType()->getAsCXXRecordDecl();
-    if (!Record || !Record->hasDefinition() || Depth > 6 || Found.size() > 32)
+    if (!Record || !Record->hasDefinition())
       return;
+    if (Depth > 6 || Found.size() > 32) {
+      CutOff = true;
+      return;
+    }
     Record = Record->getDefinition();
+    if (HoldsNone.contains(Record))
+      return;
+    const size_t FoundBefore = Found.size();
+    const bool CutBefore = CutOff;
+    CutOff = false;
+    const llvm::scope_exit Remember([&] {
+      if (Found.size() == FoundBefore && !CutOff)
+        HoldsNone.insert(Record);
+      CutOff = CutOff || CutBefore;
+    });
     for (const CXXBaseSpecifier &Base : Record->bases())
       Walk(Base.getType(), Depth + 1);
     for (const FieldDecl *Field : Record->fields()) {

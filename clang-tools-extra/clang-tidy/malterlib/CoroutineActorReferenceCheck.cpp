@@ -8863,6 +8863,8 @@ public:
   mutable TCCycleMemo<std::pair<const ValueDecl *, const DeclRefExpr *>,
                       EStable>
       Loaded;
+  /// Of each local reference, what it designates (stabilityIn, round 361).
+  mutable TCCycleMemo<const VarDecl *, EStable> ReferenceStability;
 
   EStable loadedValueUncached(const DeclRefExpr *Ref, int Depth) const {
     // What the name stands for, by the one function (round 333).
@@ -9424,9 +9426,18 @@ public:
       // A reference, also a capture by reference, designates what it is
       // bound to; a variable held by value is a slot of the frame, never
       // placed, whose value is what it holds (loadedValue).
+      // Once per reference, at depth 0 of the reference alone (round 361):
+      // a chain of references each bound to a conditional over the one
+      // before was walked once per path. A cycle designates nothing.
       if (Local->getType()->isReferenceType())
         return Local->getInit()
-                   ? stabilityIn(Local->getInit(), Depth + 1)
+                   ? ReferenceStability.get(
+                         Local, EStable::None,
+                         [&] { return stabilityIn(Local->getInit(), 0); },
+                         [](EStable A, EStable B) {
+                           const EStable Both[] = {A, B};
+                           return mergeStable(Both);
+                         })
                    : EStable::None;
       return EStable::None;
     }

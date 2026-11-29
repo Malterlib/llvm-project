@@ -11955,6 +11955,16 @@ static bool linkExempt(QualType Of, bool Part) {
 /// reference declared DMibStaticStorage on the function). Each type once.
 /// None when it is; else why not (round 326).
 std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
+  // A type met again while it is decided, through the can't-refer walk of a
+  // virtual function's result or parameter that holds a pointer to it, is
+  // taken to be deeply static, as a type met again within one walk is
+  // (round 361): bounded by what is being decided.
+  static thread_local llvm::SmallPtrSet<const void *, 8> s_Deciding;
+  const void *DecidingKey =
+      Type.getCanonicalType().getUnqualifiedType().getAsOpaquePtr();
+  if (!s_Deciding.insert(DecidingKey).second)
+    return std::nullopt;
+  const llvm::scope_exit Decided([&] { s_Deciding.erase(DecidingKey); });
   llvm::SmallPtrSet<const clang::Type *, 8> Seen;
   // The link classes walked as a part only, their data members exempt.
   llvm::SmallPtrSet<const clang::Type *, 4> SeenLinks;
@@ -12329,9 +12339,26 @@ SourceLocation findingLocation(const Stmt *At, ASTContext &Context) {
             : SourceLocation();
 }
 
+const Expr *bracedValue(const Expr *E) {
+  // A braced initializer of one value, `T *p{nullptr}`, `T *p{&x}`, `T
+  // &r{x}`, `return {&x};`: of a scalar, or one that only binds a reference
+  // (isTransparent); not an aggregate's or an array's.
+  const auto *List = dyn_cast_or_null<InitListExpr>(E);
+  if (!List || List->getNumInits() != 1)
+    return nullptr;
+  if (List->isTransparent() ||
+      (!List->getType()->isRecordType() && !List->getType()->isArrayType()))
+    return List->getInit(0);
+  return nullptr;
+}
+
 bool isNullPointerValue(const Expr *E, ASTContext &Context) {
   if (!E || E->getType().isNull())
     return false;
+  // A braced initializer of one value is that value in every list (round
+  // 361), `T *p{nullptr}`.
+  if (const Expr *Value = bracedValue(E))
+    return isNullPointerValue(ignoreParenNoOp(Value), Context);
   if (E->isNullPointerConstant(Context, Expr::NPC_ValueDependentIsNotNull))
     return true;
   if (!E->isPRValue() || !E->getType()->isPointerType())
@@ -12379,6 +12406,19 @@ bool isPlainValueType(QualType Type, const ASTContext &Context) {
   if (const ArrayType *Array = Context.getAsArrayType(Type))
     return isPlainValueType(Array->getElementType(), Context);
   return false;
+}
+
+/// Whether what a pointer or reference declared DMibStaticStorage, of type
+/// \p Pointer, points to is fine for list F: a function, or what is const
+/// and deeply static (deeplyStatic), the one pointee test of a member, a
+/// virtual function's result and, since round 361, a member of what the
+/// can't-refer walk walks.
+static bool staticPointee(QualType Pointer, const ASTContext &Context) {
+  const QualType To = Pointer->getPointeeType();
+  if (To->isFunctionType())
+    return true;
+  return To.isConstQualified() &&
+         !deeplyStatic(To, const_cast<ASTContext &>(Context));
 }
 
 bool cantRefer(QualType Type, const ASTContext &Context) {
@@ -12443,10 +12483,17 @@ bool cantRefer(QualType Type, const ASTContext &Context) {
         return false;
     for (const FieldDecl *Field : Record->fields()) {
       const QualType FieldType = Field->getType();
+      // A pointer declared DMibStaticStorage is judged the same wherever it
+      // is (round 361): it points to const and what it points to is
+      // deeply static, by the pointee test deeplyStatic uses for a member;
+      // not skipped.
       if ((FieldType->isPointerType() || FieldType->isReferenceType()) &&
           !FieldType->isFunctionPointerType() &&
-          staticStorageOfDeclaration(Field))
+          staticStorageOfDeclaration(Field)) {
+        if (!staticPointee(FieldType, Context))
+          return false;
         continue;
+      }
       if (!CantRefer(FieldType, true))
         return false;
     }
@@ -12801,6 +12848,15 @@ static bool plainData(QualType Of, const ASTContext &Context) {
   // round 353): what isn't plain is what it looks for.
   if (Of.isNull())
     return false;
+  // A type met again while it is decided, through a conversion function of
+  // a type it holds, `struct A { operator B() const; }; struct B { operator
+  // A() const; };`, isn't plain (round 361): the walk is bounded by what it
+  // is deciding, not by the stack.
+  static thread_local llvm::SmallPtrSet<const void *, 8> s_Deciding;
+  const void *Key = Of.getCanonicalType().getAsOpaquePtr();
+  if (!s_Deciding.insert(Key).second)
+    return false;
+  const llvm::scope_exit Decided([&] { s_Deciding.erase(Key); });
   return !walkContained(
       Of.getNonReferenceType(), Context, [&](QualType Type, int) -> EContained {
         if (Type->isReferenceType())
@@ -12947,6 +13003,45 @@ bool canGiveBack(QualType Parameter, QualType Referent,
          holdsContained(Of, To, Context);
 }
 
+/// A const member function or operator of \p Class, its bases included,
+/// that gives a non-const SLOT of a pointer to an element of \p Of, `T *&`
+/// or `T **` (round 361), also of a member function template as declared.
+const CXXMethodDecl *constSlotMember(const CXXRecordDecl *Class, QualType Of,
+                                     const ASTContext &Context) {
+  if (!Class || !Class->hasDefinition())
+    return nullptr;
+  auto Slot = [&](const CXXMethodDecl *Method) {
+    if (!Method || !Method->isConst())
+      return false;
+    const QualType Result = Method->getReturnType();
+    QualType Held;
+    if (Result->isLValueReferenceType())
+      Held = Result.getNonReferenceType();
+    else if (Result->isPointerType())
+      Held = Result->getPointeeType();
+    if (Held.isNull() || Held.isConstQualified() || !Held->isPointerType())
+      return false;
+    return isElementTypeOf(Held->getPointeeType(), Of, Context);
+  };
+  const CXXMethodDecl *Found = nullptr;
+  auto Search = [&](const CXXRecordDecl *Record) {
+    if (!Record || !Record->hasDefinition())
+      return true;
+    for (const Decl *Member : Record->getDefinition()->decls()) {
+      const auto *Method = dyn_cast<CXXMethodDecl>(Member);
+      if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Member))
+        Method = dyn_cast<CXXMethodDecl>(Template->getTemplatedDecl());
+      if (Slot(Method)) {
+        Found = Method;
+        return false;
+      }
+    }
+    return true;
+  };
+  if (Search(Class))
+    Class->getDefinition()->forallBases(Search);
+  return Found;
+}
 
 EEntriesOfMisuse entriesOfMisuse(const Decl *Declared,
                                  const ASTContext &Context) {
@@ -13007,6 +13102,13 @@ EEntriesOfMisuse entriesOfMisuse(const Decl *Declared,
   if (Shape == EEntriesOfShape::Intrusive &&
       !intrusiveCollection(Type->getAsCXXRecordDecl()))
     return EEntriesOfMisuse::NoLink;
+  // The pointer form on a collection with a const member that gives a
+  // non-const slot (round 361): refused, a foreign pointer could be put in
+  // through what reads as const.
+  if (Shape == EEntriesOfShape::Pointers &&
+      constSlotMember(Type.getNonReferenceType()->getAsCXXRecordDecl(),
+                      Of->getType(), Context))
+    return EEntriesOfMisuse::ConstSlot;
   return EEntriesOfMisuse::None;
 }
 
@@ -13564,29 +13666,27 @@ static EStatic loadedStatic(const Expr *Loaded, ASTContext &Context, int Depth) 
 
 namespace {
 /// Of each reference variable, what what it is bound to designates
-/// (referenceStatic, round 360).
+/// (referenceStatic, rounds 360, 361), by the cycle memo: decided at depth 0
+/// of the variable alone, never kept when a depth limit cut it off.
 struct CReferenceStatic {
-  llvm::DenseMap<const VarDecl *, EStatic> Of;
+  TCCycleMemo<const VarDecl *, EStatic> Memo;
 };
 } // namespace
 
 /// What the reference \p Variable refers to designates (staticIn of its
 /// initializer), once per variable (round 360): a chain of references each
 /// bound to a conditional over the one before, `int &r2 = b ? r1 : r1;`,
-/// was walked once per path, exponential in its length. A cycle, a
-/// reference bound to itself, gives nothing.
-static EStatic referenceStatic(const VarDecl *Variable, ASTContext &Context,
-                               int Depth) {
+/// was walked once per path, exponential in its length. Its walk starts at
+/// depth 0, so the answer is the variable's alone, not of where it is first
+/// met (round 361: a cut-off result was kept, the answer depended on the
+/// order of the code). A cycle, a reference bound to itself, gives nothing.
+static EStatic referenceStatic(const VarDecl *Variable, ASTContext &Context) {
   const Expr *Init = Variable->getAnyInitializer();
   if (!Init)
     return EStatic::None;
-  auto &Of = astCache<CReferenceStatic>(Context).Of;
-  if (const auto It = Of.find(Variable); It != Of.end())
-    return It->second;
-  Of[Variable] = EStatic::None;
-  const EStatic Result = staticIn(Init, Context, Depth + 1);
-  astCache<CReferenceStatic>(Context).Of[Variable] = Result;
-  return Result;
+  return astCache<CReferenceStatic>(Context).Memo.get(
+      Variable, EStatic::None, [&] { return staticIn(Init, Context, 0); },
+      [](EStatic A, EStatic B) { return mergeStatic({A, B}); });
 }
 
 static EStatic staticIn(const Expr *E, ASTContext &Context, int Depth) {
@@ -13610,11 +13710,11 @@ static EStatic staticIn(const Expr *E, ASTContext &Context, int Depth) {
     return EStatic::Static;
   if (const auto *Literal = dyn_cast<CompoundLiteralExpr>(E))
     return Literal->isFileScope() ? EStatic::Static : EStatic::None;
-  // A braced initializer of one value, `int const &rValue{g_Value}`.
-  if (const auto *List = dyn_cast<InitListExpr>(E)) {
-    if (List->getNumInits() == 1 && !List->getType()->isRecordType() &&
-        !List->getType()->isArrayType())
-      return staticIn(List->getInit(0), Context, Depth + 1);
+  // A braced initializer of one value, `int const &rValue{g_Value}`, by
+  // the one definition of every list (bracedValue, round 361).
+  if (isa<InitListExpr>(E)) {
+    if (const Expr *Value = bracedValue(E))
+      return staticIn(Value, Context, Depth + 1);
     return EStatic::None;
   }
   // Casts that keep designating the same object or a base of it, or that
@@ -13714,7 +13814,7 @@ static EStatic staticIn(const Expr *E, ASTContext &Context, int Depth) {
         return EStatic::Static;
       if (isa<ParmVarDecl>(Variable))
         return EStatic::None;
-      return referenceStatic(Variable, Context, Depth);
+      return referenceStatic(Variable, Context);
     }
     // Its own storage: static, not of a thread.
     return Variable->hasGlobalStorage() &&

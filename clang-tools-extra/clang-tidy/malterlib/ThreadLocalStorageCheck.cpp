@@ -3107,6 +3107,10 @@ static bool provenThreadLocal(const Expr *E, bool Given,
   // Null by the lists' one definition (isNullPointerValue, round 338).
   if (isNullPointerValue(E, Context))
     return true;
+  // A braced initializer of one value is that value (bracedValue, round
+  // 361), as in list B.
+  if (const Expr *Value = bracedValue(E))
+    return Next(Value);
   // A temporary is never thread-local data as a place, a reference to a
   // temporary pointer slot; only the value loaded from it is judged (round
   // 331).

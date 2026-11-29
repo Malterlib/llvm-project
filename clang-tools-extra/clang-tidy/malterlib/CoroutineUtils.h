@@ -1823,6 +1823,11 @@ const Expr *ignoreParenNoOp(const Expr *E);
 
 /// Whether \p E is null, the lists' one definition (round 338): a null
 /// pointer constant, or a pointer value-initialized, `{}`, `P()`, `int *p{}`.
+/// Of a braced initializer of one value, `T *p{&x}`, `T &r{x}`, `return
+/// {&x};` (of a scalar, or one that only binds a reference), that value;
+/// null for anything else. The one definition of every list (round 361).
+const Expr *bracedValue(const Expr *E);
+
 bool isNullPointerValue(const Expr *E, ASTContext &Context);
 
 /// Where a finding at \p At is reported (reportLocation): at \p At, or,
@@ -1988,10 +1993,20 @@ enum class EEntriesOfMisuse {
   NoLink,
   // A collection-shaped function result: collections are annotated as
   // members only (round 335).
-  CollectionResult
+  CollectionResult,
+  // The pointer form on a collection whose class has a const member
+  // function or operator that gives a non-const slot, `T *&` or `T **` of
+  // the element type T (round 361): refused, nothing followed.
+  ConstSlot
 };
 EEntriesOfMisuse entriesOfMisuse(const Decl *Declared,
                                  const ASTContext &Context);
+
+/// A const member function or operator of \p Class, its bases included, that
+/// gives a non-const slot of a pointer to an element of \p Of (`T *&`, `T
+/// **`): the pointer form of `DMibActorEntriesOf` on it is a misuse.
+const CXXMethodDecl *constSlotMember(const CXXRecordDecl *Class, QualType Of,
+                                     const ASTContext &Context);
 
 /// The member that `DMibActorEntriesOf(Member)` on \p Declared names
 /// (entriesOf), where the annotation isn't a misuse (entriesOfMisuse): what
