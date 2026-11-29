@@ -48,12 +48,10 @@ void test(int n)
 // A generic non-member operator: "none or several" on the instantiation.
 struct CTarget {};
 template <class L, class R> DMibKeepsGivenFunction TCFuture<int> operator | (L const &_l, R _r) { co_return co_await _r(); } // C (reported by 0303f031ecec)
-template <class L, class R> DMibKeepsGivenFunction TCFuture<int> operator & (L _l, R _r) { co_return co_await _r(); } // W instantiated with a function pointer first: two parameters that can hold a callable
-// CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 'operator&' is declared to keep the callable it is given (DMibKeepsGivenFunction), but has{{.*}}
+template <class L, class R> DMibKeepsGivenFunction TCFuture<int> operator & (L _l, R _r) { co_return co_await _r(); } // C (round 356): instantiated with a function pointer first, that is the object operand, never kept; one parameter that can hold a callable
 void fg_Generic(int n)
 {
 	auto f = [n]() -> TCFuture<int> { co_await pause(); co_return n; };
 	detach(CTarget() | f);
-	detach(&pause & f); // W f isn't kept by it
-// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: the closure of a lambda coroutine that uses its captures after a suspension is given to a {{.*}}
+	detach(&pause & f); // C (round 356): f is the one kept parameter
 }

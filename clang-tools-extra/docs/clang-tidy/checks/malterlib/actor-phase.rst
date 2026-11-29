@@ -219,7 +219,23 @@ arguments are verified at each call) is reported where it is named, but as
 the callee of a direct call and in an actor call, ``Actor(&C::f, ...)``,
 ``Actor.f_Bind<&C::f>(...)`` or ``Actor.f_BindByValue<&C::f>(...)``, whose
 arguments are verified as the member function's parameters: a call through
-a pointer to it can't be verified. What an argument holds is judged by its
+a pointer to it can't be verified. Such a bound call holds REFERENCES to its
+arguments and gives them to the target when it runs; kept beyond its full
+expression (stored, returned, captured), an argument is proven only by what
+can't change before then (a static designation, the value of an annotated
+declaration, a prvalue), never a local's current value;
+``f_BindByValue<&C::f>`` copies them at the bind and is judged where it is
+written. A stated limit: a callee given a temporary bound call that keeps it
+beyond the full expression. Every constructor clang makes, the inheriting
+constructor of ``using Base::Base`` too, is verified for the members it
+makes, reported at what declares it. The pointer form of
+``DMibActorEntriesOf`` is a misuse on a collection a key type of which is
+the element type or related to it by inheritance, ``TCMap<CEntry, CEntry
+*>``: it holds copies of entries. The object and parameter forms of
+``DMibReturnsPart`` prove nothing through ``this``, a parameter's address or
+a local naming the object once it is indexed or offset (``this[1]``, ``p +
+1``). The loaded value of a pointer member of a declared owner on the path
+of a ``DMibSetInConstructor`` member is a view of what the member owns. What an argument holds is judged by its
 own object, found through the body's local references and pointers and
 both arms of a conditional; at a declaration (a parameter, a member, a
 global, a call's result) by its declared type: that an object reached

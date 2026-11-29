@@ -412,11 +412,18 @@ Options
    array of pointers, a scalar slot). The object a pointer argument points to
    is found through the flow, as the access written on the argument
    (``pH->m_Ref``) finds it, not only when the argument is written
-   ``&Local``; where the flow can't tell either, the call is judged as
-   without the annotation; what
-   the thread-local types identify of its result, and what its bodies give
-   back of thread-local data, of any argument or its object, stay told, and
-   its result is in addition thread-local data when the parts it names are:
+   ``&Local``, also when it is given as ``*pL`` or ``pL[0]`` to a reference
+   parameter or as the object, and a handle given by value from a named local
+   is that local; where the flow can't tell either, the call is judged as
+   without the annotation; what the thread-local types identify of its
+   result, and what is told about the arguments the parts name (and about
+   the object, when the object or the member form names it), stay told,
+   while what the unannotated call tells only through the fallback for an
+   unknown result (an unseen member function's reference result taken as an
+   unknown part of its object, the type fallback) is replaced by the declared
+   parts, which the verification of the function's returns proves where it
+   is defined; and its result is in addition thread-local data when the parts
+   it names are:
    a call of a callee so declared is judged exactly as the same expression
    written on the argument itself, never more leniently (the fall back to
    the type rule is decided from what is found without the parts, also

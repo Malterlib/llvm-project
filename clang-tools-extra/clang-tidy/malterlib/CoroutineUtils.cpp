@@ -12478,6 +12478,59 @@ EEntriesOfShape entriesOfShape(QualType Declared, const FieldDecl *Of,
   const bool Intrusive = llvm::any_of(Stored, IsEntry);
   if (Pointers == Intrusive)
     return EEntriesOfShape::Invalid;
+  // The pointer form is refused on a collection any of whose KEY types is
+  // the element type or related to it by inheritance (round 356): it holds
+  // copies of entries in its own storage, `TCMap<CEntry, CEntry *>`. Its
+  // keys: `key_type`, and every template type argument but its policies,
+  // the pointers to entries, and what the pointers it declares it stores
+  // point to, of a parameter not named a key (`value_type = T *`).
+  if (Pointers)
+    if (const auto *Specialization =
+            dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+                Declared.getNonReferenceType()->getAsCXXRecordDecl())) {
+      auto Related = [&](QualType Key) {
+        return llvm::any_of(Entries, [&](QualType Entry) {
+          return relatedByInheritance(Key, Entry);
+        });
+      };
+      for (const NamedDecl *Found : Specialization->lookup(
+               &const_cast<ASTContext &>(Context).Idents.get("key_type")))
+        if (const auto *Alias = dyn_cast<TypedefNameDecl>(Found);
+            Alias && Related(Alias->getUnderlyingType()))
+          return EEntriesOfShape::Invalid;
+      const TemplateParameterList *Parameters =
+          Specialization->getSpecializedTemplate()->getTemplateParameters();
+      const llvm::ArrayRef<TemplateArgument> Arguments =
+          Specialization->getTemplateArgs().asArray();
+      for (unsigned iArgument = 0; iArgument < Arguments.size(); ++iArgument) {
+        if (Arguments[iArgument].getKind() != TemplateArgument::Type)
+          continue;
+        const NamedDecl *Parameter = iArgument < Parameters->size()
+                                         ? Parameters->getParam(iArgument)
+                                         : nullptr;
+        const StringRef Name = Parameter && Parameter->getIdentifier()
+                                   ? Parameter->getName()
+                                   : StringRef();
+        if (isPolicyParameterName(Name))
+          continue;
+        const QualType Argument = Arguments[iArgument]
+                                      .getAsType()
+                                      .getCanonicalType()
+                                      .getUnqualifiedType();
+        if (Argument->isPointerType() && IsEntry(Argument->getPointeeType()))
+          continue;
+        if (!StringRef(Name.lower()).contains("key") &&
+            llvm::any_of(Stored, [&](QualType Each) {
+              return Each->isPointerType() &&
+                     Each->getPointeeType()
+                             .getCanonicalType()
+                             .getUnqualifiedType() == Argument;
+            }))
+          continue;
+        if (Related(Argument))
+          return EEntriesOfShape::Invalid;
+      }
+    }
   return Pointers ? EEntriesOfShape::Pointers : EEntriesOfShape::Intrusive;
 }
 
@@ -13768,6 +13821,16 @@ const FunctionDecl *actorCallTarget(const CallExpr *Call, unsigned &iFirst) {
     return nullptr;
   iFirst = Offset;
   return Method;
+}
+
+bool actorCallCopiesArguments(const CallExpr *Call) {
+  // TCBoundActorCall<..., t_bByValue = true, TCDecay<tfp_CCallParams>...>
+  // of f_BindByValue copies them; every other form holds references
+  // (Malterlib_Concurrency_BoundActorCall.h, round 356).
+  const auto *Member = dyn_cast_or_null<CXXMemberCallExpr>(Call);
+  const CXXMethodDecl *Method = Member ? Member->getMethodDecl() : nullptr;
+  return Method && Method->getIdentifier() &&
+         identifierTextOf(Method) == "f_BindByValue";
 }
 
 const FunctionDecl *

@@ -1737,6 +1737,11 @@ EStatic staticValueOf(const Expr *E, ASTContext &Context);
 /// parameter; null for any other call.
 const FunctionDecl *actorCallTarget(const CallExpr *Call, unsigned &iFirst);
 
+/// Whether the actor call \p Call copies its arguments at the bind,
+/// `f_BindByValue<&C::f>(...)`; every other form holds references to them
+/// and gives them to the target when it runs (round 356).
+bool actorCallCopiesArguments(const CallExpr *Call);
+
 /// The member function an actor call of \p Call runs (actorCallTarget), and
 /// in \p Bound the argument of the call for each of its parameters, or null:
 /// the one mapping of the arguments of an actor call to the parameters they

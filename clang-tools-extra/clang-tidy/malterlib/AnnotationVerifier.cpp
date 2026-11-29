@@ -2124,6 +2124,16 @@ const Stmt *CFixedUses::object(const Expr *E, int Depth) {
       // reference is a part of it; one that is, isn't.
       if (Field->isMutable() || Field->getType()->isReferenceType())
         return nullptr;
+      // The loaded value of a pointer member of a declared owner (its
+      // internals) is a view of what it owns, with the pointee's constness,
+      // followed like the result of the owner's own accessor (round 356),
+      // `mp_Outer.m_pData->f_Clear()`.
+      if (Field->getType()->isPointerType() && !Member->isArrow() &&
+          isDeclaredOwnerType(E->getType().getNonReferenceType(), Context))
+        if (const auto *Load = dyn_cast_or_null<ImplicitCastExpr>(
+                Body.parentOf(Member).get<Stmt>());
+            Load && Load->getCastKind() == CK_LValueToRValue)
+          return pointer(Load, Depth + 1);
       return object(Member, Depth + 1);
     }
     if (isa<VarDecl>(Member->getMemberDecl()))
@@ -4166,6 +4176,10 @@ private:
   }
   bool part(const Expr *E, int Depth);
   bool pointer(const Expr *E, int Depth);
+  /// Whether the pointer \p E points to a whole object, not into an array:
+  /// `this`, `&_Param`, `&Object`, a local holding one; indexed or offset it
+  /// names nothing (round 356).
+  bool wholeObjectPointer(const Expr *E) const;
   bool handle(const Expr *E, int Depth);
   bool call(const CallExpr *Call, int Depth);
   bool rootParameter(const ValueDecl *Declared) const {
@@ -4411,6 +4425,38 @@ bool CPartProof::call(const CallExpr *Call, int Depth) {
              : part(Receiver.Object, Depth + 1);
 }
 
+bool CPartProof::wholeObjectPointer(const Expr *E) const {
+  // Past no-op and base conversions, `this`, `&Object`, or a local pointer
+  // any value of which is one, or whose values can't be told.
+  for (int Depth = 0; E && Depth < 16; ++Depth) {
+    E = ignoreParenNoOp(E);
+    if (namesWholeObject(E))
+      return true;
+    const auto *Cast = dyn_cast<CastExpr>(E);
+    if (Cast && (Cast->getCastKind() == CK_DerivedToBase ||
+                 Cast->getCastKind() == CK_UncheckedDerivedToBase ||
+                 Cast->getCastKind() == CK_NoOp)) {
+      E = Cast->getSubExpr();
+      continue;
+    }
+    if (Cast && Cast->getCastKind() == CK_LValueToRValue) {
+      const auto *Ref =
+          dyn_cast<DeclRefExpr>(Cast->getSubExpr()->IgnoreParens());
+      const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
+      if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local))
+        return false;
+      const CTrackedValues Reaching = trackedValuesAt(Local, Ref);
+      if (Reaching.Kind != CTrackedValues::EKind::Values || Reaching.Given)
+        return true;
+      return llvm::any_of(Reaching.Values, [&](const auto &Value) {
+        return Value.second || wholeObjectPointer(Value.first);
+      });
+    }
+    return false;
+  }
+  return false;
+}
+
 bool CPartProof::part(const Expr *E, int Depth) {
   if (!E || (Depth > 32 && depthCutOff()) || E->isInstantiationDependent())
     return false;
@@ -4454,7 +4500,10 @@ bool CPartProof::part(const Expr *E, int Depth) {
         dyn_cast<ImplicitCastExpr>(Element->getBase()->IgnoreParens());
     if (Decay && Decay->getCastKind() == CK_ArrayToPointerDecay)
       return part(Decay->getSubExpr(), Depth + 1);
+    // Indexed inside the expression, a pointer to a whole object names
+    // nothing (round 356), `this[1]`, `p[1]`.
     return Element->getBase()->getType()->isPointerType() &&
+           !wholeObjectPointer(Element->getBase()) &&
            pointer(Element->getBase(), Depth + 1);
   }
   if (const auto *Call = dyn_cast<CallExpr>(E))
@@ -4541,12 +4590,14 @@ bool CPartProof::pointer(const Expr *E, int Depth) {
   if (const auto *Binary = dyn_cast<BinaryOperator>(E)) {
     if (Binary->isCommaOp())
       return pointer(Binary->getRHS(), Depth + 1);
-    // A pointer stepped by a number.
-    if (Binary->isAdditiveOp() && Binary->getType()->isPointerType())
-      return pointer(Binary->getLHS()->getType()->isPointerType()
-                         ? Binary->getLHS()
-                         : Binary->getRHS(),
-                     Depth + 1);
+    // A pointer stepped by a number; of a pointer to a whole object,
+    // offset inside the expression, nothing (round 356), `p + 1`.
+    if (Binary->isAdditiveOp() && Binary->getType()->isPointerType()) {
+      const Expr *Stepped = Binary->getLHS()->getType()->isPointerType()
+                                ? Binary->getLHS()
+                                : Binary->getRHS();
+      return !wholeObjectPointer(Stepped) && pointer(Stepped, Depth + 1);
+    }
     return false;
   }
   if (const auto *Unary = dyn_cast<UnaryOperator>(E);
@@ -4647,6 +4698,9 @@ private:
   /// Whether slotUse follows a slot of an annotated collection
   /// (slotResult): what is assigned to it is judged as an entry.
   bool ElementSlot = false;
+  /// Of an argument a KEPT bound actor call holds by reference (round 356):
+  /// proven only by what can't change before the call runs.
+  bool HeldByReference = false;
 };
 } // namespace
 
@@ -4705,6 +4759,23 @@ static CPath destinationOf(const ValueDecl *Declared, const Expr *Use,
   return {};
 }
 
+/// Whether the glvalue \p Value names a declaration annotated as \p Static
+/// or with \p Of, whose value its annotation tells wherever it is read
+/// (round 356): a variable, a parameter or a member, past parentheses and
+/// no-op conversions.
+static bool namesAnnotatedValue(const Expr *Value, bool Static,
+                                const FieldDecl *Of) {
+  Value = ignoreParenNoOp(Value);
+  const ValueDecl *Named = nullptr;
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(Value))
+    Named = Ref->getDecl();
+  else if (const auto *Member = dyn_cast<MemberExpr>(Value))
+    Named = Member->getMemberDecl();
+  if (!Named)
+    return false;
+  return Static ? staticAnnotated(Named) : creditedEntriesOf(Named) == Of;
+}
+
 void CVerifier::given(const ValueDecl *Declared, const Expr *Value,
                       const CPath &Path) {
   if (!Value || Value->isInstantiationDependent() || Value->getType().isNull())
@@ -4721,12 +4792,20 @@ void CVerifier::given(const ValueDecl *Declared, const Expr *Value,
   else if (Type->isReferenceType())
     Proven = Proof.designates(Value);
   else
-    // An argument an actor call forwards by reference is loaded where the
-    // call copies it; an array, a string literal or a static one, decays
-    // there to a pointer to what it designates.
-    Proven = !Value->isGLValue() ? Proof.value(Value)
+    // A glvalue given by value is loaded where it is read: a bound actor
+    // call (`App(&C::f, ...)`, `f_Bind<&C::f>(...)`) holds a REFERENCE to
+    // it and reads it when it RUNS (round 356), so of one that is kept
+    // beyond its full expression only an annotated declaration's value
+    // proves it, never a tracked local's current value (HeldByReference);
+    // an array, a string literal or a static one, decays there to a
+    // pointer to what it designates.
+    Proven = !Value->isGLValue()               ? Proof.value(Value)
              : Value->getType()->isArrayType() ? Proof.designates(Value)
-                                                : Proof.loaded(Value);
+             : HeldByReference &&
+                     !isa<MaterializeTemporaryExpr>(ignoreParenNoOp(Value)) &&
+                     !namesAnnotatedValue(Value, Static, Of)
+                 ? false
+                 : Proof.loaded(Value);
   if (!Proven)
     report(EVerifyFinding::Unproven, Value, Declared);
 }
@@ -5231,6 +5310,54 @@ void CVerifier::annotatedUse(const Expr *Use, const ValueDecl *Declared) {
 /// The arguments a call gives annotated parameters (B): of an entries one,
 /// an entry on the path of the object the member function is called on; of
 /// a static one, what is static.
+/// Whether the bound actor call \p Call is KEPT beyond the full expression
+/// it is made in (round 356): it initializes or is assigned to a variable,
+/// a member or a capture, or is returned or co_returned; else it is a
+/// temporary of the full expression, awaited, continued or handed on there.
+static bool keptBoundCall(const CBody &Body, const Expr *Call) {
+  const Expr *E = Call;
+  for (int Depth = 0; E && Depth < 32; ++Depth) {
+    const CNode Parent = Body.parentOf(E);
+    if (Parent.get<VarDecl>() || Parent.get<CXXCtorInitializer>() ||
+        Parent.get<FieldDecl>())
+      return true;
+    const Stmt *P = Parent.get<Stmt>();
+    if (!P)
+      return false;
+    if (isa<ReturnStmt, CoreturnStmt>(P))
+      return true;
+    if (const auto *Assign = dyn_cast<BinaryOperator>(P);
+        Assign && Assign->isAssignmentOp() && Assign->getRHS() == E)
+      return true;
+    if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(P);
+        Operator && Operator->getOperator() == OO_Equal &&
+        Operator->getNumArgs() == 2 && Operator->getArg(1) == E)
+      return true;
+    if (isa<LambdaExpr>(P))
+      return true;
+    if (isa<ParenExpr, ImplicitCastExpr, MaterializeTemporaryExpr,
+            CXXBindTemporaryExpr, ExprWithCleanups, CXXFunctionalCastExpr>(P)) {
+      E = cast<Expr>(P);
+      continue;
+    }
+    // A copy or a move of it, also by a recognised move, is it.
+    if (const auto *Construct = dyn_cast<CXXConstructExpr>(P);
+        Construct && Construct->getNumArgs() >= 1 &&
+        Construct->getArg(0) == E && Construct->getConstructor() &&
+        Construct->getConstructor()->isCopyOrMoveConstructor()) {
+      E = Construct;
+      continue;
+    }
+    if (const auto *Moved = dyn_cast<CallExpr>(P);
+        Moved && isRecognisedMoveOrForward(Moved)) {
+      E = Moved;
+      continue;
+    }
+    return false;
+  }
+  return false;
+}
+
 bool verifiedParameterAnnotation(const ParmVarDecl *Parameter) {
   // The ONE list (round 355): DMibStaticStorage, DMibActorEntriesOf.
   return Parameter &&
@@ -5300,6 +5427,13 @@ void CVerifier::calls(const Expr *Call) {
   }
   if (!Callee)
     return;
+  // A bound actor call holds its arguments by reference, but f_BindByValue,
+  // which copies them at the bind (TCBoundActorCall's t_bByValue, round
+  // 356): kept beyond its full expression, judged as read when it runs.
+  const llvm::SaveAndRestore<bool> Held(
+      HeldByReference, Actor &&
+                           !actorCallCopiesArguments(cast<CallExpr>(Call)) &&
+                           keptBoundCall(Body, Call));
   for (unsigned i = 0; i < Bound.size() && i < Callee->getNumParams(); ++i) {
     const ParmVarDecl *Parameter = Callee->getParamDecl(i);
     if (!Bound[i] || !verifiedParameterAnnotation(Parameter))
@@ -5565,11 +5699,15 @@ bool isVerifiedRoot(const Decl *Root, const ASTContext &Context) {
 void verifyAnnotations(const Decl *Root, ASTContext &Context,
                        llvm::function_ref<void(const CVerifyFinding &)> Report) {
   // Of a constructor clang declares or one defaulted, which has no body to
-  // verify, the members it makes (round 334).
+  // verify, the members it makes (round 334); every constructor clang makes
+  // is a root for what it initializes, also the INHERITING constructor of
+  // `using Base::Base`, judged as the same constructor written out (round
+  // 356).
   if (const auto *Constructor = dyn_cast_or_null<CXXConstructorDecl>(Root);
       Constructor &&
       (Constructor->isImplicit() || Constructor->isDefaulted()) &&
-      Constructor->isDefaultConstructor() &&
+      (Constructor->isDefaultConstructor() ||
+       Constructor->isInheritingConstructor()) &&
       Constructor->isThisDeclarationADefinition() &&
       !Constructor->isInvalidDecl() && !Constructor->isTemplated() &&
       !Context.getSourceManager().isInSystemHeader(
@@ -5735,10 +5873,14 @@ static bool keptByOwnDeclaration(const FunctionDecl *Function, unsigned Index);
 /// vouches (round 353).
 static bool keeperCopyConstructor(const CXXConstructExpr *Construct,
                                   bool Keeper) {
+  // Whether the class form covers THE CODE THAT RUNS (round 356): an
+  // inherited constructor is its base's, an explicit specialization has
+  // only its own annotation (keepsGivenFunctionByClass), never the class the
+  // constructor is written for.
   const CXXConstructorDecl *Constructor = Construct->getConstructor();
   if (!Constructor || Construct->getNumArgs() != 1 ||
       Constructor->getNumParams() != 1 ||
-      !keepsGivenFunction(Constructor->getParent()))
+      !keepsGivenFunctionByClass(Constructor))
     return false;
   const FunctionDecl *Written = Constructor;
   if (const FunctionTemplateDecl *Template = Constructor->getPrimaryTemplate())
@@ -5757,8 +5899,12 @@ static bool keeperCopyConstructor(const CXXConstructExpr *Construct,
 static bool objectOperand(const FunctionDecl *Function,
                           const ParmVarDecl *Parameter) {
   const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+  // The first operand of a non-member binary operator whatever its type, a
+  // class, a function pointer, a scalar (round 356).
+  const bool BinaryOperator = !Method && Function->isOverloadedOperator() &&
+                              Function->getNumParams() == 2;
   return Parameter->getFunctionScopeIndex() == 0 &&
-         (nonMemberOperatorClass(Function) ||
+         (BinaryOperator || nonMemberOperatorClass(Function) ||
           (Method && Method->isExplicitObjectMemberFunction()));
 }
 
@@ -6091,6 +6237,10 @@ static const Stmt *letGo(const DeclRefExpr *Ref, const ParmVarDecl *Parameter,
                      [](const Expr *Argument) {
                        return isa<CXXDefaultArgExpr>(Argument);
                      }) &&
+        // Order without exception (round 356): a constructor whose own
+        // declaration keeps the parameter vouches, a copy or move one too;
+        // only then a copy, by the class form of the code that runs.
+        !keptByOwnDeclaration(Construct->getConstructor(), 0) &&
         (Construct->getConstructor()->isCopyOrMoveConstructor() ||
          keeperCopyConstructor(Construct, Keeper))) {
       Given = Construct;

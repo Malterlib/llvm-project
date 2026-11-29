@@ -589,6 +589,12 @@ Options
    move constructors, and a constructor of a class declared so with exactly
    one parameter, of its own class, given exactly that one argument (a
    forwarding constructor template chosen for a keeper), are looked through;
+   the class form is judged by the code that runs (an inherited constructor
+   is its base's, an explicit specialization has only its own annotation),
+   in the same order for a copy or move constructor: its own declaration,
+   then the class form, then nothing vouches; the first operand of a
+   non-member binary operator is its object operand whatever its type, never
+   kept;
    whether what is let go is a keeper is decided once, at the origin: the
    class of the kept parameter itself, before any copy, slicing or
    conversion, declared ``DMibKeepsGivenFunction`` or derived from such a

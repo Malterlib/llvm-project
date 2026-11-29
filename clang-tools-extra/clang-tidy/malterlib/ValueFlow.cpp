@@ -9409,6 +9409,25 @@ void CProvenance::step(
   // of the copy; of another type an unknown part of it, each member of it of
   // the type the way reads (fittingPaths), as that member written on it. False
   // where it copies no place.
+  // The pointer \p Argument designates the object it points to through,
+  // `*pL`, `pL[0]` (a constant zero index), past parentheses and implicit
+  // conversions; null otherwise (round 356).
+  auto designatedThroughPointer = [&](const Expr *Argument) -> const Expr * {
+    if (!Argument || Argument->getType()->isPointerType())
+      return nullptr;
+    const Expr *Designated = Argument->IgnoreParenImpCasts();
+    if (const auto *Star = dyn_cast<UnaryOperator>(Designated);
+        Star && Star->getOpcode() == UO_Deref)
+      return Star->getSubExpr();
+    if (const auto *Element = dyn_cast<ArraySubscriptExpr>(Designated);
+        Element && Element->getBase()->getType()->isPointerType()) {
+      Expr::EvalResult Index;
+      if (Element->getIdx()->EvaluateAsInt(Index, Context) &&
+          Index.Val.getInt().isZero())
+        return Element->getBase();
+    }
+    return nullptr;
+  };
   auto throughLocalCopy = [&](const Expr *Slot, QualType Copy) -> bool {
     const Expr *Source = Slot->IgnoreParens();
     for (int Depth = 0; Source && Depth < 8; ++Depth)
@@ -9484,6 +9503,25 @@ void CProvenance::step(
         }
         if (!Each.Loaded) {
           Next(Each.Argument, AtLevel, /*Part=*/true);
+          // `*pL` and `pL[0]`, given to a reference parameter or as the
+          // object, designate what `pL` points to: some part of it, as the
+          // argument written `L` is (round 356), resolved as the pointer
+          // argument is (pointedSlots).
+          if (const Expr *Through = designatedThroughPointer(Each.Argument)) {
+            bool Told = true;
+            const llvm::SmallVector<CSlot, 2> Pointed =
+                pointedSlots(Through, Context, &Told);
+            if (Told)
+              for (const CSlot &Holder : Pointed)
+                if (Holder.Variable && !Holder.Element) {
+                  CSlot Part = Holder;
+                  Part.Element = true;
+                  Part.Index = std::nullopt;
+                  Taking(EProject::Element);
+                  StoredIn(Part, false, AtLevel, true, nullptr);
+                }
+            Taking(EProject::Element);
+          }
           // The hand-over to the flow of the argument (round 350): the place
           // is somewhere in a record of another type, so what is read of it,
           // the member the way takes or the place itself, is each slot of
@@ -9508,10 +9546,13 @@ void CProvenance::step(
                       .getCanonicalType()
                       .getUnqualifiedType()) {
             bool Told = true;
+            // `*pL` and `pL[0]` as what `pL` points to (round 356).
+            const Expr *Pointer = designatedThroughPointer(Each.Argument);
             const llvm::SmallVector<CSlot, 2> Holders =
                 Each.Argument->getType()->isPointerType()
                     ? pointedSlots(Each.Argument, Context, &Told)
-                    : designatedSlots(Each.Argument, Context, &Told);
+                : Pointer ? pointedSlots(Pointer, Context, &Told)
+                          : designatedSlots(Each.Argument, Context, &Told);
             if (Told)
               for (const CSlot &Holder : Holders) {
                 if (Holder.Element || !Holder.Variable)
@@ -9547,6 +9588,49 @@ void CProvenance::step(
           Hop = EHop::Load;
           Next(Each.Slot, LoadedLevel, /*Part=*/true);
           Hop = EHop::None;
+          // A handle given by value, copied from a named local by the
+          // implicit copy into the parameter: the local it is copied from,
+          // whatever the level (round 356).
+          {
+            const Expr *Copied = Each.Slot->IgnoreParens();
+            for (int Depth = 0; Copied && Depth < 8; ++Depth)
+              if (const auto *Temporary =
+                      dyn_cast<MaterializeTemporaryExpr>(Copied))
+                Copied = Temporary->getSubExpr()->IgnoreParens();
+              else if (const auto *Bind =
+                           dyn_cast<CXXBindTemporaryExpr>(Copied))
+                Copied = Bind->getSubExpr()->IgnoreParens();
+              else if (const auto *Cast = dyn_cast<ImplicitCastExpr>(Copied);
+                       Cast && Cast->getCastKind() == CK_NoOp)
+                Copied = Cast->getSubExpr()->IgnoreParens();
+              else
+                break;
+            if (const auto *Construct =
+                    dyn_cast_or_null<CXXConstructExpr>(Copied);
+                Construct && Construct->getNumArgs() == 1 &&
+                Construct->getConstructor() &&
+                Construct->getConstructor()->isCopyOrMoveConstructor() &&
+                !Construct->getConstructor()->isUserProvided() &&
+                Construct->getArg(0)->isGLValue() && LoadedLevel != AtLevel) {
+              Hop = EHop::Load;
+              Next(Construct->getArg(0), LoadedLevel, /*Part=*/true);
+              Hop = EHop::None;
+            }
+          }
+          // A slot given as `*pH` or `pH[0]`, what `pH` points to, as the
+          // pointer argument below (round 356).
+          if (const Expr *Through = designatedThroughPointer(Each.Slot)) {
+            bool Told = true;
+            llvm::SmallVector<CSlot, 2> Pointed =
+                pointedSlots(Through, Context, &Told);
+            if (Told)
+              for (CSlot &Slot : Pointed)
+                if (Slot.Variable) {
+                  Slot.Element = true;
+                  Slot.Index.reset();
+                  Stored(Slot, false, LoadedLevel);
+                }
+          }
         } else if (Each.Argument && LoadedLevel == AtLevel && NamedMember) {
           // The member form, of a record by value: a copy of that member of
           // the object, as `Object.Member` is (round 345).

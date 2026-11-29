@@ -15,6 +15,10 @@ namespace NMib::NContainer
 	template <typename t_CKey, typename t_CValue>
 	struct TCMap
 	{
+		// As Malterlib_Container_Map.h declares them.
+		using CKey = t_CKey;
+		using CValue = t_CValue;
+
 		struct CIterator
 		{
 			explicit operator bool () const;
@@ -28,6 +32,8 @@ namespace NMib::NContainer
 		};
 
 		t_CValue &operator [] (t_CKey const &_Key);
+		t_CKey *f_FindSmallestKey();
+		t_CKey const *f_FindSmallestKey() const;
 		t_CValue *f_FindEqual(t_CKey const &_Key);
 		t_CValue const *f_FindEqual(t_CKey const &_Key) const;
 		bool f_Remove(t_CKey const &_Key);
