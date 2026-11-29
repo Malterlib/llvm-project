@@ -3173,11 +3173,15 @@ static bool provenThreadLocal(const Expr *E, bool Given,
   if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
     // A structured binding of a thread_local decomposition names what it
     // binds, a part by containment when that is a member or an element held
-    // in it, as the credit side has it (round 338).
+    // in it, as the credit side has it (round 338); of a reference
+    // decomposition, `auto &[a, b] = t_Array`, alike a part of what the
+    // reference is bound to (round 339).
     if (const auto *Binding = dyn_cast<BindingDecl>(Ref->getDecl())) {
       const auto *Decomposed =
           dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
-      return Decomposed && Decomposed->getTLSKind() != VarDecl::TLS_None &&
+      return Decomposed &&
+             (Decomposed->getTLSKind() != VarDecl::TLS_None ||
+              Decomposed->getType()->isReferenceType()) &&
              Binding->getBinding() && Next(Binding->getBinding());
     }
     const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
@@ -3257,12 +3261,12 @@ static bool provenThreadLocal(const Expr *E, bool Given,
     // never proven, whatever else it carries (round 327).
     if (const FunctionDecl *Callee = cast<CallExpr>(E)->getDirectCallee();
         Callee) {
-      // One still on ThreadLocalFunctions by the listed rule first,
-      // whatever annotations it carries (round 331).
-      if (namedFunction(Callee, Data.functions()) &&
-          (Given ? Data.isExplicitThread(E)
-                 : isThreadLocalData(Context, E, Data.functions())))
-        return true;
+      // One still on ThreadLocalFunctions by the listed rule alone,
+      // whatever annotations it carries (rounds 331, 339): its
+      // DMibReturnsPart parts aren't consulted either.
+      if (namedFunction(Callee, Data.functions()))
+        return Given ? Data.isExplicitThread(E)
+                     : isThreadLocalData(Context, E, Data.functions());
       if (Given ? returnsGivenThreadLocal(Callee) : returnsThreadLocal(Callee))
         return true;
       if (Given && returnsThreadLocal(Callee))

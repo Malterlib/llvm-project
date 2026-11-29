@@ -356,9 +356,10 @@ into a promise that takes its value by value included:
    pointer view given to a ``T const *`` parameter is this case);
 3. a member function: const (or static) is a read whose result isn't followed;
    one that isn't const is accepted only with a declared, callable const twin
-   (same name and parameters, found by member lookup, also inherited) on a
-   declared owner or one of its iterators or handles, of the object's own
-   type before the conversion to the base the function is inherited from
+   (same name and parameters, found by member lookup, also inherited) on M or
+   a part of it whose class is a declared owner, by no class name, of the
+   object's own type before the conversion to the base the function is
+   inherited from (the handles an owner's accessor gives are judged by 5)
    (on any other class the non-const
    overload may do something else, like a copy-on-write detach, so there it
    is a change whatever twins exist), and then its result is
@@ -388,10 +389,14 @@ ordinary use that isn't const, judged by the list above (a defaulted
 assignment is a member function that isn't const). The credit by
 coroutine-actor-reference is only on a fixed path: every by-value member
 between the actor and the annotated one is const or
-``DMibSetInConstructor`` itself, and a base it is inherited from is an actor
-class (which can't be copied, moved or assigned); a member inherited from any
-other base isn't credited. A const member is credited through any by-value
-holders.
+``DMibSetInConstructor`` itself, and each class from the object's class down
+to the class declaring it, the bases it is inherited through included, can't
+be replaced as a whole: each copy assignment, move assignment and move
+constructor it declares, and each copy constructor from a reference to
+non-const, is deleted, by clang or by the user (as coroutine-actor-reference
+has it). A member inherited from a base that can be replaced isn't credited,
+whatever the base is called, an actor class too. A const member is credited
+through any by-value holders.
 
 Anything else is reported where it happens: a write, a store of a view into a
 member, a global, a static or an out-parameter, a ``return``, ``co_return``,
@@ -437,9 +442,12 @@ and implicit no-op conversions are looked through on the way into a proof:
   function whose ``this`` is that path), and the result of a call of a
   function annotated alike (a member function called on that path);
 - a tracked local each of whose reaching values is proven (a local assigned
-  inside any lambda, called in place or not, is untracked), and a by-copy or
-  init capture of a lambda that isn't ``mutable``, of what was proven where the
-  lambda is made;
+  inside any lambda, called in place or not, is untracked), and a by-copy
+  capture or by-copy init capture of a lambda that isn't ``mutable``, of what
+  was proven where the lambda is made; a by-reference init capture,
+  ``[&r = p]``, is a local reference like any other: one to a slot is judged
+  by the slot's values at the use (the slot it is bound to is untracked when
+  the reference isn't to const), one to plain data by its initializer;
 - ``c ? a : b`` with both proven, the right side of a comma, an implicit,
   const-adding or derived-to-base conversion, a recognised move or forward;
 - never what a callee declared ``DMibReturnsPart`` gives: a part isn't an
@@ -495,7 +503,9 @@ operator, with conversion functions only to a number, an enumeration,
 ``bool`` or another key class and no conversion function template, that
 can't refer by the one walk of a by-value result of
 :doc:`malterlib-coroutine-reference-parameter <coroutine-reference-parameter>`,
-template type arguments included, which the credit asks of its arguments too,
+template type arguments included, a class declared ``DMibIntrusiveLink``
+fine only as a by-value member or a base, as the deep-static walk has it,
+which the credit asks of its arguments too,
 and that holds no callable anywhere that walk goes, a closure type, a class
 with a call operator or a function pointer as a member, a base, an element or
 a template type argument; judged by the argument's own type as well as the

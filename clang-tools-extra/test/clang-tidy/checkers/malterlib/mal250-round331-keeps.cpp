@@ -44,7 +44,7 @@ template <typename F, typename G>
 DMibKeepsGivenFunction TCFuture<int> fg_Separate(F _f, TCWrap<G> _w);
 template <typename F, typename G>
 TCFuture<int> fg_Separate(F _f, TCWrap<G> _w) // W (not reported by 71f421aa469d)
-// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'fg_Separate<CRun, CRun>' is declared to keep the callable it is given (DMibKeepsGivenFunction), but has 2 p{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'fg_Separate' is declared to keep the callable it is given (DMibKeepsGivenFunction), but has 2 p{{.*}}
 {
 	co_return co_await _f();
 }
@@ -58,7 +58,7 @@ struct TCOutOfLine
 template <typename T>
 template <typename F, typename G>
 TCFuture<int> TCOutOfLine<T>::f_Two(F _f, TCWrap<G> _w) // W
-// CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'f_Two<CRun, CRun>' is declared to keep the callable it is given (DMibKeepsGivenFunction), but has 2 p{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'f_Two' is declared to keep the callable it is given (DMibKeepsGivenFunction), but has 2 p{{.*}}
 {
 	co_return co_await _f();
 }

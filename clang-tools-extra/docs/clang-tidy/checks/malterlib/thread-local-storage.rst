@@ -321,10 +321,16 @@ Options
    static ``thread_local`` data member named through member access,
    ``g_Holder.ms_Plain``, is that variable, and a structured binding of a
    ``thread_local`` decomposition names what it binds, a part by containment
-   when that is a member or an element held in it. Null is the lists' one
+   when that is a member or an element held in it, also of a reference
+   decomposition bound to a ``thread_local`` variable, ``auto &[a, b] =
+   t_Array``. Null is the lists' one
    definition: a null pointer constant or a value-initialized pointer,
    ``return {};``, ``P()``, ``CPlain *p{}``. ``DMibReturnsPart`` on a callee
-   is applied on top of what the checks find without it, never inside: what
+   is applied on top of what the checks find without it, never inside, and
+   gives SOME part of the argument, not which: a member read through its
+   result is at an unknown place in the argument's object, anything stored
+   anywhere in it (a store through the result isn't yet followed into the
+   member of the object it may be, a stated gap); what
    the thread-local types identify of its result, and what its bodies give
    back of thread-local data, of any argument or its object, stay told, and
    its result is in addition thread-local data when the parts it names are:
@@ -333,7 +339,9 @@ Options
    the type rule is decided from what is found without the parts, also
    through a reference member); a function still on ThreadLocalFunctions has
    no thread annotations, at the one place they are looked up, in the credit
-   and the verification alike, and the listed rule applies to it (what the
+   and the verification alike, and the listed rule alone applies to it, its
+   ``DMibReturnsPart`` parts not consulted in the verification of a return
+   either (what the
    checks share of the walks it changes is kept per list); a
    materialized temporary is never thread-local data as a place, a
    reference to a temporary pointer slot, only the value loaded from it is

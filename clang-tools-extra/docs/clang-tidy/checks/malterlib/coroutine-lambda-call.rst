@@ -555,7 +555,12 @@ Options
    each parameter that can hold a callable, by the same one routine, a
    parameter pack never (a closure in the forwarded pack is neither credited
    nor vouched for), and the object operand of an operator never, however
-   declared (an explicit object parameter too); the class form covers every
+   declared (an explicit object parameter too); ``DMibKeepsGivenFunction``
+   on an object operand is a misuse reported at the declaration that keeps
+   nothing, and a function that merely has an annotated parameter never
+   falls under the class form's rule; of a non-member operator template whose
+   first parameter's type is dependent, "none or several" is decided on each
+   instantiation; the class form covers every
    operator whose object
    operand (the left operand, or the object of ``operator()`` and
    ``operator[]``) is of a class declared so, member or not (a hidden friend,

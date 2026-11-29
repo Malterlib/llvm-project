@@ -551,6 +551,17 @@ void CBody::localFacts(const VarDecl *Local) const {
     // Captured by reference in a lambda that isn't called in place.
     if (const LambdaCapture *Capture = captureOf(Named);
         Capture && isa_and_nonnull<LambdaExpr>(Up)) {
+      // A by-reference init capture is a local reference bound to it, called
+      // in place or not (round 339).
+      if (const auto *Init = Capture->capturesVariable()
+                                 ? dyn_cast<VarDecl>(Capture->getCapturedVar())
+                                 : nullptr;
+          Init && Init->isInitCapture()) {
+        if (!Reference && Init->getType()->isReferenceType() &&
+            !Init->getType().getNonReferenceType().isConstQualified())
+          Untrack(Named);
+        continue;
+      }
       if (Capture->getCaptureKind() == LCK_ByRef &&
           !calledInPlace(cast<LambdaExpr>(Up)))
         Untrack(Up);
@@ -891,8 +902,10 @@ static CPath objectPath(const Expr *E, const CBody &Body, int Depth = 0) {
       return objectPath(Binding->getBinding(), Body, Depth + 1);
     // A local reference made once from a path.
     const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
-    if (Local && Local->hasLocalStorage() && !isa<ParmVarDecl>(Local) &&
-        !Local->isInitCapture() && Local->getType()->isReferenceType() &&
+    // Also a by-reference init capture, a local reference like any other
+    // (round 339).
+    if (Local && (Local->hasLocalStorage() || Local->isInitCapture()) &&
+        !isa<ParmVarDecl>(Local) && Local->getType()->isReferenceType() &&
         Local->getInit())
       return objectPath(Local->getInit(), Body, Depth + 1);
   }
@@ -1199,8 +1212,11 @@ CTrackedValues trackedValuesAt(const VarDecl *Local, const Stmt *At) {
     // A slot by its referent type, of a reference too (round 331): a
     // pointer, an iterator or a handle, a class with `*` or `->` (A5); a
     // reference to plain data is followed like any reference.
+    // Also a by-reference init capture, a local reference like any other
+    // (round 339).
     auto IsSlot = [](const VarDecl *Variable) {
-      return Variable && Variable->hasLocalStorage() &&
+      return Variable &&
+             (Variable->hasLocalStorage() || Variable->isInitCapture()) &&
              isSlotType(Variable->getType().getNonReferenceType(),
                         Variable->getASTContext());
     };
@@ -2173,19 +2189,20 @@ const Stmt *CFixedUses::method(const CallExpr *Call,
   }
   if (!Twin)
     return Call;
-  // Only on a declared owner, or one of its iterators or handles: on any
-  // other class the non-const overload may do something else, like a
-  // copy-on-write detach, so there a non-const call is a change whatever
-  // twins exist (round 324). Of the object's own type, before a conversion
-  // to the base the member function was inherited from (round 332).
+  // Only on M or a part of it whose class is a declared owner, by no class
+  // name (round 339): on any other class the non-const overload may do
+  // something else, like a copy-on-write detach, so there a non-const call
+  // is a change whatever twins exist (round 324). The handles an owner's
+  // accessor gives are judged where they are followed (handleOperator). Of
+  // the object's own type, before a conversion to the base the member
+  // function was inherited from (round 332).
   const Expr *Own = Receiver ? objectBeforeBase(Receiver) : nullptr;
   const QualType OwnType =
       Own ? (Own->getType()->isPointerType() ? Own->getType()->getPointeeType()
                                              : Own->getType())
           : QualType();
   if (OwnType.isNull() ||
-      !(isDeclaredOwnerType(OwnType.getNonReferenceType(), Context) ||
-        isIteratorType(OwnType.getNonReferenceType())))
+      !isDeclaredOwnerType(OwnType.getNonReferenceType(), Context))
     return Call;
   // Not callable where a deleted const overload that isn't volatile would be
   // chosen instead.
@@ -2402,12 +2419,13 @@ static bool memberBeforeItsValue(const CBody &Body,
 /// made after it; it proves nothing then (round 338).
 static bool pathBeforeItsValue(const CBody &Body, const Stmt *At,
                                const CPath &Path) {
+  // The first step from the object whatever it is, a member named or one
+  // dereferenced (round 339).
   const FieldDecl *First = nullptr;
   for (const auto &[Step, Kind] : Path.Steps) {
     if (Kind == CPath::Base)
       continue;
-    if (Kind == CPath::Member)
-      First = dyn_cast<FieldDecl>(Step);
+    First = dyn_cast<FieldDecl>(Step);
     break;
   }
   if (!Path.Valid || !First)
@@ -2873,11 +2891,10 @@ bool CProof::load(const Expr *G, int Depth) {
     // Read in its own initializer, before it has its value (round 333).
     if (beforeItsValue(Body, Ref, Variable))
       return false;
-    // A by-reference init capture is a local reference made where the
-    // lambda is made, judged by its initializer there (round 333).
-    if (Variable->isInitCapture() && Variable->getType()->isReferenceType())
-      return Variable->getInit() && load(Variable->getInit(), Depth + 1);
-    if (Variable->isInitCapture()) {
+    // A by-reference init capture is a local reference like any other, on
+    // exactly its path below (round 339); a by-copy one is the copy made
+    // where the lambda is made.
+    if (Variable->isInitCapture() && !Variable->getType()->isReferenceType()) {
       const auto *Lambda =
           dyn_cast_or_null<LambdaExpr>(Body.declaredIn(Variable));
       return Lambda && !Lambda->isMutable() &&
@@ -2922,7 +2939,7 @@ bool CProof::load(const Expr *G, int Depth) {
       }
     if (annotatedAlike(Variable, Ref))
       return true;
-    if (!Variable->hasLocalStorage())
+    if (!Variable->hasLocalStorage() && !Variable->isInitCapture())
       return false;
     // A local reference to a slot: the slot's values at the use, when it is
     // bound to its bare name (trackedValuesAt); bound otherwise to a local
@@ -4779,11 +4796,23 @@ keptFunctionParameters(const FunctionDecl *Function) {
   // (callableParameters, round 331): one made of a parameter pack never.
   // Never the object operand (callableParameters, rounds 332, 333), nor a
   // parameter of the keeper's own class (ownClassParameter, round 335).
-  if (keepsGivenFunction(Function))
+  // Only where the class form covers the function (round 339): one that
+  // merely has an annotated parameter, also its object operand, never.
+  if (keepsGivenFunctionByClass(Function))
     for (const unsigned Index : callableParameters(Function))
       if (!ownClassParameter(Function, Function->getParamDecl(Index)))
         Kept.push_back(Function->getParamDecl(Index));
   return Kept;
+}
+
+const ParmVarDecl *keptObjectOperand(const FunctionDecl *Function) {
+  if (!Function || Function->getNumParams() == 0)
+    return nullptr;
+  const ParmVarDecl *First = Function->getParamDecl(0);
+  return objectOperand(Function, First) &&
+                 keepsGivenFunctionParameter(Function, 0)
+             ? First
+             : nullptr;
 }
 
 bool keepsGivenFunctionAt(const FunctionDecl *Function, unsigned iParameter) {
@@ -4801,10 +4830,17 @@ misplacedKeepsGivenFunction(const FunctionDecl *Function) {
   // told there (callableTold) on each instantiation of it, an instantiation
   // only of such a declaration.
   const FunctionDecl *Written = declaredFrom(Function);
+  // Also a non-member operator whose first parameter's type is dependent:
+  // whether that is the object operand is told on the instantiation (round
+  // 339).
   const bool Undecided =
-      llvm::any_of(Written->parameters(), [](const ParmVarDecl *Parameter) {
-        return !callableTold(Parameter);
-      });
+      llvm::any_of(Written->parameters(),
+                   [](const ParmVarDecl *Parameter) {
+                     return !callableTold(Parameter);
+                   }) ||
+      (Written->isOverloadedOperator() && !isa<CXXMethodDecl>(Written) &&
+       Written->getNumParams() >= 1 &&
+       Written->getParamDecl(0)->getType()->isDependentType());
   if (Written == Function ? Undecided : !Undecided)
     return std::nullopt;
   // Written on the declaration itself; of an instantiation on the first

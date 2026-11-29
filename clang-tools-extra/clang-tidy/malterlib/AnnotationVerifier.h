@@ -108,6 +108,11 @@ bool keepsGivenFunctionAt(const FunctionDecl *Function, unsigned iParameter);
 /// when that isn't one, which says the annotation belongs on the parameter.
 std::optional<unsigned> misplacedKeepsGivenFunction(const FunctionDecl *Function);
 
+/// The object operand of \p Function (a non-member operator's first
+/// parameter, an explicit object parameter) declared DMibKeepsGivenFunction,
+/// a misuse that keeps nothing (round 339), or null.
+const ParmVarDecl *keptObjectOperand(const FunctionDecl *Function);
+
 /// Whether the body of \p Function is verified for `DMibKeepsGivenFunction`:
 /// declared so itself or on a parameter, not only as a constructor or
 /// operator of a class declared so, which is trusted; of a template, each

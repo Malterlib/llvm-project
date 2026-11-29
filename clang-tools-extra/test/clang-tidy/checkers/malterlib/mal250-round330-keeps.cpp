@@ -6,7 +6,7 @@
 template <typename F> struct TCWrap : F {};
 struct CRun { TCFuture<int> operator ()(); };
 template <typename F, typename G> DMibKeepsGivenFunction TCFuture<int> fg_Two(F _f, TCWrap<G> _w); // W (not reported by c921b064707b) two parameters that can hold a callable
-// CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'fg_Two<CRun, CRun>' is declared to keep the callable it is given (DMibKeepsGivenFunction), but has 2 parameters that can hold a callable{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'fg_Two' is declared to keep the callable it is given (DMibKeepsGivenFunction), but has 2 parameters that can hold a callable{{.*}}
 DMibKeepsGivenFunction TCFuture<int> fg_One(TCWrap<CRun> _w); // C (reported by c921b064707b)
 inline TCWrap<CRun> g_Wrap;
 inline TCFuture<int> g_Two = fg_Two(CRun(), TCWrap<CRun>());

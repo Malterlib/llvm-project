@@ -8985,8 +8985,14 @@ void CProvenance::step(
         returnsGivenThreadLocal(Of.Callee)))
     if (const llvm::SmallVector<const Expr *, 2> Named = returnedParts(Call);
         !Named.empty()) {
+      // SOME part of what it is given, not which (round 339): what is taken
+      // of it past the call is at an unknown place in that object, as an
+      // element at no index is, read as can't be told and written as a
+      // change of what may be anywhere in it.
+      Taking(EProject::Element);
       for (const Expr *Each : Named)
         Next(Each, AtLevel, /*Part=*/true);
+      Taking(EProject::None);
       if (Parts == EParts::Only)
         return;
     }

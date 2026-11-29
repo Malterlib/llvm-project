@@ -60,6 +60,11 @@ void CoroutineLambdaCallCheck::registerMatchers(MatchFinder *Finder) {
   // it (keptFunctionParameters).
   Finder->addMatcher(
       functionDecl(hasAttr(attr::Annotate)).bind("keepsDeclaration"), this);
+  // Each declaration with an annotated parameter, for the object operand
+  // declared so (keptObjectOperand).
+  Finder->addMatcher(functionDecl(hasAnyParameter(hasAttr(attr::Annotate)))
+                         .bind("keepsParameterDeclaration"),
+                     this);
   Finder->addMatcher(cxxMethodDecl(isOverride()).bind("keepsOverride"), this);
 }
 
@@ -192,9 +197,28 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
          "its body isn't verified as a function's, so nothing is credited; "
          "declare a named function so instead");
   if (const auto *Function =
+          Result.Nodes.getNodeAs<FunctionDecl>("keepsParameterDeclaration")) {
+    // On an operator's object operand, a misuse that keeps nothing (round
+    // 339).
+    if (!isLambdaFunction(Function))
+      if (const ParmVarDecl *Operand = keptObjectOperand(Function))
+        diag(Operand->getLocation(),
+             "%0 is declared to be the callable %1 keeps "
+             "(DMibKeepsGivenFunction), but it is the object operand of %1, "
+             "which is a misuse: it keeps nothing; declare the parameter it "
+             "keeps so instead")
+            << Operand << diagnosticDecl(Function);
+    return;
+  }
+  if (const auto *Function =
           Result.Nodes.getNodeAs<FunctionDecl>("keepsDeclaration")) {
     // On the function, it names its one parameter that can hold a callable;
     // with none or several, it names none: put it on the parameter.
+    // Of an instantiation, named as written (round 339).
+    const FunctionDecl *Written =
+        Function->getTemplateInstantiationPattern()
+            ? Function->getTemplateInstantiationPattern()
+            : Function;
     if (const std::optional<unsigned> Count =
             misplacedKeepsGivenFunction(Function))
       diag(Function->getLocation(),
@@ -202,7 +226,7 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
            "(DMibKeepsGivenFunction), but has %select{no parameter|%2 "
            "parameters}1 that can hold a callable, so which one it keeps "
            "isn't told; declare the parameter it keeps so instead")
-          << Function << (*Count != 0) << *Count;
+          << Written << (*Count != 0) << *Count;
     return;
   }
   if (const auto *Function = Result.Nodes.getNodeAs<FunctionDecl>("keeps")) {

@@ -20,8 +20,7 @@ DMibReturnsThreadLocal CPlain *fg_Shared() { return &g_Shared; } // W
 struct CPair { CPlain m_A; CPlain m_B; };
 struct CRefs { CPlain &m_A; };
 DMibReturnsThreadLocal CPlain *fg_Binding() { thread_local auto [t_A, t_B] = CPair{}; return &t_A; } // C (reported by 4ee9b306f758)
-DMibReturnsThreadLocal CPlain *fg_BindingArray() { thread_local CPlain t_Array[2]; auto &[a, b] = t_Array; return &a; } // W a binding of a local reference, not of the thread_local
-// CHECK-MESSAGES: :[[@LINE-1]]:115: warning: 'fg_BindingArray' is declared to return thread-local data of the thread that calls it (DMi{{.*}}
+DMibReturnsThreadLocal CPlain *fg_BindingArray() { thread_local CPlain t_Array[2]; auto &[a, b] = t_Array; return &a; } // C (reported by 0303f031ecec; a reference decomposition, decided after round 338)
 DMibReturnsThreadLocal CPlain *fg_PlainBinding() { auto [a, b] = CPair{}; return &a; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:82: warning: 'fg_PlainBinding' is declared to return thread-local data of the thread that calls it (DMi{{.*}}
 DMibReturnsThreadLocal CPlain *fg_ReferenceMember() { thread_local auto [t_A] = CRefs{g_Shared}; return &t_A; } // W

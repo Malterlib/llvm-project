@@ -11858,6 +11858,19 @@ static const ValueDecl *namedAt(const Expr *Use, ASTContext &Context) {
   return nullptr;
 }
 
+/// Whether \p Of, reached as \p Part (the type of a by-value member or a
+/// base), is a class declared DMibIntrusiveLink, which is fine there: the one
+/// exemption the can't-refer and the deep-static walks share (rounds 338,
+/// 339). Reached any other way (the type itself, the pointee of an annotated
+/// pointer, a template argument) it is walked like any class.
+static bool linkExempt(QualType Of, bool Part) {
+  if (!Part)
+    return false;
+  const auto *Record = Of->getAsCXXRecordDecl();
+  return Record && Record->hasDefinition() &&
+         intrusiveLink(Record->getDefinition());
+}
+
 /// Whether what a parameter declared `DMibStaticStorage` refers to, of type
 /// \p Type, is deeply static by its type (VERIFY-GRAMMAR F), the analog of
 /// `T: 'static`: const, and every way of leaving it by containment declared
@@ -11925,12 +11938,7 @@ std::optional<CNotStatic> deeplyStatic(QualType Type, ASTContext &Context) {
                  ? std::nullopt
                  : std::optional(Not("is a kind of value that can refer"));
     }
-    // A class declared DMibIntrusiveLink is fine only as a by-value member
-    // or a base; reached any other way it is walked like any class (round
-    // 338).
-    if (const auto *Link = Of->getAsCXXRecordDecl();
-        Part && Link && Link->hasDefinition() &&
-        intrusiveLink(Link->getDefinition()))
+    if (linkExempt(Of, Part))
       return std::nullopt;
     if (!Seen.insert(Of.getUnqualifiedType().getTypePtr()).second)
       return std::nullopt;
@@ -12197,14 +12205,16 @@ bool isPlainValueType(QualType Type, const ASTContext &Context) {
 bool cantRefer(QualType Type, const ASTContext &Context) {
   llvm::SmallPtrSet<const clang::Type *, 8> SeenValues;
   const CVocabulary &Vocabulary = vocabulary();
-  TCRecursive<bool(QualType)> CantRefer = [&](QualType Of) -> bool {
+  // \p Part: reached as the type of a by-value member or a base (linkExempt).
+  TCRecursive<bool(QualType, bool)> CantRefer = [&](QualType Of,
+                                                    bool Part) -> bool {
     if (Of.isNull())
       return false;
     Of = Of.getCanonicalType();
     if (const ArrayType *Array = Context.getAsArrayType(Of))
-      return CantRefer(Array->getElementType());
+      return CantRefer(Array->getElementType(), Part);
     if (const auto *Atomic = Of->getAs<AtomicType>())
-      return CantRefer(Atomic->getValueType());
+      return CantRefer(Atomic->getValueType(), Part);
     if (Of->isFunctionPointerType() || Of->isMemberFunctionPointerType())
       return true;
     if (Of->isPointerType() || Of->isReferenceType() ||
@@ -12213,14 +12223,14 @@ bool cantRefer(QualType Type, const ASTContext &Context) {
     if (!Of->isRecordType())
       return !Of->isDependentType() && !Of->isIncompleteType() &&
              isPlainValueType(Of, Context);
+    if (linkExempt(Of, Part))
+      return true;
     if (!SeenValues.insert(Of.getUnqualifiedType().getTypePtr()).second)
       return true;
     const auto *Record = Of->getAsCXXRecordDecl();
     if (!Record || !Record->hasDefinition() || Of->isIncompleteType())
       return false;
     Record = Record->getDefinition();
-    if (intrusiveLink(Record))
-      return true;
     if (isDefaultViewType(Of, Context) ||
         matchesTypeName(Of, Vocabulary.ViewTypes.names(), Context) ||
         isIteratorType(Of))
@@ -12240,12 +12250,12 @@ bool cantRefer(QualType Type, const ASTContext &Context) {
       if ((!Owner ||
            llvm::is_contained(
                Held, Argument.getCanonicalType().getUnqualifiedType())) &&
-          !CantRefer(Argument))
+          !CantRefer(Argument, false))
         return false;
     if (Owner)
       return true;
     for (const CXXBaseSpecifier &Base : Record->bases())
-      if (!CantRefer(Base.getType()))
+      if (!CantRefer(Base.getType(), true))
         return false;
     for (const FieldDecl *Field : Record->fields()) {
       const QualType FieldType = Field->getType();
@@ -12253,12 +12263,12 @@ bool cantRefer(QualType Type, const ASTContext &Context) {
           !FieldType->isFunctionPointerType() &&
           staticStorageOfDeclaration(Field))
         continue;
-      if (!CantRefer(FieldType))
+      if (!CantRefer(FieldType, true))
         return false;
     }
     return true;
   };
-  return CantRefer(Type);
+  return CantRefer(Type, false);
 }
 
 EEntriesOfShape entriesOfShape(QualType Declared, const FieldDecl *Of,
