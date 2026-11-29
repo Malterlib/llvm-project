@@ -616,6 +616,8 @@ static thread_local unsigned EntriesOfCredits = 0;
 /// with `DMibActorEntries`, also through local references and pointers to it,
 /// through up to 64 of them and addresses and dereferences, and both values of
 /// up to 4 nested conditionals, \p Branches, which each look at two.
+// Of \p Loaded: of the lookup's result, the pointer loaded from the slot it
+// gives, however the collection object is reached (round 348).
 static const FieldDecl *annotatedCollection(const Expr *Object,
                                             const Expr *&Owner,
                                             const CallExpr *Lookup = nullptr,
@@ -701,15 +703,15 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
     if (const llvm::SmallVector<const Expr *, 2> Arms = keptArms(Conditional);
         Arms.size() == 1)
       return annotatedCollection(Arms.front(), Owner, Lookup, Depth + 1,
-                                 Branches, false, OldLocal);
+                                 Branches, Loaded, OldLocal);
     const Expr *TrueOwner = nullptr;
     const Expr *FalseOwner = nullptr;
     const FieldDecl *TrueField =
         annotatedCollection(Conditional->getTrueExpr(), TrueOwner, Lookup,
-                            Depth + 1, Branches + 1, false, OldLocal);
+                            Depth + 1, Branches + 1, Loaded, OldLocal);
     const FieldDecl *FalseField =
         annotatedCollection(Conditional->getFalseExpr(), FalseOwner, Lookup,
-                            Depth + 1, Branches + 1, false, OldLocal);
+                            Depth + 1, Branches + 1, Loaded, OldLocal);
     // The same member of both (also through a collection of its entries,
     // DMibActorEntriesOf), whose rules, also the Owner rule's key, are one;
     // of two, ones that lose entries in the same phases, which keep both the
@@ -745,11 +747,11 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
   if (const auto *Comma = dyn_cast<BinaryOperator>(E);
       Comma && Comma->getOpcode() == BO_Comma)
     return annotatedCollection(Comma->getRHS(), Owner, Lookup, Depth + 1,
-                               Branches, false, OldLocal);
+                               Branches, Loaded, OldLocal);
   if (const auto *Cast = dyn_cast<ExplicitCastExpr>(E);
       Cast && Cast->isGLValue())
     return annotatedCollection(Cast->getSubExpr(), Owner, Lookup, Depth + 1,
-                               Branches, false, OldLocal);
+                               Branches, Loaded, OldLocal);
   if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
     const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
     if (!Variable || !Variable->hasLocalStorage() || isa<ParmVarDecl>(Variable))
@@ -759,7 +761,7 @@ static const FieldDecl *annotatedCollection(const Expr *Object,
     if (Variable->getInit() && Variable->getType()->isReferenceType() &&
         !isExtendingReference(Variable))
       return annotatedCollection(Variable->getInit(), Owner, Lookup, Depth + 1,
-                                 Branches, false, OldLocal);
+                                 Branches, Loaded, OldLocal);
     if (!Variable->getType().getNonReferenceType()->isPointerType())
       return nullptr;
     // Of a pointer, for the credit of a collection of entries of another
@@ -1043,7 +1045,13 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
                 Unary->getOpcode() == UO_Deref)) {
     if (Unary->getOpcode() == UO_Deref && IsMemberOfEntry(Unary->getSubExpr()))
       return nullptr;
-    return lookupCollection(Unary->getSubExpr(), Key, Owner, Depth + 1, false, Parameter);
+    // The pointer loaded from a slot `*` reaches, `*Index.f_FindEqual(1)` of a
+    // `T *const *`: the slot's value, loaded (round 348), an entry of the
+    // member the collection holds entries of, by that member's phases.
+    const bool LoadedSlot = Loaded && Unary->getOpcode() == UO_Deref &&
+                            Unary->getType()->isPointerType();
+    return lookupCollection(Unary->getSubExpr(), Key, Owner, Depth + 1,
+                            LoadedSlot, Parameter);
   }
   if (const auto *Member = dyn_cast<MemberExpr>(E);
       Member && isa<FieldDecl>(Member->getMemberDecl())) {
@@ -1204,6 +1212,15 @@ static const FieldDecl *lookupCollection(const Expr *Init, const Expr *&Key,
     // A local reference keeps whether its referent is loaded where it is
     // read; a local pointer holds what it is made with.
     const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
+    // A pointer loaded from the slot the hidden iterator of a range-for is
+    // at, an element reached by iterating, isn't credited (round 341's
+    // limit, round 348).
+    if (Loaded && Variable && Variable->isImplicit() &&
+        Variable->getIdentifier() &&
+        Variable->getName().starts_with("__begin") &&
+        Variable->getType()->isPointerType() &&
+        Variable->getType()->getPointeeType()->isPointerType())
+      return nullptr;
     if (Variable && Variable->getInit() && !isa<ParmVarDecl>(Variable) &&
         (Variable->hasLocalStorage() || Variable->isInitCapture()) &&
         (Variable->getType()->isReferenceType() ||

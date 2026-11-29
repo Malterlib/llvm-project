@@ -285,7 +285,10 @@ effective list: a removal in ``malterlib-coroutine-lambda-call.SafeCallees``
 stops it vouching, an addition there doesn't start it; the per-check edits
 in the other crediting checks aren't seen by the verification), and
 ``DMibReturnsThreadLocal`` and ``DMibReturnsGivenThreadLocal`` by
-``malterlib-thread-local-storage``. A configuration that enables a crediting
+``malterlib-thread-local-storage`` (under that check's own effective
+``ThreadLocalFunctions`` list: with different per-check lists, an annotation
+on a function that list names isn't verified, though a crediting check whose
+list doesn't name it credits it). A configuration that enables a crediting
 check without the verifying one credits annotations nothing verifies.
 
 Fix-its

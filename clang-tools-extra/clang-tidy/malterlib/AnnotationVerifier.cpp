@@ -1666,7 +1666,13 @@ static bool boundToElement(const VarDecl *Loop, bool Loaded) {
 /// line of the list.
 class CFixedUses {
 public:
-  CFixedUses(const CBody &Body) : Body(Body), Context(Body.Context) {}
+  /// \p Constructing: in a constructor or the destructor of M's class acting
+  /// on `this` (round 348, RULES section 2): writes to M and non-const calls
+  /// on M are exempt; a non-const view of M that leaves is still a change
+  /// (stored in a member or a global, returned, captured by a closure that
+  /// leaves, given to a callee that keeps it, made into a member).
+  CFixedUses(const CBody &Body, bool Constructing = false)
+      : Body(Body), Context(Body.Context), Constructing(Constructing) {}
 
   const Stmt *object(const Expr *E, int Depth);
   const Stmt *pointer(const Expr *E, int Depth);
@@ -1689,6 +1695,7 @@ private:
 
   const CBody &Body;
   ASTContext &Context;
+  const bool Constructing;
   llvm::DenseSet<std::pair<const VarDecl *, const Expr *>> Followed;
 };
 } // namespace
@@ -1758,7 +1765,7 @@ const Stmt *CFixedUses::object(const Expr *E, int Depth) {
   // reference, wherever it is and whatever it is given to: moving out of it
   // is a change (round 332).
   if (E->isXValue() && !Body.unevaluated(E))
-    return E;
+    return Constructing ? nullptr : E;
   if (E->getType().isConstQualified() && !E->getType()->isReferenceType())
     return nullptr;
   const CNode Parent = Body.parentOf(E);
@@ -1823,12 +1830,16 @@ const Stmt *CFixedUses::object(const Expr *E, int Depth) {
     case UO_Extension:
       return object(Unary, Depth + 1);
     default:
-      return Unary;
+      // A write while it is made is exempt (round 348).
+      return Constructing ? nullptr : Unary;
     }
   }
   if (const auto *Binary = dyn_cast<BinaryOperator>(P)) {
     if (Binary->getOpcode() == BO_Comma)
       return Binary->getLHS() == E ? nullptr : object(Binary, Depth + 1);
+    // A write while it is made is exempt (round 348).
+    if (Constructing && !Binary->isPtrMemOp())
+      return nullptr;
     if (Binary->isPtrMemOp() && Binary->getLHS() == E) {
       if (Binary->getType()->isSpecificPlaceholderType(
               BuiltinType::BoundMember)) {
@@ -1981,11 +1992,16 @@ const Stmt *CFixedUses::pointer(const Expr *E, int Depth) {
     case UO_Plus:
       return pointer(Unary, Depth + 1);
     default:
-      return Unary;
+      return Constructing ? nullptr : Unary;
     }
   }
   if (const auto *Binary = dyn_cast<BinaryOperator>(P)) {
     if (Binary->isComparisonOp() || Binary->isLogicalOp())
+      return nullptr;
+    // While it is made, only a store of the view leaves (round 348).
+    if (Constructing &&
+        !(Binary->getOpcode() == BO_Assign && Binary->getRHS() == E) &&
+        Binary->getOpcode() != BO_Comma && !Binary->isAdditiveOp())
       return nullptr;
     if (Binary->getOpcode() == BO_Comma)
       return Binary->getLHS() == E ? nullptr : pointer(Binary, Depth + 1);
@@ -1998,6 +2014,17 @@ const Stmt *CFixedUses::pointer(const Expr *E, int Depth) {
           dyn_cast<DeclRefExpr>(Binary->getLHS()->IgnoreParens());
       const auto *Local =
           Target ? dyn_cast<VarDecl>(Target->getDecl()) : nullptr;
+      // While it is made, also through a local reference bound to a local,
+      // `auto &rpLocal = pLocal; rpLocal = &m_Value;`, a view that stays in
+      // its locals (round 348).
+      if (Constructing && Local && Local->hasLocalStorage() &&
+          Local->getType()->isReferenceType() && Local->getInit())
+        if (const auto *Bound =
+                dyn_cast<DeclRefExpr>(Local->getInit()->IgnoreParenImpCasts()))
+          if (const auto *Referent = dyn_cast<VarDecl>(Bound->getDecl());
+              Referent && Referent->hasLocalStorage() &&
+              !Referent->getType()->isReferenceType())
+            return stored(Referent, E, EView::Pointer, Depth);
       if (Local && Local->hasLocalStorage() &&
           !Local->getType()->isReferenceType()) {
         if (const Stmt *Found = stored(Local, E, EView::Pointer, Depth))
@@ -2316,27 +2343,49 @@ const Stmt *CFixedUses::stored(const VarDecl *Local, const Expr *Origin,
   if (Local->isInitCapture() &&
       !isa_and_nonnull<LambdaExpr>(Body.declaredIn(Local)))
     return Origin;
-  if (const Stmt *Escape = Body.untracking(Local))
-    return Escape;
-  for (const DeclRefExpr *Ref : Body.refs(Local)) {
-    // A copy in a closure that leaves is told where it is captured; a
-    // block has no capture written, it leaves with it (round 337).
-    if (const Expr *Capture = Body.leavingCapture(Ref)) {
-      if (isa<BlockExpr>(Capture))
-        return Capture;
-      continue;
+  llvm::SmallVector<const VarDecl *, 2> Names{Local};
+  if (const Stmt *Escape = Body.untracking(Local)) {
+    // While it is made, a local reference bound to it, its other name, whose
+    // uses are followed alike (round 348).
+    const VarDecl *Alias = nullptr;
+    for (const Stmt *At = Escape; At && !Alias;) {
+      const CNode Up = Body.parentOf(At);
+      if (const auto *Declared = Up.get<VarDecl>())
+        Alias = Declared;
+      At = isa_and_nonnull<ImplicitCastExpr, ParenExpr>(Up.get<Stmt>())
+               ? Up.get<Stmt>()
+               : nullptr;
     }
-    if (View != EView::Object && !reaches(Local, Origin, Ref))
-      continue;
-    const Stmt *Found =
-        View == EView::Object
-            ? object(Ref, Depth + 1)
-            : named(Ref,
-                    View == EView::Pointer ? EView::PointerLocal
-                                           : EView::HandleLocal,
-                    Depth + 1);
-    if (Found)
-      return Found;
+    if (!Constructing || !Alias || !Alias->hasLocalStorage() ||
+        !Alias->getType()->isReferenceType() || Alias->getInit() == nullptr ||
+        Alias->getInit()->IgnoreParenImpCasts() !=
+            cast<Expr>(Escape)->IgnoreParenImpCasts())
+      return Escape;
+    Names.push_back(Alias);
+  }
+  for (const VarDecl *Name : Names) {
+    for (const DeclRefExpr *Ref : Body.refs(Name)) {
+      // A copy in a closure that leaves is told where it is captured; a
+      // block has no capture written, it leaves with it (round 337).
+      if (const Expr *Capture = Body.leavingCapture(Ref)) {
+        if (isa<BlockExpr>(Capture))
+          return Capture;
+        continue;
+      }
+      // Of the other name, every use: what it holds isn't followed.
+      if (Name == Local && View != EView::Object &&
+          !reaches(Local, Origin, Ref))
+        continue;
+      const Stmt *Found =
+          View == EView::Object
+              ? object(Ref, Depth + 1)
+              : named(Ref,
+                      View == EView::Pointer ? EView::PointerLocal
+                                             : EView::HandleLocal,
+                      Depth + 1);
+      if (Found)
+        return Found;
+    }
   }
   return nullptr;
 }
@@ -2368,6 +2417,12 @@ const Stmt *CFixedUses::method(const CallExpr *Call,
                                const Expr *Receiver, int Depth) {
   if (Method->isStatic())
     return nullptr;
+  // A non-const call while it is made is exempt; what it gives, a view, is
+  // followed (round 348).
+  if (Constructing)
+    return isa<CXXDestructorDecl>(Method) || Method->isConst()
+               ? nullptr
+               : result(Call, Depth);
   if (isa<CXXDestructorDecl>(Method))
     return Call;
   const bool Rvalue = Receiver && !Receiver->getType()->isPointerType() &&
@@ -2507,6 +2562,19 @@ const Stmt *CFixedUses::argument(const Expr *Call, const Expr *Argument,
   }
   if (Bound)
     Parameter = Bound->getType();
+  // While it is made (round 348): given to a callee that keeps it, or made
+  // into a member, it leaves; any other use is exempt.
+  if (Constructing) {
+    if (Callee && Bound &&
+        keepsArgument(Callee, Bound->getFunctionScopeIndex()))
+      return Call;
+    if (isa<CXXConstructExpr>(Call)) {
+      const CNode Up = Body.parentOf(Call);
+      if (Up.get<CXXCtorInitializer>() || Up.get<FieldDecl>())
+        return Call;
+    }
+    return nullptr;
+  }
   if (Parameter.isNull())
     return Call;
   switch (View) {
@@ -2863,9 +2931,11 @@ bool CProof::local(const VarDecl *Local, const Stmt *At, int Depth) {
 }
 
 bool CProof::localUncached(const VarDecl *Local, const Stmt *At, int Depth) {
-  // Its values at the use, by the one routine (trackedValuesAt).
+  // Its values at the use, by the one routine (trackedValuesAt); none seen
+  // proves nothing (round 348).
   const CTrackedValues Reaching = trackedValuesAt(Local, At);
-  if (Reaching.Kind != CTrackedValues::EKind::Values || Reaching.Given)
+  if (Reaching.Kind != CTrackedValues::EKind::Values || Reaching.Given ||
+      Reaching.Values.empty())
     return false;
   const CXXForRangeStmt *Range = Body.rangeForOf(Local);
   for (const auto &[Value, Stepped] : Reaching.Values) {
@@ -4146,11 +4216,12 @@ void CVerifier::report(EVerifyFinding Kind, const Stmt *At,
 void CVerifier::fixedUse(const Expr *Use, const FieldDecl *Field) {
   // Exempt in a constructor or the destructor of its class acting on `this`,
   // its member initializers and default member initializers.
+  // Since round 348 only writes and non-const calls are exempt there: a
+  // non-const view that leaves is reported (RULES section 2).
   const CWhere Where = whereIn(Body, Use);
-  if (Where.Makes && Where.Makes == madeClassOf(Field) &&
-      objectOfUse(Use, Body).isThis())
-    return;
-  CFixedUses Uses(Body);
+  const bool Constructing = Where.Makes && Where.Makes == madeClassOf(Field) &&
+                            objectOfUse(Use, Body).isThis();
+  CFixedUses Uses(Body, Constructing);
   if (const Stmt *Change = Uses.object(Use, 0))
     report(EVerifyFinding::Fixed, Change, Field);
 }

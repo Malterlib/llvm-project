@@ -12638,6 +12638,18 @@ bool givesEntryOfMember(const CallExpr *Call, const FieldDecl *Collection,
     // A pointer it gives by value, `CEntry *f_PopLast()`.
     if (Result->isPointerType() && IsElement(Element))
       break;
+    // A pointer to its slot, loaded through `*` where the caller says (\p
+    // Loaded), `*Index.f_FindEqual(1)` of a `T *const *` (round 348).
+    // An iterator's start or end, `*mp_Index.begin()`, is iterating, which
+    // isn't credited (round 341's limit).
+    if (Loaded && Result->isPointerType() && Element->isPointerType() &&
+        IsElement(Element->getPointeeType()) &&
+        !llvm::is_contained({StringRef("begin"), StringRef("cbegin"),
+                             StringRef("rbegin"), StringRef("crbegin"),
+                             StringRef("end"), StringRef("cend"),
+                             StringRef("rend"), StringRef("crend")},
+                            calleeName(Call)))
+      break;
     if (!Result->isReferenceType() || !Element->isPointerType() ||
         !IsElement(Element->getPointeeType()))
       return false;

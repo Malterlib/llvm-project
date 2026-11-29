@@ -83,7 +83,7 @@ struct CApp : CDistributedAppActor
 		auto Guard = co_await f_CheckDestroyedOnResume();
 		CEntry *p = *static_cast<NB::TCIndex<CEntry *> const &>(mp_Index).begin();
 		co_await fg_Suspend();
-		co_return p->m_Value; // W the stated limit
+		co_return p->m_Value; // W the stated limit (an iterator dereferenced, also of a pointer-to-slot begin())
 // CHECK-MESSAGES-ACTOR: :[[@LINE-1]]:13: warning: 'p' refers into the data of the actor and is used after a suspension, during which other c{{.*}}
 	}
 	TCFuture<int> f_Free()

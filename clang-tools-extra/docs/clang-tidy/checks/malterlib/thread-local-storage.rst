@@ -281,6 +281,15 @@ The annotations this check credits are verified by another check, from
 their declarations alone at the uses here: its credit of ``DMibReturnsPart`` relies on :doc:`malterlib-actor-phase <actor-phase>`, which verifies it, being enabled. A configuration that
 enables this check without it credits annotations nothing verifies.
 
+The ``return`` statements of functions declared ``DMibReturnsThreadLocal``
+or ``DMibReturnsGivenThreadLocal`` are verified by this check under its own
+effective :option:`ThreadLocalFunctions` list. With different per-check
+lists, an annotation on a function this check's list names isn't verified
+(the listed rule applies to it here), though
+:doc:`malterlib-coroutine-thread-local-reference
+<coroutine-thread-local-reference>`, when its list doesn't name the
+function, credits the annotation.
+
 Options
 -------
 
@@ -357,8 +366,18 @@ Options
    argument. A conditional between two records isn't followed, with or
    without the annotation, and the coroutine check doesn't follow a member
    two levels deep in a temporary, with or without it (known gaps).
-   ``DMibReturnsPart`` on a callee
-   is applied on top of what the checks find without it, never inside, and
+   For a call of a callee declared ``DMibReturnsPart`` the walks of the
+   thread-local checks use EITHER what they find without the annotation OR
+   the annotation, never a mixture. Where the walk without it can tell what
+   the call gives, every body that can run is seen and followed and no
+   override that can't be seen can run (a non-virtual function, or a virtual
+   one whose call can only reach seen bodies), that answer is used alone,
+   exactly as if the function weren't annotated, so the annotation removes
+   nothing these checks report without it; :doc:`malterlib-actor-phase
+   <actor-phase>` still verifies the body against the annotation. Only
+   where it can't tell (a declaration with no body in the translation unit,
+   a virtual function that may be overridden) does the annotation supply
+   the answer. There it
    gives SOME part of the argument, not which: a member read through its
    result is at an unknown place in the argument's object, anything stored
    anywhere in it, and a store through it can be in any slot of the
@@ -368,9 +387,9 @@ Options
    unknown position is a weak update, which only adds a possible value to
    each slot it could have hit and never replaces or covers what is known
    of a slot, and a record copied through it may hold in
-   each member anything of fitting type stored anywhere in the object;
-   every walk follows the parts on top of what it followed before this
-   work, and of a callee whose body can't be seen the parts alone; what
+   each member anything of fitting type stored anywhere in the object, also
+   through a local reference, pointer or structured binding bound to the
+   result, read and written exactly as the inline form; what
    the thread-local types identify of its result, and what its bodies give
    back of thread-local data, of any argument or its object, stay told, and
    its result is in addition thread-local data when the parts it names are:

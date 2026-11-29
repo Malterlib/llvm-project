@@ -15,11 +15,10 @@ CPlain *fg_PickTwin(CPlain *_pA, CPlain *_pB) { return _pB; }
 void fg_Pick()
 {
 	g_pKept = fg_PickPart(&g_Shared, &fg_Counter()); // W (not reported by 6d2991ef8181)
-// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: a pointer to thread-local data is stored in the variable 'g_pKept'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: a pointer to thread-local data is stored in the variable 'g_pKept', which can outlive the {{.*}}
 	g_pKept = fg_PickTwin(&g_Shared, &fg_Counter()); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: a pointer to thread-local data is stored in the variable 'g_pKept'{{.*}}
-	g_pKept = fg_PickPart(&fg_Counter(), &g_Shared); // W by the part
-// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: a pointer to thread-local data is stored in the variable 'g_pKept'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: a pointer to thread-local data is stored in the variable 'g_pKept', which can outlive the {{.*}}
+	g_pKept = fg_PickPart(&fg_Counter(), &g_Shared); // W by the part -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round326-thread-local); reported in mal250-round348-declonly-round326-thread-local
 }
 
 // 5: D, a conditional, a comma and a recognised move of tracked locals.
@@ -44,5 +43,5 @@ DMibReturnsThreadLocal CPlain *fg_Mixed(bool _b)
 	CPlain *p = &fg_Counter();
 	CPlain *q = &g_Shared;
 	return _b ? p : q; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'fg_Mixed' is declared to return thread-local data of the thread that calls it{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'fg_Mixed' is declared to return thread-local data of the thread that calls it (DMibReturn{{.*}}
 }

@@ -57,9 +57,8 @@ TCFuture<int> fg_FreeReference() { COuter Local{nullptr, {&t_P}}; CPlain *p = fg
 TCFuture<int> fg_FreePlain() { COuter Local{nullptr, {&t_P}}; CPlain *p = fg_InnerPlain(&Local)->m_p; co_await fg_Suspend(); co_return p->m_x; } // W
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:55: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
 // CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:136: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
-TCFuture<int> fg_FreeElsewhere() { COuter Local{&t_P, {nullptr}}; CPlain *p = fg_Inner(&Local)->m_p; co_await fg_Suspend(); co_return p->m_x; } // W (not reported by 0303f031ecec) anything stored anywhere in the object
+TCFuture<int> fg_FreeElsewhere() { COuter Local{&t_P, {nullptr}}; CPlain *p = fg_Inner(&Local)->m_p; co_await fg_Suspend(); co_return p->m_x; } // W (not reported by 0303f031ecec) anything stored anywhere in the object -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round339-some-part); reported in mal250-round348-declonly-round339-some-part
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:49: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
-// CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:135: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
 // The whole-object part, as before.
 TCFuture<int> fg_Whole() { COuter Local{&t_P, {nullptr}}; CPlain *p = fg_Same(&Local)->m_p; co_await fg_Suspend(); co_return p->m_x; } // W
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:41: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
@@ -78,13 +77,11 @@ TCFuture<int> fg_StoreThroughPlain() { COuter Local{nullptr, {nullptr}}; fg_Inne
 TCFuture<int> fg_StoreThroughWritten() { COuter Local{nullptr, {nullptr}}; Local.m_Inner.m_p = &t_P; CPlain *p = Local.m_Inner.m_p; co_await fg_Suspend(); co_return p->m_x; } // W
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:96: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
 // CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:166: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
-TCFuture<int> fg_StoreSibling() { COuter Local{nullptr, {nullptr}}; fg_Inner(&Local)->m_p = &t_P; CPlain *p = Local.m_p; co_await fg_Suspend(); co_return p->m_x; } // W (not reported by e4c9b727d984) which part isn't known
+TCFuture<int> fg_StoreSibling() { COuter Local{nullptr, {nullptr}}; fg_Inner(&Local)->m_p = &t_P; CPlain *p = Local.m_p; co_await fg_Suspend(); co_return p->m_x; } // W (not reported by e4c9b727d984) which part isn't known -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round339-some-part); reported in mal250-round348-declonly-round339-some-part
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:93: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
-// CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:155: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
 TCFuture<int> fg_StoreOtherType() { CHolder Local{nullptr, {nullptr, 0}}; fg_Mixed(&Local)->m_Count = 1; CPlain *p = Local.m_pFirst; co_await fg_Suspend(); co_return p->m_x; } // C an int written reaches no pointer slot
-TCFuture<int> fg_StoreOtherTypeShared() { CHolder Local{nullptr, {nullptr, 0}}; fg_Mixed(&Local)->m_p = &t_P; CPlain *p = Local.m_pFirst; co_await fg_Suspend(); co_return p->m_x; } // W (not reported by e4c9b727d984)
+TCFuture<int> fg_StoreOtherTypeShared() { CHolder Local{nullptr, {nullptr, 0}}; fg_Mixed(&Local)->m_p = &t_P; CPlain *p = Local.m_pFirst; co_await fg_Suspend(); co_return p->m_x; } // W (not reported by e4c9b727d984) -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round339-some-part); reported in mal250-round348-declonly-round339-some-part
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:105: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
-// CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:172: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
 void fg_StoreThroughGlobal() { COuter Local{nullptr, {nullptr}}; fg_Inner(&Local)->m_p = &t_P; g_p = Local.m_Inner.m_p; } // W
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:90: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
 // CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:102: warning: a pointer to thread-local data is stored in the variable 'g_p', which can outlive the expr{{.*}}

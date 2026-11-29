@@ -1678,6 +1678,17 @@ struct CReturnedPart {
 /// the form every consumer judges a DMibReturnsPart result by.
 llvm::SmallVector<CReturnedPart, 2> returnedPartsOf(const CallExpr *Call);
 
+/// What the walks of the thread-local checks take of a call declared
+/// DMibReturnsPart (round 348, the ONE place this is decided): EITHER the
+/// older answer OR the annotation, never a mixture. Within those checks
+/// (listedThreadLocalKey, their scope), where the older walk can tell what
+/// the call gives, every body that can run seen and no override that can't
+/// (CCalledRoots::open false), no parts: the call is followed by its bodies
+/// alone, as if it weren't annotated. Else, and in every other walk, its
+/// parts (returnedPartsOf).
+llvm::SmallVector<CReturnedPart, 2> walkParts(const CallExpr *Call,
+                                              ASTContext &Context);
+
 /// What an expression designates, of a pointer value what it points to, for
 /// `DMibStaticStorage` (staticStorageOf): what can't be told, null, or what
 /// has static storage duration.

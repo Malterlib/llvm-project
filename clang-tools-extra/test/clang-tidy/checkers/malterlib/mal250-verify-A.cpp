@@ -84,7 +84,8 @@ struct CA : CActor
 	{
 		// The exemption: the whole body, on `this`, also given away.
 		mp_Value = 1;                // C
-		g_pKept = &mp_Value;         // C
+		g_pKept = &mp_Value;         // W (round 348): a non-const view that leaves the constructor
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		[this] { mp_Value = 2; }();  // C (an in-place lambda that isn't a coroutine counts as here)
 		mp_Held = CHeld{};           // C (round 325: the holder rules are removed; the class rule of B; a DMibSetInConstructor member credited only on a fixed path) (a member's own class's member, not this class's)
 		(void)f_Start();
@@ -98,7 +99,8 @@ struct CA : CActor
 	}
 	CA(CA const &) = default;
 	CA &operator = (CA const &) = default;
-	CA(CA &, int) : mp_Value(1), mp_pAlias(&mp_Value) {} // C (a member initializer)
+	CA(CA &, int) : mp_Value(1), mp_pAlias(&mp_Value) {} // W (round 348): stored in a member by a member initializer
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 	~CA() { mp_Value = 0; } // C
 
 	TCFuture<int> f_Start();
@@ -241,6 +243,7 @@ struct CA : CActor
 	DMibSetInConstructor int mp_Value = 0;
 	DMibSetInConstructor int mp_Array[4] = {};
 	DMibSetInConstructor CBox mp_Box{0, 0, mp_Value};
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 	DMibSetInConstructor CRange mp_Range;
 	CHeld mp_Held;
 	int *mp_pAlias = nullptr;

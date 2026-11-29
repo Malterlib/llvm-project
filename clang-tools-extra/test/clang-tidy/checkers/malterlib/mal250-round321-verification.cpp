@@ -134,7 +134,8 @@ struct CFixed : CActor
 {
 	CFixed() try
 	{
-		g_pKept = &m_Value; // C V27 a function-try-block constructor is the constructor (round 321 V25-V35: a limit)
+		g_pKept = &m_Value; // W (round 348) V27 a function-try-block constructor is the constructor, and a non-const view that leaves it is reported
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Value' is declared to change only while its object is made (DMibSetInConstructor), but is changed{{.*}}
 		m_Value = 1; // C
 	}
 	catch (...)

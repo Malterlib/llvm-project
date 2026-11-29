@@ -14,7 +14,12 @@
 #define DMibIntrusiveCollection [[clang::annotate("malterlib-intrusive-collection")]]
 #define DMibReturnsThreadLocal [[clang::annotate("malterlib-returns-thread-local")]]
 #define DMibReturnsGivenThreadLocal [[clang::annotate("malterlib-returns-given-thread-local")]]
+// A test can make it nothing (-DMAL_UNANNOTATED, the twins of round 348).
+#ifdef MAL_UNANNOTATED
+#define DMibReturnsPart(...)
+#else
 #define DMibReturnsPart(...) [[clang::annotate("malterlib-returns-part", #__VA_ARGS__)]]
+#endif
 #define DMibKeepsThis [[clang::annotate("malterlib-keeps-this")]]
 #define DMibDistinct [[clang::annotate("malterlib-distinct")]]
 #define DMibReturnsNew [[clang::annotate("malterlib-returns-new")]]

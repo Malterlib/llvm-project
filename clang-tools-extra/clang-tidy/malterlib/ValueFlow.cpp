@@ -6158,7 +6158,7 @@ untoldWrites(const CSlot &Slot, const Expr *Target, bool Pointer,
 /// The call \p E is, a record or a handle by value past temporaries and
 /// copies the compiler elides, when it is declared DMibReturnsPart (round
 /// 345); null otherwise.
-static const CallExpr *valuePartCall(const Expr *E) {
+static const CallExpr *valuePartCall(const Expr *E, ASTContext &Context) {
   for (int Depth = 0; E && Depth < 8; ++Depth) {
     E = E->IgnoreParens();
     if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
@@ -6179,7 +6179,7 @@ static const CallExpr *valuePartCall(const Expr *E) {
   }
   const auto *Call = dyn_cast_or_null<CallExpr>(E);
   if (!Call || !Call->isPRValue() || !(Call->getType()->isRecordType()) ||
-      returnedParts(Call).empty())
+      walkParts(Call, Context).empty())
     return nullptr;
   return Call;
 }
@@ -6246,7 +6246,8 @@ CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
       return true;
     };
     auto ThroughParts = [&](const CallExpr *Call, bool Loaded) -> bool {
-      const llvm::SmallVector<CReturnedPart, 2> Parts = returnedPartsOf(Call);
+      const llvm::SmallVector<CReturnedPart, 2> Parts =
+          walkParts(Call, Context);
       if (Parts.empty() || Path.empty())
         return false;
       const QualType Copy = Call->getType()
@@ -6318,14 +6319,14 @@ CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
       }
       return true;
     };
-    if (const CallExpr *Call = valuePartCall(Made))
+    if (const CallExpr *Call = valuePartCall(Made, Context))
       return ThroughParts(Call, true);
     // A member made of such a call, `COuter O{fg_Copy(Inner)}`: past the
     // members it is projected to (projected), the rest of the way.
     if (Made && Path.size() > 1)
       for (size_t Taken = Path.size() - 1; Taken > 0; --Taken)
         if (const Expr *Inner = projected(Made, Path.take_front(Taken));
-            Inner && valuePartCall(Inner))
+            Inner && valuePartCall(Inner, Context))
           return CopiedMembers(Inner, Path.drop_front(Taken), Weak);
     // A copy made, or the record itself, a glvalue, also past what only
     // gives it on (sameValue).
@@ -6336,12 +6337,12 @@ CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
       Copied = Same;
     if (const auto *Call = dyn_cast_or_null<CallExpr>(
             Copied ? Copied->IgnoreParens() : nullptr);
-        Call && Call->isGLValue() && !returnedParts(Call).empty() &&
+        Call && Call->isGLValue() && !walkParts(Call, Context).empty() &&
         ThroughParts(Call, false))
       return true;
     // Assigned or copied from a temporary such a call made, `D =
     // fg_Copy(Inner);`.
-    if (const CallExpr *Call = valuePartCall(Copied))
+    if (const CallExpr *Call = valuePartCall(Copied, Context))
       return ThroughParts(Call, true);
     bool Told = true;
     const llvm::SmallVector<CSlot, 2> Sources =
@@ -6405,6 +6406,16 @@ CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
                                   false,
                                   nullptr,
                                   !Slot.Path.empty()});
+  // A local declared without an initializer is indeterminate from the start
+  // of the function: a path that jumps past its declaration, a `switch` case
+  // or a `goto` into its block, brings that value, which can't be told
+  // (round 348); every other path passes the declaration, which replaces it.
+  else if (Slot.Place == EPlace::Variable && Slot.Variable->hasLocalStorage() &&
+           !isa<ParmVarDecl>(Slot.Variable) && !Slot.Variable->getInit() &&
+           !Slot.Variable->isInitCapture() &&
+           Slot.Variable->getDeclContext() == Function)
+    Facts->Definitions.push_back(
+        {Entry, ~0u, {}, false, false, nullptr, !Slot.Path.empty()});
   else if (Closure && (Slot.Variable->getDeclContext() != Function ||
                        Slot.Variable->isInitCapture()))
     for (const LambdaCapture &Capture : Closure->captures())
@@ -6422,7 +6433,7 @@ CFacts CLocalFlow::makeFacts(const CSlot &Slot) const {
           Made = projected(Made, Slot.Path);
           // Made of a call declared DMibReturnsPart of a record or handle by
           // value: as a local initialized from it (CopiedMembers, round 345).
-          if (!Made && Copied && valuePartCall(Copied)) {
+          if (!Made && Copied && valuePartCall(Copied, Context)) {
             const CWrite EntryWrite{CWrite::EKind::Declare, Entry, ~0u,
                                     Slot.Variable};
             At = &EntryWrite;
@@ -8986,11 +8997,36 @@ void CProvenance::step(
                     const Expr *Entry = nullptr) {
     StoredIn(std::move(Slot), Bound, Level, true, Entry);
   };
+  // Of a slot already taken to the member the way takes (Fitted), read as
+  // projected, nothing more appended.
+  bool Fitted = false;
   StoredIn = [&](CSlot Slot, bool Bound, unsigned Level, bool Parts,
                  const Expr *Entry) {
-    const bool Projected = !Bound && Taken && !Slot.Element;
-    const bool Whole = !Bound && !Slot.Element && (!Taken || Taken->Path.empty());
-    if (Projected) {
+    // An element at no index of what isn't an array, an unknown part of a
+    // record a part call gave (a local reference, pointer or binding bound
+    // to it), read through a member: anything of fitting type stored
+    // anywhere in the record, as the inline form and a copy (round 348).
+    if (!Bound && !Fitted && Slot.Element && !Slot.Index && Taken &&
+        !Taken->Path.empty() && Slot.Variable) {
+      const QualType Holder = (Slot.Path.empty() ? Slot.Variable->getType()
+                                                 : Slot.Path.back()->getType())
+                                  .getNonReferenceType();
+      if (Holder->isRecordType()) {
+        for (const CFitting &Each :
+             fittingPaths(Holder, Taken->Path.back()->getType())) {
+          CSlot Member{Slot.Variable, Slot.Path, Each.Element, Slot.Place};
+          llvm::append_range(Member.Path, Each.Path);
+          Fitted = true;
+          StoredIn(Member, false, Level, Parts, Entry);
+          Fitted = false;
+        }
+        return;
+      }
+    }
+    const bool Projected = !Bound && (Fitted || (Taken && !Slot.Element));
+    const bool Whole =
+        !Bound && !Fitted && !Slot.Element && (!Taken || Taken->Path.empty());
+    if (Projected && !Fitted) {
       llvm::append_range(Slot.Path, Taken->Path);
       // An element of a constant index of an array or a container the
       // slot holds, its own slot (ownedElement), `View.m_pJobs[0]`.
@@ -9213,7 +9249,26 @@ void CProvenance::step(
         : Selected->isArrow()
             ? pointedSlots(Selected->getBase(), Context)
             : designatedSlots(Selected->getBase(), Context);
+    // Through a pointer to an unknown part of a record a part call gave,
+    // `CPair *pr = &fg_Ref(Local); pr->m_p`: read as the inline form, the
+    // member taken of the part (StoredIn, round 348).
+    llvm::SmallVector<CSlot, 2> Parts;
+    if (Field && Selected->isArrow())
+      for (const CSlot &Slot : Slots)
+        if (Slot.Element && !Slot.Index && Slot.Variable &&
+            (Slot.Path.empty() ? Slot.Variable->getType()
+                               : Slot.Path.back()->getType())
+                .getNonReferenceType()
+                ->isRecordType())
+          Parts.push_back(Slot);
     llvm::erase_if(Slots, [](const CSlot &Slot) { return Slot.Element; });
+    if (Slots.empty() && !Parts.empty()) {
+      Taking(EProject::Field, Field);
+      for (const CSlot &Slot : Parts)
+        Stored(Slot, Reference, AtLevel);
+      Taking(EProject::None);
+      return;
+    }
     // Of a parameter, what it was given is told by its name (StoredIn).
     const Expr *Base = Selected->getBase()->IgnoreParens();
     const ValueDecl *Named =
@@ -9358,7 +9413,8 @@ void CProvenance::step(
   if (Call && Parts != EParts::Ignored &&
       !(Parts == EParts::OnTop && Of.Callee &&
         returnsGivenThreadLocal(Of.Callee)))
-    if (const llvm::SmallVector<CReturnedPart, 2> Named = returnedPartsOf(Call);
+    if (const llvm::SmallVector<CReturnedPart, 2> Named =
+            walkParts(Call, Context);
         !Named.empty()) {
       // SOME part of what it is given, not which (round 339): what is taken
       // of it past the call is at an unknown place in that object, as an
@@ -10490,26 +10546,12 @@ static llvm::SmallVector<CSlot, 2> designationOf(const Expr *E,
       },
       &Ended);
   Told = Complete && !Ended;
-  // Each once; a slot an element at no index of what holds it covers, a
-  // place in it that can't be told (a part a call declared DMibReturnsPart
-  // gives, on top of what its body gives, round 340), is that element, but
-  // an element of an array, which the element at no index can't stand for
-  // in a read of it (round 343).
-  auto Covered = [&](const CSlot &Slot) {
-    if (Slot.Element)
-      return false;
-    return llvm::any_of(Out, [&](const CSlot &Element) {
-      return &Element != &Slot && Element.Element && !Element.Index &&
-             Element.Variable == Slot.Variable && Element.Place == Slot.Place &&
-             Slot.Path.size() >= Element.Path.size() &&
-             llvm::equal(
-                 llvm::ArrayRef(Slot.Path).take_front(Element.Path.size()),
-                 Element.Path);
-    });
-  };
+  // Each once. An element at no index of what holds it covers nothing
+  // (round 348: the walks take a call's body or its parts, never both, so
+  // no exact slot of a body is folded into it).
   llvm::SmallVector<CSlot, 2> Unique;
   for (CSlot &Slot : Out)
-    if (!Covered(Slot) && !llvm::is_contained(Unique, Slot))
+    if (!llvm::is_contained(Unique, Slot))
       Unique.push_back(Slot);
   return Unique;
 }
@@ -10557,6 +10599,17 @@ llvm::SmallVector<CSlot, 2> designatedSlots(const Expr *Target,
   if (Told)
     *Told = Each;
   return Out;
+}
+
+llvm::SmallVector<CReturnedPart, 2> walkParts(const CallExpr *Call,
+                                              ASTContext &Context) {
+  llvm::SmallVector<CReturnedPart, 2> Parts = returnedPartsOf(Call);
+  if (Parts.empty() || listedThreadLocalKey() == 0)
+    return Parts;
+  const FunctionDecl *Callee = Call->getDirectCallee();
+  if (Callee && !CProvenance(Context).calledRoots(Call, Callee).open())
+    return {};
+  return Parts;
 }
 
 llvm::SmallVector<CSlot, 2> pointedSlots(const Expr *Pointer,

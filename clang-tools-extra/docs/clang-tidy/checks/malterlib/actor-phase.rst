@@ -355,9 +355,17 @@ by these annotations and no ``co_return`` is verified for them.
 ``DMibStaticStorage`` on a coroutine's result is the one exception.
 
 **DMibSetInConstructor** (a member that only its constructors and destructor
-change). Outside a constructor or the destructor of its class acting on
-``this`` (which covers the whole body, the member initializers, the default
-member initializers, and a lambda called there that isn't a coroutine), each
+change). In a constructor or the destructor of its class acting on ``this``
+(the whole body, the member initializers, the default member initializers,
+and a lambda called there that isn't a coroutine), writes to the member and
+member functions that aren't const called on it are exempt, but a view of it
+that isn't const (a pointer, reference, iterator or handle that can change
+it) that leaves is reported there like anywhere else: stored in a member or
+a global (by a member initializer or a default member initializer too),
+returned, captured by a closure that leaves, given to a callee that keeps it
+(``DMibKeepsArgument``) or made into a member; a const view, or one that
+stays in the constructor's locals, also through a local reference to such a
+local, is fine. Elsewhere, each
 use of the member, of a part of it (a by-value member that isn't ``mutable``
 or a reference, an element), or of a view of it that isn't const, must be
 one of these; as an xvalue (through ``std::move``, ``fg_Move``, a cast to an

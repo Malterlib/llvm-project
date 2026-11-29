@@ -19,11 +19,8 @@ CHandle fg_Same(DMibReturnsPart() CHandle _Handle) { return _Handle; }
 void fg_HandleDirect() { CHandle D = CHandle(&t_Plain); g_pOut = &*D; } // W
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:46: warning: a pointer to thread-local data is stored in the 'CHandle' made of it, which can outlive th{{.*}}
 // CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:66: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
-void fg_HandlePart() { CHandle D = fg_Same(CHandle(&t_Plain)); g_pOut = &*D; } // W (not reported by 9a278adf2dd9)
-// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:52: warning: a pointer to thread-local data is stored in the 'CHandle' made of it, which can outlive th{{.*}}
-// CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:73: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
-void fg_HandleInline() { g_pOut = &*fg_Same(CHandle(&t_Plain)); } // W
-// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:35: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
+void fg_HandlePart() { CHandle D = fg_Same(CHandle(&t_Plain)); g_pOut = &*D; } // W (not reported by 9a278adf2dd9) -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round345-local-parts); reported in mal250-round348-declonly-round345-local-parts
+void fg_HandleInline() { g_pOut = &*fg_Same(CHandle(&t_Plain)); } // W -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round345-local-parts); reported in mal250-round348-declonly-round345-local-parts
 // The plain record.
 struct CInner { CInner(CPlain *_p) : m_p(_p) {} CPlain *m_p; };
 CInner fg_Copy(DMibReturnsPart() CInner _Inner) { return _Inner; }
@@ -32,26 +29,20 @@ CInner const &fg_Place(DMibReturnsPart() CInner const &_Inner) { return _Inner; 
 void fg_RecordDirect() { CInner D = CInner(&t_Plain); g_pOut = D.m_p; } // W
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:44: warning: a pointer to thread-local data is stored in the 'CInner' made of it, which can outlive the{{.*}}
 // CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:64: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
-void fg_RecordPart() { CInner D = fg_Copy(CInner(&t_Plain)); g_pOut = D.m_p; } // W (not reported by 9a278adf2dd9)
-// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:50: warning: a pointer to thread-local data is stored in the 'CInner' made of it, which can outlive the{{.*}}
-// CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:71: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
+void fg_RecordPart() { CInner D = fg_Copy(CInner(&t_Plain)); g_pOut = D.m_p; } // W (not reported by 9a278adf2dd9) -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round345-local-parts); reported in mal250-round348-declonly-round345-local-parts
 void fg_RecordDeclared() { CInner D = fg_CopyDeclared(CInner(&t_Plain)); g_pOut = D.m_p; } // W (not reported by 9a278adf2dd9)
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:62: warning: a pointer to thread-local data is stored in the 'CInner' made of it, which can outlive the{{.*}}
 // CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:83: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
-void fg_RecordPlace() { CInner D = fg_Place(CInner(&t_Plain)); g_pOut = D.m_p; } // W (not reported by 9a278adf2dd9)
-// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:52: warning: a pointer to thread-local data is stored in the 'CInner' made of it, which can outlive the{{.*}}
-// CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:73: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
-void fg_RecordInline() { g_pOut = fg_Copy(CInner(&t_Plain)).m_p; } // W
-// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:35: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
+void fg_RecordPlace() { CInner D = fg_Place(CInner(&t_Plain)); g_pOut = D.m_p; } // W (not reported by 9a278adf2dd9) -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round345-local-parts); reported in mal250-round348-declonly-round345-local-parts
+void fg_RecordInline() { g_pOut = fg_Copy(CInner(&t_Plain)).m_p; } // W -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round345-local-parts); reported in mal250-round348-declonly-round345-local-parts
 // The named holder: a local given to it.
 void fg_NamedDirect() { CInner C(&t_Plain); CInner D = C; g_pOut = D.m_p; } // W
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:34: warning: a pointer to thread-local data is stored in the 'CInner' made of it, which can outlive the{{.*}}
 // CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:68: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
-void fg_NamedPart() { CInner C(&t_Plain); CInner D = fg_Copy(C); g_pOut = D.m_p; } // W (not reported by 9a278adf2dd9)
+void fg_NamedPart() { CInner C(&t_Plain); CInner D = fg_Copy(C); g_pOut = D.m_p; } // W (not reported by 9a278adf2dd9) -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round345-local-parts); reported in mal250-round348-declonly-round345-local-parts
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:32: warning: a pointer to thread-local data is stored in the 'CInner' made of it, which can outlive the{{.*}}
-// CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:75: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
 void fg_NamedInline() { CInner C(&t_Plain); g_pOut = fg_Copy(C).m_p; } // W (not reported by c7922575a7de): as through a local
-// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:54: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:34: warning: a pointer to thread-local data is stored in the 'CInner' made of it, which can outlive the{{.*}}
 void fg_NamedInlineDirect() { CInner C(&t_Plain); g_pOut = C.m_p; } // W
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:40: warning: a pointer to thread-local data is stored in the 'CInner' made of it, which can outlive the{{.*}}
 // CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:60: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
@@ -86,15 +77,11 @@ void fg_OtherTypeDirect() { CBox B(&t_Plain); g_pOut = B.m_Pair.m_p; } // W
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:36: warning: a pointer to thread-local data is stored in the 'CBox' made of it, which can outlive the e{{.*}}
 // CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:56: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
 // The coroutine check, by a pointer taken before the suspension.
-TCFuture<int> fg_CoHandlePart() { CHandle D = fg_Same(CHandle(&t_Plain)); CPlain *p = &*D; co_await fg_Suspend(); co_return p->m_Value; } // W (through the handle's operator *)
-// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:63: warning: a pointer to thread-local data is stored in the 'CHandle' made of it, which can outlive th{{.*}}
-// CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:125: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
+TCFuture<int> fg_CoHandlePart() { CHandle D = fg_Same(CHandle(&t_Plain)); CPlain *p = &*D; co_await fg_Suspend(); co_return p->m_Value; } // W (through the handle's operator *) -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round345-local-parts); reported in mal250-round348-declonly-round345-local-parts
 TCFuture<int> fg_CoHandleDirect() { CHandle D = CHandle(&t_Plain); CPlain *p = &*D; co_await fg_Suspend(); co_return p->m_Value; } // W
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:57: warning: a pointer to thread-local data is stored in the 'CHandle' made of it, which can outlive th{{.*}}
 // CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:118: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
-TCFuture<int> fg_CoRecordPart() { CInner D = fg_Copy(CInner(&t_Plain)); CPlain *p = D.m_p; co_await fg_Suspend(); co_return p->m_Value; } // W (not reported by 9a278adf2dd9)
-// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:61: warning: a pointer to thread-local data is stored in the 'CInner' made of it, which can outlive the{{.*}}
-// CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:125: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
+TCFuture<int> fg_CoRecordPart() { CInner D = fg_Copy(CInner(&t_Plain)); CPlain *p = D.m_p; co_await fg_Suspend(); co_return p->m_Value; } // W (not reported by 9a278adf2dd9) -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round345-local-parts); reported in mal250-round348-declonly-round345-local-parts
 TCFuture<int> fg_CoRecordDirect() { CInner D = CInner(&t_Plain); CPlain *p = D.m_p; co_await fg_Suspend(); co_return p->m_Value; } // W
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:55: warning: a pointer to thread-local data is stored in the 'CInner' made of it, which can outlive the{{.*}}
 // CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:118: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
@@ -107,21 +94,13 @@ TCFuture<int> fg_CoMemberDirect() { CBox B(&t_Plain); CPair I = B.m_Pair; CPlain
 // The sweep: every other way a call's result enters a local.
 CPair fg_CopyPairDeclared(DMibReturnsPart() CPair _Pair);
 struct CPairHolder { CPair m_Pair; };
-void fg_Assigned() { CPair D{nullptr}; D = fg_CopyPair(CPair{&t_Plain}); g_pOut = D.m_p; } // W (not reported by 9a278adf2dd9)
-// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:62: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
-// CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:83: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
+void fg_Assigned() { CPair D{nullptr}; D = fg_CopyPair(CPair{&t_Plain}); g_pOut = D.m_p; } // W (not reported by 9a278adf2dd9) -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round345-local-parts); reported in mal250-round348-declonly-round345-local-parts
 void fg_AssignedDirect() { CPair D{nullptr}; D = CPair{&t_Plain}; g_pOut = D.m_p; } // W
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:56: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
 // CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:76: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
-void fg_Extended() { CPair const &r = fg_CopyPair(CPair{&t_Plain}); g_pOut = r.m_p; } // W (not reported by 9a278adf2dd9)
-// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:57: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
-// CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:78: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
-void fg_Bound() { auto [p] = fg_CopyPair(CPair{&t_Plain}); g_pOut = p; } // W (not reported by 9a278adf2dd9)
-// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:48: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
-// CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:69: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
-void fg_Twice() { CPair D = fg_CopyPair(fg_CopyPair(CPair{&t_Plain})); g_pOut = D.m_p; } // W (not reported by 9a278adf2dd9)
-// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:59: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
-// CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:81: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
+void fg_Extended() { CPair const &r = fg_CopyPair(CPair{&t_Plain}); g_pOut = r.m_p; } // W (not reported by 9a278adf2dd9) -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round345-local-parts); reported in mal250-round348-declonly-round345-local-parts
+void fg_Bound() { auto [p] = fg_CopyPair(CPair{&t_Plain}); g_pOut = p; } // W (not reported by 9a278adf2dd9) -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round345-local-parts); reported in mal250-round348-declonly-round345-local-parts
+void fg_Twice() { CPair D = fg_CopyPair(fg_CopyPair(CPair{&t_Plain})); g_pOut = D.m_p; } // W (not reported by 9a278adf2dd9) -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round345-local-parts); reported in mal250-round348-declonly-round345-local-parts
 void fg_Element() { CPair A[1] = {fg_CopyPairDeclared(CPair{&t_Plain})}; g_pOut = A[0].m_p; } // W
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:61: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
 // CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:83: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
@@ -132,25 +111,19 @@ void fg_HolderMemberDirect() { CPairHolder O{CPair{&t_Plain}}; g_pOut = O.m_Pair
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:52: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
 // CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:73: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
 // An init capture made of such a call is a local initialized from it.
-void fg_Captured() { [D = fg_CopyPair(CPair{&t_Plain})] { g_pOut = D.m_p; }(); } // W (not reported by c7922575a7de)
-// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:68: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
-void fg_CapturedLocal() { CPair L = fg_CopyPair(CPair{&t_Plain}); [D = L] { g_pOut = D.m_p; }(); } // W
-// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:55: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
-// CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:86: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
+void fg_Captured() { [D = fg_CopyPair(CPair{&t_Plain})] { g_pOut = D.m_p; }(); } // W (not reported by c7922575a7de) -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round345-local-parts); reported in mal250-round348-declonly-round345-local-parts
+void fg_CapturedLocal() { CPair L = fg_CopyPair(CPair{&t_Plain}); [D = L] { g_pOut = D.m_p; }(); } // W -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round345-local-parts); reported in mal250-round348-declonly-round345-local-parts
 void fg_CapturedDirect() { [D = CPair{&t_Plain}] { g_pOut = D.m_p; }(); } // W
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:61: warning: a pointer to thread-local data is stored in the variable 'g_pOut', which can outlive the e{{.*}}
 // Left for MAL-244: a conditional between two records isn't followed, with or without the annotation (it predates this work).
-void fg_Conditional(bool _b) { CPair D = _b ? fg_CopyPair(CPair{&t_Plain}) : CPair{nullptr}; g_pOut = D.m_p; } // C (a known gap)
-// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:65: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
+void fg_Conditional(bool _b) { CPair D = _b ? fg_CopyPair(CPair{&t_Plain}) : CPair{nullptr}; g_pOut = D.m_p; } // C (a known gap) -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round345-local-parts); reported in mal250-round348-declonly-round345-local-parts
 void fg_ConditionalDirect(bool _b) { CPair D = _b ? CPair{&t_Plain} : CPair{nullptr}; g_pOut = D.m_p; } // C (a known gap)
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:59: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expres{{.*}}
 // The three in the coroutine check, each next to its through-a-local twin and the direct form.
-TCFuture<int> fg_CoNamedInline() { CInner C(&t_Plain); CPlain *p = fg_Copy(C).m_p; co_await fg_Suspend(); co_return p->m_Value; } // W (not reported by c7922575a7de)
+TCFuture<int> fg_CoNamedInline() { CInner C(&t_Plain); CPlain *p = fg_Copy(C).m_p; co_await fg_Suspend(); co_return p->m_Value; } // W (not reported by c7922575a7de) -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round345-local-parts); reported in mal250-round348-declonly-round345-local-parts
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:45: warning: a pointer to thread-local data is stored in the 'CInner' made of it, which can outlive the{{.*}}
-// CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:117: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
-TCFuture<int> fg_CoNamedLocal() { CInner C(&t_Plain); CInner D = fg_Copy(C); CPlain *p = D.m_p; co_await fg_Suspend(); co_return p->m_Value; } // W (not reported by 9a278adf2dd9)
+TCFuture<int> fg_CoNamedLocal() { CInner C(&t_Plain); CInner D = fg_Copy(C); CPlain *p = D.m_p; co_await fg_Suspend(); co_return p->m_Value; } // W (not reported by 9a278adf2dd9) -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round345-local-parts); reported in mal250-round348-declonly-round345-local-parts
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:44: warning: a pointer to thread-local data is stored in the 'CInner' made of it, which can outlive the{{.*}}
-// CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:130: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
 TCFuture<int> fg_CoNamedDirect() { CInner C(&t_Plain); CPlain *p = C.m_p; co_await fg_Suspend(); co_return p->m_Value; } // W
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:45: warning: a pointer to thread-local data is stored in the 'CInner' made of it, which can outlive the{{.*}}
 // CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:108: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
@@ -175,7 +148,6 @@ TCFuture<int> fg_CoOtherLocal() { CBox B(&t_Plain); CPair I = fg_FromBox(B); CPl
 TCFuture<int> fg_CoOtherDirect() { CBox B(&t_Plain); CPlain *p = B.m_Pair.m_p; co_await fg_Suspend(); co_return p->m_Value; } // W
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:43: warning: a pointer to thread-local data is stored in the 'CBox' made of it, which can outlive the e{{.*}}
 // CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:113: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
-TCFuture<int> fg_CoCaptured() { return [D = fg_CopyPair(CPair{&t_Plain})]() -> TCFuture<int> { CPlain *p = D.m_p; co_await fg_Suspend(); co_return p->m_Value; }(); } // W (not reported by c7922575a7de)
-// CHECK-MESSAGES-COROUTINE: :[[@LINE-1]]:148: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}
+TCFuture<int> fg_CoCaptured() { return [D = fg_CopyPair(CPair{&t_Plain})]() -> TCFuture<int> { CPlain *p = D.m_p; co_await fg_Suspend(); co_return p->m_Value; }(); } // W (not reported by c7922575a7de) -> round 348: the body is followed alone, as the unannotated twin (mal250-round348-twins-round345-local-parts); reported in mal250-round348-declonly-round345-local-parts
 TCFuture<int> fg_CoCapturedDirect() { return [D = CPair{&t_Plain}]() -> TCFuture<int> { CPlain *p = D.m_p; co_await fg_Suspend(); co_return p->m_Value; }(); } // W
 // CHECK-MESSAGES-COROUTINE: :[[@LINE-1]]:141: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutin{{.*}}

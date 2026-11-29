@@ -575,6 +575,7 @@ struct CRound318 : CActor
 		Self.mp_Value = 2;
 		// Given to what outlives the constructor.
 		g_pPublished = &mp_Value;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		// A coroutine lambda after its first suspension runs later.
 		auto Later = [this]() -> TCFuture<int>
 			{
@@ -774,6 +775,7 @@ struct CRound318 : CActor
 	DMibSetInConstructor NRound318::CRange mp_Range;
 	DMibSetInConstructor NRound318::CBits mp_Bits;
 	DMibSetInConstructor NRound318::CMixed mp_Mixed{0, mp_Value};
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 	NRound318::COuterQuiet mp_Outer;
 	CDefaultState mp_State;
 };
@@ -826,8 +828,10 @@ struct CRound319Fixed : CActor
 		// Given to what can keep it, also through an explicitly typed alias;
 		// clean given to what can't be seen, which keeps nothing.
 		fg_Save(&mp_Value);
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		int *pValue = &mp_Value;
 		g_pSaved = pValue;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		fg_FillValue(mp_Value);
 		// Clean: an await that can't run doesn't suspend.
 		auto Now = [this]() -> TCFuture<int>
@@ -942,6 +946,7 @@ struct CAudit : CActor
 	CAudit(int *&o_pValue)
 	{
 		o_pValue = &mp_Value;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		// Clean: stored where a local of the constructor is bound.
 		int *pLocal = nullptr;
 		auto &rpLocal = pLocal;
@@ -1009,12 +1014,14 @@ struct CAuditDefault : CActor
 	CAuditDefault() {}
 	DMibSetInConstructor int mp_Value = 0;
 	int *mp_pAlias = &mp_Value;
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 };
 
 struct CAuditDefaultLater : CActor
 {
 	DMibSetInConstructor int mp_Value = 0;
 	int *mp_pAlias = &mp_Value;
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 	CAuditDefaultLater();
 };
 

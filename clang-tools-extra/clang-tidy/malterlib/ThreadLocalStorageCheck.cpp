@@ -447,7 +447,7 @@ void CWalk::into(const CDestination &Into, const Stmt *Parent,
     if (const auto *Call = dyn_cast_or_null<CallExpr>(Parent);
         Call && Into.Callee &&
         returnsPartOfParameter(Into.Callee, Into.Index) &&
-        !returnedPartsOf(Call).empty()) {
+        !walkParts(Call, Context).empty()) {
       endsUp(Parent, Index, Whole, Out, Seen);
       return;
     }
@@ -605,11 +605,13 @@ void CWalk::endsUp(const Stmt *Made, const CEffectIndex &Index, EFollow Follow,
       if (Follow == EFollow::Made && Use.Effect->Use == EUse::CallObject)
         if (const auto *Call = dyn_cast_or_null<CallExpr>(Use.Parent);
             Call &&
-            llvm::any_of(returnedPartsOf(Call), [&](const CReturnedPart &Part) {
-              return Part.Argument &&
-                     Part.Argument->IgnoreParenImpCasts() ==
-                         cast<Expr>(Use.Effect->Operand)->IgnoreParenImpCasts();
-            })) {
+            llvm::any_of(walkParts(Call, Data.context()),
+                         [&](const CReturnedPart &Part) {
+                           return Part.Argument &&
+                                  Part.Argument->IgnoreParenImpCasts() ==
+                                      cast<Expr>(Use.Effect->Operand)
+                                          ->IgnoreParenImpCasts();
+                         })) {
           endsUp(Call, Index, Follow, Out, Seen);
           break;
         }

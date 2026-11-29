@@ -797,7 +797,7 @@ EReach CThreadLocalData::rootAt(const Expr *E, unsigned Level) const {
       // never stops the walk before they are added (round 335); one
       // declared DMibReturnsGivenThreadLocal is the one exception.
       const FunctionDecl *Callee = callTarget(E, Context);
-      return !returnedParts(cast<CallExpr>(E)).empty() &&
+      return !walkParts(cast<CallExpr>(E), Context).empty() &&
                      !(Callee && returnsGivenThreadLocal(Callee))
                  ? EReach::Continue
                  : EReach::Stop;
@@ -942,7 +942,7 @@ bool CThreadLocalData::isRoot(const Expr *E) const {
     // value a part holds, the slot it is loaded from, which may hold such
     // data; a root here is reported, so what can't be told stays the part.
     return llvm::any_of(
-        returnedPartsOf(cast<CallExpr>(E)), [&](const CReturnedPart &Part) {
+        walkParts(cast<CallExpr>(E), Context), [&](const CReturnedPart &Part) {
           const Expr *Of = Part.Loaded && Part.Slot ? Part.Slot : Part.Argument;
           // Of both readings, either (round 347).
           return isRoot(Of) || isData(Of) ||
@@ -1333,6 +1333,16 @@ const VarDecl *CThreadLocalData::boundLocal(const VarDecl *Reference) const {
   // Of each alternative, `bLocal ? Local : t_Value` isn't.
   const VarDecl *Found = nullptr;
   bool Other = false;
+  // Bound to a place-class result of a call declared DMibReturnsPart whose
+  // annotation supplies the answer (walkParts): an unknown part of the
+  // local, read and written as that local is, as the inline form (round
+  // 348).
+  const auto *PartCall =
+      dyn_cast<CallExpr>(Reference->getInit()->IgnoreParenImpCasts());
+  const bool OfPart = PartCall && llvm::any_of(walkParts(PartCall, Context),
+                                               [](const CReturnedPart &Each) {
+                                                 return !Each.Loaded;
+                                               });
   reach(
       Reference->getInit(), 0,
       [&](const Expr *At, unsigned Level, bool Part) {
@@ -1343,7 +1353,7 @@ const VarDecl *CThreadLocalData::boundLocal(const VarDecl *Reference) const {
         if (!Local || !Local->hasLocalStorage() ||
             Local->getType()->isReferenceType())
           return EReach::Continue;
-        if (Level == 0 && !Part && (!Found || Found == Local))
+        if (Level == 0 && (!Part || OfPart) && (!Found || Found == Local))
           Found = Local;
         else
           Other = true;
