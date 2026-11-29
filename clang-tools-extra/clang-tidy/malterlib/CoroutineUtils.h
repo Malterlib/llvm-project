@@ -1904,7 +1904,7 @@ const Expr *argumentOwnObject(const Expr *Argument);
 /// \p Parameter, can give back what it is given as a pointer or a reference
 /// to \p Referent, also to what that points to, by the parameter's type
 /// (canGiveBack) or by the argument's own type before a conversion to a
-/// base, of a class that isn't a key (isKeyType).
+/// base, of a class that isn't plain data (plainData).
 bool argumentCanGiveBack(QualType Parameter, const Expr *Argument,
                          QualType Referent, const ASTContext &Context);
 

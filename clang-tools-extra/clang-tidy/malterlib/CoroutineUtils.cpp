@@ -10315,10 +10315,36 @@ public:
   // A non-const reference to the variable can change it, like `Alias =
   // Other` with `auto &Alias = Variable`.
   bool VisitVarDecl(VarDecl *Alias) {
+    // Also bound by braces, `FGet &rfGet{fGet};` (round 352).
+    const Expr *Init = Alias->getInit();
+    if (const auto *List = dyn_cast_or_null<InitListExpr>(
+            Init ? Init->IgnoreParens() : nullptr);
+        List && List->getNumInits() == 1)
+      Init = List->getInit(0);
     if (Alias->getType()->isReferenceType() &&
-        !Alias->getType().getNonReferenceType().isConstQualified() &&
-        Alias->getInit() && refersToVariable(Alias->getInit()))
+        !Alias->getType().getNonReferenceType().isConstQualified() && Init &&
+        refersToVariable(Init))
       Found = true;
+    return !Found;
+  }
+  // A reference member of an aggregate bound to it, `SRef s{fGet};`, through
+  // which it can be changed (round 352).
+  bool VisitInitListExpr(InitListExpr *List) {
+    if (!List->isSemanticForm() && List->getSemanticForm())
+      List = List->getSemanticForm();
+    const auto *Record = List->getType()->getAsRecordDecl();
+    if (!Record)
+      return !Found;
+    unsigned Index = 0;
+    for (const FieldDecl *Field : Record->fields()) {
+      if (Index >= List->getNumInits())
+        break;
+      const Expr *Init = List->getInit(Index++);
+      if (Field->getType()->isReferenceType() &&
+          !Field->getType().getNonReferenceType().isConstQualified() && Init &&
+          refersToVariable(Init))
+        Found = true;
+    }
     return !Found;
   }
   // Also `++Iterator`, which moves an iterator to another entry.
@@ -12129,6 +12155,10 @@ bool staticStorageAt(const Expr *Use, ASTContext &Context) {
   const ValueDecl *Named = namedAt(Use, Context);
   if (!Named || !staticStorageOfDeclaration(Named))
     return false;
+  // Read before it has its value, credited nowhere, as the same declaration
+  // unannotated (round 352).
+  if (beforeItsValue(Use, Context))
+    return false;
   // Of a coroutine's pointer or reference parameter, a fact about the
   // declaration, decided once and the same for every consumer at all
   // times: credited only when its referent type is deeply static (round
@@ -12152,7 +12182,9 @@ bool staticStorageAt(const Expr *Use, ASTContext &Context) {
 
 const FieldDecl *entriesOfAt(const Expr *Use, ASTContext &Context) {
   const ValueDecl *Named = namedAt(Use, Context);
-  return Named ? entriesOfDeclaration(Named) : nullptr;
+  // Read before it has its value, credited nowhere (round 352).
+  return Named && !beforeItsValue(Use, Context) ? entriesOfDeclaration(Named)
+                                                : nullptr;
 }
 
 bool setInConstructorStep(const MemberExpr *Use, const FieldDecl *Step) {
@@ -12171,12 +12203,14 @@ bool creditableMemberStep(const FieldDecl *Field) {
 
 const FieldDecl *creditedEntriesOfAt(const Expr *Use, ASTContext &Context) {
   const ValueDecl *Named = namedAt(Use, Context);
-  return Named ? creditedEntriesOf(Named) : nullptr;
+  return Named && !beforeItsValue(Use, Context) ? creditedEntriesOf(Named)
+                                                : nullptr;
 }
 
 bool setInConstructorAt(const MemberExpr *Use) {
   const auto *Field = Use ? dyn_cast<FieldDecl>(Use->getMemberDecl()) : nullptr;
-  return Field && setInConstructorOfDeclaration(Field);
+  return Field && setInConstructorOfDeclaration(Field) &&
+         !beforeItsValue(Use, Field->getASTContext());
 }
 
 const Expr *objectBeforeBase(const Expr *Receiver) {
@@ -12470,6 +12504,78 @@ const Expr *argumentOwnObject(const Expr *Argument) {
   return Own;
 }
 
+/// Whether \p Of is plain data, the one definition of a key (rounds 342,
+/// 352), private to the one argument test (argumentCanGiveBack).
+static bool plainData(QualType Of, const ASTContext &Context) {
+  // PLAIN DATA, a closed definition of its own (round 342), not list F's
+  // walk of a by-value result: arithmetic, an enumeration, bool,
+  // `nullptr_t`; an array of plain data; a declared owner all of whose
+  // element and key types are plain data; a class that isn't polymorphic,
+  // has no call operator and no conversion to anything that isn't plain,
+  // whose bases and fields are all plain data. Nothing else: no pointer of
+  // any kind, no reference, no link, view or iterator, no callable.
+  llvm::SmallPtrSet<const clang::Type *, 8> Seen;
+  TCRecursive<bool(QualType, int)> Plain = [&](QualType Type,
+                                               int Depth) -> bool {
+    if (Type.isNull() || Depth > 16)
+      return false;
+    Type = Type.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+    if (Type->isArithmeticType() || Type->isEnumeralType() ||
+        Type->isNullPtrType())
+      return true;
+    if (const ArrayType *Array = Context.getAsArrayType(Type))
+      return Plain(Array->getElementType(), Depth + 1);
+    const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
+    if (!Class || !Class->hasDefinition() || Type->isIncompleteType() ||
+        Type->isDependentType())
+      return false;
+    Class = Class->getDefinition();
+    if (!Seen.insert(Type.getTypePtr()).second)
+      return true;
+    if (Class->isLambda() || Class->isPolymorphic() || Class->isUnion())
+      return false;
+    // A declared owner, a string or a vector of numbers: by what it holds.
+    if (isDeclaredOwnerType(Type, Context)) {
+      llvm::SmallVector<QualType, 4> Held;
+      heldTypesOf(Type, Context, Held);
+      return !Held.empty() && llvm::all_of(Held, [&](QualType Each) {
+        return Plain(Each, Depth + 1);
+      });
+    }
+    llvm::SmallVector<const NamedDecl *, 2> Calls;
+    lookupMember(Class, Context.DeclarationNames.getCXXOperatorName(OO_Call),
+                 /*NonStatic=*/false, Calls);
+    if (!Calls.empty())
+      return false;
+    for (const NamedDecl *Each : Class->getVisibleConversionFunctions()) {
+      const auto *Conversion =
+          dyn_cast<CXXConversionDecl>(Each->getUnderlyingDecl());
+      if (!Conversion || !Plain(Conversion->getConversionType(), Depth + 1))
+        return false;
+      if (Conversion->getConversionType()->isReferenceType() ||
+          Conversion->getConversionType()->isPointerType())
+        return false;
+    }
+    // Each template type argument too, however the class stores it, as a
+    // variant or an optional keeps its value in bytes.
+    bool ArgumentsTold = true;
+    for (const QualType Given : templateTypeArguments(Class, &ArgumentsTold))
+      if (!Plain(Given, Depth + 1))
+        return false;
+    if (!ArgumentsTold)
+      return false;
+    for (const CXXBaseSpecifier &Base : Class->bases())
+      if (!Plain(Base.getType(), Depth + 1))
+        return false;
+    for (const FieldDecl *Field : Class->fields())
+      if (Field->getType()->isReferenceType() ||
+          !Plain(Field->getType(), Depth + 1))
+        return false;
+    return true;
+  };
+  return Plain(Of, 0);
+}
+
 bool argumentCanGiveBack(QualType Parameter, const Expr *Argument,
                          QualType Referent, const ASTContext &Context) {
   if (canGiveBack(Parameter, Referent, Context) ||
@@ -12480,7 +12586,7 @@ bool argumentCanGiveBack(QualType Parameter, const Expr *Argument,
   if (!Own || Own->getType().isNull())
     return false;
   const QualType OwnType = Own->getType().getNonReferenceType();
-  return OwnType->isRecordType() && !isKeyType(OwnType, Context);
+  return OwnType->isRecordType() && !plainData(OwnType, Context);
 }
 
 bool relatedByInheritance(QualType Of, QualType To) {
@@ -12503,9 +12609,9 @@ bool canGiveBack(QualType Parameter, QualType Referent,
   // The one walk of what can refer, F's of a by-value result (cantRefer,
   // round 330), shared with list B's keys.
   // A callable can give back whatever it returns: what can't is the one test
-  // of a plain key (isKeyType, round 335).
+  // of a plain key (plainData, rounds 335, 352).
   if (Parameter->isPointerType() || isIteratorType(Referred) ||
-      !isKeyType(Referred, Context) ||
+      !plainData(Referred, Context) ||
       (Parameter->isReferenceType() && !Referred.isConstQualified()))
     return true;
   if (!Parameter->isReferenceType())
@@ -12648,6 +12754,16 @@ bool givesEntryOfMember(const CallExpr *Call, const FieldDecl *Collection,
   const QualType Element = Result->isPointerType()
                                ? Result->getPointeeType()
                                : Result.getNonReferenceType();
+  // What never gives an entry, iterating, by name (begin, end and their
+  // forms) and by an iterator result, is decided before the collection's
+  // form, so every form tells it alike (round 352; round 341's limit).
+  if (llvm::is_contained({StringRef("begin"), StringRef("cbegin"),
+                          StringRef("rbegin"), StringRef("crbegin"),
+                          StringRef("end"), StringRef("cend"),
+                          StringRef("rend"), StringRef("crend")},
+                         calleeName(Call)) ||
+      isIteratorType(Element))
+    return false;
   // Of the member itself, or of a collection threaded through its entries, a
   // pointer or a reference to one; of a collection of pointers to them, the
   // pointer it gives, by value or loaded from the reference to its slot that
@@ -12670,15 +12786,8 @@ bool givesEntryOfMember(const CallExpr *Call, const FieldDecl *Collection,
       break;
     // A pointer to its slot, loaded through `*` where the caller says (\p
     // Loaded), `*Index.f_FindEqual(1)` of a `T *const *` (round 348).
-    // An iterator's start or end, `*mp_Index.begin()`, is iterating, which
-    // isn't credited (round 341's limit).
     if (Loaded && Result->isPointerType() && Element->isPointerType() &&
-        IsElement(Element->getPointeeType()) &&
-        !llvm::is_contained({StringRef("begin"), StringRef("cbegin"),
-                             StringRef("rbegin"), StringRef("crbegin"),
-                             StringRef("end"), StringRef("cend"),
-                             StringRef("rend"), StringRef("crend")},
-                            calleeName(Call)))
+        IsElement(Element->getPointeeType()))
       break;
     if (!Result->isReferenceType() || !Element->isPointerType() ||
         !IsElement(Element->getPointeeType()))
@@ -13515,30 +13624,56 @@ const FunctionDecl *functionCalledBy(const CallExpr *Call) {
   return functionDesignatedBy(Call->getCallee());
 }
 
+// Of a local, by the shared tracked-local routine (trackedValuesAt, round
+// 352): the one function every value that reaches \p Ref designates; none
+// where any value is another function, a step, or can't be told.
+static const FunctionDecl *
+functionDesignatedBy(const Expr *Callee,
+                     llvm::SmallPtrSetImpl<const VarDecl *> &Followed);
+
 const FunctionDecl *functionDesignatedBy(const Expr *Callee) {
-  Callee = Callee->IgnoreParenImpCasts();
-  // Through an unchanged local made from the function, `auto fRun = &fg_Run;`,
-  // also through unchanged copies of it, `auto fCopy = fRun;`, each once.
   llvm::SmallPtrSet<const VarDecl *, 4> Followed;
-  while (true) {
-    if (const auto *Deref = dyn_cast<UnaryOperator>(Callee);
-        Deref && Deref->getOpcode() == UO_Deref)
-      Callee = Deref->getSubExpr()->IgnoreParenImpCasts();
-    if (const auto *Address = dyn_cast<UnaryOperator>(Callee);
-        Address && Address->getOpcode() == UO_AddrOf)
-      Callee = Address->getSubExpr()->IgnoreParenImpCasts();
-    const auto *Ref = dyn_cast<DeclRefExpr>(Callee);
-    if (!Ref)
+  return functionDesignatedBy(Callee, Followed);
+}
+
+static const FunctionDecl *
+functionDesignatedBy(const Expr *Callee,
+                     llvm::SmallPtrSetImpl<const VarDecl *> &Followed) {
+  Callee = Callee->IgnoreParenImpCasts();
+  if (const auto *Deref = dyn_cast<UnaryOperator>(Callee);
+      Deref && Deref->getOpcode() == UO_Deref)
+    Callee = Deref->getSubExpr()->IgnoreParenImpCasts();
+  if (const auto *Address = dyn_cast<UnaryOperator>(Callee);
+      Address && Address->getOpcode() == UO_AddrOf)
+    Callee = Address->getSubExpr()->IgnoreParenImpCasts();
+  const auto *Ref = dyn_cast<DeclRefExpr>(Callee);
+  if (!Ref)
+    return nullptr;
+  if (const auto *Function = dyn_cast<FunctionDecl>(Ref->getDecl()))
+    return Function;
+  const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
+  if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
+      !Followed.insert(Local).second)
+    return nullptr;
+  const CTrackedValues Values = trackedValuesAt(Local, Ref);
+  // Where the routine can't tell yet, inside the flow's own summary of the
+  // body, by an initializer nothing changes (isChangedVariable).
+  if (Values.Kind != CTrackedValues::EKind::Values) {
+    if (!Local->getInit() || isChangedVariable(Local))
       return nullptr;
-    if (const auto *Function = dyn_cast<FunctionDecl>(Ref->getDecl()))
-      return Function;
-    const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
-    if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
-        !Local->getInit() || isChangedVariable(Local) ||
-        !Followed.insert(Local).second)
-      return nullptr;
-    Callee = Local->getInit()->IgnoreParenImpCasts();
+    return functionDesignatedBy(Local->getInit(), Followed);
   }
+  if (Values.Given || Values.Values.empty())
+    return nullptr;
+  const FunctionDecl *Same = nullptr;
+  for (const auto &[Value, Stepped] : Values.Values) {
+    const FunctionDecl *Each =
+        Stepped || !Value ? nullptr : functionDesignatedBy(Value, Followed);
+    if (!Each || (Same && Each->getCanonicalDecl() != Same->getCanonicalDecl()))
+      return nullptr;
+    Same = Each;
+  }
+  return Same;
 }
 
 bool awaitsTransferOwnership(const CoroutineSuspendExpr *Await) {

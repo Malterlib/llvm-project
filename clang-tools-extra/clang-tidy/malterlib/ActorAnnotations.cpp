@@ -1871,19 +1871,14 @@ unsigned guardedPhases(const LambdaExpr *Lambda) {
 }
 
 const FunctionDecl *calleeThroughPointer(const CallExpr *Call) {
+  // By the one routine of what a local function pointer holds
+  // (functionDesignatedBy, round 352), of a local only.
   const auto *Ref =
       dyn_cast<DeclRefExpr>(Call->getCallee()->IgnoreParenImpCasts());
   const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
-  const Expr *Init = Local && Local->hasLocalStorage() &&
-                             !isa<ParmVarDecl>(Local) && Local->getInit() &&
-                             !isChangedVariable(Local)
-                         ? Local->getInit()->IgnoreParenImpCasts()
-                         : nullptr;
-  if (const auto *Address = dyn_cast_or_null<UnaryOperator>(Init);
-      Address && Address->getOpcode() == UO_AddrOf)
-    Init = Address->getSubExpr()->IgnoreParenImpCasts();
-  const auto *Named = dyn_cast_or_null<DeclRefExpr>(Init);
-  return Named ? dyn_cast<FunctionDecl>(Named->getDecl()) : nullptr;
+  if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local))
+    return nullptr;
+  return functionDesignatedBy(Call->getCallee());
 }
 
 /// Whether \p E is `this`, also through unchanged local aliases of it, `auto

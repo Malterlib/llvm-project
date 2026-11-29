@@ -366,6 +366,12 @@ Options
    argument. A conditional between two records isn't followed, with or
    without the annotation, and the coroutine check doesn't follow a member
    two levels deep in a temporary, with or without it (known gaps).
+   A call through a local function pointer is a call of the function it
+   holds only when every value that reaches the call, by the shared
+   tracked-local routine, is that same function (also a pointer changed
+   through a reference bound by braces or a reference member of an
+   aggregate is told); otherwise it proves nothing, in list D, the
+   given-thread form and the credit alike.
    For a call of a callee declared ``DMibReturnsPart`` the walks of the
    thread-local checks use EITHER what they find without the annotation OR
    the annotation, never a mixture. Where the walk without it can tell what

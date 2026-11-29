@@ -70,7 +70,8 @@ struct CApp : CActor
 		// 4: an actor call to a keeping parameter.
 		_Target(&CTarget::f_Keep, &m_Fixed); // W (not reported by 7a287ed2a9e1)
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in '{{.*}}
-		_Target(&CTarget::f_Use, &m_Fixed); // C
+		_Target(&CTarget::f_Use, &m_Fixed); // W (round 352): an actor call runs after the call returns, keeping what it is given
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
 		// 5: a pointer to the member applied to this.
 		m_pE = &(this->*&CApp::m_Fixed); // W (not reported by 7a287ed2a9e1)
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in '{{.*}}

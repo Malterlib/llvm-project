@@ -372,7 +372,11 @@ member initializer or a default member initializer too), returned, captured
 by a closure that leaves, given to a callee that keeps it
 (``DMibKeepsArgument``, also through an actor call or an explicit object
 parameter, also outside a constructor, before the allowance of a const
-twin); a copy or a move of it, another object, isn't a view. A local
+twin), or given to a callee that runs after the call returns, which keeps
+what it is given: an actor call whatever its target's parameter says, and a
+callee whose declared result is a future or another coroutine type, also
+called on it, whether or not the result is kept; a copy or a move of it,
+another object, isn't a view. A local
 reference that stands for a local holding a view (by the designation of its
 initializer) is another name for it whatever ``const`` the reference or the
 slot carries; what the view can change is told by the pointee's constness.
@@ -468,7 +472,11 @@ and implicit no-op conversions are looked through on the way into a proof:
   holds by containment, by value, in an array, or as an element or key of a
   declared owner inside it at any depth, what is related to the element type
   by inheritance either way or a pointer to it, an owner of unrelated plain
-  data such as a string staying a key; one giving a
+  data such as a string staying a key, by the one argument test the
+  verification of a call on an annotated collection uses too
+  (argumentCanGiveBack), whose only definition of a key is plain data; what
+  never gives an entry, iterating (``begin``, ``end`` and their forms, an
+  iterator result), is told before the collection's form; one giving a
   reference to a pointer to the element type gives a slot ``Member`` keeps,
   what is loaded from it no entry; a slot an annotated collection's
   non-const accessor gives is judged as an annotated pointer named directly,
@@ -613,7 +621,16 @@ result annotation then, ``DMibStaticStorage`` and ``DMibActorEntriesOf``
 alike, whatever members are made before; a call on another object does. A
 by-reference init capture is a local reference made where the lambda is
 made, judged by its initializer there. A materialized temporary is never a
-proven place unless the reference it initializes extends it. User-written
+proven place unless the reference it initializes extends it. An annotated
+declaration read before it has its value is credited nowhere, in the credit
+and the verification alike (the use-site accessors decide it), judged as
+the same declaration unannotated. An argument the language gives a
+parameter without a written call is bound like any other: the placement
+arguments of ``new`` to ``operator new`` (after the size and an alignment),
+a coroutine's parameters to the promise's constructor, the operand of
+``co_await`` to ``await_transform``. The member form of ``DMibReturnsPart``
+names the object as the object form does, also through a local reference
+or pointer made from ``this``. User-written
 code is read in its semantic form, each once: of a ``co_return`` the
 initialization of the returned value in the promise's ``return_value``
 call (braces to an aggregate with an annotated member, braces or a

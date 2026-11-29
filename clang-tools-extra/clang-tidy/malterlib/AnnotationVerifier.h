@@ -190,15 +190,8 @@ bool isSlotType(QualType Type, const ASTContext &Context);
 /// path in every list (round 337).
 bool isExtendingReference(const VarDecl *Local);
 
-/// Whether a value of \p Type can't give back anything: a number, an
-/// enumeration, bool, or a key class (no pointer, reference, view or
-/// iterator and no callable anywhere the walk goes, captures or not; not
-/// polymorphic; conversions only to those). The one test of the argument
-/// allow-list of lists B and E and of "this argument can't give anything
-/// back" (canGiveBack, round 335).
-bool isKeyType(QualType Type, const ASTContext &Context);
-
-/// Whether \p Type holds a callable anywhere the key walk goes (isKeyType):
+/// Whether \p Type holds a callable anywhere the key walk goes (plainData of
+/// argumentCanGiveBack):
 /// a function pointer or reference, a closure type, a class with a call
 /// operator, as a member, a base, an element or a template type argument
 /// (rounds 331, 341), wrapped in a struct included.
@@ -221,6 +214,13 @@ bool holdsCallableAnywhere(QualType Type, const ASTContext &Context);
 /// dereferenced; not `operator->` or `operator *` of another class. The test
 /// of the entries-of credit's object.
 bool onObjectPath(const Expr *Object, bool Arrow, ASTContext &Context);
+
+/// Whether \p Use is before what it is reached through has its value (round
+/// 342's allow-list: through a variable inside its own initializer, or
+/// through the object being initialized but the allowed member), the one
+/// test the use-site accessors apply (staticStorageAt, entriesOfAt,
+/// setInConstructorAt, round 352).
+bool beforeItsValue(const Expr *Use, ASTContext &Context);
 
 bool ownerAccessorGivesElement(const CallExpr *Call,
                                const CXXMethodDecl *Method, QualType Owner,

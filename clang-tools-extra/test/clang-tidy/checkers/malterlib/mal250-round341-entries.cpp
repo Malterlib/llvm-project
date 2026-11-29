@@ -93,7 +93,8 @@ struct CApp : CDistributedAppActor
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or{{.*}}
 		{
 			co_await fg_Suspend();
-			co_return Entry.m_Value; // C credited here (an intrusive collection by reference); list B reports the loop above
+			co_return Entry.m_Value; // W (round 352): iterating isn't credited, in every collection form; list B reports the loop above
+// CHECK-MESSAGES-ACTOR: :[[@LINE-1]]:14: warning: 'Entry' refers into the data of the actor and is used after a suspension, during which other c{{.*}}
 		}
 		co_return 0;
 	}
