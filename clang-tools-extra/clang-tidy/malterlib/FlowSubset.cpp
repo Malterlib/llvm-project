@@ -391,6 +391,21 @@ public:
   CSubsetWalk(ASTContext &Context) : Context(Context) {}
 
   CRefusal Found;
+  /// The declarations the root refers to, each once (CONTRACTS.md §5.14):
+  /// what a rule asks of a refused root to know whether it needs its body.
+  llvm::DenseSet<const Decl *> ReferredSet;
+  void refer(const Decl *Declared) {
+    if (Declared && ReferredSet.insert(Declared).second)
+      Found.Referred.push_back(Declared);
+  }
+  /// What \p S names: a variable, a member, the function it calls or names,
+  /// the constructor it runs, what it declares, the members braces
+  /// initialize (written or not, by designators too), a default's member or
+  /// parameter.
+  void referredBy(const Stmt *S);
+  /// Refuses a variably modified \p Type at \p At, and walks its size
+  /// expressions (evaluated there) for what they refer to.
+  void variablyModified(QualType Type, const Stmt *At);
   void walk(const Stmt *Top);
   void refuse(const char *Reason, const Stmt *At) {
     if (Found.Reason)
@@ -433,6 +448,8 @@ private:
   llvm::SmallVector<CGoto, 4> Gotos;
   /// What was walked (each node once, a default's expression too).
   llvm::DenseSet<const Stmt *> Seen;
+  /// The size expressions of variably modified types met, walked next.
+  llvm::SmallVector<const Stmt *, 2> Pending;
 
   const Stmt *innermostExpression() const {
     for (auto It = Scopes.rbegin(); It != Scopes.rend(); ++It) {
@@ -462,8 +479,15 @@ void CSubsetWalk::walk(const Stmt *Top) {
     const Stmt *S;
     bool bLeave;
   };
+  // The walk goes on past a refusal, for the declarations referred to;
+  // only the first refusal is kept.
   llvm::SmallVector<CEvent, 64> Work{{Top, false}};
-  while (!Work.empty() && !Found.Reason) {
+  while (!Work.empty() || !Pending.empty()) {
+    if (!Pending.empty()) {
+      for (const Stmt *Size : Pending)
+        Work.push_back({Size, false});
+      Pending.clear();
+    }
     const CEvent Event = Work.pop_back_val();
     const Stmt *S = Event.S;
     if (!S)
@@ -476,18 +500,31 @@ void CSubsetWalk::walk(const Stmt *Top) {
     // common expression) once: the tree is a DAG.
     if (!Seen.insert(S).second)
       continue;
+    referredBy(S);
     const CClassSupport Support = supportOf(S);
-    if (Support.Support == ESupport::Refused) {
+    if (Support.Support == ESupport::Refused)
       refuse(Support.Reason, S);
-      return;
-    }
     if (const auto *Cast = dyn_cast<CastExpr>(S)) {
       const char *Reason = nullptr;
-      if (castClassOf(Cast->getCastKind(), &Reason) == ECastClass::Refused) {
+      if (castClassOf(Cast->getCastKind(), &Reason) == ECastClass::Refused)
         refuse(Reason, S);
-        return;
-      }
     }
+    // A variably modified type: its sizes are evaluated where a declaration,
+    // a cast, `sizeof` or a compound literal of it is (review U8); none is
+    // lowered.
+    if (const auto *E = dyn_cast<Expr>(S); E && !E->getType().isNull())
+      variablyModified(E->getType(), S);
+    if (const auto *Cast = dyn_cast<ExplicitCastExpr>(S))
+      variablyModified(Cast->getTypeAsWritten(), S);
+    if (const auto *Size = dyn_cast<UnaryExprOrTypeTraitExpr>(S))
+      variablyModified(Size->getTypeOfArgument(), S);
+    if (const auto *Declared = dyn_cast<DeclStmt>(S))
+      for (const Decl *Each : Declared->decls()) {
+        if (const auto *Value = dyn_cast<ValueDecl>(Each))
+          variablyModified(Value->getType(), S);
+        if (const auto *Name = dyn_cast<TypedefNameDecl>(Each))
+          variablyModified(Name->getUnderlyingType(), S);
+      }
     // Jumps out of or into a statement expression (a `goto` is compared at
     // the end, with its label's).
     if (isa<BreakStmt>(S) && crossesExpression({EScope::Loop, EScope::Switch}))
@@ -525,8 +562,6 @@ void CSubsetWalk::walk(const Stmt *Top) {
         for (const Expr *Init : Written->inits())
           if (designatesElement(Init))
             refuse("a designated initializer of an array element", Init);
-    if (Found.Reason)
-      return;
     // What a node opens for the jumps in it.
     std::optional<EScope> Opens;
     if (isa<ForStmt, WhileStmt, DoStmt, CXXForRangeStmt>(S))
@@ -567,12 +602,8 @@ void CSubsetWalk::walk(const Stmt *Top) {
     }
     // Not into what isn't evaluated: an unevaluated operand, a discarded
     // `if constexpr` branch, the compile-time branch of `if consteval`.
-    if (const auto *Size = dyn_cast<UnaryExprOrTypeTraitExpr>(S)) {
-      if (!Size->isArgumentType() &&
-          Size->getArgumentExpr()->getType()->isVariablyModifiedType())
-        Work.push_back({Size->getArgumentExpr(), false});
+    if (isa<UnaryExprOrTypeTraitExpr>(S))
       continue;
-    }
     if (isa<CXXNoexceptExpr, RequiresExpr, ConceptSpecializationExpr>(S))
       continue;
     if (const auto *Typeid = dyn_cast<CXXTypeidExpr>(S)) {
@@ -609,6 +640,64 @@ void CSubsetWalk::walk(const Stmt *Top) {
   }
 }
 
+void CSubsetWalk::variablyModified(QualType Type, const Stmt *At) {
+  if (Type.isNull() || !Type->isVariablyModifiedType())
+    return;
+  refuse("a variably modified type", At);
+  // Its size expressions, each walked once (by `walk`'s visited set).
+  for (int Steps = 0; !Type.isNull() && Steps < 64; ++Steps) {
+    Type = Type.getCanonicalType();
+    if (const auto *Variable = Context.getAsVariableArrayType(Type)) {
+      if (Variable->getSizeExpr())
+        Pending.push_back(Variable->getSizeExpr());
+      Type = Variable->getElementType();
+    } else if (const ArrayType *Array = Context.getAsArrayType(Type))
+      Type = Array->getElementType();
+    else if (Type->isPointerType() || Type->isReferenceType() ||
+             Type->isMemberPointerType() || Type->isBlockPointerType())
+      Type = Type->getPointeeType();
+    else
+      break;
+  }
+}
+
+void CSubsetWalk::referredBy(const Stmt *S) {
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(S))
+    refer(Ref->getDecl());
+  else if (const auto *Member = dyn_cast<MemberExpr>(S))
+    refer(Member->getMemberDecl());
+  else if (const auto *Construct = dyn_cast<CXXConstructExpr>(S))
+    refer(Construct->getConstructor());
+  else if (const auto *Call = dyn_cast<CallExpr>(S))
+    refer(Call->getCalleeDecl());
+  else if (const auto *Declared = dyn_cast<DeclStmt>(S))
+    for (const Decl *Each : Declared->decls())
+      refer(Each);
+  else if (const auto *Initializer = dyn_cast<CXXDefaultInitExpr>(S))
+    refer(Initializer->getField());
+  else if (const auto *Argument = dyn_cast<CXXDefaultArgExpr>(S))
+    refer(Argument->getParam());
+  else if (const auto *Designated = dyn_cast<DesignatedInitExpr>(S)) {
+    for (const DesignatedInitExpr::Designator &Each :
+         Designated->designators())
+      if (Each.isFieldDesignator())
+        refer(Each.getFieldDecl());
+  } else if (const auto *List = dyn_cast<InitListExpr>(S)) {
+    // Braces of a class initialize every member, written or not.
+    const InitListExpr *Semantic =
+        List->isSemanticForm() ? List : List->getSemanticForm();
+    if (Semantic && !Semantic->getType().isNull())
+      if (const auto *Class = Semantic->getType()->getAsRecordDecl();
+          Class && Class->getDefinition()) {
+        if (Class->isUnion())
+          refer(Semantic->getInitializedFieldInUnion());
+        else
+          for (const FieldDecl *Field : Class->getDefinition()->fields())
+            refer(Field);
+      }
+  }
+}
+
 bool CSubsetWalk::suspends(const Stmt *Init) {
   // A suspension in the initializer (down only; not into a lambda's body).
   llvm::SmallVector<const Stmt *, 16> Below{Init};
@@ -639,13 +728,13 @@ void CSubsetWalk::checkGotos() {
 } // namespace
 
 /// Whether a refused root would get the "not analysed" warning: a
-/// coroutine, or a declaration of it (the function, a parameter, a local)
-/// annotated by this work (`malterlib-…`).
-static bool wouldWarn(const Decl *Owner) {
-  const auto *Function = dyn_cast_or_null<FunctionDecl>(Owner);
-  if (!Function)
-    return false;
-  if (isa_and_nonnull<CoroutineBodyStmt>(Function->getBody()))
+/// coroutine, or a declaration it refers to (\p Referred) or a parameter or
+/// the result of a function it refers to carries one of this work's
+/// annotations (`malterlib-…`).
+static bool wouldWarn(const Decl *Owner,
+                      llvm::ArrayRef<const Decl *> Referred) {
+  if (const auto *Function = dyn_cast_or_null<FunctionDecl>(Owner);
+      Function && isa_and_nonnull<CoroutineBodyStmt>(Function->getBody()))
     return true;
   auto Annotated = [](const Decl *Declared) {
     for (const auto *Annotation : Declared->specific_attrs<AnnotateAttr>())
@@ -653,23 +742,13 @@ static bool wouldWarn(const Decl *Owner) {
         return true;
     return false;
   };
-  if (Annotated(Function))
-    return true;
-  for (const ParmVarDecl *Parameter : Function->parameters())
-    if (Annotated(Parameter))
+  for (const Decl *Declared : Referred) {
+    if (Annotated(Declared))
       return true;
-  llvm::SmallVector<const Stmt *, 32> Work{Function->getBody()};
-  llvm::DenseSet<const Stmt *> Visited;
-  while (!Work.empty()) {
-    const Stmt *S = Work.pop_back_val();
-    if (!S || !Visited.insert(S).second)
-      continue;
-    if (const auto *Declared = dyn_cast<DeclStmt>(S))
-      for (const Decl *Each : Declared->decls())
-        if (Annotated(Each))
+    if (const auto *Function = dyn_cast<FunctionDecl>(Declared))
+      for (const ParmVarDecl *Parameter : Function->parameters())
+        if (Annotated(Parameter))
           return true;
-    for (const Stmt *Child : S->children())
-      Work.push_back(Child);
   }
   return false;
 }
@@ -690,67 +769,6 @@ std::optional<CRoot> defaultRootOf(const Decl *Declared, const void *Key) {
   return Root;
 }
 
-std::vector<const Decl *> mentionedIn(const CRoot &Root) {
-  llvm::SmallVector<const Stmt *, 32> Work;
-  std::vector<const Decl *> Mentioned;
-  switch (Root.Kind) {
-  case ERootKind::Function:
-  case ERootKind::Lambda:
-    if (!Root.Function)
-      break;
-    Mentioned.push_back(Root.Function);
-    for (const ParmVarDecl *Parameter : Root.Function->parameters())
-      Mentioned.push_back(Parameter);
-    if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Root.Function))
-      for (const CXXCtorInitializer *Initializer : Constructor->inits()) {
-        if (Initializer->getMember())
-          Mentioned.push_back(Initializer->getMember());
-        Work.push_back(Initializer->getInit());
-      }
-    Work.push_back(Root.Function->getBody());
-    break;
-  case ERootKind::VariableInitializer:
-    Mentioned.push_back(Root.Variable);
-    if (Root.Variable)
-      Work.push_back(Root.Variable->getInit());
-    break;
-  case ERootKind::DefaultArgument:
-  case ERootKind::DefaultInitializer:
-    Mentioned.push_back(Root.Field ? static_cast<const Decl *>(Root.Field)
-                                   : static_cast<const Decl *>(Root.Parameter));
-    Work.push_back(Root.Default);
-    break;
-  case ERootKind::Block:
-    if (Root.Block)
-      Work.push_back(Root.Block->getBody());
-    break;
-  case ERootKind::ObjCMethod:
-    if (Root.Method)
-      Work.push_back(Root.Method->getBody());
-    break;
-  }
-  llvm::DenseSet<const Stmt *> Visited;
-  while (!Work.empty()) {
-    const Stmt *S = Work.pop_back_val();
-    if (!S || !Visited.insert(S).second)
-      continue;
-    if (const auto *Ref = dyn_cast<DeclRefExpr>(S))
-      Mentioned.push_back(Ref->getDecl());
-    else if (const auto *Member = dyn_cast<MemberExpr>(S))
-      Mentioned.push_back(Member->getMemberDecl());
-    else if (const auto *Construct = dyn_cast<CXXConstructExpr>(S))
-      Mentioned.push_back(Construct->getConstructor());
-    else if (const auto *Declared = dyn_cast<DeclStmt>(S))
-      for (const Decl *Each : Declared->decls())
-        Mentioned.push_back(Each);
-    for (const Stmt *Child : S->children())
-      Work.push_back(Child);
-  }
-  Mentioned.erase(std::remove(Mentioned.begin(), Mentioned.end(), nullptr),
-                  Mentioned.end());
-  return Mentioned;
-}
-
 CRefusal refusalOf(const CRoot &Root, ASTContext &Context) {
   CSubsetWalk Walk(Context);
   const Decl *Owner = nullptr;
@@ -760,6 +778,12 @@ CRefusal refusalOf(const CRoot &Root, ASTContext &Context) {
     Owner = Root.Function;
     if (!Root.Function)
       break;
+    Walk.refer(Root.Function);
+    for (const ParmVarDecl *Parameter : Root.Function->parameters()) {
+      Walk.refer(Parameter);
+      // A parameter's variably modified type is evaluated at the entry.
+      Walk.variablyModified(Parameter->getOriginalType(), nullptr);
+    }
     // A function-try-block of a constructor or a destructor (an ordinary
     // function's is an ordinary `try`).
     if (const auto *Try =
@@ -767,12 +791,15 @@ CRefusal refusalOf(const CRoot &Root, ASTContext &Context) {
         Try && isa<CXXConstructorDecl, CXXDestructorDecl>(Root.Function))
       Walk.refuse("a function-try-block of a constructor or a destructor", Try);
     if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Root.Function))
-      for (const CXXCtorInitializer *Initializer : Constructor->inits())
+      for (const CXXCtorInitializer *Initializer : Constructor->inits()) {
+        Walk.refer(Initializer->getAnyMember());
         Walk.walk(Initializer->getInit());
+      }
     Walk.walk(Root.Function->getBody());
     break;
   case ERootKind::VariableInitializer:
     Owner = Root.Variable;
+    Walk.refer(Root.Variable);
     if (Root.Variable)
       Walk.walk(Root.Variable->getInit());
     break;
@@ -780,6 +807,7 @@ CRefusal refusalOf(const CRoot &Root, ASTContext &Context) {
   case ERootKind::DefaultInitializer:
     Owner = Root.Field ? static_cast<const Decl *>(Root.Field)
                        : static_cast<const Decl *>(Root.Parameter);
+    Walk.refer(Owner);
     Walk.walk(Root.Default);
     break;
   case ERootKind::Block:
@@ -823,7 +851,7 @@ CRefusal refusalOf(const CRoot &Root, ASTContext &Context) {
     }
   }
   Walk.Found.At = At;
-  Walk.Found.bWouldWarn = wouldWarn(Owner);
+  Walk.Found.bWouldWarn = wouldWarn(Owner, Walk.Found.Referred);
   return Walk.Found;
 }
 

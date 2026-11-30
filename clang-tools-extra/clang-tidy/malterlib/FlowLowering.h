@@ -99,16 +99,18 @@ struct CRefusal {
   /// Of a construct in a default: where the default is used.
   SourceLocation AtUse;
   /// Whether the root would get the "not analysed" warning: a coroutine, or
-  /// a declaration in it (the function, a parameter, a local) carries one of
-  /// this work's annotations (`malterlib-…`).
+  /// a declaration it refers to, or a parameter or the result of a function
+  /// it refers to, carries one of this work's annotations (`malterlib-…`).
   bool bWouldWarn = false;
+  /// The declarations the root refers to in what is evaluated, each once,
+  /// which the refusal walk collects (CONTRACTS.md §5.14): the function and
+  /// its parameters, the members its constructor initializes, the variables,
+  /// members, functions and constructors it names, calls or runs, what it
+  /// declares, the members braces initialize, the defaults it uses. What a
+  /// rule asks of a refused root to know whether it needs its body.
+  std::vector<const Decl *> Referred;
 };
 CRefusal refusalOf(const CRoot &Root, ASTContext &Context);
-/// The declarations \p Root's body names: variables, parameters, members,
-/// the functions it calls or names and the constructors it runs; what a
-/// rule asks of a refused root to know whether it needs its body
-/// (CONTRACTS.md §5.14).
-std::vector<const Decl *> mentionedIn(const CRoot &Root);
 /// The root of the default \p Key (its expression, a `default`
 /// instruction's Key) of \p Declared, a member or a parameter.
 std::optional<CRoot> defaultRootOf(const Decl *Declared, const void *Key);

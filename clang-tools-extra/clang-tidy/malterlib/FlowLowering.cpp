@@ -4758,6 +4758,10 @@ void CLowering::storeConstant(unsigned Ctx, const Stmt *Source, COperand Place,
     return;
   if (Type->isReferenceType()) {
     const COperand Bound = constantPlace(Ctx, Source, Value);
+    // A reference bound to a function makes its address a value: formed,
+    // as by a pointer (review U9).
+    if (Bound.Kind == EOperand::Function)
+      emit(EOp::FormFn, Ctx, Source).Declaration = Bound.Function;
     store(Ctx, Source, Place,
           Bound.Kind == EOperand::Place ? addressOf(Ctx, Source, Bound) : Bound,
           EStore::Bind);

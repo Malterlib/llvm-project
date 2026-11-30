@@ -149,7 +149,7 @@ namespace N4 { bool f() { return __is_trivially_copyable(int) && noexcept(fg_Rea
 // CHECK-NEXT: %3 = compute [%2]  ;{{.*}}
 // CHECK-NEXT: ret [%3]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
-namespace N5 { unsigned long f(int n) { return sizeof(int) + alignof(int) + __builtin_offsetof(CAggregate, m_Value) + sizeof(int[n]); } }
+namespace N5 { unsigned long f(int n) { return sizeof(int) + alignof(int) + __builtin_offsetof(CAggregate, m_Value) + (unsigned long)n; } }
 // CHECK-LABEL: root N5::f function
 // CHECK:  B0 entry
 // CHECK-NEXT: param Local(n) n  ;{{.*}}
@@ -166,6 +166,10 @@ namespace N5 { unsigned long f(int n) { return sizeof(int) + alignof(int) + __bu
 // CHECK-NEXT: %8 = compute [%5, %7]  ;{{.*}}
 // CHECK-NEXT: ret [%8]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
+// `sizeof` of a type of variable length evaluates its size, which isn't
+// lowered: a variably modified type refuses the root.
+namespace N5Vla { unsigned long f(int n) { return sizeof(int[n]); } }
+// CHECK-LABEL: root N5Vla::f refused: a variably modified type @{{.*}}
 namespace N6 { template <typename... t_CTypes> unsigned long f() { return sizeof...(t_CTypes); } unsigned long g() { return f<int, int>(); } }
 // CHECK-LABEL: root N6::f<instantiation> function
 // CHECK:  B0 entry

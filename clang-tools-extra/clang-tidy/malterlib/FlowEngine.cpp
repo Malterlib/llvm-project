@@ -148,7 +148,7 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
       if (!Defaults->solutionOf(Root.Default) &&
           Lowering.RefusedAt.size() > nRefused && Owner) {
         Refusals.insert(Owner);
-        if (needsBody(Rows, mentionedIn(Root)))
+        if (needsBody(Rows, refusalOf(Root, Context).Referred))
           Refused({Owner, Lowering.RefusedAt.back().first,
                    Lowering.RefusedAt.back().second});
       }
@@ -159,7 +159,7 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
       if (Lowering.RefusedAt.size() > nRefused) {
         if (Owner)
           Refusals.insert(Owner);
-        if (needsBody(Rows, mentionedIn(Root)))
+        if (needsBody(Rows, refusalOf(Root, Context).Referred))
           Refused({Owner, Lowering.RefusedAt.back().first,
                    Lowering.RefusedAt.back().second});
       }

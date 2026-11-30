@@ -1671,41 +1671,12 @@ void f3(F *q) { delete q; }
 // CHECK-NEXT: goto -> B2
 } // namespace D10
 
-// D11: `sizeof` of a variable-length array evaluates it, not its elements /
-// `sizeof` of a type of variable length evaluates its size.
+// D11: a variable-length array, and `sizeof` of one or of a type of
+// variable length, evaluate sizes the lowering doesn't lower: a variably
+// modified type refuses the root (review U8 of the engine audit).
 namespace D11 {
 void f1(int n) { int vla[n]; vla[2] = 1; use(sizeof(vla)); use(sizeof(int[n + 1])); }
-// CHECK-LABEL: root D11::f1 function
-// CHECK:  B0 entry
-// CHECK-NEXT: param Local(n) n  ;{{.*}}
-// CHECK-NEXT: decl Local(n)  ;{{.*}}
-// CHECK-NEXT: goto -> B1
-// CHECK:  B1
-// CHECK-NEXT: %1 = load Local(n)  ;{{.*}}
-// CHECK-NEXT: decl Local(vla)  ;{{.*}}
-// CHECK-NEXT: store assign Local(vla).Elem(2) [num]  ;{{.*}}
-// CHECK-NEXT: goto -> B2
-// CHECK:  B2
-// CHECK-NEXT: %2 = compute  ;{{.*}}
-// CHECK-NEXT: %3 = compute [%2]  ;{{.*}}
-// CHECK-NEXT: call direct use [%3] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B3 !B6
-// CHECK:  B3
-// CHECK-NEXT: %4 = load Local(n)  ;{{.*}}
-// CHECK-NEXT: %5 = compute [%4, num]  ;{{.*}}
-// CHECK-NEXT: %6 = compute [%5]  ;{{.*}}
-// CHECK-NEXT: %7 = compute [%6]  ;{{.*}}
-// CHECK-NEXT: call direct use [%7] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B4 !B5
-// CHECK:  B4
-// CHECK-NEXT: ends [Local(vla)]  ;{{.*}}
-// CHECK-NEXT: goto -> B7
-// CHECK:  B5
-// CHECK-NEXT: unwound [Local(vla)]  ;{{.*}}
-// CHECK-NEXT: goto -> B8
-// CHECK:  B6
-// CHECK-NEXT: unwound [Local(vla)]  ;{{.*}}
-// CHECK-NEXT: goto -> B8
+// CHECK-LABEL: root D11::f1 refused: a variably modified type @{{.*}}
 } // namespace D11
 
 // In a lambda that leaves, `[this] { m }` / `[&self] { self.m }` of an
