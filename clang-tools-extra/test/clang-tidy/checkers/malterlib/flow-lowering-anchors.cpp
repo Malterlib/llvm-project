@@ -24,10 +24,10 @@ int fg_Uses() {
   return fg_Default() + DRead(Members.m_pValue);
 }
 // CHECK-LABEL: root fg_Uses function
-// CHECK: %1 = default m_pValue throws  ; @[[@LINE-4]]:20 ctx 1
+// CHECK: default m_pValue [&Local(Members)] throws  ; @[[@LINE-4]]:20 ctx 1
 // CHECK: default Temporary#1(CXXDefaultArgExpr) _Object throws  ; @[[@LINE-4]]:10 ctx 2
-// CHECK: %2 = call direct fg_Default [obj Temporary#1(CXXDefaultArgExpr)] throws  ; @[[@LINE-5]]:10
-// CHECK: %3 = load Local(Members).Field(m_pValue)  ; @[[@LINE-6]]:25
+// CHECK: %1 = call direct fg_Default [obj Temporary#1(CXXDefaultArgExpr)] throws  ; @[[@LINE-5]]:10
+// CHECK: %2 = load Local(Members).Field(m_pValue)  ; @[[@LINE-6]]:25
 // CHECK: ends [Temporary#1(CXXDefaultArgExpr) CObject::~CObject]  ; @[[@LINE-7]]:3
 // CHECK: unwound [Local(Members), Temporary#1(CXXDefaultArgExpr)]  ; @[[@LINE-8]]:10
 // The roots of the defaults, reported where they are written.

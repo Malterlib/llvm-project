@@ -9,6 +9,7 @@
 #ifndef LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_FLOWSOLVER_H
 #define LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_FLOWSOLVER_H
 
+#include "FlowCells.h"
 #include "FlowContracts.h"
 #include "FlowIR.h"
 #include "clang/AST/ASTContext.h"
@@ -87,8 +88,9 @@ struct CSolverOptions {
   /// A target set with more places than this becomes `unknown`.
   unsigned TargetCap = 64;
   /// A place made with a path longer than this ends in `Any`, "somewhere
-  /// inside the prefix".
-  unsigned PathLimit = 6;
+  /// inside the prefix": in memory, since no cell-kind object is nested
+  /// deeper (CONTRACTS.md §1.C.1).
+  unsigned PathLimit = CellDepthLimit;
 };
 
 /// What solving counted.
@@ -115,6 +117,9 @@ struct CSolverStats {
   /// OPEN, by the row of the table that took each first.
   unsigned CellObjects = 0;
   unsigned OpenObjects = 0;
+  /// The frame objects that would be of a cell kind but are nested deeper
+  /// than K (memory, CONTRACTS.md §1.C.1).
+  unsigned DeepObjects = 0;
   std::map<std::string, unsigned> TakenBy;
   /// The debug assertion: values that have an EXACT cell as a target (a
   /// defect of the pass, never patched in the solver), and where.

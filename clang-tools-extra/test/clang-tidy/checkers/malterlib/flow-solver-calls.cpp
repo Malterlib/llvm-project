@@ -120,10 +120,10 @@ void fg_Defaults() {
   CDefaults Second{};
   "flow-point: defaults";
 // CHECK-LABEL: {{^}}point defaults @
-// CHECK-NEXT: Local(First).Field(m_pFirst) = {Global(g_pCurrent).Deref, null}
-// CHECK-NEXT: Local(First).Field(m_pSecond) = {null}
-// CHECK-NEXT: Local(Second).Field(m_pFirst) = {Global(g_pCurrent).Deref, null}
-// CHECK-NEXT: Local(Second).Field(m_pSecond) = {null}
+// CHECK-NEXT: Local(First).Field(m_pFirst) open = {Global(g_pCurrent).Deref, null, unknown(any)}
+// CHECK-NEXT: Local(First).Field(m_pSecond) open = {Global(g_pCurrent).Deref, null, unknown(any)}
+// CHECK-NEXT: Local(Second).Field(m_pFirst) open = {Global(g_pCurrent).Deref, null, unknown(any)}
+// CHECK-NEXT: Local(Second).Field(m_pSecond) open = {Global(g_pCurrent).Deref, null, unknown(any)}
 // CHECK-NEXT: Local(pFirstUse) = {Global(g_pCurrent).Deref, null, unknown@{{[0-9]+:[0-9]+}}}
 // CHECK-NEXT: Local(pSecondUse) = {Global(g_pCurrent).Deref, null, unknown@{{[0-9]+:[0-9]+}}}
 // CHECK-NOT: {{^  [^ ]}}

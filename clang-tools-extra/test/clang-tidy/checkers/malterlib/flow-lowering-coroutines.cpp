@@ -54,8 +54,7 @@ TCFuture<int> fg_Copies(CObject Object, int &Reference) {
 // CHECK-NEXT: decl frame Local(Object')  ;{{.*}} ctx 2
 // CHECK-NEXT: goto -> B4
 // CHECK:  B4
-// CHECK-NEXT: %3 = default m_pPromiseData  ;{{.*}} ctx 4
-// CHECK-NEXT: store init Local(__promise).Field(m_pPromiseData) [%3]  ;{{.*}} ctx 4
+// CHECK-NEXT: construct Local(__promise) NMib::NConcurrency::TCFuture<int>::CPromise::CPromise  ;{{.*}} ctx 4
 // CHECK-NEXT: decl frame Local(__promise)  ;{{.*}} ctx 4
 // CHECK-NEXT: goto -> B5
 // CHECK:  B5
@@ -72,11 +71,11 @@ TCFuture<int> fg_Copies(CObject Object, int &Reference) {
 // CHECK-NEXT: goto -> B9 !B23
 // CHECK:  B9
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 6
-// CHECK-NEXT: %4 = call language NMib::NConcurrency::CInitialSuspend::await_ready [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 6
-// CHECK-NEXT: branch %4 -> B11 B10
+// CHECK-NEXT: %3 = call language NMib::NConcurrency::CInitialSuspend::await_ready [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 6
+// CHECK-NEXT: branch %3 -> B11 B10
 // CHECK:  B10
-// CHECK-NEXT: %5 = call language __builtin_coro_frame  ;{{.*}} ctx 6
-// CHECK-NEXT: call language std::coroutine_handle<NMib::NConcurrency::TCFuture<int>::CPromise>::from_address [%5] -> Temporary#2(CallExpr)  ;{{.*}} ctx 6
+// CHECK-NEXT: %4 = call language __builtin_coro_frame  ;{{.*}} ctx 6
+// CHECK-NEXT: call language std::coroutine_handle<NMib::NConcurrency::TCFuture<int>::CPromise>::from_address [%4] -> Temporary#2(CallExpr)  ;{{.*}} ctx 6
 // CHECK-NEXT: decl Temporary#2(CallExpr)  ;{{.*}} ctx 6
 // CHECK-NEXT: construct Temporary#3(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#2(CallExpr)]  ;{{.*}} ctx 6
 // CHECK-NEXT: decl Temporary#3(ImplicitCastExpr)  ;{{.*}} ctx 6
@@ -88,12 +87,12 @@ TCFuture<int> fg_Copies(CObject Object, int &Reference) {
 // CHECK-NEXT: ends [Temporary#1(MaterializeTemporaryExpr), maybe Temporary#2(CallExpr), maybe Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B12
 // CHECK:  B12
-// CHECK-NEXT: %6 = load Local(Object').Field(m_Value)  ;{{.*}} ctx 7
-// CHECK-NEXT: %9 = load ParamReferent(Reference)  ;{{.*}} ctx 7
-// CHECK-NEXT: %10 = compute [%6, %9]  ;{{.*}} ctx 7
-// CHECK-NEXT: store init Temporary#4(MaterializeTemporaryExpr) [%10]  ;{{.*}} ctx 7
+// CHECK-NEXT: %5 = load Local(Object').Field(m_Value)  ;{{.*}} ctx 7
+// CHECK-NEXT: %8 = load ParamReferent(Reference)  ;{{.*}} ctx 7
+// CHECK-NEXT: %9 = compute [%5, %8]  ;{{.*}} ctx 7
+// CHECK-NEXT: store init Temporary#4(MaterializeTemporaryExpr) [%9]  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#4(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
-// CHECK-NEXT: call language NMib::NConcurrency::TCFuture<int>::CPromise::return_value [Local(__promise), &Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 7
+// CHECK-NEXT: call language NMib::NConcurrency::TCFuture<int>::CPromise::return_value [Local(__promise), &Temporary#4(MaterializeTemporaryExpr)] coreturn throws  ;{{.*}} ctx 7
 // CHECK-NEXT: goto -> B13 !B14
 // CHECK:  B13
 // CHECK-NEXT: coret  ;{{.*}} ctx 7
@@ -108,11 +107,11 @@ TCFuture<int> fg_Copies(CObject Object, int &Reference) {
 // CHECK:  B16
 // CHECK-NEXT: call language NMib::NConcurrency::TCFuture<int>::CPromise::final_suspend [Local(__promise)] -> Temporary#5(MaterializeTemporaryExpr)  ;{{.*}} ctx 9
 // CHECK-NEXT: decl Temporary#5(MaterializeTemporaryExpr)  ;{{.*}} ctx 9
-// CHECK-NEXT: %11 = call language std::suspend_never::await_ready [Temporary#5(MaterializeTemporaryExpr)]  ;{{.*}} ctx 9
-// CHECK-NEXT: branch %11 -> B18 B17
+// CHECK-NEXT: %10 = call language std::suspend_never::await_ready [Temporary#5(MaterializeTemporaryExpr)]  ;{{.*}} ctx 9
+// CHECK-NEXT: branch %10 -> B18 B17
 // CHECK:  B17
-// CHECK-NEXT: %12 = call language __builtin_coro_frame  ;{{.*}} ctx 9
-// CHECK-NEXT: call language std::coroutine_handle<NMib::NConcurrency::TCFuture<int>::CPromise>::from_address [%12] -> Temporary#6(CallExpr)  ;{{.*}} ctx 9
+// CHECK-NEXT: %11 = call language __builtin_coro_frame  ;{{.*}} ctx 9
+// CHECK-NEXT: call language std::coroutine_handle<NMib::NConcurrency::TCFuture<int>::CPromise>::from_address [%11] -> Temporary#6(CallExpr)  ;{{.*}} ctx 9
 // CHECK-NEXT: decl Temporary#6(CallExpr)  ;{{.*}} ctx 9
 // CHECK-NEXT: construct Temporary#7(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#6(CallExpr)]  ;{{.*}} ctx 9
 // CHECK-NEXT: decl Temporary#7(ImplicitCastExpr)  ;{{.*}} ctx 9
@@ -133,10 +132,10 @@ TCFuture<int> fg_Copies(CObject Object, int &Reference) {
 // CHECK-NEXT: ends [Local(Object') CObject::~CObject, Local(__promise)]  ;{{.*}}
 // CHECK-NEXT: goto -> B22
 // CHECK:  B22
-// CHECK-NEXT: %13 = call language __builtin_coro_frame  ;{{.*}} ctx 10
-// CHECK-NEXT: %14 = call language __builtin_coro_free [%13]  ;{{.*}} ctx 10
-// CHECK-NEXT: %15 = call language __builtin_coro_size  ;{{.*}} ctx 10
-// CHECK-NEXT: call language operator delete [%14, %15]  ;{{.*}} ctx 10
+// CHECK-NEXT: %12 = call language __builtin_coro_frame  ;{{.*}} ctx 10
+// CHECK-NEXT: %13 = call language __builtin_coro_free [%12]  ;{{.*}} ctx 10
+// CHECK-NEXT: %14 = call language __builtin_coro_size  ;{{.*}} ctx 10
+// CHECK-NEXT: call language operator delete [%13, %14]  ;{{.*}} ctx 10
 // CHECK-NEXT: goto -> B25
 // CHECK:  B23
 // CHECK-NEXT: unwound [Local(Object'), Local(__promise)]  ;{{.*}} ctx 6
@@ -167,8 +166,7 @@ TCFuture<int> fg_Suspends() {
 // CHECK-NEXT: %2 = call language operator new [%1] throws  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B2 !B33
 // CHECK:  B2
-// CHECK-NEXT: %3 = default m_pPromiseData  ;{{.*}} ctx 2
-// CHECK-NEXT: store init Local(__promise).Field(m_pPromiseData) [%3]  ;{{.*}} ctx 2
+// CHECK-NEXT: construct Local(__promise) NMib::NConcurrency::TCFuture<int>::CPromise::CPromise  ;{{.*}} ctx 2
 // CHECK-NEXT: decl frame Local(__promise)  ;{{.*}} ctx 2
 // CHECK-NEXT: goto -> B3
 // CHECK:  B3
@@ -182,11 +180,11 @@ TCFuture<int> fg_Suspends() {
 // CHECK-NEXT: goto -> B6 !B30
 // CHECK:  B6
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 4
-// CHECK-NEXT: %4 = call language NMib::NConcurrency::CInitialSuspend::await_ready [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
-// CHECK-NEXT: branch %4 -> B8 B7
+// CHECK-NEXT: %3 = call language NMib::NConcurrency::CInitialSuspend::await_ready [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: branch %3 -> B8 B7
 // CHECK:  B7
-// CHECK-NEXT: %5 = call language __builtin_coro_frame  ;{{.*}} ctx 4
-// CHECK-NEXT: call language std::coroutine_handle<NMib::NConcurrency::TCFuture<int>::CPromise>::from_address [%5] -> Temporary#2(CallExpr)  ;{{.*}} ctx 4
+// CHECK-NEXT: %4 = call language __builtin_coro_frame  ;{{.*}} ctx 4
+// CHECK-NEXT: call language std::coroutine_handle<NMib::NConcurrency::TCFuture<int>::CPromise>::from_address [%4] -> Temporary#2(CallExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#2(CallExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: construct Temporary#3(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#2(CallExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#3(ImplicitCastExpr)  ;{{.*}} ctx 4
@@ -206,18 +204,18 @@ TCFuture<int> fg_Suspends() {
 // CHECK-NEXT: goto -> B11 !B21
 // CHECK:  B11
 // CHECK-NEXT: decl Temporary#4(MaterializeTemporaryExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: %6 = call language NMib::NConcurrency::TCFuture<int>::CPromise::await_transform [Local(__promise), &Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: %5 = call language NMib::NConcurrency::TCFuture<int>::CPromise::await_transform [Local(__promise), &Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B12 !B20
 // CHECK:  B12
-// CHECK-NEXT: call language NMib::NConcurrency::TCFuture<int>::operator co_await [%6] -> Temporary#5(MaterializeTemporaryExpr) throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call language NMib::NConcurrency::TCFuture<int>::operator co_await [%5] -> Temporary#5(MaterializeTemporaryExpr) throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B13 !B19
 // CHECK:  B13
 // CHECK-NEXT: decl Temporary#5(MaterializeTemporaryExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: %7 = call language NMib::NConcurrency::TCAwaiter<int>::await_ready [Temporary#5(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
-// CHECK-NEXT: branch %7 -> B15 B14
+// CHECK-NEXT: %6 = call language NMib::NConcurrency::TCAwaiter<int>::await_ready [Temporary#5(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
+// CHECK-NEXT: branch %6 -> B15 B14
 // CHECK:  B14
-// CHECK-NEXT: %8 = call language __builtin_coro_frame  ;{{.*}} ctx 5
-// CHECK-NEXT: call language std::coroutine_handle<NMib::NConcurrency::TCFuture<int>::CPromise>::from_address [%8] -> Temporary#6(CallExpr)  ;{{.*}} ctx 5
+// CHECK-NEXT: %7 = call language __builtin_coro_frame  ;{{.*}} ctx 5
+// CHECK-NEXT: call language std::coroutine_handle<NMib::NConcurrency::TCFuture<int>::CPromise>::from_address [%7] -> Temporary#6(CallExpr)  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#6(CallExpr)  ;{{.*}} ctx 5
 // CHECK-NEXT: construct Temporary#7(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#6(CallExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#7(ImplicitCastExpr)  ;{{.*}} ctx 5
@@ -225,16 +223,16 @@ TCFuture<int> fg_Suspends() {
 // CHECK-NEXT: suspend await  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B15 ~B18
 // CHECK:  B15
-// CHECK-NEXT: %9 = call language NMib::NConcurrency::TCAwaiter<int>::await_resume [Temporary#5(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
-// CHECK-NEXT: store init Local(Value) [%9]  ;{{.*}} ctx 5
+// CHECK-NEXT: %8 = call language NMib::NConcurrency::TCAwaiter<int>::await_resume [Temporary#5(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
+// CHECK-NEXT: store init Local(Value) [%8]  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Local(Value)  ;{{.*}} ctx 5
 // CHECK-NEXT: ends [Temporary#4(MaterializeTemporaryExpr), Temporary#5(MaterializeTemporaryExpr), maybe Temporary#6(CallExpr), maybe Temporary#7(ImplicitCastExpr)]  ;{{.*}} ctx 5
-// CHECK-NEXT: %10 = load Local(Value)  ;{{.*}} ctx 5
-// CHECK-NEXT: %11 = load Local(Local).Field(m_Value)  ;{{.*}} ctx 5
-// CHECK-NEXT: %12 = compute [%10, %11]  ;{{.*}} ctx 5
-// CHECK-NEXT: store init Temporary#8(MaterializeTemporaryExpr) [%12]  ;{{.*}} ctx 5
+// CHECK-NEXT: %9 = load Local(Value)  ;{{.*}} ctx 5
+// CHECK-NEXT: %10 = load Local(Local).Field(m_Value)  ;{{.*}} ctx 5
+// CHECK-NEXT: %11 = compute [%9, %10]  ;{{.*}} ctx 5
+// CHECK-NEXT: store init Temporary#8(MaterializeTemporaryExpr) [%11]  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#8(MaterializeTemporaryExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: call language NMib::NConcurrency::TCFuture<int>::CPromise::return_value [Local(__promise), &Temporary#8(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call language NMib::NConcurrency::TCFuture<int>::CPromise::return_value [Local(__promise), &Temporary#8(MaterializeTemporaryExpr)] coreturn throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B16 !B17
 // CHECK:  B16
 // CHECK-NEXT: coret  ;{{.*}} ctx 5
@@ -262,11 +260,11 @@ TCFuture<int> fg_Suspends() {
 // CHECK:  B23
 // CHECK-NEXT: call language NMib::NConcurrency::TCFuture<int>::CPromise::final_suspend [Local(__promise)] -> Temporary#9(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#9(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
-// CHECK-NEXT: %13 = call language std::suspend_never::await_ready [Temporary#9(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
-// CHECK-NEXT: branch %13 -> B25 B24
+// CHECK-NEXT: %12 = call language std::suspend_never::await_ready [Temporary#9(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: branch %12 -> B25 B24
 // CHECK:  B24
-// CHECK-NEXT: %14 = call language __builtin_coro_frame  ;{{.*}} ctx 7
-// CHECK-NEXT: call language std::coroutine_handle<NMib::NConcurrency::TCFuture<int>::CPromise>::from_address [%14] -> Temporary#10(CallExpr)  ;{{.*}} ctx 7
+// CHECK-NEXT: %13 = call language __builtin_coro_frame  ;{{.*}} ctx 7
+// CHECK-NEXT: call language std::coroutine_handle<NMib::NConcurrency::TCFuture<int>::CPromise>::from_address [%13] -> Temporary#10(CallExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#10(CallExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: construct Temporary#11(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#10(CallExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#11(ImplicitCastExpr)  ;{{.*}} ctx 7
@@ -287,10 +285,10 @@ TCFuture<int> fg_Suspends() {
 // CHECK-NEXT: ends [Local(__promise)]  ;{{.*}}
 // CHECK-NEXT: goto -> B29
 // CHECK:  B29
-// CHECK-NEXT: %15 = call language __builtin_coro_frame  ;{{.*}} ctx 8
-// CHECK-NEXT: %16 = call language __builtin_coro_free [%15]  ;{{.*}} ctx 8
-// CHECK-NEXT: %17 = call language __builtin_coro_size  ;{{.*}} ctx 8
-// CHECK-NEXT: call language operator delete [%16, %17]  ;{{.*}} ctx 8
+// CHECK-NEXT: %14 = call language __builtin_coro_frame  ;{{.*}} ctx 8
+// CHECK-NEXT: %15 = call language __builtin_coro_free [%14]  ;{{.*}} ctx 8
+// CHECK-NEXT: %16 = call language __builtin_coro_size  ;{{.*}} ctx 8
+// CHECK-NEXT: call language operator delete [%15, %16]  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B32
 // CHECK:  B30
 // CHECK-NEXT: unwound [Local(__promise)]  ;{{.*}} ctx 4
@@ -321,8 +319,7 @@ TCFuture<int> fg_Chooses() { co_return co_await fg_Choosing(); }
 // CHECK-NEXT: %2 = call language operator new [%1] throws  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B2 !B30
 // CHECK:  B2
-// CHECK-NEXT: %3 = default m_pPromiseData  ;{{.*}} ctx 2
-// CHECK-NEXT: store init Local(__promise).Field(m_pPromiseData) [%3]  ;{{.*}} ctx 2
+// CHECK-NEXT: construct Local(__promise) NMib::NConcurrency::TCFuture<int>::CPromise::CPromise  ;{{.*}} ctx 2
 // CHECK-NEXT: decl frame Local(__promise)  ;{{.*}} ctx 2
 // CHECK-NEXT: goto -> B3
 // CHECK:  B3
@@ -336,11 +333,11 @@ TCFuture<int> fg_Chooses() { co_return co_await fg_Choosing(); }
 // CHECK-NEXT: goto -> B6 !B27
 // CHECK:  B6
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 4
-// CHECK-NEXT: %4 = call language NMib::NConcurrency::CInitialSuspend::await_ready [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
-// CHECK-NEXT: branch %4 -> B8 B7
+// CHECK-NEXT: %3 = call language NMib::NConcurrency::CInitialSuspend::await_ready [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: branch %3 -> B8 B7
 // CHECK:  B7
-// CHECK-NEXT: %5 = call language __builtin_coro_frame  ;{{.*}} ctx 4
-// CHECK-NEXT: call language std::coroutine_handle<NMib::NConcurrency::TCFuture<int>::CPromise>::from_address [%5] -> Temporary#2(CallExpr)  ;{{.*}} ctx 4
+// CHECK-NEXT: %4 = call language __builtin_coro_frame  ;{{.*}} ctx 4
+// CHECK-NEXT: call language std::coroutine_handle<NMib::NConcurrency::TCFuture<int>::CPromise>::from_address [%4] -> Temporary#2(CallExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#2(CallExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: construct Temporary#3(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#2(CallExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#3(ImplicitCastExpr)  ;{{.*}} ctx 4
@@ -356,19 +353,19 @@ TCFuture<int> fg_Chooses() { co_return co_await fg_Choosing(); }
 // CHECK-NEXT: goto -> B10 !B19
 // CHECK:  B10
 // CHECK-NEXT: decl Temporary#4(MaterializeTemporaryExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: %6 = call language NMib::NConcurrency::TCFuture<int>::CPromise::await_transform [Local(__promise), &Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: %5 = call language NMib::NConcurrency::TCFuture<int>::CPromise::await_transform [Local(__promise), &Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B11 !B18
 // CHECK:  B11
-// CHECK-NEXT: %7 = call language CChoosing::await_ready [%6]  ;{{.*}} ctx 5
-// CHECK-NEXT: branch %7 -> B15 B12
+// CHECK-NEXT: %6 = call language CChoosing::await_ready [%5]  ;{{.*}} ctx 5
+// CHECK-NEXT: branch %6 -> B15 B12
 // CHECK:  B12
-// CHECK-NEXT: %8 = call language __builtin_coro_frame  ;{{.*}} ctx 5
-// CHECK-NEXT: call language std::coroutine_handle<NMib::NConcurrency::TCFuture<int>::CPromise>::from_address [%8] -> Temporary#5(CallExpr)  ;{{.*}} ctx 5
+// CHECK-NEXT: %7 = call language __builtin_coro_frame  ;{{.*}} ctx 5
+// CHECK-NEXT: call language std::coroutine_handle<NMib::NConcurrency::TCFuture<int>::CPromise>::from_address [%7] -> Temporary#5(CallExpr)  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#5(CallExpr)  ;{{.*}} ctx 5
 // CHECK-NEXT: construct Temporary#6(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#5(CallExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#6(ImplicitCastExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: %9 = call language CChoosing::await_suspend [%6, obj Temporary#6(ImplicitCastExpr)]  ;{{.*}} ctx 5
-// CHECK-NEXT: branch %9 -> B13 B15
+// CHECK-NEXT: %8 = call language CChoosing::await_suspend [%5, obj Temporary#6(ImplicitCastExpr)]  ;{{.*}} ctx 5
+// CHECK-NEXT: branch %8 -> B13 B15
 // CHECK:  B13
 // CHECK-NEXT: suspend await  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B15 ~B14
@@ -376,10 +373,10 @@ TCFuture<int> fg_Chooses() { co_return co_await fg_Choosing(); }
 // CHECK-NEXT: ends destroying [Temporary#4(MaterializeTemporaryExpr), Temporary#5(CallExpr), Temporary#6(ImplicitCastExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B25
 // CHECK:  B15
-// CHECK-NEXT: %10 = call language CChoosing::await_resume [%6]  ;{{.*}} ctx 5
-// CHECK-NEXT: store init Temporary#7(MaterializeTemporaryExpr) [%10]  ;{{.*}} ctx 5
+// CHECK-NEXT: %9 = call language CChoosing::await_resume [%5]  ;{{.*}} ctx 5
+// CHECK-NEXT: store init Temporary#7(MaterializeTemporaryExpr) [%9]  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#7(MaterializeTemporaryExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: call language NMib::NConcurrency::TCFuture<int>::CPromise::return_value [Local(__promise), &Temporary#7(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call language NMib::NConcurrency::TCFuture<int>::CPromise::return_value [Local(__promise), &Temporary#7(MaterializeTemporaryExpr)] coreturn throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B16 !B17
 // CHECK:  B16
 // CHECK-NEXT: coret  ;{{.*}} ctx 5
@@ -397,11 +394,11 @@ TCFuture<int> fg_Chooses() { co_return co_await fg_Choosing(); }
 // CHECK:  B20
 // CHECK-NEXT: call language NMib::NConcurrency::TCFuture<int>::CPromise::final_suspend [Local(__promise)] -> Temporary#8(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#8(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
-// CHECK-NEXT: %11 = call language std::suspend_never::await_ready [Temporary#8(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
-// CHECK-NEXT: branch %11 -> B22 B21
+// CHECK-NEXT: %10 = call language std::suspend_never::await_ready [Temporary#8(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: branch %10 -> B22 B21
 // CHECK:  B21
-// CHECK-NEXT: %12 = call language __builtin_coro_frame  ;{{.*}} ctx 7
-// CHECK-NEXT: call language std::coroutine_handle<NMib::NConcurrency::TCFuture<int>::CPromise>::from_address [%12] -> Temporary#9(CallExpr)  ;{{.*}} ctx 7
+// CHECK-NEXT: %11 = call language __builtin_coro_frame  ;{{.*}} ctx 7
+// CHECK-NEXT: call language std::coroutine_handle<NMib::NConcurrency::TCFuture<int>::CPromise>::from_address [%11] -> Temporary#9(CallExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#9(CallExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: construct Temporary#10(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#9(CallExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#10(ImplicitCastExpr)  ;{{.*}} ctx 7
@@ -422,10 +419,10 @@ TCFuture<int> fg_Chooses() { co_return co_await fg_Choosing(); }
 // CHECK-NEXT: ends [Local(__promise)]  ;{{.*}}
 // CHECK-NEXT: goto -> B26
 // CHECK:  B26
-// CHECK-NEXT: %13 = call language __builtin_coro_frame  ;{{.*}} ctx 8
-// CHECK-NEXT: %14 = call language __builtin_coro_free [%13]  ;{{.*}} ctx 8
-// CHECK-NEXT: %15 = call language __builtin_coro_size  ;{{.*}} ctx 8
-// CHECK-NEXT: call language operator delete [%14, %15]  ;{{.*}} ctx 8
+// CHECK-NEXT: %12 = call language __builtin_coro_frame  ;{{.*}} ctx 8
+// CHECK-NEXT: %13 = call language __builtin_coro_free [%12]  ;{{.*}} ctx 8
+// CHECK-NEXT: %14 = call language __builtin_coro_size  ;{{.*}} ctx 8
+// CHECK-NEXT: call language operator delete [%13, %14]  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B29
 // CHECK:  B27
 // CHECK-NEXT: unwound [Local(__promise)]  ;{{.*}} ctx 4
@@ -454,8 +451,7 @@ TCFuture<int> fg_Throws() {
 // CHECK-NEXT: %2 = call language operator new [%1] throws  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B2 !B26
 // CHECK:  B2
-// CHECK-NEXT: %3 = default m_pPromiseData  ;{{.*}} ctx 2
-// CHECK-NEXT: store init Local(__promise).Field(m_pPromiseData) [%3]  ;{{.*}} ctx 2
+// CHECK-NEXT: construct Local(__promise) NMib::NConcurrency::TCFuture<int>::CPromise::CPromise  ;{{.*}} ctx 2
 // CHECK-NEXT: decl frame Local(__promise)  ;{{.*}} ctx 2
 // CHECK-NEXT: goto -> B3
 // CHECK:  B3
@@ -469,11 +465,11 @@ TCFuture<int> fg_Throws() {
 // CHECK-NEXT: goto -> B6 !B23
 // CHECK:  B6
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 4
-// CHECK-NEXT: %4 = call language NMib::NConcurrency::CInitialSuspend::await_ready [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
-// CHECK-NEXT: branch %4 -> B8 B7
+// CHECK-NEXT: %3 = call language NMib::NConcurrency::CInitialSuspend::await_ready [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: branch %3 -> B8 B7
 // CHECK:  B7
-// CHECK-NEXT: %5 = call language __builtin_coro_frame  ;{{.*}} ctx 4
-// CHECK-NEXT: call language std::coroutine_handle<NMib::NConcurrency::TCFuture<int>::CPromise>::from_address [%5] -> Temporary#2(CallExpr)  ;{{.*}} ctx 4
+// CHECK-NEXT: %4 = call language __builtin_coro_frame  ;{{.*}} ctx 4
+// CHECK-NEXT: call language std::coroutine_handle<NMib::NConcurrency::TCFuture<int>::CPromise>::from_address [%4] -> Temporary#2(CallExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#2(CallExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: construct Temporary#3(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#2(CallExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#3(ImplicitCastExpr)  ;{{.*}} ctx 4
@@ -494,7 +490,7 @@ TCFuture<int> fg_Throws() {
 // CHECK:  B11
 // CHECK-NEXT: store init Temporary#4(MaterializeTemporaryExpr) [num]  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#4(MaterializeTemporaryExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: call language NMib::NConcurrency::TCFuture<int>::CPromise::return_value [Local(__promise), &Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call language NMib::NConcurrency::TCFuture<int>::CPromise::return_value [Local(__promise), &Temporary#4(MaterializeTemporaryExpr)] coreturn throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B12 !B13
 // CHECK:  B12
 // CHECK-NEXT: coret  ;{{.*}} ctx 5
@@ -513,11 +509,11 @@ TCFuture<int> fg_Throws() {
 // CHECK:  B16
 // CHECK-NEXT: call language NMib::NConcurrency::TCFuture<int>::CPromise::final_suspend [Local(__promise)] -> Temporary#5(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#5(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
-// CHECK-NEXT: %6 = call language std::suspend_never::await_ready [Temporary#5(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
-// CHECK-NEXT: branch %6 -> B18 B17
+// CHECK-NEXT: %5 = call language std::suspend_never::await_ready [Temporary#5(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: branch %5 -> B18 B17
 // CHECK:  B17
-// CHECK-NEXT: %7 = call language __builtin_coro_frame  ;{{.*}} ctx 7
-// CHECK-NEXT: call language std::coroutine_handle<NMib::NConcurrency::TCFuture<int>::CPromise>::from_address [%7] -> Temporary#6(CallExpr)  ;{{.*}} ctx 7
+// CHECK-NEXT: %6 = call language __builtin_coro_frame  ;{{.*}} ctx 7
+// CHECK-NEXT: call language std::coroutine_handle<NMib::NConcurrency::TCFuture<int>::CPromise>::from_address [%6] -> Temporary#6(CallExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#6(CallExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: construct Temporary#7(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#6(CallExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#7(ImplicitCastExpr)  ;{{.*}} ctx 7
@@ -538,10 +534,10 @@ TCFuture<int> fg_Throws() {
 // CHECK-NEXT: ends [Local(__promise)]  ;{{.*}}
 // CHECK-NEXT: goto -> B22
 // CHECK:  B22
-// CHECK-NEXT: %8 = call language __builtin_coro_frame  ;{{.*}} ctx 8
-// CHECK-NEXT: %9 = call language __builtin_coro_free [%8]  ;{{.*}} ctx 8
-// CHECK-NEXT: %10 = call language __builtin_coro_size  ;{{.*}} ctx 8
-// CHECK-NEXT: call language operator delete [%9, %10]  ;{{.*}} ctx 8
+// CHECK-NEXT: %7 = call language __builtin_coro_frame  ;{{.*}} ctx 8
+// CHECK-NEXT: %8 = call language __builtin_coro_free [%7]  ;{{.*}} ctx 8
+// CHECK-NEXT: %9 = call language __builtin_coro_size  ;{{.*}} ctx 8
+// CHECK-NEXT: call language operator delete [%8, %9]  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B25
 // CHECK:  B23
 // CHECK-NEXT: unwound [Local(__promise)]  ;{{.*}} ctx 4

@@ -26,7 +26,7 @@ TCFuture<int> fg_Stale(CObject _Object, int *_pGiven) {
   co_await fg_Work();
   "flow-point: after-first";
 // CHECK-LABEL: {{^}}point after-first @
-// CHECK-NEXT: Local(__promise).Field(m_pPromiseData) open = {null, unknown(any)} stale
+// CHECK-NEXT: Local(__promise).Field(m_pPromiseData) open = {unknown(any), unknown@{{[0-9]+:[0-9]+}}} stale
 // CHECK-NEXT: Local(_pGiven') = {Local(_pGiven).Deref, null} stale
 // CHECK-NEXT: Local(_pGiven) = {uninit} stale
 // CHECK-NEXT: Local(a) open = {unknown(any)} stale
@@ -38,7 +38,7 @@ TCFuture<int> fg_Stale(CObject _Object, int *_pGiven) {
   co_await fg_Work();
   "flow-point: after-second";
 // CHECK-LABEL: {{^}}point after-second @
-// CHECK-NEXT: Local(__promise).Field(m_pPromiseData) open = {null, unknown(any)} stale
+// CHECK-NEXT: Local(__promise).Field(m_pPromiseData) open = {unknown(any), unknown@{{[0-9]+:[0-9]+}}} stale
 // CHECK-NEXT: Local(_pGiven') = {Local(_pGiven).Deref, null} stale
 // CHECK-NEXT: Local(_pGiven) = {uninit} stale
 // CHECK-NEXT: Local(a) open = {unknown(any)} stale
@@ -47,7 +47,7 @@ TCFuture<int> fg_Stale(CObject _Object, int *_pGiven) {
 // CHECK-NEXT: Local(q) = {Local(a)} stale
 // CHECK-NOT: {{^  [^ ]}}
 // CHECK-LABEL: {{^}}exit{{$}}
-// CHECK-NEXT: Local(__promise).Field(m_pPromiseData) open = {null, unknown(any)} stale
+// CHECK-NEXT: Local(__promise).Field(m_pPromiseData) open = {unknown(any), unknown@{{[0-9]+:[0-9]+}}} stale
 // CHECK-NEXT: Local(_pGiven') = {uninit}
 // CHECK-NEXT: Local(_pGiven) = {uninit} stale
 // CHECK-NEXT: Local(a) open = {unknown(any)} stale

@@ -108,6 +108,7 @@ void CSolverStats::merge(const CSolverStats &Other) {
                             Other.DefaultsUnsolvedAt.end());
   CellObjects += Other.CellObjects;
   OpenObjects += Other.OpenObjects;
+  DeepObjects += Other.DeepObjects;
   for (const auto &[Row, Count] : Other.TakenBy)
     TakenBy[Row] += Count;
   ExactTargets += Other.ExactTargets;
@@ -145,8 +146,8 @@ struct CSolverPlace {
   bool bConcrete = true;
   /// The number of steps, `Any` not counted.
   unsigned Depth = 0;
-  /// Its last step is `Any` (past the path limit), which takes every
-  /// further step but a `Deref` of a cell's place.
+  /// Its last step is `Any` (past the path limit, in memory), which takes
+  /// every further step.
   bool bEndsInAny = false;
 };
 
@@ -161,10 +162,19 @@ struct CPointState {
 struct CCells {
   llvm::SmallVector<unsigned, 2> Cells;
   /// It is exactly one cell: one place, no wildcard, not a member of a
-  /// handle, not past the path limit.
+  /// handle.
   bool bExact = false;
-  /// No wildcard on the way: a store of a whole object into it replaces.
-  bool bWhole = false;
+};
+
+/// What a store does to one EXACT cell it may name.
+enum class EStoreEffect : uint8_t {
+  /// The cell holds the value from then.
+  Replace,
+  /// An initialization through a wildcard of a cell that holds nothing of
+  /// its own yet (an array filler): the cell holds the value.
+  Fill,
+  /// The cell holds what it held and the value.
+  Join,
 };
 
 } // namespace
@@ -261,8 +271,7 @@ public:
   std::map<unsigned, CCells> CellCache;
   const CCells &cellsOf(unsigned Id);
   void leaves(unsigned Id, llvm::SmallVectorImpl<unsigned> &Out);
-  void leafPaths(QualType Type, unsigned Depth,
-                 llvm::SmallVectorImpl<CStep> &Prefix,
+  void leafPaths(QualType Type, llvm::SmallVectorImpl<CStep> &Prefix,
                  std::vector<llvm::SmallVector<CStep, 4>> &Out);
   CValue memoryValue(unsigned Id);
   CValue initial(unsigned Cell);
@@ -273,10 +282,11 @@ public:
   CValue load(CState &S, const CValue &From);
   void settle(CValue &Value);
   void setRegister(CState &S, unsigned Register, CValue Value);
-  void storePlace(CState &S, unsigned Id, const CValue &Value, bool bStrong,
-                  bool bWhole);
-  void store(CState &S, const CValue &Destination, const CValue &Value,
-             bool bWhole = false);
+  EStoreEffect storeEffect(const CState &S, const CValue &Destination,
+                           unsigned Id, unsigned Cell) const;
+  void storePlace(CState &S, const CValue &Destination, unsigned Id,
+                  const CValue &Value);
+  void store(CState &S, const CValue &Destination, const CValue &Value);
   bool copyCells(CState &S, const CValue &Destination, const CValue &Source);
   void end(CState &S, const CValue &Ended, bool bBegins);
   bool targetsExact(const CValue &Value) const;
@@ -372,13 +382,9 @@ void CFlowSolver::CImpl::finish(unsigned Id) {
 }
 
 unsigned CFlowSolver::CImpl::stepPlace(unsigned Id, CStep Step) {
-  // Past the path limit: `Any` takes every step, but a cell's `Deref`,
-  // which leaves the object (SOLVER.md §1).
-  if (Places[Id].bEndsInAny) {
-    if (Step.Kind != EStep::Deref || !inCell(Id))
-      return Id;
-    Step = {EStep::Any, nullptr, 1};
-  }
+  // Past the path limit: `Any` takes every step (SOLVER.md §1).
+  if (Places[Id].bEndsInAny)
+    return Id;
   // A member of a base subobject is named by its declaration on the object
   // (LOWERING.md §1), and a base of a base is a base of the object: when that
   // base occurs once in the object (N6).
@@ -408,8 +414,9 @@ unsigned CFlowSolver::CImpl::stepPlace(unsigned Id, CStep Step) {
       if (Stats.PathLimitAt.size() < 16)
         Stats.PathLimitAt.push_back(siteLocation(CurrentSite));
     }
-    Step = {EStep::Any, nullptr,
-            Step.Kind == EStep::Deref || !inCell(Id) ? 1 : -1};
+    // No cell-kind object is nested deeper than K (CONTRACTS.md §1.C.1): a
+    // step past it leaves the object (a `Deref`) or is in memory already.
+    Step = {EStep::Any, nullptr, 1};
   }
   Place.Path.push_back(Step);
   return intern(Place);
@@ -520,9 +527,9 @@ bool CFlowSolver::CImpl::covers(const CStep &Base, const CStep &Field) const {
 void CFlowSolver::CImpl::leaves(unsigned Id,
                                 llvm::SmallVectorImpl<unsigned> &Out) {
   // Every cell under a place of an aggregate or array object: a member's,
-  // recursively; of an array, each element below 8 and any element; past
-  // the path limit the remaining subobject is one cell (whose stores join).
-  if (Places[Id].bEndsInAny || Places[Id].Depth >= Options.PathLimit) {
+  // recursively; of an array, each element below 8 and any element. No
+  // cell-kind object is nested deeper than K (CONTRACTS.md §1.C.1).
+  if (Places[Id].bEndsInAny) {
     Out.push_back(Id);
     return;
   }
@@ -563,7 +570,6 @@ const CCells &CFlowSolver::CImpl::cellsOf(unsigned Id) {
     // One cell: a member of a handle is a joining store into it.
     Made.Cells.push_back(Root);
     Made.bExact = Id == Root;
-    Made.bWhole = true;
     return CellCache[Id] = std::move(Made);
   }
   // Along the path, every place each step may name.
@@ -618,18 +624,15 @@ const CCells &CFlowSolver::CImpl::cellsOf(unsigned Id) {
   llvm::sort(Made.Cells);
   Made.Cells.erase(std::unique(Made.Cells.begin(), Made.Cells.end()),
                    Made.Cells.end());
-  Made.bWhole = !bWild;
-  Made.bExact = !bWild && Made.Cells.size() == 1 &&
-                !Places[Made.Cells[0]].bEndsInAny &&
-                Places[Made.Cells[0]].Depth < Options.PathLimit;
+  Made.bExact = !bWild && Made.Cells.size() == 1;
   return CellCache[Id] = std::move(Made);
 }
 
 void CFlowSolver::CImpl::leafPaths(
-    QualType Type, unsigned Depth, llvm::SmallVectorImpl<CStep> &Prefix,
+    QualType Type, llvm::SmallVectorImpl<CStep> &Prefix,
     std::vector<llvm::SmallVector<CStep, 4>> &Out) {
   // The paths of the cells of an object of \p Type, relative to it.
-  if (!Type.isNull() && Depth < Options.PathLimit && !Type->isReferenceType()) {
+  if (!Type.isNull() && !Type->isReferenceType()) {
     const QualType Canonical = Type.getCanonicalType();
     if (const auto *Array =
             dyn_cast<ConstantArrayType>(Canonical.getTypePtr())) {
@@ -638,7 +641,7 @@ void CFlowSolver::CImpl::leafPaths(
       for (int iElement = nAll > 8 ? -1 : 0;
            iElement < static_cast<int>(nElements); ++iElement) {
         Prefix.push_back({EStep::Element, nullptr, iElement});
-        leafPaths(Array->getElementType(), Depth + 1, Prefix, Out);
+        leafPaths(Array->getElementType(), Prefix, Out);
         Prefix.pop_back();
       }
       return;
@@ -648,7 +651,7 @@ void CFlowSolver::CImpl::leafPaths(
         !(Types && Types->is(Canonical, KindHandle))) {
       for (const FieldDecl *Field : Class->getDefinition()->fields()) {
         Prefix.push_back({EStep::Field, Field, -1});
-        leafPaths(Field->getType(), Depth + 1, Prefix, Out);
+        leafPaths(Field->getType(), Prefix, Out);
         Prefix.pop_back();
       }
       return;
@@ -663,9 +666,7 @@ CValue CFlowSolver::CImpl::memoryValue(unsigned Id) {
   // pointer may be null (CONTRACTS.md §1.A).
   CValue Value;
   if (Places[Id].bEndsInAny) {
-    Value.add(CTarget::make(
-        ETarget::Place,
-        inCell(Id) ? stepPlace(Id, {EStep::Deref, nullptr, -1}) : Id, true));
+    Value.add(CTarget::make(ETarget::Place, Id, true));
     Value.add(CTarget::make(ETarget::Null, 0, false));
     return Value;
   }
@@ -839,8 +840,29 @@ void CFlowSolver::CImpl::setRegister(CState &S, unsigned Register,
   S.Registers[Register] = std::move(Value);
 }
 
-void CFlowSolver::CImpl::storePlace(CState &S, unsigned Id, const CValue &Value,
-                                    bool bStrong, bool bWhole) {
+EStoreEffect CFlowSolver::CImpl::storeEffect(const CState &S,
+                                             const CValue &Destination,
+                                             unsigned Id, unsigned Cell) const {
+  // THE ONE PLACE that decides whether a store replaces (CONTRACTS.md
+  // §1.C.1): a store into one place, with no wildcard, that covers the whole
+  // cell (the cell is the place or inside it; a member of a handle, whose
+  // one cell is the whole object, doesn't cover it) replaces; an
+  // initialization into one place through a wildcard fills a cell that has
+  // nothing of its own yet; anything else joins.
+  const bool bOnePlace = Destination.Targets.size() == 1 &&
+                         Destination.Targets[0].kind() == ETarget::Place;
+  if (bOnePlace && Places[Id].bConcrete) {
+    for (int At = static_cast<int>(Cell); At >= 0; At = Places[At].Parent)
+      if (static_cast<unsigned>(At) == Id)
+        return EStoreEffect::Replace;
+  }
+  if ((bFilling || bInitializing) && bOnePlace && !S.Cells.count(Cell))
+    return EStoreEffect::Fill;
+  return EStoreEffect::Join;
+}
+
+void CFlowSolver::CImpl::storePlace(CState &S, const CValue &Destination,
+                                    unsigned Id, const CValue &Value) {
   // Memory isn't remembered (it is checked against its declaration at the
   // store, by the rules).
   if (!inCell(Id))
@@ -850,25 +872,16 @@ void CFlowSolver::CImpl::storePlace(CState &S, unsigned Id, const CValue &Value,
   CValue Settled = Value;
   settle(Settled);
   if (isExactObject(Object)) {
-    // EXACT: a store into exactly it replaces; one through a wildcard, a
-    // place register of several places, a member of a handle joins.
-    const bool bReplace = bStrong && (Named.bExact || (bWhole && Named.bWhole));
     for (const unsigned Cell : Named.Cells) {
-      const bool bJoinOnly =
-          Places[Cell].bEndsInAny || Places[Cell].Depth >= Options.PathLimit;
-      // An array filler: every element that has nothing of its own yet
-      // gets it.
-      const bool bFilled =
-          (bFilling || bInitializing) && bStrong && !S.Cells.count(Cell);
-      if ((bReplace || bFilled) && !bJoinOnly)
+      if (storeEffect(S, Destination, Id, Cell) != EStoreEffect::Join) {
         S.Cells[Cell] = Settled;
-      else {
-        auto [It, bNew] = S.Cells.try_emplace(Cell);
-        if (bNew)
-          It->second = initial(Cell);
-        It->second.join(Settled);
-        settle(It->second);
+        continue;
       }
+      auto [It, bNew] = S.Cells.try_emplace(Cell);
+      if (bNew)
+        It->second = initial(Cell);
+      It->second.join(Settled);
+      settle(It->second);
     }
     return;
   }
@@ -889,14 +902,10 @@ void CFlowSolver::CImpl::storePlace(CState &S, unsigned Id, const CValue &Value,
 }
 
 void CFlowSolver::CImpl::store(CState &S, const CValue &Destination,
-                               const CValue &Value, bool bWhole) {
-  unsigned nPlaces = 0;
-  for (const CTarget Target : Destination.Targets)
-    nPlaces += Target.kind() == ETarget::Place;
-  const bool bStrong = nPlaces == 1 && Destination.Targets.size() == 1;
+                               const CValue &Value) {
   for (const CTarget Target : Destination.Targets)
     if (Target.kind() == ETarget::Place)
-      storePlace(S, Target.id(), Value, bStrong, bWhole);
+      storePlace(S, Destination, Target.id(), Value);
 }
 
 bool CFlowSolver::CImpl::copyCells(CState &S, const CValue &Destination,
@@ -919,7 +928,7 @@ bool CFlowSolver::CImpl::copyCells(CState &S, const CValue &Destination,
     return true;
   std::vector<llvm::SmallVector<CStep, 4>> Paths;
   llvm::SmallVector<CStep, 4> Prefix;
-  leafPaths(ToType.getNonReferenceType(), Places[To].Depth, Prefix, Paths);
+  leafPaths(ToType.getNonReferenceType(), Prefix, Paths);
   // Every value first, from the state before the copy.
   std::vector<CValue> Values;
   for (const auto &Path : Paths) {
@@ -928,8 +937,11 @@ bool CFlowSolver::CImpl::copyCells(CState &S, const CValue &Destination,
     Value.bStale = bStale;
     Values.push_back(std::move(Value));
   }
-  for (unsigned iPath = 0; iPath < Paths.size(); ++iPath)
-    storePlace(S, stepPath(To, Paths[iPath]), Values[iPath], true, true);
+  for (unsigned iPath = 0; iPath < Paths.size(); ++iPath) {
+    CValue Leaf;
+    Leaf.add(placeTarget(stepPath(To, Paths[iPath])));
+    store(S, Leaf, Values[iPath]);
+  }
   return true;
 }
 
@@ -940,12 +952,9 @@ void CFlowSolver::CImpl::end(CState &S, const CValue &Ended, bool bBegins) {
   CValue Value;
   Value.add(bBegins ? unknownTarget(CurrentSite)
                     : CTarget::make(ETarget::Uninit, 0, false));
-  unsigned nPlaces = 0;
-  for (const CTarget Target : Ended.Targets)
-    nPlaces += Target.kind() == ETarget::Place;
   for (const CTarget Target : Ended.Targets)
     if (Target.kind() == ETarget::Place && isExactCell(Target.id()))
-      storePlace(S, Target.id(), Value, nPlaces == 1, true);
+      storePlace(S, Ended, Target.id(), Value);
 }
 
 bool CFlowSolver::CImpl::targetsExact(const CValue &Value) const {
@@ -989,6 +998,9 @@ CValue CFlowSolver::CImpl::valueOf(const CState &S, const COperand &Operand) {
   case EOperand::Function:
     Value.add(
         CTarget::make(ETarget::Function, functionId(Operand.Function), false));
+    // The address of a weak function is null when nothing defines it.
+    if (Operand.Function && Operand.Function->isWeak())
+      Value.add(CTarget::make(ETarget::Null, 0, false));
     break;
   case EOperand::Unknown:
     Value.add(unknownTarget(CurrentSite));
@@ -1062,7 +1074,7 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
     Result.bStale = false;
   }
   if (ResultObject)
-    store(S, *ResultObject, Result, /*bWhole=*/true);
+    store(S, *ResultObject, Result);
   else
     setRegister(S, Instruction.Result, std::move(Result));
 }
@@ -1124,7 +1136,7 @@ bool CFlowSolver::CImpl::trustedCall(CState &S, const FunctionDecl *Callee,
       Result.add(unknownTarget(CurrentSite));
   }
   if (Into)
-    store(S, *Into, Result, /*bWhole=*/true);
+    store(S, *Into, Result);
   else
     setRegister(S, Instruction.Result, std::move(Result));
   return true;
@@ -1261,7 +1273,7 @@ void CFlowSolver::CImpl::applyDefault(CState &S,
         Stats.DefaultsUnsolvedAt.push_back(siteLocation(CurrentSite));
     }
     if (!ResultObject.Targets.empty())
-      store(S, ResultObject, Unknown, /*bWhole=*/true);
+      store(S, ResultObject, Unknown);
     setRegister(S, Instruction.Result, Unknown);
     return;
   }
@@ -1353,7 +1365,7 @@ void CFlowSolver::CImpl::applyDefault(CState &S,
                   ? Default.StoredToThis
                   : Default.Returned);
   if (!ResultObject.Targets.empty())
-    store(S, ResultObject, Result, /*bWhole=*/true);
+    store(S, ResultObject, Result);
   // The object of a default member initializer that isn't plain (taken,
   // OPEN): its member gets the value, joined.
   if (!Object.Targets.empty())
@@ -1361,8 +1373,8 @@ void CFlowSolver::CImpl::applyDefault(CState &S,
             dyn_cast_or_null<FieldDecl>(Instruction.Declaration))
       for (const CTarget Target : Object.Targets)
         if (Target.kind() == ETarget::Place)
-          storePlace(S, stepPlace(Target.id(), {EStep::Field, Field, -1}),
-                     Result, false, false);
+          storePlace(S, Object,
+                     stepPlace(Target.id(), {EStep::Field, Field, -1}), Result);
   setRegister(S, Instruction.Result, std::move(Result));
 }
 
@@ -1509,7 +1521,7 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
         (Constructor->isTrivial() || isTrustedOperation(Constructor, Types)) &&
         Arguments.size() == 1) {
       if (!copyCells(S, Made, Arguments[0]))
-        store(S, Made, load(S, Arguments[0]), /*bWhole=*/true);
+        store(S, Made, load(S, Arguments[0]));
       break;
     }
     call(S,
@@ -1544,7 +1556,8 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
         else
           Result.add(Target);
         break;
-      case EPointer::Derived: {
+      case EPointer::Derived:
+      case EPointer::Dynamic: {
         unsigned Id = Target.id();
         if (Target.kind() == ETarget::Place &&
             !Places[Id].Place.Path.empty() &&
@@ -1557,6 +1570,7 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
       case EPointer::Bits:
       case EPointer::ToInt:
       case EPointer::FromInt:
+      case EPointer::OrNull:
         // An integer carries the targets of the pointer it was made from
         // (CONTRACTS.md §1.C.1).
         Result.add(Target);
@@ -1569,9 +1583,13 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
         break;
       }
     }
-    // A pointer made from an integer: its targets and what can't be told.
+    // A pointer made from an integer: its targets and what can't be told;
+    // a `dynamic_cast` or a non-throwing allocation: its targets or null
+    // (CONTRACTS.md §1.C.1).
     if (Kind == EPointer::FromInt)
       Result.add(unknownTarget(CurrentSite));
+    if (Kind == EPointer::Dynamic || Kind == EPointer::OrNull)
+      Result.add(CTarget::make(ETarget::Null, 0, false));
     setRegister(S, Instruction.Result, std::move(Result));
     break;
   }
@@ -1777,6 +1795,7 @@ void CFlowSolver::CImpl::prepare() {
   // The pass, before solving (CONTRACTS.md §1.C.2).
   Plan = planCells(IR, Context, Contracts, Types);
   Stats.CellObjects += Plan.Objects.size();
+  Stats.DeepObjects += Plan.DeepObjects;
   for (const CCellObject &Object : Plan.Objects)
     if (Object.bTaken) {
       ++Stats.OpenObjects;
@@ -2084,30 +2103,50 @@ void CFlowSolver::dumpCells(llvm::raw_ostream &Out,
 void CFlowSolver::dumpPoints(llvm::raw_ostream &Out,
                              const SourceManager &SM) const {
   const CImpl &I = *Impl;
-  for (const CPointState &Point : I.Points) {
-    const CInstruction &Instruction =
-        I.IR.Blocks[Point.Block].Instructions[Point.Index];
-    if (Instruction.Index >= 0 &&
-        static_cast<size_t>(Instruction.Index) < I.IR.PointLabels.size() &&
-        I.IR.PointLabels[Instruction.Index] == "exit")
-      continue;
-    Out << "point ";
-    if (Instruction.Index >= 0 &&
-        static_cast<size_t>(Instruction.Index) < I.IR.PointLabels.size())
-      Out << I.IR.PointLabels[Instruction.Index];
-    if (Instruction.Anchor.isValid()) {
-      const PresumedLoc Presumed =
-          SM.getPresumedLoc(SM.getExpansionLoc(Instruction.Anchor));
-      if (Presumed.isValid())
-        Out << " @" << Presumed.getLine();
+  // Each labelled point in the IR's order, with the state of each way that
+  // reaches it; one that no state reaches: unreachable, for the solver; then
+  // those whose blocks the lowering left out as unreachable, by label.
+  llvm::DenseSet<int> InIR;
+  for (unsigned Block = 0; Block < I.IR.Blocks.size(); ++Block)
+    for (unsigned Index = 0; Index < I.IR.Blocks[Block].Instructions.size();
+         ++Index) {
+      const CInstruction &Instruction = I.IR.Blocks[Block].Instructions[Index];
+      if (Instruction.Op != EOp::Point || Instruction.Index < 0 ||
+          static_cast<size_t>(Instruction.Index) >= I.IR.PointLabels.size())
+        continue;
+      InIR.insert(Instruction.Index);
+      const std::string &Label = I.IR.PointLabels[Instruction.Index];
+      if (Label == "exit")
+        continue;
+      bool bReached = false;
+      for (const CPointState &Point : I.Points) {
+        if (Point.Block != Block || Point.Index != Index)
+          continue;
+        bReached = true;
+        Out << "point " << Label;
+        if (Instruction.Anchor.isValid()) {
+          const PresumedLoc Presumed =
+              SM.getPresumedLoc(SM.getExpansionLoc(Instruction.Anchor));
+          if (Presumed.isValid())
+            Out << " @" << Presumed.getLine();
+        }
+        if (Instruction.Context)
+          Out << " ctx " << Instruction.Context;
+        Out << "\n";
+        dumpState(Point.State, Out, SM,
+                  llvm::StringRef(Label).ends_with("+temporaries"));
+      }
+      if (!bReached)
+        Out << "point " << Label << ": unreachable\n";
     }
-    if (Instruction.Context)
-      Out << " ctx " << Instruction.Context;
-    Out << "\n";
-    dumpState(Point.State, Out, SM,
-              llvm::StringRef(I.IR.PointLabels[Instruction.Index])
-                  .ends_with("+temporaries"));
-  }
+  std::vector<std::string> LeftOut;
+  for (unsigned Label = 0; Label < I.IR.PointLabels.size(); ++Label)
+    if (!InIR.contains(static_cast<int>(Label)) &&
+        I.IR.PointLabels[Label] != "exit")
+      LeftOut.push_back(I.IR.PointLabels[Label]);
+  llvm::sort(LeftOut);
+  for (const std::string &Label : LeftOut)
+    Out << "point " << Label << ": unreachable\n";
   // Asked for by a point "exit": where the root returns, what every path
   // there leaves, the exceptional and the destroying ones too.
   const bool bExit = llvm::is_contained(I.IR.PointLabels, "exit");

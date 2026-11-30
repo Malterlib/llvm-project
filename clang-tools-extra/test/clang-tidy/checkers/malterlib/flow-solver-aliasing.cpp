@@ -107,7 +107,7 @@ TCFuture<int> CActorLike::f_Run() {
   int *r2 = m_p;
   "flow-point: suspension";
 // CHECK-LABEL: {{^}}point suspension @
-// CHECK-NEXT: Local(__promise).Field(m_pPromiseData) open = {null, unknown(any)} stale
+// CHECK-NEXT: Local(__promise).Field(m_pPromiseData) open = {unknown(any), unknown@{{[0-9]+:[0-9]+}}} stale
 // CHECK-NEXT: Local(r1) = {This.Field(m_p).Deref, null} stale
 // CHECK-NEXT: Local(r2) = {This.Field(m_p).Deref, null}
 // CHECK-NOT: {{^  [^ ]}}

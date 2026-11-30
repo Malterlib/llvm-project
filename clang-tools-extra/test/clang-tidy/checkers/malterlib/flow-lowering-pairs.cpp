@@ -351,7 +351,7 @@ CTask fg_Coreturn(int v) { co_return v; }
 // CHECK-NEXT: goto -> B11
 // CHECK:  B11
 // CHECK-NEXT: %6 = load Local(v')  ;{{.*}} ctx 6
-// CHECK-NEXT: call language CTask::promise_type::return_value [Local(__promise), %6] throws  ;{{.*}} ctx 6
+// CHECK-NEXT: call language CTask::promise_type::return_value [Local(__promise), %6] coreturn throws  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B12 !B13
 // CHECK:  B12
 // CHECK-NEXT: coret  ;{{.*}} ctx 6
@@ -457,7 +457,7 @@ CTask fg_CoreturnBraces(int v) { co_return {v}; }
 // CHECK-NEXT: goto -> B11
 // CHECK:  B11
 // CHECK-NEXT: %6 = load Local(v')  ;{{.*}} ctx 6
-// CHECK-NEXT: call language CTask::promise_type::return_value [Local(__promise), %6] throws  ;{{.*}} ctx 6
+// CHECK-NEXT: call language CTask::promise_type::return_value [Local(__promise), %6] coreturn throws  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B12 !B13
 // CHECK:  B12
 // CHECK-NEXT: coret  ;{{.*}} ctx 6
@@ -921,7 +921,7 @@ CYieldTask fg_Yield(int *p) { co_yield CPointer{p}; co_return CPointer{p}; }
 // CHECK-NEXT: %9 = load Local(p')  ;{{.*}} ctx 6
 // CHECK-NEXT: store init Temporary#8(CXXFunctionalCastExpr).Field(m_pValue) [%9]  ;{{.*}} ctx 6
 // CHECK-NEXT: decl Temporary#8(CXXFunctionalCastExpr)  ;{{.*}} ctx 6
-// CHECK-NEXT: call language CYieldTask::promise_type::return_value [Local(__promise), obj Temporary#8(CXXFunctionalCastExpr)] throws  ;{{.*}} ctx 6
+// CHECK-NEXT: call language CYieldTask::promise_type::return_value [Local(__promise), obj Temporary#8(CXXFunctionalCastExpr)] coreturn throws  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B15 !B16
 // CHECK:  B15
 // CHECK-NEXT: coret  ;{{.*}} ctx 6
@@ -1439,7 +1439,7 @@ void *fg_DynamicCast(CPlain *p) { return dynamic_cast<void *>(p); }
 // CHECK-NEXT: %1 = load Local(p)  ;{{.*}}
 // CHECK-NEXT: %2 = deref %1  ;{{.*}}
 // CHECK-NEXT: %3 = load %2  ;{{.*}}
-// CHECK-NEXT: %4 = ptr derived [%1]  ;{{.*}}
+// CHECK-NEXT: %4 = ptr dynamic [%1]  ;{{.*}}
 // CHECK-NEXT: ret [%4]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
 // `a = f()` and built-in `a += f()`: the right operand first.
@@ -1579,6 +1579,7 @@ CValue *fg_NewNothrow() { return new (std::nothrow) CValue; }
 // CHECK:  B1
 // CHECK-NEXT: %1 = call language operator new [num, &Global(nothrow)]  ;{{.*}}
 // CHECK-NEXT: construct Heap#1(CXXNewExpr) CValue::CValue  ;{{.*}}
-// CHECK-NEXT: ret [&Heap#1(CXXNewExpr)]  ;{{.*}}
+// CHECK-NEXT: %2 = ptr ornull [&Heap#1(CXXNewExpr)]  ;{{.*}}
+// CHECK-NEXT: ret [%2]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
 

@@ -204,6 +204,10 @@ public:
   /// declared owner's own `begin`, `end` or `f_GetIterator…`, but the
   /// destructive iterators.
   bool isTrustedHandle(QualType Type);
+  /// §1.C.3, C2 (b): whether \p Method is one of a declared owner's own
+  /// `begin`, `end` or `f_GetIterator…`, the accessors whose result types
+  /// are the trusted handles.
+  bool givesTrustedHandle(const CXXMethodDecl *Method);
   /// How many classes were found to hold their value themselves (declared
   /// `DMibReturnsPart()` on every `operator*` and `operator->`).
   unsigned valueHolderClasses() const;

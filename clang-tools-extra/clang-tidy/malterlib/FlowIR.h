@@ -174,7 +174,19 @@ enum class EStore : uint8_t { Init, Assign, Bind };
 /// Of a call.
 enum class ECall : uint8_t { Direct, Virtual, Indirect, Language };
 /// Of a pointer conversion.
-enum class EPointer : uint8_t { Base, Derived, Bits, Const, Unconst, FromInt, ToInt };
+/// `dynamic`: a `dynamic_cast` to a pointer, its source's targets or null;
+/// `ornull`: what a non-throwing allocation gives, the object or null.
+enum class EPointer : uint8_t {
+  Base,
+  Derived,
+  Bits,
+  Const,
+  Unconst,
+  FromInt,
+  ToInt,
+  Dynamic,
+  OrNull
+};
 /// Of a suspension.
 enum class ESuspend : uint8_t { Initial, Await, Yield, Final };
 /// Of a construction.
@@ -204,6 +216,10 @@ struct CInstruction {
   bool bThrows = false;
   /// Of a call: its callee returns twice (`setjmp` and the like, C4).
   bool bReturnsTwice = false;
+  /// Of a call: the promise call a `co_return` makes (`return_value`), whose
+  /// exception, if it throws, leaves the body (to `unhandled_exception`, not
+  /// to a handler of the body): row 8 (d) of CONTRACTS.md §1.C.2.
+  bool bCoreturnLeavesBody = false;
   /// The register it defines, 0 of none.
   unsigned Result = 0;
   /// The place it acts on: what a store, construct, dtor, decl, scope end

@@ -23,6 +23,11 @@ namespace clang::tidy::malterlib::flow {
 
 class CTypeSummary;
 
+/// K: an aggregate or array nested deeper than this is no cell kind but
+/// memory (CONTRACTS.md §1.C.1), so no place has two names; the solver's
+/// path limit.
+constexpr unsigned CellDepthLimit = 6;
+
 /// What cells a frame object of a type has (CONTRACTS.md §1.C.1).
 enum class ECellKind : uint8_t {
   /// None: memory, described by declarations.
@@ -40,8 +45,10 @@ enum class ECellKind : uint8_t {
 };
 
 /// The cell kind of a frame object whose declared type is \p Type (the
-/// root object's, never a subplace's).
-ECellKind cellKindOf(QualType Type, CTypeSummary *Types);
+/// root object's, never a subplace's); \p bTooDeep, when given, is set when
+/// it is none only because it is nested deeper than K.
+ECellKind cellKindOf(QualType Type, CTypeSummary *Types,
+                     bool *bTooDeep = nullptr);
 /// Whether \p Type is a simple aggregate: trivially copyable, no base, no
 /// union, no `mutable` member, no user-provided constructor, assignment or
 /// destructor, every member a scalar, a simple aggregate or an array of
@@ -55,6 +62,13 @@ bool isTrustedOperation(const FunctionDecl *Function, CTypeSummary *Types);
 /// Whether \p Function is declared to return twice (`setjmp` and the like,
 /// C4).
 bool returnsTwice(const FunctionDecl *Function);
+/// Whether \p Declared is one the declared list \p Names names by its
+/// qualified name (`NMib::NConcurrency::fg_OnResume`: namespaces and classes,
+/// a class template's specializations by the template's name, no inline or
+/// anonymous namespace). The ONE place the flow core matches a declared
+/// list; the lists become annotations in stage 2.
+bool hasQualifiedName(const NamedDecl *Declared,
+                      llvm::ArrayRef<const char *> Names);
 
 /// One cell-kind frame object of a root and what the pass decided of it.
 struct CCellObject {
@@ -83,6 +97,9 @@ struct CCellPlan {
   /// they may hold an EXACT cell's place or address (a conditional move of
   /// `&P`, a recognised move), which their uses are judged by.
   llvm::DenseSet<unsigned> Mentioning;
+  /// The frame objects that would be of a cell kind but are nested deeper
+  /// than K (memory).
+  unsigned DeepObjects = 0;
   /// The object \p Place is in, or -1.
   int objectOf(const CPlace &Place) const;
 };

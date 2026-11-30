@@ -79,10 +79,10 @@ void fg_PlainDefaults() {
   CPlain Braces{};
   "flow-point: plain-defaults";
 // CHECK-LABEL: {{^}}point plain-defaults @
-// CHECK-NEXT: Local(Braces).Field(m_n) = {}
-// CHECK-NEXT: Local(Braces).Field(m_p) = {Global(g_Static)}
-// CHECK-NEXT: Local(Plain).Field(m_n) = {}
-// CHECK-NEXT: Local(Plain).Field(m_p) = {Global(g_Static)}
+// CHECK-NEXT: Local(Braces).Field(m_n) open = {unknown(any)}
+// CHECK-NEXT: Local(Braces).Field(m_p) open = {Global(g_Static), unknown(any)}
+// CHECK-NEXT: Local(Plain).Field(m_n) open = {unknown(any), unknown@{{[0-9]+:[0-9]+}}}
+// CHECK-NEXT: Local(Plain).Field(m_p) open = {unknown(any), unknown@{{[0-9]+:[0-9]+}}}
 // CHECK-NOT: {{^  [^ ]}}
 }
 // P2: a call's result object whose class has a DMI that isn't plain.
@@ -363,6 +363,21 @@ void fg_U12() {
   int *p = new (std::nothrow) int;
   if (p == nullptr) {
     "flow-point: u12-null";
+// CHECK-LABEL: {{^}}point u12-null @
+// CHECK-NEXT: Local(p) = {null}
+// CHECK-NOT: {{^  [^ ]}}
+  }
+  "flow-point: u12-after";
+// CHECK-LABEL: {{^}}point u12-after @
+// CHECK-NEXT: Local(p) = {Heap#1(CXXNewExpr), null}
+// CHECK-NOT: {{^  [^ ]}}
+}
+// The pair: a throwing `new` never gives null, its null way is unreachable.
+void fg_U12Throwing() {
+  int *p = new int;
+  if (p == nullptr) {
+    "flow-point: u12-throwing-null";
+// CHECK-LABEL: {{^}}point u12-throwing-null: unreachable{{$}}
   }
 }
 
@@ -503,10 +518,242 @@ void fg_AssignmentResult() {
   CAssigned *p = &(Left = Right);
   "flow-point: assignment-result";
 // CHECK-LABEL: {{^}}point assignment-result @
-// CHECK-NEXT: Local(Left).Field(m_p) open = {null, unknown(any)}
-// CHECK-NEXT: Local(Right).Field(m_p) = {null}
+// CHECK-NEXT: Local(Left).Field(m_p) open = {unknown(any), unknown@{{[0-9]+:[0-9]+}}, unknown@{{[0-9]+:[0-9]+}}}
+// CHECK-NEXT: Local(Right).Field(m_p) open = {unknown(any), unknown@{{[0-9]+:[0-9]+}}}
 // CHECK-NEXT: Local(p) = {Local(Left)}
 // CHECK-NOT: {{^  [^ ]}}
+}
+
+// The third review of the solver (solver-3), findings 2 to 9.
+//
+// Finding 2: a default member initializer that reads another member. The
+// class has default member initializers: every object of it is OPEN from
+// entry (C3), so the non-null way of `s.m_q` is reached.
+struct SDmi {
+  int *m_p = &g_Static;
+  int *m_q = m_p;
+};
+void fg_F2() {
+  SDmi s;
+  if (s.m_q) {
+    "flow-point: f2-non-null";
+// CHECK-LABEL: {{^}}point f2-non-null @
+// CHECK-NEXT: Local(s).Field(m_p) open = {unknown(any), unknown@{{[0-9]+:[0-9]+}}}
+// CHECK-NEXT: Local(s).Field(m_q) open = {unknown(any), unknown@{{[0-9]+:[0-9]+}}}
+// CHECK-NOT: {{^  [^ ]}}
+  }
+}
+// Its pair: a simple aggregate without one, made by braces, is EXACT.
+struct SPlain {
+  int *m_p;
+  int *m_q;
+};
+void fg_F2Pair() {
+  SPlain s{&g_Static, &g_Other};
+  if (s.m_q) {
+    "flow-point: f2-pair-non-null";
+// CHECK-LABEL: {{^}}point f2-pair-non-null @
+// CHECK-NEXT: Local(s).Field(m_p) = {Global(g_Static)}
+// CHECK-NEXT: Local(s).Field(m_q) = {Global(g_Other)}
+// CHECK-NOT: {{^  [^ ]}}
+  }
+}
+
+// Finding 3: a member's class has default member initializers (one takes a
+// member's address): OPEN (C3, at any depth).
+struct CInner3 {
+  int *m_p = &g_Static;
+  int **m_pp = &m_p;
+};
+struct COuter3 {
+  CInner3 m_In;
+};
+void fg_F3() {
+  COuter3 s;
+  s.m_In.m_p = &g_Static;
+  *s.m_In.m_pp = &tl_Value;
+  int *q = s.m_In.m_p;
+  "flow-point: f3";
+// CHECK-LABEL: {{^}}point f3 @
+// CHECK-NEXT: Local(q) = {Global(g_Static), unknown(any), unknown@{{[0-9]+:[0-9]+}}}
+// CHECK-NEXT: Local(s).Field(m_In).Field(m_p) open = {Global(g_Static), unknown(any), unknown@{{[0-9]+:[0-9]+}}}
+// CHECK-NEXT: Local(s).Field(m_In).Field(m_pp) open = {unknown(any), unknown@{{[0-9]+:[0-9]+}}}
+// CHECK-NOT: {{^  [^ ]}}
+  fg_Use(q);
+}
+
+// Finding 5: a trivial handle made in place by the caller through a
+// constructor template, or with a default member initializer that
+// publishes `this`: a by-value parameter of it is OPEN (C3).
+struct CH5 {
+  template <class T> CH5(T *_p);
+  int *m_p;
+  long m_A, m_B;
+  int &operator*() const;
+};
+void fg_F5(CH5 _h) {
+  _h.m_p = &g_Static;
+  fg_Use(nullptr);
+  int *q = _h.m_p;
+  "flow-point: f5";
+// CHECK-LABEL: {{^}}point f5 @
+// CHECK-NEXT: Local(_h) open = {Global(g_Static), Local(_h).Deref, unknown(any)}
+// CHECK-NEXT: Local(q) = {Global(g_Static), Local(_h).Deref, unknown(any)}
+// CHECK-NOT: {{^  [^ ]}}
+  fg_Use(q);
+}
+struct CH5b {
+  int *m_p;
+  CH5b *m_pSelf = this;
+  long m_A;
+  int &operator*() const;
+};
+void fg_F5b(CH5b _h) {
+  _h.m_p = &g_Static;
+  fg_Use(nullptr);
+  int *q = _h.m_p;
+  "flow-point: f5b";
+// CHECK-LABEL: {{^}}point f5b @
+// CHECK-NEXT: Local(_h) open = {Global(g_Static), Local(_h).Deref, unknown(any)}
+// CHECK-NEXT: Local(q) = {Global(g_Static), Local(_h).Deref, unknown(any)}
+// CHECK-NOT: {{^  [^ ]}}
+  fg_Use(q);
+}
+
+// Finding 6: a copy into a member of a trivial handle joins into its one
+// cell (only a store into the whole handle replaces).
+struct CInner6 {
+  int *m_p;
+};
+struct CH6 {
+  CInner6 m_Inner;
+  int *m_pOther;
+  int &operator*() const;
+};
+void fg_F6(CInner6 _Src) {
+  CH6 h;
+  h.m_Inner.m_p = &g_Static;
+  h.m_pOther = &tl_Value;
+  h.m_Inner = _Src;
+  int *q = h.m_pOther;
+  "flow-point: f6";
+// CHECK-LABEL: {{^}}point f6 @
+// CHECK-NEXT: Local(h) = {Global(g_Static), Local(_Src).Field(m_p).Deref, ThreadLocal(tl_Value), null, uninit}
+// CHECK-NEXT: Local(q) = {Global(g_Static), Local(_Src).Field(m_p).Deref, ThreadLocal(tl_Value), null, uninit}
+// CHECK-NOT: {{^  [^ ]}}
+  fg_Use(q);
+}
+
+// Finding 7: an aggregate nested deeper than K (6) is memory: no place has
+// two names. Its pair, nested 6 deep, is EXACT.
+struct L7 {
+  int *p, *q;
+};
+struct L6 {
+  L7 a;
+};
+struct L5 {
+  L6 a;
+};
+struct L4 {
+  L5 a;
+};
+struct L3 {
+  L4 a;
+};
+struct L2 {
+  L3 a;
+};
+struct L1 {
+  L2 a;
+};
+void fg_F7() {
+  L1 t;
+  t.a.a.a.a.a.a.q = &g_Static;
+  L1 s;
+  s.a.a.a.a.a.a.q = &tl_Value;
+  t = s;
+  int *y = t.a.a.a.a.a.a.q;
+  "flow-point: f7-deep";
+// CHECK-LABEL: {{^}}point f7-deep @
+// CHECK-NEXT: Local(y) = {Local(t).Field(a).Field(a).Field(a).Field(a).Field(a).Field(a).Field(q).Any(held), null}
+// CHECK-NOT: {{^  [^ ]}}
+  fg_Use(y);
+}
+void fg_F7Pair() {
+  L2 t;
+  t.a.a.a.a.a.q = &g_Static;
+  L2 s;
+  s.a.a.a.a.a.q = &tl_Value;
+  t = s;
+  int *y = t.a.a.a.a.a.q;
+  "flow-point: f7-at-k";
+// CHECK-LABEL: {{^}}point f7-at-k @
+// CHECK-NEXT: Local(s).Field(a).Field(a).Field(a).Field(a).Field(a).Field(q) = {ThreadLocal(tl_Value)}
+// CHECK-NEXT: Local(t).Field(a).Field(a).Field(a).Field(a).Field(a).Field(p) = {uninit}
+// CHECK-NEXT: Local(t).Field(a).Field(a).Field(a).Field(a).Field(a).Field(q) = {ThreadLocal(tl_Value)}
+// CHECK-NEXT: Local(y) = {ThreadLocal(tl_Value)}
+// CHECK-NOT: {{^  [^ ]}}
+  fg_Use(y);
+}
+
+// Finding 9: a `dynamic_cast` to a pointer may give null (`ptr dynamic`);
+// its pair, a cast to a base, never does.
+struct CBase9 {
+  virtual ~CBase9();
+};
+struct CDerived9 : CBase9 {};
+void fg_F9(CBase9 *_p) {
+  CBase9 b;
+  if (auto *pD = dynamic_cast<CDerived9 *>(&b)) {
+    "flow-point: f9-cast";
+// CHECK-LABEL: {{^}}point f9-cast @
+// CHECK-NEXT: Local(pD) = {Local(b)}
+// CHECK-NOT: {{^  [^ ]}}
+  } else {
+    "flow-point: f9-null";
+// CHECK-LABEL: {{^}}point f9-null @
+// CHECK-NEXT: Local(pD) = {null}
+// CHECK-NOT: {{^  [^ ]}}
+  }
+}
+void fg_F9Pair(CDerived9 *_p) {
+  CDerived9 d;
+  if (CBase9 *pB = &d) {
+    "flow-point: f9-pair-base";
+// CHECK-LABEL: {{^}}point f9-pair-base @
+// CHECK-NEXT: Local(pB) = {Local(d).Base(CBase9)}
+// CHECK-NOT: {{^  [^ ]}}
+  } else {
+    "flow-point: f9-pair-null";
+// CHECK-LABEL: {{^}}point f9-pair-null: unreachable{{$}}
+  }
+}
+
+// The weak function: its address may be null.
+__attribute__((weak)) void fg_Weak();
+void fg_WeakAddress() {
+  void (*f)() = fg_Weak;
+  if (!f) {
+    "flow-point: weak-null";
+// CHECK-LABEL: {{^}}point weak-null @
+// CHECK-NEXT: Local(f) = {null}
+// CHECK-NOT: {{^  [^ ]}}
+  }
+}
+
+// Item 9 (a): the other side of a trusted handle's `!=` is read, so a
+// range-based `for`'s `__end` stays EXACT, as `__begin` does.
+void fg_RangeFor(TCVector<int *> &_Vector) {
+  for (int *p : _Vector) {
+    "flow-point: range-for";
+// CHECK-LABEL: {{^}}point range-for @
+// CHECK-NEXT: Local(__begin1) = {ParamReferent(_Vector), null, unknown@{{[0-9]+:[0-9]+}}}
+// CHECK-NEXT: Local(__end1) = {ParamReferent(_Vector), unknown@{{[0-9]+:[0-9]+}}}
+// CHECK-NEXT: Local(p) = {ParamReferent(_Vector).Deref, unknown@{{[0-9]+:[0-9]+}}}
+// CHECK-NOT: {{^  [^ ]}}
+    fg_Use(p);
+  }
 }
 
 // The pass: of each root, each cell-kind frame object EXACT or OPEN and what took it.
@@ -518,15 +765,15 @@ void fg_AssignmentResult() {
 // CELLS-NEXT: {{^}}  Local(p) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
 // CELLS-LABEL: {{^}}cells CLink::CLink{{$}}
 // CELLS-LABEL: {{^}}cells fg_P1{{$}}
-// CELLS-NEXT: {{^}}  Local(Link) OPEN by 9 construct object (C2): construct @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Local(Link) OPEN by 27 a class that runs code of its own (C3){{$}}
 // CELLS-LABEL: {{^}}cells CPlain::CPlain{{$}}
 // CELLS-LABEL: {{^}}cells fg_PlainDefaults{{$}}
-// CELLS-NEXT: {{^}}  Local(Plain) EXACT{{$}}
-// CELLS-NEXT: {{^}}  Local(Braces) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Local(Plain) OPEN by 27 a class that runs code of its own (C3){{$}}
+// CELLS-NEXT: {{^}}  Local(Braces) OPEN by 27 a class that runs code of its own (C3){{$}}
 // CELLS-LABEL: {{^}}cells fg_P2{{$}}
-// CELLS-NEXT: {{^}}  Local(Self) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Local(Self) OPEN by 27 a class that runs code of its own (C3){{$}}
 // CELLS-LABEL: {{^}}cells fg_N9{{$}}
-// CELLS-NEXT: {{^}}  Local(_Self) OPEN by 27 parameter made in place (C3){{$}}
+// CELLS-NEXT: {{^}}  Local(_Self) OPEN by 27 a class that runs code of its own (C3){{$}}
 // CELLS-LABEL: {{^}}cells fg_P3{{$}}
 // CELLS-NEXT: {{^}}  Local(_bChoose) EXACT{{$}}
 // CELLS-NEXT: {{^}}  Local(a) EXACT{{$}}
@@ -554,7 +801,7 @@ void fg_AssignmentResult() {
 // CELLS-NEXT: {{^}}  Local(x) OPEN by 10 ptr: ptr @{{[0-9]+:[0-9]+}}{{$}}
 // CELLS-NEXT: {{^}}  Local(n) EXACT{{$}}
 // CELLS-LABEL: {{^}}cells fg_N5{{$}}
-// CELLS-NEXT: {{^}}  Local(Object) OPEN by 25 default object: default @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Local(Object) OPEN by 27 a class that runs code of its own (C3){{$}}
 // CELLS-LABEL: {{^}}cells fg_N6{{$}}
 // CELLS-NEXT: {{^}}  Local(_pHolder) EXACT{{$}}
 // CELLS-LABEL: {{^}}cells fg_N7{{$}}
@@ -583,6 +830,8 @@ void fg_AssignmentResult() {
 // CELLS-LABEL: {{^}}cells UPun::UPun{{$}}
 // CELLS-LABEL: {{^}}cells fg_U11{{$}}
 // CELLS-LABEL: {{^}}cells fg_U12{{$}}
+// CELLS-NEXT: {{^}}  Local(p) EXACT{{$}}
+// CELLS-LABEL: {{^}}cells fg_U12Throwing{{$}}
 // CELLS-NEXT: {{^}}  Local(p) EXACT{{$}}
 // CELLS-LABEL: {{^}}cells fg_S7{{$}}
 // CELLS-NEXT: {{^}}  Local(i) EXACT{{$}}
@@ -618,6 +867,64 @@ void fg_AssignmentResult() {
 // CELLS-LABEL: {{^}}cells CAssigned::operator={{$}}
 // CELLS-LABEL: {{^}}cells CAssigned::CAssigned{{$}}
 // CELLS-LABEL: {{^}}cells fg_AssignmentResult{{$}}
-// CELLS-NEXT: {{^}}  Local(Left) OPEN by 6 addr: addr @{{[0-9]+:[0-9]+}}{{$}}
-// CELLS-NEXT: {{^}}  Local(Right) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Local(Left) OPEN by 27 a class that runs code of its own (C3){{$}}
+// CELLS-NEXT: {{^}}  Local(Right) OPEN by 27 a class that runs code of its own (C3){{$}}
+// CELLS-NEXT: {{^}}  Local(p) EXACT{{$}}
+// CELLS-LABEL: {{^}}cells SDmi::SDmi{{$}}
+// CELLS-LABEL: {{^}}cells fg_F2{{$}}
+// CELLS-NEXT: {{^}}  Local(s) OPEN by 27 a class that runs code of its own (C3){{$}}
+// CELLS-LABEL: {{^}}cells fg_F2Pair{{$}}
+// CELLS-NEXT: {{^}}  Local(s) EXACT{{$}}
+// CELLS-LABEL: {{^}}cells CInner3::CInner3{{$}}
+// CELLS-LABEL: {{^}}cells COuter3::COuter3{{$}}
+// CELLS-LABEL: {{^}}cells fg_F3{{$}}
+// CELLS-NEXT: {{^}}  Local(s) OPEN by 27 a class that runs code of its own (C3){{$}}
+// CELLS-NEXT: {{^}}  Local(q) EXACT{{$}}
+// CELLS-LABEL: {{^}}cells fg_F5{{$}}
+// CELLS-NEXT: {{^}}  Local(_h) OPEN by 27 a class that runs code of its own (C3){{$}}
+// CELLS-NEXT: {{^}}  Local(q) EXACT{{$}}
+// CELLS-LABEL: {{^}}cells fg_F5b{{$}}
+// CELLS-NEXT: {{^}}  Local(_h) OPEN by 27 a class that runs code of its own (C3){{$}}
+// CELLS-NEXT: {{^}}  Local(q) EXACT{{$}}
+// CELLS-LABEL: {{^}}cells CInner6::CInner6{{$}}
+// CELLS-LABEL: {{^}}cells CInner6::operator={{$}}
+// CELLS-LABEL: {{^}}cells CH6::CH6{{$}}
+// CELLS-LABEL: {{^}}cells fg_F6{{$}}
+// CELLS-NEXT: {{^}}  Local(_Src) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Local(h) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Local(q) EXACT{{$}}
+// CELLS-LABEL: {{^}}cells L7::L7{{$}}
+// CELLS-LABEL: {{^}}cells L7::operator={{$}}
+// CELLS-LABEL: {{^}}cells L6::L6{{$}}
+// CELLS-LABEL: {{^}}cells L6::operator={{$}}
+// CELLS-LABEL: {{^}}cells L5::L5{{$}}
+// CELLS-LABEL: {{^}}cells L5::operator={{$}}
+// CELLS-LABEL: {{^}}cells L4::L4{{$}}
+// CELLS-LABEL: {{^}}cells L4::operator={{$}}
+// CELLS-LABEL: {{^}}cells L3::L3{{$}}
+// CELLS-LABEL: {{^}}cells L3::operator={{$}}
+// CELLS-LABEL: {{^}}cells L2::L2{{$}}
+// CELLS-LABEL: {{^}}cells L2::operator={{$}}
+// CELLS-LABEL: {{^}}cells L1::L1{{$}}
+// CELLS-LABEL: {{^}}cells L1::operator={{$}}
+// CELLS-LABEL: {{^}}cells fg_F7{{$}}
+// CELLS-NEXT: {{^}}  Local(y) EXACT{{$}}
+// CELLS-LABEL: {{^}}cells fg_F7Pair{{$}}
+// CELLS-NEXT: {{^}}  Local(t) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Local(s) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Local(y) EXACT{{$}}
+// CELLS-LABEL: {{^}}cells CBase9::CBase9{{$}}
+// CELLS-LABEL: {{^}}cells CDerived9::~CDerived9{{$}}
+// CELLS-LABEL: {{^}}cells CDerived9::CDerived9{{$}}
+// CELLS-LABEL: {{^}}cells fg_F9{{$}}
+// CELLS-NEXT: {{^}}  Local(_p) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Local(pD) EXACT{{$}}
+// CELLS-LABEL: {{^}}cells fg_F9Pair{{$}}
+// CELLS-NEXT: {{^}}  Local(_p) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Local(pB) EXACT{{$}}
+// CELLS-LABEL: {{^}}cells fg_WeakAddress{{$}}
+// CELLS-NEXT: {{^}}  Local(f) EXACT{{$}}
+// CELLS-LABEL: {{^}}cells fg_RangeFor{{$}}
+// CELLS-NEXT: {{^}}  Local(__begin1) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Local(__end1) EXACT{{$}}
 // CELLS-NEXT: {{^}}  Local(p) EXACT{{$}}

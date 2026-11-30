@@ -42,21 +42,29 @@ namespace clang::tidy::malterlib::flow {
 
 namespace {
 
-bool plainAggregateObject(const CFunctionIR &IR, COperand Object,
-                          ASTContext &Context);
-
 /// Resume callbacks (CONTRACTS.md §1.C.5), declared here in ONE place until
 /// they are annotations (stage 2): the resume functions, with the promise
 /// they register with, and the awaiter types that resume through the
 /// promise's handlers (`CFutureCoroutineContext::f_Resume` before
 /// `Handle.resume()`: the second review of the model, §4.1).
-const char *const ResumeFunctions[] = {"fg_OnResume"};
-const char *const ResumePromises[] = {"CFutureCoroutineContext"};
+/// Matched by their qualified names (hasQualifiedName).
+const char *const ResumeFunctions[] = {"NMib::NConcurrency::fg_OnResume"};
+const char *const ResumePromises[] = {
+    "NMib::NConcurrency::CFutureCoroutineContext"};
 const char *const ResumingAwaiters[] = {
-    "TCFutureAwaiter", "TCBoundActorCallAwaiter", "TCFuturePackAwaiter",
-    "CCoroutineYieldAwaiter", "CCoroutineTransferOwnershipAwaiter",
+    "NMib::NConcurrency::TCFutureAwaiter",
+    "NMib::NConcurrency::TCBoundActorCallAwaiter",
+    "NMib::NConcurrency::TCFuturePackAwaiter",
+    "NMib::NConcurrency::CCoroutineYieldAwaiter",
+    "NMib::NConcurrency::CCoroutineTransferOwnershipAwaiter",
     // An async generator's `co_yield`: its producer is resumed that way.
+    "NMib::NConcurrency::NPrivate::TCAsyncGeneratorCoroutineContext::"
     "CYieldSuspender"};
+
+/// Whether \p Awaiter's class resumes through the promise's handlers.
+bool isResumingAwaiter(const CXXRecordDecl *Awaiter) {
+  return hasQualifiedName(Awaiter, ResumingAwaiters);
+}
 
 /// A resume registration: the guard G, the callback written at the call of
 /// the resume function, the `co_await` that initializes G, G's scope.
@@ -64,10 +72,20 @@ struct CRegistration {
   const VarDecl *Guard = nullptr;
   const LambdaExpr *Callback = nullptr;
   const CoroutineSuspendExpr *Await = nullptr;
-  const CompoundStmt *Scope = nullptr;
   const DeclStmt *Declaration = nullptr;
   /// The closure, made once at the call, alive to G's end.
   COperand Closure;
+};
+
+/// Where the resume registrations' callbacks run, decided on the IR of a
+/// first lowering of the root (CONTRACTS.md §1.C.5): at each suspension,
+/// the guards whose `decl` reaches it on every way with no end between, in
+/// the order made; the guards alive there on some ways only are refused.
+struct CRegistrationDecisions {
+  llvm::DenseMap<const CoroutineSuspendExpr *,
+                 llvm::SmallVector<const VarDecl *, 2>>
+      AliveAt;
+  llvm::DenseSet<const VarDecl *> Refused;
 };
 
 /// \p E past the nodes that end a full expression, which the CFG doesn't
@@ -233,11 +251,16 @@ const CDefaultSummary &defaultSummary(const Expr *Use, ASTContext &Context);
 class CLowering {
 public:
   CLowering(const CRoot &Root, ASTContext &Context, CFunctionIR &IR,
-            CLoweringStats &Stats)
+            CLoweringStats &Stats,
+            const CRegistrationDecisions *Decided = nullptr)
       : Root(Root), Context(Context), IR(IR), Stats(Stats),
-        Exceptions(Context.getLangOpts().CXXExceptions) {}
+        Exceptions(Context.getLangOpts().CXXExceptions), Decided(Decided) {}
 
   bool run();
+  /// Of a first lowering that found resume registrations: where their
+  /// callbacks run, which a second lowering splices.
+  bool hasRegistrations() const { return !Registrations.empty(); }
+  CRegistrationDecisions Decisions;
 
 private:
   // The parts of a root.
@@ -373,15 +396,10 @@ private:
   const Stmt *conditionKey(unsigned Ctx, const CFGBlock &Block);
   /// Whether \p To goes on evaluating the full expression \p Key.
   bool continuesIn(const CFGBlock &To, const Stmt *Key);
-  /// The handler whose block \p Block is in, if one is.
-  const CXXCatchStmt *handlerOf(const CFGBlock &Block);
-  llvm::DenseMap<const CFGBlock *, const CXXCatchStmt *> Handlers;
   /// A block that rethrows the exception being handled (the end of a
   /// constructor's or destructor's function-try-block handler).
   unsigned rethrow(unsigned Ctx);
   unsigned Rethrow = 0;
-  /// Whether \p Inner is in \p Outer, by the parents.
-  bool isWithin(const Stmt *Inner, const Stmt *Outer);
   /// Ends the locals a jump back before their declarations ends.
   void endJumpedBack(unsigned Ctx, const GotoStmt *Goto);
   /// Whether \p Parameter is the root's explicit object parameter taken by
@@ -569,6 +587,19 @@ private:
                               const CoroutineSuspendExpr *Suspension,
                               unsigned Resume);
   llvm::DenseMap<const CoroutineSuspendExpr *, unsigned> RegistrationSplices;
+  /// The promise calls of the `co_return`s.
+  llvm::DenseSet<const CallExpr *> CoreturnCalls;
+  /// Of each `co_return`'s promise call: kept marked only when its exception
+  /// leaves the body (not into a handler of the body's `try`).
+  void markCoreturns();
+  /// The decisions of a first lowering, null in it.
+  const CRegistrationDecisions *Decided = nullptr;
+  /// Of the first lowering: each suspension a callback may run at, with the
+  /// block its `suspend` ends.
+  llvm::SmallVector<std::pair<const CoroutineSuspendExpr *, unsigned>, 8>
+      SuspendBlocks;
+  /// Decides, on the first lowering's IR, where the callbacks run.
+  void decideRegistrations();
   /// The chain sites of each block.
   llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 1>> SitesOf;
 };
@@ -1101,6 +1132,24 @@ SourceLocation CLowering::anchorOf(unsigned Ctx, const Stmt *S) const {
 void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
                            unsigned CoreturnTo) {
   llvm::DenseMap<const CFGBlock *, unsigned> Start;
+  // The blocks of the function-try-block's handlers: what their `catch`
+  // blocks reach, but the exit (a jump into the `try` block is ill-formed).
+  llvm::DenseSet<const CFGBlock *> InFunctionTryHandler;
+  if (FunctionTry && Ctx == 0) {
+    llvm::SmallVector<const CFGBlock *, 16> Work;
+    for (const CFGBlock *Each : Graph)
+      if (const auto *Catch = dyn_cast_or_null<CXXCatchStmt>(Each->getLabel());
+          Catch && llvm::is_contained(FunctionTry->children(), Catch))
+        Work.push_back(Each);
+    while (!Work.empty()) {
+      const CFGBlock *Each = Work.pop_back_val();
+      if (Each == &Graph.getExit() || !InFunctionTryHandler.insert(Each).second)
+        continue;
+      for (const CFGBlock::AdjacentBlock &Successor : Each->succs())
+        if (const CFGBlock *To = Successor.getReachableBlock())
+          Work.push_back(To);
+    }
+  }
   // The blocks from the entry in reverse post order, so that what an element
   // uses was lowered before it; then the rest, which only an exception
   // reaches (a `try`'s dispatch and its handlers), the same way from each.
@@ -1383,7 +1432,6 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
     // it jumps from ends it (the CFG doesn't: [stmt.jump]).
     if (const auto *Goto = dyn_cast_or_null<GotoStmt>(Terminator))
       endJumpedBack(Ctx, Goto);
-    const CXXCatchStmt *InHandler = handlerOf(*Block);
     const Stmt *LeftCondition = conditionKey(Ctx, *Block);
     for (const CFGBlock::AdjacentBlock &Successor : Block->succs()) {
       const CFGBlock *To = Successor.getReachableBlock();
@@ -1411,10 +1459,9 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
       // function-try-block handler rethrows (a destructor's may also
       // `return`, N15). The exception object has no lifetime in the IR
       // (LOWERING.md §5.6): leaving a handler ends nothing of it.
-      if (InHandler && FunctionTry &&
-          llvm::is_contained(FunctionTry->children(), InHandler) &&
-          handlerOf(*To) != InHandler &&
-          !isa_and_nonnull<CXXCatchStmt>(To->getLabel()) &&
+      // A handler of the function-try-block is the CFG's blocks its
+      // `catch` reaches, which leave it only to the function's exit.
+      if (InFunctionTryHandler.contains(Block) && To == &Graph.getExit() &&
           (isa_and_nonnull<CXXConstructorDecl>(Function) ||
            (isa_and_nonnull<CXXDestructorDecl>(Function) && !EndsInReturn)))
         Target = rethrow(Ctx);
@@ -2035,41 +2082,6 @@ bool CLowering::continuesIn(const CFGBlock &To, const Stmt *Key) {
   }
 }
 
-const CXXCatchStmt *CLowering::handlerOf(const CFGBlock &Block) {
-  if (const auto It = Handlers.find(&Block); It != Handlers.end())
-    return It->second;
-  const CXXCatchStmt *Found = nullptr;
-  const Stmt *Any = dyn_cast_or_null<CXXCatchStmt>(Block.getLabel());
-  if (Any)
-    Found = cast<CXXCatchStmt>(Any);
-  if (!Any)
-    for (const CFGElement &Element : Block)
-      if (const auto Statement = Element.getAs<CFGStmt>()) {
-        Any = Statement->getStmt();
-        break;
-      }
-  if (!Any)
-    Any = Block.getTerminatorStmt();
-  if (!Found && Any) {
-    TraversalKindScope AsIs(Context, TK_AsIs);
-    for (DynTypedNode Node = DynTypedNode::create(*Any);;) {
-      const auto Parents = Context.getParents(Node);
-      if (Parents.empty())
-        break;
-      Node = parentOf(Parents, Context);
-      if (const auto *Catch = Node.get<CXXCatchStmt>()) {
-        Found = Catch;
-        break;
-      }
-      // Through a variable's initializer to its declaration (L7, D1).
-      if (Node.get<Decl>() && !Node.get<VarDecl>())
-        break;
-    }
-  }
-  Handlers[&Block] = Found;
-  return Found;
-}
-
 unsigned CLowering::rethrow(unsigned Ctx) {
   if (Rethrow)
     return Rethrow;
@@ -2146,7 +2158,8 @@ void CLowering::endJumpedBack(unsigned Ctx, const GotoStmt *Goto) {
   TraversalKindScope AsIs(Context, TK_AsIs);
   for (DynTypedNode Node = DynTypedNode::create(*Goto);;) {
     const auto Parents = Context.getParents(Node);
-    if (Parents.empty() || Node.get<Decl>())
+    // Through a variable's initializer to its declaration (L7, D1).
+    if (Parents.empty() || (Node.get<Decl>() && !Node.get<VarDecl>()))
       break;
     Node = parentOf(Parents, Context);
     const auto *InExpression = Node.get<StmtExpr>();
@@ -2166,7 +2179,17 @@ void CLowering::endJumpedBack(unsigned Ctx, const GotoStmt *Goto) {
       Full = ParentExpr;
       Up = Parent;
     }
-    if (isWithin(Label, Full))
+    // The label in the same full expression: nothing of it is left.
+    bool bWithin = false;
+    for (llvm::SmallVector<const Stmt *, 16> Nodes{Full};
+         !Nodes.empty() && !bWithin;) {
+      const Stmt *Node = Nodes.pop_back_val();
+      bWithin = Node == Label;
+      if (Node)
+        for (const Stmt *Child : Node->children())
+          Nodes.push_back(Child);
+    }
+    if (bWithin)
       break;
     // Its temporaries, not those of the statements in a statement
     // expression (their own full expressions), a lambda's or a default's.
@@ -2192,18 +2215,6 @@ void CLowering::endJumpedBack(unsigned Ctx, const GotoStmt *Goto) {
     }
   }
   flushEnds();
-}
-
-bool CLowering::isWithin(const Stmt *Inner, const Stmt *Outer) {
-  TraversalKindScope AsIs(Context, TK_AsIs);
-  for (DynTypedNode Node = DynTypedNode::create(*Inner);;) {
-    if (Node.get<Stmt>() == Outer)
-      return true;
-    const auto Parents = Context.getParents(Node);
-    if (Parents.empty() || Node.get<Decl>())
-      return false;
-    Node = parentOf(Parents, Context);
-  }
 }
 
 void CLowering::initializerEnds() {
@@ -2554,10 +2565,7 @@ void CLowering::findRegistrations(const CoroutineBodyStmt *Body) {
     if (const auto *Class = Promise->getType()->getAsCXXRecordDecl();
         Class && Class->hasDefinition()) {
       auto Named = [](const CXXRecordDecl *Each) {
-        for (const char *Name : ResumePromises)
-          if (Each->getIdentifier() && Each->getName() == Name)
-            return true;
-        return false;
+        return hasQualifiedName(Each, ResumePromises);
       };
       bPromise =
           Named(Class) || !Class->forallBases([&](const CXXRecordDecl *Base) {
@@ -2601,10 +2609,7 @@ void CLowering::findRegistrations(const CoroutineBodyStmt *Body) {
                         Await->getOperand()->IgnoreImplicit()->IgnoreParens())
                   : nullptr;
         const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
-        bool bResume = false;
-        if (Callee && Callee->getIdentifier())
-          for (const char *Name : ResumeFunctions)
-            bResume |= Callee->getName() == Name;
+        const bool bResume = hasQualifiedName(Callee, ResumeFunctions);
         const LambdaExpr *Callback = nullptr;
         if (bResume && Call->getNumArgs() == 1) {
           const Expr *Argument = Call->getArg(0)->IgnoreImplicit();
@@ -2627,10 +2632,7 @@ void CLowering::findRegistrations(const CoroutineBodyStmt *Body) {
           Made.Callback = Callback;
           Made.Await = Await;
           Made.Declaration = Declaration;
-          TraversalKindScope AsIs(Context, TK_AsIs);
-          for (const auto &Parent : Context.getParents(*Declaration))
-            Made.Scope = Parent.get<CompoundStmt>();
-          if (Made.Scope)
+          if (!Decided || !Decided->Refused.contains(Guard))
             Found.push_back(Made);
         }
       }
@@ -2668,10 +2670,11 @@ unsigned CLowering::registrationResume(unsigned Ctx,
 unsigned CLowering::resumeSplices(unsigned Ctx,
                                   const CoroutineSuspendExpr *Suspension,
                                   unsigned Resume, bool &bDeclared) {
-  // The registrations alive on every way at the suspension: in the body,
-  // within G's block and after G's declaration (a jump into G's scope past
-  // its initialization is ill-formed, one out of it ends G), in the order
-  // made.
+  // The registrations alive on every way at the suspension, decided on the
+  // IR (CONTRACTS.md §1.C.5): the first lowering records where each
+  // suspension's `suspend` is, the second splices. A registration's own
+  // `co_await` runs no earlier registration's callback (the framework
+  // resumes it at once, not through the promise's handlers).
   bDeclared = false;
   bool bInBody = false;
   for (unsigned At = Ctx; At < Contexts.size(); At = Contexts[At].Parent) {
@@ -2681,23 +2684,27 @@ unsigned CLowering::resumeSplices(unsigned Ctx,
   }
   if (!bInBody || Registrations.empty())
     return Resume;
-  const SourceManager &SM = Context.getSourceManager();
-  llvm::SmallVector<const CRegistration *, 2> Alive;
   for (const CRegistration &Each : Registrations)
-    if (Each.Await != Suspension && Suspension->getBeginLoc().isValid() &&
-        isWithin(Suspension, Each.Scope) &&
-        SM.isBeforeInTranslationUnit(Each.Declaration->getEndLoc(),
-                                     Suspension->getBeginLoc()))
-      Alive.push_back(&Each);
+    if (Each.Await == Suspension)
+      return Resume;
+  if (!Decided) {
+    SuspendBlocks.push_back({Suspension, Current});
+    return Resume;
+  }
+  llvm::SmallVector<const CRegistration *, 2> Alive;
+  if (const auto It = Decided->AliveAt.find(Suspension);
+      It != Decided->AliveAt.end())
+    for (const VarDecl *Guard : It->second)
+      for (const CRegistration &Each : Registrations)
+        if (Each.Guard == Guard)
+          Alive.push_back(&Each);
   if (Alive.empty())
     return Resume;
   // Whether the awaiter resumes through the promise's handlers.
   if (const Expr *Common = Suspension->getCommonExpr())
     if (const auto *Awaiter =
-            Common->getType().getNonReferenceType()->getAsCXXRecordDecl();
-        Awaiter && Awaiter->getIdentifier())
-      for (const char *Name : ResumingAwaiters)
-        bDeclared |= Awaiter->getName() == Name;
+            Common->getType().getNonReferenceType()->getAsCXXRecordDecl())
+      bDeclared = isResumingAwaiter(Awaiter);
   // Each splice, the last made last.
   unsigned Next = Resume;
   for (auto It = Alive.rbegin(); It != Alive.rend(); ++It) {
@@ -2707,6 +2714,111 @@ unsigned CLowering::resumeSplices(unsigned Ctx,
     Next = Splice;
   }
   return Next;
+}
+
+void CLowering::markCoreturns() {
+  for (CBlock &Block : IR.Blocks) {
+    if (Block.Instructions.empty() ||
+        !Block.Instructions.back().bCoreturnLeavesBody)
+      continue;
+    for (const CEdge &Edge : Block.Successors) {
+      if (Edge.Kind != EEdge::Exception)
+        continue;
+      unsigned To = Edge.Block;
+      if (IR.Blocks[To].bLanding && IR.Blocks[To].Successors.size() == 1)
+        To = IR.Blocks[To].Successors[0].Block;
+      if (IR.Blocks[To].Terminator == ETerminator::Dispatch)
+        Block.Instructions.back().bCoreturnLeavesBody = false;
+    }
+  }
+  // One that isn't its block's last can't throw.
+}
+
+void CLowering::decideRegistrations() {
+  // A forward dataflow over the IR of the guards' places: may and must be
+  // alive (a `decl` makes one; an `ends` or an `unwound` that lists it ends
+  // it), on every edge.
+  const unsigned nGuards = Registrations.size();
+  llvm::DenseMap<unsigned, unsigned> GuardOf;
+  for (unsigned Id = 0; Id < IR.Places.size(); ++Id) {
+    const CPlace &Place = IR.Places[Id];
+    if (Place.Root != ERoot::Local || !Place.Path.empty())
+      continue;
+    for (unsigned Guard = 0; Guard < nGuards; ++Guard)
+      if (Place.Anchor == Registrations[Guard].Guard)
+        GuardOf[Id] = Guard;
+  }
+  const unsigned nBlocks = IR.Blocks.size();
+  std::vector<llvm::BitVector> MayIn(nBlocks, llvm::BitVector(nGuards));
+  std::vector<llvm::BitVector> MustIn(nBlocks, llvm::BitVector(nGuards, true));
+  std::vector<bool> Reached(nBlocks);
+  MustIn[IR.Entry].reset();
+  Reached[IR.Entry] = true;
+  auto Apply = [&](unsigned Block, llvm::BitVector &May,
+                   llvm::BitVector &Must) {
+    auto Set = [&](const COperand &Operand, bool bAlive) {
+      if (Operand.Kind != EOperand::Place)
+        return;
+      if (const auto It = GuardOf.find(Operand.Id); It != GuardOf.end()) {
+        May[It->second] = bAlive || (May[It->second] && bAlive);
+        Must[It->second] = bAlive;
+      }
+    };
+    for (const CInstruction &Made : IR.Blocks[Block].Instructions) {
+      if (Made.Op == EOp::Decl)
+        Set(Made.Target, true);
+      else if (Made.Op == EOp::Ends)
+        for (const CEnd &End : Made.Ends)
+          Set(End.Object, false);
+      else if (Made.Op == EOp::Unwound)
+        for (const COperand &Operand : Made.Operands)
+          Set(Operand, false);
+    }
+  };
+  llvm::SmallVector<unsigned, 32> Work{IR.Entry};
+  while (!Work.empty()) {
+    const unsigned Block = Work.pop_back_val();
+    llvm::BitVector May = MayIn[Block], Must = MustIn[Block];
+    Apply(Block, May, Must);
+    for (const CEdge &Edge : IR.Blocks[Block].Successors) {
+      const unsigned To = Edge.Block;
+      bool bChanged = !Reached[To];
+      if (!Reached[To]) {
+        Reached[To] = true;
+        MayIn[To] = May;
+        MustIn[To] = Must;
+      } else {
+        llvm::BitVector NewMay = MayIn[To], NewMust = MustIn[To];
+        NewMay |= May;
+        NewMust &= Must;
+        bChanged = NewMay != MayIn[To] || NewMust != MustIn[To];
+        MayIn[To] = std::move(NewMay);
+        MustIn[To] = std::move(NewMust);
+      }
+      if (bChanged)
+        Work.push_back(To);
+    }
+  }
+  // After each suspension's `suspend`: alive on every way, spliced; on some
+  // ways only, the registration refused.
+  for (const auto &[Suspension, Block] : SuspendBlocks) {
+    if (!Reached[Block])
+      continue;
+    llvm::BitVector May = MayIn[Block], Must = MustIn[Block];
+    Apply(Block, May, Must);
+    auto &Alive = Decisions.AliveAt[Suspension];
+    for (unsigned Guard = 0; Guard < nGuards; ++Guard)
+      if (Must[Guard])
+        Alive.push_back(Registrations[Guard].Guard);
+      else if (May[Guard])
+        Decisions.Refused.insert(Registrations[Guard].Guard);
+    // In the order made.
+    const SourceManager &SM = Context.getSourceManager();
+    llvm::stable_sort(Alive, [&](const VarDecl *Left, const VarDecl *Right) {
+      return SM.isBeforeInTranslationUnit(Left->getBeginLoc(),
+                                          Right->getBeginLoc());
+    });
+  }
 }
 
 void CLowering::spliceCallback(unsigned Ctx, const CRegistration &Registration,
@@ -3460,8 +3572,12 @@ void CLowering::suspensionRoles(const Stmt *Subtree) {
             Suspension->getSuspendExpr(), Suspension->getResumeExpr()})
         Implicit(Part, Written);
     }
-    if (const auto *Return = dyn_cast<CoreturnStmt>(S))
+    if (const auto *Return = dyn_cast<CoreturnStmt>(S)) {
       Implicit(Return->getPromiseCall(), Return->getOperand());
+      if (const auto *Call = dyn_cast_or_null<CallExpr>(
+              pastFullExpression(Return->getPromiseCall())))
+        CoreturnCalls.insert(Call);
+    }
     // The holding variables' initializers of a structured binding (`get`).
     if (const auto *Declared = dyn_cast<DeclStmt>(S))
       for (const Decl *Each : Declared->decls())
@@ -3619,6 +3735,9 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
   Made.Operands.assign(Arguments.begin(), Arguments.end());
   Made.Target = ResultObject;
   Made.Callee = CalleeValue;
+  // A `co_return`'s own promise call: where its exception goes is decided
+  // when the landings are (markCoreturns).
+  Made.bCoreturnLeavesBody = CoreturnCalls.contains(E);
   const COperand Object =
       isa_and_nonnull<CXXDestructorDecl>(Callee) && !Arguments.empty()
           ? Arguments.front()
@@ -3725,9 +3844,12 @@ COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
       return derefOf(Ctx, E, Derived);
     }
     // A dynamic cast of a pointer reads the object's dynamic type, as
-    // `typeid` does (N18).
-    if (E->getCastKind() == CK_Dynamic && Value.Kind != EOperand::Null)
-      load(Ctx, E, derefOf(Ctx, E, Value));
+    // `typeid` does (N18), and gives null when it fails: its own kind.
+    if (E->getCastKind() == CK_Dynamic) {
+      if (Value.Kind != EOperand::Null)
+        load(Ctx, E, derefOf(Ctx, E, Value));
+      return Pointer(EPointer::Dynamic, Class);
+    }
     return Pointer(EPointer::Derived, Class);
   }
   case CK_BitCast: {
@@ -4603,26 +4725,6 @@ COperand CLowering::of(unsigned Ctx, const AtomicExpr *S) {
 
 COperand CLowering::of(unsigned Ctx, const CXXConstructExpr *S) {
   const COperand Made = resultObjectOf(Ctx, S);
-  // The implicit default constructor of a simple aggregate made in the
-  // frame, whose default member initializers are plain: their values
-  // stored into its members (C2 (c)).
-  if (const CXXConstructorDecl *Constructor = S->getConstructor();
-      Constructor && Constructor->isDefaultConstructor() &&
-      !Constructor->isUserProvided() && !Constructor->isTrivial() &&
-      Made.Kind == EOperand::Place && plainAggregateObject(IR, Made, Context)) {
-    for (const FieldDecl *Field : Constructor->getParent()->fields()) {
-      if (!Field->hasInClassInitializer())
-        continue;
-      CInstruction &Value = emit(EOp::Default, Ctx, S);
-      Value.Declaration = Field;
-      Value.Key = Field->getInClassInitializer();
-      Value.Result = IR.registerOf(Field->getInClassInitializer(), false);
-      const unsigned Stored = Value.Result;
-      store(Ctx, S, fieldOf(Ctx, S, Made, Field), {EOperand::Register, Stored},
-            EStore::Init);
-    }
-    return {EOperand::Object, Made.Id};
-  }
   const llvm::SmallVector<COperand, 4> Arguments =
       argumentsOf(Ctx, S, effectsOf(S, Context));
   CInstruction &Construct = emit(EOp::Construct, Ctx, S);
@@ -4872,6 +4974,13 @@ COperand CLowering::of(unsigned Ctx, const CXXNewExpr *S) {
   }
   if (S->isArray())
     Place.Path.push_back({EStep::Element, nullptr, 0});
+  // A non-throwing allocation function gives null when it fails
+  // (CONTRACTS.md §1.C.1).
+  if (S->shouldNullCheckAllocation())
+    return {EOperand::Register,
+            emitResult(EOp::Pointer, Ctx, S, false, {},
+                       {{EOperand::Address, IR.place(Place)}}, nullptr,
+                       static_cast<uint8_t>(EPointer::OrNull))};
   return {EOperand::Address, IR.place(Place)};
 }
 
@@ -5255,102 +5364,6 @@ const CDefaultSummary &defaultSummary(const Expr *Use, ASTContext &Context) {
   return Summary;
 }
 
-} // namespace
-
-bool plainDefaultMemberInitializer(const FieldDecl *Field,
-                                   ASTContext &Context) {
-  // C2: its root mentions `This` only as the destination of its final store
-  // (one `store` into exactly This.f) or in loads. Each field's once in a
-  // translation unit.
-  thread_local const ASTContext *Of = nullptr;
-  thread_local llvm::DenseMap<const FieldDecl *, int> Plain;
-  if (Of != &Context) {
-    Plain.clear();
-    Of = &Context;
-  }
-  if (!Field || !Field->getInClassInitializer())
-    return false;
-  if (const auto It = Plain.find(Field); It != Plain.end())
-    return It->second > 0;
-  Plain[Field] = 0;
-  CRoot Root;
-  Root.Kind = ERootKind::DefaultInitializer;
-  Root.Field = Field;
-  Root.Default = Field->getInClassInitializer();
-  CLoweringStats Stats;
-  const std::unique_ptr<CFunctionIR> IR = lowerRoot(Root, Context, Stats);
-  if (!IR)
-    return false;
-  auto OfThis = [&](const COperand &Operand) {
-    return (Operand.Kind == EOperand::Place ||
-            Operand.Kind == EOperand::Address ||
-            Operand.Kind == EOperand::Object) &&
-           IR->Places[Operand.Id].Root == ERoot::This;
-  };
-  unsigned nStores = 0;
-  for (const CBlock &Block : IR->Blocks)
-    for (const CInstruction &Made : Block.Instructions) {
-      bool bTarget = OfThis(Made.Target);
-      if (bTarget) {
-        const CPlace &Place = IR->Places[Made.Target.Id];
-        if (Made.Op == EOp::Load && Made.Target.Kind == EOperand::Place)
-          bTarget = false;
-        else if (Made.Op == EOp::Store && Made.Target.Kind == EOperand::Place &&
-                 Place.Path.size() == 1 && Place.Path[0].Kind == EStep::Field &&
-                 Place.Path[0].Declaration == Field) {
-          ++nStores;
-          bTarget = false;
-        }
-      }
-      if (bTarget || OfThis(Made.Callee) || llvm::any_of(Made.Operands, OfThis))
-        return false;
-      for (const CEnd &End : Made.Ends)
-        if (OfThis(End.Object))
-          return false;
-    }
-  if (nStores != 1)
-    return false;
-  Plain[Field] = 1;
-  return true;
-}
-
-bool everyDefaultMemberInitializerPlain(const CXXRecordDecl *Class,
-                                        ASTContext &Context) {
-  if (!Class || !Class->hasDefinition())
-    return false;
-  for (const FieldDecl *Field : Class->getDefinition()->fields())
-    if (Field->hasInClassInitializer() &&
-        !plainDefaultMemberInitializer(Field, Context))
-      return false;
-  return true;
-}
-
-namespace {
-
-/// Whether \p Object is a frame object of a simple aggregate whose every
-/// default member initializer is plain: its default member initializers
-/// are lowered as stores of their values (C2 (c)).
-bool plainAggregateObject(const CFunctionIR &IR, COperand Object,
-                          ASTContext &Context) {
-  if ((Object.Kind != EOperand::Place && Object.Kind != EOperand::Address &&
-       Object.Kind != EOperand::Object) ||
-      Object.Id >= IR.Places.size())
-    return false;
-  const CPlace &Place = IR.Places[Object.Id];
-  if ((Place.Root != ERoot::Local && Place.Root != ERoot::Temporary) ||
-      !Place.Path.empty())
-    return false;
-  QualType Type = Place.Type;
-  if (Place.Root == ERoot::Local)
-    if (const auto *Declared = dyn_cast_or_null<ValueDecl>(
-            static_cast<const Decl *>(Place.Anchor)))
-      Type = Declared->getType();
-  if (Type.isNull() || !isSimpleAggregate(Type))
-    return false;
-  return everyDefaultMemberInitializerPlain(Type->getAsCXXRecordDecl(),
-                                            Context);
-}
-
 COperand CLowering::applyDefault(unsigned Ctx, const Expr *Use,
                                  const Expr *Default, const Decl *Declared,
                                  COperand This) {
@@ -5369,20 +5382,13 @@ COperand CLowering::applyDefault(unsigned Ctx, const Expr *Use,
                                     isa<CXXDefaultArgExpr>(Use)
                                 ? IR.registerOf(Use, Places)
                                 : 0;
-  // A plain default member initializer of a simple aggregate made in the
-  // frame: its value, stored into the member (C2 (c)); the object isn't
-  // given to it.
-  const bool bStore = isa<CXXDefaultInitExpr>(Use) &&
-                      isa<FieldDecl>(Declared) &&
-                      plainAggregateObject(IR, This, Context);
   CInstruction &Made = emit(EOp::Default, Used, Use);
   Made.Declaration = Declared;
   Made.Key = Default;
-  Made.Result = bStore ? IR.registerOf(Use, false) : Register;
+  Made.Result = Register;
   Made.Target = ResultObject;
-  if (This && !bStore)
+  if (This)
     Made.Operands.push_back(This);
-  const unsigned Stored = Made.Result;
   // What it makes that the caller ends, and whether it can throw: from the
   // default's own root, the temporaries it hands to the use (its `decl
   // kept` ones, "if made" where not made on every way), never from a second
@@ -5406,11 +5412,6 @@ COperand CLowering::applyDefault(unsigned Ctx, const Expr *Use,
                   Extending && !isa<ParmVarDecl>(Extending) ? Anchor : Use,
                   bMaybe);
   }
-  if (bStore)
-    store(Ctx, Use,
-          fieldOf(Ctx, Use, {EOperand::Place, This.Id},
-                  cast<ValueDecl>(Declared)),
-          {EOperand::Register, Stored}, EStore::Init);
   if (ResultObject)
     return ResultObject.Kind == EOperand::Place
                ? COperand{EOperand::Object, ResultObject.Id}
@@ -5847,6 +5848,9 @@ bool CLowering::run() {
     return false;
   exits(rootParameters());
   chains();
+  markCoreturns();
+  if (!Decided && !Registrations.empty())
+    decideRegistrations();
   foldReferences();
   markReturnsTwice();
   canonical();
@@ -6360,7 +6364,18 @@ std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,
   IR->Kind = Root.Kind;
   ++Stats.Roots;
   CLowering Lowering(Root, Context, *IR, Stats);
-  if (!Lowering.run()) {
+  bool bBuilt = Lowering.run();
+  // A coroutine with resume registrations: lowered again with where their
+  // callbacks run, decided on the first IR (CONTRACTS.md §1.C.5).
+  if (bBuilt && Lowering.hasRegistrations()) {
+    auto Again = std::make_unique<CFunctionIR>();
+    Again->Kind = Root.Kind;
+    CLoweringStats Unused;
+    CLowering Second(Root, Context, *Again, Unused, &Lowering.Decisions);
+    bBuilt = Second.run();
+    IR = std::move(Again);
+  }
+  if (!bBuilt) {
     ++Stats.Failed;
     Stats.FailedAt.push_back(IR->Owner ? IR->Owner->getLocation()
                                        : SourceLocation());

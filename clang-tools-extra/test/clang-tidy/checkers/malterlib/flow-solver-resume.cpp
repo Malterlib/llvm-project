@@ -27,8 +27,10 @@ struct CEntry {
 struct CCoroutineOnResumeScope {
   ~CCoroutineOnResumeScope();
 };
-// The framework's shapes, by name: the promise registers the callbacks, the
-// future's awaiter resumes through its handlers, another awaiter doesn't.
+// The framework's shapes, by their qualified names: the promise registers
+// the callbacks, the future's awaiter resumes through its handlers, another
+// awaiter doesn't.
+namespace NMib::NConcurrency {
 struct CFutureCoroutineContext {
   void unhandled_exception();
   std::suspend_never initial_suspend() noexcept;
@@ -60,6 +62,15 @@ template <class T> struct TCFuture {
 template <class T> struct TCOther {
   TCOtherAwaiter<T> operator co_await();
 };
+// A promise whose `return_value` takes its argument by reference.
+template <class T> struct TCRefFuture {
+  struct promise_type : CFutureCoroutineContext {
+    TCRefFuture get_return_object();
+    template <class U> void return_value(U &&_Value);
+  };
+};
+} // namespace NMib::NConcurrency
+using namespace NMib::NConcurrency;
 TCFuture<CEntry *> fg_GetEntry();
 TCOther<int> fg_Other();
 TCFuture<int> fg_Work();
@@ -165,70 +176,291 @@ TCFuture<int> fg_GuardUsed(int _Key) {
   co_return pEntry->m_Value;
 }
 
+// Finding 1 of the third review of the solver: alive is decided on the IR,
+// so a suspension inside a variable's initializer, a `for` or `if`
+// init-statement, a conditional or a logical operator is spliced as one in
+// an expression statement is. Each point: the callback's target and the
+// ready way's (a ready awaiter resumes without the handlers).
+int g_Static;
+thread_local int tl_Value;
+int fg_Int();
+TCFuture<int> fg_InInitializers() {
+  int *p = &g_Static;
+  auto G = co_await fg_OnResume([&]() -> CExceptionPointer {
+    p = &tl_Value;
+    return {};
+  });
+  p = &g_Static;
+  int k = co_await fg_Work();
+  "flow-point: declaration";
+// CHECK-LABEL: {{^}}point declaration @
+// CHECK-NEXT: Local(k) = {unknown@{{[0-9]+:[0-9]+}}}
+// CHECK-NEXT: Local(p) = {Global(g_Static), ThreadLocal(tl_Value)}
+// CHECK-NOT: {{^  [^ ]}}
+  p = &g_Static;
+  for (int i = co_await fg_Work(); i < 3; ++i) {
+    "flow-point: for-init";
+// CHECK-LABEL: {{^}}point for-init @
+// CHECK-NEXT: Local(i) = {unknown@{{[0-9]+:[0-9]+}}}
+// CHECK-NEXT: Local(k) = {unknown@{{[0-9]+:[0-9]+}}} stale
+// CHECK-NEXT: Local(p) = {Global(g_Static), ThreadLocal(tl_Value)}
+// CHECK-NOT: {{^  [^ ]}}
+    break;
+  }
+  p = &g_Static;
+  if (int j = co_await fg_Work(); j) {
+    "flow-point: if-init";
+// CHECK-LABEL: {{^}}point if-init @
+// CHECK-NEXT: Local(i) = {uninit} stale
+// CHECK-NEXT: Local(j) = {unknown@{{[0-9]+:[0-9]+}}}
+// CHECK-NEXT: Local(k) = {unknown@{{[0-9]+:[0-9]+}}} stale
+// CHECK-NEXT: Local(p) = {Global(g_Static), ThreadLocal(tl_Value)}
+// CHECK-NOT: {{^  [^ ]}}
+  }
+  p = &g_Static;
+  int r = fg_Int() ? co_await fg_Work() : 0;
+  "flow-point: conditional";
+// CHECK-LABEL: {{^}}point conditional @
+// CHECK-NEXT: Local(i) = {uninit} stale
+// CHECK-NEXT: Local(j) = {uninit} stale
+// CHECK-NEXT: Local(k) = {unknown@{{[0-9]+:[0-9]+}}} stale
+// CHECK-NEXT: Local(p) = {Global(g_Static), ThreadLocal(tl_Value)}
+// CHECK-NEXT: Local(r) = {unknown@{{[0-9]+:[0-9]+}}}
+// CHECK-NOT: {{^  [^ ]}}
+  p = &g_Static;
+  int s = fg_Int() && co_await fg_Work();
+  "flow-point: logical";
+// CHECK-LABEL: {{^}}point logical @
+// CHECK-NEXT: Local(i) = {uninit} stale
+// CHECK-NEXT: Local(j) = {uninit} stale
+// CHECK-NEXT: Local(k) = {unknown@{{[0-9]+:[0-9]+}}} stale
+// CHECK-NEXT: Local(p) = {Global(g_Static), ThreadLocal(tl_Value)}
+// CHECK-NEXT: Local(r) = {unknown@{{[0-9]+:[0-9]+}}} stale
+// CHECK-NEXT: Local(s) = {}
+// CHECK-NOT: {{^  [^ ]}}
+  p = &g_Static;
+  fg_Int();
+  "flow-point: statement-before";
+// CHECK-LABEL: {{^}}point statement-before @
+// CHECK-NEXT: Local(i) = {uninit} stale
+// CHECK-NEXT: Local(j) = {uninit} stale
+// CHECK-NEXT: Local(k) = {unknown@{{[0-9]+:[0-9]+}}} stale
+// CHECK-NEXT: Local(p) = {Global(g_Static)}
+// CHECK-NEXT: Local(r) = {unknown@{{[0-9]+:[0-9]+}}} stale
+// CHECK-NEXT: Local(s) = {}
+// CHECK-NOT: {{^  [^ ]}}
+  co_await fg_Work();
+  "flow-point: statement";
+// CHECK-LABEL: {{^}}point statement @
+// CHECK-NEXT: Local(i) = {uninit} stale
+// CHECK-NEXT: Local(j) = {uninit} stale
+// CHECK-NEXT: Local(k) = {unknown@{{[0-9]+:[0-9]+}}} stale
+// CHECK-NEXT: Local(p) = {Global(g_Static), ThreadLocal(tl_Value)}
+// CHECK-NEXT: Local(r) = {unknown@{{[0-9]+:[0-9]+}}} stale
+// CHECK-NEXT: Local(s) = {} stale
+// CHECK-NOT: {{^  [^ ]}}
+  co_return k + r + s;
+}
+
+// A guard in a nested scope: spliced at a suspension in its scope, not
+// after it.
+TCFuture<int> fg_AliveOnSomeWays(int _Selector) {
+  int *p = &g_Static;
+  if (_Selector) {
+    auto G = co_await fg_OnResume([&]() -> CExceptionPointer {
+      p = &tl_Value;
+      return {};
+    });
+    co_await fg_Work();
+    "flow-point: alive-in-scope";
+// CHECK-LABEL: {{^}}point alive-in-scope @
+// CHECK-NEXT: Local(_Selector') = {} stale
+// CHECK-NEXT: Local(_Selector) = {uninit} stale
+// CHECK-NEXT: Local(p) = {ThreadLocal(tl_Value)}
+// CHECK-NOT: {{^  [^ ]}}
+  }
+  co_await fg_Work();
+  "flow-point: after-scope";
+// CHECK-LABEL: {{^}}point after-scope @
+// CHECK-NEXT: Local(_Selector') = {} stale
+// CHECK-NEXT: Local(_Selector) = {uninit} stale
+// CHECK-NEXT: Local(p) = {Global(g_Static), ThreadLocal(tl_Value)} stale
+// CHECK-NOT: {{^  [^ ]}}
+  co_return 0;
+}
+
+// Item 9 (b): a second registration's own `co_await` runs no earlier
+// registration's callback (the framework resumes it at once): after it, p
+// is what the second callback set, not the first's.
+TCFuture<int> fg_TwoRegistrations() {
+  int *p = &g_Static;
+  auto G1 = co_await fg_OnResume([&]() -> CExceptionPointer {
+    p = &tl_Value;
+    return {};
+  });
+  p = &g_Static;
+  auto G2 = co_await fg_OnResume([&]() -> CExceptionPointer {
+    p = nullptr;
+    return {};
+  });
+  "flow-point: after-second-registration";
+// CHECK-LABEL: {{^}}point after-second-registration @
+// CHECK-NEXT: Local(p) = {null}
+// CHECK-NOT: {{^  [^ ]}}
+  co_return 0;
+}
+
+// Finding 4: a `co_return`'s promise call takes its argument by reference;
+// where its exception may go to a handler of the body, which names the
+// argument again, the argument is taken (OPEN); where it leaves the body
+// (to `unhandled_exception`), it isn't (row 8 (d)).
+void fg_WriteThrough();
+TCRefFuture<int *> fg_CoreturnInHandler() {
+  int *x = &g_Static;
+  try {
+    co_return x;
+  } catch (...) {
+    fg_WriteThrough();
+    int *y = x;
+    "flow-point: coreturn-handler";
+// CHECK-LABEL: {{^}}point coreturn-handler @
+// CHECK-NEXT: Local(x) open = {Global(g_Static), unknown(any)} stale
+// CHECK-NEXT: Local(y) = {Global(g_Static), unknown(any)} stale
+// CHECK-NOT: {{^  [^ ]}}
+  }
+  co_return nullptr;
+}
+TCRefFuture<int *> fg_CoreturnLeavesBody() {
+  int *x = &g_Static;
+  co_return x;
+}
+
 // The pass: of each root, each cell-kind frame object EXACT or OPEN and what took it.
 // CELLS-LABEL: {{^}}cells std::suspend_never::await_ready{{$}}
 // CELLS-LABEL: {{^}}cells std::suspend_never::await_suspend{{$}}
 // CELLS-LABEL: {{^}}cells std::suspend_never::await_resume{{$}}
-// CELLS-LABEL: {{^}}cells CFutureCoroutineContext::CFutureCoroutineContext{{$}}
-// CELLS-LABEL: {{^}}cells fg_OnResume{{$}}
-// CELLS-LABEL: {{^}}cells fg_OnResume{{$}}
-// CELLS-LABEL: {{^}}cells fg_OnResume{{$}}
-// CELLS-LABEL: {{^}}cells fg_OnResume{{$}}
-// CELLS-LABEL: {{^}}cells fg_OnResume{{$}}
-// CELLS-LABEL: {{^}}cells TCFuture<int>::promise_type::promise_type{{$}}
+// CELLS-LABEL: {{^}}cells NMib::NConcurrency::CFutureCoroutineContext::CFutureCoroutineContext{{$}}
+// CELLS-LABEL: {{^}}cells NMib::NConcurrency::fg_OnResume{{$}}
+// CELLS-LABEL: {{^}}cells NMib::NConcurrency::fg_OnResume{{$}}
+// CELLS-LABEL: {{^}}cells NMib::NConcurrency::fg_OnResume{{$}}
+// CELLS-LABEL: {{^}}cells NMib::NConcurrency::fg_OnResume{{$}}
+// CELLS-LABEL: {{^}}cells NMib::NConcurrency::fg_OnResume{{$}}
+// CELLS-LABEL: {{^}}cells NMib::NConcurrency::fg_OnResume{{$}}
+// CELLS-LABEL: {{^}}cells NMib::NConcurrency::fg_OnResume{{$}}
+// CELLS-LABEL: {{^}}cells NMib::NConcurrency::fg_OnResume{{$}}
+// CELLS-LABEL: {{^}}cells NMib::NConcurrency::fg_OnResume{{$}}
+// CELLS-LABEL: {{^}}cells NMib::NConcurrency::TCFuture<int>::promise_type::promise_type{{$}}
+// CELLS-LABEL: {{^}}cells NMib::NConcurrency::TCRefFuture<int *>::promise_type::promise_type{{$}}
 // CELLS-LABEL: {{^}}cells fg_ReLookup{{$}}
 // CELLS-NEXT: {{^}}  Local(_Key) EXACT{{$}}
 // CELLS-NEXT: {{^}}  Local(_Key') EXACT{{$}}
-// CELLS-NEXT: {{^}}  Temporary#1(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#1(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
 // CELLS-NEXT: {{^}}  Local(pEntry) EXACT{{$}}
 // CELLS-NEXT: {{^}}  Temporary#4(MaterializeTemporaryExpr) EXACT{{$}}
-// CELLS-NEXT: {{^}}  Temporary#5(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
-// CELLS-NEXT: {{^}}  Temporary#8(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
-// CELLS-NEXT: {{^}}  Temporary#9(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
-// CELLS-NEXT: {{^}}  Temporary#12(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#5(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#8(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#9(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#12(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
 // CELLS-LABEL: {{^}}cells fg_ReLookup(int)::(lambda)::operator(){{$}}
 // CELLS-LABEL: {{^}}cells fg_AssignAwaited{{$}}
 // CELLS-NEXT: {{^}}  Local(_Key) EXACT{{$}}
 // CELLS-NEXT: {{^}}  Local(_Key') EXACT{{$}}
-// CELLS-NEXT: {{^}}  Temporary#1(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#1(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
 // CELLS-NEXT: {{^}}  Local(pEntry) EXACT{{$}}
 // CELLS-NEXT: {{^}}  Temporary#4(MaterializeTemporaryExpr) EXACT{{$}}
-// CELLS-NEXT: {{^}}  Temporary#5(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
-// CELLS-NEXT: {{^}}  Temporary#8(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
-// CELLS-NEXT: {{^}}  Temporary#9(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
-// CELLS-NEXT: {{^}}  Temporary#12(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#5(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#8(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#9(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#12(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
 // CELLS-LABEL: {{^}}cells fg_AssignAwaited(int)::(lambda)::operator(){{$}}
 // CELLS-LABEL: {{^}}cells fg_ByCopy{{$}}
 // CELLS-NEXT: {{^}}  Local(_Key) EXACT{{$}}
 // CELLS-NEXT: {{^}}  Local(_Key') EXACT{{$}}
-// CELLS-NEXT: {{^}}  Temporary#1(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#1(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
 // CELLS-NEXT: {{^}}  Local(pEntry) EXACT{{$}}
 // CELLS-NEXT: {{^}}  Local(pSaved) EXACT{{$}}
 // CELLS-NEXT: {{^}}  Temporary#4(MaterializeTemporaryExpr) EXACT{{$}}
-// CELLS-NEXT: {{^}}  Temporary#5(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
-// CELLS-NEXT: {{^}}  Temporary#8(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
-// CELLS-NEXT: {{^}}  Temporary#9(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
-// CELLS-NEXT: {{^}}  Temporary#12(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#5(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#8(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#9(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#12(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
 // CELLS-LABEL: {{^}}cells fg_ByCopy(int)::(lambda)::operator(){{$}}
 // CELLS-LABEL: {{^}}cells fg_OtherAwaiter{{$}}
 // CELLS-NEXT: {{^}}  Local(_Key) EXACT{{$}}
 // CELLS-NEXT: {{^}}  Local(_Key') EXACT{{$}}
-// CELLS-NEXT: {{^}}  Temporary#1(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#1(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
 // CELLS-NEXT: {{^}}  Local(pEntry) EXACT{{$}}
 // CELLS-NEXT: {{^}}  Temporary#4(MaterializeTemporaryExpr) EXACT{{$}}
-// CELLS-NEXT: {{^}}  Temporary#5(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
-// CELLS-NEXT: {{^}}  Temporary#8(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
-// CELLS-NEXT: {{^}}  Temporary#9(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
-// CELLS-NEXT: {{^}}  Temporary#12(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#5(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#8(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#9(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#12(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
 // CELLS-LABEL: {{^}}cells fg_OtherAwaiter(int)::(lambda)::operator(){{$}}
 // CELLS-LABEL: {{^}}cells fg_GuardUsed{{$}}
 // CELLS-NEXT: {{^}}  Local(_Key) EXACT{{$}}
 // CELLS-NEXT: {{^}}  Local(_Key') OPEN by 3 store bind: store @{{[0-9]+:[0-9]+}}{{$}}
-// CELLS-NEXT: {{^}}  Temporary#1(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#1(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
 // CELLS-NEXT: {{^}}  Local(pEntry) OPEN by 3 store bind: store @{{[0-9]+:[0-9]+}}{{$}}
 // CELLS-NEXT: {{^}}  Temporary#4(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
-// CELLS-NEXT: {{^}}  Temporary#5(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
-// CELLS-NEXT: {{^}}  Temporary#8(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
-// CELLS-NEXT: {{^}}  Temporary#9(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
-// CELLS-NEXT: {{^}}  Temporary#12(MaterializeTemporaryExpr) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#5(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#8(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#9(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#12(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
 // CELLS-LABEL: {{^}}cells fg_GuardUsed(int)::(lambda)::operator(){{$}}
+// CELLS-LABEL: {{^}}cells fg_InInitializers{{$}}
+// CELLS-NEXT: {{^}}  Temporary#1(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Local(p) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Temporary#4(MaterializeTemporaryExpr) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Temporary#5(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#8(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#9(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Local(k) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Temporary#12(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#13(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Local(i) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Temporary#16(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#17(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Local(j) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Temporary#20(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#21(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Local(r) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Temporary#24(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#25(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Local(s) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Temporary#28(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#29(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#32(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-LABEL: {{^}}cells fg_InInitializers()::(lambda)::operator(){{$}}
+// CELLS-LABEL: {{^}}cells fg_AliveOnSomeWays{{$}}
+// CELLS-NEXT: {{^}}  Local(_Selector) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Local(_Selector') EXACT{{$}}
+// CELLS-NEXT: {{^}}  Temporary#1(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Local(p) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Temporary#4(MaterializeTemporaryExpr) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Temporary#5(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#8(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#9(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#12(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#13(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#16(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-LABEL: {{^}}cells fg_AliveOnSomeWays(int)::(lambda)::operator(){{$}}
+// CELLS-LABEL: {{^}}cells fg_TwoRegistrations{{$}}
+// CELLS-NEXT: {{^}}  Temporary#1(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Local(p) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Temporary#4(MaterializeTemporaryExpr) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Temporary#5(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#8(MaterializeTemporaryExpr) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Temporary#9(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Temporary#12(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-LABEL: {{^}}cells fg_TwoRegistrations()::(lambda)::operator(){{$}}
+// CELLS-LABEL: {{^}}cells fg_TwoRegistrations()::(lambda)::operator(){{$}}
+// CELLS-LABEL: {{^}}cells fg_CoreturnInHandler{{$}}
+// CELLS-NEXT: {{^}}  Temporary#1(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Local(x) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Local(y) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Temporary#4(MaterializeTemporaryExpr) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Temporary#5(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-LABEL: {{^}}cells fg_CoreturnLeavesBody{{$}}
+// CELLS-NEXT: {{^}}  Temporary#1(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Local(x) EXACT{{$}}
+// CELLS-NEXT: {{^}}  Temporary#4(MaterializeTemporaryExpr) OPEN by 8 call result object (C2): call @{{[0-9]+:[0-9]+}}{{$}}

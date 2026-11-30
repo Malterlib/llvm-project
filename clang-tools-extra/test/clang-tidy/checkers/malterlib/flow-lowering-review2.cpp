@@ -661,21 +661,21 @@ struct CN15 {
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: call direct fg_Throw throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B3
+// CHECK-NEXT: goto -> B6 !B2
 // CHECK:  B2
-// CHECK-NEXT: ends [This.Field(m_Member) CObject::~CObject]  ;{{.*}}
-// CHECK-NEXT: goto -> B8
+// CHECK-NEXT: dispatch -> B3
 // CHECK:  B3
-// CHECK-NEXT: dispatch -> B4
-// CHECK:  B4
 // CHECK-NEXT: %1 = call direct fg_Condition throws  ;{{.*}}
-// CHECK-NEXT: goto -> B5 !B9
-// CHECK:  B5
+// CHECK-NEXT: goto -> B4 !B9
+// CHECK:  B4
 // CHECK-NEXT: %2 = compute [%1]  ;{{.*}}
-// CHECK-NEXT: branch %2 -> B6 B7
-// CHECK:  B6
+// CHECK-NEXT: branch %2 -> B5 B6
+// CHECK:  B5
 // CHECK-NEXT: ret  ;{{.*}}
 // CHECK-NEXT: goto -> B8
+// CHECK:  B6
+// CHECK-NEXT: ends [This.Field(m_Member) CObject::~CObject]  ;{{.*}}
+// CHECK-NEXT: goto -> B7
 // CHECK:  B7
 // CHECK-NEXT: throw throws  ;{{.*}}
 // CHECK-NEXT: goto -> !B9
@@ -757,7 +757,7 @@ void *fg_DynamicCast(CPolymorphic *_pObject) {
 // CHECK-NEXT: %1 = load Local(_pObject)  ;{{.*}}
 // CHECK-NEXT: %2 = deref %1  ;{{.*}}
 // CHECK-NEXT: %3 = load %2  ;{{.*}}
-// CHECK-NEXT: %4 = ptr derived [%1]  ;{{.*}}
+// CHECK-NEXT: %4 = ptr dynamic [%1]  ;{{.*}}
 // CHECK-NEXT: ret [%4]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
   return dynamic_cast<void *>(_pObject);

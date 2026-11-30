@@ -174,7 +174,7 @@ CTask fg_D1(bool _bChoose) {
 // CHECK:  B21
 // CHECK-NEXT: store init Temporary#7(InitListExpr).Field(m_pValue) [&Global(g_Value)]  ;{{.*}} ctx 6
 // CHECK-NEXT: decl Temporary#7(InitListExpr)  ;{{.*}} ctx 6
-// CHECK-NEXT: call language CTask::promise_type::return_value [Local(__promise), obj Temporary#7(InitListExpr)] throws  ;{{.*}} ctx 6
+// CHECK-NEXT: call language CTask::promise_type::return_value [Local(__promise), obj Temporary#7(InitListExpr)] coreturn throws  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B22 !B23
 // CHECK:  B22
 // CHECK-NEXT: coret  ;{{.*}} ctx 6
@@ -277,10 +277,9 @@ void fg_D2() {
 // CHECK-NEXT: store assign Global(g_Value) [num]  ;{{.*}}
 // CHECK-NEXT: goto -> B11
 // CHECK:  B11
-// CHECK-NEXT: %2 = default m_Value throws  ;{{.*}} ctx 3
+// CHECK-NEXT: default m_Value [&Local(Defaulted)] throws  ;{{.*}} ctx 3
 // CHECK-NEXT: goto -> B12 !B13
 // CHECK:  B12
-// CHECK-NEXT: store init Local(Defaulted).Field(m_Value) [%2]  ;{{.*}}
 // CHECK-NEXT: decl Local(Defaulted)  ;{{.*}}
 // CHECK-NEXT: ends [Local(Defaulted)]  ;{{.*}}
 // CHECK-NEXT: goto -> B15
@@ -591,7 +590,7 @@ CTask fg_D6(bool _bChoose) {
 // CHECK:  B11
 // CHECK-NEXT: store init Temporary#5(InitListExpr).Field(m_pValue) [&ThreadLocal(g_ThreadValue)]  ;{{.*}} ctx 6
 // CHECK-NEXT: decl Temporary#5(InitListExpr)  ;{{.*}} ctx 6
-// CHECK-NEXT: call language CTask::promise_type::return_value [Local(__promise), obj Temporary#5(InitListExpr)] throws  ;{{.*}} ctx 6
+// CHECK-NEXT: call language CTask::promise_type::return_value [Local(__promise), obj Temporary#5(InitListExpr)] coreturn throws  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B12 !B13
 // CHECK:  B12
 // CHECK-NEXT: coret  ;{{.*}} ctx 6
@@ -603,7 +602,7 @@ CTask fg_D6(bool _bChoose) {
 // CHECK:  B14
 // CHECK-NEXT: store init Temporary#4(CXXFunctionalCastExpr).Field(m_pValue) [&ThreadLocal(g_ThreadValue)]  ;{{.*}} ctx 6
 // CHECK-NEXT: decl Temporary#4(CXXFunctionalCastExpr)  ;{{.*}} ctx 6
-// CHECK-NEXT: call language CTask::promise_type::return_value [Local(__promise), obj Temporary#4(CXXFunctionalCastExpr)] throws  ;{{.*}} ctx 6
+// CHECK-NEXT: call language CTask::promise_type::return_value [Local(__promise), obj Temporary#4(CXXFunctionalCastExpr)] coreturn throws  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B15 !B16
 // CHECK:  B15
 // CHECK-NEXT: coret  ;{{.*}} ctx 6
@@ -685,14 +684,14 @@ struct CFunctionTry {
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: call direct fg_Throws throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B3
+// CHECK-NEXT: goto -> B4 !B2
 // CHECK:  B2
-// CHECK-NEXT: ends [This.Field(m_Object) CObject::~CObject]  ;{{.*}}
-// CHECK-NEXT: goto -> B6
+// CHECK-NEXT: dispatch -> B3
 // CHECK:  B3
-// CHECK-NEXT: dispatch -> B4
-// CHECK:  B4
 // CHECK-NEXT: store assign Global(g_Value) [num]  ;{{.*}}
+// CHECK-NEXT: goto -> B4
+// CHECK:  B4
+// CHECK-NEXT: ends [This.Field(m_Object) CObject::~CObject]  ;{{.*}}
 // CHECK-NEXT: goto -> B5
 // CHECK:  B5
 // CHECK-NEXT: throw throws  ;{{.*}}
@@ -1153,7 +1152,7 @@ CDestroyedTask fg_D14() { co_return; }
 // CHECK-NEXT: ends [Temporary#1(MaterializeTemporaryExpr) CAwaiterWithDestructor::~CAwaiterWithDestructor, maybe Temporary#2(CallExpr), maybe Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: goto -> B8
 // CHECK:  B8
-// CHECK-NEXT: call language CDestroyedTask::promise_type::return_void [Local(__promise)] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call language CDestroyedTask::promise_type::return_void [Local(__promise)] coreturn throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B9 !B10
 // CHECK:  B9
 // CHECK-NEXT: coret  ;{{.*}} ctx 5
@@ -1773,7 +1772,7 @@ CAllocatingTask fg_D22Coroutine(CObject _Object) {
 // CHECK-NEXT: call direct fg_Use [%6] throws  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B17 !B20
 // CHECK:  B17
-// CHECK-NEXT: call language CAllocatingTask::promise_type::return_void [Local(__promise)] throws  ;{{.*}} ctx 8
+// CHECK-NEXT: call language CAllocatingTask::promise_type::return_void [Local(__promise)] coreturn throws  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B18 !B20
 // CHECK:  B18
 // CHECK-NEXT: coret  ;{{.*}} ctx 8

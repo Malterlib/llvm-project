@@ -15,6 +15,7 @@
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include <set>
 
 namespace clang::tidy::malterlib::flow {
 
@@ -63,7 +64,26 @@ bool isSimpleAggregate(QualType Type) {
   return true;
 }
 
-ECellKind cellKindOf(QualType Type, CTypeSummary *Types) {
+/// The steps from an object of \p Type to its deepest cell: a member or an
+/// element is one; a scalar or a handle has none below it.
+static unsigned cellDepth(QualType Type, CTypeSummary *Types) {
+  const QualType Canonical = Type.getCanonicalType();
+  if (Canonical->isReferenceType() || Canonical->isScalarType() ||
+      (Types && Types->is(Canonical, KindHandle)))
+    return 0;
+  if (const auto *Array = dyn_cast<ConstantArrayType>(Canonical.getTypePtr()))
+    return 1 + cellDepth(Array->getElementType(), Types);
+  unsigned Deepest = 0;
+  if (const auto *Class = Canonical->getAsCXXRecordDecl();
+      Class && Class->hasDefinition())
+    for (const FieldDecl *Field : Class->getDefinition()->fields())
+      Deepest = std::max(Deepest, 1 + cellDepth(Field->getType(), Types));
+  return Deepest;
+}
+
+ECellKind cellKindOf(QualType Type, CTypeSummary *Types, bool *bTooDeep) {
+  if (bTooDeep)
+    *bTooDeep = false;
   if (Type.isNull())
     return ECellKind::None;
   // A reference's slot holds an address.
@@ -78,10 +98,17 @@ ECellKind cellKindOf(QualType Type, CTypeSummary *Types) {
       Element = Array->getElementType().getCanonicalType();
     if (Element->isArrayType())
       return ECellKind::None;
-    if (Element->isScalarType() || (isSimpleAggregate(Element) &&
-                                    !(Types && Types->is(Element, KindHandle))))
-      return ECellKind::Array;
-    return ECellKind::None;
+    if (!Element->isScalarType() &&
+        !(isSimpleAggregate(Element) &&
+          !(Types && Types->is(Element, KindHandle))))
+      return ECellKind::None;
+    // Nested deeper than K: memory, so that no place has two names.
+    if (cellDepth(Canonical, Types) > CellDepthLimit) {
+      if (bTooDeep)
+        *bTooDeep = true;
+      return ECellKind::None;
+    }
+    return ECellKind::Array;
   }
   const auto *Class = Canonical->getAsCXXRecordDecl();
   if (!Class || !Class->hasDefinition())
@@ -95,9 +122,14 @@ ECellKind cellKindOf(QualType Type, CTypeSummary *Types) {
       return ECellKind::Handle;
     return ECellKind::None;
   }
-  if (isSimpleAggregate(Canonical))
-    return ECellKind::Aggregate;
-  return ECellKind::None;
+  if (!isSimpleAggregate(Canonical))
+    return ECellKind::None;
+  if (cellDepth(Canonical, Types) > CellDepthLimit) {
+    if (bTooDeep)
+      *bTooDeep = true;
+    return ECellKind::None;
+  }
+  return ECellKind::Aggregate;
 }
 
 bool isTrustedOperation(const FunctionDecl *Function, CTypeSummary *Types) {
@@ -129,6 +161,34 @@ bool isTrustedOperation(const FunctionDecl *Function, CTypeSummary *Types) {
   return Method->isConst();
 }
 
+bool hasQualifiedName(const NamedDecl *Declared,
+                      llvm::ArrayRef<const char *> Names) {
+  if (!Declared || !Declared->getIdentifier())
+    return false;
+  llvm::SmallVector<llvm::StringRef, 4> Parts{Declared->getName()};
+  for (const DeclContext *Context = Declared->getDeclContext(); Context;
+       Context = Context->getParent()) {
+    if (const auto *Namespace = dyn_cast<NamespaceDecl>(Context)) {
+      if (Namespace->isInline() || Namespace->isAnonymousNamespace())
+        continue;
+      Parts.push_back(Namespace->getName());
+    } else if (const auto *Class = dyn_cast<RecordDecl>(Context)) {
+      if (!Class->getIdentifier())
+        return false;
+      Parts.push_back(Class->getName());
+    } else if (!isa<TranslationUnitDecl, LinkageSpecDecl, ExternCContextDecl>(
+                   Context))
+      return false;
+  }
+  std::string Qualified;
+  for (auto It = Parts.rbegin(); It != Parts.rend(); ++It) {
+    if (!Qualified.empty())
+      Qualified += "::";
+    Qualified += *It;
+  }
+  return llvm::is_contained(Names, llvm::StringRef(Qualified));
+}
+
 bool returnsTwice(const FunctionDecl *Function) {
   if (!Function)
     return false;
@@ -138,12 +198,10 @@ bool returnsTwice(const FunctionDecl *Function) {
       Function->getASTContext().BuiltinInfo.isReturnsTwice(
           Function->getBuiltinID()))
     return true;
-  if (const IdentifierInfo *Name = Function->getIdentifier())
-    for (const char *Each : {"setjmp", "sigsetjmp", "_setjmp", "__sigsetjmp",
-                             "vfork", "getcontext", "savectx"})
-      if (Name->getName() == Each)
-        return true;
-  return false;
+  static const char *const ReturnsTwice[] = {
+      "setjmp", "sigsetjmp",  "_setjmp", "__sigsetjmp",
+      "vfork",  "getcontext", "savectx"};
+  return hasQualifiedName(Function, ReturnsTwice);
 }
 
 int CCellPlan::objectOf(const CPlace &Place) const {
@@ -184,9 +242,6 @@ private:
   void takeAll(const COperand &Operand, llvm::StringRef Row, unsigned Block,
                unsigned Index);
   void classify(unsigned Block, unsigned Index);
-  /// Whether every default member initializer of \p Object's class is plain
-  /// (C2 (c)).
-  bool plainAggregate(unsigned Object) const;
   bool trustedHandle(unsigned Object) const;
   /// Whether \p Function belongs to \p Object's class.
   bool ofClass(const FunctionDecl *Function, unsigned Object) const;
@@ -223,6 +278,7 @@ void CCellPass::objects() {
       for (const CEnd &End : Made.Ends)
         Name(End.Object);
     }
+  std::set<std::tuple<uint8_t, const void *, unsigned>> Deep;
   for (unsigned Id = 0; Id < IR.Places.size(); ++Id) {
     if (!Named.contains(Id))
       continue;
@@ -247,7 +303,10 @@ void CCellPass::objects() {
                             dyn_cast<DeclContext>(const_cast<Decl *>(IR.Owner));
     } else
       Type = Place.Type;
-    const ECellKind Kind = cellKindOf(Type, Types);
+    bool bTooDeep = false;
+    const ECellKind Kind = cellKindOf(Type, Types, &bTooDeep);
+    if (bTooDeep && Deep.insert(Key).second)
+      ++Plan.DeepObjects;
     if (Kind == ECellKind::None)
       continue;
     CCellObject Object;
@@ -314,30 +373,50 @@ bool CCellPass::ofClass(const FunctionDecl *Function, unsigned Object) const {
          Method->getParent()->getCanonicalDecl() == Class->getCanonicalDecl();
 }
 
-bool CCellPass::plainAggregate(unsigned Object) const {
-  if (Plan.Objects[Object].Kind != ECellKind::Aggregate)
+/// Whether \p Type's class, or the class of a member at any depth (arrays
+/// included), has a default member initializer, a user-provided constructor
+/// or a constructor template: code of its own that runs with `this` equal to
+/// the object wherever one is made (C3).
+static bool runsCodeOfItsOwn(QualType Type) {
+  if (Type.isNull())
     return false;
-  const auto *Class =
-      Plan.Objects[Object].Type.getNonReferenceType()->getAsCXXRecordDecl();
-  return Class && everyDefaultMemberInitializerPlain(Class, Context);
+  QualType Element = Type.getNonReferenceType().getCanonicalType();
+  while (const ArrayType *Array = Element->getAsArrayTypeUnsafe())
+    Element = Array->getElementType().getCanonicalType();
+  const auto *Class = Element->getAsCXXRecordDecl();
+  if (!Class || !Class->hasDefinition())
+    return false;
+  Class = Class->getDefinition();
+  for (const CXXConstructorDecl *Constructor : Class->ctors())
+    if (Constructor->isUserProvided())
+      return true;
+  for (const Decl *Each : Class->decls())
+    if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each);
+        Template && isa<CXXConstructorDecl>(Template->getTemplatedDecl()))
+      return true;
+  for (const CXXBaseSpecifier &Base : Class->bases())
+    if (runsCodeOfItsOwn(Base.getType()))
+      return true;
+  for (const FieldDecl *Field : Class->fields())
+    if (Field->hasInClassInitializer() || runsCodeOfItsOwn(Field->getType()))
+      return true;
+  return false;
 }
 
 bool CCellPass::initializesWithoutTaking(unsigned Object,
                                          const FunctionDecl *Callee) const {
   // (a) a trivial constructor or callee; (b) a trusted handle's own
-  // constructor, or an accessor of its owner; (c) a simple aggregate whose
-  // default member initializers are all plain.
+  // constructor, or the owner's accessor the type summary lists as giving
+  // its iterator (`begin`, `end`, `f_GetIterator…`), never any member.
   if (Callee && Callee->isTrivial())
     return true;
   if (trustedHandle(Object) && Callee) {
     if (isa<CXXConstructorDecl>(Callee) && ofClass(Callee, Object))
       return true;
-    if (const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
-        Method && Types &&
-        Types->is(Context.getCanonicalTagType(Method->getParent()), KindOwner))
+    if (Types && Types->givesTrustedHandle(dyn_cast<CXXMethodDecl>(Callee)))
       return true;
   }
-  return plainAggregate(Object);
+  return false;
 }
 
 void CCellPass::propagate() {
@@ -520,19 +599,33 @@ void CCellPass::classify(unsigned Block, unsigned Index) {
     const bool bTrivialAssignment = Method && Method->isTrivial() &&
                                     (Method->isCopyAssignmentOperator() ||
                                      Method->isMoveAssignmentOperator());
-    const bool bPromiseReturn =
-        Callee && static_cast<ECall>(Made.Kind) == ECall::Language &&
-        Callee->getIdentifier() && Callee->getName() == "return_value";
     for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
       for (const unsigned Object : mentioned(Made.Operands[iOperand])) {
         // (a) a recognised move or forward propagates.
         if (Contract.bResolved && Contract.Result == EResult::Argument &&
             Contract.ResultArgument == iOperand)
           continue;
-        // (b) the object of a trusted operation of a trusted handle.
+        // (b) the object of a trusted operation of a trusted handle, and
+        // the other side of a trusted const member (`==`, `!=`): a trusted
+        // handle of its class by reference to const, read (CONTRACTS.md
+        // §1.C.6).
         if (iOperand == 0 && trustedHandle(Object) &&
             isTrustedOperation(Callee, Types) && ofClass(Callee, Object))
           continue;
+        if (iOperand > 0 && Method && Method->isConst() &&
+            iOperand - 1 < Method->getNumParams() && trustedHandle(Object) &&
+            isTrustedOperation(Callee, Types) && ofClass(Callee, Object)) {
+          const QualType Parameter =
+              Method->getParamDecl(iOperand - 1)->getType();
+          if (Parameter->isLValueReferenceType() &&
+              Parameter->getPointeeType().isConstQualified() &&
+              Parameter->getPointeeType()->getAsCXXRecordDecl() &&
+              Parameter->getPointeeType()
+                      ->getAsCXXRecordDecl()
+                      ->getCanonicalDecl() ==
+                  Method->getParent()->getCanonicalDecl())
+            continue;
+        }
         // (c) a cell copy: a trivial assignment, a trusted handle's own.
         if (bTrivialAssignment ||
             (Method &&
@@ -540,9 +633,9 @@ void CCellPass::classify(unsigned Block, unsigned Index) {
               Method->isMoveAssignmentOperator()) &&
              trustedHandle(Object) && isTrustedOperation(Callee, Types)))
           continue;
-        // (d) the argument of the promise's `return_value` of a
-        // `co_return`.
-        if (bPromiseReturn)
+        // (d) the argument of a `co_return`'s own promise call, marked by
+        // the lowering, whose exception leaves the body.
+        if (Made.bCoreturnLeavesBody)
           continue;
         // A resume registration's closure, given to the resume function
         // (§1.C.5): only the splices read and write it.
@@ -631,12 +724,10 @@ void CCellPass::classify(unsigned Block, unsigned Index) {
     }
     return;
   case EOp::Default:
-    // Row 25: the object a default initializes, as row 8's; the object of a
-    // default member initializer that isn't plain (a plain one is lowered
-    // as a store).
+    // Row 25: the object a default initializes, as row 8's; the object a
+    // default member initializer is given.
     for (const unsigned Object : mentioned(Made.Target))
-      if (!plainAggregate(Object))
-        take(Object, "25 default result object", Block, Index);
+      take(Object, "25 default result object", Block, Index);
     for (const COperand &Operand : Made.Operands)
       takeAll(Operand, "25 default object", Block, Index);
     return;
@@ -655,25 +746,16 @@ CCellPlan CCellPass::run() {
     return std::move(Plan);
   Mentions.resize(IR.RegisterSources.size() + 1);
   propagate();
-  // Row 27 (C3): a by-value parameter the caller may have made in place.
+  // Row 27 (C3): every object of a class that runs code of its own, made
+  // here, by the caller or by a callee; a trusted handle's constructors are
+  // trusted.
   for (unsigned Object = 0; Object < Plan.Objects.size(); ++Object) {
     const CCellObject &Each = Plan.Objects[Object];
-    if (!Each.bParameter)
+    if (Each.Kind == ECellKind::Scalar || trustedHandle(Object) ||
+        !runsCodeOfItsOwn(Each.Type))
       continue;
-    const auto *Class = Each.Type.getNonReferenceType()->getAsCXXRecordDecl();
-    bool bInPlace = false;
-    if (Each.Kind == ECellKind::Aggregate)
-      bInPlace = !plainAggregate(Object);
-    else if (Each.Kind == ECellKind::Handle && Class &&
-             Class->hasDefinition() &&
-             Class->getDefinition()->isTriviallyCopyable())
-      for (const CXXConstructorDecl *Constructor :
-           Class->getDefinition()->ctors())
-        bInPlace |= Constructor->isUserProvided();
-    if (bInPlace) {
-      Plan.Objects[Object].bTaken = true;
-      Plan.Objects[Object].Row = "27 parameter made in place (C3)";
-    }
+    Plan.Objects[Object].bTaken = true;
+    Plan.Objects[Object].Row = "27 a class that runs code of its own (C3)";
   }
   for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
     for (unsigned Index = 0; Index < IR.Blocks[Block].Instructions.size();

@@ -334,6 +334,14 @@ static bool isDestructiveIterator(const CXXRecordDecl *Class) {
   return false;
 }
 
+/// Whether \p Method is named as an owner's iterator accessor: `begin`,
+/// `end`, `f_GetIterator…`.
+static bool isIteratorAccessorName(const CXXMethodDecl *Method) {
+  const IdentifierInfo *Name = Method->getIdentifier();
+  return Name && (Name->getName() == "begin" || Name->getName() == "end" ||
+                  Name->getName().starts_with("f_GetIterator"));
+}
+
 void CTypeSummary::CImpl::collectTrusted() {
   // The result types of a declared owner's own `begin`, `end` and
   // `f_GetIterator…` member functions, but the destructive iterators: over
@@ -350,9 +358,7 @@ void CTypeSummary::CImpl::collectTrusted() {
     if (!isOwnerOfAnyKind(Type, Context) && !isDeclaredOwnerType(Type, Context))
       return true;
     for (const CXXMethodDecl *Method : Class->methods()) {
-      const IdentifierInfo *Name = Method->getIdentifier();
-      if (!Name || !(Name->getName() == "begin" || Name->getName() == "end" ||
-                     Name->getName().starts_with("f_GetIterator")))
+      if (!isIteratorAccessorName(Method))
         continue;
       const QualType Result =
           Method->getReturnType().getNonReferenceType().getCanonicalType();
@@ -1152,6 +1158,16 @@ bool CTypeSummary::isTrustedHandle(QualType Type) {
     Impl->collectTrusted();
   return Impl->Trusted.contains(
       Type.getCanonicalType().getUnqualifiedType().getTypePtr());
+}
+
+bool CTypeSummary::givesTrustedHandle(const CXXMethodDecl *Method) {
+  if (!Method || !isIteratorAccessorName(Method))
+    return false;
+  const QualType Owner = Impl->Context.getCanonicalTagType(Method->getParent());
+  if (!isOwnerOfAnyKind(Owner, Impl->Context) &&
+      !isDeclaredOwnerType(Owner, Impl->Context))
+    return false;
+  return isTrustedHandle(Method->getReturnType().getNonReferenceType());
 }
 
 unsigned CTypeSummary::valueHolderClasses() const {

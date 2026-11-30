@@ -319,6 +319,10 @@ static std::string kindText(const CInstruction &Instruction) {
       return "fromint";
     case EPointer::ToInt:
       return "toint";
+    case EPointer::Dynamic:
+      return "dynamic";
+    case EPointer::OrNull:
+      return "ornull";
     }
     break;
   case EOp::Suspend:
@@ -569,6 +573,8 @@ void dumpIR(const CFunctionIR &IR, llvm::raw_ostream &Out,
         Out << " -> " << operandText(IR, Instruction.Target);
       if (Instruction.bReturnsTwice)
         Out << " returns_twice";
+      if (Instruction.bCoreturnLeavesBody)
+        Out << " coreturn";
       if (Instruction.bThrows)
         Out << " throws";
       Out << "  ;";

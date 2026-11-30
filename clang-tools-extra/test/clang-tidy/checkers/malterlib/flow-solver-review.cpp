@@ -196,9 +196,9 @@ void fg_S6(CL1 &r, CPointer *other, int *x) {
   "flow-point: s6";
 // CHECK-LABEL: {{^}}point s6 @
 // CHECK-NEXT: Local(got) = {ParamReferent(r).Field(a).Field(a).Field(a).Field(a).Field(a).Field(m_p).Any(held), null}
-// CHECK-NEXT: Local(l).Field(a).Field(a).Field(a).Field(a).Field(a).Field(m_p) = {Local(other).Deref, null, uninit}
+// CHECK-NEXT: Local(l).Field(a).Field(a).Field(a).Field(a).Field(a).Field(m_p) = {Local(other).Deref, null}
 // CHECK-NEXT: Local(old) = {ParamReferent(r).Field(a).Field(a).Field(a).Field(a).Field(a).Field(m_p).Any(held), null}
-// CHECK-NEXT: Local(pLocal) = {Local(other).Deref, null, uninit}
+// CHECK-NEXT: Local(pLocal) = {Local(other).Deref, null}
 // CHECK-NOT: {{^  [^ ]}}
 }
 
@@ -291,7 +291,7 @@ TCFuture<int> fg_S11(int *&_r) {
   int *w = pLocal;
   "flow-point: s11";
 // CHECK-LABEL: {{^}}point s11 @
-// CHECK-NEXT: Local(__promise).Field(m_pPromiseData) open = {null, unknown(any)} stale
+// CHECK-NEXT: Local(__promise).Field(m_pPromiseData) open = {unknown(any), unknown@{{[0-9]+:[0-9]+}}} stale
 // CHECK-NEXT: Local(pLocal) = {Global(g_B)} stale
 // CHECK-NEXT: Local(w) = {Global(g_B)} stale
 // CHECK-NEXT: Local(y) = {ParamReferent(_r).Deref, null}

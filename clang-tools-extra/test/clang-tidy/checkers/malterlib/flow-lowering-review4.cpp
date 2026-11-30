@@ -486,7 +486,7 @@ Task c1() { try { throw E(); } catch (E &e) { co_return e.v; } co_return 0; }
 // CHECK-NEXT: %6 = deref %5  ;{{.*}} ctx 5
 // CHECK-NEXT: %7 = field %6 v  ;{{.*}} ctx 5
 // CHECK-NEXT: %8 = load %7  ;{{.*}} ctx 5
-// CHECK-NEXT: call language Task::promise_type::return_value [Local(__promise), %8] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call language Task::promise_type::return_value [Local(__promise), %8] coreturn throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B13 !B14
 // CHECK:  B13
 // CHECK-NEXT: coret  ;{{.*}} ctx 5
@@ -626,7 +626,7 @@ Task c2(D a) { D x; co_await Awaitable(); co_return x.v; }
 // CHECK:  B19
 // CHECK-NEXT: ends [Temporary#4(MaterializeTemporaryExpr), Temporary#5(MaterializeTemporaryExpr) Aw::~Aw, maybe Temporary#6(CallExpr), maybe Temporary#7(ImplicitCastExpr), maybe Temporary#8(MaterializeTemporaryExpr)]  ;{{.*}} ctx 6
 // CHECK-NEXT: %9 = load Local(x).Field(v)  ;{{.*}} ctx 6
-// CHECK-NEXT: call language Task::promise_type::return_value [Local(__promise), %9] throws  ;{{.*}} ctx 6
+// CHECK-NEXT: call language Task::promise_type::return_value [Local(__promise), %9] coreturn throws  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B20 !B21
 // CHECK:  B20
 // CHECK-NEXT: coret  ;{{.*}} ctx 6
@@ -794,7 +794,7 @@ Task c1() { P p{D(), co_await mkAw(), D()}; co_return p.b; }
 // CHECK-NEXT: decl Local(p)  ;{{.*}} ctx 5
 // CHECK-NEXT: ends [Temporary#4(MaterializeTemporaryExpr) Aw::~Aw, maybe Temporary#5(CallExpr), maybe Temporary#6(ImplicitCastExpr), maybe Temporary#7(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: %9 = load Local(p).Field(b)  ;{{.*}} ctx 5
-// CHECK-NEXT: call language Task::promise_type::return_value [Local(__promise), %9] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call language Task::promise_type::return_value [Local(__promise), %9] coreturn throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B18 !B19
 // CHECK:  B18
 // CHECK-NEXT: coret  ;{{.*}} ctx 5
@@ -939,7 +939,7 @@ Task c2() { Q q{D(), co_await mkAw()}; co_return q.b; }
 // CHECK-NEXT: decl Local(q)  ;{{.*}} ctx 5
 // CHECK-NEXT: ends [Temporary#4(CXXBindTemporaryExpr) D::~D, Temporary#5(MaterializeTemporaryExpr) Aw::~Aw, maybe Temporary#6(CallExpr), maybe Temporary#7(ImplicitCastExpr), maybe Temporary#8(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: %9 = load Local(q).Field(b)  ;{{.*}} ctx 5
-// CHECK-NEXT: call language Task::promise_type::return_value [Local(__promise), %9] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call language Task::promise_type::return_value [Local(__promise), %9] coreturn throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B18 !B19
 // CHECK:  B18
 // CHECK-NEXT: coret  ;{{.*}} ctx 5
@@ -1087,7 +1087,7 @@ Task c3() { auto l = [x = D(), y = co_await mkAw()] { return y; }; co_return l()
 // CHECK-NEXT: %9 = call direct D3::c3()::(lambda)::operator() [Local(l)] throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B17 !B20
 // CHECK:  B17
-// CHECK-NEXT: call language Task::promise_type::return_value [Local(__promise), %9] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call language Task::promise_type::return_value [Local(__promise), %9] coreturn throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B18 !B19
 // CHECK:  B18
 // CHECK-NEXT: coret  ;{{.*}} ctx 5
@@ -1310,7 +1310,7 @@ Task c1() { co_await mkAw(h(1)); co_await mkPlain(h(2)); co_await mkA(h(3)); co_
 // CHECK-NEXT: goto -> B31 !B33
 // CHECK:  B31
 // CHECK-NEXT: ends [Temporary#11(MaterializeTemporaryExpr), Temporary#12(MaterializeTemporaryExpr) Aw::~Aw, maybe Temporary#13(CallExpr), maybe Temporary#14(ImplicitCastExpr), maybe Temporary#15(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
-// CHECK-NEXT: call language Task::promise_type::return_value [Local(__promise), num] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call language Task::promise_type::return_value [Local(__promise), num] coreturn throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B32 !B46
 // CHECK:  B32
 // CHECK-NEXT: coret  ;{{.*}} ctx 5
@@ -1470,7 +1470,7 @@ Task c2() { co_yield ptr(h(4)); co_return 0; }
 // CHECK-NEXT: goto -> B17 !B19
 // CHECK:  B17
 // CHECK-NEXT: ends [Temporary#4(MaterializeTemporaryExpr), maybe Temporary#5(CallExpr), maybe Temporary#6(ImplicitCastExpr)]  ;{{.*}} ctx 5
-// CHECK-NEXT: call language Task::promise_type::return_value [Local(__promise), num] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call language Task::promise_type::return_value [Local(__promise), num] coreturn throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B18 !B23
 // CHECK:  B18
 // CHECK-NEXT: coret  ;{{.*}} ctx 5
@@ -1615,7 +1615,7 @@ void f2(S *p) { use(dynamic_cast<T *>(p)->t); }
 // CHECK-NEXT: %1 = load Local(p)  ;{{.*}}
 // CHECK-NEXT: %2 = deref %1  ;{{.*}}
 // CHECK-NEXT: %3 = load %2  ;{{.*}}
-// CHECK-NEXT: %4 = ptr derived T [%1]  ;{{.*}}
+// CHECK-NEXT: %4 = ptr dynamic T [%1]  ;{{.*}}
 // CHECK-NEXT: %5 = deref %4  ;{{.*}}
 // CHECK-NEXT: %6 = field %5 t  ;{{.*}}
 // CHECK-NEXT: %7 = load %6  ;{{.*}}
@@ -1645,19 +1645,17 @@ void f1() { T t{1}; T v{3}; }
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: store init Local(t).Field(x) [num]  ;{{.*}}
-// CHECK-NEXT: %1 = default y throws  ;{{.*}} ctx 1
+// CHECK-NEXT: default y [&Local(t)] throws  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B2 !B6
 // CHECK:  B2
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 1
-// CHECK-NEXT: store init Local(t).Field(y) [%1]  ;{{.*}}
 // CHECK-NEXT: decl Local(t)  ;{{.*}}
 // CHECK-NEXT: ends [Temporary#1(MaterializeTemporaryExpr) D::~D]  ;{{.*}}
 // CHECK-NEXT: store init Local(v).Field(x) [num]  ;{{.*}}
-// CHECK-NEXT: %2 = default y throws  ;{{.*}} ctx 2
+// CHECK-NEXT: default y [&Local(v)] throws  ;{{.*}} ctx 2
 // CHECK-NEXT: goto -> B3 !B4
 // CHECK:  B3
 // CHECK-NEXT: decl Temporary#2(MaterializeTemporaryExpr)  ;{{.*}} ctx 2
-// CHECK-NEXT: store init Local(v).Field(y) [%2]  ;{{.*}}
 // CHECK-NEXT: decl Local(v)  ;{{.*}}
 // CHECK-NEXT: ends [Temporary#2(MaterializeTemporaryExpr) D::~D]  ;{{.*}}
 // CHECK-NEXT: ends [Local(t), Local(v)]  ;{{.*}}
@@ -1685,11 +1683,10 @@ void f2() { T u(2); }
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: store init Local(u).Field(x) [num]  ;{{.*}}
-// CHECK-NEXT: %1 = default y throws  ;{{.*}} ctx 1
+// CHECK-NEXT: default y [&Local(u)] throws  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B2 !B4
 // CHECK:  B2
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 1
-// CHECK-NEXT: store init Local(u).Field(y) [%1]  ;{{.*}}
 // CHECK-NEXT: decl Local(u)  ;{{.*}}
 // CHECK-NEXT: ends [Temporary#1(MaterializeTemporaryExpr) D::~D]  ;{{.*}}
 // CHECK-NEXT: ends [Local(u)]  ;{{.*}}
