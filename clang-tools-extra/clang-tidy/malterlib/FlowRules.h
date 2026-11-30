@@ -150,6 +150,10 @@ struct CRowFinding {
     PointerToFunction,
     /// A pointer to an annotated data member (Declared) is formed.
     PointerToMember,
+    /// A capture-less lambda whose call operator has a parameter (Parameter)
+    /// annotated so is converted to a function pointer (Declared, the
+    /// operator).
+    PointerToLambda,
   };
   EKind Kind = EKind::Unproven;
   /// Where it is reported: the expression the IR's operand was lowered

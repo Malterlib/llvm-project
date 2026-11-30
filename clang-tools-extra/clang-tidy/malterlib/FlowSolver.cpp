@@ -312,6 +312,14 @@ public:
   /// or refers to being \p Type.
   CTarget syntheticTarget(const Decl *Declared, ESynthetic Kind,
                           QualType Type);
+  /// THE source evaluation (CONTRACTS.md §2.5.0): what a source row gives,
+  /// its `Synthetic` and null (an annotated value may be null).
+  CValue sourceValue(const Decl *Declared, ESynthetic Kind, QualType Type) {
+    CValue Value;
+    Value.add(syntheticTarget(Declared, Kind, Type));
+    Value.add(CTarget::make(ETarget::Null, 0, false));
+    return Value;
+  }
   /// The rules' visitor of the replay (CFlowSolver::setVisitor).
   std::function<void(unsigned, unsigned, CState &)> Visit;
   void settle(CValue &Value, unsigned Register = 0);
@@ -947,7 +955,7 @@ CValue CFlowSolver::CImpl::load(CState &S, const CValue &From) {
           if (!Type.isNull())
             Type = Type->isPointerType() ? Type->getPointeeType()
                                          : Type.getNonReferenceType();
-          Given.add(syntheticTarget(Declared, Kind, Type));
+          Given.join(sourceValue(Declared, Kind, Type));
         }
         Held = std::move(Given);
       }
@@ -1294,7 +1302,7 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
     if (!Type.isNull())
       Type = Type->isPointerType() ? Type->getPointeeType()
                                    : Type.getNonReferenceType();
-    Result.add(syntheticTarget(Source, Kind, Type));
+    Result.join(sourceValue(Source, Kind, Type));
   } else if (Contract.bResolved && Contract.Result == EResult::Argument &&
       Contract.ResultArgument < Arguments.size()) {
     Result = Arguments[Contract.ResultArgument];
@@ -1328,7 +1336,28 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
           bRefers = Contracts.resultMayReferTo(Callee, Form,
                                                Places[Target.id()].Type);
       if (bRefers) {
-        Result.join(Arguments[iArgument]);
+        // Given through a reference or pointer to const, it comes back a
+        // view that can't change it (converting to const clears Mut).
+        const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+        const unsigned Offset =
+            Form == ECallForm::Call && Method &&
+                    Method->isImplicitObjectMemberFunction()
+                ? 1
+                : 0;
+        const QualType Parameter =
+            Callee && iArgument >= Offset &&
+                    iArgument - Offset < Callee->getNumParams()
+                ? Callee->getParamDecl(iArgument - Offset)->getType()
+                : QualType();
+        if (!Parameter.isNull() &&
+            (Parameter->isReferenceType() || Parameter->isPointerType()) &&
+            Parameter->getPointeeType().isConstQualified()) {
+          CValue Const = Arguments[iArgument];
+          for (CTarget &Target : Const.Targets)
+            Target = Target.withMut(false);
+          Result.join(Const);
+        } else
+          Result.join(Arguments[iArgument]);
         Referred.push_back(&Arguments[iArgument]);
       }
     }

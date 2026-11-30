@@ -160,8 +160,29 @@ bool isActorHandle(const CXXRecordDecl *Record) {
 std::optional<CBoundCall> boundCallOf(const CInstruction &Instruction) {
   if (Instruction.Op != EOp::Call)
     return std::nullopt;
+  // What the lowering recorded of the call (the binder's own recognition,
+  // by the handle the call is made on).
+  if (Instruction.BoundTarget) {
+    CBoundCall Bound;
+    Bound.Target = Instruction.BoundTarget;
+    Bound.FirstOperand = Instruction.BoundFirst;
+    const auto *Callee = dyn_cast_or_null<NamedDecl>(Instruction.Declaration);
+    Bound.bCopies = Callee && Callee->getIdentifier() &&
+                    Callee->getName() == "f_BindByValue";
+    return Bound;
+  }
   const auto *Callee = dyn_cast_or_null<CXXMethodDecl>(Instruction.Declaration);
-  if (!Callee || Callee->isStatic() || !isActorHandle(Callee->getParent()))
+  // An actor handle by the object's type: the operator may be declared in a
+  // base class of the handle.
+  QualType Object = Instruction.ObjectType.isNull()
+                        ? QualType()
+                        : Instruction.ObjectType.getNonReferenceType();
+  if (!Object.isNull() && Object->isPointerType())
+    Object = Object->getPointeeType();
+  const CXXRecordDecl *Handle =
+      Object.isNull() ? nullptr : Object->getAsCXXRecordDecl();
+  if (!Callee || Callee->isStatic() ||
+      !(isActorHandle(Callee->getParent()) || isActorHandle(Handle)))
     return std::nullopt;
   CBoundCall Bound;
   if (Callee->getIdentifier() && (Callee->getName() == "f_Bind" ||
@@ -418,6 +439,7 @@ private:
   void propagate();
   void take(unsigned Object, llvm::StringRef Row, unsigned Block,
             unsigned Index);
+  bool constDeclared(unsigned Object) const;
   void takeAll(const COperand &Operand, llvm::StringRef Row, unsigned Block,
                unsigned Index);
   void classify(unsigned Block, unsigned Index);
@@ -746,8 +768,22 @@ void CCellPass::propagate() {
   }
 }
 
+bool CCellPass::constDeclared(unsigned Object) const {
+  // CONTRACTS.md §1.C.2: an object declared `const` can't be changed by
+  // what it is given to (a change would be undefined): always EXACT.
+  const unsigned Place = Plan.Objects[Object].Place;
+  if (Place >= IR.Places.size() || IR.Places[Place].Root != ERoot::Local)
+    return false;
+  const auto *Variable =
+      dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(IR.Places[Place].Anchor));
+  return Variable && !Variable->getType()->isReferenceType() &&
+         Variable->getType().isConstQualified();
+}
+
 void CCellPass::take(unsigned Object, llvm::StringRef Row, unsigned Block,
                      unsigned Index) {
+  if (constDeclared(Object))
+    return;
   CCellObject &Taken = Plan.Objects[Object];
   if (Taken.bTaken) {
     Taken.bAlsoByInstruction = true;
@@ -1007,7 +1043,7 @@ CCellPlan CCellPass::run() {
   for (unsigned Object = 0; Object < Plan.Objects.size(); ++Object) {
     const CCellObject &Each = Plan.Objects[Object];
     if (Each.Kind == ECellKind::Scalar || trustedHandle(Object) ||
-        !runsCodeOfItsOwn(Each.Type))
+        !runsCodeOfItsOwn(Each.Type) || constDeclared(Object))
       continue;
     Plan.Objects[Object].bTaken = true;
     Plan.Objects[Object].Row = "27 a class that runs code of its own (C3)";

@@ -80,8 +80,10 @@ void fg_S2Result() {
   s.m_pp = &x;
   int **q = fg_GetPointer(s);
   "flow-point: s2-result";
+// Given through a reference to const, s comes back as a view that can't
+// change it (Assignment 16).
 // CHECK-LABEL: {{^}}point s2-result @
-// CHECK-NEXT: Local(q) = {Local(s), unknown@{{[0-9]+:[0-9]+}}}
+// CHECK-NEXT: Local(q) = {Local(s) const, unknown@{{[0-9]+:[0-9]+}}}
 // CHECK-NEXT: Local(s).Field(m_pp) open = {Local(x), unknown(any)}
 // CHECK-NEXT: Local(x) open = {null, unknown(any)}
 // CHECK-NOT: {{^  [^ ]}}

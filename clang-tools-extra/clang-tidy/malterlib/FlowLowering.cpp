@@ -3740,6 +3740,18 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
   Made.Operands.assign(Arguments.begin(), Arguments.end());
   Made.OperandSources.assign(Sources.begin(), Sources.end());
   Made.Awaited = AwaitedOf.lookup(E);
+  if (unsigned iFirst = 0; const FunctionDecl *Target = actorCallTarget(E, iFirst)) {
+    // The operands are the object, then the call's arguments: of an
+    // operator call the object is its first argument already.
+    Made.BoundTarget = Target;
+    Made.BoundFirst = isa<CXXOperatorCallExpr>(E) ? iFirst : iFirst + 1;
+  }
+  if (const auto *MemberCall = dyn_cast<CXXMemberCallExpr>(E))
+    Made.ObjectType = MemberCall->getObjectType();
+  else if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(E);
+           Operator && Operator->getNumArgs() > 0 &&
+           isa_and_nonnull<CXXMethodDecl>(Callee))
+    Made.ObjectType = Operator->getArg(0)->getType();
   Made.Target = ResultObject;
   Made.Callee = CalleeValue;
   // A `co_return`'s own promise call (the pass decides row 8 (d) on the IR).

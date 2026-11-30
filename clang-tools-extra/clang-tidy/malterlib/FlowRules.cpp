@@ -576,6 +576,17 @@ void CVerification::formed(const CInstruction &Instruction) {
           Bound && Named - Next.Operands.begin() + 1 ==
                        static_cast<std::ptrdiff_t>(Bound->FirstOperand))
         return;
+      // Materialized for a binder that takes it by reference: the store of
+      // it into a temporary, then the bound call that runs it.
+      if (Next.Op == EOp::Store && Next.Target.Kind == EOperand::Place &&
+          Solver.place(Next.Target.Id).Root == ERoot::Temporary) {
+        for (unsigned Later = Index + 1; Later < Made.Instructions.size();
+             ++Later)
+          if (const std::optional<CBoundCall> Bound =
+                  boundCallOf(Made.Instructions[Later]);
+              Bound && Bound->Target == Function)
+            return;
+      }
       break;
     }
     Finding.Kind = CRowFinding::EKind::PointerToFunction;
@@ -602,6 +613,32 @@ void CVerification::call(const CInstruction &Instruction, CState &S) {
           (sinkOf(Function, ESite::Return, Annotation) &&
            carries(Callee, Annotation));
     }
+  // A lambda converted to a function pointer, through which its call
+  // operator can be called with what isn't verified (§2.0.3).
+  if (const auto *Conversion = dyn_cast<CXXConversionDecl>(Callee);
+      Conversion && Conversion->getParent()->isLambda())
+    if (const CXXMethodDecl *Operator =
+            Conversion->getParent()->getLambdaCallOperator())
+      for (const ParmVarDecl *Parameter : Operator->parameters()) {
+        EAnnotation Annotation;
+        bool bLeaves = false;
+        for (const CRow &Row : Rows)
+          bLeaves |= Row.Cell == ECell::Leaving &&
+                     Row.Site == ESite::PointerFormation &&
+                     carries(Parameter, Row.Annotation);
+        if (!bLeaves || !Done.insert({CurrentBlock, CurrentIndex, 0u, Operator})
+                             .second)
+          continue;
+        (void)Annotation;
+        CRowFinding Finding;
+        Finding.Kind = CRowFinding::EKind::PointerToLambda;
+        Finding.At = Instruction.Source;
+        Finding.Anchor = Instruction.Anchor;
+        Finding.Declared = Operator;
+        Finding.Parameter = Parameter;
+        Report(Finding);
+        break;
+      }
   // An actor call the binder models: its arguments are the member
   // function's.
   if (const std::optional<CBoundCall> Bound = boundCallOf(Instruction)) {

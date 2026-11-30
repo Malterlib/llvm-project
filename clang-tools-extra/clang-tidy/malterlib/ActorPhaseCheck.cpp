@@ -762,7 +762,15 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     if (Verified && !Unevaluated(Conversion)) {
       const SourceLocation Loc =
           reportLocation(Conversion->getBeginLoc(), Context.getSourceManager());
-      if (Loc.isValid())
+      // DMibStaticStorage's by the engine the option names.
+      if (Loc.isValid() && Engine != flow::EEngine::Old &&
+          !creditedEntriesOf(Verified)) {
+        OldStatic.push_back(
+            {Loc, Closure ? Closure->getLambdaCallOperator() : nullptr,
+             EStaticKind::PointerToLambda, {}});
+        if (Engine == flow::EEngine::Both)
+          reportStatic(OldStatic.back(), Context);
+      } else if (Loc.isValid())
         diag(Loc, "a pointer to the lambda's call operator, which has a "
                   "parameter declared %0, can call it with what isn't "
                   "verified; call the lambda directly")
@@ -2019,6 +2027,13 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
                      ? EStaticKind::Unfollowed
                      : EStaticKind::Unproven;
           break;
+        case flow::CRowFinding::EKind::PointerToLambda:
+          Loc = reportLocation(
+              Finding.At ? static_cast<const Stmt *>(Finding.At)->getBeginLoc()
+                         : Finding.Anchor,
+              SM);
+          Kind = EStaticKind::PointerToLambda;
+          break;
         case flow::CRowFinding::EKind::PointerToFunction:
         case flow::CRowFinding::EKind::PointerToMember: {
           // Where the function or member is named, past `&`.
@@ -2100,6 +2115,8 @@ const char *ActorPhaseCheck::staticKindName(EStaticKind Kind) {
     return "a pointer to a function with an annotated parameter";
   case EStaticKind::PointerToMember:
     return "a pointer to an annotated member";
+  case EStaticKind::PointerToLambda:
+    return "a pointer to a lambda's call operator with an annotated parameter";
   case EStaticKind::Refused:
     return "not analysed";
   }
@@ -2132,6 +2149,11 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
                   "through which what may not be can be put in it or its slot "
                   "given away; use the member directly")
         << Each.Declared;
+    return;
+  case EStaticKind::PointerToLambda:
+    diag(Each.At, "a pointer to the lambda's call operator, which has a "
+                  "parameter declared DMibStaticStorage, can call it with what "
+                  "isn't verified; call the lambda directly");
     return;
   case EStaticKind::Refused:
     if (Each.Declared)

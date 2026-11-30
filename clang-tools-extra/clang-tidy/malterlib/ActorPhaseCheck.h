@@ -100,6 +100,7 @@ private:
     Unfollowed,
     PointerToFunction,
     PointerToMember,
+    PointerToLambda,
     /// A root the rule needs, refused (CONTRACTS.md §5.14).
     Refused,
   };

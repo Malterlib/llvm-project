@@ -464,7 +464,7 @@ namespace NMib::NConcurrency
 		}
 
 		template <typename t_CMemberFunction, typename ...tp_CParams>
-		TCBoundActorCall<int, false> operator () (t_CMemberFunction, tp_CParams &&...) const
+		TCBoundActorCall<int, false> operator () (t_CMemberFunction &&, tp_CParams &&...) const
 		{
 			return {};
 		}

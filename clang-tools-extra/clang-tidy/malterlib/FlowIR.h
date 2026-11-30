@@ -284,6 +284,15 @@ struct CInstruction {
   /// its operand calls directly (through parentheses, temporaries and
   /// recognised moves), whose result the await is taken to give.
   const FunctionDecl *Awaited = nullptr;
+  /// Of a call of a member function, the type of the object it is called on
+  /// as written (of `operator()` on an actor handle, the handle, also when
+  /// the operator is declared in a base class of it).
+  QualType ObjectType;
+  /// Of an actor call the binder models (`actorCallTarget`, by the actor
+  /// handle the call is made on): the member function it runs, and the
+  /// operand its first parameter is given.
+  const FunctionDecl *BoundTarget = nullptr;
+  unsigned BoundFirst = 0;
   /// Of an `ends`, the objects whose lifetimes end, by place (no order is
   /// meant).
   llvm::SmallVector<CEnd, 0> Ends;
