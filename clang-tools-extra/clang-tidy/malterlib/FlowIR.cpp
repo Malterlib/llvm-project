@@ -195,6 +195,39 @@ std::string placeText(const CFunctionIR &IR, unsigned Id) {
   return placeText(IR, IR.Places[Id]);
 }
 
+const Decl *declarationNamed(const CPlace &Place) {
+  if (Place.Path.empty()) {
+    switch (Place.Root) {
+    case ERoot::Local:
+    case ERoot::Global:
+    case ERoot::ThreadLocal:
+    case ERoot::Captured:
+      return static_cast<const Decl *>(Place.Anchor);
+    case ERoot::ParamReferent:
+    case ERoot::This:
+    case ERoot::StaticLiteral:
+    case ERoot::Temporary:
+    case ERoot::Heap:
+    case ERoot::ReturnSlot:
+    case ERoot::Exception:
+    case ERoot::Synthetic:
+      return nullptr;
+    }
+    return nullptr;
+  }
+  const CStep &Last = Place.Path.back();
+  switch (Last.Kind) {
+  case EStep::Field:
+    return Last.Declaration;
+  case EStep::Base:
+  case EStep::Element:
+  case EStep::Deref:
+  case EStep::Any:
+    return nullptr;
+  }
+  return nullptr;
+}
+
 std::string placeText(const CFunctionIR &IR, const CPlace &Place) {
   std::string Text;
   // A temporary, a heap object, an exception by its number and what makes

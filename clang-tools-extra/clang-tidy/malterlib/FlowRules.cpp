@@ -233,10 +233,26 @@ private:
              const NamedDecl *Declared);
   void report(CRowFinding::EKind Kind, const CInstruction &Instruction,
               unsigned iOperand, const NamedDecl *Declared);
-  /// The declaration a destination place is of, as the solver's
-  /// declarationOf: of a root its variable, of a member step the member.
-  const Decl *declarationOf(unsigned Place) const;
+  /// The declaration a place of the solver names (declarationNamed).
+  const Decl *declarationOf(unsigned Place) const {
+    return declarationNamed(Solver.place(Place));
+  }
+  /// The declarations an operand names by its last step (the solver's
+  /// namedDeclarations): what every row is keyed by.
+  llvm::SmallVector<const Decl *, 2> named(const COperand &Operand) const {
+    llvm::SmallVector<const Decl *, 2> Out;
+    Solver.namedDeclarations(Operand, Out);
+    return Out;
+  }
   void store(const CInstruction &Instruction, CState &S);
+  /// A copy of a whole object from \p Source (operand \p iOperand): each
+  /// annotated member of the object (by-value members and bases included)
+  /// is given the same member's value, proven by construction only when the
+  /// object read has its value (hasItsValue: CONTRACTS.md §2.5.0, U3).
+  void copied(const CInstruction &Instruction, CState &S, unsigned iOperand);
+  void annotatedMembers(QualType Type,
+                        llvm::SmallVectorImpl<const FieldDecl *> &Out,
+                        llvm::DenseSet<const Decl *> &Seen) const;
   void call(const CInstruction &Instruction, CState &S);
   void ret(const CInstruction &Instruction, CState &S);
 
@@ -287,8 +303,19 @@ private:
   /// call that may change it or keep it, returned, or stored where it isn't
   /// followed (memory, an OPEN cell).
   void leaving(const CInstruction &Instruction, CState &S, unsigned Offset);
-  void leavingValue(const CValue &Given, const CInstruction &Instruction,
-                    unsigned iOperand);
+  /// A view \p Given, of the operand that names \p Named, used by \p
+  /// Instruction: of each annotated slot it shows that it can change (its
+  /// places' own declarations; what the operand names), reported
+  /// Unfollowed unless \p bFollowed and it still shows that slot as a place
+  /// (CONTRACTS.md §2.5.0: followed only while it is an exact place).
+  void leavingValue(const CValue &Given, llvm::ArrayRef<const Decl *> Named,
+                    const CInstruction &Instruction, unsigned iOperand,
+                    bool bFollowed = false);
+
+public:
+  /// The solver's loss hook: places a view of which \p Lost holds were lost
+  /// at an instruction (pointer arithmetic, the target cap).
+  void lostAt(unsigned Block, unsigned Index, const CValue &Lost);
 };
 
 } // namespace
@@ -302,31 +329,6 @@ bool CVerification::sinkOf(const Decl *Declared, ESite Site,
       return true;
     }
   return false;
-}
-
-const Decl *CVerification::declarationOf(unsigned Place) const {
-  const CPlace &Made = Solver.place(Place);
-  if (Made.Path.empty()) {
-    switch (Made.Root) {
-    case ERoot::Local:
-    case ERoot::Global:
-    case ERoot::ThreadLocal:
-    case ERoot::Captured:
-      return static_cast<const Decl *>(Made.Anchor);
-    case ERoot::ParamReferent:
-    case ERoot::This:
-    case ERoot::StaticLiteral:
-    case ERoot::Temporary:
-    case ERoot::Heap:
-    case ERoot::ReturnSlot:
-    case ERoot::Exception:
-    case ERoot::Synthetic:
-      return nullptr;
-    }
-    return nullptr;
-  }
-  const CStep &Last = Made.Path.back();
-  return Last.Kind == EStep::Field ? Last.Declaration : nullptr;
 }
 
 void CVerification::report(CRowFinding::EKind Kind,
@@ -367,8 +369,10 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
     return;
   // A copy of a whole object gives each annotated member the value of the
   // same member, annotated alike.
-  if (Instruction.Operands[0].Kind == EOperand::Object)
+  if (Instruction.Operands[0].Kind == EOperand::Object) {
+    copied(Instruction, S, 0);
     return;
+  }
   // A temporary made: what it is made with.
   if (Instruction.Target.Kind == EOperand::Place &&
       static_cast<EStore>(Instruction.Kind) == EStore::Init &&
@@ -377,15 +381,24 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
     TemporaryInit[Instruction.Target.Id] =
         Solver.valueOf(S, Instruction.Operands[0]);
   const CValue Destination = Solver.valueOf(S, Instruction.Target);
-  // A view stored where it isn't followed leaves.
-  if (llvm::any_of(Destination.Targets, [&](CTarget Target) {
+  // A view stored where it isn't followed leaves; one stored where it is
+  // followed leaves unless it shows its slot as a place.
+  const bool bFollowed =
+      llvm::none_of(Destination.Targets, [&](CTarget Target) {
         return Target.kind() != ETarget::Place || !Solver.isExact(Target.id());
-      }))
-    leavingValue(Solver.valueOf(S, Instruction.Operands[0]), Instruction, 0);
+      });
+  leavingValue(Solver.valueOf(S, Instruction.Operands[0]),
+               named(Instruction.Operands[0]), Instruction, 0, bFollowed);
+  // The sinks: the declarations the destination operand names, whatever
+  // the object is (CONTRACTS.md §2.5.0), and those of the places a followed
+  // view of a slot shows.
+  llvm::SmallVector<const Decl *, 2> Sinks = named(Instruction.Target);
   for (const CTarget Target : Destination.Targets) {
     if (Target.kind() != ETarget::Place)
       continue;
     const Decl *Declared = declarationOf(Target.id());
+    if (Declared && !llvm::is_contained(Sinks, Declared))
+      Sinks.push_back(Declared);
     // A capture: a member of a closure.
     if (const auto *Field = dyn_cast_or_null<FieldDecl>(Declared);
         Credits && Field && Field->getParent()->isLambda()) {
@@ -395,12 +408,58 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
       if (!bNew)
         It->second = It->second && bStatic;
     }
+  }
+  for (const Decl *Declared : Sinks) {
     EAnnotation Annotation;
     if (!sinkOf(Declared, ESite::Store, Annotation))
       continue;
     prove(Annotation, Solver.valueOf(S, Instruction.Operands[0]), Instruction,
           0, dyn_cast<NamedDecl>(Declared));
   }
+}
+
+void CVerification::annotatedMembers(
+    QualType Type, llvm::SmallVectorImpl<const FieldDecl *> &Out,
+    llvm::DenseSet<const Decl *> &Seen) const {
+  if (Type.isNull())
+    return;
+  const auto *Class = Type.getNonReferenceType()
+                          ->getBaseElementTypeUnsafe()
+                          ->getAsCXXRecordDecl();
+  if (!Class || !Class->hasDefinition() || !Seen.insert(Class).second)
+    return;
+  Class = Class->getDefinition();
+  for (const CXXBaseSpecifier &Base : Class->bases())
+    annotatedMembers(Base.getType(), Out, Seen);
+  for (const FieldDecl *Field : Class->fields()) {
+    EAnnotation Annotation;
+    if (sinkOf(Field, ESite::Store, Annotation))
+      Out.push_back(Field);
+    else if (!Field->getType()->isReferenceType())
+      annotatedMembers(Field->getType(), Out, Seen);
+  }
+}
+
+void CVerification::copied(const CInstruction &Instruction, CState &S,
+                           unsigned iOperand) {
+  if (iOperand >= Instruction.Operands.size())
+    return;
+  const CValue Source = Solver.valueOf(S, Instruction.Operands[iOperand]);
+  QualType Type;
+  bool bWithout = false;
+  for (const CTarget Target : Source.Targets)
+    if (Target.kind() == ETarget::Place) {
+      if (Type.isNull())
+        Type = Solver.placeType(Target.id());
+      bWithout |= !Solver.hasItsValue(S, Target.id());
+    }
+  if (!bWithout)
+    return;
+  llvm::SmallVector<const FieldDecl *, 4> Members;
+  llvm::DenseSet<const Decl *> Seen;
+  annotatedMembers(Type, Members, Seen);
+  for (const FieldDecl *Member : Members)
+    report(CRowFinding::EKind::Unproven, Instruction, iOperand, Member);
 }
 
 bool CVerification::kept(const COperand &Object,
@@ -525,7 +584,7 @@ void CVerification::bound(const CInstruction &Instruction,
              It != TemporaryInit.end())
       Value = It->second;
     else
-      Value = Solver.load(S, Given);
+      Value = Solver.load(S, Given, named(Instruction.Operands[iOperand]));
     prove(Annotation, Value, Instruction, iOperand, Parameter);
   }
 }
@@ -639,6 +698,16 @@ void CVerification::call(const CInstruction &Instruction, CState &S) {
         Report(Finding);
         break;
       }
+  // A copy or move of a whole object (a constructor or an assignment of its
+  // class): its source is read.
+  if (const auto *Method = dyn_cast<CXXMethodDecl>(Callee))
+    if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Method);
+        (Constructor && Constructor->isCopyOrMoveConstructor() &&
+         Instruction.Op == EOp::Construct) ||
+        ((Method->isCopyAssignmentOperator() ||
+          Method->isMoveAssignmentOperator()) &&
+         Instruction.Op == EOp::Call))
+      copied(Instruction, S, Instruction.Op == EOp::Construct ? 0 : 1);
   // An actor call the binder models: its arguments are the member
   // function's.
   if (const std::optional<CBoundCall> Bound = boundCallOf(Instruction)) {
@@ -669,7 +738,7 @@ void CVerification::call(const CInstruction &Instruction, CState &S) {
              ->getType()
              .getNonReferenceType()
              ->isRecordType())
-      Value = Solver.load(S, Value);
+      Value = Solver.load(S, Value, named(Instruction.Operands[1]));
     prove(Annotation, Value, Instruction, 1, Coroutine);
     return;
   }
@@ -714,23 +783,55 @@ void CVerification::leaving(const CInstruction &Instruction, CState &S,
     if (Transfer == ETransfer::Copy || Transfer == ETransfer::Read)
       continue;
     leavingValue(Solver.valueOf(S, Instruction.Operands[iOperand]),
-                 Instruction, iOperand);
+                 named(Instruction.Operands[iOperand]), Instruction, iOperand);
   }
 }
 
 void CVerification::leavingValue(const CValue &Given,
+                                 llvm::ArrayRef<const Decl *> Named,
                                  const CInstruction &Instruction,
-                                 unsigned iOperand) {
+                                 unsigned iOperand, bool bFollowed) {
+  // The slots it shows and can change: each Mut place's own declaration;
+  // what the operand names, when the view can change what it shows.
+  llvm::SmallVector<const Decl *, 2> Slots;
+  bool bMut = false;
   for (const CTarget Target : Given.Targets) {
-    if (Target.kind() != ETarget::Place || !Target.mut())
+    if (!Target.mut() || (Target.kind() != ETarget::Place &&
+                          Target.kind() != ETarget::Unknown))
       continue;
-    const Decl *Declared = declarationOf(Target.id());
+    bMut = true;
+    if (Target.kind() != ETarget::Place)
+      continue;
+    if (const Decl *Declared = declarationOf(Target.id());
+        Declared && !llvm::is_contained(Slots, Declared))
+      Slots.push_back(Declared);
+  }
+  if (bMut)
+    for (const Decl *Declared : Named)
+      if (!llvm::is_contained(Slots, Declared))
+        Slots.push_back(Declared);
+  for (const Decl *Declared : Slots) {
+    // Followed: while it shows the slot as a place.
+    if (bFollowed && llvm::any_of(Given.Targets, [&](CTarget Target) {
+          return Target.kind() == ETarget::Place &&
+                 declarationOf(Target.id()) == Declared;
+        }))
+      continue;
     for (const CRow &Row : Rows)
       if (Row.Cell == ECell::Leaving && Row.Site == ESite::MutableViewEscapes &&
-          Declared && carries(Declared, Row.Annotation))
+          carries(Declared, Row.Annotation))
         report(CRowFinding::EKind::Unfollowed, Instruction, iOperand,
                dyn_cast<NamedDecl>(Declared));
   }
+}
+
+void CVerification::lostAt(unsigned Block, unsigned Index,
+                           const CValue &Lost) {
+  // A view of a slot that no longer shows it as a place leaves where it was
+  // made so (CONTRACTS.md §2.5.0).
+  CurrentBlock = Block;
+  CurrentIndex = Index;
+  leavingValue(Lost, {}, IR.Blocks[Block].Instructions[Index], 0);
 }
 
 void CVerification::ret(const CInstruction &Instruction, CState &S) {
@@ -749,7 +850,8 @@ void CVerification::ret(const CInstruction &Instruction, CState &S) {
         Parameter && (Parameter->getType()->isReferenceType() ||
                       Parameter->getType()->isPointerType()) &&
         !Parameter->getType()->getPointeeType().isConstQualified())
-      leavingValue(Solver.valueOf(S, Instruction.Operands[0]), Instruction, 0);
+      leavingValue(Solver.valueOf(S, Instruction.Operands[0]),
+                   named(Instruction.Operands[0]), Instruction, 0);
     return;
   }
   // A future returned that a call of a function annotated alike made.
@@ -758,7 +860,8 @@ void CVerification::ret(const CInstruction &Instruction, CState &S) {
       bReturnSlotFromSource)
     return;
   // What is returned leaves to the caller.
-  leavingValue(Solver.valueOf(S, Instruction.Operands[0]), Instruction, 0);
+  leavingValue(Solver.valueOf(S, Instruction.Operands[0]),
+               named(Instruction.Operands[0]), Instruction, 0);
   const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
   if (!Function || !sinkOf(Function, ESite::Return, Annotation))
     return;
@@ -789,7 +892,8 @@ void CVerification::visit(unsigned Block, unsigned Index, CState &S) {
     for (unsigned iOperand = 0; iOperand < Instruction.Operands.size();
          ++iOperand)
       leavingValue(Solver.valueOf(S, Instruction.Operands[iOperand]),
-                   Instruction, iOperand);
+                   named(Instruction.Operands[iOperand]), Instruction,
+                   iOperand);
     break;
   default:
     break;
@@ -806,6 +910,10 @@ void verifyRows(llvm::ArrayRef<CRow> Rows, CFlowSolver &Solver,
                                    CState &S) {
     Verification->visit(Block, Index, S);
   });
+  Solver.setLossVisitor(
+      [Verification](unsigned Block, unsigned Index, const CValue &Lost) {
+        Verification->lostAt(Block, Index, Lost);
+      });
 }
 
 } // namespace clang::tidy::malterlib::flow

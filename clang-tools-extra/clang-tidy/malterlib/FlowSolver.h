@@ -76,13 +76,10 @@ struct CState {
   /// initial content. OPEN cells are the root's, not the state's.
   llvm::DenseMap<unsigned, CValue> Cells;
   llvm::DenseMap<unsigned, CValue> Registers;
-  /// The parts of `This` whose initializer has run on every path.
-  llvm::SmallVector<unsigned, 4> HasValue;
-  /// The frame objects of the root whose declaration has run, and the
-  /// members of one being initialized that were given a value, on every
-  /// path: what the source rows ask of "after it has its value" for an
-  /// object that isn't EXACT (CONTRACTS.md §2.5 (1)).
-  llvm::SmallVector<unsigned, 4> Declared;
+  /// The places whose initialization has run on every path (sorted): set
+  /// by a `decl`, an `initdone` and an initializing store. What the one
+  /// predicate "has its value" reads (hasItsValue, CONTRACTS.md §2.5.0).
+  llvm::SmallVector<unsigned, 4> Given;
   /// A suspension may have run since the root's entry: a load of an OPEN
   /// cell is stale.
   bool bSuspended = false;
@@ -223,10 +220,36 @@ public:
   /// solve().
   void setVisitor(
       std::function<void(unsigned Block, unsigned Index, CState &S)> Visit);
+  /// Called, in the replay, where an instruction makes a value from one
+  /// that showed exact places and the value made no longer shows some of
+  /// them (pointer arithmetic, the target cap): \p Lost holds the places
+  /// lost, with their Mut bits (CONTRACTS.md §2.5.0: a view of an annotated
+  /// slot that becomes inexact leaves). Set before solve().
+  void setLossVisitor(
+      std::function<void(unsigned Block, unsigned Index, const CValue &Lost)>
+          Visit);
   /// In a visit: the value of \p Operand, and what the places of \p From
-  /// hold, in \p S.
+  /// hold, in \p S; the source rows also by \p Named, the declarations the
+  /// operand loaded from names (namedDeclarations).
   CValue valueOf(CState &S, const COperand &Operand);
-  CValue load(CState &S, const CValue &From);
+  CValue load(CState &S, const CValue &From,
+              llvm::ArrayRef<const Decl *> Named = {});
+  /// THE predicate "has its value" (CONTRACTS.md §2.5.0), asked by every
+  /// read: whether \p Place's initialization has run on every way to \p S.
+  /// Memory has it; a frame object once its declaration, or a store that
+  /// initializes it or a part it is in, has run; in a constructor, a part of
+  /// `This` once its initializer has run, and nothing of `This` while a base
+  /// isn't made yet (in a base's initializer); in a default member
+  /// initializer's root nothing of `This`.
+  bool hasItsValue(const CState &S, unsigned Place) const;
+  /// THE declarations the place operand \p Operand names by its last step,
+  /// from the IR's steps (CONTRACTS.md §2.5.0), whatever the solver knows of
+  /// the object: of a place its declarationNamed; of a register, what each
+  /// instruction defining it names: a member step its member, a conditional
+  /// move what its arms name, the address of a place or a pointer
+  /// conversion of one what the place names. Each row is keyed by them.
+  void namedDeclarations(const COperand &Operand,
+                         llvm::SmallVectorImpl<const Decl *> &Out) const;
   /// A place of the solver (the IR's places first, with their ids), and its
   /// type.
   const CPlace &place(unsigned Place) const;

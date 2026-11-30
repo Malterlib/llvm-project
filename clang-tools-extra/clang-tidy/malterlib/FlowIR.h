@@ -432,6 +432,13 @@ std::string placeText(const CFunctionIR &IR, unsigned Place);
 /// would be large (a type built to be exponential when printed as a tree; its
 /// printing took gigabytes, Assignment 9); "?" of no name.
 std::string dumpName(const Decl *D);
+/// The declaration the last step of \p Place names, which the contract
+/// table's rows are keyed by (CONTRACTS.md §2.5.0): of a root without steps
+/// its variable (a local, a global, a thread-local, a captured variable); of
+/// a member step the member; null of anything else (what a reference
+/// parameter refers to, which isn't the parameter's own storage; a base, an
+/// element, what a pointer points to, somewhere past a limit).
+const Decl *declarationNamed(const CPlace &Place);
 /// The text of \p Place, which needn't be one of \p IR's.
 std::string placeText(const CFunctionIR &IR, const CPlace &Place);
 /// The text of \p Operand.

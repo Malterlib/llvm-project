@@ -4024,10 +4024,26 @@ const APValue *nonOdrConstant(const Expr *E) {
   // Discarded: nothing reads it.
   case NOUR_Discarded:
     return nullptr;
-  case NOUR_Constant:
-    if (const auto *Variable = dyn_cast_or_null<VarDecl>(Named))
-      return Variable->evaluateValue();
-    return nullptr;
+  case NOUR_Constant: {
+    const auto *Variable = dyn_cast_or_null<VarDecl>(Named);
+    if (!Variable)
+      return nullptr;
+    const APValue *Value = Variable->evaluateValue();
+    if (!Value || !Variable->getType()->isReferenceType())
+      return Value;
+    // A reference's constant is what it refers to, never what reading it
+    // gives (CONTRACTS.md §2.5.0, U5): the value of that only when it is a
+    // constant variable itself; otherwise the place is read.
+    if (!Value->isLValue() || Value->isNullPointer() ||
+        (Value->hasLValuePath() && !Value->getLValuePath().empty()))
+      return nullptr;
+    const auto *Referent = dyn_cast_or_null<VarDecl>(
+        Value->getLValueBase().dyn_cast<const ValueDecl *>());
+    if (!Referent || Referent->getType()->isReferenceType() ||
+        !Referent->isUsableInConstantExpressions(Referent->getASTContext()))
+      return nullptr;
+    return Referent->evaluateValue();
+  }
   }
   return nullptr;
 }
@@ -6517,9 +6533,16 @@ void CLowering::foldReferences() {
         return false;
       const auto *Variable =
           dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Place.Anchor));
+      // A reference that carries an annotation is never folded: its binding
+      // is a sink (CONTRACTS.md §2.5.0, U6).
       return Variable && !isa<ParmVarDecl>(Variable) &&
              Variable->getType()->isReferenceType() &&
-             Variable->hasLocalStorage() && !Variable->isInitCapture();
+             Variable->hasLocalStorage() && !Variable->isInitCapture() &&
+             llvm::none_of(Variable->specific_attrs<AnnotateAttr>(),
+                           [](const AnnotateAttr *Annotation) {
+                             return Annotation->getAnnotation().starts_with(
+                                 "malterlib-");
+                           });
     };
     auto Other = [&](const COperand &Operand) {
       if ((Operand.Kind == EOperand::Place ||
