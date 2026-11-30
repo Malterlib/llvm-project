@@ -527,6 +527,7 @@ Task c2(D a) { D x; co_await Awaitable(); co_return x.v; }
 // CHECK-NEXT: goto -> B13 !B27
 // CHECK:  B13
 // CHECK-NEXT: decl Local(x)  ;{{.*}} ctx 6
+// CHECK-NEXT: store init Temporary#4(MaterializeTemporaryExpr) [null]  ;{{.*}} ctx 6
 // CHECK-NEXT: construct Temporary#4(MaterializeTemporaryExpr) Awaitable::Awaitable  ;{{.*}} ctx 6
 // CHECK-NEXT: decl Temporary#4(MaterializeTemporaryExpr)  ;{{.*}} ctx 6
 // CHECK-NEXT: call direct Awaitable::operator co_await [Temporary#4(MaterializeTemporaryExpr)] -> Temporary#5(MaterializeTemporaryExpr) throws  ;{{.*}} ctx 6

@@ -72,7 +72,7 @@ struct CDelegating {
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: construct This CDelegating::CDelegating [&Global(g_Value)] throws  ;{{.*}}
+// CHECK-NEXT: construct delegating This CDelegating::CDelegating [&Global(g_Value)] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B2 !B4
 // CHECK:  B2
 // CHECK-NEXT: initdone This  ;{{.*}}

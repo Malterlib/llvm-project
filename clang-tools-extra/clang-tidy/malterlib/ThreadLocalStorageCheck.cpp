@@ -3083,6 +3083,8 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
     // (LOWERING.md §0).
     for (const auto &[Reason, Count] : Stats.Refused)
       Out << "lowering-refused " << Count << " " << Reason << "\n";
+    for (const auto &[Reason, Count] : Stats.RefusedWouldWarn)
+      Out << "lowering-refused-would-warn " << Count << " " << Reason << "\n";
     for (const auto &[At, Reason] : Stats.RefusedAt)
       Out << "lowering-refused-at "
           << (At.isValid() ? SM.getExpansionLoc(At).printToString(SM)

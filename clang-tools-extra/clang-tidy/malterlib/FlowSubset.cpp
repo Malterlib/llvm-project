@@ -8,10 +8,12 @@
 
 #include "FlowLowering.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/Attr.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
+#include "clang/AST/ExprConcepts.h"
 #include "clang/AST/ExprObjC.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/Basic/SourceManager.h"
@@ -45,7 +47,9 @@ struct CClassSupport {
 #pragma clang diagnostic error "-Wswitch"
 
 /// THE SUPPORTED SUBSET (LOWERING.md §0), by class: one switch over every
-/// statement and expression class, no default.
+/// statement and expression class, no default. A class is `unknown` only if
+/// it can't throw, jump, suspend or initialize an object (review 6's #3,
+/// #4): what can is supported by the table, or refused.
 CClassSupport supportOf(const Stmt *S) {
   const CClassSupport Supported{ESupport::Supported, nullptr};
   const CClassSupport Unknown{ESupport::Unknown, nullptr};
@@ -179,7 +183,6 @@ CClassSupport supportOf(const Stmt *S) {
   case Stmt::CXXTypeidExprClass:
   case Stmt::CXXUuidofExprClass:
   case Stmt::DeclRefExprClass:
-  case Stmt::EmbedExprClass:
   case Stmt::ExpressionTraitExprClass:
   case Stmt::ExprWithCleanupsClass:
   case Stmt::ExtVectorElementExprClass:
@@ -222,23 +225,30 @@ CClassSupport supportOf(const Stmt *S) {
     return Supported;
   // An atomic builtin: an `unknown` over its operands (LOWERING.md §9).
   case Stmt::AtomicExprClass:
-  // Objective-C expressions: an `unknown` over their operands.
+  // Objective-C expressions that run no code: an `unknown` over their
+  // operands.
   case Stmt::ObjCAvailabilityCheckExprClass:
   case Stmt::ObjCBoolLiteralExprClass:
   case Stmt::ObjCBridgedCastExprClass:
-  case Stmt::ObjCIndirectCopyRestoreExprClass:
   case Stmt::ObjCIsaExprClass:
   case Stmt::ObjCIvarRefExprClass:
-  case Stmt::ObjCMessageExprClass:
-  case Stmt::ObjCPropertyRefExprClass:
   case Stmt::ObjCProtocolExprClass:
   case Stmt::ObjCSelectorExprClass:
-  case Stmt::ObjCSubscriptRefExprClass:
-#define ABSTRACT_STMT(Type)
-#define STMT(Type, Base)
-#define OBJCOBJECTLITERAL(Type, Base) case Stmt::Type##Class:
-#include "clang/AST/StmtNodes.inc"
+  case Stmt::ObjCStringLiteralClass:
     return Unknown;
+  // Objective-C expressions that run code (a message is sent; it can throw
+  // and initialize a C++ result object): refused (review 6's #4).
+  case Stmt::ObjCMessageExprClass:
+  case Stmt::ObjCPropertyRefExprClass:
+  case Stmt::ObjCSubscriptRefExprClass:
+  case Stmt::ObjCIndirectCopyRestoreExprClass:
+  case Stmt::ObjCArrayLiteralClass:
+  case Stmt::ObjCDictionaryLiteralClass:
+  case Stmt::ObjCBoxedExprClass:
+    return Refused("an Objective-C expression that runs code");
+  // C++26 `#embed`, which stands for several elements of braces (#13).
+  case Stmt::EmbedExprClass:
+    return Refused("#embed");
   case Stmt::AddrLabelExprClass:
     return Refused("the address of a label");
   case Stmt::DesignatedInitExprClass:
@@ -383,11 +393,27 @@ public:
   CRefusal Found;
   void walk(const Stmt *Top);
   void refuse(const char *Reason, const Stmt *At) {
-    if (!Found.Reason) {
-      Found.Reason = Reason;
-      Found.At = At ? At->getBeginLoc() : SourceLocation();
-    }
+    if (Found.Reason)
+      return;
+    Found.Reason = Reason;
+    Found.At = At ? At->getBeginLoc() : SourceLocation();
+    Found.AtUse = currentUse();
   }
+  /// Inside a default used here: the use, the outermost one (review 6's
+  /// #14), where a construct of it, outside the function, is reported.
+  SourceLocation currentUse() const {
+    for (const auto &[Kind, Entered] : Scopes) {
+      if (Kind != EScope::Function)
+        continue;
+      if (const auto *Argument = dyn_cast<CXXDefaultArgExpr>(Entered))
+        return Argument->getUsedLocation();
+      if (const auto *Initializer = dyn_cast<CXXDefaultInitExpr>(Entered))
+        return Initializer->getUsedLocation();
+    }
+    return {};
+  }
+  /// Whether an initializer has a suspension.
+  static bool suspends(const Stmt *Init);
   /// The gotos and their targets, each with its innermost statement
   /// expression, compared at the end: a jump into or out of one.
   void checkGotos();
@@ -399,7 +425,12 @@ private:
   enum class EScope : uint8_t { Loop, Switch, StatementExpression, Function };
   llvm::SmallVector<std::pair<EScope, const Stmt *>, 8> Scopes;
   llvm::DenseMap<const LabelDecl *, const Stmt *> LabelIn;
-  llvm::SmallVector<std::pair<const GotoStmt *, const Stmt *>, 4> Gotos;
+  struct CGoto {
+    const GotoStmt *Goto;
+    const Stmt *In;
+    SourceLocation AtUse;
+  };
+  llvm::SmallVector<CGoto, 4> Gotos;
   /// What was walked (each node once, a default's expression too).
   llvm::DenseSet<const Stmt *> Seen;
 
@@ -469,14 +500,23 @@ void CSubsetWalk::walk(const Stmt *Top) {
       refuse("a jump out of or into a statement expression", S);
     if (const auto *Label = dyn_cast<LabelStmt>(S))
       LabelIn[Label->getDecl()] = innermostExpression();
+    // `asm goto` jumps (review 6's #3).
+    if (const auto *Asm = dyn_cast<GCCAsmStmt>(S); Asm && Asm->isAsmGoto())
+      refuse("an asm goto", S);
     if (const auto *Goto = dyn_cast<GotoStmt>(S))
-      Gotos.push_back({Goto, innermostExpression()});
+      Gotos.push_back({Goto, innermostExpression(), currentUse()});
     // An expansion statement is a declaration, not among the statement's
-    // children.
+    // children. A static or thread-local local whose initializer suspends
+    // is ill-formed, though clang accepts it (review 6's #11).
     if (const auto *Declared = dyn_cast<DeclStmt>(S))
-      for (const Decl *Each : Declared->decls())
+      for (const Decl *Each : Declared->decls()) {
         if (isa<CXXExpansionStmtDecl>(Each))
           refuse("an expansion statement", S);
+        if (const auto *Variable = dyn_cast<VarDecl>(Each);
+            Variable && Variable->hasGlobalStorage() && Variable->getInit() &&
+            suspends(Variable->getInit()))
+          refuse("a suspension in a static local's initializer", S);
+      }
     // A designated initializer of an array element (braces of a class can
     // hold one in a member's).
     if (const auto *List = dyn_cast<InitListExpr>(S))
@@ -525,19 +565,114 @@ void CSubsetWalk::walk(const Stmt *Top) {
       Work.push_back({Default, false});
       continue;
     }
+    // Not into what isn't evaluated: an unevaluated operand, a discarded
+    // `if constexpr` branch, the compile-time branch of `if consteval`.
+    if (const auto *Size = dyn_cast<UnaryExprOrTypeTraitExpr>(S)) {
+      if (!Size->isArgumentType() &&
+          Size->getArgumentExpr()->getType()->isVariablyModifiedType())
+        Work.push_back({Size->getArgumentExpr(), false});
+      continue;
+    }
+    if (isa<CXXNoexceptExpr, RequiresExpr, ConceptSpecializationExpr>(S))
+      continue;
+    if (const auto *Typeid = dyn_cast<CXXTypeidExpr>(S)) {
+      if (Typeid->isPotentiallyEvaluated())
+        Work.push_back({Typeid->getExprOperand(), false});
+      continue;
+    }
+    if (const auto *Selection = dyn_cast<GenericSelectionExpr>(S)) {
+      if (!Selection->isResultDependent())
+        Work.push_back({Selection->getResultExpr(), false});
+      continue;
+    }
+    if (const auto *If = dyn_cast<IfStmt>(S);
+        If && (If->isConstexpr() || If->isConsteval())) {
+      Work.push_back({If->getInit(), false});
+      if (If->getConditionVariableDeclStmt())
+        Work.push_back({If->getConditionVariableDeclStmt(), false});
+      Work.push_back({If->getCond(), false});
+      if (If->isConsteval())
+        Work.push_back(
+            {If->isNonNegatedConsteval() ? If->getElse() : If->getThen(),
+             false});
+      else if (const std::optional<const Stmt *> Taken =
+                   If->getNondiscardedCase(Context))
+        Work.push_back({*Taken, false});
+      else {
+        Work.push_back({If->getThen(), false});
+        Work.push_back({If->getElse(), false});
+      }
+      continue;
+    }
     for (const Stmt *Child : S->children())
       Work.push_back({Child, false});
   }
 }
 
+bool CSubsetWalk::suspends(const Stmt *Init) {
+  // A suspension in the initializer (down only; not into a lambda's body).
+  llvm::SmallVector<const Stmt *, 16> Below{Init};
+  llvm::DenseSet<const Stmt *> Visited;
+  while (!Below.empty()) {
+    const Stmt *At = Below.pop_back_val();
+    if (!At || !Visited.insert(At).second)
+      continue;
+    if (isa<CoroutineSuspendExpr>(At))
+      return true;
+    if (isa<LambdaExpr>(At))
+      continue;
+    for (const Stmt *Child : At->children())
+      Below.push_back(Child);
+  }
+  return false;
+}
+
 void CSubsetWalk::checkGotos() {
-  for (const auto &[Goto, In] : Gotos)
-    if (const auto It = LabelIn.find(Goto->getLabel());
-        It != LabelIn.end() && It->second != In)
-      refuse("a jump out of or into a statement expression", Goto);
+  for (const CGoto &Each : Gotos)
+    if (const auto It = LabelIn.find(Each.Goto->getLabel());
+        It != LabelIn.end() && It->second != Each.In && !Found.Reason) {
+      refuse("a jump out of or into a statement expression", Each.Goto);
+      Found.AtUse = Each.AtUse;
+    }
 }
 
 } // namespace
+
+/// Whether a refused root would get the "not analysed" warning: a
+/// coroutine, or a declaration of it (the function, a parameter, a local)
+/// annotated by this work (`malterlib-…`).
+static bool wouldWarn(const Decl *Owner) {
+  const auto *Function = dyn_cast_or_null<FunctionDecl>(Owner);
+  if (!Function)
+    return false;
+  if (isa_and_nonnull<CoroutineBodyStmt>(Function->getBody()))
+    return true;
+  auto Annotated = [](const Decl *Declared) {
+    for (const auto *Annotation : Declared->specific_attrs<AnnotateAttr>())
+      if (Annotation->getAnnotation().starts_with("malterlib-"))
+        return true;
+    return false;
+  };
+  if (Annotated(Function))
+    return true;
+  for (const ParmVarDecl *Parameter : Function->parameters())
+    if (Annotated(Parameter))
+      return true;
+  llvm::SmallVector<const Stmt *, 32> Work{Function->getBody()};
+  llvm::DenseSet<const Stmt *> Visited;
+  while (!Work.empty()) {
+    const Stmt *S = Work.pop_back_val();
+    if (!S || !Visited.insert(S).second)
+      continue;
+    if (const auto *Declared = dyn_cast<DeclStmt>(S))
+      for (const Decl *Each : Declared->decls())
+        if (Annotated(Each))
+          return true;
+    for (const Stmt *Child : S->children())
+      Work.push_back(Child);
+  }
+  return false;
+}
 
 CRefusal refusalOf(const CRoot &Root, ASTContext &Context) {
   CSubsetWalk Walk(Context);
@@ -588,7 +723,8 @@ CRefusal refusalOf(const CRoot &Root, ASTContext &Context) {
     return {};
   // Where a "not analysed" diagnostic goes (CONTRACTS.md §5.14): the
   // construct, at its expansion for a macro's, inside the root's own file
-  // range; else the root's own location.
+  // range; else the use of the default it is in; else the root's own
+  // location.
   const SourceManager &SM = Context.getSourceManager();
   SourceLocation At = Walk.Found.At.isValid()
                           ? SM.getExpansionLoc(Walk.Found.At)
@@ -597,11 +733,20 @@ CRefusal refusalOf(const CRoot &Root, ASTContext &Context) {
     const SourceRange Range = Owner->getSourceRange();
     const SourceLocation Begin = SM.getExpansionLoc(Range.getBegin());
     const SourceLocation End = SM.getExpansionLoc(Range.getEnd());
-    if (!At.isValid() || SM.isBeforeInTranslationUnit(At, Begin) ||
-        SM.isBeforeInTranslationUnit(End, At))
-      At = SM.getExpansionLoc(Owner->getLocation());
+    auto Outside = [&](SourceLocation Location) {
+      return !Location.isValid() ||
+             SM.isBeforeInTranslationUnit(Location, Begin) ||
+             SM.isBeforeInTranslationUnit(End, Location);
+    };
+    if (Outside(At)) {
+      const SourceLocation Use = Walk.Found.AtUse.isValid()
+                                     ? SM.getExpansionLoc(Walk.Found.AtUse)
+                                     : SourceLocation();
+      At = !Outside(Use) ? Use : SM.getExpansionLoc(Owner->getLocation());
+    }
   }
   Walk.Found.At = At;
+  Walk.Found.bWouldWarn = wouldWarn(Owner);
   return Walk.Found;
 }
 

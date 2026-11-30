@@ -1129,17 +1129,11 @@ namespace N54 { void f(int x) { if (x) throw CObject(1); throw; } }
 // Statements.
 namespace N55 { int f(int x) { static int *s = &g_Value; int a = x, *b = &a; return *s + *b; } }
 // CHECK-LABEL: root N55::f function
-// CHECK-NEXT: context 1 static-initializer in 0
 // CHECK:  B0 entry
 // CHECK-NEXT: param Local(x) x  ;{{.*}}
 // CHECK-NEXT: decl Local(x)  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: once Global(s) -> B2 B3
-// CHECK:  B2
-// CHECK-NEXT: store init Global(s) [&Global(g_Value)]  ;{{.*}}
-// CHECK-NEXT: goto -> B3
-// CHECK:  B3
 // CHECK-NEXT: %1 = load Local(x)  ;{{.*}}
 // CHECK-NEXT: store init Local(a) [%1]  ;{{.*}}
 // CHECK-NEXT: decl Local(a)  ;{{.*}}
@@ -1154,7 +1148,7 @@ namespace N55 { int f(int x) { static int *s = &g_Value; int a = x, *b = &a; ret
 // CHECK-NEXT: %8 = compute [%4, %7]  ;{{.*}}
 // CHECK-NEXT: ret [%8]  ;{{.*}}
 // CHECK-NEXT: ends [Local(a), Local(b)]  ;{{.*}}
-// CHECK-NEXT: goto -> B4
+// CHECK-NEXT: goto -> B2
 namespace N56 { int f(CAggregate &a) { auto &[p, v] = a; return v; } }
 // CHECK-LABEL: root N56::f function
 // CHECK-NEXT: context 1 binding in 0

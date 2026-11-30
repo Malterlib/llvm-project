@@ -277,6 +277,9 @@ enum class ETerminator : uint8_t {
   Return,
   /// An exception leaves the function.
   Unwind,
+  /// An exception reached a `noexcept` boundary: `std::terminate`, no
+  /// successor.
+  Terminate,
 };
 
 /// What an edge is.
@@ -341,6 +344,8 @@ struct CFunctionIR {
   unsigned Entry = 0;
   unsigned Exit = 0;
   unsigned UnwindExit = 0;
+  /// The block `std::terminate` is called in, 0 when no way reaches one.
+  unsigned Terminate = 0;
   std::vector<CPlace> Places;
   std::vector<CContextInfo> Contexts;
   /// Of each register, the expression it is of (null of one the lowering

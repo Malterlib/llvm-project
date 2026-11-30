@@ -649,7 +649,7 @@ struct CTarget {
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: %1 = load Local(_pValue)  ;{{.*}}
-// CHECK-NEXT: construct This CTarget::CTarget [%1, num] throws  ;{{.*}}
+// CHECK-NEXT: construct delegating This CTarget::CTarget [%1, num] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B2 !B4
 // CHECK:  B2
 // CHECK-NEXT: initdone This  ;{{.*}}
@@ -1365,19 +1365,13 @@ void fg_LocalReference() { int &r = g_Other; r = 1; }
 // CHECK-NEXT: goto -> B2
 void fg_StaticReference() { static int &r = g_Other; r = 1; }
 // CHECK-LABEL: root fg_StaticReference function
-// CHECK-NEXT: context 1 static-initializer in 0
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: once Global(r) -> B2 B3
-// CHECK:  B2
-// CHECK-NEXT: store bind Global(r) [&Global(g_Other)]  ;{{.*}}
-// CHECK-NEXT: goto -> B3
-// CHECK:  B3
 // CHECK-NEXT: %1 = load Global(r)  ;{{.*}}
 // CHECK-NEXT: %2 = deref %1  ;{{.*}}
 // CHECK-NEXT: store assign %2 [num]  ;{{.*}}
-// CHECK-NEXT: goto -> B4
+// CHECK-NEXT: goto -> B2
 // A const view removed from a pointer and from a reference: `ptr unconst`.
 struct CPlain {
   int b;

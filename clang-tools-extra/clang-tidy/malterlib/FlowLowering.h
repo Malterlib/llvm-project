@@ -58,6 +58,8 @@ struct CLoweringStats {
   /// own file range (CONTRACTS.md §5.14: what a "not analysed" diagnostic
   /// is reported at).
   llvm::StringMap<unsigned> Refused;
+  /// Of them, those that would get the "not analysed" warning.
+  llvm::StringMap<unsigned> RefusedWouldWarn;
   std::vector<std::pair<SourceLocation, std::string>> RefusedAt;
   /// The roots that failed, where they are.
   std::vector<SourceLocation> FailedAt;
@@ -90,8 +92,18 @@ bool isCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context);
 struct CRefusal {
   const char *Reason = nullptr;
   SourceLocation At;
+  /// Of a construct in a default: where the default is used.
+  SourceLocation AtUse;
+  /// Whether the root would get the "not analysed" warning: a coroutine, or
+  /// a declaration in it (the function, a parameter, a local) carries one of
+  /// this work's annotations (`malterlib-…`).
+  bool bWouldWarn = false;
 };
 CRefusal refusalOf(const CRoot &Root, ASTContext &Context);
+/// Whether a destructor of \p Class whose exception specification clang
+/// hasn't computed is noexcept ([except.spec]/8): no base's or member's
+/// destructor can throw.
+bool destructorIsNoexcept(const CXXRecordDecl *Class);
 
 /// What a cast of a kind does (LOWERING.md §9, the cast table).
 enum class ECastClass : uint8_t {

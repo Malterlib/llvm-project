@@ -43,8 +43,24 @@ namespace clang::tidy::malterlib::flow {
 
 namespace {
 
-/// A `constexpr` variable's constant initializer, if it has one.
+/// Whether a destructor of \p Class with no exception specification
+/// computed yet is noexcept: no base's or member's destructor can throw.
+bool implicitNoexcept(const CXXRecordDecl *Class);
+/// The constant initializer of a `constexpr` variable or of one of static
+/// storage with constant initialization, if it has one.
 const APValue *constantInitializer(const VarDecl *Variable);
+/// Of a name used without an odr-use because it is a constant, its value.
+const APValue *nonOdrConstant(const Expr *E);
+/// What a builtin call is lowered as (LOWERING.md §9's builtin list).
+enum class EBuiltin : uint8_t {
+  /// A value computed from its operands (`compute`).
+  Value,
+  /// A call with a known meaning, or a library function's.
+  Call,
+  /// Anything else: an `unknown` over its operands.
+  Unknown,
+};
+EBuiltin builtinClassOf(unsigned Builtin, const ASTContext &Context);
 
 /// Resume callbacks (CONTRACTS.md §1.C.5), declared here in ONE place until
 /// they are annotations (stage 2): the resume functions, with the promise
@@ -136,7 +152,39 @@ bool mayThrow(const FunctionDecl *Callee, QualType Type) {
   }
   if (!Proto)
     return true;
+  // A destructor whose exception specification clang hasn't computed: as
+  // the language computes it (noexcept unless a base's or a member's
+  // destructor can throw, [except.spec]/8).
+  if (const auto *Destructor = dyn_cast_or_null<CXXDestructorDecl>(Callee);
+      Destructor && isUnresolvedExceptionSpec(Proto->getExceptionSpecType()))
+    return !implicitNoexcept(Destructor->getParent());
   return !Proto->isNothrow();
+}
+
+bool implicitNoexcept(const CXXRecordDecl *Class) {
+  if (!Class || !Class->hasDefinition())
+    return false;
+  Class = Class->getDefinition();
+  auto Throws = [](QualType Type) {
+    while (const ArrayType *Array = Type->getAsArrayTypeUnsafe())
+      Type = Array->getElementType();
+    const auto *Member = Type->getAsCXXRecordDecl();
+    if (!Member || !Member->hasDefinition())
+      return false;
+    const CXXDestructorDecl *Destructor =
+        Member->getDefinition()->getDestructor();
+    return Destructor && mayThrow(Destructor, QualType());
+  };
+  for (const CXXBaseSpecifier &Base : Class->bases())
+    if (Throws(Base.getType()))
+      return false;
+  for (const CXXBaseSpecifier &Base : Class->vbases())
+    if (Throws(Base.getType()))
+      return false;
+  for (const FieldDecl *Field : Class->fields())
+    if (Throws(Field->getType()))
+      return false;
+  return true;
 }
 
 /// The class of a statement, for the counters.
@@ -200,6 +248,9 @@ struct CChainSite {
   const CXXTryStmt *Try = nullptr;
   /// Whether it is a destruction while suspended.
   bool bDestroy = false;
+  /// Whether the exception reaches a `noexcept` boundary first: the
+  /// function `std::terminate`s, nothing unwinds.
+  bool bTerminates = false;
   /// The context of what throws.
   unsigned Context = 0;
   /// What throws.
@@ -290,6 +341,8 @@ private:
   /// Folds each local reference whose initializer's operand is a static
   /// place into that place (CONTRACTS.md §1.C.4): it has no slot.
   void foldReferences();
+  /// `virtual` decided again after folding (dynamicTypeKnown).
+  void devirtualize();
   /// Marks the calls of functions that return twice (C4).
   void markReturnsTwice();
   void canonical();
@@ -395,6 +448,8 @@ private:
                            const APValue &Value, QualType Type);
   COperand constantPlace(unsigned Ctx, const Stmt *Source,
                          const APValue &Value);
+  /// A call of an immediate function: its value, or what can't be told.
+  COperand immediateValue(unsigned Ctx, const Expr *E);
   void storeConstant(unsigned Ctx, const Stmt *Source, COperand Place,
                      const APValue &Value, QualType Type);
   /// An atomic builtin: an `unknown` over \p Operands.
@@ -504,6 +559,11 @@ private:
   const bool Exceptions;
   const FunctionDecl *Function = nullptr;
   const CoroutineBodyStmt *Coroutine = nullptr;
+  /// Of each constant clang has the value of, its operand, whose elements
+  /// are skipped: the constant is lowered where its last one stands.
+  llvm::DenseMap<const Stmt *, const ConstantExpr *> ConstantTops;
+  /// The CFG element being lowered (anchorOf).
+  const Stmt *CurrentElement = nullptr;
   std::vector<CContext> Contexts;
   std::vector<std::unique_ptr<CEffectIndex>> Indexes;
   llvm::DenseMap<const Stmt *, const CEffectIndex *> IndexOf;
@@ -1080,14 +1140,36 @@ void CLowering::throwing(unsigned Ctx, const Stmt *Source) {
   if (!Exceptions)
     return;
   IR.Blocks[Current].Instructions.back().bThrows = true;
-  // The innermost `try` around it, through the contexts it is evaluated in.
+  // The innermost `try` around it, through the contexts it is evaluated in;
+  // a `noexcept` boundary before one, an in-place lambda's non-throwing call
+  // operator or, out of a function's body, its own `noexcept` (not a
+  // coroutine's, whose body goes to `unhandled_exception`), ends the chain
+  // at a terminate (review 6's #8).
   const CXXTryStmt *Try = nullptr;
-  for (const CXXTryStmt *Each : triesAt(Ctx, Source))
-    if (Dispatches.count(Each)) {
-      Try = Each;
+  bool bTerminates = false;
+  const Stmt *From = Source;
+  for (unsigned At = Ctx;;) {
+    for (const CXXTryStmt *Each : triesOf(From, Context))
+      if (Dispatches.count(Each)) {
+        Try = Each;
+        break;
+      }
+    if (Try || At == 0)
+      break;
+    if (Contexts[At].Kind == EContext::InlinedLambda && Contexts[At].Lambda &&
+        !mayThrow(Contexts[At].Lambda->getCallOperator(), QualType())) {
+      bTerminates = true;
       break;
     }
+    From = Contexts[At].Anchor;
+    At = Contexts[At].Parent;
+  }
+  if (!Try && !bTerminates && !Coroutine && Function &&
+      (Root.Kind == ERootKind::Function || Root.Kind == ERootKind::Lambda) &&
+      !mayThrow(Function, QualType()))
+    bTerminates = true;
   CChainSite Site;
+  Site.bTerminates = bTerminates;
   Site.Block = Current;
   Site.Instruction = IR.Blocks[Current].Instructions.size() - 1;
   Site.Try = Try;
@@ -1115,6 +1197,19 @@ SourceLocation CLowering::anchorOf(unsigned Ctx, const Stmt *S) const {
     }
   if (S && S->getBeginLoc().isValid())
     return S->getBeginLoc();
+  // What has no location (a value-initialization in braces): what uses it
+  // (the braces), else the element being lowered, the nearest enclosing
+  // statement that has one.
+  for (const Stmt *At = S; At;) {
+    const CEffectIndex::CUse *Use = useOf(Ctx, At);
+    if (!Use || !Use->Parent)
+      break;
+    if (Use->Parent->getBeginLoc().isValid())
+      return Use->Parent->getBeginLoc();
+    At = Use->Parent;
+  }
+  if (CurrentElement && CurrentElement->getBeginLoc().isValid())
+    return CurrentElement->getBeginLoc();
   for (unsigned At = Ctx; At; At = Contexts[At].Parent)
     if (Contexts[At].Anchor && Contexts[At].Anchor->getBeginLoc().isValid())
       return Contexts[At].Anchor->getBeginLoc();
@@ -1196,7 +1291,16 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
         if (Element.castAs<CFGBaseDtor>().getBaseSpecifier()->isVirtual())
           flushEnds();
         break;
-      default:
+      case CFGElement::Initializer:
+      case CFGElement::NewAllocator:
+      case CFGElement::LoopExit:
+      case CFGElement::ScopeBegin:
+      case CFGElement::ScopeEnd:
+      case CFGElement::Statement:
+      case CFGElement::Constructor:
+      case CFGElement::CXXRecordTypedCall:
+      case CFGElement::DeleteDtor:
+      case CFGElement::CleanupFunction:
         flushEnds();
         break;
       }
@@ -1208,9 +1312,23 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
         // Not what a static local's splice lowers, nor what isn't evaluated
         // (the operand of `noexcept`, `sizeof`, a requirement), which the CFG
         // has as elements (LOWERING.md §5.7).
-        if (skipped(Ctx, S) || !evaluatedIn(Ctx, S))
+        // The last element below a constant: the constant, in its place
+        // (what it is given to, braces or a capture, takes its value when it
+        // is complete, afterElement; found by the generated corpus).
+        if (skipped(Ctx, S)) {
+          if (const auto It = ConstantTops.find(S);
+              It != ConstantTops.end() && !Values.count({Ctx, It->second}) &&
+              !skipped(Ctx, It->second) && evaluatedIn(Ctx, It->second))
+            valueOf(Ctx, It->second);
           break;
+        }
+        if (!evaluatedIn(Ctx, S))
+          break;
+        const Stmt *const Enclosing = CurrentElement;
+        if (S->getBeginLoc().isValid())
+          CurrentElement = S;
         lowerElement(Ctx, S);
+        CurrentElement = Enclosing;
         EndsInThrow = isa<CXXThrowExpr>(S);
         EndsInCoreturn = isa<CoreturnStmt>(S);
         // The temporaries whose full expression it ends.
@@ -2677,7 +2795,7 @@ void CLowering::spliceCallback(unsigned Ctx, const CRegistration &Registration,
 }
 
 bool CLowering::goesToUnhandled(const CChainSite &Site) const {
-  if (!Coroutine || Site.bDestroy)
+  if (!Coroutine || Site.bDestroy || Site.bTerminates)
     return false;
   if (inBody(Site.Context))
     return true;
@@ -3125,24 +3243,56 @@ COperand CLowering::variablePlace(unsigned Ctx, const ValueDecl *Declared,
     // (O2; CONTRACTS.md §1); taken by value it is a local copy.
     if (isObjectParameter(Parameter))
       return rootPlace(ERoot::This, nullptr);
+    // A reference to a function is the function, a value (#9): of a
+    // parameter, the caller's, which can't be told.
+    if (Parameter->getType()->isReferenceType() &&
+        Parameter->getType()->getPointeeType()->isFunctionType())
+      return {EOperand::Unknown};
     if (Parameter->getType()->isReferenceType())
       return rootPlace(ERoot::ParamReferent, Parameter);
     return rootPlace(ERoot::Local, Parameter);
   }
   // A reference of any storage is a slot holding the address of what it
   // refers to (N2).
-  if (Variable->getTLSKind() != VarDecl::TLS_None ||
-      Variable->hasGlobalStorage()) {
-    const COperand Slot = rootPlace(Variable->getTLSKind() != VarDecl::TLS_None
-                                        ? ERoot::ThreadLocal
-                                        : ERoot::Global,
-                                    Variable);
+  ERoot Storage = ERoot::Local;
+  switch (Variable->getStorageDuration()) {
+  case SD_Automatic:
+  case SD_FullExpression:
+    break;
+  case SD_Thread:
+    Storage = ERoot::ThreadLocal;
+    break;
+  case SD_Static:
+    Storage = ERoot::Global;
+    break;
+  // Not of a variable.
+  case SD_Dynamic:
+    return {EOperand::Unknown};
+  }
+  if (Storage != ERoot::Local) {
+    const COperand Slot = rootPlace(Storage, Variable);
+    if (Variable->getType()->isReferenceType())
+      return Variable->getType()->getPointeeType()->isFunctionType()
+                 ? load(Ctx, Ref, Slot)
+                 : derefOf(Ctx, Ref, load(Ctx, Ref, Slot));
+    return Slot;
+  }
+  // A variable of another root's function (a constant it uses without an
+  // odr-use, from a lambda that leaves or a local class; review 6's #2): no
+  // place of another root's frame is named here (the verifier checks it);
+  // it is static data, whose constant value a read gives (castOf).
+  if (!OwnDecls.contains(dyn_cast<Decl>(Variable->getDeclContext()))) {
+    const COperand Slot = rootPlace(ERoot::Global, Variable);
     if (Variable->getType()->isReferenceType())
       return derefOf(Ctx, Ref, load(Ctx, Ref, Slot));
     return Slot;
   }
   const COperand Local = rootPlace(ERoot::Local, Variable);
-  // A reference names what it is bound to.
+  // A reference names what it is bound to; one to a function is the
+  // function, its slot's value (#9).
+  if (Variable->getType()->isReferenceType() &&
+      Variable->getType()->getPointeeType()->isFunctionType())
+    return load(Ctx, Ref, Local);
   if (Variable->getType()->isReferenceType())
     return derefOf(Ctx, Ref, load(Ctx, Ref, Local));
   return Local;
@@ -3315,8 +3465,17 @@ void CLowering::suspensionRoles(const Stmt *Subtree) {
     };
     if (const auto *Constant = dyn_cast<ConstantExpr>(S);
         Constant &&
-        Constant->getResultStorageKind() != ConstantResultStorageKind::None)
+        Constant->getResultStorageKind() != ConstantResultStorageKind::None) {
       SkipBelow(Constant->getSubExpr());
+      ConstantTops[Constant->getSubExpr()] = Constant;
+    }
+    // A call of an immediate function outside a constant (a default's root):
+    // nothing of its arguments runs either.
+    if (const auto *Call = dyn_cast<CallExpr>(S);
+        Call && Call->getDirectCallee() &&
+        Call->getDirectCallee()->isImmediateFunction())
+      for (const Stmt *Child : Call->children())
+        SkipBelow(Child);
     if (const auto *Declared = dyn_cast<DeclStmt>(S))
       for (const Decl *Each : Declared->decls())
         if (const auto *Variable = dyn_cast<VarDecl>(Each);
@@ -3440,6 +3599,13 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
         } else
           break;
       }
+  // A call of an immediate function outside a constant (in a default's
+  // root, which is the declaration's expression, not a use's rewritten one):
+  // never runs; its value, or what can't be told (review 6's #5). Its
+  // arguments are skipped too (suspensionRoles).
+  if (const FunctionDecl *Immediate = E->getDirectCallee();
+      Immediate && Immediate->isImmediateFunction())
+    return immediateValue(Ctx, E);
   const CEffects &Of = effectsOf(E, Context);
   // A builtin that doesn't evaluate its arguments gives a number.
   if (hasUnevaluatedOperands(E))
@@ -3449,14 +3615,18 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
     return addressOf(Ctx, E, valueOf(Ctx, E->getArg(0)));
   const llvm::SmallVector<COperand, 4> Arguments = argumentsOf(Ctx, E, Of);
   const FunctionDecl *Callee = E->getDirectCallee();
-  // An atomic builtin written as a call (`__sync_…`, as `__atomic_…` is
-  // an AtomicExpr): `unknown` over its operands.
-  if (const unsigned Builtin = Callee ? Callee->getBuiltinID() : 0) {
-    const llvm::StringRef Name = Context.BuiltinInfo.getName(Builtin);
-    if (Name.starts_with("__sync_") || Name.starts_with("__atomic_") ||
-        Name.starts_with("__c11_atomic_"))
+  // A builtin, by its ID (LOWERING.md §9's builtin list, review 6's #10):
+  // a value computation, a call with a known meaning (or a library
+  // function's, a call like any), or else an `unknown` over its operands.
+  if (const unsigned Builtin = Callee ? Callee->getBuiltinID() : 0)
+    switch (builtinClassOf(Builtin, Context)) {
+    case EBuiltin::Value:
+      return compute(Ctx, E, Arguments);
+    case EBuiltin::Call:
+      break;
+    case EBuiltin::Unknown:
       return atomic(Ctx, E, Arguments);
-  }
+    }
   ECall Kind = ECall::Direct;
   COperand CalleeValue;
   if (!Callee) {
@@ -3564,6 +3734,9 @@ const CXXRecordDecl *CLowering::dynamicTypeKnown(const CXXMethodDecl *Method,
                static_cast<const Decl *>(Place.Anchor)))
     Type = Declared->getType();
   QualType Complete = Place.Root == ERoot::This ? QualType() : Type;
+  // A by-value member or element: of its declared class whatever its root
+  // (review 6's #12).
+  bool bMember = false;
   for (const CStep &Step : Place.Path) {
     if (Step.Kind == EStep::Base) {
       if (const auto *Base = dyn_cast_or_null<CXXRecordDecl>(Step.Declaration))
@@ -3579,10 +3752,13 @@ const CXXRecordDecl *CLowering::dynamicTypeKnown(const CXXMethodDecl *Method,
     else
       return nullptr;
     Complete = Type;
+    bMember = true;
   }
   if (!Complete.isNull()) {
     if (Complete->isReferenceType())
       return nullptr;
+    if (bMember)
+      return Complete->getAsCXXRecordDecl();
     switch (Place.Root) {
     case ERoot::Local:
     case ERoot::Temporary:
@@ -3619,6 +3795,160 @@ const CXXMethodDecl *CLowering::overriderIn(const CXXMethodDecl *Method,
   if (!Class || !Class->hasDefinition())
     return nullptr;
   return Method->getCorrespondingMethodInClass(Class->getDefinition());
+}
+
+EBuiltin builtinClassOf(unsigned Builtin, const ASTContext &Context) {
+  switch (Builtin) {
+  // Value computations: what they give is computed from their operands.
+  case Builtin::BI__builtin_expect:
+  case Builtin::BI__builtin_expect_with_probability:
+  case Builtin::BI__builtin_unpredictable:
+  case Builtin::BI__builtin_constant_p:
+  case Builtin::BI__builtin_is_constant_evaluated:
+  case Builtin::BI__builtin_object_size:
+  case Builtin::BI__builtin_dynamic_object_size:
+  case Builtin::BI__builtin_popcount:
+  case Builtin::BI__builtin_popcountl:
+  case Builtin::BI__builtin_popcountll:
+  case Builtin::BI__builtin_popcountg:
+  case Builtin::BI__builtin_clz:
+  case Builtin::BI__builtin_clzl:
+  case Builtin::BI__builtin_clzll:
+  case Builtin::BI__builtin_clzs:
+  case Builtin::BI__builtin_clzg:
+  case Builtin::BI__builtin_ctz:
+  case Builtin::BI__builtin_ctzl:
+  case Builtin::BI__builtin_ctzll:
+  case Builtin::BI__builtin_ctzs:
+  case Builtin::BI__builtin_ctzg:
+  case Builtin::BI__builtin_ffs:
+  case Builtin::BI__builtin_ffsl:
+  case Builtin::BI__builtin_ffsll:
+  case Builtin::BI__builtin_parity:
+  case Builtin::BI__builtin_parityl:
+  case Builtin::BI__builtin_parityll:
+  case Builtin::BI__builtin_bswap16:
+  case Builtin::BI__builtin_bswap32:
+  case Builtin::BI__builtin_bswap64:
+  case Builtin::BI__builtin_bitreverse8:
+  case Builtin::BI__builtin_bitreverse16:
+  case Builtin::BI__builtin_bitreverse32:
+  case Builtin::BI__builtin_bitreverse64:
+  case Builtin::BI__builtin_rotateleft8:
+  case Builtin::BI__builtin_rotateleft16:
+  case Builtin::BI__builtin_rotateleft32:
+  case Builtin::BI__builtin_rotateleft64:
+  case Builtin::BI__builtin_rotateright8:
+  case Builtin::BI__builtin_rotateright16:
+  case Builtin::BI__builtin_rotateright32:
+  case Builtin::BI__builtin_rotateright64:
+  case Builtin::BI__builtin_abs:
+  case Builtin::BI__builtin_labs:
+  case Builtin::BI__builtin_llabs:
+  case Builtin::BI__builtin_fabs:
+  case Builtin::BI__builtin_fabsf:
+  case Builtin::BI__builtin_fabsl:
+  case Builtin::BI__builtin_isnan:
+  case Builtin::BI__builtin_isinf:
+  case Builtin::BI__builtin_isfinite:
+  case Builtin::BI__builtin_isnormal:
+  case Builtin::BI__builtin_signbit:
+  case Builtin::BI__builtin_huge_val:
+  case Builtin::BI__builtin_huge_valf:
+  case Builtin::BI__builtin_huge_vall:
+  case Builtin::BI__builtin_inf:
+  case Builtin::BI__builtin_inff:
+  case Builtin::BI__builtin_infl:
+  case Builtin::BI__builtin_nan:
+  case Builtin::BI__builtin_nanf:
+  case Builtin::BI__builtin_nanl:
+  case Builtin::BI__builtin_nans:
+  case Builtin::BI__builtin_nansf:
+  case Builtin::BI__builtin_nansl:
+  case Builtin::BI__builtin_classify_type:
+    return EBuiltin::Value;
+  // Calls with a known meaning, by their contract or the lowering's own
+  // handling: the moves and forwards (their argument), the address of
+  // (lowered as `&`), the coroutine frame's, the variadic list's, the
+  // allocation, the copy and fill of bytes, `launder` and `assume_aligned`
+  // (their argument, by the untyped result), the ones that don't return.
+  case Builtin::BImove:
+  case Builtin::BIforward:
+  case Builtin::BImove_if_noexcept:
+  case Builtin::BIforward_like:
+  case Builtin::BIas_const:
+  case Builtin::BIaddressof:
+  case Builtin::BI__addressof:
+  case Builtin::BI__builtin_addressof:
+  case Builtin::BI__builtin_coro_size:
+  case Builtin::BI__builtin_coro_frame:
+  case Builtin::BI__builtin_coro_free:
+  case Builtin::BI__builtin_coro_noop:
+  case Builtin::BI__builtin_coro_resume:
+  case Builtin::BI__builtin_coro_destroy:
+  case Builtin::BI__builtin_coro_done:
+  case Builtin::BI__builtin_coro_promise:
+  case Builtin::BI__builtin_coro_align:
+  case Builtin::BI__builtin_va_start:
+  case Builtin::BI__builtin_va_end:
+  case Builtin::BI__builtin_va_copy:
+  case Builtin::BI__builtin_alloca:
+  case Builtin::BI__builtin_operator_new:
+  case Builtin::BI__builtin_operator_delete:
+  case Builtin::BI__builtin_memcpy:
+  case Builtin::BI__builtin_memmove:
+  case Builtin::BI__builtin_memset:
+  case Builtin::BI__builtin_memcmp:
+  case Builtin::BI__builtin_strlen:
+  case Builtin::BI__builtin_launder:
+  case Builtin::BI__builtin_assume_aligned:
+  case Builtin::BI__builtin_unreachable:
+  case Builtin::BI__builtin_trap:
+  case Builtin::BI__builtin_debugtrap:
+  case Builtin::BI__builtin_verbose_trap:
+  case Builtin::BI__builtin_setjmp:
+  case Builtin::BI__builtin_longjmp:
+    return EBuiltin::Call;
+  default:
+    // A library function clang knows (`memcpy`, `malloc`, `printf`, their
+    // `__builtin_` forms, the standard library's): a function with a
+    // declaration, called like any; one that returns twice too (C4 takes
+    // every object at it).
+    return Context.BuiltinInfo.isPredefinedLibFunction(Builtin) ||
+                   Context.BuiltinInfo.isLibFunction(Builtin) ||
+                   Context.BuiltinInfo.isInStdNamespace(Builtin) ||
+                   Context.BuiltinInfo.isReturnsTwice(Builtin)
+               ? EBuiltin::Call
+               : EBuiltin::Unknown;
+  }
+}
+
+const APValue *nonOdrConstant(const Expr *E) {
+  // A name of a variable or a static member, used without an odr-use
+  // because it is a constant: its value.
+  E = E->IgnoreParens();
+  NonOdrUseReason Reason = NOUR_None;
+  const ValueDecl *Named = nullptr;
+  if (const auto *Reference = dyn_cast<DeclRefExpr>(E)) {
+    Reason = Reference->isNonOdrUse();
+    Named = Reference->getDecl();
+  } else if (const auto *Member = dyn_cast<MemberExpr>(E)) {
+    Reason = Member->isNonOdrUse();
+    Named = Member->getMemberDecl();
+  }
+  switch (Reason) {
+  case NOUR_None:
+  // Not evaluated: no element of it is lowered.
+  case NOUR_Unevaluated:
+  // Discarded: nothing reads it.
+  case NOUR_Discarded:
+    return nullptr;
+  case NOUR_Constant:
+    if (const auto *Variable = dyn_cast_or_null<VarDecl>(Named))
+      return Variable->evaluateValue();
+    return nullptr;
+  }
+  return nullptr;
 }
 
 COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
@@ -3659,6 +3989,10 @@ COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
 #pragma clang diagnostic error "-Wswitch"
   switch (E->getCastKind()) {
   case CK_LValueToRValue:
+    // A constant read without an odr-use is its value (review 6's #2).
+    if (const APValue *Constant = nonOdrConstant(Operand);
+        Constant && !E->getType()->isRecordType())
+      return constantOperand(Ctx, E, *Constant, E->getType());
     return load(Ctx, E, Value);
   case CK_LValueToRValueBitCast:
     // The bits of a place read as another type.
@@ -3894,28 +4228,21 @@ STRUCTURAL(CXXForRangeStmt)
 #undef STRUCTURAL
 
 // What isn't modelled, an `unknown` over its operands (LOWERING.md §9):
-// inline assembly, the Objective-C expressions (no statement: refused).
+// inline assembly (not `asm goto`), the Objective-C expressions that run no
+// code; what can throw, jump, suspend or make an object is refused.
 #define UNKNOWN(Type)                                                          \
   COperand CLowering::of(unsigned Ctx, const Type *S) { return unknown(Ctx, S); }
 UNKNOWN(MSAsmStmt)
 UNKNOWN(GCCAsmStmt)
-UNKNOWN(ObjCSubscriptRefExpr)
 UNKNOWN(ObjCSelectorExpr)
 UNKNOWN(ObjCProtocolExpr)
-UNKNOWN(ObjCPropertyRefExpr)
-UNKNOWN(ObjCMessageExpr)
 UNKNOWN(ObjCIvarRefExpr)
 UNKNOWN(ObjCIsaExpr)
-UNKNOWN(ObjCIndirectCopyRestoreExpr)
 UNKNOWN(ObjCBoolLiteralExpr)
 UNKNOWN(ObjCAvailabilityCheckExpr)
 UNKNOWN(ObjCBridgedCastExpr)
+UNKNOWN(ObjCStringLiteral)
 #undef UNKNOWN
-#define ABSTRACT_STMT(Type)
-#define STMT(Type, Base)
-#define OBJCOBJECTLITERAL(Type, Base)                                          \
-  COperand CLowering::of(unsigned Ctx, const Type *S) { return unknown(Ctx, S); }
-#include "clang/AST/StmtNodes.inc"
 
 // Outside the supported subset: a root that has one is refused before it is
 // lowered (refusalOf, LOWERING.md §0), so none is ever lowered.
@@ -3924,6 +4251,14 @@ UNKNOWN(ObjCBridgedCastExpr)
     llvm_unreachable("refused by refusalOf");                                  \
   }
 REFUSED(IndirectGotoStmt)
+REFUSED(EmbedExpr)
+REFUSED(ObjCSubscriptRefExpr)
+REFUSED(ObjCPropertyRefExpr)
+REFUSED(ObjCMessageExpr)
+REFUSED(ObjCIndirectCopyRestoreExpr)
+REFUSED(ObjCArrayLiteral)
+REFUSED(ObjCDictionaryLiteral)
+REFUSED(ObjCBoxedExpr)
 REFUSED(AddrLabelExpr)
 REFUSED(SEHTryStmt)
 REFUSED(SEHLeaveStmt)
@@ -3991,8 +4326,6 @@ NUMBER(FloatingLiteral)
 NUMBER(FixedPointLiteral)
 NUMBER(CharacterLiteral)
 NUMBER(CXXBoolLiteralExpr)
-NUMBER(SourceLocExpr)
-NUMBER(EmbedExpr)
 NUMBER(TypeTraitExpr)
 NUMBER(ArrayTypeTraitExpr)
 NUMBER(ExpressionTraitExpr)
@@ -4099,6 +4432,21 @@ COperand CLowering::of(unsigned Ctx, const DeclRefExpr *S) {
     COperand Function;
     Function.Kind = EOperand::Function;
     Function.Function = Called;
+    // A function named but not as a callee nor decayed (bound to a
+    // reference, given to a reference parameter): its address becomes a
+    // value (review 6's #9; the decay forms it itself).
+    const CEffectIndex::CUse *Use = useOf(Ctx, S);
+    const auto *Decay =
+        Use ? dyn_cast_or_null<ImplicitCastExpr>(Use->Parent) : nullptr;
+    const bool bDecayed =
+        Decay && (Decay->getCastKind() == CK_FunctionToPointerDecay ||
+                  Decay->getCastKind() == CK_BuiltinFnToFnPtr);
+    const bool bAddressed =
+        Use && isa_and_nonnull<UnaryOperator>(Use->Parent) &&
+        cast<UnaryOperator>(Use->Parent)->getOpcode() == UO_AddrOf;
+    if (Use && Use->Effect->Use != EUse::Callee && !bDecayed && !bAddressed &&
+        !Called->getBuiltinID())
+      emit(EOp::FormFn, Ctx, S).Declaration = Called;
     return Function;
   }
   if (isa<EnumConstantDecl, NonTypeTemplateParmDecl>(Declared))
@@ -4106,11 +4454,10 @@ COperand CLowering::of(unsigned Ctx, const DeclRefExpr *S) {
   if (isa<MSGuidDecl, TemplateParamObjectDecl, UnnamedGlobalConstantDecl>(
           Declared))
     return rootPlace(ERoot::Global, Declared);
-  // A member named for a pointer to it, `&C::m`: the pointer is formed.
-  if (isa<FieldDecl, IndirectFieldDecl>(Declared)) {
-    emit(EOp::FormFn, Ctx, S).Declaration = Declared;
-    return {EOperand::Unknown};
-  }
+  // A data member named for a pointer to it, `&C::m`: a number, as a
+  // constant member pointer is (`formfn` is of functions only).
+  if (isa<FieldDecl, IndirectFieldDecl>(Declared))
+    return {EOperand::Number};
   return variablePlace(Ctx, Declared, S);
 }
 
@@ -4206,6 +4553,28 @@ COperand CLowering::of(unsigned Ctx, const ConstantExpr *S) {
   return constantOperand(Ctx, S, Value, S->getType());
 }
 
+COperand CLowering::immediateValue(unsigned Ctx, const Expr *E) {
+  Expr::EvalResult Result;
+  const bool bValue = !E->isValueDependent() &&
+                      (E->isGLValue() ? E->EvaluateAsLValue(Result, Context)
+                                      : E->EvaluateAsRValue(Result, Context)) &&
+                      !Result.HasSideEffects;
+  if (initializesObject(E)) {
+    const COperand Made = resultObjectOf(Ctx, E);
+    if (bValue)
+      storeConstant(Ctx, E, Made, Result.Val, E->getType());
+    else
+      store(Ctx, E, Made, {EOperand::Unknown}, EStore::Init);
+    return Made.Kind == EOperand::Place ? COperand{EOperand::Object, Made.Id}
+                                        : Made;
+  }
+  if (!bValue)
+    return {EOperand::Unknown};
+  if (E->isGLValue())
+    return constantPlace(Ctx, E, Result.Val);
+  return constantOperand(Ctx, E, Result.Val, E->getType());
+}
+
 COperand CLowering::constantPlace(unsigned Ctx, const Stmt *Source,
                                   const APValue &Value) {
   // What a constant lvalue designates: a variable, a function, a static
@@ -4266,7 +4635,12 @@ COperand CLowering::constantOperand(unsigned Ctx, const Stmt *Source,
     if (Value.isNullPointer())
       return {EOperand::Null};
     const COperand Place = constantPlace(Ctx, Source, Value);
-    if (Place.Kind == EOperand::Function || Place.Kind == EOperand::Unknown)
+    // A function's address made a value by a constant: formed (#9).
+    if (Place.Kind == EOperand::Function) {
+      emit(EOp::FormFn, Ctx, Source).Declaration = Place.Function;
+      return Place;
+    }
+    if (Place.Kind == EOperand::Unknown)
       return Place;
     return addressOf(Ctx, Source, Place);
   }
@@ -4341,10 +4715,16 @@ void CLowering::storeConstant(unsigned Ctx, const Stmt *Source, COperand Place,
 }
 
 const APValue *constantInitializer(const VarDecl *Variable) {
-  // A `constexpr` variable's constant initializer (LOWERING.md §9).
-  if (!Variable || !Variable->isConstexpr() || !Variable->getInit() ||
+  // A `constexpr` variable's constant initializer, and that of every
+  // variable of static storage with constant initialization (`constinit`,
+  // a `const` one, any whose initializer is a constant expression: it is
+  // initialized before anything runs; LOWERING.md §9, review 6's #7).
+  if (!Variable || !Variable->getInit() ||
       Variable->getType()->isDependentType() ||
       Variable->getInit()->isValueDependent())
+    return nullptr;
+  if (!Variable->isConstexpr() &&
+      !(Variable->hasGlobalStorage() && Variable->hasConstantInitialization()))
     return nullptr;
   if (const APValue *Value = Variable->getEvaluatedValue())
     return Value;
@@ -4429,7 +4809,7 @@ COperand CLowering::of(unsigned Ctx, const UnaryOperator *S) {
       emit(EOp::FormFn, Ctx, S).Declaration = Value.Function;
       return Value;
     }
-    if (Value.Kind == EOperand::Unknown && isa<DeclRefExpr>(Operand))
+    if (Value.Kind == EOperand::Number && isa<DeclRefExpr>(Operand))
       return Value;
     return addressOf(Ctx, S, Value);
   case UO_Deref:
@@ -4772,8 +5152,13 @@ COperand CLowering::of(unsigned Ctx, const AtomicExpr *S) {
 
 COperand CLowering::atomic(unsigned Ctx, const Expr *S,
                            llvm::ArrayRef<COperand> Operands) {
-  ++Stats.Unknown[className(S)];
-  Stats.Example.try_emplace(className(S), anchorOf(Ctx, S));
+  // Counted by the builtin, of a call.
+  std::string Counted = className(S).str();
+  if (const auto *Call = dyn_cast<CallExpr>(S))
+    if (const unsigned Builtin = Call->getBuiltinCallee())
+      Counted = "builtin:" + std::string(Context.BuiltinInfo.getName(Builtin));
+  ++Stats.Unknown[Counted];
+  Stats.Example.try_emplace(Counted, anchorOf(Ctx, S));
   if (S->getType()->isVoidType()) {
     CInstruction &Made = emit(EOp::Unknown, Ctx, S);
     Made.Operands.assign(Operands.begin(), Operands.end());
@@ -4792,14 +5177,49 @@ COperand CLowering::of(unsigned Ctx, const CXXConstructExpr *S) {
   const COperand Made = resultObjectOf(Ctx, S);
   const llvm::SmallVector<COperand, 4> Arguments =
       argumentsOf(Ctx, S, effectsOf(S, Context));
+  // Value-initialization of a class whose default constructor isn't
+  // user-provided zero-initializes the object first ([dcl.init.general]/9):
+  // the stores an ImplicitValueInitExpr makes, then the constructor
+  // (`T()`, `T{}` of a non-aggregate, `new T()`, `m()` in a constructor).
+  if (S->requiresZeroInitialization())
+    store(Ctx, S, Made, {EOperand::Null}, EStore::Init);
   CInstruction &Construct = emit(EOp::Construct, Ctx, S);
   Construct.Target = Made;
   Construct.Declaration = S->getConstructor();
   Construct.Operands.assign(Arguments.begin(), Arguments.end());
+  switch (S->getConstructionKind()) {
+  // The object, or a base subobject the result object is (LOWERING.md §7).
+  case CXXConstructionKind::Complete:
+  case CXXConstructionKind::NonVirtualBase:
+  case CXXConstructionKind::VirtualBase:
+    break;
+  // `This` whole, by another constructor of the class.
+  case CXXConstructionKind::Delegating:
+    Construct.Kind = static_cast<uint8_t>(EConstruct::Delegating);
+    break;
+  }
   if (mayThrow(S->getConstructor(), QualType()))
     throwing(Ctx, S);
   return Made.Kind == EOperand::Place ? COperand{EOperand::Object, Made.Id}
                                       : Made;
+}
+
+COperand CLowering::of(unsigned Ctx, const SourceLocExpr *S) {
+  switch (S->getIdentKind()) {
+  // A number.
+  case SourceLocIdentKind::Line:
+  case SourceLocIdentKind::Column:
+    return {EOperand::Number};
+  // The address of a static string or of a static `source_location`
+  // object.
+  case SourceLocIdentKind::Function:
+  case SourceLocIdentKind::FuncSig:
+  case SourceLocIdentKind::File:
+  case SourceLocIdentKind::FileName:
+  case SourceLocIdentKind::SourceLocStruct:
+    return addressOf(Ctx, S, rootPlace(ERoot::StaticLiteral, S));
+  }
+  return {EOperand::Unknown};
 }
 
 COperand CLowering::of(unsigned Ctx, const CXXTemporaryObjectExpr *S) {
@@ -5794,6 +6214,20 @@ void CLowering::chains() {
     // `unhandled_exception`; else out of the function; destroyed while
     // suspended, the frame's end.
     unsigned Target = IR.UnwindExit;
+    if (Site.bTerminates) {
+      if (!IR.Terminate) {
+        IR.Terminate = IR.block();
+        const unsigned Saved = Current;
+        Current = IR.Terminate;
+        endWith({}, ETerminator::Terminate);
+        Current = Saved;
+      }
+      const unsigned Saved = Current;
+      Current = Site.Landing;
+      endWith({{IR.Terminate, EEdge::Normal}});
+      Current = Saved;
+      continue;
+    }
     if (Site.bDestroy)
       Target = Teardown;
     else if (Site.Try && Dispatches.count(Site.Try))
@@ -5917,9 +6351,41 @@ bool CLowering::run() {
   if (!Decided && !Registrations.empty())
     decideRegistrations();
   foldReferences();
+  devirtualize();
   markReturnsTwice();
   canonical();
   return true;
+}
+
+void CLowering::devirtualize() {
+  // `virtual` decided again on the places folding made static (a folded
+  // local reference's object, review 6's #12): dynamicTypeKnown asked on
+  // the place after folding.
+  for (CBlock &Block : IR.Blocks)
+    for (CInstruction &Made : Block.Instructions) {
+      if (Made.Op != EOp::Call ||
+          static_cast<ECall>(Made.Kind) != ECall::Virtual ||
+          Made.Operands.empty())
+        continue;
+      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Made.Declaration);
+      if (!Method)
+        continue;
+      const Expr *Written = nullptr;
+      if (const auto *MemberCall =
+              dyn_cast_or_null<CXXMemberCallExpr>(Made.Source))
+        Written = MemberCall->getImplicitObjectArgument();
+      else if (const auto *Call = dyn_cast_or_null<CallExpr>(Made.Source);
+               Call && Call->getNumArgs())
+        Written = Call->getArg(0);
+      else if (const auto *Delete =
+                   dyn_cast_or_null<CXXDeleteExpr>(Made.Source))
+        Written = Delete->getArgument();
+      if (const CXXMethodDecl *Overrider = overriderIn(
+              Method, dynamicTypeKnown(Method, Written, Made.Operands[0]))) {
+        Made.Kind = static_cast<uint8_t>(ECall::Direct);
+        Made.Declaration = Overrider;
+      }
+    }
 }
 
 void CLowering::markReturnsTwice() {
@@ -6133,6 +6599,7 @@ void CLowering::canonical() {
   IR.Entry = NewId[IR.Entry];
   IR.Exit = NewId[IR.Exit];
   IR.UnwindExit = NewId[IR.UnwindExit];
+  IR.Terminate = IR.Terminate && Seen[IR.Terminate] ? NewId[IR.Terminate] : 0;
 }
 
 } // namespace
@@ -6222,8 +6689,8 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
         skip(Function, "invalid");
         return true;
       }
-      if (Function->isConsteval()) {
-        skip(Function, "consteval");
+      if (Function->isImmediateFunction()) {
+        skip(Function, "an immediate function");
         return true;
       }
       if (dependentBody(Function->getBody())) {
@@ -6428,6 +6895,10 @@ bool isCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
   return Up(DynTypedNode::create(*Lambda), Lambda);
 }
 
+bool destructorIsNoexcept(const CXXRecordDecl *Class) {
+  return implicitNoexcept(Class);
+}
+
 std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,
                                        CLoweringStats &Stats) {
   ++Stats.Roots;
@@ -6435,6 +6906,8 @@ std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,
   // (LOWERING.md §0).
   if (const CRefusal Refusal = refusalOf(Root, Context); Refusal.Reason) {
     ++Stats.Refused[Refusal.Reason];
+    if (Refusal.bWouldWarn)
+      ++Stats.RefusedWouldWarn[Refusal.Reason];
     Stats.RefusedAt.push_back({Refusal.At, Refusal.Reason});
     return nullptr;
   }

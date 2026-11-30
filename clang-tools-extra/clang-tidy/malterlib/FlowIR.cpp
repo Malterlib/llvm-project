@@ -481,6 +481,8 @@ static llvm::StringRef terminatorName(ETerminator Terminator) {
     return "return";
   case ETerminator::Unwind:
     return "unwind";
+  case ETerminator::Terminate:
+    return "terminate";
   }
   return "?";
 }

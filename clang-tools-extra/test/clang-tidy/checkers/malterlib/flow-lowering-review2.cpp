@@ -71,28 +71,18 @@ int g_Value;
 int &g_Reference = g_Value;
 // CHECK-LABEL: root g_Reference initializer
 // CHECK:  B0 entry
-// CHECK-NEXT: goto -> B1
-// CHECK:  B1
 // CHECK-NEXT: store bind Global(g_Reference) [&Global(g_Value)]  ;{{.*}}
-// CHECK-NEXT: goto -> B2
+// CHECK-NEXT: goto -> B1
 thread_local int &g_ThreadReference = g_Value;
 // CHECK-LABEL: root g_ThreadReference initializer
 // CHECK:  B0 entry
-// CHECK-NEXT: goto -> B1
-// CHECK:  B1
 // CHECK-NEXT: store bind ThreadLocal(g_ThreadReference) [&Global(g_Value)]  ;{{.*}}
-// CHECK-NEXT: goto -> B2
+// CHECK-NEXT: goto -> B1
 void fg_N2() {
 // CHECK-LABEL: root fg_N2 function
-// CHECK-NEXT: context 1 static-initializer in 0
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: once Global(StaticReference) -> B2 B3
-// CHECK:  B2
-// CHECK-NEXT: store bind Global(StaticReference) [&Global(g_Value)]  ;{{.*}}
-// CHECK-NEXT: goto -> B3
-// CHECK:  B3
 // CHECK-NEXT: %1 = load Global(StaticReference)  ;{{.*}}
 // CHECK-NEXT: %2 = deref %1  ;{{.*}}
 // CHECK-NEXT: store assign %2 [num]  ;{{.*}}
@@ -103,7 +93,7 @@ void fg_N2() {
 // CHECK-NEXT: %7 = load ThreadLocal(g_ThreadReference)  ;{{.*}}
 // CHECK-NEXT: %8 = deref %7  ;{{.*}}
 // CHECK-NEXT: store assign %8 [num]  ;{{.*}}
-// CHECK-NEXT: goto -> B4
+// CHECK-NEXT: goto -> B2
   static int &StaticReference = g_Value;
   int &LocalReference = g_Value;
   StaticReference = 1;

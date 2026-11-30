@@ -352,10 +352,12 @@ struct C : B { C() { vf(); } ~C() { vf(); } int vf() override; int k() { return 
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: %1 = call direct C::vf [This] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B4
+// CHECK-NEXT: goto -> B2 !B3
 // CHECK:  B2
 // CHECK-NEXT: ends [This.Base(B) B::~B]  ;{{.*}}
-// CHECK-NEXT: goto -> B3
+// CHECK-NEXT: goto -> B4
+// CHECK:  B3
+// CHECK-NEXT: terminate
 // CHECK-LABEL: root C::k function
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
@@ -623,7 +625,7 @@ void fO5b() { P p = {.z = 1}; use(p.y); }
 struct WD { int a[2] = {[1] = 3}; };
 void fWD() { WD w{}; use(w.a[0]); }
 // CHECK-LABEL: root fWD refused: a designated initializer of an array element
-// CHECK-SAME: {{^}} @[[@LINE-2]]:6
+// CHECK-SAME: {{^}} @[[@LINE-2]]:19
 
 // O3: an immediate invocation of a constructor initializes the argument by
 // its value, which of an empty class stores nothing (and no constructor
