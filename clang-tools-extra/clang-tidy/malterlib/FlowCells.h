@@ -111,6 +111,9 @@ struct CCellObject {
   /// Taken by C3 (row 27) and also by an instruction of the table: what C3
   /// alone costs is the objects it took that no instruction does.
   bool bAlsoByInstruction = false;
+  /// Declared `const`: EXACT whatever takes its address (CONTRACTS.md
+  /// §1.C.1), so its address may be a value; the assertion allows that.
+  bool bConst = false;
 };
 
 /// The decision of the pass (CONTRACTS.md §1.C.2) for one root.

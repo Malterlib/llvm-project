@@ -1353,8 +1353,11 @@ void CFlowSolver::CImpl::end(CState &S, const CValue &Ended, bool bBegins) {
 }
 
 bool CFlowSolver::CImpl::targetsExact(const CValue &Value) const {
+  // An object declared `const` is EXACT whatever takes its address
+  // (CONTRACTS.md §1.C.1): its address may be a value.
   for (const CTarget Target : Value.Targets)
-    if (Target.kind() == ETarget::Place && isExactCell(Target.id()))
+    if (Target.kind() == ETarget::Place && isExactCell(Target.id()) &&
+        !Plan.Objects[Places[Target.id()].Object].bConst)
       return true;
   return false;
 }

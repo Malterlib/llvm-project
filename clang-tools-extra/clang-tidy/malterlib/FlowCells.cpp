@@ -1035,6 +1035,8 @@ CCellPlan CCellPass::run() {
   objects();
   if (Plan.Objects.empty())
     return std::move(Plan);
+  for (unsigned Object = 0; Object < Plan.Objects.size(); ++Object)
+    Plan.Objects[Object].bConst = constDeclared(Object);
   Mentions.resize(IR.RegisterSources.size() + 1);
   propagate();
   // Row 27 (C3): every object of a class that runs code of its own, made
