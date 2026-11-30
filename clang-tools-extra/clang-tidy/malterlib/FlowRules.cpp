@@ -299,6 +299,30 @@ private:
   void bound(const CInstruction &Instruction, const CBoundCall &Bound,
              CState &S);
   void formed(const CInstruction &Instruction);
+  /// Of each function with an annotated parameter, where this root forms a
+  /// pointer to it, and whether its value reached a use that isn't the
+  /// binder's target slot (§2.0.3: then every formation of it is reported).
+  struct CFormation {
+    unsigned Block, Index;
+    const CInstruction *Instruction;
+  };
+  llvm::DenseMap<const FunctionDecl *, llvm::SmallVector<CFormation, 1>>
+      Formations;
+  llvm::DenseSet<const FunctionDecl *> Escaped;
+  /// The parameter of \p Function a formation is reported for, if any.
+  const ParmVarDecl *verifiedParameter(const FunctionDecl *Function) const;
+  void reportFormation(const FunctionDecl *Function,
+                       const CFormation &Formation);
+  /// THE use of function values (§2.0.3, by the value): every function
+  /// value operand \p Instruction uses, directly or held in a frame object
+  /// it names, that isn't followed on (a register, a frame object stored
+  /// into) nor the binder's target slot, escapes.
+  void functionUses(const CInstruction &Instruction, CState &S);
+  /// The functions the value of \p Operand holds, or a frame object it
+  /// names holds.
+  llvm::SmallVector<const FunctionDecl *, 2>
+  functionsOf(const COperand &Operand, CState &S);
+
   /// The leaving rows: a non-const view of an annotated slot given to a
   /// call that may change it or keep it, returned, or stored where it isn't
   /// followed (memory, an OPEN cell).
@@ -612,49 +636,122 @@ void CVerification::formed(const CInstruction &Instruction) {
       return;
     Finding.Kind = CRowFinding::EKind::PointerToMember;
   } else if (const auto *Function = dyn_cast<FunctionDecl>(Declared)) {
-    const ParmVarDecl *Verified = nullptr;
-    for (const ParmVarDecl *Parameter : Function->parameters())
-      if (Leaves(Parameter, Annotation)) {
-        Verified = Parameter;
-        break;
-      }
-    if (!Verified)
+    // Reported when its value escapes (functionUses), at every formation.
+    if (!verifiedParameter(Function))
       return;
-    // Formed as the target of an actor call the binder models: the next
-    // instruction of the block that names it is that call.
-    const CBlock &Made = IR.Blocks[CurrentBlock];
-    for (unsigned Index = CurrentIndex + 1; Index < Made.Instructions.size();
-         ++Index) {
-      const CInstruction &Next = Made.Instructions[Index];
-      const auto Named = llvm::find_if(Next.Operands, [&](const COperand &Each) {
-        return Each.Kind == EOperand::Function && Each.Function == Function;
-      });
-      if (Named == Next.Operands.end())
-        continue;
-      if (const std::optional<CBoundCall> Bound = boundCallOf(Next);
-          Bound && Named - Next.Operands.begin() + 1 ==
-                       static_cast<std::ptrdiff_t>(Bound->FirstOperand))
-        return;
-      // Materialized for a binder that takes it by reference: the store of
-      // it into a temporary, then the bound call that runs it.
-      if (Next.Op == EOp::Store && Next.Target.Kind == EOperand::Place &&
-          Solver.place(Next.Target.Id).Root == ERoot::Temporary) {
-        for (unsigned Later = Index + 1; Later < Made.Instructions.size();
-             ++Later)
-          if (const std::optional<CBoundCall> Bound =
-                  boundCallOf(Made.Instructions[Later]);
-              Bound && Bound->Target == Function)
-            return;
-      }
-      break;
-    }
-    Finding.Kind = CRowFinding::EKind::PointerToFunction;
-    Finding.Parameter = Verified;
+    const CFormation Formation{CurrentBlock, CurrentIndex, &Instruction};
+    Formations[Function].push_back(Formation);
+    if (Escaped.contains(Function))
+      reportFormation(Function, Formation);
+    return;
   } else
     return;
   if (!Done.insert({CurrentBlock, CurrentIndex, 0u, Declared}).second)
     return;
   Report(Finding);
+}
+
+const ParmVarDecl *
+CVerification::verifiedParameter(const FunctionDecl *Function) const {
+  for (const ParmVarDecl *Parameter : Function->parameters())
+    for (const CRow &Row : Rows)
+      if (Row.Cell == ECell::Leaving && Row.Site == ESite::PointerFormation &&
+          carries(Parameter, Row.Annotation))
+        return Parameter;
+  return nullptr;
+}
+
+void CVerification::reportFormation(const FunctionDecl *Function,
+                                    const CFormation &Formation) {
+  if (!Done.insert({Formation.Block, Formation.Index, 0u, Function}).second)
+    return;
+  CRowFinding Finding;
+  Finding.Kind = CRowFinding::EKind::PointerToFunction;
+  Finding.At = Formation.Instruction->Source;
+  Finding.Anchor = Formation.Instruction->Anchor;
+  Finding.Declared = Function;
+  Finding.Parameter = verifiedParameter(Function);
+  Report(Finding);
+}
+
+llvm::SmallVector<const FunctionDecl *, 2>
+CVerification::functionsOf(const COperand &Operand, CState &S) {
+  llvm::SmallVector<const FunctionDecl *, 2> Out;
+  if (!Operand)
+    return Out;
+  const CValue Given = Solver.valueOf(S, Operand);
+  // What it is, and what the frame objects it names hold.
+  CValue Functions = Given;
+  CValue Held;
+  for (const CTarget Each : Given.Targets)
+    if (Each.kind() == ETarget::Place &&
+        (Solver.place(Each.id()).Root == ERoot::Local ||
+         Solver.place(Each.id()).Root == ERoot::Temporary))
+      Held.add(Each);
+  if (!Held.Targets.empty())
+    Functions.join(Solver.load(S, Held));
+  for (const CTarget Each : Functions.Targets)
+    if (Each.kind() == ETarget::Function)
+      if (const FunctionDecl *Function = Solver.functionOf(Each);
+          Function && !llvm::is_contained(Out, Function))
+        Out.push_back(Function);
+  return Out;
+}
+
+void CVerification::functionUses(const CInstruction &Instruction, CState &S) {
+  auto Use = [&](const COperand &Operand, const FunctionDecl *Target) {
+    for (const FunctionDecl *Function : functionsOf(Operand, S)) {
+      if (Function == Target || !verifiedParameter(Function) ||
+          !Escaped.insert(Function).second)
+        continue;
+      for (const CFormation &Formation : Formations.lookup(Function))
+        reportFormation(Function, Formation);
+    }
+  };
+  switch (Instruction.Op) {
+  case EOp::Call:
+  case EOp::Construct: {
+    // The binder's target slot runs the function it is given.
+    const std::optional<CBoundCall> Bound = boundCallOf(Instruction);
+    for (unsigned iOperand = 0; iOperand < Instruction.Operands.size();
+         ++iOperand)
+      Use(Instruction.Operands[iOperand],
+          Bound && iOperand + 1 == Bound->FirstOperand ? Bound->Target
+                                                       : nullptr);
+    // A call through it.
+    Use(Instruction.Callee, nullptr);
+    break;
+  }
+  case EOp::Store: {
+    // Into a frame object it is followed; into memory it escapes.
+    const CValue Destination = Solver.valueOf(S, Instruction.Target);
+    const bool bFrame =
+        !Destination.Targets.empty() &&
+        llvm::all_of(Destination.Targets, [&](CTarget Target) {
+          if (Target.kind() != ETarget::Place)
+            return false;
+          const CPlace &Place = Solver.place(Target.id());
+          return (Place.Root == ERoot::Local ||
+                  Place.Root == ERoot::Temporary) &&
+                 llvm::none_of(Place.Path, [](const CStep &Step) {
+                   return Step.Kind == EStep::Deref || Step.Kind == EStep::Any;
+                 });
+        });
+    if (!bFrame)
+      for (const COperand &Operand : Instruction.Operands)
+        Use(Operand, nullptr);
+    break;
+  }
+  case EOp::Ret:
+  case EOp::RampRet:
+  case EOp::Coret:
+  case EOp::Unknown:
+    for (const COperand &Operand : Instruction.Operands)
+      Use(Operand, nullptr);
+    break;
+  default:
+    break;
+  }
 }
 
 void CVerification::call(const CInstruction &Instruction, CState &S) {
@@ -873,6 +970,7 @@ void CVerification::visit(unsigned Block, unsigned Index, CState &S) {
   CurrentBlock = Block;
   CurrentIndex = Index;
   const CInstruction &Instruction = IR.Blocks[Block].Instructions[Index];
+  functionUses(Instruction, S);
   switch (Instruction.Op) {
   case EOp::Store:
     store(Instruction, S);
