@@ -523,3 +523,31 @@ inline auto g_ConvertsLeft = sizeof(TestType_ConvertsLeft);
 // CHECK-NEXT: deeply-static: yes{{$}}
 // CHECK-NEXT: not-replaceable: no{{$}}
 // CHECK-NEXT: operations: copy-constructor not-declared/trivial; move-constructor not-declared/trivial; copy-assignment not-declared/trivial; move-assignment not-declared/trivial;{{$}}
+
+// `void` as a template argument holds nothing: the class is judged by its
+// other facts. A function type as one is refused (a type-erased callable).
+template <typename t_CResult> struct TCResultOf {
+  int m_State;
+};
+using TestType_ResultOfVoid = TCResultOf<void>;
+inline auto g_ResultOfVoid = sizeof(TestType_ResultOfVoid);
+// CHECK-LABEL: {{^}}type ResultOfVoid = TCResultOf<void>{{$}}
+// CHECK-NEXT: kinds: class{{$}}
+// CHECK-NEXT: holds: int; void;{{$}}
+// CHECK-NEXT: plain-data: yes{{$}}
+// CHECK-NEXT: holds-callable: no{{$}}
+// CHECK-NEXT: can-refer: no{{$}}
+// CHECK-NEXT: deeply-static: yes{{$}}
+// CHECK-NEXT: not-replaceable: no{{$}}
+// CHECK-NEXT: operations: copy-constructor not-declared/trivial; move-constructor not-declared/trivial; copy-assignment not-declared/trivial; move-assignment not-declared/trivial;{{$}}
+using TestType_ResultOfSignature = TCResultOf<void(int)>;
+inline auto g_ResultOfSignature = sizeof(TestType_ResultOfSignature);
+// CHECK-LABEL: {{^}}type ResultOfSignature = TCResultOf<void (int)>{{$}}
+// CHECK-NEXT: kinds: class{{$}}
+// CHECK-NEXT: holds: int; void (int);{{$}}
+// CHECK-NEXT: plain-data: no{{$}}
+// CHECK-NEXT: holds-callable: yes{{$}}
+// CHECK-NEXT: can-refer: yes{{$}}
+// CHECK-NEXT: deeply-static: no (a kind of type outside the closed lists (FunctionProto)){{$}}
+// CHECK-NEXT: not-replaceable: no{{$}}
+// CHECK-NEXT: operations: copy-constructor not-declared/trivial; move-constructor not-declared/trivial; copy-assignment not-declared/trivial; move-assignment not-declared/trivial;{{$}}

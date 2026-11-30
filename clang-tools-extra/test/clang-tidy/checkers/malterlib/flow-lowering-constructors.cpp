@@ -68,6 +68,7 @@ struct CDelegating {
 // CHECK-LABEL: root CDelegating::CDelegating function
 // CHECK:  B0 entry
 // CHECK-NEXT: param Local(_pValue) _pValue  ;{{.*}}
+// CHECK-NEXT: decl Local(_pValue)  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: %1 = load Local(_pValue)  ;{{.*}}
@@ -100,9 +101,11 @@ struct CInheriting : CBase {
 // CHECK-LABEL: root CInheriting::CBase function
 // CHECK:  B0 entry
 // CHECK-NEXT: param Local(#param0)  ;{{.*}}
+// CHECK-NEXT: decl Local(#param0)  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: construct inherited This.Base(CBase) CBase::CBase [&Local(#param0)] throws  ;{{.*}}
+// CHECK-NEXT: %1 = load Local(#param0)  ;{{.*}}
+// CHECK-NEXT: construct inherited This.Base(CBase) CBase::CBase [%1] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B2 !B4
 // CHECK:  B2
 // CHECK-NEXT: initdone This.Base(CBase)  ;{{.*}}

@@ -14,10 +14,11 @@
 #include "FlowContracts.h"
 #include "FlowLowering.h"
 #include "FlowSolver.h"
-#include "TypeSummary.h"
-#include "TypeSummaryDebug.h"
+#include "FlowVerify.h"
 #include "HeldData.h"
 #include "ThreadLocalUtils.h"
+#include "TypeSummary.h"
+#include "TypeSummaryDebug.h"
 #include "ValueFlow.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTLambda.h"
@@ -2923,6 +2924,7 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
   double LoweringMs = 0;
   CDefaultRoots Defaults(Context, Contracts, Stats, Solving, LoweringMs,
                          Points);
+  flow::CVerifyStats Verified;
   const std::vector<flow::CRoot> Roots = flow::rootsOf(Context);
   for (const flow::CRoot &Root : Roots)
     if (Root.Default)
@@ -2962,6 +2964,8 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
       continue;
     const std::unique_ptr<flow::CFunctionIR> IR =
         flow::lowerRoot(Root, Context, Stats);
+    if (IR && DebugLowering == "count")
+      flow::verifyIR(*IR, Context.getLangOpts().CXXExceptions, Verified);
     if (Dump && IR)
       flow::dumpIR(*IR, Out, Context.getSourceManager());
     else if (Dump && Owner)
@@ -2995,6 +2999,21 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
                            : std::string("?"))
           << "\n";
     Out << "lowering-time-ms " << llvm::format("%.1f", Elapsed) << "\n";
+  }
+  if (DebugLowering == "count") {
+    // The verifier's findings (LOWERING.md §12).
+    const SourceManager &SM = Context.getSourceManager();
+    Out << "lowering-verify-roots " << Verified.Roots << " objects "
+        << Verified.Objects << " throwing " << Verified.Throwing << "\n";
+    for (const auto &Each : Verified.Violations) {
+      Out << "lowering-verify " << Each.getValue() << " " << Each.getKey()
+          << "\n";
+      for (const auto &[At, What] : Verified.Examples.lookup(Each.getKey()))
+        Out << "lowering-verify-at "
+            << (At.isValid() ? SM.getExpansionLoc(At).printToString(SM)
+                             : std::string("?"))
+            << " " << Each.getKey() << ": " << What << "\n";
+    }
   }
   if (DebugLowering == "solve") {
     const SourceManager &SM = Context.getSourceManager();

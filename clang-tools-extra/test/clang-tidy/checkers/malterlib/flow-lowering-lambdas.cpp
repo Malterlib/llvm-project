@@ -15,6 +15,7 @@ struct CObject {
 // CHECK-NEXT: context 1 inlined-lambda in 0
 // CHECK:  B0 entry
 // CHECK-NEXT: param Local(_Value) _Value  ;{{.*}}
+// CHECK-NEXT: decl Local(_Value)  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: store init Local(Local) [num]  ;{{.*}}
@@ -39,8 +40,9 @@ struct CObject {
 // CHECK-NEXT: %2 = move [%9]  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B3
 // CHECK:  B3
-// CHECK-NEXT: expire Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
+// CHECK-NEXT: scopeend Local(_Add)  ;{{.*}} ctx 1
 // CHECK-NEXT: ret [%2]  ;{{.*}}
+// CHECK-NEXT: expire Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
 // CHECK-NEXT: scopeend Local(Local)  ;{{.*}}
 // CHECK-NEXT: goto -> B4
     int Local = 1;
@@ -54,6 +56,7 @@ auto fg_Leaves(int _Value) {
 // CHECK-LABEL: root fg_Leaves function
 // CHECK:  B0 entry
 // CHECK-NEXT: param Local(_Value) _Value  ;{{.*}}
+// CHECK-NEXT: decl Local(_Value)  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: store init Local(Local) [num]  ;{{.*}}
@@ -90,8 +93,8 @@ int fg_Converted() { return fg_Take([](int _Value) { return _Value; }); }
 // CHECK-NEXT: %2 = call direct fg_Take [%1] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B2 !B3
 // CHECK:  B2
-// CHECK-NEXT: expire Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
 // CHECK-NEXT: ret [%2]  ;{{.*}}
+// CHECK-NEXT: expire Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
 // CHECK-NEXT: goto -> B4
 // CHECK:  B3
 // CHECK-NEXT: expire Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
@@ -99,6 +102,7 @@ int fg_Converted() { return fg_Take([](int _Value) { return _Value; }); }
 // CHECK-LABEL: root fg_Converted()::(lambda)::operator() lambda
 // CHECK:  B0 entry
 // CHECK-NEXT: param Local(_Value) _Value  ;{{.*}}
+// CHECK-NEXT: decl Local(_Value)  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: %1 = load Local(_Value)  ;{{.*}}
@@ -114,6 +118,7 @@ int fg_Converted() { return fg_Take([](int _Value) { return _Value; }); }
 // CHECK-LABEL: root fg_Converted()::(lambda)::__invoke function
 // CHECK:  B0 entry
 // CHECK-NEXT: param Local(_Value) _Value  ;{{.*}}
+// CHECK-NEXT: decl Local(_Value)  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 
 // A generic one, each instantiation of its call operator a root.
@@ -122,6 +127,7 @@ int fg_Generic() {
 // CHECK-LABEL: root fg_Generic()::(lambda)::operator()<instantiation> lambda
 // CHECK:  B0 entry
 // CHECK-NEXT: param Local(_Value) _Value  ;{{.*}}
+// CHECK-NEXT: decl Local(_Value)  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: %1 = load Local(_Value)  ;{{.*}}
@@ -130,6 +136,7 @@ int fg_Generic() {
 // CHECK-LABEL: root fg_Generic()::(lambda)::operator()<instantiation> lambda
 // CHECK:  B0 entry
 // CHECK-NEXT: param Local(_Value) _Value  ;{{.*}}
+// CHECK-NEXT: decl Local(_Value)  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: %1 = load Local(_Value)  ;{{.*}}

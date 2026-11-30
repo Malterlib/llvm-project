@@ -28,6 +28,7 @@ add_clang_library(clangTidyMalterlibModule STATIC
   FlowIR.cpp
   FlowLowering.cpp
   FlowSolver.cpp
+  FlowVerify.cpp
   FunctionNamingCheck.cpp
   HeaderDeclarationsOnlyCheck.cpp
   HeldData.cpp

@@ -12,6 +12,7 @@ int g_Value;
 // CHECK-LABEL: root CCounter::add: method
 // CHECK:  B0 entry
 // CHECK-NEXT: param Local(_Value) _Value  ;{{.*}}
+// CHECK-NEXT: decl Local(_Value)  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: %1 = load Local(_Value)  ;{{.*}}
@@ -30,6 +31,7 @@ int fg_Blocks(int _Value) {
 // CHECK-LABEL: root fg_Blocks function
 // CHECK:  B0 entry
 // CHECK-NEXT: param Local(_Value) _Value  ;{{.*}}
+// CHECK-NEXT: decl Local(_Value)  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: store init Local(Shared) [num]  ;{{.*}}
@@ -59,6 +61,7 @@ int fg_Blocks(int _Value) {
 // CHECK-LABEL: root <block> block
 // CHECK:  B0 entry
 // CHECK-NEXT: param Local(_Add) _Add  ;{{.*}}
+// CHECK-NEXT: decl Local(_Add)  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: %1 = load Local(_Add)  ;{{.*}}

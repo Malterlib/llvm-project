@@ -50,8 +50,8 @@ int fg_Unwind() {
 // CHECK:  B8
 // CHECK-NEXT: dispatch -> B9 !B10
 // CHECK:  B9
-// CHECK-NEXT: decl Local(Error)  ;{{.*}}
 // CHECK-NEXT: catchparam Local(Error)  ;{{.*}}
+// CHECK-NEXT: decl Local(Error)  ;{{.*}}
 // CHECK-NEXT: %2 = load Local(Error)  ;{{.*}}
 // CHECK-NEXT: ret [%2]  ;{{.*}}
 // CHECK-NEXT: scopeend Local(Error)  ;{{.*}}
@@ -88,8 +88,8 @@ int fg_Nested() {
 // CHECK:  B3
 // CHECK-NEXT: dispatch -> B4 !B5
 // CHECK:  B4
-// CHECK-NEXT: decl Local(<anonymous>)  ;{{.*}}
 // CHECK-NEXT: catchparam Local(<anonymous>)  ;{{.*}}
+// CHECK-NEXT: decl Local(<anonymous>)  ;{{.*}}
 // CHECK-NEXT: ret [num]  ;{{.*}}
 // CHECK-NEXT: scopeend Local(<anonymous>)  ;{{.*}}
 // CHECK-NEXT: goto -> B7
@@ -116,6 +116,7 @@ void fg_Throwing(bool _bThrow) {
 // CHECK-LABEL: root fg_Throwing function
 // CHECK:  B0 entry
 // CHECK-NEXT: param Local(_bThrow) _bThrow  ;{{.*}}
+// CHECK-NEXT: decl Local(_bThrow)  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: %1 = load Local(_bThrow)  ;{{.*}}
@@ -124,6 +125,7 @@ void fg_Throwing(bool _bThrow) {
 // CHECK-NEXT: construct Exception#2(CXXThrowExpr) CObject::CObject throws  ;{{.*}}
 // CHECK-NEXT: goto -> B3 !B8
 // CHECK:  B3
+// CHECK-NEXT: decl Exception#2(CXXThrowExpr)  ;{{.*}}
 // CHECK-NEXT: throw Exception#2(CXXThrowExpr) throws  ;{{.*}}
 // CHECK-NEXT: goto -> !B8
 // CHECK:  B4
@@ -163,9 +165,11 @@ int fg_Braces() {
 // CHECK-NEXT: construct Local(Pair).Field(m_First) CObject::CObject throws  ;{{.*}}
 // CHECK-NEXT: goto -> B2 !B6
 // CHECK:  B2
+// CHECK-NEXT: decl Local(Pair).Field(m_First)  ;{{.*}}
 // CHECK-NEXT: construct Local(Pair).Field(m_Second) CObject::CObject throws  ;{{.*}}
 // CHECK-NEXT: goto -> B3 !B4
 // CHECK:  B3
+// CHECK-NEXT: decl Local(Pair).Field(m_Second)  ;{{.*}}
 // CHECK-NEXT: decl Local(Pair)  ;{{.*}}
 // CHECK-NEXT: %1 = load Local(Pair).Field(m_First).Field(m_Value)  ;{{.*}}
 // CHECK-NEXT: ret [%1]  ;{{.*}}
@@ -174,6 +178,7 @@ int fg_Braces() {
 // CHECK-NEXT: goto -> B5
 // CHECK:  B4
 // CHECK-NEXT: dtor Local(Pair).Field(m_First) CObject::~CObject  ;{{.*}}
+// CHECK-NEXT: expire Local(Pair).Field(m_First)  ;{{.*}}
 // CHECK-NEXT: goto -> B6
   CPair Pair{CObject(), CObject()};
   return Pair.m_First.m_Value;

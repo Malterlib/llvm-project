@@ -28,9 +28,10 @@ TCFuture<int> fg_Stale(CObject _Object, int *_pGiven) {
 // CHECK-LABEL: {{^}}point after-first @
 // CHECK-NEXT: Global(g_pState) = {Global(g_A)} stale
 // CHECK-NEXT: Local(_Object') = {Local(_Object), unknown@{{[0-9]+:[0-9]+}}} stale
-// CHECK-NEXT: Local(_Object) = {Local(_Object).Deref, unknown@{{[0-9]+:[0-9]+}}} stale
+// CHECK-NEXT: Local(_Object) = {uninit} stale
 // CHECK-NEXT: Local(__promise) = {unknown@{{[0-9]+:[0-9]+}}, unknown@{{[0-9]+:[0-9]+}}} stale
 // CHECK-NEXT: Local(_pGiven') = {Local(_pGiven).Deref} stale
+// CHECK-NEXT: Local(_pGiven) = {uninit} stale
 // CHECK-NEXT: Local(a) = {} stale
 // CHECK-NEXT: Local(p) = {Local(a)} stale
 // CHECK-NEXT: ReturnSlot = {unknown@{{[0-9]+:[0-9]+}}} stale
@@ -44,9 +45,10 @@ TCFuture<int> fg_Stale(CObject _Object, int *_pGiven) {
 // CHECK-LABEL: {{^}}point after-second @
 // CHECK-NEXT: Global(g_pState) = {Global(g_B)} stale
 // CHECK-NEXT: Local(_Object') = {Local(_Object), unknown@{{[0-9]+:[0-9]+}}} stale
-// CHECK-NEXT: Local(_Object) = {Local(_Object).Deref, unknown@{{[0-9]+:[0-9]+}}} stale
+// CHECK-NEXT: Local(_Object) = {uninit} stale
 // CHECK-NEXT: Local(__promise) = {unknown@{{[0-9]+:[0-9]+}}, unknown@{{[0-9]+:[0-9]+}}, unknown@{{[0-9]+:[0-9]+}}} stale
 // CHECK-NEXT: Local(_pGiven') = {Local(_pGiven).Deref} stale
+// CHECK-NEXT: Local(_pGiven) = {uninit} stale
 // CHECK-NEXT: Local(a) = {} stale
 // CHECK-NEXT: Local(p) = {Local(a)} stale
 // CHECK-NEXT: Local(pMember) = {Local(_Object), unknown@{{[0-9]+:[0-9]+}}} stale
@@ -57,10 +59,10 @@ TCFuture<int> fg_Stale(CObject _Object, int *_pGiven) {
 // CHECK-LABEL: {{^}}exit{{$}}
 // CHECK-NEXT: Global(g_pState) = {Global(g_A), Global(g_B), Global(g_C), Global(g_pState).Deref} stale
 // CHECK-NEXT: Local(_Object') = {uninit}
-// CHECK-NEXT: Local(_Object) = {uninit}
+// CHECK-NEXT: Local(_Object) = {uninit, unknown@{{[0-9]+:[0-9]+}}} stale
 // CHECK-NEXT: Local(__promise) = {uninit}
 // CHECK-NEXT: Local(_pGiven') = {uninit}
-// CHECK-NEXT: Local(_pGiven) = {uninit}
+// CHECK-NEXT: Local(_pGiven) = {uninit} stale
 // CHECK-NEXT: Local(_pGiven).Deref = {unknown@{{[0-9]+:[0-9]+}}} stale
 // CHECK-NEXT: Local(a) = {uninit} stale
 // CHECK-NEXT: Local(p) = {uninit} stale

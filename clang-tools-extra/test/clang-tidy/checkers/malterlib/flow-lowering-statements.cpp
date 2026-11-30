@@ -73,6 +73,7 @@ int fg_Consteval(int _Value) {
 // CHECK-LABEL: root fg_Consteval function
 // CHECK:  B0 entry
 // CHECK-NEXT: param Local(_Value) _Value  ;{{.*}}
+// CHECK-NEXT: decl Local(_Value)  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: %1 = load Local(_Value)  ;{{.*}}
@@ -150,6 +151,7 @@ int fg_Jump(int _Value, int &_Reference) {
 // CHECK-LABEL: root fg_Jump function
 // CHECK:  B0 entry
 // CHECK-NEXT: param Local(_Value) _Value  ;{{.*}}
+// CHECK-NEXT: decl Local(_Value)  ;{{.*}}
 // CHECK-NEXT: param ParamReferent(_Reference) _Reference  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
@@ -198,8 +200,8 @@ int fg_Handler() {
 // CHECK:  B3
 // CHECK-NEXT: dispatch -> B4 !B6
 // CHECK:  B4
-// CHECK-NEXT: decl Local(Error)  ;{{.*}}
 // CHECK-NEXT: catchparam Local(Error)  ;{{.*}}
+// CHECK-NEXT: decl Local(Error)  ;{{.*}}
 // CHECK-NEXT: %1 = load Local(Error)  ;{{.*}}
 // CHECK-NEXT: %2 = deref %1  ;{{.*}}
 // CHECK-NEXT: %3 = field %2 m_Value  ;{{.*}}
@@ -233,7 +235,7 @@ int fg_Range(CRange &_Range) {
 // CHECK-NEXT: %1 = load Local(__range1)  ;{{.*}}
 // CHECK-NEXT: %2 = deref %1  ;{{.*}}
 // CHECK-NEXT: %3 = call language CRange::begin [%2] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B9
+// CHECK-NEXT: goto -> B2 !B10
 // CHECK:  B2
 // CHECK-NEXT: store init Local(__begin1) [%3]  ;{{.*}}
 // CHECK-NEXT: decl Local(__begin1)  ;{{.*}}
@@ -274,16 +276,19 @@ int fg_Range(CRange &_Range) {
 // CHECK-NEXT: %10 = load Local(Sum)  ;{{.*}}
 // CHECK-NEXT: ret [%10]  ;{{.*}}
 // CHECK-NEXT: scopeend Local(Sum)  ;{{.*}}
-// CHECK-NEXT: goto -> B11
+// CHECK-NEXT: goto -> B12
 // CHECK:  B8
-// CHECK-NEXT: scopeend Local(__begin1)  ;{{.*}}
+// CHECK-NEXT: scopeend Local(__range1)  ;{{.*}}
 // CHECK-NEXT: goto -> B9
 // CHECK:  B9
-// CHECK-NEXT: scopeend Local(__range1)  ;{{.*}}
-// CHECK-NEXT: goto -> B10
+// CHECK-NEXT: scopeend Local(__begin1)  ;{{.*}}
+// CHECK-NEXT: goto -> B11
 // CHECK:  B10
+// CHECK-NEXT: scopeend Local(__range1)  ;{{.*}}
+// CHECK-NEXT: goto -> B11
+// CHECK:  B11
 // CHECK-NEXT: scopeend Local(Sum)  ;{{.*}}
-// CHECK-NEXT: goto -> B12
+// CHECK-NEXT: goto -> B13
   int Sum = 0;
   for (int Value : _Range)
     Sum += Value;

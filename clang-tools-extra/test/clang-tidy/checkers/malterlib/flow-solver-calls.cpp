@@ -95,7 +95,7 @@ int *fg_Leave(void (*_pUnknown)(int **)) {
 // CHECK-NEXT: globals: {unknown@{{[0-9]+:[0-9]+}}}
 // CHECK-NOT: {{^  [^ ]}}
 // CHECK-LABEL: {{^}}exit{{$}}
-// CHECK-NEXT: Exception#1(CXXThrowExpr) = {Local(c)}
+// CHECK-NEXT: Exception#1(CXXThrowExpr) = {uninit}
 // CHECK-NEXT: Global(g_pGlobal) = {Local(b)}
 // CHECK-NEXT: Local(_pUnknown) = {uninit}
 // CHECK-NEXT: Local(a) = {uninit}

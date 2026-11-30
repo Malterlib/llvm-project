@@ -352,8 +352,10 @@ void CTypeSummary::CImpl::kinds(CTypeRecord &Record) {
     Record.Refused = "an Objective-C type";
     return;
   }
-  if (Type->isArithmeticType() || Type->isEnumeralType() ||
-      Type->isNullPtrType() ||
+  // `void` (a template argument: `TCFuture<void>`) holds nothing, like a
+  // scalar; a function type stays refused (a type-erased callable).
+  if (Type->isVoidType() || Type->isArithmeticType() ||
+      Type->isEnumeralType() || Type->isNullPtrType() ||
       ((Type->isVectorType() || Type->isComplexType()) &&
        isPlainValueType(Type, Context))) {
     Record.Kinds |= KindScalar;

@@ -123,6 +123,7 @@ CTask fg_Coreturn(int *v) { g_pLast = v; "flow-point: coreturn"; co_return v; }
 // CHECK-NEXT: Global(g_pLast) = {Local(v).Deref} stale
 // CHECK-NEXT: Local(__promise) = {unknown@{{[0-9]+:[0-9]+}}} stale
 // CHECK-NEXT: Local(v') = {Local(v).Deref} stale
+// CHECK-NEXT: Local(v) = {uninit} stale
 // CHECK-NEXT: ReturnSlot = {unknown@{{[0-9]+:[0-9]+}}} stale
 // CHECK-NEXT: escaped: Local(v).Deref
 // CHECK-NOT: {{^  [^ ]}}
@@ -131,6 +132,7 @@ CTask fg_CoreturnBraces(int *v) { g_pLast = v; "flow-point: coreturn-braces"; co
 // CHECK-NEXT: Global(g_pLast) = {Local(v).Deref} stale
 // CHECK-NEXT: Local(__promise) = {unknown@{{[0-9]+:[0-9]+}}} stale
 // CHECK-NEXT: Local(v') = {Local(v).Deref} stale
+// CHECK-NEXT: Local(v) = {uninit} stale
 // CHECK-NEXT: ReturnSlot = {unknown@{{[0-9]+:[0-9]+}}} stale
 // CHECK-NEXT: escaped: Local(v).Deref
 // CHECK-NOT: {{^  [^ ]}}

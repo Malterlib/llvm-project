@@ -1,0 +1,21 @@
+// RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}" %S/flow-lowering-anchors.cpp -- -std=c++23 -I %S/Inputs 2>/dev/null | FileCheck %s
+// RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}" %S/flow-lowering-classes.cpp -- --target=aarch64-unknown-linux-gnu -std=c++2c -fenable-matrix -I %S/Inputs 2>/dev/null | FileCheck %s
+// RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}" %S/flow-lowering-constructors.cpp -- -std=c++23 -I %S/Inputs 2>/dev/null | FileCheck %s
+// RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}" %S/flow-lowering-coroutines.cpp -- -std=c++23 -I %S/Inputs 2>/dev/null | FileCheck %s
+// RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}" %S/flow-lowering-counts.cpp -- --target=aarch64-unknown-linux-gnu -std=c++23 -I %S/Inputs 2>/dev/null | FileCheck %s
+// RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}" %S/flow-lowering-defaults.cpp -- -std=c++23 -I %S/Inputs 2>/dev/null | FileCheck %s
+// RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}" %S/flow-lowering-exceptions.cpp -- -std=c++23 -I %S/Inputs 2>/dev/null | FileCheck %s
+// RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}" %S/flow-lowering-lambdas.cpp -- -std=c++23 -I %S/Inputs 2>/dev/null | FileCheck %s
+// RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}" %S/flow-lowering-lifetimes.cpp -- -std=c++2c -I %S/Inputs 2>/dev/null | FileCheck %s
+// RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}" %S/flow-lowering-pairs.cpp -- -std=c++23 -I %S/Inputs 2>/dev/null | FileCheck %s
+// RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}" %S/flow-lowering-statements.cpp -- -std=c++23 -I %S/Inputs 2>/dev/null | FileCheck %s
+// RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}" %S/flow-lowering-objc.mm -- -std=c++23 -fblocks -I %S/Inputs 2>/dev/null | FileCheck %s
+
+// The verifier of the IR (LOWERING.md §12) over the lowering's tests and the
+// review inputs among them (flow-lowering-lifetimes.cpp): every instruction
+// that can throw has its exceptional edge, every object made ends exactly
+// once on every path, after its destructor when it has one. Its counts come
+// after the roots; a violation would be a `lowering-verify` line.
+
+// CHECK: lowering-verify-roots
+// CHECK-NOT: lowering-verify{{ |-at }}

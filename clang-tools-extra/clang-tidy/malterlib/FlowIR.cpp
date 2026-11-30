@@ -359,6 +359,17 @@ static std::string kindText(const CInstruction &Instruction) {
     return static_cast<EClosure>(Instruction.Kind) == EClosure::Leaves
                ? "leaves"
                : "";
+  case EOp::Dtor:
+  case EOp::Expire:
+  case EOp::ScopeEnd:
+  case EOp::EndLife:
+    // Of what may not have been made on every way here: if it was.
+    return Instruction.Kind == 1 ? "maybe" : "";
+  case EOp::Decl:
+    // An object the frame ends, or one this root doesn't end.
+    return Instruction.Kind == 2   ? "frame"
+           : Instruction.Kind == 3 ? "kept"
+                                   : "";
   case EOp::Field:
   case EOp::Base:
   case EOp::Element:
@@ -372,11 +383,6 @@ static std::string kindText(const CInstruction &Instruction) {
   case EOp::RampRet:
   case EOp::Throw:
   case EOp::InitDone:
-  case EOp::Decl:
-  case EOp::ScopeEnd:
-  case EOp::Expire:
-  case EOp::Dtor:
-  case EOp::EndLife:
   case EOp::Param:
   case EOp::CatchParam:
   case EOp::FormFn:
