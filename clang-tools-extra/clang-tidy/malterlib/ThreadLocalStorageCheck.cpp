@@ -2991,8 +2991,10 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
           Context.getSourceManager().isInMainFile(
               Context.getSourceManager().getExpansionLoc(
                   IR->Owner->getLocation()))) {
+        // A block's root has no name.
+        const auto *Named = dyn_cast<NamedDecl>(IR->Owner);
         Out << "cells "
-            << cast<NamedDecl>(IR->Owner)->getQualifiedNameAsString() << "\n";
+            << (Named ? flow::dumpName(Named) : std::string("block")) << "\n";
         Solver.dumpCells(Out, Context.getSourceManager());
       }
       continue;
@@ -3012,7 +3014,8 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
                      Verified);
     if (Order && IR) {
       const flow::CMakingOrder Making(*IR, &Context);
-      Out << "root " << cast<NamedDecl>(IR->Owner)->getQualifiedNameAsString()
+      const auto *Named = dyn_cast<NamedDecl>(IR->Owner);
+      Out << "root " << (Named ? flow::dumpName(Named) : std::string("block"))
           << "\n";
       for (const flow::CBlock &Block : IR->Blocks)
         for (const flow::CInstruction &Made : Block.Instructions) {
@@ -3040,9 +3043,11 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
         }
     } else if (Dump && IR)
       flow::dumpIR(*IR, Out, Context.getSourceManager());
-    else if (Dump && Owner)
-      Out << "root " << cast<NamedDecl>(Owner)->getQualifiedNameAsString()
+    else if (Dump && Owner) {
+      const auto *Named = dyn_cast<NamedDecl>(Owner);
+      Out << "root " << (Named ? flow::dumpName(Named) : std::string("block"))
           << " failed\n";
+    }
   }
   const double Elapsed = std::chrono::duration<double, std::milli>(
                              std::chrono::steady_clock::now() - Start)

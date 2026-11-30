@@ -369,6 +369,11 @@ bool uniqueBase(const CXXRecordDecl *Object, const CXXRecordDecl *Base);
 
 /// The text of \p Place.
 std::string placeText(const CFunctionIR &IR, unsigned Place);
+/// The qualified name of \p D for a dump: clang's, but with the template
+/// arguments of its contexts left out (`TCVector<…>::end`) when printing them
+/// would be large (a type built to be exponential when printed as a tree; its
+/// printing took gigabytes, Assignment 9); "?" of no name.
+std::string dumpName(const Decl *D);
 /// The text of \p Place, which needn't be one of \p IR's.
 std::string placeText(const CFunctionIR &IR, const CPlace &Place);
 /// The text of \p Operand.

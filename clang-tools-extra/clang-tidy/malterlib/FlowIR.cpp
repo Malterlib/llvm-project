@@ -9,6 +9,7 @@
 #include "FlowIR.h"
 #include "clang/AST/CXXInheritance.h"
 #include "clang/AST/DeclCXX.h"
+#include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ParentMapContext.h"
@@ -83,12 +84,76 @@ static std::string nameOf(const Decl *D) {
   return "?";
 }
 
-/// The qualified name of \p D, for the dump.
-static std::string qualifiedNameOf(const Decl *D) {
-  if (const auto *Named = dyn_cast_or_null<NamedDecl>(D))
-    return Named->getQualifiedNameAsString();
-  return "?";
+/// Whether printing \p Type as a tree takes more than \p Budget nodes, which
+/// it decrements: a walk with an early exit, so never exponential.
+static bool largerThan(QualType Type, int &Budget);
+static bool largerThan(llvm::ArrayRef<TemplateArgument> Arguments,
+                       int &Budget) {
+  for (const TemplateArgument &Argument : Arguments) {
+    if (--Budget < 0)
+      return true;
+    if (Argument.getKind() == TemplateArgument::Type &&
+        largerThan(Argument.getAsType(), Budget))
+      return true;
+    if (Argument.getKind() == TemplateArgument::Pack &&
+        largerThan(Argument.pack_elements(), Budget))
+      return true;
+  }
+  return false;
 }
+static bool largerThan(QualType Type, int &Budget) {
+  if (Type.isNull())
+    return false;
+  if (--Budget < 0)
+    return true;
+  const clang::Type *Node = Type.getTypePtr();
+  if (const auto *Pointee = Node->getPointeeOrArrayElementType();
+      Pointee && Pointee != Node)
+    return largerThan(QualType(Pointee, 0), Budget);
+  if (const auto *Function = Node->getAs<FunctionProtoType>()) {
+    if (largerThan(Function->getReturnType(), Budget))
+      return true;
+    for (const QualType Parameter : Function->getParamTypes())
+      if (largerThan(Parameter, Budget))
+        return true;
+    return false;
+  }
+  if (const auto *Specialization =
+          dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+              Node->getAsCXXRecordDecl()))
+    return largerThan(Specialization->getTemplateArgs().asArray(), Budget);
+  return false;
+}
+
+std::string dumpName(const Decl *D) {
+  const auto *Named = dyn_cast_or_null<NamedDecl>(D);
+  if (!Named)
+    return "?";
+  int Budget = 4096;
+  bool bLarge = false;
+  for (const DeclContext *Context = Named->getDeclContext(); Context && !bLarge;
+       Context = Context->getParent())
+    if (const auto *Specialization =
+            dyn_cast<ClassTemplateSpecializationDecl>(Context))
+      bLarge = largerThan(Specialization->getTemplateArgs().asArray(), Budget);
+  if (!bLarge)
+    return Named->getQualifiedNameAsString();
+  // The names alone, a specialization's arguments as `<…>`.
+  llvm::SmallVector<std::string, 4> Parts{Named->getNameAsString()};
+  for (const DeclContext *Context = Named->getDeclContext(); Context;
+       Context = Context->getParent())
+    if (const auto *Each = dyn_cast<NamedDecl>(Context))
+      Parts.push_back(
+          Each->getNameAsString() +
+          (isa<ClassTemplateSpecializationDecl>(Each) ? "<…>" : ""));
+  std::string Text;
+  for (auto It = Parts.rbegin(); It != Parts.rend(); ++It)
+    Text += (Text.empty() ? "" : "::") + *It;
+  return Text;
+}
+
+/// The qualified name of \p D, for the dump.
+static std::string qualifiedNameOf(const Decl *D) { return dumpName(D); }
 
 std::string placeText(const CFunctionIR &IR, unsigned Id) {
   return placeText(IR, IR.Places[Id]);

@@ -2025,7 +2025,7 @@ std::string CFlowSolver::CImpl::targetText(CTarget Target,
   case ETarget::Uninit:
     return "uninit";
   case ETarget::Function:
-    Text = "fn " + Functions[Target.id()]->getQualifiedNameAsString();
+    Text = "fn " + dumpName(Functions[Target.id()]);
     return Text;
   case ETarget::Unknown: {
     if (Target.id() == 0)
