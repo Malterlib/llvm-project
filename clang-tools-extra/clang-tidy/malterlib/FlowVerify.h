@@ -25,6 +25,8 @@ struct CVerifyStats {
   /// checked (their `unwound` set).
   unsigned Uses = 0;
   unsigned Landings = 0;
+  /// The call instructions of calls written in the source.
+  unsigned WrittenCalls = 0;
   llvm::StringMap<unsigned> Violations;
   llvm::StringMap<std::vector<std::pair<SourceLocation, std::string>>> Examples;
   void add(llvm::StringRef Kind, SourceLocation At, std::string What = {});

@@ -97,13 +97,13 @@ int fg_Bindings(CTuple &_Tuple) {
 // CHECK-NEXT: param ParamReferent(_Tuple) _Tuple  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: %3 = call direct CTuple::get [ParamReferent(_Tuple)] throws  ;{{.*}}
+// CHECK-NEXT: %3 = call language CTuple::get [ParamReferent(_Tuple)] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B2 !B10
 // CHECK:  B2
 // CHECK-NEXT: %4 = addr %3  ;{{.*}}
 // CHECK-NEXT: store bind Local(First) [%4]  ;{{.*}}
 // CHECK-NEXT: decl Local(First)  ;{{.*}}
-// CHECK-NEXT: %7 = call direct CTuple::get [ParamReferent(_Tuple)] throws  ;{{.*}}
+// CHECK-NEXT: %7 = call language CTuple::get [ParamReferent(_Tuple)] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B3 !B8
 // CHECK:  B3
 // CHECK-NEXT: %8 = addr %7  ;{{.*}}

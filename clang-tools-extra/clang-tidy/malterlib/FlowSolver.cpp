@@ -1246,9 +1246,8 @@ void CFlowSolver::CImpl::applyDefault(CState &S,
   // (OPEN) unless the initializer is plain and lowered as a store.
   const CFlowSolver *Solved = Defaults.solutionOf(Instruction.Key);
   if (!Solved)
-    if (const auto *Field =
-            dyn_cast_or_null<FieldDecl>(Instruction.Declaration))
-      Solved = Defaults.solutionOfField(Field);
+    Solved =
+        Defaults.solutionOfDefault(Instruction.Declaration, Instruction.Key);
   const CValue Object = Instruction.Operands.empty()
                             ? CValue()
                             : valueOf(S, Instruction.Operands[0]);

@@ -700,31 +700,32 @@ namespace N35 { long f(CMore *p, void *v, const int *c, CPolymorphic &r, long l)
 // CHECK-NEXT: %14 = ptr toint [%13]  ;{{.*}}
 // CHECK-NEXT: store init Local(n) [%14]  ;{{.*}}
 // CHECK-NEXT: decl Local(n)  ;{{.*}}
-// CHECK-NEXT: %15 = ptr derived CMore [&ParamReferent(r)] throws  ;{{.*}}
+// CHECK-NEXT: %15 = load ParamReferent(r)  ;{{.*}}
+// CHECK-NEXT: %16 = ptr derived CMore [&ParamReferent(r)] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B2 !B3
 // CHECK:  B2
-// CHECK-NEXT: %16 = deref %15  ;{{.*}}
-// CHECK-NEXT: %17 = addr %16  ;{{.*}}
-// CHECK-NEXT: store bind Local(m) [%17]  ;{{.*}}
+// CHECK-NEXT: %17 = deref %16  ;{{.*}}
+// CHECK-NEXT: %18 = addr %17  ;{{.*}}
+// CHECK-NEXT: store bind Local(m) [%18]  ;{{.*}}
 // CHECK-NEXT: decl Local(m)  ;{{.*}}
-// CHECK-NEXT: %18 = load Local(n)  ;{{.*}}
-// CHECK-NEXT: %19 = load Local(d)  ;{{.*}}
-// CHECK-NEXT: %20 = load Local(e)  ;{{.*}}
-// CHECK-NEXT: %21 = compute eq [%19, %20]  ;{{.*}}
-// CHECK-NEXT: %22 = compute [%21]  ;{{.*}}
-// CHECK-NEXT: %23 = compute [%18, %22]  ;{{.*}}
-// CHECK-NEXT: %24 = load Local(i)  ;{{.*}}
-// CHECK-NEXT: %25 = ptr toint [%24]  ;{{.*}}
-// CHECK-NEXT: %26 = compute [%23, %25]  ;{{.*}}
-// CHECK-NEXT: %27 = load Local(v)  ;{{.*}}
-// CHECK-NEXT: %28 = ptr toint [%27]  ;{{.*}}
-// CHECK-NEXT: %29 = compute [%26, %28]  ;{{.*}}
-// CHECK-NEXT: %30 = load Local(m)  ;{{.*}}
-// CHECK-NEXT: %31 = deref %30  ;{{.*}}
-// CHECK-NEXT: %32 = addr %31  ;{{.*}}
-// CHECK-NEXT: %33 = ptr toint [%32]  ;{{.*}}
-// CHECK-NEXT: %34 = compute [%29, %33]  ;{{.*}}
-// CHECK-NEXT: ret [%34]  ;{{.*}}
+// CHECK-NEXT: %19 = load Local(n)  ;{{.*}}
+// CHECK-NEXT: %20 = load Local(d)  ;{{.*}}
+// CHECK-NEXT: %21 = load Local(e)  ;{{.*}}
+// CHECK-NEXT: %22 = compute eq [%20, %21]  ;{{.*}}
+// CHECK-NEXT: %23 = compute [%22]  ;{{.*}}
+// CHECK-NEXT: %24 = compute [%19, %23]  ;{{.*}}
+// CHECK-NEXT: %25 = load Local(i)  ;{{.*}}
+// CHECK-NEXT: %26 = ptr toint [%25]  ;{{.*}}
+// CHECK-NEXT: %27 = compute [%24, %26]  ;{{.*}}
+// CHECK-NEXT: %28 = load Local(v)  ;{{.*}}
+// CHECK-NEXT: %29 = ptr toint [%28]  ;{{.*}}
+// CHECK-NEXT: %30 = compute [%27, %29]  ;{{.*}}
+// CHECK-NEXT: %31 = load Local(m)  ;{{.*}}
+// CHECK-NEXT: %32 = deref %31  ;{{.*}}
+// CHECK-NEXT: %33 = addr %32  ;{{.*}}
+// CHECK-NEXT: %34 = ptr toint [%33]  ;{{.*}}
+// CHECK-NEXT: %35 = compute [%30, %34]  ;{{.*}}
+// CHECK-NEXT: ret [%35]  ;{{.*}}
 // CHECK-NEXT: ends [Local(b), Local(d), Local(e), Local(i), Local(m), Local(n), Local(u)]  ;{{.*}}
 // CHECK-NEXT: goto -> B4
 // CHECK:  B3

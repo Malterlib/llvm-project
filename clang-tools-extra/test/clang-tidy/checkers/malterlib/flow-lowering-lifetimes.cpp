@@ -1484,8 +1484,9 @@ void fg_D20(const int *_pValue, const void *_pAny, const char *_pChars) {
   fg_Use((const void *)pValue);
 }
 
-// D22: the exception object ends where its handler does, a by-value catch
-// parameter is copied by its constructor, a destructor that can throw has
+// D22: the exception object never ends in the IR (LOWERING.md §5.6), a
+// by-value catch parameter is copied by its constructor and ends with its
+// handler, a destructor that can throw has
 // its edge on the normal path, an inlined lambda's by-value parameters end,
 // a trivially destructible argument object is made and ends, the unwind
 // chain is in the order of declaration, a virtual base is made and destroyed
@@ -1552,7 +1553,7 @@ int *fg_D22(int _Selector, int *CPlain::*_pMember, CPlain _Plain) {
 // CHECK-NEXT: throw Exception#1(CXXThrowExpr) throws  ;{{.*}}
 // CHECK-NEXT: goto -> !B3
 // CHECK:  B3
-// CHECK-NEXT: dispatch -> B4 !B25
+// CHECK-NEXT: dispatch -> B4 !B24
 // CHECK:  B4
 // CHECK-NEXT: catchparam Local(Caught)  ;{{.*}}
 // CHECK-NEXT: construct Local(Caught) CObject::CObject [unknown]  ;{{.*}}
@@ -1562,82 +1563,79 @@ int *fg_D22(int _Selector, int *CPlain::*_pMember, CPlain _Plain) {
 // CHECK-NEXT: ends [Local(Caught) CObject::~CObject]  ;{{.*}}
 // CHECK-NEXT: goto -> B5
 // CHECK:  B5
-// CHECK-NEXT: ends [maybe Exception#1(CXXThrowExpr) CObject::~CObject]  ;{{.*}}
-// CHECK-NEXT: goto -> B6
-// CHECK:  B6
 // CHECK-NEXT: construct Local(Throwing) CThrowingDestructor::CThrowingDestructor  ;{{.*}}
 // CHECK-NEXT: decl Local(Throwing)  ;{{.*}}
 // CHECK-NEXT: %2 = ptr bits [&Local(Throwing)]  ;{{.*}}
 // CHECK-NEXT: %3 = ptr const [%2]  ;{{.*}}
 // CHECK-NEXT: call direct fg_Use [%3] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B7 !B23
-// CHECK:  B7
+// CHECK-NEXT: goto -> B6 !B22
+// CHECK:  B6
 // CHECK-NEXT: ends [Local(Throwing) CThrowingDestructor::~CThrowingDestructor] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B8 !B22
-// CHECK:  B8
+// CHECK-NEXT: goto -> B7 !B21
+// CHECK:  B7
 // CHECK-NEXT: mkclosure Temporary#2(MaterializeTemporaryExpr) <anonymous>  ;{{.*}}
 // CHECK-NEXT: decl Temporary#2(MaterializeTemporaryExpr)  ;{{.*}}
 // CHECK-NEXT: construct Temporary#3(CXXFunctionalCastExpr) CObject::CObject [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B9 !B21
-// CHECK:  B9
+// CHECK-NEXT: goto -> B8 !B20
+// CHECK:  B8
 // CHECK-NEXT: decl Temporary#3(CXXFunctionalCastExpr)  ;{{.*}}
-// CHECK-NEXT: goto -> B10
-// CHECK:  B10
+// CHECK-NEXT: goto -> B9
+// CHECK:  B9
 // CHECK-NEXT: %4 = ptr bits [&Temporary#3(CXXFunctionalCastExpr)]  ;{{.*}} ctx 1
 // CHECK-NEXT: %5 = ptr const [%4]  ;{{.*}} ctx 1
 // CHECK-NEXT: call direct fg_Use [%5] throws  ;{{.*}} ctx 1
-// CHECK-NEXT: goto -> B11 !B20
-// CHECK:  B11
+// CHECK-NEXT: goto -> B10 !B19
+// CHECK:  B10
 // CHECK-NEXT: ends [Temporary#2(MaterializeTemporaryExpr), Temporary#3(CXXFunctionalCastExpr) CObject::~CObject]  ;{{.*}}
 // CHECK-NEXT: store init Temporary#4(InitListExpr).Field(m_pValue) [&Global(g_Value)]  ;{{.*}}
 // CHECK-NEXT: decl Temporary#4(InitListExpr)  ;{{.*}}
 // CHECK-NEXT: %6 = call direct fg_TakesPlain [obj Temporary#4(InitListExpr)] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B12 !B19
-// CHECK:  B12
+// CHECK-NEXT: goto -> B11 !B18
+// CHECK:  B11
 // CHECK-NEXT: ends [Temporary#4(InitListExpr)]  ;{{.*}}
 // CHECK-NEXT: %7 = load Local(_Selector)  ;{{.*}}
-// CHECK-NEXT: switch %7 -> B13 B17
-// CHECK:  B13
+// CHECK-NEXT: switch %7 -> B12 B16
+// CHECK:  B12
 // CHECK-NEXT: construct Local(Inside) CObject::CObject throws  ;{{.*}}
-// CHECK-NEXT: goto -> B14 !B25
-// CHECK:  B14
+// CHECK-NEXT: goto -> B13 !B24
+// CHECK:  B13
 // CHECK-NEXT: decl Local(Inside)  ;{{.*}}
 // CHECK-NEXT: %8 = load Local(Inside).Field(m_Value)  ;{{.*}}
 // CHECK-NEXT: store assign Local(Before) [%8]  ;{{.*}}
 // CHECK-NEXT: %9 = ptr bits [&Local(Before)]  ;{{.*}}
 // CHECK-NEXT: %10 = ptr const [%9]  ;{{.*}}
 // CHECK-NEXT: call direct fg_Use [%10] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B15 !B16
-// CHECK:  B15
+// CHECK-NEXT: goto -> B14 !B15
+// CHECK:  B14
 // CHECK-NEXT: ends [Local(Before), Local(Inside) CObject::~CObject]  ;{{.*}}
-// CHECK-NEXT: goto -> B18
-// CHECK:  B16
+// CHECK-NEXT: goto -> B17
+// CHECK:  B15
 // CHECK-NEXT: unwound [Local(Inside)]  ;{{.*}}
-// CHECK-NEXT: goto -> B25
-// CHECK:  B17
+// CHECK-NEXT: goto -> B24
+// CHECK:  B16
 // CHECK-NEXT: ends [Local(Before)]  ;{{.*}}
-// CHECK-NEXT: goto -> B18
-// CHECK:  B18
+// CHECK-NEXT: goto -> B17
+// CHECK:  B17
 // CHECK-NEXT: %11 = load Local(_pMember)  ;{{.*}}
 // CHECK-NEXT: %12 = field &Local(_Plain) [%11]  ;{{.*}}
 // CHECK-NEXT: %13 = load %12  ;{{.*}}
 // CHECK-NEXT: ret [%13]  ;{{.*}}
+// CHECK-NEXT: goto -> B23
+// CHECK:  B18
+// CHECK-NEXT: unwound [Temporary#4(InitListExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B24
 // CHECK:  B19
-// CHECK-NEXT: unwound [Temporary#4(InitListExpr)]  ;{{.*}}
-// CHECK-NEXT: goto -> B25
-// CHECK:  B20
 // CHECK-NEXT: unwound [Temporary#2(MaterializeTemporaryExpr), Temporary#3(CXXFunctionalCastExpr)]  ;{{.*}} ctx 1
-// CHECK-NEXT: goto -> B25
-// CHECK:  B21
+// CHECK-NEXT: goto -> B24
+// CHECK:  B20
 // CHECK-NEXT: unwound [Temporary#2(MaterializeTemporaryExpr)]  ;{{.*}}
-// CHECK-NEXT: goto -> B25
+// CHECK-NEXT: goto -> B24
+// CHECK:  B21
+// CHECK-NEXT: unwound [Local(Throwing)]  ;{{.*}}
+// CHECK-NEXT: goto -> B24
 // CHECK:  B22
 // CHECK-NEXT: unwound [Local(Throwing)]  ;{{.*}}
-// CHECK-NEXT: goto -> B25
-// CHECK:  B23
-// CHECK-NEXT: unwound [Local(Throwing)]  ;{{.*}}
-// CHECK-NEXT: goto -> B25
+// CHECK-NEXT: goto -> B24
   try {
     throw CObject(1);
   } catch (CObject Caught) {

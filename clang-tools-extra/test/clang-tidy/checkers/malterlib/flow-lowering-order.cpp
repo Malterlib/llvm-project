@@ -53,6 +53,19 @@ void fg_Comma() { fg_Use((E(1).v, E(2).v)); }
 void fg_Braces() { P Pair{E(1), E(2)}; }
 void fg_Callee() { fg_Use(E(1).f_Get(E(2))); }
 void fg_Assignment(int &_Value) { _Value = E(1).v + 0, _Value += E(2).v; }
+// The object of an overloaded `operator()` and of an explicit object member
+// function is the postfix expression, before the arguments (D9), as an
+// implicit object is.
+struct S {
+  S(const E &);
+  ~S();
+  int operator()(const E &) const;
+  int f_Explicit(this const S &, const E &);
+  int f_Implicit(const E &) const;
+};
+void fg_CallOperator() { fg_Use(S(E(1))(E(2))); }
+void fg_ExplicitObject() { fg_Use(S(E(1)).f_Explicit(E(2))); }
+void fg_ImplicitObject() { fg_Use(S(E(1)).f_Implicit(E(2))); }
 
 // CHECK-LABEL: root fg_Locals
 // CHECK-NEXT: Local(First) before Temporary#1(MaterializeTemporaryExpr)
@@ -78,3 +91,15 @@ void fg_Assignment(int &_Value) { _Value = E(1).v + 0, _Value += E(2).v; }
 // CHECK-NEXT: Temporary#1(MaterializeTemporaryExpr) before Temporary#2(MaterializeTemporaryExpr)
 // CHECK-LABEL: root fg_Assignment
 // CHECK-NEXT: Temporary#1(MaterializeTemporaryExpr) before Temporary#2(MaterializeTemporaryExpr)
+// CHECK-LABEL: root fg_CallOperator
+// CHECK-NEXT: Temporary#1(MaterializeTemporaryExpr) before Temporary#2(MaterializeTemporaryExpr)
+// CHECK-NEXT: Temporary#1(MaterializeTemporaryExpr) before Temporary#3(MaterializeTemporaryExpr)
+// CHECK-NEXT: Temporary#2(MaterializeTemporaryExpr) before Temporary#3(MaterializeTemporaryExpr)
+// CHECK-LABEL: root fg_ExplicitObject
+// CHECK-NEXT: Temporary#1(MaterializeTemporaryExpr) before Temporary#2(MaterializeTemporaryExpr)
+// CHECK-NEXT: Temporary#1(MaterializeTemporaryExpr) before Temporary#3(MaterializeTemporaryExpr)
+// CHECK-NEXT: Temporary#2(MaterializeTemporaryExpr) before Temporary#3(MaterializeTemporaryExpr)
+// CHECK-LABEL: root fg_ImplicitObject
+// CHECK-NEXT: Temporary#1(MaterializeTemporaryExpr) before Temporary#2(MaterializeTemporaryExpr)
+// CHECK-NEXT: Temporary#1(MaterializeTemporaryExpr) before Temporary#3(MaterializeTemporaryExpr)
+// CHECK-NEXT: Temporary#2(MaterializeTemporaryExpr) before Temporary#3(MaterializeTemporaryExpr)

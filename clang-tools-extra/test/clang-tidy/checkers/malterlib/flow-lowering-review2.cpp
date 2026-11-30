@@ -369,8 +369,8 @@ void fg_N7() {
   fg_ConditionalDefault();
 }
 
-// N8: an exception object whose handler is left by another exception is
-// unwound on that way; a rethrow doesn't end it.
+// N8: a handler left by another exception: its exception object has no
+// lifetime in the IR (LOWERING.md §5.6), no landing lists it.
 void fg_N8() {
 // CHECK-LABEL: root fg_N8 function
 // CHECK:  B0 entry
@@ -387,12 +387,6 @@ void fg_N8() {
 // CHECK:  B4
 // CHECK-NEXT: call direct fg_Throw throws  ;{{.*}}
 // CHECK-NEXT: goto -> B5 !B6
-// CHECK:  B5
-// CHECK-NEXT: ends [maybe Exception#1(CXXThrowExpr) CObject::~CObject]  ;{{.*}}
-// CHECK-NEXT: goto -> B7
-// CHECK:  B6
-// CHECK-NEXT: unwound [Exception#1(CXXThrowExpr)]  ;{{.*}}
-// CHECK-NEXT: goto -> B8
   try {
     throw CObject();
   } catch (...) {
@@ -598,7 +592,7 @@ void fg_N13(CTuple &_Tuple) {
 // CHECK-NEXT: param ParamReferent(_Tuple) _Tuple  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: call direct CTuple::get [ParamReferent(_Tuple)] -> Local(Value) throws  ;{{.*}}
+// CHECK-NEXT: call language CTuple::get [ParamReferent(_Tuple)] -> Local(Value) throws  ;{{.*}}
 // CHECK-NEXT: goto -> B2 !B8
 // CHECK:  B2
 // CHECK-NEXT: decl Local(Value)  ;{{.*}}

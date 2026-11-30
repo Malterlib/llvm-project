@@ -54,6 +54,13 @@ struct CLoweringStats {
   unsigned Failed = 0;
   /// The roots that failed, where they are.
   std::vector<SourceLocation> FailedAt;
+  /// The suspensions in the initialization of an aggregate, a closure or an
+  /// array with a part of a class built before them, which their destroy
+  /// ways don't end (LOWERING.md §5.6); of those, the ones with such a part
+  /// with a destructor that isn't trivial; where the first few are.
+  unsigned SuspensionsInParts = 0;
+  unsigned SuspensionsInPartsWithDestructor = 0;
+  std::vector<SourceLocation> SuspensionsInPartsAt;
 };
 
 /// Every root in the translation unit of \p Context, each once, in the

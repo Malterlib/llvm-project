@@ -12,6 +12,7 @@
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
+#include "clang/AST/ExprCXX.h"
 #include "clang/AST/Stmt.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -212,6 +213,10 @@ const CEffects &keptEffectsOf(const Stmt *S);
 /// given is read where the result is made from it (EUse::Access), its
 /// object dropped (EUse::Discarded).
 bool isPromiseCall(const CallExpr *Call);
+
+/// Of a `co_yield`, clang's `yield_value` call that is its operand, of which
+/// the source writes the last argument; null if it isn't one.
+const CallExpr *yieldCallOf(const CoyieldExpr *E);
 
 /// Whether \p User uses its operand \p Operand, a pointer, past
 /// parentheses and implicit casts, only by its value, without what it

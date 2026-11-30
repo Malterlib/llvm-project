@@ -140,10 +140,13 @@ class CDefaultSolutions {
 public:
   virtual ~CDefaultSolutions();
   virtual const CFlowSolver *solutionOf(const void *Key) = 0;
-  /// The solved root of the default member initializer of \p Field, which a
-  /// use in braces may not have named (an implicit default constructor's
-  /// plain initializers, LOWERING.md §5.3).
-  virtual const CFlowSolver *solutionOfField(const FieldDecl *Field) {
+  /// The solution of the default \p Key (its expression) of \p Declared (a
+  /// field or a parameter) that no root is of: the declaration's own
+  /// initializer a use in braces didn't name (an implicit default constructor's
+  /// plain initializers, LOWERING.md §5.3), or one clang rewrote for a use,
+  /// which the use applies (D8).
+  virtual const CFlowSolver *solutionOfDefault(const Decl *Declared,
+                                               const void *Key) {
     return nullptr;
   }
 };

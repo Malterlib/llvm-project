@@ -805,15 +805,32 @@ bool CMakingOrder::sequenced(const CInstruction &A,
     case OO_PipePipe:
     case OO_Subscript:
       return true;
+    case OO_Call:
+      // The object is the postfix expression, before the arguments (D9).
+      if (Operator->getNumArgs() &&
+          (OperandA == Operator->getArg(0) || OperandB == Operator->getArg(0)))
+        return true;
+      [[fallthrough]];
     default:
       // The callee before the operands; the operands not.
       return OperandA == Operator->getCallee() ||
              OperandB == Operator->getCallee();
     }
   }
-  if (const auto *Call = dyn_cast<CallExpr>(Common))
+  if (const auto *Call = dyn_cast<CallExpr>(Common)) {
     // The callee (and its object) before the arguments; the arguments not.
+    // The object of an explicit object member function called by its name
+    // is argument 0, of the postfix expression too (D9).
+    const auto *Named =
+        dyn_cast<DeclRefExpr>(Call->getCallee()->IgnoreImpCasts());
+    const auto *Method =
+        Named ? dyn_cast<CXXMethodDecl>(Named->getDecl()) : nullptr;
+    if (Method && Method->isExplicitObjectMemberFunction() &&
+        Call->getNumArgs() &&
+        (OperandA == Call->getArg(0) || OperandB == Call->getArg(0)))
+      return true;
     return OperandA == Call->getCallee() || OperandB == Call->getCallee();
+  }
   if (const auto *New = dyn_cast<CXXNewExpr>(Common))
     // The allocation (its size and placement arguments) before the
     // initializer.

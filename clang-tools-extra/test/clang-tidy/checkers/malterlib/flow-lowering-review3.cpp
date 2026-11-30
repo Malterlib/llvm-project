@@ -346,8 +346,9 @@ void fg_L6Local() {
   fg_Use(Value + StaticValue);
 }
 
-// L7: a local's initializer that throws inside a handler leaves the handled
-// exception object: the landing unwinds it.
+// L7: a local's initializer that throws inside a handler: the landing
+// unwinds the handler's catch parameter, never the exception object
+// (LOWERING.md §5.6).
 void fg_L7() {
 // CHECK-LABEL: root fg_L7 function
 // CHECK:  B0 entry
@@ -360,29 +361,26 @@ void fg_L7() {
 // CHECK-NEXT: throw Exception#1(CXXThrowExpr) throws  ;{{.*}}
 // CHECK-NEXT: goto -> !B3
 // CHECK:  B3
-// CHECK-NEXT: dispatch -> B4 !B11
+// CHECK-NEXT: dispatch -> B4 !B10
 // CHECK:  B4
 // CHECK-NEXT: catchparam Local(Caught)  ;{{.*}}
 // CHECK-NEXT: construct Local(Caught) CException::CException [unknown]  ;{{.*}}
 // CHECK-NEXT: decl Local(Caught)  ;{{.*}}
 // CHECK-NEXT: %1 = call direct fg_Throw throws  ;{{.*}}
-// CHECK-NEXT: goto -> B5 !B9
+// CHECK-NEXT: goto -> B5 !B8
 // CHECK:  B5
 // CHECK-NEXT: construct Local(Local) CObject::CObject [%1] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B6 !B8
+// CHECK-NEXT: goto -> B6 !B7
 // CHECK:  B6
 // CHECK-NEXT: decl Local(Local)  ;{{.*}}
 // CHECK-NEXT: ends [Local(Caught) CException::~CException, Local(Local) CObject::~CObject]  ;{{.*}}
-// CHECK-NEXT: goto -> B7
+// CHECK-NEXT: goto -> B9
 // CHECK:  B7
-// CHECK-NEXT: ends [maybe Exception#1(CXXThrowExpr) CException::~CException]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Caught)]  ;{{.*}}
 // CHECK-NEXT: goto -> B10
 // CHECK:  B8
-// CHECK-NEXT: unwound [Exception#1(CXXThrowExpr), Local(Caught)]  ;{{.*}}
-// CHECK-NEXT: goto -> B11
-// CHECK:  B9
-// CHECK-NEXT: unwound [Exception#1(CXXThrowExpr), Local(Caught)]  ;{{.*}}
-// CHECK-NEXT: goto -> B11
+// CHECK-NEXT: unwound [Local(Caught)]  ;{{.*}}
+// CHECK-NEXT: goto -> B10
   try {
     throw CException();
   } catch (CException Caught) {

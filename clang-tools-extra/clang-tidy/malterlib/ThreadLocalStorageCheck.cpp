@@ -2863,15 +2863,22 @@ public:
 
   void add(const flow::CRoot &Root) { Roots.try_emplace(Root.Default, Root); }
 
-  const flow::CFlowSolver *solutionOfField(const FieldDecl *Field) override {
-    // A default member initializer no use in braces named: a root made for
-    // it here.
-    if (!Field || !Field->getInClassInitializer())
-      return nullptr;
+  const flow::CFlowSolver *solutionOfDefault(const Decl *Declared,
+                                             const void *Key) override {
+    // A default no root is of: one made for it here.
     flow::CRoot Root;
-    Root.Kind = flow::ERootKind::DefaultInitializer;
-    Root.Field = Field;
-    Root.Default = Field->getInClassInitializer();
+    Root.Default = static_cast<const Expr *>(Key);
+    if (const auto *Field = dyn_cast_or_null<FieldDecl>(Declared)) {
+      Root.Kind = flow::ERootKind::DefaultInitializer;
+      Root.Field = Field;
+    } else if (const auto *Parameter =
+                   dyn_cast_or_null<ParmVarDecl>(Declared)) {
+      Root.Kind = flow::ERootKind::DefaultArgument;
+      Root.Parameter = Parameter;
+    } else
+      return nullptr;
+    if (!Root.Default)
+      return nullptr;
     add(Root);
     return solutionOf(Root.Default);
   }
@@ -2946,9 +2953,17 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
   flow::CVerifyStats Verified;
   std::map<std::string, unsigned> Skipped;
   const std::vector<flow::CRoot> Roots = flow::rootsOf(Context, &Skipped);
+  // A default is one root of its declaration (D8).
+  llvm::DenseSet<const Decl *> DefaultRoots;
   for (const flow::CRoot &Root : Roots)
-    if (Root.Default)
+    if (Root.Default) {
       Defaults.add(Root);
+      const Decl *Declared =
+          Root.Field ? static_cast<const Decl *>(Root.Field) : Root.Parameter;
+      if (!DefaultRoots.insert(Declared).second)
+        Verified.add("two roots of one default",
+                     Declared ? Declared->getLocation() : SourceLocation());
+    }
   for (const flow::CRoot &Root : Roots) {
     if (Solve) {
       // A default's root is solved once, by the first use that asks, or
@@ -3053,6 +3068,13 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
     // The definitions that aren't roots, by why (LOWERING.md §12).
     for (const auto &[Reason, Count] : Skipped)
       Out << "lowering-not-roots " << Count << " " << Reason << "\n";
+    // The suspensions whose destroy ways don't end the parts built before
+    // them (LOWERING.md §5.6).
+    Out << "lowering-suspensions-in-parts " << Stats.SuspensionsInParts
+        << " with-destructor " << Stats.SuspensionsInPartsWithDestructor;
+    for (const SourceLocation At : Stats.SuspensionsInPartsAt)
+      Out << " " << SM.getExpansionLoc(At).printToString(SM);
+    Out << "\n";
     for (const SourceLocation At : Stats.FailedAt)
       Out << "lowering-failed "
           << (At.isValid() ? SM.getExpansionLoc(At).printToString(SM)
@@ -3065,7 +3087,8 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
     const SourceManager &SM = Context.getSourceManager();
     Out << "lowering-verify-roots " << Verified.Roots << " objects "
         << Verified.Objects << " throwing " << Verified.Throwing << " uses "
-        << Verified.Uses << " landings " << Verified.Landings << "\n";
+        << Verified.Uses << " landings " << Verified.Landings
+        << " written-calls " << Verified.WrittenCalls << "\n";
     for (const auto &Each : Verified.Violations) {
       Out << "lowering-verify " << Each.getValue() << " " << Each.getKey()
           << "\n";
