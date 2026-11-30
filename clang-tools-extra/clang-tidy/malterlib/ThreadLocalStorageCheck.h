@@ -132,6 +132,15 @@ private:
   /// bodies whose CFG can't be built, and `dump` shows all of it instead of
   /// checking, for the tests of the effect table.
   const StringRef DebugEffects;
+  /// DebugLowering, not stored: `dump` prints the IR of every root of the
+  /// translation unit (FlowLowering) instead of checking, for the tests of
+  /// the lowering; `count` prints how many nodes of each class were lowered
+  /// to `unknown` or on demand, and the roots that failed; `time` how long
+  /// the lowering took.
+  const StringRef DebugLowering;
+  /// Lowers every root of the translation unit of \p Context, as
+  /// DebugLowering tells.
+  void debugLowering(ASTContext &Context);
   CThreadLocalLists Lists;
   /// What is thread-local data in the translation unit checked, while it is.
   const CThreadLocalData *Classifier = nullptr;

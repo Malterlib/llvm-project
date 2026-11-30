@@ -1,0 +1,297 @@
+//===----------------------------------------------------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_FLOWIR_H
+#define LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_FLOWIR_H
+
+#include "clang/AST/Decl.h"
+#include "clang/AST/ExprCXX.h"
+#include "clang/AST/Stmt.h"
+#include "clang/Basic/SourceLocation.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/raw_ostream.h"
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace clang {
+class SourceManager;
+} // namespace clang
+
+namespace clang::tidy::malterlib::flow {
+
+/// What a place starts at (LOWERING.md §1).
+enum class ERoot : uint8_t {
+  /// A local variable, a by-value parameter, a holding variable, a catch
+  /// parameter: Decl.
+  Local,
+  /// What a reference parameter refers to at entry: Decl.
+  ParamReferent,
+  /// The object of a member function; of a lambda that leaves, the closure.
+  This,
+  /// A variable of static storage duration: Decl.
+  Global,
+  /// A `thread_local` variable: Decl.
+  ThreadLocal,
+  /// A string literal, a predefined name, `typeid`'s object: Expr.
+  StaticLiteral,
+  /// A temporary object: (Context, Expr).
+  Temporary,
+  /// What a `new` makes: (Context, Expr).
+  Heap,
+  /// In a lambda that leaves, what a by-reference capture refers to: Decl.
+  Captured,
+  /// The object a function returning a class by value initializes.
+  ReturnSlot,
+  /// The exception object a `throw` makes: (Context, Expr).
+  Exception,
+};
+
+/// A step of a path from a root.
+enum class EStep : uint8_t {
+  /// A data member: Decl, a FieldDecl.
+  Field,
+  /// A base subobject used as a whole: Decl, a CXXRecordDecl.
+  Base,
+  /// An element of an array: Index, 0 to 7, or -1 of one that can't be told.
+  Element,
+  /// What the pointer or reference stored at the prefix points to.
+  Deref,
+};
+
+struct CStep {
+  EStep Kind = EStep::Field;
+  const Decl *Declaration = nullptr;
+  int Index = -1;
+  bool operator==(const CStep &Other) const {
+    return Kind == Other.Kind && Declaration == Other.Declaration &&
+           Index == Other.Index;
+  }
+};
+
+/// A place: a root and a path (LOWERING.md §1).
+struct CPlace {
+  ERoot Root = ERoot::Local;
+  /// The declaration or expression the root is of, by ERoot.
+  const void *Anchor = nullptr;
+  /// Of a Temporary, a Heap or an Exception, the evaluation context.
+  unsigned Context = 0;
+  llvm::SmallVector<CStep, 2> Path;
+};
+
+/// What an operand is (LOWERING.md §2).
+enum class EOperand : uint8_t {
+  None,
+  /// A static place, Id: a glvalue.
+  Place,
+  /// A register, Id: places of a glvalue, or a value.
+  Register,
+  /// The address of a static place, Id.
+  Address,
+  /// A null pointer.
+  Null,
+  /// A function, Function: its designator or a pointer to it.
+  Function,
+  /// A number, which points nowhere.
+  Number,
+  /// A value whose targets can't be told.
+  Unknown,
+  /// A class or array prvalue: the object it initialized, the static place
+  /// Id (one it initialized at a place held in a register is that register).
+  Object,
+};
+
+struct COperand {
+  EOperand Kind = EOperand::None;
+  unsigned Id = 0;
+  const FunctionDecl *Function = nullptr;
+  bool operator==(const COperand &Other) const {
+    return Kind == Other.Kind && Id == Other.Id && Function == Other.Function;
+  }
+  explicit operator bool() const { return Kind != EOperand::None; }
+};
+
+/// An instruction's operation (LOWERING.md §3).
+enum class EOp : uint8_t {
+  Field,
+  Base,
+  Element,
+  Deref,
+  Addr,
+  Load,
+  Store,
+  Call,
+  Construct,
+  Pointer,
+  PtrAdd,
+  Compute,
+  Move,
+  MkClosure,
+  Suspend,
+  Ret,
+  Coret,
+  RampRet,
+  Throw,
+  InitDone,
+  Decl,
+  ScopeEnd,
+  Expire,
+  Dtor,
+  EndLife,
+  Param,
+  CatchParam,
+  FormFn,
+  Unknown,
+};
+
+/// Of a store.
+enum class EStore : uint8_t { Init, Assign, Bind };
+/// Of a call.
+enum class ECall : uint8_t { Direct, Virtual, Indirect, Language };
+/// Of a pointer conversion.
+enum class EPointer : uint8_t { Base, Derived, Bits, Const, Unconst, FromInt, ToInt };
+/// Of a suspension.
+enum class ESuspend : uint8_t { Initial, Await, Yield, Final };
+/// Of a construction.
+enum class EConstruct : uint8_t { Plain, Delegating, Inherited };
+
+struct CInstruction {
+  EOp Op = EOp::Unknown;
+  /// EStore, ECall, EPointer, ESuspend or EConstruct, by Op.
+  uint8_t Kind = 0;
+  /// Whether it can throw, which gave its block an exceptional successor.
+  bool bThrows = false;
+  /// The register it defines, 0 of none.
+  unsigned Result = 0;
+  /// The place it acts on: what a store, construct, dtor, decl, scope end
+  /// writes or ends; the base of a step; a call's result object.
+  COperand Target;
+  /// Of an indirect call, the value called.
+  COperand Callee;
+  /// What it reads: a store's value, a call's arguments in parameter order
+  /// (the object first), a step's index.
+  llvm::SmallVector<COperand, 2> Operands;
+  /// A field, base, callee, constructor, destructor, variable, lambda.
+  const Decl *Declaration = nullptr;
+  /// Of a step, the element index; of a parameter, its index.
+  int Index = -1;
+  /// What it lowers.
+  const Stmt *Source = nullptr;
+  /// Of an unknown, the class it is of.
+  const char *ClassName = nullptr;
+  /// Where a finding about it is reported (LOWERING.md §3).
+  SourceLocation Anchor;
+  /// The evaluation context it runs in.
+  unsigned Context = 0;
+};
+
+/// How a block ends.
+enum class ETerminator : uint8_t {
+  /// To each successor.
+  Goto,
+  /// On Condition: the first successor when it holds, the second otherwise.
+  Branch,
+  /// On Condition, to each case.
+  Switch,
+  /// A static local's initializer: the first successor the first time.
+  Once,
+  /// A `try`'s handlers, then on to the next target when none catches.
+  Dispatch,
+  /// The function returns.
+  Return,
+  /// An exception leaves the function.
+  Unwind,
+};
+
+/// What an edge is.
+enum class EEdge : uint8_t { Normal, Exception, Destroy };
+
+struct CEdge {
+  unsigned Block = 0;
+  EEdge Kind = EEdge::Normal;
+};
+
+struct CBlock {
+  llvm::SmallVector<CInstruction, 8> Instructions;
+  ETerminator Terminator = ETerminator::Goto;
+  COperand Condition;
+  const Stmt *TerminatorStmt = nullptr;
+  llvm::SmallVector<CEdge, 2> Successors;
+};
+
+/// What an evaluation context is (LOWERING.md §2).
+enum class EContext : uint8_t {
+  Root,
+  DefaultArgument,
+  DefaultInitializer,
+  InlinedLambda,
+  CoroutinePart,
+  StaticInitializer,
+  Filler,
+  Binding,
+};
+
+struct CContextInfo {
+  EContext Kind = EContext::Root;
+  /// The statement it is the evaluation of: the default's use, the call of
+  /// an inlined lambda, the part of a coroutine, the declaration.
+  const Stmt *Anchor = nullptr;
+  unsigned Parent = 0;
+};
+
+/// What a root is (LOWERING.md §8).
+enum class ERootKind : uint8_t { Function, Lambda, VariableInitializer };
+
+/// The IR of one root.
+struct CFunctionIR {
+  ERootKind Kind = ERootKind::Function;
+  const Decl *Owner = nullptr;
+  std::vector<CBlock> Blocks;
+  unsigned Entry = 0;
+  unsigned Exit = 0;
+  unsigned UnwindExit = 0;
+  std::vector<CPlace> Places;
+  std::vector<CContextInfo> Contexts;
+  /// Of each register, the expression it is of (null of one the lowering
+  /// made), and whether it holds places.
+  std::vector<const Stmt *> RegisterSources{nullptr};
+  std::vector<bool> RegisterPlaces{false};
+  /// The lambdas that leave, made in it, which are roots of their own.
+  std::vector<const LambdaExpr *> Leaving;
+
+  /// The place of \p Place, interned.
+  unsigned place(const CPlace &Place);
+  /// A new register of \p Source.
+  unsigned registerOf(const Stmt *Source, bool bPlaces);
+  /// A new block.
+  unsigned block();
+
+  /// Of each temporary, heap object or exception root, (anchor, context),
+  /// its number, by the order the roots were made in, which the dump shows.
+  std::map<std::pair<const void *, unsigned>, unsigned> RootNumbers;
+
+private:
+  std::map<std::vector<uintptr_t>, unsigned> PlaceIds;
+};
+
+/// The text of \p Place.
+std::string placeText(const CFunctionIR &IR, unsigned Place);
+/// The text of \p Operand.
+std::string operandText(const CFunctionIR &IR, const COperand &Operand);
+/// The name of \p Op.
+llvm::StringRef opName(EOp Op);
+
+/// Prints \p IR, its blocks and instructions in order (LOWERING.md §10).
+void dumpIR(const CFunctionIR &IR, llvm::raw_ostream &Out,
+            const SourceManager &SM);
+
+} // namespace clang::tidy::malterlib::flow
+
+#endif // LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_FLOWIR_H

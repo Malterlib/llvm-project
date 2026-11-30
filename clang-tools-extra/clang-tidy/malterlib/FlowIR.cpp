@@ -1,0 +1,504 @@
+//===----------------------------------------------------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "FlowIR.h"
+#include "clang/AST/DeclCXX.h"
+#include "clang/AST/Expr.h"
+#include "clang/AST/ExprCXX.h"
+#include "clang/Basic/SourceManager.h"
+#include "llvm/ADT/Twine.h"
+
+// Every switch over a kind lists all of them, no default.
+#pragma clang diagnostic error "-Wswitch"
+
+namespace clang::tidy::malterlib::flow {
+
+unsigned CFunctionIR::place(const CPlace &Place) {
+  std::vector<uintptr_t> Key{static_cast<uintptr_t>(Place.Root),
+                             reinterpret_cast<uintptr_t>(Place.Anchor),
+                             Place.Context};
+  for (const CStep &Step : Place.Path) {
+    Key.push_back(static_cast<uintptr_t>(Step.Kind));
+    Key.push_back(reinterpret_cast<uintptr_t>(Step.Declaration));
+    Key.push_back(static_cast<uintptr_t>(Step.Index + 1));
+  }
+  const auto [It, Inserted] = PlaceIds.try_emplace(std::move(Key), Places.size());
+  if (Inserted) {
+    Places.push_back(Place);
+    if (Place.Root == ERoot::Temporary || Place.Root == ERoot::Heap ||
+        Place.Root == ERoot::Exception)
+      RootNumbers.try_emplace({Place.Anchor, Place.Context},
+                              RootNumbers.size() + 1);
+  }
+  return It->second;
+}
+
+unsigned CFunctionIR::registerOf(const Stmt *Source, bool bPlaces) {
+  RegisterSources.push_back(Source);
+  RegisterPlaces.push_back(bPlaces);
+  return RegisterSources.size() - 1;
+}
+
+unsigned CFunctionIR::block() {
+  Blocks.emplace_back();
+  return Blocks.size() - 1;
+}
+
+/// The name of \p D, for the dump.
+static std::string nameOf(const Decl *D) {
+  if (!D)
+    return "*";
+  if (const auto *Named = dyn_cast<NamedDecl>(D)) {
+    std::string Name = Named->getNameAsString();
+    if (!Name.empty())
+      return Name;
+    if (const auto *Parameter = dyn_cast<ParmVarDecl>(Named))
+      return "#param" + std::to_string(Parameter->getFunctionScopeIndex());
+    if (const auto *Field = dyn_cast<FieldDecl>(Named))
+      return "#" + std::to_string(Field->getFieldIndex());
+    return "<anonymous>";
+  }
+  return "?";
+}
+
+/// The qualified name of \p D, for the dump.
+static std::string qualifiedNameOf(const Decl *D) {
+  if (const auto *Named = dyn_cast_or_null<NamedDecl>(D))
+    return Named->getQualifiedNameAsString();
+  return "?";
+}
+
+std::string placeText(const CFunctionIR &IR, unsigned Id) {
+  const CPlace &Place = IR.Places[Id];
+  std::string Text;
+  // A temporary, a heap object, an exception by its number and what makes
+  // it; a literal by what it is.
+  auto Anchored = [&](llvm::StringRef Root) {
+    Text = Root.str();
+    const auto *S = static_cast<const Stmt *>(Place.Anchor);
+    if (const auto It = IR.RootNumbers.find({Place.Anchor, Place.Context});
+        It != IR.RootNumbers.end())
+      Text += "#" + std::to_string(It->second);
+    Text += "(";
+    Text += S ? S->getStmtClassName() : "?";
+    Text += ")";
+  };
+  // A coroutine's copy of a parameter has the parameter's name; a
+  // decomposition is named by its bindings.
+  auto LocalName = [](const Decl *D) {
+    std::string Name = nameOf(D);
+    if (const auto *Decomposition = dyn_cast_or_null<DecompositionDecl>(D)) {
+      Name = "[";
+      for (const BindingDecl *Binding : Decomposition->bindings())
+        Name += (Name.size() > 1 ? "," : "") + Binding->getNameAsString();
+      return Name + "]";
+    }
+    const auto *Variable = dyn_cast_or_null<VarDecl>(D);
+    if (Variable && !isa<ParmVarDecl>(Variable) && Variable->isImplicit())
+      if (const auto *Function =
+              dyn_cast<FunctionDecl>(Variable->getDeclContext()))
+        for (const ParmVarDecl *Parameter : Function->parameters())
+          if (Parameter->getName() == Variable->getName())
+            return Name + "'";
+    return Name;
+  };
+  switch (Place.Root) {
+  case ERoot::Local:
+    Text = "Local(" + LocalName(static_cast<const Decl *>(Place.Anchor)) + ")";
+    break;
+  case ERoot::ParamReferent:
+    Text = "ParamReferent(" + nameOf(static_cast<const Decl *>(Place.Anchor)) +
+           ")";
+    break;
+  case ERoot::This:
+    Text = "This";
+    break;
+  case ERoot::Global:
+    Text = "Global(" + nameOf(static_cast<const Decl *>(Place.Anchor)) + ")";
+    break;
+  case ERoot::ThreadLocal:
+    Text = "ThreadLocal(" + nameOf(static_cast<const Decl *>(Place.Anchor)) +
+           ")";
+    break;
+  case ERoot::StaticLiteral:
+    Anchored("StaticLiteral");
+    break;
+  case ERoot::Temporary:
+    Anchored("Temporary");
+    break;
+  case ERoot::Heap:
+    Anchored("Heap");
+    break;
+  case ERoot::Captured:
+    Text = "Captured(" + nameOf(static_cast<const Decl *>(Place.Anchor)) + ")";
+    break;
+  case ERoot::ReturnSlot:
+    Text = "ReturnSlot";
+    break;
+  case ERoot::Exception:
+    Anchored("Exception");
+    break;
+  }
+  for (const CStep &Step : Place.Path)
+    switch (Step.Kind) {
+    case EStep::Field:
+      Text += ".Field(" + nameOf(Step.Declaration) + ")";
+      break;
+    case EStep::Base:
+      Text += ".Base(" + nameOf(Step.Declaration) + ")";
+      break;
+    case EStep::Element:
+      Text += Step.Index < 0 ? std::string(".Elem(*)")
+                             : ".Elem(" + std::to_string(Step.Index) + ")";
+      break;
+    case EStep::Deref:
+      Text += ".Deref";
+      break;
+    }
+  return Text;
+}
+
+std::string operandText(const CFunctionIR &IR, const COperand &Operand) {
+  switch (Operand.Kind) {
+  case EOperand::None:
+    return "-";
+  case EOperand::Place:
+    return placeText(IR, Operand.Id);
+  case EOperand::Register:
+    return "%" + std::to_string(Operand.Id);
+  case EOperand::Address:
+    return "&" + placeText(IR, Operand.Id);
+  case EOperand::Null:
+    return "null";
+  case EOperand::Function:
+    return "fn " + qualifiedNameOf(Operand.Function);
+  case EOperand::Number:
+    return "num";
+  case EOperand::Unknown:
+    return "unknown";
+  case EOperand::Object:
+    return "obj " + placeText(IR, Operand.Id);
+  }
+  return "?";
+}
+
+llvm::StringRef opName(EOp Op) {
+  switch (Op) {
+  case EOp::Field:
+    return "field";
+  case EOp::Base:
+    return "base";
+  case EOp::Element:
+    return "elem";
+  case EOp::Deref:
+    return "deref";
+  case EOp::Addr:
+    return "addr";
+  case EOp::Load:
+    return "load";
+  case EOp::Store:
+    return "store";
+  case EOp::Call:
+    return "call";
+  case EOp::Construct:
+    return "construct";
+  case EOp::Pointer:
+    return "ptr";
+  case EOp::PtrAdd:
+    return "ptradd";
+  case EOp::Compute:
+    return "compute";
+  case EOp::Move:
+    return "move";
+  case EOp::MkClosure:
+    return "mkclosure";
+  case EOp::Suspend:
+    return "suspend";
+  case EOp::Ret:
+    return "ret";
+  case EOp::Coret:
+    return "coret";
+  case EOp::RampRet:
+    return "rampret";
+  case EOp::Throw:
+    return "throw";
+  case EOp::InitDone:
+    return "initdone";
+  case EOp::Decl:
+    return "decl";
+  case EOp::ScopeEnd:
+    return "scopeend";
+  case EOp::Expire:
+    return "expire";
+  case EOp::Dtor:
+    return "dtor";
+  case EOp::EndLife:
+    return "endlife";
+  case EOp::Param:
+    return "param";
+  case EOp::CatchParam:
+    return "catchparam";
+  case EOp::FormFn:
+    return "formfn";
+  case EOp::Unknown:
+    return "unknown";
+  }
+  return "?";
+}
+
+/// The kind of \p Instruction, after its operation, as the dump shows it.
+static std::string kindText(const CInstruction &Instruction) {
+  switch (Instruction.Op) {
+  case EOp::Store:
+    switch (static_cast<EStore>(Instruction.Kind)) {
+    case EStore::Init:
+      return "init";
+    case EStore::Assign:
+      return "assign";
+    case EStore::Bind:
+      return "bind";
+    }
+    break;
+  case EOp::Call:
+    switch (static_cast<ECall>(Instruction.Kind)) {
+    case ECall::Direct:
+      return "direct";
+    case ECall::Virtual:
+      return "virtual";
+    case ECall::Indirect:
+      return "indirect";
+    case ECall::Language:
+      return "language";
+    }
+    break;
+  case EOp::Pointer:
+    switch (static_cast<EPointer>(Instruction.Kind)) {
+    case EPointer::Base:
+      return "base";
+    case EPointer::Derived:
+      return "derived";
+    case EPointer::Bits:
+      return "bits";
+    case EPointer::Const:
+      return "const";
+    case EPointer::Unconst:
+      return "unconst";
+    case EPointer::FromInt:
+      return "fromint";
+    case EPointer::ToInt:
+      return "toint";
+    }
+    break;
+  case EOp::Suspend:
+    switch (static_cast<ESuspend>(Instruction.Kind)) {
+    case ESuspend::Initial:
+      return "initial";
+    case ESuspend::Await:
+      return "await";
+    case ESuspend::Yield:
+      return "yield";
+    case ESuspend::Final:
+      return "final";
+    }
+    break;
+  case EOp::Construct:
+    switch (static_cast<EConstruct>(Instruction.Kind)) {
+    case EConstruct::Plain:
+      return "";
+    case EConstruct::Delegating:
+      return "delegating";
+    case EConstruct::Inherited:
+      return "inherited";
+    }
+    break;
+  case EOp::Field:
+  case EOp::Base:
+  case EOp::Element:
+  case EOp::Deref:
+  case EOp::Addr:
+  case EOp::Load:
+  case EOp::PtrAdd:
+  case EOp::Compute:
+  case EOp::Move:
+  case EOp::MkClosure:
+  case EOp::Ret:
+  case EOp::Coret:
+  case EOp::RampRet:
+  case EOp::Throw:
+  case EOp::InitDone:
+  case EOp::Decl:
+  case EOp::ScopeEnd:
+  case EOp::Expire:
+  case EOp::Dtor:
+  case EOp::EndLife:
+  case EOp::Param:
+  case EOp::CatchParam:
+  case EOp::FormFn:
+  case EOp::Unknown:
+    break;
+  }
+  return "";
+}
+
+static llvm::StringRef terminatorName(ETerminator Terminator) {
+  switch (Terminator) {
+  case ETerminator::Goto:
+    return "goto";
+  case ETerminator::Branch:
+    return "branch";
+  case ETerminator::Switch:
+    return "switch";
+  case ETerminator::Once:
+    return "once";
+  case ETerminator::Dispatch:
+    return "dispatch";
+  case ETerminator::Return:
+    return "return";
+  case ETerminator::Unwind:
+    return "unwind";
+  }
+  return "?";
+}
+
+static llvm::StringRef edgeName(EEdge Edge) {
+  switch (Edge) {
+  case EEdge::Normal:
+    return "";
+  case EEdge::Exception:
+    return "!";
+  case EEdge::Destroy:
+    return "~";
+  }
+  return "";
+}
+
+static llvm::StringRef contextName(EContext Kind) {
+  switch (Kind) {
+  case EContext::Root:
+    return "root";
+  case EContext::DefaultArgument:
+    return "default-argument";
+  case EContext::DefaultInitializer:
+    return "default-initializer";
+  case EContext::InlinedLambda:
+    return "inlined-lambda";
+  case EContext::CoroutinePart:
+    return "coroutine-part";
+  case EContext::StaticInitializer:
+    return "static-initializer";
+  case EContext::Filler:
+    return "filler";
+  case EContext::Binding:
+    return "binding";
+  }
+  return "?";
+}
+
+void dumpIR(const CFunctionIR &IR, llvm::raw_ostream &Out,
+            const SourceManager &SM) {
+  std::string Kind;
+  switch (IR.Kind) {
+  case ERootKind::Function:
+    Kind = "function";
+    break;
+  case ERootKind::Lambda:
+    Kind = "lambda";
+    break;
+  case ERootKind::VariableInitializer:
+    Kind = "initializer";
+    break;
+  }
+  std::string Name = qualifiedNameOf(IR.Owner);
+  if (const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+      Function && Function->getTemplateSpecializationArgs())
+    Name += "<instantiation>";
+  Out << "root " << Name << " " << Kind;
+  if (IR.Owner && IR.Owner->getLocation().isValid())
+    Out << " @" << SM.getPresumedLineNumber(
+                       SM.getExpansionLoc(IR.Owner->getLocation()));
+  Out << "\n";
+  for (unsigned iContext = 1; iContext < IR.Contexts.size(); ++iContext) {
+    const CContextInfo &Info = IR.Contexts[iContext];
+    Out << "  context " << iContext << " " << contextName(Info.Kind)
+        << " in " << Info.Parent;
+    if (Info.Anchor && Info.Anchor->getBeginLoc().isValid())
+      Out << " @" << SM.getPresumedLineNumber(
+                         SM.getExpansionLoc(Info.Anchor->getBeginLoc()));
+    Out << "\n";
+  }
+  // The blocks in the order they were made, which is the order they run in
+  // where there is one; each with its edges.
+  for (unsigned iBlock = 0; iBlock < IR.Blocks.size(); ++iBlock) {
+    const CBlock &Block = IR.Blocks[iBlock];
+    Out << " B" << iBlock;
+    if (iBlock == IR.Entry)
+      Out << " entry";
+    if (iBlock == IR.Exit)
+      Out << " exit";
+    if (iBlock == IR.UnwindExit)
+      Out << " unwind-exit";
+    Out << "\n";
+    for (const CInstruction &Instruction : Block.Instructions) {
+      Out << "  ";
+      if (Instruction.Result)
+        Out << "%" << Instruction.Result << " = ";
+      Out << opName(Instruction.Op);
+      const std::string Sub = kindText(Instruction);
+      if (!Sub.empty())
+        Out << " " << Sub;
+      if (Instruction.Op == EOp::Unknown && Instruction.ClassName)
+        Out << " " << Instruction.ClassName;
+      if (Instruction.Callee)
+        Out << " via " << operandText(IR, Instruction.Callee);
+      if (Instruction.Target && Instruction.Op != EOp::Call)
+        Out << " " << operandText(IR, Instruction.Target);
+      if (Instruction.Declaration)
+        Out << " " << (isa<FunctionDecl, VarDecl>(Instruction.Declaration)
+                           ? qualifiedNameOf(Instruction.Declaration)
+                           : nameOf(Instruction.Declaration));
+      if (Instruction.Op == EOp::Element)
+        Out << " " << (Instruction.Index < 0 ? std::string("*")
+                                             : std::to_string(Instruction.Index));
+      if (!Instruction.Operands.empty()) {
+        Out << " [";
+        for (unsigned iOperand = 0; iOperand < Instruction.Operands.size();
+             ++iOperand) {
+          if (iOperand)
+            Out << ", ";
+          Out << operandText(IR, Instruction.Operands[iOperand]);
+        }
+        Out << "]";
+      }
+      if (Instruction.Target && Instruction.Op == EOp::Call)
+        Out << " -> " << operandText(IR, Instruction.Target);
+      if (Instruction.bThrows)
+        Out << " throws";
+      Out << "  ;";
+      if (Instruction.Anchor.isValid()) {
+        const PresumedLoc Loc =
+            SM.getPresumedLoc(SM.getExpansionLoc(Instruction.Anchor));
+        if (Loc.isValid())
+          Out << " @" << Loc.getLine() << ":" << Loc.getColumn();
+      }
+      if (Instruction.Context)
+        Out << " ctx " << Instruction.Context;
+      Out << "\n";
+    }
+    Out << "  " << terminatorName(Block.Terminator);
+    if (Block.Condition)
+      Out << " " << operandText(IR, Block.Condition);
+    if (!Block.Successors.empty()) {
+      Out << " ->";
+      for (const CEdge &Edge : Block.Successors)
+        Out << " " << edgeName(Edge.Kind) << "B" << Edge.Block;
+    }
+    Out << "\n";
+  }
+}
+
+} // namespace clang::tidy::malterlib::flow

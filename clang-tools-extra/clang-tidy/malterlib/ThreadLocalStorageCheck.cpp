@@ -11,6 +11,7 @@
 #include "AnnotationVerifier.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
+#include "FlowLowering.h"
 #include "HeldData.h"
 #include "ThreadLocalUtils.h"
 #include "ValueFlow.h"
@@ -26,6 +27,7 @@
 #include "llvm/ADT/ScopeExit.h"
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <functional>
 #include <optional>
 
@@ -1877,7 +1879,8 @@ ThreadLocalStorageCheck::ThreadLocalStorageCheck(StringRef Name,
       ThreadLocalTemplates(listOption("ThreadLocalTemplates", "")),
       ThreadLocalHandlerTypes(listOption("ThreadLocalHandlerTypes", "")),
       ScopeExitHelpers(listOption("ScopeExitHelpers", "")),
-      DebugEffects(Options.get("DebugEffects", "")) {
+      DebugEffects(Options.get("DebugEffects", "")),
+      DebugLowering(Options.get("DebugLowering", "")) {
   splitOptionList(ThreadLocalFunctions, Lists.Functions);
   splitOptionList(ThreadLocalTypes, Lists.Types);
   splitOptionList(ThreadLocalScopeTypes, Lists.ScopeTypes);
@@ -1897,6 +1900,11 @@ void ThreadLocalStorageCheck::storeCheckOptions(
 }
 
 void ThreadLocalStorageCheck::registerMatchers(MatchFinder *Finder) {
+  // Only the lowering, of the whole translation unit.
+  if (!DebugLowering.empty()) {
+    Finder->addMatcher(translationUnitDecl().bind("lowering"), this);
+    return;
+  }
   Finder->addMatcher(functionDecl(isDefinition()).bind("function"), this);
   Finder->addMatcher(
       traverse(TK_AsIs,
@@ -2836,7 +2844,66 @@ void ThreadLocalStorageCheck::checkRoot(const Stmt *Root,
   }
 }
 
+void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
+  const auto Start = std::chrono::steady_clock::now();
+  flow::CLoweringStats Stats;
+  const bool Dump = DebugLowering == "dump";
+  llvm::raw_ostream &Out = llvm::outs();
+  for (const flow::CRoot &Root : flow::rootsOf(Context)) {
+    // Of a dump, only what the main file has.
+    const Decl *Owner = Root.Function
+                            ? static_cast<const Decl *>(Root.Function)
+                            : static_cast<const Decl *>(Root.Variable);
+    if (Dump && Owner &&
+        !Context.getSourceManager().isInMainFile(
+            Context.getSourceManager().getExpansionLoc(Owner->getLocation())))
+      continue;
+    const std::unique_ptr<flow::CFunctionIR> IR =
+        flow::lowerRoot(Root, Context, Stats);
+    if (Dump && IR)
+      flow::dumpIR(*IR, Out, Context.getSourceManager());
+    else if (Dump && Owner)
+      Out << "root " << cast<NamedDecl>(Owner)->getQualifiedNameAsString()
+          << " failed\n";
+  }
+  const double Elapsed = std::chrono::duration<double, std::milli>(
+                             std::chrono::steady_clock::now() - Start)
+                             .count();
+  if (DebugLowering == "count" || DebugLowering == "time") {
+    const SourceManager &SM = Context.getSourceManager();
+    for (const auto &[Class, Count] : Stats.Unknown) {
+      Out << "lowering-unknown " << Class << " " << Count;
+      if (const SourceLocation At = Stats.Example.lookup(Class); At.isValid())
+        Out << " " << SM.getExpansionLoc(At).printToString(SM);
+      Out << "\n";
+    }
+    for (const auto &[Class, Count] : Stats.OnDemand) {
+      Out << "lowering-ondemand " << Class << " " << Count;
+      if (const SourceLocation At =
+              Stats.Example.lookup((Twine("ondemand ") + Class).str());
+          At.isValid())
+        Out << " " << SM.getExpansionLoc(At).printToString(SM);
+      Out << "\n";
+    }
+    Out << "lowering-roots " << Stats.Roots << " failed " << Stats.Failed
+        << "\n";
+    for (const SourceLocation At : Stats.FailedAt)
+      Out << "lowering-failed "
+          << (At.isValid() ? SM.getExpansionLoc(At).printToString(SM)
+                           : std::string("?"))
+          << "\n";
+    Out << "lowering-time-ms " << llvm::format("%.1f", Elapsed) << "\n";
+  }
+  Out.flush();
+}
+
 void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
+  if (!DebugLowering.empty()) {
+    if (Result.Nodes.getNodeAs<TranslationUnitDecl>("lowering") &&
+        !hasUncompilableErrors(*Result.Context))
+      debugLowering(*Result.Context);
+    return;
+  }
   // Nothing in a translation unit with an error that stops it from compiling
   // (hasUncompilableErrors): no flow is built there, and what the errors leave
   // can't be relied on.
