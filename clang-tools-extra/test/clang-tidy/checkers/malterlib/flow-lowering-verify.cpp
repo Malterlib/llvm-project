@@ -7,15 +7,18 @@
 // RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}" %S/flow-lowering-exceptions.cpp -- -std=c++23 -I %S/Inputs 2>/dev/null | FileCheck %s
 // RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}" %S/flow-lowering-lambdas.cpp -- -std=c++23 -I %S/Inputs 2>/dev/null | FileCheck %s
 // RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}" %S/flow-lowering-lifetimes.cpp -- -std=c++2c -I %S/Inputs 2>/dev/null | FileCheck %s
+// RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}" %S/flow-lowering-order.cpp -- -std=c++2c -I %S/Inputs 2>/dev/null | FileCheck %s
 // RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}" %S/flow-lowering-pairs.cpp -- -std=c++23 -I %S/Inputs 2>/dev/null | FileCheck %s
 // RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}" %S/flow-lowering-statements.cpp -- -std=c++23 -I %S/Inputs 2>/dev/null | FileCheck %s
 // RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}" %S/flow-lowering-objc.mm -- -std=c++23 -fblocks -I %S/Inputs 2>/dev/null | FileCheck %s
 
 // The verifier of the IR (LOWERING.md §12) over the lowering's tests and the
 // review inputs among them (flow-lowering-lifetimes.cpp): every instruction
-// that can throw has its exceptional edge, every object made ends exactly
-// once on every path, after its destructor when it has one. Its counts come
-// after the roots; a violation would be a `lowering-verify` line.
+// that can throw has its exceptional edge, to the handlers the statements
+// say; every object listed in an `ends` was made, none twice, none kept;
+// every object made ends exactly once on every path, by its own class's
+// destructor when it has one. Its counts come after the roots; a violation
+// would be a `lowering-verify` line.
 
 // CHECK: lowering-verify-roots
 // CHECK-NOT: lowering-verify{{ |-at }}

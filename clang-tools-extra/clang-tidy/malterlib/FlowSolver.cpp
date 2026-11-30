@@ -1610,17 +1610,20 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
          ECallForm::Construct, Arguments, Instruction, &Made);
     break;
   }
-  case EOp::Dtor: {
-    if (!Instruction.Declaration)
-      break;
-    const CValue Object = valueOf(S, Instruction.Target);
-    // A may-be-alive destruction (LOWERING.md §5.11): on the ways where the
-    // object wasn't made it holds `uninit`, and there nothing is destroyed
-    // or read; the destructor's contract applies to what it holds where it
-    // was made.
-    if (Instruction.Kind == 1) {
+  case EOp::Ends: {
+    // The lifetimes of a set of objects end (LOWERING.md §5.11): each one's
+    // destructor contract may have been applied, in any order, to what it
+    // holds (where it holds only `uninit` it wasn't made on any way here:
+    // nothing is destroyed or read); then every one is ended.
+    llvm::SmallVector<CValue, 4> Objects;
+    for (const CEnd &End : Instruction.Ends)
+      Objects.push_back(valueOf(S, End.Object));
+    for (unsigned iEnd = 0; iEnd < Instruction.Ends.size(); ++iEnd) {
+      const CEnd &End = Instruction.Ends[iEnd];
+      if (!End.Destructor)
+        continue;
       bool bMade = false;
-      for (const CTarget Target : Object.Targets) {
+      for (const CTarget Target : Objects[iEnd].Targets) {
         if (Target.kind() != ETarget::Place || !isPrivate(S, Target.id())) {
           bMade = true;
           continue;
@@ -1628,11 +1631,12 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
         for (const CTarget Held : contents(S, Target.id()).Targets)
           bMade |= Held.kind() != ETarget::Uninit;
       }
-      if (!bMade)
-        break;
+      if (bMade)
+        call(S, dyn_cast<FunctionDecl>(End.Destructor), ECallForm::Destroy,
+             {Objects[iEnd]}, Instruction, nullptr);
     }
-    call(S, dyn_cast<FunctionDecl>(Instruction.Declaration),
-         ECallForm::Destroy, {Object}, Instruction, nullptr);
+    for (const CValue &Object : Objects)
+      end(S, Object, false);
     break;
   }
   case EOp::Pointer: {
@@ -1778,8 +1782,6 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
         S.HasValue.insert(It, Instruction.Target.Id);
     }
     break;
-  case EOp::ScopeEnd:
-  case EOp::Expire:
   case EOp::EndLife:
     end(S, valueOf(S, Instruction.Target), false);
     break;

@@ -2914,7 +2914,10 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
   }
   const auto Start = std::chrono::steady_clock::now();
   flow::CLoweringStats Stats;
-  const bool Dump = DebugLowering == "dump";
+  // `order`: of each `ends` of several objects, which was made before which
+  // (CMakingOrder, LOWERING.md §5.11).
+  const bool Order = DebugLowering == "order";
+  const bool Dump = DebugLowering == "dump" || Order;
   const bool Points = DebugLowering == "points";
   const bool Solve = Points || DebugLowering == "solve";
   llvm::raw_ostream &Out = llvm::outs();
@@ -2925,7 +2928,8 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
   CDefaultRoots Defaults(Context, Contracts, Stats, Solving, LoweringMs,
                          Points);
   flow::CVerifyStats Verified;
-  const std::vector<flow::CRoot> Roots = flow::rootsOf(Context);
+  std::map<std::string, unsigned> Skipped;
+  const std::vector<flow::CRoot> Roots = flow::rootsOf(Context, &Skipped);
   for (const flow::CRoot &Root : Roots)
     if (Root.Default)
       Defaults.add(Root);
@@ -2965,8 +2969,37 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
     const std::unique_ptr<flow::CFunctionIR> IR =
         flow::lowerRoot(Root, Context, Stats);
     if (IR && DebugLowering == "count")
-      flow::verifyIR(*IR, Context.getLangOpts().CXXExceptions, Verified);
-    if (Dump && IR)
+      flow::verifyIR(*IR, Context, Context.getLangOpts().CXXExceptions,
+                     Verified);
+    if (Order && IR) {
+      const flow::CMakingOrder Making(*IR);
+      Out << "root " << cast<NamedDecl>(IR->Owner)->getQualifiedNameAsString()
+          << "\n";
+      for (const flow::CBlock &Block : IR->Blocks)
+        for (const flow::CInstruction &Made : Block.Instructions) {
+          if (Made.Op != flow::EOp::Ends || Made.Kind != 0)
+            continue;
+          for (const flow::CEnd &Left : Made.Ends)
+            for (const flow::CEnd &Right : Made.Ends) {
+              if (Left.Object.Kind != flow::EOperand::Place ||
+                  Right.Object.Kind != flow::EOperand::Place ||
+                  Left.Object.Id >= Right.Object.Id)
+                continue;
+              const flow::EMadeBefore Before =
+                  Making.madeBefore(Left.Object.Id, Right.Object.Id);
+              Out << "  "
+                  << flow::placeText(*IR, Before == flow::EMadeBefore::No
+                                              ? Right.Object.Id
+                                              : Left.Object.Id)
+                  << (Before == flow::EMadeBefore::NotKnown ? " ? "
+                                                            : " before ")
+                  << flow::placeText(*IR, Before == flow::EMadeBefore::No
+                                              ? Left.Object.Id
+                                              : Right.Object.Id)
+                  << "\n";
+            }
+        }
+    } else if (Dump && IR)
       flow::dumpIR(*IR, Out, Context.getSourceManager());
     else if (Dump && Owner)
       Out << "root " << cast<NamedDecl>(Owner)->getQualifiedNameAsString()
@@ -2993,6 +3026,9 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
     }
     Out << "lowering-roots " << Stats.Roots << " failed " << Stats.Failed
         << "\n";
+    // The definitions that aren't roots, by why (LOWERING.md §12).
+    for (const auto &[Reason, Count] : Skipped)
+      Out << "lowering-not-roots " << Count << " " << Reason << "\n";
     for (const SourceLocation At : Stats.FailedAt)
       Out << "lowering-failed "
           << (At.isValid() ? SM.getExpansionLoc(At).printToString(SM)

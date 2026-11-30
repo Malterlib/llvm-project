@@ -26,6 +26,7 @@ template <> struct std::tuple_size<CTuple> {
 // CHECK-NEXT: goto -> B2
 // CHECK:  B2
 // CHECK-NEXT: store init Global(value) [%1]  ;{{.*}}
+// CHECK-NEXT: decl kept Global(value)  ;{{.*}}
 // CHECK-NEXT: goto -> B3
 };
 template <unsigned long t_Index> struct std::tuple_element<t_Index, CTuple> {
@@ -45,24 +46,28 @@ int fg_Static() {
 // CHECK-NEXT: once Global(s_Value) -> B2 B4
 // CHECK:  B2
 // CHECK-NEXT: %1 = call direct fg_Make throws  ;{{.*}} ctx 1
-// CHECK-NEXT: goto -> B3 !B9
+// CHECK-NEXT: goto -> B3 !B10
 // CHECK:  B3
 // CHECK-NEXT: store init Global(s_Value) [%1]  ;{{.*}}
+// CHECK-NEXT: decl kept Global(s_Value)  ;{{.*}}
 // CHECK-NEXT: goto -> B4
 // CHECK:  B4
-// CHECK-NEXT: once Global(s_Object) -> B5 B7
+// CHECK-NEXT: once Global(s_Object) -> B5 B8
 // CHECK:  B5
 // CHECK-NEXT: %2 = call direct fg_Make throws  ;{{.*}} ctx 2
-// CHECK-NEXT: goto -> B6 !B9
+// CHECK-NEXT: goto -> B6 !B10
 // CHECK:  B6
 // CHECK-NEXT: construct Global(s_Object) CObject::CObject [%2] throws  ;{{.*}} ctx 2
-// CHECK-NEXT: goto -> B7 !B9
+// CHECK-NEXT: goto -> B7 !B10
 // CHECK:  B7
+// CHECK-NEXT: decl kept Global(s_Object)  ;{{.*}}
+// CHECK-NEXT: goto -> B8
+// CHECK:  B8
 // CHECK-NEXT: %3 = load Global(s_Value)  ;{{.*}}
 // CHECK-NEXT: %4 = load Global(s_Object).Field(m_Value)  ;{{.*}}
 // CHECK-NEXT: %5 = compute [%3, %4]  ;{{.*}}
 // CHECK-NEXT: ret [%5]  ;{{.*}}
-// CHECK-NEXT: goto -> B8
+// CHECK-NEXT: goto -> B9
   static int s_Value = fg_Make();
   static CObject s_Object(fg_Make());
   return s_Value + s_Object.m_Value;
@@ -131,15 +136,13 @@ int fg_Bindings(CTuple &_Tuple) {
 // CHECK-NEXT: %14 = load %13  ;{{.*}}
 // CHECK-NEXT: %15 = compute [%11, %14]  ;{{.*}}
 // CHECK-NEXT: ret [%15]  ;{{.*}}
-// CHECK-NEXT: scopeend Local(Second)  ;{{.*}}
-// CHECK-NEXT: scopeend Local(First)  ;{{.*}}
-// CHECK-NEXT: scopeend Local([First,Second])  ;{{.*}}
+// CHECK-NEXT: ends [Local(First), Local(Second), Local([First,Second])]  ;{{.*}}
 // CHECK-NEXT: goto -> B10
 // CHECK:  B8
-// CHECK-NEXT: scopeend Local(First)  ;{{.*}}
-// CHECK-NEXT: goto -> B9
+// CHECK-NEXT: ends unwinding [Local(First), Local([First,Second])]  ;{{.*}}
+// CHECK-NEXT: goto -> B11
 // CHECK:  B9
-// CHECK-NEXT: scopeend Local([First,Second])  ;{{.*}}
+// CHECK-NEXT: ends unwinding [Local([First,Second])]  ;{{.*}}
 // CHECK-NEXT: goto -> B11
   auto &[First, Second] = _Tuple;
   return First + Second;
@@ -169,7 +172,7 @@ int fg_Jump(int _Value, int &_Reference) {
 // CHECK-NEXT: %5 = load Local(_Value)  ;{{.*}}
 // CHECK-NEXT: %6 = compute [%5, num]  ;{{.*}}
 // CHECK-NEXT: store assign Local(_Value) [%6]  ;{{.*}}
-// CHECK-NEXT: scopeend Local(Local)  ;{{.*}}
+// CHECK-NEXT: ends [Local(Local)]  ;{{.*}}
 // CHECK-NEXT: %7 = load Local(_Value)  ;{{.*}}
 // CHECK-NEXT: ret [%7]  ;{{.*}}
 // CHECK-NEXT: goto -> B4
@@ -207,7 +210,7 @@ int fg_Handler() {
 // CHECK-NEXT: %3 = field %2 m_Value  ;{{.*}}
 // CHECK-NEXT: %4 = load %3  ;{{.*}}
 // CHECK-NEXT: ret [%4]  ;{{.*}}
-// CHECK-NEXT: scopeend Local(Error)  ;{{.*}}
+// CHECK-NEXT: ends [Local(Error)]  ;{{.*}}
 // CHECK-NEXT: goto -> B5
   try {
     fg_Throw();
@@ -235,7 +238,7 @@ int fg_Range(CRange &_Range) {
 // CHECK-NEXT: %1 = load Local(__range1)  ;{{.*}}
 // CHECK-NEXT: %2 = deref %1  ;{{.*}}
 // CHECK-NEXT: %3 = call language CRange::begin [%2] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B10
+// CHECK-NEXT: goto -> B2 !B9
 // CHECK:  B2
 // CHECK-NEXT: store init Local(__begin1) [%3]  ;{{.*}}
 // CHECK-NEXT: decl Local(__begin1)  ;{{.*}}
@@ -262,7 +265,7 @@ int fg_Range(CRange &_Range) {
 // CHECK-NEXT: %15 = load Local(Sum)  ;{{.*}}
 // CHECK-NEXT: %16 = compute [%15, %14]  ;{{.*}}
 // CHECK-NEXT: store assign Local(Sum) [%16]  ;{{.*}}
-// CHECK-NEXT: scopeend Local(Value)  ;{{.*}}
+// CHECK-NEXT: ends [Local(Value)]  ;{{.*}}
 // CHECK-NEXT: goto -> B6
 // CHECK:  B6
 // CHECK-NEXT: %17 = load Local(__begin1)  ;{{.*}}
@@ -270,25 +273,17 @@ int fg_Range(CRange &_Range) {
 // CHECK-NEXT: store assign Local(__begin1) [%18]  ;{{.*}}
 // CHECK-NEXT: goto -> B4
 // CHECK:  B7
-// CHECK-NEXT: scopeend Local(__end1)  ;{{.*}}
-// CHECK-NEXT: scopeend Local(__begin1)  ;{{.*}}
-// CHECK-NEXT: scopeend Local(__range1)  ;{{.*}}
+// CHECK-NEXT: ends [Local(__begin1), Local(__end1), Local(__range1)]  ;{{.*}}
 // CHECK-NEXT: %10 = load Local(Sum)  ;{{.*}}
 // CHECK-NEXT: ret [%10]  ;{{.*}}
-// CHECK-NEXT: scopeend Local(Sum)  ;{{.*}}
-// CHECK-NEXT: goto -> B12
+// CHECK-NEXT: ends [Local(Sum)]  ;{{.*}}
+// CHECK-NEXT: goto -> B10
 // CHECK:  B8
-// CHECK-NEXT: scopeend Local(__range1)  ;{{.*}}
-// CHECK-NEXT: goto -> B9
+// CHECK-NEXT: ends unwinding [Local(Sum), Local(__begin1), Local(__range1)]  ;{{.*}}
+// CHECK-NEXT: goto -> B11
 // CHECK:  B9
-// CHECK-NEXT: scopeend Local(__begin1)  ;{{.*}}
+// CHECK-NEXT: ends unwinding [Local(Sum), Local(__range1)]  ;{{.*}}
 // CHECK-NEXT: goto -> B11
-// CHECK:  B10
-// CHECK-NEXT: scopeend Local(__range1)  ;{{.*}}
-// CHECK-NEXT: goto -> B11
-// CHECK:  B11
-// CHECK-NEXT: scopeend Local(Sum)  ;{{.*}}
-// CHECK-NEXT: goto -> B13
   int Sum = 0;
   for (int Value : _Range)
     Sum += Value;

@@ -43,18 +43,16 @@ struct CDerived : CBase {
 // CHECK-NEXT: initdone This.Field(m_Fourth)  ;{{.*}}
 // CHECK-NEXT: goto -> B7
 // CHECK:  B5
-// CHECK-NEXT: dtor This.Field(m_First) CMember::~CMember  ;{{.*}}
-// CHECK-NEXT: goto -> B6
+// CHECK-NEXT: ends unwinding [This.Base(CBase) CBase::~CBase, This.Field(m_First) CMember::~CMember]  ;{{.*}}
+// CHECK-NEXT: goto -> B8
 // CHECK:  B6
-// CHECK-NEXT: dtor This.Base(CBase) CBase::~CBase  ;{{.*}}
+// CHECK-NEXT: ends unwinding [This.Base(CBase) CBase::~CBase]  ;{{.*}}
 // CHECK-NEXT: goto -> B8
 // CHECK-LABEL: root CDerived::~CDerived function
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: dtor This.Field(m_Fourth) CMember::~CMember  ;{{.*}}
-// CHECK-NEXT: dtor This.Field(m_First) CMember::~CMember  ;{{.*}}
-// CHECK-NEXT: dtor This.Base(CBase) CBase::~CBase  ;{{.*}}
+// CHECK-NEXT: ends [This.Base(CBase) CBase::~CBase, This.Field(m_First) CMember::~CMember, This.Field(m_Fourth) CMember::~CMember]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
   CMember m_First;
   int *m_pSecond;
@@ -95,7 +93,7 @@ struct CInheriting : CBase {
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: dtor This.Base(CBase) CBase::~CBase  ;{{.*}}
+// CHECK-NEXT: ends [This.Base(CBase) CBase::~CBase]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
   using CBase::CBase;
 // CHECK-LABEL: root CInheriting::CBase function
@@ -119,7 +117,7 @@ struct CImplicit {
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: dtor This.Field(m_Member) CMember::~CMember  ;{{.*}}
+// CHECK-NEXT: ends [This.Field(m_Member) CMember::~CMember]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
 // CHECK-LABEL: root CImplicit::CImplicit function
 // CHECK:  B0 entry
@@ -148,13 +146,9 @@ void fg_Use() { CInheriting Inheriting(&g_Value); CImplicit Implicit; }
 // CHECK-NEXT: goto -> B3 !B4
 // CHECK:  B3
 // CHECK-NEXT: decl Local(Implicit)  ;{{.*}}
-// CHECK-NEXT: dtor Local(Implicit) CImplicit::~CImplicit  ;{{.*}}
-// CHECK-NEXT: scopeend Local(Implicit)  ;{{.*}}
-// CHECK-NEXT: dtor Local(Inheriting) CInheriting::~CInheriting  ;{{.*}}
-// CHECK-NEXT: scopeend Local(Inheriting)  ;{{.*}}
+// CHECK-NEXT: ends [Local(Implicit) CImplicit::~CImplicit, Local(Inheriting) CInheriting::~CInheriting]  ;{{.*}}
 // CHECK-NEXT: goto -> B5
 // CHECK:  B4
-// CHECK-NEXT: dtor Local(Inheriting) CInheriting::~CInheriting  ;{{.*}}
-// CHECK-NEXT: scopeend Local(Inheriting)  ;{{.*}}
+// CHECK-NEXT: ends unwinding [Local(Inheriting) CInheriting::~CInheriting]  ;{{.*}}
 // CHECK-NEXT: goto -> B6
 

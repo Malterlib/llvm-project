@@ -254,12 +254,8 @@ llvm::StringRef opName(EOp Op) {
     return "initdone";
   case EOp::Decl:
     return "decl";
-  case EOp::ScopeEnd:
-    return "scopeend";
-  case EOp::Expire:
-    return "expire";
-  case EOp::Dtor:
-    return "dtor";
+  case EOp::Ends:
+    return "ends";
   case EOp::EndLife:
     return "endlife";
   case EOp::Param:
@@ -361,12 +357,11 @@ static std::string kindText(const CInstruction &Instruction) {
     return static_cast<EClosure>(Instruction.Kind) == EClosure::Leaves
                ? "leaves"
                : "";
-  case EOp::Dtor:
-  case EOp::Expire:
-  case EOp::ScopeEnd:
-  case EOp::EndLife:
-    // Of what may not have been made on every way here: if it was.
-    return Instruction.Kind == 1 ? "maybe" : "";
+  case EOp::Ends:
+    // On an exception's way; the caller's (a by-value parameter's).
+    return Instruction.Kind == 1   ? "unwinding"
+           : Instruction.Kind == 2 ? "caller"
+                                   : "";
   case EOp::Decl:
     // An object the frame ends, or one this root doesn't end.
     return Instruction.Kind == 2   ? "frame"
@@ -385,6 +380,7 @@ static std::string kindText(const CInstruction &Instruction) {
   case EOp::RampRet:
   case EOp::Throw:
   case EOp::InitDone:
+  case EOp::EndLife:
   case EOp::Param:
   case EOp::CatchParam:
   case EOp::FormFn:
@@ -547,6 +543,22 @@ void dumpIR(const CFunctionIR &IR, llvm::raw_ostream &Out,
         }
         Out << "]";
       }
+      if (Instruction.Op == EOp::Ends) {
+        // In the order of their text: the set has none.
+        std::vector<std::string> Texts;
+        for (const CEnd &End : Instruction.Ends) {
+          std::string Text = End.bMaybe ? "maybe " : "";
+          Text += operandText(IR, End.Object);
+          if (End.Destructor)
+            Text += " " + qualifiedNameOf(End.Destructor);
+          Texts.push_back(std::move(Text));
+        }
+        llvm::sort(Texts);
+        Out << " [";
+        for (unsigned iText = 0; iText < Texts.size(); ++iText)
+          Out << (iText ? ", " : "") << Texts[iText];
+        Out << "]";
+      }
       if (Instruction.Target && Instruction.Op == EOp::Call)
         Out << " -> " << operandText(IR, Instruction.Target);
       if (Instruction.bThrows)
@@ -572,6 +584,111 @@ void dumpIR(const CFunctionIR &IR, llvm::raw_ostream &Out,
     }
     Out << "\n";
   }
+}
+
+CMakingOrder::CMakingOrder(const CFunctionIR &IR) : IR(IR) {
+  // The dominators (Cooper, Harvey, Kennedy), over every edge.
+  const unsigned nBlocks = IR.Blocks.size();
+  std::vector<unsigned> Order;
+  std::vector<unsigned> Number(nBlocks, ~0u);
+  std::vector<std::vector<unsigned>> Predecessors(nBlocks);
+  for (unsigned iBlock = 0; iBlock < nBlocks; ++iBlock)
+    for (const CEdge &Edge : IR.Blocks[iBlock].Successors)
+      Predecessors[Edge.Block].push_back(iBlock);
+  // Post order from the entry.
+  std::vector<std::pair<unsigned, unsigned>> Stack;
+  std::vector<bool> Seen(nBlocks);
+  if (IR.Entry < nBlocks) {
+    Stack.push_back({IR.Entry, 0});
+    Seen[IR.Entry] = true;
+  }
+  while (!Stack.empty()) {
+    auto &[Block, Next] = Stack.back();
+    if (Next < IR.Blocks[Block].Successors.size()) {
+      const unsigned To = IR.Blocks[Block].Successors[Next++].Block;
+      if (!Seen[To]) {
+        Seen[To] = true;
+        Stack.push_back({To, 0});
+      }
+      continue;
+    }
+    Number[Block] = Order.size();
+    Order.push_back(Block);
+    Stack.pop_back();
+  }
+  Dominator.assign(nBlocks, ~0u);
+  if (IR.Entry >= nBlocks)
+    return;
+  Dominator[IR.Entry] = IR.Entry;
+  auto Intersect = [&](unsigned Left, unsigned Right) {
+    while (Left != Right) {
+      while (Number[Left] < Number[Right])
+        Left = Dominator[Left];
+      while (Number[Right] < Number[Left])
+        Right = Dominator[Right];
+    }
+    return Left;
+  };
+  for (bool bChanged = true; bChanged;) {
+    bChanged = false;
+    for (unsigned iOrder = Order.size(); iOrder-- > 0;) {
+      const unsigned Block = Order[iOrder];
+      if (Block == IR.Entry)
+        continue;
+      unsigned New = ~0u;
+      for (const unsigned Predecessor : Predecessors[Block])
+        if (Dominator[Predecessor] != ~0u)
+          New = New == ~0u ? Predecessor : Intersect(Predecessor, New);
+      if (New != Dominator[Block]) {
+        Dominator[Block] = New;
+        bChanged = true;
+      }
+    }
+  }
+  for (unsigned iBlock = 0; iBlock < nBlocks; ++iBlock)
+    for (unsigned iInstruction = 0;
+         iInstruction < IR.Blocks[iBlock].Instructions.size(); ++iInstruction) {
+      const CInstruction &Made = IR.Blocks[iBlock].Instructions[iInstruction];
+      if (Made.Op == EOp::Decl && Made.Target.Kind == EOperand::Place)
+        Makers[Made.Target.Id].push_back({iBlock, iInstruction});
+    }
+}
+
+bool CMakingOrder::dominates(unsigned Block, unsigned Index,
+                             unsigned OtherBlock, unsigned OtherIndex) const {
+  if (Block == OtherBlock)
+    return Index < OtherIndex;
+  if (Dominator[OtherBlock] == ~0u)
+    return false;
+  for (unsigned At = OtherBlock;;) {
+    const unsigned Up = Dominator[At];
+    if (Up == Block)
+      return true;
+    if (Up == At)
+      return false;
+    At = Up;
+  }
+}
+
+EMadeBefore CMakingOrder::madeBefore(unsigned A, unsigned B) const {
+  const auto MadeA = Makers.find(A);
+  const auto MadeB = Makers.find(B);
+  if (MadeA == Makers.end() || MadeB == Makers.end() || A == B)
+    return EMadeBefore::NotKnown;
+  // Every instruction making A dominates every one making B, or the other
+  // way.
+  bool bBefore = true;
+  bool bAfter = true;
+  for (const auto &[BlockA, IndexA] : MadeA->second)
+    for (const auto &[BlockB, IndexB] : MadeB->second) {
+      bBefore &= dominates(BlockA, IndexA, BlockB, IndexB);
+      bAfter &= dominates(BlockB, IndexB, BlockA, IndexA);
+    }
+  if (bBefore)
+    return EMadeBefore::Yes;
+  if (bAfter)
+    return EMadeBefore::No;
+  return EMadeBefore::NotKnown;
 }
 
 } // namespace clang::tidy::malterlib::flow

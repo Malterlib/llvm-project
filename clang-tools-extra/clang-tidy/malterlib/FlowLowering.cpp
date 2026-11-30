@@ -135,6 +135,14 @@ struct CContext {
   const Stmt *Top = nullptr;
 };
 
+/// A deallocation an exception's way still does: `operator delete` with
+/// the arguments the language gives it.
+struct CDeallocation {
+  const FunctionDecl *Function = nullptr;
+  llvm::SmallVector<COperand, 3> Arguments;
+  const Stmt *Source = nullptr;
+};
+
 /// A point where an exception can be thrown, or the coroutine destroyed
 /// while suspended, whose chain the end of the lowering makes.
 struct CChainSite {
@@ -153,11 +161,13 @@ struct CChainSite {
   unsigned Context = 0;
   /// What throws.
   const Stmt *Source = nullptr;
-  /// The `new`s whose initialization it is in, whose storage it frees.
-  llvm::SmallVector<const CXXNewExpr *, 1> Allocations;
-  /// The place of the object a destructor that throws has ended, on the
-  /// way before the chain; -1 when none.
-  int Ended = -1;
+  /// What an exception from it still deallocates: of each `new` whose
+  /// initialization it is in, its storage; of a `delete` whose destructor
+  /// throws, its storage.
+  llvm::SmallVector<CDeallocation, 1> Deallocations;
+  /// It is an `ends` whose destructors can throw: what it lists hadn't all
+  /// ended, so the landing lists them again "if made".
+  bool bThrowingEnds = false;
 };
 
 /// Where an object the lowering made ends (LOWERING.md §5.11).
@@ -303,16 +313,33 @@ private:
   /// Registers the object \p Place made in \p Ctx by \p Source.
   unsigned registerObject(unsigned Ctx, const Stmt *Source, unsigned Place,
                           QualType Type, EObjectEnd End);
-  /// Ends the objects \p Ending, the newest first: a destructor where the
-  /// type has one, then the end; "if made" of those made on some paths.
+  /// Adds the objects \p Ending to the point's set, "if made" of those made
+  /// on some paths; the caller completes the point (flushEnds).
   void endObjects(unsigned Ctx, llvm::ArrayRef<unsigned> Ending,
                   const Stmt *Source = nullptr);
-  /// After a destructor that can throw, its exceptional edge, to a block
-  /// that ends its object (\p End of \p Place, \p Kind) before the chain:
-  /// the object has ended whether or not its destructor threw (LOWERING.md
-  /// §5.6). The normal way ends it as before.
-  void throwingDestructor(unsigned Ctx, const Stmt *Source, EOp End,
-                          unsigned Place, uint8_t Kind);
+  /// Adds \p Object, with \p Destructor, to the set of objects the point
+  /// being lowered ends (LOWERING.md §5.11).
+  void addEnd(unsigned Ctx, const Stmt *Source, COperand Object,
+              const CXXDestructorDecl *Destructor, bool bMaybe);
+  /// The point is complete: one `ends` of its set, with an exceptional edge
+  /// when a destructor in it can throw.
+  /// \p Kind: 0 on a normal way, 1 on an exception's way (whose
+  /// destructors can't throw on: that terminates), 2 the caller's.
+  void flushEnds(bool bEdges = true, uint8_t Kind = 0);
+  /// A variable of static storage made at \p Place (`decl kept`).
+  void madeKept(unsigned Ctx, const Stmt *Source, COperand Place);
+  /// The full expression whose temporaries end after its variable's store.
+  const Expr *DeferredEnd = nullptr;
+  llvm::SmallVector<CEnd, 4> PendingEnds;
+  unsigned PendingContext = 0;
+  const Stmt *PendingSource = nullptr;
+  /// The deallocation of a `delete` whose destructor is in the set.
+  CDeallocation PendingDelete;
+  /// What an exception from the `new`s being initialized deallocates.
+  llvm::SmallVector<CDeallocation, 1> deallocations(const Stmt *Source);
+  /// Of each `new`, the placement arguments its allocation was given.
+  llvm::DenseMap<const CXXNewExpr *, llvm::SmallVector<COperand, 2>>
+      NewPlacements;
   /// Where the `unknown` standing for the expansion statement \p Expansion
   /// goes: before what runs after it (the next statement, a loop's
   /// condition or increment), or at the exit when nothing does.
@@ -343,10 +370,9 @@ private:
   /// constructor's or destructor's function-try-block handler).
   unsigned rethrow(unsigned Ctx);
   unsigned Rethrow = 0;
-  /// A block destroying a destructor's members and bases, the last made
-  /// first, then going on to \p Next.
-  unsigned memberTeardown(unsigned Next);
-  unsigned MemberTeardown = 0;
+  /// A destructor's members and bases with destructors, which an exception
+  /// into its function-try-block's handler ends.
+  void memberEnds(unsigned Ctx, const Stmt *Source);
   /// Ends the locals a jump back before their declarations ends.
   void endJumpedBack(unsigned Ctx, const GotoStmt *Goto);
   /// Ends the temporaries whose full expression ends at \p At.
@@ -927,6 +953,7 @@ CLowering::triesAt(unsigned Ctx, const Stmt *Source) {
 
 unsigned CLowering::landing(CChainSite Site) {
   Site.Landing = IR.block();
+  IR.Blocks[Site.Landing].bLanding = true;
   SitesOf[Site.Block].push_back(Sites.size());
   Sites.push_back(Site);
   return Site.Landing;
@@ -949,9 +976,7 @@ void CLowering::throwing(unsigned Ctx, const Stmt *Source) {
   Site.Try = Try;
   Site.Context = Ctx;
   Site.Source = Source;
-  for (const CXXNewExpr *New : PendingNews)
-    if (New != Source)
-      Site.Allocations.push_back(New);
+  Site.Deallocations = deallocations(Source);
   const unsigned Landing = landing(Site);
   const unsigned Next = IR.block();
   endWith({{Next, EEdge::Normal}, {Landing, EEdge::Exception}});
@@ -1041,6 +1066,24 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
     for (const CFGElement &Element : languageOrder(*Block)) {
       EndsInThrow = false;
       EndsInCoreturn = false;
+      // The ends of one point (a scope's end: its variables' destructors and
+      // lifetime ends, what they extend; a destructor's members and bases)
+      // are one set; anything else completes the point.
+      switch (Element.getKind()) {
+      case CFGElement::LifetimeEnds:
+      case CFGElement::AutomaticObjectDtor:
+      case CFGElement::MemberDtor:
+      case CFGElement::TemporaryDtor:
+      case CFGElement::FullExprCleanup:
+        break;
+      case CFGElement::BaseDtor:
+        if (Element.castAs<CFGBaseDtor>().getBaseSpecifier()->isVirtual())
+          flushEnds();
+        break;
+      default:
+        flushEnds();
+        break;
+      }
       switch (Element.getKind()) {
       case CFGElement::Statement:
       case CFGElement::Constructor:
@@ -1106,6 +1149,9 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
         const unsigned Storage = emitResult(
             EOp::Call, Ctx, New, false, {}, Arguments, New->getOperatorNew(),
             static_cast<uint8_t>(ECall::Language));
+        NewPlacements[New].assign(Arguments.begin() + 1 +
+                                      (New->passAlignment() ? 1 : 0),
+                                  Arguments.end());
         if (mayThrow(New->getOperatorNew(), QualType()))
           throwing(Ctx, New);
         // Until its initialization is done, an exception frees the storage
@@ -1120,21 +1166,17 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
         const VarDecl *Variable = Element.castAs<CFGLifetimeEnds>().getVarDecl();
         // The holding variables of a decomposition end with it, the last
         // first, which the CFG doesn't give (LOWERING.md §5.9).
+        const Stmt *Trigger =
+            Element.castAs<CFGLifetimeEnds>().getTriggerStmt();
         if (const auto *Decomposition = dyn_cast<DecompositionDecl>(Variable))
-          for (const BindingDecl *Binding :
-               llvm::reverse(Decomposition->bindings()))
+          for (const BindingDecl *Binding : Decomposition->bindings())
             if (const VarDecl *Holding = Binding->getHoldingVar())
-              emit(EOp::ScopeEnd, Ctx,
-                   Element.castAs<CFGLifetimeEnds>().getTriggerStmt())
-                  .Target = slotOf(Holding);
-        emit(EOp::ScopeEnd, Ctx,
-             Element.castAs<CFGLifetimeEnds>().getTriggerStmt())
-            .Target = slotOf(Variable);
+              addEnd(Ctx, Trigger, slotOf(Holding), nullptr, false);
+        addEnd(Ctx, Trigger, slotOf(Variable), nullptr, false);
         // What it extends ends with it, destroyed (LOWERING.md §5.11).
         if (const auto It = ExtendedBy.find(Variable); It != ExtendedBy.end()) {
           const llvm::SmallVector<unsigned, 1> Ending = It->second;
-          endObjects(Ctx, Ending,
-                     Element.castAs<CFGLifetimeEnds>().getTriggerStmt());
+          endObjects(Ctx, Ending, Trigger);
         }
         break;
       }
@@ -1145,16 +1187,9 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
         // (LifetimeEnds), by its own type.
         if (Variable->getType()->isReferenceType())
           break;
-        COperand Place = rootPlace(ERoot::Local, Variable);
-        CInstruction &Made =
-            emit(EOp::Dtor, Ctx, Destructor.getTriggerStmt());
-        Made.Target = Place;
-        Made.Declaration =
-            destructorOf(Variable->getType().getNonReferenceType());
-        if (Made.Declaration &&
-            mayThrow(cast<FunctionDecl>(Made.Declaration), QualType()))
-          throwingDestructor(Ctx, Destructor.getTriggerStmt(), EOp::ScopeEnd,
-                             Place.Id, 0);
+        addEnd(Ctx, Destructor.getTriggerStmt(),
+               rootPlace(ERoot::Local, Variable),
+               destructorOf(Variable->getType().getNonReferenceType()), false);
         break;
       }
       case CFGElement::TemporaryDtor:
@@ -1162,9 +1197,9 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
         break;
       case CFGElement::MemberDtor: {
         const FieldDecl *Field = Element.castAs<CFGMemberDtor>().getFieldDecl();
-        CInstruction &Made = emit(EOp::Dtor, Ctx, nullptr);
-        Made.Target = fieldOf(Ctx, nullptr, rootPlace(ERoot::This, nullptr), Field);
-        Made.Declaration = destructorOf(Field->getType());
+        addEnd(Ctx, Function ? Function->getBody() : nullptr,
+               fieldOf(Ctx, nullptr, rootPlace(ERoot::This, nullptr), Field),
+               destructorOf(Field->getType()), false);
         break;
       }
       case CFGElement::BaseDtor: {
@@ -1179,12 +1214,14 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
           endWith({{Destroys, EEdge::Normal}, {Join, EEdge::Normal}});
           Current = Destroys;
         }
-        CInstruction &Made = emit(EOp::Dtor, Ctx, nullptr);
-        Made.Target = baseOf(Ctx, nullptr, rootPlace(ERoot::This, nullptr),
-                             Base->getType()->getAsCXXRecordDecl());
-        Made.Declaration = destructorOf(Base->getType());
-        if (Join)
+        addEnd(Ctx, Function ? Function->getBody() : nullptr,
+               baseOf(Ctx, nullptr, rootPlace(ERoot::This, nullptr),
+                      Base->getType()->getAsCXXRecordDecl()),
+               destructorOf(Base->getType()), false);
+        if (Join) {
+          flushEnds();
           jump(Join);
+        }
         break;
       }
       case CFGElement::DeleteDtor: {
@@ -1199,11 +1236,17 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
                      emitResult(EOp::PtrAdd, Ctx, Delete, false, {},
                                 {Pointer, {EOperand::Number}})};
         const COperand Object = derefOf(Ctx, Delete, Pointer);
-        CInstruction &Made = emit(EOp::Dtor, Ctx, Delete);
-        Made.Target = Object;
-        Made.Declaration = Destructor.getCXXRecordDecl()
-                               ? Destructor.getCXXRecordDecl()->getDestructor()
-                               : nullptr;
+        // The heap object ends; if its destructor throws, the storage is
+        // still freed (N14).
+        PendingDelete.Function = Delete->getOperatorDelete();
+        PendingDelete.Source = Delete;
+        PendingDelete.Arguments = {valueOf(Ctx, Delete->getArgument())};
+        addEnd(Ctx, Delete, Object,
+               Destructor.getCXXRecordDecl()
+                   ? Destructor.getCXXRecordDecl()->getDestructor()
+                   : nullptr,
+               false);
+        flushEnds();
         break;
       }
       case CFGElement::CleanupFunction: {
@@ -1231,6 +1274,7 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
         break;
       }
     }
+    flushEnds();
     // The block's edges, past the ones clang prunes.
     llvm::SmallVector<CEdge, 2> Successors;
     const Stmt *Terminator = Block->getTerminatorStmt();
@@ -1257,6 +1301,7 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
           const unsigned Ends = IR.block();
           Current = Ends;
           endObjects(Ctx, Ending, LeftCondition);
+          flushEnds();
           endWith({{Target, EEdge::Normal}});
           Current = Saved;
           Target = Ends;
@@ -1581,8 +1626,11 @@ void CLowering::makeTemporary(unsigned Ctx, const Stmt *Source, COperand Place,
     return;
   }
   if (End.bStatic) {
-    // A variable of static storage duration extends it: it never ends.
-    registerObject(Ctx, Source, Place.Id, Type, EObjectEnd::Owner);
+    // A variable of static storage duration extends it: it never ends, and
+    // nothing in the root ends it (N12).
+    const unsigned Object =
+        registerObject(Ctx, Source, Place.Id, Type, EObjectEnd::Owner);
+    Objects[Object].bChain = false;
     IR.Blocks[DeclBlock].Instructions[DeclIndex].Kind = 3;
     return;
   }
@@ -1599,13 +1647,32 @@ void CLowering::makePart(unsigned Ctx, const Stmt *Source, COperand Place,
                          QualType Type) {
   if (Place.Kind != EOperand::Place || ObjectOf.count(Place.Id))
     return;
-  // Only of an object the frame makes, whose own making ends its parts as
-  // objects of their own (LOWERING.md §5.11).
+  // Of an object of any storage under construction, whose own making ends
+  // its parts as objects of their own (LOWERING.md §5.11): a local's or a
+  // temporary's `decl`, a heap object's or a global's `decl kept` at the end
+  // of its initialization, a member of `this` its `initdone` (N9).
   CPlace Whole = IR.Places[Place.Id];
-  if (Whole.Root != ERoot::Local && Whole.Root != ERoot::Temporary)
+  switch (Whole.Root) {
+  case ERoot::Local:
+  case ERoot::Temporary:
+  case ERoot::Heap:
+  case ERoot::Global:
+  case ERoot::ThreadLocal:
+    Whole.Path.clear();
+    break;
+  case ERoot::This:
+    if (Whole.Path.size() < 2)
+      return;
+    Whole.Path.resize(1);
+    break;
+  case ERoot::ParamReferent:
+  case ERoot::StaticLiteral:
+  case ERoot::Captured:
+  case ERoot::ReturnSlot:
+  case ERoot::Exception:
     return;
+  }
   emit(EOp::Decl, Ctx, Source).Target = Place;
-  Whole.Path.clear();
   const unsigned Object =
       registerObject(Ctx, Source, Place.Id, Type, EObjectEnd::Part);
   Objects[Object].Container = IR.place(Whole);
@@ -1613,61 +1680,92 @@ void CLowering::makePart(unsigned Ctx, const Stmt *Source, COperand Place,
 
 void CLowering::endObjects(unsigned Ctx, llvm::ArrayRef<unsigned> Ending,
                            const Stmt *Source) {
-  for (const unsigned Object : llvm::reverse(Ending)) {
+  for (const unsigned Object : Ending) {
     const CObjectInfo &Info = Objects[Object];
-    const uint8_t Maybe = Info.bMaybe ? 1 : 0;
-    if (const CXXDestructorDecl *Destructor = destructorOf(Info.Type)) {
-      CInstruction &Dtor = emit(EOp::Dtor, Ctx, nullptr);
-      Dtor.Target = {EOperand::Place, Info.Place};
-      Dtor.Declaration = Destructor;
-      Dtor.Kind = Maybe;
-      Dtor.Anchor = Info.Made;
-      if (mayThrow(Destructor, QualType()))
-        throwingDestructor(Ctx, Source, EOp::Expire, Info.Place, Maybe);
-    }
-    CInstruction &Ends = emit(EOp::Expire, Ctx, nullptr);
-    Ends.Target = {EOperand::Place, Info.Place};
-    Ends.Kind = Maybe;
-    Ends.Anchor = Info.Made;
+    addEnd(Ctx, Source, {EOperand::Place, Info.Place}, destructorOf(Info.Type),
+           Info.bMaybe);
   }
 }
 
-void CLowering::throwingDestructor(unsigned Ctx, const Stmt *Source, EOp End,
-                                   unsigned Place, uint8_t Kind) {
-  if (!Exceptions)
-    return;
-  CInstruction &Dtor = IR.Blocks[Current].Instructions.back();
-  Dtor.bThrows = true;
-  const SourceLocation Anchor = Dtor.Anchor;
-  const unsigned Thrower = Current;
-  // The object's end, then the chain from there.
-  const unsigned Ended = IR.block();
-  Current = Ended;
-  CInstruction &Ends = emit(End, Ctx, Source);
-  Ends.Target = {EOperand::Place, Place};
-  Ends.Kind = Kind;
-  Ends.Anchor = Anchor;
-  const CXXTryStmt *Try = nullptr;
-  for (const CXXTryStmt *Each : triesAt(Ctx, Source))
-    if (Dispatches.count(Each)) {
-      Try = Each;
-      break;
+void CLowering::addEnd(unsigned Ctx, const Stmt *Source, COperand Object,
+                       const CXXDestructorDecl *Destructor, bool bMaybe) {
+  if (PendingEnds.empty()) {
+    PendingContext = Ctx;
+    PendingSource = Source;
+  }
+  // One entry an object: a variable's destructor and its lifetime's end are
+  // one end.
+  for (CEnd &End : PendingEnds)
+    if (End.Object == Object) {
+      if (Destructor)
+        End.Destructor = Destructor;
+      End.bMaybe &= bMaybe;
+      return;
     }
-  // Alive on the way: what is alive after the destructor, but the object.
-  CChainSite Site;
-  Site.Block = Thrower;
-  Site.Instruction = IR.Blocks[Thrower].Instructions.size();
-  Site.Ended = Place;
-  Site.Try = Try;
-  Site.Context = Ctx;
-  Site.Source = Source;
-  for (const CXXNewExpr *New : PendingNews)
-    Site.Allocations.push_back(New);
-  endWith({{landing(Site), EEdge::Normal}});
-  const unsigned Next = IR.block();
-  Current = Thrower;
-  endWith({{Next, EEdge::Normal}, {Ended, EEdge::Exception}});
-  Current = Next;
+  PendingEnds.push_back({Object, Destructor, bMaybe});
+}
+
+void CLowering::flushEnds(bool bEdges, uint8_t Kind) {
+  if (PendingEnds.empty())
+    return;
+  CInstruction &Made = emit(EOp::Ends, PendingContext, PendingSource);
+  Made.Kind = Kind;
+  Made.Ends = std::move(PendingEnds);
+  PendingEnds.clear();
+  // By object: the set states no order.
+  llvm::sort(Made.Ends, [](const CEnd &Left, const CEnd &Right) {
+    return std::make_pair(Left.Object.Kind, Left.Object.Id) <
+           std::make_pair(Right.Object.Kind, Right.Object.Id);
+  });
+  bool bThrows = false;
+  for (const CEnd &End : Made.Ends)
+    bThrows |= End.Destructor &&
+               mayThrow(cast<FunctionDecl>(End.Destructor), QualType());
+  const unsigned Ctx = PendingContext;
+  const Stmt *Source = PendingSource;
+  CDeallocation Delete = std::move(PendingDelete);
+  PendingDelete = {};
+  if (!bThrows || !Exceptions || !bEdges)
+    return;
+  // A destructor that throws: on to the landing, which lists again what of
+  // the set may not have ended (LOWERING.md §5.6).
+  throwing(Ctx, Source);
+  if (!Sites.empty()) {
+    Sites.back().bThrowingEnds = true;
+    if (Delete.Function)
+      Sites.back().Deallocations.push_back(std::move(Delete));
+  }
+}
+
+llvm::SmallVector<CDeallocation, 1>
+CLowering::deallocations(const Stmt *Source) {
+  // Of each `new` being initialized, `operator delete` with its storage and
+  // what the language passes besides: the placement arguments of a
+  // placement form, the size and alignment of a usual one.
+  llvm::SmallVector<CDeallocation, 1> Result;
+  for (const CXXNewExpr *New : PendingNews) {
+    if (New == Source || !New->getOperatorDelete())
+      continue;
+    CDeallocation Made;
+    Made.Function = New->getOperatorDelete();
+    Made.Source = New;
+    Made.Arguments.push_back({EOperand::Register, NewStorage.lookup(New)});
+    const llvm::SmallVector<COperand, 2> Placements = NewPlacements.lookup(New);
+    unsigned iPlacement = 0;
+    const bool bPlacement = New->getNumPlacementArgs() > 0;
+    for (unsigned iParameter = 1; iParameter < Made.Function->getNumParams();
+         ++iParameter) {
+      const QualType Type = Made.Function->getParamDecl(iParameter)->getType();
+      if (Type->isAlignValT() || (!bPlacement && Type->isIntegerType()))
+        Made.Arguments.push_back({EOperand::Number});
+      else if (iPlacement < Placements.size())
+        Made.Arguments.push_back(Placements[iPlacement++]);
+      else
+        Made.Arguments.push_back({EOperand::Unknown});
+    }
+    Result.push_back(std::move(Made));
+  }
+  return Result;
 }
 
 void CLowering::placeExpansion(const CXXExpansionStmtInstantiation *Expansion,
@@ -1879,51 +1977,13 @@ unsigned CLowering::handlerEnd(unsigned Ctx, const CXXCatchStmt *Handler,
   const unsigned Saved = Current;
   const unsigned Made = IR.block();
   Current = Made;
-  for (const unsigned Object : llvm::reverse(Ending)) {
-    const CObjectInfo &Info = Objects[Object];
-    if (const CXXDestructorDecl *Destructor = destructorOf(Info.Type)) {
-      CInstruction &Dtor = emit(EOp::Dtor, Ctx, Handler);
-      Dtor.Target = {EOperand::Place, Info.Place};
-      Dtor.Declaration = Destructor;
-      Dtor.Kind = 1;
-    }
-    CInstruction &Ends = emit(EOp::Expire, Ctx, Handler);
-    Ends.Target = {EOperand::Place, Info.Place};
-    Ends.Kind = 1;
-  }
+  for (const unsigned Object : Ending)
+    addEnd(Ctx, Handler, {EOperand::Place, Objects[Object].Place},
+           destructorOf(Objects[Object].Type), true);
+  flushEnds();
   endWith({{Next, EEdge::Normal}});
   Current = Saved;
   return Made;
-}
-
-unsigned CLowering::memberTeardown(unsigned Next) {
-  if (MemberTeardown)
-    return MemberTeardown;
-  const auto *Class = cast<CXXDestructorDecl>(Function)->getParent();
-  const unsigned Saved = Current;
-  MemberTeardown = IR.block();
-  Current = MemberTeardown;
-  const COperand Object = rootPlace(ERoot::This, nullptr);
-  llvm::SmallVector<const FieldDecl *, 8> Fields(Class->fields());
-  for (const FieldDecl *Field : llvm::reverse(Fields))
-    if (const CXXDestructorDecl *Destructor = destructorOf(Field->getType())) {
-      CInstruction &Made = emit(EOp::Dtor, 0, nullptr);
-      Made.Target = fieldOf(0, nullptr, Object, Field);
-      Made.Declaration = Destructor;
-    }
-  llvm::SmallVector<const CXXBaseSpecifier *, 4> Bases;
-  for (const CXXBaseSpecifier &Base : Class->bases())
-    Bases.push_back(&Base);
-  for (const CXXBaseSpecifier *Base : llvm::reverse(Bases))
-    if (const CXXDestructorDecl *Destructor = destructorOf(Base->getType())) {
-      CInstruction &Made = emit(EOp::Dtor, 0, nullptr);
-      Made.Target =
-          baseOf(0, nullptr, Object, Base->getType()->getAsCXXRecordDecl());
-      Made.Declaration = Destructor;
-    }
-  endWith({{Next, EEdge::Normal}});
-  Current = Saved;
-  return MemberTeardown;
 }
 
 unsigned CLowering::rethrow(unsigned Ctx) {
@@ -1981,7 +2041,11 @@ void CLowering::endJumpedBack(unsigned Ctx, const GotoStmt *Goto) {
     // Not one the CFG ends on the way out of its scope.
     const bool bEnded = llvm::any_of(
         IR.Blocks[Current].Instructions, [&](const CInstruction &Made) {
-          return Made.Op == EOp::ScopeEnd && Made.Target.Id == Info.Place;
+          return Made.Op == EOp::Ends &&
+                 llvm::any_of(Made.Ends, [&](const CEnd &End) {
+                   return End.Object.Kind == EOperand::Place &&
+                          End.Object.Id == Info.Place;
+                 });
         });
     if (Scope && !bEnded &&
         !SM.isBeforeInTranslationUnit(Goto->getBeginLoc(),
@@ -1989,18 +2053,39 @@ void CLowering::endJumpedBack(unsigned Ctx, const GotoStmt *Goto) {
         SM.isBeforeInTranslationUnit(Goto->getBeginLoc(), Scope->getEndLoc()))
       Ending.push_back(Object);
   }
-  for (const unsigned Object : llvm::reverse(Ending)) {
-    const CObjectInfo &Info = Objects[Object];
-    if (const CXXDestructorDecl *Destructor = destructorOf(Info.Type)) {
-      CInstruction &Dtor = emit(EOp::Dtor, Ctx, Goto);
-      Dtor.Target = {EOperand::Place, Info.Place};
-      Dtor.Declaration = Destructor;
-    }
-    emit(EOp::ScopeEnd, Ctx, Goto).Target = {EOperand::Place, Info.Place};
-  }
+  for (const unsigned Object : Ending)
+    addEnd(Ctx, Goto, {EOperand::Place, Objects[Object].Place},
+           destructorOf(Objects[Object].Type), false);
+  flushEnds();
+}
+
+void CLowering::memberEnds(unsigned Ctx, const Stmt *Source) {
+  const auto *Class = cast<CXXDestructorDecl>(Function)->getParent();
+  const COperand Object = rootPlace(ERoot::This, nullptr);
+  for (const FieldDecl *Field : Class->fields())
+    if (const CXXDestructorDecl *Destructor = destructorOf(Field->getType()))
+      addEnd(Ctx, Source, fieldOf(0, nullptr, Object, Field), Destructor,
+             false);
+  for (const CXXBaseSpecifier &Base : Class->bases())
+    if (const CXXDestructorDecl *Destructor = destructorOf(Base.getType()))
+      addEnd(Ctx, Source,
+             baseOf(0, nullptr, Object, Base.getType()->getAsCXXRecordDecl()),
+             Destructor, false);
+}
+
+void CLowering::madeKept(unsigned Ctx, const Stmt *Source, COperand Place) {
+  // A variable of static storage made: its parts are no objects of their
+  // own; the root never ends it.
+  if (Place.Kind != EOperand::Place)
+    return;
+  CInstruction &Made = emit(EOp::Decl, Ctx, Source);
+  Made.Target = Place;
+  Made.Kind = 3;
 }
 
 void CLowering::endFullExpression(unsigned Ctx, const Stmt *At) {
+  if (Ctx == 0 && DeferredEnd && At && endKey(At) == endKey(DeferredEnd))
+    return;
   // Of a declaration, each variable's initializer.
   if (const auto *Declaration = dyn_cast_or_null<DeclStmt>(At))
     for (const Decl *Declared : Declaration->decls())
@@ -2010,12 +2095,14 @@ void CLowering::endFullExpression(unsigned Ctx, const Stmt *At) {
           EndsWith.erase(It);
           endObjects(Ctx, Ending, At);
         }
+  flushEnds();
   const auto It = EndsAt.find(endKey(At));
   if (It == EndsAt.end())
     return;
   const llvm::SmallVector<unsigned, 2> Ending = std::move(It->second);
   EndsAt.erase(It);
   endObjects(Ctx, Ending, At);
+  flushEnds();
 }
 
 COperand CLowering::compute(unsigned Ctx, const Stmt *Source,
@@ -2484,8 +2571,20 @@ COperand CLowering::resultObjectOf(unsigned Ctx, const Expr *E) {
     case EDestination::Return:
       // `co_return v`: the parameter object of `return_value`, not what
       // the ramp returned.
-      if (isa_and_nonnull<CoreturnStmt>(Use->Parent))
+      if (const auto *Coreturn = dyn_cast_or_null<CoreturnStmt>(Use->Parent)) {
+        // The temporary the promise call materializes it in, when it does:
+        // one object, not two (N7).
+        if (const auto *Call = dyn_cast_or_null<CallExpr>(
+                Coreturn->getPromiseCall()
+                    ? Coreturn->getPromiseCall()->IgnoreImplicit()
+                    : nullptr))
+          for (const Expr *Argument : Call->arguments())
+            if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(
+                    Argument->IgnoreImpCasts());
+                Temporary && Temporary->getSubExpr()->IgnoreParens() == E)
+              return Remember(rootPlace(ERoot::Temporary, Temporary, Ctx));
         return Remember(rootPlace(ERoot::Temporary, E, Ctx));
+      }
       if (Contexts[Ctx].Kind == EContext::InlinedLambda ||
           (Contexts[Ctx].Lambda && Contexts[Ctx].ResultObject))
         return Remember(Contexts[Ctx].ResultObject);
@@ -2912,12 +3011,12 @@ COperand CLowering::inlineLambda(unsigned Ctx, const CallExpr *E,
   lowerGraph(*Graph, Inlined, After);
   Current = After;
   // Its parameters of its own end when it returns.
-  for (unsigned iParameter = Operator->getNumParams(); iParameter-- > 0;) {
-    const ParmVarDecl *Parameter = Operator->getParamDecl(iParameter);
+  for (const ParmVarDecl *Parameter : Operator->parameters()) {
     const COperand Local = rootPlace(ERoot::Local, Parameter);
     if (Contexts[Inlined].Parameters.lookup(Parameter) == Local)
-      emit(EOp::ScopeEnd, Inlined, E).Target = Local;
+      addEnd(Inlined, E, Local, nullptr, false);
   }
+  flushEnds();
   if (Contexts[Inlined].ResultObject)
     return Contexts[Inlined].ResultObject;
   if (Contexts[Inlined].ResultRegister)
@@ -4175,9 +4274,16 @@ COperand CLowering::of(unsigned Ctx, const CXXNewExpr *S) {
     store(Ctx, S, {EOperand::Place, IR.place(Place)}, valueOf(Ctx, Value),
           EStore::Init);
   }
-  // Its initialization is done: an exception no longer frees the storage.
+  // Its initialization is done: an exception no longer frees the storage,
+  // and the object is made (its parts are no objects of their own); the
+  // root never ends it.
   if (!PendingNews.empty() && PendingNews.back() == S)
     PendingNews.pop_back();
+  if (S->getInitializer() || S->isArray()) {
+    CInstruction &Made = emit(EOp::Decl, Ctx, S);
+    Made.Target = {EOperand::Place, IR.place(Place)};
+    Made.Kind = 3;
+  }
   if (S->isArray())
     Place.Path.push_back({EStep::Element, nullptr, 0});
   return {EOperand::Address, IR.place(Place)};
@@ -4256,6 +4362,7 @@ COperand CLowering::of(unsigned Ctx, const DeclStmt *S) {
       Current = First;
       splice(Init, Once);
       storeInto(Ctx, S, Slot, Init, valueOf(Once, Init));
+      madeKept(Ctx, S, Slot);
       // Its temporaries end on its own way.
       endFullExpression(Once, S);
       jump(After);
@@ -4288,8 +4395,7 @@ COperand CLowering::of(unsigned Ctx, const CXXCatchStmt *S) {
       Made.Target = Place;
       Made.Declaration = Copy;
       Made.Operands.push_back({EOperand::Unknown});
-      if (mayThrow(Copy, QualType()))
-        throwing(Ctx, S);
+      // An exception from the copy calls std::terminate: no edge (N18).
     }
     declare(Ctx, S, Place, Parameter->getType(), true);
   }
@@ -4399,21 +4505,14 @@ void CLowering::exits(llvm::ArrayRef<const ParmVarDecl *> Parameters) {
       for (const CXXExpansionStmtInstantiation *Expansion : ExpansionsAtExit)
         if (ExpansionsEmitted.insert({0, Expansion}).second)
           expansion(0, Expansion);
+    // Destroyed after the function returns, wherever its ABI does it (in the
+    // caller: no edge of this root's).
     if (!Coroutine || Exit == IR.UnwindExit)
-      for (const ParmVarDecl *Parameter : llvm::reverse(Parameters))
-        if (!Parameter->getType()->isReferenceType()) {
-          // Destroyed after the function returns, wherever its ABI does it.
-          if (const CXXDestructorDecl *Destructor =
-                  destructorOf(Parameter->getType())) {
-            CInstruction &Dtor = emit(EOp::Dtor, 0, nullptr);
-            Dtor.Target = rootPlace(ERoot::Local, Parameter);
-            Dtor.Declaration = Destructor;
-            Dtor.Kind = Coroutine ? 1 : 0;
-          }
-          CInstruction &Ends = emit(EOp::ScopeEnd, 0, nullptr);
-          Ends.Target = rootPlace(ERoot::Local, Parameter);
-          Ends.Kind = Coroutine ? 1 : 0;
-        }
+      for (const ParmVarDecl *Parameter : Parameters)
+        if (!Parameter->getType()->isReferenceType())
+          addEnd(0, nullptr, rootPlace(ERoot::Local, Parameter),
+                 destructorOf(Parameter->getType()), Coroutine != nullptr);
+    flushEnds(/*bEdges=*/false, /*Kind=*/2);
     endWith({}, Exit == IR.Exit ? ETerminator::Return : ETerminator::Unwind);
   }
 }
@@ -4633,17 +4732,11 @@ bool CLowering::lowerCoroutine(const FunctionDecl *Function,
   };
   // The original by-value parameters end when the ramp returns.
   auto EndOriginals = [&] {
-    for (const ParmVarDecl *Parameter : llvm::reverse(Function->parameters()))
-      if (!Parameter->getType()->isReferenceType()) {
-        if (const CXXDestructorDecl *Destructor =
-                destructorOf(Parameter->getType())) {
-          CInstruction &Dtor = emit(EOp::Dtor, 0, nullptr);
-          Dtor.Target = rootPlace(ERoot::Local, Parameter);
-          Dtor.Declaration = Destructor;
-        }
-        emit(EOp::ScopeEnd, 0, nullptr).Target =
-            rootPlace(ERoot::Local, Parameter);
-      }
+    for (const ParmVarDecl *Parameter : Function->parameters())
+      if (!Parameter->getType()->isReferenceType())
+        addEnd(0, nullptr, rootPlace(ERoot::Local, Parameter),
+               destructorOf(Parameter->getType()), false);
+    flushEnds();
   };
   // The prologue, in the language's order (LOWERING.md §5.1).
   Part(Body->getAllocate());
@@ -4693,16 +4786,9 @@ bool CLowering::lowerCoroutine(const FunctionDecl *Function,
   // §5.1).
   if (const auto *Result = dyn_cast_or_null<DeclStmt>(Body->getResultDecl()))
     for (const Decl *Declared : Result->decls())
-      if (const auto *Variable = dyn_cast<VarDecl>(Declared)) {
-        if (const CXXDestructorDecl *Destructor =
-                destructorOf(Variable->getType())) {
-          CInstruction &Made = emit(EOp::Dtor, 0, Result);
-          Made.Target = rootPlace(ERoot::Local, Variable);
-          Made.Declaration = Destructor;
-        }
-        emit(EOp::ScopeEnd, 0, Result).Target =
-            rootPlace(ERoot::Local, Variable);
-      }
+      if (const auto *Variable = dyn_cast<VarDecl>(Declared))
+        addEnd(0, Result, rootPlace(ERoot::Local, Variable),
+               destructorOf(Variable->getType()), false);
   EndOriginals();
   Part(Body->getInitSuspendStmt());
   PrologueEnd = Contexts.size();
@@ -4731,18 +4817,11 @@ bool CLowering::lowerCoroutine(const FunctionDecl *Function,
   // The body's implicit handler has ended: so has the exception it handled,
   // if one of the body's was.
   for (unsigned Object = 0; Object < Objects.size(); ++Object)
-    if (IR.Places[Objects[Object].Place].Root == ERoot::Exception) {
-      if (const CXXDestructorDecl *Destructor =
-              destructorOf(Objects[Object].Type)) {
-        CInstruction &Dtor = emit(EOp::Dtor, BodyContext, nullptr);
-        Dtor.Target = {EOperand::Place, Objects[Object].Place};
-        Dtor.Declaration = Destructor;
-        Dtor.Kind = 1;
-      }
-      CInstruction &Ends = emit(EOp::Expire, BodyContext, nullptr);
-      Ends.Target = {EOperand::Place, Objects[Object].Place};
-      Ends.Kind = 1;
-    }
+    if (IR.Places[Objects[Object].Place].Root == ERoot::Exception)
+      addEnd(BodyContext, Body->getExceptionHandler(),
+             {EOperand::Place, Objects[Object].Place},
+             destructorOf(Objects[Object].Type), true);
+  flushEnds();
   jump(FinalSuspend);
   Current = FinalSuspend;
   Part(Body->getFinalSuspendStmt());
@@ -4750,29 +4829,16 @@ bool CLowering::lowerCoroutine(const FunctionDecl *Function,
   // The frame's end: the promise, the copies, the deallocation.
   if (const auto *Promise = dyn_cast_or_null<DeclStmt>(Body->getPromiseDeclStmt()))
     for (const Decl *Declared : Promise->decls())
-      if (const auto *Variable = dyn_cast<VarDecl>(Declared)) {
-        if (const CXXDestructorDecl *Destructor =
-                destructorOf(Variable->getType())) {
-          CInstruction &Made = emit(EOp::Dtor, 0, Promise);
-          Made.Target = rootPlace(ERoot::Local, Variable);
-          Made.Declaration = Destructor;
-        }
-        emit(EOp::ScopeEnd, 0, Promise).Target =
-            rootPlace(ERoot::Local, Variable);
-      }
-  for (const Stmt *Move : llvm::reverse(Body->getParamMoves()))
+      if (const auto *Variable = dyn_cast<VarDecl>(Declared))
+        addEnd(0, Promise, rootPlace(ERoot::Local, Variable),
+               destructorOf(Variable->getType()), false);
+  for (const Stmt *Move : Body->getParamMoves())
     if (const auto *Declaration = dyn_cast<DeclStmt>(Move))
       for (const Decl *Declared : Declaration->decls())
-        if (const auto *Variable = dyn_cast<VarDecl>(Declared)) {
-          if (const CXXDestructorDecl *Destructor =
-                  destructorOf(Variable->getType())) {
-            CInstruction &Made = emit(EOp::Dtor, 0, Move);
-            Made.Target = rootPlace(ERoot::Local, Variable);
-            Made.Declaration = Destructor;
-          }
-          emit(EOp::ScopeEnd, 0, Move).Target =
-              rootPlace(ERoot::Local, Variable);
-        }
+        if (const auto *Variable = dyn_cast<VarDecl>(Declared))
+          addEnd(0, Move, rootPlace(ERoot::Local, Variable),
+                 destructorOf(Variable->getType()), false);
+  flushEnds();
   Part(Body->getDeallocate());
   jump(IR.Exit);
   // The frame's objects are the frame's: what leaves the coroutine with an
@@ -4802,10 +4868,16 @@ bool CLowering::lowerInitializer(const VarDecl *Variable) {
     return false;
   index(0, Init);
   const unsigned End = IR.block();
+  // The variable is initialized, then the full expression's temporaries end
+  // (N16).
+  DeferredEnd = Init;
   lowerGraph(*Graph, 0, End);
+  DeferredEnd = nullptr;
   // The value, at the end of the initializer, in the variable.
   Current = End;
   storeInto(0, Init, slotOf(Variable), Init, valueOf(0, Init));
+  madeKept(0, Init, slotOf(Variable));
+  endFullExpression(0, Init);
   jump(IR.Exit);
   return true;
 }
@@ -4825,20 +4897,28 @@ void CLowering::chains() {
     if (Objects[iObject].Container >= 0)
       Parts[Objects[iObject].Container].push_back(iObject);
   auto Apply = [&](const CInstruction &Instruction, llvm::BitVector &Alive) {
+    if (Instruction.Op == EOp::Ends) {
+      for (const CEnd &End : Instruction.Ends)
+        if (End.Object.Kind == EOperand::Place)
+          if (const auto It = ObjectOf.find(End.Object.Id);
+              It != ObjectOf.end())
+            Alive.reset(It->second);
+      return;
+    }
     if (Instruction.Target.Kind != EOperand::Place)
       return;
-    if (Instruction.Op == EOp::Decl)
+    // The whole made (or a member of `this` initialized): its parts aren't
+    // objects of their own any more.
+    if (Instruction.Op == EOp::Decl || Instruction.Op == EOp::InitDone)
       for (unsigned Part : Parts.lookup(Instruction.Target.Id))
         Alive.reset(Part);
     const auto It = ObjectOf.find(Instruction.Target.Id);
     if (It == ObjectOf.end())
       return;
+    // An explicit destructor call (`endlife`) is the program's: the
+    // language still ends the object where its lifetime ends (N11).
     if (Instruction.Op == EOp::Decl || Instruction.Op == EOp::InitDone)
       Alive.set(It->second);
-    else if (Instruction.Op == EOp::ScopeEnd || Instruction.Op == EOp::Expire ||
-             Instruction.Op == EOp::EndLife ||
-             (Instruction.Op == EOp::Dtor && !Objects[It->second].bLocal))
-      Alive.reset(It->second);
   };
   // What the site of \p Index carries where it goes: the objects alive
   // before its instruction (of \p States, the may or the must states).
@@ -4851,14 +4931,78 @@ void CLowering::chains() {
          iInstruction < static_cast<int>(Instructions.size());
          ++iInstruction)
       Apply(Instructions[iInstruction], Alive);
-    if (Site.Ended >= 0)
-      if (const auto It = ObjectOf.find(Site.Ended); It != ObjectOf.end())
-        Alive.reset(It->second);
     return Alive;
+  };
+  // The handlers the site is in, through the contexts, innermost first.
+  auto HandlersOf = [&](const CChainSite &Site) {
+    llvm::SmallVector<const CXXCatchStmt *, 2> Handlers;
+    TraversalKindScope AsIs(Context, TK_AsIs);
+    const Stmt *From = Site.Source;
+    for (unsigned At = Site.Context;;) {
+      if (From)
+        for (DynTypedNode Node = DynTypedNode::create(*From);;) {
+          const auto Parents = Context.getParents(Node);
+          if (Parents.empty())
+            break;
+          Node = parentOf(Parents, Context);
+          if (const auto *Catch = Node.get<CXXCatchStmt>())
+            Handlers.push_back(Catch);
+          if (Node.get<Decl>())
+            break;
+        }
+      if (At == 0)
+        break;
+      From = Contexts[At].Anchor;
+      At = Contexts[At].Parent;
+    }
+    return Handlers;
+  };
+  // Whether \p Inner is within \p Outer, by the parents.
+  auto Within = [&](const Stmt *Inner, const Stmt *Outer) {
+    if (!Inner || !Outer)
+      return false;
+    TraversalKindScope AsIs(Context, TK_AsIs);
+    for (DynTypedNode Node = DynTypedNode::create(*Inner);;) {
+      if (Node.get<Stmt>() == Outer)
+        return true;
+      const auto Parents = Context.getParents(Node);
+      if (Parents.empty() || Node.get<Decl>())
+        return false;
+      Node = parentOf(Parents, Context);
+    }
+  };
+  // Of each site, the handlers its exception leaves (by another exception,
+  // not a rethrow), whose exception objects end on its way (N8).
+  std::vector<llvm::SmallVector<const CXXTryStmt *, 1>> LeftHandlers(
+      Sites.size());
+  for (unsigned iSite = 0; iSite < Sites.size(); ++iSite) {
+    const CChainSite &Site = Sites[iSite];
+    const auto *Thrown = dyn_cast_or_null<CXXThrowExpr>(Site.Source);
+    if (Site.bDestroy || (Thrown && !Thrown->getSubExpr()))
+      continue;
+    for (const CXXCatchStmt *Handler : HandlersOf(Site)) {
+      if (Site.Try && Within(Site.Try, Handler))
+        break;
+      TraversalKindScope AsIs(Context, TK_AsIs);
+      const auto Parents = Context.getParents(*Handler);
+      if (const auto *Try = Parents.empty()
+                                ? nullptr
+                                : parentOf(Parents, Context).get<CXXTryStmt>())
+        LeftHandlers[iSite].push_back(Try);
+    }
+  }
+  auto SiteIndex = [&](const CChainSite &Site) {
+    return static_cast<unsigned>(&Site - Sites.data());
   };
   // Whether the object \p Object ends on the way of \p Site.
   auto Ends = [&](const CChainSite &Site, unsigned Object) {
     const CObjectInfo &Info = Objects[Object];
+    if (IR.Places[Info.Place].Root == ERoot::Exception) {
+      for (const CXXTryStmt *Try : LeftHandlers[SiteIndex(Site)])
+        if (llvm::is_contained(Info.Tries, Try))
+          return true;
+      return false;
+    }
     if (!Info.bChain)
       return false;
     if (!Site.bDestroy && Site.Try && Dispatches.count(Site.Try))
@@ -4954,33 +5098,10 @@ void CLowering::chains() {
       FlowMust(Dispatches.lookup(Site.Try), Carried);
     }
   }
-  // A chain block for each (object, what follows, if made), shared.
-  std::map<std::tuple<unsigned, unsigned, bool>, unsigned> Chain;
-  auto Link = [&](unsigned Object, unsigned Next, bool bMaybe) {
-    auto [It, Inserted] = Chain.try_emplace({Object, Next, bMaybe}, 0);
-    if (!Inserted)
-      return It->second;
-    const unsigned Made = IR.block();
-    It->second = Made;
-    const CObjectInfo &Info = Objects[Object];
-    const unsigned Saved = Current;
-    Current = Made;
-    if (const CXXDestructorDecl *Destructor = destructorOf(Info.Type)) {
-      CInstruction &Dtor = emit(EOp::Dtor, Info.Context, nullptr);
-      Dtor.Target = {EOperand::Place, Info.Place};
-      Dtor.Declaration = Destructor;
-      Dtor.Kind = bMaybe ? 1 : 0;
-    }
-    if (IR.Places[Info.Place].Root != ERoot::This) {
-      CInstruction &Ends = emit(Info.bLocal ? EOp::ScopeEnd : EOp::Expire,
-                                Info.Context, nullptr);
-      Ends.Target = {EOperand::Place, Info.Place};
-      Ends.Kind = bMaybe ? 1 : 0;
-    }
-    endWith({{Next, EEdge::Normal}});
-    Current = Saved;
-    return Made;
-  };
+  // Each landing: ONE `ends` of what may be alive and is narrower than where
+  // it goes, "if made" unless alive on every way (or listed by a throwing
+  // `ends`, which may not have ended it); the deallocations it still does;
+  // then on (LOWERING.md §5.6, §5.11). No order is stated among them.
   for (const CChainSite &Site : Sites) {
     const llvm::BitVector Alive = AliveAt(Site, In);
     const llvm::BitVector Sure = Reached.test(Site.Block)
@@ -4999,46 +5120,37 @@ void CLowering::chains() {
     else if (Coroutine && PrologueUnwind && Site.Context >= PrologueFirst &&
              Site.Context < PrologueEnd)
       Target = PrologueUnwind;
-    // The newest object ends first: its link is the chain's start. The
-    // order is the order of making, by where each is made.
-    llvm::SmallVector<unsigned, 8> Ending;
-    for (unsigned Object : Alive.set_bits())
-      if (Ends(Site, Object))
-        Ending.push_back(Object);
-    const SourceManager &SM = Context.getSourceManager();
-    llvm::stable_sort(Ending, [&](unsigned Left, unsigned Right) {
-      const SourceLocation L = SM.getExpansionLoc(Objects[Left].Made);
-      const SourceLocation R = SM.getExpansionLoc(Objects[Right].Made);
-      if (L.isValid() && R.isValid() && L != R)
-        return SM.isBeforeInTranslationUnit(L, R);
-      return Objects[Left].Order < Objects[Right].Order;
-    });
-    // Into the handler of a destructor's function-try-block, the members
-    // and bases are destroyed first ([except.handle]).
-    if (FunctionTry && Site.Try == FunctionTry && !Site.bDestroy &&
-        isa_and_nonnull<CXXDestructorDecl>(Function))
-      Target = memberTeardown(Target);
-    unsigned Next = Target;
-    // The storage of each `new` it is in the initialization of: freed, the
-    // innermost first, after what was made in it.
-    for (const CXXNewExpr *New : Site.Allocations) {
-      const unsigned Saved = Current;
-      const unsigned Free = IR.block();
-      Current = Free;
-      CInstruction &Made = emit(EOp::Call, Site.Context, New);
-      Made.Kind = static_cast<uint8_t>(ECall::Language);
-      Made.Declaration = New->getOperatorDelete();
-      Made.Operands.push_back({EOperand::Register, NewStorage.lookup(New)});
-      endWith({{Next, EEdge::Normal}});
-      Current = Saved;
-      Next = Free;
-    }
-    for (unsigned Object : Ending)
-      Next = Link(Object, Next, !Sure.test(Object));
-    // Its landing, a block of its own, goes on to the chain.
+    // Of a throwing `ends`, what it listed.
+    llvm::DenseSet<unsigned> Listed;
+    if (Site.bThrowingEnds && Site.Instruction >= 0 &&
+        static_cast<size_t>(Site.Instruction) <
+            IR.Blocks[Site.Block].Instructions.size())
+      for (const CEnd &End :
+           IR.Blocks[Site.Block].Instructions[Site.Instruction].Ends)
+        if (End.Object.Kind == EOperand::Place)
+          Listed.insert(End.Object.Id);
     const unsigned Saved = Current;
     Current = Site.Landing;
-    endWith({{Next, EEdge::Normal}});
+    for (unsigned Object : Alive.set_bits())
+      if (Ends(Site, Object))
+        addEnd(Site.Context, Site.Source,
+               {EOperand::Place, Objects[Object].Place},
+               destructorOf(Objects[Object].Type),
+               !Sure.test(Object) || Listed.contains(Objects[Object].Place));
+    // Into the handler of a destructor's function-try-block, its members
+    // and bases end too ([except.handle]).
+    if (FunctionTry && Site.Try == FunctionTry && !Site.bDestroy &&
+        isa_and_nonnull<CXXDestructorDecl>(Function))
+      memberEnds(Site.Context, Site.Source);
+    flushEnds(/*bEdges=*/false, /*Kind=*/1);
+    for (const CDeallocation &Deallocation : Site.Deallocations) {
+      CInstruction &Made = emit(EOp::Call, Site.Context, Deallocation.Source);
+      Made.Kind = static_cast<uint8_t>(ECall::Language);
+      Made.Declaration = Deallocation.Function;
+      Made.Operands.assign(Deallocation.Arguments.begin(),
+                           Deallocation.Arguments.end());
+    }
+    endWith({{Target, EEdge::Normal}});
     Current = Saved;
   }
 }
@@ -5210,10 +5322,19 @@ static bool dependentBody(const Stmt *Body) {
   return false;
 }
 
-std::vector<CRoot> rootsOf(ASTContext &Context) {
+std::vector<CRoot> rootsOf(ASTContext &Context,
+                           std::map<std::string, unsigned> *Skipped) {
   struct CFinder : RecursiveASTVisitor<CFinder> {
     ASTContext &Context;
     std::vector<CRoot> Roots;
+    /// Of each reason a definition isn't a root, how many (the verifier's
+    /// count, LOWERING.md §12).
+    std::map<std::string, unsigned> Skipped;
+    llvm::DenseSet<const Decl *> SeenSkipped;
+    void skip(const Decl *Declared, const char *Reason) {
+      if (SeenSkipped.insert(Declared).second)
+        ++Skipped[Reason];
+    }
     llvm::DenseSet<const Decl *> Seen;
     explicit CFinder(ASTContext &Context) : Context(Context) {}
     bool shouldVisitTemplateInstantiations() const { return true; }
@@ -5238,21 +5359,36 @@ std::vector<CRoot> rootsOf(ASTContext &Context) {
       return RecursiveASTVisitor<CFinder>::TraverseType(Type, TraverseQualifier);
     }
     bool VisitFunctionDecl(FunctionDecl *Function) {
-      // Not a template's pattern, nor what is dependent in it: a member of a
-      // local class of a lambda in a template's signature.
-      if (!Function->doesThisDeclarationHaveABody() ||
-          Function->isTemplated() || Function->isDependentContext() ||
-          Function->getType()->isDependentType() ||
-          (isa<CXXMethodDecl>(Function) &&
-           cast<CXXMethodDecl>(Function)->getParent()->isDependentType()) ||
-          Function->isInvalidDecl() || dependentBody(Function->getBody()) ||
-          !Seen.insert(Function).second)
+      if (!Function->doesThisDeclarationHaveABody())
         return true;
       // A lambda's call operator is its lambda's (VisitLambdaExpr).
       if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
           Method && Method->getParent()->isLambda() &&
-          isa<CXXMethodDecl>(Function) &&
           Method->getOverloadedOperator() == OO_Call)
+        return true;
+      // Not a template's pattern, nor what is dependent in it: a member of a
+      // local class of a lambda in a template's signature; nor what never
+      // runs.
+      if (Function->isTemplated() || Function->isDependentContext() ||
+          Function->getType()->isDependentType() ||
+          (isa<CXXMethodDecl>(Function) &&
+           cast<CXXMethodDecl>(Function)->getParent()->isDependentType())) {
+        skip(Function, "a templated pattern");
+        return true;
+      }
+      if (Function->isInvalidDecl()) {
+        skip(Function, "invalid");
+        return true;
+      }
+      if (Function->isConsteval()) {
+        skip(Function, "consteval");
+        return true;
+      }
+      if (dependentBody(Function->getBody())) {
+        skip(Function, "a dependent body");
+        return true;
+      }
+      if (!Seen.insert(Function).second)
         return true;
       CRoot Root;
       Root.Function = Function;
@@ -5261,9 +5397,14 @@ std::vector<CRoot> rootsOf(ASTContext &Context) {
     }
     bool VisitLambdaExpr(LambdaExpr *Lambda) {
       if (Lambda->getLambdaClass()->isDependentContext() ||
-          Lambda->getLambdaClass()->isTemplated() ||
-          isCalledInPlace(Lambda, Context))
+          Lambda->getLambdaClass()->isTemplated()) {
+        skip(Lambda->getLambdaClass(), "a templated pattern");
         return true;
+      }
+      if (isCalledInPlace(Lambda, Context)) {
+        skip(Lambda->getLambdaClass(), "a lambda called in place (inlined)");
+        return true;
+      }
       // Of a generic lambda, each instantiation of its call operator.
       llvm::SmallVector<const FunctionDecl *, 2> Operators;
       if (const FunctionTemplateDecl *Template =
@@ -5272,16 +5413,23 @@ std::vector<CRoot> rootsOf(ASTContext &Context) {
           Operators.push_back(Specialization);
       else
         Operators.push_back(Lambda->getCallOperator());
-      for (const FunctionDecl *Operator : Operators)
-        if (Operator->doesThisDeclarationHaveABody() &&
-            !dependentBody(Operator->getBody()) &&
-            Seen.insert(Operator).second) {
+      for (const FunctionDecl *Operator : Operators) {
+        if (!Operator->doesThisDeclarationHaveABody()) {
+          skip(Operator, "no body");
+          continue;
+        }
+        if (dependentBody(Operator->getBody())) {
+          skip(Operator, "a dependent body");
+          continue;
+        }
+        if (Seen.insert(Operator).second) {
           CRoot Root;
           Root.Kind = ERootKind::Lambda;
           Root.Function = Operator;
           Root.Lambda = Lambda;
           Roots.push_back(Root);
         }
+      }
       return true;
     }
     // A default, once (each use applies it); a default member initializer
@@ -5291,8 +5439,11 @@ std::vector<CRoot> rootsOf(ASTContext &Context) {
     // a use (one rewritten for the use), and an array filler, which can have
     // uses of defaults in them.
     bool VisitCXXDefaultArgExpr(CXXDefaultArgExpr *Use) {
-      if (!Use->getExpr() || Use->getExpr()->isValueDependent() ||
-          !SeenDefaults.insert(Use->getExpr()).second)
+      if (Use->getExpr() && Use->getExpr()->isValueDependent()) {
+        skip(Use->getParam(), "a dependent default");
+        return true;
+      }
+      if (!Use->getExpr() || !SeenDefaults.insert(Use->getExpr()).second)
         return true;
       CRoot Root;
       Root.Kind = ERootKind::DefaultArgument;
@@ -5327,8 +5478,11 @@ std::vector<CRoot> rootsOf(ASTContext &Context) {
       return true;
     }
     bool VisitBlockExpr(BlockExpr *Block) {
-      if (Block->getBlockDecl()->isDependentContext() || !Block->getBody() ||
-          !Seen.insert(Block->getBlockDecl()).second)
+      if (Block->getBlockDecl()->isDependentContext()) {
+        skip(Block->getBlockDecl(), "a templated pattern");
+        return true;
+      }
+      if (!Block->getBody() || !Seen.insert(Block->getBlockDecl()).second)
         return true;
       CRoot Root;
       Root.Kind = ERootKind::Block;
@@ -5348,9 +5502,13 @@ std::vector<CRoot> rootsOf(ASTContext &Context) {
     }
     bool VisitVarDecl(VarDecl *Variable) {
       if (!Variable->hasGlobalStorage() || Variable->isStaticLocal() ||
-          !Variable->getInit() || Variable->isTemplated() ||
-          Variable->getInit()->isValueDependent() ||
-          isa<ParmVarDecl>(Variable) || !Seen.insert(Variable).second)
+          !Variable->getInit() || isa<ParmVarDecl>(Variable))
+        return true;
+      if (Variable->isTemplated() || Variable->getInit()->isValueDependent()) {
+        skip(Variable, "a templated pattern");
+        return true;
+      }
+      if (!Seen.insert(Variable).second)
         return true;
       CRoot Root;
       Root.Kind = ERootKind::VariableInitializer;
@@ -5361,6 +5519,8 @@ std::vector<CRoot> rootsOf(ASTContext &Context) {
   };
   CFinder Finder(Context);
   Finder.TraverseDecl(Context.getTranslationUnitDecl());
+  if (Skipped)
+    *Skipped = std::move(Finder.Skipped);
   return std::move(Finder.Roots);
 }
 

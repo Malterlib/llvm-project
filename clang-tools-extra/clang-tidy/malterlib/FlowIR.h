@@ -149,9 +149,8 @@ enum class EOp : uint8_t {
   Throw,
   InitDone,
   Decl,
-  ScopeEnd,
-  Expire,
-  Dtor,
+  /// The lifetimes of a set of objects end here (LOWERING.md §5.11): Ends.
+  Ends,
   EndLife,
   Param,
   CatchParam,
@@ -181,6 +180,16 @@ enum class EConstruct : uint8_t { Plain, Delegating, Inherited };
 enum class ECompute : uint8_t { Other, Equal, NotEqual, Not, Truth };
 /// Of a closure, whether it is called where it is made or leaves.
 enum class EClosure : uint8_t { InPlace, Leaves };
+
+/// One object an `ends` ends.
+struct CEnd {
+  /// The object: a static place, or a register holding it (`delete`).
+  COperand Object;
+  /// Its destructor, of its own class; null when it has none.
+  const Decl *Destructor = nullptr;
+  /// "If made": not made on every way here.
+  bool bMaybe = false;
+};
 
 struct CInstruction {
   EOp Op = EOp::Unknown;
@@ -214,6 +223,9 @@ struct CInstruction {
   /// Of a `default`, the identity of the default it applies, which that
   /// default's root has as its Key.
   const void *Key = nullptr;
+  /// Of an `ends`, the objects whose lifetimes end, by place (no order is
+  /// meant).
+  llvm::SmallVector<CEnd, 0> Ends;
 };
 
 /// How a block ends.
@@ -248,6 +260,8 @@ struct CBlock {
   COperand Condition;
   const Stmt *TerminatorStmt = nullptr;
   llvm::SmallVector<CEdge, 2> Successors;
+  /// The landing of an exceptional or destroying edge (LOWERING.md §5.6).
+  bool bLanding = false;
 };
 
 /// What an evaluation context is (LOWERING.md §2).
@@ -331,6 +345,27 @@ std::string placeText(const CFunctionIR &IR, const CPlace &Place);
 std::string operandText(const CFunctionIR &IR, const COperand &Operand);
 /// The name of \p Op.
 llvm::StringRef opName(EOp Op);
+
+/// Of two objects (places), whether one was made before the other: the
+/// instruction making it dominates the one making the other (LOWERING.md
+/// §5.11). A query, never an order stated in the IR.
+enum class EMadeBefore : uint8_t { Yes, No, NotKnown };
+class CMakingOrder {
+public:
+  explicit CMakingOrder(const CFunctionIR &IR);
+  EMadeBefore madeBefore(unsigned A, unsigned B) const;
+
+private:
+  bool dominates(unsigned Block, unsigned Index, unsigned OtherBlock,
+                 unsigned OtherIndex) const;
+  const CFunctionIR &IR;
+  /// Of each block, its immediate dominator (itself of the entry; ~0u of a
+  /// block not reached).
+  std::vector<unsigned> Dominator;
+  /// Of each place a `decl` makes, where: (block, index); several of a place
+  /// made in more than one place.
+  std::map<unsigned, std::vector<std::pair<unsigned, unsigned>>> Makers;
+};
 
 /// Prints \p IR, its blocks and instructions in order (LOWERING.md §10).
 void dumpIR(const CFunctionIR &IR, llvm::raw_ostream &Out,

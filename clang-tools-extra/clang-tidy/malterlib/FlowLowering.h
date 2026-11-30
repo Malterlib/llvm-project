@@ -14,7 +14,9 @@
 #include "clang/AST/DeclObjC.h"
 #include "clang/AST/ExprCXX.h"
 #include "llvm/ADT/StringMap.h"
+#include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace clang::tidy::malterlib::flow {
@@ -56,7 +58,8 @@ struct CLoweringStats {
 
 /// Every root in the translation unit of \p Context, each once, in the
 /// order they are found.
-std::vector<CRoot> rootsOf(ASTContext &Context);
+std::vector<CRoot> rootsOf(ASTContext &Context,
+                           std::map<std::string, unsigned> *Skipped = nullptr);
 
 /// Whether \p Lambda is called where it is written: not generic, not a
 /// coroutine, and its closure is only the object of a call of its call

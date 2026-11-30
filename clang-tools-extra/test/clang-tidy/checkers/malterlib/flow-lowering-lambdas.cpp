@@ -40,10 +40,10 @@ struct CObject {
 // CHECK-NEXT: %2 = move [%9]  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B3
 // CHECK:  B3
-// CHECK-NEXT: scopeend Local(_Add)  ;{{.*}} ctx 1
+// CHECK-NEXT: ends [Local(_Add)]  ;{{.*}} ctx 1
 // CHECK-NEXT: ret [%2]  ;{{.*}}
-// CHECK-NEXT: expire Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
-// CHECK-NEXT: scopeend Local(Local)  ;{{.*}}
+// CHECK-NEXT: ends [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
+// CHECK-NEXT: ends [Local(Local)]  ;{{.*}}
 // CHECK-NEXT: goto -> B4
     int Local = 1;
     return [Local, &_Value, this](int _Add) { return Local + _Value + m_Value + _Add; }(2);
@@ -66,7 +66,7 @@ auto fg_Leaves(int _Value) {
 // CHECK-NEXT: store bind ReturnSlot.Field(Local) [&Local(Local)]  ;{{.*}}
 // CHECK-NEXT: mkclosure leaves ReturnSlot <anonymous>  ;{{.*}}
 // CHECK-NEXT: ret [obj ReturnSlot]  ;{{.*}}
-// CHECK-NEXT: scopeend Local(Local)  ;{{.*}}
+// CHECK-NEXT: ends [Local(Local)]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
   int Local = 1;
   return [&Local, _Value] { return Local + _Value; };
@@ -94,10 +94,10 @@ int fg_Converted() { return fg_Take([](int _Value) { return _Value; }); }
 // CHECK-NEXT: goto -> B2 !B3
 // CHECK:  B2
 // CHECK-NEXT: ret [%2]  ;{{.*}}
-// CHECK-NEXT: expire Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
+// CHECK-NEXT: ends [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B4
 // CHECK:  B3
-// CHECK-NEXT: expire Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
+// CHECK-NEXT: ends unwinding [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B5
 // CHECK-LABEL: root fg_Converted()::(lambda)::operator() lambda
 // CHECK:  B0 entry

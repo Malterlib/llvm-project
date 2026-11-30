@@ -47,15 +47,11 @@ int fg_Blocks(int _Value) {
 // CHECK-NEXT: goto -> B2 !B3
 // CHECK:  B2
 // CHECK-NEXT: ret [%3]  ;{{.*}}
-// CHECK-NEXT: scopeend Local(Block)  ;{{.*}}
-// CHECK-NEXT: scopeend Local(Shared)  ;{{.*}}
-// CHECK-NEXT: goto -> B5
-// CHECK:  B3
-// CHECK-NEXT: scopeend Local(Block)  ;{{.*}}
+// CHECK-NEXT: ends [Local(Block), Local(Shared)]  ;{{.*}}
 // CHECK-NEXT: goto -> B4
-// CHECK:  B4
-// CHECK-NEXT: scopeend Local(Shared)  ;{{.*}}
-// CHECK-NEXT: goto -> B6
+// CHECK:  B3
+// CHECK-NEXT: ends unwinding [Local(Block), Local(Shared)]  ;{{.*}}
+// CHECK-NEXT: goto -> B5
   __block int Shared = 1;
   int (^Block)(int) = ^(int _Add) { Shared += _Add; return _Value + Shared; };
 // CHECK-LABEL: root <block> block

@@ -2,7 +2,8 @@
 
 // Where each instruction is reported (LOWERING.md §3): what it lowers; the
 // use of a default argument or a default member initializer where it is
-// used, also the destruction of a temporary it makes; in a macro, where the
+// used; the end of what it makes where the use's full expression ends (on an
+// exception's way, where the exception is thrown); in a macro, where the
 // macro is expanded.
 
 struct CObject {
@@ -27,10 +28,10 @@ int fg_Uses() {
 // CHECK: default Temporary#1(CXXDefaultArgExpr) _Object throws  ; @[[@LINE-4]]:10 ctx 2
 // CHECK: %1 = call direct fg_Default [obj Temporary#1(CXXDefaultArgExpr)] throws  ; @[[@LINE-5]]:10
 // CHECK: %2 = load Local(Members).Field(m_pValue)  ; @[[@LINE-6]]:25
-// CHECK: dtor Temporary#1(CXXDefaultArgExpr) CObject::~CObject  ; @[[@LINE-7]]:10
-// CHECK: dtor Temporary#1(CXXDefaultArgExpr) CObject::~CObject  ; @[[@LINE-8]]:10 ctx 2
+// CHECK: ends [Temporary#1(CXXDefaultArgExpr) CObject::~CObject]  ; @[[@LINE-7]]:3
+// CHECK: ends unwinding [Local(Members), Temporary#1(CXXDefaultArgExpr) CObject::~CObject]  ; @[[@LINE-8]]:10
 // The roots of the defaults, reported where they are written.
 // CHECK-LABEL: root CMembers::m_pValue default-initializer
-// CHECK: %1 = call direct fg_Make throws  ; @17:19
+// CHECK: %1 = call direct fg_Make throws  ; @18:19
 // CHECK-LABEL: root fg_Default(_Object) default-argument
-// CHECK: %1 = call direct fg_Make throws  ; @15:42
+// CHECK: %1 = call direct fg_Make throws  ; @16:42

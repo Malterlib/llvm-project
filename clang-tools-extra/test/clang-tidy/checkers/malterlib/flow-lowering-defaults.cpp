@@ -60,12 +60,10 @@ int fg_Uses() { return *fg_Pointer() + *fg_Pointer() + fg_Nested() + fg_Object()
 // CHECK:  B7
 // CHECK-NEXT: %14 = compute [%12, %13]  ;{{.*}}
 // CHECK-NEXT: ret [%14]  ;{{.*}}
-// CHECK-NEXT: dtor Temporary#1(CXXDefaultArgExpr) CObject::~CObject  ;{{.*}}
-// CHECK-NEXT: expire Temporary#1(CXXDefaultArgExpr)  ;{{.*}}
+// CHECK-NEXT: ends [Temporary#1(CXXDefaultArgExpr) CObject::~CObject]  ;{{.*}}
 // CHECK-NEXT: goto -> B9
 // CHECK:  B8
-// CHECK-NEXT: dtor Temporary#1(CXXDefaultArgExpr) CObject::~CObject  ;{{.*}} ctx 4
-// CHECK-NEXT: expire Temporary#1(CXXDefaultArgExpr)  ;{{.*}} ctx 4
+// CHECK-NEXT: ends unwinding [Temporary#1(CXXDefaultArgExpr) CObject::~CObject]  ;{{.*}}
 // CHECK-NEXT: goto -> B10
 // CHECK-LABEL: root fg_Nested(_pValue) default-argument
 // CHECK-NEXT: context 1 default-argument in 0
@@ -95,7 +93,7 @@ struct CMembers {
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: dtor This.Field(m_aObjects) CObject::~CObject  ;{{.*}}
+// CHECK-NEXT: ends [This.Field(m_aObjects) CObject::~CObject]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
   int *m_pSelf = &m_Value;
   int m_Value = 3;
@@ -138,22 +136,16 @@ int fg_Aggregate() { CMembers Members{nullptr, 1, {&g_Value}}; CMembers Defaults
 // CHECK-NEXT: %3 = load Local(Defaults).Field(m_Value)  ;{{.*}}
 // CHECK-NEXT: %4 = compute [%2, %3]  ;{{.*}}
 // CHECK-NEXT: ret [%4]  ;{{.*}}
-// CHECK-NEXT: dtor Local(Defaults) CMembers::~CMembers  ;{{.*}}
-// CHECK-NEXT: scopeend Local(Defaults)  ;{{.*}}
-// CHECK-NEXT: dtor Local(Members) CMembers::~CMembers  ;{{.*}}
-// CHECK-NEXT: scopeend Local(Members)  ;{{.*}}
+// CHECK-NEXT: ends [Local(Defaults) CMembers::~CMembers, Local(Members) CMembers::~CMembers]  ;{{.*}}
 // CHECK-NEXT: goto -> B10
 // CHECK:  B7
-// CHECK-NEXT: dtor Local(Defaults).Field(m_aObjects).Elem(0) CObject::~CObject  ;{{.*}}
-// CHECK-NEXT: expire Local(Defaults).Field(m_aObjects).Elem(0)  ;{{.*}}
-// CHECK-NEXT: goto -> B8
+// CHECK-NEXT: ends unwinding [Local(Defaults).Field(m_aObjects).Elem(0) CObject::~CObject, Local(Members) CMembers::~CMembers]  ;{{.*}}
+// CHECK-NEXT: goto -> B11
 // CHECK:  B8
-// CHECK-NEXT: dtor Local(Members) CMembers::~CMembers  ;{{.*}}
-// CHECK-NEXT: scopeend Local(Members)  ;{{.*}}
+// CHECK-NEXT: ends unwinding [Local(Members) CMembers::~CMembers]  ;{{.*}}
 // CHECK-NEXT: goto -> B11
 // CHECK:  B9
-// CHECK-NEXT: dtor Local(Members).Field(m_aObjects).Elem(0) CObject::~CObject  ;{{.*}}
-// CHECK-NEXT: expire Local(Members).Field(m_aObjects).Elem(0)  ;{{.*}}
+// CHECK-NEXT: ends unwinding [Local(Members).Field(m_aObjects).Elem(0) CObject::~CObject]  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B11
 // CHECK-LABEL: root CObject::CObject(_pValue) default-argument
 // CHECK:  B0 entry
@@ -178,7 +170,7 @@ struct CArray {
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: dtor This.Field(m_aObjects) CObject::~CObject  ;{{.*}}
+// CHECK-NEXT: ends [This.Field(m_aObjects) CObject::~CObject]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
   CObject m_aObjects[3];
 };
@@ -200,12 +192,10 @@ void fg_Filler() { CArray Array{{&g_Value}}; }
 // CHECK-NEXT: goto -> B4 !B5
 // CHECK:  B4
 // CHECK-NEXT: decl Local(Array)  ;{{.*}}
-// CHECK-NEXT: dtor Local(Array) CArray::~CArray  ;{{.*}}
-// CHECK-NEXT: scopeend Local(Array)  ;{{.*}}
+// CHECK-NEXT: ends [Local(Array) CArray::~CArray]  ;{{.*}}
 // CHECK-NEXT: goto -> B6
 // CHECK:  B5
-// CHECK-NEXT: dtor Local(Array).Field(m_aObjects).Elem(0) CObject::~CObject  ;{{.*}}
-// CHECK-NEXT: expire Local(Array).Field(m_aObjects).Elem(0)  ;{{.*}}
+// CHECK-NEXT: ends unwinding [Local(Array).Field(m_aObjects).Elem(0) CObject::~CObject]  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B7
 
 // The element-wise copy of an array member: each element at an index that
@@ -251,7 +241,7 @@ void fg_FillerDefault() { CWithDefault aValues[2]{{1}}; }
 // CHECK-NEXT: goto -> B3
 // CHECK:  B3
 // CHECK-NEXT: decl Local(aValues)  ;{{.*}}
-// CHECK-NEXT: scopeend Local(aValues)  ;{{.*}}
+// CHECK-NEXT: ends [Local(aValues)]  ;{{.*}}
 // CHECK-NEXT: goto -> B4
 // CHECK-LABEL: root CWithDefault::m_Value default-initializer
 // CHECK:  B0 entry

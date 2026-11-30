@@ -10,6 +10,7 @@
 #define LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_FLOWVERIFY_H
 
 #include "FlowIR.h"
+#include "clang/AST/ASTContext.h"
 #include "llvm/ADT/StringMap.h"
 
 namespace clang::tidy::malterlib::flow {
@@ -32,7 +33,8 @@ struct CVerifyStats {
 /// counting where it may not have been), is destroyed before it ends when its
 /// type has a destructor, and isn't made again while alive. \p bExceptions:
 /// whether the translation unit has exceptions.
-void verifyIR(const CFunctionIR &IR, bool bExceptions, CVerifyStats &Stats);
+void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
+              CVerifyStats &Stats);
 
 } // namespace clang::tidy::malterlib::flow
 
