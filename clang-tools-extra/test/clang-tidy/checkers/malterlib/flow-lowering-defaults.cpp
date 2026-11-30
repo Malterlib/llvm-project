@@ -54,7 +54,7 @@ int fg_Uses() { return *fg_Pointer() + *fg_Pointer() + fg_Nested() + fg_Object()
 // CHECK-NEXT: default Temporary#1(CXXDefaultArgExpr) _Object throws  ;{{.*}} ctx 4
 // CHECK-NEXT: goto -> B6 !B10
 // CHECK:  B6
-// CHECK-NEXT: decl Temporary#1(CXXDefaultArgExpr)  ;{{.*}} ctx 4
+// CHECK-NEXT: decl Temporary#1(CXXDefaultArgExpr)  ;{{.*}}
 // CHECK-NEXT: %13 = call direct fg_Object [obj Temporary#1(CXXDefaultArgExpr)] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B7 !B8
 // CHECK:  B7
@@ -145,7 +145,7 @@ int fg_Aggregate() { CMembers Members{nullptr, 1, {&g_Value}}; CMembers Defaults
 // CHECK-NEXT: ends unwinding [Local(Members) CMembers::~CMembers]  ;{{.*}}
 // CHECK-NEXT: goto -> B11
 // CHECK:  B9
-// CHECK-NEXT: ends unwinding [Local(Members).Field(m_aObjects).Elem(0) CObject::~CObject]  ;{{.*}} ctx 1
+// CHECK-NEXT: ends unwinding [Local(Members).Field(m_aObjects).Elem(0) CObject::~CObject, maybe Local(Members).Field(m_aObjects).Elem(*) CObject::~CObject]  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B11
 // CHECK-LABEL: root CObject::CObject(_pValue) default-argument
 // CHECK:  B0 entry
@@ -195,7 +195,7 @@ void fg_Filler() { CArray Array{{&g_Value}}; }
 // CHECK-NEXT: ends [Local(Array) CArray::~CArray]  ;{{.*}}
 // CHECK-NEXT: goto -> B6
 // CHECK:  B5
-// CHECK-NEXT: ends unwinding [Local(Array).Field(m_aObjects).Elem(0) CObject::~CObject]  ;{{.*}} ctx 1
+// CHECK-NEXT: ends unwinding [Local(Array).Field(m_aObjects).Elem(0) CObject::~CObject, maybe Local(Array).Field(m_aObjects).Elem(*) CObject::~CObject]  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B7
 
 // The element-wise copy of an array member: each element at an index that

@@ -238,7 +238,9 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
       default:
         break;
       }
-      if (!bExceptions)
+      // On an exception's way (a landing's deallocations and cleanups), an
+      // exception terminates.
+      if (!bExceptions || Block.bLanding)
         bCan = false;
       if (bCan || Made.bThrows)
         ++Stats.Throwing;

@@ -687,46 +687,48 @@ namespace N35 { long f(CMore *p, void *v, const int *c, CPolymorphic &r, long l)
 // CHECK-NEXT: store init Local(d) [%4]  ;{{.*}}
 // CHECK-NEXT: decl Local(d)  ;{{.*}}
 // CHECK-NEXT: %5 = load Local(b)  ;{{.*}}
-// CHECK-NEXT: %6 = ptr derived CMore [%5]  ;{{.*}}
-// CHECK-NEXT: store init Local(e) [%6]  ;{{.*}}
+// CHECK-NEXT: %6 = deref %5  ;{{.*}}
+// CHECK-NEXT: %7 = load %6  ;{{.*}}
+// CHECK-NEXT: %8 = ptr derived CMore [%5]  ;{{.*}}
+// CHECK-NEXT: store init Local(e) [%8]  ;{{.*}}
 // CHECK-NEXT: decl Local(e)  ;{{.*}}
-// CHECK-NEXT: %7 = load Local(c)  ;{{.*}}
-// CHECK-NEXT: %8 = ptr unconst [%7]  ;{{.*}}
-// CHECK-NEXT: store init Local(u) [%8]  ;{{.*}}
+// CHECK-NEXT: %9 = load Local(c)  ;{{.*}}
+// CHECK-NEXT: %10 = ptr unconst [%9]  ;{{.*}}
+// CHECK-NEXT: store init Local(u) [%10]  ;{{.*}}
 // CHECK-NEXT: decl Local(u)  ;{{.*}}
-// CHECK-NEXT: %9 = load Local(l)  ;{{.*}}
-// CHECK-NEXT: %10 = ptr fromint [%9]  ;{{.*}}
-// CHECK-NEXT: store init Local(i) [%10]  ;{{.*}}
+// CHECK-NEXT: %11 = load Local(l)  ;{{.*}}
+// CHECK-NEXT: %12 = ptr fromint [%11]  ;{{.*}}
+// CHECK-NEXT: store init Local(i) [%12]  ;{{.*}}
 // CHECK-NEXT: decl Local(i)  ;{{.*}}
-// CHECK-NEXT: %11 = load Local(u)  ;{{.*}}
-// CHECK-NEXT: %12 = ptr toint [%11]  ;{{.*}}
-// CHECK-NEXT: store init Local(n) [%12]  ;{{.*}}
+// CHECK-NEXT: %13 = load Local(u)  ;{{.*}}
+// CHECK-NEXT: %14 = ptr toint [%13]  ;{{.*}}
+// CHECK-NEXT: store init Local(n) [%14]  ;{{.*}}
 // CHECK-NEXT: decl Local(n)  ;{{.*}}
-// CHECK-NEXT: %13 = ptr derived CMore [&ParamReferent(r)] throws  ;{{.*}}
+// CHECK-NEXT: %15 = ptr derived CMore [&ParamReferent(r)] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B2 !B3
 // CHECK:  B2
-// CHECK-NEXT: %14 = deref %13  ;{{.*}}
-// CHECK-NEXT: %15 = addr %14  ;{{.*}}
-// CHECK-NEXT: store bind Local(m) [%15]  ;{{.*}}
+// CHECK-NEXT: %16 = deref %15  ;{{.*}}
+// CHECK-NEXT: %17 = addr %16  ;{{.*}}
+// CHECK-NEXT: store bind Local(m) [%17]  ;{{.*}}
 // CHECK-NEXT: decl Local(m)  ;{{.*}}
-// CHECK-NEXT: %16 = load Local(n)  ;{{.*}}
-// CHECK-NEXT: %17 = load Local(d)  ;{{.*}}
-// CHECK-NEXT: %18 = load Local(e)  ;{{.*}}
-// CHECK-NEXT: %19 = compute eq [%17, %18]  ;{{.*}}
-// CHECK-NEXT: %20 = compute [%19]  ;{{.*}}
-// CHECK-NEXT: %21 = compute [%16, %20]  ;{{.*}}
-// CHECK-NEXT: %22 = load Local(i)  ;{{.*}}
-// CHECK-NEXT: %23 = ptr toint [%22]  ;{{.*}}
-// CHECK-NEXT: %24 = compute [%21, %23]  ;{{.*}}
-// CHECK-NEXT: %25 = load Local(v)  ;{{.*}}
-// CHECK-NEXT: %26 = ptr toint [%25]  ;{{.*}}
-// CHECK-NEXT: %27 = compute [%24, %26]  ;{{.*}}
-// CHECK-NEXT: %28 = load Local(m)  ;{{.*}}
-// CHECK-NEXT: %29 = deref %28  ;{{.*}}
-// CHECK-NEXT: %30 = addr %29  ;{{.*}}
-// CHECK-NEXT: %31 = ptr toint [%30]  ;{{.*}}
-// CHECK-NEXT: %32 = compute [%27, %31]  ;{{.*}}
-// CHECK-NEXT: ret [%32]  ;{{.*}}
+// CHECK-NEXT: %18 = load Local(n)  ;{{.*}}
+// CHECK-NEXT: %19 = load Local(d)  ;{{.*}}
+// CHECK-NEXT: %20 = load Local(e)  ;{{.*}}
+// CHECK-NEXT: %21 = compute eq [%19, %20]  ;{{.*}}
+// CHECK-NEXT: %22 = compute [%21]  ;{{.*}}
+// CHECK-NEXT: %23 = compute [%18, %22]  ;{{.*}}
+// CHECK-NEXT: %24 = load Local(i)  ;{{.*}}
+// CHECK-NEXT: %25 = ptr toint [%24]  ;{{.*}}
+// CHECK-NEXT: %26 = compute [%23, %25]  ;{{.*}}
+// CHECK-NEXT: %27 = load Local(v)  ;{{.*}}
+// CHECK-NEXT: %28 = ptr toint [%27]  ;{{.*}}
+// CHECK-NEXT: %29 = compute [%26, %28]  ;{{.*}}
+// CHECK-NEXT: %30 = load Local(m)  ;{{.*}}
+// CHECK-NEXT: %31 = deref %30  ;{{.*}}
+// CHECK-NEXT: %32 = addr %31  ;{{.*}}
+// CHECK-NEXT: %33 = ptr toint [%32]  ;{{.*}}
+// CHECK-NEXT: %34 = compute [%29, %33]  ;{{.*}}
+// CHECK-NEXT: ret [%34]  ;{{.*}}
 // CHECK-NEXT: ends [Local(b), Local(d), Local(e), Local(i), Local(m), Local(n), Local(u)]  ;{{.*}}
 // CHECK-NEXT: goto -> B4
 // CHECK:  B3
@@ -1021,9 +1023,9 @@ namespace N49 { int f(int x) { return [&x, y = x] { return x + y; }(); } }
 // CHECK-NEXT: decl Local(x)  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
+// CHECK-NEXT: store bind Temporary#1(MaterializeTemporaryExpr).Field(x) [&Local(x)]  ;{{.*}}
 // CHECK-NEXT: %1 = load Local(x)  ;{{.*}}
 // CHECK-NEXT: store init Temporary#1(MaterializeTemporaryExpr).Field(y) [%1]  ;{{.*}}
-// CHECK-NEXT: store bind Temporary#1(MaterializeTemporaryExpr).Field(x) [&Local(x)]  ;{{.*}}
 // CHECK-NEXT: mkclosure Temporary#1(MaterializeTemporaryExpr) <anonymous>  ;{{.*}}
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
 // CHECK-NEXT: goto -> B2
@@ -1096,7 +1098,7 @@ namespace N52 { int f() { CObject *p = new CObject(1); int *q = new int[2]; dele
 // CHECK-NEXT: ends [%5 NLow::CObject::~CObject]  ;{{.*}}
 // CHECK-NEXT: %6 = deref %4  ;{{.*}}
 // CHECK-NEXT: endlife %6  ;{{.*}}
-// CHECK-NEXT: call language operator delete [%4]  ;{{.*}}
+// CHECK-NEXT: call language operator delete [%4, num]  ;{{.*}}
 // CHECK-NEXT: %7 = load Local(q)  ;{{.*}}
 // CHECK-NEXT: %8 = ptradd [%7, num]  ;{{.*}}
 // CHECK-NEXT: %9 = deref %8  ;{{.*}}

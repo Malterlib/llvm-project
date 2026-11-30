@@ -375,11 +375,27 @@ unsigned CFlowSolver::CImpl::stepPlace(unsigned Id, CStep Step) {
     Step = {EStep::Any, nullptr, 1};
   }
   // A member of a base subobject is named by its declaration on the object
-  // (LOWERING.md §1), and a base of a base is a base of the object.
-  if (Step.Kind == EStep::Field || Step.Kind == EStep::Base)
-    while (!Places[Id].Place.Path.empty() &&
-           Places[Id].Place.Path.back().Kind == EStep::Base)
-      Id = Places[Id].Parent;
+  // (LOWERING.md §1), and a base of a base is a base of the object: when that
+  // base occurs once in the object (N6).
+  if ((Step.Kind == EStep::Field || Step.Kind == EStep::Base) &&
+      !Places[Id].Place.Path.empty() &&
+      Places[Id].Place.Path.back().Kind == EStep::Base) {
+    unsigned Object = Id;
+    while (!Places[Object].Place.Path.empty() &&
+           Places[Object].Place.Path.back().Kind == EStep::Base)
+      Object = Places[Object].Parent;
+    const CXXRecordDecl *Named =
+        Step.Kind == EStep::Base
+            ? dyn_cast_or_null<CXXRecordDecl>(Step.Declaration)
+            : (isa_and_nonnull<FieldDecl>(Step.Declaration)
+                   ? dyn_cast<CXXRecordDecl>(
+                         cast<FieldDecl>(Step.Declaration)->getParent())
+                   : nullptr);
+    const QualType Type = Places[Object].Type;
+    if (!Named || Type.isNull() ||
+        uniqueBase(Type->getAsCXXRecordDecl(), Named))
+      Id = Object;
+  }
   CPlace Place = Places[Id].Place;
   if (Step.Kind != EStep::Any && Places[Id].Depth >= Options.PathLimit) {
     if (!bReplaying) {

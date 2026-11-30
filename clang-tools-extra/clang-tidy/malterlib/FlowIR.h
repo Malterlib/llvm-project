@@ -337,6 +337,11 @@ private:
   std::map<std::vector<uintptr_t>, unsigned> PlaceIds;
 };
 
+/// Whether \p Base is a base class of \p Object that occurs in it once (or
+/// virtually), so that a member of it named on the object is one member: a
+/// place may then name it without the base steps (LOWERING.md §1, N6).
+bool uniqueBase(const CXXRecordDecl *Object, const CXXRecordDecl *Base);
+
 /// The text of \p Place.
 std::string placeText(const CFunctionIR &IR, unsigned Place);
 /// The text of \p Place, which needn't be one of \p IR's.
@@ -354,6 +359,9 @@ class CMakingOrder {
 public:
   explicit CMakingOrder(const CFunctionIR &IR);
   EMadeBefore madeBefore(unsigned A, unsigned B) const;
+  /// Whether an instruction making \p Place dominates the exit: it is made
+  /// on every way that returns.
+  bool madeOnEveryWay(unsigned Place) const;
 
 private:
   bool dominates(unsigned Block, unsigned Index, unsigned OtherBlock,

@@ -12,6 +12,9 @@
 
 using NMib::NConcurrency::TCFuture;
 struct CValue {
+// CHECK-LABEL: root CValue::CValue function
+// CHECK:  B0 entry
+// CHECK-NEXT: goto -> B1
   int m;
   int operator+(int) const;
 };
@@ -726,7 +729,7 @@ void fg_Delete(CDestroyed *p) { delete p; }
 // CHECK-NEXT: ends [%2 CDestroyed::~CDestroyed]  ;{{.*}}
 // CHECK-NEXT: %3 = deref %1  ;{{.*}}
 // CHECK-NEXT: endlife %3  ;{{.*}}
-// CHECK-NEXT: call language operator delete [%1]  ;{{.*}}
+// CHECK-NEXT: call language operator delete [%1, num]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
 void fg_ExplicitDestructor(CDestroyed *p) { p->~CDestroyed(); }
 // CHECK-LABEL: root fg_ExplicitDestructor function
@@ -1392,4 +1395,240 @@ bool fg_ByCondition(CTruth &x) { if (x) return true; return false; }
 // CHECK:  B4
 // CHECK-NEXT: ret [num]  ;{{.*}}
 // CHECK-NEXT: goto -> B5
+
+// The pairs of the second review of the lowering. A local reference and a
+// static one: each a slot holding the address.
+int g_Other;
+void fg_LocalReference() { int &r = g_Other; r = 1; }
+// CHECK-LABEL: root fg_LocalReference function
+// CHECK:  B0 entry
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: store bind Local(r) [&Global(g_Other)]  ;{{.*}}
+// CHECK-NEXT: decl Local(r)  ;{{.*}}
+// CHECK-NEXT: %1 = load Local(r)  ;{{.*}}
+// CHECK-NEXT: %2 = deref %1  ;{{.*}}
+// CHECK-NEXT: store assign %2 [num]  ;{{.*}}
+// CHECK-NEXT: ends [Local(r)]  ;{{.*}}
+// CHECK-NEXT: goto -> B2
+void fg_StaticReference() { static int &r = g_Other; r = 1; }
+// CHECK-LABEL: root fg_StaticReference function
+// CHECK-NEXT: context 1 static-initializer in 0
+// CHECK:  B0 entry
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: once Global(r) -> B2 B3
+// CHECK:  B2
+// CHECK-NEXT: store bind Global(r) [&Global(g_Other)]  ;{{.*}}
+// CHECK-NEXT: decl kept Global(r)  ;{{.*}}
+// CHECK-NEXT: goto -> B3
+// CHECK:  B3
+// CHECK-NEXT: %1 = load Global(r)  ;{{.*}}
+// CHECK-NEXT: %2 = deref %1  ;{{.*}}
+// CHECK-NEXT: store assign %2 [num]  ;{{.*}}
+// CHECK-NEXT: goto -> B4
+// A const view removed from a pointer and from a reference: `ptr unconst`.
+struct CPlain {
+  int b;
+  virtual ~CPlain();
+};
+void fg_UnconstPointer(const CPlain &x) { const_cast<CPlain *>(&x)->b = 4; }
+// CHECK-LABEL: root fg_UnconstPointer function
+// CHECK:  B0 entry
+// CHECK-NEXT: param ParamReferent(x) x  ;{{.*}}
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: %1 = ptr unconst [&ParamReferent(x)]  ;{{.*}}
+// CHECK-NEXT: %2 = deref %1  ;{{.*}}
+// CHECK-NEXT: %3 = field %2 b  ;{{.*}}
+// CHECK-NEXT: store assign %3 [num]  ;{{.*}}
+// CHECK-NEXT: goto -> B2
+void fg_UnconstReference(const CPlain &x) { const_cast<CPlain &>(x).b = 4; }
+// CHECK-LABEL: root fg_UnconstReference function
+// CHECK:  B0 entry
+// CHECK-NEXT: param ParamReferent(x) x  ;{{.*}}
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: %1 = ptr unconst [&ParamReferent(x)]  ;{{.*}}
+// CHECK-NEXT: %2 = deref %1  ;{{.*}}
+// CHECK-NEXT: %3 = field %2 b  ;{{.*}}
+// CHECK-NEXT: store assign %3 [num]  ;{{.*}}
+// CHECK-NEXT: goto -> B2
+// The dynamic type read by `typeid` and by `dynamic_cast`.
+namespace std {
+class type_info {
+public:
+  const char *name() const;
+};
+} // namespace std
+const char *fg_TypeId(CPlain *p) { return typeid(*p).name(); }
+// CHECK-LABEL: root fg_TypeId function
+// CHECK:  B0 entry
+// CHECK-NEXT: param Local(p) p  ;{{.*}}
+// CHECK-NEXT: decl Local(p)  ;{{.*}}
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: %1 = load Local(p)  ;{{.*}}
+// CHECK-NEXT: %2 = deref %1  ;{{.*}}
+// CHECK-NEXT: %3 = load %2 throws  ;{{.*}}
+// CHECK-NEXT: goto -> B2 !B5
+// CHECK:  B2
+// CHECK-NEXT: %4 = call direct std::type_info::name [StaticLiteral(CXXTypeidExpr)] throws  ;{{.*}}
+// CHECK-NEXT: goto -> B3 !B5
+// CHECK:  B3
+// CHECK-NEXT: ret [%4]  ;{{.*}}
+// CHECK-NEXT: goto -> B4
+void *fg_DynamicCast(CPlain *p) { return dynamic_cast<void *>(p); }
+// CHECK-LABEL: root fg_DynamicCast function
+// CHECK:  B0 entry
+// CHECK-NEXT: param Local(p) p  ;{{.*}}
+// CHECK-NEXT: decl Local(p)  ;{{.*}}
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: %1 = load Local(p)  ;{{.*}}
+// CHECK-NEXT: %2 = deref %1  ;{{.*}}
+// CHECK-NEXT: %3 = load %2  ;{{.*}}
+// CHECK-NEXT: %4 = ptr derived [%1]  ;{{.*}}
+// CHECK-NEXT: ret [%4]  ;{{.*}}
+// CHECK-NEXT: goto -> B2
+// `a = f()` and built-in `a += f()`: the right operand first.
+int &fg_Left();
+int fg_Right();
+void fg_Assign() { fg_Left() = fg_Right(); }
+// CHECK-LABEL: root fg_Assign function
+// CHECK:  B0 entry
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: %1 = call direct fg_Right throws  ;{{.*}}
+// CHECK-NEXT: goto -> B2 !B5
+// CHECK:  B2
+// CHECK-NEXT: %2 = call direct fg_Left throws  ;{{.*}}
+// CHECK-NEXT: goto -> B3 !B5
+// CHECK:  B3
+// CHECK-NEXT: store assign %2 [%1]  ;{{.*}}
+// CHECK-NEXT: goto -> B4
+void fg_CompoundAssign() { fg_Left() += fg_Right(); }
+// CHECK-LABEL: root fg_CompoundAssign function
+// CHECK:  B0 entry
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: %1 = call direct fg_Right throws  ;{{.*}}
+// CHECK-NEXT: goto -> B2 !B5
+// CHECK:  B2
+// CHECK-NEXT: %2 = call direct fg_Left throws  ;{{.*}}
+// CHECK-NEXT: goto -> B3 !B5
+// CHECK:  B3
+// CHECK-NEXT: %3 = load %2  ;{{.*}}
+// CHECK-NEXT: %4 = compute [%3, %1]  ;{{.*}}
+// CHECK-NEXT: store assign %2 [%4]  ;{{.*}}
+// CHECK-NEXT: goto -> B4
+// An object argument by a function pointer to a function taking it by
+// reference, and by one to an explicit-object member: its address.
+struct CExplicit {
+  int m;
+  void e(this CExplicit &self, int *q);
+};
+void fg_Reference(CExplicit &, int *);
+void fg_ByPointer(int *q, CExplicit x) {
+// CHECK-LABEL: root fg_ByPointer function
+// CHECK:  B0 entry
+// CHECK-NEXT: param Local(q) q  ;{{.*}}
+// CHECK-NEXT: decl Local(q)  ;{{.*}}
+// CHECK-NEXT: param Local(x) x  ;{{.*}}
+// CHECK-NEXT: decl Local(x)  ;{{.*}}
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: formfn fg_Reference  ;{{.*}}
+// CHECK-NEXT: store init Local(pk) [fn fg_Reference]  ;{{.*}}
+// CHECK-NEXT: decl Local(pk)  ;{{.*}}
+// CHECK-NEXT: %1 = load Local(pk)  ;{{.*}}
+// CHECK-NEXT: %2 = load Local(q)  ;{{.*}}
+// CHECK-NEXT: call indirect via %1 [&Local(x), %2] throws  ;{{.*}}
+// CHECK-NEXT: goto -> B2 !B3
+// CHECK:  B2
+// CHECK-NEXT: ends [Local(pk)]  ;{{.*}}
+// CHECK-NEXT: goto -> B4
+// CHECK:  B3
+// CHECK-NEXT: ends unwinding [Local(pk)]  ;{{.*}}
+// CHECK-NEXT: goto -> B5
+  void (*pk)(CExplicit &, int *) = fg_Reference;
+  pk(x, q);
+}
+void fg_ByMember(int *q, CExplicit x) {
+// CHECK-LABEL: root fg_ByMember function
+// CHECK:  B0 entry
+// CHECK-NEXT: param Local(q) q  ;{{.*}}
+// CHECK-NEXT: decl Local(q)  ;{{.*}}
+// CHECK-NEXT: param Local(x) x  ;{{.*}}
+// CHECK-NEXT: decl Local(x)  ;{{.*}}
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: formfn CExplicit::e  ;{{.*}}
+// CHECK-NEXT: store init Local(pe) [fn CExplicit::e]  ;{{.*}}
+// CHECK-NEXT: decl Local(pe)  ;{{.*}}
+// CHECK-NEXT: %1 = load Local(pe)  ;{{.*}}
+// CHECK-NEXT: %2 = load Local(q)  ;{{.*}}
+// CHECK-NEXT: call indirect via %1 [&Local(x), %2] throws  ;{{.*}}
+// CHECK-NEXT: goto -> B2 !B3
+// CHECK:  B2
+// CHECK-NEXT: ends [Local(pe)]  ;{{.*}}
+// CHECK-NEXT: goto -> B4
+// CHECK:  B3
+// CHECK-NEXT: ends unwinding [Local(pe)]  ;{{.*}}
+// CHECK-NEXT: goto -> B5
+  auto pe = &CExplicit::e;
+  pe(x, q);
+}
+// A member pointer through `.*` and `->*`: the base an address and a place
+// register, which the solver reads alike.
+int fg_DotStar(CValue c, int CValue::*pm) { return c.*pm; }
+// CHECK-LABEL: root fg_DotStar function
+// CHECK:  B0 entry
+// CHECK-NEXT: param Local(c) c  ;{{.*}}
+// CHECK-NEXT: decl Local(c)  ;{{.*}}
+// CHECK-NEXT: param Local(pm) pm  ;{{.*}}
+// CHECK-NEXT: decl Local(pm)  ;{{.*}}
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: %1 = load Local(pm)  ;{{.*}}
+// CHECK-NEXT: %2 = field &Local(c) [%1]  ;{{.*}}
+// CHECK-NEXT: %3 = load %2  ;{{.*}}
+// CHECK-NEXT: ret [%3]  ;{{.*}}
+// CHECK-NEXT: goto -> B2
+int fg_ArrowStar(CValue *pc, int CValue::*pm) { return pc->*pm; }
+// CHECK-LABEL: root fg_ArrowStar function
+// CHECK:  B0 entry
+// CHECK-NEXT: param Local(pc) pc  ;{{.*}}
+// CHECK-NEXT: decl Local(pc)  ;{{.*}}
+// CHECK-NEXT: param Local(pm) pm  ;{{.*}}
+// CHECK-NEXT: decl Local(pm)  ;{{.*}}
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: %1 = load Local(pc)  ;{{.*}}
+// CHECK-NEXT: %2 = load Local(pm)  ;{{.*}}
+// CHECK-NEXT: %3 = deref %1  ;{{.*}}
+// CHECK-NEXT: %4 = field %3 [%2]  ;{{.*}}
+// CHECK-NEXT: %5 = load %4  ;{{.*}}
+// CHECK-NEXT: ret [%5]  ;{{.*}}
+// CHECK-NEXT: goto -> B2
+// `new (std::nothrow)` and a coroutine's nothrow allocation (in
+// flow-lowering-lifetimes.cpp): the argument is the address of
+// `std::nothrow`.
+using size_t = decltype(sizeof 0);
+namespace std {
+struct nothrow_t {};
+extern const nothrow_t nothrow;
+} // namespace std
+void *operator new(size_t, const std::nothrow_t &) noexcept;
+void operator delete(void *, const std::nothrow_t &) noexcept;
+CValue *fg_NewNothrow() { return new (std::nothrow) CValue; }
+// CHECK-LABEL: root fg_NewNothrow function
+// CHECK:  B0 entry
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: %1 = call language operator new [num, &Global(nothrow)]  ;{{.*}}
+// CHECK-NEXT: construct Heap#1(CXXNewExpr) CValue::CValue  ;{{.*}}
+// CHECK-NEXT: decl kept Heap#1(CXXNewExpr)  ;{{.*}}
+// CHECK-NEXT: ret [&Heap#1(CXXNewExpr)]  ;{{.*}}
+// CHECK-NEXT: goto -> B2
 

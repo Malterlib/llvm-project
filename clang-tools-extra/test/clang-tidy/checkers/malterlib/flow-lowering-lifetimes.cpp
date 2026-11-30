@@ -1332,7 +1332,7 @@ int **fg_D16(int *_pValue, unsigned long _Count) {
 // CHECK-NEXT: %15 = ptradd [%12, num]  ;{{.*}}
 // CHECK-NEXT: %16 = deref %15  ;{{.*}}
 // CHECK-NEXT: endlife %16  ;{{.*}}
-// CHECK-NEXT: call language operator delete[] [%12]  ;{{.*}}
+// CHECK-NEXT: call language operator delete[] [%12, num]  ;{{.*}}
 // CHECK-NEXT: %17 = load Local(pObjects)  ;{{.*}}
 // CHECK-NEXT: %18 = ptradd [%17, num]  ;{{.*}}
 // CHECK-NEXT: %19 = deref %18  ;{{.*}}
@@ -1340,7 +1340,7 @@ int **fg_D16(int *_pValue, unsigned long _Count) {
 // CHECK-NEXT: %20 = ptradd [%17, num]  ;{{.*}}
 // CHECK-NEXT: %21 = deref %20  ;{{.*}}
 // CHECK-NEXT: endlife %21  ;{{.*}}
-// CHECK-NEXT: call language operator delete[] [%17]  ;{{.*}}
+// CHECK-NEXT: call language operator delete[] [%17, num]  ;{{.*}}
 // CHECK-NEXT: %22 = load Local(pValues)  ;{{.*}}
 // CHECK-NEXT: %23 = ptradd [%22, num]  ;{{.*}}
 // CHECK-NEXT: %24 = deref %23  ;{{.*}}

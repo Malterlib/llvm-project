@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowIR.h"
+#include "clang/AST/CXXInheritance.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
@@ -586,6 +587,19 @@ void dumpIR(const CFunctionIR &IR, llvm::raw_ostream &Out,
   }
 }
 
+bool uniqueBase(const CXXRecordDecl *Object, const CXXRecordDecl *Base) {
+  if (!Object || !Base || !Object->hasDefinition())
+    return true;
+  Object = Object->getDefinition();
+  if (Object->getCanonicalDecl() == Base->getCanonicalDecl())
+    return true;
+  CXXBasePaths Paths(/*FindAmbiguities=*/true, /*RecordPaths=*/false,
+                     /*DetectVirtual=*/false);
+  if (!Object->isDerivedFrom(Base, Paths))
+    return true;
+  return !Paths.isAmbiguous(Object->getASTContext().getCanonicalTagType(Base));
+}
+
 CMakingOrder::CMakingOrder(const CFunctionIR &IR) : IR(IR) {
   // The dominators (Cooper, Harvey, Kennedy), over every edge.
   const unsigned nBlocks = IR.Blocks.size();
@@ -668,6 +682,16 @@ bool CMakingOrder::dominates(unsigned Block, unsigned Index,
       return false;
     At = Up;
   }
+}
+
+bool CMakingOrder::madeOnEveryWay(unsigned Place) const {
+  const auto Made = Makers.find(Place);
+  if (Made == Makers.end() || IR.Exit >= IR.Blocks.size())
+    return false;
+  for (const auto &[Block, Index] : Made->second)
+    if (Block == IR.Exit || dominates(Block, Index, IR.Exit, 0))
+      return true;
+  return false;
 }
 
 EMadeBefore CMakingOrder::madeBefore(unsigned A, unsigned B) const {

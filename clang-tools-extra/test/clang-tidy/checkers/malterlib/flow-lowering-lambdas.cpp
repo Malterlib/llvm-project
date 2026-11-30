@@ -20,10 +20,10 @@ struct CObject {
 // CHECK:  B1
 // CHECK-NEXT: store init Local(Local) [num]  ;{{.*}}
 // CHECK-NEXT: decl Local(Local)  ;{{.*}}
-// CHECK-NEXT: store init Temporary#1(MaterializeTemporaryExpr).Field(this) [&This]  ;{{.*}}
-// CHECK-NEXT: store bind Temporary#1(MaterializeTemporaryExpr).Field(_Value) [&Local(_Value)]  ;{{.*}}
 // CHECK-NEXT: %1 = load Local(Local)  ;{{.*}}
 // CHECK-NEXT: store init Temporary#1(MaterializeTemporaryExpr).Field(Local) [%1]  ;{{.*}}
+// CHECK-NEXT: store bind Temporary#1(MaterializeTemporaryExpr).Field(_Value) [&Local(_Value)]  ;{{.*}}
+// CHECK-NEXT: store init Temporary#1(MaterializeTemporaryExpr).Field(this) [&This]  ;{{.*}}
 // CHECK-NEXT: mkclosure Temporary#1(MaterializeTemporaryExpr) <anonymous>  ;{{.*}}
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
 // CHECK-NEXT: decl Local(_Add)  ;{{.*}} ctx 1
@@ -61,9 +61,9 @@ auto fg_Leaves(int _Value) {
 // CHECK:  B1
 // CHECK-NEXT: store init Local(Local) [num]  ;{{.*}}
 // CHECK-NEXT: decl Local(Local)  ;{{.*}}
+// CHECK-NEXT: store bind ReturnSlot.Field(Local) [&Local(Local)]  ;{{.*}}
 // CHECK-NEXT: %1 = load Local(_Value)  ;{{.*}}
 // CHECK-NEXT: store init ReturnSlot.Field(_Value) [%1]  ;{{.*}}
-// CHECK-NEXT: store bind ReturnSlot.Field(Local) [&Local(Local)]  ;{{.*}}
 // CHECK-NEXT: mkclosure leaves ReturnSlot <anonymous>  ;{{.*}}
 // CHECK-NEXT: ret [obj ReturnSlot]  ;{{.*}}
 // CHECK-NEXT: ends [Local(Local)]  ;{{.*}}
@@ -123,6 +123,29 @@ int fg_Converted() { return fg_Take([](int _Value) { return _Value; }); }
 
 // A generic one, each instantiation of its call operator a root.
 int fg_Generic() {
+// CHECK-LABEL: root fg_Generic function
+// CHECK:  B0 entry
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: mkclosure leaves Local(Function) <anonymous>  ;{{.*}}
+// CHECK-NEXT: decl Local(Function)  ;{{.*}}
+// CHECK-NEXT: %1 = call direct fg_Generic()::(lambda)::operator() [Local(Function), num] throws  ;{{.*}}
+// CHECK-NEXT: goto -> B2 !B5
+// CHECK:  B2
+// CHECK-NEXT: %2 = call direct fg_Generic()::(lambda)::operator() [Local(Function), num] throws  ;{{.*}}
+// CHECK-NEXT: goto -> B3 !B4
+// CHECK:  B3
+// CHECK-NEXT: %3 = compute [%2]  ;{{.*}}
+// CHECK-NEXT: %4 = compute [%1, %3]  ;{{.*}}
+// CHECK-NEXT: ret [%4]  ;{{.*}}
+// CHECK-NEXT: ends [Local(Function)]  ;{{.*}}
+// CHECK-NEXT: goto -> B6
+// CHECK:  B4
+// CHECK-NEXT: ends unwinding [Local(Function)]  ;{{.*}}
+// CHECK-NEXT: goto -> B7
+// CHECK:  B5
+// CHECK-NEXT: ends unwinding [Local(Function)]  ;{{.*}}
+// CHECK-NEXT: goto -> B7
   auto Function = [](auto _Value) { return _Value; };
 // CHECK-LABEL: root fg_Generic()::(lambda)::operator()<instantiation> lambda
 // CHECK:  B0 entry

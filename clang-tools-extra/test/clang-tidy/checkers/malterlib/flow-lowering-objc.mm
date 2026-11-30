@@ -40,8 +40,10 @@ int fg_Blocks(int _Value) {
 // CHECK-NEXT: %1 = load Local(_Value)  ;{{.*}}
 // CHECK-NEXT: store init Temporary#1(BlockExpr).Field(_Value) [%1]  ;{{.*}}
 // CHECK-NEXT: mkclosure leaves Temporary#1(BlockExpr) <block>  ;{{.*}}
+// CHECK-NEXT: decl Temporary#1(BlockExpr)  ;{{.*}}
 // CHECK-NEXT: store init Local(Block) [&Temporary#1(BlockExpr)]  ;{{.*}}
 // CHECK-NEXT: decl Local(Block)  ;{{.*}}
+// CHECK-NEXT: ends [Temporary#1(BlockExpr)]  ;{{.*}}
 // CHECK-NEXT: %2 = load Local(Block)  ;{{.*}}
 // CHECK-NEXT: %3 = call indirect via %2 [num] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B2 !B3
