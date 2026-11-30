@@ -21,13 +21,14 @@ void f3(DMibStaticStorage int *_pA, int *_pF) { int **pp = &_pA; pp += 0; *pp = 
 void f4(DMibStaticStorage int *_pA, int *_pF) { int **pp = &_pA + 1; pp[-1] = _pF; fg_Use(_pA); }
 // CHECK-MESSAGES: :[[@LINE-1]]:60: warning: '_pA' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void f5(DMibStaticStorage int *_pA, int *_pF) { uintptr_t u = (uintptr_t)&_pA; *(int **)u = _pF; fg_Use(_pA); }
-// CHECK-MESSAGES: :[[@LINE-1]]:93: warning: '_pA' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: '_pA' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:93: warning: '_pA' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
 void f6(DMibStaticStorage int *_pA, int *_pF) { (&_pA)[0] = _pF; fg_Use(_pA); }
 // CHECK-MESSAGES: :[[@LINE-1]]:61: warning: '_pA' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
 void f7(DMibStaticStorage int *_pA, int *_pF) { *(&_pA + 0) = _pF; fg_Use(_pA); }
 // CHECK-MESSAGES: :[[@LINE-1]]:51: warning: '_pA' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void f8(DMibStaticStorage int *_pA, int *_pF) { char *pc = (char *)&_pA; *(int **)(pc + 0) = _pF; fg_Use(_pA); }
-// CHECK-MESSAGES: :[[@LINE-1]]:84: warning: '_pA' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: '_pA' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 // local static annotated variable
 void f9(int *_pF) { DMibStaticStorage int *pL = &g_Int; int **pp = &pL; *(pp + 0) = _pF; fg_Use(pL); }
 // CHECK-MESSAGES: :[[@LINE-1]]:75: warning: 'pL' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}

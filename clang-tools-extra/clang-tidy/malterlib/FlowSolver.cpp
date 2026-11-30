@@ -322,18 +322,16 @@ public:
   const Decl *sourceOf(const Decl *Own, bool bOwnMember, bool bLost,
                        llvm::ArrayRef<const Decl *> Named,
                        ESynthetic &Kind) const;
-  /// The rules' visitor of the ways out (setLeaveVisitor), and THE switch
-  /// that raises it.
+  /// The rules' visitor of the uses of views (setLeaveVisitor), and THE
+  /// table that raises it.
   std::function<void(unsigned, unsigned, unsigned, CState &, const CValue &,
-                     const CValue &)>
+                     const CValue &, bool)>
       LeaveVisit;
-  void waysOut(CState &S, unsigned Block, unsigned Index);
+  void viewUses(CState &S, unsigned Block, unsigned Index);
   CValue carried(CState &S, const CValue &Value);
-  /// The rules' visitor of the places a value made lost (setLossVisitor).
-  std::function<void(unsigned, unsigned, const CValue &)> LossVisit;
-  /// In the replay, gives LossVisit the Mut places of \p From that \p Made
-  /// doesn't show (THE hook where a value loses exact places).
-  void lost(const CValue &From, const CValue &Made);
+  /// In the replay, where the target cap cut the Mut places of \p From that
+  /// \p Made doesn't show: the instruction leaves them (LeaveVisit).
+  void capped(const CValue &From, const CValue &Made);
   /// A `Synthetic` of \p Kind made from \p Declared, the type it points to
   /// or refers to being \p Type.
   CTarget syntheticTarget(const Decl *Declared, ESynthetic Kind,
@@ -1073,9 +1071,19 @@ CValue CFlowSolver::CImpl::carried(CState &S, const CValue &Value) {
   return Out;
 }
 
-void CFlowSolver::CImpl::waysOut(CState &S, unsigned Block, unsigned Index) {
-  // THE ways out of the frame (CONTRACTS.md §2.5.0): one switch over the
-  // instruction kinds, no default.
+void CFlowSolver::CImpl::viewUses(CState &S, unsigned Block, unsigned Index) {
+  // THE table of what each instruction does with an operand that may carry
+  // a view (CONTRACTS.md §2.5.0, after the third audit): one switch over the
+  // instruction kinds, no default. FOLLOW: the view goes on, and the solver
+  // keeps it exact: into or out of a pointer-typed EXACT cell, a cell copy
+  // of an EXACT object, a recognised move, a conditional or place register,
+  // a pointer step of kind base, derived, const or unconst. LEAVE: every
+  // other use, reported where it happens (an integer, bytes, a bit cast,
+  // arithmetic, every way out of the frame). NONE: the instruction makes
+  // nothing from the operand and gives it to nothing (a test of it, a
+  // declaration, an end). Only a LEAVE, and the FOLLOW of a store into a
+  // cell (which keeps the view's places, not what the operand names), raise
+  // the event.
   const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
   // A view seen through a reference to const can't change what it shows.
   auto Leaves = [&](unsigned iOperand, const COperand &Operand,
@@ -1086,7 +1094,18 @@ void CFlowSolver::CImpl::waysOut(CState &S, unsigned Block, unsigned Index) {
     if (bConstView)
       for (CTarget &Target : Value.Targets)
         Target = Target.withMut(false);
-    LeaveVisit(Block, Index, iOperand, S, Value, carried(S, Value));
+    LeaveVisit(Block, Index, iOperand, S, Value, carried(S, Value), false);
+  };
+  // Followed into a cell, by the places it shows.
+  auto Followed = [&](unsigned iOperand, const COperand &Operand) {
+    if (!Operand)
+      return;
+    const CValue Value = valueOf(S, Operand);
+    LeaveVisit(Block, Index, iOperand, S, Value, Value, true);
+  };
+  auto LeavesAll = [&]() {
+    for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
+      Leaves(iOperand, Made.Operands[iOperand]);
   };
   // Whether the operand \p iOperand of a call of \p Callee is bound to a
   // reference to const.
@@ -1101,40 +1120,49 @@ void CFlowSolver::CImpl::waysOut(CState &S, unsigned Block, unsigned Index) {
     return Type->isReferenceType() &&
            Type.getNonReferenceType().isConstQualified();
   };
-  // Into what isn't an EXACT cell of the frame.
-  auto Outside = [&](const COperand &Destination) {
+  // Into EXACT cells of the frame only (FOLLOW of a cell copy).
+  auto IntoExact = [&](const COperand &Destination) {
     const CValue Value = valueOf(S, Destination);
-    return Value.Targets.empty() ||
-           llvm::any_of(Value.Targets, [&](CTarget Target) {
-             return Target.kind() != ETarget::Place ||
-                    !isExactCell(Target.id());
+    return !Value.Targets.empty() &&
+           llvm::all_of(Value.Targets, [&](CTarget Target) {
+             return Target.kind() == ETarget::Place && isExactCell(Target.id());
+           });
+  };
+  // Into EXACT cells that hold an address (a pointer, a reference's slot).
+  auto IntoExactPointer = [&](const COperand &Destination) {
+    const CValue Value = valueOf(S, Destination);
+    return !Value.Targets.empty() &&
+           llvm::all_of(Value.Targets, [&](CTarget Target) {
+             if (Target.kind() != ETarget::Place || !isExactCell(Target.id()))
+               return false;
+             const QualType Type = Places[Target.id()].Type;
+             return !Type.isNull() &&
+                    (Type->isPointerType() || Type->isReferenceType());
            });
   };
   switch (Made.Op) {
   case EOp::Call: {
     const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
     const bool bIndirect = static_cast<ECall>(Made.Kind) == ECall::Indirect;
-    // What stays in the frame: a cell copy (a trivial assignment), a
-    // trusted operation of a handle, a recognised move or forward (its
-    // result is what it was given).
     if (!bIndirect) {
+      // A cell copy (a trivial assignment): FOLLOW into EXACT cells, else
+      // LEAVE; the object assigned is the destination.
       const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
       if (Method && Method->isTrivial() &&
           (Method->isCopyAssignmentOperator() ||
            Method->isMoveAssignmentOperator())) {
-        // A cell copy, which leaves when it is made into what isn't the
-        // frame's.
-        if (Made.Operands.size() == 2 && Outside(Made.Operands[0]))
+        if (Made.Operands.size() == 2 && !IntoExact(Made.Operands[0]))
           Leaves(1, Made.Operands[1]);
         break;
       }
-      if (Callee && isTrustedOperation(Callee, Types))
-        break;
+      // A recognised move or forward: FOLLOW (its result is what it was
+      // given).
       const CCallContract Contract =
           Contracts.contractOf(Callee, Made.Operands.size(), ECallForm::Call);
       if (Contract.bResolved && Contract.Result == EResult::Argument)
         break;
     }
+    // Every other call: LEAVE, each operand and the callee value.
     const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
     const bool bObjectFirst = Method && Method->isImplicitObjectMemberFunction();
     for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
@@ -1147,66 +1175,113 @@ void CFlowSolver::CImpl::waysOut(CState &S, unsigned Block, unsigned Index) {
   case EOp::Construct: {
     const auto *Constructor =
         dyn_cast_or_null<CXXConstructorDecl>(Made.Declaration);
-    if (Constructor &&
-        ((Constructor->isTrivial() &&
-          (Constructor->isDefaultConstructor() ||
-           Constructor->isCopyOrMoveConstructor())) ||
-         isTrustedOperation(Constructor, Types))) {
-      // A cell copy, which leaves when it is made into what isn't the
-      // frame's (a global, the caller's result object).
-      if (Constructor->isCopyOrMoveConstructor() && !Made.Operands.empty() &&
-          Outside(Made.Target))
+    // A cell copy (a trivial copy or move, a trusted handle's own): FOLLOW
+    // into EXACT cells, else LEAVE. A trivial default constructor is given
+    // nothing.
+    if (Constructor && Constructor->isCopyOrMoveConstructor() &&
+        (Constructor->isTrivial() || isTrustedOperation(Constructor, Types))) {
+      if (!Made.Operands.empty() && !IntoExact(Made.Target))
         Leaves(0, Made.Operands[0]);
       break;
     }
+    // Every other construction: LEAVE.
     for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
       Leaves(iOperand, Made.Operands[iOperand],
              ConstReference(Constructor, iOperand, false));
     break;
   }
   case EOp::Store: {
-    // Into what isn't an EXACT cell: memory, an OPEN cell, what can't be
-    // told.
-    if (Made.Operands.empty() || !Outside(Made.Target))
+    // The destination is a place written (judged by the sinks); the value:
+    // FOLLOW into pointer-typed EXACT cells (a whole object: into EXACT
+    // cells, a cell copy), else LEAVE.
+    if (Made.Operands.empty())
       break;
+    if (Made.Operands[0].Kind == EOperand::Object
+            ? IntoExact(Made.Target)
+            : IntoExactPointer(Made.Target)) {
+      if (Made.Operands[0].Kind != EOperand::Object)
+        Followed(0, Made.Operands[0]);
+      break;
+    }
     Leaves(0, Made.Operands[0]);
     break;
   }
   case EOp::Ret:
-    // Of the root (a spliced lambda's is a move into its call's result).
+    // Of the root: LEAVE; of a spliced lambda: FOLLOW, a move into its
+    // call's result.
     if (Made.Context == 0 && !Made.Operands.empty())
       Leaves(0, Made.Operands[0]);
     break;
   case EOp::RampRet:
-    for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
-      Leaves(iOperand, Made.Operands[iOperand]);
+  case EOp::Unknown:
+    LeavesAll();
     break;
   case EOp::MkClosure:
-    // A closure that leaves takes what it holds with it.
+    // A closure that leaves takes what it holds with it: LEAVE; one called
+    // in place is spliced: FOLLOW.
     if (static_cast<EClosure>(Made.Kind) == EClosure::Leaves)
       Leaves(~0u, Made.Target);
     break;
-  case EOp::Unknown:
-    for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
-      Leaves(iOperand, Made.Operands[iOperand]);
+  case EOp::Pointer:
+    // FOLLOW a step to a base or a derived class, adding or removing const;
+    // LEAVE a conversion to an integer or to other bytes, and every other
+    // kind. A glvalue's reinterpretation converts its address (Target).
+    switch (static_cast<EPointer>(Made.Kind)) {
+    case EPointer::Base:
+    case EPointer::Derived:
+    case EPointer::Const:
+    case EPointer::Unconst:
+      break;
+    case EPointer::Bits:
+    case EPointer::ToInt:
+    case EPointer::FromInt:
+    case EPointer::Dynamic:
+    case EPointer::OrNull:
+      if (Made.Operands.empty())
+        Leaves(~0u, Made.Target);
+      else
+        LeavesAll();
+      break;
+    }
     break;
-  // A `co_return`'s value and a `co_yield`'s leave by the promise's call; an
-  // exception object is made by stores into what isn't the frame; a
-  // default's use is judged in its own root.
+  case EOp::PtrAdd:
+    // Pointer arithmetic: LEAVE.
+    LeavesAll();
+    break;
+  case EOp::Compute:
+    // A test (a comparison for equality, a negation, a truth) makes a number
+    // that carries nothing: NONE; any other computation: LEAVE.
+    switch (static_cast<ECompute>(Made.Kind)) {
+    case ECompute::Equal:
+    case ECompute::NotEqual:
+    case ECompute::Not:
+    case ECompute::Truth:
+      break;
+    case ECompute::Other:
+      LeavesAll();
+      break;
+    }
+    break;
+  case EOp::Field:
+  case EOp::Base:
+  case EOp::Element:
+    // A step of the place in Target: FOLLOW (a place register); an index or
+    // a member pointer given: LEAVE.
+    LeavesAll();
+    break;
+  case EOp::Deref:
+  case EOp::Addr:
+  case EOp::Load:
+  case EOp::Move:
+    // A place register, a conditional, a load: FOLLOW.
+    break;
+  // NONE: a `co_return`'s value and a `co_yield`'s leave by the promise's
+  // call; an exception object is made by stores into what isn't the frame;
+  // a default's use is judged in its own root; the rest act on places.
   case EOp::Coret:
   case EOp::Throw:
   case EOp::Suspend:
   case EOp::Default:
-  case EOp::Field:
-  case EOp::Base:
-  case EOp::Element:
-  case EOp::Deref:
-  case EOp::Addr:
-  case EOp::Load:
-  case EOp::Pointer:
-  case EOp::PtrAdd:
-  case EOp::Compute:
-  case EOp::Move:
   case EOp::InitDone:
   case EOp::Decl:
   case EOp::Ends:
@@ -1220,8 +1295,8 @@ void CFlowSolver::CImpl::waysOut(CState &S, unsigned Block, unsigned Index) {
   }
 }
 
-void CFlowSolver::CImpl::lost(const CValue &From, const CValue &Made) {
-  if (!bReplaying || !LossVisit)
+void CFlowSolver::CImpl::capped(const CValue &From, const CValue &Made) {
+  if (!bReplaying || !LeaveVisit)
     return;
   CValue Lost;
   for (const CTarget Target : From.Targets)
@@ -1232,8 +1307,10 @@ void CFlowSolver::CImpl::lost(const CValue &From, const CValue &Made) {
       Lost.add(Target);
   if (Lost.Targets.empty() || CurrentSite >= Sites.size())
     return;
+  // The instruction whose value the cap cut LEAVES what it no longer shows.
   const auto [Block, Index] = Sites[CurrentSite];
-  LossVisit(Block, Index, Lost);
+  CState Unused;
+  LeaveVisit(Block, Index, ~0u, Unused, Lost, Lost, false);
 }
 
 CTarget CFlowSolver::CImpl::syntheticTarget(const Decl *Declared,
@@ -1356,8 +1433,8 @@ void CFlowSolver::CImpl::settle(CValue &Value, unsigned Register) {
       Kept.add(Target);
   }
   Kept.add(CTarget::make(ETarget::Unknown, 0, bMut));
-  // The places the cap cut: lost.
-  lost(Value, Kept);
+  // The places the cap cut: the instruction leaves them.
+  capped(Value, Kept);
   Value = std::move(Kept);
 }
 
@@ -2226,10 +2303,14 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
       }
       case EPointer::Bits:
       case EPointer::ToInt:
+        // An integer, or other bytes, carries the targets of the pointer it
+        // was made from (CONTRACTS.md §1.C.1), but not as a view: a view
+        // converted so leaves where it is converted (viewUses), and is not
+        // followed through what is made from it (§2.5.0).
+        Result.add(Target.withMut(false));
+        break;
       case EPointer::FromInt:
       case EPointer::OrNull:
-        // An integer carries the targets of the pointer it was made from
-        // (CONTRACTS.md §1.C.1).
         Result.add(Target);
         break;
       case EPointer::Const:
@@ -2275,8 +2356,6 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
                                stepPlace(Id, {EStep::Any, nullptr, 2}),
                                Target.mut()));
     }
-    // A view stepped by a number shows no exact place any more.
-    lost(Given, Result);
     setRegister(S, Instruction.Result, std::move(Result));
     break;
   }
@@ -2588,7 +2667,7 @@ void CFlowSolver::CImpl::run(unsigned Block, CState S,
       }
       if (!Work && LeaveVisit) {
         CurrentSite = FirstSite[At] + Index;
-        waysOut(State, At, Index);
+        viewUses(State, At, Index);
       }
       transfer(State, At, Index);
     }
@@ -2821,19 +2900,14 @@ void CFlowSolver::namedDeclarations(
 
 void CFlowSolver::setLeaveVisitor(
     std::function<void(unsigned Block, unsigned Index, unsigned Operand,
-                       CState &S, const CValue &Own, const CValue &Carried)>
+                       CState &S, const CValue &Own, const CValue &Carried,
+                       bool bFollowed)>
         Visit) {
   Impl->LeaveVisit = std::move(Visit);
 }
 
 CValue CFlowSolver::carried(CState &S, const CValue &Value) {
   return Impl->carried(S, Value);
-}
-
-void CFlowSolver::setLossVisitor(
-    std::function<void(unsigned Block, unsigned Index, const CValue &Lost)>
-        Visit) {
-  Impl->LossVisit = std::move(Visit);
 }
 
 const CPlace &CFlowSolver::place(unsigned Place) const {

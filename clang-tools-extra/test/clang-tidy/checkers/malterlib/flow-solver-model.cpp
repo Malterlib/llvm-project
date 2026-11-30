@@ -196,7 +196,7 @@ void fg_N4() {
   long n = (long)&x;
   "flow-point: n4";
 // CHECK-LABEL: {{^}}point n4 @
-// CHECK-NEXT: Local(n) = {Local(x)}
+// CHECK-NEXT: Local(n) = {Local(x) const}
 // CHECK-NEXT: Local(x) open = {Global(g_Static), unknown(any)}
 // CHECK-NOT: {{^  [^ ]}}
 }
@@ -298,7 +298,7 @@ void fg_U5() {
   CSelfPointer Object{&Object};
   "flow-point: u5";
 // CHECK-LABEL: {{^}}point u5 @
-// CHECK-NEXT: Local(Object).Field(m_p) open = {Local(Object), unknown(any)}
+// CHECK-NEXT: Local(Object).Field(m_p) open = {Local(Object) const, unknown(any)}
 // CHECK-NOT: {{^  [^ ]}}
 }
 // U6: a defaulted copy with a user-written subobject operation is no cell
@@ -400,7 +400,7 @@ void fg_S12() {
   long n = reinterpret_cast<long>(x);
   "flow-point: s12";
 // CHECK-LABEL: {{^}}point s12 @
-// CHECK-NEXT: Local(n) = {Global(g_Static)}
+// CHECK-NEXT: Local(n) = {Global(g_Static) const}
 // CHECK-NEXT: Local(x) = {Global(g_Static)}
 // CHECK-NOT: {{^  [^ ]}}
 }

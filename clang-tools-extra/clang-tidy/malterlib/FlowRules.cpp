@@ -385,13 +385,12 @@ private:
                     bool bFollowed = false);
 
 public:
-  /// THE leaving row: the solver's event of a way out of the frame
-  /// (setLeaveVisitor) with what the operand carries.
+  /// THE leaving row: the solver's event of an operand its table says
+  /// LEAVES (setLeaveVisitor) with what the operand carries; with \p
+  /// bFollowed, of a value followed into a cell, which keeps only the slots
+  /// it shows as places.
   void leavesAt(unsigned Block, unsigned Index, unsigned iOperand, CState &S,
-                const CValue &Own, const CValue &Carried);
-  /// The solver's loss hook: places a view of which \p Lost holds were lost
-  /// at an instruction (pointer arithmetic, the target cap).
-  void lostAt(unsigned Block, unsigned Index, const CValue &Lost);
+                const CValue &Own, const CValue &Carried, bool bFollowed);
 };
 
 } // namespace
@@ -457,15 +456,6 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
     TemporaryInit[Instruction.Target.Id] =
         Solver.valueOf(S, Instruction.Operands[0]);
   const CValue Destination = Solver.valueOf(S, Instruction.Target);
-  // A view stored where it isn't followed leaves; one stored where it is
-  // followed leaves unless it shows its slot as a place.
-  const bool bFollowed =
-      llvm::none_of(Destination.Targets, [&](CTarget Target) {
-        return Target.kind() != ETarget::Place || !Solver.isExact(Target.id());
-      });
-  if (bFollowed)
-    leavingValue(Solver.valueOf(S, Instruction.Operands[0]),
-                 named(Instruction.Operands[0]), Instruction, 0, true);
   // The sinks: the declarations the destination operand names, whatever
   // the object is (CONTRACTS.md §2.5.0), and those of the places a followed
   // view of a slot shows.
@@ -970,7 +960,7 @@ void CVerification::leavingValue(const CValue &Given,
 
 void CVerification::leavesAt(unsigned Block, unsigned Index,
                             unsigned iOperand, CState &S, const CValue &Own,
-                            const CValue &Carried) {
+                            const CValue &Carried, bool bFollowed) {
   CurrentBlock = Block;
   CurrentIndex = Index;
   const CInstruction &Instruction = IR.Blocks[Block].Instructions[Index];
@@ -1043,16 +1033,8 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
                                 Target.kind() == ETarget::Unknown);
       }))
     Named = named(Operand);
-  leavingValue(Leaving, Named, Instruction, bOperand ? iOperand : 0);
-}
-
-void CVerification::lostAt(unsigned Block, unsigned Index,
-                           const CValue &Lost) {
-  // A view of a slot that no longer shows it as a place leaves where it was
-  // made so (CONTRACTS.md §2.5.0).
-  CurrentBlock = Block;
-  CurrentIndex = Index;
-  leavingValue(Lost, {}, IR.Blocks[Block].Instructions[Index], 0);
+  leavingValue(Leaving, Named, Instruction, bOperand ? iOperand : 0,
+               bFollowed);
 }
 
 void CVerification::ret(const CInstruction &Instruction, CState &S) {
@@ -1118,13 +1100,9 @@ void verifyRows(llvm::ArrayRef<CRow> Rows, CFlowSolver &Solver,
   Solver.setLeaveVisitor([Verification](unsigned Block, unsigned Index,
                                         unsigned Operand, CState &S,
                                         const CValue &Own,
-                                        const CValue &Carried) {
-    Verification->leavesAt(Block, Index, Operand, S, Own, Carried);
+                                        const CValue &Carried, bool bFollowed) {
+    Verification->leavesAt(Block, Index, Operand, S, Own, Carried, bFollowed);
   });
-  Solver.setLossVisitor(
-      [Verification](unsigned Block, unsigned Index, const CValue &Lost) {
-        Verification->lostAt(Block, Index, Lost);
-      });
 }
 
 } // namespace clang::tidy::malterlib::flow

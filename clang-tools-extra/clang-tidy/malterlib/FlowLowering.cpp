@@ -5221,6 +5221,9 @@ COperand CLowering::of(unsigned Ctx, const BuiltinBitCastExpr *S) {
   if (S->getSubExpr()->isGLValue())
     Source = load(Ctx, S, Source);
   if (initializesObject(S)) {
+    // The bits read are a computation (what a view leaves by, as of a
+    // scalar result); the object they make holds what can't be told.
+    compute(Ctx, S, {Source});
     const COperand Made = resultObjectOf(Ctx, S);
     store(Ctx, S, Made, {EOperand::Unknown}, EStore::Init);
     return Made.Kind == EOperand::Place ? COperand{EOperand::Object, Made.Id}

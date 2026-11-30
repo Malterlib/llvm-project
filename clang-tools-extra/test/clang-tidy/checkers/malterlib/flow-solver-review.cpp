@@ -311,7 +311,7 @@ void fg_S12(int *y) {
   "flow-point: s12";
 // CHECK-LABEL: {{^}}point s12 @
 // CHECK-NEXT: Local(p) open = {Local(y).Deref, null, unknown(any)}
-// CHECK-NEXT: Local(u) = {Local(p)}
+// CHECK-NEXT: Local(u) = {Local(p) const}
 // CHECK-NOT: {{^  [^ ]}}
 }
 

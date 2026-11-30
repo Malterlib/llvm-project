@@ -220,31 +220,30 @@ public:
   /// solve().
   void setVisitor(
       std::function<void(unsigned Block, unsigned Index, CState &S)> Visit);
-  /// Called, in the replay, where an instruction makes a value from one
-  /// that showed exact places and the value made no longer shows some of
-  /// them (pointer arithmetic, the target cap): \p Lost holds the places
-  /// lost, with their Mut bits (CONTRACTS.md §2.5.0: a view of an annotated
-  /// slot that becomes inexact leaves). Set before solve().
-  void setLossVisitor(
-      std::function<void(unsigned Block, unsigned Index, const CValue &Lost)>
-          Visit);
-  /// Called, in the replay, before each instruction that is a way out of the
-  /// frame, with each operand that leaves by it and what that operand
-  /// carries (carried): an argument of a call, by value too; a store into
-  /// memory or an OPEN cell; `ret` of the root, `rampret`; the closure that
-  /// leaves; an `unknown`'s operands (CONTRACTS.md §2.5.0, after the second
-  /// audit). Set before solve().
+  /// Called, in the replay, by THE table of what each instruction does with
+  /// an operand that may carry a view (CONTRACTS.md §2.5.0, after the third
+  /// audit), for each operand the instruction LEAVES with (an integer, bytes,
+  /// a bit cast, arithmetic, every way out of the frame: an argument of a
+  /// call, by value too; a store into what isn't a pointer-typed EXACT cell;
+  /// `ret` of the root, `rampret`; the closure that leaves; an `unknown`'s
+  /// operands), with what that operand carries (carried); also where the
+  /// target cap cut places of a value (\p Operand ~0u), and, with \p
+  /// bFollowed, for a value FOLLOWED into a pointer-typed EXACT cell, which
+  /// keeps the places it shows and not what its operand names. Set before
+  /// solve().
   /// \p Own is the operand's own value, as the callee sees it (a reference
   /// to const: a const view).
   void setLeaveVisitor(std::function<void(unsigned Block, unsigned Index,
                                           unsigned Operand, CState &S,
                                           const CValue &Own,
-                                          const CValue &Carried)>
+                                          const CValue &Carried,
+                                          bool bFollowed)>
                            Visit);
   /// THE targets a value carries out of the frame: its own, and of each
   /// frame object of a cell kind it names (an aggregate copied or given
   /// whole, a reference member's slot), what every cell of it holds. An
-  /// integer made from a pointer carries its targets already (§1.C.1).
+  /// integer made from a pointer carries its targets, but never as a view
+  /// (a view leaves where it is converted).
   CValue carried(CState &S, const CValue &Value);
   /// In a visit: the value of \p Operand, and what the places of \p From
   /// hold, in \p S; the source rows also by \p Named, the declarations the
