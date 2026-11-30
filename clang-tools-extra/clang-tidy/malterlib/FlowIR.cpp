@@ -364,8 +364,6 @@ static std::string kindText(const CInstruction &Instruction) {
       return "virtual";
     case ECall::Indirect:
       return "indirect";
-    case ECall::Language:
-      return "language";
     }
     break;
   case EOp::Pointer:
@@ -640,6 +638,8 @@ void dumpIR(const CFunctionIR &IR, llvm::raw_ostream &Out,
         Out << " returns_twice";
       if (Instruction.bCoreturnLeavesBody)
         Out << " coreturn";
+      if (Instruction.bImplicit)
+        Out << " implicit";
       if (Instruction.bThrows)
         Out << " throws";
       Out << "  ;";
@@ -678,8 +678,7 @@ bool uniqueBase(const CXXRecordDecl *Object, const CXXRecordDecl *Base) {
   return !Paths.isAmbiguous(Object->getASTContext().getCanonicalTagType(Base));
 }
 
-CMakingOrder::CMakingOrder(const CFunctionIR &IR, ASTContext *Context)
-    : IR(IR), Context(Context) {
+CMakingOrder::CMakingOrder(const CFunctionIR &IR) : IR(IR) {
   // The dominators (Cooper, Harvey, Kennedy), over every edge.
   const unsigned nBlocks = IR.Blocks.size();
   std::vector<unsigned> Order;
@@ -773,157 +772,36 @@ bool CMakingOrder::madeOnEveryWay(unsigned Place) const {
   return false;
 }
 
-bool CMakingOrder::sequenced(const CInstruction &A,
-                             const CInstruction &B) const {
-  if (!Context)
-    return false;
-  TraversalKindScope AsIs(*Context, TK_AsIs);
-  // Each one's statement in the context they share: up from a context to
-  // where it is evaluated (a default's use, an inlined lambda's call).
-  auto Chain = [&](const CInstruction &Made) {
-    std::vector<std::pair<unsigned, const Stmt *>> Up;
-    const Stmt *At = Made.Source;
-    for (unsigned Ctx = Made.Context;;) {
-      Up.push_back({Ctx, At});
-      if (Ctx == 0 || Ctx >= IR.Contexts.size())
-        break;
-      At = IR.Contexts[Ctx].Anchor;
-      Ctx = IR.Contexts[Ctx].Parent;
-    }
-    return Up;
-  };
-  const auto UpA = Chain(A);
-  const auto UpB = Chain(B);
-  const Stmt *InA = nullptr;
-  const Stmt *InB = nullptr;
-  for (const auto &[CtxA, StmtA] : UpA) {
-    for (const auto &[CtxB, StmtB] : UpB)
-      if (CtxA == CtxB) {
-        InA = StmtA;
-        InB = StmtB;
-        break;
-      }
-    if (InA || InB)
-      break;
-  }
-  if (!InA || !InB || InA == InB)
-    return false;
-  // The ancestors of a statement up to its full expression (the outermost
-  // expression; a statement in a statement expression is one of its own).
-  auto Ancestors = [&](const Stmt *From) {
-    std::vector<const Stmt *> Path{From};
-    for (DynTypedNode Node = DynTypedNode::create(*From);;) {
-      const auto Parents = Context->getParents(Node);
-      if (Parents.empty())
-        break;
-      Node = Parents[0];
-      const auto *Parent = Node.get<Expr>();
-      if (!Parent)
-        break;
-      Path.push_back(Parent);
-    }
-    return Path;
-  };
-  const auto PathA = Ancestors(InA);
-  const auto PathB = Ancestors(InB);
-  // In different full expressions: sequenced.
-  if (PathA.back() != PathB.back())
-    return true;
-  // The innermost expression both are in, and the operand of it each is
-  // in.
-  const Stmt *Common = nullptr;
-  const Stmt *OperandA = nullptr;
-  const Stmt *OperandB = nullptr;
-  for (unsigned iA = 0; iA < PathA.size() && !Common; ++iA)
-    for (unsigned iB = 0; iB < PathB.size(); ++iB)
-      if (PathA[iA] == PathB[iB]) {
-        Common = PathA[iA];
-        OperandA = iA ? PathA[iA - 1] : nullptr;
-        OperandB = iB ? PathB[iB - 1] : nullptr;
-        break;
-      }
-  // One within the other: an operand is evaluated before what uses it.
-  if (!Common || !OperandA || !OperandB)
-    return Common != nullptr;
-  // The operands the language orders.
-  if (const auto *Binary = dyn_cast<BinaryOperator>(Common))
-    return Binary->isCommaOp() || Binary->isLogicalOp() ||
-           Binary->isAssignmentOp() || Binary->isShiftOp() ||
-           Binary->isPtrMemOp();
-  if (isa<AbstractConditionalOperator, InitListExpr, ArraySubscriptExpr,
-          CoroutineSuspendExpr>(Common))
-    return true;
-  if (const auto *Construct = dyn_cast<CXXConstructExpr>(Common))
-    return Construct->isListInitialization();
-  if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Common)) {
-    switch (Operator->getOperator()) {
-    case OO_Equal:
-    case OO_PlusEqual:
-    case OO_MinusEqual:
-    case OO_StarEqual:
-    case OO_SlashEqual:
-    case OO_PercentEqual:
-    case OO_CaretEqual:
-    case OO_AmpEqual:
-    case OO_PipeEqual:
-    case OO_LessLessEqual:
-    case OO_GreaterGreaterEqual:
-    case OO_LessLess:
-    case OO_GreaterGreater:
-    case OO_ArrowStar:
-    case OO_Comma:
-    case OO_AmpAmp:
-    case OO_PipePipe:
-    case OO_Subscript:
-      return true;
-    case OO_Call:
-      // The object is the postfix expression, before the arguments (D9).
-      if (Operator->getNumArgs() &&
-          (OperandA == Operator->getArg(0) || OperandB == Operator->getArg(0)))
-        return true;
-      [[fallthrough]];
-    default:
-      // The callee before the operands; the operands not.
-      return OperandA == Operator->getCallee() ||
-             OperandB == Operator->getCallee();
-    }
-  }
-  if (const auto *Call = dyn_cast<CallExpr>(Common)) {
-    // The callee (and its object) before the arguments; the arguments not.
-    // The object of an explicit object member function called by its name
-    // is argument 0, of the postfix expression too (D9).
-    const auto *Named =
-        dyn_cast<DeclRefExpr>(Call->getCallee()->IgnoreImpCasts());
-    const auto *Method =
-        Named ? dyn_cast<CXXMethodDecl>(Named->getDecl()) : nullptr;
-    if (Method && Method->isExplicitObjectMemberFunction() &&
-        Call->getNumArgs() &&
-        (OperandA == Call->getArg(0) || OperandB == Call->getArg(0)))
-      return true;
-    return OperandA == Call->getCallee() || OperandB == Call->getCallee();
-  }
-  if (const auto *New = dyn_cast<CXXNewExpr>(Common))
-    // The allocation (its size and placement arguments) before the
-    // initializer.
-    return OperandA == New->getInitializer() ||
-           OperandB == New->getInitializer();
-  return false;
-}
-
 EMadeBefore CMakingOrder::madeBefore(unsigned A, unsigned B) const {
+  // Only of two named locals declared by different declaration statements
+  // (LOWERING.md §5.11): every `decl` of one dominates every `decl` of the
+  // other. Of anything else (temporaries, parameters, two declarators of
+  // one statement) the order isn't known.
   const auto MadeA = Makers.find(A);
   const auto MadeB = Makers.find(B);
   if (MadeA == Makers.end() || MadeB == Makers.end() || A == B)
     return EMadeBefore::NotKnown;
-  // Every instruction making A dominates every one making B, or the other
-  // way; and the language sequences each pair (not the CFG's linearization
-  // of operands it leaves unsequenced).
+  auto Named = [&](unsigned Place) {
+    const CPlace &Of = IR.Places[Place];
+    return Of.Root == ERoot::Local && Of.Path.empty() &&
+           isa_and_nonnull<VarDecl>(static_cast<const Decl *>(Of.Anchor)) &&
+           !isa<ParmVarDecl>(static_cast<const Decl *>(Of.Anchor));
+  };
+  if (!Named(A) || !Named(B))
+    return EMadeBefore::NotKnown;
+  // Declarators of one declaration statement (the CFG has a statement of
+  // its own for each) begin at its declaration specifiers.
+  if (static_cast<const Decl *>(IR.Places[A].Anchor)->getBeginLoc() ==
+      static_cast<const Decl *>(IR.Places[B].Anchor)->getBeginLoc())
+    return EMadeBefore::NotKnown;
   bool bBefore = true;
   bool bAfter = true;
   for (const auto &[BlockA, IndexA] : MadeA->second)
     for (const auto &[BlockB, IndexB] : MadeB->second) {
-      if (!sequenced(IR.Blocks[BlockA].Instructions[IndexA],
-                     IR.Blocks[BlockB].Instructions[IndexB]))
+      const Stmt *StatementA = IR.Blocks[BlockA].Instructions[IndexA].Source;
+      const Stmt *StatementB = IR.Blocks[BlockB].Instructions[IndexB].Source;
+      if (!isa_and_nonnull<DeclStmt>(StatementA) ||
+          !isa_and_nonnull<DeclStmt>(StatementB))
         return EMadeBefore::NotKnown;
       bBefore &= dominates(BlockA, IndexA, BlockB, IndexB);
       bAfter &= dominates(BlockB, IndexB, BlockA, IndexA);

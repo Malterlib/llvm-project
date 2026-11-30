@@ -52,12 +52,23 @@ struct CLoweringStats {
   llvm::StringMap<SourceLocation> Example;
   unsigned Roots = 0;
   unsigned Failed = 0;
+  /// The roots refused because they contain a construct outside the
+  /// supported subset (LOWERING.md §0): how many of each reason, and each
+  /// refusal's reason and the location of the construct, in the function's
+  /// own file range (CONTRACTS.md §5.14: what a "not analysed" diagnostic
+  /// is reported at).
+  llvm::StringMap<unsigned> Refused;
+  std::vector<std::pair<SourceLocation, std::string>> RefusedAt;
   /// The roots that failed, where they are.
   std::vector<SourceLocation> FailedAt;
   /// The suspensions in the initialization of an aggregate, a closure or an
   /// array with a part of a class built before them, which their destroy
   /// ways don't end (LOWERING.md §5.6); of those, the ones with such a part
   /// with a destructor that isn't trivial; where the first few are.
+  /// The calls and constructions below a constant clang has the value of
+  /// (an immediate invocation) and in a `constexpr` variable's initializer:
+  /// none of them runs (LOWERING.md §9).
+  unsigned ConstantCalls = 0;
   unsigned SuspensionsInParts = 0;
   unsigned SuspensionsInPartsWithDestructor = 0;
   std::vector<SourceLocation> SuspensionsInPartsAt;
@@ -74,8 +85,16 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
 /// calls it, not as a root.
 bool isCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context);
 
-/// The IR of \p Root; null when no CFG can be built of it (counted in \p
-/// Stats as failed).
+/// Why \p Root is outside the supported subset, and where (LOWERING.md
+/// §0); a null reason when everything in it is supported.
+struct CRefusal {
+  const char *Reason = nullptr;
+  SourceLocation At;
+};
+CRefusal refusalOf(const CRoot &Root, ASTContext &Context);
+
+/// The IR of \p Root; null when it is refused (refusalOf, counted in
+/// \p Stats as refused) or no CFG can be built of it (counted as failed).
 std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,
                                        CLoweringStats &Stats);
 

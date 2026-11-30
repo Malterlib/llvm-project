@@ -54,24 +54,17 @@ struct strong_ordering {
 inline constexpr strong_ordering strong_ordering::less{-1},
 // CHECK-LABEL: root std::strong_ordering::less initializer
 // CHECK:  B0 entry
+// CHECK-NEXT: store init Global(less).Field(v) [num]  ;{{.*}}
 // CHECK-NEXT: goto -> B1
-// CHECK:  B1
-// CHECK-NEXT: %1 = compute [num]  ;{{.*}}
-// CHECK-NEXT: construct Global(less) std::strong_ordering::strong_ordering [%1] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B3
     strong_ordering::equal{0}, strong_ordering::greater{1};
 // CHECK-LABEL: root std::strong_ordering::equal initializer
 // CHECK:  B0 entry
+// CHECK-NEXT: store init Global(equal).Field(v) [num]  ;{{.*}}
 // CHECK-NEXT: goto -> B1
-// CHECK:  B1
-// CHECK-NEXT: construct Global(equal) std::strong_ordering::strong_ordering [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B3
 // CHECK-LABEL: root std::strong_ordering::greater initializer
 // CHECK:  B0 entry
+// CHECK-NEXT: store init Global(greater).Field(v) [num]  ;{{.*}}
 // CHECK-NEXT: goto -> B1
-// CHECK:  B1
-// CHECK-NEXT: construct Global(greater) std::strong_ordering::strong_ordering [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B3
 struct weak_ordering {
   int v;
   constexpr weak_ordering(int x) : v(x) {}
@@ -236,74 +229,11 @@ void f2() { try { throw E(); } catch (E &e) { D d; use(e.v); } }
 // handler with a branch before a declaration / none rethrows at its end.
 struct C3 { D m; C3(); C3(int); };
 C3::C3() try : m() { use(0); } catch (...) { if (g()) use(1); D d; use(2); }
-// CHECK-LABEL: root D1::C3::C3 function
-// CHECK:  B0 entry
-// CHECK-NEXT: goto -> B1
-// CHECK:  B1
-// CHECK-NEXT: construct This.Field(m) D::D throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B3
-// CHECK:  B2
-// CHECK-NEXT: initdone This.Field(m)  ;{{.*}}
-// CHECK-NEXT: call direct use [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B12 !B3
-// CHECK:  B3
-// CHECK-NEXT: dispatch -> B4
-// CHECK:  B4
-// CHECK-NEXT: %1 = call direct g throws  ;{{.*}}
-// CHECK-NEXT: goto -> B5 !B13
-// CHECK:  B5
-// CHECK-NEXT: %2 = compute [%1]  ;{{.*}}
-// CHECK-NEXT: branch %2 -> B6 B7
-// CHECK:  B6
-// CHECK-NEXT: call direct use [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B7 !B13
-// CHECK:  B7
-// CHECK-NEXT: construct Local(d) D::D throws  ;{{.*}}
-// CHECK-NEXT: goto -> B8 !B13
-// CHECK:  B8
-// CHECK-NEXT: decl Local(d)  ;{{.*}}
-// CHECK-NEXT: call direct use [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B9 !B11
-// CHECK:  B9
-// CHECK-NEXT: ends [Local(d) D::~D]  ;{{.*}}
-// CHECK-NEXT: goto -> B10
-// CHECK:  B10
-// CHECK-NEXT: throw throws  ;{{.*}}
-// CHECK-NEXT: goto -> !B13
-// CHECK:  B11
-// CHECK-NEXT: unwound [Local(d)]  ;{{.*}}
-// CHECK-NEXT: goto -> B13
+// CHECK-LABEL: root D1::C3::C3 refused: a function-try-block of a constructor or a destructor
+// CHECK-SAME: {{^}} @[[@LINE-2]]:10
 C3::C3(int) try : m() { use(0); } catch (...) { D d; use(2); }
-// CHECK-LABEL: root D1::C3::C3 function
-// CHECK:  B0 entry
-// CHECK-NEXT: param Local(#param0)  ;{{.*}}
-// CHECK-NEXT: decl Local(#param0)  ;{{.*}}
-// CHECK-NEXT: goto -> B1
-// CHECK:  B1
-// CHECK-NEXT: construct This.Field(m) D::D throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B3
-// CHECK:  B2
-// CHECK-NEXT: initdone This.Field(m)  ;{{.*}}
-// CHECK-NEXT: call direct use [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B9 !B3
-// CHECK:  B3
-// CHECK-NEXT: dispatch -> B4
-// CHECK:  B4
-// CHECK-NEXT: construct Local(d) D::D throws  ;{{.*}}
-// CHECK-NEXT: goto -> B5 !B10
-// CHECK:  B5
-// CHECK-NEXT: decl Local(d)  ;{{.*}}
-// CHECK-NEXT: call direct use [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B6 !B8
-// CHECK:  B6
-// CHECK-NEXT: ends [Local(d) D::~D]  ;{{.*}}
-// CHECK-NEXT: goto -> B7
-// CHECK:  B7
-// CHECK-NEXT: throw throws  ;{{.*}}
-// CHECK-NEXT: goto -> !B10
-// CHECK:  B8
-// CHECK-NEXT: unwound [Local(d)]  ;{{.*}}
-// CHECK-NEXT: goto -> B10
+// CHECK-LABEL: root D1::C3::C3 refused: a function-try-block of a constructor or a destructor
+// CHECK-SAME: {{^}} @[[@LINE-2]]:13
 } // namespace D1
 
 // D2: leaving two handlers at once / one.
@@ -437,8 +367,8 @@ Task c1() { try { throw E(); } catch (E &e) { co_return e.v; } co_return 0; }
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: %1 = call language __builtin_coro_size  ;{{.*}} ctx 1
-// CHECK-NEXT: %2 = call language operator new [%1] throws  ;{{.*}} ctx 1
+// CHECK-NEXT: %1 = call direct __builtin_coro_size  ;{{.*}} ctx 1
+// CHECK-NEXT: %2 = call direct operator new [%1] throws  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B2 !B25
 // CHECK:  B2
 // CHECK-NEXT: construct Local(__promise) Task::promise_type::promise_type throws  ;{{.*}} ctx 2
@@ -447,27 +377,27 @@ Task c1() { try { throw E(); } catch (E &e) { co_return e.v; } co_return 0; }
 // CHECK-NEXT: decl frame Local(__promise)  ;{{.*}} ctx 2
 // CHECK-NEXT: goto -> B4
 // CHECK:  B4
-// CHECK-NEXT: call language Task::promise_type::get_return_object [Local(__promise)] -> ReturnSlot throws  ;{{.*}} ctx 3
+// CHECK-NEXT: call direct Task::promise_type::get_return_object [Local(__promise)] -> ReturnSlot throws  ;{{.*}} ctx 3
 // CHECK-NEXT: goto -> B5 !B23
 // CHECK:  B5
 // CHECK-NEXT: rampret [obj ReturnSlot]  ;{{.*}} ctx 3
 // CHECK-NEXT: goto -> B6
 // CHECK:  B6
-// CHECK-NEXT: call language Task::promise_type::initial_suspend [Local(__promise)] -> Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct Task::promise_type::initial_suspend [Local(__promise)] -> Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 4
-// CHECK-NEXT: %3 = call language std::suspend_always::await_ready [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: %3 = call direct std::suspend_always::await_ready [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: branch %3 -> B8 B7
 // CHECK:  B7
-// CHECK-NEXT: %4 = call language __builtin_coro_frame  ;{{.*}} ctx 4
-// CHECK-NEXT: call language std::coroutine_handle<Task::promise_type>::from_address [%4] -> Temporary#2(CallExpr)  ;{{.*}} ctx 4
+// CHECK-NEXT: %4 = call direct __builtin_coro_frame  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%4] -> Temporary#2(CallExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#2(CallExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: construct Temporary#3(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#2(CallExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#3(ImplicitCastExpr)  ;{{.*}} ctx 4
-// CHECK-NEXT: call language std::suspend_always::await_suspend [Temporary#1(MaterializeTemporaryExpr), obj Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct std::suspend_always::await_suspend [Temporary#1(MaterializeTemporaryExpr), obj Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: suspend initial  ;{{.*}} ctx 4
 // CHECK-NEXT: goto -> B8 ~B20
 // CHECK:  B8
-// CHECK-NEXT: call language std::suspend_always::await_resume [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct std::suspend_always::await_resume [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: ends [Temporary#1(MaterializeTemporaryExpr), maybe Temporary#2(CallExpr), maybe Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: goto -> B9
 // CHECK:  B9
@@ -486,7 +416,7 @@ Task c1() { try { throw E(); } catch (E &e) { co_return e.v; } co_return 0; }
 // CHECK-NEXT: %6 = deref %5  ;{{.*}} ctx 5
 // CHECK-NEXT: %7 = field %6 v  ;{{.*}} ctx 5
 // CHECK-NEXT: %8 = load %7  ;{{.*}} ctx 5
-// CHECK-NEXT: call language Task::promise_type::return_value [Local(__promise), %8] coreturn throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct Task::promise_type::return_value [Local(__promise), %8] coreturn throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B13 !B14
 // CHECK:  B13
 // CHECK-NEXT: coret  ;{{.*}} ctx 5
@@ -496,24 +426,24 @@ Task c1() { try { throw E(); } catch (E &e) { co_return e.v; } co_return 0; }
 // CHECK-NEXT: unwound [Local(e)]  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B15
 // CHECK:  B15
-// CHECK-NEXT: call language Task::promise_type::unhandled_exception [Local(__promise)] throws  ;{{.*}} ctx 6
+// CHECK-NEXT: call direct Task::promise_type::unhandled_exception [Local(__promise)] throws  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B16 !B25
 // CHECK:  B16
-// CHECK-NEXT: call language Task::promise_type::final_suspend [Local(__promise)] -> Temporary#5(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct Task::promise_type::final_suspend [Local(__promise)] -> Temporary#5(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#5(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
-// CHECK-NEXT: %9 = call language std::suspend_always::await_ready [Temporary#5(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: %9 = call direct std::suspend_always::await_ready [Temporary#5(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: branch %9 -> B18 B17
 // CHECK:  B17
-// CHECK-NEXT: %10 = call language __builtin_coro_frame  ;{{.*}} ctx 7
-// CHECK-NEXT: call language std::coroutine_handle<Task::promise_type>::from_address [%10] -> Temporary#6(CallExpr)  ;{{.*}} ctx 7
+// CHECK-NEXT: %10 = call direct __builtin_coro_frame  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%10] -> Temporary#6(CallExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#6(CallExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: construct Temporary#7(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#6(CallExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#7(ImplicitCastExpr)  ;{{.*}} ctx 7
-// CHECK-NEXT: call language std::suspend_always::await_suspend [Temporary#5(MaterializeTemporaryExpr), obj Temporary#7(ImplicitCastExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct std::suspend_always::await_suspend [Temporary#5(MaterializeTemporaryExpr), obj Temporary#7(ImplicitCastExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: suspend final  ;{{.*}} ctx 7
 // CHECK-NEXT: goto -> B18 ~B19
 // CHECK:  B18
-// CHECK-NEXT: call language std::suspend_always::await_resume [Temporary#5(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct std::suspend_always::await_resume [Temporary#5(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: ends [Temporary#5(MaterializeTemporaryExpr), maybe Temporary#6(CallExpr), maybe Temporary#7(ImplicitCastExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: goto -> B21
 // CHECK:  B19
@@ -526,10 +456,10 @@ Task c1() { try { throw E(); } catch (E &e) { co_return e.v; } co_return 0; }
 // CHECK-NEXT: ends [Local(__promise) Task::promise_type::~promise_type]  ;{{.*}}
 // CHECK-NEXT: goto -> B22
 // CHECK:  B22
-// CHECK-NEXT: %11 = call language __builtin_coro_frame  ;{{.*}} ctx 8
-// CHECK-NEXT: %12 = call language __builtin_coro_free [%11]  ;{{.*}} ctx 8
-// CHECK-NEXT: %13 = call language __builtin_coro_size  ;{{.*}} ctx 8
-// CHECK-NEXT: call language operator delete [%12, %13]  ;{{.*}} ctx 8
+// CHECK-NEXT: %11 = call direct __builtin_coro_frame  ;{{.*}} ctx 8
+// CHECK-NEXT: %12 = call direct __builtin_coro_free [%11]  ;{{.*}} ctx 8
+// CHECK-NEXT: %13 = call direct __builtin_coro_size  ;{{.*}} ctx 8
+// CHECK-NEXT: call direct operator delete [%12, %13]  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B24
 // CHECK:  B23
 // CHECK-NEXT: unwound [Local(__promise)]  ;{{.*}} ctx 3
@@ -550,8 +480,8 @@ Task c2(D a) { D x; co_await Awaitable(); co_return x.v; }
 // CHECK-NEXT: decl Local(a)  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: %1 = call language __builtin_coro_size  ;{{.*}} ctx 1
-// CHECK-NEXT: %2 = call language operator new [%1] throws  ;{{.*}} ctx 1
+// CHECK-NEXT: %1 = call direct __builtin_coro_size  ;{{.*}} ctx 1
+// CHECK-NEXT: %2 = call direct operator new [%1] throws  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B2 !B38
 // CHECK:  B2
 // CHECK-NEXT: construct Local(a') D::D [&Local(a)] throws  ;{{.*}} ctx 2
@@ -566,7 +496,7 @@ Task c2(D a) { D x; co_await Awaitable(); co_return x.v; }
 // CHECK-NEXT: decl frame Local(__promise)  ;{{.*}} ctx 3
 // CHECK-NEXT: goto -> B6
 // CHECK:  B6
-// CHECK-NEXT: call language Task::promise_type::get_return_object [Local(__promise)] -> ReturnSlot throws  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct Task::promise_type::get_return_object [Local(__promise)] -> ReturnSlot throws  ;{{.*}} ctx 4
 // CHECK-NEXT: goto -> B7 !B35
 // CHECK:  B7
 // CHECK-NEXT: rampret [obj ReturnSlot]  ;{{.*}} ctx 4
@@ -575,21 +505,21 @@ Task c2(D a) { D x; co_await Awaitable(); co_return x.v; }
 // CHECK-NEXT: ends [Local(a) D::~D]  ;{{.*}}
 // CHECK-NEXT: goto -> B9
 // CHECK:  B9
-// CHECK-NEXT: call language Task::promise_type::initial_suspend [Local(__promise)] -> Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct Task::promise_type::initial_suspend [Local(__promise)] -> Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: %3 = call language std::suspend_always::await_ready [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
+// CHECK-NEXT: %3 = call direct std::suspend_always::await_ready [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: branch %3 -> B11 B10
 // CHECK:  B10
-// CHECK-NEXT: %4 = call language __builtin_coro_frame  ;{{.*}} ctx 5
-// CHECK-NEXT: call language std::coroutine_handle<Task::promise_type>::from_address [%4] -> Temporary#2(CallExpr)  ;{{.*}} ctx 5
+// CHECK-NEXT: %4 = call direct __builtin_coro_frame  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%4] -> Temporary#2(CallExpr)  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#2(CallExpr)  ;{{.*}} ctx 5
 // CHECK-NEXT: construct Temporary#3(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#2(CallExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#3(ImplicitCastExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: call language std::suspend_always::await_suspend [Temporary#1(MaterializeTemporaryExpr), obj Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct std::suspend_always::await_suspend [Temporary#1(MaterializeTemporaryExpr), obj Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: suspend initial  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B11 ~B32
 // CHECK:  B11
-// CHECK-NEXT: call language std::suspend_always::await_resume [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct std::suspend_always::await_resume [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: ends [Temporary#1(MaterializeTemporaryExpr), maybe Temporary#2(CallExpr), maybe Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B12
 // CHECK:  B12
@@ -599,34 +529,34 @@ Task c2(D a) { D x; co_await Awaitable(); co_return x.v; }
 // CHECK-NEXT: decl Local(x)  ;{{.*}} ctx 6
 // CHECK-NEXT: construct Temporary#4(MaterializeTemporaryExpr) Awaitable::Awaitable  ;{{.*}} ctx 6
 // CHECK-NEXT: decl Temporary#4(MaterializeTemporaryExpr)  ;{{.*}} ctx 6
-// CHECK-NEXT: call language Awaitable::operator co_await [Temporary#4(MaterializeTemporaryExpr)] -> Temporary#5(MaterializeTemporaryExpr) throws  ;{{.*}} ctx 6
+// CHECK-NEXT: call direct Awaitable::operator co_await [Temporary#4(MaterializeTemporaryExpr)] -> Temporary#5(MaterializeTemporaryExpr) throws  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B14 !B26
 // CHECK:  B14
 // CHECK-NEXT: decl Temporary#5(MaterializeTemporaryExpr)  ;{{.*}} ctx 6
-// CHECK-NEXT: %5 = call language Aw::await_ready [Temporary#5(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 6
+// CHECK-NEXT: %5 = call direct Aw::await_ready [Temporary#5(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B15 !B25
 // CHECK:  B15
 // CHECK-NEXT: branch %5 -> B18 B16
 // CHECK:  B16
-// CHECK-NEXT: %6 = call language __builtin_coro_frame  ;{{.*}} ctx 6
-// CHECK-NEXT: call language std::coroutine_handle<Task::promise_type>::from_address [%6] -> Temporary#6(CallExpr)  ;{{.*}} ctx 6
+// CHECK-NEXT: %6 = call direct __builtin_coro_frame  ;{{.*}} ctx 6
+// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%6] -> Temporary#6(CallExpr)  ;{{.*}} ctx 6
 // CHECK-NEXT: decl Temporary#6(CallExpr)  ;{{.*}} ctx 6
 // CHECK-NEXT: construct Temporary#7(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#6(CallExpr)]  ;{{.*}} ctx 6
 // CHECK-NEXT: decl Temporary#7(ImplicitCastExpr)  ;{{.*}} ctx 6
-// CHECK-NEXT: call language Aw::await_suspend [Temporary#5(MaterializeTemporaryExpr), obj Temporary#7(ImplicitCastExpr)] -> Temporary#8(MaterializeTemporaryExpr) throws  ;{{.*}} ctx 6
+// CHECK-NEXT: call direct Aw::await_suspend [Temporary#5(MaterializeTemporaryExpr), obj Temporary#7(ImplicitCastExpr)] -> Temporary#8(MaterializeTemporaryExpr) throws  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B17 !B24
 // CHECK:  B17
 // CHECK-NEXT: decl Temporary#8(MaterializeTemporaryExpr)  ;{{.*}} ctx 6
-// CHECK-NEXT: %7 = call language std::coroutine_handle<>::address [Temporary#8(MaterializeTemporaryExpr)]  ;{{.*}} ctx 6
+// CHECK-NEXT: %7 = call direct std::coroutine_handle<>::address [Temporary#8(MaterializeTemporaryExpr)]  ;{{.*}} ctx 6
 // CHECK-NEXT: suspend await  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B18 ~B23
 // CHECK:  B18
-// CHECK-NEXT: %8 = call language Aw::await_resume [Temporary#5(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 6
+// CHECK-NEXT: %8 = call direct Aw::await_resume [Temporary#5(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B19 !B22
 // CHECK:  B19
 // CHECK-NEXT: ends [Temporary#4(MaterializeTemporaryExpr), Temporary#5(MaterializeTemporaryExpr) Aw::~Aw, maybe Temporary#6(CallExpr), maybe Temporary#7(ImplicitCastExpr), maybe Temporary#8(MaterializeTemporaryExpr)]  ;{{.*}} ctx 6
 // CHECK-NEXT: %9 = load Local(x).Field(v)  ;{{.*}} ctx 6
-// CHECK-NEXT: call language Task::promise_type::return_value [Local(__promise), %9] coreturn throws  ;{{.*}} ctx 6
+// CHECK-NEXT: call direct Task::promise_type::return_value [Local(__promise), %9] coreturn throws  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B20 !B21
 // CHECK:  B20
 // CHECK-NEXT: coret  ;{{.*}} ctx 6
@@ -651,24 +581,24 @@ Task c2(D a) { D x; co_await Awaitable(); co_return x.v; }
 // CHECK-NEXT: unwound [Local(x), Temporary#4(MaterializeTemporaryExpr)]  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B27
 // CHECK:  B27
-// CHECK-NEXT: call language Task::promise_type::unhandled_exception [Local(__promise)] throws  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct Task::promise_type::unhandled_exception [Local(__promise)] throws  ;{{.*}} ctx 7
 // CHECK-NEXT: goto -> B28 !B38
 // CHECK:  B28
-// CHECK-NEXT: call language Task::promise_type::final_suspend [Local(__promise)] -> Temporary#9(MaterializeTemporaryExpr)  ;{{.*}} ctx 8
+// CHECK-NEXT: call direct Task::promise_type::final_suspend [Local(__promise)] -> Temporary#9(MaterializeTemporaryExpr)  ;{{.*}} ctx 8
 // CHECK-NEXT: decl Temporary#9(MaterializeTemporaryExpr)  ;{{.*}} ctx 8
-// CHECK-NEXT: %10 = call language std::suspend_always::await_ready [Temporary#9(MaterializeTemporaryExpr)]  ;{{.*}} ctx 8
+// CHECK-NEXT: %10 = call direct std::suspend_always::await_ready [Temporary#9(MaterializeTemporaryExpr)]  ;{{.*}} ctx 8
 // CHECK-NEXT: branch %10 -> B30 B29
 // CHECK:  B29
-// CHECK-NEXT: %11 = call language __builtin_coro_frame  ;{{.*}} ctx 8
-// CHECK-NEXT: call language std::coroutine_handle<Task::promise_type>::from_address [%11] -> Temporary#10(CallExpr)  ;{{.*}} ctx 8
+// CHECK-NEXT: %11 = call direct __builtin_coro_frame  ;{{.*}} ctx 8
+// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%11] -> Temporary#10(CallExpr)  ;{{.*}} ctx 8
 // CHECK-NEXT: decl Temporary#10(CallExpr)  ;{{.*}} ctx 8
 // CHECK-NEXT: construct Temporary#11(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#10(CallExpr)]  ;{{.*}} ctx 8
 // CHECK-NEXT: decl Temporary#11(ImplicitCastExpr)  ;{{.*}} ctx 8
-// CHECK-NEXT: call language std::suspend_always::await_suspend [Temporary#9(MaterializeTemporaryExpr), obj Temporary#11(ImplicitCastExpr)]  ;{{.*}} ctx 8
+// CHECK-NEXT: call direct std::suspend_always::await_suspend [Temporary#9(MaterializeTemporaryExpr), obj Temporary#11(ImplicitCastExpr)]  ;{{.*}} ctx 8
 // CHECK-NEXT: suspend final  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B30 ~B31
 // CHECK:  B30
-// CHECK-NEXT: call language std::suspend_always::await_resume [Temporary#9(MaterializeTemporaryExpr)]  ;{{.*}} ctx 8
+// CHECK-NEXT: call direct std::suspend_always::await_resume [Temporary#9(MaterializeTemporaryExpr)]  ;{{.*}} ctx 8
 // CHECK-NEXT: ends [Temporary#9(MaterializeTemporaryExpr), maybe Temporary#10(CallExpr), maybe Temporary#11(ImplicitCastExpr)]  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B33
 // CHECK:  B31
@@ -681,10 +611,10 @@ Task c2(D a) { D x; co_await Awaitable(); co_return x.v; }
 // CHECK-NEXT: ends [Local(__promise) Task::promise_type::~promise_type, Local(a') D::~D]  ;{{.*}}
 // CHECK-NEXT: goto -> B34
 // CHECK:  B34
-// CHECK-NEXT: %12 = call language __builtin_coro_frame  ;{{.*}} ctx 9
-// CHECK-NEXT: %13 = call language __builtin_coro_free [%12]  ;{{.*}} ctx 9
-// CHECK-NEXT: %14 = call language __builtin_coro_size  ;{{.*}} ctx 9
-// CHECK-NEXT: call language operator delete [%13, %14]  ;{{.*}} ctx 9
+// CHECK-NEXT: %12 = call direct __builtin_coro_frame  ;{{.*}} ctx 9
+// CHECK-NEXT: %13 = call direct __builtin_coro_free [%12]  ;{{.*}} ctx 9
+// CHECK-NEXT: %14 = call direct __builtin_coro_size  ;{{.*}} ctx 9
+// CHECK-NEXT: call direct operator delete [%13, %14]  ;{{.*}} ctx 9
 // CHECK-NEXT: goto -> B37
 // CHECK:  B35
 // CHECK-NEXT: unwound [Local(__promise), Local(a')]  ;{{.*}} ctx 4
@@ -725,8 +655,8 @@ Task c1() { P p{D(), co_await mkAw(), D()}; co_return p.b; }
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: %1 = call language __builtin_coro_size  ;{{.*}} ctx 1
-// CHECK-NEXT: %2 = call language operator new [%1] throws  ;{{.*}} ctx 1
+// CHECK-NEXT: %1 = call direct __builtin_coro_size  ;{{.*}} ctx 1
+// CHECK-NEXT: %2 = call direct operator new [%1] throws  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B2 !B35
 // CHECK:  B2
 // CHECK-NEXT: construct Local(__promise) Task::promise_type::promise_type throws  ;{{.*}} ctx 2
@@ -735,27 +665,27 @@ Task c1() { P p{D(), co_await mkAw(), D()}; co_return p.b; }
 // CHECK-NEXT: decl frame Local(__promise)  ;{{.*}} ctx 2
 // CHECK-NEXT: goto -> B4
 // CHECK:  B4
-// CHECK-NEXT: call language Task::promise_type::get_return_object [Local(__promise)] -> ReturnSlot throws  ;{{.*}} ctx 3
+// CHECK-NEXT: call direct Task::promise_type::get_return_object [Local(__promise)] -> ReturnSlot throws  ;{{.*}} ctx 3
 // CHECK-NEXT: goto -> B5 !B33
 // CHECK:  B5
 // CHECK-NEXT: rampret [obj ReturnSlot]  ;{{.*}} ctx 3
 // CHECK-NEXT: goto -> B6
 // CHECK:  B6
-// CHECK-NEXT: call language Task::promise_type::initial_suspend [Local(__promise)] -> Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct Task::promise_type::initial_suspend [Local(__promise)] -> Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 4
-// CHECK-NEXT: %3 = call language std::suspend_always::await_ready [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: %3 = call direct std::suspend_always::await_ready [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: branch %3 -> B8 B7
 // CHECK:  B7
-// CHECK-NEXT: %4 = call language __builtin_coro_frame  ;{{.*}} ctx 4
-// CHECK-NEXT: call language std::coroutine_handle<Task::promise_type>::from_address [%4] -> Temporary#2(CallExpr)  ;{{.*}} ctx 4
+// CHECK-NEXT: %4 = call direct __builtin_coro_frame  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%4] -> Temporary#2(CallExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#2(CallExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: construct Temporary#3(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#2(CallExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#3(ImplicitCastExpr)  ;{{.*}} ctx 4
-// CHECK-NEXT: call language std::suspend_always::await_suspend [Temporary#1(MaterializeTemporaryExpr), obj Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct std::suspend_always::await_suspend [Temporary#1(MaterializeTemporaryExpr), obj Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: suspend initial  ;{{.*}} ctx 4
 // CHECK-NEXT: goto -> B8 ~B30
 // CHECK:  B8
-// CHECK-NEXT: call language std::suspend_always::await_resume [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct std::suspend_always::await_resume [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: ends [Temporary#1(MaterializeTemporaryExpr), maybe Temporary#2(CallExpr), maybe Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: goto -> B9
 // CHECK:  B9
@@ -766,25 +696,25 @@ Task c1() { P p{D(), co_await mkAw(), D()}; co_return p.b; }
 // CHECK-NEXT: goto -> B11 !B25
 // CHECK:  B11
 // CHECK-NEXT: decl Temporary#4(MaterializeTemporaryExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: %5 = call language Aw::await_ready [Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: %5 = call direct Aw::await_ready [Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B12 !B24
 // CHECK:  B12
 // CHECK-NEXT: branch %5 -> B15 B13
 // CHECK:  B13
-// CHECK-NEXT: %6 = call language __builtin_coro_frame  ;{{.*}} ctx 5
-// CHECK-NEXT: call language std::coroutine_handle<Task::promise_type>::from_address [%6] -> Temporary#5(CallExpr)  ;{{.*}} ctx 5
+// CHECK-NEXT: %6 = call direct __builtin_coro_frame  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%6] -> Temporary#5(CallExpr)  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#5(CallExpr)  ;{{.*}} ctx 5
 // CHECK-NEXT: construct Temporary#6(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#5(CallExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#6(ImplicitCastExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: call language Aw::await_suspend [Temporary#4(MaterializeTemporaryExpr), obj Temporary#6(ImplicitCastExpr)] -> Temporary#7(MaterializeTemporaryExpr) throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct Aw::await_suspend [Temporary#4(MaterializeTemporaryExpr), obj Temporary#6(ImplicitCastExpr)] -> Temporary#7(MaterializeTemporaryExpr) throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B14 !B23
 // CHECK:  B14
 // CHECK-NEXT: decl Temporary#7(MaterializeTemporaryExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: %7 = call language std::coroutine_handle<>::address [Temporary#7(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
+// CHECK-NEXT: %7 = call direct std::coroutine_handle<>::address [Temporary#7(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: suspend await  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B15 ~B22
 // CHECK:  B15
-// CHECK-NEXT: %8 = call language Aw::await_resume [Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: %8 = call direct Aw::await_resume [Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B16 !B21
 // CHECK:  B16
 // CHECK-NEXT: store init Local(p).Field(b) [%8]  ;{{.*}} ctx 5
@@ -794,7 +724,7 @@ Task c1() { P p{D(), co_await mkAw(), D()}; co_return p.b; }
 // CHECK-NEXT: decl Local(p)  ;{{.*}} ctx 5
 // CHECK-NEXT: ends [Temporary#4(MaterializeTemporaryExpr) Aw::~Aw, maybe Temporary#5(CallExpr), maybe Temporary#6(ImplicitCastExpr), maybe Temporary#7(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: %9 = load Local(p).Field(b)  ;{{.*}} ctx 5
-// CHECK-NEXT: call language Task::promise_type::return_value [Local(__promise), %9] coreturn throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct Task::promise_type::return_value [Local(__promise), %9] coreturn throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B18 !B19
 // CHECK:  B18
 // CHECK-NEXT: coret  ;{{.*}} ctx 5
@@ -819,24 +749,24 @@ Task c1() { P p{D(), co_await mkAw(), D()}; co_return p.b; }
 // CHECK-NEXT: unwound [Temporary#4(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B25
 // CHECK:  B25
-// CHECK-NEXT: call language Task::promise_type::unhandled_exception [Local(__promise)] throws  ;{{.*}} ctx 6
+// CHECK-NEXT: call direct Task::promise_type::unhandled_exception [Local(__promise)] throws  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B26 !B35
 // CHECK:  B26
-// CHECK-NEXT: call language Task::promise_type::final_suspend [Local(__promise)] -> Temporary#8(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct Task::promise_type::final_suspend [Local(__promise)] -> Temporary#8(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#8(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
-// CHECK-NEXT: %10 = call language std::suspend_always::await_ready [Temporary#8(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: %10 = call direct std::suspend_always::await_ready [Temporary#8(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: branch %10 -> B28 B27
 // CHECK:  B27
-// CHECK-NEXT: %11 = call language __builtin_coro_frame  ;{{.*}} ctx 7
-// CHECK-NEXT: call language std::coroutine_handle<Task::promise_type>::from_address [%11] -> Temporary#9(CallExpr)  ;{{.*}} ctx 7
+// CHECK-NEXT: %11 = call direct __builtin_coro_frame  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%11] -> Temporary#9(CallExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#9(CallExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: construct Temporary#10(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#9(CallExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#10(ImplicitCastExpr)  ;{{.*}} ctx 7
-// CHECK-NEXT: call language std::suspend_always::await_suspend [Temporary#8(MaterializeTemporaryExpr), obj Temporary#10(ImplicitCastExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct std::suspend_always::await_suspend [Temporary#8(MaterializeTemporaryExpr), obj Temporary#10(ImplicitCastExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: suspend final  ;{{.*}} ctx 7
 // CHECK-NEXT: goto -> B28 ~B29
 // CHECK:  B28
-// CHECK-NEXT: call language std::suspend_always::await_resume [Temporary#8(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct std::suspend_always::await_resume [Temporary#8(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: ends [Temporary#8(MaterializeTemporaryExpr), maybe Temporary#10(ImplicitCastExpr), maybe Temporary#9(CallExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: goto -> B31
 // CHECK:  B29
@@ -849,10 +779,10 @@ Task c1() { P p{D(), co_await mkAw(), D()}; co_return p.b; }
 // CHECK-NEXT: ends [Local(__promise) Task::promise_type::~promise_type]  ;{{.*}}
 // CHECK-NEXT: goto -> B32
 // CHECK:  B32
-// CHECK-NEXT: %12 = call language __builtin_coro_frame  ;{{.*}} ctx 8
-// CHECK-NEXT: %13 = call language __builtin_coro_free [%12]  ;{{.*}} ctx 8
-// CHECK-NEXT: %14 = call language __builtin_coro_size  ;{{.*}} ctx 8
-// CHECK-NEXT: call language operator delete [%13, %14]  ;{{.*}} ctx 8
+// CHECK-NEXT: %12 = call direct __builtin_coro_frame  ;{{.*}} ctx 8
+// CHECK-NEXT: %13 = call direct __builtin_coro_free [%12]  ;{{.*}} ctx 8
+// CHECK-NEXT: %14 = call direct __builtin_coro_size  ;{{.*}} ctx 8
+// CHECK-NEXT: call direct operator delete [%13, %14]  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B34
 // CHECK:  B33
 // CHECK-NEXT: unwound [Local(__promise)]  ;{{.*}} ctx 3
@@ -870,8 +800,8 @@ Task c2() { Q q{D(), co_await mkAw()}; co_return q.b; }
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: %1 = call language __builtin_coro_size  ;{{.*}} ctx 1
-// CHECK-NEXT: %2 = call language operator new [%1] throws  ;{{.*}} ctx 1
+// CHECK-NEXT: %1 = call direct __builtin_coro_size  ;{{.*}} ctx 1
+// CHECK-NEXT: %2 = call direct operator new [%1] throws  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B2 !B36
 // CHECK:  B2
 // CHECK-NEXT: construct Local(__promise) Task::promise_type::promise_type throws  ;{{.*}} ctx 2
@@ -880,27 +810,27 @@ Task c2() { Q q{D(), co_await mkAw()}; co_return q.b; }
 // CHECK-NEXT: decl frame Local(__promise)  ;{{.*}} ctx 2
 // CHECK-NEXT: goto -> B4
 // CHECK:  B4
-// CHECK-NEXT: call language Task::promise_type::get_return_object [Local(__promise)] -> ReturnSlot throws  ;{{.*}} ctx 3
+// CHECK-NEXT: call direct Task::promise_type::get_return_object [Local(__promise)] -> ReturnSlot throws  ;{{.*}} ctx 3
 // CHECK-NEXT: goto -> B5 !B34
 // CHECK:  B5
 // CHECK-NEXT: rampret [obj ReturnSlot]  ;{{.*}} ctx 3
 // CHECK-NEXT: goto -> B6
 // CHECK:  B6
-// CHECK-NEXT: call language Task::promise_type::initial_suspend [Local(__promise)] -> Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct Task::promise_type::initial_suspend [Local(__promise)] -> Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 4
-// CHECK-NEXT: %3 = call language std::suspend_always::await_ready [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: %3 = call direct std::suspend_always::await_ready [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: branch %3 -> B8 B7
 // CHECK:  B7
-// CHECK-NEXT: %4 = call language __builtin_coro_frame  ;{{.*}} ctx 4
-// CHECK-NEXT: call language std::coroutine_handle<Task::promise_type>::from_address [%4] -> Temporary#2(CallExpr)  ;{{.*}} ctx 4
+// CHECK-NEXT: %4 = call direct __builtin_coro_frame  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%4] -> Temporary#2(CallExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#2(CallExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: construct Temporary#3(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#2(CallExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#3(ImplicitCastExpr)  ;{{.*}} ctx 4
-// CHECK-NEXT: call language std::suspend_always::await_suspend [Temporary#1(MaterializeTemporaryExpr), obj Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct std::suspend_always::await_suspend [Temporary#1(MaterializeTemporaryExpr), obj Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: suspend initial  ;{{.*}} ctx 4
 // CHECK-NEXT: goto -> B8 ~B31
 // CHECK:  B8
-// CHECK-NEXT: call language std::suspend_always::await_resume [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct std::suspend_always::await_resume [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: ends [Temporary#1(MaterializeTemporaryExpr), maybe Temporary#2(CallExpr), maybe Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: goto -> B9
 // CHECK:  B9
@@ -912,25 +842,25 @@ Task c2() { Q q{D(), co_await mkAw()}; co_return q.b; }
 // CHECK-NEXT: goto -> B11 !B25
 // CHECK:  B11
 // CHECK-NEXT: decl Temporary#5(MaterializeTemporaryExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: %5 = call language Aw::await_ready [Temporary#5(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: %5 = call direct Aw::await_ready [Temporary#5(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B12 !B24
 // CHECK:  B12
 // CHECK-NEXT: branch %5 -> B15 B13
 // CHECK:  B13
-// CHECK-NEXT: %6 = call language __builtin_coro_frame  ;{{.*}} ctx 5
-// CHECK-NEXT: call language std::coroutine_handle<Task::promise_type>::from_address [%6] -> Temporary#6(CallExpr)  ;{{.*}} ctx 5
+// CHECK-NEXT: %6 = call direct __builtin_coro_frame  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%6] -> Temporary#6(CallExpr)  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#6(CallExpr)  ;{{.*}} ctx 5
 // CHECK-NEXT: construct Temporary#7(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#6(CallExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#7(ImplicitCastExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: call language Aw::await_suspend [Temporary#5(MaterializeTemporaryExpr), obj Temporary#7(ImplicitCastExpr)] -> Temporary#8(MaterializeTemporaryExpr) throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct Aw::await_suspend [Temporary#5(MaterializeTemporaryExpr), obj Temporary#7(ImplicitCastExpr)] -> Temporary#8(MaterializeTemporaryExpr) throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B14 !B23
 // CHECK:  B14
 // CHECK-NEXT: decl Temporary#8(MaterializeTemporaryExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: %7 = call language std::coroutine_handle<>::address [Temporary#8(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
+// CHECK-NEXT: %7 = call direct std::coroutine_handle<>::address [Temporary#8(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: suspend await  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B15 ~B22
 // CHECK:  B15
-// CHECK-NEXT: %8 = call language Aw::await_resume [Temporary#5(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: %8 = call direct Aw::await_resume [Temporary#5(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B16 !B21
 // CHECK:  B16
 // CHECK-NEXT: construct Local(q) D3::Q::Q [obj Temporary#4(CXXBindTemporaryExpr), %8] throws  ;{{.*}} ctx 5
@@ -939,7 +869,7 @@ Task c2() { Q q{D(), co_await mkAw()}; co_return q.b; }
 // CHECK-NEXT: decl Local(q)  ;{{.*}} ctx 5
 // CHECK-NEXT: ends [Temporary#4(CXXBindTemporaryExpr) D::~D, Temporary#5(MaterializeTemporaryExpr) Aw::~Aw, maybe Temporary#6(CallExpr), maybe Temporary#7(ImplicitCastExpr), maybe Temporary#8(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: %9 = load Local(q).Field(b)  ;{{.*}} ctx 5
-// CHECK-NEXT: call language Task::promise_type::return_value [Local(__promise), %9] coreturn throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct Task::promise_type::return_value [Local(__promise), %9] coreturn throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B18 !B19
 // CHECK:  B18
 // CHECK-NEXT: coret  ;{{.*}} ctx 5
@@ -967,24 +897,24 @@ Task c2() { Q q{D(), co_await mkAw()}; co_return q.b; }
 // CHECK-NEXT: unwound [Temporary#4(CXXBindTemporaryExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B26
 // CHECK:  B26
-// CHECK-NEXT: call language Task::promise_type::unhandled_exception [Local(__promise)] throws  ;{{.*}} ctx 6
+// CHECK-NEXT: call direct Task::promise_type::unhandled_exception [Local(__promise)] throws  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B27 !B36
 // CHECK:  B27
-// CHECK-NEXT: call language Task::promise_type::final_suspend [Local(__promise)] -> Temporary#9(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct Task::promise_type::final_suspend [Local(__promise)] -> Temporary#9(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#9(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
-// CHECK-NEXT: %10 = call language std::suspend_always::await_ready [Temporary#9(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: %10 = call direct std::suspend_always::await_ready [Temporary#9(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: branch %10 -> B29 B28
 // CHECK:  B28
-// CHECK-NEXT: %11 = call language __builtin_coro_frame  ;{{.*}} ctx 7
-// CHECK-NEXT: call language std::coroutine_handle<Task::promise_type>::from_address [%11] -> Temporary#10(CallExpr)  ;{{.*}} ctx 7
+// CHECK-NEXT: %11 = call direct __builtin_coro_frame  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%11] -> Temporary#10(CallExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#10(CallExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: construct Temporary#11(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#10(CallExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#11(ImplicitCastExpr)  ;{{.*}} ctx 7
-// CHECK-NEXT: call language std::suspend_always::await_suspend [Temporary#9(MaterializeTemporaryExpr), obj Temporary#11(ImplicitCastExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct std::suspend_always::await_suspend [Temporary#9(MaterializeTemporaryExpr), obj Temporary#11(ImplicitCastExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: suspend final  ;{{.*}} ctx 7
 // CHECK-NEXT: goto -> B29 ~B30
 // CHECK:  B29
-// CHECK-NEXT: call language std::suspend_always::await_resume [Temporary#9(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct std::suspend_always::await_resume [Temporary#9(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: ends [Temporary#9(MaterializeTemporaryExpr), maybe Temporary#10(CallExpr), maybe Temporary#11(ImplicitCastExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: goto -> B32
 // CHECK:  B30
@@ -997,10 +927,10 @@ Task c2() { Q q{D(), co_await mkAw()}; co_return q.b; }
 // CHECK-NEXT: ends [Local(__promise) Task::promise_type::~promise_type]  ;{{.*}}
 // CHECK-NEXT: goto -> B33
 // CHECK:  B33
-// CHECK-NEXT: %12 = call language __builtin_coro_frame  ;{{.*}} ctx 8
-// CHECK-NEXT: %13 = call language __builtin_coro_free [%12]  ;{{.*}} ctx 8
-// CHECK-NEXT: %14 = call language __builtin_coro_size  ;{{.*}} ctx 8
-// CHECK-NEXT: call language operator delete [%13, %14]  ;{{.*}} ctx 8
+// CHECK-NEXT: %12 = call direct __builtin_coro_frame  ;{{.*}} ctx 8
+// CHECK-NEXT: %13 = call direct __builtin_coro_free [%12]  ;{{.*}} ctx 8
+// CHECK-NEXT: %14 = call direct __builtin_coro_size  ;{{.*}} ctx 8
+// CHECK-NEXT: call direct operator delete [%13, %14]  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B35
 // CHECK:  B34
 // CHECK-NEXT: unwound [Local(__promise)]  ;{{.*}} ctx 3
@@ -1018,8 +948,8 @@ Task c3() { auto l = [x = D(), y = co_await mkAw()] { return y; }; co_return l()
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: %1 = call language __builtin_coro_size  ;{{.*}} ctx 1
-// CHECK-NEXT: %2 = call language operator new [%1] throws  ;{{.*}} ctx 1
+// CHECK-NEXT: %1 = call direct __builtin_coro_size  ;{{.*}} ctx 1
+// CHECK-NEXT: %2 = call direct operator new [%1] throws  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B2 !B35
 // CHECK:  B2
 // CHECK-NEXT: construct Local(__promise) Task::promise_type::promise_type throws  ;{{.*}} ctx 2
@@ -1028,27 +958,27 @@ Task c3() { auto l = [x = D(), y = co_await mkAw()] { return y; }; co_return l()
 // CHECK-NEXT: decl frame Local(__promise)  ;{{.*}} ctx 2
 // CHECK-NEXT: goto -> B4
 // CHECK:  B4
-// CHECK-NEXT: call language Task::promise_type::get_return_object [Local(__promise)] -> ReturnSlot throws  ;{{.*}} ctx 3
+// CHECK-NEXT: call direct Task::promise_type::get_return_object [Local(__promise)] -> ReturnSlot throws  ;{{.*}} ctx 3
 // CHECK-NEXT: goto -> B5 !B33
 // CHECK:  B5
 // CHECK-NEXT: rampret [obj ReturnSlot]  ;{{.*}} ctx 3
 // CHECK-NEXT: goto -> B6
 // CHECK:  B6
-// CHECK-NEXT: call language Task::promise_type::initial_suspend [Local(__promise)] -> Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct Task::promise_type::initial_suspend [Local(__promise)] -> Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 4
-// CHECK-NEXT: %3 = call language std::suspend_always::await_ready [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: %3 = call direct std::suspend_always::await_ready [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: branch %3 -> B8 B7
 // CHECK:  B7
-// CHECK-NEXT: %4 = call language __builtin_coro_frame  ;{{.*}} ctx 4
-// CHECK-NEXT: call language std::coroutine_handle<Task::promise_type>::from_address [%4] -> Temporary#2(CallExpr)  ;{{.*}} ctx 4
+// CHECK-NEXT: %4 = call direct __builtin_coro_frame  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%4] -> Temporary#2(CallExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#2(CallExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: construct Temporary#3(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#2(CallExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#3(ImplicitCastExpr)  ;{{.*}} ctx 4
-// CHECK-NEXT: call language std::suspend_always::await_suspend [Temporary#1(MaterializeTemporaryExpr), obj Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct std::suspend_always::await_suspend [Temporary#1(MaterializeTemporaryExpr), obj Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: suspend initial  ;{{.*}} ctx 4
 // CHECK-NEXT: goto -> B8 ~B30
 // CHECK:  B8
-// CHECK-NEXT: call language std::suspend_always::await_resume [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct std::suspend_always::await_resume [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: ends [Temporary#1(MaterializeTemporaryExpr), maybe Temporary#2(CallExpr), maybe Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: goto -> B9
 // CHECK:  B9
@@ -1059,25 +989,25 @@ Task c3() { auto l = [x = D(), y = co_await mkAw()] { return y; }; co_return l()
 // CHECK-NEXT: goto -> B11 !B25
 // CHECK:  B11
 // CHECK-NEXT: decl Temporary#4(MaterializeTemporaryExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: %5 = call language Aw::await_ready [Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: %5 = call direct Aw::await_ready [Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B12 !B24
 // CHECK:  B12
 // CHECK-NEXT: branch %5 -> B15 B13
 // CHECK:  B13
-// CHECK-NEXT: %6 = call language __builtin_coro_frame  ;{{.*}} ctx 5
-// CHECK-NEXT: call language std::coroutine_handle<Task::promise_type>::from_address [%6] -> Temporary#5(CallExpr)  ;{{.*}} ctx 5
+// CHECK-NEXT: %6 = call direct __builtin_coro_frame  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%6] -> Temporary#5(CallExpr)  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#5(CallExpr)  ;{{.*}} ctx 5
 // CHECK-NEXT: construct Temporary#6(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#5(CallExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#6(ImplicitCastExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: call language Aw::await_suspend [Temporary#4(MaterializeTemporaryExpr), obj Temporary#6(ImplicitCastExpr)] -> Temporary#7(MaterializeTemporaryExpr) throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct Aw::await_suspend [Temporary#4(MaterializeTemporaryExpr), obj Temporary#6(ImplicitCastExpr)] -> Temporary#7(MaterializeTemporaryExpr) throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B14 !B23
 // CHECK:  B14
 // CHECK-NEXT: decl Temporary#7(MaterializeTemporaryExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: %7 = call language std::coroutine_handle<>::address [Temporary#7(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
+// CHECK-NEXT: %7 = call direct std::coroutine_handle<>::address [Temporary#7(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: suspend await  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B15 ~B22
 // CHECK:  B15
-// CHECK-NEXT: %8 = call language Aw::await_resume [Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: %8 = call direct Aw::await_resume [Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B16 !B21
 // CHECK:  B16
 // CHECK-NEXT: store init Local(l).Field(y) [%8]  ;{{.*}} ctx 5
@@ -1087,7 +1017,7 @@ Task c3() { auto l = [x = D(), y = co_await mkAw()] { return y; }; co_return l()
 // CHECK-NEXT: %9 = call direct D3::c3()::(lambda)::operator() [Local(l)] throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B17 !B20
 // CHECK:  B17
-// CHECK-NEXT: call language Task::promise_type::return_value [Local(__promise), %9] coreturn throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct Task::promise_type::return_value [Local(__promise), %9] coreturn throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B18 !B19
 // CHECK:  B18
 // CHECK-NEXT: coret  ;{{.*}} ctx 5
@@ -1112,24 +1042,24 @@ Task c3() { auto l = [x = D(), y = co_await mkAw()] { return y; }; co_return l()
 // CHECK-NEXT: unwound [Temporary#4(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B25
 // CHECK:  B25
-// CHECK-NEXT: call language Task::promise_type::unhandled_exception [Local(__promise)] throws  ;{{.*}} ctx 6
+// CHECK-NEXT: call direct Task::promise_type::unhandled_exception [Local(__promise)] throws  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B26 !B35
 // CHECK:  B26
-// CHECK-NEXT: call language Task::promise_type::final_suspend [Local(__promise)] -> Temporary#8(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct Task::promise_type::final_suspend [Local(__promise)] -> Temporary#8(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#8(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
-// CHECK-NEXT: %10 = call language std::suspend_always::await_ready [Temporary#8(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: %10 = call direct std::suspend_always::await_ready [Temporary#8(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: branch %10 -> B28 B27
 // CHECK:  B27
-// CHECK-NEXT: %11 = call language __builtin_coro_frame  ;{{.*}} ctx 7
-// CHECK-NEXT: call language std::coroutine_handle<Task::promise_type>::from_address [%11] -> Temporary#9(CallExpr)  ;{{.*}} ctx 7
+// CHECK-NEXT: %11 = call direct __builtin_coro_frame  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%11] -> Temporary#9(CallExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#9(CallExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: construct Temporary#10(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#9(CallExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#10(ImplicitCastExpr)  ;{{.*}} ctx 7
-// CHECK-NEXT: call language std::suspend_always::await_suspend [Temporary#8(MaterializeTemporaryExpr), obj Temporary#10(ImplicitCastExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct std::suspend_always::await_suspend [Temporary#8(MaterializeTemporaryExpr), obj Temporary#10(ImplicitCastExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: suspend final  ;{{.*}} ctx 7
 // CHECK-NEXT: goto -> B28 ~B29
 // CHECK:  B28
-// CHECK-NEXT: call language std::suspend_always::await_resume [Temporary#8(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct std::suspend_always::await_resume [Temporary#8(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: ends [Temporary#8(MaterializeTemporaryExpr), maybe Temporary#10(ImplicitCastExpr), maybe Temporary#9(CallExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: goto -> B31
 // CHECK:  B29
@@ -1142,10 +1072,10 @@ Task c3() { auto l = [x = D(), y = co_await mkAw()] { return y; }; co_return l()
 // CHECK-NEXT: ends [Local(__promise) Task::promise_type::~promise_type]  ;{{.*}}
 // CHECK-NEXT: goto -> B32
 // CHECK:  B32
-// CHECK-NEXT: %12 = call language __builtin_coro_frame  ;{{.*}} ctx 8
-// CHECK-NEXT: %13 = call language __builtin_coro_free [%12]  ;{{.*}} ctx 8
-// CHECK-NEXT: %14 = call language __builtin_coro_size  ;{{.*}} ctx 8
-// CHECK-NEXT: call language operator delete [%13, %14]  ;{{.*}} ctx 8
+// CHECK-NEXT: %12 = call direct __builtin_coro_frame  ;{{.*}} ctx 8
+// CHECK-NEXT: %13 = call direct __builtin_coro_free [%12]  ;{{.*}} ctx 8
+// CHECK-NEXT: %14 = call direct __builtin_coro_size  ;{{.*}} ctx 8
+// CHECK-NEXT: call direct operator delete [%13, %14]  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B34
 // CHECK:  B33
 // CHECK-NEXT: unwound [Local(__promise)]  ;{{.*}} ctx 3
@@ -1187,8 +1117,8 @@ Task c1() { co_await mkAw(h(1)); co_await mkPlain(h(2)); co_await mkA(h(3)); co_
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: %1 = call language __builtin_coro_size  ;{{.*}} ctx 1
-// CHECK-NEXT: %2 = call language operator new [%1] throws  ;{{.*}} ctx 1
+// CHECK-NEXT: %1 = call direct __builtin_coro_size  ;{{.*}} ctx 1
+// CHECK-NEXT: %2 = call direct operator new [%1] throws  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B2 !B56
 // CHECK:  B2
 // CHECK-NEXT: construct Local(__promise) Task::promise_type::promise_type throws  ;{{.*}} ctx 2
@@ -1197,27 +1127,27 @@ Task c1() { co_await mkAw(h(1)); co_await mkPlain(h(2)); co_await mkA(h(3)); co_
 // CHECK-NEXT: decl frame Local(__promise)  ;{{.*}} ctx 2
 // CHECK-NEXT: goto -> B4
 // CHECK:  B4
-// CHECK-NEXT: call language Task::promise_type::get_return_object [Local(__promise)] -> ReturnSlot throws  ;{{.*}} ctx 3
+// CHECK-NEXT: call direct Task::promise_type::get_return_object [Local(__promise)] -> ReturnSlot throws  ;{{.*}} ctx 3
 // CHECK-NEXT: goto -> B5 !B54
 // CHECK:  B5
 // CHECK-NEXT: rampret [obj ReturnSlot]  ;{{.*}} ctx 3
 // CHECK-NEXT: goto -> B6
 // CHECK:  B6
-// CHECK-NEXT: call language Task::promise_type::initial_suspend [Local(__promise)] -> Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct Task::promise_type::initial_suspend [Local(__promise)] -> Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 4
-// CHECK-NEXT: %3 = call language std::suspend_always::await_ready [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: %3 = call direct std::suspend_always::await_ready [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: branch %3 -> B8 B7
 // CHECK:  B7
-// CHECK-NEXT: %4 = call language __builtin_coro_frame  ;{{.*}} ctx 4
-// CHECK-NEXT: call language std::coroutine_handle<Task::promise_type>::from_address [%4] -> Temporary#2(CallExpr)  ;{{.*}} ctx 4
+// CHECK-NEXT: %4 = call direct __builtin_coro_frame  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%4] -> Temporary#2(CallExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#2(CallExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: construct Temporary#3(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#2(CallExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#3(ImplicitCastExpr)  ;{{.*}} ctx 4
-// CHECK-NEXT: call language std::suspend_always::await_suspend [Temporary#1(MaterializeTemporaryExpr), obj Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct std::suspend_always::await_suspend [Temporary#1(MaterializeTemporaryExpr), obj Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: suspend initial  ;{{.*}} ctx 4
 // CHECK-NEXT: goto -> B8 ~B51
 // CHECK:  B8
-// CHECK-NEXT: call language std::suspend_always::await_resume [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct std::suspend_always::await_resume [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: ends [Temporary#1(MaterializeTemporaryExpr), maybe Temporary#2(CallExpr), maybe Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: goto -> B9
 // CHECK:  B9
@@ -1228,25 +1158,25 @@ Task c1() { co_await mkAw(h(1)); co_await mkPlain(h(2)); co_await mkA(h(3)); co_
 // CHECK-NEXT: goto -> B11 !B46
 // CHECK:  B11
 // CHECK-NEXT: decl Temporary#4(MaterializeTemporaryExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: %6 = call language Aw::await_ready [Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: %6 = call direct Aw::await_ready [Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B12 !B45
 // CHECK:  B12
 // CHECK-NEXT: branch %6 -> B15 B13
 // CHECK:  B13
-// CHECK-NEXT: %7 = call language __builtin_coro_frame  ;{{.*}} ctx 5
-// CHECK-NEXT: call language std::coroutine_handle<Task::promise_type>::from_address [%7] -> Temporary#5(CallExpr)  ;{{.*}} ctx 5
+// CHECK-NEXT: %7 = call direct __builtin_coro_frame  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%7] -> Temporary#5(CallExpr)  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#5(CallExpr)  ;{{.*}} ctx 5
 // CHECK-NEXT: construct Temporary#6(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#5(CallExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#6(ImplicitCastExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: call language Aw::await_suspend [Temporary#4(MaterializeTemporaryExpr), obj Temporary#6(ImplicitCastExpr)] -> Temporary#7(MaterializeTemporaryExpr) throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct Aw::await_suspend [Temporary#4(MaterializeTemporaryExpr), obj Temporary#6(ImplicitCastExpr)] -> Temporary#7(MaterializeTemporaryExpr) throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B14 !B44
 // CHECK:  B14
 // CHECK-NEXT: decl Temporary#7(MaterializeTemporaryExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: %8 = call language std::coroutine_handle<>::address [Temporary#7(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
+// CHECK-NEXT: %8 = call direct std::coroutine_handle<>::address [Temporary#7(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: suspend await  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B15 ~B43
 // CHECK:  B15
-// CHECK-NEXT: %9 = call language Aw::await_resume [Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: %9 = call direct Aw::await_resume [Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B16 !B42
 // CHECK:  B16
 // CHECK-NEXT: ends [Temporary#4(MaterializeTemporaryExpr) Aw::~Aw, maybe Temporary#5(CallExpr), maybe Temporary#6(ImplicitCastExpr), maybe Temporary#7(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
@@ -1257,23 +1187,23 @@ Task c1() { co_await mkAw(h(1)); co_await mkPlain(h(2)); co_await mkA(h(3)); co_
 // CHECK-NEXT: goto -> B18 !B46
 // CHECK:  B18
 // CHECK-NEXT: decl Temporary#8(MaterializeTemporaryExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: %11 = call language Plain::await_ready [Temporary#8(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: %11 = call direct Plain::await_ready [Temporary#8(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B19 !B41
 // CHECK:  B19
 // CHECK-NEXT: branch %11 -> B22 B20
 // CHECK:  B20
-// CHECK-NEXT: %12 = call language __builtin_coro_frame  ;{{.*}} ctx 5
-// CHECK-NEXT: call language std::coroutine_handle<Task::promise_type>::from_address [%12] -> Temporary#9(CallExpr)  ;{{.*}} ctx 5
+// CHECK-NEXT: %12 = call direct __builtin_coro_frame  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%12] -> Temporary#9(CallExpr)  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#9(CallExpr)  ;{{.*}} ctx 5
 // CHECK-NEXT: construct Temporary#10(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#9(CallExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#10(ImplicitCastExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: call language Plain::await_suspend [Temporary#8(MaterializeTemporaryExpr), obj Temporary#10(ImplicitCastExpr)] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct Plain::await_suspend [Temporary#8(MaterializeTemporaryExpr), obj Temporary#10(ImplicitCastExpr)] throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B21 !B40
 // CHECK:  B21
 // CHECK-NEXT: suspend await  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B22 ~B39
 // CHECK:  B22
-// CHECK-NEXT: %13 = call language Plain::await_resume [Temporary#8(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: %13 = call direct Plain::await_resume [Temporary#8(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B23 !B38
 // CHECK:  B23
 // CHECK-NEXT: ends [Temporary#8(MaterializeTemporaryExpr), maybe Temporary#10(ImplicitCastExpr), maybe Temporary#9(CallExpr)]  ;{{.*}} ctx 5
@@ -1284,33 +1214,33 @@ Task c1() { co_await mkAw(h(1)); co_await mkPlain(h(2)); co_await mkA(h(3)); co_
 // CHECK-NEXT: goto -> B25 !B46
 // CHECK:  B25
 // CHECK-NEXT: decl Temporary#11(MaterializeTemporaryExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: call language Awaitable::operator co_await [Temporary#11(MaterializeTemporaryExpr)] -> Temporary#12(MaterializeTemporaryExpr) throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct Awaitable::operator co_await [Temporary#11(MaterializeTemporaryExpr)] -> Temporary#12(MaterializeTemporaryExpr) throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B26 !B37
 // CHECK:  B26
 // CHECK-NEXT: decl Temporary#12(MaterializeTemporaryExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: %15 = call language Aw::await_ready [Temporary#12(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: %15 = call direct Aw::await_ready [Temporary#12(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B27 !B36
 // CHECK:  B27
 // CHECK-NEXT: branch %15 -> B30 B28
 // CHECK:  B28
-// CHECK-NEXT: %16 = call language __builtin_coro_frame  ;{{.*}} ctx 5
-// CHECK-NEXT: call language std::coroutine_handle<Task::promise_type>::from_address [%16] -> Temporary#13(CallExpr)  ;{{.*}} ctx 5
+// CHECK-NEXT: %16 = call direct __builtin_coro_frame  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%16] -> Temporary#13(CallExpr)  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#13(CallExpr)  ;{{.*}} ctx 5
 // CHECK-NEXT: construct Temporary#14(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#13(CallExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#14(ImplicitCastExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: call language Aw::await_suspend [Temporary#12(MaterializeTemporaryExpr), obj Temporary#14(ImplicitCastExpr)] -> Temporary#15(MaterializeTemporaryExpr) throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct Aw::await_suspend [Temporary#12(MaterializeTemporaryExpr), obj Temporary#14(ImplicitCastExpr)] -> Temporary#15(MaterializeTemporaryExpr) throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B29 !B35
 // CHECK:  B29
 // CHECK-NEXT: decl Temporary#15(MaterializeTemporaryExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: %17 = call language std::coroutine_handle<>::address [Temporary#15(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
+// CHECK-NEXT: %17 = call direct std::coroutine_handle<>::address [Temporary#15(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: suspend await  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B30 ~B34
 // CHECK:  B30
-// CHECK-NEXT: %18 = call language Aw::await_resume [Temporary#12(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: %18 = call direct Aw::await_resume [Temporary#12(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B31 !B33
 // CHECK:  B31
 // CHECK-NEXT: ends [Temporary#11(MaterializeTemporaryExpr), Temporary#12(MaterializeTemporaryExpr) Aw::~Aw, maybe Temporary#13(CallExpr), maybe Temporary#14(ImplicitCastExpr), maybe Temporary#15(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
-// CHECK-NEXT: call language Task::promise_type::return_value [Local(__promise), num] coreturn throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct Task::promise_type::return_value [Local(__promise), num] coreturn throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B32 !B46
 // CHECK:  B32
 // CHECK-NEXT: coret  ;{{.*}} ctx 5
@@ -1355,24 +1285,24 @@ Task c1() { co_await mkAw(h(1)); co_await mkPlain(h(2)); co_await mkA(h(3)); co_
 // CHECK-NEXT: unwound [Temporary#4(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B46
 // CHECK:  B46
-// CHECK-NEXT: call language Task::promise_type::unhandled_exception [Local(__promise)] throws  ;{{.*}} ctx 6
+// CHECK-NEXT: call direct Task::promise_type::unhandled_exception [Local(__promise)] throws  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B47 !B56
 // CHECK:  B47
-// CHECK-NEXT: call language Task::promise_type::final_suspend [Local(__promise)] -> Temporary#16(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct Task::promise_type::final_suspend [Local(__promise)] -> Temporary#16(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#16(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
-// CHECK-NEXT: %19 = call language std::suspend_always::await_ready [Temporary#16(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: %19 = call direct std::suspend_always::await_ready [Temporary#16(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: branch %19 -> B49 B48
 // CHECK:  B48
-// CHECK-NEXT: %20 = call language __builtin_coro_frame  ;{{.*}} ctx 7
-// CHECK-NEXT: call language std::coroutine_handle<Task::promise_type>::from_address [%20] -> Temporary#17(CallExpr)  ;{{.*}} ctx 7
+// CHECK-NEXT: %20 = call direct __builtin_coro_frame  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%20] -> Temporary#17(CallExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#17(CallExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: construct Temporary#18(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#17(CallExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#18(ImplicitCastExpr)  ;{{.*}} ctx 7
-// CHECK-NEXT: call language std::suspend_always::await_suspend [Temporary#16(MaterializeTemporaryExpr), obj Temporary#18(ImplicitCastExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct std::suspend_always::await_suspend [Temporary#16(MaterializeTemporaryExpr), obj Temporary#18(ImplicitCastExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: suspend final  ;{{.*}} ctx 7
 // CHECK-NEXT: goto -> B49 ~B50
 // CHECK:  B49
-// CHECK-NEXT: call language std::suspend_always::await_resume [Temporary#16(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct std::suspend_always::await_resume [Temporary#16(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: ends [Temporary#16(MaterializeTemporaryExpr), maybe Temporary#17(CallExpr), maybe Temporary#18(ImplicitCastExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: goto -> B52
 // CHECK:  B50
@@ -1385,10 +1315,10 @@ Task c1() { co_await mkAw(h(1)); co_await mkPlain(h(2)); co_await mkA(h(3)); co_
 // CHECK-NEXT: ends [Local(__promise) Task::promise_type::~promise_type]  ;{{.*}}
 // CHECK-NEXT: goto -> B53
 // CHECK:  B53
-// CHECK-NEXT: %21 = call language __builtin_coro_frame  ;{{.*}} ctx 8
-// CHECK-NEXT: %22 = call language __builtin_coro_free [%21]  ;{{.*}} ctx 8
-// CHECK-NEXT: %23 = call language __builtin_coro_size  ;{{.*}} ctx 8
-// CHECK-NEXT: call language operator delete [%22, %23]  ;{{.*}} ctx 8
+// CHECK-NEXT: %21 = call direct __builtin_coro_frame  ;{{.*}} ctx 8
+// CHECK-NEXT: %22 = call direct __builtin_coro_free [%21]  ;{{.*}} ctx 8
+// CHECK-NEXT: %23 = call direct __builtin_coro_size  ;{{.*}} ctx 8
+// CHECK-NEXT: call direct operator delete [%22, %23]  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B55
 // CHECK:  B54
 // CHECK-NEXT: unwound [Local(__promise)]  ;{{.*}} ctx 3
@@ -1406,8 +1336,8 @@ Task c2() { co_yield ptr(h(4)); co_return 0; }
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: %1 = call language __builtin_coro_size  ;{{.*}} ctx 1
-// CHECK-NEXT: %2 = call language operator new [%1] throws  ;{{.*}} ctx 1
+// CHECK-NEXT: %1 = call direct __builtin_coro_size  ;{{.*}} ctx 1
+// CHECK-NEXT: %2 = call direct operator new [%1] throws  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B2 !B33
 // CHECK:  B2
 // CHECK-NEXT: construct Local(__promise) Task::promise_type::promise_type throws  ;{{.*}} ctx 2
@@ -1416,27 +1346,27 @@ Task c2() { co_yield ptr(h(4)); co_return 0; }
 // CHECK-NEXT: decl frame Local(__promise)  ;{{.*}} ctx 2
 // CHECK-NEXT: goto -> B4
 // CHECK:  B4
-// CHECK-NEXT: call language Task::promise_type::get_return_object [Local(__promise)] -> ReturnSlot throws  ;{{.*}} ctx 3
+// CHECK-NEXT: call direct Task::promise_type::get_return_object [Local(__promise)] -> ReturnSlot throws  ;{{.*}} ctx 3
 // CHECK-NEXT: goto -> B5 !B31
 // CHECK:  B5
 // CHECK-NEXT: rampret [obj ReturnSlot]  ;{{.*}} ctx 3
 // CHECK-NEXT: goto -> B6
 // CHECK:  B6
-// CHECK-NEXT: call language Task::promise_type::initial_suspend [Local(__promise)] -> Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct Task::promise_type::initial_suspend [Local(__promise)] -> Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 4
-// CHECK-NEXT: %3 = call language std::suspend_always::await_ready [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: %3 = call direct std::suspend_always::await_ready [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: branch %3 -> B8 B7
 // CHECK:  B7
-// CHECK-NEXT: %4 = call language __builtin_coro_frame  ;{{.*}} ctx 4
-// CHECK-NEXT: call language std::coroutine_handle<Task::promise_type>::from_address [%4] -> Temporary#2(CallExpr)  ;{{.*}} ctx 4
+// CHECK-NEXT: %4 = call direct __builtin_coro_frame  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%4] -> Temporary#2(CallExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#2(CallExpr)  ;{{.*}} ctx 4
 // CHECK-NEXT: construct Temporary#3(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#2(CallExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: decl Temporary#3(ImplicitCastExpr)  ;{{.*}} ctx 4
-// CHECK-NEXT: call language std::suspend_always::await_suspend [Temporary#1(MaterializeTemporaryExpr), obj Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct std::suspend_always::await_suspend [Temporary#1(MaterializeTemporaryExpr), obj Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: suspend initial  ;{{.*}} ctx 4
 // CHECK-NEXT: goto -> B8 ~B28
 // CHECK:  B8
-// CHECK-NEXT: call language std::suspend_always::await_resume [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: call direct std::suspend_always::await_resume [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: ends [Temporary#1(MaterializeTemporaryExpr), maybe Temporary#2(CallExpr), maybe Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: goto -> B9
 // CHECK:  B9
@@ -1446,31 +1376,31 @@ Task c2() { co_yield ptr(h(4)); co_return 0; }
 // CHECK-NEXT: %6 = call direct D5::ptr [%5] throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B11 !B23
 // CHECK:  B11
-// CHECK-NEXT: call language Task::promise_type::yield_value [Local(__promise), %6] -> Temporary#4(MaterializeTemporaryExpr) throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct Task::promise_type::yield_value [Local(__promise), %6] -> Temporary#4(MaterializeTemporaryExpr) throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B12 !B23
 // CHECK:  B12
 // CHECK-NEXT: decl Temporary#4(MaterializeTemporaryExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: %7 = call language Plain::await_ready [Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: %7 = call direct Plain::await_ready [Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B13 !B22
 // CHECK:  B13
 // CHECK-NEXT: branch %7 -> B16 B14
 // CHECK:  B14
-// CHECK-NEXT: %8 = call language __builtin_coro_frame  ;{{.*}} ctx 5
-// CHECK-NEXT: call language std::coroutine_handle<Task::promise_type>::from_address [%8] -> Temporary#5(CallExpr)  ;{{.*}} ctx 5
+// CHECK-NEXT: %8 = call direct __builtin_coro_frame  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%8] -> Temporary#5(CallExpr)  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#5(CallExpr)  ;{{.*}} ctx 5
 // CHECK-NEXT: construct Temporary#6(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#5(CallExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: decl Temporary#6(ImplicitCastExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: call language Plain::await_suspend [Temporary#4(MaterializeTemporaryExpr), obj Temporary#6(ImplicitCastExpr)] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct Plain::await_suspend [Temporary#4(MaterializeTemporaryExpr), obj Temporary#6(ImplicitCastExpr)] throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B15 !B21
 // CHECK:  B15
 // CHECK-NEXT: suspend yield  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B16 ~B20
 // CHECK:  B16
-// CHECK-NEXT: %9 = call language Plain::await_resume [Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
+// CHECK-NEXT: %9 = call direct Plain::await_resume [Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B17 !B19
 // CHECK:  B17
 // CHECK-NEXT: ends [Temporary#4(MaterializeTemporaryExpr), maybe Temporary#5(CallExpr), maybe Temporary#6(ImplicitCastExpr)]  ;{{.*}} ctx 5
-// CHECK-NEXT: call language Task::promise_type::return_value [Local(__promise), num] coreturn throws  ;{{.*}} ctx 5
+// CHECK-NEXT: call direct Task::promise_type::return_value [Local(__promise), num] coreturn throws  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B18 !B23
 // CHECK:  B18
 // CHECK-NEXT: coret  ;{{.*}} ctx 5
@@ -1488,24 +1418,24 @@ Task c2() { co_yield ptr(h(4)); co_return 0; }
 // CHECK-NEXT: unwound [Temporary#4(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B23
 // CHECK:  B23
-// CHECK-NEXT: call language Task::promise_type::unhandled_exception [Local(__promise)] throws  ;{{.*}} ctx 6
+// CHECK-NEXT: call direct Task::promise_type::unhandled_exception [Local(__promise)] throws  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B24 !B33
 // CHECK:  B24
-// CHECK-NEXT: call language Task::promise_type::final_suspend [Local(__promise)] -> Temporary#7(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct Task::promise_type::final_suspend [Local(__promise)] -> Temporary#7(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#7(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
-// CHECK-NEXT: %10 = call language std::suspend_always::await_ready [Temporary#7(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: %10 = call direct std::suspend_always::await_ready [Temporary#7(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: branch %10 -> B26 B25
 // CHECK:  B25
-// CHECK-NEXT: %11 = call language __builtin_coro_frame  ;{{.*}} ctx 7
-// CHECK-NEXT: call language std::coroutine_handle<Task::promise_type>::from_address [%11] -> Temporary#8(CallExpr)  ;{{.*}} ctx 7
+// CHECK-NEXT: %11 = call direct __builtin_coro_frame  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct std::coroutine_handle<Task::promise_type>::from_address [%11] -> Temporary#8(CallExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#8(CallExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: construct Temporary#9(ImplicitCastExpr) std::coroutine_handle<>::coroutine_handle [obj Temporary#8(CallExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#9(ImplicitCastExpr)  ;{{.*}} ctx 7
-// CHECK-NEXT: call language std::suspend_always::await_suspend [Temporary#7(MaterializeTemporaryExpr), obj Temporary#9(ImplicitCastExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct std::suspend_always::await_suspend [Temporary#7(MaterializeTemporaryExpr), obj Temporary#9(ImplicitCastExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: suspend final  ;{{.*}} ctx 7
 // CHECK-NEXT: goto -> B26 ~B27
 // CHECK:  B26
-// CHECK-NEXT: call language std::suspend_always::await_resume [Temporary#7(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: call direct std::suspend_always::await_resume [Temporary#7(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: ends [Temporary#7(MaterializeTemporaryExpr), maybe Temporary#8(CallExpr), maybe Temporary#9(ImplicitCastExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: goto -> B29
 // CHECK:  B27
@@ -1518,10 +1448,10 @@ Task c2() { co_yield ptr(h(4)); co_return 0; }
 // CHECK-NEXT: ends [Local(__promise) Task::promise_type::~promise_type]  ;{{.*}}
 // CHECK-NEXT: goto -> B30
 // CHECK:  B30
-// CHECK-NEXT: %12 = call language __builtin_coro_frame  ;{{.*}} ctx 8
-// CHECK-NEXT: %13 = call language __builtin_coro_free [%12]  ;{{.*}} ctx 8
-// CHECK-NEXT: %14 = call language __builtin_coro_size  ;{{.*}} ctx 8
-// CHECK-NEXT: call language operator delete [%13, %14]  ;{{.*}} ctx 8
+// CHECK-NEXT: %12 = call direct __builtin_coro_frame  ;{{.*}} ctx 8
+// CHECK-NEXT: %13 = call direct __builtin_coro_free [%12]  ;{{.*}} ctx 8
+// CHECK-NEXT: %14 = call direct __builtin_coro_size  ;{{.*}} ctx 8
+// CHECK-NEXT: call direct operator delete [%13, %14]  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B32
 // CHECK:  B31
 // CHECK-NEXT: unwound [Local(__promise)]  ;{{.*}} ctx 3
@@ -1707,10 +1637,10 @@ void f1(V *q) { delete q; }
 // CHECK:  B1
 // CHECK-NEXT: %1 = load Local(q)  ;{{.*}}
 // CHECK-NEXT: %2 = deref %1  ;{{.*}}
-// CHECK-NEXT: call virtual D10::V::~V [%2]  ;{{.*}}
+// CHECK-NEXT: call virtual D10::V::~V [%2] implicit  ;{{.*}}
 // CHECK-NEXT: %3 = deref %1  ;{{.*}}
 // CHECK-NEXT: endlife %3  ;{{.*}}
-// CHECK-NEXT: call language operator delete [%1, num]  ;{{.*}}
+// CHECK-NEXT: call direct operator delete [%1, num] implicit  ;{{.*}}
 // CHECK-NEXT: goto -> B2
 void f2(V *q) { q->~V(); }
 // CHECK-LABEL: root D10::f2 function
@@ -1733,10 +1663,10 @@ void f3(F *q) { delete q; }
 // CHECK:  B1
 // CHECK-NEXT: %1 = load Local(q)  ;{{.*}}
 // CHECK-NEXT: %2 = deref %1  ;{{.*}}
-// CHECK-NEXT: ends [%2 D10::F::~F]  ;{{.*}}
+// CHECK-NEXT: call direct D10::F::~F [%2] implicit  ;{{.*}}
 // CHECK-NEXT: %3 = deref %1  ;{{.*}}
 // CHECK-NEXT: endlife %3  ;{{.*}}
-// CHECK-NEXT: call language operator delete [%1, num]  ;{{.*}}
+// CHECK-NEXT: call direct operator delete [%1, num] implicit  ;{{.*}}
 // CHECK-NEXT: goto -> B2
 } // namespace D10
 

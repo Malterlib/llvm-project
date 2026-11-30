@@ -214,9 +214,6 @@ const CEffects &keptEffectsOf(const Stmt *S);
 /// object dropped (EUse::Discarded).
 bool isPromiseCall(const CallExpr *Call);
 
-/// Of a `co_yield`, clang's `yield_value` call that is its operand, of which
-/// the source writes the last argument; null if it isn't one.
-const CallExpr *yieldCallOf(const CoyieldExpr *E);
 
 /// Whether \p User uses its operand \p Operand, a pointer, past
 /// parentheses and implicit casts, only by its value, without what it

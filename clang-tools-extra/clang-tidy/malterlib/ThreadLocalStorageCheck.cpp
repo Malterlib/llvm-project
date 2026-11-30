@@ -3007,13 +3007,14 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
         !Context.getSourceManager().isInMainFile(
             Context.getSourceManager().getExpansionLoc(Owner->getLocation())))
       continue;
+    const size_t RefusedBefore = Stats.RefusedAt.size();
     const std::unique_ptr<flow::CFunctionIR> IR =
         flow::lowerRoot(Root, Context, Stats);
     if (IR && DebugLowering == "count")
       flow::verifyIR(*IR, Context, Context.getLangOpts().CXXExceptions,
                      Verified);
     if (Order && IR) {
-      const flow::CMakingOrder Making(*IR, &Context);
+      const flow::CMakingOrder Making(*IR);
       const auto *Named = dyn_cast<NamedDecl>(IR->Owner);
       Out << "root " << (Named ? flow::dumpName(Named) : std::string("block"))
           << "\n";
@@ -3045,8 +3046,16 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
       flow::dumpIR(*IR, Out, Context.getSourceManager());
     else if (Dump && Owner) {
       const auto *Named = dyn_cast<NamedDecl>(Owner);
-      Out << "root " << (Named ? flow::dumpName(Named) : std::string("block"))
-          << " failed\n";
+      Out << "root " << (Named ? flow::dumpName(Named) : std::string("block"));
+      if (Stats.RefusedAt.size() > RefusedBefore) {
+        const auto &[At, Reason] = Stats.RefusedAt.back();
+        const PresumedLoc Loc = Context.getSourceManager().getPresumedLoc(At);
+        Out << " refused: " << Reason;
+        if (Loc.isValid())
+          Out << " @" << Loc.getLine() << ":" << Loc.getColumn();
+        Out << "\n";
+      } else
+        Out << " failed\n";
     }
   }
   const double Elapsed = std::chrono::duration<double, std::milli>(
@@ -3070,6 +3079,16 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
     }
     Out << "lowering-roots " << Stats.Roots << " failed " << Stats.Failed
         << "\n";
+    // The roots outside the supported subset, by why, and each where
+    // (LOWERING.md §0).
+    for (const auto &[Reason, Count] : Stats.Refused)
+      Out << "lowering-refused " << Count << " " << Reason << "\n";
+    for (const auto &[At, Reason] : Stats.RefusedAt)
+      Out << "lowering-refused-at "
+          << (At.isValid() ? SM.getExpansionLoc(At).printToString(SM)
+                           : std::string("?"))
+          << " " << Reason << "\n";
+    Out << "lowering-constant-calls " << Stats.ConstantCalls << "\n";
     // The definitions that aren't roots, by why (LOWERING.md §12).
     for (const auto &[Reason, Count] : Skipped)
       Out << "lowering-not-roots " << Count << " " << Reason << "\n";
@@ -3092,8 +3111,8 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
     const SourceManager &SM = Context.getSourceManager();
     Out << "lowering-verify-roots " << Verified.Roots << " objects "
         << Verified.Objects << " throwing " << Verified.Throwing << " uses "
-        << Verified.Uses << " landings " << Verified.Landings
-        << " written-calls " << Verified.WrittenCalls << "\n";
+        << Verified.Uses << " landings " << Verified.Landings << " end-points "
+        << Verified.EndPoints << "\n";
     for (const auto &Each : Verified.Violations) {
       Out << "lowering-verify " << Each.getValue() << " " << Each.getKey()
           << "\n";

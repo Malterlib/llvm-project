@@ -395,7 +395,7 @@ void fg_L8() {
 // CHECK-NEXT: goto -> B2 !B12
 // CHECK:  B2
 // CHECK-NEXT: decl Local(Arena)  ;{{.*}}
-// CHECK-NEXT: %1 = call language operator new [num, &Local(Arena)] throws  ;{{.*}}
+// CHECK-NEXT: %1 = call direct operator new [num, &Local(Arena)] implicit throws  ;{{.*}}
 // CHECK-NEXT: goto -> B3 !B10
 // CHECK:  B3
 // CHECK-NEXT: %2 = call direct fg_Throw throws  ;{{.*}}

@@ -1706,13 +1706,6 @@ bool isPromiseCall(const CallExpr *Call) {
          identifierTextOf(Promise) == "__promise";
 }
 
-const CallExpr *yieldCallOf(const CoyieldExpr *E) {
-  const Expr *Operand = E ? E->getOperand() : nullptr;
-  const auto *Call =
-      Operand ? dyn_cast<CallExpr>(Operand->IgnoreImplicit()) : nullptr;
-  return Call && isPromiseCall(Call) && Call->getNumArgs() ? Call : nullptr;
-}
-
 namespace {
 // The effects of the statements of a translation unit, each made once, which
 // the checks ask of many times.

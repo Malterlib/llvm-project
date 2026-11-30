@@ -7,13 +7,11 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowVerify.h"
-#include "ExprEffects.h"
 #include "FlowCells.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclObjC.h"
 #include "clang/AST/ParentMapContext.h"
-#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/StmtCXX.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
@@ -34,7 +32,7 @@ void CVerifyStats::merge(const CVerifyStats &Other) {
   Throwing += Other.Throwing;
   Uses += Other.Uses;
   Landings += Other.Landings;
-  WrittenCalls += Other.WrittenCalls;
+  EndPoints += Other.EndPoints;
   for (const auto &Each : Other.Violations)
     Violations[Each.getKey()] += Each.getValue();
   for (const auto &Each : Other.Examples) {
@@ -137,69 +135,6 @@ enum : unsigned {
   Uninitialized = 16,
 };
 
-/// The calls written in the source of a root's declaration, as clang tells
-/// them from the ones it makes: what a traversal without its implicit code
-/// visits (of a suspension its operand, of a `co_yield` the argument of its
-/// `yield_value`, of a coroutine its written body, of
-/// a range-based `for` its range and body, no structured binding's `get`),
-/// with the default arguments and default member initializers used, which
-/// are written where they are declared; never the conversion function of an
-/// implicit conversion.
-class CWrittenCalls : public RecursiveASTVisitor<CWrittenCalls> {
-public:
-  llvm::DenseSet<const Stmt *> Calls;
-  llvm::DenseSet<const Stmt *> Conversions;
-
-  bool shouldVisitImplicitCode() const { return false; }
-  bool shouldVisitTemplateInstantiations() const { return true; }
-
-  bool VisitCallExpr(CallExpr *E) {
-    Calls.insert(E);
-    return true;
-  }
-  bool VisitImplicitCastExpr(ImplicitCastExpr *E) {
-    if (E->getCastKind() != CK_UserDefinedConversion ||
-        E->isPartOfExplicitCast())
-      return true;
-    const Expr *Inner = E->getSubExpr();
-    while (true)
-      if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(Inner))
-        Inner = Bind->getSubExpr();
-      else if (const auto *Temporary =
-                   dyn_cast<MaterializeTemporaryExpr>(Inner))
-        Inner = Temporary->getSubExpr();
-      else if (const auto *Paren = dyn_cast<ParenExpr>(Inner))
-        Inner = Paren->getSubExpr();
-      else
-        break;
-    Conversions.insert(Inner);
-    return true;
-  }
-  // The operand of a `co_yield` is clang's `yield_value` call.
-  bool TraverseCoyieldExpr(CoyieldExpr *E) {
-    if (const CallExpr *Call = yieldCallOf(E))
-      return TraverseStmt(
-          const_cast<Expr *>(Call->getArg(Call->getNumArgs() - 1)));
-    return TraverseStmt(E->getOperand());
-  }
-  // Not the types (a size of a variable-length array in one is left
-  // unchecked): the verifier asks about the statements, and a type's
-  // traversal is exponential in what types repeat.
-  bool TraverseType(QualType, bool = true) { return true; }
-  bool TraverseTypeLoc(TypeLoc, bool = true) { return true; }
-
-  // Each default once, however many uses (and uses in itself) it has.
-  bool TraverseCXXDefaultArgExpr(CXXDefaultArgExpr *E) {
-    return !Defaults.insert(E->getExpr()).second || TraverseStmt(E->getExpr());
-  }
-  bool TraverseCXXDefaultInitExpr(CXXDefaultInitExpr *E) {
-    return !Defaults.insert(E->getExpr()).second || TraverseStmt(E->getExpr());
-  }
-
-private:
-  llvm::DenseSet<const Expr *> Defaults;
-};
-
 } // namespace
 
 // A place's text with the root it is in, which tells where to look.
@@ -222,10 +157,6 @@ static std::string placeIn(const CFunctionIR &IR, unsigned Place) {
 static const CXXTryStmt *expectedTry(const CFunctionIR &IR, ASTContext &Context,
                                      const Stmt *Source, unsigned Ctx) {
   TraversalKindScope AsIs(Context, TK_AsIs);
-  const auto *FunctionTry =
-      dyn_cast_or_null<CXXTryStmt>(isa_and_nonnull<FunctionDecl>(IR.Owner)
-                                       ? cast<FunctionDecl>(IR.Owner)->getBody()
-                                       : nullptr);
   const Stmt *From = Source;
   for (unsigned At = Ctx;;) {
     if (From) {
@@ -240,17 +171,9 @@ static const CXXTryStmt *expectedTry(const CFunctionIR &IR, ASTContext &Context,
           // From its block, not from a handler.
           if (!Previous.get<CXXCatchStmt>())
             return Try;
-        if (Node.get<CXXCatchStmt>() && FunctionTry &&
-            llvm::is_contained(FunctionTry->children(), Node.get<Stmt>()))
-          // A handler of the function-try-block: out of the function.
-          return nullptr;
         if (Node.get<FunctionDecl>() || Node.get<BlockDecl>() ||
-            Node.get<ObjCMethodDecl>() || Node.get<TranslationUnitDecl>()) {
-          // A constructor's initializers are in its function-try-block.
-          if (FunctionTry && Node.get<CXXConstructorDecl>() == IR.Owner)
-            return FunctionTry;
+            Node.get<ObjCMethodDecl>() || Node.get<TranslationUnitDecl>())
           break;
-        }
       }
     }
     if (At == 0 || At >= IR.Contexts.size())
@@ -287,28 +210,154 @@ static bool isWithin(const CFunctionIR &IR, ASTContext &Context,
   }
 }
 
+/// Of a root's own statements, walked down from its declaration (never up):
+/// each statement's parent, and each local's declaring scope.
+class CScopes {
+public:
+  explicit CScopes(const Decl *Owner) {
+    llvm::SmallVector<const Stmt *, 4> Tops;
+    if (const auto *Function = dyn_cast_or_null<FunctionDecl>(Owner)) {
+      if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Function))
+        for (const CXXCtorInitializer *Initializer : Constructor->inits())
+          Tops.push_back(Initializer->getInit());
+      Tops.push_back(Function->getBody());
+    } else if (const auto *Variable = dyn_cast_or_null<VarDecl>(Owner))
+      Tops.push_back(Variable->getInit());
+    else if (const auto *Block = dyn_cast_or_null<BlockDecl>(Owner))
+      Tops.push_back(Block->getBody());
+    else if (const auto *Method = dyn_cast_or_null<ObjCMethodDecl>(Owner))
+      Tops.push_back(Method->getBody());
+    for (const Stmt *Top : Tops) {
+      llvm::SmallVector<const Stmt *, 32> Work{Top};
+      while (!Work.empty()) {
+        const Stmt *S = Work.pop_back_val();
+        if (!S)
+          continue;
+        for (const Stmt *Child : S->children())
+          if (Child && Parent.try_emplace(Child, S).second)
+            Work.push_back(Child);
+        if (const auto *Declared = dyn_cast<DeclStmt>(S))
+          for (const Decl *Each : Declared->decls())
+            if (const auto *Variable = dyn_cast<VarDecl>(Each))
+              DeclaredBy[Variable] = S;
+        if (const auto *Catch = dyn_cast<CXXCatchStmt>(S))
+          if (const VarDecl *Variable = Catch->getExceptionDecl())
+            DeclaredBy[Variable] = S;
+      }
+    }
+  }
+  /// The statement a local's scope is: the innermost block, selection,
+  /// iteration statement or handler around its declaration; null of one
+  /// not declared in the root's statements.
+  const Stmt *scopeOf(const VarDecl *Variable) const {
+    const Stmt *At = DeclaredBy.lookup(Variable);
+    if (isa_and_nonnull<CXXCatchStmt>(At))
+      return At;
+    for (At = At ? Parent.lookup(At) : nullptr; At; At = Parent.lookup(At))
+      if (isa<CompoundStmt, IfStmt, SwitchStmt, WhileStmt, ForStmt,
+              CXXForRangeStmt, CXXCatchStmt>(At))
+        return At;
+    return nullptr;
+  }
+  bool known(const Stmt *S) const { return S && Parent.count(S); }
+  bool within(const Stmt *S, const Stmt *Scope) const {
+    for (; S; S = Parent.lookup(S))
+      if (S == Scope)
+        return true;
+    return false;
+  }
+
+private:
+  llvm::DenseMap<const Stmt *, const Stmt *> Parent;
+  llvm::DenseMap<const VarDecl *, const Stmt *> DeclaredBy;
+};
+
+/// POINTS OF `ends` (LOWERING.md §12), recomputed from the statements: a
+/// local's end on a normal way stands at the end of its declaring scope.
+/// What runs before it in its block (back to the local's `decl`) is within
+/// the scope; what runs after it (up to a `decl` of it again) isn't, but of
+/// a loop's condition variable (made again before each condition).
+static void checkEndPoints(const CFunctionIR &IR, CVerifyStats &Stats) {
+  const CScopes Scopes(IR.Owner);
+  for (const CBlock &Block : IR.Blocks) {
+    const unsigned nInstructions = Block.Instructions.size();
+    // Of each place, where in the block a `decl` makes it.
+    llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 2>> DeclaredAt;
+    for (unsigned Index = 0; Index < nInstructions; ++Index)
+      if (const CInstruction &Made = Block.Instructions[Index];
+          Made.Op == EOp::Decl && Made.Target.Kind == EOperand::Place)
+        DeclaredAt[Made.Target.Id].push_back(Index);
+    for (unsigned Index = 0; Index < nInstructions; ++Index) {
+      const CInstruction &Ended = Block.Instructions[Index];
+      if (Ended.Op != EOp::Ends || Ended.Kind != 0)
+        continue;
+      // Of each scope the entries end at: the nearest statement before the
+      // `ends` outside it, and the nearest after it of it (one scan each,
+      // however many locals end there).
+      llvm::DenseMap<const Stmt *, std::pair<int, unsigned>> Nearest;
+      auto Counts = [&](const CInstruction &Made) {
+        return Made.Context == Ended.Context && Scopes.known(Made.Source);
+      };
+      for (const CEnd &End : Ended.Ends) {
+        if (End.Object.Kind != EOperand::Place)
+          continue;
+        const CPlace &Place = IR.Places[End.Object.Id];
+        const auto *Variable =
+            dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Place.Anchor));
+        if (Place.Root != ERoot::Local || !Place.Path.empty() || !Variable)
+          continue;
+        const Stmt *Scope = Scopes.scopeOf(Variable);
+        if (!Scope)
+          continue;
+        ++Stats.EndPoints;
+        auto [It, bNew] = Nearest.try_emplace(Scope, -1, nInstructions);
+        if (bNew) {
+          for (int Before = int(Index) - 1; Before >= 0; --Before)
+            if (const CInstruction &Made = Block.Instructions[Before];
+                Counts(Made) && !Scopes.within(Made.Source, Scope)) {
+              It->second.first = Before;
+              break;
+            }
+          for (unsigned After = Index + 1; After < nInstructions; ++After)
+            if (const CInstruction &Made = Block.Instructions[After];
+                Counts(Made) && Made.Source != Scope &&
+                Scopes.within(Made.Source, Scope)) {
+              It->second.second = After;
+              break;
+            }
+        }
+        // The local's `decl` before the `ends` in this block, and its next
+        // one after it (made again).
+        int DeclaredBefore = -1;
+        unsigned DeclaredAfter = nInstructions;
+        for (const unsigned At : DeclaredAt.lookup(End.Object.Id))
+          if (At < Index)
+            DeclaredBefore = At;
+          else if (At > Index && At < DeclaredAfter)
+            DeclaredAfter = At;
+        // What runs before it (back to its `decl`) is within its scope.
+        if (It->second.first > DeclaredBefore)
+          Stats.add("a local's end after a statement outside its scope",
+                    Ended.Anchor, placeText(IR, End.Object.Id));
+        // What runs after it (up to its `decl` again) isn't, but of a
+        // loop's condition variable, made again before each condition.
+        const bool bCondition =
+            (isa<WhileStmt>(Scope) &&
+             cast<WhileStmt>(Scope)->getConditionVariable() == Variable) ||
+            (isa<ForStmt>(Scope) &&
+             cast<ForStmt>(Scope)->getConditionVariable() == Variable);
+        if (!bCondition && It->second.second < DeclaredAfter)
+          Stats.add("a local's end before a statement of its scope",
+                    Ended.Anchor, placeText(IR, End.Object.Id));
+      }
+    }
+  }
+}
+
 void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
               CVerifyStats &Stats) {
   ++Stats.Roots;
-  // CALL KINDS: no call written in the source is `language`.
-  {
-    CWrittenCalls Written;
-    Written.TraverseDecl(const_cast<Decl *>(IR.Owner));
-    for (const CBlock &Block : IR.Blocks)
-      for (const CInstruction &Made : Block.Instructions) {
-        if (Made.Op != EOp::Call || !isa_and_nonnull<CallExpr>(Made.Source) ||
-            !Written.Calls.contains(Made.Source) ||
-            Written.Conversions.contains(Made.Source))
-          continue;
-        ++Stats.WrittenCalls;
-        if (static_cast<ECall>(Made.Kind) == ECall::Language)
-          Stats.add("a written call marked language", Made.Anchor,
-                    isa_and_nonnull<NamedDecl>(Made.Declaration)
-                        ? cast<NamedDecl>(Made.Declaration)
-                              ->getQualifiedNameAsString()
-                        : std::string("?"));
-      }
-  }
+  checkEndPoints(IR, Stats);
   // The throwing instructions: each the last of its block, which has an
   // exceptional edge; and where that edge goes: through its landing (one
   // `unwound`) to the handlers of the `try` the statements say (D2).
@@ -393,12 +442,8 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
           continue;
         To = Land.Successors[0].Block;
       }
-      // The rethrow ending a function-try-block's handler leaves the
-      // function.
       const CXXTryStmt *Expected =
-          Made.Source && isa<CXXTryStmt>(Made.Source) && Made.Op == EOp::Throw
-              ? nullptr
-              : expectedTry(IR, Context, Made.Source, Made.Context);
+          expectedTry(IR, Context, Made.Source, Made.Context);
       TargetTry[iBlock] = Expected;
       const CBlock &Target = IR.Blocks[To];
       const bool bDispatch = Target.Terminator == ETerminator::Dispatch;
@@ -537,10 +582,36 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
     // Of a class that a constructor must make (not an aggregate braces
     // make, which can make nothing of an empty one).
     const auto *Class = Type.isNull() ? nullptr : Type->getAsCXXRecordDecl();
+    // Nor one a constant initializes (an immediate invocation of a
+    // constructor: its value's stores, none of an empty class, LOWERING.md
+    // §9).
+    bool bConstant = false;
+    for (const Expr *Made = Place.Root == ERoot::Temporary
+                                ? dyn_cast_or_null<Expr>(
+                                      static_cast<const Stmt *>(Place.Anchor))
+                                : nullptr;
+         Made;) {
+      if (const auto *Constant = dyn_cast<ConstantExpr>(Made)) {
+        bConstant =
+            Constant->getResultStorageKind() != ConstantResultStorageKind::None;
+        break;
+      }
+      if (const auto *Cast = dyn_cast<ImplicitCastExpr>(Made))
+        Made = Cast->getSubExpr();
+      else if (const auto *Materialized =
+                   dyn_cast<MaterializeTemporaryExpr>(Made))
+        Made = Materialized->getSubExpr();
+      else if (const auto *Bound = dyn_cast<CXXBindTemporaryExpr>(Made))
+        Made = Bound->getSubExpr();
+      else if (const auto *Parenthesized = dyn_cast<ParenExpr>(Made))
+        Made = Parenthesized->getSubExpr();
+      else
+        break;
+    }
     bConstructed[iObject] =
         Place.Root == ERoot::Temporary && Class && Class->hasDefinition() &&
         Class->getDefinition()->hasUserDeclaredConstructor() &&
-        !Class->getDefinition()->isAggregate() && !bOfDefault;
+        !Class->getDefinition()->isAggregate() && !bOfDefault && !bConstant;
     // A default's temporaries are its use's, which ends them.
     MustEnd[iObject] =
         bFramePlace[iObject] &&

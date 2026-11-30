@@ -88,7 +88,7 @@ int fg_Converted() { return fg_Take([](int _Value) { return _Value; }); }
 // CHECK:  B1
 // CHECK-NEXT: mkclosure leaves Temporary#1(MaterializeTemporaryExpr) <anonymous>  ;{{.*}}
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
-// CHECK-NEXT: %1 = call language fg_Converted()::(lambda)::operator int (*)(int) [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
+// CHECK-NEXT: %1 = call direct fg_Converted()::(lambda)::operator int (*)(int) [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: %2 = call direct fg_Take [%1] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B2 !B3
 // CHECK:  B2

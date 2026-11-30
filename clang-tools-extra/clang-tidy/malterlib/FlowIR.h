@@ -172,7 +172,9 @@ enum class EOp : uint8_t {
 /// Of a store.
 enum class EStore : uint8_t { Init, Assign, Bind };
 /// Of a call.
-enum class ECall : uint8_t { Direct, Virtual, Indirect, Language };
+/// Of a call: whether the callee is the declared one (`direct`), the
+/// dynamic type's overrider (`virtual`), or a value (`indirect`).
+enum class ECall : uint8_t { Direct, Virtual, Indirect };
 /// Of a pointer conversion.
 /// `dynamic`: a `dynamic_cast` to a pointer, its source's targets or null;
 /// `ornull`: what a non-throwing allocation gives, the object or null.
@@ -216,6 +218,11 @@ struct CInstruction {
   bool bThrows = false;
   /// Of a call: its callee returns twice (`setjmp` and the like, C4).
   bool bReturnsTwice = false;
+  /// Of a call: it has no call expression of its own in the source (an
+  /// allocation or deallocation of `new` or `delete`, the destructor `delete`
+  /// runs, a cleanup function, `va_arg`). For diagnostics only: no rule
+  /// decides on it (LOWERING.md §3).
+  bool bImplicit = false;
   /// Of a call: the promise call a `co_return` makes (`return_value`), whose
   /// exception, if it throws, leaves the body (to `unhandled_exception`, not
   /// to a handler of the body): row 8 (d) of CONTRACTS.md §1.C.2.
@@ -390,8 +397,10 @@ llvm::StringRef opName(EOp Op);
 enum class EMadeBefore : uint8_t { Yes, No, NotKnown };
 class CMakingOrder {
 public:
-  explicit CMakingOrder(const CFunctionIR &IR, ASTContext *Context = nullptr);
-  /// Needs the ASTContext the IR was lowered in.
+  explicit CMakingOrder(const CFunctionIR &IR);
+  /// Whether \p A was made before \p B: answered only of two named locals
+  /// declared by different declaration statements, by the dominance of
+  /// their `decl`s (LOWERING.md §5.11); else not known.
   EMadeBefore madeBefore(unsigned A, unsigned B) const;
   /// Whether an instruction making \p Place dominates the exit: it is made
   /// on every way that returns.
@@ -400,11 +409,7 @@ public:
 private:
   bool dominates(unsigned Block, unsigned Index, unsigned OtherBlock,
                  unsigned OtherIndex) const;
-  /// Whether the language sequences the making by \p A and \p B (an
-  /// instruction each).
-  bool sequenced(const CInstruction &A, const CInstruction &B) const;
   const CFunctionIR &IR;
-  ASTContext *Context = nullptr;
   /// Of each block, its immediate dominator (itself of the entry; ~0u of a
   /// block not reached).
   std::vector<unsigned> Dominator;
