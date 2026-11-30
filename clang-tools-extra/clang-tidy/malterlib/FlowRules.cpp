@@ -231,6 +231,20 @@ public:
               Operand.Kind == EOperand::Object)
             Uses[Operand.Id].push_back({Block, Index, iOperand});
       }
+    // Of each temporary, how often the IR writes it (a store, a construction
+    // or a call's result object into it), and whether its address goes
+    // anywhere but a call (a reference bound to it, a capture).
+    for (const CBlock &Made : IR.Blocks)
+      for (const CInstruction &Each : Made.Instructions) {
+        if ((Each.Op == EOp::Store || Each.Op == EOp::Construct ||
+             Each.Op == EOp::Call) &&
+            Each.Target.Kind == EOperand::Place)
+          ++TemporaryWrites[Each.Target.Id];
+        if (Each.Op != EOp::Call && Each.Op != EOp::Construct)
+          for (const COperand &Operand : Each.Operands)
+            if (Operand.Kind == EOperand::Address)
+              TemporaryAddressKept.insert(Operand.Id);
+      }
     // A default given to a reference parameter is given as its address.
     for (bool bMore = true; bMore;) {
       bMore = false;
@@ -304,6 +318,13 @@ private:
   /// a prvalue given to the binder is (it is judged as an argument of a
   /// direct call of the target, §2.0.4).
   llvm::DenseMap<unsigned, CValue> TemporaryInit;
+  /// Of each place, how often the IR writes it; the places whose address
+  /// goes elsewhere than to a call. A temporary is judged by the value it was
+  /// made with only when it is written once and its address goes only to
+  /// calls (made for the call; one lifetime-extended and changed through a
+  /// reference isn't).
+  llvm::DenseMap<unsigned, unsigned> TemporaryWrites;
+  llvm::DenseSet<unsigned> TemporaryAddressKept;
   /// Of each place an operand names, where: block, instruction, operand.
   struct CUse {
     unsigned Block, Index, Operand;
@@ -652,7 +673,9 @@ void CVerification::bound(const CInstruction &Instruction,
       Value = Given;
     else if (const auto It =
                  Given.Targets.size() == 1 &&
-                         Given.Targets[0].kind() == ETarget::Place
+                         Given.Targets[0].kind() == ETarget::Place &&
+                         TemporaryWrites.lookup(Given.Targets[0].id()) == 1 &&
+                         !TemporaryAddressKept.contains(Given.Targets[0].id())
                      ? TemporaryInit.find(Given.Targets[0].id())
                      : TemporaryInit.end();
              It != TemporaryInit.end())
