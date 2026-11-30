@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowVerify.h"
+#include "FlowCells.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclObjC.h"
@@ -242,6 +243,11 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
       bool bCan = false;
       switch (Made.Op) {
       case EOp::Call:
+        // A callee that returns twice is marked (C4).
+        if (static_cast<ECall>(Made.Kind) != ECall::Indirect &&
+            returnsTwice(dyn_cast_or_null<FunctionDecl>(Made.Declaration)) &&
+            !Made.bReturnsTwice)
+          Stats.add("a call that returns twice not marked", Made.Anchor);
         // Through a value the IR doesn't keep the type of, or of no
         // declaration (an atomic operation): not asked.
         bCan = static_cast<ECall>(Made.Kind) != ECall::Indirect &&

@@ -18,54 +18,58 @@ void fg_Through(bool _b, void (*_pUnknown)(int *)) {
   pOne(pA);
   "flow-point: one-target";
 // CHECK-LABEL: {{^}}point one-target @
-// CHECK-NEXT: Local(b) = {}
-// CHECK-NEXT: Local(c) = {}
+// CHECK-NEXT: Local(a) open = {unknown(any)}
+// CHECK-NEXT: Local(b) open = {unknown(any)}
+// CHECK-NEXT: Local(c) open = {unknown(any)}
 // CHECK-NEXT: Local(pA) = {Local(a)}
 // CHECK-NEXT: Local(pB) = {Local(b)}
 // CHECK-NEXT: Local(pC) = {Local(c)}
 // CHECK-NEXT: Local(pOne) = {fn fg_Change}
-// CHECK-NEXT: left: Local(a)
 // CHECK-NOT: {{^  [^ ]}}
   void (*pTwo)(int *) = _b ? &fg_Change : &fg_Other;
   pTwo(pB);
   "flow-point: two-targets";
 // CHECK-LABEL: {{^}}point two-targets @
-// CHECK-NEXT: Local(c) = {}
+// CHECK-NEXT: Local(a) open = {unknown(any)}
+// CHECK-NEXT: Local(b) open = {unknown(any)}
+// CHECK-NEXT: Local(c) open = {unknown(any)}
 // CHECK-NEXT: Local(pA) = {Local(a)}
 // CHECK-NEXT: Local(pB) = {Local(b)}
 // CHECK-NEXT: Local(pC) = {Local(c)}
 // CHECK-NEXT: Local(pOne) = {fn fg_Change}
 // CHECK-NEXT: Local(pTwo) = {fn fg_Change, fn fg_Other}
-// CHECK-NEXT: left: Local(a) Local(b)
 // CHECK-NOT: {{^  [^ ]}}
   void (*pChecked)(int *) = _b ? &fg_Change : (void (*)(int *))nullptr;
   if (pChecked)
     pChecked(pB);
   "flow-point: checked-target";
 // CHECK-LABEL: {{^}}point checked-target @
-// CHECK-NEXT: Local(c) = {}
+// CHECK-NEXT: Local(a) open = {unknown(any)}
+// CHECK-NEXT: Local(b) open = {unknown(any)}
+// CHECK-NEXT: Local(c) open = {unknown(any)}
 // CHECK-NEXT: Local(pA) = {Local(a)}
 // CHECK-NEXT: Local(pB) = {Local(b)}
 // CHECK-NEXT: Local(pC) = {Local(c)}
 // CHECK-NEXT: Local(pChecked) = {fn fg_Change, null}
 // CHECK-NEXT: Local(pOne) = {fn fg_Change}
 // CHECK-NEXT: Local(pTwo) = {fn fg_Change, fn fg_Other}
-// CHECK-NEXT: left: Local(a) Local(b)
 // CHECK-NOT: {{^  [^ ]}}
   _pUnknown(pC);
   "flow-point: unknown-target";
 // CHECK-LABEL: {{^}}point unknown-target @
+// CHECK-NEXT: Local(a) open = {unknown(any)}
+// CHECK-NEXT: Local(b) open = {unknown(any)}
+// CHECK-NEXT: Local(c) open = {unknown(any)}
 // CHECK-NEXT: Local(pA) = {Local(a)}
 // CHECK-NEXT: Local(pB) = {Local(b)}
 // CHECK-NEXT: Local(pC) = {Local(c)}
 // CHECK-NEXT: Local(pChecked) = {fn fg_Change, null}
 // CHECK-NEXT: Local(pOne) = {fn fg_Change}
 // CHECK-NEXT: Local(pTwo) = {fn fg_Change, fn fg_Other}
-// CHECK-NEXT: left: Local(a) Local(b) Local(c)
 // CHECK-NOT: {{^  [^ ]}}
 }
 
-// What leaves: given to a call that can't be told, stored in a global,
+// What takes a local (OPEN): given to a call that can't be told, stored in a global,
 // thrown; returned (the exit).
 int *fg_Leave(void (*_pUnknown)(int **)) {
   int a = 0, b = 0, c = 0, d = 0;
@@ -77,17 +81,20 @@ int *fg_Leave(void (*_pUnknown)(int **)) {
   } catch (int *pCaught) {
     "flow-point: caught";
 // CHECK-LABEL: {{^}}point caught @
-// CHECK-NEXT: Local(d) = {}
+// CHECK-NEXT: Local(a) open = {unknown(any)}
+// CHECK-NEXT: Local(b) open = {unknown(any)}
+// CHECK-NEXT: Local(c) open = {unknown(any)}
+// CHECK-NEXT: Local(d) open = {unknown(any)}
+// CHECK-NEXT: Local(pA) open = {Local(a), unknown(any)}
 // CHECK-NEXT: Local(pCaught) = {unknown@{{[0-9]+:[0-9]+}}}
-// CHECK-NEXT: left: Local(a) Local(b) Local(c) Local(pA)
 // CHECK-NOT: {{^  [^ ]}}
 // CHECK-LABEL: {{^}}exit{{$}}
 // CHECK-NEXT: Local(_pUnknown) = {uninit}
-// CHECK-NEXT: Local(a) = {uninit}
-// CHECK-NEXT: Local(b) = {uninit}
-// CHECK-NEXT: Local(c) = {uninit}
-// CHECK-NEXT: Local(d) = {uninit}
-// CHECK-NEXT: Local(pA) = {uninit}
+// CHECK-NEXT: Local(a) open = {unknown(any)}
+// CHECK-NEXT: Local(b) open = {unknown(any)}
+// CHECK-NEXT: Local(c) open = {unknown(any)}
+// CHECK-NEXT: Local(d) open = {unknown(any)}
+// CHECK-NEXT: Local(pA) open = {Local(a), unknown(any)}
 // CHECK-NEXT: Local(pCaught) = {uninit}
 // CHECK-NOT: {{^  [^ ]}}
   }
@@ -114,9 +121,9 @@ void fg_Defaults() {
   "flow-point: defaults";
 // CHECK-LABEL: {{^}}point defaults @
 // CHECK-NEXT: Local(First).Field(m_pFirst) = {Global(g_pCurrent).Deref, null}
-// CHECK-NEXT: Local(First).Field(m_pSecond) = {Global(g_pCurrent).Deref, null}
+// CHECK-NEXT: Local(First).Field(m_pSecond) = {null}
 // CHECK-NEXT: Local(Second).Field(m_pFirst) = {Global(g_pCurrent).Deref, null}
-// CHECK-NEXT: Local(Second).Field(m_pSecond) = {Global(g_pCurrent).Deref, null}
+// CHECK-NEXT: Local(Second).Field(m_pSecond) = {null}
 // CHECK-NEXT: Local(pFirstUse) = {Global(g_pCurrent).Deref, null, unknown@{{[0-9]+:[0-9]+}}}
 // CHECK-NEXT: Local(pSecondUse) = {Global(g_pCurrent).Deref, null, unknown@{{[0-9]+:[0-9]+}}}
 // CHECK-NOT: {{^  [^ ]}}

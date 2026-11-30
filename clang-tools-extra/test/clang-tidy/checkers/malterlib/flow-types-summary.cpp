@@ -703,8 +703,10 @@ using TestType_UninstantiatedOwner = TCVector<CNeverInstantiated>;
 // CHECK-NEXT: holds-callable: yes{{$}}
 // CHECK-NEXT: can-refer: yes{{$}}
 // CHECK-NEXT: deeply-static: no (an owner, a view or an iterator){{$}}
-// A value holder: `operator*` gives what it keeps in itself; a handle: what
-// it doesn't contain.
+// A class with `operator*` or `operator->` is a handle, also one that keeps
+// what they give in its own bytes (CONTRACTS.md §1.C.6: nothing says what
+// bytes hold); a value holder only when every overload is declared
+// `DMibReturnsPart()`.
 template <typename t_CType> struct TCHoldsInPlace {
   alignas(t_CType) unsigned char m_Bytes[sizeof(t_CType)];
   t_CType &operator*();
@@ -713,12 +715,12 @@ template <typename t_CType> struct TCHoldsInPlace {
 using TestType_HoldsInPlace = TCHoldsInPlace<int>;
 inline auto g_HoldsInPlace = sizeof(TestType_HoldsInPlace);
 // CHECK-LABEL: {{^}}type HoldsInPlace = TCHoldsInPlace<int>{{$}}
-// CHECK-NEXT: kinds: class{{$}}
+// CHECK-NEXT: kinds: class handle{{$}}
 // CHECK-NEXT: holds: int; unsigned char; unsigned char[4];{{$}}
-// CHECK-NEXT: plain-data: yes{{$}}
+// CHECK-NEXT: plain-data: no{{$}}
 // CHECK-NEXT: holds-callable: no{{$}}
-// CHECK-NEXT: can-refer: no{{$}}
-// CHECK-NEXT: deeply-static: yes{{$}}
+// CHECK-NEXT: can-refer: yes{{$}}
+// CHECK-NEXT: deeply-static: no (an owner, a view or an iterator){{$}}
 // CHECK-NEXT: not-replaceable: no{{$}}
 // CHECK-NEXT: operations: copy-constructor not-declared/trivial; move-constructor not-declared/trivial; copy-assignment not-declared/trivial; move-assignment not-declared/trivial;{{$}}
 template <typename t_CType> struct TCPointsElsewhere {
@@ -730,6 +732,39 @@ inline auto g_PointsElsewhere = sizeof(TestType_PointsElsewhere);
 // CHECK-LABEL: {{^}}type PointsElsewhere = TCPointsElsewhere<int>{{$}}
 // CHECK-NEXT: kinds: class handle{{$}}
 // CHECK-NEXT: holds: int; void *;{{$}}
+// CHECK-NEXT: plain-data: no{{$}}
+// CHECK-NEXT: holds-callable: no{{$}}
+// CHECK-NEXT: can-refer: yes{{$}}
+// CHECK-NEXT: deeply-static: no (an owner, a view or an iterator){{$}}
+// CHECK-NEXT: not-replaceable: no{{$}}
+// CHECK-NEXT: operations: copy-constructor not-declared/trivial; move-constructor not-declared/trivial; copy-assignment not-declared/trivial; move-assignment not-declared/trivial;{{$}}
+template <typename t_CType> struct TCDeclaredHolder {
+  alignas(t_CType) unsigned char m_Bytes[sizeof(t_CType)];
+  DMibReturnsPart() t_CType &operator*();
+  DMibReturnsPart() t_CType const &operator*() const;
+  DMibReturnsPart() t_CType *operator->();
+};
+using TestType_DeclaredHolder = TCDeclaredHolder<int>;
+inline auto g_DeclaredHolder = sizeof(TestType_DeclaredHolder);
+// CHECK-LABEL: {{^}}type DeclaredHolder = TCDeclaredHolder<int>{{$}}
+// CHECK-NEXT: kinds: class{{$}}
+// CHECK-NEXT: holds: int; unsigned char; unsigned char[4];{{$}}
+// CHECK-NEXT: plain-data: yes{{$}}
+// CHECK-NEXT: holds-callable: no{{$}}
+// CHECK-NEXT: can-refer: no{{$}}
+// CHECK-NEXT: deeply-static: yes{{$}}
+// CHECK-NEXT: not-replaceable: no{{$}}
+// CHECK-NEXT: operations: copy-constructor not-declared/trivial; move-constructor not-declared/trivial; copy-assignment not-declared/trivial; move-assignment not-declared/trivial;{{$}}
+template <typename t_CType> struct TCHalfDeclared {
+  alignas(t_CType) unsigned char m_Bytes[sizeof(t_CType)];
+  DMibReturnsPart() t_CType &operator*();
+  t_CType *operator->();
+};
+using TestType_HalfDeclared = TCHalfDeclared<int>;
+inline auto g_HalfDeclared = sizeof(TestType_HalfDeclared);
+// CHECK-LABEL: {{^}}type HalfDeclared = TCHalfDeclared<int>{{$}}
+// CHECK-NEXT: kinds: class handle{{$}}
+// CHECK-NEXT: holds: int; unsigned char; unsigned char[4];{{$}}
 // CHECK-NEXT: plain-data: no{{$}}
 // CHECK-NEXT: holds-callable: no{{$}}
 // CHECK-NEXT: can-refer: yes{{$}}

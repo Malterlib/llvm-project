@@ -14,8 +14,8 @@ void fg_If(bool _b) {
     p = &b;
   "flow-point: if";
 // CHECK-LABEL: {{^}}point if @
-// CHECK-NEXT: Local(a) = {}
-// CHECK-NEXT: Local(b) = {}
+// CHECK-NEXT: Local(a) open = {unknown(any)}
+// CHECK-NEXT: Local(b) open = {unknown(any)}
 // CHECK-NEXT: Local(p) = {Local(a), Local(b)}
 // CHECK-NOT: {{^  [^ ]}}
 }
@@ -30,9 +30,9 @@ void fg_Loop(int _n) {
   }
   "flow-point: loop";
 // CHECK-LABEL: {{^}}point loop @
-// CHECK-NEXT: Local(a) = {}
-// CHECK-NEXT: Local(b) = {}
-// CHECK-NEXT: Local(c) = {}
+// CHECK-NEXT: Local(a) open = {unknown(any)}
+// CHECK-NEXT: Local(b) open = {unknown(any)}
+// CHECK-NEXT: Local(c) open = {unknown(any)}
 // CHECK-NEXT: Local(i) = {uninit}
 // CHECK-NEXT: Local(p) = {Local(a)}
 // CHECK-NEXT: Local(q) = {Local(a), Local(b)}
@@ -57,9 +57,9 @@ void fg_Switch(int _n) {
   }
   "flow-point: switch";
 // CHECK-LABEL: {{^}}point switch @
-// CHECK-NEXT: Local(a) = {}
-// CHECK-NEXT: Local(b) = {}
-// CHECK-NEXT: Local(c) = {}
+// CHECK-NEXT: Local(a) open = {unknown(any)}
+// CHECK-NEXT: Local(b) open = {unknown(any)}
+// CHECK-NEXT: Local(c) open = {unknown(any)}
 // CHECK-NEXT: Local(p) = {Local(a), Local(b)}
 // CHECK-NEXT: Local(q) = {Local(a), Local(b), Local(c)}
 // CHECK-NOT: {{^  [^ ]}}
@@ -77,7 +77,7 @@ void fg_Goto(bool _b) {
     int *q = p;
     "flow-point: goto";
 // CHECK-LABEL: {{^}}point goto @
-// CHECK-NEXT: Local(a) = {}
+// CHECK-NEXT: Local(a) open = {unknown(any)}
 // CHECK-NEXT: Local(p) = {Local(a), uninit}
 // CHECK-NEXT: Local(q) = {Local(a), uninit}
 // CHECK-NOT: {{^  [^ ]}}
@@ -97,18 +97,18 @@ void fg_Try() {
     int *q = p;
     "flow-point: catch";
 // CHECK-LABEL: {{^}}point catch @
-// CHECK-NEXT: Local(a) = {}
-// CHECK-NEXT: Local(b) = {}
-// CHECK-NEXT: Local(c) = {}
+// CHECK-NEXT: Local(a) open = {unknown(any)}
+// CHECK-NEXT: Local(b) open = {unknown(any)}
+// CHECK-NEXT: Local(c) open = {unknown(any)}
 // CHECK-NEXT: Local(p) = {Local(a), Local(b)}
 // CHECK-NEXT: Local(q) = {Local(a), Local(b)}
 // CHECK-NOT: {{^  [^ ]}}
   }
   "flow-point: after-try";
 // CHECK-LABEL: {{^}}point after-try @
-// CHECK-NEXT: Local(a) = {}
-// CHECK-NEXT: Local(b) = {}
-// CHECK-NEXT: Local(c) = {}
+// CHECK-NEXT: Local(a) open = {unknown(any)}
+// CHECK-NEXT: Local(b) open = {unknown(any)}
+// CHECK-NEXT: Local(c) open = {unknown(any)}
 // CHECK-NEXT: Local(p) = {Local(a), Local(b), Local(c)}
 // CHECK-NEXT: Local(q) = {uninit}
 // CHECK-NOT: {{^  [^ ]}}
@@ -127,9 +127,9 @@ void fg_Lifetimes() {
   int *pAfter = *ppEnded;
   "flow-point: lifetimes";
 // CHECK-LABEL: {{^}}point lifetimes @
-// CHECK-NEXT: Local(a) = {uninit}
-// CHECK-NEXT: Local(pAfter) = {uninit}
-// CHECK-NEXT: Local(pInner) = {uninit}
+// CHECK-NEXT: Local(a) open = {unknown(any)}
+// CHECK-NEXT: Local(pAfter) = {Local(a), unknown(any)}
+// CHECK-NEXT: Local(pInner) open = {Local(a), unknown(any)}
 // CHECK-NEXT: Local(pRead) = {uninit}
 // CHECK-NEXT: Local(ppEnded) = {Local(pInner)}
 // CHECK-NOT: {{^  [^ ]}}

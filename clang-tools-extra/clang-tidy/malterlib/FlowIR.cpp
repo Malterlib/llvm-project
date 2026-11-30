@@ -567,6 +567,8 @@ void dumpIR(const CFunctionIR &IR, llvm::raw_ostream &Out,
       }
       if (Instruction.Target && Instruction.Op == EOp::Call)
         Out << " -> " << operandText(IR, Instruction.Target);
+      if (Instruction.bReturnsTwice)
+        Out << " returns_twice";
       if (Instruction.bThrows)
         Out << " throws";
       Out << "  ;";

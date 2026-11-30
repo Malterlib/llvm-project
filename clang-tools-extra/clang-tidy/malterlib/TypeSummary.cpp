@@ -195,10 +195,17 @@ public:
   bool hasMember(const CXXRecordDecl *Class, OverloadedOperatorKind Operator,
                  bool bUnary) const;
   bool isCoroutineClass(const CXXRecordDecl *Class, QualType Type) const;
-  /// Whether every `operator*` and `operator->` of \p Class gives what it
-  /// holds by value: a base, a member's type, one of \p Arguments.
-  bool givesContained(const CXXRecordDecl *Class,
-                      llvm::ArrayRef<QualType> Arguments) const;
+  /// Whether \p Class holds its value itself (CONTRACTS.md §1.C.6): member
+  /// lookup finds at least one `operator*` or `operator->`, and every
+  /// overload found is declared `DMibReturnsPart()`.
+  bool isValueHolder(const CXXRecordDecl *Class) const;
+  /// The value holders found, which are counted.
+  mutable llvm::DenseSet<const CXXRecordDecl *> ValueHolders;
+  /// The trusted handles of the translation unit, by their canonical types,
+  /// collected once (§1.C.6).
+  llvm::DenseSet<const clang::Type *> Trusted;
+  bool bTrustedCollected = false;
+  void collectTrusted();
 
   CStep plainStep(QualType Type);
   CStep callableStep(QualType Type);
@@ -260,99 +267,118 @@ bool CTypeSummary::CImpl::hasMember(const CXXRecordDecl *Class,
   return false;
 }
 
-bool CTypeSummary::CImpl::givesContained(
-    const CXXRecordDecl *Class, llvm::ArrayRef<QualType> Arguments) const {
-  // What it holds by value: its bases and its by-value members, at any
-  // depth; and of each of those that keeps bytes (an array of characters)
-  // to construct values in, its template type arguments (with those of
-  // the specializations it is nested in, and at any depth of the
-  // arguments).
-  llvm::SmallPtrSet<const clang::Type *, 16> Contained;
-  llvm::SmallVector<QualType, 8> KeptWork;
-  llvm::SmallVector<const CXXRecordDecl *, 8> Holders{Class};
-  llvm::SmallPtrSet<const CXXRecordDecl *, 8> SeenHolders{Class};
-  for (unsigned iHolder = 0; iHolder < Holders.size(); ++iHolder) {
-    const CXXRecordDecl *Holder = Holders[iHolder];
-    auto Hold = [&](QualType Type) {
-      Contained.insert(CFixpoint::keyOf(Type));
-      if (const CXXRecordDecl *Inner = classOf(Type);
-          Inner && SeenHolders.insert(Inner).second)
-        Holders.push_back(Inner);
-    };
-    bool bBytes = false;
-    for (const CXXBaseSpecifier &Base : Holder->bases())
-      Hold(Base.getType());
-    for (const FieldDecl *Field : Holder->fields()) {
-      // A reference member refers elsewhere; a pointer member holds the
-      // pointer (not what it points to).
-      const QualType FieldType = Field->getType();
-      if (FieldType->isReferenceType())
-        continue;
-      if (FieldType->isAnyPointerType()) {
-        Contained.insert(CFixpoint::keyOf(FieldType));
-        continue;
-      }
-      if (const ArrayType *Array = Context.getAsArrayType(FieldType))
-        bBytes |=
-            Array->getElementType()->isCharType() ||
-            Array->getElementType()->isStdByteType() ||
-            Array->getElementType()->isSpecificBuiltinType(BuiltinType::UChar);
-      Hold(FieldType);
-    }
-    if (bBytes) {
-      if (Holder == Class)
-        KeptWork.append(Arguments.begin(), Arguments.end());
-      bool bTold = true;
-      for (const QualType Argument : templateTypeArguments(Holder, &bTold))
-        KeptWork.push_back(Argument);
-    }
-  }
-  llvm::SmallPtrSet<const clang::Type *, 16> Kept;
-  while (!KeptWork.empty()) {
-    const QualType Argument = KeptWork.pop_back_val();
-    if (Argument.isNull() || !Kept.insert(CFixpoint::keyOf(Argument)).second)
-      continue;
-    Contained.insert(CFixpoint::keyOf(Argument));
-    if (const auto *Specialization =
-            dyn_cast_or_null<ClassTemplateSpecializationDecl>(
-                Argument->getAsCXXRecordDecl()))
-      for (const TemplateArgument &Each :
-           Specialization->getTemplateArgs().asArray())
-        if (Each.getKind() == TemplateArgument::Type)
-          KeptWork.push_back(Each.getAsType());
-  }
+bool CTypeSummary::CImpl::isValueHolder(const CXXRecordDecl *Class) const {
+  // Every overload of `operator*` and `operator->` member lookup finds
+  // (bases and using-declarations included, templates by their pattern) is
+  // declared `DMibReturnsPart()`, the object form. Until list E verifies
+  // them PLACE class on this core, the annotation's presence is taken.
   bool bAny = false;
   for (const OverloadedOperatorKind Operator : {OO_Star, OO_Arrow}) {
     llvm::SmallVector<const NamedDecl *, 2> Found;
     lookupMember(Class, Context.DeclarationNames.getCXXOperatorName(Operator),
                  /*NonStatic=*/false, Found);
     for (const NamedDecl *Each : Found) {
-      const auto *Method = dyn_cast<CXXMethodDecl>(Each->getUnderlyingDecl());
-      // A template, or a binary `*`: not told; a handle.
-      if (!Method) {
-        if (isa<FunctionTemplateDecl>(Each->getUnderlyingDecl()))
-          return false;
+      const NamedDecl *Named = Each->getUnderlyingDecl();
+      if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Named))
+        Named = Template->getTemplatedDecl();
+      const auto *Method = dyn_cast<CXXMethodDecl>(Named);
+      if (!Method)
         continue;
-      }
+      // `operator*` as a unary operator only.
       if (Operator == OO_Star && Method->getNumParams() != 0 &&
           !Method->isExplicitObjectMemberFunction())
         continue;
-      const QualType Result = Method->getReturnType();
-      QualType Gives;
-      // `operator*` giving a reference to, or a copy of, what it holds.
-      if (Operator == OO_Star && Result->isReferenceType())
-        Gives = Result->getPointeeType();
-      else if (Operator == OO_Star)
-        Gives = Result;
-      else if (Operator == OO_Arrow && Result->isPointerType())
-        Gives = Result->getPointeeType();
-      if (Gives.isNull() || Gives->isDependentType() ||
-          !Contained.contains(CFixpoint::keyOf(Gives)))
-        return false;
       bAny = true;
+      const std::optional<StringRef> Name = returnsPartName(Method);
+      if (!Name || !Name->empty())
+        return false;
     }
   }
+  if (bAny)
+    ValueHolders.insert(Class->getCanonicalDecl());
   return bAny;
+}
+
+/// Whether \p Class is one of the destructive iterators that own and clear
+/// their owner: the one place the list is declared (CONTRACTS.md §1.C.6).
+static bool isDestructiveIterator(const CXXRecordDecl *Class) {
+  // The map iterators with EMapIteratorFlags_Destructive.
+  struct CDestructive {
+    const char *Class;
+    const char *FlagEnum;
+    const char *Flag;
+  };
+  static const CDestructive Destructive[] = {
+      {"TCMapIterator", "EMapIteratorFlags", "EMapIteratorFlags_Destructive"},
+  };
+  const auto *Specialization =
+      dyn_cast_or_null<ClassTemplateSpecializationDecl>(Class);
+  if (!Specialization || !Specialization->getIdentifier())
+    return false;
+  for (const CDestructive &Each : Destructive) {
+    if (Specialization->getName() != Each.Class)
+      continue;
+    for (const TemplateArgument &Argument :
+         Specialization->getTemplateArgs().asArray()) {
+      if (Argument.getKind() != TemplateArgument::Integral)
+        continue;
+      const auto *Enum = Argument.getIntegralType()->getAsEnumDecl();
+      if (!Enum || !Enum->getIdentifier() || Enum->getName() != Each.FlagEnum)
+        continue;
+      for (const EnumConstantDecl *Constant : Enum->enumerators())
+        if (Constant->getName() == Each.Flag &&
+            (Argument.getAsIntegral() & Constant->getInitVal()) != 0)
+          return true;
+    }
+  }
+  return false;
+}
+
+void CTypeSummary::CImpl::collectTrusted() {
+  // The result types of a declared owner's own `begin`, `end` and
+  // `f_GetIterator…` member functions, but the destructive iterators: over
+  // the classes of the translation unit and their specializations.
+  bTrustedCollected = true;
+  llvm::SmallVector<const DeclContext *, 64> Work{
+      Context.getTranslationUnitDecl()};
+  llvm::DenseSet<const CXXRecordDecl *> Seen;
+  auto Visit = [&](const CXXRecordDecl *Class) {
+    if (!Class || !Class->isThisDeclarationADefinition() ||
+        Class->isDependentContext() || !Seen.insert(Class).second)
+      return false;
+    const QualType Type = Context.getCanonicalTagType(Class);
+    if (!isOwnerOfAnyKind(Type, Context) && !isDeclaredOwnerType(Type, Context))
+      return true;
+    for (const CXXMethodDecl *Method : Class->methods()) {
+      const IdentifierInfo *Name = Method->getIdentifier();
+      if (!Name || !(Name->getName() == "begin" || Name->getName() == "end" ||
+                     Name->getName().starts_with("f_GetIterator")))
+        continue;
+      const QualType Result =
+          Method->getReturnType().getNonReferenceType().getCanonicalType();
+      const auto *Iterator = Result->getAsCXXRecordDecl();
+      if (!Iterator || isDestructiveIterator(Iterator))
+        continue;
+      Trusted.insert(Result.getUnqualifiedType().getTypePtr());
+    }
+    return true;
+  };
+  while (!Work.empty()) {
+    const DeclContext *At = Work.pop_back_val();
+    for (const Decl *Each : At->decls()) {
+      if (isa<NamespaceDecl, LinkageSpecDecl, ExportDecl>(Each))
+        Work.push_back(cast<DeclContext>(Each));
+      else if (const auto *Template = dyn_cast<ClassTemplateDecl>(Each)) {
+        for (const ClassTemplateSpecializationDecl *Specialization :
+             Template->specializations())
+          if (Visit(Specialization))
+            Work.push_back(Specialization);
+      } else if (const auto *Class = dyn_cast<CXXRecordDecl>(Each)) {
+        if (Visit(Class))
+          Work.push_back(Class);
+      }
+    }
+  }
 }
 
 bool CTypeSummary::CImpl::isCoroutineClass(const CXXRecordDecl *Class,
@@ -545,13 +571,12 @@ void CTypeSummary::CImpl::kinds(CTypeRecord &Record) {
     Record.Kinds |= KindOwner;
   if (isDeclaredOwnerType(Type, Context))
     Record.Kinds |= KindStableOwner;
-  // A handle: an `operator*` or `operator->` that gives what the class
-  // doesn't contain; one that gives what it holds by value (a member, a
-  // base, a template argument it keeps in bytes and constructs in place) is
-  // a container of that value (an optional), decided by containment.
+  // A handle: an `operator*` or `operator->`; but a class that holds its
+  // value itself, declared so (§1.C.6: every overload `DMibReturnsPart()`),
+  // which its members and template type arguments describe.
   if (!bOwner &&
       (hasMember(Class, OO_Star, true) || hasMember(Class, OO_Arrow, false)) &&
-      !givesContained(Class, Arguments))
+      !isValueHolder(Class))
     Record.Kinds |= KindHandle;
   if (hasMember(Class, OO_Call, false))
     Record.Kinds |= KindCallable;
@@ -1118,6 +1143,19 @@ std::string CTypeSummary::whyRefers(QualType Type) {
 
 const llvm::DenseSet<const clang::Type *> &CTypeSummary::containmentOf(QualType Type) {
   return Impl->closure(Type);
+}
+
+bool CTypeSummary::isTrustedHandle(QualType Type) {
+  if (Type.isNull())
+    return false;
+  if (!Impl->bTrustedCollected)
+    Impl->collectTrusted();
+  return Impl->Trusted.contains(
+      Type.getCanonicalType().getUnqualifiedType().getTypePtr());
+}
+
+unsigned CTypeSummary::valueHolderClasses() const {
+  return Impl->ValueHolders.size();
 }
 
 bool CTypeSummary::isIteratorOf(QualType Type, QualType Owner) {

@@ -30,10 +30,10 @@ void fg_Stores() {
 // CHECK-LABEL: {{^}}point stores @
 // CHECK-NEXT: Local(Pair).Field(m_pFirst) = {Local(a)}
 // CHECK-NEXT: Local(Pair).Field(m_pSecond) = {Local(b)}
-// CHECK-NEXT: Local(a) = {}
-// CHECK-NEXT: Local(aArray).Elem(0) = {}
-// CHECK-NEXT: Local(aArray).Elem(1) = {}
-// CHECK-NEXT: Local(b) = {}
+// CHECK-NEXT: Local(a) open = {unknown(any)}
+// CHECK-NEXT: Local(aArray).Elem(0) open = {unknown(any)}
+// CHECK-NEXT: Local(aArray).Elem(1) open = {unknown(any)}
+// CHECK-NEXT: Local(b) open = {unknown(any)}
 // CHECK-NEXT: Local(pAssigned) = {Local(b)}
 // CHECK-NEXT: Local(pCalled) = {unknown@{{[0-9]+:[0-9]+}}}
 // CHECK-NEXT: Local(pElement) = {Local(aArray).Elem(*)}
@@ -42,12 +42,11 @@ void fg_Stores() {
 // CHECK-NEXT: Local(pLoaded) = {Local(a)}
 // CHECK-NEXT: Local(pMember) = {Local(b)}
 // CHECK-NEXT: Local(pThroughBound) = {Local(a)}
-// CHECK-NEXT: Local(rBound) = {Local(a)}
 // CHECK-NOT: {{^  [^ ]}}
 }
 
 // A strong update of one place; weak ones of an element at an index that
-// can't be told, of a place whose address has left, through a pointer with
+// can't be told, of a place whose address was taken (OPEN), through a pointer with
 // two targets.
 void fg_Updates(int _i, bool _b) {
   int a = 0, b = 0, c = 0;
@@ -66,16 +65,17 @@ void fg_Updates(int _i, bool _b) {
   *ppEither = &c;
   "flow-point: updates";
 // CHECK-LABEL: {{^}}point updates @
-// CHECK-NEXT: Local(aPointers).Elem(*) = {Local(a), Local(b)}
+// CHECK-NEXT: Local(a) open = {unknown(any)}
 // CHECK-NEXT: Local(aPointers).Elem(0) = {Local(a), Local(b)}
 // CHECK-NEXT: Local(aPointers).Elem(1) = {Local(a), Local(b)}
-// CHECK-NEXT: Local(c) = {}
+// CHECK-NEXT: Local(b) open = {unknown(any)}
+// CHECK-NEXT: Local(c) open = {unknown(any)}
 // CHECK-NEXT: Local(pAny) = {Local(a), Local(b)}
 // CHECK-NEXT: Local(pElement) = {Local(a), Local(b)}
+// CHECK-NEXT: Local(pLeft) open = {Local(a), Local(b), unknown(any)}
 // CHECK-NEXT: Local(pOne) = {Local(b)}
-// CHECK-NEXT: Local(pX) = {Local(a), Local(c)}
-// CHECK-NEXT: Local(pY) = {Local(b), Local(c)}
+// CHECK-NEXT: Local(pX) open = {Local(a), Local(c), unknown(any)}
+// CHECK-NEXT: Local(pY) open = {Local(b), Local(c), unknown(any)}
 // CHECK-NEXT: Local(ppEither) = {Local(pX), Local(pY)}
-// CHECK-NEXT: left: Local(a) Local(b) Local(pLeft)
 // CHECK-NOT: {{^  [^ ]}}
 }

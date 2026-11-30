@@ -9,6 +9,7 @@
 #include "FlowLowering.h"
 #include "CoroutineUtils.h"
 #include "ExprEffects.h"
+#include "FlowCells.h"
 #include "NamingUtils.h"
 #include "StackSegments.h"
 #include "ValueFlow.h"
@@ -40,6 +41,34 @@
 namespace clang::tidy::malterlib::flow {
 
 namespace {
+
+bool plainAggregateObject(const CFunctionIR &IR, COperand Object,
+                          ASTContext &Context);
+
+/// Resume callbacks (CONTRACTS.md §1.C.5), declared here in ONE place until
+/// they are annotations (stage 2): the resume functions, with the promise
+/// they register with, and the awaiter types that resume through the
+/// promise's handlers (`CFutureCoroutineContext::f_Resume` before
+/// `Handle.resume()`: the second review of the model, §4.1).
+const char *const ResumeFunctions[] = {"fg_OnResume"};
+const char *const ResumePromises[] = {"CFutureCoroutineContext"};
+const char *const ResumingAwaiters[] = {
+    "TCFutureAwaiter", "TCBoundActorCallAwaiter", "TCFuturePackAwaiter",
+    "CCoroutineYieldAwaiter", "CCoroutineTransferOwnershipAwaiter",
+    // An async generator's `co_yield`: its producer is resumed that way.
+    "CYieldSuspender"};
+
+/// A resume registration: the guard G, the callback written at the call of
+/// the resume function, the `co_await` that initializes G, G's scope.
+struct CRegistration {
+  const VarDecl *Guard = nullptr;
+  const LambdaExpr *Callback = nullptr;
+  const CoroutineSuspendExpr *Await = nullptr;
+  const CompoundStmt *Scope = nullptr;
+  const DeclStmt *Declaration = nullptr;
+  /// The closure, made once at the call, alive to G's end.
+  COperand Closure;
+};
 
 /// \p E past the nodes that end a full expression, which the CFG doesn't
 /// make elements of.
@@ -229,6 +258,11 @@ private:
   COperand applyDefault(unsigned Ctx, const Expr *Use, const Expr *Default,
                         const Decl *Declared, COperand This);
   void chains();
+  /// Folds each local reference whose initializer's operand is a static
+  /// place into that place (CONTRACTS.md §1.C.4): it has no slot.
+  void foldReferences();
+  /// Marks the calls of functions that return twice (C4).
+  void markReturnsTwice();
   void canonical();
 
   // Graphs.
@@ -514,6 +548,27 @@ private:
   llvm::DenseMap<const ParmVarDecl *, const VarDecl *> Copies;
   /// The context of the coroutine's body.
   unsigned BodyContext = 0;
+  /// The resume registrations of the coroutine (CONTRACTS.md §1.C.5).
+  std::vector<CRegistration> Registrations;
+  void findRegistrations(const CoroutineBodyStmt *Body);
+  const CRegistration *registrationOf(const LambdaExpr *Callback) const {
+    for (const CRegistration &Each : Registrations)
+      if (Each.Callback == Callback)
+        return &Each;
+    return nullptr;
+  }
+  /// Lowers the callback of \p Registration once, in a context of its own
+  /// in \p Ctx at \p Anchor; then on to \p Next, or the destroy way.
+  void spliceCallback(unsigned Ctx, const CRegistration &Registration,
+                      const Stmt *Anchor, unsigned Next);
+  /// After the `suspend` of \p Suspension: the splices of the
+  /// registrations alive on every way there, before its resume.
+  unsigned resumeSplices(unsigned Ctx, const CoroutineSuspendExpr *Suspension,
+                         unsigned Resume, bool &bDeclared);
+  unsigned registrationResume(unsigned Ctx,
+                              const CoroutineSuspendExpr *Suspension,
+                              unsigned Resume);
+  llvm::DenseMap<const CoroutineSuspendExpr *, unsigned> RegistrationSplices;
   /// The chain sites of each block.
   llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 1>> SitesOf;
 };
@@ -1725,6 +1780,19 @@ void CLowering::makeTemporary(unsigned Ctx, const Stmt *Source, COperand Place,
     Objects[Object].bChain = false;
     return;
   }
+  // A registration's closure lives until its guard ends (CONTRACTS.md
+  // §1.C.5).
+  if (Made.Root == ERoot::Temporary)
+    if (const auto *Materialized = dyn_cast_or_null<MaterializeTemporaryExpr>(
+            static_cast<const Stmt *>(Made.Anchor)))
+      for (CRegistration &Each : Registrations)
+        if (Materialized->getSubExpr()->IgnoreImplicit()->IgnoreParens() ==
+            Each.Callback) {
+          End.Extending = Each.Guard;
+          End.bMaybe = false;
+          Each.Closure = Place;
+          IR.RegistrationClosures.push_back(Place.Id);
+        }
   if (End.Extending) {
     const unsigned Object =
         registerObject(Ctx, Source, Place.Id, Type, EObjectEnd::Extended);
@@ -2246,6 +2314,49 @@ COperand CLowering::unknown(unsigned Ctx, const Stmt *S) {
     if (const auto *E = dyn_cast_or_null<Expr>(Child))
       if (const COperand Found = Values.lookup({Ctx, E}))
         Operands.push_back(Found);
+  // Every frame place the unlowered subtree names, by its address
+  // (CONTRACTS.md §1.C.3): what it does to them can't be told.
+  {
+    llvm::SmallPtrSet<const VarDecl *, 8> Named;
+    llvm::SmallVector<const Stmt *, 16> Work{S};
+    while (!Work.empty()) {
+      const Stmt *At = Work.pop_back_val();
+      if (!At)
+        continue;
+      if (const auto *Lambda = dyn_cast<LambdaExpr>(At)) {
+        for (const Expr *Init : Lambda->capture_inits())
+          Work.push_back(Init);
+        continue;
+      }
+      // The bodies the CFG lowers as blocks of their own (of the Objective-C
+      // statements it is the `unknown` of) aren't unlowered.
+      if (const auto *Loop = dyn_cast<ObjCForCollectionStmt>(At)) {
+        Work.push_back(Loop->getElement());
+        Work.push_back(Loop->getCollection());
+        continue;
+      }
+      if (const auto *Synchronized = dyn_cast<ObjCAtSynchronizedStmt>(At)) {
+        Work.push_back(Synchronized->getSynchExpr());
+        continue;
+      }
+      if (isa<ObjCAutoreleasePoolStmt, ObjCAtTryStmt>(At))
+        continue;
+      if (const auto *Ref = dyn_cast<DeclRefExpr>(At)) {
+        const VarDecl *Variable = dyn_cast<VarDecl>(Ref->getDecl());
+        if (const auto *Binding = dyn_cast<BindingDecl>(Ref->getDecl()))
+          Variable = dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
+        if (Variable && Variable->hasLocalStorage() &&
+            OwnDecls.contains(dyn_cast<Decl>(Variable->getDeclContext())) &&
+            Named.insert(Variable).second)
+          Operands.push_back(addressOf(
+              Ctx, S,
+              Variable == Ref->getDecl() ? variablePlace(Ctx, Variable, Ref)
+                                         : rootPlace(ERoot::Local, Variable)));
+      }
+      for (const Stmt *Child : At->children())
+        Work.push_back(Child);
+    }
+  }
   const unsigned Register =
       emitResult(EOp::Unknown, Ctx, S,
                  isa<Expr>(S) && cast<Expr>(S)->isGLValue(), {}, Operands);
@@ -2383,7 +2494,8 @@ void CLowering::suspensionStep(unsigned Ctx, const Expr *E) {
     const unsigned Resume = IR.block();
     const unsigned NotReady = IR.block();
     ResumeOf[Suspension] = Resume;
-    endWith({{Resume, EEdge::Normal}, {NotReady, EEdge::Normal}},
+    endWith({{registrationResume(Ctx, Suspension, Resume), EEdge::Normal},
+             {NotReady, EEdge::Normal}},
             ETerminator::Branch, Values.lookup({Ctx, E}), Suspension);
     Current = NotReady;
     return;
@@ -2394,10 +2506,13 @@ void CLowering::suspensionStep(unsigned Ctx, const Expr *E) {
   unsigned &Resume = ResumeOf[Suspension];
   if (!Resume)
     Resume = IR.block();
+  // The registration's own `co_await`: its callback runs once, before its
+  // `await_resume`, on every way there (CONTRACTS.md §1.C.5).
+  const unsigned Ready = registrationResume(Ctx, Suspension, Resume);
   // A `bool` result: false resumes at once.
   if (E->getType()->isBooleanType()) {
     const unsigned Suspended = IR.block();
-    endWith({{Suspended, EEdge::Normal}, {Resume, EEdge::Normal}},
+    endWith({{Suspended, EEdge::Normal}, {Ready, EEdge::Normal}},
             ETerminator::Branch, Values.lookup({Ctx, E}), Suspension);
     Current = Suspended;
   }
@@ -2419,9 +2534,224 @@ void CLowering::suspensionStep(unsigned Ctx, const Expr *E) {
   Site.bDestroy = true;
   Site.Context = Ctx;
   Site.Source = Suspension;
-  endWith({{Resume, EEdge::Normal}, {landing(Site), EEdge::Destroy}});
+  // The callbacks of the registrations alive on every way, before the
+  // resume: on its only way after an awaiter that resumes through the
+  // promise's handlers, on one of two ways after any other.
+  const unsigned Suspended = Current;
+  bool bDeclared = false;
+  unsigned Spliced = Kind == ESuspend::Await || Kind == ESuspend::Yield
+                         ? resumeSplices(Ctx, Suspension, Resume, bDeclared)
+                         : Resume;
+  // The registration's own: every way into its `await_resume` is through
+  // its callback.
+  if (Ready != Resume) {
+    Spliced = Ready;
+    bDeclared = true;
+  }
+  Current = Suspended;
+  if (Spliced == Resume || bDeclared)
+    endWith({{Spliced, EEdge::Normal}, {landing(Site), EEdge::Destroy}});
+  else
+    endWith({{Spliced, EEdge::Normal},
+             {Resume, EEdge::Normal},
+             {landing(Site), EEdge::Destroy}});
   Current = Resume;
   Entered.insert(Resume);
+}
+
+void CLowering::findRegistrations(const CoroutineBodyStmt *Body) {
+  // A local G of automatic storage initialized by `co_await` of a resume
+  // function's call whose argument is a lambda written there (not generic,
+  // not a coroutine), G used nowhere else; the promise the function names;
+  // no call of a function that returns twice (CONTRACTS.md §1.C.5).
+  bool bPromise = false;
+  if (const VarDecl *Promise = Body->getPromiseDecl())
+    if (const auto *Class = Promise->getType()->getAsCXXRecordDecl();
+        Class && Class->hasDefinition()) {
+      auto Named = [](const CXXRecordDecl *Each) {
+        for (const char *Name : ResumePromises)
+          if (Each->getIdentifier() && Each->getName() == Name)
+            return true;
+        return false;
+      };
+      bPromise =
+          Named(Class) || !Class->forallBases([&](const CXXRecordDecl *Base) {
+            return !Named(Base);
+          });
+    }
+  if (!bPromise)
+    return;
+  llvm::SmallVector<const Stmt *, 32> Work{Body->getBody()};
+  llvm::DenseMap<const VarDecl *, unsigned> Uses;
+  bool bReturnsTwice = false;
+  std::vector<CRegistration> Found;
+  while (!Work.empty()) {
+    const Stmt *At = Work.pop_back_val();
+    if (!At)
+      continue;
+    if (const auto *Lambda = dyn_cast<LambdaExpr>(At)) {
+      for (const Expr *Init : Lambda->capture_inits())
+        Work.push_back(Init);
+      for (const LambdaCapture &Capture : Lambda->captures())
+        if (Capture.capturesVariable())
+          if (const auto *Variable =
+                  dyn_cast<VarDecl>(Capture.getCapturedVar()))
+            ++Uses[Variable];
+      continue;
+    }
+    if (const auto *Ref = dyn_cast<DeclRefExpr>(At))
+      if (const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl()))
+        ++Uses[Variable];
+    if (const auto *Call = dyn_cast<CallExpr>(At))
+      bReturnsTwice |= returnsTwice(Call->getDirectCallee());
+    if (const auto *Declaration = dyn_cast<DeclStmt>(At);
+        Declaration && Declaration->isSingleDecl())
+      if (const auto *Guard = dyn_cast<VarDecl>(Declaration->getSingleDecl());
+          Guard && Guard->hasLocalStorage() && !Guard->isStaticLocal() &&
+          !Guard->getType()->isReferenceType() && Guard->getInit()) {
+        const auto *Await = dyn_cast<CoawaitExpr>(
+            Guard->getInit()->IgnoreImplicit()->IgnoreParens());
+        const auto *Call =
+            Await ? dyn_cast<CallExpr>(
+                        Await->getOperand()->IgnoreImplicit()->IgnoreParens())
+                  : nullptr;
+        const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
+        bool bResume = false;
+        if (Callee && Callee->getIdentifier())
+          for (const char *Name : ResumeFunctions)
+            bResume |= Callee->getName() == Name;
+        const LambdaExpr *Callback = nullptr;
+        if (bResume && Call->getNumArgs() == 1) {
+          const Expr *Argument = Call->getArg(0)->IgnoreImplicit();
+          for (;;) {
+            Argument = Argument->IgnoreParens()->IgnoreImplicit();
+            if (const auto *Materialized =
+                    dyn_cast<MaterializeTemporaryExpr>(Argument)) {
+              Argument = Materialized->getSubExpr();
+              continue;
+            }
+            break;
+          }
+          Callback = dyn_cast<LambdaExpr>(Argument);
+        }
+        if (Callback && !Callback->isGenericLambda() &&
+            !isa_and_nonnull<CoroutineBodyStmt>(
+                Callback->getCallOperator()->getBody())) {
+          CRegistration Made;
+          Made.Guard = Guard;
+          Made.Callback = Callback;
+          Made.Await = Await;
+          Made.Declaration = Declaration;
+          TraversalKindScope AsIs(Context, TK_AsIs);
+          for (const auto &Parent : Context.getParents(*Declaration))
+            Made.Scope = Parent.get<CompoundStmt>();
+          if (Made.Scope)
+            Found.push_back(Made);
+        }
+      }
+    for (const Stmt *Child : At->children())
+      Work.push_back(Child);
+  }
+  if (bReturnsTwice)
+    return;
+  // G has no other use.
+  for (const CRegistration &Each : Found)
+    if (!Uses.lookup(Each.Guard))
+      Registrations.push_back(Each);
+}
+
+unsigned CLowering::registrationResume(unsigned Ctx,
+                                       const CoroutineSuspendExpr *Suspension,
+                                       unsigned Resume) {
+  // Of a registration's own suspension, the one block of its callback on the
+  // way into its `await_resume`; else the resume.
+  for (const CRegistration &Each : Registrations)
+    if (Each.Await == Suspension) {
+      auto [It, bNew] = RegistrationSplices.try_emplace(Suspension, 0);
+      if (bNew) {
+        It->second = IR.block();
+        const unsigned Saved = Current;
+        Current = It->second;
+        spliceCallback(Ctx, Each, Suspension, Resume);
+        Current = Saved;
+      }
+      return It->second;
+    }
+  return Resume;
+}
+
+unsigned CLowering::resumeSplices(unsigned Ctx,
+                                  const CoroutineSuspendExpr *Suspension,
+                                  unsigned Resume, bool &bDeclared) {
+  // The registrations alive on every way at the suspension: in the body,
+  // within G's block and after G's declaration (a jump into G's scope past
+  // its initialization is ill-formed, one out of it ends G), in the order
+  // made.
+  bDeclared = false;
+  bool bInBody = false;
+  for (unsigned At = Ctx; At < Contexts.size(); At = Contexts[At].Parent) {
+    bInBody |= At == BodyContext;
+    if (At == 0)
+      break;
+  }
+  if (!bInBody || Registrations.empty())
+    return Resume;
+  const SourceManager &SM = Context.getSourceManager();
+  llvm::SmallVector<const CRegistration *, 2> Alive;
+  for (const CRegistration &Each : Registrations)
+    if (Each.Await != Suspension && Suspension->getBeginLoc().isValid() &&
+        isWithin(Suspension, Each.Scope) &&
+        SM.isBeforeInTranslationUnit(Each.Declaration->getEndLoc(),
+                                     Suspension->getBeginLoc()))
+      Alive.push_back(&Each);
+  if (Alive.empty())
+    return Resume;
+  // Whether the awaiter resumes through the promise's handlers.
+  if (const Expr *Common = Suspension->getCommonExpr())
+    if (const auto *Awaiter =
+            Common->getType().getNonReferenceType()->getAsCXXRecordDecl();
+        Awaiter && Awaiter->getIdentifier())
+      for (const char *Name : ResumingAwaiters)
+        bDeclared |= Awaiter->getName() == Name;
+  // Each splice, the last made last.
+  unsigned Next = Resume;
+  for (auto It = Alive.rbegin(); It != Alive.rend(); ++It) {
+    const unsigned Splice = IR.block();
+    Current = Splice;
+    spliceCallback(Ctx, **It, Suspension, Next);
+    Next = Splice;
+  }
+  return Next;
+}
+
+void CLowering::spliceCallback(unsigned Ctx, const CRegistration &Registration,
+                               const Stmt *Anchor, unsigned Next) {
+  // The callback's body as a lambda called in place: its by-copy captures
+  // the registration closure's fields, its plain by-reference captures the
+  // places they name. Its two ways out: on, and to the destroy way (it
+  // returned an error and the coroutine ends).
+  const LambdaExpr *Lambda = Registration.Callback;
+  const CXXMethodDecl *Operator = Lambda->getCallOperator();
+  OwnDecls.insert(Operator);
+  const unsigned Inlined = context(EContext::InlinedLambda, Anchor, Ctx);
+  Contexts[Inlined].Lambda = Lambda;
+  Contexts[Inlined].Closure =
+      Registration.Closure ? Registration.Closure : COperand{EOperand::Unknown};
+  std::unique_ptr<CFG> Graph = graphOf(Operator, Operator->getBody(), true);
+  if (Graph) {
+    index(Inlined, Operator->getBody());
+    const unsigned After = IR.block();
+    lowerGraph(*Graph, Inlined, After);
+    Current = After;
+  } else
+    unknown(Ctx, Lambda);
+  CChainSite Site;
+  Site.Block = Current;
+  Site.Instruction = IR.Blocks[Current].Instructions.size();
+  Site.bDestroy = true;
+  Site.Context = Ctx;
+  Site.Source = Anchor;
+  endWith({{Next, EEdge::Normal}, {landing(Site), EEdge::Destroy}});
 }
 
 bool CLowering::goesToUnhandled(const CChainSite &Site) const {
@@ -2540,6 +2870,14 @@ void CLowering::afterElement(unsigned Ctx, const Stmt *S) {
     if (!Lambda)
       return;
     const LambdaCapture &Capture = Lambda->capture_begin()[Into.Index];
+    // A plain by-reference capture of a closure called in place: the
+    // splice names the captured place, nothing loads the field, so it gets
+    // nothing (CONTRACTS.md §1.C.2).
+    if (Capture.capturesVariable() && Capture.getCaptureKind() == LCK_ByRef &&
+        !(isa<VarDecl>(Capture.getCapturedVar()) &&
+          cast<VarDecl>(Capture.getCapturedVar())->isInitCapture()) &&
+        (isCalledInPlace(Lambda, Context) || registrationOf(Lambda)))
+      return;
     const FieldDecl *Field = nullptr;
     if (Capture.capturesVariable())
       Field = captureField(Lambda, Capture.getCapturedVar());
@@ -4181,6 +4519,26 @@ COperand CLowering::of(unsigned Ctx, const AtomicExpr *S) {
 
 COperand CLowering::of(unsigned Ctx, const CXXConstructExpr *S) {
   const COperand Made = resultObjectOf(Ctx, S);
+  // The implicit default constructor of a simple aggregate made in the
+  // frame, whose default member initializers are plain: their values
+  // stored into its members (C2 (c)).
+  if (const CXXConstructorDecl *Constructor = S->getConstructor();
+      Constructor && Constructor->isDefaultConstructor() &&
+      !Constructor->isUserProvided() && !Constructor->isTrivial() &&
+      Made.Kind == EOperand::Place && plainAggregateObject(IR, Made, Context)) {
+    for (const FieldDecl *Field : Constructor->getParent()->fields()) {
+      if (!Field->hasInClassInitializer())
+        continue;
+      CInstruction &Value = emit(EOp::Default, Ctx, S);
+      Value.Declaration = Field;
+      Value.Key = Field->getInClassInitializer();
+      Value.Result = IR.registerOf(Field->getInClassInitializer(), false);
+      const unsigned Stored = Value.Result;
+      store(Ctx, S, fieldOf(Ctx, S, Made, Field), {EOperand::Register, Stored},
+            EStore::Init);
+    }
+    return {EOperand::Object, Made.Id};
+  }
   const llvm::SmallVector<COperand, 4> Arguments =
       argumentsOf(Ctx, S, effectsOf(S, Context));
   CInstruction &Construct = emit(EOp::Construct, Ctx, S);
@@ -4803,6 +5161,102 @@ const CDefaultSummary &defaultSummary(const Expr *Use, ASTContext &Context) {
   return Summary;
 }
 
+} // namespace
+
+bool plainDefaultMemberInitializer(const FieldDecl *Field,
+                                   ASTContext &Context) {
+  // C2: its root mentions `This` only as the destination of its final store
+  // (one `store` into exactly This.f) or in loads. Each field's once in a
+  // translation unit.
+  thread_local const ASTContext *Of = nullptr;
+  thread_local llvm::DenseMap<const FieldDecl *, int> Plain;
+  if (Of != &Context) {
+    Plain.clear();
+    Of = &Context;
+  }
+  if (!Field || !Field->getInClassInitializer())
+    return false;
+  if (const auto It = Plain.find(Field); It != Plain.end())
+    return It->second > 0;
+  Plain[Field] = 0;
+  CRoot Root;
+  Root.Kind = ERootKind::DefaultInitializer;
+  Root.Field = Field;
+  Root.Default = Field->getInClassInitializer();
+  CLoweringStats Stats;
+  const std::unique_ptr<CFunctionIR> IR = lowerRoot(Root, Context, Stats);
+  if (!IR)
+    return false;
+  auto OfThis = [&](const COperand &Operand) {
+    return (Operand.Kind == EOperand::Place ||
+            Operand.Kind == EOperand::Address ||
+            Operand.Kind == EOperand::Object) &&
+           IR->Places[Operand.Id].Root == ERoot::This;
+  };
+  unsigned nStores = 0;
+  for (const CBlock &Block : IR->Blocks)
+    for (const CInstruction &Made : Block.Instructions) {
+      bool bTarget = OfThis(Made.Target);
+      if (bTarget) {
+        const CPlace &Place = IR->Places[Made.Target.Id];
+        if (Made.Op == EOp::Load && Made.Target.Kind == EOperand::Place)
+          bTarget = false;
+        else if (Made.Op == EOp::Store && Made.Target.Kind == EOperand::Place &&
+                 Place.Path.size() == 1 && Place.Path[0].Kind == EStep::Field &&
+                 Place.Path[0].Declaration == Field) {
+          ++nStores;
+          bTarget = false;
+        }
+      }
+      if (bTarget || OfThis(Made.Callee) || llvm::any_of(Made.Operands, OfThis))
+        return false;
+      for (const CEnd &End : Made.Ends)
+        if (OfThis(End.Object))
+          return false;
+    }
+  if (nStores != 1)
+    return false;
+  Plain[Field] = 1;
+  return true;
+}
+
+bool everyDefaultMemberInitializerPlain(const CXXRecordDecl *Class,
+                                        ASTContext &Context) {
+  if (!Class || !Class->hasDefinition())
+    return false;
+  for (const FieldDecl *Field : Class->getDefinition()->fields())
+    if (Field->hasInClassInitializer() &&
+        !plainDefaultMemberInitializer(Field, Context))
+      return false;
+  return true;
+}
+
+namespace {
+
+/// Whether \p Object is a frame object of a simple aggregate whose every
+/// default member initializer is plain: its default member initializers
+/// are lowered as stores of their values (C2 (c)).
+bool plainAggregateObject(const CFunctionIR &IR, COperand Object,
+                          ASTContext &Context) {
+  if ((Object.Kind != EOperand::Place && Object.Kind != EOperand::Address &&
+       Object.Kind != EOperand::Object) ||
+      Object.Id >= IR.Places.size())
+    return false;
+  const CPlace &Place = IR.Places[Object.Id];
+  if ((Place.Root != ERoot::Local && Place.Root != ERoot::Temporary) ||
+      !Place.Path.empty())
+    return false;
+  QualType Type = Place.Type;
+  if (Place.Root == ERoot::Local)
+    if (const auto *Declared = dyn_cast_or_null<ValueDecl>(
+            static_cast<const Decl *>(Place.Anchor)))
+      Type = Declared->getType();
+  if (Type.isNull() || !isSimpleAggregate(Type))
+    return false;
+  return everyDefaultMemberInitializerPlain(Type->getAsCXXRecordDecl(),
+                                            Context);
+}
+
 COperand CLowering::applyDefault(unsigned Ctx, const Expr *Use,
                                  const Expr *Default, const Decl *Declared,
                                  COperand This) {
@@ -4821,13 +5275,20 @@ COperand CLowering::applyDefault(unsigned Ctx, const Expr *Use,
                                     isa<CXXDefaultArgExpr>(Use)
                                 ? IR.registerOf(Use, Places)
                                 : 0;
+  // A plain default member initializer of a simple aggregate made in the
+  // frame: its value, stored into the member (C2 (c)); the object isn't
+  // given to it.
+  const bool bStore = isa<CXXDefaultInitExpr>(Use) &&
+                      isa<FieldDecl>(Declared) &&
+                      plainAggregateObject(IR, This, Context);
   CInstruction &Made = emit(EOp::Default, Used, Use);
   Made.Declaration = Declared;
   Made.Key = Default;
-  Made.Result = Register;
+  Made.Result = bStore ? IR.registerOf(Use, false) : Register;
   Made.Target = ResultObject;
-  if (This)
+  if (This && !bStore)
     Made.Operands.push_back(This);
+  const unsigned Stored = Made.Result;
   // What it makes that the caller ends, and whether it can throw: from the
   // default's own root, the temporaries it hands to the use (its `decl
   // kept` ones, "if made" where not made on every way), never from a second
@@ -4851,6 +5312,11 @@ COperand CLowering::applyDefault(unsigned Ctx, const Expr *Use,
                   Extending && !isa<ParmVarDecl>(Extending) ? Anchor : Use,
                   bMaybe);
   }
+  if (bStore)
+    store(Ctx, Use,
+          fieldOf(Ctx, Use, {EOperand::Place, This.Id},
+                  cast<ValueDecl>(Declared)),
+          {EOperand::Register, Stored}, EStore::Init);
   if (ResultObject)
     return ResultObject.Kind == EOperand::Place
                ? COperand{EOperand::Object, ResultObject.Id}
@@ -4866,6 +5332,7 @@ bool CLowering::lowerCoroutine(const FunctionDecl *Function,
   if (!Graph)
     return false;
   index(0, Body);
+  findRegistrations(Body);
   parameters(rootParameters(), 0);
   auto Part = [&](const Stmt *S) {
     if (!S)
@@ -5364,8 +5831,155 @@ bool CLowering::run() {
     return false;
   exits(rootParameters());
   chains();
+  foldReferences();
+  markReturnsTwice();
   canonical();
   return true;
+}
+
+void CLowering::markReturnsTwice() {
+  for (CBlock &Block : IR.Blocks)
+    for (CInstruction &Made : Block.Instructions)
+      if (Made.Op == EOp::Call &&
+          static_cast<ECall>(Made.Kind) != ECall::Indirect)
+        Made.bReturnsTwice =
+            returnsTwice(dyn_cast_or_null<FunctionDecl>(Made.Declaration));
+}
+
+void CLowering::foldReferences() {
+  // A local reference (automatic storage) bound once, by its declaration, to
+  // a static place P (`store bind Local(r) [&P]`, LOWERING.md §2): every load
+  // of its slot is &P, every `deref` of that load is P; its slot, its `decl`
+  // and its ends go. Again, until none is left: a reference bound to a
+  // folded one becomes bound to a static place.
+  for (bool bChanged = true; bChanged;) {
+    bChanged = false;
+    // Of each local reference: its binds, and whether anything but its
+    // binds, `decl`, loads and ends names its slot.
+    struct CSlot {
+      unsigned nBinds = 0;
+      COperand Bound;
+      bool bOther = false;
+    };
+    llvm::DenseMap<unsigned, CSlot> Slots;
+    auto IsSlot = [&](unsigned Id) {
+      const CPlace &Place = IR.Places[Id];
+      if (Place.Root != ERoot::Local || !Place.Path.empty())
+        return false;
+      const auto *Variable =
+          dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Place.Anchor));
+      return Variable && !isa<ParmVarDecl>(Variable) &&
+             Variable->getType()->isReferenceType() &&
+             Variable->hasLocalStorage() && !Variable->isInitCapture();
+    };
+    auto Other = [&](const COperand &Operand) {
+      if ((Operand.Kind == EOperand::Place ||
+           Operand.Kind == EOperand::Address ||
+           Operand.Kind == EOperand::Object) &&
+          IsSlot(Operand.Id))
+        Slots[Operand.Id].bOther = true;
+    };
+    for (const CBlock &Block : IR.Blocks)
+      for (const CInstruction &Made : Block.Instructions) {
+        const bool bSlotTarget =
+            Made.Target.Kind == EOperand::Place && IsSlot(Made.Target.Id);
+        if (bSlotTarget && Made.Op == EOp::Store &&
+            static_cast<EStore>(Made.Kind) == EStore::Bind &&
+            Made.Operands.size() == 1) {
+          CSlot &Slot = Slots[Made.Target.Id];
+          ++Slot.nBinds;
+          Slot.Bound = Made.Operands[0];
+        } else if (!(bSlotTarget &&
+                     (Made.Op == EOp::Load || Made.Op == EOp::Decl)))
+          Other(Made.Target);
+        Other(Made.Callee);
+        // An `unwound` lists it as a frame place, which folding removes.
+        if (Made.Op != EOp::Unwound)
+          for (const COperand &Operand : Made.Operands)
+            Other(Operand);
+      }
+    // The slots that fold, each to its place.
+    llvm::DenseMap<unsigned, unsigned> Folded;
+    for (const auto &[Slot, Each] : Slots)
+      if (Each.nBinds == 1 && !Each.bOther &&
+          Each.Bound.Kind == EOperand::Address && Each.Bound.Id != Slot)
+        Folded[Slot] = Each.Bound.Id;
+    if (Folded.empty())
+      break;
+    bChanged = true;
+    // The loads of a folded slot give &P, their `deref`s P.
+    llvm::DenseMap<unsigned, COperand> Replaced;
+    for (const CBlock &Block : IR.Blocks)
+      for (const CInstruction &Made : Block.Instructions)
+        if (Made.Op == EOp::Load && Made.Target.Kind == EOperand::Place &&
+            Folded.count(Made.Target.Id) && Made.Result)
+          Replaced[Made.Result] = {EOperand::Address,
+                                   Folded.lookup(Made.Target.Id)};
+    for (bool bMore = true; bMore;) {
+      bMore = false;
+      for (const CBlock &Block : IR.Blocks)
+        for (const CInstruction &Made : Block.Instructions)
+          if ((Made.Op == EOp::Deref || Made.Op == EOp::Addr) &&
+              Made.Target.Kind == EOperand::Register && Made.Result &&
+              !Replaced.count(Made.Result))
+            if (const auto It = Replaced.find(Made.Target.Id);
+                It != Replaced.end() &&
+                It->second.Kind == (Made.Op == EOp::Deref ? EOperand::Address
+                                                          : EOperand::Place)) {
+              // `deref &P` is P, `addr P` is &P.
+              Replaced[Made.Result] = {
+                  Made.Op == EOp::Deref ? EOperand::Place : EOperand::Address,
+                  It->second.Id};
+              bMore = true;
+            }
+    }
+    auto Rewrite = [&](COperand &Operand) {
+      if (Operand.Kind == EOperand::Register)
+        if (const auto It = Replaced.find(Operand.Id); It != Replaced.end())
+          Operand = It->second;
+    };
+    for (CBlock &Block : IR.Blocks) {
+      llvm::SmallVector<CInstruction, 8> Kept;
+      for (CInstruction &Made : Block.Instructions) {
+        // The slot's bind, `decl`, loads; the `deref`s of its loads.
+        if (Made.Target.Kind == EOperand::Place &&
+            Folded.count(Made.Target.Id) &&
+            (Made.Op == EOp::Store || Made.Op == EOp::Decl ||
+             Made.Op == EOp::Load))
+          continue;
+        if ((Made.Op == EOp::Deref || Made.Op == EOp::Addr) && Made.Result &&
+            Replaced.count(Made.Result))
+          continue;
+        Rewrite(Made.Target);
+        Rewrite(Made.Callee);
+        for (COperand &Operand : Made.Operands)
+          Rewrite(Operand);
+        // Its ends: the slot isn't an object.
+        if (Made.Op == EOp::Ends) {
+          llvm::erase_if(Made.Ends, [&](const CEnd &End) {
+            return End.Object.Kind == EOperand::Place &&
+                   Folded.count(End.Object.Id);
+          });
+          if (Made.Ends.empty())
+            continue;
+        }
+        if (Made.Op == EOp::Unwound) {
+          llvm::erase_if(Made.Operands, [&](const COperand &Operand) {
+            return Operand.Kind == EOperand::Place && Folded.count(Operand.Id);
+          });
+          if (Made.Operands.empty())
+            continue;
+        }
+        Kept.push_back(std::move(Made));
+      }
+      Block.Instructions.assign(std::make_move_iterator(Kept.begin()),
+                                std::make_move_iterator(Kept.end()));
+      Rewrite(Block.Condition);
+      // A landing left with nothing to unwind goes straight on.
+      if (Block.bLanding && Block.Instructions.empty())
+        Block.bLanding = false;
+    }
+  }
 }
 
 void CLowering::canonical() {

@@ -14,8 +14,8 @@ void fg_InPlace() {
   [&p, q, &b]() mutable {
     "flow-point: inside";
 // CHECK-LABEL: {{^}}point inside @
-// CHECK-NEXT: Local(a) = {}
-// CHECK-NEXT: Local(b) = {}
+// CHECK-NEXT: Local(a) open = {unknown(any)}
+// CHECK-NEXT: Local(b) open = {unknown(any)}
 // CHECK-NEXT: Local(p) = {Local(a)}
 // CHECK-NEXT: Local(q) = {Local(a)}
 // CHECK-NOT: {{^  [^ ]}}
@@ -23,22 +23,22 @@ void fg_InPlace() {
     q = &b;
     "flow-point: inside-after";
 // CHECK-LABEL: {{^}}point inside-after @
-// CHECK-NEXT: Local(a) = {}
-// CHECK-NEXT: Local(b) = {}
+// CHECK-NEXT: Local(a) open = {unknown(any)}
+// CHECK-NEXT: Local(b) open = {unknown(any)}
 // CHECK-NEXT: Local(p) = {Local(b)}
 // CHECK-NEXT: Local(q) = {Local(a)}
 // CHECK-NOT: {{^  [^ ]}}
   }();
   "flow-point: after-call";
 // CHECK-LABEL: {{^}}point after-call @
-// CHECK-NEXT: Local(a) = {}
-// CHECK-NEXT: Local(b) = {}
+// CHECK-NEXT: Local(a) open = {unknown(any)}
+// CHECK-NEXT: Local(b) open = {unknown(any)}
 // CHECK-NEXT: Local(p) = {Local(b)}
 // CHECK-NEXT: Local(q) = {Local(a)}
 // CHECK-NOT: {{^  [^ ]}}
 }
 
-// A closure that leaves: what it captures leaves with it; in its own root
+// A closure that leaves: what it captures by reference is taken (OPEN); in its own root
 // what it captures is what it was given.
 void fg_Leaves() {
   int a = 0;
@@ -49,8 +49,8 @@ void fg_Leaves() {
   });
   "flow-point: after-leaving";
 // CHECK-LABEL: {{^}}point after-leaving @
+// CHECK-NEXT: Local(a) open = {unknown(any)}
 // CHECK-NEXT: Local(p) = {Local(a)}
-// CHECK-NEXT: left: Local(a)
 // CHECK-NOT: {{^  [^ ]}}
 // CHECK-LABEL: {{^}}point leaving-body @
 // CHECK-NEXT: Local(q) = {This.Field(p).Deref, null}

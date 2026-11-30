@@ -97,19 +97,13 @@ int fg_Bindings(CTuple &_Tuple) {
 // CHECK-NEXT: param ParamReferent(_Tuple) _Tuple  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: store bind Local([First,Second]) [&ParamReferent(_Tuple)]  ;{{.*}}
-// CHECK-NEXT: decl Local([First,Second])  ;{{.*}}
-// CHECK-NEXT: %1 = load Local([First,Second])  ;{{.*}}
-// CHECK-NEXT: %2 = deref %1  ;{{.*}}
-// CHECK-NEXT: %3 = call direct CTuple::get [%2] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B9
+// CHECK-NEXT: %3 = call direct CTuple::get [ParamReferent(_Tuple)] throws  ;{{.*}}
+// CHECK-NEXT: goto -> B2 !B10
 // CHECK:  B2
 // CHECK-NEXT: %4 = addr %3  ;{{.*}}
 // CHECK-NEXT: store bind Local(First) [%4]  ;{{.*}}
 // CHECK-NEXT: decl Local(First)  ;{{.*}}
-// CHECK-NEXT: %5 = load Local([First,Second])  ;{{.*}}
-// CHECK-NEXT: %6 = deref %5  ;{{.*}}
-// CHECK-NEXT: %7 = call direct CTuple::get [%6] throws  ;{{.*}}
+// CHECK-NEXT: %7 = call direct CTuple::get [ParamReferent(_Tuple)] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B3 !B8
 // CHECK:  B3
 // CHECK-NEXT: %8 = addr %7  ;{{.*}}
@@ -131,14 +125,11 @@ int fg_Bindings(CTuple &_Tuple) {
 // CHECK-NEXT: %14 = load %13  ;{{.*}}
 // CHECK-NEXT: %15 = compute [%11, %14]  ;{{.*}}
 // CHECK-NEXT: ret [%15]  ;{{.*}}
-// CHECK-NEXT: ends [Local(First), Local(Second), Local([First,Second])]  ;{{.*}}
-// CHECK-NEXT: goto -> B10
+// CHECK-NEXT: ends [Local(First), Local(Second)]  ;{{.*}}
+// CHECK-NEXT: goto -> B9
 // CHECK:  B8
-// CHECK-NEXT: unwound [Local(First), Local([First,Second])]  ;{{.*}}
-// CHECK-NEXT: goto -> B11
-// CHECK:  B9
-// CHECK-NEXT: unwound [Local([First,Second])]  ;{{.*}}
-// CHECK-NEXT: goto -> B11
+// CHECK-NEXT: unwound [Local(First)]  ;{{.*}}
+// CHECK-NEXT: goto -> B10
   auto &[First, Second] = _Tuple;
   return First + Second;
 }
@@ -228,18 +219,12 @@ int fg_Range(CRange &_Range) {
 // CHECK:  B1
 // CHECK-NEXT: store init Local(Sum) [num]  ;{{.*}}
 // CHECK-NEXT: decl Local(Sum)  ;{{.*}}
-// CHECK-NEXT: store bind Local(__range1) [&ParamReferent(_Range)]  ;{{.*}}
-// CHECK-NEXT: decl Local(__range1)  ;{{.*}}
-// CHECK-NEXT: %1 = load Local(__range1)  ;{{.*}}
-// CHECK-NEXT: %2 = deref %1  ;{{.*}}
-// CHECK-NEXT: %3 = call language CRange::begin [%2] throws  ;{{.*}}
+// CHECK-NEXT: %3 = call language CRange::begin [ParamReferent(_Range)] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B2 !B9
 // CHECK:  B2
 // CHECK-NEXT: store init Local(__begin1) [%3]  ;{{.*}}
 // CHECK-NEXT: decl Local(__begin1)  ;{{.*}}
-// CHECK-NEXT: %4 = load Local(__range1)  ;{{.*}}
-// CHECK-NEXT: %5 = deref %4  ;{{.*}}
-// CHECK-NEXT: %6 = call language CRange::end [%5] throws  ;{{.*}}
+// CHECK-NEXT: %6 = call language CRange::end [ParamReferent(_Range)] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B3 !B8
 // CHECK:  B3
 // CHECK-NEXT: store init Local(__end1) [%6]  ;{{.*}}
@@ -268,16 +253,16 @@ int fg_Range(CRange &_Range) {
 // CHECK-NEXT: store assign Local(__begin1) [%18]  ;{{.*}}
 // CHECK-NEXT: goto -> B4
 // CHECK:  B7
-// CHECK-NEXT: ends [Local(__begin1), Local(__end1), Local(__range1)]  ;{{.*}}
+// CHECK-NEXT: ends [Local(__begin1), Local(__end1)]  ;{{.*}}
 // CHECK-NEXT: %10 = load Local(Sum)  ;{{.*}}
 // CHECK-NEXT: ret [%10]  ;{{.*}}
 // CHECK-NEXT: ends [Local(Sum)]  ;{{.*}}
 // CHECK-NEXT: goto -> B10
 // CHECK:  B8
-// CHECK-NEXT: unwound [Local(Sum), Local(__begin1), Local(__range1)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Sum), Local(__begin1)]  ;{{.*}}
 // CHECK-NEXT: goto -> B11
 // CHECK:  B9
-// CHECK-NEXT: unwound [Local(Sum), Local(__range1)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Sum)]  ;{{.*}}
 // CHECK-NEXT: goto -> B11
   int Sum = 0;
   for (int Value : _Range)

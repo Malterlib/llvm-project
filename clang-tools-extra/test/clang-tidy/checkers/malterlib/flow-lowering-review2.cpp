@@ -93,21 +93,16 @@ void fg_N2() {
 // CHECK-NEXT: store bind Global(StaticReference) [&Global(g_Value)]  ;{{.*}}
 // CHECK-NEXT: goto -> B3
 // CHECK:  B3
-// CHECK-NEXT: store bind Local(LocalReference) [&Global(g_Value)]  ;{{.*}}
-// CHECK-NEXT: decl Local(LocalReference)  ;{{.*}}
 // CHECK-NEXT: %1 = load Global(StaticReference)  ;{{.*}}
 // CHECK-NEXT: %2 = deref %1  ;{{.*}}
 // CHECK-NEXT: store assign %2 [num]  ;{{.*}}
-// CHECK-NEXT: %3 = load Local(LocalReference)  ;{{.*}}
-// CHECK-NEXT: %4 = deref %3  ;{{.*}}
-// CHECK-NEXT: store assign %4 [num]  ;{{.*}}
+// CHECK-NEXT: store assign Global(g_Value) [num]  ;{{.*}}
 // CHECK-NEXT: %5 = load Global(g_Reference)  ;{{.*}}
 // CHECK-NEXT: %6 = deref %5  ;{{.*}}
 // CHECK-NEXT: store assign %6 [num]  ;{{.*}}
 // CHECK-NEXT: %7 = load ThreadLocal(g_ThreadReference)  ;{{.*}}
 // CHECK-NEXT: %8 = deref %7  ;{{.*}}
 // CHECK-NEXT: store assign %8 [num]  ;{{.*}}
-// CHECK-NEXT: ends [Local(LocalReference)]  ;{{.*}}
 // CHECK-NEXT: goto -> B4
   static int &StaticReference = g_Value;
   int &LocalReference = g_Value;
@@ -141,18 +136,12 @@ void fg_N3() {
 // CHECK-NEXT: goto -> B4 !B17
 // CHECK:  B4
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
-// CHECK-NEXT: store bind Local(__range1) [&Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
-// CHECK-NEXT: decl Local(__range1)  ;{{.*}}
-// CHECK-NEXT: %1 = load Local(__range1)  ;{{.*}}
-// CHECK-NEXT: %2 = deref %1  ;{{.*}}
-// CHECK-NEXT: %3 = call language CRange::begin [%2] throws  ;{{.*}}
+// CHECK-NEXT: %3 = call language CRange::begin [Temporary#1(MaterializeTemporaryExpr)] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B5 !B16
 // CHECK:  B5
 // CHECK-NEXT: store init Local(__begin1) [%3]  ;{{.*}}
 // CHECK-NEXT: decl Local(__begin1)  ;{{.*}}
-// CHECK-NEXT: %4 = load Local(__range1)  ;{{.*}}
-// CHECK-NEXT: %5 = deref %4  ;{{.*}}
-// CHECK-NEXT: %6 = call language CRange::end [%5] throws  ;{{.*}}
+// CHECK-NEXT: %6 = call language CRange::end [Temporary#1(MaterializeTemporaryExpr)] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B6 !B15
 // CHECK:  B6
 // CHECK-NEXT: store init Local(__end1) [%6]  ;{{.*}}
@@ -182,19 +171,19 @@ void fg_N3() {
 // CHECK-NEXT: store assign Local(__begin1) [%14]  ;{{.*}}
 // CHECK-NEXT: goto -> B7
 // CHECK:  B12
-// CHECK-NEXT: unwound [Local(Each), Local(First), Local(Second), Local(__begin1), Local(__end1), Local(__range1), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Each), Local(First), Local(Second), Local(__begin1), Local(__end1), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B20
 // CHECK:  B13
-// CHECK-NEXT: unwound [Local(First), Local(Second), Local(__begin1), Local(__end1), Local(__range1), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(First), Local(Second), Local(__begin1), Local(__end1), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B20
 // CHECK:  B14
-// CHECK-NEXT: ends [Local(First) CObject::~CObject, Local(Second) CObject::~CObject, Local(__begin1), Local(__end1), Local(__range1), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
+// CHECK-NEXT: ends [Local(First) CObject::~CObject, Local(Second) CObject::~CObject, Local(__begin1), Local(__end1), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B19
 // CHECK:  B15
-// CHECK-NEXT: unwound [Local(First), Local(Second), Local(__begin1), Local(__range1), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(First), Local(Second), Local(__begin1), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B20
 // CHECK:  B16
-// CHECK-NEXT: unwound [Local(First), Local(Second), Local(__range1), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(First), Local(Second), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B20
 // CHECK:  B17
 // CHECK-NEXT: unwound [Local(First), Local(Second)]  ;{{.*}}
@@ -224,15 +213,13 @@ void fg_N4() {
 // CHECK-NEXT: decl Local(Before)  ;{{.*}}
 // CHECK-NEXT: store init Temporary#1(MaterializeTemporaryExpr).Field(m_pValue) [null]  ;{{.*}}
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
-// CHECK-NEXT: store bind Local(Extended) [&Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
-// CHECK-NEXT: decl Local(Extended)  ;{{.*}}
 // CHECK-NEXT: call direct fg_Throw throws  ;{{.*}}
 // CHECK-NEXT: goto -> B3 !B4
 // CHECK:  B3
-// CHECK-NEXT: ends [Local(Before) CObject::~CObject, Local(Extended), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
+// CHECK-NEXT: ends [Local(Before) CObject::~CObject, Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B5
 // CHECK:  B4
-// CHECK-NEXT: unwound [Local(Before), Local(Extended), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Before), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B6
   CObject Before;
   const CPlainAggregate &Extended = CPlainAggregate{nullptr};
@@ -611,12 +598,8 @@ void fg_N13(CTuple &_Tuple) {
 // CHECK-NEXT: param ParamReferent(_Tuple) _Tuple  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: store bind Local([Value]) [&ParamReferent(_Tuple)]  ;{{.*}}
-// CHECK-NEXT: decl Local([Value])  ;{{.*}}
-// CHECK-NEXT: %1 = load Local([Value])  ;{{.*}}
-// CHECK-NEXT: %2 = deref %1  ;{{.*}}
-// CHECK-NEXT: call direct CTuple::get [%2] -> Local(Value) throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B7
+// CHECK-NEXT: call direct CTuple::get [ParamReferent(_Tuple)] -> Local(Value) throws  ;{{.*}}
+// CHECK-NEXT: goto -> B2 !B8
 // CHECK:  B2
 // CHECK-NEXT: decl Local(Value)  ;{{.*}}
 // CHECK-NEXT: call direct fg_Throw throws  ;{{.*}}
@@ -626,17 +609,14 @@ void fg_N13(CTuple &_Tuple) {
 // CHECK-NEXT: call direct fg_Use [%3] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B4 !B5
 // CHECK:  B4
-// CHECK-NEXT: ends [Local(Value) CObject::~CObject, Local([Value])]  ;{{.*}}
-// CHECK-NEXT: goto -> B8
+// CHECK-NEXT: ends [Local(Value) CObject::~CObject]  ;{{.*}}
+// CHECK-NEXT: goto -> B7
 // CHECK:  B5
-// CHECK-NEXT: unwound [Local(Value), Local([Value])]  ;{{.*}}
-// CHECK-NEXT: goto -> B9
+// CHECK-NEXT: unwound [Local(Value)]  ;{{.*}}
+// CHECK-NEXT: goto -> B8
 // CHECK:  B6
-// CHECK-NEXT: unwound [Local(Value), Local([Value])]  ;{{.*}}
-// CHECK-NEXT: goto -> B9
-// CHECK:  B7
-// CHECK-NEXT: unwound [Local([Value])]  ;{{.*}}
-// CHECK-NEXT: goto -> B9
+// CHECK-NEXT: unwound [Local(Value)]  ;{{.*}}
+// CHECK-NEXT: goto -> B8
   auto &[Value] = _Tuple;
   fg_Throw();
   fg_Use(Value.m_Value);

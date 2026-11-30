@@ -1,0 +1,720 @@
+//===----------------------------------------------------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "FlowCells.h"
+#include "FlowLowering.h"
+#include "TypeSummary.h"
+#include "clang/AST/Attr.h"
+#include "clang/AST/DeclCXX.h"
+#include "clang/Basic/Builtins.h"
+#include "clang/Basic/SourceManager.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SmallVector.h"
+
+namespace clang::tidy::malterlib::flow {
+
+bool isSimpleAggregate(QualType Type) {
+  if (Type.isNull())
+    return false;
+  const auto *Class = Type.getCanonicalType()->getAsCXXRecordDecl();
+  if (!Class || !Class->hasDefinition())
+    return false;
+  Class = Class->getDefinition();
+  if (Class->isUnion() || Class->getNumBases() || Class->getNumVBases() ||
+      !Class->isTriviallyCopyable() || Class->hasMutableFields())
+    return false;
+  for (const CXXConstructorDecl *Constructor : Class->ctors())
+    if (Constructor->isUserProvided())
+      return false;
+  // A constructor or assignment template is user-provided too.
+  for (const Decl *Each : Class->decls())
+    if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each))
+      if (const auto *Method =
+              dyn_cast<CXXMethodDecl>(Template->getTemplatedDecl());
+          Method && (isa<CXXConstructorDecl>(Method) ||
+                     Method->getOverloadedOperator() == OO_Equal))
+        return false;
+  for (const CXXMethodDecl *Method : Class->methods())
+    if ((Method->isCopyAssignmentOperator() ||
+         Method->isMoveAssignmentOperator()) &&
+        Method->isUserProvided())
+      return false;
+  if (const CXXDestructorDecl *Destructor = Class->getDestructor();
+      Destructor && Destructor->isUserProvided())
+    return false;
+  for (const FieldDecl *Field : Class->fields()) {
+    if (Field->isAnonymousStructOrUnion())
+      return false;
+    QualType Member = Field->getType().getCanonicalType();
+    while (const auto *Array = dyn_cast<ConstantArrayType>(Member))
+      Member = Array->getElementType().getCanonicalType();
+    if (Member->isArrayType())
+      return false;
+    if (Member->isReferenceType() || Member->isScalarType())
+      continue;
+    if (!isSimpleAggregate(Member))
+      return false;
+  }
+  return true;
+}
+
+ECellKind cellKindOf(QualType Type, CTypeSummary *Types) {
+  if (Type.isNull())
+    return ECellKind::None;
+  // A reference's slot holds an address.
+  if (Type->isReferenceType())
+    return ECellKind::Scalar;
+  const QualType Canonical = Type.getCanonicalType();
+  if (Canonical->isScalarType())
+    return ECellKind::Scalar;
+  if (Canonical->isArrayType()) {
+    QualType Element = Canonical;
+    while (const auto *Array = dyn_cast<ConstantArrayType>(Element))
+      Element = Array->getElementType().getCanonicalType();
+    if (Element->isArrayType())
+      return ECellKind::None;
+    if (Element->isScalarType() || (isSimpleAggregate(Element) &&
+                                    !(Types && Types->is(Element, KindHandle))))
+      return ECellKind::Array;
+    return ECellKind::None;
+  }
+  const auto *Class = Canonical->getAsCXXRecordDecl();
+  if (!Class || !Class->hasDefinition())
+    return ECellKind::None;
+  // A handle: one cell, when it is trivial or trusted (§1.C.6).
+  if (Types && Types->is(Canonical, KindHandle)) {
+    const CXXRecordDecl *Definition = Class->getDefinition();
+    if ((Definition->isTriviallyCopyable() &&
+         Definition->hasTrivialDestructor()) ||
+        Types->isTrustedHandle(Canonical))
+      return ECellKind::Handle;
+    return ECellKind::None;
+  }
+  if (isSimpleAggregate(Canonical))
+    return ECellKind::Aggregate;
+  return ECellKind::None;
+}
+
+bool isTrustedOperation(const FunctionDecl *Function, CTypeSummary *Types) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
+  if (!Method || !Types)
+    return false;
+  const QualType Class =
+      Method->getASTContext().getCanonicalTagType(Method->getParent());
+  if (!Types->is(Class, KindHandle) || !Types->isTrustedHandle(Class))
+    return false;
+  if (isa<CXXDestructorDecl, CXXConversionDecl>(Method))
+    return true;
+  if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Method))
+    return Constructor->isCopyOrMoveConstructor();
+  if (Method->isCopyAssignmentOperator() || Method->isMoveAssignmentOperator())
+    return true;
+  switch (Method->getOverloadedOperator()) {
+  case OO_PlusPlus:
+  case OO_MinusMinus:
+  case OO_PlusEqual:
+  case OO_MinusEqual:
+    return true;
+  default:
+    break;
+  }
+  if (const IdentifierInfo *Name = Method->getIdentifier())
+    if (Name->getName() == "f_Next" || Name->getName() == "f_Prev")
+      return true;
+  return Method->isConst();
+}
+
+bool returnsTwice(const FunctionDecl *Function) {
+  if (!Function)
+    return false;
+  if (Function->hasAttr<ReturnsTwiceAttr>())
+    return true;
+  if (Function->getBuiltinID() &&
+      Function->getASTContext().BuiltinInfo.isReturnsTwice(
+          Function->getBuiltinID()))
+    return true;
+  if (const IdentifierInfo *Name = Function->getIdentifier())
+    for (const char *Each : {"setjmp", "sigsetjmp", "_setjmp", "__sigsetjmp",
+                             "vfork", "getcontext", "savectx"})
+      if (Name->getName() == Each)
+        return true;
+  return false;
+}
+
+int CCellPlan::objectOf(const CPlace &Place) const {
+  if (Place.Root != ERoot::Local && Place.Root != ERoot::Temporary)
+    return -1;
+  const auto It = ByRoot.find(
+      {static_cast<uint8_t>(Place.Root), Place.Anchor, Place.Context});
+  return It == ByRoot.end() ? -1 : static_cast<int>(It->second);
+}
+
+namespace {
+
+/// The pass over one root (CONTRACTS.md §1.C.2).
+class CCellPass {
+public:
+  CCellPass(const CFunctionIR &IR, ASTContext &Context,
+            const CContractResolver &Contracts, CTypeSummary *Types)
+      : IR(IR), Context(Context), Contracts(Contracts), Types(Types) {}
+
+  CCellPlan run();
+
+private:
+  const CFunctionIR &IR;
+  ASTContext &Context;
+  const CContractResolver &Contracts;
+  CTypeSummary *Types;
+  CCellPlan Plan;
+  /// Of each register, the objects it mentions (M(o), §1.C.2).
+  std::vector<llvm::SmallVector<unsigned, 1>> Mentions;
+
+  void objects();
+  /// The objects \p Operand mentions.
+  llvm::SmallVector<unsigned, 1> mentioned(const COperand &Operand) const;
+  bool addMentions(unsigned Register, llvm::ArrayRef<unsigned> Objects);
+  void propagate();
+  void take(unsigned Object, llvm::StringRef Row, unsigned Block,
+            unsigned Index);
+  void takeAll(const COperand &Operand, llvm::StringRef Row, unsigned Block,
+               unsigned Index);
+  void classify(unsigned Block, unsigned Index);
+  /// Whether every default member initializer of \p Object's class is plain
+  /// (C2 (c)).
+  bool plainAggregate(unsigned Object) const;
+  bool trustedHandle(unsigned Object) const;
+  /// Whether \p Function belongs to \p Object's class.
+  bool ofClass(const FunctionDecl *Function, unsigned Object) const;
+  /// Of a call or construction initializing \p Object: whether it doesn't
+  /// take it (C2).
+  bool initializesWithoutTaking(unsigned Object,
+                                const FunctionDecl *Callee) const;
+};
+
+void CCellPass::objects() {
+  // Every frame object of a cell kind: a local, a by-value parameter, a
+  // frame copy, a temporary, a decomposition, a spliced lambda's parameter
+  // or local, a by-value catch parameter, an in-place closure.
+  std::map<std::tuple<uint8_t, const void *, unsigned>, unsigned> Whole;
+  for (unsigned Id = 0; Id < IR.Places.size(); ++Id)
+    if (IR.Places[Id].Path.empty())
+      Whole.try_emplace({static_cast<uint8_t>(IR.Places[Id].Root),
+                         IR.Places[Id].Anchor, IR.Places[Id].Context},
+                        Id);
+  // Of the places the instructions name (a folded reference's slot is a
+  // place no instruction names any more).
+  llvm::DenseSet<unsigned> Named;
+  auto Name = [&](const COperand &Operand) {
+    if (Operand.Kind == EOperand::Place || Operand.Kind == EOperand::Address ||
+        Operand.Kind == EOperand::Object)
+      Named.insert(Operand.Id);
+  };
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Made : Block.Instructions) {
+      Name(Made.Target);
+      Name(Made.Callee);
+      for (const COperand &Operand : Made.Operands)
+        Name(Operand);
+      for (const CEnd &End : Made.Ends)
+        Name(End.Object);
+    }
+  for (unsigned Id = 0; Id < IR.Places.size(); ++Id) {
+    if (!Named.contains(Id))
+      continue;
+    const CPlace &Place = IR.Places[Id];
+    if (Place.Root != ERoot::Local && Place.Root != ERoot::Temporary)
+      continue;
+    const auto Key = std::make_tuple(static_cast<uint8_t>(Place.Root),
+                                     Place.Anchor, Place.Context);
+    if (Plan.ByRoot.count(Key))
+      continue;
+    QualType Type;
+    bool bParameter = false;
+    if (Place.Root == ERoot::Local) {
+      const auto *Declared =
+          dyn_cast_or_null<ValueDecl>(static_cast<const Decl *>(Place.Anchor));
+      if (!Declared)
+        continue;
+      Type = Declared->getType();
+      if (const auto *Parameter = dyn_cast<ParmVarDecl>(Declared))
+        bParameter =
+            IR.Owner && Parameter->getDeclContext() ==
+                            dyn_cast<DeclContext>(const_cast<Decl *>(IR.Owner));
+    } else
+      Type = Place.Type;
+    const ECellKind Kind = cellKindOf(Type, Types);
+    if (Kind == ECellKind::None)
+      continue;
+    CCellObject Object;
+    Object.Kind = Kind;
+    Object.Type = Type;
+    Object.bParameter = bParameter;
+    const auto Found = Whole.find(Key);
+    Object.Place = Found == Whole.end() ? ~0u : Found->second;
+    Plan.ByRoot[Key] = Plan.Objects.size();
+    Plan.Objects.push_back(std::move(Object));
+  }
+}
+
+llvm::SmallVector<unsigned, 1>
+CCellPass::mentioned(const COperand &Operand) const {
+  switch (Operand.Kind) {
+  case EOperand::Place:
+  case EOperand::Address:
+  case EOperand::Object:
+    if (Operand.Id < IR.Places.size())
+      if (const int Object = Plan.objectOf(IR.Places[Operand.Id]); Object >= 0)
+        return {static_cast<unsigned>(Object)};
+    return {};
+  case EOperand::Register:
+    if (Operand.Id < Mentions.size())
+      return Mentions[Operand.Id];
+    return {};
+  case EOperand::None:
+  case EOperand::Null:
+  case EOperand::Number:
+  case EOperand::Function:
+  case EOperand::Unknown:
+    return {};
+  }
+  return {};
+}
+
+bool CCellPass::addMentions(unsigned Register,
+                            llvm::ArrayRef<unsigned> Objects) {
+  if (!Register || Objects.empty())
+    return false;
+  if (Register >= Mentions.size())
+    Mentions.resize(Register + 1);
+  bool bChanged = false;
+  for (const unsigned Object : Objects)
+    if (!llvm::is_contained(Mentions[Register], Object)) {
+      Mentions[Register].push_back(Object);
+      bChanged = true;
+    }
+  return bChanged;
+}
+
+bool CCellPass::trustedHandle(unsigned Object) const {
+  return Plan.Objects[Object].Kind == ECellKind::Handle && Types &&
+         Types->isTrustedHandle(
+             Plan.Objects[Object].Type.getNonReferenceType());
+}
+
+bool CCellPass::ofClass(const FunctionDecl *Function, unsigned Object) const {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
+  const auto *Class =
+      Plan.Objects[Object].Type.getNonReferenceType()->getAsCXXRecordDecl();
+  return Method && Class &&
+         Method->getParent()->getCanonicalDecl() == Class->getCanonicalDecl();
+}
+
+bool CCellPass::plainAggregate(unsigned Object) const {
+  if (Plan.Objects[Object].Kind != ECellKind::Aggregate)
+    return false;
+  const auto *Class =
+      Plan.Objects[Object].Type.getNonReferenceType()->getAsCXXRecordDecl();
+  return Class && everyDefaultMemberInitializerPlain(Class, Context);
+}
+
+bool CCellPass::initializesWithoutTaking(unsigned Object,
+                                         const FunctionDecl *Callee) const {
+  // (a) a trivial constructor or callee; (b) a trusted handle's own
+  // constructor, or an accessor of its owner; (c) a simple aggregate whose
+  // default member initializers are all plain.
+  if (Callee && Callee->isTrivial())
+    return true;
+  if (trustedHandle(Object) && Callee) {
+    if (isa<CXXConstructorDecl>(Callee) && ofClass(Callee, Object))
+      return true;
+    if (const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+        Method && Types &&
+        Types->is(Context.getCanonicalTagType(Method->getParent()), KindOwner))
+      return true;
+  }
+  return plainAggregate(Object);
+}
+
+void CCellPass::propagate() {
+  // M(o): the place registers made from what mentions o.
+  for (bool bChanged = true; bChanged;) {
+    bChanged = false;
+    for (const CBlock &Block : IR.Blocks)
+      for (const CInstruction &Made_ : Block.Instructions) {
+        const CInstruction &Made = Made_;
+        if (!Made.Result)
+          continue;
+        switch (Made.Op) {
+        case EOp::Field:
+        case EOp::Base:
+        case EOp::Element:
+        // A `deref` of a register that mentions o: the register can hold
+        // o's address (a conditional move of `&P`, a recognised move), and
+        // its `deref` is o's place (decided while building, SOLVER.md §9).
+        case EOp::Deref:
+          bChanged |= addMentions(Made.Result, mentioned(Made.Target));
+          break;
+        case EOp::Move:
+          for (const COperand &Operand : Made.Operands)
+            bChanged |= addMentions(Made.Result, mentioned(Operand));
+          break;
+        case EOp::Call: {
+          const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+          if (static_cast<ECall>(Made.Kind) == ECall::Indirect || !Callee)
+            break;
+          // A recognised move or forward gives its argument.
+          const CCallContract Contract = Contracts.contractOf(
+              Callee, Made.Operands.size(), ECallForm::Call);
+          if (Contract.bResolved && Contract.Result == EResult::Argument &&
+              Contract.ResultArgument < Made.Operands.size())
+            bChanged |= addMentions(
+                Made.Result, mentioned(Made.Operands[Contract.ResultArgument]));
+          // A trivial copy or move assignment gives its object (decided
+          // while building, SOLVER.md §9: row 8 (c) exempts the object, so
+          // the reference it returns must be judged by its uses).
+          if (const auto *Assignment = dyn_cast<CXXMethodDecl>(Callee);
+              Assignment && Assignment->isTrivial() &&
+              (Assignment->isCopyAssignmentOperator() ||
+               Assignment->isMoveAssignmentOperator()) &&
+              !Made.Operands.empty())
+            bChanged |= addMentions(Made.Result, mentioned(Made.Operands[0]));
+          // A trusted operation whose result is a reference or pointer to
+          // the handle's own class gives the handle.
+          if (isTrustedOperation(Callee, Types) && !Made.Operands.empty()) {
+            const QualType Result = Callee->getReturnType();
+            const auto *Method = cast<CXXMethodDecl>(Callee);
+            if ((Result->isReferenceType() || Result->isPointerType()) &&
+                Result->getPointeeType()->getAsCXXRecordDecl() &&
+                Result->getPointeeType()
+                        ->getAsCXXRecordDecl()
+                        ->getCanonicalDecl() ==
+                    Method->getParent()->getCanonicalDecl())
+              bChanged |= addMentions(Made.Result, mentioned(Made.Operands[0]));
+          }
+          break;
+        }
+        case EOp::Default: {
+          // A default's result may be a temporary it made at this use (a
+          // reference parameter's): every temporary of the use's context.
+          llvm::SmallVector<unsigned, 1> Made;
+          for (unsigned Object = 0; Object < Plan.Objects.size(); ++Object)
+            if (Plan.Objects[Object].Place != ~0u) {
+              const CPlace &Place = IR.Places[Plan.Objects[Object].Place];
+              if (Place.Root == ERoot::Temporary &&
+                  Place.Context == Made_.Context)
+                Made.push_back(Object);
+            }
+          bChanged |= addMentions(Made_.Result, Made);
+          break;
+        }
+        case EOp::Addr:
+        case EOp::Load:
+        case EOp::Store:
+        case EOp::Construct:
+        case EOp::Pointer:
+        case EOp::PtrAdd:
+        case EOp::Compute:
+        case EOp::MkClosure:
+        case EOp::Suspend:
+        case EOp::Ret:
+        case EOp::Coret:
+        case EOp::RampRet:
+        case EOp::Throw:
+        case EOp::InitDone:
+        case EOp::Decl:
+        case EOp::Ends:
+        case EOp::Unwound:
+        case EOp::EndLife:
+        case EOp::Param:
+        case EOp::CatchParam:
+        case EOp::FormFn:
+        case EOp::Point:
+        case EOp::Unknown:
+          break;
+        }
+      }
+  }
+}
+
+void CCellPass::take(unsigned Object, llvm::StringRef Row, unsigned Block,
+                     unsigned Index) {
+  CCellObject &Taken = Plan.Objects[Object];
+  if (Taken.bTaken)
+    return;
+  Taken.bTaken = true;
+  Taken.Row = Row.str();
+  Taken.Block = Block;
+  Taken.Index = Index;
+  Taken.bAtInstruction = true;
+}
+
+void CCellPass::takeAll(const COperand &Operand, llvm::StringRef Row,
+                        unsigned Block, unsigned Index) {
+  for (const unsigned Object : mentioned(Operand))
+    take(Object, Row, Block, Index);
+}
+
+void CCellPass::classify(unsigned Block, unsigned Index) {
+  // THE TABLE (CONTRACTS.md §1.C.2): one case of each instruction kind,
+  // within it each operand position; no default.
+  const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+  switch (Made.Op) {
+  case EOp::Load:
+    // Row 1: what is loaded from.
+  case EOp::Field:
+  case EOp::Base:
+  case EOp::Element:
+    // Row 4: the base propagates (M(o)); a member pointer is a value.
+  case EOp::Deref:
+    // Row 5: an address value mentions o only after a taking position.
+  case EOp::Move:
+    // Row 7: a conditional move propagates.
+  case EOp::Suspend:
+    // Row 14.
+  case EOp::Coret:
+  case EOp::Throw:
+    // Rows 16 and 17: nothing of their own (the exception object is made
+    // by rows 2 and 9).
+  case EOp::InitDone:
+  case EOp::Decl:
+  case EOp::Unwound:
+  case EOp::EndLife:
+  case EOp::Param:
+  case EOp::CatchParam:
+  case EOp::FormFn:
+  case EOp::Point:
+    // Rows 18 to 23 and 20b.
+    return;
+  case EOp::Addr:
+    // Row 6.
+    takeAll(Made.Target, "6 addr", Block, Index);
+    return;
+  case EOp::Store:
+    // Rows 2 and 3: the destination doesn't take; the value stored does.
+    if (!Made.Operands.empty())
+      takeAll(Made.Operands[0],
+              static_cast<EStore>(Made.Kind) == EStore::Bind ? "3 store bind"
+                                                             : "2 store value",
+              Block, Index);
+    return;
+  case EOp::Call: {
+    // Row 8.
+    const auto *Callee = static_cast<ECall>(Made.Kind) == ECall::Indirect
+                             ? nullptr
+                             : dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+    if (returnsTwice(Callee)) {
+      for (unsigned Object = 0; Object < Plan.Objects.size(); ++Object)
+        take(Object, "8 returns_twice (C4)", Block, Index);
+      return;
+    }
+    const CCallContract Contract =
+        Callee ? Contracts.contractOf(Callee, Made.Operands.size(),
+                                      ECallForm::Call)
+               : CCallContract();
+    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+    const bool bTrivialAssignment = Method && Method->isTrivial() &&
+                                    (Method->isCopyAssignmentOperator() ||
+                                     Method->isMoveAssignmentOperator());
+    const bool bPromiseReturn =
+        Callee && static_cast<ECall>(Made.Kind) == ECall::Language &&
+        Callee->getIdentifier() && Callee->getName() == "return_value";
+    for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
+      for (const unsigned Object : mentioned(Made.Operands[iOperand])) {
+        // (a) a recognised move or forward propagates.
+        if (Contract.bResolved && Contract.Result == EResult::Argument &&
+            Contract.ResultArgument == iOperand)
+          continue;
+        // (b) the object of a trusted operation of a trusted handle.
+        if (iOperand == 0 && trustedHandle(Object) &&
+            isTrustedOperation(Callee, Types) && ofClass(Callee, Object))
+          continue;
+        // (c) a cell copy: a trivial assignment, a trusted handle's own.
+        if (bTrivialAssignment ||
+            (Method &&
+             (Method->isCopyAssignmentOperator() ||
+              Method->isMoveAssignmentOperator()) &&
+             trustedHandle(Object) && isTrustedOperation(Callee, Types)))
+          continue;
+        // (d) the argument of the promise's `return_value` of a
+        // `co_return`.
+        if (bPromiseReturn)
+          continue;
+        // A resume registration's closure, given to the resume function
+        // (§1.C.5): only the splices read and write it.
+        if (Plan.Objects[Object].Place != ~0u &&
+            llvm::is_contained(IR.RegistrationClosures,
+                               Plan.Objects[Object].Place))
+          continue;
+        take(Object, "8 call argument", Block, Index);
+      }
+    // The object the result initializes (C2).
+    for (const unsigned Object : mentioned(Made.Target))
+      if (!initializesWithoutTaking(Object, Callee))
+        take(Object, "8 call result object (C2)", Block, Index);
+    return;
+  }
+  case EOp::Construct: {
+    // Row 9.
+    const auto *Constructor =
+        dyn_cast_or_null<CXXConstructorDecl>(Made.Declaration);
+    for (const unsigned Object : mentioned(Made.Target))
+      if (!initializesWithoutTaking(Object, Constructor))
+        take(Object, "9 construct object (C2)", Block, Index);
+    const bool bCopy =
+        Constructor && Constructor->isCopyOrMoveConstructor() &&
+        (Constructor->isTrivial() || isTrustedOperation(Constructor, Types));
+    for (const COperand &Operand : Made.Operands)
+      for (const unsigned Object : mentioned(Operand))
+        if (!bCopy)
+          take(Object, "9 construct argument", Block, Index);
+    return;
+  }
+  case EOp::Pointer:
+    // Row 10.
+    for (const COperand &Operand : Made.Operands)
+      takeAll(Operand, "10 ptr", Block, Index);
+    takeAll(Made.Target, "10 ptr", Block, Index);
+    return;
+  case EOp::PtrAdd:
+    // Row 11.
+    for (const COperand &Operand : Made.Operands)
+      takeAll(Operand, "11 ptradd", Block, Index);
+    return;
+  case EOp::Compute:
+    // Row 12: a comparison or a truth test carries no targets.
+    switch (static_cast<ECompute>(Made.Kind)) {
+    case ECompute::Equal:
+    case ECompute::NotEqual:
+    case ECompute::Truth:
+    case ECompute::Not:
+      return;
+    case ECompute::Other:
+      for (const COperand &Operand : Made.Operands)
+        takeAll(Operand, "12 compute", Block, Index);
+      return;
+    }
+    return;
+  case EOp::MkClosure:
+    // Row 13: what a closure is given is stored into its fields (rows 2
+    // and 3); the plain by-reference fields of a closure called in place get
+    // nothing (LOWERING.md §6).
+    for (const COperand &Operand : Made.Operands)
+      takeAll(Operand, "13 mkclosure", Block, Index);
+    return;
+  case EOp::Ret:
+    // Row 15: in the root's own context (a spliced lambda's return is a
+    // move, row 7).
+    for (const COperand &Operand : Made.Operands)
+      takeAll(Operand, "15 ret", Block, Index);
+    return;
+  case EOp::RampRet:
+    // Row 16.
+    for (const COperand &Operand : Made.Operands)
+      takeAll(Operand, "16 rampret", Block, Index);
+    return;
+  case EOp::Ends:
+    // Row 20: a destructor that isn't trivial nor a trusted handle's runs
+    // with the object's address.
+    for (const CEnd &End : Made.Ends) {
+      const auto *Destructor =
+          dyn_cast_or_null<CXXDestructorDecl>(End.Destructor);
+      if (!Destructor || Destructor->isTrivial())
+        continue;
+      for (const unsigned Object : mentioned(End.Object))
+        if (!(trustedHandle(Object) && ofClass(Destructor, Object)))
+          take(Object, "20 ends (a destructor)", Block, Index);
+    }
+    return;
+  case EOp::Default:
+    // Row 25: the object a default initializes, as row 8's; the object of a
+    // default member initializer that isn't plain (a plain one is lowered
+    // as a store).
+    for (const unsigned Object : mentioned(Made.Target))
+      if (!plainAggregate(Object))
+        take(Object, "25 default result object", Block, Index);
+    for (const COperand &Operand : Made.Operands)
+      takeAll(Operand, "25 default object", Block, Index);
+    return;
+  case EOp::Unknown:
+    // Row 24.
+    for (const COperand &Operand : Made.Operands)
+      takeAll(Operand, "24 unknown", Block, Index);
+    takeAll(Made.Target, "24 unknown", Block, Index);
+    return;
+  }
+}
+
+CCellPlan CCellPass::run() {
+  objects();
+  if (Plan.Objects.empty())
+    return std::move(Plan);
+  Mentions.resize(IR.RegisterSources.size() + 1);
+  propagate();
+  // Row 27 (C3): a by-value parameter the caller may have made in place.
+  for (unsigned Object = 0; Object < Plan.Objects.size(); ++Object) {
+    const CCellObject &Each = Plan.Objects[Object];
+    if (!Each.bParameter)
+      continue;
+    const auto *Class = Each.Type.getNonReferenceType()->getAsCXXRecordDecl();
+    bool bInPlace = false;
+    if (Each.Kind == ECellKind::Aggregate)
+      bInPlace = !plainAggregate(Object);
+    else if (Each.Kind == ECellKind::Handle && Class &&
+             Class->hasDefinition() &&
+             Class->getDefinition()->isTriviallyCopyable())
+      for (const CXXConstructorDecl *Constructor :
+           Class->getDefinition()->ctors())
+        bInPlace |= Constructor->isUserProvided();
+    if (bInPlace) {
+      Plan.Objects[Object].bTaken = true;
+      Plan.Objects[Object].Row = "27 parameter made in place (C3)";
+    }
+  }
+  for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
+    for (unsigned Index = 0; Index < IR.Blocks[Block].Instructions.size();
+         ++Index)
+      classify(Block, Index);
+  for (unsigned Register = 0; Register < Mentions.size(); ++Register)
+    if (!Mentions[Register].empty())
+      Plan.Mentioning.insert(Register);
+  return std::move(Plan);
+}
+
+} // namespace
+
+CCellPlan planCells(const CFunctionIR &IR, ASTContext &Context,
+                    const CContractResolver &Contracts, CTypeSummary *Types) {
+  return CCellPass(IR, Context, Contracts, Types).run();
+}
+
+void dumpCells(const CCellPlan &Plan, const CFunctionIR &IR,
+               llvm::raw_ostream &Out, const SourceManager &SM) {
+  for (const CCellObject &Object : Plan.Objects) {
+    if (Object.Place == ~0u)
+      continue;
+    Out << "  " << placeText(IR, Object.Place)
+        << (Object.bTaken ? " OPEN" : " EXACT");
+    if (Object.bTaken) {
+      Out << " by " << Object.Row;
+      if (Object.bAtInstruction) {
+        const CInstruction &Made =
+            IR.Blocks[Object.Block].Instructions[Object.Index];
+        Out << ": " << opName(Made.Op);
+        if (Made.Anchor.isValid()) {
+          const PresumedLoc Presumed =
+              SM.getPresumedLoc(SM.getExpansionLoc(Made.Anchor));
+          if (Presumed.isValid())
+            Out << " @" << Presumed.getLine() << ":" << Presumed.getColumn();
+        }
+      }
+    }
+    Out << "\n";
+  }
+}
+
+} // namespace clang::tidy::malterlib::flow

@@ -22,7 +22,6 @@ struct CObject {
 // CHECK-NEXT: decl Local(Local)  ;{{.*}}
 // CHECK-NEXT: %1 = load Local(Local)  ;{{.*}}
 // CHECK-NEXT: store init Temporary#1(MaterializeTemporaryExpr).Field(Local) [%1]  ;{{.*}}
-// CHECK-NEXT: store bind Temporary#1(MaterializeTemporaryExpr).Field(_Value) [&Local(_Value)]  ;{{.*}}
 // CHECK-NEXT: store init Temporary#1(MaterializeTemporaryExpr).Field(this) [&This]  ;{{.*}}
 // CHECK-NEXT: mkclosure Temporary#1(MaterializeTemporaryExpr) <anonymous>  ;{{.*}}
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}

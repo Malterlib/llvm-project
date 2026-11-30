@@ -87,6 +87,8 @@ public:
   /// object a const view of has left before, CONTRACTS.md §1.A).
   virtual bool resultMayReferTo(const FunctionDecl *Callee, ECallForm Form,
                                 QualType Object) const = 0;
+  /// The type summary the contracts read, if any.
+  virtual CTypeSummary *types() const { return nullptr; }
 };
 
 /// The contracts of declarations that carry no annotation, and the
@@ -106,6 +108,7 @@ public:
                            ECallForm Form) const override;
   bool resultMayReferTo(const FunctionDecl *Callee, ECallForm Form,
                         QualType Object) const override;
+  CTypeSummary *types() const override { return Types; }
 
 private:
   /// Whether a result of type \p Result can refer to what an argument given

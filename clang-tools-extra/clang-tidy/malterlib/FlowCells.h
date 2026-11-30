@@ -1,0 +1,104 @@
+//===----------------------------------------------------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_FLOWCELLS_H
+#define LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_FLOWCELLS_H
+
+#include "FlowContracts.h"
+#include "FlowIR.h"
+#include "clang/AST/ASTContext.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/Support/raw_ostream.h"
+#include <map>
+#include <string>
+#include <tuple>
+#include <vector>
+
+namespace clang::tidy::malterlib::flow {
+
+class CTypeSummary;
+
+/// What cells a frame object of a type has (CONTRACTS.md §1.C.1).
+enum class ECellKind : uint8_t {
+  /// None: memory, described by declarations.
+  None,
+  /// One cell: a pointer, number, enumeration, pointer to member, a
+  /// reference's slot.
+  Scalar,
+  /// A simple aggregate: one cell per member, recursively.
+  Aggregate,
+  /// An array of scalars or simple aggregates: a cell per element below 8
+  /// and one for any element.
+  Array,
+  /// A trivial or trusted handle: one cell for the whole object.
+  Handle,
+};
+
+/// The cell kind of a frame object whose declared type is \p Type (the
+/// root object's, never a subplace's).
+ECellKind cellKindOf(QualType Type, CTypeSummary *Types);
+/// Whether \p Type is a simple aggregate: trivially copyable, no base, no
+/// union, no `mutable` member, no user-provided constructor, assignment or
+/// destructor, every member a scalar, a simple aggregate or an array of
+/// those.
+bool isSimpleAggregate(QualType Type);
+/// Whether \p Method is a trusted operation of the trusted handle it is a
+/// member of (CONTRACTS.md §1.C.6): its copy and move constructors and
+/// assignments, `++`, `--`, `+=`, `-=`, `f_Next`, `f_Prev`, a const member
+/// function, a conversion function, its destructor.
+bool isTrustedOperation(const FunctionDecl *Function, CTypeSummary *Types);
+/// Whether \p Function is declared to return twice (`setjmp` and the like,
+/// C4).
+bool returnsTwice(const FunctionDecl *Function);
+
+/// One cell-kind frame object of a root and what the pass decided of it.
+struct CCellObject {
+  /// The IR's place of the whole object (its root, no steps).
+  unsigned Place = 0;
+  ECellKind Kind = ECellKind::None;
+  QualType Type;
+  /// Taken: OPEN for the whole root; else EXACT.
+  bool bTaken = false;
+  /// What took it first: the row of the table, the instruction.
+  std::string Row;
+  unsigned Block = 0;
+  unsigned Index = 0;
+  bool bAtInstruction = false;
+  /// A by-value parameter of the root (its content at entry is the
+  /// caller's).
+  bool bParameter = false;
+};
+
+/// The decision of the pass (CONTRACTS.md §1.C.2) for one root.
+struct CCellPlan {
+  std::vector<CCellObject> Objects;
+  /// Of each object, by its root (root kind, anchor, context).
+  std::map<std::tuple<uint8_t, const void *, unsigned>, unsigned> ByRoot;
+  /// The registers that mention an object (M(o), CONTRACTS.md §1.C.2):
+  /// they may hold an EXACT cell's place or address (a conditional move of
+  /// `&P`, a recognised move), which their uses are judged by.
+  llvm::DenseSet<unsigned> Mentioning;
+  /// The object \p Place is in, or -1.
+  int objectOf(const CPlace &Place) const;
+};
+
+/// The pass that decides, before solving, which cell-kind frame objects are
+/// taken (OPEN) and which aren't (EXACT): one switch over the instruction
+/// kinds and operand positions of every instruction of every context of
+/// the root's IR, no default.
+CCellPlan planCells(const CFunctionIR &IR, ASTContext &Context,
+                    const CContractResolver &Contracts, CTypeSummary *Types);
+
+/// Prints, of each cell-kind frame object of \p IR, EXACT or OPEN and what
+/// took it first (DebugLowering `cells`).
+void dumpCells(const CCellPlan &Plan, const CFunctionIR &IR,
+               llvm::raw_ostream &Out, const SourceManager &SM);
+
+} // namespace clang::tidy::malterlib::flow
+
+#endif // LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_FLOWCELLS_H

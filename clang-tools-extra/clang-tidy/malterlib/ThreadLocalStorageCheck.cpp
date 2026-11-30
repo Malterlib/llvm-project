@@ -2863,6 +2863,19 @@ public:
 
   void add(const flow::CRoot &Root) { Roots.try_emplace(Root.Default, Root); }
 
+  const flow::CFlowSolver *solutionOfField(const FieldDecl *Field) override {
+    // A default member initializer no use in braces named: a root made for
+    // it here.
+    if (!Field || !Field->getInClassInitializer())
+      return nullptr;
+    flow::CRoot Root;
+    Root.Kind = flow::ERootKind::DefaultInitializer;
+    Root.Field = Field;
+    Root.Default = Field->getInClassInitializer();
+    add(Root);
+    return solutionOf(Root.Default);
+  }
+
   const flow::CFlowSolver *solutionOf(const void *Key) override {
     const auto It = Roots.find(Key);
     if (It == Roots.end())
@@ -2919,7 +2932,10 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
   const bool Order = DebugLowering == "order";
   const bool Dump = DebugLowering == "dump" || Order;
   const bool Points = DebugLowering == "points";
-  const bool Solve = Points || DebugLowering == "solve";
+  // `cells`: of each root, each cell-kind frame object EXACT or OPEN, and
+  // what took it (CONTRACTS.md §1.C.2).
+  const bool Cells = DebugLowering == "cells";
+  const bool Solve = Points || Cells || DebugLowering == "solve";
   llvm::raw_ostream &Out = llvm::outs();
   flow::CTypeSummary Types(Context);
   const flow::CDefaultContracts Contracts(&Types);
@@ -2956,6 +2972,14 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
       Solving.merge(Solver.stats());
       if (Points)
         Solver.dumpPoints(Out, Context.getSourceManager());
+      if (Cells && IR->Owner &&
+          Context.getSourceManager().isInMainFile(
+              Context.getSourceManager().getExpansionLoc(
+                  IR->Owner->getLocation()))) {
+        Out << "cells "
+            << cast<NamedDecl>(IR->Owner)->getQualifiedNameAsString() << "\n";
+        Solver.dumpCells(Out, Context.getSourceManager());
+      }
       continue;
     }
     // Of a dump, only what the main file has.
@@ -3076,6 +3100,20 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
     for (const SourceLocation At : Solving.PathLimitAt)
       Out << "solver-path-limit-at " << Where(At) << "\n";
     Out << "solver-defaults-unsolved " << Solving.DefaultsUnsolved << "\n";
+    Out << "solver-cells " << Solving.CellObjects << " open "
+        << Solving.OpenObjects << "\n";
+    for (const auto &[Row, Count] : Solving.TakenBy)
+      Out << "solver-taken " << Count << " " << Row << "\n";
+    Out << "solver-exact-targets " << Solving.ExactTargets << "\n";
+    for (const SourceLocation At : Solving.ExactTargetsAt)
+      Out << "solver-exact-target-at " << Where(At) << "\n";
+    Out << "solver-pointers-after-suspension "
+        << Solving.PointersAfterSuspension << " exact "
+        << Solving.PointersAfterSuspensionExact << "\n";
+    for (const auto &[At, What] : Solving.OpenPointersAt)
+      Out << "solver-open-pointer-at " << Where(At) << " " << What << "\n";
+    Out << "solver-open-requeues " << Solving.OpenRequeues << "\n";
+    Out << "solver-value-holders " << Types.valueHolderClasses() << "\n";
     for (const SourceLocation At : Solving.DefaultsUnsolvedAt)
       Out << "solver-default-unsolved-at " << Where(At) << "\n";
     Out << "lowering-time-ms " << llvm::format("%.1f", LoweringMs) << "\n";

@@ -1,6 +1,7 @@
 // RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: points}}" %s -- -std=c++23 -I %S/Inputs 2>/dev/null | FileCheck %s
 // The first review of the solver (S1 to S15), each case with its answer under
-// CONTRACTS.md §1.A: contents only of private frame places, memory as its
+// CONTRACTS.md §1.C: contents exactly only of cells whose address is never
+// taken (EXACT), what the root stored of the others (OPEN), memory as its
 // declarations say. A case may answer "not known" (a `Held` place, `unknown`),
 // never a definite content that can be wrong.
 #include "malterlib-concurrency.h"
@@ -68,10 +69,8 @@ void fg_S2Copy(int *x, int *y) {
   c = b;
   "flow-point: s2-copy";
 // CHECK-LABEL: {{^}}point s2-copy @
-// CHECK-NEXT: Local(a) = {uninit}
 // CHECK-NEXT: Local(a).Field(m_p) = {Local(x).Deref, null}
 // CHECK-NEXT: Local(b).Field(m_p) = {Local(x).Deref, null}
-// CHECK-NEXT: Local(c) = {uninit}
 // CHECK-NEXT: Local(c).Field(m_p) = {Local(x).Deref, null}
 // CHECK-NOT: {{^  [^ ]}}
 }
@@ -82,15 +81,14 @@ void fg_S2Result() {
   int **q = fg_GetPointer(s);
   "flow-point: s2-result";
 // CHECK-LABEL: {{^}}point s2-result @
-// CHECK-NEXT: Local(q) = {Local(s), Local(x), unknown@{{[0-9]+:[0-9]+}}}
-// CHECK-NEXT: Local(s).Field(m_pp) = {Local(x)}
-// CHECK-NEXT: left: Local(x)
-// CHECK-NEXT: exposed: Local(s)
+// CHECK-NEXT: Local(q) = {Local(s), unknown@{{[0-9]+:[0-9]+}}}
+// CHECK-NEXT: Local(s).Field(m_pp) open = {Local(x), unknown(any)}
+// CHECK-NEXT: Local(x) open = {null, unknown(any)}
 // CHECK-NOT: {{^  [^ ]}}
 }
 
 // S3: a const view of an object that holds a pointer that can change: what
-// it points to leaves; a lambda's by-reference captures leave with it.
+// it points to is OPEN or memory; a lambda's by-reference captures are taken.
 void fg_WriteThrough(const CPointerPointer &);
 void fg_S3Shallow() {
   int *x = nullptr;
@@ -99,9 +97,8 @@ void fg_S3Shallow() {
   fg_WriteThrough(s);
   "flow-point: s3-shallow";
 // CHECK-LABEL: {{^}}point s3-shallow @
-// CHECK-NEXT: Local(s).Field(m_pp) = {Local(x)}
-// CHECK-NEXT: left: Local(x)
-// CHECK-NEXT: exposed: Local(s)
+// CHECK-NEXT: Local(s).Field(m_pp) open = {Local(x), unknown(any)}
+// CHECK-NEXT: Local(x) open = {null, unknown(any)}
 // CHECK-NOT: {{^  [^ ]}}
 }
 void fg_S3Lambda() {
@@ -111,9 +108,10 @@ void fg_S3Lambda() {
   fSet();
   "flow-point: s3-lambda";
 // CHECK-LABEL: {{^}}point s3-lambda @
-// CHECK-NEXT: Local(fSet).Field(p) = {Local(p)}
-// CHECK-NEXT: Local(fSet).Field(y) = {Local(y)}
-// CHECK-NEXT: left: Local(p) Local(y)
+// CHECK-NEXT: Local(fSet).Field(p) open = {Local(p), unknown(any)}
+// CHECK-NEXT: Local(fSet).Field(y) open = {Local(y), unknown(any)}
+// CHECK-NEXT: Local(p) open = {null, unknown(any)}
+// CHECK-NEXT: Local(y) open = {unknown(any)}
 // CHECK-NOT: {{^  [^ ]}}
 }
 struct CMutable {
@@ -126,7 +124,6 @@ void fg_S3Mutable(int *x) {
   fg_ReadMutable(m);
   "flow-point: s3-mutable";
 // CHECK-LABEL: {{^}}point s3-mutable @
-// CHECK-NEXT: left: Local(m)
 // CHECK-NOT: {{^  [^ ]}}
 }
 
@@ -141,16 +138,15 @@ void fg_S4(int **p, int *a, int *b) {
   int *s = Local[0];
   "flow-point: s4";
 // CHECK-LABEL: {{^}}point s4 @
-// CHECK-NEXT: Local(Local).Elem(*) = {Local(a).Deref, Local(b).Deref, null}
-// CHECK-NEXT: Local(Local).Elem(0) = {Local(a).Deref, Local(b).Deref, null}
-// CHECK-NEXT: Local(Local).Elem(1) = {Local(a).Deref, Local(b).Deref, null}
+// CHECK-NEXT: Local(Local).Elem(0) open = {Local(a).Deref, Local(b).Deref, null, unknown(any)}
+// CHECK-NEXT: Local(Local).Elem(1) open = {Local(a).Deref, Local(b).Deref, null, unknown(any)}
 // CHECK-NEXT: Local(q) = {Local(Local).Elem(0)}
 // CHECK-NEXT: Local(r) = {Local(p).Deref.Deref, null}
-// CHECK-NEXT: Local(s) = {Local(a).Deref, Local(b).Deref, null}
+// CHECK-NEXT: Local(s) = {Local(a).Deref, Local(b).Deref, null, unknown(any)}
 // CHECK-NOT: {{^  [^ ]}}
 }
 
-// S5: past the target cap the value can't be told and its places leave.
+// S5: past the target cap the value can't be told.
 struct CTree {
   CTree *a, *b, *c, *d, *e;
   int *v;
@@ -200,9 +196,9 @@ void fg_S6(CL1 &r, CPointer *other, int *x) {
   "flow-point: s6";
 // CHECK-LABEL: {{^}}point s6 @
 // CHECK-NEXT: Local(got) = {ParamReferent(r).Field(a).Field(a).Field(a).Field(a).Field(a).Field(m_p).Any(held), null}
-// CHECK-NEXT: Local(l).Field(a).Field(a).Field(a).Field(a).Field(a).Field(m_p) = {Local(other).Deref, null}
+// CHECK-NEXT: Local(l).Field(a).Field(a).Field(a).Field(a).Field(a).Field(m_p) = {Local(other).Deref, null, uninit}
 // CHECK-NEXT: Local(old) = {ParamReferent(r).Field(a).Field(a).Field(a).Field(a).Field(a).Field(m_p).Any(held), null}
-// CHECK-NEXT: Local(pLocal) = {Local(other).Deref, null}
+// CHECK-NEXT: Local(pLocal) = {Local(other).Deref, null, uninit}
 // CHECK-NOT: {{^  [^ ]}}
 }
 
@@ -215,14 +211,16 @@ void fg_S7(int i, int *y) {
   int *s = a[0][0];
   "flow-point: s7";
 // CHECK-LABEL: {{^}}point s7 @
-// CHECK-NEXT: Local(a) = {null}
-// CHECK-NEXT: Local(a).Elem(*).Elem(1) = {Local(y).Deref, null}
+// CHECK-NEXT: Local(a).Elem(0).Elem(0) = {null}
+// CHECK-NEXT: Local(a).Elem(0).Elem(1) = {Local(y).Deref, null}
+// CHECK-NEXT: Local(a).Elem(1).Elem(0) = {null}
+// CHECK-NEXT: Local(a).Elem(1).Elem(1) = {Local(y).Deref, null}
 // CHECK-NEXT: Local(r) = {Local(y).Deref, null}
 // CHECK-NEXT: Local(s) = {null}
 // CHECK-NOT: {{^  [^ ]}}
 }
 
-// S8: a member function called through a base: the whole object leaves.
+// S8: a member function called through a base: the object is memory.
 struct CPoly {
   virtual ~CPoly();
   virtual int **f_Get();
@@ -239,10 +237,8 @@ void fg_S8(int *x) {
   int *r = d.m_p;
   "flow-point: s8";
 // CHECK-LABEL: {{^}}point s8 @
-// CHECK-NEXT: Local(b) = {Local(d).Base(CPoly)}
 // CHECK-NEXT: Local(q) = {Local(d).Base(CPoly), unknown@{{[0-9]+:[0-9]+}}}
 // CHECK-NEXT: Local(r) = {Local(d).Field(m_p).Deref, null}
-// CHECK-NEXT: left: Local(d)
 // CHECK-NOT: {{^  [^ ]}}
 }
 
@@ -277,14 +273,15 @@ void fg_S10(bool c, int *x) {
   delete h;
   "flow-point: s10";
 // CHECK-LABEL: {{^}}point s10 @
+// CHECK-NEXT: Local(a).Field(m_p) open = {Local(x).Deref, null, unknown(any)}
+// CHECK-NEXT: Local(b).Field(m_p) open = {Local(x).Deref, null, unknown(any)}
 // CHECK-NEXT: Local(h) = {Heap#1(CXXNewExpr)}
 // CHECK-NEXT: Local(p) = {Local(a), Local(b)}
-// CHECK-NEXT: left: Local(a) Local(b)
 // CHECK-NOT: {{^  [^ ]}}
 }
 
 // S11: across a suspension, memory is read again as its declarations say;
-// a private local keeps what it holds, stale.
+// an EXACT local keeps what it holds, stale.
 TCFuture<int> fg_S11(int *&_r) {
   g_p = &g_A;
   int *pLocal = &g_B;
@@ -294,25 +291,24 @@ TCFuture<int> fg_S11(int *&_r) {
   int *w = pLocal;
   "flow-point: s11";
 // CHECK-LABEL: {{^}}point s11 @
-// CHECK-NEXT: Local(_r') = {ParamReferent(_r)} stale
+// CHECK-NEXT: Local(__promise).Field(m_pPromiseData) open = {null, unknown(any)} stale
 // CHECK-NEXT: Local(pLocal) = {Global(g_B)} stale
 // CHECK-NEXT: Local(w) = {Global(g_B)} stale
 // CHECK-NEXT: Local(y) = {ParamReferent(_r).Deref, null}
 // CHECK-NEXT: Local(z) = {Global(g_p).Deref, null}
-// CHECK-NEXT: left: Local(__promise)
 // CHECK-NOT: {{^  [^ ]}}
   co_return 0;
 }
 
-// S12: a pointer made a number leaves.
+// S12: a number made of a pointer carries its targets.
 void fg_S12(int *y) {
   int *p = nullptr;
   unsigned long u = reinterpret_cast<unsigned long>(&p);
   *reinterpret_cast<int **>(u) = y;
   "flow-point: s12";
 // CHECK-LABEL: {{^}}point s12 @
-// CHECK-NEXT: Local(u) = {}
-// CHECK-NEXT: left: Local(p)
+// CHECK-NEXT: Local(p) open = {Local(y).Deref, null, unknown(any)}
+// CHECK-NEXT: Local(u) = {Local(p)}
 // CHECK-NOT: {{^  [^ ]}}
 }
 
@@ -327,26 +323,26 @@ void fg_S13(int **q, int **r) {
     int *v2 = *q;
     "flow-point: s13-refined";
 // CHECK-LABEL: {{^}}point s13-refined @
-// CHECK-NEXT: Local(s) = {Local(q).Deref, null}
-// CHECK-NEXT: Local(v1) = {Local(q).Deref.Deref, null}
-// CHECK-NEXT: Local(v2) = {Local(q).Deref.Deref, null}
-// CHECK-NEXT: left: Local(q)
+// CHECK-NEXT: Local(q) open = {Local(q).Deref, Local(r).Deref, null, unknown(any)}
+// CHECK-NEXT: Local(s) = {Local(q).Deref, Local(r).Deref, null, unknown(any)}
+// CHECK-NEXT: Local(v1) = {Local(q).Deref.Deref, Local(r).Deref.Deref, null, unknown@{{[0-9]+:[0-9]+}}}
+// CHECK-NEXT: Local(v2) = {Local(q).Deref.Deref, Local(r).Deref.Deref, null, unknown@{{[0-9]+:[0-9]+}}}
 // CHECK-NOT: {{^  [^ ]}}
   }
   q = r;
   int *v3 = *s;
   "flow-point: s13";
 // CHECK-LABEL: {{^}}point s13 @
-// CHECK-NEXT: Local(s) = {Local(q).Deref, null}
-// CHECK-NEXT: Local(v1) = {Local(q).Deref.Deref, null}
+// CHECK-NEXT: Local(q) open = {Local(q).Deref, Local(r).Deref, null, unknown(any)}
+// CHECK-NEXT: Local(s) = {Local(q).Deref, Local(r).Deref, null, unknown(any)}
+// CHECK-NEXT: Local(v1) = {Local(q).Deref.Deref, Local(r).Deref.Deref, null, unknown@{{[0-9]+:[0-9]+}}}
 // CHECK-NEXT: Local(v2) = {uninit}
-// CHECK-NEXT: Local(v3) = {Local(q).Deref.Deref, null}
-// CHECK-NEXT: left: Local(q)
+// CHECK-NEXT: Local(v3) = {Local(q).Deref.Deref, Local(r).Deref.Deref, null, unknown@{{[0-9]+:[0-9]+}}}
 // CHECK-NOT: {{^  [^ ]}}
 }
 
 // S14: a result of another type than what it was given: what it was given
-// left, so a store through the result changes nothing known.
+// been taken, so a store through the result changes nothing EXACT.
 long *fg_Reinterpret(int *);
 void fg_S14() {
   int x = 0;
@@ -355,14 +351,14 @@ void fg_S14() {
   int y = x;
   "flow-point: s14";
 // CHECK-LABEL: {{^}}point s14 @
-// CHECK-NEXT: Local(p) = {unknown@{{[0-9]+:[0-9]+}}}
-// CHECK-NEXT: Local(y) = {}
-// CHECK-NEXT: left: Local(x)
+// CHECK-NEXT: Local(p) = {Local(x), unknown@{{[0-9]+:[0-9]+}}}
+// CHECK-NEXT: Local(x) open = {unknown(any)}
+// CHECK-NEXT: Local(y) = {unknown(any)}
 // CHECK-NOT: {{^  [^ ]}}
 }
 
-// S15: a change through a reference to a base of a base: the whole object
-// leaves.
+// S15: a change through a reference to a base of a base: a class with a
+// base is memory.
 struct CB0 {
   int *m_p;
 };
@@ -377,12 +373,11 @@ void fg_S15(int *x) {
   "flow-point: s15";
 // CHECK-LABEL: {{^}}point s15 @
 // CHECK-NEXT: Local(r) = {Local(d).Field(m_p).Deref, null}
-// CHECK-NEXT: left: Local(d)
 // CHECK-NOT: {{^  [^ ]}}
 }
 
-// A may-be-alive destruction: on the way where the object wasn't made,
-// nothing is destroyed or read; where it was, what it holds leaves.
+// A may-be-alive destruction: a destructor changes nothing the solver
+// remembers (an event for the rules); the cells of what ends hold `uninit`.
 struct CGuard {
   ~CGuard();
   int **m_pp;
@@ -396,6 +391,6 @@ void fg_MaybeDestroyed(bool c) {
 // CHECK-LABEL: {{^}}point maybe-destroyed @
 // CHECK-NEXT: Local(v) = {unknown@{{[0-9]+:[0-9]+}}}
 // CHECK-NEXT: Local(x) = {null}
-// CHECK-NEXT: left: Local(y)
+// CHECK-NEXT: Local(y) open = {null, unknown(any)}
 // CHECK-NOT: {{^  [^ ]}}
 }

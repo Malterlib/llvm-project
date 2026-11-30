@@ -277,9 +277,10 @@ void fg_D2() {
 // CHECK-NEXT: store assign Global(g_Value) [num]  ;{{.*}}
 // CHECK-NEXT: goto -> B11
 // CHECK:  B11
-// CHECK-NEXT: default m_Value [&Local(Defaulted)] throws  ;{{.*}} ctx 3
+// CHECK-NEXT: %2 = default m_Value throws  ;{{.*}} ctx 3
 // CHECK-NEXT: goto -> B12 !B13
 // CHECK:  B12
+// CHECK-NEXT: store init Local(Defaulted).Field(m_Value) [%2]  ;{{.*}}
 // CHECK-NEXT: decl Local(Defaulted)  ;{{.*}}
 // CHECK-NEXT: ends [Local(Defaulted)]  ;{{.*}}
 // CHECK-NEXT: goto -> B15
@@ -943,27 +944,19 @@ int fg_D12() {
 // CHECK-NEXT: goto -> B2 !B18
 // CHECK:  B2
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
-// CHECK-NEXT: store bind Local(Object) [&Temporary#1(MaterializeTemporaryExpr).Field(m_Object)]  ;{{.*}}
-// CHECK-NEXT: decl Local(Object)  ;{{.*}}
 // CHECK-NEXT: call direct fg_MakeHolder -> Temporary#2(MaterializeTemporaryExpr) throws  ;{{.*}}
 // CHECK-NEXT: goto -> B3 !B16
 // CHECK:  B3
 // CHECK-NEXT: decl Temporary#2(MaterializeTemporaryExpr)  ;{{.*}}
-// CHECK-NEXT: store bind Local(Value) [&Temporary#2(MaterializeTemporaryExpr).Field(m_Value)]  ;{{.*}}
-// CHECK-NEXT: decl Local(Value)  ;{{.*}}
 // CHECK-NEXT: construct Temporary#3(MaterializeTemporaryExpr) CObject::CObject throws  ;{{.*}}
 // CHECK-NEXT: goto -> B4 !B15
 // CHECK:  B4
 // CHECK-NEXT: decl Temporary#3(MaterializeTemporaryExpr)  ;{{.*}}
 // CHECK-NEXT: store bind Local(Referring).Field(m_Object) [&Temporary#3(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: decl Local(Referring)  ;{{.*}}
-// CHECK-NEXT: %1 = load Local(Object)  ;{{.*}}
-// CHECK-NEXT: %2 = deref %1  ;{{.*}}
-// CHECK-NEXT: %3 = field %2 m_Value  ;{{.*}}
+// CHECK-NEXT: %3 = field Temporary#1(MaterializeTemporaryExpr).Field(m_Object) m_Value  ;{{.*}}
 // CHECK-NEXT: %4 = load %3  ;{{.*}}
-// CHECK-NEXT: %5 = load Local(Value)  ;{{.*}}
-// CHECK-NEXT: %6 = deref %5  ;{{.*}}
-// CHECK-NEXT: %7 = load %6  ;{{.*}}
+// CHECK-NEXT: %7 = load Temporary#2(MaterializeTemporaryExpr).Field(m_Value)  ;{{.*}}
 // CHECK-NEXT: %8 = compute [%4, %7]  ;{{.*}}
 // CHECK-NEXT: %9 = load Local(Referring).Field(m_Object)  ;{{.*}}
 // CHECK-NEXT: %10 = deref %9  ;{{.*}}
@@ -976,18 +969,12 @@ int fg_D12() {
 // CHECK-NEXT: goto -> B5 !B14
 // CHECK:  B5
 // CHECK-NEXT: decl Temporary#4(MaterializeTemporaryExpr)  ;{{.*}}
-// CHECK-NEXT: store bind Local(__range1) [&Temporary#4(MaterializeTemporaryExpr)]  ;{{.*}}
-// CHECK-NEXT: decl Local(__range1)  ;{{.*}}
-// CHECK-NEXT: %14 = load Local(__range1)  ;{{.*}}
-// CHECK-NEXT: %15 = deref %14  ;{{.*}}
-// CHECK-NEXT: %16 = call language CHolder::begin [%15] throws  ;{{.*}}
+// CHECK-NEXT: %16 = call language CHolder::begin [Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B6 !B13
 // CHECK:  B6
 // CHECK-NEXT: store init Local(__begin1) [%16]  ;{{.*}}
 // CHECK-NEXT: decl Local(__begin1)  ;{{.*}}
-// CHECK-NEXT: %17 = load Local(__range1)  ;{{.*}}
-// CHECK-NEXT: %18 = deref %17  ;{{.*}}
-// CHECK-NEXT: %19 = call language CHolder::end [%18] throws  ;{{.*}}
+// CHECK-NEXT: %19 = call language CHolder::end [Temporary#4(MaterializeTemporaryExpr)] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B7 !B12
 // CHECK:  B7
 // CHECK-NEXT: store init Local(__end1) [%19]  ;{{.*}}
@@ -1019,25 +1006,25 @@ int fg_D12() {
 // CHECK-NEXT: store assign Local(__begin1) [%34]  ;{{.*}}
 // CHECK-NEXT: goto -> B8
 // CHECK:  B11
-// CHECK-NEXT: ends [Local(__begin1), Local(__end1), Local(__range1), Temporary#4(MaterializeTemporaryExpr) CHolder::~CHolder]  ;{{.*}}
+// CHECK-NEXT: ends [Local(__begin1), Local(__end1), Temporary#4(MaterializeTemporaryExpr) CHolder::~CHolder]  ;{{.*}}
 // CHECK-NEXT: %23 = load Local(Sum)  ;{{.*}}
 // CHECK-NEXT: ret [%23]  ;{{.*}}
-// CHECK-NEXT: ends [Local(Object), Local(Referring), Local(Sum), Local(Value), Temporary#1(MaterializeTemporaryExpr) CHolder::~CHolder, Temporary#2(MaterializeTemporaryExpr) CHolder::~CHolder, Temporary#3(MaterializeTemporaryExpr) CObject::~CObject]  ;{{.*}}
+// CHECK-NEXT: ends [Local(Referring), Local(Sum), Temporary#1(MaterializeTemporaryExpr) CHolder::~CHolder, Temporary#2(MaterializeTemporaryExpr) CHolder::~CHolder, Temporary#3(MaterializeTemporaryExpr) CObject::~CObject]  ;{{.*}}
 // CHECK-NEXT: goto -> B17
 // CHECK:  B12
-// CHECK-NEXT: unwound [Local(Object), Local(Referring), Local(Sum), Local(Value), Local(__begin1), Local(__range1), Temporary#1(MaterializeTemporaryExpr), Temporary#2(MaterializeTemporaryExpr), Temporary#3(MaterializeTemporaryExpr), Temporary#4(MaterializeTemporaryExpr)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Referring), Local(Sum), Local(__begin1), Temporary#1(MaterializeTemporaryExpr), Temporary#2(MaterializeTemporaryExpr), Temporary#3(MaterializeTemporaryExpr), Temporary#4(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B18
 // CHECK:  B13
-// CHECK-NEXT: unwound [Local(Object), Local(Referring), Local(Sum), Local(Value), Local(__range1), Temporary#1(MaterializeTemporaryExpr), Temporary#2(MaterializeTemporaryExpr), Temporary#3(MaterializeTemporaryExpr), Temporary#4(MaterializeTemporaryExpr)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Referring), Local(Sum), Temporary#1(MaterializeTemporaryExpr), Temporary#2(MaterializeTemporaryExpr), Temporary#3(MaterializeTemporaryExpr), Temporary#4(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B18
 // CHECK:  B14
-// CHECK-NEXT: unwound [Local(Object), Local(Referring), Local(Sum), Local(Value), Temporary#1(MaterializeTemporaryExpr), Temporary#2(MaterializeTemporaryExpr), Temporary#3(MaterializeTemporaryExpr)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Referring), Local(Sum), Temporary#1(MaterializeTemporaryExpr), Temporary#2(MaterializeTemporaryExpr), Temporary#3(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B18
 // CHECK:  B15
-// CHECK-NEXT: unwound [Local(Object), Local(Value), Temporary#1(MaterializeTemporaryExpr), Temporary#2(MaterializeTemporaryExpr)]  ;{{.*}}
+// CHECK-NEXT: unwound [Temporary#1(MaterializeTemporaryExpr), Temporary#2(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B18
 // CHECK:  B16
-// CHECK-NEXT: unwound [Local(Object), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
+// CHECK-NEXT: unwound [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B18
   const CObject &Object = fg_MakeHolder().m_Object;
   const int &Value = fg_MakeHolder().m_Value;

@@ -200,6 +200,13 @@ public:
   /// `begin` or `end` gives, or a class it declares that can be
   /// dereferenced.
   bool isIteratorOf(QualType Type, QualType Owner);
+  /// §1.C.6: whether \p Type is a trusted handle: the result type of a
+  /// declared owner's own `begin`, `end` or `f_GetIterator…`, but the
+  /// destructive iterators.
+  bool isTrustedHandle(QualType Type);
+  /// How many classes were found to hold their value themselves (declared
+  /// `DMibReturnsPart()` on every `operator*` and `operator->`).
+  unsigned valueHolderClasses() const;
   /// §3.7: whether no copy assignment, move assignment, move constructor,
   /// nor copy constructor that can change its source, can replace an object
   /// of \p Class.

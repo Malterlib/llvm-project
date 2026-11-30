@@ -88,13 +88,8 @@ int fg_AssignBound(int a, int b) { int &r = (a = b); return r; }
 // CHECK:  B1
 // CHECK-NEXT: %1 = load Local(b)  ;{{.*}}
 // CHECK-NEXT: store assign Local(a) [%1]  ;{{.*}}
-// CHECK-NEXT: store bind Local(r) [&Local(a)]  ;{{.*}}
-// CHECK-NEXT: decl Local(r)  ;{{.*}}
-// CHECK-NEXT: %2 = load Local(r)  ;{{.*}}
-// CHECK-NEXT: %3 = deref %2  ;{{.*}}
-// CHECK-NEXT: %4 = load %3  ;{{.*}}
+// CHECK-NEXT: %4 = load Local(a)  ;{{.*}}
 // CHECK-NEXT: ret [%4]  ;{{.*}}
-// CHECK-NEXT: ends [Local(r)]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
 int fg_AssignValue(int a, int b) { int v = (a = b); return v; }
 // CHECK-LABEL: root fg_AssignValue function
@@ -1086,7 +1081,6 @@ int fg_CaptureReference(int b) { return [&b] { return b; }(); }
 // CHECK-NEXT: decl Local(b)  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: store bind Temporary#1(MaterializeTemporaryExpr).Field(b) [&Local(b)]  ;{{.*}}
 // CHECK-NEXT: mkclosure Temporary#1(MaterializeTemporaryExpr) <anonymous>  ;{{.*}}
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
 // CHECK-NEXT: goto -> B2
@@ -1137,14 +1131,10 @@ int fg_BoundWhole() { const CWithMember &r = CWithMember(); return r.m_Value; }
 // CHECK-NEXT: goto -> B2 !B4
 // CHECK:  B2
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
-// CHECK-NEXT: store bind Local(r) [&Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
-// CHECK-NEXT: decl Local(r)  ;{{.*}}
-// CHECK-NEXT: %1 = load Local(r)  ;{{.*}}
-// CHECK-NEXT: %2 = deref %1  ;{{.*}}
-// CHECK-NEXT: %3 = field %2 m_Value  ;{{.*}}
+// CHECK-NEXT: %3 = field Temporary#1(MaterializeTemporaryExpr) m_Value  ;{{.*}}
 // CHECK-NEXT: %4 = load %3  ;{{.*}}
 // CHECK-NEXT: ret [%4]  ;{{.*}}
-// CHECK-NEXT: ends [Local(r), Temporary#1(MaterializeTemporaryExpr) CWithMember::~CWithMember]  ;{{.*}}
+// CHECK-NEXT: ends [Temporary#1(MaterializeTemporaryExpr) CWithMember::~CWithMember]  ;{{.*}}
 // CHECK-NEXT: goto -> B3
 int fg_BoundMember() { const int &r = CWithMember().m_Value; return r; }
 // CHECK-LABEL: root fg_BoundMember function
@@ -1155,13 +1145,9 @@ int fg_BoundMember() { const int &r = CWithMember().m_Value; return r; }
 // CHECK-NEXT: goto -> B2 !B4
 // CHECK:  B2
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
-// CHECK-NEXT: store bind Local(r) [&Temporary#1(MaterializeTemporaryExpr).Field(m_Value)]  ;{{.*}}
-// CHECK-NEXT: decl Local(r)  ;{{.*}}
-// CHECK-NEXT: %1 = load Local(r)  ;{{.*}}
-// CHECK-NEXT: %2 = deref %1  ;{{.*}}
-// CHECK-NEXT: %3 = load %2  ;{{.*}}
+// CHECK-NEXT: %3 = load Temporary#1(MaterializeTemporaryExpr).Field(m_Value)  ;{{.*}}
 // CHECK-NEXT: ret [%3]  ;{{.*}}
-// CHECK-NEXT: ends [Local(r), Temporary#1(MaterializeTemporaryExpr) CWithMember::~CWithMember]  ;{{.*}}
+// CHECK-NEXT: ends [Temporary#1(MaterializeTemporaryExpr) CWithMember::~CWithMember]  ;{{.*}}
 // CHECK-NEXT: goto -> B3
 
 // An array new of a count, and of braces: the elements at `Elem(*)`, the
@@ -1375,12 +1361,7 @@ void fg_LocalReference() { int &r = g_Other; r = 1; }
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: store bind Local(r) [&Global(g_Other)]  ;{{.*}}
-// CHECK-NEXT: decl Local(r)  ;{{.*}}
-// CHECK-NEXT: %1 = load Local(r)  ;{{.*}}
-// CHECK-NEXT: %2 = deref %1  ;{{.*}}
-// CHECK-NEXT: store assign %2 [num]  ;{{.*}}
-// CHECK-NEXT: ends [Local(r)]  ;{{.*}}
+// CHECK-NEXT: store assign Global(g_Other) [num]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
 void fg_StaticReference() { static int &r = g_Other; r = 1; }
 // CHECK-LABEL: root fg_StaticReference function

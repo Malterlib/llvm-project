@@ -202,6 +202,8 @@ struct CInstruction {
   uint8_t Kind = 0;
   /// Whether it can throw, which gave its block an exceptional successor.
   bool bThrows = false;
+  /// Of a call: its callee returns twice (`setjmp` and the like, C4).
+  bool bReturnsTwice = false;
   /// The register it defines, 0 of none.
   unsigned Result = 0;
   /// The place it acts on: what a store, construct, dtor, decl, scope end
@@ -320,6 +322,9 @@ struct CFunctionIR {
   std::vector<bool> RegisterPlaces{false};
   /// The lambdas that leave, made in it, which are roots of their own.
   std::vector<const LambdaExpr *> Leaving;
+  /// The places of the closures of resume registrations (CONTRACTS.md
+  /// §1.C.5): given to the resume function without being taken.
+  std::vector<unsigned> RegistrationClosures;
   /// Of a default argument's or a default member initializer's root, the
   /// identity of the default, which each `default` applying it has.
   const void *Key = nullptr;

@@ -1,7 +1,8 @@
 // RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: points}}" %s -- -std=c++23 -I %S/Inputs 2>/dev/null | FileCheck %s
 // Aliasing shapes: two names that may be one object. Each must give "not
 // known" (what the declaration says: a `Held` place, `unknown`), never a
-// definite content that can be wrong (CONTRACTS.md §1.A).
+// definite content that can be wrong (CONTRACTS.md §1.C: a local whose address
+// is taken is OPEN).
 #include "malterlib-concurrency.h"
 
 using NMib::NConcurrency::TCFuture;
@@ -47,9 +48,9 @@ void fg_StoredAndRead(int *x) {
   int **q = g_pp;
   "flow-point: stored-and-read";
 // CHECK-LABEL: {{^}}point stored-and-read @
+// CHECK-NEXT: Local(pLocal) open = {Local(x).Deref, null, unknown(any)}
 // CHECK-NEXT: Local(q) = {Global(g_pp).Deref, null}
-// CHECK-NEXT: Local(r) = {Local(pLocal).Deref, null}
-// CHECK-NEXT: left: Local(pLocal)
+// CHECK-NEXT: Local(r) = {Local(x).Deref, null, unknown(any)}
 // CHECK-NOT: {{^  [^ ]}}
 }
 
@@ -61,8 +62,8 @@ void fg_AddressGiven(int *x) {
   int *r = pLocal;
   "flow-point: address-given";
 // CHECK-LABEL: {{^}}point address-given @
-// CHECK-NEXT: Local(r) = {Local(pLocal).Deref, null}
-// CHECK-NEXT: left: Local(pLocal)
+// CHECK-NEXT: Local(pLocal) open = {Local(x).Deref, null, unknown(any)}
+// CHECK-NEXT: Local(r) = {Local(x).Deref, null, unknown(any)}
 // CHECK-NOT: {{^  [^ ]}}
 }
 
@@ -74,10 +75,10 @@ void fg_Closure(int *x) {
   int *r = pLocal;
   "flow-point: closure";
 // CHECK-LABEL: {{^}}point closure @
-// CHECK-NEXT: Local(fSet).Field(pLocal) = {Local(pLocal)}
-// CHECK-NEXT: Local(fSet).Field(x) = {Local(x).Deref, null}
-// CHECK-NEXT: Local(r) = {Local(pLocal).Deref, null}
-// CHECK-NEXT: left: Local(pLocal)
+// CHECK-NEXT: Local(fSet).Field(pLocal) open = {Local(pLocal), unknown(any)}
+// CHECK-NEXT: Local(fSet).Field(x) open = {Local(x).Deref, null, unknown(any)}
+// CHECK-NEXT: Local(pLocal) open = {null, unknown(any)}
+// CHECK-NEXT: Local(r) = {null, unknown(any)}
 // CHECK-NOT: {{^  [^ ]}}
 }
 
@@ -106,9 +107,9 @@ TCFuture<int> CActorLike::f_Run() {
   int *r2 = m_p;
   "flow-point: suspension";
 // CHECK-LABEL: {{^}}point suspension @
+// CHECK-NEXT: Local(__promise).Field(m_pPromiseData) open = {null, unknown(any)} stale
 // CHECK-NEXT: Local(r1) = {This.Field(m_p).Deref, null} stale
 // CHECK-NEXT: Local(r2) = {This.Field(m_p).Deref, null}
-// CHECK-NEXT: left: Local(__promise)
 // CHECK-NOT: {{^  [^ ]}}
   co_return 0;
 }

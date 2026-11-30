@@ -67,41 +67,24 @@ struct CValue {
   }
 };
 
-/// What the environment has of one private place (SOLVER.md §2).
-struct CEntry {
-  /// The place's value. When bWhole, also that of every subplace (in the
-  /// same object) without an entry of its own; otherwise added to what they
-  /// and it would hold without it.
-  CValue Value;
-  /// Of a copy: the places (sorted) whose subplaces' initial contents, or
-  /// what their declarations say of memory, the subplaces of this one hold
-  /// in place of Value (a memberwise copy, SOLVER.md §3).
-  llvm::SmallVector<unsigned, 1> Sources;
-  bool bWhole = false;
-};
-
-/// The state at a point (SOLVER.md §2).
+/// The state at a point (SOLVER.md §2, CONTRACTS.md §1.C).
 struct CState {
   bool bReached = false;
-  /// Only private places have entries: a frame object whose address hasn't
-  /// left (CONTRACTS.md §1.A).
-  llvm::DenseMap<unsigned, CEntry> Env;
+  /// Of the EXACT cells, what each holds; a cell without an entry holds its
+  /// initial content. OPEN cells are the root's, not the state's.
+  llvm::DenseMap<unsigned, CValue> Cells;
   llvm::DenseMap<unsigned, CValue> Registers;
   /// The parts of `This` whose initializer has run on every path.
   llvm::SmallVector<unsigned, 4> HasValue;
-  /// The frame objects (roots) that have left on some path: memory from
-  /// then on.
-  llvm::DenseSet<unsigned> Left;
-  /// The frame objects a const view of has left: they keep their contents,
-  /// and may come back from any call whose result can refer to them.
-  llvm::DenseSet<unsigned> Exposed;
+  /// A suspension may have run since the root's entry: a load of an OPEN
+  /// cell is stale.
+  bool bSuspended = false;
 };
 
 /// The limits of the solver: neither is a cap on the work; each hit is
 /// counted (SOLVER.md §4).
 struct CSolverOptions {
-  /// A target set with more places than this becomes `unknown`, and its
-  /// places leave.
+  /// A target set with more places than this becomes `unknown`.
   unsigned TargetCap = 64;
   /// A place made with a path longer than this ends in `Any`, "somewhere
   /// inside the prefix".
@@ -128,6 +111,23 @@ struct CSolverStats {
   /// root couldn't be lowered.
   unsigned DefaultsUnsolved = 0;
   std::vector<SourceLocation> DefaultsUnsolvedAt;
+  /// Of the cell-kind frame objects (CONTRACTS.md §1.C): how many, how many
+  /// OPEN, by the row of the table that took each first.
+  unsigned CellObjects = 0;
+  unsigned OpenObjects = 0;
+  std::map<std::string, unsigned> TakenBy;
+  /// The debug assertion: values that have an EXACT cell as a target (a
+  /// defect of the pass, never patched in the solver), and where.
+  unsigned ExactTargets = 0;
+  std::vector<SourceLocation> ExactTargetsAt;
+  /// Of the pointer locals of coroutines loaded where a suspension may have
+  /// run before: how many, how many EXACT.
+  unsigned PointersAfterSuspension = 0;
+  unsigned PointersAfterSuspensionExact = 0;
+  /// Of those that are OPEN: the object and what took it.
+  std::vector<std::pair<SourceLocation, std::string>> OpenPointersAt;
+  /// How often a block was taken again because an OPEN cell it loads grew.
+  unsigned OpenRequeues = 0;
   void merge(const CSolverStats &Other);
 };
 
@@ -140,6 +140,12 @@ class CDefaultSolutions {
 public:
   virtual ~CDefaultSolutions();
   virtual const CFlowSolver *solutionOf(const void *Key) = 0;
+  /// The solved root of the default member initializer of \p Field, which a
+  /// use in braces may not have named (an implicit default constructor's
+  /// plain initializers, LOWERING.md §5.3).
+  virtual const CFlowSolver *solutionOfField(const FieldDecl *Field) {
+    return nullptr;
+  }
 };
 
 /// The solver of one root: the forward dataflow of CONTRACTS.md §1 over its
@@ -162,13 +168,16 @@ public:
   const CState &exitState() const;
   /// The value the root returns: the join of every `ret`.
   const CValue &returned() const;
+  /// Prints, of each cell-kind frame object, EXACT or OPEN and what took it
+  /// (DebugLowering `cells`).
+  void dumpCells(llvm::raw_ostream &Out, const SourceManager &SM) const;
 
   /// Prints the state at each test point, and where the root returns when
   /// it has points (SOLVER.md §8).
   void dumpPoints(llvm::raw_ostream &Out, const SourceManager &SM) const;
-  /// Prints \p State: each place with an entry by what it holds (the
-  /// temporaries only with \p bTemporaries), what has left, what has its
-  /// value.
+  /// Prints \p State: each EXACT cell with an entry by what it holds, each
+  /// OPEN cell the root stored into (the temporaries only with \p
+  /// bTemporaries), what has its value.
   void dumpState(const CState &State, llvm::raw_ostream &Out,
                  const SourceManager &SM, bool bTemporaries) const;
 

@@ -26,13 +26,11 @@ TCFuture<int> fg_Stale(CObject _Object, int *_pGiven) {
   co_await fg_Work();
   "flow-point: after-first";
 // CHECK-LABEL: {{^}}point after-first @
-// CHECK-NEXT: Local(_Object') = {Local(_Object), unknown@{{[0-9]+:[0-9]+}}} stale
-// CHECK-NEXT: Local(_Object) = {uninit} stale
+// CHECK-NEXT: Local(__promise).Field(m_pPromiseData) open = {null, unknown(any)} stale
 // CHECK-NEXT: Local(_pGiven') = {Local(_pGiven).Deref, null} stale
 // CHECK-NEXT: Local(_pGiven) = {uninit} stale
-// CHECK-NEXT: Local(a) = {} stale
+// CHECK-NEXT: Local(a) open = {unknown(any)} stale
 // CHECK-NEXT: Local(p) = {Local(a)} stale
-// CHECK-NEXT: left: Local(__promise)
 // CHECK-NOT: {{^  [^ ]}}
   int *q = p;
   int *pMember = _Object.m_pValue;
@@ -40,26 +38,22 @@ TCFuture<int> fg_Stale(CObject _Object, int *_pGiven) {
   co_await fg_Work();
   "flow-point: after-second";
 // CHECK-LABEL: {{^}}point after-second @
-// CHECK-NEXT: Local(_Object') = {Local(_Object), unknown@{{[0-9]+:[0-9]+}}} stale
-// CHECK-NEXT: Local(_Object) = {uninit} stale
+// CHECK-NEXT: Local(__promise).Field(m_pPromiseData) open = {null, unknown(any)} stale
 // CHECK-NEXT: Local(_pGiven') = {Local(_pGiven).Deref, null} stale
 // CHECK-NEXT: Local(_pGiven) = {uninit} stale
-// CHECK-NEXT: Local(a) = {} stale
+// CHECK-NEXT: Local(a) open = {unknown(any)} stale
 // CHECK-NEXT: Local(p) = {Local(a)} stale
-// CHECK-NEXT: Local(pMember) = {Local(_Object), unknown@{{[0-9]+:[0-9]+}}} stale
+// CHECK-NEXT: Local(pMember) = {Local(_Object').Field(m_pValue).Deref, null} stale
 // CHECK-NEXT: Local(q) = {Local(a)} stale
-// CHECK-NEXT: left: Local(__promise)
 // CHECK-NOT: {{^  [^ ]}}
 // CHECK-LABEL: {{^}}exit{{$}}
-// CHECK-NEXT: Local(_Object') = {uninit}
-// CHECK-NEXT: Local(__promise) = {uninit}
+// CHECK-NEXT: Local(__promise).Field(m_pPromiseData) open = {null, unknown(any)} stale
 // CHECK-NEXT: Local(_pGiven') = {uninit}
 // CHECK-NEXT: Local(_pGiven) = {uninit} stale
-// CHECK-NEXT: Local(a) = {uninit} stale
+// CHECK-NEXT: Local(a) open = {unknown(any)} stale
 // CHECK-NEXT: Local(p) = {uninit} stale
 // CHECK-NEXT: Local(pMember) = {uninit} stale
 // CHECK-NEXT: Local(q) = {uninit} stale
-// CHECK-NEXT: left: Local(_Object)
 // CHECK-NOT: {{^  [^ ]}}
   g_pState = &g_C;
   "flow-point: exit";

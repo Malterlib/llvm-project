@@ -44,7 +44,6 @@ void fg_AssignBound(int *a, int *b) { int *&r = (a = b); int *p = r; "flow-point
 // CHECK-LABEL: {{^}}point assign-bound @
 // CHECK-NEXT: Local(a) = {Local(b).Deref, null}
 // CHECK-NEXT: Local(p) = {Local(b).Deref, null}
-// CHECK-NEXT: Local(r) = {Local(a)}
 // CHECK-NOT: {{^  [^ ]}}
 void fg_AssignValue(int *a, int *b) { int *v = (a = b); int *p = v; "flow-point: assign-value"; }
 // CHECK-LABEL: {{^}}point assign-value @
@@ -118,13 +117,11 @@ CTask fg_Coreturn(int *v) { g_pLast = v; "flow-point: coreturn"; co_return v; }
 // CHECK-LABEL: {{^}}point coreturn @
 // CHECK-NEXT: Local(v') = {Local(v).Deref, null} stale
 // CHECK-NEXT: Local(v) = {uninit} stale
-// CHECK-NEXT: left: Local(__promise)
 // CHECK-NOT: {{^  [^ ]}}
 CTask fg_CoreturnBraces(int *v) { g_pLast = v; "flow-point: coreturn-braces"; co_return {v}; }
 // CHECK-LABEL: {{^}}point coreturn-braces @
 // CHECK-NEXT: Local(v') = {Local(v).Deref, null} stale
 // CHECK-NEXT: Local(v) = {uninit} stale
-// CHECK-NEXT: left: Local(__promise)
 // CHECK-NOT: {{^  [^ ]}}
 
 // A call through a local function pointer and directly.

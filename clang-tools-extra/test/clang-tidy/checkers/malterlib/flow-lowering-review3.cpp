@@ -168,17 +168,19 @@ void fg_L5Default() {
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: default m_Object [&Local(Holder)] throws  ;{{.*}} ctx 1
+// CHECK-NEXT: %1 = default m_Object throws  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B2 !B6
 // CHECK:  B2
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}} ctx 1
-// CHECK-NEXT: default m_Other [&Local(Holder)]  ;{{.*}} ctx 2
+// CHECK-NEXT: store init Local(Holder).Field(m_Object) [%1]  ;{{.*}}
+// CHECK-NEXT: %2 = default m_Other  ;{{.*}} ctx 2
+// CHECK-NEXT: store init Local(Holder).Field(m_Other) [%2]  ;{{.*}}
 // CHECK-NEXT: decl Local(Holder)  ;{{.*}}
-// CHECK-NEXT: %1 = load Local(Holder).Field(m_Object)  ;{{.*}}
-// CHECK-NEXT: %2 = deref %1  ;{{.*}}
-// CHECK-NEXT: %3 = field %2 m_Value  ;{{.*}}
-// CHECK-NEXT: %4 = load %3  ;{{.*}}
-// CHECK-NEXT: call direct fg_Use [%4] throws  ;{{.*}}
+// CHECK-NEXT: %3 = load Local(Holder).Field(m_Object)  ;{{.*}}
+// CHECK-NEXT: %4 = deref %3  ;{{.*}}
+// CHECK-NEXT: %5 = field %4 m_Value  ;{{.*}}
+// CHECK-NEXT: %6 = load %5  ;{{.*}}
+// CHECK-NEXT: call direct fg_Use [%6] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B3 !B4
 // CHECK:  B3
 // CHECK-NEXT: ends [Local(Holder), Temporary#1(MaterializeTemporaryExpr) CObject::~CObject]  ;{{.*}}
@@ -218,13 +220,14 @@ void fg_L5Written() {
 // CHECK:  B2
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
 // CHECK-NEXT: store bind Local(Holder).Field(m_Object) [&Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
-// CHECK-NEXT: default m_Other [&Local(Holder)]  ;{{.*}} ctx 1
+// CHECK-NEXT: %1 = default m_Other  ;{{.*}} ctx 1
+// CHECK-NEXT: store init Local(Holder).Field(m_Other) [%1]  ;{{.*}}
 // CHECK-NEXT: decl Local(Holder)  ;{{.*}}
-// CHECK-NEXT: %1 = load Local(Holder).Field(m_Object)  ;{{.*}}
-// CHECK-NEXT: %2 = deref %1  ;{{.*}}
-// CHECK-NEXT: %3 = field %2 m_Value  ;{{.*}}
-// CHECK-NEXT: %4 = load %3  ;{{.*}}
-// CHECK-NEXT: call direct fg_Use [%4] throws  ;{{.*}}
+// CHECK-NEXT: %2 = load Local(Holder).Field(m_Object)  ;{{.*}}
+// CHECK-NEXT: %3 = deref %2  ;{{.*}}
+// CHECK-NEXT: %4 = field %3 m_Value  ;{{.*}}
+// CHECK-NEXT: %5 = load %4  ;{{.*}}
+// CHECK-NEXT: call direct fg_Use [%5] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B3 !B4
 // CHECK:  B3
 // CHECK-NEXT: ends [Local(Holder), Temporary#1(MaterializeTemporaryExpr) CObject::~CObject]  ;{{.*}}

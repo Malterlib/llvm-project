@@ -67,6 +67,14 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
 /// calls it, not as a root.
 bool isCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context);
 
+/// Whether the default member initializer of \p Field is PLAIN: its root
+/// mentions `This` only as the destination of its final store, or in loads
+/// (CONTRACTS.md §1.C.3, C2).
+bool plainDefaultMemberInitializer(const FieldDecl *Field, ASTContext &Context);
+/// Whether every default member initializer of \p Class is plain.
+bool everyDefaultMemberInitializerPlain(const CXXRecordDecl *Class,
+                                        ASTContext &Context);
+
 /// The IR of \p Root; null when no CFG can be built of it (counted in \p
 /// Stats as failed).
 std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,
