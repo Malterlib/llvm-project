@@ -41,6 +41,42 @@ unsigned CFunctionIR::place(const CPlace &Place) {
   return It->second;
 }
 
+static std::string nameOf(const Decl *D);
+
+/// A local's name in the dump: a coroutine's copy of a parameter has the
+/// parameter's name and a `'`; a decomposition is named by its bindings.
+static std::string localName(const Decl *D) {
+  std::string Name = nameOf(D);
+  if (const auto *Decomposition = dyn_cast_or_null<DecompositionDecl>(D)) {
+    Name = "[";
+    for (const BindingDecl *Binding : Decomposition->bindings())
+      Name += (Name.size() > 1 ? "," : "") + Binding->getNameAsString();
+    return Name + "]";
+  }
+  const auto *Variable = dyn_cast_or_null<VarDecl>(D);
+  if (Variable && !isa<ParmVarDecl>(Variable) && Variable->isImplicit())
+    if (const auto *Function =
+            dyn_cast<FunctionDecl>(Variable->getDeclContext()))
+      for (const ParmVarDecl *Parameter : Function->parameters())
+        if (Parameter->getName() == Variable->getName())
+          return Name + "'";
+  return Name;
+}
+
+void CFunctionIR::markAmbiguousLocals() {
+  std::map<std::string, const void *> First;
+  for (const CPlace &Place : Places) {
+    if (Place.Root != ERoot::Local || !Place.Anchor)
+      continue;
+    const auto [It, bNew] = First.try_emplace(
+        localName(static_cast<const Decl *>(Place.Anchor)), Place.Anchor);
+    if (!bNew && It->second != Place.Anchor) {
+      AmbiguousLocals.insert(It->second);
+      AmbiguousLocals.insert(Place.Anchor);
+    }
+  }
+}
+
 unsigned CFunctionIR::registerOf(const Stmt *Source, bool bPlaces) {
   RegisterSources.push_back(Source);
   RegisterPlaces.push_back(bPlaces);
@@ -173,29 +209,23 @@ std::string placeText(const CFunctionIR &IR, const CPlace &Place) {
     Text += S ? S->getStmtClassName() : "?";
     Text += ")";
   };
-  // A coroutine's copy of a parameter has the parameter's name; a
-  // decomposition is named by its bindings.
-  auto LocalName = [](const Decl *D) {
-    std::string Name = nameOf(D);
-    if (const auto *Decomposition = dyn_cast_or_null<DecompositionDecl>(D)) {
-      Name = "[";
-      for (const BindingDecl *Binding : Decomposition->bindings())
-        Name += (Name.size() > 1 ? "," : "") + Binding->getNameAsString();
-      return Name + "]";
-    }
-    const auto *Variable = dyn_cast_or_null<VarDecl>(D);
-    if (Variable && !isa<ParmVarDecl>(Variable) && Variable->isImplicit())
-      if (const auto *Function =
-              dyn_cast<FunctionDecl>(Variable->getDeclContext()))
-        for (const ParmVarDecl *Parameter : Function->parameters())
-          if (Parameter->getName() == Variable->getName())
-            return Name + "'";
-    return Name;
-  };
   switch (Place.Root) {
-  case ERoot::Local:
-    Text = "Local(" + LocalName(static_cast<const Decl *>(Place.Anchor)) + ")";
+  case ERoot::Local: {
+    Text = "Local(" + localName(static_cast<const Decl *>(Place.Anchor));
+    // Of two locals of one name, where each is declared.
+    if (IR.AmbiguousLocals.contains(Place.Anchor)) {
+      const auto *Declared = static_cast<const Decl *>(Place.Anchor);
+      const PresumedLoc Loc =
+          Declared->getASTContext().getSourceManager().getPresumedLoc(
+              Declared->getASTContext().getSourceManager().getExpansionLoc(
+                  Declared->getLocation()));
+      if (Loc.isValid())
+        Text += "@" + std::to_string(Loc.getLine()) + ":" +
+                std::to_string(Loc.getColumn());
+    }
+    Text += ")";
     break;
+  }
   case ERoot::ParamReferent:
     Text = "ParamReferent(" + nameOf(static_cast<const Decl *>(Place.Anchor)) +
            ")";

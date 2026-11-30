@@ -146,7 +146,8 @@ void fg_S4(int **p, int *a, int *b) {
 // CHECK-NOT: {{^  [^ ]}}
 }
 
-// S5: past the target cap the value can't be told.
+// S5: past the target cap the value can't be told (a loaded value; a place
+// register on the way is never cut, reviews/solver-5 U1).
 struct CTree {
   CTree *a, *b, *c, *d, *e;
   int *v;
@@ -161,7 +162,7 @@ void fg_S5(CTree *root, int *x, int n) {
 // CHECK-LABEL: {{^}}point s5 @
 // CHECK-NEXT: Local(i) = {uninit}
 // CHECK-NEXT: Local(r) = {Local(root).Deref.Field(v).Deref, null}
-// CHECK-NEXT: Local(t) = {Local(root).Deref, Local(root).Deref.Field(a).Deref, Local(root).Deref.Field(a).Deref.Field(a).Deref, Local(root).Deref.Field(a).Deref.Field(b).Deref, Local(root).Deref.Field(a).Deref.Field(c).Deref, Local(root).Deref.Field(a).Deref.Field(d).Deref, Local(root).Deref.Field(a).Deref.Field(e).Deref, Local(root).Deref.Field(b).Deref, Local(root).Deref.Field(b).Deref.Field(a).Deref, Local(root).Deref.Field(b).Deref.Field(b).Deref, Local(root).Deref.Field(b).Deref.Field(c).Deref, Local(root).Deref.Field(b).Deref.Field(d).Deref, Local(root).Deref.Field(b).Deref.Field(e).Deref, Local(root).Deref.Field(c).Deref, Local(root).Deref.Field(c).Deref.Field(a).Deref, Local(root).Deref.Field(c).Deref.Field(b).Deref, Local(root).Deref.Field(c).Deref.Field(c).Deref, Local(root).Deref.Field(c).Deref.Field(d).Deref, Local(root).Deref.Field(c).Deref.Field(e).Deref, Local(root).Deref.Field(d).Deref, Local(root).Deref.Field(d).Deref.Field(a).Deref, Local(root).Deref.Field(d).Deref.Field(b).Deref, Local(root).Deref.Field(d).Deref.Field(c).Deref, Local(root).Deref.Field(d).Deref.Field(d).Deref, Local(root).Deref.Field(d).Deref.Field(e).Deref, Local(root).Deref.Field(e).Deref, Local(root).Deref.Field(e).Deref.Field(a).Deref, Local(root).Deref.Field(e).Deref.Field(b).Deref, Local(root).Deref.Field(e).Deref.Field(c).Deref, Local(root).Deref.Field(e).Deref.Field(d).Deref, Local(root).Deref.Field(e).Deref.Field(e).Deref, null, unknown@{{[0-9]+:[0-9]+}}}
+// CHECK-NEXT: Local(t) = {Local(root).Deref, Local(root).Deref.Field(a).Deref, Local(root).Deref.Field(a).Deref.Field(a).Deref, Local(root).Deref.Field(a).Deref.Field(b).Deref, Local(root).Deref.Field(a).Deref.Field(c).Deref, Local(root).Deref.Field(a).Deref.Field(d).Deref, Local(root).Deref.Field(a).Deref.Field(e).Deref, Local(root).Deref.Field(b).Deref, Local(root).Deref.Field(b).Deref.Field(a).Deref, Local(root).Deref.Field(b).Deref.Field(b).Deref, Local(root).Deref.Field(b).Deref.Field(c).Deref, Local(root).Deref.Field(b).Deref.Field(d).Deref, Local(root).Deref.Field(b).Deref.Field(e).Deref, Local(root).Deref.Field(c).Deref, Local(root).Deref.Field(c).Deref.Field(a).Deref, Local(root).Deref.Field(c).Deref.Field(b).Deref, Local(root).Deref.Field(c).Deref.Field(c).Deref, Local(root).Deref.Field(c).Deref.Field(d).Deref, Local(root).Deref.Field(c).Deref.Field(e).Deref, Local(root).Deref.Field(d).Deref, Local(root).Deref.Field(d).Deref.Field(a).Deref, Local(root).Deref.Field(d).Deref.Field(b).Deref, Local(root).Deref.Field(d).Deref.Field(c).Deref, Local(root).Deref.Field(d).Deref.Field(d).Deref, Local(root).Deref.Field(d).Deref.Field(e).Deref, Local(root).Deref.Field(e).Deref, Local(root).Deref.Field(e).Deref.Field(a).Deref, Local(root).Deref.Field(e).Deref.Field(b).Deref, Local(root).Deref.Field(e).Deref.Field(c).Deref, Local(root).Deref.Field(e).Deref.Field(d).Deref, Local(root).Deref.Field(e).Deref.Field(e).Deref, null, unknown(any), unknown@{{[0-9]+:[0-9]+}}}
 // CHECK-NOT: {{^  [^ ]}}
 }
 

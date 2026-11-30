@@ -292,7 +292,9 @@ public:
   bool hasValue(const CState &S, unsigned Id) const;
   CValue loadPlace(CState &S, unsigned Id, bool &bStale);
   CValue load(CState &S, const CValue &From);
-  void settle(CValue &Value);
+  void settle(CValue &Value, unsigned Register = 0);
+  /// Whether a value made from \p From is Stale.
+  bool derivedStale(llvm::ArrayRef<const CValue *> From) const;
   void setRegister(CState &S, unsigned Register, CValue Value);
   EStoreEffect storeEffect(const CState &S, const CValue &Destination,
                            unsigned Id, unsigned Cell, QualType Stored) const;
@@ -300,6 +302,10 @@ public:
                   const CValue &Value, QualType Stored = {});
   void store(CState &S, const CValue &Destination, const CValue &Value,
              QualType Stored = {});
+  /// The cells of the OPEN objects, what a store into memory may reach.
+  const std::vector<unsigned> &openCells();
+  std::vector<unsigned> OpenCells;
+  bool bOpenCellsKnown = false;
   bool copyCells(CState &S, const CValue &Destination, const CValue &Source);
   void end(CState &S, const CValue &Ended, bool bBegins);
   bool targetsExact(const CValue &Value) const;
@@ -588,7 +594,9 @@ const CCells &CFlowSolver::CImpl::cellsOf(unsigned Id) {
   // Along the path, every place each step may name.
   llvm::SmallVector<unsigned, 4> Frontier{Root};
   bool bWild = false;
-  for (const CStep &Step : Places[Id].Place.Path) {
+  // A copy: stepPlace may add places, and Places may move.
+  const llvm::SmallVector<CStep, 2> Path = Places[Id].Place.Path;
+  for (const CStep &Step : Path) {
     llvm::SmallVector<unsigned, 8> Next;
     bool bStop = false;
     for (const unsigned At : Frontier) {
@@ -818,8 +826,15 @@ CValue CFlowSolver::CImpl::load(CState &S, const CValue &From) {
   return Result;
 }
 
-void CFlowSolver::CImpl::settle(CValue &Value) {
+void CFlowSolver::CImpl::settle(CValue &Value, unsigned Register) {
   // The target cap: past it the value is `unknown`, the top (SOLVER.md §4).
+  // Never of a place register nor of a register in M(o): they are bounded
+  // by the root's places, and a store through one must reach every cell it
+  // may name (CONTRACTS.md §1.C.2, reviews/solver-5 U1).
+  if (Register &&
+      ((Register < IR.RegisterPlaces.size() && IR.RegisterPlaces[Register]) ||
+       Plan.Mentioning.contains(Register)))
+    return;
   unsigned nPlaces = 0;
   for (const CTarget Target : Value.Targets)
     nPlaces += Target.kind() == ETarget::Place;
@@ -845,11 +860,30 @@ void CFlowSolver::CImpl::settle(CValue &Value) {
   Value = std::move(Kept);
 }
 
+bool CFlowSolver::CImpl::derivedStale(
+    llvm::ArrayRef<const CValue *> From) const {
+  // THE ONE PLACE Stale is decided for what a transfer makes (CONTRACTS.md
+  // §1.C.1 "Stale"): kept by everything derived from a Stale value (a move,
+  // a pointer, field or element step, a call result that may refer to a
+  // Stale argument, a trusted handle's step or accessor); only a load from
+  // memory after the suspension (loadPlace), or a value made from values
+  // that aren't Stale, is fresh. A value that refers to nothing (a number,
+  // null) gives nothing stale to what is made from it.
+  return llvm::any_of(From, [](const CValue *Value) {
+    return Value && Value->bStale &&
+           llvm::any_of(Value->Targets, [](CTarget Target) {
+             return Target.kind() == ETarget::Place ||
+                    Target.kind() == ETarget::Unknown ||
+                    Target.kind() == ETarget::Function;
+           });
+  });
+}
+
 void CFlowSolver::CImpl::setRegister(CState &S, unsigned Register,
                                      CValue Value) {
   if (!Register)
     return;
-  settle(Value);
+  settle(Value, Register);
   S.Registers[Register] = std::move(Value);
 }
 
@@ -933,9 +967,36 @@ void CFlowSolver::CImpl::storePlace(CState &S, const CValue &Destination,
 
 void CFlowSolver::CImpl::store(CState &S, const CValue &Destination,
                                const CValue &Value, QualType Stored) {
-  for (const CTarget Target : Destination.Targets)
+  bool bUnknown = false;
+  for (const CTarget Target : Destination.Targets) {
     if (Target.kind() == ETarget::Place)
       storePlace(S, Destination, Target.id(), Value, Stored);
+    bUnknown |= Target.kind() == ETarget::Unknown;
+  }
+  // A destination that can't be told: a store into memory, which joins into
+  // every OPEN cell of the type stored (it can't name an EXACT one, by the
+  // pass; reviews/solver-5 U1): none does nothing.
+  if (bUnknown)
+    for (const unsigned Cell : openCells()) {
+      const QualType Type = Places[Cell].Type;
+      if (!Stored.isNull() && !Type.isNull() &&
+          Stored.getCanonicalType().getUnqualifiedType() !=
+              Type.getNonReferenceType().getCanonicalType().getUnqualifiedType())
+        continue;
+      storePlace(S, Destination, Cell, Value, QualType());
+    }
+}
+
+const std::vector<unsigned> &CFlowSolver::CImpl::openCells() {
+  // Every cell of every OPEN object, once per root.
+  if (!bOpenCellsKnown) {
+    bOpenCellsKnown = true;
+    for (const CCellObject &Object : Plan.Objects)
+      if (Object.bTaken)
+        for (const unsigned Cell : cellsOf(Object.Place).Cells)
+          OpenCells.push_back(Cell);
+  }
+  return OpenCells;
 }
 
 bool CFlowSolver::CImpl::copyCells(CState &S, const CValue &Destination,
@@ -1085,7 +1146,7 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
     if ((ResultType->isReferenceType() || ResultType->isAnyPointerType()) &&
         ResultType->getPointeeType().isConstQualified()) {
       CValue Const;
-      Const.bStale = Result.bStale;
+      Const.bStale = derivedStale({&Result});
       for (const CTarget Target : Result.Targets)
         Const.add(Target.withMut(false));
       Result = std::move(Const);
@@ -1100,6 +1161,7 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
     else if (Callee)
       ResultType = Callee->getReturnType();
     const bool bUntyped = !Callee || refersUntyped(ResultType, Context, Types);
+    llvm::SmallVector<const CValue *, 4> Referred;
     for (unsigned iArgument = 0; iArgument < Arguments.size(); ++iArgument) {
       bool bRefers = bUntyped || !Contract.bResolved ||
                      Contract.Arguments[iArgument].bResultMayRefer;
@@ -1108,10 +1170,14 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
             !Places[Target.id()].Type.isNull())
           bRefers = Contracts.resultMayReferTo(Callee, Form,
                                                Places[Target.id()].Type);
-      if (bRefers)
+      if (bRefers) {
         Result.join(Arguments[iArgument]);
+        Referred.push_back(&Arguments[iArgument]);
+      }
     }
-    Result.bStale = false;
+    // A result that may refer to a Stale argument is Stale (an identity-like
+    // callee doesn't launder it; reviews/solver-5 S1).
+    Result.bStale = derivedStale(Referred);
   }
   if (ResultObject)
     store(S, *ResultObject, Result);
@@ -1162,7 +1228,8 @@ bool CFlowSolver::CImpl::trustedCall(CState &S, const FunctionDecl *Callee,
     if (!bItself)
       Result = Moved;
     Moved.add(CTarget::make(ETarget::Null, 0, false));
-    Moved.bStale = false;
+    // A step of a Stale handle is Stale (§1.C.1 "Stale").
+    Moved.bStale = derivedStale({&Moved});
     store(S, Object, Moved);
     if (bItself)
       Result = Object;
@@ -1429,7 +1496,7 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
   case EOp::Element: {
     const CValue Base = valueOf(S, Instruction.Target);
     CValue Result;
-    Result.bStale = Base.bStale;
+    Result.bStale = derivedStale({&Base});
     CStep Step{EStep::Field, Instruction.Declaration, Instruction.Index};
     if (Instruction.Op == EOp::Base)
       Step.Kind = EStep::Base;
@@ -1583,7 +1650,7 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
                              ? valueOf(S, Instruction.Target)
                              : valueOf(S, Instruction.Operands[0]);
     CValue Result;
-    Result.bStale = Given.bStale;
+    Result.bStale = derivedStale({&Given});
     const auto Kind = static_cast<EPointer>(Instruction.Kind);
     for (const CTarget Target : Given.Targets) {
       switch (Kind) {
@@ -1638,7 +1705,7 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
                              ? CValue()
                              : valueOf(S, Instruction.Operands[0]);
     CValue Result;
-    Result.bStale = Given.bStale;
+    Result.bStale = derivedStale({&Given});
     for (const CTarget Target : Given.Targets) {
       if (Target.kind() != ETarget::Place) {
         Result.add(Target);
@@ -1804,7 +1871,7 @@ bool CFlowSolver::CImpl::joinState(CState &Into, const CState &From,
     for (auto &[Cell, Value] : Into.Cells)
       settle(Value);
     for (auto &[Register, Value] : Into.Registers)
-      settle(Value);
+      settle(Value, Register);
   }
   return bChanged;
 }

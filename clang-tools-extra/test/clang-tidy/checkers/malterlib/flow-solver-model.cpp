@@ -575,8 +575,8 @@ void fg_F3() {
   int *q = s.m_In.m_p;
   "flow-point: f3";
 // CHECK-LABEL: {{^}}point f3 @
-// CHECK-NEXT: Local(q) = {Global(g_Static), unknown(any), unknown@{{[0-9]+:[0-9]+}}}
-// CHECK-NEXT: Local(s).Field(m_In).Field(m_p) open = {Global(g_Static), unknown(any), unknown@{{[0-9]+:[0-9]+}}}
+// CHECK-NEXT: Local(q) = {Global(g_Static), ThreadLocal(tl_Value), unknown(any), unknown@{{[0-9]+:[0-9]+}}}
+// CHECK-NEXT: Local(s).Field(m_In).Field(m_p) open = {Global(g_Static), ThreadLocal(tl_Value), unknown(any), unknown@{{[0-9]+:[0-9]+}}}
 // CHECK-NEXT: Local(s).Field(m_In).Field(m_pp) open = {unknown(any), unknown@{{[0-9]+:[0-9]+}}}
 // CHECK-NOT: {{^  [^ ]}}
   fg_Use(q);

@@ -6354,6 +6354,7 @@ bool CLowering::run() {
   devirtualize();
   markReturnsTwice();
   canonical();
+  IR.markAmbiguousLocals();
   return true;
 }
 

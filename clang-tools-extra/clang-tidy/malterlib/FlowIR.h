@@ -367,6 +367,11 @@ struct CFunctionIR {
   unsigned place(const CPlace &Place);
   /// A new register of \p Source.
   unsigned registerOf(const Stmt *Source, bool bPlaces);
+  /// The locals whose names another local of the root shares: printed with
+  /// where they are declared (`Local(r@41:12)`).
+  llvm::DenseSet<const void *> AmbiguousLocals;
+  /// Fills AmbiguousLocals from the places.
+  void markAmbiguousLocals();
   /// A new block.
   unsigned block();
 
