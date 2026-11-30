@@ -120,6 +120,10 @@ struct CSolverStats {
   /// The frame objects that would be of a cell kind but are nested deeper
   /// than K (memory, CONTRACTS.md §1.C.1).
   unsigned DeepObjects = 0;
+  /// The objects only C3 takes (no instruction of the table does), and of
+  /// them the coroutine pointer locals loaded after a suspension.
+  unsigned OnlyByC3 = 0;
+  unsigned PointersOnlyByC3 = 0;
   std::map<std::string, unsigned> TakenBy;
   /// The debug assertion: values that have an EXACT cell as a target (a
   /// defect of the pass, never patched in the solver), and where.

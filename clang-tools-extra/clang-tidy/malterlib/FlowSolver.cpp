@@ -109,6 +109,8 @@ void CSolverStats::merge(const CSolverStats &Other) {
   CellObjects += Other.CellObjects;
   OpenObjects += Other.OpenObjects;
   DeepObjects += Other.DeepObjects;
+  OnlyByC3 += Other.OnlyByC3;
+  PointersOnlyByC3 += Other.PointersOnlyByC3;
   for (const auto &[Row, Count] : Other.TakenBy)
     TakenBy[Row] += Count;
   ExactTargets += Other.ExactTargets;
@@ -1797,6 +1799,10 @@ void CFlowSolver::CImpl::prepare() {
   Stats.CellObjects += Plan.Objects.size();
   Stats.DeepObjects += Plan.DeepObjects;
   for (const CCellObject &Object : Plan.Objects)
+    Stats.OnlyByC3 += Object.bTaken && !Object.bAtInstruction &&
+                      !Object.bAlsoByInstruction &&
+                      llvm::StringRef(Object.Row).starts_with("27");
+  for (const CCellObject &Object : Plan.Objects)
     if (Object.bTaken) {
       ++Stats.OpenObjects;
       ++Stats.TakenBy[Object.Row];
@@ -1984,6 +1990,9 @@ void CFlowSolver::CImpl::solve() {
     ++Stats.PointersAfterSuspension;
     const CCellObject &Each = Plan.Objects[Object];
     Stats.PointersAfterSuspensionExact += !Each.bTaken;
+    Stats.PointersOnlyByC3 += Each.bTaken && !Each.bAtInstruction &&
+                              !Each.bAlsoByInstruction &&
+                              llvm::StringRef(Each.Row).starts_with("27");
     if (Each.bTaken && Stats.OpenPointersAt.size() < 64 && Each.Place != ~0u)
       Stats.OpenPointersAt.push_back(
           {Each.bAtInstruction

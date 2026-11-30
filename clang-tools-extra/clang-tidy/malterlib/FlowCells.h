@@ -86,6 +86,9 @@ struct CCellObject {
   /// A by-value parameter of the root (its content at entry is the
   /// caller's).
   bool bParameter = false;
+  /// Taken by C3 (row 27) and also by an instruction of the table: what C3
+  /// alone costs is the objects it took that no instruction does.
+  bool bAlsoByInstruction = false;
 };
 
 /// The decision of the pass (CONTRACTS.md §1.C.2) for one root.

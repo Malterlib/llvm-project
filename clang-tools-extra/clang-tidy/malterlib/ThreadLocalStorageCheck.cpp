@@ -3129,7 +3129,9 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
       Out << "solver-path-limit-at " << Where(At) << "\n";
     Out << "solver-defaults-unsolved " << Solving.DefaultsUnsolved << "\n";
     Out << "solver-cells " << Solving.CellObjects << " open "
-        << Solving.OpenObjects << " deep " << Solving.DeepObjects << "\n";
+        << Solving.OpenObjects << " deep " << Solving.DeepObjects
+        << " only-by-c3 " << Solving.OnlyByC3 << " pointers-only-by-c3 "
+        << Solving.PointersOnlyByC3 << "\n";
     for (const auto &[Row, Count] : Solving.TakenBy)
       Out << "solver-taken " << Count << " " << Row << "\n";
     Out << "solver-exact-targets " << Solving.ExactTargets << "\n";

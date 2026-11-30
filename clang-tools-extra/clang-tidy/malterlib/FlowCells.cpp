@@ -566,8 +566,10 @@ void CCellPass::propagate() {
 void CCellPass::take(unsigned Object, llvm::StringRef Row, unsigned Block,
                      unsigned Index) {
   CCellObject &Taken = Plan.Objects[Object];
-  if (Taken.bTaken)
+  if (Taken.bTaken) {
+    Taken.bAlsoByInstruction = true;
     return;
+  }
   Taken.bTaken = true;
   Taken.Row = Row.str();
   Taken.Block = Block;
