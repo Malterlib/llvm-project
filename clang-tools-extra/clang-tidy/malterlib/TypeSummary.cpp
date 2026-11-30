@@ -195,6 +195,10 @@ public:
   bool hasMember(const CXXRecordDecl *Class, OverloadedOperatorKind Operator,
                  bool bUnary) const;
   bool isCoroutineClass(const CXXRecordDecl *Class, QualType Type) const;
+  /// Whether every `operator*` and `operator->` of \p Class gives what it
+  /// holds by value: a base, a member's type, one of \p Arguments.
+  bool givesContained(const CXXRecordDecl *Class,
+                      llvm::ArrayRef<QualType> Arguments) const;
 
   CStep plainStep(QualType Type);
   CStep callableStep(QualType Type);
@@ -254,6 +258,63 @@ bool CTypeSummary::CImpl::hasMember(const CXXRecordDecl *Class,
       return true;
   }
   return false;
+}
+
+bool CTypeSummary::CImpl::givesContained(
+    const CXXRecordDecl *Class, llvm::ArrayRef<QualType> Arguments) const {
+  // What it holds by value: its bases, its members (through unions and
+  // anonymous members), and, when it keeps bytes (an array of characters)
+  // to construct them in, its template type arguments.
+  llvm::SmallPtrSet<const clang::Type *, 8> Contained;
+  for (const CXXBaseSpecifier &Base : Class->bases())
+    Contained.insert(CFixpoint::keyOf(Base.getType()));
+  bool bBytes = false;
+  llvm::SmallVector<const CXXRecordDecl *, 4> Holders{Class};
+  for (unsigned iHolder = 0; iHolder < Holders.size(); ++iHolder)
+    for (const FieldDecl *Field : Holders[iHolder]->fields()) {
+      const QualType FieldType = Field->getType();
+      if (FieldType->isReferenceType() || FieldType->isAnyPointerType())
+        continue;
+      Contained.insert(CFixpoint::keyOf(FieldType));
+      if (const ArrayType *Array = Context.getAsArrayType(FieldType))
+        bBytes |= Array->getElementType()->isCharType() ||
+                  Array->getElementType()->isStdByteType();
+      if (const CXXRecordDecl *Inner = classOf(FieldType);
+          Inner && (Inner->isUnion() || Inner->isAnonymousStructOrUnion()))
+        Holders.push_back(Inner);
+    }
+  if (bBytes)
+    for (const QualType Argument : Arguments)
+      Contained.insert(CFixpoint::keyOf(Argument));
+  bool bAny = false;
+  for (const OverloadedOperatorKind Operator : {OO_Star, OO_Arrow}) {
+    llvm::SmallVector<const NamedDecl *, 2> Found;
+    lookupMember(Class, Context.DeclarationNames.getCXXOperatorName(Operator),
+                 /*NonStatic=*/false, Found);
+    for (const NamedDecl *Each : Found) {
+      const auto *Method = dyn_cast<CXXMethodDecl>(Each->getUnderlyingDecl());
+      // A template, or a binary `*`: not told; a handle.
+      if (!Method) {
+        if (isa<FunctionTemplateDecl>(Each->getUnderlyingDecl()))
+          return false;
+        continue;
+      }
+      if (Operator == OO_Star && Method->getNumParams() != 0 &&
+          !Method->isExplicitObjectMemberFunction())
+        continue;
+      const QualType Result = Method->getReturnType();
+      QualType Gives;
+      if (Operator == OO_Star && Result->isReferenceType())
+        Gives = Result->getPointeeType();
+      else if (Operator == OO_Arrow && Result->isPointerType())
+        Gives = Result->getPointeeType();
+      if (Gives.isNull() || Gives->isDependentType() ||
+          !Contained.contains(CFixpoint::keyOf(Gives)))
+        return false;
+      bAny = true;
+    }
+  }
+  return bAny;
 }
 
 bool CTypeSummary::CImpl::isCoroutineClass(const CXXRecordDecl *Class,
@@ -352,8 +413,15 @@ void CTypeSummary::CImpl::kinds(CTypeRecord &Record) {
     Record.Refused = "an Objective-C type";
     return;
   }
+  // A function type (a template argument: a type-erased function's
+  // signature, `TCFunction<void ()>`) is a callable, which holds nothing
+  // that refers and is never gone, like a function pointer.
+  if (Type->isFunctionType()) {
+    Record.Kinds |= KindFunctionPointer | KindCallable;
+    return;
+  }
   // `void` (a template argument: `TCFuture<void>`) holds nothing, like a
-  // scalar; a function type stays refused (a type-erased callable).
+  // scalar.
   if (Type->isVoidType() || Type->isArithmeticType() ||
       Type->isEnumeralType() || Type->isNullPtrType() ||
       ((Type->isVectorType() || Type->isComplexType()) &&
@@ -379,7 +447,42 @@ void CTypeSummary::CImpl::kinds(CTypeRecord &Record) {
   Record.Kinds |= KindClass;
   const CXXRecordDecl *Class = classOf(Type);
   if (!Class || Type->isIncompleteType()) {
-    Record.Refused = "an incomplete class";
+    // The kinds known by name are known without the definition: an owner
+    // (its element and key types from its template arguments), a view
+    // (T5); anything else incomplete is refused.
+    const bool bOwner =
+        isOwnerOfAnyKind(Type, Context) || isDeclaredOwnerType(Type, Context);
+    const bool bView =
+        isDefaultViewType(Type, Context) ||
+        matchesTypeName(Type, vocabulary().ViewTypes.names(), Context);
+    if (!bOwner && !bView) {
+      Record.Refused = "an incomplete class";
+      return;
+    }
+    if (bView)
+      Record.Kinds |= KindView;
+    if (bOwner) {
+      Record.Kinds |= KindOwner;
+      if (isDeclaredOwnerType(Type, Context))
+        Record.Kinds |= KindStableOwner;
+      llvm::SmallVector<QualType, 4> Held;
+      heldTypesOf(Type, Context, Held);
+      // Without the definition, what it is a specialization for.
+      if (Held.empty())
+        if (const auto *Specialization =
+                dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+                    Type->getAsCXXRecordDecl()))
+          for (const TemplateArgument &Argument :
+               Specialization->getTemplateArgs().asArray())
+            if (Argument.getKind() == TemplateArgument::Type)
+              Held.push_back(Argument.getAsType());
+      if (Held.empty()) {
+        Record.Refused = "an incomplete class";
+        return;
+      }
+      for (const QualType Each : Held)
+        Record.Contained.push_back(CFixpoint::keyOf(Each));
+    }
     return;
   }
   if (Class->isUnion())
@@ -404,12 +507,23 @@ void CTypeSummary::CImpl::kinds(CTypeRecord &Record) {
     Record.Kinds |= KindOwner;
   if (isDeclaredOwnerType(Type, Context))
     Record.Kinds |= KindStableOwner;
-  if (!bOwner && (hasMember(Class, OO_Star, true) ||
-                  hasMember(Class, OO_Arrow, false)))
+  // A handle: an `operator*` or `operator->` that gives what the class
+  // doesn't contain; one that gives what it holds by value (a member, a
+  // base, a template argument it keeps in bytes and constructs in place) is
+  // a container of that value (an optional), decided by containment.
+  if (!bOwner &&
+      (hasMember(Class, OO_Star, true) || hasMember(Class, OO_Arrow, false)) &&
+      !givesContained(Class, Arguments))
     Record.Kinds |= KindHandle;
   if (hasMember(Class, OO_Call, false))
     Record.Kinds |= KindCallable;
   for (const NamedDecl *Each : Class->getVisibleConversionFunctions()) {
+    // A conversion function template converts to any function pointer
+    // (T2).
+    if (isa<FunctionTemplateDecl>(Each->getUnderlyingDecl())) {
+      Record.Kinds |= KindCallable;
+      continue;
+    }
     const auto *Conversion =
         dyn_cast<CXXConversionDecl>(Each->getUnderlyingDecl());
     if (!Conversion)
@@ -539,6 +653,19 @@ CStep CTypeSummary::CImpl::referStep(QualType Type) {
   if (Kinds & (KindView | KindHandle))
     return leaf(true, "a view or an iterator");
   CStep Step;
+  // Only an owner that owns alone owns its data; a shared or weak pointer,
+  // a shared buffer refers to what others hold too (T1).
+  if (Kinds & KindOwner)
+    switch (ownerKindOf(Record.Type, Context)) {
+    case EOwnerKind::Shared:
+    case EOwnerKind::Weak:
+    case EOwnerKind::SharedBuffer:
+      return leaf(true, "a shared or weak pointer");
+    case EOwnerKind::None:
+    case EOwnerKind::Buffer:
+    case EOwnerKind::Unique:
+      break;
+    }
   if (!(Kinds & KindClass) || (Kinds & KindOwner)) {
     Step.Next = typesOf(Record.Contained);
     return Step;
@@ -737,6 +864,11 @@ bool CTypeSummary::CImpl::canHold(QualType Holder, QualType Held,
     const QualType Pointee = Record.Type->getPointeeType();
     if (Pointee.isNull() || Pointee->isVoidType() ||
         Pointee->isCharType() || Pointee->isIncompleteType())
+      return true;
+    // A polymorphic class that isn't final can be of a derived class that
+    // holds anything (T4).
+    if (const CXXRecordDecl *Pointed = classOf(Pointee);
+        Pointed && Pointed->isPolymorphic() && !Pointed->hasAttr<FinalAttr>())
       return true;
     const CXXRecordDecl *PointeeClass = classOf(Pointee);
     const CXXRecordDecl *HeldClass = classOf(Held);
@@ -1054,6 +1186,56 @@ bool CTypeSummary::notReplaceable(const CXXRecordDecl *Class) {
          !(Qualifiers & Qualifiers::Const));
     if (bReplaces && !Method->isDeleted())
       return false;
+    // Another assignment (`operator=(int *)`): one whose body is visible is
+    // judged in that body; one without can't be, so it replaces (T3).
+    if (!bReplaces && Method->getOverloadedOperator() == OO_Equal &&
+        !Method->isDeleted() && !Method->isDefined())
+      return false;
+  }
+  for (const Decl *Member : Class->decls()) {
+    // A constructor template that can take the class's own object, an
+    // assignment template: judged in a visible body; without one, it
+    // replaces.
+    if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Member)) {
+      const FunctionDecl *Function = Template->getTemplatedDecl();
+      if (Function->isDeleted() || Function->isDefined())
+        continue;
+      if (Function->getOverloadedOperator() == OO_Equal)
+        return false;
+      if (isa<CXXConstructorDecl>(Function) && Function->getNumParams() > 0 &&
+          Function->getMinRequiredArguments() <= 1) {
+        const QualType First = Function->getParamDecl(0)->getType();
+        if (First->isReferenceType() &&
+            First->getPointeeType()->isTemplateTypeParmType() &&
+            !First->getPointeeType().isConstQualified())
+          return false;
+      }
+      continue;
+    }
+    // `using Base::operator=`: the base's assignments, judged as the base's
+    // (an implicit or defaulted one, or one without a visible body,
+    // replaces).
+    const auto *Using = dyn_cast<UsingDecl>(Member);
+    if (!Using ||
+        Using->getNameInfo().getName().getCXXOverloadedOperator() != OO_Equal)
+      continue;
+    bool bShadows = false;
+    for (const UsingShadowDecl *Shadow : Using->shadows()) {
+      bShadows = true;
+      const auto *Method =
+          dyn_cast<CXXMethodDecl>(Shadow->getTargetDecl()->getAsFunction());
+      if (!Method || Method->isDeleted())
+        continue;
+      if (Method->isImplicit() || Method->isDefaulted() || !Method->isDefined())
+        return false;
+    }
+    if (!bShadows)
+      if (const auto *Base = Using->getQualifier().getAsRecordDecl())
+        if (const auto *BaseClass = dyn_cast<CXXRecordDecl>(Base);
+            BaseClass && BaseClass->hasDefinition() &&
+            (BaseClass->getDefinition()->needsImplicitCopyAssignment() ||
+             BaseClass->getDefinition()->needsImplicitMoveAssignment()))
+          return false;
   }
   return true;
 }

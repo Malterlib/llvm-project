@@ -547,7 +547,192 @@ inline auto g_ResultOfSignature = sizeof(TestType_ResultOfSignature);
 // CHECK-NEXT: holds: int; void (int);{{$}}
 // CHECK-NEXT: plain-data: no{{$}}
 // CHECK-NEXT: holds-callable: yes{{$}}
+// CHECK-NEXT: can-refer: no{{$}}
+// CHECK-NEXT: deeply-static: yes{{$}}
+// CHECK-NEXT: not-replaceable: no{{$}}
+// CHECK-NEXT: operations: copy-constructor not-declared/trivial; move-constructor not-declared/trivial; copy-assignment not-declared/trivial; move-assignment not-declared/trivial;{{$}}
+
+// The first review of the type summary (T1 to T5).
+// T1: a shared or weak pointer refers to what others hold too.
+using TestType_SharedPointer = NMib::NStorage::TCSharedPointer<int>;
+inline auto g_SharedPointer = sizeof(TestType_SharedPointer);
+// CHECK-LABEL: {{^}}type SharedPointer = NMib::NStorage::TCSharedPointer<int>{{$}}
+// CHECK-NEXT: kinds: class owner{{$}}
+// CHECK-NEXT: holds: int;{{$}}
+// CHECK-NEXT: plain-data: no{{$}}
+// CHECK-NEXT: holds-callable: no{{$}}
 // CHECK-NEXT: can-refer: yes{{$}}
-// CHECK-NEXT: deeply-static: no (a kind of type outside the closed lists (FunctionProto)){{$}}
+// CHECK-NEXT: deeply-static: no (an owner, a view or an iterator){{$}}
+// CHECK-NEXT: not-replaceable: no{{$}}
+// CHECK-NEXT: operations: copy-constructor not-declared/memberwise; move-constructor not-declared/stops; copy-assignment not-declared/memberwise; move-assignment not-declared/stops;{{$}}
+using TestType_WeakPointer = NMib::NStorage::TCWeakPointer<int>;
+inline auto g_WeakPointer = sizeof(TestType_WeakPointer);
+// CHECK-LABEL: {{^}}type WeakPointer = NMib::NStorage::TCWeakPointer<int>{{$}}
+// CHECK-NEXT: kinds: class owner{{$}}
+// CHECK-NEXT: holds: int;{{$}}
+// CHECK-NEXT: plain-data: no{{$}}
+// CHECK-NEXT: holds-callable: no{{$}}
+// CHECK-NEXT: can-refer: yes{{$}}
+// CHECK-NEXT: deeply-static: no (an owner, a view or an iterator){{$}}
+// CHECK-NEXT: not-replaceable: no{{$}}
+// CHECK-NEXT: operations: copy-constructor not-declared/trivial; move-constructor not-declared/trivial; copy-assignment not-declared/trivial; move-assignment not-declared/trivial;{{$}}
+// T2: a conversion function template converts to any function pointer.
+struct CConvertsToAnything {
+  template <typename t_CTo> operator t_CTo() const;
+};
+using TestType_ConvertsToAnything = CConvertsToAnything;
+// CHECK-LABEL: {{^}}type ConvertsToAnything = CConvertsToAnything{{$}}
+// CHECK-NEXT: kinds: class callable{{$}}
+// CHECK-NEXT: holds:{{$}}
+// CHECK-NEXT: plain-data: no{{$}}
+// CHECK-NEXT: holds-callable: yes{{$}}
+// CHECK-NEXT: can-refer: yes{{$}}
+// CHECK-NEXT: deeply-static: yes{{$}}
+// CHECK-NEXT: not-replaceable: no{{$}}
+// CHECK-NEXT: operations: copy-constructor not-declared/trivial; move-constructor not-declared/trivial; copy-assignment not-declared/trivial; move-assignment not-declared/trivial;{{$}}
+// T3: an operation with a visible body is judged in it; one without, or a
+// base's assignment brought in by `using`, replaces.
+struct CForwardsUndefined {
+  CForwardsUndefined(CForwardsUndefined const &) = delete;
+  CForwardsUndefined(CForwardsUndefined &&) = delete;
+  CForwardsUndefined &operator=(CForwardsUndefined const &) = delete;
+  CForwardsUndefined &operator=(CForwardsUndefined &&) = delete;
+  template <typename t_CSource> CForwardsUndefined(t_CSource &&);
+  int *m_p;
+};
+using TestType_ForwardsUndefined = CForwardsUndefined;
+// CHECK-LABEL: {{^}}type ForwardsUndefined = CForwardsUndefined{{$}}
+// CHECK-NEXT: kinds: class{{$}}
+// CHECK-NEXT: holds: int *;{{$}}
+// CHECK-NEXT: plain-data: no{{$}}
+// CHECK-NEXT: holds-callable: no{{$}}
+// CHECK-NEXT: can-refer: yes{{$}}
+// CHECK-NEXT: deeply-static: no (CForwardsUndefined::m_p: a pointer or reference member not declared DMibStaticStorage){{$}}
+// CHECK-NEXT: not-replaceable: no{{$}}
+// CHECK-NEXT: operations: copy-constructor deleted/deleted; move-constructor deleted/deleted; copy-assignment deleted/deleted; move-assignment deleted/deleted;{{$}}
+struct CForwardsDefined {
+  CForwardsDefined(CForwardsDefined const &) = delete;
+  CForwardsDefined(CForwardsDefined &&) = delete;
+  CForwardsDefined &operator=(CForwardsDefined const &) = delete;
+  CForwardsDefined &operator=(CForwardsDefined &&) = delete;
+  template <typename t_CSource> CForwardsDefined(t_CSource &&) {}
+  int *m_p;
+};
+using TestType_ForwardsDefined = CForwardsDefined;
+// CHECK-LABEL: {{^}}type ForwardsDefined = CForwardsDefined{{$}}
+// CHECK-NEXT: kinds: class{{$}}
+// CHECK-NEXT: holds: int *;{{$}}
+// CHECK-NEXT: plain-data: no{{$}}
+// CHECK-NEXT: holds-callable: no{{$}}
+// CHECK-NEXT: can-refer: yes{{$}}
+// CHECK-NEXT: deeply-static: no (CForwardsDefined::m_p: a pointer or reference member not declared DMibStaticStorage){{$}}
+// CHECK-NEXT: not-replaceable: yes{{$}}
+// CHECK-NEXT: operations: copy-constructor deleted/deleted; move-constructor deleted/deleted; copy-assignment deleted/deleted; move-assignment deleted/deleted;{{$}}
+struct CAssignsPointerUndefined {
+  CAssignsPointerUndefined(CAssignsPointerUndefined const &) = delete;
+  CAssignsPointerUndefined(CAssignsPointerUndefined &&) = delete;
+  CAssignsPointerUndefined &operator=(CAssignsPointerUndefined const &) = delete;
+  CAssignsPointerUndefined &operator=(CAssignsPointerUndefined &&) = delete;
+  CAssignsPointerUndefined &operator=(int *);
+  int *m_p;
+};
+using TestType_AssignsPointerUndefined = CAssignsPointerUndefined;
+// CHECK-LABEL: {{^}}type AssignsPointerUndefined = CAssignsPointerUndefined{{$}}
+// CHECK-NEXT: kinds: class{{$}}
+// CHECK-NEXT: holds: int *;{{$}}
+// CHECK-NEXT: plain-data: no{{$}}
+// CHECK-NEXT: holds-callable: no{{$}}
+// CHECK-NEXT: can-refer: yes{{$}}
+// CHECK-NEXT: deeply-static: no (CAssignsPointerUndefined::m_p: a pointer or reference member not declared DMibStaticStorage){{$}}
+// CHECK-NEXT: not-replaceable: no{{$}}
+// CHECK-NEXT: operations: copy-constructor deleted/deleted; move-constructor deleted/deleted; copy-assignment deleted/deleted; move-assignment deleted/deleted;{{$}}
+struct CAssignsPointerDefined {
+  CAssignsPointerDefined(CAssignsPointerDefined const &) = delete;
+  CAssignsPointerDefined(CAssignsPointerDefined &&) = delete;
+  CAssignsPointerDefined &operator=(CAssignsPointerDefined const &) = delete;
+  CAssignsPointerDefined &operator=(CAssignsPointerDefined &&) = delete;
+  CAssignsPointerDefined &operator=(int *_p) {
+    m_p = _p;
+    return *this;
+  }
+  int *m_p;
+};
+using TestType_AssignsPointerDefined = CAssignsPointerDefined;
+// CHECK-LABEL: {{^}}type AssignsPointerDefined = CAssignsPointerDefined{{$}}
+// CHECK-NEXT: kinds: class{{$}}
+// CHECK-NEXT: holds: int *;{{$}}
+// CHECK-NEXT: plain-data: no{{$}}
+// CHECK-NEXT: holds-callable: no{{$}}
+// CHECK-NEXT: can-refer: yes{{$}}
+// CHECK-NEXT: deeply-static: no (CAssignsPointerDefined::m_p: a pointer or reference member not declared DMibStaticStorage){{$}}
+// CHECK-NEXT: not-replaceable: yes{{$}}
+// CHECK-NEXT: operations: copy-constructor deleted/deleted; move-constructor deleted/deleted; copy-assignment deleted/deleted; move-assignment deleted/deleted;{{$}}
+struct CAssignedBase {
+  int *m_p;
+};
+struct CUsesBaseAssignment : CAssignedBase {
+  using CAssignedBase::operator=;
+  CUsesBaseAssignment(CUsesBaseAssignment const &) = delete;
+  CUsesBaseAssignment(CUsesBaseAssignment &&) = delete;
+  CUsesBaseAssignment &operator=(CUsesBaseAssignment const &) = delete;
+  CUsesBaseAssignment &operator=(CUsesBaseAssignment &&) = delete;
+};
+using TestType_UsesBaseAssignment = CUsesBaseAssignment;
+// CHECK-LABEL: {{^}}type UsesBaseAssignment = CUsesBaseAssignment{{$}}
+// CHECK-NEXT: kinds: class{{$}}
+// CHECK-NEXT: holds: int *; struct CAssignedBase;{{$}}
+// CHECK-NEXT: plain-data: no{{$}}
+// CHECK-NEXT: holds-callable: no{{$}}
+// CHECK-NEXT: can-refer: yes{{$}}
+// CHECK-NEXT: deeply-static: no (CAssignedBase::m_p: a pointer or reference member not declared DMibStaticStorage){{$}}
+// CHECK-NEXT: not-replaceable: no{{$}}
+// CHECK-NEXT: operations: copy-constructor deleted/deleted; move-constructor deleted/deleted; copy-assignment deleted/deleted; move-assignment deleted/deleted;{{$}}
+// T4: a pointer to a polymorphic class that isn't final can hold anything.
+struct CPolymorphic {
+  virtual ~CPolymorphic();
+};
+using TestHold_PolymorphicHoldsNumber = TestHold<CPolymorphic *, int>;
+// CHECK-LABEL: {{^}}hold PolymorphicHoldsNumber: can-hold yes; related no; can-give-back yes{{$}}
+// T5: an owner known by name is an owner, also before clang instantiates it.
+struct CNeverInstantiated;
+using TestType_UninstantiatedOwner = TCVector<CNeverInstantiated>;
+// CHECK-LABEL: {{^}}type UninstantiatedOwner = TCVector<CNeverInstantiated>{{$}}
+// CHECK-NEXT: kinds: class owner stable-owner{{$}}
+// CHECK-NEXT: holds: struct CNeverInstantiated;{{$}}
+// CHECK-NEXT: plain-data: no{{$}}
+// CHECK-NEXT: holds-callable: yes{{$}}
+// CHECK-NEXT: can-refer: yes{{$}}
+// CHECK-NEXT: deeply-static: no (an owner, a view or an iterator){{$}}
+// A value holder: `operator*` gives what it keeps in itself; a handle: what
+// it doesn't contain.
+template <typename t_CType> struct TCHoldsInPlace {
+  alignas(t_CType) unsigned char m_Bytes[sizeof(t_CType)];
+  t_CType &operator*();
+  t_CType *operator->();
+};
+using TestType_HoldsInPlace = TCHoldsInPlace<int>;
+inline auto g_HoldsInPlace = sizeof(TestType_HoldsInPlace);
+// CHECK-LABEL: {{^}}type HoldsInPlace = TCHoldsInPlace<int>{{$}}
+// CHECK-NEXT: kinds: class{{$}}
+// CHECK-NEXT: holds: int; unsigned char; unsigned char[4];{{$}}
+// CHECK-NEXT: plain-data: yes{{$}}
+// CHECK-NEXT: holds-callable: no{{$}}
+// CHECK-NEXT: can-refer: no{{$}}
+// CHECK-NEXT: deeply-static: yes{{$}}
+// CHECK-NEXT: not-replaceable: no{{$}}
+// CHECK-NEXT: operations: copy-constructor not-declared/trivial; move-constructor not-declared/trivial; copy-assignment not-declared/trivial; move-assignment not-declared/trivial;{{$}}
+template <typename t_CType> struct TCPointsElsewhere {
+  void *m_pObject;
+  t_CType &operator*();
+};
+using TestType_PointsElsewhere = TCPointsElsewhere<int>;
+inline auto g_PointsElsewhere = sizeof(TestType_PointsElsewhere);
+// CHECK-LABEL: {{^}}type PointsElsewhere = TCPointsElsewhere<int>{{$}}
+// CHECK-NEXT: kinds: class handle{{$}}
+// CHECK-NEXT: holds: int; void *;{{$}}
+// CHECK-NEXT: plain-data: no{{$}}
+// CHECK-NEXT: holds-callable: no{{$}}
+// CHECK-NEXT: can-refer: yes{{$}}
+// CHECK-NEXT: deeply-static: no (an owner, a view or an iterator){{$}}
 // CHECK-NEXT: not-replaceable: no{{$}}
 // CHECK-NEXT: operations: copy-constructor not-declared/trivial; move-constructor not-declared/trivial; copy-assignment not-declared/trivial; move-assignment not-declared/trivial;{{$}}
