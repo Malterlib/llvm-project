@@ -262,30 +262,65 @@ bool CTypeSummary::CImpl::hasMember(const CXXRecordDecl *Class,
 
 bool CTypeSummary::CImpl::givesContained(
     const CXXRecordDecl *Class, llvm::ArrayRef<QualType> Arguments) const {
-  // What it holds by value: its bases, its members (through unions and
-  // anonymous members), and, when it keeps bytes (an array of characters)
-  // to construct them in, its template type arguments.
-  llvm::SmallPtrSet<const clang::Type *, 8> Contained;
-  for (const CXXBaseSpecifier &Base : Class->bases())
-    Contained.insert(CFixpoint::keyOf(Base.getType()));
-  bool bBytes = false;
-  llvm::SmallVector<const CXXRecordDecl *, 4> Holders{Class};
-  for (unsigned iHolder = 0; iHolder < Holders.size(); ++iHolder)
-    for (const FieldDecl *Field : Holders[iHolder]->fields()) {
-      const QualType FieldType = Field->getType();
-      if (FieldType->isReferenceType() || FieldType->isAnyPointerType())
-        continue;
-      Contained.insert(CFixpoint::keyOf(FieldType));
-      if (const ArrayType *Array = Context.getAsArrayType(FieldType))
-        bBytes |= Array->getElementType()->isCharType() ||
-                  Array->getElementType()->isStdByteType();
-      if (const CXXRecordDecl *Inner = classOf(FieldType);
-          Inner && (Inner->isUnion() || Inner->isAnonymousStructOrUnion()))
+  // What it holds by value: its bases and its by-value members, at any
+  // depth; and of each of those that keeps bytes (an array of characters)
+  // to construct values in, its template type arguments (with those of
+  // the specializations it is nested in, and at any depth of the
+  // arguments).
+  llvm::SmallPtrSet<const clang::Type *, 16> Contained;
+  llvm::SmallVector<QualType, 8> KeptWork;
+  llvm::SmallVector<const CXXRecordDecl *, 8> Holders{Class};
+  llvm::SmallPtrSet<const CXXRecordDecl *, 8> SeenHolders{Class};
+  for (unsigned iHolder = 0; iHolder < Holders.size(); ++iHolder) {
+    const CXXRecordDecl *Holder = Holders[iHolder];
+    auto Hold = [&](QualType Type) {
+      Contained.insert(CFixpoint::keyOf(Type));
+      if (const CXXRecordDecl *Inner = classOf(Type);
+          Inner && SeenHolders.insert(Inner).second)
         Holders.push_back(Inner);
+    };
+    bool bBytes = false;
+    for (const CXXBaseSpecifier &Base : Holder->bases())
+      Hold(Base.getType());
+    for (const FieldDecl *Field : Holder->fields()) {
+      // A reference member refers elsewhere; a pointer member holds the
+      // pointer (not what it points to).
+      const QualType FieldType = Field->getType();
+      if (FieldType->isReferenceType())
+        continue;
+      if (FieldType->isAnyPointerType()) {
+        Contained.insert(CFixpoint::keyOf(FieldType));
+        continue;
+      }
+      if (const ArrayType *Array = Context.getAsArrayType(FieldType))
+        bBytes |=
+            Array->getElementType()->isCharType() ||
+            Array->getElementType()->isStdByteType() ||
+            Array->getElementType()->isSpecificBuiltinType(BuiltinType::UChar);
+      Hold(FieldType);
     }
-  if (bBytes)
-    for (const QualType Argument : Arguments)
-      Contained.insert(CFixpoint::keyOf(Argument));
+    if (bBytes) {
+      if (Holder == Class)
+        KeptWork.append(Arguments.begin(), Arguments.end());
+      bool bTold = true;
+      for (const QualType Argument : templateTypeArguments(Holder, &bTold))
+        KeptWork.push_back(Argument);
+    }
+  }
+  llvm::SmallPtrSet<const clang::Type *, 16> Kept;
+  while (!KeptWork.empty()) {
+    const QualType Argument = KeptWork.pop_back_val();
+    if (Argument.isNull() || !Kept.insert(CFixpoint::keyOf(Argument)).second)
+      continue;
+    Contained.insert(CFixpoint::keyOf(Argument));
+    if (const auto *Specialization =
+            dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+                Argument->getAsCXXRecordDecl()))
+      for (const TemplateArgument &Each :
+           Specialization->getTemplateArgs().asArray())
+        if (Each.getKind() == TemplateArgument::Type)
+          KeptWork.push_back(Each.getAsType());
+  }
   bool bAny = false;
   for (const OverloadedOperatorKind Operator : {OO_Star, OO_Arrow}) {
     llvm::SmallVector<const NamedDecl *, 2> Found;
@@ -304,8 +339,11 @@ bool CTypeSummary::CImpl::givesContained(
         continue;
       const QualType Result = Method->getReturnType();
       QualType Gives;
+      // `operator*` giving a reference to, or a copy of, what it holds.
       if (Operator == OO_Star && Result->isReferenceType())
         Gives = Result->getPointeeType();
+      else if (Operator == OO_Star)
+        Gives = Result;
       else if (Operator == OO_Arrow && Result->isPointerType())
         Gives = Result->getPointeeType();
       if (Gives.isNull() || Gives->isDependentType() ||
