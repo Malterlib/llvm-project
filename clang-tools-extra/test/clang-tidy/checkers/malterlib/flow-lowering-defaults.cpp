@@ -10,6 +10,12 @@ struct CObject {
 };
 int g_Value;
 int *fg_Pointer(int *_pValue = &g_Value);
+// CHECK-LABEL: root fg_Pointer(_pValue) default-argument
+// CHECK:  B0 entry
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: ret [&Global(g_Value)]  ;{{.*}}
+// CHECK-NEXT: goto -> B2
 int fg_Object(CObject _Object = CObject(&g_Value));
 int fg_Nested(int *_pValue = fg_Pointer());
 
@@ -21,53 +27,66 @@ int fg_Uses() { return *fg_Pointer() + *fg_Pointer() + fg_Nested() + fg_Object()
 // CHECK-NEXT: context 1 default-argument in 0
 // CHECK-NEXT: context 2 default-argument in 0
 // CHECK-NEXT: context 3 default-argument in 0
-// CHECK-NEXT: context 4 default-argument in 3
-// CHECK-NEXT: context 5 default-argument in 0
+// CHECK-NEXT: context 4 default-argument in 0
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: %1 = call direct fg_Pointer [&Global(g_Value)] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B14
+// CHECK-NEXT: %1 = default _pValue  ;{{.*}} ctx 1
+// CHECK-NEXT: %2 = call direct fg_Pointer [%1] throws  ;{{.*}}
+// CHECK-NEXT: goto -> B2 !B10
 // CHECK:  B2
-// CHECK-NEXT: %2 = deref %1  ;{{.*}}
-// CHECK-NEXT: %3 = load %2  ;{{.*}}
-// CHECK-NEXT: goto -> B3
+// CHECK-NEXT: %3 = deref %2  ;{{.*}}
+// CHECK-NEXT: %4 = load %3  ;{{.*}}
+// CHECK-NEXT: %5 = default _pValue  ;{{.*}} ctx 2
+// CHECK-NEXT: %6 = call direct fg_Pointer [%5] throws  ;{{.*}}
+// CHECK-NEXT: goto -> B3 !B10
 // CHECK:  B3
-// CHECK-NEXT: %4 = call direct fg_Pointer [&Global(g_Value)] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B4 !B14
+// CHECK-NEXT: %7 = deref %6  ;{{.*}}
+// CHECK-NEXT: %8 = load %7  ;{{.*}}
+// CHECK-NEXT: %9 = compute [%4, %8]  ;{{.*}}
+// CHECK-NEXT: %10 = default _pValue throws  ;{{.*}} ctx 3
+// CHECK-NEXT: goto -> B4 !B10
 // CHECK:  B4
-// CHECK-NEXT: %5 = deref %4  ;{{.*}}
-// CHECK-NEXT: %6 = load %5  ;{{.*}}
-// CHECK-NEXT: %7 = compute [%3, %6]  ;{{.*}}
-// CHECK-NEXT: goto -> B5
+// CHECK-NEXT: %11 = call direct fg_Nested [%10] throws  ;{{.*}}
+// CHECK-NEXT: goto -> B5 !B10
 // CHECK:  B5
-// CHECK-NEXT: %8 = call direct fg_Pointer [&Global(g_Value)] throws  ;{{.*}} ctx 3
-// CHECK-NEXT: goto -> B6 !B14
+// CHECK-NEXT: %12 = compute [%9, %11]  ;{{.*}}
+// CHECK-NEXT: default Temporary#1(CXXDefaultArgExpr) _Object throws  ;{{.*}} ctx 4
+// CHECK-NEXT: goto -> B6 !B10
 // CHECK:  B6
-// CHECK-NEXT: %9 = call direct fg_Nested [%8] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B7 !B14
+// CHECK-NEXT: decl Temporary#1(CXXDefaultArgExpr)  ;{{.*}} ctx 4
+// CHECK-NEXT: %13 = call direct fg_Object [obj Temporary#1(CXXDefaultArgExpr)] throws  ;{{.*}}
+// CHECK-NEXT: goto -> B7 !B8
 // CHECK:  B7
-// CHECK-NEXT: %10 = compute [%7, %9]  ;{{.*}}
-// CHECK-NEXT: goto -> B8
-// CHECK:  B8
-// CHECK-NEXT: construct Temporary#1(CXXDefaultArgExpr) CObject::CObject [&Global(g_Value)] throws  ;{{.*}} ctx 5
-// CHECK-NEXT: goto -> B9 !B14
-// CHECK:  B9
-// CHECK-NEXT: decl Temporary#1(CXXDefaultArgExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: goto -> B10
-// CHECK:  B10
-// CHECK-NEXT: %11 = call direct fg_Object [obj Temporary#1(CXXDefaultArgExpr)] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B11 !B12
-// CHECK:  B11
-// CHECK-NEXT: %12 = compute [%10, %11]  ;{{.*}}
+// CHECK-NEXT: %14 = compute [%12, %13]  ;{{.*}}
 // CHECK-NEXT: dtor Temporary#1(CXXDefaultArgExpr) CObject::~CObject  ;{{.*}}
 // CHECK-NEXT: expire Temporary#1(CXXDefaultArgExpr)  ;{{.*}}
-// CHECK-NEXT: ret [%12]  ;{{.*}}
-// CHECK-NEXT: goto -> B13
-// CHECK:  B12
-// CHECK-NEXT: dtor Temporary#1(CXXDefaultArgExpr) CObject::~CObject  ;{{.*}} ctx 5
-// CHECK-NEXT: expire Temporary#1(CXXDefaultArgExpr)  ;{{.*}} ctx 5
-// CHECK-NEXT: goto -> B14
+// CHECK-NEXT: ret [%14]  ;{{.*}}
+// CHECK-NEXT: goto -> B9
+// CHECK:  B8
+// CHECK-NEXT: dtor Temporary#1(CXXDefaultArgExpr) CObject::~CObject  ;{{.*}} ctx 4
+// CHECK-NEXT: expire Temporary#1(CXXDefaultArgExpr)  ;{{.*}} ctx 4
+// CHECK-NEXT: goto -> B10
+// CHECK-LABEL: root fg_Nested(_pValue) default-argument
+// CHECK-NEXT: context 1 default-argument in 0
+// CHECK:  B0 entry
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: %1 = default _pValue  ;{{.*}} ctx 1
+// CHECK-NEXT: %2 = call direct fg_Pointer [%1] throws  ;{{.*}}
+// CHECK-NEXT: goto -> B2 !B4
+// CHECK:  B2
+// CHECK-NEXT: ret [%2]  ;{{.*}}
+// CHECK-NEXT: goto -> B3
+// CHECK-LABEL: root fg_Object(_Object) default-argument
+// CHECK:  B0 entry
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: construct ReturnSlot CObject::CObject [&Global(g_Value)] throws  ;{{.*}}
+// CHECK-NEXT: goto -> B2 !B4
+// CHECK:  B2
+// CHECK-NEXT: ret [obj ReturnSlot]  ;{{.*}}
+// CHECK-NEXT: goto -> B3
 
 // A default member initializer used in braces, whose `this` is the object the
 // braces make; the array filler, at every element it fills.
@@ -96,36 +115,51 @@ int fg_Aggregate() { CMembers Members{nullptr, 1, {&g_Value}}; CMembers Defaults
 // CHECK-NEXT: construct Local(Members).Field(m_aObjects).Elem(0) CObject::CObject [&Global(g_Value)] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B2 !B10
 // CHECK:  B2
-// CHECK-NEXT: construct Local(Members).Field(m_aObjects).Elem(*) CObject::CObject [null] throws  ;{{.*}} ctx 1
-// CHECK-NEXT: goto -> B3 !B10
+// CHECK-NEXT: %1 = default _pValue  ;{{.*}} ctx 2
+// CHECK-NEXT: construct Local(Members).Field(m_aObjects).Elem(*) CObject::CObject [%1] throws  ;{{.*}} ctx 1
+// CHECK-NEXT: goto -> B3 !B8
 // CHECK:  B3
 // CHECK-NEXT: decl Local(Members)  ;{{.*}}
-// CHECK-NEXT: goto -> B4
-// CHECK:  B4
-// CHECK-NEXT: store init Local(Defaults).Field(m_pSelf) [&Local(Defaults).Field(m_Value)]  ;{{.*}}
-// CHECK-NEXT: goto -> B5
-// CHECK:  B5
-// CHECK-NEXT: store init Local(Defaults).Field(m_Value) [num]  ;{{.*}}
+// CHECK-NEXT: default m_pSelf [&Local(Defaults)]  ;{{.*}} ctx 3
+// CHECK-NEXT: default m_Value [&Local(Defaults)]  ;{{.*}} ctx 4
 // CHECK-NEXT: construct Local(Defaults).Field(m_aObjects).Elem(0) CObject::CObject [&Global(g_Value)] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B6 !B8
-// CHECK:  B6
+// CHECK-NEXT: goto -> B4 !B7
+// CHECK:  B4
 // CHECK-NEXT: construct Local(Defaults).Field(m_aObjects).Elem(1) CObject::CObject [&Global(g_Value)] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B7 !B8
-// CHECK:  B7
+// CHECK-NEXT: goto -> B5 !B6
+// CHECK:  B5
 // CHECK-NEXT: decl Local(Defaults)  ;{{.*}}
-// CHECK-NEXT: %1 = load Local(Members).Field(m_Value)  ;{{.*}}
-// CHECK-NEXT: %2 = load Local(Defaults).Field(m_Value)  ;{{.*}}
-// CHECK-NEXT: %3 = compute [%1, %2]  ;{{.*}}
-// CHECK-NEXT: ret [%3]  ;{{.*}}
+// CHECK-NEXT: %2 = load Local(Members).Field(m_Value)  ;{{.*}}
+// CHECK-NEXT: %3 = load Local(Defaults).Field(m_Value)  ;{{.*}}
+// CHECK-NEXT: %4 = compute [%2, %3]  ;{{.*}}
+// CHECK-NEXT: ret [%4]  ;{{.*}}
 // CHECK-NEXT: dtor Local(Defaults) CMembers::~CMembers  ;{{.*}}
 // CHECK-NEXT: scopeend Local(Defaults)  ;{{.*}}
 // CHECK-NEXT: dtor Local(Members) CMembers::~CMembers  ;{{.*}}
 // CHECK-NEXT: scopeend Local(Members)  ;{{.*}}
 // CHECK-NEXT: goto -> B9
-// CHECK:  B8
+// CHECK:  B6
+// CHECK-NEXT: dtor Local(Defaults).Field(m_aObjects).Elem(0) CObject::~CObject  ;{{.*}}
+// CHECK-NEXT: goto -> B7
+// CHECK:  B7
 // CHECK-NEXT: dtor Local(Members) CMembers::~CMembers  ;{{.*}}
 // CHECK-NEXT: scopeend Local(Members)  ;{{.*}}
 // CHECK-NEXT: goto -> B10
+// CHECK:  B8
+// CHECK-NEXT: dtor Local(Members).Field(m_aObjects).Elem(0) CObject::~CObject  ;{{.*}}
+// CHECK-NEXT: goto -> B10
+// CHECK-LABEL: root CMembers::m_pSelf default-initializer
+// CHECK:  B0 entry
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: store init This.Field(m_pSelf) [&This.Field(m_Value)]  ;{{.*}}
+// CHECK-NEXT: goto -> B2
+// CHECK-LABEL: root CMembers::m_Value default-initializer
+// CHECK:  B0 entry
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: store init This.Field(m_Value) [num]  ;{{.*}}
+// CHECK-NEXT: goto -> B2
 struct CArray {
 // CHECK-LABEL: root CArray::~CArray function
 // CHECK:  B0 entry
@@ -143,15 +177,19 @@ void fg_Filler() { CArray Array{{&g_Value}}; }
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: construct Local(Array).Field(m_aObjects).Elem(0) CObject::CObject [&Global(g_Value)] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B5
+// CHECK-NEXT: goto -> B2 !B6
 // CHECK:  B2
-// CHECK-NEXT: construct Local(Array).Field(m_aObjects).Elem(*) CObject::CObject [null] throws  ;{{.*}} ctx 1
-// CHECK-NEXT: goto -> B3 !B5
+// CHECK-NEXT: %1 = default _pValue  ;{{.*}} ctx 2
+// CHECK-NEXT: construct Local(Array).Field(m_aObjects).Elem(*) CObject::CObject [%1] throws  ;{{.*}} ctx 1
+// CHECK-NEXT: goto -> B3 !B4
 // CHECK:  B3
 // CHECK-NEXT: decl Local(Array)  ;{{.*}}
 // CHECK-NEXT: dtor Local(Array) CArray::~CArray  ;{{.*}}
 // CHECK-NEXT: scopeend Local(Array)  ;{{.*}}
-// CHECK-NEXT: goto -> B4
+// CHECK-NEXT: goto -> B5
+// CHECK:  B4
+// CHECK-NEXT: dtor Local(Array).Field(m_aObjects).Elem(0) CObject::~CObject  ;{{.*}}
+// CHECK-NEXT: goto -> B6
 
 // The element-wise copy of an array member: each element at an index that
 // can't be told.

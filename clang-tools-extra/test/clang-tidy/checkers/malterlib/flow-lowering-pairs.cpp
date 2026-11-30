@@ -242,7 +242,7 @@ int fg_InitCapture(int x) { return [x = x] { return x; }(); }
 // CHECK-NEXT: ret [%2]  ;{{.*}}
 // CHECK-NEXT: goto -> B4
 
-// A default argument at two call sites: each its own evaluation.
+// A default argument at two call sites: the same instruction at each, which applies the default's root.
 int fg_TwoDefaults() { return fg_Default() + fg_Default(); }
 // CHECK-LABEL: root fg_TwoDefaults function
 // CHECK-NEXT: context 1 default-argument in 0
@@ -250,15 +250,23 @@ int fg_TwoDefaults() { return fg_Default() + fg_Default(); }
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: %1 = call direct fg_Default [&Global(g_Value)] throws  ;{{.*}}
+// CHECK-NEXT: %1 = default _pValue  ;{{.*}} ctx 1
+// CHECK-NEXT: %2 = call direct fg_Default [%1] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B2 !B5
 // CHECK:  B2
-// CHECK-NEXT: %2 = call direct fg_Default [&Global(g_Value)] throws  ;{{.*}}
+// CHECK-NEXT: %3 = default _pValue  ;{{.*}} ctx 2
+// CHECK-NEXT: %4 = call direct fg_Default [%3] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B3 !B5
 // CHECK:  B3
-// CHECK-NEXT: %3 = compute [%1, %2]  ;{{.*}}
-// CHECK-NEXT: ret [%3]  ;{{.*}}
+// CHECK-NEXT: %5 = compute [%2, %4]  ;{{.*}}
+// CHECK-NEXT: ret [%5]  ;{{.*}}
 // CHECK-NEXT: goto -> B4
+// CHECK-LABEL: root fg_Default(_pValue) default-argument
+// CHECK:  B0 entry
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: ret [&Global(g_Value)]  ;{{.*}}
+// CHECK-NEXT: goto -> B2
 
 // co_return v and co_return {v}, of a promise that takes the value.
 struct CTask {

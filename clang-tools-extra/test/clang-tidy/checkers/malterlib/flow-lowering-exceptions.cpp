@@ -142,3 +142,40 @@ void fg_Throwing(bool _bThrow) {
   fg_Throw(), CObject().m_Value;
 }
 
+// A part of braces made is destroyed when a later part throws, until the
+// object begins.
+struct CPair {
+// CHECK-LABEL: root CPair::~CPair function
+// CHECK:  B0 entry
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: dtor This.Field(m_Second) CObject::~CObject  ;{{.*}}
+// CHECK-NEXT: dtor This.Field(m_First) CObject::~CObject  ;{{.*}}
+// CHECK-NEXT: goto -> B2
+  CObject m_First;
+  CObject m_Second;
+};
+int fg_Braces() {
+// CHECK-LABEL: root fg_Braces function
+// CHECK:  B0 entry
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: construct Local(Pair).Field(m_First) CObject::CObject throws  ;{{.*}}
+// CHECK-NEXT: goto -> B2 !B6
+// CHECK:  B2
+// CHECK-NEXT: construct Local(Pair).Field(m_Second) CObject::CObject throws  ;{{.*}}
+// CHECK-NEXT: goto -> B3 !B4
+// CHECK:  B3
+// CHECK-NEXT: decl Local(Pair)  ;{{.*}}
+// CHECK-NEXT: %1 = load Local(Pair).Field(m_First).Field(m_Value)  ;{{.*}}
+// CHECK-NEXT: ret [%1]  ;{{.*}}
+// CHECK-NEXT: dtor Local(Pair) CPair::~CPair  ;{{.*}}
+// CHECK-NEXT: scopeend Local(Pair)  ;{{.*}}
+// CHECK-NEXT: goto -> B5
+// CHECK:  B4
+// CHECK-NEXT: dtor Local(Pair).Field(m_First) CObject::~CObject  ;{{.*}}
+// CHECK-NEXT: goto -> B6
+  CPair Pair{CObject(), CObject()};
+  return Pair.m_First.m_Value;
+}
+

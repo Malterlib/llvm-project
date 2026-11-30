@@ -64,6 +64,9 @@ enum class EStep : uint8_t {
   Element,
   /// What the pointer or reference stored at the prefix points to.
   Deref,
+  /// Some containment subplace of the prefix: what a path longer than the
+  /// solver's limit ends in. The lowering never makes it.
+  Any,
 };
 
 struct CStep {
@@ -84,6 +87,11 @@ struct CPlace {
   /// Of a Temporary, a Heap or an Exception, the evaluation context.
   unsigned Context = 0;
   llvm::SmallVector<CStep, 2> Path;
+  /// Of a root whose anchor is an expression (a Temporary, a Heap, an
+  /// Exception, a StaticLiteral), the type of the object, which isn't part
+  /// of its identity; the solver takes the type of every other place from
+  /// declarations.
+  QualType Type;
 };
 
 /// What an operand is (LOWERING.md §2).
@@ -148,6 +156,13 @@ enum class EOp : uint8_t {
   Param,
   CatchParam,
   FormFn,
+  /// The use of a default argument or a default member initializer:
+  /// Declaration is the parameter or the field, Source the default
+  /// expression; the solved result of its root is applied here.
+  Default,
+  /// A test point of the solver's dump (SOLVER.md §8): Index is its label in
+  /// CFunctionIR::PointLabels. It does nothing.
+  Point,
   Unknown,
 };
 
@@ -161,10 +176,16 @@ enum class EPointer : uint8_t { Base, Derived, Bits, Const, Unconst, FromInt, To
 enum class ESuspend : uint8_t { Initial, Await, Yield, Final };
 /// Of a construction.
 enum class EConstruct : uint8_t { Plain, Delegating, Inherited };
+/// Of a computation, what the branch refinement of the solver reads: a
+/// comparison of pointers (`==`, `!=`), a negation, a pointer's truth.
+enum class ECompute : uint8_t { Other, Equal, NotEqual, Not, Truth };
+/// Of a closure, whether it is called where it is made or leaves.
+enum class EClosure : uint8_t { InPlace, Leaves };
 
 struct CInstruction {
   EOp Op = EOp::Unknown;
-  /// EStore, ECall, EPointer, ESuspend or EConstruct, by Op.
+  /// EStore, ECall, EPointer, ESuspend, EConstruct, ECompute or EClosure, by
+  /// Op.
   uint8_t Kind = 0;
   /// Whether it can throw, which gave its block an exceptional successor.
   bool bThrows = false;
@@ -190,6 +211,9 @@ struct CInstruction {
   SourceLocation Anchor;
   /// The evaluation context it runs in.
   unsigned Context = 0;
+  /// Of a `default`, the identity of the default it applies, which that
+  /// default's root has as its Key.
+  const void *Key = nullptr;
 };
 
 /// How a block ends.
@@ -247,7 +271,20 @@ struct CContextInfo {
 };
 
 /// What a root is (LOWERING.md §8).
-enum class ERootKind : uint8_t { Function, Lambda, VariableInitializer };
+enum class ERootKind : uint8_t {
+  Function,
+  Lambda,
+  VariableInitializer,
+  /// A default argument, lowered once, which each use applies.
+  DefaultArgument,
+  /// A default member initializer used outside a constructor, lowered once,
+  /// whose `This` is the object being initialized.
+  DefaultInitializer,
+  /// An Objective-C block, a closure that leaves.
+  Block,
+  /// An Objective-C method definition.
+  ObjCMethod,
+};
 
 /// The IR of one root.
 struct CFunctionIR {
@@ -265,6 +302,11 @@ struct CFunctionIR {
   std::vector<bool> RegisterPlaces{false};
   /// The lambdas that leave, made in it, which are roots of their own.
   std::vector<const LambdaExpr *> Leaving;
+  /// Of a default argument's or a default member initializer's root, the
+  /// identity of the default, which each `default` applying it has.
+  const void *Key = nullptr;
+  /// The labels of the test points (EOp::Point).
+  std::vector<std::string> PointLabels;
 
   /// The place of \p Place, interned.
   unsigned place(const CPlace &Place);
@@ -283,6 +325,8 @@ private:
 
 /// The text of \p Place.
 std::string placeText(const CFunctionIR &IR, unsigned Place);
+/// The text of \p Place, which needn't be one of \p IR's.
+std::string placeText(const CFunctionIR &IR, const CPlace &Place);
 /// The text of \p Operand.
 std::string operandText(const CFunctionIR &IR, const COperand &Operand);
 /// The name of \p Op.

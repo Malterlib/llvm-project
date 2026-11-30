@@ -53,6 +53,8 @@ unsigned CFunctionIR::block() {
 static std::string nameOf(const Decl *D) {
   if (!D)
     return "*";
+  if (isa<BlockDecl>(D))
+    return "<block>";
   if (const auto *Named = dyn_cast<NamedDecl>(D)) {
     std::string Name = Named->getNameAsString();
     if (!Name.empty())
@@ -74,7 +76,10 @@ static std::string qualifiedNameOf(const Decl *D) {
 }
 
 std::string placeText(const CFunctionIR &IR, unsigned Id) {
-  const CPlace &Place = IR.Places[Id];
+  return placeText(IR, IR.Places[Id]);
+}
+
+std::string placeText(const CFunctionIR &IR, const CPlace &Place) {
   std::string Text;
   // A temporary, a heap object, an exception by its number and what makes
   // it; a literal by what it is.
@@ -158,6 +163,9 @@ std::string placeText(const CFunctionIR &IR, unsigned Id) {
       break;
     case EStep::Deref:
       Text += ".Deref";
+      break;
+    case EStep::Any:
+      Text += ".Any";
       break;
     }
   return Text;
@@ -245,6 +253,10 @@ llvm::StringRef opName(EOp Op) {
     return "catchparam";
   case EOp::FormFn:
     return "formfn";
+  case EOp::Default:
+    return "default";
+  case EOp::Point:
+    return "point";
   case EOp::Unknown:
     return "unknown";
   }
@@ -316,6 +328,24 @@ static std::string kindText(const CInstruction &Instruction) {
       return "inherited";
     }
     break;
+  case EOp::Compute:
+    switch (static_cast<ECompute>(Instruction.Kind)) {
+    case ECompute::Other:
+      return "";
+    case ECompute::Equal:
+      return "eq";
+    case ECompute::NotEqual:
+      return "ne";
+    case ECompute::Not:
+      return "not";
+    case ECompute::Truth:
+      return "truth";
+    }
+    break;
+  case EOp::MkClosure:
+    return static_cast<EClosure>(Instruction.Kind) == EClosure::Leaves
+               ? "leaves"
+               : "";
   case EOp::Field:
   case EOp::Base:
   case EOp::Element:
@@ -323,9 +353,7 @@ static std::string kindText(const CInstruction &Instruction) {
   case EOp::Addr:
   case EOp::Load:
   case EOp::PtrAdd:
-  case EOp::Compute:
   case EOp::Move:
-  case EOp::MkClosure:
   case EOp::Ret:
   case EOp::Coret:
   case EOp::RampRet:
@@ -339,6 +367,8 @@ static std::string kindText(const CInstruction &Instruction) {
   case EOp::Param:
   case EOp::CatchParam:
   case EOp::FormFn:
+  case EOp::Default:
+  case EOp::Point:
   case EOp::Unknown:
     break;
   }
@@ -412,8 +442,27 @@ void dumpIR(const CFunctionIR &IR, llvm::raw_ostream &Out,
   case ERootKind::VariableInitializer:
     Kind = "initializer";
     break;
+  case ERootKind::DefaultArgument:
+    Kind = "default-argument";
+    break;
+  case ERootKind::DefaultInitializer:
+    Kind = "default-initializer";
+    break;
+  case ERootKind::Block:
+    Kind = "block";
+    break;
+  case ERootKind::ObjCMethod:
+    Kind = "method";
+    break;
   }
-  std::string Name = qualifiedNameOf(IR.Owner);
+  std::string Name = isa_and_nonnull<BlockDecl>(IR.Owner)
+                         ? std::string("<block>")
+                         : qualifiedNameOf(IR.Owner);
+  // A default argument by its function and parameter.
+  if (const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(IR.Owner))
+    if (const auto *Function =
+            dyn_cast<FunctionDecl>(Parameter->getDeclContext()))
+      Name = qualifiedNameOf(Function) + "(" + nameOf(Parameter) + ")";
   if (const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
       Function && Function->getTemplateSpecializationArgs())
     Name += "<instantiation>";
@@ -453,6 +502,9 @@ void dumpIR(const CFunctionIR &IR, llvm::raw_ostream &Out,
         Out << " " << Sub;
       if (Instruction.Op == EOp::Unknown && Instruction.ClassName)
         Out << " " << Instruction.ClassName;
+      if (Instruction.Op == EOp::Point && Instruction.Index >= 0 &&
+          static_cast<size_t>(Instruction.Index) < IR.PointLabels.size())
+        Out << " " << IR.PointLabels[Instruction.Index];
       if (Instruction.Callee)
         Out << " via " << operandText(IR, Instruction.Callee);
       if (Instruction.Target && Instruction.Op != EOp::Call)

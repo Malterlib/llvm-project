@@ -11,6 +11,7 @@
 
 #include "FlowIR.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/DeclObjC.h"
 #include "clang/AST/ExprCXX.h"
 #include "llvm/ADT/StringMap.h"
 #include <memory>
@@ -26,6 +27,16 @@ struct CRoot {
   const FunctionDecl *Function = nullptr;
   const LambdaExpr *Lambda = nullptr;
   const VarDecl *Variable = nullptr;
+  /// Of a default argument, its parameter; of a default member initializer,
+  /// its member; of either, the expression (a use's, which every use of one
+  /// default shares).
+  const ParmVarDecl *Parameter = nullptr;
+  const FieldDecl *Field = nullptr;
+  const Expr *Default = nullptr;
+  /// Of a block, the block.
+  const BlockExpr *Block = nullptr;
+  /// Of an Objective-C method, the method.
+  const ObjCMethodDecl *Method = nullptr;
 };
 
 /// What the lowerings of a translation unit counted (LOWERING.md §10).

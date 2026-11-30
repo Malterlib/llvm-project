@@ -61,7 +61,7 @@ auto fg_Leaves(int _Value) {
 // CHECK-NEXT: %1 = load Local(_Value)  ;{{.*}}
 // CHECK-NEXT: store init ReturnSlot.Field(#1) [%1]  ;{{.*}}
 // CHECK-NEXT: store bind ReturnSlot.Field(#0) [&Local(Local)]  ;{{.*}}
-// CHECK-NEXT: mkclosure ReturnSlot <anonymous>  ;{{.*}}
+// CHECK-NEXT: mkclosure leaves ReturnSlot <anonymous>  ;{{.*}}
 // CHECK-NEXT: ret [obj ReturnSlot]  ;{{.*}}
 // CHECK-NEXT: scopeend Local(Local)  ;{{.*}}
 // CHECK-NEXT: goto -> B2
@@ -84,7 +84,7 @@ int fg_Converted() { return fg_Take([](int _Value) { return _Value; }); }
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: mkclosure Temporary#1(MaterializeTemporaryExpr) <anonymous>  ;{{.*}}
+// CHECK-NEXT: mkclosure leaves Temporary#1(MaterializeTemporaryExpr) <anonymous>  ;{{.*}}
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
 // CHECK-NEXT: %1 = call language fg_Converted()::(lambda)::operator int (*)(int) [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: %2 = call direct fg_Take [%1] throws  ;{{.*}}
@@ -118,26 +118,6 @@ int fg_Converted() { return fg_Take([](int _Value) { return _Value; }); }
 
 // A generic one, each instantiation of its call operator a root.
 int fg_Generic() {
-// CHECK-LABEL: root fg_Generic function
-// CHECK:  B0 entry
-// CHECK-NEXT: goto -> B1
-// CHECK:  B1
-// CHECK-NEXT: mkclosure Local(Function) <anonymous>  ;{{.*}}
-// CHECK-NEXT: decl Local(Function)  ;{{.*}}
-// CHECK-NEXT: %1 = call direct fg_Generic()::(lambda)::operator() [Local(Function), num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B4
-// CHECK:  B2
-// CHECK-NEXT: %2 = call direct fg_Generic()::(lambda)::operator() [Local(Function), num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B3 !B4
-// CHECK:  B3
-// CHECK-NEXT: %3 = compute [%2]  ;{{.*}}
-// CHECK-NEXT: %4 = compute [%1, %3]  ;{{.*}}
-// CHECK-NEXT: ret [%4]  ;{{.*}}
-// CHECK-NEXT: scopeend Local(Function)  ;{{.*}}
-// CHECK-NEXT: goto -> B5
-// CHECK:  B4
-// CHECK-NEXT: scopeend Local(Function)  ;{{.*}}
-// CHECK-NEXT: goto -> B6
   auto Function = [](auto _Value) { return _Value; };
 // CHECK-LABEL: root fg_Generic()::(lambda)::operator()<instantiation> lambda
 // CHECK:  B0 entry

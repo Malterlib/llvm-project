@@ -215,3 +215,82 @@ int fg_Handler() {
   return 0;
 }
 
+// A range-based `for`: the begin iterator made before the end one.
+struct CRange {
+  int *begin();
+  int *end();
+};
+int fg_Range(CRange &_Range) {
+// CHECK-LABEL: root fg_Range function
+// CHECK:  B0 entry
+// CHECK-NEXT: param ParamReferent(_Range) _Range  ;{{.*}}
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: store init Local(Sum) [num]  ;{{.*}}
+// CHECK-NEXT: decl Local(Sum)  ;{{.*}}
+// CHECK-NEXT: store bind Local(__range1) [&ParamReferent(_Range)]  ;{{.*}}
+// CHECK-NEXT: decl Local(__range1)  ;{{.*}}
+// CHECK-NEXT: %1 = load Local(__range1)  ;{{.*}}
+// CHECK-NEXT: %2 = deref %1  ;{{.*}}
+// CHECK-NEXT: %3 = call language CRange::begin [%2] throws  ;{{.*}}
+// CHECK-NEXT: goto -> B2 !B9
+// CHECK:  B2
+// CHECK-NEXT: store init Local(__begin1) [%3]  ;{{.*}}
+// CHECK-NEXT: decl Local(__begin1)  ;{{.*}}
+// CHECK-NEXT: %4 = load Local(__range1)  ;{{.*}}
+// CHECK-NEXT: %5 = deref %4  ;{{.*}}
+// CHECK-NEXT: %6 = call language CRange::end [%5] throws  ;{{.*}}
+// CHECK-NEXT: goto -> B3 !B8
+// CHECK:  B3
+// CHECK-NEXT: store init Local(__end1) [%6]  ;{{.*}}
+// CHECK-NEXT: decl Local(__end1)  ;{{.*}}
+// CHECK-NEXT: goto -> B4
+// CHECK:  B4
+// CHECK-NEXT: %7 = load Local(__begin1)  ;{{.*}}
+// CHECK-NEXT: %8 = load Local(__end1)  ;{{.*}}
+// CHECK-NEXT: %9 = compute ne [%7, %8]  ;{{.*}}
+// CHECK-NEXT: branch %9 -> B5 B7
+// CHECK:  B5
+// CHECK-NEXT: %11 = load Local(__begin1)  ;{{.*}}
+// CHECK-NEXT: %12 = deref %11  ;{{.*}}
+// CHECK-NEXT: %13 = load %12  ;{{.*}}
+// CHECK-NEXT: store init Local(Value) [%13]  ;{{.*}}
+// CHECK-NEXT: decl Local(Value)  ;{{.*}}
+// CHECK-NEXT: %14 = load Local(Value)  ;{{.*}}
+// CHECK-NEXT: %15 = load Local(Sum)  ;{{.*}}
+// CHECK-NEXT: %16 = compute [%15, %14]  ;{{.*}}
+// CHECK-NEXT: store assign Local(Sum) [%16]  ;{{.*}}
+// CHECK-NEXT: scopeend Local(Value)  ;{{.*}}
+// CHECK-NEXT: goto -> B6
+// CHECK:  B6
+// CHECK-NEXT: %17 = load Local(__begin1)  ;{{.*}}
+// CHECK-NEXT: %18 = ptradd [%17, num]  ;{{.*}}
+// CHECK-NEXT: store assign Local(__begin1) [%18]  ;{{.*}}
+// CHECK-NEXT: goto -> B4
+// CHECK:  B7
+// CHECK-NEXT: scopeend Local(__end1)  ;{{.*}}
+// CHECK-NEXT: scopeend Local(__begin1)  ;{{.*}}
+// CHECK-NEXT: scopeend Local(__range1)  ;{{.*}}
+// CHECK-NEXT: %10 = load Local(Sum)  ;{{.*}}
+// CHECK-NEXT: ret [%10]  ;{{.*}}
+// CHECK-NEXT: scopeend Local(Sum)  ;{{.*}}
+// CHECK-NEXT: goto -> B11
+// CHECK:  B8
+// CHECK-NEXT: scopeend Local(__begin1)  ;{{.*}}
+// CHECK-NEXT: goto -> B9
+// CHECK:  B9
+// CHECK-NEXT: scopeend Local(__range1)  ;{{.*}}
+// CHECK-NEXT: goto -> B10
+// CHECK:  B10
+// CHECK-NEXT: scopeend Local(Sum)  ;{{.*}}
+// CHECK-NEXT: goto -> B12
+  int Sum = 0;
+  for (int Value : _Range)
+    Sum += Value;
+  return Sum;
+}
+
+// A member function of a local class of a lambda in a template's signature
+// is a pattern, not a root.
+template <typename t_CType> auto fg_Trailing() -> decltype([] { struct CStorage { t_CType const &f_Get() const { return *reinterpret_cast<t_CType const *>(m_Bytes); } alignas(t_CType) unsigned char m_Bytes[sizeof(t_CType)]; }; return CStorage{}; }());
+

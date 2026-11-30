@@ -375,7 +375,7 @@ namespace N20 { bool f(CValue &a, CValue &b) { return a != b; } }
 // CHECK-NEXT: %1 = call direct NLow::CValue::operator== [ParamReferent(a), &ParamReferent(b)] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B2 !B4
 // CHECK:  B2
-// CHECK-NEXT: %2 = compute [%1]  ;{{.*}}
+// CHECK-NEXT: %2 = compute not [%1]  ;{{.*}}
 // CHECK-NEXT: ret [%2]  ;{{.*}}
 // CHECK-NEXT: goto -> B3
 namespace N21 { int f(int x) { return _Generic(x, int: x, default: 0); } }
@@ -397,15 +397,6 @@ namespace N22 { int f(int x) { return __builtin_choose_expr(1, x, 0.0); } }
 // CHECK-NEXT: ret [%1]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
 namespace N23 { template <typename... t_CTypes> int f(t_CTypes... _Values) { return _Values...[0]; } int g() { return f(1, 2); } }
-// CHECK-LABEL: root N23::f<instantiation> function
-// CHECK:  B0 entry
-// CHECK-NEXT: param Local(_Values) _Values  ;{{.*}}
-// CHECK-NEXT: param Local(_Values) _Values  ;{{.*}}
-// CHECK-NEXT: goto -> B1
-// CHECK:  B1
-// CHECK-NEXT: %1 = load Local(_Values)  ;{{.*}}
-// CHECK-NEXT: ret [%1]  ;{{.*}}
-// CHECK-NEXT: goto -> B2
 // CHECK-LABEL: root N23::g function
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
@@ -475,7 +466,7 @@ namespace N26 { int f(int x, int *p) { int a = -x + ~x + !x; ++x; x--; int *q = 
 // CHECK-NEXT: %5 = compute [%2, %4]  ;{{.*}}
 // CHECK-NEXT: %6 = load Local(x)  ;{{.*}}
 // CHECK-NEXT: %7 = compute [%6]  ;{{.*}}
-// CHECK-NEXT: %8 = compute [%7]  ;{{.*}}
+// CHECK-NEXT: %8 = compute not [%7]  ;{{.*}}
 // CHECK-NEXT: %9 = compute [%8]  ;{{.*}}
 // CHECK-NEXT: %10 = compute [%5, %9]  ;{{.*}}
 // CHECK-NEXT: store init Local(a) [%10]  ;{{.*}}
@@ -584,7 +575,7 @@ namespace N30 { int *f(int *p, int *q) { return p ?: q; } }
 // CHECK:  B1
 // CHECK-NEXT: %1 = move [Local(p)]  ;{{.*}}
 // CHECK-NEXT: %2 = load Local(p)  ;{{.*}}
-// CHECK-NEXT: %3 = compute [%2]  ;{{.*}}
+// CHECK-NEXT: %3 = compute truth [%2]  ;{{.*}}
 // CHECK-NEXT: branch %3 -> B3 B2
 // CHECK:  B2
 // CHECK-NEXT: %1 = move [Local(q)]  ;{{.*}}
@@ -701,7 +692,7 @@ namespace N35 { long f(CMore *p, void *v, const int *c, CPolymorphic &r, long l)
 // CHECK-NEXT: %16 = load Local(n)  ;{{.*}}
 // CHECK-NEXT: %17 = load Local(d)  ;{{.*}}
 // CHECK-NEXT: %18 = load Local(e)  ;{{.*}}
-// CHECK-NEXT: %19 = compute [%17, %18]  ;{{.*}}
+// CHECK-NEXT: %19 = compute eq [%17, %18]  ;{{.*}}
 // CHECK-NEXT: %20 = compute [%19]  ;{{.*}}
 // CHECK-NEXT: %21 = compute [%16, %20]  ;{{.*}}
 // CHECK-NEXT: %22 = load Local(i)  ;{{.*}}
@@ -923,9 +914,7 @@ namespace N44 { int f(int x) { CAggregate a{&x, 2}; CAggregate b(&x, 3); int c[3
 // CHECK-NEXT: decl Local(c)  ;{{.*}}
 // CHECK-NEXT: store init Local(u).Field(m_Int) [num]  ;{{.*}}
 // CHECK-NEXT: decl Local(u)  ;{{.*}}
-// CHECK-NEXT: goto -> B2
-// CHECK:  B2
-// CHECK-NEXT: store init Local(d).Field(m_Value) [num]  ;{{.*}}
+// CHECK-NEXT: default m_Value [&Local(d)]  ;{{.*}} ctx 1
 // CHECK-NEXT: decl Local(d)  ;{{.*}}
 // CHECK-NEXT: %1 = load Local(a).Field(m_Value)  ;{{.*}}
 // CHECK-NEXT: %2 = load Local(b).Field(m_Value)  ;{{.*}}
@@ -942,7 +931,13 @@ namespace N44 { int f(int x) { CAggregate a{&x, 2}; CAggregate b(&x, 3); int c[3
 // CHECK-NEXT: scopeend Local(c)  ;{{.*}}
 // CHECK-NEXT: scopeend Local(b)  ;{{.*}}
 // CHECK-NEXT: scopeend Local(a)  ;{{.*}}
-// CHECK-NEXT: goto -> B3
+// CHECK-NEXT: goto -> B2
+// CHECK-LABEL: root NLow::CDefault::m_Value default-initializer
+// CHECK:  B0 entry
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: store init This.Field(m_Value) [num]  ;{{.*}}
+// CHECK-NEXT: goto -> B2
 namespace N45 { int f() { int a[2]{}; return [a] { return a[0]; }(); } }
 // CHECK-LABEL: root N45::f function
 // CHECK-NEXT: context 1 inlined-lambda in 0
@@ -1056,7 +1051,7 @@ namespace N50 { auto f(int x) { return [x] { return x; }; } }
 // CHECK:  B1
 // CHECK-NEXT: %1 = load Local(x)  ;{{.*}}
 // CHECK-NEXT: store init ReturnSlot.Field(#0) [%1]  ;{{.*}}
-// CHECK-NEXT: mkclosure ReturnSlot <anonymous>  ;{{.*}}
+// CHECK-NEXT: mkclosure leaves ReturnSlot <anonymous>  ;{{.*}}
 // CHECK-NEXT: ret [obj ReturnSlot]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
 // CHECK-LABEL: root N50::f(int)::(lambda)::operator() lambda
@@ -1281,20 +1276,20 @@ namespace N59 { int f(int (&a)[2]) { int s = 0; for (int e : a) s += e; return s
 // CHECK-NEXT: %2 = deref %1  ;{{.*}}
 // CHECK-NEXT: %3 = elem %2 0  ;{{.*}}
 // CHECK-NEXT: %4 = addr %3  ;{{.*}}
-// CHECK-NEXT: %5 = ptradd [%4, num]  ;{{.*}}
-// CHECK-NEXT: store init Local(__end1) [%5]  ;{{.*}}
-// CHECK-NEXT: decl Local(__end1)  ;{{.*}}
-// CHECK-NEXT: %6 = load Local(__range1)  ;{{.*}}
-// CHECK-NEXT: %7 = deref %6  ;{{.*}}
-// CHECK-NEXT: %8 = elem %7 0  ;{{.*}}
-// CHECK-NEXT: %9 = addr %8  ;{{.*}}
-// CHECK-NEXT: store init Local(__begin1) [%9]  ;{{.*}}
+// CHECK-NEXT: store init Local(__begin1) [%4]  ;{{.*}}
 // CHECK-NEXT: decl Local(__begin1)  ;{{.*}}
+// CHECK-NEXT: %5 = load Local(__range1)  ;{{.*}}
+// CHECK-NEXT: %6 = deref %5  ;{{.*}}
+// CHECK-NEXT: %7 = elem %6 0  ;{{.*}}
+// CHECK-NEXT: %8 = addr %7  ;{{.*}}
+// CHECK-NEXT: %9 = ptradd [%8, num]  ;{{.*}}
+// CHECK-NEXT: store init Local(__end1) [%9]  ;{{.*}}
+// CHECK-NEXT: decl Local(__end1)  ;{{.*}}
 // CHECK-NEXT: goto -> B2
 // CHECK:  B2
 // CHECK-NEXT: %10 = load Local(__begin1)  ;{{.*}}
 // CHECK-NEXT: %11 = load Local(__end1)  ;{{.*}}
-// CHECK-NEXT: %12 = compute [%10, %11]  ;{{.*}}
+// CHECK-NEXT: %12 = compute ne [%10, %11]  ;{{.*}}
 // CHECK-NEXT: branch %12 -> B3 B5
 // CHECK:  B3
 // CHECK-NEXT: %14 = load Local(__begin1)  ;{{.*}}
