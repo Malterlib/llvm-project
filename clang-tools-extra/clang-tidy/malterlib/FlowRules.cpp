@@ -603,11 +603,22 @@ void CVerification::bound(const CInstruction &Instruction,
   const auto *Method = dyn_cast<CXXMethodDecl>(Bound.Target);
   const unsigned Skip =
       Method && Method->isExplicitObjectMemberFunction() ? 1 : 0;
+  // The leaving row, as at a direct call of the target: a view of a slot
+  // given to a parameter of it that may change or keep it.
+  const CCallContract Contract = CDefaultContracts().contractOf(
+      Bound.Target, Bound.Target->getNumParams() + (Skip ? 0 : 1),
+      ECallForm::Call);
   for (unsigned iParameter = Skip; iParameter < Bound.Target->getNumParams();
        ++iParameter) {
     const unsigned iOperand = Bound.FirstOperand + iParameter - Skip;
     if (iOperand >= Instruction.Operands.size())
       break;
+    const unsigned iContract = iParameter - Skip + 1;
+    if (iContract < Contract.Arguments.size() &&
+        Contract.Arguments[iContract].Transfer != ETransfer::Copy &&
+        Contract.Arguments[iContract].Transfer != ETransfer::Read)
+      leavingValue(Solver.valueOf(S, Instruction.Operands[iOperand]),
+                   named(Instruction.Operands[iOperand]), Instruction, iOperand);
     const ParmVarDecl *Parameter = Bound.Target->getParamDecl(iParameter);
     EAnnotation Annotation;
     if (!sinkOf(Parameter, ESite::BoundArgument, Annotation))
