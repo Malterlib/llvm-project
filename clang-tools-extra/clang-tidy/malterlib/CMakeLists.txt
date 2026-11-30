@@ -25,8 +25,10 @@ add_clang_library(clangTidyMalterlibModule STATIC
   ExprEffects.cpp
   FixIts.cpp
   FlowContracts.cpp
+  FlowEngine.cpp
   FlowIR.cpp
   FlowLowering.cpp
+  FlowRules.cpp
   FlowSubset.cpp
   FlowCells.cpp
   FlowSolver.cpp

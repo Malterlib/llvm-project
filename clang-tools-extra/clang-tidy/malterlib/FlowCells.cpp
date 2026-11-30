@@ -139,6 +139,61 @@ static bool holdsTrustedHandle(QualType Type, CTypeSummary *Types) {
   return false;
 }
 
+/// Whether \p Record is an actor handle, or a class derived from one.
+bool isActorHandle(const CXXRecordDecl *Record) {
+  if (!Record || !Record->hasDefinition())
+    return false;
+  auto IsHandle = [](const CXXRecordDecl *Each) {
+    const auto *Specialization =
+        dyn_cast_or_null<ClassTemplateSpecializationDecl>(Each);
+    return Specialization && Specialization->getIdentifier() &&
+           (Specialization->getName() == "TCActor" ||
+            Specialization->getName() == "TCWeakActor" ||
+            Specialization->getName() == "TCDistributedActor");
+  };
+  if (IsHandle(Record))
+    return true;
+  return !Record->forallBases(
+      [&](const CXXRecordDecl *Base) { return !IsHandle(Base); });
+}
+
+std::optional<CBoundCall> boundCallOf(const CInstruction &Instruction) {
+  if (Instruction.Op != EOp::Call)
+    return std::nullopt;
+  const auto *Callee = dyn_cast_or_null<CXXMethodDecl>(Instruction.Declaration);
+  if (!Callee || Callee->isStatic() || !isActorHandle(Callee->getParent()))
+    return std::nullopt;
+  CBoundCall Bound;
+  if (Callee->getIdentifier() && (Callee->getName() == "f_Bind" ||
+                                  Callee->getName() == "f_BindByValue")) {
+    const TemplateArgumentList *Arguments =
+        Callee->getTemplateSpecializationArgs();
+    if (!Arguments || Arguments->size() < 1 ||
+        Arguments->get(0).getKind() != TemplateArgument::Declaration)
+      return std::nullopt;
+    const auto *Target = dyn_cast<CXXMethodDecl>(Arguments->get(0).getAsDecl());
+    if (!Target || Target->isStatic())
+      return std::nullopt;
+    Bound.Target = Target;
+    Bound.FirstOperand = 1;
+    Bound.bCopies = Callee->getName() == "f_BindByValue";
+    return Bound;
+  }
+  const bool bCall =
+      Callee->getOverloadedOperator() == OO_Call ||
+      (Callee->getIdentifier() && Callee->getName() == "f_Call");
+  if (!bCall || Instruction.Operands.size() < 2 ||
+      Instruction.Operands[1].Kind != EOperand::Function)
+    return std::nullopt;
+  const auto *Target =
+      dyn_cast_or_null<CXXMethodDecl>(Instruction.Operands[1].Function);
+  if (!Target || Target->isStatic())
+    return std::nullopt;
+  Bound.Target = Target;
+  Bound.FirstOperand = 2;
+  return Bound;
+}
+
 bool isTrustedHandleType(QualType Type, CTypeSummary *Types) {
   return Types && !Type.isNull() &&
          Type.getCanonicalType()->getAsCXXRecordDecl() &&
@@ -529,8 +584,12 @@ static bool runsCodeOfItsOwn(QualType Type) {
     for (const CXXBaseSpecifier &Base : Class->bases())
       if (runsCodeOfItsOwn(Base.getType()))
         return true;
+    // A reference member's class runs its code on what it refers to, not
+    // on this object.
     for (const FieldDecl *Field : Class->fields())
-      if (Field->hasInClassInitializer() || runsCodeOfItsOwn(Field->getType()))
+      if (Field->hasInClassInitializer() ||
+          (!Field->getType()->isReferenceType() &&
+           runsCodeOfItsOwn(Field->getType())))
         return true;
     return false;
   }());
@@ -768,6 +827,22 @@ void CCellPass::classify(unsigned Block, unsigned Index) {
     const bool bTrivialAssignment = Method && Method->isTrivial() &&
                                     (Method->isCopyAssignmentOperator() ||
                                      Method->isMoveAssignmentOperator());
+    // An actor call the binder models: its arguments are the member
+    // function's (CONTRACTS.md §2.0.4), judged as a direct call of it.
+    const std::optional<CBoundCall> Bound = boundCallOf(Made);
+    auto ReadByTarget = [&](unsigned iOperand) {
+      if (!Bound || iOperand < Bound->FirstOperand)
+        return false;
+      const auto *Target = dyn_cast<CXXMethodDecl>(Bound->Target);
+      const unsigned iParameter =
+          iOperand - Bound->FirstOperand +
+          (Target && Target->isExplicitObjectMemberFunction() ? 1 : 0);
+      if (iParameter >= Bound->Target->getNumParams())
+        return false;
+      const QualType Type = Bound->Target->getParamDecl(iParameter)->getType();
+      return !Type->isReferenceType() ||
+             Type.getNonReferenceType().isConstQualified();
+    };
     for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
       for (const unsigned Object : mentioned(Made.Operands[iOperand])) {
         // (a) a recognised move or forward propagates.
@@ -795,6 +870,11 @@ void CCellPass::classify(unsigned Block, unsigned Index) {
                   Method->getParent()->getCanonicalDecl())
             continue;
         }
+        // (e) an argument of an actor call the binder models, bound to a
+        // parameter by value or a reference to const: read, as a direct
+        // call of the member function reads it.
+        if (ReadByTarget(iOperand))
+          continue;
         // (c) a cell copy: a trivial assignment, a trusted handle's own.
         if (bTrivialAssignment ||
             (Method &&

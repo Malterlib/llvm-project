@@ -11,6 +11,7 @@
 
 #include "FlowContracts.h"
 #include "FlowIR.h"
+#include <optional>
 #include "clang/AST/ASTContext.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/Support/raw_ostream.h"
@@ -71,6 +72,23 @@ bool returnsTwice(const FunctionDecl *Function);
 /// a class template's specializations by the template's name, no inline or
 /// anonymous namespace). The ONE place the flow core matches a declared
 /// list; the lists become annotations in stage 2.
+/// An actor call the binder models (CONTRACTS.md §2.0.4), by the
+/// declarations of its call instruction: a call of `operator()` or `f_Call`
+/// of an actor handle (`TCActor`, `TCWeakActor`, `TCDistributedActor` or a
+/// class derived from one) given a non-static member function first, or of
+/// its `f_Bind` / `f_BindByValue` specialized on one. Its arguments from
+/// FirstOperand on are the member function's parameters in order.
+struct CBoundCall {
+  const FunctionDecl *Target = nullptr;
+  unsigned FirstOperand = 0;
+  /// `f_BindByValue`: the arguments copied at the bind.
+  bool bCopies = false;
+};
+std::optional<CBoundCall> boundCallOf(const CInstruction &Instruction);
+/// Whether \p Record is an actor handle, `TCActor`, `TCWeakActor`,
+/// `TCDistributedActor`, or a class derived from one.
+bool isActorHandle(const CXXRecordDecl *Record);
+
 bool hasQualifiedName(const NamedDecl *Declared,
                       llvm::ArrayRef<const char *> Names);
 

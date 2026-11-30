@@ -530,8 +530,9 @@ private:
                         const ValueDecl *Captured, bool bRoot);
   const FieldDecl *captureField(const LambdaExpr *Lambda,
                                 const ValueDecl *Captured) const;
-  llvm::SmallVector<COperand, 4> argumentsOf(unsigned Ctx, const Stmt *Call,
-                                             const CEffects &Of);
+  llvm::SmallVector<COperand, 4>
+  argumentsOf(unsigned Ctx, const Stmt *Call, const CEffects &Of,
+              llvm::SmallVectorImpl<const Stmt *> *Sources = nullptr);
   COperand call(unsigned Ctx, const CallExpr *E);
   COperand inlineLambda(unsigned Ctx, const CallExpr *E,
                         const LambdaExpr *Lambda);
@@ -540,6 +541,8 @@ private:
   /// Counts \p Suspension when it is in the initialization of an aggregate,
   /// a closure or an array with a part of a class built before it.
   void partsBefore(const CoroutineSuspendExpr *Suspension);
+  /// The function an await's operand calls directly (CInstruction::Awaited).
+  const FunctionDecl *awaitedFunction(const Expr *Operand) const;
   unsigned conditionalRegister(unsigned Ctx, const Expr *Conditional);
   void storeInto(unsigned Ctx, const Stmt *Source, COperand Destination,
                  const Expr *Value, COperand Operand);
@@ -653,6 +656,9 @@ private:
   llvm::DenseMap<const CoroutineSuspendExpr *, unsigned> RegistrationSplices;
   /// The promise calls of the `co_return`s.
   llvm::DenseSet<const CallExpr *> CoreturnCalls;
+  /// Of each `await_resume` call, the function the await's operand calls
+  /// directly (CInstruction::Awaited).
+  llvm::DenseMap<const Expr *, const FunctionDecl *> AwaitedOf;
   /// The decisions of a first lowering, null in it.
   const CRegistrationDecisions *Decided = nullptr;
   /// Of the first lowering: each suspension a callback may run at, with the
@@ -1723,6 +1729,7 @@ QualType CLowering::placeType(const CPlace &Place) const {
   case ERoot::Heap:
   case ERoot::Exception:
   case ERoot::StaticLiteral:
+  case ERoot::Synthetic:
     Type = Place.Type;
     break;
   case ERoot::This:
@@ -1830,8 +1837,10 @@ void CLowering::store(unsigned Ctx, const Stmt *Source, COperand Place,
   // increment's operand (a place seen through a cast is `ptr bits`, but a
   // store checks its type too, CONTRACTS.md §1.C.1).
   if (const auto *Assignment = dyn_cast_or_null<BinaryOperator>(Source);
-      Assignment && Assignment->isAssignmentOp())
+      Assignment && Assignment->isAssignmentOp()) {
     Made.Type = Assignment->getLHS()->getType();
+    Made.OperandSources.push_back(Assignment->getRHS());
+  }
   else if (const auto *Step = dyn_cast_or_null<UnaryOperator>(Source);
            Step && Step->isIncrementDecrementOp())
     Made.Type = Step->getSubExpr()->getType();
@@ -2269,6 +2278,7 @@ QualType CLowering::rootTypeOf(ERoot Root, const void *Anchor) {
   case ERoot::ThreadLocal:
   case ERoot::Captured:
   case ERoot::ReturnSlot:
+  case ERoot::Synthetic:
     return {};
   }
   return {};
@@ -2837,12 +2847,17 @@ void CLowering::storeInto(unsigned Ctx, const Stmt *Source,
   // A class or array was made at its result object already.
   if (initializesObject(Value) || Operand.Kind == EOperand::Object)
     return;
-  if (Value->isGLValue()) {
+  if (Value->isGLValue())
     store(Ctx, Source, Destination, addressOf(Ctx, Source, Operand),
           EStore::Bind);
-    return;
-  }
-  store(Ctx, Source, Destination, Operand, EStore::Init);
+  else
+    store(Ctx, Source, Destination, Operand, EStore::Init);
+  // Of a default member initializer, the initializer where it is written.
+  const Stmt *Written = Value;
+  if (const auto *Default = dyn_cast<CXXDefaultInitExpr>(Value->IgnoreImplicit());
+      Default && Default->getExpr())
+    Written = Default->getExpr();
+  IR.Blocks[Current].Instructions.back().OperandSources.assign(1, Written);
 }
 
 void CLowering::afterElement(unsigned Ctx, const Stmt *S) {
@@ -3298,25 +3313,34 @@ COperand CLowering::variablePlace(unsigned Ctx, const ValueDecl *Declared,
   return Local;
 }
 
-llvm::SmallVector<COperand, 4> CLowering::argumentsOf(unsigned Ctx,
-                                                      const Stmt *Call,
-                                                      const CEffects &Of) {
+llvm::SmallVector<COperand, 4>
+CLowering::argumentsOf(unsigned Ctx, const Stmt *Call, const CEffects &Of,
+                       llvm::SmallVectorImpl<const Stmt *> *Sources) {
   // A promise call the table treats as plumbing is a call by declaration
   // like any (CONTRACTS §1): its object and arguments bound in order.
   if (const auto *Promise = dyn_cast<CXXMemberCallExpr>(Call);
       Promise && isPromiseCall(Promise)) {
     llvm::SmallVector<COperand, 4> Arguments{
         valueOf(Ctx, Promise->getImplicitObjectArgument())};
+    if (Sources)
+      Sources->push_back(Promise->getImplicitObjectArgument());
     for (const Expr *Argument : Promise->arguments()) {
       COperand Given = valueOf(Ctx, Argument);
       if (Argument->isGLValue())
         Given = addressOf(Ctx, Call, Given);
       Arguments.push_back(Given);
+      if (Sources)
+        Sources->push_back(Argument);
     }
     return Arguments;
   }
   // In parameter order, the object first; by the table's destinations.
-  llvm::SmallVector<std::pair<int, COperand>, 4> Ordered;
+  struct COrdered {
+    int Index;
+    COperand Operand;
+    const Stmt *Source;
+  };
+  llvm::SmallVector<COrdered, 4> Ordered;
   // A by-value explicit object is the argument its parameter is given, not
   // also the object (D10).
   llvm::DenseSet<const Expr *> Given;
@@ -3340,14 +3364,14 @@ llvm::SmallVector<COperand, 4> CLowering::argumentsOf(unsigned Ctx,
       COperand Object = valueOf(Ctx, Argument);
       if (Argument->isGLValue())
         Object = addressOf(Ctx, Call, Object);
-      Ordered.push_back({-1, Object});
+      Ordered.push_back({-1, Object, Argument});
       continue;
     }
     if (Effect.Use == EUse::CallObject) {
       COperand Object = valueOf(Ctx, Argument);
       if (Effect.bPointee)
         Object = derefOf(Ctx, Call, Object);
-      Ordered.push_back({-1, Object});
+      Ordered.push_back({-1, Object, Argument});
       continue;
     }
     if ((Effect.Use != EUse::Copy && Effect.Use != EUse::Bind) ||
@@ -3356,15 +3380,51 @@ llvm::SmallVector<COperand, 4> CLowering::argumentsOf(unsigned Ctx,
     COperand Given = valueOf(Ctx, Argument);
     if (Argument->isGLValue())
       Given = addressOf(Ctx, Call, Given);
-    Ordered.push_back({static_cast<int>(Effect.Into.Index), Given});
+    Ordered.push_back({static_cast<int>(Effect.Into.Index), Given, Argument});
   }
-  llvm::stable_sort(Ordered, [](const auto &Left, const auto &Right) {
-    return Left.first < Right.first;
+  llvm::stable_sort(Ordered, [](const COrdered &Left, const COrdered &Right) {
+    return Left.Index < Right.Index;
   });
   llvm::SmallVector<COperand, 4> Arguments;
-  for (const auto &[Index, Operand] : Ordered)
-    Arguments.push_back(Operand);
+  for (const COrdered &Each : Ordered) {
+    Arguments.push_back(Each.Operand);
+    if (Sources)
+      Sources->push_back(Each.Source);
+  }
   return Arguments;
+}
+
+const FunctionDecl *CLowering::awaitedFunction(const Expr *Operand) const {
+  // Through parentheses, temporaries and recognised moves, to a call.
+  for (const Expr *E = Operand; E;) {
+    E = E->IgnoreParenImpCasts();
+    if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E)) {
+      E = Temporary->getSubExpr();
+      continue;
+    }
+    if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(E)) {
+      E = Bind->getSubExpr();
+      continue;
+    }
+    if (const auto *Construct = dyn_cast<CXXConstructExpr>(E);
+        Construct && Construct->getNumArgs() == 1 &&
+        Construct->getConstructor()->isCopyOrMoveConstructor()) {
+      E = Construct->getArg(0);
+      continue;
+    }
+    const auto *Call = dyn_cast<CallExpr>(E);
+    if (!Call)
+      return nullptr;
+    const FunctionDecl *Callee = Call->getDirectCallee();
+    if (Callee && Call->getNumArgs() == 1 &&
+        CDefaultContracts().contractOf(Callee, 1, ECallForm::Call).Result ==
+            EResult::Argument) {
+      E = Call->getArg(0);
+      continue;
+    }
+    return Callee;
+  }
+  return nullptr;
 }
 
 void CLowering::partsBefore(const CoroutineSuspendExpr *Suspension) {
@@ -3500,6 +3560,10 @@ void CLowering::suspensionRoles(const Stmt *Subtree) {
         ReadyOf[pastFullExpression(Ready)] = Suspension;
       if (const Expr *Suspend = Suspension->getSuspendExpr())
         SuspendOf[pastFullExpression(Suspend)] = Suspension;
+      if (const Expr *Resume = Suspension->getResumeExpr())
+        if (const FunctionDecl *Awaited =
+                awaitedFunction(Suspension->getOperand()))
+          AwaitedOf[pastFullExpression(Resume)] = Awaited;
     }
     // A `co_return`'s own promise call (row 8 (d) of CONTRACTS.md §1.C.2).
     if (const auto *Return = dyn_cast<CoreturnStmt>(S)) {
@@ -3613,7 +3677,9 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
   // `std::addressof` is an address taken (the table's AddressOf).
   if (isAddressOfFunction(E->getDirectCallee()) && E->getNumArgs() == 1)
     return addressOf(Ctx, E, valueOf(Ctx, E->getArg(0)));
-  const llvm::SmallVector<COperand, 4> Arguments = argumentsOf(Ctx, E, Of);
+  llvm::SmallVector<const Stmt *, 4> Sources;
+  const llvm::SmallVector<COperand, 4> Arguments =
+      argumentsOf(Ctx, E, Of, &Sources);
   const FunctionDecl *Callee = E->getDirectCallee();
   // A builtin, by its ID (LOWERING.md §9's builtin list, review 6's #10):
   // a value computation, a call with a known meaning (or a library
@@ -3672,6 +3738,8 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
   Made.Kind = static_cast<uint8_t>(Kind);
   Made.Declaration = Callee;
   Made.Operands.assign(Arguments.begin(), Arguments.end());
+  Made.OperandSources.assign(Sources.begin(), Sources.end());
+  Made.Awaited = AwaitedOf.lookup(E);
   Made.Target = ResultObject;
   Made.Callee = CalleeValue;
   // A `co_return`'s own promise call (the pass decides row 8 (d) on the IR).
@@ -3772,6 +3840,7 @@ const CXXRecordDecl *CLowering::dynamicTypeKnown(const CXXMethodDecl *Method,
     case ERoot::Heap:
     case ERoot::Exception:
     case ERoot::StaticLiteral:
+    case ERoot::Synthetic:
       return nullptr;
     }
     return nullptr;
@@ -4809,8 +4878,13 @@ COperand CLowering::of(unsigned Ctx, const UnaryOperator *S) {
       emit(EOp::FormFn, Ctx, S).Declaration = Value.Function;
       return Value;
     }
-    if (Value.Kind == EOperand::Number && isa<DeclRefExpr>(Operand))
+    if (Value.Kind == EOperand::Number && isa<DeclRefExpr>(Operand)) {
+      // A pointer to a data member, formed (CONTRACTS.md §2.0.3).
+      if (const auto *Field = dyn_cast<FieldDecl>(
+              cast<DeclRefExpr>(Operand)->getDecl()))
+        emit(EOp::FormFn, Ctx, S).Declaration = Field;
       return Value;
+    }
     return addressOf(Ctx, S, Value);
   case UO_Deref:
     return derefOf(Ctx, S, Value);
@@ -5175,8 +5249,9 @@ COperand CLowering::atomic(unsigned Ctx, const Expr *S,
 
 COperand CLowering::of(unsigned Ctx, const CXXConstructExpr *S) {
   const COperand Made = resultObjectOf(Ctx, S);
+  llvm::SmallVector<const Stmt *, 4> Sources;
   const llvm::SmallVector<COperand, 4> Arguments =
-      argumentsOf(Ctx, S, effectsOf(S, Context));
+      argumentsOf(Ctx, S, effectsOf(S, Context), &Sources);
   // Value-initialization of a class whose default constructor isn't
   // user-provided zero-initializes the object first ([dcl.init.general]/9):
   // the stores an ImplicitValueInitExpr makes, then the constructor
@@ -5187,6 +5262,7 @@ COperand CLowering::of(unsigned Ctx, const CXXConstructExpr *S) {
   Construct.Target = Made;
   Construct.Declaration = S->getConstructor();
   Construct.Operands.assign(Arguments.begin(), Arguments.end());
+  Construct.OperandSources.assign(Sources.begin(), Sources.end());
   switch (S->getConstructionKind()) {
   // The object, or a base subobject the result object is (LOWERING.md §7).
   case CXXConstructionKind::Complete:
@@ -5613,8 +5689,10 @@ COperand CLowering::of(unsigned Ctx, const ReturnStmt *S) {
       break;
   }
   CInstruction &Made = emit(EOp::Ret, Ctx, S);
-  if (Returned)
+  if (Returned) {
     Made.Operands.push_back(Returned);
+    Made.OperandSources.push_back(Value);
+  }
   return {};
 }
 
@@ -5785,8 +5863,10 @@ bool CLowering::lowerDefault() {
     if (Default->isGLValue())
       Returned = addressOf(0, Default, Value);
     CInstruction &Made = emit(EOp::Ret, 0, Default);
-    if (Returned)
+    if (Returned) {
       Made.Operands.push_back(Returned);
+      Made.OperandSources.push_back(Default);
+    }
   }
   jump(IR.Exit);
   return true;
@@ -6633,9 +6713,11 @@ static bool dependentBody(const Stmt *Body) {
 }
 
 std::vector<CRoot> rootsOf(ASTContext &Context,
-                           std::map<std::string, unsigned> *Skipped) {
+                           std::map<std::string, unsigned> *Skipped,
+                           bool bWrittenDefaults) {
   struct CFinder : RecursiveASTVisitor<CFinder> {
     ASTContext &Context;
+    bool bWrittenDefaults = false;
     std::vector<CRoot> Roots;
     /// Of each reason a definition isn't a root, how many (the verifier's
     /// count, LOWERING.md §12).
@@ -6819,6 +6901,24 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
       return true;
     }
     bool VisitVarDecl(VarDecl *Variable) {
+      // A default argument where it is written, also of a function no call
+      // uses it in: what a rule judges where it is written (CONTRACTS.md
+      // §2.0.2).
+      if (const auto *Parameter = dyn_cast<ParmVarDecl>(Variable);
+          bWrittenDefaults && Parameter && Parameter->hasDefaultArg() &&
+          !Parameter->hasUninstantiatedDefaultArg() &&
+          !Parameter->hasUnparsedDefaultArg() && Parameter->getDefaultArg() &&
+          !Parameter->getDefaultArg()->isValueDependent() &&
+          !Parameter->isTemplated() &&
+          SeenDefaults.insert(Parameter).second) {
+        CRoot Root;
+        Root.Kind = ERootKind::DefaultArgument;
+        Root.Parameter = Parameter;
+        Root.Default = Parameter->getDefaultArg();
+        Roots.push_back(Root);
+        TraverseStmt(const_cast<Expr *>(Root.Default));
+        return true;
+      }
       if (!Variable->hasGlobalStorage() || Variable->isStaticLocal() ||
           !Variable->getInit() || isa<ParmVarDecl>(Variable))
         return true;
@@ -6836,6 +6936,7 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
     }
   };
   CFinder Finder(Context);
+  Finder.bWrittenDefaults = bWrittenDefaults;
   Finder.TraverseDecl(Context.getTranslationUnitDecl());
   if (Skipped)
     *Skipped = std::move(Finder.Skipped);

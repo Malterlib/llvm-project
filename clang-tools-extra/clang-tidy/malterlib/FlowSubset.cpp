@@ -674,6 +674,83 @@ static bool wouldWarn(const Decl *Owner) {
   return false;
 }
 
+std::optional<CRoot> defaultRootOf(const Decl *Declared, const void *Key) {
+  CRoot Root;
+  Root.Default = static_cast<const Expr *>(Key);
+  if (const auto *Field = dyn_cast_or_null<FieldDecl>(Declared)) {
+    Root.Kind = ERootKind::DefaultInitializer;
+    Root.Field = Field;
+  } else if (const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Declared)) {
+    Root.Kind = ERootKind::DefaultArgument;
+    Root.Parameter = Parameter;
+  } else
+    return std::nullopt;
+  if (!Root.Default)
+    return std::nullopt;
+  return Root;
+}
+
+std::vector<const Decl *> mentionedIn(const CRoot &Root) {
+  llvm::SmallVector<const Stmt *, 32> Work;
+  std::vector<const Decl *> Mentioned;
+  switch (Root.Kind) {
+  case ERootKind::Function:
+  case ERootKind::Lambda:
+    if (!Root.Function)
+      break;
+    Mentioned.push_back(Root.Function);
+    for (const ParmVarDecl *Parameter : Root.Function->parameters())
+      Mentioned.push_back(Parameter);
+    if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Root.Function))
+      for (const CXXCtorInitializer *Initializer : Constructor->inits()) {
+        if (Initializer->getMember())
+          Mentioned.push_back(Initializer->getMember());
+        Work.push_back(Initializer->getInit());
+      }
+    Work.push_back(Root.Function->getBody());
+    break;
+  case ERootKind::VariableInitializer:
+    Mentioned.push_back(Root.Variable);
+    if (Root.Variable)
+      Work.push_back(Root.Variable->getInit());
+    break;
+  case ERootKind::DefaultArgument:
+  case ERootKind::DefaultInitializer:
+    Mentioned.push_back(Root.Field ? static_cast<const Decl *>(Root.Field)
+                                   : static_cast<const Decl *>(Root.Parameter));
+    Work.push_back(Root.Default);
+    break;
+  case ERootKind::Block:
+    if (Root.Block)
+      Work.push_back(Root.Block->getBody());
+    break;
+  case ERootKind::ObjCMethod:
+    if (Root.Method)
+      Work.push_back(Root.Method->getBody());
+    break;
+  }
+  llvm::DenseSet<const Stmt *> Visited;
+  while (!Work.empty()) {
+    const Stmt *S = Work.pop_back_val();
+    if (!S || !Visited.insert(S).second)
+      continue;
+    if (const auto *Ref = dyn_cast<DeclRefExpr>(S))
+      Mentioned.push_back(Ref->getDecl());
+    else if (const auto *Member = dyn_cast<MemberExpr>(S))
+      Mentioned.push_back(Member->getMemberDecl());
+    else if (const auto *Construct = dyn_cast<CXXConstructExpr>(S))
+      Mentioned.push_back(Construct->getConstructor());
+    else if (const auto *Declared = dyn_cast<DeclStmt>(S))
+      for (const Decl *Each : Declared->decls())
+        Mentioned.push_back(Each);
+    for (const Stmt *Child : S->children())
+      Work.push_back(Child);
+  }
+  Mentioned.erase(std::remove(Mentioned.begin(), Mentioned.end(), nullptr),
+                  Mentioned.end());
+  return Mentioned;
+}
+
 CRefusal refusalOf(const CRoot &Root, ASTContext &Context) {
   CSubsetWalk Walk(Context);
   const Decl *Owner = nullptr;

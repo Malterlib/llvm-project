@@ -9,6 +9,7 @@
 #ifndef LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_FLOWCONTRACTS_H
 #define LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_FLOWCONTRACTS_H
 
+#include "FlowIR.h"
 #include "clang/AST/Decl.h"
 #include "llvm/ADT/SmallVector.h"
 
@@ -89,6 +90,19 @@ public:
                                 QualType Object) const = 0;
   /// The type summary the contracts read, if any.
   virtual CTypeSummary *types() const { return nullptr; }
+  /// A source row of the contract table (CONTRACTS.md §2, cell (1)): whether
+  /// a load of a place declared as \p Declared (a variable, a parameter, a
+  /// member) gives a `Synthetic` of the kind set in \p Kind, instead of what
+  /// the place holds.
+  virtual bool loadSource(const Decl *Declared, ESynthetic &Kind) const {
+    return false;
+  }
+  /// Whether a call of \p Callee, or with \p bAwaited an await of a call of
+  /// it, gives a `Synthetic` of the kind set in \p Kind.
+  virtual bool callSource(const FunctionDecl *Callee, bool bAwaited,
+                          ESynthetic &Kind) const {
+    return false;
+  }
 };
 
 /// The contracts of declarations that carry no annotation, and the

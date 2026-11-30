@@ -100,6 +100,7 @@ QualType typeOf(const CFunctionIR &IR, const CPlace &Place) {
   case ERoot::Heap:
   case ERoot::Exception:
   case ERoot::StaticLiteral:
+  case ERoot::Synthetic:
     Type = Place.Type;
     break;
   case ERoot::This:

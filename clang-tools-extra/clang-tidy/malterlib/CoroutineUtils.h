@@ -462,6 +462,9 @@ QualType declaredResultType(const FunctionDecl *Function);
 /// Whether \p Function returns a future of Malterlib, `TCFuture` or
 /// `TCFutureWithFlags`, whose result annotations are about what it gives.
 bool returnsMalterlibFuture(const FunctionDecl *Function);
+/// Whether \p Type is a future of Malterlib, `TCFuture` or
+/// `TCFutureWithFlags`, also through an alias.
+bool isMalterlibFutureType(QualType Type);
 
 /// Whether \p Function is a coroutine by its declared result type: a future
 /// of Malterlib, or a class with a `promise_type`. A result annotation on it,

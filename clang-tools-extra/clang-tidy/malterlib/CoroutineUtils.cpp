@@ -207,7 +207,7 @@ static bool lambdaNeverSuspends(const FunctionDecl *Operator);
 /// Whether \p Type is a future of Malterlib, `TCFuture` or
 /// `TCFutureWithFlags`, also through an alias, of which `TCUnsafeFuture` is
 /// one.
-static bool isMalterlibFutureType(QualType Type) {
+bool isMalterlibFutureType(QualType Type) {
   const StringRef Name = recordName(Type.getCanonicalType());
   return Name == "TCFuture" || Name == "TCFutureWithFlags";
 }

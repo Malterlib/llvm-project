@@ -52,6 +52,19 @@ enum class ERoot : uint8_t {
   ReturnSlot,
   /// The exception object a `throw` makes: (Context, Expr).
   Exception,
+  /// An annotated source (CONTRACTS.md §1, `Synthetic(k)`), which only the
+  /// solver makes, by a source row of the contract table: Decl, the
+  /// annotated declaration loaded or the annotated function called; Context,
+  /// the kind (ESynthetic).
+  Synthetic,
+};
+
+/// The kind of a `Synthetic` root.
+enum class ESynthetic : uint8_t {
+  /// `Synthetic(Static)`: what a declaration annotated `DMibStaticStorage`
+  /// points or refers to, or what a function annotated so on its result
+  /// gives (CONTRACTS.md §2.5).
+  Static,
 };
 
 /// A step of a path from a root.
@@ -65,7 +78,10 @@ enum class EStep : uint8_t {
   /// What the pointer or reference stored at the prefix points to.
   Deref,
   /// Some containment subplace of the prefix: what a path longer than the
-  /// solver's limit ends in. The lowering never makes it.
+  /// solver's limit ends in. The lowering never makes it. Index 0: inside
+  /// the prefix; 1: somewhere reached from it through a pointer; 2:
+  /// somewhere in or around it, what a pointer into it stepped by a number
+  /// designates (as 1 for the solver, which keeps nothing of either).
   Any,
 };
 
@@ -158,6 +174,9 @@ enum class EOp : uint8_t {
   EndLife,
   Param,
   CatchParam,
+  /// A pointer to a function (Declaration) formed where it isn't the callee
+  /// of a direct call, or a pointer to a data member (Declaration, the
+  /// field) formed; an event, which changes nothing.
   FormFn,
   /// The use of a default argument or a default member initializer:
   /// Declaration is the parameter or the field, Source the default
@@ -256,6 +275,15 @@ struct CInstruction {
   /// Of a `default`, the identity of the default it applies, which that
   /// default's root has as its Key.
   const void *Key = nullptr;
+  /// Of a call, a construct, a store and a `ret`: the expression each
+  /// operand was lowered from (of a store and a `ret`, the one value), null
+  /// where none is written. Where a finding about the operand is reported
+  /// (CONTRACTS.md §5.10); no rule looks into it.
+  llvm::SmallVector<const Stmt *, 0> OperandSources;
+  /// Of the `await_resume` call of a `co_await` or `co_yield`: the function
+  /// its operand calls directly (through parentheses, temporaries and
+  /// recognised moves), whose result the await is taken to give.
+  const FunctionDecl *Awaited = nullptr;
   /// Of an `ends`, the objects whose lifetimes end, by place (no order is
   /// meant).
   llvm::SmallVector<CEnd, 0> Ends;

@@ -13,6 +13,7 @@
 #include "ActorAnnotations.h"
 #include "CoroutineUtils.h"
 #include "ValueFlow.h"
+#include <set>
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ParentMapContext.h"
 #include "clang/AST/StmtCXX.h"
@@ -27,6 +28,8 @@ namespace clang::tidy::malterlib {
 
 ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
     : MalterlibCheck(Name, Context),
+      EngineOption(Options.get("Engine", "old")),
+      Engine(flow::engineOf(EngineOption)),
       RemovingMethods(listOption("RemovingMethods",
                                  CVocabulary::builtIn("RemovingMethods"))),
       IteratorMethods(listOption("IteratorMethods", BuiltInIteratorMethods)),
@@ -99,6 +102,7 @@ static bool castToChangeable(const Expr *Address, ASTContext &Context) {
 }
 
 void ActorPhaseCheck::storeCheckOptions(ClangTidyOptions::OptionMap &Opts) {
+  Options.store(Opts, "Engine", EngineOption);
   Options.store(Opts, "RemovingMethods", RemovingMethods);
   Options.store(Opts, "IteratorMethods", IteratorMethods);
   Options.store(Opts, "FreshKeyFunctions", FreshKeyFunctions);
@@ -595,7 +599,18 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   // The verification of the annotations, one body at a time: of a template
   // each instantiation, never its pattern (isVerifiedRoot).
   if (const auto *Root = Result.Nodes.getNodeAs<Decl>("verifyRoot")) {
+    Unit = &Context;
     verifyAnnotations(Root, Context, [&](const CVerifyFinding &Finding) {
+      // `DMibStaticStorage` by the engine the option names.
+      if (Engine != flow::EEngine::Old && isStaticFinding(Finding)) {
+        OldStatic.push_back(
+            {findingLocation(Finding.At, Context), Finding.Declared,
+             Finding.Kind == EVerifyFinding::Unfollowed
+                 ? EStaticKind::Unfollowed
+                 : EStaticKind::Unproven});
+        if (Engine == flow::EEngine::New)
+          return;
+      }
       reportVerification(Finding, Context);
     });
     return;
@@ -782,7 +797,12 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
                "entries of a member (DMibActorEntriesOf), can call it with "
                "what isn't verified to be one; call it directly")
               << Function;
-        else
+        else if (Engine != flow::EEngine::Old) {
+          // By the engine the option names.
+          OldStatic.push_back({Loc, Function, EStaticKind::PointerToFunction});
+          if (Engine == flow::EEngine::Both)
+            reportStatic(OldStatic.back(), Context);
+        } else
           diag(Loc, "a pointer to %0, which has a parameter declared to point "
                     "to what has static storage duration (DMibStaticStorage), "
                     "can call it with what isn't verified to be so; call it "
@@ -1432,7 +1452,14 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
              "one can be put in it or its slots given away; use the member "
              "directly")
             << Field << entriesOfDeclaration(Field);
-      else
+      else if (Engine != flow::EEngine::Old) {
+        // By the engine the option names.
+        OldStatic.push_back({reportLocation(Ref->getBeginLoc(),
+                                            Context.getSourceManager()),
+                             Field, EStaticKind::PointerToMember});
+        if (Engine == flow::EEngine::Both)
+          reportStatic(OldStatic.back(), Context);
+      } else
         diag(Ref->getBeginLoc(),
              "a pointer to %0, a member declared to point to what has static "
              "storage duration (DMibStaticStorage), is taken here, through "
@@ -1836,7 +1863,12 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
 void ActorPhaseCheck::reportVerification(const CVerifyFinding &Finding,
                                           ASTContext &Context) {
   // Never dropped for lack of a location (findingLocation, round 340).
-  const SourceLocation Loc = findingLocation(Finding.At, Context);
+  reportVerificationAt(Finding, findingLocation(Finding.At, Context), Context);
+}
+
+void ActorPhaseCheck::reportVerificationAt(const CVerifyFinding &Finding,
+                                            SourceLocation Loc,
+                                            ASTContext &Context) {
   if (Loc.isInvalid())
     return;
   const NamedDecl *Declared = Finding.Declared;
@@ -1931,6 +1963,189 @@ void ActorPhaseCheck::reportVerification(const CVerifyFinding &Finding,
               "what is put in it can't be told; put in it only entries of %2, "
               "or null")
         << Declared << Points << entriesOfDeclaration(Declared);
+}
+
+bool ActorPhaseCheck::isStaticFinding(const CVerifyFinding &Finding) {
+  return (Finding.Kind == EVerifyFinding::Unproven ||
+          Finding.Kind == EVerifyFinding::Unfollowed) &&
+         Finding.Declared && staticStorageOfDeclaration(Finding.Declared);
+}
+
+SourceLocation
+ActorPhaseCheck::staticFindingLocation(const void *At, SourceLocation Anchor,
+                                       ASTContext &Context) const {
+  if (At)
+    if (const SourceLocation Loc =
+            findingLocation(static_cast<const Stmt *>(At), Context);
+        Loc.isValid())
+      return Loc;
+  return reportLocation(Anchor, Context.getSourceManager());
+}
+
+void ActorPhaseCheck::onEndOfTranslationUnit() {
+  if (Engine != flow::EEngine::Old && Unit)
+    runNewEngine(*Unit);
+  OldStatic.clear();
+  Unit = nullptr;
+}
+
+void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
+  const SourceManager &SM = Context.getSourceManager();
+  flow::CFlowEngine NewEngine(Context, flow::staticStorageRows(), {});
+  std::vector<CStaticFinding> NewStatic;
+  // The roots the old engine verifies (isVerifiedRoot), and what they run:
+  // a lambda's call operator, a constructor clang makes, a default.
+  auto Wanted = [&](const flow::CRoot &Root) {
+    const Decl *Owner = flow::ownerOf(Root);
+    if (!Owner || Owner->isInvalidDecl() ||
+        SM.isInSystemHeader(Owner->getLocation()) || Owner->isTemplated())
+      return false;
+    return true;
+  };
+  NewEngine.run(
+      Wanted,
+      [&](const flow::CRowFinding &Finding) {
+        SourceLocation Loc;
+        EStaticKind Kind = EStaticKind::Unproven;
+        switch (Finding.Kind) {
+        case flow::CRowFinding::EKind::Unproven:
+        case flow::CRowFinding::EKind::Unfollowed:
+          // Every finding of the rows is about a declaration annotated so.
+          if (!Finding.Declared ||
+              !staticStorageOfDeclaration(Finding.Declared))
+            return;
+          Loc = staticFindingLocation(Finding.At, Finding.Anchor, Context);
+          Kind = Finding.Kind == flow::CRowFinding::EKind::Unfollowed
+                     ? EStaticKind::Unfollowed
+                     : EStaticKind::Unproven;
+          break;
+        case flow::CRowFinding::EKind::PointerToFunction:
+        case flow::CRowFinding::EKind::PointerToMember: {
+          // Where the function or member is named, past `&`.
+          const auto *Formed = static_cast<const Stmt *>(Finding.At);
+          if (const auto *Address = dyn_cast_or_null<UnaryOperator>(Formed);
+              Address && Address->getOpcode() == UO_AddrOf)
+            Formed = Address->getSubExpr()->IgnoreParenImpCasts();
+          Loc = reportLocation(Formed ? Formed->getBeginLoc() : Finding.Anchor,
+                               SM);
+          Kind = Finding.Kind == flow::CRowFinding::EKind::PointerToFunction
+                     ? EStaticKind::PointerToFunction
+                     : EStaticKind::PointerToMember;
+          break;
+        }
+        }
+        if (Loc.isInvalid())
+          return;
+        NewStatic.push_back({Loc, Finding.Declared, Kind, {}});
+      },
+      [&](const flow::CRefusedRoot &Refused) {
+        // CONTRACTS.md §5.14: one warning at the refused construct, which
+        // NOLINT suppresses like any of the check's.
+        if (!Refused.At.isValid())
+          return;
+        NewStatic.push_back({Refused.At,
+                             dyn_cast_or_null<NamedDecl>(Refused.Owner),
+                             EStaticKind::Refused, Refused.Reason});
+      });
+  // Each finding once (a default member initializer is verified in each
+  // constructor that runs it).
+  auto Key = [&](const CStaticFinding &Each) {
+    return std::make_tuple(
+        SM.getFileOffset(SM.getExpansionLoc(Each.At)),
+        SM.getFileID(SM.getExpansionLoc(Each.At)).getHashValue(),
+        static_cast<const void *>(Each.Declared),
+        static_cast<unsigned>(Each.Kind));
+  };
+  using CKey = decltype(Key(std::declval<CStaticFinding>()));
+  auto Unique = [&](std::vector<CStaticFinding> &Findings) {
+    std::set<CKey> Seen;
+    std::vector<CStaticFinding> Kept;
+    for (const CStaticFinding &Each : Findings)
+      if (Seen.insert(Key(Each)).second)
+        Kept.push_back(Each);
+    Findings = std::move(Kept);
+  };
+  Unique(NewStatic);
+  if (Engine == flow::EEngine::New) {
+    for (const CStaticFinding &Each : NewStatic)
+      reportStatic(Each, Context);
+    return;
+  }
+  // `both`: every difference, as its own report with both verdicts.
+  Unique(OldStatic);
+  std::set<CKey> Old, New;
+  for (const CStaticFinding &Each : OldStatic)
+    Old.insert(Key(Each));
+  for (const CStaticFinding &Each : NewStatic)
+    New.insert(Key(Each));
+  for (const CStaticFinding &Each : OldStatic)
+    if (!New.count(Key(Each)))
+      diag(Each.At, "engine difference (DMibStaticStorage): the old engine "
+                    "reports %0 here (%1), the new engine doesn't")
+          << Each.Declared << staticKindName(Each.Kind);
+  for (const CStaticFinding &Each : NewStatic)
+    if (!Old.count(Key(Each)))
+      diag(Each.At, "engine difference (DMibStaticStorage): the new engine "
+                    "reports %0 here (%1), the old engine doesn't")
+          << Each.Declared << staticKindName(Each.Kind);
+}
+
+const char *ActorPhaseCheck::staticKindName(EStaticKind Kind) {
+  switch (Kind) {
+  case EStaticKind::Unproven:
+    return "unproven";
+  case EStaticKind::Unfollowed:
+    return "unfollowed";
+  case EStaticKind::PointerToFunction:
+    return "a pointer to a function with an annotated parameter";
+  case EStaticKind::PointerToMember:
+    return "a pointer to an annotated member";
+  case EStaticKind::Refused:
+    return "not analysed";
+  }
+  return "";
+}
+
+void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
+                                   ASTContext &Context) {
+  switch (Each.Kind) {
+  case EStaticKind::Unproven:
+  case EStaticKind::Unfollowed: {
+    CVerifyFinding Finding;
+    Finding.Kind = Each.Kind == EStaticKind::Unfollowed
+                       ? EVerifyFinding::Unfollowed
+                       : EVerifyFinding::Unproven;
+    Finding.Declared = Each.Declared;
+    reportVerificationAt(Finding, Each.At, Context);
+    return;
+  }
+  case EStaticKind::PointerToFunction:
+    diag(Each.At, "a pointer to %0, which has a parameter declared to point "
+                  "to what has static storage duration (DMibStaticStorage), "
+                  "can call it with what isn't verified to be so; call it "
+                  "directly")
+        << Each.Declared;
+    return;
+  case EStaticKind::PointerToMember:
+    diag(Each.At, "a pointer to %0, a member declared to point to what has "
+                  "static storage duration (DMibStaticStorage), is taken here, "
+                  "through which what may not be can be put in it or its slot "
+                  "given away; use the member directly")
+        << Each.Declared;
+    return;
+  case EStaticKind::Refused:
+    if (Each.Declared)
+      diag(Each.At, "%0 is not analysed by the malterlib checks because it "
+                    "uses %1; nothing in it is verified or credited "
+                    "(DMibStaticStorage)")
+          << diagnosticDecl(Each.Declared) << Each.Reason;
+    else
+      diag(Each.At, "this is not analysed by the malterlib checks because it "
+                    "uses %0; nothing in it is verified or credited "
+                    "(DMibStaticStorage)")
+          << Each.Reason;
+    return;
+  }
 }
 
 void ActorPhaseCheck::checkPhaseUse(const Expr *Use,

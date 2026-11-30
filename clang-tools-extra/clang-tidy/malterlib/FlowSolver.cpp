@@ -290,8 +290,30 @@ public:
   CValue &openContents(unsigned Cell);
   CValue cellValue(const CState &S, unsigned Cell);
   bool hasValue(const CState &S, unsigned Id) const;
+  /// Whether \p Id, a place of a frame object of the root, is of an object
+  /// whose declaration has run or was itself given its value (Declared); of
+  /// any other place, true.
+  bool declared(const CState &S, unsigned Id) const;
+  void markDeclared(CState &S, unsigned Id) {
+    auto It = llvm::lower_bound(S.Declared, Id);
+    if (It == S.Declared.end() || *It != Id)
+      S.Declared.insert(It, Id);
+  }
+  /// Whether a value of \p Value names a place under initialization: a
+  /// frame object not yet declared, or in a constructor `This` before every
+  /// member has its value.
+  bool underInitialization(const CState &S, const CValue &Value) const;
   CValue loadPlace(CState &S, unsigned Id, bool &bStale);
   CValue load(CState &S, const CValue &From);
+  /// The declaration a place is of, which a source row may be on: of a
+  /// root its variable or parameter, of a member step the member.
+  const Decl *declarationOf(unsigned Id) const;
+  /// A `Synthetic` of \p Kind made from \p Declared, the type it points to
+  /// or refers to being \p Type.
+  CTarget syntheticTarget(const Decl *Declared, ESynthetic Kind,
+                          QualType Type);
+  /// The rules' visitor of the replay (CFlowSolver::setVisitor).
+  std::function<void(unsigned, unsigned, CState &)> Visit;
   void settle(CValue &Value, unsigned Register = 0);
   /// Whether a value made from \p From is Stale.
   bool derivedStale(llvm::ArrayRef<const CValue *> From) const;
@@ -475,6 +497,7 @@ QualType CFlowSolver::CImpl::rootType(const CPlace &Place) const {
   case ERoot::Temporary:
   case ERoot::Heap:
   case ERoot::Exception:
+  case ERoot::Synthetic:
     return Place.Type;
   }
   return {};
@@ -741,6 +764,50 @@ CValue CFlowSolver::CImpl::cellValue(const CState &S, unsigned Cell) {
   return initial(Cell);
 }
 
+bool CFlowSolver::CImpl::declared(const CState &S, unsigned Id) const {
+  const CPlace &Root = Places[Places[Id].Root].Place;
+  // Of the object a constructor makes, a member's initializer has run.
+  if (bConstructor && Root.Root == ERoot::This && !Places[Id].bThroughMemory)
+    return hasValue(S, Id);
+  if (Root.Root != ERoot::Local && Root.Root != ERoot::Temporary)
+    return true;
+  if (Places[Id].bThroughMemory)
+    return true;
+  for (int At = Id; At >= 0; At = Places[At].Parent)
+    if (llvm::binary_search(S.Declared, static_cast<unsigned>(At)))
+      return true;
+  return false;
+}
+
+bool CFlowSolver::CImpl::underInitialization(const CState &S,
+                                             const CValue &Value) const {
+  for (const CTarget Target : Value.Targets) {
+    if (Target.kind() != ETarget::Place)
+      continue;
+    const unsigned Id = Target.id();
+    if (!declared(S, Id))
+      return true;
+    // A default member initializer runs while its object is being made.
+    if (IR.Kind == ERootKind::DefaultInitializer &&
+        Places[Places[Id].Root].Place.Root == ERoot::This &&
+        !Places[Id].bThroughMemory)
+      return true;
+    if (bConstructor && Places[Places[Id].Root].Place.Root == ERoot::This &&
+        !Places[Id].bThroughMemory)
+      if (const auto *Constructor = dyn_cast_or_null<CXXConstructorDecl>(IR.Owner))
+        for (const FieldDecl *Field : Constructor->getParent()->fields()) {
+          bool bHas = false;
+          for (const unsigned Each : S.HasValue)
+            bHas |= Places[Each].Place.Path.size() == 1 &&
+                    Places[Each].Place.Path.back().Kind == EStep::Field &&
+                    Places[Each].Place.Path.back().Declaration == Field;
+          if (!bHas)
+            return true;
+        }
+  }
+  return false;
+}
+
 bool CFlowSolver::CImpl::hasValue(const CState &S, unsigned Id) const {
   // Of the object a constructor makes: whether the member or base the place
   // is in has had its initializer on every path.
@@ -803,14 +870,90 @@ CValue CFlowSolver::CImpl::loadPlace(CState &S, unsigned Id, bool &bStale) {
   return Value;
 }
 
+const Decl *CFlowSolver::CImpl::declarationOf(unsigned Id) const {
+  const CPlace &Place = Places[Id].Place;
+  if (Place.Path.empty()) {
+    switch (Place.Root) {
+    case ERoot::Local:
+    case ERoot::ParamReferent:
+    case ERoot::Global:
+    case ERoot::ThreadLocal:
+    case ERoot::Captured:
+      return static_cast<const Decl *>(Place.Anchor);
+    case ERoot::This:
+    case ERoot::StaticLiteral:
+    case ERoot::Temporary:
+    case ERoot::Heap:
+    case ERoot::ReturnSlot:
+    case ERoot::Exception:
+    case ERoot::Synthetic:
+      return nullptr;
+    }
+    return nullptr;
+  }
+  const CStep &Last = Place.Path.back();
+  return Last.Kind == EStep::Field ? Last.Declaration : nullptr;
+}
+
+CTarget CFlowSolver::CImpl::syntheticTarget(const Decl *Declared,
+                                            ESynthetic Kind, QualType Type) {
+  CPlace Made;
+  Made.Root = ERoot::Synthetic;
+  Made.Anchor = Declared;
+  Made.Context = static_cast<unsigned>(Kind);
+  Made.Type = Type;
+  return placeTarget(intern(Made)).withMut(false);
+}
+
 CValue CFlowSolver::CImpl::load(CState &S, const CValue &From) {
   CValue Result;
   bool bStale = false;
   for (const CTarget Target : From.Targets) {
     switch (Target.kind()) {
-    case ETarget::Place:
-      Result.join(loadPlace(S, Target.id(), bStale));
+    case ETarget::Place: {
+      CValue Held = loadPlace(S, Target.id(), bStale);
+      // A source row (CONTRACTS.md §2, cell (1)): a load of an annotated
+      // declaration after it has its value gives a `Synthetic`; what it
+      // holds before it has its value (`uninit`), and `null`, stay. An
+      // EXACT cell given a value on every way has its value, whatever it was
+      // given.
+      ESynthetic Kind;
+      if (const Decl *Declared = declarationOf(Target.id());
+          Declared && Contracts.loadSource(Declared, Kind)) {
+        // An EXACT cell given a value on every way; any other place of a
+        // frame object of the root, once its declaration has run or it was
+        // given its value.
+        const bool bExact = isExactCell(Target.id());
+        const bool bGiven =
+            bExact ? llvm::all_of(cellsOf(Target.id()).Cells,
+                                  [&](unsigned Cell) {
+                                    return S.Cells.count(Cell);
+                                  })
+                   : declared(S, Target.id());
+        // An EXACT cell holds `uninit` itself until given a value.
+        if (!bGiven && !bExact)
+          Held.add(CTarget::make(ETarget::Uninit, 0, false));
+        CValue Given;
+        bool bSome = bGiven;
+        for (const CTarget Each : Held.Targets) {
+          if (Each.kind() == ETarget::Null ||
+              (Each.kind() == ETarget::Uninit && !bGiven))
+            Given.add(Each);
+          else if (Each.kind() != ETarget::Uninit)
+            bSome = true;
+        }
+        if (bSome) {
+          QualType Type = Places[Target.id()].Type;
+          if (!Type.isNull())
+            Type = Type->isPointerType() ? Type->getPointeeType()
+                                         : Type.getNonReferenceType();
+          Given.add(syntheticTarget(Declared, Kind, Type));
+        }
+        Held = std::move(Given);
+      }
+      Result.join(Held);
       break;
+    }
     case ETarget::Unknown:
       Result.add(unknownTarget(CurrentSite));
       break;
@@ -1138,7 +1281,21 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
   const CCallContract Contract =
       Contracts.contractOf(Callee, Arguments.size(), Form);
   CValue Result;
-  if (Contract.bResolved && Contract.Result == EResult::Argument &&
+  // A source row (CONTRACTS.md §2, cell (1)): a call of a function annotated
+  // on its result, or the await of one, gives a `Synthetic`.
+  ESynthetic Kind;
+  const FunctionDecl *Source = Instruction.Awaited ? Instruction.Awaited : Callee;
+  if (Source && Form != ECallForm::Construct &&
+      Contracts.callSource(Source, Instruction.Awaited != nullptr, Kind) &&
+      llvm::none_of(Arguments, [&](const CValue &Argument) {
+        return underInitialization(S, Argument);
+      })) {
+    QualType Type = Callee ? Callee->getReturnType() : QualType();
+    if (!Type.isNull())
+      Type = Type->isPointerType() ? Type->getPointeeType()
+                                   : Type.getNonReferenceType();
+    Result.add(syntheticTarget(Source, Kind, Type));
+  } else if (Contract.bResolved && Contract.Result == EResult::Argument &&
       Contract.ResultArgument < Arguments.size()) {
     Result = Arguments[Contract.ResultArgument];
     // `as_const`: a view that can't change what it shows.
@@ -1413,6 +1570,7 @@ void CFlowSolver::CImpl::applyDefault(CState &S,
       case ERoot::ThreadLocal:
       case ERoot::StaticLiteral:
       case ERoot::Captured:
+      case ERoot::Synthetic:
         Result.add(placeTarget(intern(Root)));
         break;
       }
@@ -1545,6 +1703,11 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
     } else
       Value = valueOf(S, Given);
     bInitializing = static_cast<EStore>(Instruction.Kind) == EStore::Init;
+    // A member of an object being initialized has its value from here.
+    if (bInitializing)
+      for (const CTarget Target : Destination.Targets)
+        if (Target.kind() == ETarget::Place)
+          markDeclared(S, Target.id());
     // A default member initializer's value: what it stores into the object.
     if (bDefault && IR.Kind == ERootKind::DefaultInitializer && bReplaying)
       for (const CTarget Target : Destination.Targets)
@@ -1722,7 +1885,7 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
         continue;
       }
       Result.add(CTarget::make(ETarget::Place,
-                               stepPlace(Id, {EStep::Any, nullptr, 1}),
+                               stepPlace(Id, {EStep::Any, nullptr, 2}),
                                Target.mut()));
     }
     setRegister(S, Instruction.Result, std::move(Result));
@@ -1759,6 +1922,9 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
       Returned.join(valueOf(S, Instruction.Operands[0]));
     break;
   case EOp::Decl:
+    if (Instruction.Target.Kind == EOperand::Place)
+      markDeclared(S, Instruction.Target.Id);
+    break;
   case EOp::Coret:
   case EOp::Throw:
   case EOp::Param:
@@ -1856,6 +2022,17 @@ bool CFlowSolver::CImpl::joinState(CState &Into, const CState &From,
   if (From.bSuspended && !Into.bSuspended) {
     Into.bSuspended = true;
     bChanged = true;
+  }
+  // Declared, or given its value, on every path.
+  {
+    llvm::SmallVector<unsigned, 4> Both;
+    std::set_intersection(Into.Declared.begin(), Into.Declared.end(),
+                          From.Declared.begin(), From.Declared.end(),
+                          std::back_inserter(Both));
+    if (Both.size() != Into.Declared.size()) {
+      Into.Declared = std::move(Both);
+      bChanged = true;
+    }
   }
   // Has its value on every path.
   llvm::SmallVector<unsigned, 4> Both;
@@ -2028,6 +2205,10 @@ void CFlowSolver::CImpl::run(unsigned Block, CState S,
         Before = State;
       if (!Work && Made.Instructions[Index].Op == EOp::Point)
         Points.push_back({At, Index, State});
+      if (!Work && Visit) {
+        CurrentSite = FirstSite[At] + Index;
+        Visit(At, Index, State);
+      }
       transfer(State, At, Index);
     }
     if (!Work && At == IR.Exit)
@@ -2231,6 +2412,42 @@ std::string CFlowSolver::valueText(const CValue &Value,
 
 std::string CFlowSolver::placeText(unsigned Place) const {
   return flow::placeText(Impl->IR, Impl->Places[Place].Place);
+}
+
+void CFlowSolver::setVisitor(
+    std::function<void(unsigned Block, unsigned Index, CState &S)> Visit) {
+  Impl->Visit = std::move(Visit);
+}
+
+CValue CFlowSolver::valueOf(CState &S, const COperand &Operand) {
+  return Impl->valueOf(S, Operand);
+}
+
+CValue CFlowSolver::load(CState &S, const CValue &From) {
+  return Impl->load(S, From);
+}
+
+const CPlace &CFlowSolver::place(unsigned Place) const {
+  return Impl->Places[Place].Place;
+}
+
+QualType CFlowSolver::placeType(unsigned Place) const {
+  return Impl->Places[Place].Type;
+}
+
+int CFlowSolver::parentOf(unsigned Place) const {
+  return Impl->Places[Place].Parent;
+}
+
+bool CFlowSolver::isExact(unsigned Place) const {
+  return Impl->isExactCell(Place);
+}
+
+const FunctionDecl *CFlowSolver::functionOf(CTarget Target) const {
+  return Target.kind() == ETarget::Function &&
+                 Target.id() < Impl->Functions.size()
+             ? Impl->Functions[Target.id()]
+             : nullptr;
 }
 
 void CFlowSolver::dumpCells(llvm::raw_ostream &Out,

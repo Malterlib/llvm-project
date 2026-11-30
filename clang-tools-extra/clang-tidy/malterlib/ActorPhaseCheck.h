@@ -12,6 +12,7 @@
 #include "MalterlibCheck.h"
 #include "NamingUtils.h"
 #include "AnnotationVerifier.h"
+#include "FlowEngine.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include <memory>
@@ -41,7 +42,10 @@ public:
     EntriesOfClassesChecked.clear();
     WrittenMisuses.clear();
     References.clear();
+    OldStatic.clear();
+    Unit = nullptr;
   }
+  void onEndOfTranslationUnit() override;
   std::optional<TraversalKind> getCheckTraversalKind() const override {
     return TK_AsIs;
   }
@@ -69,6 +73,8 @@ private:
   /// Reports what the verification of the annotations finds
   /// (verifyAnnotations).
   void reportVerification(const CVerifyFinding &Finding, ASTContext &Context);
+  void reportVerificationAt(const CVerifyFinding &Finding, SourceLocation Loc,
+                            ASTContext &Context);
   /// Reports a declaration made `DMibActorEntriesOf(Member)` that can't hold
   /// entries of \p Member (S1, S3).
   /// The class rule of DMibActorEntriesOf (VERIFY-GRAMMAR B): a class that
@@ -81,6 +87,40 @@ private:
   llvm::DenseSet<std::pair<const Decl *, unsigned>> WrittenMisuses;
   void checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
                                  ASTContext &Context);
+
+  /// Which engine verifies `DMibStaticStorage` (the `Engine` option: `old`,
+  /// `new` or `both`); every other rule is the old engine's in all three.
+  const std::string EngineOption;
+  const flow::EEngine Engine;
+  /// Of `both`, the old engine's static-storage findings, compared with the
+  /// new engine's at the end of the translation unit: where each is
+  /// reported, about what, and its text.
+  enum class EStaticKind : uint8_t {
+    Unproven,
+    Unfollowed,
+    PointerToFunction,
+    PointerToMember,
+    /// A root the rule needs, refused (CONTRACTS.md §5.14).
+    Refused,
+  };
+  struct CStaticFinding {
+    SourceLocation At;
+    const NamedDecl *Declared = nullptr;
+    EStaticKind Kind = EStaticKind::Unproven;
+    std::string Reason;
+  };
+  static const char *staticKindName(EStaticKind Kind);
+  void reportStatic(const CStaticFinding &Each, ASTContext &Context);
+  std::vector<CStaticFinding> OldStatic;
+  ASTContext *Unit = nullptr;
+  /// Whether \p Finding is one of `DMibStaticStorage`'s.
+  static bool isStaticFinding(const CVerifyFinding &Finding);
+  /// The new engine of the translation unit: the static-storage rows
+  /// verified on every root, the refused roots the rule needs reported.
+  void runNewEngine(ASTContext &Context);
+  /// The location a finding of either engine is reported at.
+  SourceLocation staticFindingLocation(const void *At, SourceLocation Anchor,
+                                       ASTContext &Context) const;
 
   const std::string RemovingMethods;
   const std::string IteratorMethods;

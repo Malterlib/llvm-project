@@ -1,0 +1,774 @@
+//===----------------------------------------------------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "FlowRules.h"
+#include "ActorAnnotations.h"
+#include "CoroutineUtils.h"
+#include "TypeSummary.h"
+#include "clang/AST/DeclCXX.h"
+#include "llvm/ADT/DenseSet.h"
+
+namespace clang::tidy::malterlib::flow {
+
+llvm::ArrayRef<CRow> staticStorageRows() {
+  // CONTRACTS.md §2.5: (1) source, (2) sink at every site of §2.0.2, (3)
+  // call, (4) leaving.
+  static const CRow Rows[] = {
+      {EAnnotation::StaticStorage, ECell::Source, ESite::Load},
+      {EAnnotation::StaticStorage, ECell::Source, ESite::CallResult},
+      {EAnnotation::StaticStorage, ECell::Source, ESite::AwaitResult},
+      {EAnnotation::StaticStorage, ECell::Sink, ESite::Store},
+      {EAnnotation::StaticStorage, ECell::Sink, ESite::Argument},
+      {EAnnotation::StaticStorage, ECell::Sink, ESite::Return},
+      {EAnnotation::StaticStorage, ECell::Sink, ESite::Coreturn},
+      {EAnnotation::StaticStorage, ECell::Sink, ESite::BoundArgument},
+      {EAnnotation::StaticStorage, ECell::Call, ESite::CallParameter},
+      {EAnnotation::StaticStorage, ECell::Leaving, ESite::MutableViewEscapes},
+      {EAnnotation::StaticStorage, ECell::Leaving, ESite::PointerFormation},
+  };
+  return Rows;
+}
+
+/// Whether \p Rows has a row of \p Cell at \p Site of \p Annotation.
+static bool hasRow(llvm::ArrayRef<CRow> Rows, EAnnotation Annotation,
+                   ECell Cell, ESite Site, const CRow **Found = nullptr) {
+  for (const CRow &Row : Rows)
+    if (Row.Annotation == Annotation && Row.Cell == Cell && Row.Site == Site) {
+      if (Found)
+        *Found = &Row;
+      return true;
+    }
+  return false;
+}
+
+/// A coroutine's copy of a by-value parameter is the parameter: the frame
+/// variable clang makes of it, named as it, in the coroutine. A parameter of
+/// an inheriting constructor is the inherited constructor's.
+static const Decl *declaredAs(const Decl *Declared) {
+  if (const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Declared))
+    if (const auto *Constructor =
+            dyn_cast<CXXConstructorDecl>(Parameter->getDeclContext());
+        Constructor && Constructor->isInheritingConstructor())
+      if (const CXXConstructorDecl *Inherited =
+              Constructor->getInheritedConstructor().getConstructor();
+          Inherited &&
+          Parameter->getFunctionScopeIndex() < Inherited->getNumParams())
+        return Inherited->getParamDecl(Parameter->getFunctionScopeIndex());
+  const auto *Variable = dyn_cast_or_null<VarDecl>(Declared);
+  if (!Variable || isa<ParmVarDecl>(Variable) || !Variable->isImplicit())
+    return Declared;
+  if (const auto *Function = dyn_cast<FunctionDecl>(Variable->getDeclContext()))
+    for (const ParmVarDecl *Parameter : Function->parameters())
+      if (Parameter->getName() == Variable->getName())
+        return Parameter;
+  return Declared;
+}
+
+bool carries(const Decl *Declared, EAnnotation Annotation) {
+  Declared = declaredAs(Declared);
+  if (!Declared)
+    return false;
+  switch (Annotation) {
+  case EAnnotation::StaticStorage:
+    return staticStorageOfDeclaration(Declared) &&
+           !staticStorageMisuse(Declared);
+  }
+  return false;
+}
+
+bool CRowContracts::loadSource(const Decl *Declared, ESynthetic &Kind) const {
+  // A capture by copy of a closure that can't change it, made only with
+  // what is static (of one by reference the address it holds names what it
+  // refers to already).
+  if (const auto *Field = dyn_cast_or_null<FieldDecl>(Declared);
+      Captures && Field && Field->getParent()->isLambda() &&
+      !Field->getType()->isReferenceType()) {
+    const auto *Closure = dyn_cast<CXXRecordDecl>(Field->getParent());
+    const CXXMethodDecl *Operator =
+        Closure ? Closure->getLambdaCallOperator() : nullptr;
+    const auto It = Captures->Static.find(Field);
+    if (Operator && Operator->isConst() && It != Captures->Static.end() &&
+        It->second) {
+      Kind = ESynthetic::Static;
+      return true;
+    }
+  }
+  for (const CRow &Row : Rows)
+    if (Row.Cell == ECell::Source && Row.Site == ESite::Load &&
+        !isa<FunctionDecl>(Declared) && carries(Declared, Row.Annotation)) {
+      Kind = Row.Gives;
+      return true;
+    }
+  return false;
+}
+
+bool CRowContracts::callSource(const FunctionDecl *Callee, bool bAwaited,
+                               ESynthetic &Kind) const {
+  for (const CRow &Row : Rows) {
+    if (Row.Cell != ECell::Source ||
+        Row.Site != (bAwaited ? ESite::AwaitResult : ESite::CallResult) ||
+        !carries(Callee, Row.Annotation))
+      continue;
+    // An awaited coroutine gives what it returned only when its result is a
+    // future (no `await_transform` body is read).
+    if (bAwaited && !returnsMalterlibFuture(Callee))
+      continue;
+    Kind = Row.Gives;
+    return true;
+  }
+  return false;
+}
+
+bool isStaticPlace(const CFlowSolver &Solver, unsigned Place) {
+  // Up the path to the root: each step containment.
+  unsigned At = Place;
+  for (int Parent = Solver.parentOf(At); Parent >= 0;
+       At = static_cast<unsigned>(Parent), Parent = Solver.parentOf(At)) {
+    const CStep &Step = Solver.place(At).Path.back();
+    switch (Step.Kind) {
+    case EStep::Field:
+      // A member that isn't a reference (what it refers to is reached by
+      // leaving containment); of a wildcard member, any member.
+      if (const auto *Field = dyn_cast_or_null<FieldDecl>(Step.Declaration);
+          Field && Field->getType()->isReferenceType())
+        return false;
+      break;
+    case EStep::Base:
+    case EStep::Element:
+      break;
+    case EStep::Any:
+      // Somewhere inside, or a pointer into it stepped by a number:
+      // contained; somewhere reached through a pointer: not.
+      if (Step.Index == 1)
+        return false;
+      break;
+    case EStep::Deref:
+      return false;
+    }
+  }
+  const CPlace &Root = Solver.place(At);
+  switch (Root.Root) {
+  case ERoot::Global:
+  case ERoot::StaticLiteral:
+    return true;
+  case ERoot::Synthetic:
+    return static_cast<ESynthetic>(Root.Context) == ESynthetic::Static;
+  case ERoot::ParamReferent:
+    // What a reference parameter annotated so refers to.
+    return carries(static_cast<const Decl *>(Root.Anchor),
+                   EAnnotation::StaticStorage);
+  case ERoot::Local:
+  case ERoot::This:
+  case ERoot::ThreadLocal:
+  case ERoot::Temporary:
+  case ERoot::Heap:
+  case ERoot::Captured:
+  case ERoot::ReturnSlot:
+  case ERoot::Exception:
+    return false;
+  }
+  return false;
+}
+
+bool isStaticOrNull(const CFlowSolver &Solver, const CValue &Value) {
+  if (Value.Targets.empty())
+    return false;
+  for (const CTarget Target : Value.Targets)
+    switch (Target.kind()) {
+    case ETarget::Null:
+      break;
+    case ETarget::Place:
+      if (!isStaticPlace(Solver, Target.id()))
+        return false;
+      break;
+    case ETarget::Uninit:
+    case ETarget::Function:
+    case ETarget::Unknown:
+      return false;
+    }
+  return true;
+}
+
+namespace {
+
+/// The verification query of one root (verifyRows).
+class CVerification {
+public:
+  CVerification(llvm::ArrayRef<CRow> Rows, CFlowSolver &Solver,
+                ASTContext &Context, CTypeSummary *Types,
+                std::function<void(const CRowFinding &)> Report,
+                CCaptureCredits *Credits)
+      : Rows(Rows), Solver(Solver), IR(Solver.ir()), Context(Context),
+        Types(Types), Report(std::move(Report)), Credits(Credits) {
+    for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
+      for (unsigned Index = 0; Index < IR.Blocks[Block].Instructions.size();
+           ++Index) {
+        const CInstruction &Each = IR.Blocks[Block].Instructions[Index];
+        if (Each.Op == EOp::Default && Each.Result)
+          Defaults.insert(Each.Result);
+        // The uses of each temporary, for the kept bound calls.
+        for (unsigned iOperand = 0; iOperand < Each.Operands.size();
+             ++iOperand)
+          if (const COperand &Operand = Each.Operands[iOperand];
+              Operand.Kind == EOperand::Place ||
+              Operand.Kind == EOperand::Address ||
+              Operand.Kind == EOperand::Object)
+            Uses[Operand.Id].push_back({Block, Index, iOperand});
+      }
+  }
+
+  void visit(unsigned Block, unsigned Index, CState &S);
+
+private:
+  /// The sink rows' annotation \p Declared carries, if any, at \p Site.
+  bool sinkOf(const Decl *Declared, ESite Site, EAnnotation &Annotation) const;
+  /// Proves \p Value for the row of \p Annotation; reports a failure.
+  void prove(EAnnotation Annotation, const CValue &Value,
+             const CInstruction &Instruction, unsigned iOperand,
+             const NamedDecl *Declared);
+  void report(CRowFinding::EKind Kind, const CInstruction &Instruction,
+              unsigned iOperand, const NamedDecl *Declared);
+  /// The declaration a destination place is of, as the solver's
+  /// declarationOf: of a root its variable, of a member step the member.
+  const Decl *declarationOf(unsigned Place) const;
+  void store(const CInstruction &Instruction, CState &S);
+  void call(const CInstruction &Instruction, CState &S);
+  void ret(const CInstruction &Instruction, CState &S);
+
+  llvm::ArrayRef<CRow> Rows;
+  CFlowSolver &Solver;
+  const CFunctionIR &IR;
+  ASTContext &Context;
+  CTypeSummary *Types;
+  std::function<void(const CRowFinding &)> Report;
+  CCaptureCredits *Credits;
+  /// Whether an object of \p Holder holds or can refer to one of \p Held.
+  bool holds(QualType Holder, QualType Held) const {
+    // A future holds what the call gives, never the call.
+    return !Holder.isNull() && !Held.isNull() && Types &&
+           !isMalterlibFutureType(Holder) && Types->canHold(Holder, Held);
+  }
+  /// Whether the result object of the root was made by a call of a function
+  /// annotated alike on its result (a future returned from one, r336).
+  bool bReturnSlotFromSource = false;
+  /// Each finding once: the instruction's site, the operand, the
+  /// declaration.
+  llvm::DenseSet<std::tuple<unsigned, unsigned, unsigned, const void *>> Done;
+  unsigned CurrentBlock = 0;
+  unsigned CurrentIndex = 0;
+  /// The registers a `default` defines.
+  llvm::DenseSet<unsigned> Defaults;
+  /// The value each temporary was initialized with, where it is made: what
+  /// a prvalue given to the binder is (it is judged as an argument of a
+  /// direct call of the target, §2.0.4).
+  llvm::DenseMap<unsigned, CValue> TemporaryInit;
+  /// Of each place an operand names, where: block, instruction, operand.
+  struct CUse {
+    unsigned Block, Index, Operand;
+  };
+  llvm::DenseMap<unsigned, llvm::SmallVector<CUse, 2>> Uses;
+  /// Whether the bound call whose result object is \p Object is kept beyond
+  /// its full expression (CONTRACTS.md §2.0.4), by the uses of a temporary
+  /// in the IR: the object of a call of its own class (followed into what
+  /// that gives), the operand of a `co_await` (`await_transform`, `operator
+  /// co_await`), an argument of a free function and an end keep nothing;
+  /// anything else (a copy into another object, an argument of a member
+  /// function of another object or of a constructor) keeps it.
+  bool kept(const COperand &Object, llvm::DenseSet<unsigned> &Seen) const;
+  void bound(const CInstruction &Instruction, const CBoundCall &Bound,
+             CState &S);
+  void formed(const CInstruction &Instruction);
+  /// The leaving rows: a non-const view of an annotated slot given to a
+  /// call that may change it or keep it, returned, or stored where it isn't
+  /// followed (memory, an OPEN cell).
+  void leaving(const CInstruction &Instruction, CState &S, unsigned Offset);
+  void leavingValue(const CValue &Given, const CInstruction &Instruction,
+                    unsigned iOperand);
+};
+
+} // namespace
+
+bool CVerification::sinkOf(const Decl *Declared, ESite Site,
+                           EAnnotation &Annotation) const {
+  for (const CRow &Row : Rows)
+    if (Row.Cell == ECell::Sink && Row.Site == Site && Declared &&
+        carries(Declared, Row.Annotation)) {
+      Annotation = Row.Annotation;
+      return true;
+    }
+  return false;
+}
+
+const Decl *CVerification::declarationOf(unsigned Place) const {
+  const CPlace &Made = Solver.place(Place);
+  if (Made.Path.empty()) {
+    switch (Made.Root) {
+    case ERoot::Local:
+    case ERoot::Global:
+    case ERoot::ThreadLocal:
+    case ERoot::Captured:
+      return static_cast<const Decl *>(Made.Anchor);
+    case ERoot::ParamReferent:
+    case ERoot::This:
+    case ERoot::StaticLiteral:
+    case ERoot::Temporary:
+    case ERoot::Heap:
+    case ERoot::ReturnSlot:
+    case ERoot::Exception:
+    case ERoot::Synthetic:
+      return nullptr;
+    }
+    return nullptr;
+  }
+  const CStep &Last = Made.Path.back();
+  return Last.Kind == EStep::Field ? Last.Declaration : nullptr;
+}
+
+void CVerification::report(CRowFinding::EKind Kind,
+                           const CInstruction &Instruction, unsigned iOperand,
+                           const NamedDecl *Declared) {
+  // Of a coroutine's copy of a parameter, the parameter.
+  Declared = dyn_cast_or_null<NamedDecl>(declaredAs(Declared));
+  if (!Done.insert({CurrentBlock, CurrentIndex, iOperand, Declared}).second)
+    return;
+  CRowFinding Finding;
+  Finding.Kind = Kind;
+  Finding.At = iOperand < Instruction.OperandSources.size()
+                   ? static_cast<const void *>(
+                         Instruction.OperandSources[iOperand])
+                   : nullptr;
+  Finding.Anchor = Instruction.Anchor;
+  Finding.Declared = Declared;
+  Report(Finding);
+}
+
+void CVerification::prove(EAnnotation Annotation, const CValue &Value,
+                          const CInstruction &Instruction, unsigned iOperand,
+                          const NamedDecl *Declared) {
+  bool bProven = false;
+  for (const CRow &Row : Rows)
+    if (Row.Annotation == Annotation && Row.Cell == ECell::Sink)
+      switch (Row.Proof) {
+      case EProof::StaticOrNull:
+        bProven = isStaticOrNull(Solver, Value);
+        break;
+      }
+  if (!bProven)
+    report(CRowFinding::EKind::Unproven, Instruction, iOperand, Declared);
+}
+
+void CVerification::store(const CInstruction &Instruction, CState &S) {
+  if (Instruction.Operands.empty())
+    return;
+  // A copy of a whole object gives each annotated member the value of the
+  // same member, annotated alike.
+  if (Instruction.Operands[0].Kind == EOperand::Object)
+    return;
+  // A temporary made: what it is made with.
+  if (Instruction.Target.Kind == EOperand::Place &&
+      static_cast<EStore>(Instruction.Kind) == EStore::Init &&
+      Solver.place(Instruction.Target.Id).Root == ERoot::Temporary &&
+      Solver.place(Instruction.Target.Id).Path.empty())
+    TemporaryInit[Instruction.Target.Id] =
+        Solver.valueOf(S, Instruction.Operands[0]);
+  const CValue Destination = Solver.valueOf(S, Instruction.Target);
+  // A view stored where it isn't followed leaves.
+  if (llvm::any_of(Destination.Targets, [&](CTarget Target) {
+        return Target.kind() != ETarget::Place || !Solver.isExact(Target.id());
+      }))
+    leavingValue(Solver.valueOf(S, Instruction.Operands[0]), Instruction, 0);
+  for (const CTarget Target : Destination.Targets) {
+    if (Target.kind() != ETarget::Place)
+      continue;
+    const Decl *Declared = declarationOf(Target.id());
+    // A capture: a member of a closure.
+    if (const auto *Field = dyn_cast_or_null<FieldDecl>(Declared);
+        Credits && Field && Field->getParent()->isLambda()) {
+      const bool bStatic =
+          isStaticOrNull(Solver, Solver.valueOf(S, Instruction.Operands[0]));
+      const auto [It, bNew] = Credits->Static.try_emplace(Field, bStatic);
+      if (!bNew)
+        It->second = It->second && bStatic;
+    }
+    EAnnotation Annotation;
+    if (!sinkOf(Declared, ESite::Store, Annotation))
+      continue;
+    prove(Annotation, Solver.valueOf(S, Instruction.Operands[0]), Instruction,
+          0, dyn_cast<NamedDecl>(Declared));
+  }
+}
+
+bool CVerification::kept(const COperand &Object,
+                         llvm::DenseSet<unsigned> &Seen) const {
+  if (Object.Kind != EOperand::Place)
+    return Object.Kind != EOperand::None;
+  const CPlace &Made = Solver.place(Object.Id);
+  if (Made.Root != ERoot::Temporary || !Made.Path.empty())
+    return true;
+  if (!Seen.insert(Object.Id).second)
+    return false;
+  const auto It = Uses.find(Object.Id);
+  if (It == Uses.end())
+    return false;
+  const auto *Class = Made.Type.isNull()
+                          ? nullptr
+                          : Made.Type->getAsCXXRecordDecl();
+  for (const CUse &Use : It->second) {
+    const CInstruction &User = IR.Blocks[Use.Block].Instructions[Use.Index];
+    switch (User.Op) {
+    case EOp::Call: {
+      const auto *Callee = dyn_cast_or_null<FunctionDecl>(User.Declaration);
+      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+      // A call of its own: what it gives is judged in turn when it holds
+      // or can refer to the bound call; a future or anything else runs or
+      // takes it.
+      if (Use.Operand == 0 && Method && !Method->isStatic() && Class &&
+          (Method->getParent()->getCanonicalDecl() ==
+               Class->getCanonicalDecl() ||
+           Class->isDerivedFrom(Method->getParent()))) {
+        if (holds(Method->getReturnType(), Made.Type) &&
+            kept(User.Target, Seen))
+          return true;
+        continue;
+      }
+      // The operand of a `co_await`.
+      if (Callee && (Callee->getOverloadedOperator() == OO_Coawait ||
+                     (Callee->getIdentifier() &&
+                      Callee->getName() == "await_transform")))
+        continue;
+      // An argument of a free function keeps nothing (a stated limit); of a
+      // member function, when its object's type holds or can refer to it.
+      if (!Method || Method->isStatic())
+        continue;
+      if (holds(Context.getCanonicalTagType(Method->getParent()), Made.Type))
+        return true;
+      continue;
+    }
+    case EOp::Construct:
+    case EOp::Store: {
+      if (User.Target.Kind == EOperand::Place &&
+          User.Target.Id == Object.Id)
+        continue;
+      // An object under construction that holds or can refer to it.
+      const auto *Constructor =
+          dyn_cast_or_null<CXXConstructorDecl>(User.Declaration);
+      if (User.Op == EOp::Construct &&
+          (!Constructor ||
+           holds(Context.getCanonicalTagType(Constructor->getParent()),
+                 Made.Type)) &&
+          kept(User.Target, Seen))
+        return true;
+      if (User.Op == EOp::Store)
+        return true;
+      continue;
+    }
+    default:
+      continue;
+    }
+  }
+  return false;
+}
+
+void CVerification::bound(const CInstruction &Instruction,
+                          const CBoundCall &Bound, CState &S) {
+  llvm::DenseSet<unsigned> Seen;
+  const bool bKept = !Bound.bCopies && kept(Instruction.Target, Seen);
+  const auto *Method = dyn_cast<CXXMethodDecl>(Bound.Target);
+  const unsigned Skip =
+      Method && Method->isExplicitObjectMemberFunction() ? 1 : 0;
+  for (unsigned iParameter = Skip; iParameter < Bound.Target->getNumParams();
+       ++iParameter) {
+    const unsigned iOperand = Bound.FirstOperand + iParameter - Skip;
+    if (iOperand >= Instruction.Operands.size())
+      break;
+    const ParmVarDecl *Parameter = Bound.Target->getParamDecl(iParameter);
+    EAnnotation Annotation;
+    if (!sinkOf(Parameter, ESite::BoundArgument, Annotation))
+      continue;
+    // The binder takes each argument by reference: the operand is what the
+    // argument designates.
+    const CValue Given = Solver.valueOf(S, Instruction.Operands[iOperand]);
+    if (bKept) {
+      // Kept by reference: only an lvalue naming a declaration annotated
+      // alike (its value can't change before the call runs).
+      const bool bNamed =
+          Given.Targets.size() == 1 &&
+          Given.Targets[0].kind() == ETarget::Place &&
+          declarationOf(Given.Targets[0].id()) &&
+          carries(declarationOf(Given.Targets[0].id()), Annotation);
+      if (!bNamed)
+        report(CRowFinding::EKind::Unproven, Instruction, iOperand, Parameter);
+      continue;
+    }
+    // A prvalue: the value its temporary was made with; an array: what it
+    // decays to at the member function's parameter.
+    CValue Value;
+    const bool bArray =
+        Given.Targets.size() == 1 &&
+        Given.Targets[0].kind() == ETarget::Place &&
+        !Solver.placeType(Given.Targets[0].id()).isNull() &&
+        Solver.placeType(Given.Targets[0].id())
+            ->getUnqualifiedDesugaredType()
+            ->isArrayType();
+    if (Parameter->getType()->isReferenceType() || bArray)
+      Value = Given;
+    else if (const auto It =
+                 Given.Targets.size() == 1 &&
+                         Given.Targets[0].kind() == ETarget::Place
+                     ? TemporaryInit.find(Given.Targets[0].id())
+                     : TemporaryInit.end();
+             It != TemporaryInit.end())
+      Value = It->second;
+    else
+      Value = Solver.load(S, Given);
+    prove(Annotation, Value, Instruction, iOperand, Parameter);
+  }
+}
+
+void CVerification::formed(const CInstruction &Instruction) {
+  const auto *Declared = dyn_cast_or_null<NamedDecl>(Instruction.Declaration);
+  if (!Declared)
+    return;
+  auto Leaves = [&](const Decl *Each, EAnnotation &Annotation) {
+    for (const CRow &Row : Rows)
+      if (Row.Cell == ECell::Leaving && Row.Site == ESite::PointerFormation &&
+          carries(Each, Row.Annotation)) {
+        Annotation = Row.Annotation;
+        return true;
+      }
+    return false;
+  };
+  EAnnotation Annotation;
+  CRowFinding Finding;
+  Finding.At = Instruction.Source;
+  Finding.Anchor = Instruction.Anchor;
+  Finding.Declared = Declared;
+  if (isa<FieldDecl>(Declared)) {
+    if (!Leaves(Declared, Annotation))
+      return;
+    Finding.Kind = CRowFinding::EKind::PointerToMember;
+  } else if (const auto *Function = dyn_cast<FunctionDecl>(Declared)) {
+    const ParmVarDecl *Verified = nullptr;
+    for (const ParmVarDecl *Parameter : Function->parameters())
+      if (Leaves(Parameter, Annotation)) {
+        Verified = Parameter;
+        break;
+      }
+    if (!Verified)
+      return;
+    // Formed as the target of an actor call the binder models: the next
+    // instruction of the block that names it is that call.
+    const CBlock &Made = IR.Blocks[CurrentBlock];
+    for (unsigned Index = CurrentIndex + 1; Index < Made.Instructions.size();
+         ++Index) {
+      const CInstruction &Next = Made.Instructions[Index];
+      const auto Named = llvm::find_if(Next.Operands, [&](const COperand &Each) {
+        return Each.Kind == EOperand::Function && Each.Function == Function;
+      });
+      if (Named == Next.Operands.end())
+        continue;
+      if (const std::optional<CBoundCall> Bound = boundCallOf(Next);
+          Bound && Named - Next.Operands.begin() + 1 ==
+                       static_cast<std::ptrdiff_t>(Bound->FirstOperand))
+        return;
+      break;
+    }
+    Finding.Kind = CRowFinding::EKind::PointerToFunction;
+    Finding.Parameter = Verified;
+  } else
+    return;
+  if (!Done.insert({CurrentBlock, CurrentIndex, 0u, Declared}).second)
+    return;
+  Report(Finding);
+}
+
+void CVerification::call(const CInstruction &Instruction, CState &S) {
+  const auto *Callee = dyn_cast_or_null<FunctionDecl>(Instruction.Declaration);
+  if (!Callee)
+    return;
+  // The root's result object made by a call of a function annotated alike.
+  if (Instruction.Target.Kind == EOperand::Place &&
+      Solver.place(Instruction.Target.Id).Root == ERoot::ReturnSlot &&
+      Solver.place(Instruction.Target.Id).Path.empty())
+    if (const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner)) {
+      EAnnotation Annotation;
+      bReturnSlotFromSource =
+          bReturnSlotFromSource ||
+          (sinkOf(Function, ESite::Return, Annotation) &&
+           carries(Callee, Annotation));
+    }
+  // An actor call the binder models: its arguments are the member
+  // function's.
+  if (const std::optional<CBoundCall> Bound = boundCallOf(Instruction)) {
+    bound(Instruction, *Bound, S);
+    return;
+  }
+  // The operands are the arguments in parameter order, the object first of
+  // a member function with an implicit object (LOWERING.md §3).
+  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+  const unsigned Offset =
+      Instruction.Op == EOp::Call && Method &&
+              Method->isImplicitObjectMemberFunction() &&
+              !isa<CXXConstructorDecl>(Method)
+          ? 1
+          : 0;
+  // A `co_return`'s promise call: its argument is the coroutine's result.
+  if (Instruction.bCoreturn) {
+    const auto *Coroutine = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+    EAnnotation Annotation;
+    if (!Coroutine || Instruction.Operands.size() < 2 ||
+        !sinkOf(Coroutine, ESite::Coreturn, Annotation))
+      return;
+    CValue Value = Solver.valueOf(S, Instruction.Operands[1]);
+    // `return_value(T &&)`: the value is what the reference designates.
+    if (Callee->getNumParams() == 1 &&
+        Callee->getParamDecl(0)->getType()->isReferenceType() &&
+        !Callee->getParamDecl(0)
+             ->getType()
+             .getNonReferenceType()
+             ->isRecordType())
+      Value = Solver.load(S, Value);
+    prove(Annotation, Value, Instruction, 1, Coroutine);
+    return;
+  }
+  for (unsigned iOperand = Offset; iOperand < Instruction.Operands.size();
+       ++iOperand) {
+    const unsigned iParameter = iOperand - Offset;
+    if (iParameter >= Callee->getNumParams())
+      break;
+    const ParmVarDecl *Parameter = Callee->getParamDecl(iParameter);
+    const COperand &Operand = Instruction.Operands[iOperand];
+    // A default argument is judged where it is written (its own root).
+    if (Operand.Kind == EOperand::Register && Defaults.contains(Operand.Id))
+      continue;
+    EAnnotation Annotation;
+    if (!sinkOf(Parameter, ESite::Argument, Annotation))
+      continue;
+    prove(Annotation, Solver.valueOf(S, Operand), Instruction, iOperand,
+          Parameter);
+  }
+  leaving(Instruction, S, Offset);
+}
+
+void CVerification::leaving(const CInstruction &Instruction, CState &S,
+                            unsigned Offset) {
+  const auto *Callee = dyn_cast_or_null<FunctionDecl>(Instruction.Declaration);
+  const ECallForm Form =
+      Instruction.Op == EOp::Construct ? ECallForm::Construct : ECallForm::Call;
+  const CCallContract Contract = CDefaultContracts().contractOf(
+      Callee, Instruction.Operands.size(), Form);
+  // A recognised move, forward or `addressof` gives what it is given.
+  if (Contract.bResolved && Contract.Result == EResult::Argument)
+    return;
+  for (unsigned iOperand = Offset; iOperand < Instruction.Operands.size();
+       ++iOperand) {
+    // A default argument is judged where it is written.
+    if (Instruction.Operands[iOperand].Kind == EOperand::Register &&
+        Defaults.contains(Instruction.Operands[iOperand].Id))
+      continue;
+    const ETransfer Transfer = iOperand < Contract.Arguments.size()
+                                   ? Contract.Arguments[iOperand].Transfer
+                                   : ETransfer::Escape;
+    if (Transfer == ETransfer::Copy || Transfer == ETransfer::Read)
+      continue;
+    leavingValue(Solver.valueOf(S, Instruction.Operands[iOperand]),
+                 Instruction, iOperand);
+  }
+}
+
+void CVerification::leavingValue(const CValue &Given,
+                                 const CInstruction &Instruction,
+                                 unsigned iOperand) {
+  for (const CTarget Target : Given.Targets) {
+    if (Target.kind() != ETarget::Place || !Target.mut())
+      continue;
+    const Decl *Declared = declarationOf(Target.id());
+    for (const CRow &Row : Rows)
+      if (Row.Cell == ECell::Leaving && Row.Site == ESite::MutableViewEscapes &&
+          Declared && carries(Declared, Row.Annotation))
+        report(CRowFinding::EKind::Unfollowed, Instruction, iOperand,
+               dyn_cast<NamedDecl>(Declared));
+  }
+}
+
+void CVerification::ret(const CInstruction &Instruction, CState &S) {
+  if (Instruction.Operands.empty() || Instruction.Context != 0)
+    return;
+  const auto *Owner = dyn_cast_or_null<NamedDecl>(IR.Owner);
+  EAnnotation Annotation;
+  // A default argument's root returns the argument its parameter is given:
+  // judged where it is written, also as a view of a slot that leaves into a
+  // parameter that can change it.
+  if (IR.Kind == ERootKind::DefaultArgument) {
+    if (sinkOf(Owner, ESite::Argument, Annotation))
+      prove(Annotation, Solver.valueOf(S, Instruction.Operands[0]),
+            Instruction, 0, Owner);
+    if (const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(IR.Owner);
+        Parameter && (Parameter->getType()->isReferenceType() ||
+                      Parameter->getType()->isPointerType()) &&
+        !Parameter->getType()->getPointeeType().isConstQualified())
+      leavingValue(Solver.valueOf(S, Instruction.Operands[0]), Instruction, 0);
+    return;
+  }
+  // A future returned that a call of a function annotated alike made.
+  if (Instruction.Operands[0].Kind == EOperand::Object &&
+      Solver.place(Instruction.Operands[0].Id).Root == ERoot::ReturnSlot &&
+      bReturnSlotFromSource)
+    return;
+  // What is returned leaves to the caller.
+  leavingValue(Solver.valueOf(S, Instruction.Operands[0]), Instruction, 0);
+  const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+  if (!Function || !sinkOf(Function, ESite::Return, Annotation))
+    return;
+  prove(Annotation, Solver.valueOf(S, Instruction.Operands[0]), Instruction,
+        0, Function);
+}
+
+void CVerification::visit(unsigned Block, unsigned Index, CState &S) {
+  CurrentBlock = Block;
+  CurrentIndex = Index;
+  const CInstruction &Instruction = IR.Blocks[Block].Instructions[Index];
+  switch (Instruction.Op) {
+  case EOp::Store:
+    store(Instruction, S);
+    break;
+  case EOp::Call:
+  case EOp::Construct:
+    call(Instruction, S);
+    break;
+  case EOp::Ret:
+    ret(Instruction, S);
+    break;
+  case EOp::FormFn:
+    formed(Instruction);
+    break;
+  case EOp::Unknown:
+    // What can't be told (`asm`) may change what it is given.
+    for (unsigned iOperand = 0; iOperand < Instruction.Operands.size();
+         ++iOperand)
+      leavingValue(Solver.valueOf(S, Instruction.Operands[iOperand]),
+                   Instruction, iOperand);
+    break;
+  default:
+    break;
+  }
+}
+
+void verifyRows(llvm::ArrayRef<CRow> Rows, CFlowSolver &Solver,
+                ASTContext &Context, CTypeSummary *Types,
+                std::function<void(const CRowFinding &)> Report,
+                CCaptureCredits *Credits) {
+  auto Verification = std::make_shared<CVerification>(
+      Rows, Solver, Context, Types, std::move(Report), Credits);
+  Solver.setVisitor([Verification](unsigned Block, unsigned Index,
+                                   CState &S) {
+    Verification->visit(Block, Index, S);
+  });
+}
+
+} // namespace clang::tidy::malterlib::flow

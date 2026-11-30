@@ -258,6 +258,14 @@ std::string placeText(const CFunctionIR &IR, const CPlace &Place) {
   case ERoot::Exception:
     Anchored("Exception");
     break;
+  case ERoot::Synthetic:
+    switch (static_cast<ESynthetic>(Place.Context)) {
+    case ESynthetic::Static:
+      Text = "Synthetic(Static " +
+             nameOf(static_cast<const Decl *>(Place.Anchor)) + ")";
+      break;
+    }
+    break;
   }
   for (const CStep &Step : Place.Path)
     switch (Step.Kind) {

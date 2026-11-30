@@ -16,6 +16,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include <functional>
 #include <map>
 #include <memory>
 #include <vector>
@@ -77,6 +78,11 @@ struct CState {
   llvm::DenseMap<unsigned, CValue> Registers;
   /// The parts of `This` whose initializer has run on every path.
   llvm::SmallVector<unsigned, 4> HasValue;
+  /// The frame objects of the root whose declaration has run, and the
+  /// members of one being initialized that were given a value, on every
+  /// path: what the source rows ask of "after it has its value" for an
+  /// object that isn't EXACT (CONTRACTS.md §2.5 (1)).
+  llvm::SmallVector<unsigned, 4> Declared;
   /// A suspension may have run since the root's entry: a load of an OPEN
   /// cell is stale.
   bool bSuspended = false;
@@ -209,6 +215,29 @@ public:
   /// The text of a value, of a place, as the dump shows them.
   std::string valueText(const CValue &Value, const SourceManager &SM) const;
   std::string placeText(unsigned Place) const;
+
+  /// The queries of the rules (CONTRACTS.md §2.11), on the solver's states.
+  /// \p Visit is called, in the replay after the fixpoint, with each reached
+  /// instruction and the state before it (once per instruction a way
+  /// reaches; a block reached on no way is never visited). Set before
+  /// solve().
+  void setVisitor(
+      std::function<void(unsigned Block, unsigned Index, CState &S)> Visit);
+  /// In a visit: the value of \p Operand, and what the places of \p From
+  /// hold, in \p S.
+  CValue valueOf(CState &S, const COperand &Operand);
+  CValue load(CState &S, const CValue &From);
+  /// A place of the solver (the IR's places first, with their ids), and its
+  /// type.
+  const CPlace &place(unsigned Place) const;
+  QualType placeType(unsigned Place) const;
+  /// The place that holds \p Place directly (-1 of a root).
+  int parentOf(unsigned Place) const;
+  /// Whether \p Place names one EXACT cell (an object the pass decided is
+  /// never taken).
+  bool isExact(unsigned Place) const;
+  /// A function a `Function` target names.
+  const FunctionDecl *functionOf(CTarget Target) const;
 
   class CImpl;
 

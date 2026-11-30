@@ -15,6 +15,7 @@
 #include "clang/AST/ExprCXX.h"
 #include "llvm/ADT/StringMap.h"
 #include <map>
+#include <optional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -78,8 +79,11 @@ struct CLoweringStats {
 
 /// Every root in the translation unit of \p Context, each once, in the
 /// order they are found.
+/// With \p bWrittenDefaults, also each default argument where it is written,
+/// of a function no call uses it in.
 std::vector<CRoot> rootsOf(ASTContext &Context,
-                           std::map<std::string, unsigned> *Skipped = nullptr);
+                           std::map<std::string, unsigned> *Skipped = nullptr,
+                           bool bWrittenDefaults = false);
 
 /// Whether \p Lambda is called where it is written: not generic, not a
 /// coroutine, and its closure is only the object of a call of its call
@@ -100,6 +104,14 @@ struct CRefusal {
   bool bWouldWarn = false;
 };
 CRefusal refusalOf(const CRoot &Root, ASTContext &Context);
+/// The declarations \p Root's body names: variables, parameters, members,
+/// the functions it calls or names and the constructors it runs; what a
+/// rule asks of a refused root to know whether it needs its body
+/// (CONTRACTS.md §5.14).
+std::vector<const Decl *> mentionedIn(const CRoot &Root);
+/// The root of the default \p Key (its expression, a `default`
+/// instruction's Key) of \p Declared, a member or a parameter.
+std::optional<CRoot> defaultRootOf(const Decl *Declared, const void *Key);
 /// Whether a destructor of \p Class whose exception specification clang
 /// hasn't computed is noexcept ([except.spec]/8): no base's or member's
 /// destructor can throw.
