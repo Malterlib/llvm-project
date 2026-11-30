@@ -596,8 +596,59 @@ static void checkFormations(const CFunctionIR &IR, CVerifyStats &Stats) {
   }
 }
 
+/// Every normal exit of a root that returns a value passed a `ret` on every
+/// way (a coroutine returns by `rampret`; `main` may end without one).
+static void checkReturns(const CFunctionIR &IR, CVerifyStats &Stats) {
+  const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+  if (!Function || Function->getReturnType()->isVoidType() ||
+      Function->hasImplicitReturnZero() ||
+      (IR.Kind != ERootKind::Function && IR.Kind != ERootKind::Lambda))
+    return;
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Made : Block.Instructions)
+      if (Made.Op == EOp::RampRet)
+        return;
+  // Must: a `ret` of the root on every normal way to the block.
+  const unsigned nBlocks = IR.Blocks.size();
+  std::vector<int> In(nBlocks, -1), Out(nBlocks, -1);
+  std::vector<llvm::SmallVector<unsigned, 2>> Predecessors(nBlocks);
+  for (unsigned Block = 0; Block < nBlocks; ++Block)
+    for (const CEdge &Edge : IR.Blocks[Block].Successors)
+      if (Edge.Kind == EEdge::Normal && Edge.Block < nBlocks)
+        Predecessors[Edge.Block].push_back(Block);
+  auto Returns = [&](unsigned Block) {
+    return llvm::any_of(IR.Blocks[Block].Instructions, [](const CInstruction &Made) {
+      return Made.Op == EOp::Ret && Made.Context == 0;
+    });
+  };
+  for (bool bChanged = true; bChanged;) {
+    bChanged = false;
+    for (unsigned Block = 0; Block < nBlocks; ++Block) {
+      int Value;
+      if (Block == IR.Entry)
+        Value = 0;
+      else {
+        Value = -1;
+        for (const unsigned From : Predecessors[Block])
+          if (Out[From] != -1)
+            Value = Value == -1 ? Out[From] : (Value && Out[From]);
+      }
+      const int Made = Value == -1 ? -1 : (Value || Returns(Block));
+      if (Value != In[Block] || Made != Out[Block]) {
+        In[Block] = Value;
+        Out[Block] = Made;
+        bChanged = true;
+      }
+    }
+  }
+  if (IR.Exit < nBlocks && In[IR.Exit] == 0)
+    Stats.add("a normal exit of a root returning a value without a ret",
+              SourceLocation(), dumpName(Function));
+}
+
 void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
               CVerifyStats &Stats) {
+  checkReturns(IR, Stats);
   ++Stats.Roots;
   {
     const CScopes Scopes(IR.Owner);

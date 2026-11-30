@@ -1641,7 +1641,7 @@ void f1(V *q) { delete q; }
 // CHECK-NEXT: call virtual D10::V::~V [%2] implicit  ;{{.*}}
 // CHECK-NEXT: %3 = deref %1  ;{{.*}}
 // CHECK-NEXT: endlife %3  ;{{.*}}
-// CHECK-NEXT: call direct operator delete [%1, num] implicit  ;{{.*}}
+// CHECK-NEXT: unknown CXXDeleteExpr [%1]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
 void f2(V *q) { q->~V(); }
 // CHECK-LABEL: root D10::f2 function
@@ -1667,7 +1667,7 @@ void f3(F *q) { delete q; }
 // CHECK-NEXT: call direct D10::F::~F [%2] implicit  ;{{.*}}
 // CHECK-NEXT: %3 = deref %1  ;{{.*}}
 // CHECK-NEXT: endlife %3  ;{{.*}}
-// CHECK-NEXT: call direct operator delete [%1, num] implicit  ;{{.*}}
+// CHECK-NEXT: unknown CXXDeleteExpr [%1]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
 } // namespace D10
 

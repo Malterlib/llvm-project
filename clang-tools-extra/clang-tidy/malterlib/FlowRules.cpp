@@ -1020,6 +1020,21 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
            .getNonReferenceType()
            ->isRecordType()) {
     Shown = Solver.load(S, Solver.valueOf(S, Operand), namedAll(Operand));
+    // It leaves as the future's value, converted there (a forwarding
+    // `return_value` converts in its body): a pointer to const is a const
+    // view.
+    if (const auto *Coroutine = dyn_cast_or_null<FunctionDecl>(IR.Owner))
+      if (const auto *Future = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+              Coroutine->getReturnType()->getAsCXXRecordDecl());
+          Future && isMalterlibFutureType(Coroutine->getReturnType()) &&
+          Future->getTemplateArgs().size() >= 1 &&
+          Future->getTemplateArgs()[0].getKind() == TemplateArgument::Type) {
+        const QualType Value = Future->getTemplateArgs()[0].getAsType();
+        if ((Value->isPointerType() || Value->isReferenceType()) &&
+            Value->getPointeeType().isConstQualified())
+          for (CTarget &Target : Shown.Targets)
+            Target = Target.withMut(false);
+      }
     Leaving = Solver.carried(S, Shown);
   }
   llvm::SmallVector<const Decl *, 2> Named;

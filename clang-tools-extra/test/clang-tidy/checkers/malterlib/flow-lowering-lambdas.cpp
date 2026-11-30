@@ -114,11 +114,10 @@ int fg_Converted() { return fg_Take([](int _Value) { return _Value; }); }
 // CHECK-NEXT: formfn fg_Converted()::(lambda)::__invoke  ;{{.*}}
 // CHECK-NEXT: ret [fn fg_Converted()::(lambda)::__invoke]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
-// CHECK-LABEL: root fg_Converted()::(lambda)::__invoke function
-// CHECK:  B0 entry
-// CHECK-NEXT: param Local(_Value) _Value  ;{{.*}}
-// CHECK-NEXT: decl Local(_Value)  ;{{.*}}
-// CHECK-NEXT: goto -> B1
+// The lambda's static invoker is not a root: code generation fills its body
+// (it calls the call operator); a call through the pointer is an indirect
+// call of it, by its declaration.
+// CHECK-NOT: root fg_Converted()::(lambda)::__invoke
 
 // A generic one, each instantiation of its call operator a root.
 int fg_Generic() {

@@ -460,7 +460,7 @@ void fO7a(B *p) { delete p; }
 // CHECK-NEXT: call virtual B::~B [%2] implicit  ;{{.*}}
 // CHECK-NEXT: %3 = deref %1  ;{{.*}}
 // CHECK-NEXT: endlife %3  ;{{.*}}
-// CHECK-NEXT: call direct operator delete [%1, num] implicit  ;{{.*}}
+// CHECK-NEXT: unknown CXXDeleteExpr [%1]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
 void fO7b(F *p) { delete p; }
 // CHECK-LABEL: root fO7b function
@@ -474,7 +474,7 @@ void fO7b(F *p) { delete p; }
 // CHECK-NEXT: call direct F::~F [%2] implicit  ;{{.*}}
 // CHECK-NEXT: %3 = deref %1  ;{{.*}}
 // CHECK-NEXT: endlife %3  ;{{.*}}
-// CHECK-NEXT: call direct operator delete [%1, num] implicit  ;{{.*}}
+// CHECK-NEXT: unknown CXXDeleteExpr [%1]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
 void fO7c(D *p) { delete p; }
 // CHECK-LABEL: root fO7c function

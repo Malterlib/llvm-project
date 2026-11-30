@@ -5255,6 +5255,17 @@ COperand CLowering::of(unsigned Ctx, const CXXPseudoDestructorExpr *S) {
 COperand CLowering::of(unsigned Ctx, const VAArgExpr *S) {
   // Reads the list and moves it on, as the builtin does.
   const COperand List = valueOf(Ctx, S->getSubExpr());
+  // A class read: its result object is given what can't be told (the
+  // seventh review's #3), as `__builtin_bit_cast` gives it.
+  if (initializesObject(S)) {
+    CInstruction &Read = emit(EOp::Call, Ctx, S);
+    Read.Kind = static_cast<uint8_t>(ECall::Direct);
+    Read.Operands.push_back(addressOf(Ctx, S, List));
+    const COperand Made = resultObjectOf(Ctx, S);
+    store(Ctx, S, Made, {EOperand::Unknown}, EStore::Init);
+    return Made.Kind == EOperand::Place ? COperand{EOperand::Object, Made.Id}
+                                        : Made;
+  }
   const unsigned Register =
       emitResult(EOp::Call, Ctx, S, false, {}, {addressOf(Ctx, S, List)},
                  nullptr, static_cast<uint8_t>(ECall::Direct));
@@ -5280,10 +5291,20 @@ COperand CLowering::atomic(unsigned Ctx, const Expr *S,
       Counted = "builtin:" + std::string(Context.BuiltinInfo.getName(Builtin));
   ++Stats.Unknown[Counted];
   Stats.Example.try_emplace(Counted, anchorOf(Ctx, S));
-  if (S->getType()->isVoidType()) {
+  if (S->getType()->isVoidType() || initializesObject(S)) {
     CInstruction &Made = emit(EOp::Unknown, Ctx, S);
     Made.Operands.assign(Operands.begin(), Operands.end());
     Made.ClassName = S->getStmtClassName();
+    // A class result: its result object holds what can't be told (an
+    // `unknown` gives a result object unknown contents; the seventh
+    // review's #3).
+    if (!S->getType()->isVoidType()) {
+      const COperand Result = resultObjectOf(Ctx, S);
+      store(Ctx, S, Result, {EOperand::Unknown}, EStore::Init);
+      return Result.Kind == EOperand::Place
+                 ? COperand{EOperand::Object, Result.Id}
+                 : Result;
+    }
     return {};
   }
   const unsigned Register =
@@ -5602,6 +5623,20 @@ COperand CLowering::of(unsigned Ctx, const CXXDeleteExpr *S) {
                                            {Pointer, {EOperand::Number}})};
   const COperand Object = derefOf(Ctx, S, Each);
   emit(EOp::EndLife, Ctx, S).Target = Object;
+  // Through a virtual destructor the deallocation function is the dynamic
+  // type's, chosen at run time by the deleting destructor ([expr.delete]):
+  // what can't be told, over the pointer (the seventh review's #5).
+  if (const CXXRecordDecl *Class = S->getDestroyedType()->getAsCXXRecordDecl();
+      !S->isGlobalDelete() && Class && Class->hasDefinition() &&
+      Class->getDestructor() && Class->getDestructor()->isVirtual()) {
+    ++Stats.Unknown["operator delete of the dynamic type"];
+    Stats.Example.try_emplace("operator delete of the dynamic type",
+                              anchorOf(Ctx, S));
+    CInstruction &Free = emit(EOp::Unknown, Ctx, S);
+    Free.Operands.push_back(Pointer);
+    Free.ClassName = S->getStmtClassName();
+    return {};
+  }
   CInstruction &Free = emit(EOp::Call, Ctx, S);
   Free.Kind = static_cast<uint8_t>(ECall::Direct);
   Free.Declaration = S->getOperatorDelete();
@@ -6833,6 +6868,16 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
       }
       if (Function->isImmediateFunction()) {
         skip(Function, "an immediate function");
+        return true;
+      }
+      // A lambda's static invoker: its body in the AST is empty, code
+      // generation fills it (it calls the call operator); not a root. A call
+      // through the pointer the conversion gives is an indirect call of it,
+      // by its declaration (LOWERING.md §13, what code generation
+      // synthesizes; the seventh review's #1).
+      if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+          Method && Method->isLambdaStaticInvoker()) {
+        skip(Function, "synthesized by code generation");
         return true;
       }
       if (dependentBody(Function->getBody())) {
