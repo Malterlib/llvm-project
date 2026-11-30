@@ -317,7 +317,7 @@ namespace N16 { struct C { int m; int f() { return [this] { return m; }(); } }; 
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: store init Temporary#1(MaterializeTemporaryExpr).Field(#0) [&This]  ;{{.*}}
+// CHECK-NEXT: store init Temporary#1(MaterializeTemporaryExpr).Field(this) [&This]  ;{{.*}}
 // CHECK-NEXT: mkclosure Temporary#1(MaterializeTemporaryExpr) <anonymous>  ;{{.*}}
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
 // CHECK-NEXT: goto -> B2
@@ -947,12 +947,12 @@ namespace N45 { int f() { int a[2]{}; return [a] { return a[0]; }(); } }
 // CHECK-NEXT: store init Local(a).Elem(*) [num]  ;{{.*}}
 // CHECK-NEXT: decl Local(a)  ;{{.*}}
 // CHECK-NEXT: %1 = load Local(a).Elem(*)  ;{{.*}}
-// CHECK-NEXT: store init Temporary#1(MaterializeTemporaryExpr).Field(#0).Elem(*) [%1]  ;{{.*}}
+// CHECK-NEXT: store init Temporary#1(MaterializeTemporaryExpr).Field(a).Elem(*) [%1]  ;{{.*}}
 // CHECK-NEXT: mkclosure Temporary#1(MaterializeTemporaryExpr) <anonymous>  ;{{.*}}
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
 // CHECK-NEXT: goto -> B2
 // CHECK:  B2
-// CHECK-NEXT: %3 = load Temporary#1(MaterializeTemporaryExpr).Field(#0).Elem(0)  ;{{.*}} ctx 1
+// CHECK-NEXT: %3 = load Temporary#1(MaterializeTemporaryExpr).Field(a).Elem(0)  ;{{.*}} ctx 1
 // CHECK-NEXT: %2 = move [%3]  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B3
 // CHECK:  B3
@@ -1028,14 +1028,14 @@ namespace N49 { int f(int x) { return [&x, y = x] { return x + y; }(); } }
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: %1 = load Local(x)  ;{{.*}}
-// CHECK-NEXT: store init Temporary#1(MaterializeTemporaryExpr).Field(#1) [%1]  ;{{.*}}
-// CHECK-NEXT: store bind Temporary#1(MaterializeTemporaryExpr).Field(#0) [&Local(x)]  ;{{.*}}
+// CHECK-NEXT: store init Temporary#1(MaterializeTemporaryExpr).Field(y) [%1]  ;{{.*}}
+// CHECK-NEXT: store bind Temporary#1(MaterializeTemporaryExpr).Field(x) [&Local(x)]  ;{{.*}}
 // CHECK-NEXT: mkclosure Temporary#1(MaterializeTemporaryExpr) <anonymous>  ;{{.*}}
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
 // CHECK-NEXT: goto -> B2
 // CHECK:  B2
 // CHECK-NEXT: %3 = load Local(x)  ;{{.*}} ctx 1
-// CHECK-NEXT: %4 = load Temporary#1(MaterializeTemporaryExpr).Field(#1)  ;{{.*}} ctx 1
+// CHECK-NEXT: %4 = load Temporary#1(MaterializeTemporaryExpr).Field(y)  ;{{.*}} ctx 1
 // CHECK-NEXT: %5 = compute [%3, %4]  ;{{.*}} ctx 1
 // CHECK-NEXT: %2 = move [%5]  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B3
@@ -1050,7 +1050,7 @@ namespace N50 { auto f(int x) { return [x] { return x; }; } }
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: %1 = load Local(x)  ;{{.*}}
-// CHECK-NEXT: store init ReturnSlot.Field(#0) [%1]  ;{{.*}}
+// CHECK-NEXT: store init ReturnSlot.Field(x) [%1]  ;{{.*}}
 // CHECK-NEXT: mkclosure leaves ReturnSlot <anonymous>  ;{{.*}}
 // CHECK-NEXT: ret [obj ReturnSlot]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
@@ -1058,7 +1058,7 @@ namespace N50 { auto f(int x) { return [x] { return x; }; } }
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: %1 = load This.Field(#0)  ;{{.*}}
+// CHECK-NEXT: %1 = load This.Field(x)  ;{{.*}}
 // CHECK-NEXT: ret [%1]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
 namespace N51 { int f(int x) { return ({ int y = x; y; }); } }

@@ -209,12 +209,12 @@ int fg_Capture(int x) { return [x] { return x; }(); }
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: %1 = load Local(x)  ;{{.*}}
-// CHECK-NEXT: store init Temporary#1(MaterializeTemporaryExpr).Field(#0) [%1]  ;{{.*}}
+// CHECK-NEXT: store init Temporary#1(MaterializeTemporaryExpr).Field(x) [%1]  ;{{.*}}
 // CHECK-NEXT: mkclosure Temporary#1(MaterializeTemporaryExpr) <anonymous>  ;{{.*}}
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
 // CHECK-NEXT: goto -> B2
 // CHECK:  B2
-// CHECK-NEXT: %3 = load Temporary#1(MaterializeTemporaryExpr).Field(#0)  ;{{.*}} ctx 1
+// CHECK-NEXT: %3 = load Temporary#1(MaterializeTemporaryExpr).Field(x)  ;{{.*}} ctx 1
 // CHECK-NEXT: %2 = move [%3]  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B3
 // CHECK:  B3
@@ -229,12 +229,12 @@ int fg_InitCapture(int x) { return [x = x] { return x; }(); }
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: %1 = load Local(x)  ;{{.*}}
-// CHECK-NEXT: store init Temporary#1(MaterializeTemporaryExpr).Field(#0) [%1]  ;{{.*}}
+// CHECK-NEXT: store init Temporary#1(MaterializeTemporaryExpr).Field(x) [%1]  ;{{.*}}
 // CHECK-NEXT: mkclosure Temporary#1(MaterializeTemporaryExpr) <anonymous>  ;{{.*}}
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
 // CHECK-NEXT: goto -> B2
 // CHECK:  B2
-// CHECK-NEXT: %3 = load Temporary#1(MaterializeTemporaryExpr).Field(#0)  ;{{.*}} ctx 1
+// CHECK-NEXT: %3 = load Temporary#1(MaterializeTemporaryExpr).Field(x)  ;{{.*}} ctx 1
 // CHECK-NEXT: %2 = move [%3]  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B3
 // CHECK:  B3

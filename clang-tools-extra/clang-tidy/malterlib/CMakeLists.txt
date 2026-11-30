@@ -24,8 +24,10 @@ add_clang_library(clangTidyMalterlibModule STATIC
   CoroutineUtils.cpp
   ExprEffects.cpp
   FixIts.cpp
+  FlowContracts.cpp
   FlowIR.cpp
   FlowLowering.cpp
+  FlowSolver.cpp
   FunctionNamingCheck.cpp
   HeaderDeclarationsOnlyCheck.cpp
   HeldData.cpp

@@ -136,7 +136,10 @@ private:
   /// translation unit (FlowLowering) instead of checking, for the tests of
   /// the lowering; `count` prints how many nodes of each class were lowered
   /// to `unknown` or on demand, and the roots that failed; `time` how long
-  /// the lowering took.
+  /// the lowering took; `points` solves every root (FlowSolver) and prints
+  /// the state at each test point of the main file, for the tests of the
+  /// solver; `solve` solves every root and prints what `count` does and what
+  /// the solver counted, with the times.
   const StringRef DebugLowering;
   /// Lowers every root of the translation unit of \p Context, as
   /// DebugLowering tells.

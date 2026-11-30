@@ -148,6 +148,12 @@ int fg_Aggregate() { CMembers Members{nullptr, 1, {&g_Value}}; CMembers Defaults
 // CHECK:  B8
 // CHECK-NEXT: dtor Local(Members).Field(m_aObjects).Elem(0) CObject::~CObject  ;{{.*}}
 // CHECK-NEXT: goto -> B10
+// CHECK-LABEL: root CObject::CObject(_pValue) default-argument
+// CHECK:  B0 entry
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: ret [null]  ;{{.*}}
+// CHECK-NEXT: goto -> B2
 // CHECK-LABEL: root CMembers::m_pSelf default-initializer
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1

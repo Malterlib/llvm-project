@@ -261,6 +261,11 @@ bool ownerAccessorGivesElement(const CallExpr *Call,
 /// function of the MoveFunctions or ForwardFunctions options.
 bool isRecognisedMoveOrForward(const CallExpr *Call);
 
+/// Whether \p Function is a move or a forward of the MoveFunctions or
+/// ForwardFunctions options: a free function of the standard library or of
+/// Malterlib's namespace, NMib, of a name they list.
+bool isListedMoveOrForward(const FunctionDecl *Function);
+
 /// The class whose constructors and destructor make and end \p Field: the
 /// class that declares it, past the anonymous structs and unions it is in.
 const CXXRecordDecl *madeClassOf(const FieldDecl *Field);

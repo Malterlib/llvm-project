@@ -61,8 +61,21 @@ static std::string nameOf(const Decl *D) {
       return Name;
     if (const auto *Parameter = dyn_cast<ParmVarDecl>(Named))
       return "#param" + std::to_string(Parameter->getFunctionScopeIndex());
-    if (const auto *Field = dyn_cast<FieldDecl>(Named))
+    if (const auto *Field = dyn_cast<FieldDecl>(Named)) {
+      // A closure's member by what it captures.
+      if (const auto *Closure = dyn_cast<CXXRecordDecl>(Field->getParent());
+          Closure && Closure->isLambda()) {
+        llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
+        FieldDecl *This = nullptr;
+        Closure->getCaptureFields(Captures, This);
+        if (Field == This)
+          return "this";
+        for (const auto &[Captured, Member] : Captures)
+          if (Member == Field)
+            return Captured->getNameAsString();
+      }
       return "#" + std::to_string(Field->getFieldIndex());
+    }
     return "<anonymous>";
   }
   return "?";

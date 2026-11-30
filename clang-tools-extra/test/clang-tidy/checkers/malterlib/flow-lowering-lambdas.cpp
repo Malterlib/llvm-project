@@ -19,17 +19,17 @@ struct CObject {
 // CHECK:  B1
 // CHECK-NEXT: store init Local(Local) [num]  ;{{.*}}
 // CHECK-NEXT: decl Local(Local)  ;{{.*}}
-// CHECK-NEXT: store init Temporary#1(MaterializeTemporaryExpr).Field(#2) [&This]  ;{{.*}}
-// CHECK-NEXT: store bind Temporary#1(MaterializeTemporaryExpr).Field(#1) [&Local(_Value)]  ;{{.*}}
+// CHECK-NEXT: store init Temporary#1(MaterializeTemporaryExpr).Field(this) [&This]  ;{{.*}}
+// CHECK-NEXT: store bind Temporary#1(MaterializeTemporaryExpr).Field(_Value) [&Local(_Value)]  ;{{.*}}
 // CHECK-NEXT: %1 = load Local(Local)  ;{{.*}}
-// CHECK-NEXT: store init Temporary#1(MaterializeTemporaryExpr).Field(#0) [%1]  ;{{.*}}
+// CHECK-NEXT: store init Temporary#1(MaterializeTemporaryExpr).Field(Local) [%1]  ;{{.*}}
 // CHECK-NEXT: mkclosure Temporary#1(MaterializeTemporaryExpr) <anonymous>  ;{{.*}}
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
 // CHECK-NEXT: decl Local(_Add)  ;{{.*}} ctx 1
 // CHECK-NEXT: store init Local(_Add) [num]  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B2
 // CHECK:  B2
-// CHECK-NEXT: %3 = load Temporary#1(MaterializeTemporaryExpr).Field(#0)  ;{{.*}} ctx 1
+// CHECK-NEXT: %3 = load Temporary#1(MaterializeTemporaryExpr).Field(Local)  ;{{.*}} ctx 1
 // CHECK-NEXT: %4 = load Local(_Value)  ;{{.*}} ctx 1
 // CHECK-NEXT: %5 = compute [%3, %4]  ;{{.*}} ctx 1
 // CHECK-NEXT: %6 = load This.Field(m_Value)  ;{{.*}} ctx 1
@@ -59,8 +59,8 @@ auto fg_Leaves(int _Value) {
 // CHECK-NEXT: store init Local(Local) [num]  ;{{.*}}
 // CHECK-NEXT: decl Local(Local)  ;{{.*}}
 // CHECK-NEXT: %1 = load Local(_Value)  ;{{.*}}
-// CHECK-NEXT: store init ReturnSlot.Field(#1) [%1]  ;{{.*}}
-// CHECK-NEXT: store bind ReturnSlot.Field(#0) [&Local(Local)]  ;{{.*}}
+// CHECK-NEXT: store init ReturnSlot.Field(_Value) [%1]  ;{{.*}}
+// CHECK-NEXT: store bind ReturnSlot.Field(Local) [&Local(Local)]  ;{{.*}}
 // CHECK-NEXT: mkclosure leaves ReturnSlot <anonymous>  ;{{.*}}
 // CHECK-NEXT: ret [obj ReturnSlot]  ;{{.*}}
 // CHECK-NEXT: scopeend Local(Local)  ;{{.*}}
@@ -72,7 +72,7 @@ auto fg_Leaves(int _Value) {
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: %1 = load Captured(Local)  ;{{.*}}
-// CHECK-NEXT: %2 = load This.Field(#1)  ;{{.*}}
+// CHECK-NEXT: %2 = load This.Field(_Value)  ;{{.*}}
 // CHECK-NEXT: %3 = compute [%1, %2]  ;{{.*}}
 // CHECK-NEXT: ret [%3]  ;{{.*}}
 // CHECK-NEXT: goto -> B2

@@ -62,7 +62,7 @@ candidatesOf(const Expr *Callee) {
 /// Whether \p Function is a move or a forward of the MoveFunctions or
 /// ForwardFunctions options: a free function of the standard library or of
 /// Malterlib's namespace, NMib, of a name they list.
-static bool isListedMoveOrForward(const FunctionDecl *Function) {
+bool isListedMoveOrForward(const FunctionDecl *Function) {
   if (isa<CXXMethodDecl>(Function) || !Function->getIdentifier() ||
       !isMoveOrForwardFunction(identifierTextOf(Function)))
     return false;

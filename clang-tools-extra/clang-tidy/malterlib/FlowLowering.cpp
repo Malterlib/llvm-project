@@ -344,8 +344,9 @@ private:
   llvm::DenseMap<const CoroutineSuspendExpr *, unsigned> ResumeOf;
   /// The calls the language makes that are written as calls.
   llvm::DenseSet<const Expr *> LanguageCalls;
-  /// The range-based `for`s of the subtrees indexed.
-  std::vector<const CXXForRangeStmt *> RangeLoops;
+  /// The range-based `for`s of the subtrees indexed, by their end
+  /// declarations.
+  llvm::DenseMap<const Stmt *, const CXXForRangeStmt *> RangeLoops;
   /// The dispatch block of each `try`.
   llvm::DenseMap<const CXXTryStmt *, unsigned> Dispatches;
   std::vector<CChainSite> Sites;
@@ -453,6 +454,14 @@ void CLowering::jump(unsigned To) {
 
 std::vector<CFGElement> CLowering::languageOrder(const CFGBlock &Block) const {
   std::vector<CFGElement> Elements(Block.begin(), Block.end());
+  // The loops whose end declaration is in the block.
+  llvm::SmallVector<const CXXForRangeStmt *, 2> Loops;
+  for (const CFGElement &Element : Elements)
+    if (const auto Statement = Element.getAs<CFGStmt>())
+      if (const CXXForRangeStmt *Loop = RangeLoops.lookup(Statement->getStmt()))
+        Loops.push_back(Loop);
+  if (Loops.empty())
+    return Elements;
   auto Index = [&](const Stmt *S) -> int {
     for (unsigned iElement = 0; iElement < Elements.size(); ++iElement)
       if (const auto Statement = Elements[iElement].getAs<CFGStmt>();
@@ -477,7 +486,7 @@ std::vector<CFGElement> CLowering::languageOrder(const CFGBlock &Block) const {
     }
     return Found;
   };
-  for (const CXXForRangeStmt *Loop : RangeLoops) {
+  for (const CXXForRangeStmt *Loop : Loops) {
     const int End = Index(Loop->getEndStmt());
     const int Begin = Index(Loop->getBeginStmt());
     if (End < 0 || Begin < 0 || End > Begin)
@@ -1822,7 +1831,8 @@ void CLowering::suspensionRoles(const Stmt *Subtree) {
       }
     }
     if (const auto *Loop = dyn_cast<CXXForRangeStmt>(S)) {
-      RangeLoops.push_back(Loop);
+      if (Loop->getEndStmt())
+        RangeLoops[Loop->getEndStmt()] = Loop;
       for (const Stmt *Part : {static_cast<const Stmt *>(Loop->getBeginStmt()),
                                static_cast<const Stmt *>(Loop->getEndStmt())})
         if (const auto *Declaration = dyn_cast_or_null<DeclStmt>(Part))
@@ -2313,7 +2323,9 @@ COperand CLowering::of(unsigned Ctx, const StringLiteral *S) {
   // of the solver's dump (SOLVER.md §8).
   if (S->isOrdinary() && S->getString().starts_with("flow-point:"))
     if (const CEffectIndex::CUse *Use = useOf(Ctx, S);
-        Use && Use->Effect->Use == EUse::Statement) {
+        Use && (Use->Effect->Use == EUse::Statement ||
+                (Use->Effect->Use == EUse::Forward &&
+                 isa_and_nonnull<CompoundStmt>(Use->Parent)))) {
       CInstruction &Point = emit(EOp::Point, Ctx, S);
       Point.Index = IR.PointLabels.size();
       IR.PointLabels.push_back(
@@ -2475,16 +2487,15 @@ COperand CLowering::of(unsigned Ctx, const CXXDefaultInitExpr *S) {
   const Expr *Default = S->getExpr();
   if (!Default)
     return {};
-  // In a constructor, the CFG evaluates it (AddCXXDefaultInitExprInCtors).
-  if (Elements.contains(pastFullExpression(Default)) ||
-      Values.count({Ctx, Default}))
-    return valueOf(Ctx, Default);
   // In braces, its root applied with the braces' result object as `this`;
-  // the root initializes the member itself.
-  COperand This;
-  if (const CEffectIndex::CUse *Given = useOf(Ctx, S))
-    if (const auto *List = dyn_cast_or_null<Expr>(Given->Effect->Into.Object))
-      This = addressOf(Ctx, S, resultObjectOf(Ctx, List));
+  // the root initializes the member itself. In a constructor the CFG
+  // evaluates it (AddCXXDefaultInitExprInCtors).
+  const CEffectIndex::CUse *Given = useOf(Ctx, S);
+  const auto *List =
+      Given ? dyn_cast_or_null<Expr>(Given->Effect->Into.Object) : nullptr;
+  if (!isa_and_nonnull<InitListExpr, CXXParenListInitExpr>(List))
+    return valueOf(Ctx, Default);
+  const COperand This = addressOf(Ctx, S, resultObjectOf(Ctx, List));
   const COperand Made = applyDefault(Ctx, S, Default, S->getField(), This);
   return Made.Kind == EOperand::Object ? Made : COperand{};
 }
@@ -3803,10 +3814,12 @@ void CLowering::canonical() {
 /// member of a local class of a lambda in a template's signature, whose
 /// declaration nothing else tells as dependent.
 static bool dependentBody(const Stmt *Body) {
+  // Each statement once: a coroutine's body shares subexpressions.
   llvm::SmallVector<const Stmt *, 32> Work{Body};
+  llvm::DenseSet<const Stmt *> Seen;
   while (!Work.empty()) {
     const Stmt *S = Work.pop_back_val();
-    if (!S)
+    if (!S || !Seen.insert(S).second)
       continue;
     if (const auto *E = dyn_cast<Expr>(S); E && E->isInstantiationDependent())
       return true;
@@ -3893,6 +3906,9 @@ std::vector<CRoot> rootsOf(ASTContext &Context) {
     // A default, once (each use applies it); a default member initializer
     // only of its uses in braces, which a constructor's CFG doesn't have.
     llvm::DenseSet<const Expr *> SeenDefaults;
+    // What the traversal doesn't reach: a default's expression of its own at
+    // a use (one rewritten for the use), and an array filler, which can have
+    // uses of defaults in them.
     bool VisitCXXDefaultArgExpr(CXXDefaultArgExpr *Use) {
       if (!Use->getExpr() || Use->getExpr()->isValueDependent() ||
           !SeenDefaults.insert(Use->getExpr()).second)
@@ -3902,6 +3918,12 @@ std::vector<CRoot> rootsOf(ASTContext &Context) {
       Root.Parameter = Use->getParam();
       Root.Default = Use->getExpr();
       Roots.push_back(Root);
+      TraverseStmt(Use->getExpr());
+      return true;
+    }
+    bool VisitInitListExpr(InitListExpr *List) {
+      if (List->hasArrayFiller())
+        TraverseStmt(List->getArrayFiller());
       return true;
     }
     bool VisitCXXDefaultInitExpr(CXXDefaultInitExpr *Use) {
@@ -3919,6 +3941,7 @@ std::vector<CRoot> rootsOf(ASTContext &Context) {
       Root.Field = Use->getField();
       Root.Default = Use->getExpr();
       Roots.push_back(Root);
+      TraverseStmt(Use->getExpr());
       return true;
     }
     bool VisitBlockExpr(BlockExpr *Block) {

@@ -11,7 +11,9 @@
 #include "AnnotationVerifier.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
+#include "FlowContracts.h"
 #include "FlowLowering.h"
+#include "FlowSolver.h"
 #include "HeldData.h"
 #include "ThreadLocalUtils.h"
 #include "ValueFlow.h"
@@ -2844,12 +2846,105 @@ void ThreadLocalStorageCheck::checkRoot(const Stmt *Root,
   }
 }
 
+namespace {
+
+/// The roots of a translation unit's defaults, lowered and solved once each
+/// when a use asks for one (SOLVER.md §6).
+class CDefaultRoots : public flow::CDefaultSolutions {
+public:
+  CDefaultRoots(ASTContext &Context, const flow::CContractResolver &Contracts,
+                flow::CLoweringStats &Lowering, flow::CSolverStats &Solving,
+                double &LoweringMs, bool bKeepPoints)
+      : Context(Context), Contracts(Contracts), Lowering(Lowering),
+        Solving(Solving), LoweringMs(LoweringMs), bKeepPoints(bKeepPoints) {}
+
+  void add(const flow::CRoot &Root) { Roots.try_emplace(Root.Default, Root); }
+
+  const flow::CFlowSolver *solutionOf(const void *Key) override {
+    const auto It = Roots.find(Key);
+    if (It == Roots.end())
+      return nullptr;
+    CSolved &Solved = It->second;
+    if (Solved.bStarted)
+      return Solved.Solver.get();
+    Solved.bStarted = true;
+    const auto Start = std::chrono::steady_clock::now();
+    Solved.IR = flow::lowerRoot(Solved.Root, Context, Lowering);
+    LoweringMs += std::chrono::duration<double, std::milli>(
+                      std::chrono::steady_clock::now() - Start)
+                      .count();
+    if (!Solved.IR)
+      return nullptr;
+    auto Solver = std::make_unique<flow::CFlowSolver>(*Solved.IR, Context,
+                                                      Contracts, *this);
+    Solver->solve();
+    Solving.merge(Solver->stats());
+    if (!bKeepPoints)
+      Solver->release();
+    Solved.Solver = std::move(Solver);
+    return Solved.Solver.get();
+  }
+
+private:
+  struct CSolved {
+    CSolved(const flow::CRoot &Root) : Root(Root) {}
+    flow::CRoot Root;
+    bool bStarted = false;
+    std::unique_ptr<flow::CFunctionIR> IR;
+    std::unique_ptr<flow::CFlowSolver> Solver;
+  };
+  ASTContext &Context;
+  const flow::CContractResolver &Contracts;
+  flow::CLoweringStats &Lowering;
+  flow::CSolverStats &Solving;
+  double &LoweringMs;
+  const bool bKeepPoints;
+  llvm::DenseMap<const void *, CSolved> Roots;
+};
+
+} // namespace
+
 void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
   const auto Start = std::chrono::steady_clock::now();
   flow::CLoweringStats Stats;
   const bool Dump = DebugLowering == "dump";
+  const bool Points = DebugLowering == "points";
+  const bool Solve = Points || DebugLowering == "solve";
   llvm::raw_ostream &Out = llvm::outs();
-  for (const flow::CRoot &Root : flow::rootsOf(Context)) {
+  const flow::CDefaultContracts Contracts;
+  flow::CSolverStats Solving;
+  double LoweringMs = 0;
+  CDefaultRoots Defaults(Context, Contracts, Stats, Solving, LoweringMs,
+                         Points);
+  const std::vector<flow::CRoot> Roots = flow::rootsOf(Context);
+  for (const flow::CRoot &Root : Roots)
+    if (Root.Default)
+      Defaults.add(Root);
+  for (const flow::CRoot &Root : Roots) {
+    if (Solve) {
+      // A default's root is solved once, by the first use that asks, or
+      // here.
+      if (Root.Default) {
+        const flow::CFlowSolver *Solver = Defaults.solutionOf(Root.Default);
+        if (Points && Solver)
+          Solver->dumpPoints(Out, Context.getSourceManager());
+        continue;
+      }
+      const auto LowerStart = std::chrono::steady_clock::now();
+      const std::unique_ptr<flow::CFunctionIR> IR =
+          flow::lowerRoot(Root, Context, Stats);
+      LoweringMs += std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - LowerStart)
+                        .count();
+      if (!IR)
+        continue;
+      flow::CFlowSolver Solver(*IR, Context, Contracts, Defaults);
+      Solver.solve();
+      Solving.merge(Solver.stats());
+      if (Points)
+        Solver.dumpPoints(Out, Context.getSourceManager());
+      continue;
+    }
     // Of a dump, only what the main file has.
     const Decl *Owner = Root.Function
                             ? static_cast<const Decl *>(Root.Function)
@@ -2893,6 +2988,36 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
                            : std::string("?"))
           << "\n";
     Out << "lowering-time-ms " << llvm::format("%.1f", Elapsed) << "\n";
+  }
+  if (DebugLowering == "solve") {
+    const SourceManager &SM = Context.getSourceManager();
+    auto Where = [&](SourceLocation At) {
+      return At.isValid() ? SM.getExpansionLoc(At).printToString(SM)
+                          : std::string("?");
+    };
+    for (const auto &[Class, Count] : Stats.Unknown)
+      Out << "lowering-unknown " << Class << " " << Count << " "
+          << Where(Stats.Example.lookup(Class)) << "\n";
+    Out << "lowering-roots " << Stats.Roots << " failed " << Stats.Failed
+        << "\n";
+    Out << "solver-roots " << Solving.Roots << " blocks " << Solving.Blocks
+        << " instructions " << Solving.Instructions << "\n";
+    Out << "solver-max-passes " << Solving.MaxPasses << " "
+        << Where(Solving.MaxPassesAt) << "\n";
+    Out << "solver-max-state " << Solving.MaxEntries << " entries "
+        << Solving.MaxRegisters << " registers\n";
+    Out << "solver-target-cap-hits " << Solving.TargetCapHits << "\n";
+    for (const SourceLocation At : Solving.TargetCapAt)
+      Out << "solver-target-cap-at " << Where(At) << "\n";
+    Out << "solver-path-limit-hits " << Solving.PathLimitHits << "\n";
+    for (const SourceLocation At : Solving.PathLimitAt)
+      Out << "solver-path-limit-at " << Where(At) << "\n";
+    Out << "solver-defaults-unsolved " << Solving.DefaultsUnsolved << "\n";
+    for (const SourceLocation At : Solving.DefaultsUnsolvedAt)
+      Out << "solver-default-unsolved-at " << Where(At) << "\n";
+    Out << "lowering-time-ms " << llvm::format("%.1f", LoweringMs) << "\n";
+    Out << "solver-time-ms " << llvm::format("%.1f", Elapsed - LoweringMs)
+        << "\n";
   }
   Out.flush();
 }
