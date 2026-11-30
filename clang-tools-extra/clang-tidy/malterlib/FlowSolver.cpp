@@ -317,7 +317,8 @@ public:
                          llvm::DenseSet<unsigned> &Seen) const;
   /// The source row a load of a place whose own declaration is \p Own, by
   /// an operand naming \p Named, gives: the first of them that carries one.
-  const Decl *sourceOf(const Decl *Own, llvm::ArrayRef<const Decl *> Named,
+  const Decl *sourceOf(const Decl *Own, bool bOwnMember,
+                       llvm::ArrayRef<const Decl *> Named,
                        ESynthetic &Kind) const;
   /// The rules' visitor of the places a value made lost (setLossVisitor).
   std::function<void(unsigned, unsigned, const CValue &)> LossVisit;
@@ -1015,13 +1016,13 @@ void CFlowSolver::CImpl::namedDeclarations(
   }
 }
 
-const Decl *CFlowSolver::CImpl::sourceOf(const Decl *Own,
+const Decl *CFlowSolver::CImpl::sourceOf(const Decl *Own, bool bOwnMember,
                                          llvm::ArrayRef<const Decl *> Named,
                                          ESynthetic &Kind) const {
-  if (Own && Contracts.loadSource(Own, Kind))
+  if (Own && Contracts.loadSource(Own, Kind, bOwnMember))
     return Own;
   for (const Decl *Each : Named)
-    if (Contracts.loadSource(Each, Kind))
+    if (Contracts.loadSource(Each, Kind, isa<FieldDecl>(Each)))
       return Each;
   return nullptr;
 }
@@ -1075,8 +1076,11 @@ CValue CFlowSolver::CImpl::load(CState &S, const CValue &From,
       // An EXACT cell given a value on every way has its value, whatever it
       // was given.
       ESynthetic Kind;
+      const CPlace &Loaded = Places[Target.id()].Place;
       if (const Decl *Declared = sourceOf(
-              declarationNamed(Places[Target.id()].Place), Named, Kind)) {
+              declarationNamed(Loaded),
+              !Loaded.Path.empty() && Loaded.Path.back().Kind == EStep::Field,
+              Named, Kind)) {
         // Before it has its value it holds `uninit` (an EXACT cell holds it
         // itself until something is stored); `null` and `uninit` stay; what
         // it was given is what the declaration says.
@@ -1106,7 +1110,7 @@ CValue CFlowSolver::CImpl::load(CState &S, const CValue &From,
       // Memory the solver can't name, read through an operand that names an
       // annotated declaration: that declaration's source.
       ESynthetic Kind;
-      if (const Decl *Declared = sourceOf(nullptr, Named, Kind)) {
+      if (const Decl *Declared = sourceOf(nullptr, false, Named, Kind)) {
         const auto *Value = dyn_cast<ValueDecl>(Declared);
         Result.join(sourceValue(Declared, Kind,
                                 SourceType(Value ? Value->getType()

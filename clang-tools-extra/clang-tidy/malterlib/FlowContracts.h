@@ -93,8 +93,10 @@ public:
   /// A source row of the contract table (CONTRACTS.md §2, cell (1)): whether
   /// a load of a place declared as \p Declared (a variable, a parameter, a
   /// member) gives a `Synthetic` of the kind set in \p Kind, instead of what
-  /// the place holds.
-  virtual bool loadSource(const Decl *Declared, ESynthetic &Kind) const {
+  /// the place holds. \p bMember: the declaration is named by a member step
+  /// (a block's by-copy capture is a member named by its variable).
+  virtual bool loadSource(const Decl *Declared, ESynthetic &Kind,
+                          bool bMember = false) const {
     return false;
   }
   /// Whether a call of \p Callee, or with \p bAwaited an await of a call of

@@ -128,7 +128,8 @@ public:
                 const CCaptureCredits *Captures = nullptr)
       : CDefaultContracts(Types), Rows(Rows), FutureTypes(FutureTypes),
         Captures(Captures) {}
-  bool loadSource(const Decl *Declared, ESynthetic &Kind) const override;
+  bool loadSource(const Decl *Declared, ESynthetic &Kind,
+                  bool bMember = false) const override;
   bool callSource(const FunctionDecl *Callee, bool bAwaited,
                   ESynthetic &Kind) const override;
 
@@ -171,7 +172,9 @@ struct CRowFinding {
 /// by-copy capture's value, a by-reference capture's address) is static or
 /// null on the solver's states; a captured annotated pointer is static.
 struct CCaptureCredits {
-  llvm::DenseMap<const FieldDecl *, bool> Static;
+  /// By the captured member's declaration: a lambda's FieldDecl, or the
+  /// variable a block's by-copy capture is named by.
+  llvm::DenseMap<const Decl *, bool> Static;
 };
 
 /// Sets on \p Solver, before it solves, the verification query of the sink

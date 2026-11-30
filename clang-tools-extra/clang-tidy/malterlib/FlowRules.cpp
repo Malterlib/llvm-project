@@ -81,10 +81,13 @@ bool carries(const Decl *Declared, EAnnotation Annotation) {
   return false;
 }
 
-bool CRowContracts::loadSource(const Decl *Declared, ESynthetic &Kind) const {
+bool CRowContracts::loadSource(const Decl *Declared, ESynthetic &Kind,
+                               bool bMember) const {
   // A capture by copy of a closure that can't change it, made only with
   // what is static (of one by reference the address it holds names what it
-  // refers to already).
+  // refers to already): a lambda's member whose call operator is const, a
+  // block's by-copy capture (a member named by its variable; a block can't
+  // change its copies).
   if (const auto *Field = dyn_cast_or_null<FieldDecl>(Declared);
       Captures && Field && Field->getParent()->isLambda() &&
       !Field->getType()->isReferenceType()) {
@@ -98,6 +101,14 @@ bool CRowContracts::loadSource(const Decl *Declared, ESynthetic &Kind) const {
       return true;
     }
   }
+  if (const auto *Variable = dyn_cast_or_null<VarDecl>(Declared);
+      Captures && Variable && bMember &&
+      !Variable->getType()->isReferenceType())
+    if (const auto It = Captures->Static.find(Variable);
+        It != Captures->Static.end() && It->second) {
+      Kind = ESynthetic::Static;
+      return true;
+    }
   for (const CRow &Row : Rows)
     if (Row.Cell == ECell::Source && Row.Site == ESite::Load &&
         !isa<FunctionDecl>(Declared) && carries(Declared, Row.Annotation)) {
@@ -220,6 +231,16 @@ public:
               Operand.Kind == EOperand::Object)
             Uses[Operand.Id].push_back({Block, Index, iOperand});
       }
+    // A default given to a reference parameter is given as its address.
+    for (bool bMore = true; bMore;) {
+      bMore = false;
+      for (const CBlock &Made : IR.Blocks)
+        for (const CInstruction &Each : Made.Instructions)
+          if (Each.Op == EOp::Addr && Each.Result &&
+              Each.Target.Kind == EOperand::Register &&
+              Defaults.contains(Each.Target.Id))
+            bMore |= Defaults.insert(Each.Result).second;
+    }
   }
 
   void visit(unsigned Block, unsigned Index, CState &S);
@@ -277,7 +298,7 @@ private:
   llvm::DenseSet<std::tuple<unsigned, unsigned, unsigned, const void *>> Done;
   unsigned CurrentBlock = 0;
   unsigned CurrentIndex = 0;
-  /// The registers a `default` defines.
+  /// The registers a `default` defines, and the addresses taken of them.
   llvm::DenseSet<unsigned> Defaults;
   /// The value each temporary was initialized with, where it is made: what
   /// a prvalue given to the binder is (it is judged as an argument of a
@@ -423,12 +444,18 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
     const Decl *Declared = declarationOf(Target.id());
     if (Declared && !llvm::is_contained(Sinks, Declared))
       Sinks.push_back(Declared);
-    // A capture: a member of a closure.
-    if (const auto *Field = dyn_cast_or_null<FieldDecl>(Declared);
-        Credits && Field && Field->getParent()->isLambda()) {
+    // A capture: a member of a closure (a lambda's field; a block's member,
+    // named by the variable it copies).
+    const CPlace &Stored = Solver.place(Target.id());
+    const bool bCapture =
+        (isa_and_nonnull<FieldDecl>(Declared) &&
+         cast<FieldDecl>(Declared)->getParent()->isLambda()) ||
+        (isa_and_nonnull<VarDecl>(Declared) && !Stored.Path.empty() &&
+         Stored.Path.back().Kind == EStep::Field);
+    if (Credits && bCapture) {
       const bool bStatic =
           isStaticOrNull(Solver, Solver.valueOf(S, Instruction.Operands[0]));
-      const auto [It, bNew] = Credits->Static.try_emplace(Field, bStatic);
+      const auto [It, bNew] = Credits->Static.try_emplace(Declared, bStatic);
       if (!bNew)
         It->second = It->second && bStatic;
     }
@@ -525,10 +552,22 @@ bool CVerification::kept(const COperand &Object,
                       Callee->getName() == "await_transform")))
         continue;
       // An argument of a free function keeps nothing (a stated limit); of a
-      // member function, when its object's type holds or can refer to it.
+      // member function, what keeps it is what holds it after the call: the
+      // object, when its type holds or can refer to it and the object is
+      // kept itself (a temporary of the same full expression isn't), and
+      // what the call gives, followed as the object's own call is (`+` of
+      // two bound calls gives a pack holding both).
       if (!Method || Method->isStatic())
         continue;
-      if (holds(Context.getCanonicalTagType(Method->getParent()), Made.Type))
+      if (holds(Context.getCanonicalTagType(Method->getParent()), Made.Type) &&
+          (User.Operands.empty() ||
+           kept(User.Operands[0].Kind == EOperand::Address ||
+                        User.Operands[0].Kind == EOperand::Object
+                    ? COperand{EOperand::Place, User.Operands[0].Id}
+                    : User.Operands[0],
+                Seen)))
+        return true;
+      if (holds(Method->getReturnType(), Made.Type) && kept(User.Target, Seen))
         return true;
       continue;
     }

@@ -4432,8 +4432,15 @@ NUMBER(ConceptSpecializationExpr)
 NUMBER(SizeOfPackExpr)
 NUMBER(CXXReflectExpr)
 NUMBER(ArrayInitIndexExpr)
-NUMBER(CXXScalarValueInitExpr)
 #undef NUMBER
+
+COperand CLowering::of(unsigned, const CXXScalarValueInitExpr *S) {
+  // `T()` of a scalar is its zero: of a pointer, null.
+  if (S->getType()->isPointerType() || S->getType()->isMemberPointerType() ||
+      S->getType()->isNullPtrType() || S->getType()->isBlockPointerType())
+    return {EOperand::Null};
+  return {EOperand::Number};
+}
 
 COperand CLowering::of(unsigned, const CXXNullPtrLiteralExpr *) {
   return {EOperand::Null};
