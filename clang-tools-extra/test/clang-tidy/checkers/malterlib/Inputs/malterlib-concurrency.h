@@ -76,23 +76,23 @@ namespace std
 
 namespace NMib
 {
+	// As Malterlib's (Malterlib_Core_General.h): one forwarding overload.
 	template <typename t_CType>
-	t_CType &&fg_Move(t_CType &_Value)
+	__remove_reference_t(t_CType) &&fg_Move(t_CType &&_Value) noexcept
 	{
-		return static_cast<t_CType &&>(_Value);
-	}
-
-	template <typename t_CType>
-	t_CType &&fg_Move(t_CType &&_Value)
-	{
-		return static_cast<t_CType &&>(_Value);
+		return static_cast<__remove_reference_t(t_CType) &&>(_Value);
 	}
 
 	template <typename t_CType, typename t_CNew>
 	t_CType fg_Exchange(t_CType &_Value, t_CNew &&_New);
 
 	template <typename t_CType>
-	t_CType &&fg_Forward(t_CType &_Value)
+	t_CType &&fg_Forward(__remove_reference_t(t_CType) &_Value) noexcept
+	{
+		return static_cast<t_CType &&>(_Value);
+	}
+	template <typename t_CType>
+	t_CType &&fg_Forward(__remove_reference_t(t_CType) &&_Value) noexcept
 	{
 		return static_cast<t_CType &&>(_Value);
 	}
@@ -392,8 +392,11 @@ namespace NMib::NConcurrency
 		CNoUnwrapAsyncResult f_Wrap() &&;
 		template <typename t_CMessage>
 		auto operator % (t_CMessage const &) && -> TCFutureWithExceptionTransformer<t_CReturn, TCBoundActorCall>;
-		template <typename tf_COther>
-		auto operator + (tf_COther &&_Other) && -> TCFuturePack<TCBoundActorCall, tf_COther>;
+		// As Malterlib's: of another bound call or of a future.
+		template <typename tf_CReturn, bool tf_bByValue>
+		auto operator + (TCBoundActorCall<tf_CReturn, tf_bByValue> &&_Other) && -> TCFuturePack<TCBoundActorCall, TCBoundActorCall<tf_CReturn, tf_bByValue>>;
+		template <typename tf_CType>
+		auto operator + (TCFuture<tf_CType> &&_Other) && -> TCFuturePack<TCBoundActorCall, TCFuture<tf_CType>>;
 		template <typename tf_CRight>
 		void operator > (tf_CRight &&_Right) &&;
 #else
@@ -451,20 +454,37 @@ namespace NMib::NConcurrency
 		// (cActorCallableWithFunctor).
 		// They give a bound call, by reference, and f_BindByValue by value
 		// (TCBoundActorCall).
+		// Each, as Malterlib's, for an lvalue handle (`const &`) and an rvalue
+		// one (`&&`).
 		template <auto tf_fFunctionPointer, int tf_BindOptions = 0, typename ...tfp_CCallParams>
-		TCBoundActorCall<int, false> f_Bind(tfp_CCallParams &&...) const
+		TCBoundActorCall<int, false> f_Bind(tfp_CCallParams &&...) const &
+		{
+			return {};
+		}
+		template <auto tf_fFunctionPointer, int tf_BindOptions = 0, typename ...tfp_CCallParams>
+		TCBoundActorCall<int, false> f_Bind(tfp_CCallParams &&...) &&
 		{
 			return {};
 		}
 
 		template <auto tf_fFunctionPointer, int tf_BindOptions = 0, typename ...tfp_CCallParams>
-		TCBoundActorCall<int, true> f_BindByValue(tfp_CCallParams &&...) const
+		TCBoundActorCall<int, true> f_BindByValue(tfp_CCallParams &&...) const &
+		{
+			return {};
+		}
+		template <auto tf_fFunctionPointer, int tf_BindOptions = 0, typename ...tfp_CCallParams>
+		TCBoundActorCall<int, true> f_BindByValue(tfp_CCallParams &&...) &&
 		{
 			return {};
 		}
 
 		template <typename t_CMemberFunction, typename ...tp_CParams>
-		TCBoundActorCall<int, false> operator () (t_CMemberFunction &&, tp_CParams &&...) const
+		TCBoundActorCall<int, false> operator () (t_CMemberFunction &&, tp_CParams &&...) const &
+		{
+			return {};
+		}
+		template <typename t_CMemberFunction, typename ...tp_CParams>
+		TCBoundActorCall<int, false> operator () (t_CMemberFunction &&, tp_CParams &&...) &&
 		{
 			return {};
 		}
