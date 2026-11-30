@@ -23,6 +23,7 @@ struct CD2 : CSub, CHolder
 	CD2(int) : CSub(m_Later), CHolder(m_p_of()) {}
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:36: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
+// CHECK-MESSAGES: :[[@LINE-3]]:36: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
 	int const *m_p_of() const;
 	CSub m_Later;
 };

@@ -2892,6 +2892,10 @@ bool CFlowSolver::hasItsValue(const CState &S, unsigned Place) const {
   return Impl->hasItsValue(S, Place);
 }
 
+unsigned CFlowSolver::stepped(unsigned Place, llvm::ArrayRef<CStep> Path) {
+  return Impl->stepPath(Place, Path);
+}
+
 void CFlowSolver::namedDeclarations(
     const COperand &Operand, llvm::SmallVectorImpl<const Decl *> &Out) const {
   llvm::DenseSet<unsigned> Seen;

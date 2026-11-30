@@ -222,6 +222,10 @@ public:
         const CInstruction &Each = IR.Blocks[Block].Instructions[Index];
         if (Each.Op == EOp::Default && Each.Result)
           Defaults.insert(Each.Result);
+        if (Each.Op == EOp::MkClosure &&
+            static_cast<EClosure>(Each.Kind) == EClosure::Leaves &&
+            Each.Target.Kind == EOperand::Place)
+          LeavingClosures.insert(Each.Target.Id);
         // The uses of each temporary, for the kept bound calls.
         for (unsigned iOperand = 0; iOperand < Each.Operands.size();
              ++iOperand)
@@ -295,6 +299,22 @@ private:
   void annotatedMembers(QualType Type,
                         llvm::SmallVectorImpl<const FieldDecl *> &Out,
                         llvm::DenseSet<const Decl *> &Seen) const;
+  /// THE read of an object handed out (CONTRACTS.md §2.5.0, after the third
+  /// audit): a reference or pointer to an object, or `this`, bound to a
+  /// by-reference or pointer parameter (operand \p iOperand) or captured by
+  /// a closure that isn't spliced, \p Given its value. Of each object it
+  /// designates, the object itself if it is annotated, and each annotated
+  /// member of it (by-value members and bases included) that doesn't have
+  /// its value (hasItsValue) is reported Unproven, read before it has it.
+  void handedOut(const CInstruction &Instruction, CState &S, unsigned iOperand,
+                 const CValue &Given);
+  void partsWithoutValue(QualType Type, unsigned Object,
+                         llvm::SmallVectorImpl<CStep> &Path,
+                         const CInstruction &Instruction, CState &S,
+                         unsigned iOperand);
+  /// The closures that leave (not spliced): their places, which their
+  /// captures are stored into.
+  llvm::DenseSet<unsigned> LeavingClosures;
   void call(const CInstruction &Instruction, CState &S);
   void ret(const CInstruction &Instruction, CState &S);
 
@@ -463,6 +483,10 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
   for (const CTarget Target : Destination.Targets) {
     if (Target.kind() != ETarget::Place)
       continue;
+    // A capture by a closure that leaves hands out what it is given.
+    if (const int Closure = Solver.parentOf(Target.id());
+        Closure >= 0 && LeavingClosures.contains(Closure))
+      handedOut(Instruction, S, 0, Solver.valueOf(S, Instruction.Operands[0]));
     const Decl *Declared = declarationOf(Target.id());
     if (Declared && !llvm::is_contained(Sinks, Declared))
       Sinks.push_back(Declared);
@@ -510,6 +534,59 @@ void CVerification::annotatedMembers(
       Out.push_back(Field);
     else if (!Field->getType()->isReferenceType())
       annotatedMembers(Field->getType(), Out, Seen);
+  }
+}
+
+void CVerification::handedOut(const CInstruction &Instruction, CState &S,
+                              unsigned iOperand, const CValue &Given) {
+  for (const CTarget Target : Given.Targets) {
+    if (Target.kind() != ETarget::Place || Solver.hasItsValue(S, Target.id()))
+      continue;
+    EAnnotation Annotation;
+    if (const Decl *Own = declarationOf(Target.id());
+        Own && sinkOf(Own, ESite::Store, Annotation))
+      report(CRowFinding::EKind::Unproven, Instruction, iOperand,
+             dyn_cast<NamedDecl>(Own));
+    llvm::SmallVector<CStep, 4> Path;
+    partsWithoutValue(Solver.placeType(Target.id()), Target.id(), Path,
+                      Instruction, S, iOperand);
+  }
+}
+
+void CVerification::partsWithoutValue(QualType Type, unsigned Object,
+                                      llvm::SmallVectorImpl<CStep> &Path,
+                                      const CInstruction &Instruction,
+                                      CState &S, unsigned iOperand) {
+  if (Type.isNull())
+    return;
+  const auto *Class = Type.getNonReferenceType()->getAsCXXRecordDecl();
+  if (!Class || !Class->hasDefinition())
+    return;
+  Class = Class->getDefinition();
+  // A member of a base is named on the object (LOWERING.md §1, N6).
+  for (const CXXBaseSpecifier &Base : Class->bases())
+    partsWithoutValue(Base.getType(), Object, Path, Instruction, S, iOperand);
+  for (const FieldDecl *Field : Class->fields()) {
+    if (Field->getType()->isReferenceType())
+      continue;
+    Path.push_back({EStep::Field, Field, -1});
+    const unsigned Member = Solver.stepped(Object, Path);
+    if (!Solver.hasItsValue(S, Member)) {
+      EAnnotation Annotation;
+      if (sinkOf(Field, ESite::Store, Annotation))
+        report(CRowFinding::EKind::Unproven, Instruction, iOperand, Field);
+      else if (Field->getType()->isArrayType()) {
+        // An array not made yet: every annotated member of its elements.
+        llvm::SmallVector<const FieldDecl *, 4> Members;
+        llvm::DenseSet<const Decl *> Seen;
+        annotatedMembers(Field->getType(), Members, Seen);
+        for (const FieldDecl *Each : Members)
+          report(CRowFinding::EKind::Unproven, Instruction, iOperand, Each);
+      } else
+        partsWithoutValue(Field->getType(), Object, Path, Instruction, S,
+                          iOperand);
+    }
+    Path.pop_back();
   }
 }
 
@@ -912,6 +989,10 @@ void CVerification::call(const CInstruction &Instruction, CState &S) {
     // A default argument is judged where it is written (its own root).
     if (Operand.Kind == EOperand::Register && Defaults.contains(Operand.Id))
       continue;
+    // An object bound by reference or through a pointer is handed out.
+    if (Parameter->getType()->isReferenceType() ||
+        Parameter->getType()->isPointerType())
+      handedOut(Instruction, S, iOperand, Solver.valueOf(S, Operand));
     EAnnotation Annotation;
     if (!sinkOf(Parameter, ESite::Argument, Annotation))
       continue;

@@ -259,6 +259,9 @@ public:
   /// isn't made yet (in a base's initializer); in a default member
   /// initializer's root nothing of `This`.
   bool hasItsValue(const CState &S, unsigned Place) const;
+  /// The place \p Path names from \p Place (a member of an object), made
+  /// as the solver makes the places of its transfers.
+  unsigned stepped(unsigned Place, llvm::ArrayRef<CStep> Path);
   /// THE declarations the place operand \p Operand names by its last step,
   /// from the IR's steps (CONTRACTS.md §2.5.0), whatever the solver knows of
   /// the object: of a place its declarationNamed; of a register, what each
