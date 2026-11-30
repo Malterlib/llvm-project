@@ -8,6 +8,7 @@
 
 #include "FlowContracts.h"
 #include "AnnotationVerifier.h"
+#include "TypeSummary.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/Basic/Builtins.h"
 
@@ -15,14 +16,34 @@ namespace clang::tidy::malterlib::flow {
 
 CContractResolver::~CContractResolver() = default;
 
-bool resultMayRefer(QualType Result, QualType Given) {
+bool CDefaultContracts::resultMayRefer(QualType Result, QualType Given) const {
   if (Result.isNull() || Given.isNull())
     return true;
-  const QualType Type = Result.getNonReferenceType().getCanonicalType();
-  if (Result->isReferenceType())
+  if (Result->isVoidType())
+    return false;
+  if (!Types) {
+    const QualType Type = Result.getNonReferenceType().getCanonicalType();
+    if (Result->isReferenceType())
+      return true;
+    return !(Type->isArithmeticType() || Type->isEnumeralType() ||
+             Type->isNullPtrType());
+  }
+  // What the argument gives: of a pointer or a reference what it points to,
+  // of a value what it holds; the result (a reference is a view of what it
+  // refers to) can refer to it when it can hold it (CONTRACTS.md §3.4).
+  const QualType Gives =
+      Given->isReferenceType() || Given->isAnyPointerType()
+          ? Given->getPointeeType()
+          : Given;
+  if (Gives.isNull())
     return true;
-  return !(Type->isVoidType() || Type->isArithmeticType() ||
-           Type->isEnumeralType() || Type->isNullPtrType());
+  if (Result->isReferenceType() || Result->isAnyPointerType()) {
+    const QualType Pointee = Result->getPointeeType();
+    return Pointee->isVoidType() || Types->relatedTo(Pointee, Gives) ||
+           Types->canHold(Pointee, Gives) || Types->canHold(Gives, Pointee) ||
+           Types->canHold(Result, Gives);
+  }
+  return Types->canHold(Result, Gives);
 }
 
 /// What a parameter of type \p Type does with its argument.

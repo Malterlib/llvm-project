@@ -12836,7 +12836,7 @@ walkContained(QualType Of, const ASTContext &Context,
   return Walk(Of, 0);
 }
 
-static bool plainData(QualType Of, const ASTContext &Context) {
+bool plainData(QualType Of, const ASTContext &Context) {
   // PLAIN DATA, a closed definition of its own (round 342), not list F's
   // walk of a by-value result: arithmetic, an enumeration, bool,
   // `nullptr_t`; an array of plain data; a declared owner all of whose

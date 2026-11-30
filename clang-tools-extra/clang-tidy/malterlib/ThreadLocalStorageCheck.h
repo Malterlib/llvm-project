@@ -139,7 +139,9 @@ private:
   /// the lowering took; `points` solves every root (FlowSolver) and prints
   /// the state at each test point of the main file, for the tests of the
   /// solver; `solve` solves every root and prints what `count` does and what
-  /// the solver counted, with the times.
+  /// the solver counted, with the times; `types` prints the type summary's
+  /// record of the test aliases of the main file, `types-compare` where it
+  /// disagrees with the older predicates (TypeSummaryDebug).
   const StringRef DebugLowering;
   /// Lowers every root of the translation unit of \p Context, as
   /// DebugLowering tells.

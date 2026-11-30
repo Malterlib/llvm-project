@@ -14,6 +14,8 @@
 #include "FlowContracts.h"
 #include "FlowLowering.h"
 #include "FlowSolver.h"
+#include "TypeSummary.h"
+#include "TypeSummaryDebug.h"
 #include "HeldData.h"
 #include "ThreadLocalUtils.h"
 #include "ValueFlow.h"
@@ -2905,13 +2907,18 @@ private:
 } // namespace
 
 void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
+  if (DebugLowering == "types" || DebugLowering == "types-compare") {
+    flow::debugTypes(Context, DebugLowering, llvm::outs());
+    return;
+  }
   const auto Start = std::chrono::steady_clock::now();
   flow::CLoweringStats Stats;
   const bool Dump = DebugLowering == "dump";
   const bool Points = DebugLowering == "points";
   const bool Solve = Points || DebugLowering == "solve";
   llvm::raw_ostream &Out = llvm::outs();
-  const flow::CDefaultContracts Contracts;
+  flow::CTypeSummary Types(Context);
+  const flow::CDefaultContracts Contracts(&Types);
   flow::CSolverStats Solving;
   double LoweringMs = 0;
   CDefaultRoots Defaults(Context, Contracts, Stats, Solving, LoweringMs,

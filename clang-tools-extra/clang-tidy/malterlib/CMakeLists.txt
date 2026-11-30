@@ -49,6 +49,8 @@ add_clang_library(clangTidyMalterlibModule STATIC
   StructNotClassCheck.cpp
   ThreadLocalStorageCheck.cpp
   ThreadLocalUtils.cpp
+  TypeSummary.cpp
+  TypeSummaryDebug.cpp
   TypeNamingCheck.cpp
   UnusedParameterCastCheck.cpp
   ValueFlow.cpp

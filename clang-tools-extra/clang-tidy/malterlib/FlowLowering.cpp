@@ -3930,10 +3930,11 @@ std::vector<CRoot> rootsOf(ASTContext &Context) {
       if (!Use->getExpr() || Use->getExpr()->isValueDependent())
         return true;
       TraversalKindScope AsIs(Context, TK_AsIs);
+      // In braces; an array filler, which the parent map doesn't have, is
+      // braces too.
       const auto Parents = Context.getParents(*Use);
-      if (Parents.empty() ||
-          !(Parents[0].get<InitListExpr>() ||
-            Parents[0].get<CXXParenListInitExpr>()) ||
+      if ((!Parents.empty() && !(Parents[0].get<InitListExpr>() ||
+                                 Parents[0].get<CXXParenListInitExpr>())) ||
           !SeenDefaults.insert(Use->getExpr()).second)
         return true;
       CRoot Root;

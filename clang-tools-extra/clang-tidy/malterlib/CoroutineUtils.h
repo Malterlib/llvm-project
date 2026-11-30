@@ -1862,6 +1862,12 @@ bool isPlainValueType(QualType Type, const ASTContext &Context);
 /// value off the plain list.
 bool cantRefer(QualType Type, const ASTContext &Context);
 
+/// Whether \p Of is plain data (round 342), the key test of the
+/// accessors' arguments: arithmetic, an enumeration, bool, `nullptr_t`, an
+/// array of plain data, a declared owner of plain data, a class that isn't
+/// polymorphic or callable whose parts are all plain data.
+bool plainData(QualType Of, const ASTContext &Context);
+
 void heldTypesOf(QualType Collection, const ASTContext &Context,
                  llvm::SmallVectorImpl<QualType> &Held);
 

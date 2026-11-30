@@ -14,6 +14,8 @@
 
 namespace clang::tidy::malterlib::flow {
 
+class CTypeSummary;
+
 /// What a call does with one of its arguments (CONTRACTS.md §1).
 enum class ETransfer : uint8_t {
   /// By value: a copy, which the callee has as its own.
@@ -91,14 +93,20 @@ public:
 /// MoveFunctions and ForwardFunctions options, give their argument.
 class CDefaultContracts : public CContractResolver {
 public:
+  /// \p Types answers whether a result can refer to what an argument gives;
+  /// without it, every result type but `void`, arithmetic, enumeration and
+  /// `nullptr_t` can.
+  explicit CDefaultContracts(CTypeSummary *Types = nullptr) : Types(Types) {}
   CCallContract contractOf(const FunctionDecl *Callee, unsigned nOperands,
                            ECallForm Form) const override;
-};
 
-/// Whether a value of type \p Result can refer to what a value of type \p
-/// Given refers to. Until the type summary answers it (milestone 3): every
-/// type but `void`, arithmetic, enumeration and `nullptr_t` types can.
-bool resultMayRefer(QualType Result, QualType Given);
+private:
+  /// Whether a result of type \p Result can refer to what an argument given
+  /// to a parameter of type \p Given gives: of a pointer or reference
+  /// parameter what it points to, of one by value what it holds.
+  bool resultMayRefer(QualType Result, QualType Given) const;
+  CTypeSummary *Types;
+};
 
 } // namespace clang::tidy::malterlib::flow
 

@@ -123,16 +123,16 @@ CTask fg_Coreturn(int *v) { g_pLast = v; "flow-point: coreturn"; co_return v; }
 // CHECK-NEXT: Global(g_pLast) = {Local(v).Deref} stale
 // CHECK-NEXT: Local(__promise) = {unknown@{{[0-9]+:[0-9]+}}} stale
 // CHECK-NEXT: Local(v') = {Local(v).Deref} stale
-// CHECK-NEXT: ReturnSlot = {Local(__promise), unknown@{{[0-9]+:[0-9]+}}} stale
-// CHECK-NEXT: escaped: Local(__promise) Local(v).Deref
+// CHECK-NEXT: ReturnSlot = {unknown@{{[0-9]+:[0-9]+}}} stale
+// CHECK-NEXT: escaped: Local(v).Deref
 // CHECK-NOT: {{^  [^ ]}}
 CTask fg_CoreturnBraces(int *v) { g_pLast = v; "flow-point: coreturn-braces"; co_return {v}; }
 // CHECK-LABEL: {{^}}point coreturn-braces @
 // CHECK-NEXT: Global(g_pLast) = {Local(v).Deref} stale
 // CHECK-NEXT: Local(__promise) = {unknown@{{[0-9]+:[0-9]+}}} stale
 // CHECK-NEXT: Local(v') = {Local(v).Deref} stale
-// CHECK-NEXT: ReturnSlot = {Local(__promise), unknown@{{[0-9]+:[0-9]+}}} stale
-// CHECK-NEXT: escaped: Local(__promise) Local(v).Deref
+// CHECK-NEXT: ReturnSlot = {unknown@{{[0-9]+:[0-9]+}}} stale
+// CHECK-NEXT: escaped: Local(v).Deref
 // CHECK-NOT: {{^  [^ ]}}
 
 // A call through a local function pointer and directly.

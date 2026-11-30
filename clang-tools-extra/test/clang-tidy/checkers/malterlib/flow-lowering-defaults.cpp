@@ -221,3 +221,31 @@ CInts fg_Copy(CInts &_Other) { return _Other; }
 // CHECK-NEXT: ret [obj ReturnSlot]  ;{{.*}}
 // CHECK-NEXT: goto -> B2
 
+// A default member initializer in an array filler: its root applied at the
+// elements the filler makes.
+struct CWithDefault {
+  int m_Value = 4;
+};
+void fg_FillerDefault() { CWithDefault aValues[2]{{1}}; }
+// CHECK-LABEL: root fg_FillerDefault function
+// CHECK-NEXT: context 1 filler in 0
+// CHECK-NEXT: context 2 default-initializer in 1
+// CHECK:  B0 entry
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: store init Local(aValues).Elem(0).Field(m_Value) [num]  ;{{.*}}
+// CHECK-NEXT: goto -> B2
+// CHECK:  B2
+// CHECK-NEXT: default m_Value [&Local(aValues).Elem(*)]  ;{{.*}} ctx 2
+// CHECK-NEXT: goto -> B3
+// CHECK:  B3
+// CHECK-NEXT: decl Local(aValues)  ;{{.*}}
+// CHECK-NEXT: scopeend Local(aValues)  ;{{.*}}
+// CHECK-NEXT: goto -> B4
+// CHECK-LABEL: root CWithDefault::m_Value default-initializer
+// CHECK:  B0 entry
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: store init This.Field(m_Value) [num]  ;{{.*}}
+// CHECK-NEXT: goto -> B2
+
