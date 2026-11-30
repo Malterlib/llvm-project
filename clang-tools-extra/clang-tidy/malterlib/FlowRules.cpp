@@ -1008,6 +1008,20 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
   }
   // What the operand names leaves only when its own view can change what it
   // shows (not when what it carries can: that is judged by those targets).
+  // A `co_return`'s promise call: what leaves is the value it gives, which
+  // `return_value(T &&)` takes by reference (as the Coreturn sink reads it).
+  if (const auto *Callee =
+          dyn_cast_or_null<FunctionDecl>(Instruction.Declaration);
+      Instruction.bCoreturn && bOperand && iOperand == 1 && Callee &&
+      Callee->getNumParams() == 1 &&
+      Callee->getParamDecl(0)->getType()->isReferenceType() &&
+      !Callee->getParamDecl(0)
+           ->getType()
+           .getNonReferenceType()
+           ->isRecordType()) {
+    Shown = Solver.load(S, Solver.valueOf(S, Operand), namedAll(Operand));
+    Leaving = Solver.carried(S, Shown);
+  }
   llvm::SmallVector<const Decl *, 2> Named;
   if (bOperand && llvm::any_of(Shown.Targets, [](CTarget Target) {
         return Target.mut() && (Target.kind() == ETarget::Place ||
