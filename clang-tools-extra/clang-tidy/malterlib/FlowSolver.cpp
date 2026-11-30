@@ -317,12 +317,15 @@ public:
                          llvm::DenseSet<unsigned> &Seen) const;
   /// The source row a load of a place whose own declaration is \p Own, by
   /// an operand naming \p Named, gives: the first of them that carries one.
-  const Decl *sourceOf(const Decl *Own, bool bOwnMember,
+  /// \p bLost: a place whose declaration the solver lost (unknown, past a
+  /// limit), which alone takes what the operand names.
+  const Decl *sourceOf(const Decl *Own, bool bOwnMember, bool bLost,
                        llvm::ArrayRef<const Decl *> Named,
                        ESynthetic &Kind) const;
   /// The rules' visitor of the ways out (setLeaveVisitor), and THE switch
   /// that raises it.
-  std::function<void(unsigned, unsigned, unsigned, CState &, const CValue &)>
+  std::function<void(unsigned, unsigned, unsigned, CState &, const CValue &,
+                     const CValue &)>
       LeaveVisit;
   void waysOut(CState &S, unsigned Block, unsigned Index);
   CValue carried(CState &S, const CValue &Value);
@@ -945,8 +948,10 @@ CValue CFlowSolver::CImpl::loadPlace(CState &S, unsigned Id, bool &bStale) {
 void CFlowSolver::CImpl::namedDeclarations(
     const COperand &Operand, llvm::SmallVectorImpl<const Decl *> &Out,
     llvm::DenseSet<unsigned> &Seen) const {
+  // What names nothing is recorded too (null, once): one arm of a
+  // conditional naming nothing says the operand doesn't name one declaration.
   auto Add = [&](const Decl *Declared) {
-    if (Declared && !llvm::is_contained(Out, Declared))
+    if (!llvm::is_contained(Out, Declared))
       Out.push_back(Declared);
   };
   switch (Operand.Kind) {
@@ -962,13 +967,16 @@ void CFlowSolver::CImpl::namedDeclarations(
   case EOperand::Function:
   case EOperand::Number:
   case EOperand::Unknown:
+    Add(nullptr);
     return;
   }
   if (!Seen.insert(Operand.Id).second)
     return;
   const auto It = AllDefinitions.find(Operand.Id);
-  if (It == AllDefinitions.end())
+  if (It == AllDefinitions.end()) {
+    Add(nullptr);
     return;
+  }
   for (const auto &[Block, Index] : It->second) {
     const CInstruction &Defining = IR.Blocks[Block].Instructions[Index];
     switch (Defining.Op) {
@@ -995,8 +1003,10 @@ void CFlowSolver::CImpl::namedDeclarations(
     case EOp::Element:
     case EOp::Deref:
     case EOp::Load:
-    case EOp::Store:
     case EOp::Call:
+      Add(nullptr);
+      break;
+    case EOp::Store:
     case EOp::Construct:
     case EOp::PtrAdd:
     case EOp::Compute:
@@ -1023,6 +1033,7 @@ void CFlowSolver::CImpl::namedDeclarations(
 }
 
 const Decl *CFlowSolver::CImpl::sourceOf(const Decl *Own, bool bOwnMember,
+                                         bool bLost,
                                          llvm::ArrayRef<const Decl *> Named,
                                          ESynthetic &Kind) const {
   // Per place (CONTRACTS.md §2.5.0, after the second audit): a place that
@@ -1032,10 +1043,12 @@ const Decl *CFlowSolver::CImpl::sourceOf(const Decl *Own, bool bOwnMember,
   // conditional naming an annotated declaration says nothing of the other).
   if (Own)
     return Contracts.loadSource(Own, Kind, bOwnMember) ? Own : nullptr;
+  if (!bLost)
+    return nullptr;
   const Decl *Found = nullptr;
   for (const Decl *Each : Named) {
     ESynthetic EachKind;
-    if (!Contracts.loadSource(Each, EachKind, isa<FieldDecl>(Each)))
+    if (!Each || !Contracts.loadSource(Each, EachKind, isa<FieldDecl>(Each)))
       return nullptr;
     if (Found && EachKind != Kind)
       return nullptr;
@@ -1073,7 +1086,7 @@ void CFlowSolver::CImpl::waysOut(CState &S, unsigned Block, unsigned Index) {
     if (bConstView)
       for (CTarget &Target : Value.Targets)
         Target = Target.withMut(false);
-    LeaveVisit(Block, Index, iOperand, S, carried(S, Value));
+    LeaveVisit(Block, Index, iOperand, S, Value, carried(S, Value));
   };
   // Whether the operand \p iOperand of a call of \p Callee is bound to a
   // reference to const.
@@ -1260,7 +1273,7 @@ CValue CFlowSolver::CImpl::load(CState &S, const CValue &From,
       if (const Decl *Declared = sourceOf(
               declarationNamed(Loaded),
               !Loaded.Path.empty() && Loaded.Path.back().Kind == EStep::Field,
-              Named, Kind)) {
+              Places[Target.id()].bEndsInAny, Named, Kind)) {
         // Before it has its value it holds `uninit` (an EXACT cell holds it
         // itself until something is stored); `null` and `uninit` stay; what
         // it was given is what the declaration says.
@@ -1290,7 +1303,7 @@ CValue CFlowSolver::CImpl::load(CState &S, const CValue &From,
       // Memory the solver can't name, read through an operand that names an
       // annotated declaration: that declaration's source.
       ESynthetic Kind;
-      if (const Decl *Declared = sourceOf(nullptr, false, Named, Kind)) {
+      if (const Decl *Declared = sourceOf(nullptr, false, true, Named, Kind)) {
         const auto *Value = dyn_cast<ValueDecl>(Declared);
         Result.join(sourceValue(Declared, Kind,
                                 SourceType(Value ? Value->getType()
@@ -2808,7 +2821,7 @@ void CFlowSolver::namedDeclarations(
 
 void CFlowSolver::setLeaveVisitor(
     std::function<void(unsigned Block, unsigned Index, unsigned Operand,
-                       CState &S, const CValue &Carried)>
+                       CState &S, const CValue &Own, const CValue &Carried)>
         Visit) {
   Impl->LeaveVisit = std::move(Visit);
 }

@@ -234,8 +234,11 @@ public:
   /// memory or an OPEN cell; `ret` of the root, `rampret`; the closure that
   /// leaves; an `unknown`'s operands (CONTRACTS.md §2.5.0, after the second
   /// audit). Set before solve().
+  /// \p Own is the operand's own value, as the callee sees it (a reference
+  /// to const: a const view).
   void setLeaveVisitor(std::function<void(unsigned Block, unsigned Index,
                                           unsigned Operand, CState &S,
+                                          const CValue &Own,
                                           const CValue &Carried)>
                            Visit);
   /// THE targets a value carries out of the frame: its own, and of each

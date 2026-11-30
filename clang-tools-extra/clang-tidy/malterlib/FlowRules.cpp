@@ -277,6 +277,13 @@ private:
   llvm::SmallVector<const Decl *, 2> named(const COperand &Operand) const {
     llvm::SmallVector<const Decl *, 2> Out;
     Solver.namedDeclarations(Operand, Out);
+    llvm::erase(Out, nullptr);
+    return Out;
+  }
+  /// As named, with what names nothing kept (null): what a load is given.
+  llvm::SmallVector<const Decl *, 2> namedAll(const COperand &Operand) const {
+    llvm::SmallVector<const Decl *, 2> Out;
+    Solver.namedDeclarations(Operand, Out);
     return Out;
   }
   void store(const CInstruction &Instruction, CState &S);
@@ -381,7 +388,7 @@ public:
   /// THE leaving row: the solver's event of a way out of the frame
   /// (setLeaveVisitor) with what the operand carries.
   void leavesAt(unsigned Block, unsigned Index, unsigned iOperand, CState &S,
-                const CValue &Carried);
+                const CValue &Own, const CValue &Carried);
   /// The solver's loss hook: places a view of which \p Lost holds were lost
   /// at an instruction (pointer arithmetic, the target cap).
   void lostAt(unsigned Block, unsigned Index, const CValue &Lost);
@@ -674,7 +681,7 @@ void CVerification::bound(const CInstruction &Instruction,
              It != TemporaryInit.end())
       Value = It->second;
     else
-      Value = Solver.load(S, Given, named(Instruction.Operands[iOperand]));
+      Value = Solver.load(S, Given, namedAll(Instruction.Operands[iOperand]));
     prove(Annotation, Value, Instruction, iOperand, Parameter);
   }
 }
@@ -901,7 +908,7 @@ void CVerification::call(const CInstruction &Instruction, CState &S) {
              ->getType()
              .getNonReferenceType()
              ->isRecordType())
-      Value = Solver.load(S, Value, named(Instruction.Operands[1]));
+      Value = Solver.load(S, Value, namedAll(Instruction.Operands[1]));
     prove(Annotation, Value, Instruction, 1, Coroutine);
     return;
   }
@@ -962,7 +969,7 @@ void CVerification::leavingValue(const CValue &Given,
 }
 
 void CVerification::leavesAt(unsigned Block, unsigned Index,
-                            unsigned iOperand, CState &S,
+                            unsigned iOperand, CState &S, const CValue &Own,
                             const CValue &Carried) {
   CurrentBlock = Block;
   CurrentIndex = Index;
@@ -974,6 +981,7 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
   if (Operand.Kind == EOperand::Register && Defaults.contains(Operand.Id))
     return;
   CValue Leaving = Carried;
+  CValue Shown = Own;
   // An argument of an actor call leaves as one of a direct call of the
   // member function: to a parameter by value, what it designates.
   if (const std::optional<CBoundCall> Bound = boundCallOf(Instruction);
@@ -988,17 +996,23 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
       CValue Given = Type->isReferenceType()
                          ? Solver.valueOf(S, Operand)
                          : Solver.load(S, Solver.valueOf(S, Operand),
-                                       named(Operand));
+                                       namedAll(Operand));
       // Seen through a reference to const it can't change what it shows.
       if (Type->isReferenceType() &&
           Type.getNonReferenceType().isConstQualified())
         for (CTarget &Target : Given.Targets)
           Target = Target.withMut(false);
+      Shown = Given;
       Leaving = Solver.carried(S, Given);
     }
   }
+  // What the operand names leaves only when its own view can change what it
+  // shows (not when what it carries can: that is judged by those targets).
   llvm::SmallVector<const Decl *, 2> Named;
-  if (bOperand)
+  if (bOperand && llvm::any_of(Shown.Targets, [](CTarget Target) {
+        return Target.mut() && (Target.kind() == ETarget::Place ||
+                                Target.kind() == ETarget::Unknown);
+      }))
     Named = named(Operand);
   leavingValue(Leaving, Named, Instruction, bOperand ? iOperand : 0);
 }
@@ -1074,8 +1088,9 @@ void verifyRows(llvm::ArrayRef<CRow> Rows, CFlowSolver &Solver,
   });
   Solver.setLeaveVisitor([Verification](unsigned Block, unsigned Index,
                                         unsigned Operand, CState &S,
+                                        const CValue &Own,
                                         const CValue &Carried) {
-    Verification->leavesAt(Block, Index, Operand, S, Carried);
+    Verification->leavesAt(Block, Index, Operand, S, Own, Carried);
   });
   Solver.setLossVisitor(
       [Verification](unsigned Block, unsigned Index, const CValue &Lost) {
