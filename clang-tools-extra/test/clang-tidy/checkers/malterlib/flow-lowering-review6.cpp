@@ -322,6 +322,7 @@ void fStatic() { static int *s = &gi; usep(s); }
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
+// CHECK-NEXT: store init Global(s) [&Global(gi)]  ;{{.*}}
 // CHECK-NEXT: %1 = load Global(s)  ;{{.*}}
 // CHECK-NEXT: call direct usep [%1] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B2 !B3

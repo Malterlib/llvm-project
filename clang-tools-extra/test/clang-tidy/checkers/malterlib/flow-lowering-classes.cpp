@@ -1138,6 +1138,7 @@ namespace N55 { int f(int x) { static int *s = &g_Value; int a = x, *b = &a; ret
 // CHECK-NEXT: decl Local(x)  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
+// CHECK-NEXT: store init Global(s) [&Global(g_Value)]  ;{{.*}}
 // CHECK-NEXT: %1 = load Local(x)  ;{{.*}}
 // CHECK-NEXT: store init Local(a) [%1]  ;{{.*}}
 // CHECK-NEXT: decl Local(a)  ;{{.*}}

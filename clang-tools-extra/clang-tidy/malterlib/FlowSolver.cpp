@@ -320,6 +320,12 @@ public:
   const Decl *sourceOf(const Decl *Own, bool bOwnMember,
                        llvm::ArrayRef<const Decl *> Named,
                        ESynthetic &Kind) const;
+  /// The rules' visitor of the ways out (setLeaveVisitor), and THE switch
+  /// that raises it.
+  std::function<void(unsigned, unsigned, unsigned, CState &, const CValue &)>
+      LeaveVisit;
+  void waysOut(CState &S, unsigned Block, unsigned Index);
+  CValue carried(CState &S, const CValue &Value);
   /// The rules' visitor of the places a value made lost (setLossVisitor).
   std::function<void(unsigned, unsigned, const CValue &)> LossVisit;
   /// In the replay, gives LossVisit the Mut places of \p From that \p Made
@@ -1019,12 +1025,186 @@ void CFlowSolver::CImpl::namedDeclarations(
 const Decl *CFlowSolver::CImpl::sourceOf(const Decl *Own, bool bOwnMember,
                                          llvm::ArrayRef<const Decl *> Named,
                                          ESynthetic &Kind) const {
-  if (Own && Contracts.loadSource(Own, Kind, bOwnMember))
-    return Own;
-  for (const Decl *Each : Named)
-    if (Contracts.loadSource(Each, Kind, isa<FieldDecl>(Each)))
-      return Each;
-  return nullptr;
+  // Per place (CONTRACTS.md §2.5.0, after the second audit): a place that
+  // names a declaration is that declaration's source or none; only a place
+  // the solver can't name (unknown, past a limit) is the source the operand
+  // names, when every declaration it may name gives the same (one arm of a
+  // conditional naming an annotated declaration says nothing of the other).
+  if (Own)
+    return Contracts.loadSource(Own, Kind, bOwnMember) ? Own : nullptr;
+  const Decl *Found = nullptr;
+  for (const Decl *Each : Named) {
+    ESynthetic EachKind;
+    if (!Contracts.loadSource(Each, EachKind, isa<FieldDecl>(Each)))
+      return nullptr;
+    if (Found && EachKind != Kind)
+      return nullptr;
+    Found = Found ? Found : Each;
+    Kind = EachKind;
+  }
+  return Found;
+}
+
+CValue CFlowSolver::CImpl::carried(CState &S, const CValue &Value) {
+  CValue Out = Value;
+  for (const CTarget Target : Value.Targets) {
+    if (Target.kind() != ETarget::Place || !inCell(Target.id()))
+      continue;
+    const ERoot Root = Places[Places[Target.id()].Root].Place.Root;
+    if (Root != ERoot::Local && Root != ERoot::Temporary)
+      continue;
+    const bool bExact = isExactObject(Places[Target.id()].Object);
+    for (const unsigned Cell : cellsOf(Places[Target.id()].Root).Cells)
+      Out.join(bExact ? cellValue(S, Cell) : openContents(Cell));
+  }
+  return Out;
+}
+
+void CFlowSolver::CImpl::waysOut(CState &S, unsigned Block, unsigned Index) {
+  // THE ways out of the frame (CONTRACTS.md §2.5.0): one switch over the
+  // instruction kinds, no default.
+  const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+  // A view seen through a reference to const can't change what it shows.
+  auto Leaves = [&](unsigned iOperand, const COperand &Operand,
+                    bool bConstView = false) {
+    if (!Operand)
+      return;
+    CValue Value = valueOf(S, Operand);
+    if (bConstView)
+      for (CTarget &Target : Value.Targets)
+        Target = Target.withMut(false);
+    LeaveVisit(Block, Index, iOperand, S, carried(S, Value));
+  };
+  // Whether the operand \p iOperand of a call of \p Callee is bound to a
+  // reference to const.
+  auto ConstReference = [&](const FunctionDecl *Callee, unsigned iOperand,
+                            bool bObjectFirst) {
+    if (!Callee || (bObjectFirst && iOperand == 0))
+      return false;
+    const unsigned iParameter = iOperand - (bObjectFirst ? 1 : 0);
+    if (iParameter >= Callee->getNumParams())
+      return false;
+    const QualType Type = Callee->getParamDecl(iParameter)->getType();
+    return Type->isReferenceType() &&
+           Type.getNonReferenceType().isConstQualified();
+  };
+  // Into what isn't an EXACT cell of the frame.
+  auto Outside = [&](const COperand &Destination) {
+    const CValue Value = valueOf(S, Destination);
+    return Value.Targets.empty() ||
+           llvm::any_of(Value.Targets, [&](CTarget Target) {
+             return Target.kind() != ETarget::Place ||
+                    !isExactCell(Target.id());
+           });
+  };
+  switch (Made.Op) {
+  case EOp::Call: {
+    const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+    const bool bIndirect = static_cast<ECall>(Made.Kind) == ECall::Indirect;
+    // What stays in the frame: a cell copy (a trivial assignment), a
+    // trusted operation of a handle, a recognised move or forward (its
+    // result is what it was given).
+    if (!bIndirect) {
+      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+      if (Method && Method->isTrivial() &&
+          (Method->isCopyAssignmentOperator() ||
+           Method->isMoveAssignmentOperator())) {
+        // A cell copy, which leaves when it is made into what isn't the
+        // frame's.
+        if (Made.Operands.size() == 2 && Outside(Made.Operands[0]))
+          Leaves(1, Made.Operands[1]);
+        break;
+      }
+      if (Callee && isTrustedOperation(Callee, Types))
+        break;
+      const CCallContract Contract =
+          Contracts.contractOf(Callee, Made.Operands.size(), ECallForm::Call);
+      if (Contract.bResolved && Contract.Result == EResult::Argument)
+        break;
+    }
+    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+    const bool bObjectFirst = Method && Method->isImplicitObjectMemberFunction();
+    for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
+      Leaves(iOperand, Made.Operands[iOperand],
+             ConstReference(Callee, iOperand, bObjectFirst));
+    if (bIndirect)
+      Leaves(~0u, Made.Callee);
+    break;
+  }
+  case EOp::Construct: {
+    const auto *Constructor =
+        dyn_cast_or_null<CXXConstructorDecl>(Made.Declaration);
+    if (Constructor &&
+        ((Constructor->isTrivial() &&
+          (Constructor->isDefaultConstructor() ||
+           Constructor->isCopyOrMoveConstructor())) ||
+         isTrustedOperation(Constructor, Types))) {
+      // A cell copy, which leaves when it is made into what isn't the
+      // frame's (a global, the caller's result object).
+      if (Constructor->isCopyOrMoveConstructor() && !Made.Operands.empty() &&
+          Outside(Made.Target))
+        Leaves(0, Made.Operands[0]);
+      break;
+    }
+    for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
+      Leaves(iOperand, Made.Operands[iOperand],
+             ConstReference(Constructor, iOperand, false));
+    break;
+  }
+  case EOp::Store: {
+    // Into what isn't an EXACT cell: memory, an OPEN cell, what can't be
+    // told.
+    if (Made.Operands.empty() || !Outside(Made.Target))
+      break;
+    Leaves(0, Made.Operands[0]);
+    break;
+  }
+  case EOp::Ret:
+    // Of the root (a spliced lambda's is a move into its call's result).
+    if (Made.Context == 0 && !Made.Operands.empty())
+      Leaves(0, Made.Operands[0]);
+    break;
+  case EOp::RampRet:
+    for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
+      Leaves(iOperand, Made.Operands[iOperand]);
+    break;
+  case EOp::MkClosure:
+    // A closure that leaves takes what it holds with it.
+    if (static_cast<EClosure>(Made.Kind) == EClosure::Leaves)
+      Leaves(~0u, Made.Target);
+    break;
+  case EOp::Unknown:
+    for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
+      Leaves(iOperand, Made.Operands[iOperand]);
+    break;
+  // A `co_return`'s value and a `co_yield`'s leave by the promise's call; an
+  // exception object is made by stores into what isn't the frame; a
+  // default's use is judged in its own root.
+  case EOp::Coret:
+  case EOp::Throw:
+  case EOp::Suspend:
+  case EOp::Default:
+  case EOp::Field:
+  case EOp::Base:
+  case EOp::Element:
+  case EOp::Deref:
+  case EOp::Addr:
+  case EOp::Load:
+  case EOp::Pointer:
+  case EOp::PtrAdd:
+  case EOp::Compute:
+  case EOp::Move:
+  case EOp::InitDone:
+  case EOp::Decl:
+  case EOp::Ends:
+  case EOp::Unwound:
+  case EOp::EndLife:
+  case EOp::Param:
+  case EOp::CatchParam:
+  case EOp::FormFn:
+  case EOp::Point:
+    break;
+  }
 }
 
 void CFlowSolver::CImpl::lost(const CValue &From, const CValue &Made) {
@@ -2393,6 +2573,10 @@ void CFlowSolver::CImpl::run(unsigned Block, CState S,
         CurrentSite = FirstSite[At] + Index;
         Visit(At, Index, State);
       }
+      if (!Work && LeaveVisit) {
+        CurrentSite = FirstSite[At] + Index;
+        waysOut(State, At, Index);
+      }
       transfer(State, At, Index);
     }
     if (!Work && At == IR.Exit)
@@ -2620,6 +2804,17 @@ void CFlowSolver::namedDeclarations(
     const COperand &Operand, llvm::SmallVectorImpl<const Decl *> &Out) const {
   llvm::DenseSet<unsigned> Seen;
   Impl->namedDeclarations(Operand, Out, Seen);
+}
+
+void CFlowSolver::setLeaveVisitor(
+    std::function<void(unsigned Block, unsigned Index, unsigned Operand,
+                       CState &S, const CValue &Carried)>
+        Visit) {
+  Impl->LeaveVisit = std::move(Visit);
+}
+
+CValue CFlowSolver::carried(CState &S, const CValue &Value) {
+  return Impl->carried(S, Value);
 }
 
 void CFlowSolver::setLossVisitor(

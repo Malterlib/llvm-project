@@ -446,6 +446,10 @@ private:
   /// object, a store of each member's and element's.
   COperand constantOperand(unsigned Ctx, const Stmt *Source,
                            const APValue &Value, QualType Type);
+  /// THE ONE PLACE a function's address becomes a value (CONTRACTS.md
+  /// §2.0.3): the `formfn` at \p Source, and the value.
+  COperand functionValue(unsigned Ctx, const Stmt *Source,
+                         const FunctionDecl *Function);
   COperand constantPlace(unsigned Ctx, const Stmt *Source,
                          const APValue &Value);
   /// A call of an immediate function: its value, or what can't be told.
@@ -4216,7 +4220,7 @@ COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
     const CEffectIndex::CUse *Use = useOf(Ctx, E);
     const bool Callee = Use && Use->Effect->Use == EUse::Callee;
     if (Value.Kind == EOperand::Function && !Callee)
-      emit(EOp::FormFn, Ctx, E).Declaration = Value.Function;
+      return functionValue(Ctx, E, Value.Function);
     return Value;
   }
   case CK_NullToPointer:
@@ -4550,7 +4554,7 @@ COperand CLowering::of(unsigned Ctx, const DeclRefExpr *S) {
         cast<UnaryOperator>(Use->Parent)->getOpcode() == UO_AddrOf;
     if (Use && Use->Effect->Use != EUse::Callee && !bDecayed && !bAddressed &&
         !Called->getBuiltinID())
-      emit(EOp::FormFn, Ctx, S).Declaration = Called;
+      return functionValue(Ctx, S, Called);
     return Function;
   }
   if (isa<EnumConstantDecl, NonTypeTemplateParmDecl>(Declared))
@@ -4679,6 +4683,14 @@ COperand CLowering::immediateValue(unsigned Ctx, const Expr *E) {
   return constantOperand(Ctx, E, Result.Val, E->getType());
 }
 
+COperand CLowering::functionValue(unsigned Ctx, const Stmt *Source,
+                                  const FunctionDecl *Function) {
+  emit(EOp::FormFn, Ctx, Source).Declaration = Function;
+  COperand Made{EOperand::Function};
+  Made.Function = Function;
+  return Made;
+}
+
 COperand CLowering::constantPlace(unsigned Ctx, const Stmt *Source,
                                   const APValue &Value) {
   // What a constant lvalue designates: a variable, a function, a static
@@ -4740,10 +4752,8 @@ COperand CLowering::constantOperand(unsigned Ctx, const Stmt *Source,
       return {EOperand::Null};
     const COperand Place = constantPlace(Ctx, Source, Value);
     // A function's address made a value by a constant: formed (#9).
-    if (Place.Kind == EOperand::Function) {
-      emit(EOp::FormFn, Ctx, Source).Declaration = Place.Function;
-      return Place;
-    }
+    if (Place.Kind == EOperand::Function)
+      return functionValue(Ctx, Source, Place.Function);
     if (Place.Kind == EOperand::Unknown)
       return Place;
     return addressOf(Ctx, Source, Place);
@@ -4764,11 +4774,11 @@ void CLowering::storeConstant(unsigned Ctx, const Stmt *Source, COperand Place,
   if (!Place || Type.isNull())
     return;
   if (Type->isReferenceType()) {
-    const COperand Bound = constantPlace(Ctx, Source, Value);
+    COperand Bound = constantPlace(Ctx, Source, Value);
     // A reference bound to a function makes its address a value: formed,
     // as by a pointer (review U9).
     if (Bound.Kind == EOperand::Function)
-      emit(EOp::FormFn, Ctx, Source).Declaration = Bound.Function;
+      Bound = functionValue(Ctx, Source, Bound.Function);
     store(Ctx, Source, Place,
           Bound.Kind == EOperand::Place ? addressOf(Ctx, Source, Bound) : Bound,
           EStore::Bind);
@@ -4913,10 +4923,8 @@ COperand CLowering::of(unsigned Ctx, const UnaryOperator *S) {
   case UO_AddrOf:
     // Of a member, `&C::m`, a member pointer; of a function, its pointer,
     // formed (a direct call names its callee without `&`).
-    if (Value.Kind == EOperand::Function) {
-      emit(EOp::FormFn, Ctx, S).Declaration = Value.Function;
-      return Value;
-    }
+    if (Value.Kind == EOperand::Function)
+      return functionValue(Ctx, S, Value.Function);
     if (Value.Kind == EOperand::Number && isa<DeclRefExpr>(Operand)) {
       // A pointer to a data member, formed (CONTRACTS.md §2.0.3).
       if (const auto *Field = dyn_cast<FieldDecl>(
@@ -5640,8 +5648,13 @@ COperand CLowering::of(unsigned Ctx, const DeclStmt *S) {
     // runs (its elements are skipped, suspensionRoles); a static one is
     // constant before anything runs.
     if (const APValue *Value = constantInitializer(Variable)) {
-      if (Variable->hasGlobalStorage())
+      // Of a static or thread-local one, its value is stored where it is
+      // declared too (it is the same value): what it holds, the functions
+      // whose pointers it forms.
+      if (Variable->hasGlobalStorage()) {
+        storeConstant(Ctx, S, Slot, *Value, Variable->getType());
         continue;
+      }
       storeConstant(Ctx, S, Slot, *Value, Variable->getType());
       declare(Ctx, S, Slot, Variable->getType(), true);
       continue;
@@ -6994,6 +7007,22 @@ bool isCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
     return false;
   const CXXMethodDecl *Operator = Lambda->getCallOperator();
   if (!Operator || isa_and_nonnull<CoroutineBodyStmt>(Operator->getBody()))
+    return false;
+  // A lambda whose call operator, result or a parameter carries one of this
+  // work's annotations is a root of its own, and a call of it is bound by
+  // its declaration (decided after Assignment 17b): its body is verified as
+  // a function's.
+  auto Annotated = [](const Decl *Declared) {
+    return llvm::any_of(Declared->specific_attrs<AnnotateAttr>(),
+                        [](const AnnotateAttr *Annotation) {
+                          return Annotation->getAnnotation().starts_with(
+                              "malterlib-");
+                        });
+  };
+  if (Annotated(Operator) ||
+      llvm::any_of(Operator->parameters(), [&](const ParmVarDecl *Parameter) {
+        return Annotated(Parameter);
+      }))
     return false;
   // Up through the temporary and the casts to the call of its operator, as
   // the AST has them, implicit nodes included, whatever the check's

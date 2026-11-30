@@ -368,7 +368,6 @@ private:
   /// The leaving rows: a non-const view of an annotated slot given to a
   /// call that may change it or keep it, returned, or stored where it isn't
   /// followed (memory, an OPEN cell).
-  void leaving(const CInstruction &Instruction, CState &S, unsigned Offset);
   /// A view \p Given, of the operand that names \p Named, used by \p
   /// Instruction: of each annotated slot it shows that it can change (its
   /// places' own declarations; what the operand names), reported
@@ -379,6 +378,10 @@ private:
                     bool bFollowed = false);
 
 public:
+  /// THE leaving row: the solver's event of a way out of the frame
+  /// (setLeaveVisitor) with what the operand carries.
+  void leavesAt(unsigned Block, unsigned Index, unsigned iOperand, CState &S,
+                const CValue &Carried);
   /// The solver's loss hook: places a view of which \p Lost holds were lost
   /// at an instruction (pointer arithmetic, the target cap).
   void lostAt(unsigned Block, unsigned Index, const CValue &Lost);
@@ -453,8 +456,9 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
       llvm::none_of(Destination.Targets, [&](CTarget Target) {
         return Target.kind() != ETarget::Place || !Solver.isExact(Target.id());
       });
-  leavingValue(Solver.valueOf(S, Instruction.Operands[0]),
-               named(Instruction.Operands[0]), Instruction, 0, bFollowed);
+  if (bFollowed)
+    leavingValue(Solver.valueOf(S, Instruction.Operands[0]),
+                 named(Instruction.Operands[0]), Instruction, 0, true);
   // The sinks: the declarations the destination operand names, whatever
   // the object is (CONTRACTS.md §2.5.0), and those of the places a followed
   // view of a slot shows.
@@ -624,22 +628,11 @@ void CVerification::bound(const CInstruction &Instruction,
   const auto *Method = dyn_cast<CXXMethodDecl>(Bound.Target);
   const unsigned Skip =
       Method && Method->isExplicitObjectMemberFunction() ? 1 : 0;
-  // The leaving row, as at a direct call of the target: a view of a slot
-  // given to a parameter of it that may change or keep it.
-  const CCallContract Contract = CDefaultContracts().contractOf(
-      Bound.Target, Bound.Target->getNumParams() + (Skip ? 0 : 1),
-      ECallForm::Call);
   for (unsigned iParameter = Skip; iParameter < Bound.Target->getNumParams();
        ++iParameter) {
     const unsigned iOperand = Bound.FirstOperand + iParameter - Skip;
     if (iOperand >= Instruction.Operands.size())
       break;
-    const unsigned iContract = iParameter - Skip + 1;
-    if (iContract < Contract.Arguments.size() &&
-        Contract.Arguments[iContract].Transfer != ETransfer::Copy &&
-        Contract.Arguments[iContract].Transfer != ETransfer::Read)
-      leavingValue(Solver.valueOf(S, Instruction.Operands[iOperand]),
-                   named(Instruction.Operands[iOperand]), Instruction, iOperand);
     const ParmVarDecl *Parameter = Bound.Target->getParamDecl(iParameter);
     EAnnotation Annotation;
     if (!sinkOf(Parameter, ESite::BoundArgument, Annotation))
@@ -928,33 +921,6 @@ void CVerification::call(const CInstruction &Instruction, CState &S) {
     prove(Annotation, Solver.valueOf(S, Operand), Instruction, iOperand,
           Parameter);
   }
-  leaving(Instruction, S, Offset);
-}
-
-void CVerification::leaving(const CInstruction &Instruction, CState &S,
-                            unsigned Offset) {
-  const auto *Callee = dyn_cast_or_null<FunctionDecl>(Instruction.Declaration);
-  const ECallForm Form =
-      Instruction.Op == EOp::Construct ? ECallForm::Construct : ECallForm::Call;
-  const CCallContract Contract = CDefaultContracts().contractOf(
-      Callee, Instruction.Operands.size(), Form);
-  // A recognised move, forward or `addressof` gives what it is given.
-  if (Contract.bResolved && Contract.Result == EResult::Argument)
-    return;
-  for (unsigned iOperand = Offset; iOperand < Instruction.Operands.size();
-       ++iOperand) {
-    // A default argument is judged where it is written.
-    if (Instruction.Operands[iOperand].Kind == EOperand::Register &&
-        Defaults.contains(Instruction.Operands[iOperand].Id))
-      continue;
-    const ETransfer Transfer = iOperand < Contract.Arguments.size()
-                                   ? Contract.Arguments[iOperand].Transfer
-                                   : ETransfer::Escape;
-    if (Transfer == ETransfer::Copy || Transfer == ETransfer::Read)
-      continue;
-    leavingValue(Solver.valueOf(S, Instruction.Operands[iOperand]),
-                 named(Instruction.Operands[iOperand]), Instruction, iOperand);
-  }
 }
 
 void CVerification::leavingValue(const CValue &Given,
@@ -995,6 +961,48 @@ void CVerification::leavingValue(const CValue &Given,
   }
 }
 
+void CVerification::leavesAt(unsigned Block, unsigned Index,
+                            unsigned iOperand, CState &S,
+                            const CValue &Carried) {
+  CurrentBlock = Block;
+  CurrentIndex = Index;
+  const CInstruction &Instruction = IR.Blocks[Block].Instructions[Index];
+  const bool bOperand = iOperand < Instruction.Operands.size();
+  const COperand Operand =
+      bOperand ? Instruction.Operands[iOperand] : COperand();
+  // A default argument is judged where it is written.
+  if (Operand.Kind == EOperand::Register && Defaults.contains(Operand.Id))
+    return;
+  CValue Leaving = Carried;
+  // An argument of an actor call leaves as one of a direct call of the
+  // member function: to a parameter by value, what it designates.
+  if (const std::optional<CBoundCall> Bound = boundCallOf(Instruction);
+      Bound && bOperand && iOperand >= Bound->FirstOperand) {
+    const auto *Method = dyn_cast<CXXMethodDecl>(Bound->Target);
+    const unsigned Skip =
+        Method && Method->isExplicitObjectMemberFunction() ? 1 : 0;
+    const unsigned iParameter = iOperand - Bound->FirstOperand + Skip;
+    if (iParameter < Bound->Target->getNumParams()) {
+      const QualType Type =
+          Bound->Target->getParamDecl(iParameter)->getType();
+      CValue Given = Type->isReferenceType()
+                         ? Solver.valueOf(S, Operand)
+                         : Solver.load(S, Solver.valueOf(S, Operand),
+                                       named(Operand));
+      // Seen through a reference to const it can't change what it shows.
+      if (Type->isReferenceType() &&
+          Type.getNonReferenceType().isConstQualified())
+        for (CTarget &Target : Given.Targets)
+          Target = Target.withMut(false);
+      Leaving = Solver.carried(S, Given);
+    }
+  }
+  llvm::SmallVector<const Decl *, 2> Named;
+  if (bOperand)
+    Named = named(Operand);
+  leavingValue(Leaving, Named, Instruction, bOperand ? iOperand : 0);
+}
+
 void CVerification::lostAt(unsigned Block, unsigned Index,
                            const CValue &Lost) {
   // A view of a slot that no longer shows it as a place leaves where it was
@@ -1016,12 +1024,6 @@ void CVerification::ret(const CInstruction &Instruction, CState &S) {
     if (sinkOf(Owner, ESite::Argument, Annotation))
       prove(Annotation, Solver.valueOf(S, Instruction.Operands[0]),
             Instruction, 0, Owner);
-    if (const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(IR.Owner);
-        Parameter && (Parameter->getType()->isReferenceType() ||
-                      Parameter->getType()->isPointerType()) &&
-        !Parameter->getType()->getPointeeType().isConstQualified())
-      leavingValue(Solver.valueOf(S, Instruction.Operands[0]),
-                   named(Instruction.Operands[0]), Instruction, 0);
     return;
   }
   // A future returned that a call of a function annotated alike made.
@@ -1029,9 +1031,6 @@ void CVerification::ret(const CInstruction &Instruction, CState &S) {
       Solver.place(Instruction.Operands[0].Id).Root == ERoot::ReturnSlot &&
       bReturnSlotFromSource)
     return;
-  // What is returned leaves to the caller.
-  leavingValue(Solver.valueOf(S, Instruction.Operands[0]),
-               named(Instruction.Operands[0]), Instruction, 0);
   const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
   if (!Function || !sinkOf(Function, ESite::Return, Annotation))
     return;
@@ -1058,14 +1057,6 @@ void CVerification::visit(unsigned Block, unsigned Index, CState &S) {
   case EOp::FormFn:
     formed(Instruction);
     break;
-  case EOp::Unknown:
-    // What can't be told (`asm`) may change what it is given.
-    for (unsigned iOperand = 0; iOperand < Instruction.Operands.size();
-         ++iOperand)
-      leavingValue(Solver.valueOf(S, Instruction.Operands[iOperand]),
-                   named(Instruction.Operands[iOperand]), Instruction,
-                   iOperand);
-    break;
   default:
     break;
   }
@@ -1080,6 +1071,11 @@ void verifyRows(llvm::ArrayRef<CRow> Rows, CFlowSolver &Solver,
   Solver.setVisitor([Verification](unsigned Block, unsigned Index,
                                    CState &S) {
     Verification->visit(Block, Index, S);
+  });
+  Solver.setLeaveVisitor([Verification](unsigned Block, unsigned Index,
+                                        unsigned Operand, CState &S,
+                                        const CValue &Carried) {
+    Verification->leavesAt(Block, Index, Operand, S, Carried);
   });
   Solver.setLossVisitor(
       [Verification](unsigned Block, unsigned Index, const CValue &Lost) {

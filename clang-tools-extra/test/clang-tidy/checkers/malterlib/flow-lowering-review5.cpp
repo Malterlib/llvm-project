@@ -3,7 +3,7 @@
 // RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugLowering: count}}" %s -- -std=c++2c -Wno-vla-cxx-extension -I %S/Inputs 2>/dev/null | FileCheck %s --check-prefix=COUNT
 // COUNT-DAG: lowering-refused 2 a function-try-block of a constructor or a destructor
 // COUNT-DAG: lowering-refused 2 a jump out of or into a statement expression
-// COUNT-DAG: lowering-refused 1 an indirect goto
+// COUNT-DAG: lowering-refused 1 the address of a label
 // COUNT-DAG: lowering-refused 3 a designated initializer of an array element
 // COUNT-NOT: lowering-verify {{[0-9]+}} 
 // COUNT: lowering-verify-roots
@@ -592,8 +592,8 @@ void fL2c() { use(({ int k = 0; again: if (g()) { ++k; goto again; } k; })); }
 
 // L3: an indirect goto and the address of a label are refused.
 void fL3(int k) { static void *t[] = {&&a, &&b}; { int x = g(); use(x); goto *t[k]; } a: use(1); b: use(2); }
-// CHECK-LABEL: root fL3 refused: an indirect goto
-// CHECK-SAME: {{^}} @[[@LINE-2]]:73
+// CHECK-LABEL: root fL3 refused: the address of a label
+// CHECK-SAME: {{^}} @[[@LINE-2]]:39
 
 // O5: a designated initializer of an array element is refused; of a member,
 // it is not.

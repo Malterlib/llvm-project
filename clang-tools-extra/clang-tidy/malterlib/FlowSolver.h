@@ -228,6 +228,21 @@ public:
   void setLossVisitor(
       std::function<void(unsigned Block, unsigned Index, const CValue &Lost)>
           Visit);
+  /// Called, in the replay, before each instruction that is a way out of the
+  /// frame, with each operand that leaves by it and what that operand
+  /// carries (carried): an argument of a call, by value too; a store into
+  /// memory or an OPEN cell; `ret` of the root, `rampret`; the closure that
+  /// leaves; an `unknown`'s operands (CONTRACTS.md §2.5.0, after the second
+  /// audit). Set before solve().
+  void setLeaveVisitor(std::function<void(unsigned Block, unsigned Index,
+                                          unsigned Operand, CState &S,
+                                          const CValue &Carried)>
+                           Visit);
+  /// THE targets a value carries out of the frame: its own, and of each
+  /// frame object of a cell kind it names (an aggregate copied or given
+  /// whole, a reference member's slot), what every cell of it holds. An
+  /// integer made from a pointer carries its targets already (§1.C.1).
+  CValue carried(CState &S, const CValue &Value);
   /// In a visit: the value of \p Operand, and what the places of \p From
   /// hold, in \p S; the source rows also by \p Named, the declarations the
   /// operand loaded from names (namedDeclarations).

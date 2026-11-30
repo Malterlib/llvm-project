@@ -8,6 +8,6 @@
 struct CHolder { DMibStaticStorage int const *m_p = nullptr; };
 CHolder g_H;
 void f1(int n) { int Local = 0; char (*pa)[(g_H.m_p = &Local, n)] = nullptr; (void)pa; }
-// CHECK-MESSAGES: :[[@LINE-1]]:84: warning: 'f1' is not analysed by the malterlib checks because it uses a variably modified type; nothing in it is verified or{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'f1' is not analysed by the malterlib checks because it uses a variably modified type; nothing in it is verified or{{.*}}
 void f2(int n) { int Local = 0; (void)(char (*)[(g_H.m_p = &Local, n)])nullptr; }
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'f2' is not analysed by the malterlib checks because it uses a variably modified type; nothing in it is verified or{{.*}}

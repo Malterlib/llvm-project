@@ -407,12 +407,28 @@ public:
   /// expressions (evaluated there) for what they refer to.
   void variablyModified(QualType Type, const Stmt *At);
   void walk(const Stmt *Top);
+  /// Keeps the FIRST refused construct in source order (CONTRACTS.md
+  /// §2.5.0): where the "not analysed" warning goes, so that a NOLINT on the
+  /// first refused line reaches it; the walk meets them in another order.
   void refuse(const char *Reason, const Stmt *At) {
-    if (Found.Reason)
-      return;
+    refuse(Reason, At, currentUse());
+  }
+  void refuse(const char *Reason, const Stmt *At, SourceLocation Use) {
+    const SourceLocation Location = At ? At->getBeginLoc() : SourceLocation();
+    if (Found.Reason) {
+      const SourceManager &SM = Context.getSourceManager();
+      auto Where = [&](SourceLocation Construct, SourceLocation Used) {
+        return SM.getExpansionLoc(Used.isValid() ? Used : Construct);
+      };
+      const SourceLocation New = Where(Location, Use);
+      const SourceLocation Kept = Where(Found.At, Found.AtUse);
+      if (!New.isValid() || (Kept.isValid() &&
+                             !SM.isBeforeInTranslationUnit(New, Kept)))
+        return;
+    }
     Found.Reason = Reason;
-    Found.At = At ? At->getBeginLoc() : SourceLocation();
-    Found.AtUse = currentUse();
+    Found.At = Location;
+    Found.AtUse = Use;
   }
   /// Inside a default used here: the use, the outermost one (review 6's
   /// #14), where a construct of it, outside the function, is reported.
@@ -719,10 +735,9 @@ bool CSubsetWalk::suspends(const Stmt *Init) {
 void CSubsetWalk::checkGotos() {
   for (const CGoto &Each : Gotos)
     if (const auto It = LabelIn.find(Each.Goto->getLabel());
-        It != LabelIn.end() && It->second != Each.In && !Found.Reason) {
-      refuse("a jump out of or into a statement expression", Each.Goto);
-      Found.AtUse = Each.AtUse;
-    }
+        It != LabelIn.end() && It->second != Each.In)
+      refuse("a jump out of or into a statement expression", Each.Goto,
+             Each.AtUse);
 }
 
 } // namespace
@@ -822,8 +837,7 @@ CRefusal refusalOf(const CRoot &Root, ASTContext &Context) {
       Walk.walk(Root.Method->getBody());
     break;
   }
-  if (!Walk.Found.Reason)
-    Walk.checkGotos();
+  Walk.checkGotos();
   if (!Walk.Found.Reason)
     return {};
   // Where a "not analysed" diagnostic goes (CONTRACTS.md §5.14): the

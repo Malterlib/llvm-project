@@ -9,10 +9,10 @@ int fg_Size(int n)
 {
 	int Local = 0;
 	unsigned long s = sizeof(char[(g_H.m_p = &Local, n)]); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'fg_Size' is not analysed by the malterlib checks because it uses a variably modified type; nothing in it is verifi{{.*}}
 	typedef char CVla[(g_H.m_p = &Local, n)]; // W
 	char a[(g_H.m_p = &Local, n)]; // W
 	char (*pa)[(g_H.m_p = &Local, n)] = nullptr; // W
 	unsigned long t = sizeof(*(char (*)[(g_H.m_p = &Local, n)])nullptr); // W
 	return (int)s + (int)t + (int)sizeof(CVla) + a[0] + (pa ? 1 : 0);
-// CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'fg_Size' is not analysed by the malterlib checks because it uses a variably modified type; nothing in it is verifi{{.*}}
 }

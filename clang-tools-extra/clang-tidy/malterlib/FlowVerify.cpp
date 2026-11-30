@@ -566,6 +566,36 @@ static void checkOwnPlaces(const CFunctionIR &IR, const CScopes &Scopes,
     }
 }
 
+/// Every function value of the root has its formation, a `formfn` of the
+/// same function in the root (CONTRACTS.md §2.0.3: one function of the
+/// lowering makes a function value and forms it).
+static void checkFormations(const CFunctionIR &IR, CVerifyStats &Stats) {
+  llvm::DenseSet<const Decl *> Formed;
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Made : Block.Instructions)
+      if (Made.Op == EOp::FormFn && Made.Declaration)
+        Formed.insert(Made.Declaration->getCanonicalDecl());
+  llvm::DenseSet<const Decl *> Reported;
+  auto Check = [&](const COperand &Operand, SourceLocation At) {
+    if (Operand.Kind != EOperand::Function || !Operand.Function)
+      return;
+    const Decl *Function = Operand.Function->getCanonicalDecl();
+    if (Formed.contains(Function) || !Reported.insert(Function).second)
+      return;
+    Stats.add("a function value without its formation", At,
+              dumpName(Operand.Function));
+  };
+  for (const CBlock &Block : IR.Blocks) {
+    for (const CInstruction &Made : Block.Instructions) {
+      Check(Made.Target, Made.Anchor);
+      Check(Made.Callee, Made.Anchor);
+      for (const COperand &Operand : Made.Operands)
+        Check(Operand, Made.Anchor);
+    }
+    Check(Block.Condition, SourceLocation());
+  }
+}
+
 void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
               CVerifyStats &Stats) {
   ++Stats.Roots;
@@ -574,6 +604,7 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
     checkEndPoints(IR, Scopes, Stats);
     checkOwnPlaces(IR, Scopes, Stats);
   }
+  checkFormations(IR, Stats);
   // The throwing instructions: each the last of its block, which has an
   // exceptional edge; and where that edge goes: through its landing (one
   // `unwound`) to the handlers of the `try` the statements say (D2).

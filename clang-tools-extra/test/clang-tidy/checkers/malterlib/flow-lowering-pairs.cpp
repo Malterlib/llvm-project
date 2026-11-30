@@ -1368,6 +1368,7 @@ void fg_StaticReference() { static int &r = g_Other; r = 1; }
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
+// CHECK-NEXT: store bind Global(r) [&Global(g_Other)]  ;{{.*}}
 // CHECK-NEXT: %1 = load Global(r)  ;{{.*}}
 // CHECK-NEXT: %2 = deref %1  ;{{.*}}
 // CHECK-NEXT: store assign %2 [num]  ;{{.*}}
