@@ -97,7 +97,7 @@ int fg_Converted() { return fg_Take([](int _Value) { return _Value; }); }
 // CHECK-NEXT: ends [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B4
 // CHECK:  B3
-// CHECK-NEXT: ends unwinding [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
+// CHECK-NEXT: unwound [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B5
 // CHECK-LABEL: root fg_Converted()::(lambda)::operator() lambda
 // CHECK:  B0 entry
@@ -141,10 +141,10 @@ int fg_Generic() {
 // CHECK-NEXT: ends [Local(Function)]  ;{{.*}}
 // CHECK-NEXT: goto -> B6
 // CHECK:  B4
-// CHECK-NEXT: ends unwinding [Local(Function)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Function)]  ;{{.*}}
 // CHECK-NEXT: goto -> B7
 // CHECK:  B5
-// CHECK-NEXT: ends unwinding [Local(Function)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Function)]  ;{{.*}}
 // CHECK-NEXT: goto -> B7
   auto Function = [](auto _Value) { return _Value; };
 // CHECK-LABEL: root fg_Generic()::(lambda)::operator()<instantiation> lambda

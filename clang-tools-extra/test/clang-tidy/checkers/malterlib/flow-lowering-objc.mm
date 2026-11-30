@@ -52,7 +52,7 @@ int fg_Blocks(int _Value) {
 // CHECK-NEXT: ends [Local(Block), Local(Shared)]  ;{{.*}}
 // CHECK-NEXT: goto -> B4
 // CHECK:  B3
-// CHECK-NEXT: ends unwinding [Local(Block), Local(Shared)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Block), Local(Shared)]  ;{{.*}}
 // CHECK-NEXT: goto -> B5
   __block int Shared = 1;
   int (^Block)(int) = ^(int _Add) { Shared += _Add; return _Value + Shared; };

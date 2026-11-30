@@ -50,7 +50,7 @@ void fg_N1(int *_pValue) {
 // CHECK-NEXT: ends [Local(Lambda)]  ;{{.*}}
 // CHECK-NEXT: goto -> B4
 // CHECK:  B3
-// CHECK-NEXT: ends unwinding [Local(Lambda)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Lambda)]  ;{{.*}}
 // CHECK-NEXT: goto -> B5
   auto Lambda = [](auto _Value) { fg_Generic(_Value); };
 // CHECK-LABEL: root fg_N1(int *)::(lambda)::operator()<instantiation> lambda
@@ -74,7 +74,6 @@ int &g_Reference = g_Value;
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: store bind Global(g_Reference) [&Global(g_Value)]  ;{{.*}}
-// CHECK-NEXT: decl kept Global(g_Reference)  ;{{.*}}
 // CHECK-NEXT: goto -> B2
 thread_local int &g_ThreadReference = g_Value;
 // CHECK-LABEL: root g_ThreadReference initializer
@@ -82,7 +81,6 @@ thread_local int &g_ThreadReference = g_Value;
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: store bind ThreadLocal(g_ThreadReference) [&Global(g_Value)]  ;{{.*}}
-// CHECK-NEXT: decl kept ThreadLocal(g_ThreadReference)  ;{{.*}}
 // CHECK-NEXT: goto -> B2
 void fg_N2() {
 // CHECK-LABEL: root fg_N2 function
@@ -93,7 +91,6 @@ void fg_N2() {
 // CHECK-NEXT: once Global(StaticReference) -> B2 B3
 // CHECK:  B2
 // CHECK-NEXT: store bind Global(StaticReference) [&Global(g_Value)]  ;{{.*}}
-// CHECK-NEXT: decl kept Global(StaticReference)  ;{{.*}}
 // CHECK-NEXT: goto -> B3
 // CHECK:  B3
 // CHECK-NEXT: store bind Local(LocalReference) [&Global(g_Value)]  ;{{.*}}
@@ -185,25 +182,25 @@ void fg_N3() {
 // CHECK-NEXT: store assign Local(__begin1) [%14]  ;{{.*}}
 // CHECK-NEXT: goto -> B7
 // CHECK:  B12
-// CHECK-NEXT: ends unwinding [Local(Each) CObject::~CObject, Local(First) CObject::~CObject, Local(Second) CObject::~CObject, Local(__begin1), Local(__end1), Local(__range1), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Each), Local(First), Local(Second), Local(__begin1), Local(__end1), Local(__range1), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B20
 // CHECK:  B13
-// CHECK-NEXT: ends unwinding [Local(First) CObject::~CObject, Local(Second) CObject::~CObject, Local(__begin1), Local(__end1), Local(__range1), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(First), Local(Second), Local(__begin1), Local(__end1), Local(__range1), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B20
 // CHECK:  B14
 // CHECK-NEXT: ends [Local(First) CObject::~CObject, Local(Second) CObject::~CObject, Local(__begin1), Local(__end1), Local(__range1), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B19
 // CHECK:  B15
-// CHECK-NEXT: ends unwinding [Local(First) CObject::~CObject, Local(Second) CObject::~CObject, Local(__begin1), Local(__range1), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(First), Local(Second), Local(__begin1), Local(__range1), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B20
 // CHECK:  B16
-// CHECK-NEXT: ends unwinding [Local(First) CObject::~CObject, Local(Second) CObject::~CObject, Local(__range1), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(First), Local(Second), Local(__range1), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B20
 // CHECK:  B17
-// CHECK-NEXT: ends unwinding [Local(First) CObject::~CObject, Local(Second) CObject::~CObject]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(First), Local(Second)]  ;{{.*}}
 // CHECK-NEXT: goto -> B20
 // CHECK:  B18
-// CHECK-NEXT: ends unwinding [Local(First) CObject::~CObject]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(First)]  ;{{.*}}
 // CHECK-NEXT: goto -> B20
   CObject First;
   CObject Second;
@@ -235,7 +232,7 @@ void fg_N4() {
 // CHECK-NEXT: ends [Local(Before) CObject::~CObject, Local(Extended), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B5
 // CHECK:  B4
-// CHECK-NEXT: ends unwinding [Local(Before) CObject::~CObject, Local(Extended), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Before), Local(Extended), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B6
   CObject Before;
   const CPlainAggregate &Extended = CPlainAggregate{nullptr};
@@ -341,10 +338,10 @@ void fg_N7() {
 // CHECK-NEXT: ends [maybe Temporary#2(MaterializeTemporaryExpr) CObject::~CObject]  ;{{.*}}
 // CHECK-NEXT: goto -> B8
 // CHECK:  B6
-// CHECK-NEXT: ends unwinding [Temporary#2(MaterializeTemporaryExpr) CObject::~CObject]  ;{{.*}}
+// CHECK-NEXT: unwound [Temporary#2(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B9
 // CHECK:  B7
-// CHECK-NEXT: ends unwinding [Temporary#1(MaterializeTemporaryExpr) CObject::~CObject]  ;{{.*}}
+// CHECK-NEXT: unwound [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B9
 // CHECK-LABEL: root fg_Default(#param0) default-argument
 // CHECK:  B0 entry
@@ -385,8 +382,8 @@ void fg_N7() {
   fg_ConditionalDefault();
 }
 
-// N8: an exception object whose handler is left by another exception ends
-// on that way; a rethrow doesn't end it.
+// N8: an exception object whose handler is left by another exception is
+// unwound on that way; a rethrow doesn't end it.
 void fg_N8() {
 // CHECK-LABEL: root fg_N8 function
 // CHECK:  B0 entry
@@ -407,7 +404,7 @@ void fg_N8() {
 // CHECK-NEXT: ends [maybe Exception#1(CXXThrowExpr) CObject::~CObject]  ;{{.*}}
 // CHECK-NEXT: goto -> B7
 // CHECK:  B6
-// CHECK-NEXT: ends unwinding [maybe Exception#1(CXXThrowExpr) CObject::~CObject]  ;{{.*}}
+// CHECK-NEXT: unwound [Exception#1(CXXThrowExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B8
   try {
     throw CObject();
@@ -416,8 +413,10 @@ void fg_N8() {
   }
 }
 
-// N9: the landing ends the parts of an object under construction of any
-// storage, and the argument objects made before what throws.
+// N9: since Assignment 6 a landing states no destructor and no part of an
+// object under construction (flow-lowering-review3.cpp has the limit): it
+// unwinds the frame places, here the argument objects made before what
+// throws.
 struct CPair {
 // CHECK-LABEL: root CPair::~CPair function
 // CHECK:  B0 entry
@@ -434,20 +433,10 @@ CPair g_Pair{CObject(1), CObject(2)};
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: construct Global(g_Pair).Field(m_First) CObject::CObject [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B7
+// CHECK-NEXT: goto -> B2 !B4
 // CHECK:  B2
-// CHECK-NEXT: decl Global(g_Pair).Field(m_First)  ;{{.*}}
 // CHECK-NEXT: construct Global(g_Pair).Field(m_Second) CObject::CObject [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B3 !B5
-// CHECK:  B3
-// CHECK-NEXT: decl Global(g_Pair).Field(m_Second)  ;{{.*}}
-// CHECK-NEXT: goto -> B4
-// CHECK:  B4
-// CHECK-NEXT: decl kept Global(g_Pair)  ;{{.*}}
-// CHECK-NEXT: goto -> B6
-// CHECK:  B5
-// CHECK-NEXT: ends unwinding [Global(g_Pair).Field(m_First) CObject::~CObject]  ;{{.*}}
-// CHECK-NEXT: goto -> B7
+// CHECK-NEXT: goto -> B3 !B4
 void fg_Arguments(CObject, CObject);
 CPair *fg_N9() {
 // CHECK-LABEL: root fg_N9 function
@@ -455,50 +444,41 @@ CPair *fg_N9() {
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: construct Temporary#1(CXXFunctionalCastExpr) CObject::CObject [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B13
+// CHECK-NEXT: goto -> B2 !B11
 // CHECK:  B2
 // CHECK-NEXT: decl Temporary#1(CXXFunctionalCastExpr)  ;{{.*}}
 // CHECK-NEXT: construct Temporary#2(CXXFunctionalCastExpr) CObject::CObject [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B3 !B11
+// CHECK-NEXT: goto -> B3 !B9
 // CHECK:  B3
 // CHECK-NEXT: decl Temporary#2(CXXFunctionalCastExpr)  ;{{.*}}
 // CHECK-NEXT: call direct fg_Arguments [obj Temporary#1(CXXFunctionalCastExpr), obj Temporary#2(CXXFunctionalCastExpr)] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B4 !B10
+// CHECK-NEXT: goto -> B4 !B8
 // CHECK:  B4
 // CHECK-NEXT: ends [Temporary#1(CXXFunctionalCastExpr) CObject::~CObject, Temporary#2(CXXFunctionalCastExpr) CObject::~CObject]  ;{{.*}}
 // CHECK-NEXT: %1 = call language operator new [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B5 !B13
+// CHECK-NEXT: goto -> B5 !B11
 // CHECK:  B5
 // CHECK-NEXT: construct Heap#3(CXXNewExpr).Field(m_First) CObject::CObject [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B6 !B9
+// CHECK-NEXT: goto -> B6 !B11
 // CHECK:  B6
-// CHECK-NEXT: decl Heap#3(CXXNewExpr).Field(m_First)  ;{{.*}}
 // CHECK-NEXT: construct Heap#3(CXXNewExpr).Field(m_Second) CObject::CObject [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B7 !B8
+// CHECK-NEXT: goto -> B7 !B11
 // CHECK:  B7
-// CHECK-NEXT: decl Heap#3(CXXNewExpr).Field(m_Second)  ;{{.*}}
-// CHECK-NEXT: decl kept Heap#3(CXXNewExpr)  ;{{.*}}
 // CHECK-NEXT: ret [&Heap#3(CXXNewExpr)]  ;{{.*}}
-// CHECK-NEXT: goto -> B12
+// CHECK-NEXT: goto -> B10
 // CHECK:  B8
-// CHECK-NEXT: ends unwinding [Heap#3(CXXNewExpr).Field(m_First) CObject::~CObject]  ;{{.*}}
-// CHECK-NEXT: call language operator delete [%1, num]  ;{{.*}}
-// CHECK-NEXT: goto -> B13
+// CHECK-NEXT: unwound [Temporary#1(CXXFunctionalCastExpr), Temporary#2(CXXFunctionalCastExpr)]  ;{{.*}}
+// CHECK-NEXT: goto -> B11
 // CHECK:  B9
-// CHECK-NEXT: call language operator delete [%1, num]  ;{{.*}}
-// CHECK-NEXT: goto -> B13
-// CHECK:  B10
-// CHECK-NEXT: ends unwinding [Temporary#1(CXXFunctionalCastExpr) CObject::~CObject, Temporary#2(CXXFunctionalCastExpr) CObject::~CObject]  ;{{.*}}
-// CHECK-NEXT: goto -> B13
-// CHECK:  B11
-// CHECK-NEXT: ends unwinding [Temporary#1(CXXFunctionalCastExpr) CObject::~CObject]  ;{{.*}}
-// CHECK-NEXT: goto -> B13
+// CHECK-NEXT: unwound [Temporary#1(CXXFunctionalCastExpr)]  ;{{.*}}
+// CHECK-NEXT: goto -> B11
   fg_Arguments(CObject(1), CObject(2));
   return new CPair{CObject(1), CObject(2)};
 }
 
-// N10: a `new` initialization that throws deallocates with the placement
-// arguments, a `delete` with the size and alignment numbers.
+// N10: a `delete` deallocates with the size and alignment numbers; a `new`
+// whose initialization throws has no deallocation in its landing (Assignment
+// 6).
 struct alignas(64) CAligned {
   CAligned();
   ~CAligned();
@@ -517,7 +497,7 @@ void fg_N10(void *_pWhere, CAligned *_pAligned) {
 // CHECK-NEXT: %2 = call language operator new [num, %1]  ;{{.*}}
 // CHECK-NEXT: %3 = deref %1  ;{{.*}}
 // CHECK-NEXT: construct %3 CObject::CObject [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B3
+// CHECK-NEXT: goto -> B2 !B4
 // CHECK:  B2
 // CHECK-NEXT: %4 = load Local(_pAligned)  ;{{.*}}
 // CHECK-NEXT: %5 = deref %4  ;{{.*}}
@@ -525,10 +505,7 @@ void fg_N10(void *_pWhere, CAligned *_pAligned) {
 // CHECK-NEXT: %6 = deref %4  ;{{.*}}
 // CHECK-NEXT: endlife %6  ;{{.*}}
 // CHECK-NEXT: call language operator delete [%4, num, num]  ;{{.*}}
-// CHECK-NEXT: goto -> B4
-// CHECK:  B3
-// CHECK-NEXT: call language operator delete [%2, %1]  ;{{.*}}
-// CHECK-NEXT: goto -> B5
+// CHECK-NEXT: goto -> B3
   new (_pWhere) CObject(1);
   delete _pAligned;
 }
@@ -558,12 +535,10 @@ void fg_N11() {
 // CHECK-NEXT: ends [Local(Local) CObject::~CObject]  ;{{.*}}
 // CHECK-NEXT: goto -> B7
 // CHECK:  B5
-// CHECK-NEXT: ends unwinding [Local(Local) CObject::~CObject]  ;{{.*}}
-// CHECK-NEXT: call language operator delete [%2, %1]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Local)]  ;{{.*}}
 // CHECK-NEXT: goto -> B8
 // CHECK:  B6
-// CHECK-NEXT: ends unwinding [Local(Local) CObject::~CObject]  ;{{.*}}
-// CHECK-NEXT: call language operator delete [%2, %1]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Local)]  ;{{.*}}
 // CHECK-NEXT: goto -> B8
   CObject Local;
   Local.~CObject();
@@ -587,7 +562,6 @@ void fg_N12() {
 // CHECK-NEXT: goto -> B4
 // CHECK:  B4
 // CHECK-NEXT: store bind Global(Extended) [&Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
-// CHECK-NEXT: decl kept Global(Extended)  ;{{.*}}
 // CHECK-NEXT: goto -> B5
 // CHECK:  B5
 // CHECK-NEXT: call direct fg_Throw throws  ;{{.*}}
@@ -625,7 +599,6 @@ template <> struct std::tuple_size<CTuple> {
 // CHECK-NEXT: goto -> B2
 // CHECK:  B2
 // CHECK-NEXT: store init Global(value) [%1]  ;{{.*}}
-// CHECK-NEXT: decl kept Global(value)  ;{{.*}}
 // CHECK-NEXT: goto -> B3
 };
 template <> struct std::tuple_element<0, CTuple> {
@@ -656,13 +629,13 @@ void fg_N13(CTuple &_Tuple) {
 // CHECK-NEXT: ends [Local(Value) CObject::~CObject, Local([Value])]  ;{{.*}}
 // CHECK-NEXT: goto -> B8
 // CHECK:  B5
-// CHECK-NEXT: ends unwinding [Local(Value) CObject::~CObject, Local([Value])]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Value), Local([Value])]  ;{{.*}}
 // CHECK-NEXT: goto -> B9
 // CHECK:  B6
-// CHECK-NEXT: ends unwinding [Local(Value) CObject::~CObject, Local([Value])]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Value), Local([Value])]  ;{{.*}}
 // CHECK-NEXT: goto -> B9
 // CHECK:  B7
-// CHECK-NEXT: ends unwinding [Local([Value])]  ;{{.*}}
+// CHECK-NEXT: unwound [Local([Value])]  ;{{.*}}
 // CHECK-NEXT: goto -> B9
   auto &[Value] = _Tuple;
   fg_Throw();
@@ -670,7 +643,8 @@ void fg_N13(CTuple &_Tuple) {
 }
 
 // N14: a destructor that can throw gives its `ends` an exceptional edge, in a
-// `delete` (which still deallocates) and in a destructor's members.
+// `delete` and in a destructor's members; the landing unwinds the frame
+// places only.
 struct CThrowingDestructor {
   ~CThrowingDestructor() noexcept(false);
 };
@@ -685,10 +659,7 @@ CHolder::~CHolder() {}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: ends [This.Field(m_Member) CThrowingDestructor::~CThrowingDestructor, This.Field(m_Other) CObject::~CObject] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B3 !B2
-// CHECK:  B2
-// CHECK-NEXT: ends unwinding [maybe This.Field(m_Member) CThrowingDestructor::~CThrowingDestructor, maybe This.Field(m_Other) CObject::~CObject]  ;{{.*}}
-// CHECK-NEXT: goto -> B4
+// CHECK-NEXT: goto -> B2 !B3
 void fg_N14(CThrowingDestructor *_pObject) { delete _pObject; }
 // CHECK-LABEL: root fg_N14 function
 // CHECK:  B0 entry
@@ -699,15 +670,12 @@ void fg_N14(CThrowingDestructor *_pObject) { delete _pObject; }
 // CHECK-NEXT: %1 = load Local(_pObject)  ;{{.*}}
 // CHECK-NEXT: %2 = deref %1  ;{{.*}}
 // CHECK-NEXT: ends [%2 CThrowingDestructor::~CThrowingDestructor] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B3
+// CHECK-NEXT: goto -> B2 !B4
 // CHECK:  B2
 // CHECK-NEXT: %3 = deref %1  ;{{.*}}
 // CHECK-NEXT: endlife %3  ;{{.*}}
 // CHECK-NEXT: call language operator delete [%1, num]  ;{{.*}}
-// CHECK-NEXT: goto -> B4
-// CHECK:  B3
-// CHECK-NEXT: call language operator delete [%1, num]  ;{{.*}}
-// CHECK-NEXT: goto -> B5
+// CHECK-NEXT: goto -> B3
 
 // N15: a `return` in a destructor's function-try-block handler returns;
 // reaching its end rethrows.
@@ -722,24 +690,21 @@ struct CN15 {
 // CHECK-NEXT: goto -> B2 !B3
 // CHECK:  B2
 // CHECK-NEXT: ends [This.Field(m_Member) CObject::~CObject]  ;{{.*}}
-// CHECK-NEXT: goto -> B9
+// CHECK-NEXT: goto -> B8
 // CHECK:  B3
-// CHECK-NEXT: ends unwinding [This.Field(m_Member) CObject::~CObject]  ;{{.*}}
-// CHECK-NEXT: goto -> B4
+// CHECK-NEXT: dispatch -> B4
 // CHECK:  B4
-// CHECK-NEXT: dispatch -> B5
-// CHECK:  B5
 // CHECK-NEXT: %1 = call direct fg_Condition throws  ;{{.*}}
-// CHECK-NEXT: goto -> B6 !B10
-// CHECK:  B6
+// CHECK-NEXT: goto -> B5 !B9
+// CHECK:  B5
 // CHECK-NEXT: %2 = compute [%1]  ;{{.*}}
-// CHECK-NEXT: branch %2 -> B7 B8
-// CHECK:  B7
+// CHECK-NEXT: branch %2 -> B6 B7
+// CHECK:  B6
 // CHECK-NEXT: ret  ;{{.*}}
-// CHECK-NEXT: goto -> B9
-// CHECK:  B8
+// CHECK-NEXT: goto -> B8
+// CHECK:  B7
 // CHECK-NEXT: throw throws  ;{{.*}}
-// CHECK-NEXT: goto -> !B10
+// CHECK-NEXT: goto -> !B9
     if (fg_Condition())
       return;
   }
@@ -759,11 +724,10 @@ int *g_pFromTemporary = CObject().f_Pointer();
 // CHECK-NEXT: goto -> B3 !B4
 // CHECK:  B3
 // CHECK-NEXT: store init Global(g_pFromTemporary) [%1]  ;{{.*}}
-// CHECK-NEXT: decl kept Global(g_pFromTemporary)  ;{{.*}}
 // CHECK-NEXT: ends [Temporary#1(MaterializeTemporaryExpr) CObject::~CObject]  ;{{.*}}
 // CHECK-NEXT: goto -> B5
 // CHECK:  B4
-// CHECK-NEXT: ends unwinding [Temporary#1(MaterializeTemporaryExpr) CObject::~CObject]  ;{{.*}}
+// CHECK-NEXT: unwound [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B6
 
 // N17: built-in compound assignment evaluates its right operand first.
@@ -786,7 +750,7 @@ void fg_N17() { fg_Left() += fg_Right(); }
 // CHECK-NEXT: goto -> B4
 
 // N18: reference casts that remove const say `unconst`; a dynamic cast of a
-// pointer reads the object; a cleanup function runs on every way out; a
+// pointer reads the object; a cleanup function runs on the normal way out; a
 // backward goto out of a statement expression ends its temporaries; a catch
 // parameter's copy that throws terminates; a block literal's object is made;
 // a consteval function is no root; a subscript of an array member leaves no
@@ -841,11 +805,10 @@ void fg_CleanupFunction() {
 // CHECK-NEXT: ends [Local(Value)]  ;{{.*}}
 // CHECK-NEXT: goto -> B6
 // CHECK:  B4
-// CHECK-NEXT: ends unwinding [Local(Value)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Value)]  ;{{.*}}
 // CHECK-NEXT: goto -> B7
 // CHECK:  B5
-// CHECK-NEXT: call language fg_Cleanup [&Local(Value)]  ;{{.*}}
-// CHECK-NEXT: ends unwinding [Local(Value)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Value)]  ;{{.*}}
 // CHECK-NEXT: goto -> B7
   int Value __attribute__((cleanup(fg_Cleanup))) = 1;
   fg_Throw();
@@ -874,10 +837,10 @@ void fg_GotoOutOfStatementExpression() {
 // CHECK-NEXT: ends [Temporary#1(MaterializeTemporaryExpr) CObject::~CObject]  ;{{.*}}
 // CHECK-NEXT: goto -> B9
 // CHECK:  B7
-// CHECK-NEXT: ends unwinding [Temporary#1(MaterializeTemporaryExpr) CObject::~CObject]  ;{{.*}}
+// CHECK-NEXT: unwound [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B10
 // CHECK:  B8
-// CHECK-NEXT: ends unwinding [Temporary#1(MaterializeTemporaryExpr) CObject::~CObject]  ;{{.*}}
+// CHECK-NEXT: unwound [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B10
 Again:
   fg_Use(CObject(), ({
@@ -905,7 +868,7 @@ void fg_CatchCopy() {
 // CHECK-NEXT: ends [Local(Caught) CObject::~CObject]  ;{{.*}}
 // CHECK-NEXT: goto -> B6
 // CHECK:  B5
-// CHECK-NEXT: ends unwinding [Local(Caught) CObject::~CObject]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Caught)]  ;{{.*}}
 // CHECK-NEXT: goto -> B7
   try {
     fg_Throw();
@@ -931,7 +894,7 @@ void fg_BlockLiteral(int _Value) { fg_Block(^{ fg_Use(_Value); }); }
 // CHECK-NEXT: ends [Temporary#1(BlockExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B4
 // CHECK:  B3
-// CHECK-NEXT: ends unwinding [Temporary#1(BlockExpr)]  ;{{.*}}
+// CHECK-NEXT: unwound [Temporary#1(BlockExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B5
 // CHECK-LABEL: root <block> block
 // CHECK:  B0 entry
@@ -963,8 +926,8 @@ int fg_Subscript(CPolymorphic *_pObject, int _Index) {
 }
 
 // §5: captures are made in the closure's member order; an array's filler
-// and its loop are one evaluation, the elements made before a throw ended
-// "if made".
+// and its loop are one evaluation (the elements made before a throw are not
+// stated on that way since Assignment 6).
 void fg_Captures() {
 // CHECK-LABEL: root fg_Captures function
 // CHECK:  B0 entry
@@ -986,7 +949,7 @@ void fg_Captures() {
 // CHECK-NEXT: ends [Local(Lambda)]  ;{{.*}}
 // CHECK-NEXT: goto -> B6
 // CHECK:  B5
-// CHECK-NEXT: ends unwinding [Local(Lambda)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Lambda)]  ;{{.*}}
 // CHECK-NEXT: goto -> B7
   auto Lambda = [First = fg_Right(), Second = fg_Right()] {
 // CHECK-LABEL: root fg_Captures()::(lambda)::operator() lambda
@@ -1009,26 +972,20 @@ void fg_Filler() {
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: construct Local(Array).Elem(0) CObject::CObject [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B9
+// CHECK-NEXT: goto -> B2 !B7
 // CHECK:  B2
-// CHECK-NEXT: decl Local(Array).Elem(0)  ;{{.*}}
-// CHECK-NEXT: goto -> B3
-// CHECK:  B3
 // CHECK-NEXT: construct Local(Array).Elem(*) CObject::CObject throws  ;{{.*}} ctx 1
-// CHECK-NEXT: goto -> B4 !B7
-// CHECK:  B4
+// CHECK-NEXT: goto -> B3 !B7
+// CHECK:  B3
 // CHECK-NEXT: decl Local(Array)  ;{{.*}}
 // CHECK-NEXT: call direct fg_Throw throws  ;{{.*}}
-// CHECK-NEXT: goto -> B5 !B6
-// CHECK:  B5
+// CHECK-NEXT: goto -> B4 !B5
+// CHECK:  B4
 // CHECK-NEXT: ends [Local(Array) CObject::~CObject]  ;{{.*}}
-// CHECK-NEXT: goto -> B8
-// CHECK:  B6
-// CHECK-NEXT: ends unwinding [Local(Array) CObject::~CObject]  ;{{.*}}
-// CHECK-NEXT: goto -> B9
-// CHECK:  B7
-// CHECK-NEXT: ends unwinding [Local(Array).Elem(0) CObject::~CObject, maybe Local(Array).Elem(*) CObject::~CObject]  ;{{.*}} ctx 1
-// CHECK-NEXT: goto -> B9
+// CHECK-NEXT: goto -> B6
+// CHECK:  B5
+// CHECK-NEXT: unwound [Local(Array)]  ;{{.*}}
+// CHECK-NEXT: goto -> B7
   CObject Array[3] = {CObject(1)};
   fg_Throw();
 }

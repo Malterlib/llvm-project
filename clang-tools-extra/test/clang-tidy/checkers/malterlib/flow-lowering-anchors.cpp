@@ -29,7 +29,7 @@ int fg_Uses() {
 // CHECK: %1 = call direct fg_Default [obj Temporary#1(CXXDefaultArgExpr)] throws  ; @[[@LINE-5]]:10
 // CHECK: %2 = load Local(Members).Field(m_pValue)  ; @[[@LINE-6]]:25
 // CHECK: ends [Temporary#1(CXXDefaultArgExpr) CObject::~CObject]  ; @[[@LINE-7]]:3
-// CHECK: ends unwinding [Local(Members), Temporary#1(CXXDefaultArgExpr) CObject::~CObject]  ; @[[@LINE-8]]:10
+// CHECK: unwound [Local(Members), Temporary#1(CXXDefaultArgExpr)]  ; @[[@LINE-8]]:10
 // The roots of the defaults, reported where they are written.
 // CHECK-LABEL: root CMembers::m_pValue default-initializer
 // CHECK: %1 = call direct fg_Make throws  ; @18:19

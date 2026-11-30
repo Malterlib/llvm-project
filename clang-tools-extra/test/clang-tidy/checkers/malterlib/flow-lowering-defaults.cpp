@@ -63,7 +63,7 @@ int fg_Uses() { return *fg_Pointer() + *fg_Pointer() + fg_Nested() + fg_Object()
 // CHECK-NEXT: ends [Temporary#1(CXXDefaultArgExpr) CObject::~CObject]  ;{{.*}}
 // CHECK-NEXT: goto -> B9
 // CHECK:  B8
-// CHECK-NEXT: ends unwinding [Temporary#1(CXXDefaultArgExpr) CObject::~CObject]  ;{{.*}}
+// CHECK-NEXT: unwound [Temporary#1(CXXDefaultArgExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B10
 // CHECK-LABEL: root fg_Nested(_pValue) default-argument
 // CHECK-NEXT: context 1 default-argument in 0
@@ -111,42 +111,34 @@ int fg_Aggregate() { CMembers Members{nullptr, 1, {&g_Value}}; CMembers Defaults
 // CHECK-NEXT: store init Local(Members).Field(m_pSelf) [null]  ;{{.*}}
 // CHECK-NEXT: store init Local(Members).Field(m_Value) [num]  ;{{.*}}
 // CHECK-NEXT: construct Local(Members).Field(m_aObjects).Elem(0) CObject::CObject [&Global(g_Value)] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B11
+// CHECK-NEXT: goto -> B2 !B9
 // CHECK:  B2
-// CHECK-NEXT: decl Local(Members).Field(m_aObjects).Elem(0)  ;{{.*}}
-// CHECK-NEXT: goto -> B3
-// CHECK:  B3
 // CHECK-NEXT: %1 = default _pValue  ;{{.*}} ctx 2
 // CHECK-NEXT: construct Local(Members).Field(m_aObjects).Elem(*) CObject::CObject [%1] throws  ;{{.*}} ctx 1
-// CHECK-NEXT: goto -> B4 !B9
-// CHECK:  B4
+// CHECK-NEXT: goto -> B3 !B9
+// CHECK:  B3
 // CHECK-NEXT: decl Local(Members)  ;{{.*}}
 // CHECK-NEXT: default m_pSelf [&Local(Defaults)]  ;{{.*}} ctx 3
 // CHECK-NEXT: default m_Value [&Local(Defaults)]  ;{{.*}} ctx 4
 // CHECK-NEXT: construct Local(Defaults).Field(m_aObjects).Elem(0) CObject::CObject [&Global(g_Value)] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B5 !B8
-// CHECK:  B5
-// CHECK-NEXT: decl Local(Defaults).Field(m_aObjects).Elem(0)  ;{{.*}}
+// CHECK-NEXT: goto -> B4 !B7
+// CHECK:  B4
 // CHECK-NEXT: construct Local(Defaults).Field(m_aObjects).Elem(1) CObject::CObject [&Global(g_Value)] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B6 !B7
-// CHECK:  B6
-// CHECK-NEXT: decl Local(Defaults).Field(m_aObjects).Elem(1)  ;{{.*}}
+// CHECK-NEXT: goto -> B5 !B6
+// CHECK:  B5
 // CHECK-NEXT: decl Local(Defaults)  ;{{.*}}
 // CHECK-NEXT: %2 = load Local(Members).Field(m_Value)  ;{{.*}}
 // CHECK-NEXT: %3 = load Local(Defaults).Field(m_Value)  ;{{.*}}
 // CHECK-NEXT: %4 = compute [%2, %3]  ;{{.*}}
 // CHECK-NEXT: ret [%4]  ;{{.*}}
 // CHECK-NEXT: ends [Local(Defaults) CMembers::~CMembers, Local(Members) CMembers::~CMembers]  ;{{.*}}
-// CHECK-NEXT: goto -> B10
+// CHECK-NEXT: goto -> B8
+// CHECK:  B6
+// CHECK-NEXT: unwound [Local(Members)]  ;{{.*}}
+// CHECK-NEXT: goto -> B9
 // CHECK:  B7
-// CHECK-NEXT: ends unwinding [Local(Defaults).Field(m_aObjects).Elem(0) CObject::~CObject, Local(Members) CMembers::~CMembers]  ;{{.*}}
-// CHECK-NEXT: goto -> B11
-// CHECK:  B8
-// CHECK-NEXT: ends unwinding [Local(Members) CMembers::~CMembers]  ;{{.*}}
-// CHECK-NEXT: goto -> B11
-// CHECK:  B9
-// CHECK-NEXT: ends unwinding [Local(Members).Field(m_aObjects).Elem(0) CObject::~CObject, maybe Local(Members).Field(m_aObjects).Elem(*) CObject::~CObject]  ;{{.*}} ctx 1
-// CHECK-NEXT: goto -> B11
+// CHECK-NEXT: unwound [Local(Members)]  ;{{.*}}
+// CHECK-NEXT: goto -> B9
 // CHECK-LABEL: root CObject::CObject(_pValue) default-argument
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
@@ -182,21 +174,15 @@ void fg_Filler() { CArray Array{{&g_Value}}; }
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: construct Local(Array).Field(m_aObjects).Elem(0) CObject::CObject [&Global(g_Value)] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B7
+// CHECK-NEXT: goto -> B2 !B5
 // CHECK:  B2
-// CHECK-NEXT: decl Local(Array).Field(m_aObjects).Elem(0)  ;{{.*}}
-// CHECK-NEXT: goto -> B3
-// CHECK:  B3
 // CHECK-NEXT: %1 = default _pValue  ;{{.*}} ctx 2
 // CHECK-NEXT: construct Local(Array).Field(m_aObjects).Elem(*) CObject::CObject [%1] throws  ;{{.*}} ctx 1
-// CHECK-NEXT: goto -> B4 !B5
-// CHECK:  B4
+// CHECK-NEXT: goto -> B3 !B5
+// CHECK:  B3
 // CHECK-NEXT: decl Local(Array)  ;{{.*}}
 // CHECK-NEXT: ends [Local(Array) CArray::~CArray]  ;{{.*}}
-// CHECK-NEXT: goto -> B6
-// CHECK:  B5
-// CHECK-NEXT: ends unwinding [Local(Array).Field(m_aObjects).Elem(0) CObject::~CObject, maybe Local(Array).Field(m_aObjects).Elem(*) CObject::~CObject]  ;{{.*}} ctx 1
-// CHECK-NEXT: goto -> B7
+// CHECK-NEXT: goto -> B4
 
 // The element-wise copy of an array member: each element at an index that
 // can't be told.

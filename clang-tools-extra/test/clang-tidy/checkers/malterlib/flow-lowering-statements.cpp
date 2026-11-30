@@ -26,7 +26,6 @@ template <> struct std::tuple_size<CTuple> {
 // CHECK-NEXT: goto -> B2
 // CHECK:  B2
 // CHECK-NEXT: store init Global(value) [%1]  ;{{.*}}
-// CHECK-NEXT: decl kept Global(value)  ;{{.*}}
 // CHECK-NEXT: goto -> B3
 };
 template <unsigned long t_Index> struct std::tuple_element<t_Index, CTuple> {
@@ -46,28 +45,24 @@ int fg_Static() {
 // CHECK-NEXT: once Global(s_Value) -> B2 B4
 // CHECK:  B2
 // CHECK-NEXT: %1 = call direct fg_Make throws  ;{{.*}} ctx 1
-// CHECK-NEXT: goto -> B3 !B10
+// CHECK-NEXT: goto -> B3 !B9
 // CHECK:  B3
 // CHECK-NEXT: store init Global(s_Value) [%1]  ;{{.*}}
-// CHECK-NEXT: decl kept Global(s_Value)  ;{{.*}}
 // CHECK-NEXT: goto -> B4
 // CHECK:  B4
-// CHECK-NEXT: once Global(s_Object) -> B5 B8
+// CHECK-NEXT: once Global(s_Object) -> B5 B7
 // CHECK:  B5
 // CHECK-NEXT: %2 = call direct fg_Make throws  ;{{.*}} ctx 2
-// CHECK-NEXT: goto -> B6 !B10
+// CHECK-NEXT: goto -> B6 !B9
 // CHECK:  B6
 // CHECK-NEXT: construct Global(s_Object) CObject::CObject [%2] throws  ;{{.*}} ctx 2
-// CHECK-NEXT: goto -> B7 !B10
+// CHECK-NEXT: goto -> B7 !B9
 // CHECK:  B7
-// CHECK-NEXT: decl kept Global(s_Object)  ;{{.*}}
-// CHECK-NEXT: goto -> B8
-// CHECK:  B8
 // CHECK-NEXT: %3 = load Global(s_Value)  ;{{.*}}
 // CHECK-NEXT: %4 = load Global(s_Object).Field(m_Value)  ;{{.*}}
 // CHECK-NEXT: %5 = compute [%3, %4]  ;{{.*}}
 // CHECK-NEXT: ret [%5]  ;{{.*}}
-// CHECK-NEXT: goto -> B9
+// CHECK-NEXT: goto -> B8
   static int s_Value = fg_Make();
   static CObject s_Object(fg_Make());
   return s_Value + s_Object.m_Value;
@@ -139,10 +134,10 @@ int fg_Bindings(CTuple &_Tuple) {
 // CHECK-NEXT: ends [Local(First), Local(Second), Local([First,Second])]  ;{{.*}}
 // CHECK-NEXT: goto -> B10
 // CHECK:  B8
-// CHECK-NEXT: ends unwinding [Local(First), Local([First,Second])]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(First), Local([First,Second])]  ;{{.*}}
 // CHECK-NEXT: goto -> B11
 // CHECK:  B9
-// CHECK-NEXT: ends unwinding [Local([First,Second])]  ;{{.*}}
+// CHECK-NEXT: unwound [Local([First,Second])]  ;{{.*}}
 // CHECK-NEXT: goto -> B11
   auto &[First, Second] = _Tuple;
   return First + Second;
@@ -279,10 +274,10 @@ int fg_Range(CRange &_Range) {
 // CHECK-NEXT: ends [Local(Sum)]  ;{{.*}}
 // CHECK-NEXT: goto -> B10
 // CHECK:  B8
-// CHECK-NEXT: ends unwinding [Local(Sum), Local(__begin1), Local(__range1)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Sum), Local(__begin1), Local(__range1)]  ;{{.*}}
 // CHECK-NEXT: goto -> B11
 // CHECK:  B9
-// CHECK-NEXT: ends unwinding [Local(Sum), Local(__range1)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Sum), Local(__range1)]  ;{{.*}}
 // CHECK-NEXT: goto -> B11
   int Sum = 0;
   for (int Value : _Range)

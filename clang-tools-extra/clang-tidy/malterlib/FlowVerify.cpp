@@ -29,6 +29,8 @@ void CVerifyStats::merge(const CVerifyStats &Other) {
   Roots += Other.Roots;
   Objects += Other.Objects;
   Throwing += Other.Throwing;
+  Uses += Other.Uses;
+  Landings += Other.Landings;
   for (const auto &Each : Other.Violations)
     Violations[Each.getKey()] += Each.getValue();
   for (const auto &Each : Other.Examples) {
@@ -194,13 +196,42 @@ static const CXXTryStmt *expectedTry(const CFunctionIR &IR, ASTContext &Context,
   return nullptr;
 }
 
+/// Whether \p Source, evaluated in the context \p Ctx, is within \p Block,
+/// through the parents and the contexts it is evaluated in, up to a
+/// function-like declaration.
+static bool isWithin(const CFunctionIR &IR, ASTContext &Context,
+                     const Stmt *Source, unsigned Ctx, const Stmt *Block) {
+  TraversalKindScope AsIs(Context, TK_AsIs);
+  const Stmt *From = Source;
+  for (unsigned At = Ctx;;) {
+    if (From)
+      for (DynTypedNode Node = DynTypedNode::create(*From);;) {
+        if (Node.get<Stmt>() == Block)
+          return true;
+        const auto Parents = Context.getParents(Node);
+        if (Parents.empty() || Node.get<FunctionDecl>() ||
+            Node.get<BlockDecl>() || Node.get<ObjCMethodDecl>() ||
+            Node.get<TranslationUnitDecl>())
+          break;
+        Node = Parents[0];
+      }
+    if (At == 0 || At >= IR.Contexts.size())
+      return false;
+    From = IR.Contexts[At].Anchor;
+    At = IR.Contexts[At].Parent;
+  }
+}
+
 void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
               CVerifyStats &Stats) {
   ++Stats.Roots;
   // The throwing instructions: each the last of its block, which has an
-  // exceptional edge; and where that edge goes: through its landing to the
-  // handlers of the `try` the statements say (D2).
-  for (const CBlock &Block : IR.Blocks) {
+  // exceptional edge; and where that edge goes: through its landing (one
+  // `unwound`) to the handlers of the `try` the statements say (D2).
+  // Of each throwing block, the `try` its exception goes to.
+  llvm::DenseMap<unsigned, const CXXTryStmt *> TargetTry;
+  for (unsigned iBlock = 0; iBlock < IR.Blocks.size(); ++iBlock) {
+    const CBlock &Block = IR.Blocks[iBlock];
     unsigned Landing = ~0u;
     for (const CEdge &Edge : Block.Successors)
       if (Edge.Kind == EEdge::Exception)
@@ -225,8 +256,9 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
                  Block.Instructions[Index - 1].Target == Made.Target);
         break;
       case EOp::Ends:
-        // On a normal way (an exception's way terminates, the caller's ends
-        // are the caller's): a destructor in it that can throw (N14).
+        // On a normal way (a destruction while suspended can't throw on,
+        // the caller's ends are the caller's): a destructor in it that can
+        // throw (N14).
         if (Made.Kind == 0)
           for (const CEnd &End : Made.Ends)
             bCan |= End.Destructor &&
@@ -238,9 +270,7 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
       default:
         break;
       }
-      // On an exception's way (a landing's deallocations and cleanups), an
-      // exception terminates.
-      if (!bExceptions || Block.bLanding)
+      if (!bExceptions)
         bCan = false;
       if (bCan || Made.bThrows)
         ++Stats.Throwing;
@@ -260,20 +290,16 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
       if (!Made.bThrows || Index + 1 != Block.Instructions.size() ||
           !bExceptional || Landing >= IR.Blocks.size())
         continue;
-      // The landing: one block of `ends` and deallocations, on to where the
-      // exception goes.
-      // A landing with nothing to end goes straight on.
+      // The landing: one `unwound`, on to where the exception goes; one with
+      // nothing to unwind goes straight on.
       const CBlock &Land = IR.Blocks[Landing];
       unsigned To = Landing;
       if (Land.bLanding) {
-        unsigned nEnds = 0;
-        bool bOnly = true;
-        for (const CInstruction &Each : Land.Instructions) {
-          nEnds += Each.Op == EOp::Ends;
-          bOnly &= Each.Op == EOp::Ends || Each.Op == EOp::Call;
-        }
-        if (nEnds > 1 || !bOnly || Land.Successors.size() != 1)
-          Stats.add("a landing that isn't one set of ends", Made.Anchor);
+        ++Stats.Landings;
+        if (Land.Instructions.size() != 1 ||
+            Land.Instructions[0].Op != EOp::Unwound ||
+            Land.Successors.size() != 1)
+          Stats.add("a landing that isn't one unwound", Made.Anchor);
         if (Land.Successors.size() != 1)
           continue;
         To = Land.Successors[0].Block;
@@ -284,6 +310,7 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
           Made.Source && isa<CXXTryStmt>(Made.Source) && Made.Op == EOp::Throw
               ? nullptr
               : expectedTry(IR, Context, Made.Source, Made.Context);
+      TargetTry[iBlock] = Expected;
       const CBlock &Target = IR.Blocks[To];
       const bool bDispatch = Target.Terminator == ETerminator::Dispatch;
       if (Expected && (!bDispatch || Target.TerminatorStmt != Expected))
@@ -303,10 +330,16 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
         Places.push_back(Made.Target.Id);
   const unsigned nObjects = Places.size();
   Stats.Objects += nObjects;
-  // An object listed that no `decl` makes anywhere (N7's phantoms), a
-  // destructor that isn't of the object's own class.
+  // An object listed in an `ends` or an `unwound` that no `decl` makes
+  // anywhere (N7's phantoms), a destructor that isn't of the object's own
+  // class.
   for (const CBlock &Block : IR.Blocks)
     for (const CInstruction &Made : Block.Instructions) {
+      if (Made.Op == EOp::Unwound)
+        for (const COperand &Place : Made.Operands)
+          if (Place.Kind == EOperand::Place && !ObjectOf.count(Place.Id))
+            Stats.add("listed but never made", Made.Anchor,
+                      placeIn(IR, Place.Id));
       if (Made.Op != EOp::Ends)
         continue;
       for (const CEnd &End : Made.Ends) {
@@ -334,38 +367,33 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
     }
   if (!nObjects)
     return;
-  // Of each object, the objects that are its parts (a member or element
-  // made in braces), which its making ends as objects of their own.
-  std::vector<llvm::SmallVector<unsigned, 2>> Parts(nObjects);
-  for (unsigned iPart = 0; iPart < nObjects; ++iPart) {
-    CPlace Whole = IR.Places[Places[iPart]];
-    while (!Whole.Path.empty()) {
-      Whole.Path.pop_back();
-      for (unsigned iWhole = 0; iWhole < nObjects; ++iWhole) {
-        const CPlace &Other = IR.Places[Places[iWhole]];
-        if (Other.Root == Whole.Root && Other.Anchor == Whole.Anchor &&
-            Other.Context == Whole.Context && Other.Path == Whole.Path)
-          Parts[iWhole].push_back(iPart);
-      }
-    }
-  }
   std::vector<bool> NeedsDestructor(nObjects);
   std::vector<bool> MustEnd(nObjects);
   std::vector<bool> bException(nObjects);
   std::vector<bool> bLocal(nObjects);
   std::vector<bool> bConstructed(nObjects);
+  // A frame's own place: a local, a temporary, an exception object.
+  std::vector<bool> bFramePlace(nObjects);
+  // A by-value parameter of the root: the caller's, which ends it.
+  std::vector<bool> bParameter(nObjects);
   // A coroutine frame's object (a `decl` of kind 2): an exception that
   // leaves after the ramp leaves it to the frame.
   std::vector<bool> bFrame(nObjects);
-  // A `decl kept` object: a static variable's, one it extends, a heap
-  // object (N12): never listed, never required to end.
+  // A `decl kept` object: a static variable's, one it extends, a default's
+  // temporary (N12): never listed, never required to end.
   std::vector<bool> bKept(nObjects);
+  // Where each object is made: the statement and context of its `decl`.
+  std::vector<std::pair<const Stmt *, unsigned>> MadeAt(nObjects);
   for (const CBlock &Block : IR.Blocks)
     for (const CInstruction &Made : Block.Instructions)
-      if (Made.Op == EOp::Decl && (Made.Kind == 2 || Made.Kind == 3) &&
-          Made.Target.Kind == EOperand::Place)
-        if (const auto It = ObjectOf.find(Made.Target.Id); It != ObjectOf.end())
-          (Made.Kind == 2 ? bFrame : bKept)[It->second] = true;
+      if (Made.Op == EOp::Decl && Made.Target.Kind == EOperand::Place)
+        if (const auto It = ObjectOf.find(Made.Target.Id);
+            It != ObjectOf.end()) {
+          if (Made.Kind == 2 || Made.Kind == 3)
+            (Made.Kind == 2 ? bFrame : bKept)[It->second] = true;
+          if (!MadeAt[It->second].first)
+            MadeAt[It->second] = {Made.Source, Made.Context};
+        }
   const bool bDefault = IR.Kind == ERootKind::DefaultArgument ||
                         IR.Kind == ERootKind::DefaultInitializer;
   for (unsigned iObject = 0; iObject < nObjects; ++iObject) {
@@ -374,6 +402,16 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
     NeedsDestructor[iObject] = hasDestructor(Type);
     bException[iObject] = Place.Root == ERoot::Exception;
     bLocal[iObject] = Place.Root == ERoot::Local;
+    if (const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(
+            static_cast<const Decl *>(Place.Anchor));
+        Parameter && bLocal[iObject] && Place.Path.empty())
+      bParameter[iObject] =
+          Parameter->getDeclContext() ==
+          dyn_cast_or_null<DeclContext>(const_cast<Decl *>(IR.Owner));
+    bFramePlace[iObject] =
+        Place.Path.empty() &&
+        (Place.Root == ERoot::Local || Place.Root == ERoot::Temporary ||
+         Place.Root == ERoot::Exception);
     // Of a temporary of a class: made by a construction, a call's result, a
     // store into it or its parts.
     // A default's temporaries are made in its own root.
@@ -390,11 +428,10 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
         !Class->getDefinition()->isAggregate() && !bOfDefault;
     // A default's temporaries are its use's, which ends them.
     MustEnd[iObject] =
-        (Place.Root == ERoot::Local || Place.Root == ERoot::Temporary ||
-         Place.Root == ERoot::Exception) &&
+        bFramePlace[iObject] &&
         !(bDefault && Place.Root == ERoot::Temporary && Place.Context == 0);
   }
-  // What initializes a place: of each object, the places it is the whole of.
+  // Of a place, the objects it is in (itself, the wholes it is a part of).
   auto ObjectsUnder = [&](unsigned Place,
                           llvm::SmallVectorImpl<unsigned> &Found) {
     CPlace Whole = IR.Places[Place];
@@ -410,6 +447,12 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
       Whole.Path.pop_back();
     }
   };
+  // An object leaves its state: on every way it was alive or handled, it
+  // has ended.
+  auto EndIt = [](uint8_t &At) {
+    At = (At & (Unmade | Uninitialized)) |
+         ((At & (Alive | Handled | Ended)) ? Ended : 0);
+  };
   // A forward dataflow of the possible states.
   const unsigned nBlocks = IR.Blocks.size();
   std::vector<std::vector<uint8_t>> In(nBlocks);
@@ -418,6 +461,47 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
   Reached[IR.Entry] = true;
   auto Apply = [&](const CInstruction &Made, std::vector<uint8_t> &State,
                    bool bReport) {
+    // USE WHILE ALIVE: what an instruction reads, writes or gives names an
+    // object between its making and its end, on every way here. What
+    // makes it (a construction, a call's result, a store that initializes,
+    // a closure, a default, a catch parameter) may come before its `decl`;
+    // a local may be used on a way that skipped its declaration (§5.10).
+    if (bReport && Made.Op != EOp::Decl && Made.Op != EOp::Ends &&
+        Made.Op != EOp::Unwound && Made.Op != EOp::EndLife &&
+        Made.Op != EOp::Param && Made.Op != EOp::CatchParam &&
+        Made.Op != EOp::InitDone) {
+      const bool bMakes = Made.Op == EOp::Construct || Made.Op == EOp::Call ||
+                          Made.Op == EOp::MkClosure ||
+                          Made.Op == EOp::Default ||
+                          (Made.Op == EOp::Store &&
+                           static_cast<EStore>(Made.Kind) != EStore::Assign);
+      auto Check = [&](const COperand &Operand, bool bTarget) {
+        if (Operand.Kind != EOperand::Place &&
+            Operand.Kind != EOperand::Object &&
+            Operand.Kind != EOperand::Address)
+          return;
+        llvm::SmallVector<unsigned, 2> Found;
+        ObjectsUnder(Operand.Id, Found);
+        for (const unsigned Object : Found) {
+          // Made again (in a loop, after its end): not a use.
+          if (!bFramePlace[Object] || (bTarget && bMakes))
+            continue;
+          ++Stats.Uses;
+          if (State[Object] & Ended)
+            Stats.add("used where it may have ended", Made.Anchor,
+                      placeIn(IR, Places[Object]));
+          // A default member initializer's use is given the object it
+          // initializes.
+          else if ((State[Object] & Unmade) && !bLocal[Object] &&
+                   Made.Op != EOp::Default)
+            Stats.add("used where it may not have been made", Made.Anchor,
+                      placeIn(IR, Places[Object]));
+        }
+      };
+      Check(Made.Target, true);
+      for (const COperand &Operand : Made.Operands)
+        Check(Operand, false);
+    }
     // What gives an object its value: it is constructed.
     if ((Made.Op == EOp::Construct || Made.Op == EOp::Call ||
          Made.Op == EOp::Store || Made.Op == EOp::MkClosure ||
@@ -434,6 +518,14 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
         if (bException[Object])
           if (State[Object] & Handled)
             State[Object] = (State[Object] & ~Handled) | Alive;
+    // An exception's way: the places it leaves hold no object.
+    if (Made.Op == EOp::Unwound) {
+      for (const COperand &Place : Made.Operands)
+        if (const auto It = ObjectOf.find(Place.Id);
+            Place.Kind == EOperand::Place && It != ObjectOf.end())
+          EndIt(State[It->second]);
+      return;
+    }
     if (Made.Op == EOp::Ends) {
       for (const CEnd &End : Made.Ends) {
         if (End.Object.Kind != EOperand::Place)
@@ -443,8 +535,7 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
           continue;
         const unsigned Object = It->second;
         uint8_t &At = State[Object];
-        if (bReport && bKept[Object] &&
-            IR.Places[End.Object.Id].Root != ERoot::Heap)
+        if (bReport && bKept[Object])
           Stats.add("a kept object listed", Made.Anchor,
                     placeIn(IR, End.Object.Id));
         // A local whose declaration a jump passed over ends with its scope
@@ -464,40 +555,64 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
             (At & (Alive | Handled)))
           Stats.add("ended without its destructor", Made.Anchor,
                     placeIn(IR, End.Object.Id));
-        At = (At & (Unmade | Uninitialized)) |
-             ((At & (Alive | Handled | Ended)) ? Ended : 0);
+        EndIt(At);
       }
       return;
     }
-    if (Made.Target.Kind != EOperand::Place)
+    if (Made.Op != EOp::Decl || Made.Target.Kind != EOperand::Place)
       return;
     const auto It = ObjectOf.find(Made.Target.Id);
     if (It == ObjectOf.end())
       return;
     const unsigned Object = It->second;
     uint8_t &At = State[Object];
-    switch (Made.Op) {
-    case EOp::Decl:
-      // A kept object (a static variable's) is made once, whatever the
-      // `once` branch looks like to a dataflow.
-      if (bReport && !bKept[Object] && (At & (Alive | Handled)))
-        Stats.add("made again while it may be alive", Made.Anchor,
-                  placeIn(IR, Made.Target.Id));
-      if (bReport && bConstructed[Object] && (At & Uninitialized))
-        Stats.add("made without being constructed", Made.Anchor,
-                  placeIn(IR, Made.Target.Id));
-      At = Alive | (At & Uninitialized);
-      for (const unsigned Part : Parts[Object])
-        if (State[Part] & Alive)
-          State[Part] = (State[Part] & ~Alive) | Ended;
-      break;
-    case EOp::InitDone:
-      for (const unsigned Part : Parts[Object])
-        if (State[Part] & Alive)
-          State[Part] = (State[Part] & ~Alive) | Ended;
-      break;
-    default:
-      break;
+    // A kept object (a static variable's) is made once, whatever the `once`
+    // branch looks like to a dataflow.
+    if (bReport && !bKept[Object] && (At & (Alive | Handled)))
+      Stats.add("made again while it may be alive", Made.Anchor,
+                placeIn(IR, Made.Target.Id));
+    if (bReport && bConstructed[Object] && (At & Uninitialized))
+      Stats.add("made without being constructed", Made.Anchor,
+                placeIn(IR, Made.Target.Id));
+    At = Alive | (At & Uninitialized);
+  };
+  // THE LANDING'S SET: exactly the frame places that may be alive before
+  // the throwing instruction and whose scopes the exception leaves: made
+  // within the `try` it goes to (to the root's exit: every one); of the
+  // exception objects, only those a handler has entered, unless it is a
+  // rethrow (the exception goes on). A coroutine frame's objects are the
+  // frame's (not asked).
+  auto CheckLanding = [&](unsigned iBlock, const std::vector<uint8_t> &Before) {
+    const CBlock &Block = IR.Blocks[iBlock];
+    const auto Target = TargetTry.find(iBlock);
+    if (Target == TargetTry.end() || Block.Instructions.empty())
+      return;
+    const CInstruction &Thrower = Block.Instructions.back();
+    const bool bRethrow = Thrower.Op == EOp::Throw && !Thrower.Target;
+    llvm::DenseSet<unsigned> Listed;
+    for (const CEdge &Edge : Block.Successors)
+      if (Edge.Kind == EEdge::Exception && IR.Blocks[Edge.Block].bLanding)
+        for (const CInstruction &Made : IR.Blocks[Edge.Block].Instructions)
+          if (Made.Op == EOp::Unwound)
+            for (const COperand &Place : Made.Operands)
+              if (const auto It = ObjectOf.find(Place.Id); It != ObjectOf.end())
+                Listed.insert(It->second);
+    for (unsigned Object = 0; Object < nObjects; ++Object) {
+      if (!bFramePlace[Object] || bFrame[Object] || bParameter[Object])
+        continue;
+      bool bLeaves = !bKept[Object] && (Before[Object] & (Alive | Handled));
+      if (bLeaves && bException[Object])
+        bLeaves = !bRethrow && (Before[Object] & Handled);
+      if (bLeaves && Target->second)
+        bLeaves =
+            isWithin(IR, Context, MadeAt[Object].first, MadeAt[Object].second,
+                     Target->second->getTryBlock());
+      if (bLeaves && !Listed.contains(Object))
+        Stats.add("a landing that doesn't unwind a place it leaves",
+                  Thrower.Anchor, placeIn(IR, Places[Object]));
+      if (!bLeaves && Listed.contains(Object))
+        Stats.add("a landing that unwinds a place it doesn't leave",
+                  Thrower.Anchor, placeIn(IR, Places[Object]));
     }
   };
   // Every block once in order, then those whose start changed; then one
@@ -555,8 +670,12 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
     if (!Reached[Block])
       continue;
     std::vector<uint8_t> State = In[Block];
-    for (const CInstruction &Made : IR.Blocks[Block].Instructions)
-      Apply(Made, State, true);
+    const auto &Instructions = IR.Blocks[Block].Instructions;
+    for (unsigned Index = 0; Index < Instructions.size(); ++Index) {
+      if (Index + 1 == Instructions.size() && Instructions[Index].bThrows)
+        CheckLanding(Block, State);
+      Apply(Instructions[Index], State, true);
+    }
     const ETerminator Terminator = IR.Blocks[Block].Terminator;
     if (Terminator != ETerminator::Return && Terminator != ETerminator::Unwind)
       continue;
@@ -570,15 +689,10 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
            bFrame[Object]) &&
           Terminator == ETerminator::Unwind)
         continue;
-      const CPlace &Place = IR.Places[Places[Object]];
-      SourceLocation At;
-      for (const CBlock &Each : IR.Blocks)
-        for (const CInstruction &Made : Each.Instructions)
-          if (Made.Op == EOp::Decl && Made.Target.Kind == EOperand::Place &&
-              Made.Target.Id == Places[Object] && At.isInvalid())
-            At = Made.Anchor;
-      Stats.add(Place.Path.empty() ? "never ends" : "a part that never ends",
-                At, placeIn(IR, Places[Object]));
+      Stats.add("never ends",
+                MadeAt[Object].first ? MadeAt[Object].first->getBeginLoc()
+                                     : SourceLocation(),
+                placeIn(IR, Places[Object]));
     }
   }
 }

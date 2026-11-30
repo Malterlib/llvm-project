@@ -732,7 +732,7 @@ namespace N35 { long f(CMore *p, void *v, const int *c, CPolymorphic &r, long l)
 // CHECK-NEXT: ends [Local(b), Local(d), Local(e), Local(i), Local(m), Local(n), Local(u)]  ;{{.*}}
 // CHECK-NEXT: goto -> B4
 // CHECK:  B3
-// CHECK-NEXT: ends unwinding [Local(b), Local(d), Local(e), Local(i), Local(n), Local(u)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(b), Local(d), Local(e), Local(i), Local(n), Local(u)]  ;{{.*}}
 // CHECK-NEXT: goto -> B5
 namespace N36 { int f(float x) { return int(x) + (int)x + __builtin_bit_cast(int, x); } }
 // CHECK-LABEL: root N36::f function
@@ -882,10 +882,10 @@ namespace N42 { int f() { CObject a; CObject b(1); CObject c = CObject(2); retur
 // CHECK-NEXT: ends [Local(a) NLow::CObject::~CObject, Local(b) NLow::CObject::~CObject, Local(c) NLow::CObject::~CObject]  ;{{.*}}
 // CHECK-NEXT: goto -> B7
 // CHECK:  B5
-// CHECK-NEXT: ends unwinding [Local(a) NLow::CObject::~CObject, Local(b) NLow::CObject::~CObject]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(a), Local(b)]  ;{{.*}}
 // CHECK-NEXT: goto -> B8
 // CHECK:  B6
-// CHECK-NEXT: ends unwinding [Local(a) NLow::CObject::~CObject]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(a)]  ;{{.*}}
 // CHECK-NEXT: goto -> B8
 namespace N43 { CDerived f() { return CDerived(&g_Value); } }
 // CHECK-LABEL: root N43::f function
@@ -988,7 +988,7 @@ namespace N47 { int fg_List(std::initializer_list<int *>); int f(int x) { return
 // CHECK-NEXT: ends [Temporary#1(MaterializeTemporaryExpr), Temporary#2(CXXStdInitializerListExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B4
 // CHECK:  B3
-// CHECK-NEXT: ends unwinding [Temporary#1(MaterializeTemporaryExpr), Temporary#2(CXXStdInitializerListExpr)]  ;{{.*}}
+// CHECK-NEXT: unwound [Temporary#1(MaterializeTemporaryExpr), Temporary#2(CXXStdInitializerListExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B5
 namespace N48 { int f() { const int &r = 3; return r + CObject(4).m_Value; } }
 // CHECK-LABEL: root N48::f function
@@ -1013,7 +1013,7 @@ namespace N48 { int f() { const int &r = 3; return r + CObject(4).m_Value; } }
 // CHECK-NEXT: ends [Local(r), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B4
 // CHECK:  B3
-// CHECK-NEXT: ends unwinding [Local(r), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(r), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B5
 namespace N49 { int f(int x) { return [&x, y = x] { return x + y; }(); } }
 // CHECK-LABEL: root N49::f function
@@ -1078,19 +1078,17 @@ namespace N52 { int f() { CObject *p = new CObject(1); int *q = new int[2]; dele
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: %1 = call language operator new [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B8
+// CHECK-NEXT: goto -> B2 !B7
 // CHECK:  B2
 // CHECK-NEXT: construct Heap#1(CXXNewExpr) NLow::CObject::CObject [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B3 !B6
+// CHECK-NEXT: goto -> B3 !B7
 // CHECK:  B3
-// CHECK-NEXT: decl kept Heap#1(CXXNewExpr)  ;{{.*}}
 // CHECK-NEXT: store init Local(p) [&Heap#1(CXXNewExpr)]  ;{{.*}}
 // CHECK-NEXT: decl Local(p)  ;{{.*}}
 // CHECK-NEXT: %2 = compute [num]  ;{{.*}}
 // CHECK-NEXT: %3 = call language operator new[] [num] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B4 !B5
 // CHECK:  B4
-// CHECK-NEXT: decl kept Heap#2(CXXNewExpr)  ;{{.*}}
 // CHECK-NEXT: store init Local(q) [&Heap#2(CXXNewExpr).Elem(0)]  ;{{.*}}
 // CHECK-NEXT: decl Local(q)  ;{{.*}}
 // CHECK-NEXT: %4 = load Local(p)  ;{{.*}}
@@ -1106,13 +1104,10 @@ namespace N52 { int f() { CObject *p = new CObject(1); int *q = new int[2]; dele
 // CHECK-NEXT: call language operator delete[] [%7]  ;{{.*}}
 // CHECK-NEXT: ret [num]  ;{{.*}}
 // CHECK-NEXT: ends [Local(p), Local(q)]  ;{{.*}}
-// CHECK-NEXT: goto -> B7
+// CHECK-NEXT: goto -> B6
 // CHECK:  B5
-// CHECK-NEXT: ends unwinding [Local(p)]  ;{{.*}}
-// CHECK-NEXT: goto -> B8
-// CHECK:  B6
-// CHECK-NEXT: call language operator delete [%1, num]  ;{{.*}}
-// CHECK-NEXT: goto -> B8
+// CHECK-NEXT: unwound [Local(p)]  ;{{.*}}
+// CHECK-NEXT: goto -> B7
 void *operator new(unsigned long, void *_pAt) noexcept;
 namespace N53 { void f(void *v) { new (v) CObject(1); } }
 // CHECK-LABEL: root N53::f function
@@ -1158,7 +1153,6 @@ namespace N55 { int f(int x) { static int *s = &g_Value; int a = x, *b = &a; ret
 // CHECK-NEXT: once Global(s) -> B2 B3
 // CHECK:  B2
 // CHECK-NEXT: store init Global(s) [&Global(g_Value)]  ;{{.*}}
-// CHECK-NEXT: decl kept Global(s)  ;{{.*}}
 // CHECK-NEXT: goto -> B3
 // CHECK:  B3
 // CHECK-NEXT: %1 = load Local(x)  ;{{.*}}
@@ -1360,7 +1354,6 @@ namespace N63 { TCFuture<int> f(int x) { co_return x; } }
 // CHECK-NEXT: context 7 coroutine-part in 0
 // CHECK-NEXT: context 8 coroutine-part in 0
 // CHECK-NEXT: context 9 coroutine-part in 0
-// CHECK-NEXT: context 10 coroutine-part in 0
 // CHECK:  B0 entry
 // CHECK-NEXT: param Local(x) x  ;{{.*}}
 // CHECK-NEXT: decl Local(x)  ;{{.*}}
@@ -1368,7 +1361,7 @@ namespace N63 { TCFuture<int> f(int x) { co_return x; } }
 // CHECK:  B1
 // CHECK-NEXT: %1 = call language __builtin_coro_size  ;{{.*}} ctx 1
 // CHECK-NEXT: %2 = call language operator new [%1] throws  ;{{.*}} ctx 1
-// CHECK-NEXT: goto -> B2 !B25
+// CHECK-NEXT: goto -> B2 !B24
 // CHECK:  B2
 // CHECK-NEXT: %3 = load Local(x)  ;{{.*}} ctx 2
 // CHECK-NEXT: store init Local(x') [%3]  ;{{.*}} ctx 2
@@ -1415,7 +1408,7 @@ namespace N63 { TCFuture<int> f(int x) { co_return x; } }
 // CHECK-NEXT: goto -> B14
 // CHECK:  B13
 // CHECK-NEXT: call language NMib::NConcurrency::TCFuture<int>::CPromise::unhandled_exception [Local(__promise)] throws  ;{{.*}} ctx 7
-// CHECK-NEXT: goto -> B14 !B25
+// CHECK-NEXT: goto -> B14 !B24
 // CHECK:  B14
 // CHECK-NEXT: call language NMib::NConcurrency::TCFuture<int>::CPromise::final_suspend [Local(__promise)] -> Temporary#4(MaterializeTemporaryExpr)  ;{{.*}} ctx 8
 // CHECK-NEXT: decl Temporary#4(MaterializeTemporaryExpr)  ;{{.*}} ctx 8
@@ -1435,10 +1428,10 @@ namespace N63 { TCFuture<int> f(int x) { co_return x; } }
 // CHECK-NEXT: ends [Temporary#4(MaterializeTemporaryExpr), maybe Temporary#5(CallExpr), maybe Temporary#6(ImplicitCastExpr)]  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B19
 // CHECK:  B17
-// CHECK-NEXT: ends unwinding [Temporary#4(MaterializeTemporaryExpr), Temporary#5(CallExpr), Temporary#6(ImplicitCastExpr)]  ;{{.*}} ctx 8
+// CHECK-NEXT: ends destroying [Temporary#4(MaterializeTemporaryExpr), Temporary#5(CallExpr), Temporary#6(ImplicitCastExpr)]  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B19
 // CHECK:  B18
-// CHECK-NEXT: ends unwinding [Temporary#1(MaterializeTemporaryExpr), Temporary#2(CallExpr), Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 5
+// CHECK-NEXT: ends destroying [Temporary#1(MaterializeTemporaryExpr), Temporary#2(CallExpr), Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B19
 // CHECK:  B19
 // CHECK-NEXT: ends [Local(__promise), Local(x')]  ;{{.*}}
@@ -1448,19 +1441,13 @@ namespace N63 { TCFuture<int> f(int x) { co_return x; } }
 // CHECK-NEXT: %9 = call language __builtin_coro_free [%8]  ;{{.*}} ctx 9
 // CHECK-NEXT: %10 = call language __builtin_coro_size  ;{{.*}} ctx 9
 // CHECK-NEXT: call language operator delete [%9, %10]  ;{{.*}} ctx 9
-// CHECK-NEXT: goto -> B24
+// CHECK-NEXT: goto -> B23
 // CHECK:  B21
-// CHECK-NEXT: ends unwinding [Local(__promise), Local(x')]  ;{{.*}} ctx 5
-// CHECK-NEXT: goto -> B23
+// CHECK-NEXT: unwound [Local(__promise), Local(x')]  ;{{.*}} ctx 5
+// CHECK-NEXT: goto -> B24
 // CHECK:  B22
-// CHECK-NEXT: ends unwinding [Local(__promise), Local(x')]  ;{{.*}} ctx 4
-// CHECK-NEXT: goto -> B23
-// CHECK:  B23
-// CHECK-NEXT: %11 = call language __builtin_coro_frame  ;{{.*}} ctx 10
-// CHECK-NEXT: %12 = call language __builtin_coro_free [%11]  ;{{.*}} ctx 10
-// CHECK-NEXT: %13 = call language __builtin_coro_size  ;{{.*}} ctx 10
-// CHECK-NEXT: call language operator delete [%12, %13]  ;{{.*}} ctx 10
-// CHECK-NEXT: goto -> B25
+// CHECK-NEXT: unwound [Local(__promise), Local(x')]  ;{{.*}} ctx 4
+// CHECK-NEXT: goto -> B24
 namespace N64 { TCFuture<int> f() { co_return co_await fg_Work(); } }
 // CHECK-LABEL: root N64::f function
 // CHECK-NEXT: context 1 coroutine-part in 0
@@ -1471,13 +1458,12 @@ namespace N64 { TCFuture<int> f() { co_return co_await fg_Work(); } }
 // CHECK-NEXT: context 6 coroutine-part in 0
 // CHECK-NEXT: context 7 coroutine-part in 0
 // CHECK-NEXT: context 8 coroutine-part in 0
-// CHECK-NEXT: context 9 coroutine-part in 0
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: %1 = call language __builtin_coro_size  ;{{.*}} ctx 1
 // CHECK-NEXT: %2 = call language operator new [%1] throws  ;{{.*}} ctx 1
-// CHECK-NEXT: goto -> B2 !B32
+// CHECK-NEXT: goto -> B2 !B31
 // CHECK:  B2
 // CHECK-NEXT: construct Local(__promise) NMib::NConcurrency::TCFuture<int>::CPromise::CPromise  ;{{.*}} ctx 2
 // CHECK-NEXT: decl frame Local(__promise)  ;{{.*}} ctx 2
@@ -1542,20 +1528,20 @@ namespace N64 { TCFuture<int> f() { co_return co_await fg_Work(); } }
 // CHECK-NEXT: ends [Temporary#4(MaterializeTemporaryExpr), Temporary#5(MaterializeTemporaryExpr), Temporary#8(MaterializeTemporaryExpr), maybe Temporary#6(CallExpr), maybe Temporary#7(ImplicitCastExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B21
 // CHECK:  B16
-// CHECK-NEXT: ends unwinding [Temporary#4(MaterializeTemporaryExpr), Temporary#5(MaterializeTemporaryExpr), Temporary#8(MaterializeTemporaryExpr), maybe Temporary#6(CallExpr), maybe Temporary#7(ImplicitCastExpr)]  ;{{.*}} ctx 5
+// CHECK-NEXT: unwound [Temporary#4(MaterializeTemporaryExpr), Temporary#5(MaterializeTemporaryExpr), Temporary#6(CallExpr), Temporary#7(ImplicitCastExpr), Temporary#8(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B20
 // CHECK:  B17
-// CHECK-NEXT: ends unwinding [Temporary#4(MaterializeTemporaryExpr), Temporary#5(MaterializeTemporaryExpr), Temporary#6(CallExpr), Temporary#7(ImplicitCastExpr)]  ;{{.*}} ctx 5
+// CHECK-NEXT: ends destroying [Temporary#4(MaterializeTemporaryExpr), Temporary#5(MaterializeTemporaryExpr), Temporary#6(CallExpr), Temporary#7(ImplicitCastExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B26
 // CHECK:  B18
-// CHECK-NEXT: ends unwinding [Temporary#4(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
+// CHECK-NEXT: unwound [Temporary#4(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B20
 // CHECK:  B19
-// CHECK-NEXT: ends unwinding [Temporary#4(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
+// CHECK-NEXT: unwound [Temporary#4(MaterializeTemporaryExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B20
 // CHECK:  B20
 // CHECK-NEXT: call language NMib::NConcurrency::TCFuture<int>::CPromise::unhandled_exception [Local(__promise)] throws  ;{{.*}} ctx 6
-// CHECK-NEXT: goto -> B21 !B32
+// CHECK-NEXT: goto -> B21 !B31
 // CHECK:  B21
 // CHECK-NEXT: call language NMib::NConcurrency::TCFuture<int>::CPromise::final_suspend [Local(__promise)] -> Temporary#9(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
 // CHECK-NEXT: decl Temporary#9(MaterializeTemporaryExpr)  ;{{.*}} ctx 7
@@ -1575,10 +1561,10 @@ namespace N64 { TCFuture<int> f() { co_return co_await fg_Work(); } }
 // CHECK-NEXT: ends [Temporary#9(MaterializeTemporaryExpr), maybe Temporary#10(CallExpr), maybe Temporary#11(ImplicitCastExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: goto -> B26
 // CHECK:  B24
-// CHECK-NEXT: ends unwinding [Temporary#10(CallExpr), Temporary#11(ImplicitCastExpr), Temporary#9(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: ends destroying [Temporary#10(CallExpr), Temporary#11(ImplicitCastExpr), Temporary#9(MaterializeTemporaryExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: goto -> B26
 // CHECK:  B25
-// CHECK-NEXT: ends unwinding [Temporary#1(MaterializeTemporaryExpr), Temporary#2(CallExpr), Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: ends destroying [Temporary#1(MaterializeTemporaryExpr), Temporary#2(CallExpr), Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: goto -> B26
 // CHECK:  B26
 // CHECK-NEXT: ends [Local(__promise)]  ;{{.*}}
@@ -1588,19 +1574,13 @@ namespace N64 { TCFuture<int> f() { co_return co_await fg_Work(); } }
 // CHECK-NEXT: %12 = call language __builtin_coro_free [%11]  ;{{.*}} ctx 8
 // CHECK-NEXT: %13 = call language __builtin_coro_size  ;{{.*}} ctx 8
 // CHECK-NEXT: call language operator delete [%12, %13]  ;{{.*}} ctx 8
-// CHECK-NEXT: goto -> B31
+// CHECK-NEXT: goto -> B30
 // CHECK:  B28
-// CHECK-NEXT: ends unwinding [Local(__promise)]  ;{{.*}} ctx 4
-// CHECK-NEXT: goto -> B30
+// CHECK-NEXT: unwound [Local(__promise)]  ;{{.*}} ctx 4
+// CHECK-NEXT: goto -> B31
 // CHECK:  B29
-// CHECK-NEXT: ends unwinding [Local(__promise)]  ;{{.*}} ctx 3
-// CHECK-NEXT: goto -> B30
-// CHECK:  B30
-// CHECK-NEXT: %14 = call language __builtin_coro_frame  ;{{.*}} ctx 9
-// CHECK-NEXT: %15 = call language __builtin_coro_free [%14]  ;{{.*}} ctx 9
-// CHECK-NEXT: %16 = call language __builtin_coro_size  ;{{.*}} ctx 9
-// CHECK-NEXT: call language operator delete [%15, %16]  ;{{.*}} ctx 9
-// CHECK-NEXT: goto -> B32
+// CHECK-NEXT: unwound [Local(__promise)]  ;{{.*}} ctx 3
+// CHECK-NEXT: goto -> B31
 namespace N65 { CGenerator f() { co_yield 1; } }
 // CHECK-LABEL: root N65::f function
 // CHECK-NEXT: context 1 coroutine-part in 0
@@ -1612,13 +1592,12 @@ namespace N65 { CGenerator f() { co_yield 1; } }
 // CHECK-NEXT: context 7 coroutine-part in 0
 // CHECK-NEXT: context 8 coroutine-part in 0
 // CHECK-NEXT: context 9 coroutine-part in 0
-// CHECK-NEXT: context 10 coroutine-part in 0
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: %1 = call language __builtin_coro_size  ;{{.*}} ctx 1
 // CHECK-NEXT: %2 = call language operator new [%1] throws  ;{{.*}} ctx 1
-// CHECK-NEXT: goto -> B2 !B28
+// CHECK-NEXT: goto -> B2 !B27
 // CHECK:  B2
 // CHECK-NEXT: construct Local(__promise) NLow::CGenerator::promise_type::promise_type  ;{{.*}} ctx 2
 // CHECK-NEXT: decl frame Local(__promise)  ;{{.*}} ctx 2
@@ -1676,11 +1655,11 @@ namespace N65 { CGenerator f() { co_yield 1; } }
 // CHECK-NEXT: coret  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B17
 // CHECK:  B15
-// CHECK-NEXT: ends unwinding [Temporary#4(MaterializeTemporaryExpr), Temporary#5(CallExpr), Temporary#6(ImplicitCastExpr)]  ;{{.*}} ctx 5
+// CHECK-NEXT: ends destroying [Temporary#4(MaterializeTemporaryExpr), Temporary#5(CallExpr), Temporary#6(ImplicitCastExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B22
 // CHECK:  B16
 // CHECK-NEXT: call language NLow::CGenerator::promise_type::unhandled_exception [Local(__promise)] throws  ;{{.*}} ctx 7
-// CHECK-NEXT: goto -> B17 !B28
+// CHECK-NEXT: goto -> B17 !B27
 // CHECK:  B17
 // CHECK-NEXT: call language NLow::CGenerator::promise_type::final_suspend [Local(__promise)] -> Temporary#7(MaterializeTemporaryExpr)  ;{{.*}} ctx 8
 // CHECK-NEXT: decl Temporary#7(MaterializeTemporaryExpr)  ;{{.*}} ctx 8
@@ -1700,10 +1679,10 @@ namespace N65 { CGenerator f() { co_yield 1; } }
 // CHECK-NEXT: ends [Temporary#7(MaterializeTemporaryExpr), maybe Temporary#8(CallExpr), maybe Temporary#9(ImplicitCastExpr)]  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B22
 // CHECK:  B20
-// CHECK-NEXT: ends unwinding [Temporary#7(MaterializeTemporaryExpr), Temporary#8(CallExpr), Temporary#9(ImplicitCastExpr)]  ;{{.*}} ctx 8
+// CHECK-NEXT: ends destroying [Temporary#7(MaterializeTemporaryExpr), Temporary#8(CallExpr), Temporary#9(ImplicitCastExpr)]  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B22
 // CHECK:  B21
-// CHECK-NEXT: ends unwinding [Temporary#1(MaterializeTemporaryExpr), Temporary#2(CallExpr), Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: ends destroying [Temporary#1(MaterializeTemporaryExpr), Temporary#2(CallExpr), Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: goto -> B22
 // CHECK:  B22
 // CHECK-NEXT: ends [Local(__promise)]  ;{{.*}}
@@ -1713,17 +1692,11 @@ namespace N65 { CGenerator f() { co_yield 1; } }
 // CHECK-NEXT: %10 = call language __builtin_coro_free [%9]  ;{{.*}} ctx 9
 // CHECK-NEXT: %11 = call language __builtin_coro_size  ;{{.*}} ctx 9
 // CHECK-NEXT: call language operator delete [%10, %11]  ;{{.*}} ctx 9
-// CHECK-NEXT: goto -> B27
+// CHECK-NEXT: goto -> B26
 // CHECK:  B24
-// CHECK-NEXT: ends unwinding [Local(__promise)]  ;{{.*}} ctx 4
-// CHECK-NEXT: goto -> B26
+// CHECK-NEXT: unwound [Local(__promise)]  ;{{.*}} ctx 4
+// CHECK-NEXT: goto -> B27
 // CHECK:  B25
-// CHECK-NEXT: ends unwinding [Local(__promise)]  ;{{.*}} ctx 3
-// CHECK-NEXT: goto -> B26
-// CHECK:  B26
-// CHECK-NEXT: %12 = call language __builtin_coro_frame  ;{{.*}} ctx 10
-// CHECK-NEXT: %13 = call language __builtin_coro_free [%12]  ;{{.*}} ctx 10
-// CHECK-NEXT: %14 = call language __builtin_coro_size  ;{{.*}} ctx 10
-// CHECK-NEXT: call language operator delete [%13, %14]  ;{{.*}} ctx 10
-// CHECK-NEXT: goto -> B28
+// CHECK-NEXT: unwound [Local(__promise)]  ;{{.*}} ctx 3
+// CHECK-NEXT: goto -> B27
 

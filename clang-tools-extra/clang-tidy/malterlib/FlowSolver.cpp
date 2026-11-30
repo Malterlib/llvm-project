@@ -1801,6 +1801,12 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
   case EOp::EndLife:
     end(S, valueOf(S, Instruction.Target), false);
     break;
+  case EOp::Unwound:
+    // On an exception's way, the frame places it leaves hold no object any
+    // more; no destructor is applied (SOLVER.md §3).
+    for (const COperand &Place : Instruction.Operands)
+      end(S, valueOf(S, Place), false);
+    break;
   case EOp::CatchParam:
     end(S, valueOf(S, Instruction.Target), true);
     break;

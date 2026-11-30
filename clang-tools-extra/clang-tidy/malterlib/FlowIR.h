@@ -151,6 +151,10 @@ enum class EOp : uint8_t {
   Decl,
   /// The lifetimes of a set of objects end here (LOWERING.md §5.11): Ends.
   Ends,
+  /// On an exception's way, the frame places (Operands) whose scopes it
+  /// leaves hold no object any more; no destructor is stated (LOWERING.md
+  /// §5.6).
+  Unwound,
   EndLife,
   Param,
   CatchParam,
@@ -351,13 +355,17 @@ std::string operandText(const CFunctionIR &IR, const COperand &Operand);
 /// The name of \p Op.
 llvm::StringRef opName(EOp Op);
 
-/// Of two objects (places), whether one was made before the other: the
-/// instruction making it dominates the one making the other (LOWERING.md
-/// §5.11). A query, never an order stated in the IR.
+/// Of two objects (places), whether one was made before the other: only
+/// where the language sequences their making (in different full
+/// expressions, or where one full expression fixes the order of the
+/// operands that make them), and then the instruction making it dominates
+/// the one making the other (LOWERING.md §5.11, L9). A query, never an
+/// order stated in the IR.
 enum class EMadeBefore : uint8_t { Yes, No, NotKnown };
 class CMakingOrder {
 public:
-  explicit CMakingOrder(const CFunctionIR &IR);
+  explicit CMakingOrder(const CFunctionIR &IR, ASTContext *Context = nullptr);
+  /// Needs the ASTContext the IR was lowered in.
   EMadeBefore madeBefore(unsigned A, unsigned B) const;
   /// Whether an instruction making \p Place dominates the exit: it is made
   /// on every way that returns.
@@ -366,7 +374,11 @@ public:
 private:
   bool dominates(unsigned Block, unsigned Index, unsigned OtherBlock,
                  unsigned OtherIndex) const;
+  /// Whether the language sequences the making by \p A and \p B (an
+  /// instruction each).
+  bool sequenced(const CInstruction &A, const CInstruction &B) const;
   const CFunctionIR &IR;
+  ASTContext *Context = nullptr;
   /// Of each block, its immediate dominator (itself of the entry; ~0u of a
   /// block not reached).
   std::vector<unsigned> Dominator;

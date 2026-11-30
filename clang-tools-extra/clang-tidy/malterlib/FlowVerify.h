@@ -21,6 +21,10 @@ struct CVerifyStats {
   unsigned Roots = 0;
   unsigned Objects = 0;
   unsigned Throwing = 0;
+  /// The uses of frame objects checked (use while alive), the landings
+  /// checked (their `unwound` set).
+  unsigned Uses = 0;
+  unsigned Landings = 0;
   llvm::StringMap<unsigned> Violations;
   llvm::StringMap<std::vector<std::pair<SourceLocation, std::string>>> Examples;
   void add(llvm::StringRef Kind, SourceLocation At, std::string What = {});

@@ -25,7 +25,7 @@ struct CDerived : CBase {
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: construct This.Base(CBase) CBase::CBase [&Global(g_Value)] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B8
+// CHECK-NEXT: goto -> B2 !B6
 // CHECK:  B2
 // CHECK-NEXT: initdone This.Base(CBase)  ;{{.*}}
 // CHECK-NEXT: construct This.Field(m_First) CMember::CMember [&This.Field(m_Base)] throws  ;{{.*}}
@@ -38,16 +38,10 @@ struct CDerived : CBase {
 // CHECK-NEXT: store init This.Field(m_Third) [num]  ;{{.*}}
 // CHECK-NEXT: initdone This.Field(m_Third)  ;{{.*}}
 // CHECK-NEXT: construct This.Field(m_Fourth) CMember::CMember [&This.Field(m_Third)] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B4 !B5
+// CHECK-NEXT: goto -> B4 !B6
 // CHECK:  B4
 // CHECK-NEXT: initdone This.Field(m_Fourth)  ;{{.*}}
-// CHECK-NEXT: goto -> B7
-// CHECK:  B5
-// CHECK-NEXT: ends unwinding [This.Base(CBase) CBase::~CBase, This.Field(m_First) CMember::~CMember]  ;{{.*}}
-// CHECK-NEXT: goto -> B8
-// CHECK:  B6
-// CHECK-NEXT: ends unwinding [This.Base(CBase) CBase::~CBase]  ;{{.*}}
-// CHECK-NEXT: goto -> B8
+// CHECK-NEXT: goto -> B5
 // CHECK-LABEL: root CDerived::~CDerived function
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
@@ -149,6 +143,6 @@ void fg_Use() { CInheriting Inheriting(&g_Value); CImplicit Implicit; }
 // CHECK-NEXT: ends [Local(Implicit) CImplicit::~CImplicit, Local(Inheriting) CInheriting::~CInheriting]  ;{{.*}}
 // CHECK-NEXT: goto -> B5
 // CHECK:  B4
-// CHECK-NEXT: ends unwinding [Local(Inheriting) CInheriting::~CInheriting]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Inheriting)]  ;{{.*}}
 // CHECK-NEXT: goto -> B6
 

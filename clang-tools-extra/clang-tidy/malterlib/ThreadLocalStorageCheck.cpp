@@ -2972,7 +2972,7 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
       flow::verifyIR(*IR, Context, Context.getLangOpts().CXXExceptions,
                      Verified);
     if (Order && IR) {
-      const flow::CMakingOrder Making(*IR);
+      const flow::CMakingOrder Making(*IR, &Context);
       Out << "root " << cast<NamedDecl>(IR->Owner)->getQualifiedNameAsString()
           << "\n";
       for (const flow::CBlock &Block : IR->Blocks)
@@ -3040,7 +3040,8 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
     // The verifier's findings (LOWERING.md §12).
     const SourceManager &SM = Context.getSourceManager();
     Out << "lowering-verify-roots " << Verified.Roots << " objects "
-        << Verified.Objects << " throwing " << Verified.Throwing << "\n";
+        << Verified.Objects << " throwing " << Verified.Throwing << " uses "
+        << Verified.Uses << " landings " << Verified.Landings << "\n";
     for (const auto &Each : Verified.Violations) {
       Out << "lowering-verify " << Each.getValue() << " " << Each.getKey()
           << "\n";

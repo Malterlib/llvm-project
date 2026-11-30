@@ -85,7 +85,6 @@ CTask fg_D1(bool _bChoose) {
 // CHECK-NEXT: context 7 coroutine-part in 0
 // CHECK-NEXT: context 8 coroutine-part in 0
 // CHECK-NEXT: context 9 coroutine-part in 0
-// CHECK-NEXT: context 10 coroutine-part in 0
 // CHECK:  B0 entry
 // CHECK-NEXT: param Local(_bChoose) _bChoose  ;{{.*}}
 // CHECK-NEXT: decl Local(_bChoose)  ;{{.*}}
@@ -93,7 +92,7 @@ CTask fg_D1(bool _bChoose) {
 // CHECK:  B1
 // CHECK-NEXT: %1 = call language __builtin_coro_size  ;{{.*}} ctx 1
 // CHECK-NEXT: %2 = call language operator new [%1] throws  ;{{.*}} ctx 1
-// CHECK-NEXT: goto -> B2 !B35
+// CHECK-NEXT: goto -> B2 !B34
 // CHECK:  B2
 // CHECK-NEXT: %3 = load Local(_bChoose)  ;{{.*}} ctx 2
 // CHECK-NEXT: store init Local(_bChoose') [%3]  ;{{.*}} ctx 2
@@ -156,10 +155,10 @@ CTask fg_D1(bool _bChoose) {
 // CHECK-NEXT: ends [Temporary#4(MaterializeTemporaryExpr), maybe Temporary#5(CallExpr), maybe Temporary#6(ImplicitCastExpr)]  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B19
 // CHECK:  B15
-// CHECK-NEXT: ends unwinding [Temporary#4(MaterializeTemporaryExpr), maybe Temporary#5(CallExpr), maybe Temporary#6(ImplicitCastExpr)]  ;{{.*}} ctx 6
+// CHECK-NEXT: unwound [Temporary#4(MaterializeTemporaryExpr), Temporary#5(CallExpr), Temporary#6(ImplicitCastExpr)]  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B17
 // CHECK:  B16
-// CHECK-NEXT: ends unwinding [Local(Value), Temporary#4(MaterializeTemporaryExpr), Temporary#5(CallExpr), Temporary#6(ImplicitCastExpr)]  ;{{.*}} ctx 6
+// CHECK-NEXT: ends destroying [Local(Value), Temporary#4(MaterializeTemporaryExpr), Temporary#5(CallExpr), Temporary#6(ImplicitCastExpr)]  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B30
 // CHECK:  B17
 // CHECK-NEXT: dispatch -> B18
@@ -183,11 +182,11 @@ CTask fg_D1(bool _bChoose) {
 // CHECK-NEXT: ends [Local(Value)]  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B25
 // CHECK:  B23
-// CHECK-NEXT: ends unwinding [Local(Value), Temporary#7(InitListExpr)]  ;{{.*}} ctx 6
+// CHECK-NEXT: unwound [Local(Value), Temporary#7(InitListExpr)]  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B24
 // CHECK:  B24
 // CHECK-NEXT: call language CTask::promise_type::unhandled_exception [Local(__promise)] throws  ;{{.*}} ctx 7
-// CHECK-NEXT: goto -> B25 !B35
+// CHECK-NEXT: goto -> B25 !B34
 // CHECK:  B25
 // CHECK-NEXT: call language CTask::promise_type::final_suspend [Local(__promise)] -> Temporary#8(MaterializeTemporaryExpr)  ;{{.*}} ctx 8
 // CHECK-NEXT: decl Temporary#8(MaterializeTemporaryExpr)  ;{{.*}} ctx 8
@@ -207,10 +206,10 @@ CTask fg_D1(bool _bChoose) {
 // CHECK-NEXT: ends [Temporary#8(MaterializeTemporaryExpr), maybe Temporary#10(ImplicitCastExpr), maybe Temporary#9(CallExpr)]  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B30
 // CHECK:  B28
-// CHECK-NEXT: ends unwinding [Temporary#10(ImplicitCastExpr), Temporary#8(MaterializeTemporaryExpr), Temporary#9(CallExpr)]  ;{{.*}} ctx 8
+// CHECK-NEXT: ends destroying [Temporary#10(ImplicitCastExpr), Temporary#8(MaterializeTemporaryExpr), Temporary#9(CallExpr)]  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B30
 // CHECK:  B29
-// CHECK-NEXT: ends unwinding [Temporary#1(MaterializeTemporaryExpr), Temporary#2(CallExpr), Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 5
+// CHECK-NEXT: ends destroying [Temporary#1(MaterializeTemporaryExpr), Temporary#2(CallExpr), Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B30
 // CHECK:  B30
 // CHECK-NEXT: ends [Local(__promise), Local(_bChoose')]  ;{{.*}}
@@ -220,16 +219,10 @@ CTask fg_D1(bool _bChoose) {
 // CHECK-NEXT: %13 = call language __builtin_coro_free [%12]  ;{{.*}} ctx 9
 // CHECK-NEXT: %14 = call language __builtin_coro_size  ;{{.*}} ctx 9
 // CHECK-NEXT: call language operator delete [%13, %14]  ;{{.*}} ctx 9
-// CHECK-NEXT: goto -> B34
-// CHECK:  B32
-// CHECK-NEXT: ends unwinding [Local(__promise), Local(_bChoose')]  ;{{.*}} ctx 4
 // CHECK-NEXT: goto -> B33
-// CHECK:  B33
-// CHECK-NEXT: %15 = call language __builtin_coro_frame  ;{{.*}} ctx 10
-// CHECK-NEXT: %16 = call language __builtin_coro_free [%15]  ;{{.*}} ctx 10
-// CHECK-NEXT: %17 = call language __builtin_coro_size  ;{{.*}} ctx 10
-// CHECK-NEXT: call language operator delete [%16, %17]  ;{{.*}} ctx 10
-// CHECK-NEXT: goto -> B35
+// CHECK:  B32
+// CHECK-NEXT: unwound [Local(__promise), Local(_bChoose')]  ;{{.*}} ctx 4
+// CHECK-NEXT: goto -> B34
   int Value = 0;
   try {
     Value = co_await 1;
@@ -265,7 +258,7 @@ void fg_D2() {
 // CHECK-NEXT: ends [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B7
 // CHECK:  B4
-// CHECK-NEXT: ends unwinding [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 1
+// CHECK-NEXT: unwound [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B5
 // CHECK:  B5
 // CHECK-NEXT: dispatch -> B6
@@ -359,7 +352,7 @@ int fg_D3(bool _bChoose, int _Value) {
 // CHECK-NEXT: %3 = move [%4]  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B9
 // CHECK:  B7
-// CHECK-NEXT: ends unwinding [Temporary#1(MaterializeTemporaryExpr) CObject::~CObject]  ;{{.*}} ctx 1
+// CHECK-NEXT: unwound [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B22
 // CHECK:  B8
 // CHECK-NEXT: %2 = load Local(_Value)  ;{{.*}} ctx 1
@@ -367,7 +360,6 @@ int fg_D3(bool _bChoose, int _Value) {
 // CHECK-NEXT: goto -> B9
 // CHECK:  B9
 // CHECK-NEXT: store init Global(s_Value) [%3]  ;{{.*}}
-// CHECK-NEXT: decl kept Global(s_Value)  ;{{.*}}
 // CHECK-NEXT: ends [maybe Temporary#1(MaterializeTemporaryExpr) CObject::~CObject]  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B10
 // CHECK:  B10
@@ -389,7 +381,7 @@ int fg_D3(bool _bChoose, int _Value) {
 // CHECK-NEXT: %8 = compute [%7]  ;{{.*}} ctx 2
 // CHECK-NEXT: goto -> B17
 // CHECK:  B16
-// CHECK-NEXT: ends unwinding [Temporary#2(MaterializeTemporaryExpr) CObject::~CObject]  ;{{.*}} ctx 2
+// CHECK-NEXT: unwound [Temporary#2(MaterializeTemporaryExpr)]  ;{{.*}} ctx 2
 // CHECK-NEXT: goto -> B22
 // CHECK:  B17
 // CHECK-NEXT: %9 = compute [%6, %8]  ;{{.*}} ctx 2
@@ -397,11 +389,10 @@ int fg_D3(bool _bChoose, int _Value) {
 // CHECK-NEXT: construct Global(s_Object) CObject::CObject [%10] throws  ;{{.*}} ctx 2
 // CHECK-NEXT: goto -> B18 !B19
 // CHECK:  B18
-// CHECK-NEXT: decl kept Global(s_Object)  ;{{.*}}
 // CHECK-NEXT: ends [maybe Temporary#2(MaterializeTemporaryExpr) CObject::~CObject]  ;{{.*}} ctx 2
 // CHECK-NEXT: goto -> B20
 // CHECK:  B19
-// CHECK-NEXT: ends unwinding [maybe Temporary#2(MaterializeTemporaryExpr) CObject::~CObject]  ;{{.*}} ctx 2
+// CHECK-NEXT: unwound [Temporary#2(MaterializeTemporaryExpr)]  ;{{.*}} ctx 2
 // CHECK-NEXT: goto -> B22
 // CHECK:  B20
 // CHECK-NEXT: %11 = load Global(s_Value)  ;{{.*}}
@@ -451,10 +442,10 @@ void fg_D4() {
 // CHECK-NEXT: ends [Local(First), Local(Second)]  ;{{.*}}
 // CHECK-NEXT: goto -> B6
 // CHECK:  B4
-// CHECK-NEXT: ends unwinding [Local(First), Local(Second)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(First), Local(Second)]  ;{{.*}}
 // CHECK-NEXT: goto -> B7
 // CHECK:  B5
-// CHECK-NEXT: ends unwinding [Local(First), Local(Second)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(First), Local(Second)]  ;{{.*}}
 // CHECK-NEXT: goto -> B7
 // CHECK-LABEL: root CInitialized::m_Second default-initializer
 // CHECK:  B0 entry
@@ -517,7 +508,7 @@ int fg_D5(bool _bChoose) {
 // CHECK-NEXT: %7 = move [num]  ;{{.*}}
 // CHECK-NEXT: goto -> B11
 // CHECK:  B9
-// CHECK-NEXT: ends unwinding [Local(Value)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Value)]  ;{{.*}}
 // CHECK-NEXT: goto -> B13
 // CHECK:  B10
 // CHECK-NEXT: %7 = move [num]  ;{{.*}}
@@ -549,7 +540,6 @@ CTask fg_D6(bool _bChoose) {
 // CHECK-NEXT: context 7 coroutine-part in 0
 // CHECK-NEXT: context 8 coroutine-part in 0
 // CHECK-NEXT: context 9 coroutine-part in 0
-// CHECK-NEXT: context 10 coroutine-part in 0
 // CHECK:  B0 entry
 // CHECK-NEXT: param Local(_bChoose) _bChoose  ;{{.*}}
 // CHECK-NEXT: decl Local(_bChoose)  ;{{.*}}
@@ -557,7 +547,7 @@ CTask fg_D6(bool _bChoose) {
 // CHECK:  B1
 // CHECK-NEXT: %1 = call language __builtin_coro_size  ;{{.*}} ctx 1
 // CHECK-NEXT: %2 = call language operator new [%1] throws  ;{{.*}} ctx 1
-// CHECK-NEXT: goto -> B2 !B28
+// CHECK-NEXT: goto -> B2 !B27
 // CHECK:  B2
 // CHECK-NEXT: %3 = load Local(_bChoose)  ;{{.*}} ctx 2
 // CHECK-NEXT: store init Local(_bChoose') [%3]  ;{{.*}} ctx 2
@@ -607,7 +597,7 @@ CTask fg_D6(bool _bChoose) {
 // CHECK-NEXT: ends [Temporary#5(InitListExpr)]  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B18
 // CHECK:  B13
-// CHECK-NEXT: ends unwinding [Temporary#5(InitListExpr)]  ;{{.*}} ctx 6
+// CHECK-NEXT: unwound [Temporary#5(InitListExpr)]  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B17
 // CHECK:  B14
 // CHECK-NEXT: store init Temporary#4(CXXFunctionalCastExpr).Field(m_pValue) [&ThreadLocal(g_ThreadValue)]  ;{{.*}} ctx 6
@@ -619,11 +609,11 @@ CTask fg_D6(bool _bChoose) {
 // CHECK-NEXT: ends [Temporary#4(CXXFunctionalCastExpr)]  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B18
 // CHECK:  B16
-// CHECK-NEXT: ends unwinding [Temporary#4(CXXFunctionalCastExpr)]  ;{{.*}} ctx 6
+// CHECK-NEXT: unwound [Temporary#4(CXXFunctionalCastExpr)]  ;{{.*}} ctx 6
 // CHECK-NEXT: goto -> B17
 // CHECK:  B17
 // CHECK-NEXT: call language CTask::promise_type::unhandled_exception [Local(__promise)] throws  ;{{.*}} ctx 7
-// CHECK-NEXT: goto -> B18 !B28
+// CHECK-NEXT: goto -> B18 !B27
 // CHECK:  B18
 // CHECK-NEXT: call language CTask::promise_type::final_suspend [Local(__promise)] -> Temporary#6(MaterializeTemporaryExpr)  ;{{.*}} ctx 8
 // CHECK-NEXT: decl Temporary#6(MaterializeTemporaryExpr)  ;{{.*}} ctx 8
@@ -643,10 +633,10 @@ CTask fg_D6(bool _bChoose) {
 // CHECK-NEXT: ends [Temporary#6(MaterializeTemporaryExpr), maybe Temporary#7(CallExpr), maybe Temporary#8(ImplicitCastExpr)]  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B23
 // CHECK:  B21
-// CHECK-NEXT: ends unwinding [Temporary#6(MaterializeTemporaryExpr), Temporary#7(CallExpr), Temporary#8(ImplicitCastExpr)]  ;{{.*}} ctx 8
+// CHECK-NEXT: ends destroying [Temporary#6(MaterializeTemporaryExpr), Temporary#7(CallExpr), Temporary#8(ImplicitCastExpr)]  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B23
 // CHECK:  B22
-// CHECK-NEXT: ends unwinding [Temporary#1(MaterializeTemporaryExpr), Temporary#2(CallExpr), Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 5
+// CHECK-NEXT: ends destroying [Temporary#1(MaterializeTemporaryExpr), Temporary#2(CallExpr), Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 5
 // CHECK-NEXT: goto -> B23
 // CHECK:  B23
 // CHECK-NEXT: ends [Local(__promise), Local(_bChoose')]  ;{{.*}}
@@ -656,16 +646,10 @@ CTask fg_D6(bool _bChoose) {
 // CHECK-NEXT: %10 = call language __builtin_coro_free [%9]  ;{{.*}} ctx 9
 // CHECK-NEXT: %11 = call language __builtin_coro_size  ;{{.*}} ctx 9
 // CHECK-NEXT: call language operator delete [%10, %11]  ;{{.*}} ctx 9
-// CHECK-NEXT: goto -> B27
-// CHECK:  B25
-// CHECK-NEXT: ends unwinding [Local(__promise), Local(_bChoose')]  ;{{.*}} ctx 4
 // CHECK-NEXT: goto -> B26
-// CHECK:  B26
-// CHECK-NEXT: %12 = call language __builtin_coro_frame  ;{{.*}} ctx 10
-// CHECK-NEXT: %13 = call language __builtin_coro_free [%12]  ;{{.*}} ctx 10
-// CHECK-NEXT: %14 = call language __builtin_coro_size  ;{{.*}} ctx 10
-// CHECK-NEXT: call language operator delete [%13, %14]  ;{{.*}} ctx 10
-// CHECK-NEXT: goto -> B28
+// CHECK:  B25
+// CHECK-NEXT: unwound [Local(__promise), Local(_bChoose')]  ;{{.*}} ctx 4
+// CHECK-NEXT: goto -> B27
   if (_bChoose)
     co_return {&g_ThreadValue};
   co_return CPlain{&g_ThreadValue};
@@ -681,22 +665,19 @@ struct CFunctionTry {
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: construct This.Field(m_Object) CObject::CObject throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B4
+// CHECK-NEXT: goto -> B2 !B3
 // CHECK:  B2
 // CHECK-NEXT: initdone This.Field(m_Object)  ;{{.*}}
 // CHECK-NEXT: call direct fg_Throws throws  ;{{.*}}
-// CHECK-NEXT: goto -> B7 !B3
+// CHECK-NEXT: goto -> B6 !B3
 // CHECK:  B3
-// CHECK-NEXT: ends unwinding [This.Field(m_Object) CObject::~CObject]  ;{{.*}}
-// CHECK-NEXT: goto -> B4
+// CHECK-NEXT: dispatch -> B4
 // CHECK:  B4
-// CHECK-NEXT: dispatch -> B5
-// CHECK:  B5
 // CHECK-NEXT: store assign Global(g_Value) [num]  ;{{.*}}
-// CHECK-NEXT: goto -> B6
-// CHECK:  B6
+// CHECK-NEXT: goto -> B5
+// CHECK:  B5
 // CHECK-NEXT: throw throws  ;{{.*}}
-// CHECK-NEXT: goto -> !B8
+// CHECK-NEXT: goto -> !B7
   ~CFunctionTry() try { fg_Throws(); } catch (...) { g_Value = 2; }
 // CHECK-LABEL: root CFunctionTry::~CFunctionTry function
 // CHECK:  B0 entry
@@ -706,18 +687,15 @@ struct CFunctionTry {
 // CHECK-NEXT: goto -> B2 !B3
 // CHECK:  B2
 // CHECK-NEXT: ends [This.Field(m_Object) CObject::~CObject]  ;{{.*}}
-// CHECK-NEXT: goto -> B7
-// CHECK:  B3
-// CHECK-NEXT: ends unwinding [This.Field(m_Object) CObject::~CObject]  ;{{.*}}
-// CHECK-NEXT: goto -> B4
-// CHECK:  B4
-// CHECK-NEXT: dispatch -> B5
-// CHECK:  B5
-// CHECK-NEXT: store assign Global(g_Value) [num]  ;{{.*}}
 // CHECK-NEXT: goto -> B6
-// CHECK:  B6
+// CHECK:  B3
+// CHECK-NEXT: dispatch -> B4
+// CHECK:  B4
+// CHECK-NEXT: store assign Global(g_Value) [num]  ;{{.*}}
+// CHECK-NEXT: goto -> B5
+// CHECK:  B5
 // CHECK-NEXT: throw throws  ;{{.*}}
-// CHECK-NEXT: goto -> !B8
+// CHECK-NEXT: goto -> !B7
 };
 
 // D8: `this` in a lambda that leaves is the object it captured, also in a
@@ -743,7 +721,7 @@ struct CThis {
 // CHECK-NEXT: ends [Local(fLeaves)]  ;{{.*}}
 // CHECK-NEXT: goto -> B4
 // CHECK:  B3
-// CHECK-NEXT: ends unwinding [Local(fLeaves)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(fLeaves)]  ;{{.*}}
 // CHECK-NEXT: goto -> B5
     auto fLeaves = [this] {
 // CHECK-LABEL: root CThis::f_D8()::(lambda)::operator() lambda
@@ -781,10 +759,10 @@ struct CThis {
 // CHECK-NEXT: ends [Local(Self)]  ;{{.*}}
 // CHECK-NEXT: goto -> B8
 // CHECK:  B6
-// CHECK-NEXT: ends unwinding [Local(Self)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Self)]  ;{{.*}}
 // CHECK-NEXT: goto -> B9
 // CHECK:  B7
-// CHECK-NEXT: ends unwinding [Local(Self), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 2
+// CHECK-NEXT: unwound [Local(Self), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 2
 // CHECK-NEXT: goto -> B9
 // CHECK-LABEL: root CSelf::m_pSelf default-initializer
 // CHECK:  B0 entry
@@ -849,12 +827,11 @@ struct CExplicit {
   int f_ByReference(this CExplicit &_Self, int _Add) { return _Self.m_Value + _Add; }
 // CHECK-LABEL: root CExplicit::f_ByReference function
 // CHECK:  B0 entry
-// CHECK-NEXT: param ParamReferent(_Self) _Self  ;{{.*}}
 // CHECK-NEXT: param Local(_Add) _Add  ;{{.*}}
 // CHECK-NEXT: decl Local(_Add)  ;{{.*}}
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
-// CHECK-NEXT: %1 = load ParamReferent(_Self).Field(m_Value)  ;{{.*}}
+// CHECK-NEXT: %1 = load This.Field(m_Value)  ;{{.*}}
 // CHECK-NEXT: %2 = load Local(_Add)  ;{{.*}}
 // CHECK-NEXT: %3 = compute [%1, %2]  ;{{.*}}
 // CHECK-NEXT: ret [%3]  ;{{.*}}
@@ -888,10 +865,10 @@ int fg_D10(CExplicit &_Object) {
 // CHECK-NEXT: ends [Temporary#1(CXXConstructExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B6
 // CHECK:  B4
-// CHECK-NEXT: ends unwinding [Temporary#1(CXXConstructExpr)]  ;{{.*}}
+// CHECK-NEXT: unwound [Temporary#1(CXXConstructExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B7
 // CHECK:  B5
-// CHECK-NEXT: ends unwinding [Temporary#1(CXXConstructExpr)]  ;{{.*}}
+// CHECK-NEXT: unwound [Temporary#1(CXXConstructExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B7
   return _Object.f_ByValue(1) + _Object.f_ByReference(2);
 }
@@ -1048,19 +1025,19 @@ int fg_D12() {
 // CHECK-NEXT: ends [Local(Object), Local(Referring), Local(Sum), Local(Value), Temporary#1(MaterializeTemporaryExpr) CHolder::~CHolder, Temporary#2(MaterializeTemporaryExpr) CHolder::~CHolder, Temporary#3(MaterializeTemporaryExpr) CObject::~CObject]  ;{{.*}}
 // CHECK-NEXT: goto -> B17
 // CHECK:  B12
-// CHECK-NEXT: ends unwinding [Local(Object), Local(Referring), Local(Sum), Local(Value), Local(__begin1), Local(__range1), Temporary#1(MaterializeTemporaryExpr) CHolder::~CHolder, Temporary#2(MaterializeTemporaryExpr) CHolder::~CHolder, Temporary#3(MaterializeTemporaryExpr) CObject::~CObject, Temporary#4(MaterializeTemporaryExpr) CHolder::~CHolder]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Object), Local(Referring), Local(Sum), Local(Value), Local(__begin1), Local(__range1), Temporary#1(MaterializeTemporaryExpr), Temporary#2(MaterializeTemporaryExpr), Temporary#3(MaterializeTemporaryExpr), Temporary#4(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B18
 // CHECK:  B13
-// CHECK-NEXT: ends unwinding [Local(Object), Local(Referring), Local(Sum), Local(Value), Local(__range1), Temporary#1(MaterializeTemporaryExpr) CHolder::~CHolder, Temporary#2(MaterializeTemporaryExpr) CHolder::~CHolder, Temporary#3(MaterializeTemporaryExpr) CObject::~CObject, Temporary#4(MaterializeTemporaryExpr) CHolder::~CHolder]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Object), Local(Referring), Local(Sum), Local(Value), Local(__range1), Temporary#1(MaterializeTemporaryExpr), Temporary#2(MaterializeTemporaryExpr), Temporary#3(MaterializeTemporaryExpr), Temporary#4(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B18
 // CHECK:  B14
-// CHECK-NEXT: ends unwinding [Local(Object), Local(Referring), Local(Sum), Local(Value), Temporary#1(MaterializeTemporaryExpr) CHolder::~CHolder, Temporary#2(MaterializeTemporaryExpr) CHolder::~CHolder, Temporary#3(MaterializeTemporaryExpr) CObject::~CObject]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Object), Local(Referring), Local(Sum), Local(Value), Temporary#1(MaterializeTemporaryExpr), Temporary#2(MaterializeTemporaryExpr), Temporary#3(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B18
 // CHECK:  B15
-// CHECK-NEXT: ends unwinding [Local(Object), Local(Value), Temporary#1(MaterializeTemporaryExpr) CHolder::~CHolder, Temporary#2(MaterializeTemporaryExpr) CHolder::~CHolder]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Object), Local(Value), Temporary#1(MaterializeTemporaryExpr), Temporary#2(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B18
 // CHECK:  B16
-// CHECK-NEXT: ends unwinding [Local(Object), Temporary#1(MaterializeTemporaryExpr) CHolder::~CHolder]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(Object), Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B18
   const CObject &Object = fg_MakeHolder().m_Object;
   const int &Value = fg_MakeHolder().m_Value;
@@ -1102,13 +1079,13 @@ int fg_D13() { return fg_DefaultObject() + fg_DefaultObject(); }
 // CHECK-NEXT: ends [Temporary#1(MaterializeTemporaryExpr) CObject::~CObject, Temporary#2(MaterializeTemporaryExpr) CObject::~CObject]  ;{{.*}}
 // CHECK-NEXT: goto -> B9
 // CHECK:  B6
-// CHECK-NEXT: ends unwinding [Temporary#1(MaterializeTemporaryExpr) CObject::~CObject, Temporary#2(MaterializeTemporaryExpr) CObject::~CObject]  ;{{.*}}
+// CHECK-NEXT: unwound [Temporary#1(MaterializeTemporaryExpr), Temporary#2(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B10
 // CHECK:  B7
-// CHECK-NEXT: ends unwinding [Temporary#1(MaterializeTemporaryExpr) CObject::~CObject]  ;{{.*}} ctx 2
+// CHECK-NEXT: unwound [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}} ctx 2
 // CHECK-NEXT: goto -> B10
 // CHECK:  B8
-// CHECK-NEXT: ends unwinding [Temporary#1(MaterializeTemporaryExpr) CObject::~CObject]  ;{{.*}}
+// CHECK-NEXT: unwound [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B10
 // CHECK-LABEL: root fg_DefaultObject(#param0) default-argument
 // CHECK:  B0 entry
@@ -1154,13 +1131,12 @@ CDestroyedTask fg_D14() { co_return; }
 // CHECK-NEXT: context 7 coroutine-part in 0
 // CHECK-NEXT: context 8 coroutine-part in 0
 // CHECK-NEXT: context 9 coroutine-part in 0
-// CHECK-NEXT: context 10 coroutine-part in 0
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: %1 = call language __builtin_coro_size  ;{{.*}} ctx 1
 // CHECK-NEXT: %2 = call language operator new [%1] throws  ;{{.*}} ctx 1
-// CHECK-NEXT: goto -> B2 !B21
+// CHECK-NEXT: goto -> B2 !B20
 // CHECK:  B2
 // CHECK-NEXT: construct Local(__promise) CDestroyedTask::promise_type::promise_type  ;{{.*}} ctx 2
 // CHECK-NEXT: decl frame Local(__promise)  ;{{.*}} ctx 2
@@ -1197,7 +1173,7 @@ CDestroyedTask fg_D14() { co_return; }
 // CHECK-NEXT: goto -> B11
 // CHECK:  B10
 // CHECK-NEXT: call language CDestroyedTask::promise_type::unhandled_exception [Local(__promise)] throws  ;{{.*}} ctx 7
-// CHECK-NEXT: goto -> B11 !B21
+// CHECK-NEXT: goto -> B11 !B20
 // CHECK:  B11
 // CHECK-NEXT: call language CDestroyedTask::promise_type::final_suspend [Local(__promise)] -> Temporary#4(MaterializeTemporaryExpr)  ;{{.*}} ctx 8
 // CHECK-NEXT: decl Temporary#4(MaterializeTemporaryExpr)  ;{{.*}} ctx 8
@@ -1217,10 +1193,10 @@ CDestroyedTask fg_D14() { co_return; }
 // CHECK-NEXT: ends [Temporary#4(MaterializeTemporaryExpr) CAwaiterWithDestructor::~CAwaiterWithDestructor, maybe Temporary#5(CallExpr), maybe Temporary#6(ImplicitCastExpr)]  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B16
 // CHECK:  B14
-// CHECK-NEXT: ends unwinding [Temporary#4(MaterializeTemporaryExpr) CAwaiterWithDestructor::~CAwaiterWithDestructor, Temporary#5(CallExpr), Temporary#6(ImplicitCastExpr)]  ;{{.*}} ctx 8
+// CHECK-NEXT: ends destroying [Temporary#4(MaterializeTemporaryExpr) CAwaiterWithDestructor::~CAwaiterWithDestructor, Temporary#5(CallExpr), Temporary#6(ImplicitCastExpr)]  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B16
 // CHECK:  B15
-// CHECK-NEXT: ends unwinding [Temporary#1(MaterializeTemporaryExpr) CAwaiterWithDestructor::~CAwaiterWithDestructor, Temporary#2(CallExpr), Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
+// CHECK-NEXT: ends destroying [Temporary#1(MaterializeTemporaryExpr) CAwaiterWithDestructor::~CAwaiterWithDestructor, Temporary#2(CallExpr), Temporary#3(ImplicitCastExpr)]  ;{{.*}} ctx 4
 // CHECK-NEXT: goto -> B16
 // CHECK:  B16
 // CHECK-NEXT: ends [Local(__promise)]  ;{{.*}}
@@ -1230,16 +1206,10 @@ CDestroyedTask fg_D14() { co_return; }
 // CHECK-NEXT: %8 = call language __builtin_coro_free [%7]  ;{{.*}} ctx 9
 // CHECK-NEXT: %9 = call language __builtin_coro_size  ;{{.*}} ctx 9
 // CHECK-NEXT: call language operator delete [%8, %9]  ;{{.*}} ctx 9
-// CHECK-NEXT: goto -> B20
-// CHECK:  B18
-// CHECK-NEXT: ends unwinding [Local(__promise)]  ;{{.*}} ctx 3
 // CHECK-NEXT: goto -> B19
-// CHECK:  B19
-// CHECK-NEXT: %10 = call language __builtin_coro_frame  ;{{.*}} ctx 10
-// CHECK-NEXT: %11 = call language __builtin_coro_free [%10]  ;{{.*}} ctx 10
-// CHECK-NEXT: %12 = call language __builtin_coro_size  ;{{.*}} ctx 10
-// CHECK-NEXT: call language operator delete [%11, %12]  ;{{.*}} ctx 10
-// CHECK-NEXT: goto -> B21
+// CHECK:  B18
+// CHECK-NEXT: unwound [Local(__promise)]  ;{{.*}} ctx 3
+// CHECK-NEXT: goto -> B20
 
 // D15: a global's initializer makes it and doesn't destroy it.
 CObject g_D15 = fg_Make();
@@ -1248,20 +1218,14 @@ CObject g_D15 = fg_Make();
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: call direct fg_Make -> Global(g_D15) throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B4
-// CHECK:  B2
-// CHECK-NEXT: decl kept Global(g_D15)  ;{{.*}}
-// CHECK-NEXT: goto -> B3
+// CHECK-NEXT: goto -> B2 !B3
 CObject g_D15Constructed = CObject(1);
 // CHECK-LABEL: root g_D15Constructed initializer
 // CHECK:  B0 entry
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: construct Global(g_D15Constructed) CObject::CObject [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B4
-// CHECK:  B2
-// CHECK-NEXT: decl kept Global(g_D15Constructed)  ;{{.*}}
-// CHECK-NEXT: goto -> B3
+// CHECK-NEXT: goto -> B2 !B3
 
 // D16: `new` stores a scalar, makes each element of braces, frees its
 // storage when the initialization throws; `delete[]` destroys every element.
@@ -1276,53 +1240,45 @@ int **fg_D16(int *_pValue, unsigned long _Count) {
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: %1 = call language operator new [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B19
+// CHECK-NEXT: goto -> B2 !B18
 // CHECK:  B2
 // CHECK-NEXT: %2 = load Local(_pValue)  ;{{.*}}
 // CHECK-NEXT: store init Heap#1(CXXNewExpr) [%2]  ;{{.*}}
-// CHECK-NEXT: decl kept Heap#1(CXXNewExpr)  ;{{.*}}
 // CHECK-NEXT: store init Local(ppValue) [&Heap#1(CXXNewExpr)]  ;{{.*}}
 // CHECK-NEXT: decl Local(ppValue)  ;{{.*}}
 // CHECK-NEXT: %3 = compute [num]  ;{{.*}}
 // CHECK-NEXT: %4 = call language operator new[] [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B3 !B17
+// CHECK-NEXT: goto -> B3 !B16
 // CHECK:  B3
 // CHECK-NEXT: %5 = load Local(_pValue)  ;{{.*}}
 // CHECK-NEXT: %6 = deref %5  ;{{.*}}
 // CHECK-NEXT: %7 = load %6  ;{{.*}}
 // CHECK-NEXT: store init Heap#2(CXXNewExpr).Elem(0) [%7]  ;{{.*}}
 // CHECK-NEXT: store init Heap#2(CXXNewExpr).Elem(1) [num]  ;{{.*}}
-// CHECK-NEXT: decl kept Heap#2(CXXNewExpr)  ;{{.*}}
 // CHECK-NEXT: store init Local(pValues) [&Heap#2(CXXNewExpr).Elem(0)]  ;{{.*}}
 // CHECK-NEXT: decl Local(pValues)  ;{{.*}}
 // CHECK-NEXT: %8 = compute [num]  ;{{.*}}
 // CHECK-NEXT: %9 = call language operator new[] [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B4 !B16
+// CHECK-NEXT: goto -> B4 !B15
 // CHECK:  B4
 // CHECK-NEXT: construct Heap#3(CXXNewExpr).Elem(0) CObject::CObject [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B5 !B15
+// CHECK-NEXT: goto -> B5 !B14
 // CHECK:  B5
-// CHECK-NEXT: decl Heap#3(CXXNewExpr).Elem(0)  ;{{.*}}
 // CHECK-NEXT: construct Heap#3(CXXNewExpr).Elem(1) CObject::CObject [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B6 !B14
+// CHECK-NEXT: goto -> B6 !B13
 // CHECK:  B6
-// CHECK-NEXT: decl Heap#3(CXXNewExpr).Elem(1)  ;{{.*}}
-// CHECK-NEXT: goto -> B7
-// CHECK:  B7
 // CHECK-NEXT: construct Heap#3(CXXNewExpr).Elem(*) CObject::CObject throws  ;{{.*}} ctx 1
-// CHECK-NEXT: goto -> B8 !B13
-// CHECK:  B8
-// CHECK-NEXT: decl kept Heap#3(CXXNewExpr)  ;{{.*}}
+// CHECK-NEXT: goto -> B7 !B12
+// CHECK:  B7
 // CHECK-NEXT: store init Local(pObjects) [&Heap#3(CXXNewExpr).Elem(0)]  ;{{.*}}
 // CHECK-NEXT: decl Local(pObjects)  ;{{.*}}
 // CHECK-NEXT: %10 = load Local(_Count)  ;{{.*}}
 // CHECK-NEXT: %11 = call language operator new[] [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B9 !B12
-// CHECK:  B9
+// CHECK-NEXT: goto -> B8 !B11
+// CHECK:  B8
 // CHECK-NEXT: construct Heap#4(CXXNewExpr).Elem(*) CObject::CObject throws  ;{{.*}}
-// CHECK-NEXT: goto -> B10 !B11
-// CHECK:  B10
-// CHECK-NEXT: decl kept Heap#4(CXXNewExpr)  ;{{.*}}
+// CHECK-NEXT: goto -> B9 !B10
+// CHECK:  B9
 // CHECK-NEXT: store init Local(pMany) [&Heap#4(CXXNewExpr).Elem(0)]  ;{{.*}}
 // CHECK-NEXT: decl Local(pMany)  ;{{.*}}
 // CHECK-NEXT: %12 = load Local(pMany)  ;{{.*}}
@@ -1349,32 +1305,28 @@ int **fg_D16(int *_pValue, unsigned long _Count) {
 // CHECK-NEXT: %25 = load Local(ppValue)  ;{{.*}}
 // CHECK-NEXT: ret [%25]  ;{{.*}}
 // CHECK-NEXT: ends [Local(pMany), Local(pObjects), Local(pValues), Local(ppValue)]  ;{{.*}}
+// CHECK-NEXT: goto -> B17
+// CHECK:  B10
+// CHECK-NEXT: unwound [Local(pObjects), Local(pValues), Local(ppValue)]  ;{{.*}}
 // CHECK-NEXT: goto -> B18
 // CHECK:  B11
-// CHECK-NEXT: ends unwinding [Local(pObjects), Local(pValues), Local(ppValue)]  ;{{.*}}
-// CHECK-NEXT: call language operator delete[] [%11, num]  ;{{.*}}
-// CHECK-NEXT: goto -> B19
+// CHECK-NEXT: unwound [Local(pObjects), Local(pValues), Local(ppValue)]  ;{{.*}}
+// CHECK-NEXT: goto -> B18
 // CHECK:  B12
-// CHECK-NEXT: ends unwinding [Local(pObjects), Local(pValues), Local(ppValue)]  ;{{.*}}
-// CHECK-NEXT: goto -> B19
+// CHECK-NEXT: unwound [Local(pValues), Local(ppValue)]  ;{{.*}} ctx 1
+// CHECK-NEXT: goto -> B18
 // CHECK:  B13
-// CHECK-NEXT: ends unwinding [Heap#3(CXXNewExpr).Elem(0) CObject::~CObject, Heap#3(CXXNewExpr).Elem(1) CObject::~CObject, Local(pValues), Local(ppValue)]  ;{{.*}} ctx 1
-// CHECK-NEXT: call language operator delete[] [%9, num]  ;{{.*}} ctx 1
-// CHECK-NEXT: goto -> B19
+// CHECK-NEXT: unwound [Local(pValues), Local(ppValue)]  ;{{.*}}
+// CHECK-NEXT: goto -> B18
 // CHECK:  B14
-// CHECK-NEXT: ends unwinding [Heap#3(CXXNewExpr).Elem(0) CObject::~CObject, Local(pValues), Local(ppValue)]  ;{{.*}}
-// CHECK-NEXT: call language operator delete[] [%9, num]  ;{{.*}}
-// CHECK-NEXT: goto -> B19
+// CHECK-NEXT: unwound [Local(pValues), Local(ppValue)]  ;{{.*}}
+// CHECK-NEXT: goto -> B18
 // CHECK:  B15
-// CHECK-NEXT: ends unwinding [Local(pValues), Local(ppValue)]  ;{{.*}}
-// CHECK-NEXT: call language operator delete[] [%9, num]  ;{{.*}}
-// CHECK-NEXT: goto -> B19
+// CHECK-NEXT: unwound [Local(pValues), Local(ppValue)]  ;{{.*}}
+// CHECK-NEXT: goto -> B18
 // CHECK:  B16
-// CHECK-NEXT: ends unwinding [Local(pValues), Local(ppValue)]  ;{{.*}}
-// CHECK-NEXT: goto -> B19
-// CHECK:  B17
-// CHECK-NEXT: ends unwinding [Local(ppValue)]  ;{{.*}}
-// CHECK-NEXT: goto -> B19
+// CHECK-NEXT: unwound [Local(ppValue)]  ;{{.*}}
+// CHECK-NEXT: goto -> B18
   int **ppValue = new int *(_pValue);
   int *pValues = new int[2]{*_pValue, 1};
   CObject *pObjects = new CObject[3]{1, 2};
@@ -1406,7 +1358,6 @@ void fg_D17() {
 // CHECK-NEXT: construct Temporary#1(MaterializeTemporaryExpr).Field(m_Object) CObject::CObject throws  ;{{.*}}
 // CHECK-NEXT: goto -> B2 !B6
 // CHECK:  B2
-// CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr).Field(m_Object)  ;{{.*}}
 // CHECK-NEXT: store init Temporary#1(MaterializeTemporaryExpr).Field(m_Value) [num]  ;{{.*}}
 // CHECK-NEXT: decl Temporary#1(MaterializeTemporaryExpr)  ;{{.*}}
 // CHECK-NEXT: %1 = call direct fg_ReadWith [&Temporary#1(MaterializeTemporaryExpr)] throws  ;{{.*}}
@@ -1416,7 +1367,7 @@ void fg_D17() {
 // CHECK-NEXT: call direct fg_Throws throws  ;{{.*}}
 // CHECK-NEXT: goto -> B5 !B6
 // CHECK:  B4
-// CHECK-NEXT: ends unwinding [Temporary#1(MaterializeTemporaryExpr) CWithObject::~CWithObject]  ;{{.*}}
+// CHECK-NEXT: unwound [Temporary#1(MaterializeTemporaryExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B6
   fg_ReadWith(CWithObject{CObject(), 1});
   fg_Throws();
@@ -1432,14 +1383,11 @@ struct CDelegating {
 // CHECK-NEXT: goto -> B1
 // CHECK:  B1
 // CHECK-NEXT: construct This CDelegating::CDelegating [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B2 !B5
+// CHECK-NEXT: goto -> B2 !B4
 // CHECK:  B2
 // CHECK-NEXT: initdone This  ;{{.*}}
 // CHECK-NEXT: call direct fg_Throws throws  ;{{.*}}
-// CHECK-NEXT: goto -> B4 !B3
-// CHECK:  B3
-// CHECK-NEXT: ends unwinding [This CDelegating::~CDelegating]  ;{{.*}}
-// CHECK-NEXT: goto -> B5
+// CHECK-NEXT: goto -> B3 !B4
   ~CDelegating();
 };
 
@@ -1529,16 +1477,16 @@ void fg_D20(const int *_pValue, const void *_pAny, const char *_pChars) {
 // CHECK-NEXT: ends [Local(pAny), Local(pChars), Local(pValue)]  ;{{.*}}
 // CHECK-NEXT: goto -> B10
 // CHECK:  B6
-// CHECK-NEXT: ends unwinding [Local(pAny), Local(pChars), Local(pValue)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(pAny), Local(pChars), Local(pValue)]  ;{{.*}}
 // CHECK-NEXT: goto -> B11
 // CHECK:  B7
-// CHECK-NEXT: ends unwinding [Local(pAny), Local(pChars), Local(pValue)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(pAny), Local(pChars), Local(pValue)]  ;{{.*}}
 // CHECK-NEXT: goto -> B11
 // CHECK:  B8
-// CHECK-NEXT: ends unwinding [Local(pAny), Local(pChars), Local(pValue)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(pAny), Local(pChars), Local(pValue)]  ;{{.*}}
 // CHECK-NEXT: goto -> B11
 // CHECK:  B9
-// CHECK-NEXT: ends unwinding [Local(pAny), Local(pChars), Local(pValue)]  ;{{.*}}
+// CHECK-NEXT: unwound [Local(pAny), Local(pChars), Local(pValue)]  ;{{.*}}
 // CHECK-NEXT: goto -> B11
   char *pChars = (char *)_pValue;
   int *pValue = (int *)_pAny;
@@ -1576,19 +1524,16 @@ struct CWithVirtualBase : virtual CVirtualBase {
 // CHECK-NEXT: goto -> B4 B2
 // CHECK:  B2
 // CHECK-NEXT: construct This.Base(CVirtualBase) CVirtualBase::CVirtualBase throws  ;{{.*}}
-// CHECK-NEXT: goto -> B3 !B8
+// CHECK-NEXT: goto -> B3 !B7
 // CHECK:  B3
 // CHECK-NEXT: initdone This.Base(CVirtualBase)  ;{{.*}}
 // CHECK-NEXT: goto -> B4
 // CHECK:  B4
 // CHECK-NEXT: construct This.Field(m_Object) CObject::CObject [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B5 !B6
+// CHECK-NEXT: goto -> B5 !B7
 // CHECK:  B5
 // CHECK-NEXT: initdone This.Field(m_Object)  ;{{.*}}
-// CHECK-NEXT: goto -> B7
-// CHECK:  B6
-// CHECK-NEXT: ends unwinding [maybe This.Base(CVirtualBase) CVirtualBase::~CVirtualBase]  ;{{.*}}
-// CHECK-NEXT: goto -> B8
+// CHECK-NEXT: goto -> B6
   ~CWithVirtualBase() {}
 // CHECK-LABEL: root CWithVirtualBase::~CWithVirtualBase function
 // CHECK:  B0 entry
@@ -1620,7 +1565,7 @@ int *fg_D22(int _Selector, int *CPlain::*_pMember, CPlain _Plain) {
 // CHECK-NEXT: throw Exception#1(CXXThrowExpr) throws  ;{{.*}}
 // CHECK-NEXT: goto -> !B3
 // CHECK:  B3
-// CHECK-NEXT: dispatch -> B4 !B26
+// CHECK-NEXT: dispatch -> B4 !B25
 // CHECK:  B4
 // CHECK-NEXT: catchparam Local(Caught)  ;{{.*}}
 // CHECK-NEXT: construct Local(Caught) CObject::CObject [unknown]  ;{{.*}}
@@ -1638,15 +1583,15 @@ int *fg_D22(int _Selector, int *CPlain::*_pMember, CPlain _Plain) {
 // CHECK-NEXT: %2 = ptr bits [&Local(Throwing)]  ;{{.*}}
 // CHECK-NEXT: %3 = ptr const [%2]  ;{{.*}}
 // CHECK-NEXT: call direct fg_Use [%3] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B7 !B24
+// CHECK-NEXT: goto -> B7 !B23
 // CHECK:  B7
 // CHECK-NEXT: ends [Local(Throwing) CThrowingDestructor::~CThrowingDestructor] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B8 !B23
+// CHECK-NEXT: goto -> B8 !B22
 // CHECK:  B8
 // CHECK-NEXT: mkclosure Temporary#2(MaterializeTemporaryExpr) <anonymous>  ;{{.*}}
 // CHECK-NEXT: decl Temporary#2(MaterializeTemporaryExpr)  ;{{.*}}
 // CHECK-NEXT: construct Temporary#3(CXXFunctionalCastExpr) CObject::CObject [num] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B9 !B22
+// CHECK-NEXT: goto -> B9 !B21
 // CHECK:  B9
 // CHECK-NEXT: decl Temporary#3(CXXFunctionalCastExpr)  ;{{.*}}
 // CHECK-NEXT: goto -> B10
@@ -1654,20 +1599,20 @@ int *fg_D22(int _Selector, int *CPlain::*_pMember, CPlain _Plain) {
 // CHECK-NEXT: %4 = ptr bits [&Temporary#3(CXXFunctionalCastExpr)]  ;{{.*}} ctx 1
 // CHECK-NEXT: %5 = ptr const [%4]  ;{{.*}} ctx 1
 // CHECK-NEXT: call direct fg_Use [%5] throws  ;{{.*}} ctx 1
-// CHECK-NEXT: goto -> B11 !B21
+// CHECK-NEXT: goto -> B11 !B20
 // CHECK:  B11
 // CHECK-NEXT: ends [Temporary#2(MaterializeTemporaryExpr), Temporary#3(CXXFunctionalCastExpr) CObject::~CObject]  ;{{.*}}
 // CHECK-NEXT: store init Temporary#4(InitListExpr).Field(m_pValue) [&Global(g_Value)]  ;{{.*}}
 // CHECK-NEXT: decl Temporary#4(InitListExpr)  ;{{.*}}
 // CHECK-NEXT: %6 = call direct fg_TakesPlain [obj Temporary#4(InitListExpr)] throws  ;{{.*}}
-// CHECK-NEXT: goto -> B12 !B20
+// CHECK-NEXT: goto -> B12 !B19
 // CHECK:  B12
 // CHECK-NEXT: ends [Temporary#4(InitListExpr)]  ;{{.*}}
 // CHECK-NEXT: %7 = load Local(_Selector)  ;{{.*}}
-// CHECK-NEXT: switch %7 -> B13 B18
+// CHECK-NEXT: switch %7 -> B13 B17
 // CHECK:  B13
 // CHECK-NEXT: construct Local(Inside) CObject::CObject throws  ;{{.*}}
-// CHECK-NEXT: goto -> B14 !B17
+// CHECK-NEXT: goto -> B14 !B25
 // CHECK:  B14
 // CHECK-NEXT: decl Local(Inside)  ;{{.*}}
 // CHECK-NEXT: %8 = load Local(Inside).Field(m_Value)  ;{{.*}}
@@ -1678,37 +1623,34 @@ int *fg_D22(int _Selector, int *CPlain::*_pMember, CPlain _Plain) {
 // CHECK-NEXT: goto -> B15 !B16
 // CHECK:  B15
 // CHECK-NEXT: ends [Local(Before), Local(Inside) CObject::~CObject]  ;{{.*}}
-// CHECK-NEXT: goto -> B19
+// CHECK-NEXT: goto -> B18
 // CHECK:  B16
-// CHECK-NEXT: ends unwinding [Local(Inside) CObject::~CObject, maybe Local(Before)]  ;{{.*}}
-// CHECK-NEXT: goto -> B26
+// CHECK-NEXT: unwound [Local(Inside)]  ;{{.*}}
+// CHECK-NEXT: goto -> B25
 // CHECK:  B17
-// CHECK-NEXT: ends unwinding [maybe Local(Before)]  ;{{.*}}
-// CHECK-NEXT: goto -> B26
-// CHECK:  B18
 // CHECK-NEXT: ends [Local(Before)]  ;{{.*}}
-// CHECK-NEXT: goto -> B19
-// CHECK:  B19
+// CHECK-NEXT: goto -> B18
+// CHECK:  B18
 // CHECK-NEXT: %11 = load Local(_pMember)  ;{{.*}}
 // CHECK-NEXT: %12 = field &Local(_Plain) [%11]  ;{{.*}}
 // CHECK-NEXT: %13 = load %12  ;{{.*}}
 // CHECK-NEXT: ret [%13]  ;{{.*}}
+// CHECK-NEXT: goto -> B24
+// CHECK:  B19
+// CHECK-NEXT: unwound [Temporary#4(InitListExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B25
 // CHECK:  B20
-// CHECK-NEXT: ends unwinding [Temporary#4(InitListExpr)]  ;{{.*}}
-// CHECK-NEXT: goto -> B26
+// CHECK-NEXT: unwound [Temporary#2(MaterializeTemporaryExpr), Temporary#3(CXXFunctionalCastExpr)]  ;{{.*}} ctx 1
+// CHECK-NEXT: goto -> B25
 // CHECK:  B21
-// CHECK-NEXT: ends unwinding [Temporary#2(MaterializeTemporaryExpr), Temporary#3(CXXFunctionalCastExpr) CObject::~CObject]  ;{{.*}} ctx 1
-// CHECK-NEXT: goto -> B26
+// CHECK-NEXT: unwound [Temporary#2(MaterializeTemporaryExpr)]  ;{{.*}}
+// CHECK-NEXT: goto -> B25
 // CHECK:  B22
-// CHECK-NEXT: ends unwinding [Temporary#2(MaterializeTemporaryExpr)]  ;{{.*}}
-// CHECK-NEXT: goto -> B26
+// CHECK-NEXT: unwound [Local(Throwing)]  ;{{.*}}
+// CHECK-NEXT: goto -> B25
 // CHECK:  B23
-// CHECK-NEXT: ends unwinding [maybe Local(Throwing) CThrowingDestructor::~CThrowingDestructor]  ;{{.*}}
-// CHECK-NEXT: goto -> B26
-// CHECK:  B24
-// CHECK-NEXT: ends unwinding [Local(Throwing) CThrowingDestructor::~CThrowingDestructor]  ;{{.*}}
-// CHECK-NEXT: goto -> B26
+// CHECK-NEXT: unwound [Local(Throwing)]  ;{{.*}}
+// CHECK-NEXT: goto -> B25
   try {
     throw CObject(1);
   } catch (CObject Caught) {
@@ -1780,7 +1722,6 @@ CAllocatingTask fg_D22Coroutine(CObject _Object) {
 // CHECK-NEXT: context 10 coroutine-part in 0
 // CHECK-NEXT: context 11 coroutine-part in 0
 // CHECK-NEXT: context 12 coroutine-part in 0
-// CHECK-NEXT: context 13 coroutine-part in 0
 // CHECK:  B0 entry
 // CHECK-NEXT: param Local(_Object) _Object  ;{{.*}}
 // CHECK-NEXT: decl Local(_Object)  ;{{.*}}
@@ -1790,10 +1731,10 @@ CAllocatingTask fg_D22Coroutine(CObject _Object) {
 // CHECK-NEXT: %2 = call language operator new [%1, &Global(nothrow)]  ;{{.*}} ctx 1
 // CHECK-NEXT: goto -> B2
 // CHECK:  B2
-// CHECK-NEXT: goto -> B3 B32
+// CHECK-NEXT: goto -> B3 B31
 // CHECK:  B3
 // CHECK-NEXT: construct Local(_Object') CObject::CObject [&Local(_Object)] throws  ;{{.*}} ctx 3
-// CHECK-NEXT: goto -> B4 !B31
+// CHECK-NEXT: goto -> B4 !B37
 // CHECK:  B4
 // CHECK-NEXT: decl frame Local(_Object')  ;{{.*}} ctx 3
 // CHECK-NEXT: goto -> B5
@@ -1853,11 +1794,11 @@ CAllocatingTask fg_D22Coroutine(CObject _Object) {
 // CHECK-NEXT: coret  ;{{.*}} ctx 8
 // CHECK-NEXT: goto -> B21
 // CHECK:  B19
-// CHECK-NEXT: ends unwinding [Temporary#3(MaterializeTemporaryExpr), maybe Temporary#4(CallExpr), maybe Temporary#5(ImplicitCastExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: unwound [Temporary#3(MaterializeTemporaryExpr), Temporary#4(CallExpr), Temporary#5(ImplicitCastExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: goto -> B20
 // CHECK:  B20
 // CHECK-NEXT: call language CAllocatingTask::promise_type::unhandled_exception [Local(__promise)] throws  ;{{.*}} ctx 10
-// CHECK-NEXT: goto -> B21 !B38
+// CHECK-NEXT: goto -> B21 !B37
 // CHECK:  B21
 // CHECK-NEXT: call language CAllocatingTask::promise_type::final_suspend [Local(__promise)] -> Temporary#6(MaterializeTemporaryExpr)  ;{{.*}} ctx 11
 // CHECK-NEXT: decl Temporary#6(MaterializeTemporaryExpr)  ;{{.*}} ctx 11
@@ -1877,10 +1818,10 @@ CAllocatingTask fg_D22Coroutine(CObject _Object) {
 // CHECK-NEXT: ends [Temporary#6(MaterializeTemporaryExpr), maybe Temporary#7(CallExpr), maybe Temporary#8(ImplicitCastExpr)]  ;{{.*}} ctx 11
 // CHECK-NEXT: goto -> B26
 // CHECK:  B24
-// CHECK-NEXT: ends unwinding [Temporary#6(MaterializeTemporaryExpr), Temporary#7(CallExpr), Temporary#8(ImplicitCastExpr)]  ;{{.*}} ctx 11
+// CHECK-NEXT: ends destroying [Temporary#6(MaterializeTemporaryExpr), Temporary#7(CallExpr), Temporary#8(ImplicitCastExpr)]  ;{{.*}} ctx 11
 // CHECK-NEXT: goto -> B26
 // CHECK:  B25
-// CHECK-NEXT: ends unwinding [Temporary#3(MaterializeTemporaryExpr), Temporary#4(CallExpr), Temporary#5(ImplicitCastExpr)]  ;{{.*}} ctx 7
+// CHECK-NEXT: ends destroying [Temporary#3(MaterializeTemporaryExpr), Temporary#4(CallExpr), Temporary#5(ImplicitCastExpr)]  ;{{.*}} ctx 7
 // CHECK-NEXT: goto -> B26
 // CHECK:  B26
 // CHECK-NEXT: ends [Local(_Object') CObject::~CObject, Local(__promise)]  ;{{.*}}
@@ -1890,39 +1831,33 @@ CAllocatingTask fg_D22Coroutine(CObject _Object) {
 // CHECK-NEXT: %10 = call language __builtin_coro_free [%9]  ;{{.*}} ctx 12
 // CHECK-NEXT: %11 = call language __builtin_coro_size  ;{{.*}} ctx 12
 // CHECK-NEXT: call language operator delete [%10, %11]  ;{{.*}} ctx 12
-// CHECK-NEXT: goto -> B37
+// CHECK-NEXT: goto -> B36
 // CHECK:  B28
-// CHECK-NEXT: ends unwinding [Local(_Object') CObject::~CObject, Local(__promise)]  ;{{.*}} ctx 7
-// CHECK-NEXT: goto -> B31
+// CHECK-NEXT: unwound [Local(_Object'), Local(__promise)]  ;{{.*}} ctx 7
+// CHECK-NEXT: goto -> B37
 // CHECK:  B29
-// CHECK-NEXT: ends unwinding [Local(_Object') CObject::~CObject, Local(__coro_gro) CResult::~CResult, Local(__promise), Temporary#2(CXXBindTemporaryExpr) CResult::~CResult]  ;{{.*}} ctx 6
-// CHECK-NEXT: goto -> B31
+// CHECK-NEXT: unwound [Local(_Object'), Local(__coro_gro), Local(__promise), Temporary#2(CXXBindTemporaryExpr)]  ;{{.*}} ctx 6
+// CHECK-NEXT: goto -> B37
 // CHECK:  B30
-// CHECK-NEXT: ends unwinding [Local(_Object') CObject::~CObject, Local(__promise)]  ;{{.*}} ctx 5
-// CHECK-NEXT: goto -> B31
+// CHECK-NEXT: unwound [Local(_Object'), Local(__promise)]  ;{{.*}} ctx 5
+// CHECK-NEXT: goto -> B37
 // CHECK:  B31
-// CHECK-NEXT: %12 = call language __builtin_coro_frame  ;{{.*}} ctx 13
-// CHECK-NEXT: %13 = call language __builtin_coro_free [%12]  ;{{.*}} ctx 13
-// CHECK-NEXT: %14 = call language __builtin_coro_size  ;{{.*}} ctx 13
-// CHECK-NEXT: call language operator delete [%13, %14]  ;{{.*}} ctx 13
-// CHECK-NEXT: goto -> B38
-// CHECK:  B32
 // CHECK-NEXT: call language CAllocatingTask::promise_type::get_return_object_on_allocation_failure -> Temporary#1(CXXBindTemporaryExpr) throws  ;{{.*}} ctx 2
-// CHECK-NEXT: goto -> B33 !B38
-// CHECK:  B33
+// CHECK-NEXT: goto -> B32 !B37
+// CHECK:  B32
 // CHECK-NEXT: decl Temporary#1(CXXBindTemporaryExpr)  ;{{.*}} ctx 2
 // CHECK-NEXT: construct ReturnSlot CAllocatingTask::CAllocatingTask [obj Temporary#1(CXXBindTemporaryExpr)] throws  ;{{.*}} ctx 2
-// CHECK-NEXT: goto -> B34 !B36
-// CHECK:  B34
+// CHECK-NEXT: goto -> B33 !B35
+// CHECK:  B33
 // CHECK-NEXT: rampret [obj ReturnSlot]  ;{{.*}} ctx 2
 // CHECK-NEXT: ends [Temporary#1(CXXBindTemporaryExpr) CResult::~CResult]  ;{{.*}} ctx 2
-// CHECK-NEXT: goto -> B35
-// CHECK:  B35
+// CHECK-NEXT: goto -> B34
+// CHECK:  B34
 // CHECK-NEXT: ends [Local(_Object) CObject::~CObject]  ;{{.*}}
+// CHECK-NEXT: goto -> B36
+// CHECK:  B35
+// CHECK-NEXT: unwound [Temporary#1(CXXBindTemporaryExpr)]  ;{{.*}} ctx 2
 // CHECK-NEXT: goto -> B37
-// CHECK:  B36
-// CHECK-NEXT: ends unwinding [Temporary#1(CXXBindTemporaryExpr) CResult::~CResult]  ;{{.*}} ctx 2
-// CHECK-NEXT: goto -> B38
   fg_Use(&_Object);
   co_return;
 }
