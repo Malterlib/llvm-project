@@ -109,6 +109,12 @@ void CSolverStats::merge(const CSolverStats &Other) {
   CellObjects += Other.CellObjects;
   OpenObjects += Other.OpenObjects;
   DeepObjects += Other.DeepObjects;
+  CoreturnArguments += Other.CoreturnArguments;
+  CoreturnExempt += Other.CoreturnExempt;
+  RangeForObjects += Other.RangeForObjects;
+  RangeForOpen += Other.RangeForOpen;
+  for (const auto &[By, Count] : Other.RangeForOpenBy)
+    RangeForOpenBy[By] += Count;
   OnlyByC3 += Other.OnlyByC3;
   PointersOnlyByC3 += Other.PointersOnlyByC3;
   for (const auto &[Row, Count] : Other.TakenBy)
@@ -177,6 +183,10 @@ enum class EStoreEffect : uint8_t {
   Fill,
   /// The cell holds what it held and the value.
   Join,
+  /// A store of another type than its destination's (a place seen through
+  /// another type): every cell of the object holds what it held, the value
+  /// and what can't be told.
+  Foreign,
 };
 
 } // namespace
@@ -285,10 +295,11 @@ public:
   void settle(CValue &Value);
   void setRegister(CState &S, unsigned Register, CValue Value);
   EStoreEffect storeEffect(const CState &S, const CValue &Destination,
-                           unsigned Id, unsigned Cell) const;
+                           unsigned Id, unsigned Cell, QualType Stored) const;
   void storePlace(CState &S, const CValue &Destination, unsigned Id,
-                  const CValue &Value);
-  void store(CState &S, const CValue &Destination, const CValue &Value);
+                  const CValue &Value, QualType Stored = {});
+  void store(CState &S, const CValue &Destination, const CValue &Value,
+             QualType Stored = {});
   bool copyCells(CState &S, const CValue &Destination, const CValue &Source);
   void end(CState &S, const CValue &Ended, bool bBegins);
   bool targetsExact(const CValue &Value) const;
@@ -552,8 +563,7 @@ void CFlowSolver::CImpl::leaves(unsigned Id,
       return;
     }
     if (const auto *Class = Type->getAsCXXRecordDecl();
-        Class && Class->hasDefinition() &&
-        !(Types && Types->is(Type, KindHandle))) {
+        Class && Class->hasDefinition() && !isTrustedHandleType(Type, Types)) {
       for (const FieldDecl *Field : Class->getDefinition()->fields())
         leaves(stepPlace(Id, {EStep::Field, Field, -1}), Out);
       return;
@@ -569,7 +579,8 @@ const CCells &CFlowSolver::CImpl::cellsOf(unsigned Id) {
   const CCellObject &Object = Plan.Objects[Places[Id].Object];
   const unsigned Root = Places[Id].Root;
   if (Object.Kind == ECellKind::Scalar || Object.Kind == ECellKind::Handle) {
-    // One cell: a member of a handle is a joining store into it.
+    // One cell: a member of a trusted handle is a joining store into it (no
+    // aggregate holds one, §1.C.1).
     Made.Cells.push_back(Root);
     Made.bExact = Id == Root;
     return CellCache[Id] = std::move(Made);
@@ -650,7 +661,7 @@ void CFlowSolver::CImpl::leafPaths(
     }
     if (const auto *Class = Canonical->getAsCXXRecordDecl();
         Class && Class->hasDefinition() &&
-        !(Types && Types->is(Canonical, KindHandle))) {
+        !isTrustedHandleType(Canonical, Types)) {
       for (const FieldDecl *Field : Class->getDefinition()->fields()) {
         Prefix.push_back({EStep::Field, Field, -1});
         leafPaths(Field->getType(), Prefix, Out);
@@ -844,13 +855,22 @@ void CFlowSolver::CImpl::setRegister(CState &S, unsigned Register,
 
 EStoreEffect CFlowSolver::CImpl::storeEffect(const CState &S,
                                              const CValue &Destination,
-                                             unsigned Id, unsigned Cell) const {
+                                             unsigned Id, unsigned Cell,
+                                             QualType Stored) const {
   // THE ONE PLACE that decides whether a store replaces (CONTRACTS.md
-  // §1.C.1): a store into one place, with no wildcard, that covers the whole
-  // cell (the cell is the place or inside it; a member of a handle, whose
-  // one cell is the whole object, doesn't cover it) replaces; an
-  // initialization into one place through a wildcard fills a cell that has
-  // nothing of its own yet; anything else joins.
+  // §1.C.1): a store of another type than its destination's is foreign; a
+  // store into one place, with no wildcard, that covers the whole cell (the
+  // cell is the place or inside it; a member of a handle, whose one cell is
+  // the whole object, doesn't cover it) replaces; an initialization into
+  // one place through a wildcard fills a cell that has nothing of its own
+  // yet; anything else joins.
+  if (!Stored.isNull() && !Places[Id].Type.isNull() &&
+      Stored.getCanonicalType().getUnqualifiedType() !=
+          Places[Id]
+              .Type.getNonReferenceType()
+              .getCanonicalType()
+              .getUnqualifiedType())
+    return EStoreEffect::Foreign;
   const bool bOnePlace = Destination.Targets.size() == 1 &&
                          Destination.Targets[0].kind() == ETarget::Place;
   if (bOnePlace && Places[Id].bConcrete) {
@@ -864,18 +884,26 @@ EStoreEffect CFlowSolver::CImpl::storeEffect(const CState &S,
 }
 
 void CFlowSolver::CImpl::storePlace(CState &S, const CValue &Destination,
-                                    unsigned Id, const CValue &Value) {
+                                    unsigned Id, const CValue &Value,
+                                    QualType Stored) {
   // Memory isn't remembered (it is checked against its declaration at the
   // store, by the rules).
   if (!inCell(Id))
     return;
-  const CCells &Named = cellsOf(Id);
-  const int Object = Places[Id].Object;
   CValue Settled = Value;
+  // Of another type: into every cell of the object, with what can't be
+  // told (§1.C.1).
+  const bool bForeign = storeEffect(S, Destination, Id, Places[Id].Root,
+                                    Stored) == EStoreEffect::Foreign;
+  if (bForeign)
+    Settled.add(unknownTarget(CurrentSite));
+  const CCells &Named = cellsOf(bForeign ? Places[Id].Root : Id);
+  const int Object = Places[Id].Object;
   settle(Settled);
   if (isExactObject(Object)) {
     for (const unsigned Cell : Named.Cells) {
-      if (storeEffect(S, Destination, Id, Cell) != EStoreEffect::Join) {
+      if (!bForeign &&
+          storeEffect(S, Destination, Id, Cell, Stored) != EStoreEffect::Join) {
         S.Cells[Cell] = Settled;
         continue;
       }
@@ -904,10 +932,10 @@ void CFlowSolver::CImpl::storePlace(CState &S, const CValue &Destination,
 }
 
 void CFlowSolver::CImpl::store(CState &S, const CValue &Destination,
-                               const CValue &Value) {
+                               const CValue &Value, QualType Stored) {
   for (const CTarget Target : Destination.Targets)
     if (Target.kind() == ETarget::Place)
-      storePlace(S, Destination, Target.id(), Value);
+      storePlace(S, Destination, Target.id(), Value, Stored);
 }
 
 bool CFlowSolver::CImpl::copyCells(CState &S, const CValue &Destination,
@@ -985,9 +1013,19 @@ CValue CFlowSolver::CImpl::valueOf(const CState &S, const COperand &Operand) {
   case EOperand::Number:
     break;
   case EOperand::Place:
-  case EOperand::Address:
   case EOperand::Object:
     Value.add(placeTarget(Operand.Id));
+    break;
+  case EOperand::Address:
+    Value.add(placeTarget(Operand.Id));
+    // The address of a weak variable (or of a part of one) is null when
+    // nothing defines it.
+    if (const CPlace &Place = IR.Places[Operand.Id];
+        Place.Root == ERoot::Global || Place.Root == ERoot::ThreadLocal)
+      if (const auto *Variable = dyn_cast_or_null<VarDecl>(
+              static_cast<const Decl *>(Place.Anchor));
+          Variable && Variable->isWeak())
+        Value.add(CTarget::make(ETarget::Null, 0, false));
     break;
   case EOperand::Register:
     if (const auto It = S.Registers.find(Operand.Id);
@@ -1446,7 +1484,7 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
         if (Target.kind() == ETarget::Place &&
             Places[Places[Target.id()].Root].Place.Root == ERoot::This)
           StoredToThis.join(Value);
-    store(S, Destination, Value);
+    store(S, Destination, Value, Instruction.Type);
     bInitializing = false;
     break;
   }
@@ -1807,6 +1845,30 @@ void CFlowSolver::CImpl::prepare() {
       ++Stats.OpenObjects;
       ++Stats.TakenBy[Object.Row];
     }
+  Stats.CoreturnArguments += Plan.CoreturnArguments;
+  Stats.CoreturnExempt += Plan.CoreturnExempt;
+  // A range-based `for`'s iterators (implicit variables `__begin…`,
+  // `__end…`): how many, how many OPEN, by what.
+  for (const CCellObject &Object : Plan.Objects) {
+    if (Object.Place == ~0u || IR.Places[Object.Place].Root != ERoot::Local)
+      continue;
+    const auto *Variable = dyn_cast_or_null<VarDecl>(
+        static_cast<const Decl *>(IR.Places[Object.Place].Anchor));
+    if (!Variable || !Variable->isImplicit() || !Variable->getIdentifier() ||
+        !(Variable->getName().starts_with("__begin") ||
+          Variable->getName().starts_with("__end")))
+      continue;
+    ++Stats.RangeForObjects;
+    if (!Object.bTaken)
+      continue;
+    ++Stats.RangeForOpen;
+    std::string By = Object.Row;
+    if (Object.bAtInstruction)
+      if (const Decl *Taker =
+              IR.Blocks[Object.Block].Instructions[Object.Index].Declaration)
+        By += " | " + dumpName(Taker);
+    ++Stats.RangeForOpenBy[By];
+  }
   // The IR's places keep their ids; their prefixes are interned after them.
   Places.resize(IR.Places.size());
   for (unsigned Id = 0; Id < IR.Places.size(); ++Id) {

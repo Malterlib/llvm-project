@@ -645,3 +645,74 @@ void fZero() { takez(0); }
 // CHECK-NEXT: unwound [Temporary#1(ImplicitCastExpr)]  ;{{.*}}
 // CHECK-NEXT: goto -> B5
 
+// Found in Assignment 11 (the fourth review of the solver's U4 shape, in the
+// verifier): a jump out of a `try` ends what was made in it while in it, so
+// an exception from its destructor goes to the handler with what was made
+// outside still alive; what was made outside ends after, its exception going
+// where its own making's would (one `ends` per set of `try` blocks).
+struct CThrowingEnd { ~CThrowingEnd() noexcept(false); };
+// CHECK-LABEL: root CThrowingEnd::CThrowingEnd function
+// CHECK:  B0 entry
+// CHECK-NEXT: goto -> B1
+void fEndsLeaveTry(int *_p) {
+// CHECK-LABEL: root fEndsLeaveTry function
+// CHECK:  B0 entry
+// CHECK-NEXT: param Local(_p) _p  ;{{.*}}
+// CHECK-NEXT: decl Local(_p)  ;{{.*}}
+// CHECK-NEXT: goto -> B1
+// CHECK:  B1
+// CHECK-NEXT: construct Local(o) CThrowingEnd::CThrowingEnd  ;{{.*}}
+// CHECK-NEXT: decl Local(o)  ;{{.*}}
+// CHECK-NEXT: %1 = load Local(_p)  ;{{.*}}
+// CHECK-NEXT: store init Local(x) [%1]  ;{{.*}}
+// CHECK-NEXT: decl Local(x)  ;{{.*}}
+// CHECK-NEXT: construct Local(d) CThrowingEnd::CThrowingEnd  ;{{.*}}
+// CHECK-NEXT: decl Local(d)  ;{{.*}}
+// CHECK-NEXT: %2 = load Local(_p)  ;{{.*}}
+// CHECK-NEXT: %3 = compute truth [%2]  ;{{.*}}
+// CHECK-NEXT: branch %3 -> B2 B6
+// CHECK:  B2
+// CHECK-NEXT: ret  ;{{.*}}
+// CHECK-NEXT: ends [Local(d) CThrowingEnd::~CThrowingEnd] throws  ;{{.*}}
+// CHECK-NEXT: goto -> B3 !B5
+// CHECK:  B3
+// CHECK-NEXT: ends [Local(o) CThrowingEnd::~CThrowingEnd, Local(x)] throws  ;{{.*}}
+// CHECK-NEXT: goto -> B13 !B4
+// CHECK:  B4
+// CHECK-NEXT: unwound [Local(o), Local(x)]  ;{{.*}}
+// CHECK-NEXT: goto -> B14
+// CHECK:  B5
+// CHECK-NEXT: unwound [Local(d)]  ;{{.*}}
+// CHECK-NEXT: goto -> B8
+// CHECK:  B6
+// CHECK-NEXT: ends [Local(d) CThrowingEnd::~CThrowingEnd] throws  ;{{.*}}
+// CHECK-NEXT: goto -> B10 !B7
+// CHECK:  B7
+// CHECK-NEXT: unwound [Local(d)]  ;{{.*}}
+// CHECK-NEXT: goto -> B8
+// CHECK:  B8
+// CHECK-NEXT: dispatch -> B9
+// CHECK:  B9
+// CHECK-NEXT: %4 = load Local(x)  ;{{.*}}
+// CHECK-NEXT: call direct usep [%4] throws  ;{{.*}}
+// CHECK-NEXT: goto -> B10 !B12
+// CHECK:  B10
+// CHECK-NEXT: ends [Local(o) CThrowingEnd::~CThrowingEnd, Local(x)] throws  ;{{.*}}
+// CHECK-NEXT: goto -> B13 !B11
+// CHECK:  B11
+// CHECK-NEXT: unwound [Local(o), Local(x)]  ;{{.*}}
+// CHECK-NEXT: goto -> B14
+// CHECK:  B12
+// CHECK-NEXT: unwound [Local(o), Local(x)]  ;{{.*}}
+// CHECK-NEXT: goto -> B14
+  CThrowingEnd o;
+  int *x = _p;
+  try {
+    CThrowingEnd d;
+    if (_p)
+      return;
+  } catch (...) {
+    usep(x);
+  }
+}
+

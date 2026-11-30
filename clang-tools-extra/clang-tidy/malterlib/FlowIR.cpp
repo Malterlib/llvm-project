@@ -636,7 +636,7 @@ void dumpIR(const CFunctionIR &IR, llvm::raw_ostream &Out,
         Out << " -> " << operandText(IR, Instruction.Target);
       if (Instruction.bReturnsTwice)
         Out << " returns_twice";
-      if (Instruction.bCoreturnLeavesBody)
+      if (Instruction.bCoreturn)
         Out << " coreturn";
       if (Instruction.bImplicit)
         Out << " implicit";

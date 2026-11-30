@@ -33,6 +33,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/ScopeExit.h"
+#include <numeric>
 
 // Every switch over a kind of clang's lists all of them, no default, so that
 // one added there is an error here until it is lowered.
@@ -237,6 +238,8 @@ struct CObjectInfo {
   bool bChain = true;
   /// Where it is made, which orders the destruction on an exception's way.
   SourceLocation Made;
+  /// The statement that makes it.
+  const Stmt *Source = nullptr;
   /// Of an allocation, the deallocation function and the storage.
   const FunctionDecl *Deallocate = nullptr;
   COperand Storage;
@@ -590,9 +593,6 @@ private:
   llvm::DenseMap<const CoroutineSuspendExpr *, unsigned> RegistrationSplices;
   /// The promise calls of the `co_return`s.
   llvm::DenseSet<const CallExpr *> CoreturnCalls;
-  /// Of each `co_return`'s promise call: kept marked only when its exception
-  /// leaves the body (not into a handler of the body's `try`).
-  void markCoreturns();
   /// The decisions of a first lowering, null in it.
   const CRegistrationDecisions *Decided = nullptr;
   /// Of the first lowering: each suspension a callback may run at, with the
@@ -1708,6 +1708,15 @@ void CLowering::store(unsigned Ctx, const Stmt *Source, COperand Place,
   Made.Kind = static_cast<uint8_t>(Kind);
   Made.Target = Place;
   Made.Operands.push_back(Value);
+  // The type the destination is written as: an assignment's or an
+  // increment's operand (a place seen through a cast is `ptr bits`, but a
+  // store checks its type too, CONTRACTS.md §1.C.1).
+  if (const auto *Assignment = dyn_cast_or_null<BinaryOperator>(Source);
+      Assignment && Assignment->isAssignmentOp())
+    Made.Type = Assignment->getLHS()->getType();
+  else if (const auto *Step = dyn_cast_or_null<UnaryOperator>(Source);
+           Step && Step->isIncrementDecrementOp())
+    Made.Type = Step->getSubExpr()->getType();
 }
 
 void CLowering::declare(unsigned Ctx, const Stmt *Source, COperand Place,
@@ -1733,6 +1742,7 @@ unsigned CLowering::registerObject(unsigned Ctx, const Stmt *Source,
   Info.Context = Ctx;
   Info.End = End;
   Info.Made = anchorOf(Ctx, Source);
+  Info.Source = Source;
   for (const CXXTryStmt *Try : triesAt(Ctx, Source))
     Info.Tries.push_back(Try);
   ObjectOf[Place] = Objects.size();
@@ -1870,23 +1880,78 @@ void CLowering::addEnd(unsigned Ctx, const Stmt *Source, COperand Object,
 void CLowering::flushEnds(bool bEdges, uint8_t Kind) {
   if (PendingEnds.empty())
     return;
-  CInstruction &Made = emit(EOp::Ends, PendingContext, PendingSource);
-  Made.Kind = Kind;
-  Made.Ends = std::move(PendingEnds);
+  // One `ends` of the objects of each set of `try` blocks they were made in,
+  // innermost first: a jump out of a `try` ends what was made in it while in
+  // it, so an exception from one of their destructors goes to its handler
+  // with what was made outside it still alive; what was made outside it ends
+  // after, an exception from its destructors going where its own making's
+  // would (LOWERING.md §5.11).
+  llvm::SmallVector<CEnd, 4> Pending = std::move(PendingEnds);
   PendingEnds.clear();
-  // By object: the set states no order.
-  llvm::sort(Made.Ends, [](const CEnd &Left, const CEnd &Right) {
-    return std::make_pair(Left.Object.Kind, Left.Object.Id) <
-           std::make_pair(Right.Object.Kind, Right.Object.Id);
+  auto TriesOf = [&](const CEnd &End) -> const CObjectInfo * {
+    if (End.Object.Kind != EOperand::Place)
+      return nullptr;
+    const auto It = ObjectOf.find(End.Object.Id);
+    return It == ObjectOf.end() ? nullptr : &Objects[It->second];
+  };
+  const llvm::SmallVector<const CXXTryStmt *, 2> SourceTries =
+      triesAt(PendingContext, PendingSource);
+  llvm::SmallVector<llvm::SmallVector<CEnd, 4>, 2> Groups;
+  llvm::SmallVector<const CObjectInfo *, 2> GroupMade;
+  // (A way with no exceptional edges, a destroy way, keeps its one `ends`.)
+  const bool bSplit = bEdges && Exceptions;
+  for (const CEnd &End : Pending) {
+    const CObjectInfo *Info = TriesOf(End);
+    // Made where the jump is (or not an object of the root's): the jump's.
+    const bool bAsSource =
+        !bSplit || !Info || Info->Tries.size() >= SourceTries.size();
+    unsigned iGroup = 0;
+    for (; iGroup < Groups.size(); ++iGroup) {
+      const CObjectInfo *Other = GroupMade[iGroup];
+      const bool bOtherAsSource =
+          !Other || Other->Tries.size() >= SourceTries.size();
+      if (bAsSource && bOtherAsSource)
+        break;
+      if (!bAsSource && !bOtherAsSource && Info->Tries == Other->Tries)
+        break;
+    }
+    if (iGroup == Groups.size()) {
+      Groups.emplace_back();
+      GroupMade.push_back(bAsSource ? nullptr : Info);
+    }
+    Groups[iGroup].push_back(End);
+  }
+  // The innermost first: the jump's own, then by how many `try` blocks
+  // around them, most first.
+  llvm::SmallVector<unsigned, 2> Order(Groups.size());
+  std::iota(Order.begin(), Order.end(), 0u);
+  llvm::stable_sort(Order, [&](unsigned Left, unsigned Right) {
+    auto Depth = [&](unsigned Group) -> size_t {
+      return GroupMade[Group] ? GroupMade[Group]->Tries.size() : ~size_t(0);
+    };
+    return Depth(Left) > Depth(Right);
   });
-  bool bThrows = false;
-  for (const CEnd &End : Made.Ends)
-    bThrows |= End.Destructor &&
-               mayThrow(cast<FunctionDecl>(End.Destructor), QualType());
-  if (!bThrows || !Exceptions || !bEdges)
-    return;
-  // A destructor that throws: on to its landing (LOWERING.md §5.6).
-  throwing(PendingContext, PendingSource);
+  for (const unsigned iGroup : Order) {
+    const Stmt *Source =
+        GroupMade[iGroup] ? GroupMade[iGroup]->Source : PendingSource;
+    const unsigned Ctx =
+        GroupMade[iGroup] ? GroupMade[iGroup]->Context : PendingContext;
+    CInstruction &Made = emit(EOp::Ends, Ctx, Source);
+    Made.Kind = Kind;
+    Made.Ends = std::move(Groups[iGroup]);
+    // By object: the set states no order.
+    llvm::sort(Made.Ends, [](const CEnd &Left, const CEnd &Right) {
+      return std::make_pair(Left.Object.Kind, Left.Object.Id) <
+             std::make_pair(Right.Object.Kind, Right.Object.Id);
+    });
+    bool bThrows = false;
+    for (const CEnd &End : Made.Ends)
+      bThrows |= End.Destructor &&
+                 mayThrow(cast<FunctionDecl>(End.Destructor), QualType());
+    // A destructor that throws: on to its landing (LOWERING.md §5.6).
+    if (bThrows && Exceptions && bEdges)
+      throwing(Ctx, Source);
+  }
 }
 
 const Stmt *CLowering::conditionKey(unsigned Ctx, const CFGBlock &Block) {
@@ -2492,24 +2557,6 @@ unsigned CLowering::resumeSplices(unsigned Ctx,
     Next = Splice;
   }
   return Next;
-}
-
-void CLowering::markCoreturns() {
-  for (CBlock &Block : IR.Blocks) {
-    if (Block.Instructions.empty() ||
-        !Block.Instructions.back().bCoreturnLeavesBody)
-      continue;
-    for (const CEdge &Edge : Block.Successors) {
-      if (Edge.Kind != EEdge::Exception)
-        continue;
-      unsigned To = Edge.Block;
-      if (IR.Blocks[To].bLanding && IR.Blocks[To].Successors.size() == 1)
-        To = IR.Blocks[To].Successors[0].Block;
-      if (IR.Blocks[To].Terminator == ETerminator::Dispatch)
-        Block.Instructions.back().bCoreturnLeavesBody = false;
-    }
-  }
-  // One that isn't its block's last can't throw.
 }
 
 void CLowering::decideRegistrations() {
@@ -3398,7 +3445,7 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
   if (hasUnevaluatedOperands(E))
     return compute(Ctx, E, {});
   // `std::addressof` is an address taken (the table's AddressOf).
-  if (isAddressOfCall(E) && E->getNumArgs() == 1)
+  if (isAddressOfFunction(E->getDirectCallee()) && E->getNumArgs() == 1)
     return addressOf(Ctx, E, valueOf(Ctx, E->getArg(0)));
   const llvm::SmallVector<COperand, 4> Arguments = argumentsOf(Ctx, E, Of);
   const FunctionDecl *Callee = E->getDirectCallee();
@@ -3457,9 +3504,8 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
   Made.Operands.assign(Arguments.begin(), Arguments.end());
   Made.Target = ResultObject;
   Made.Callee = CalleeValue;
-  // A `co_return`'s own promise call: where its exception goes is decided
-  // when the landings are (markCoreturns).
-  Made.bCoreturnLeavesBody = CoreturnCalls.contains(E);
+  // A `co_return`'s own promise call (the pass decides row 8 (d) on the IR).
+  Made.bCoreturn = CoreturnCalls.contains(E);
   const COperand Object =
       isa_and_nonnull<CXXDestructorDecl>(Callee) && !Arguments.empty()
           ? Arguments.front()
@@ -3585,6 +3631,15 @@ COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
                     emitResult(EOp::Pointer, Ctx, E, false, {}, {Value}, Class,
                                static_cast<uint8_t>(Kind))};
   };
+  // A place seen through another type (CONTRACTS.md §1.C.1): `ptr bits` of
+  // its address, so the pass takes the object (row 10).
+  auto Reinterpreted = [&]() -> COperand {
+    const COperand Address = addressOf(Ctx, E, Value);
+    return derefOf(Ctx, E,
+                   {EOperand::Register,
+                    emitResult(EOp::Pointer, Ctx, E, false, {}, {Address},
+                               nullptr, static_cast<uint8_t>(EPointer::Bits))});
+  };
   // Whether a pointer or reference changes its pointee's const.
   auto Qualification = [&]() -> COperand {
     QualType From = Operand->getType();
@@ -3599,10 +3654,15 @@ COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
       return Value;
     return Pointer(IsConst ? EPointer::Const : EPointer::Unconst);
   };
+  // THE CAST TABLE (castClassOf) by kind; a missing row is a compile error.
+#pragma clang diagnostic push
+#pragma clang diagnostic error "-Wswitch"
   switch (E->getCastKind()) {
   case CK_LValueToRValue:
-  case CK_LValueToRValueBitCast:
     return load(Ctx, E, Value);
+  case CK_LValueToRValueBitCast:
+    // The bits of a place read as another type.
+    return load(Ctx, E, Reinterpreted());
   case CK_NoOp:
     // A glvalue cast to const: the same place; of a reference the const of
     // the view is the type's, which the rules read. One that removes const
@@ -3672,7 +3732,7 @@ COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
   }
   case CK_BitCast: {
     if (E->isGLValue())
-      return Value;
+      return Reinterpreted();
     // One that also removes const, or adds it, says so (D20).
     const QualType From = E->getSubExpr()->getType();
     const QualType To = E->getType();
@@ -3691,9 +3751,14 @@ COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
   }
   case CK_LValueBitCast:
   case CK_ReinterpretMemberPointer:
-  case CK_AddressSpaceConversion:
+  case CK_ObjCObjectLValueCast:
+    // `reinterpret_cast<T &>(x)`, a C-style cast to a reference.
     if (E->isGLValue())
-      return Value;
+      return Reinterpreted();
+    return Pointer(EPointer::Bits);
+  case CK_CPointerToObjCPointerCast:
+  case CK_BlockPointerToObjCPointerCast:
+  case CK_AnyPointerToBlockPointerCast:
     return Pointer(EPointer::Bits);
   case CK_ArrayToPointerDecay: {
     // The base of a subscript, which steps the array itself: nothing made
@@ -3735,7 +3800,9 @@ COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
   case CK_AtomicToNonAtomic:
   case CK_NonAtomicToAtomic:
   case CK_ToUnion:
-  case CK_HLSLArrayRValue:
+  case CK_ARCProduceObject:
+  case CK_ARCConsumeObject:
+  case CK_ARCReclaimReturnedObject:
     return Value;
   case CK_ToVoid:
     return {};
@@ -3770,25 +3837,23 @@ COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
   case CK_IntegralComplexToReal:
   case CK_IntegralComplexCast:
   case CK_IntegralComplexToFloatingComplex:
+    return compute(Ctx, E, {Value});
+  // A block copied to the heap: code the IR doesn't have.
+  case CK_ARCExtendBlockObject:
+  case CK_CopyAndAutoreleaseBlockObject:
+    return unknown(Ctx, E);
+  case CK_Dependent:
+  case CK_AddressSpaceConversion:
   case CK_ZeroToOCLOpaqueType:
   case CK_IntToOCLSampler:
   case CK_HLSLVectorTruncation:
   case CK_HLSLMatrixTruncation:
+  case CK_HLSLArrayRValue:
   case CK_HLSLElementwiseCast:
   case CK_HLSLAggregateSplatCast:
-    return compute(Ctx, E, {Value});
-  case CK_Dependent:
-  case CK_CPointerToObjCPointerCast:
-  case CK_BlockPointerToObjCPointerCast:
-  case CK_AnyPointerToBlockPointerCast:
-  case CK_ObjCObjectLValueCast:
-  case CK_ARCProduceObject:
-  case CK_ARCConsumeObject:
-  case CK_ARCReclaimReturnedObject:
-  case CK_ARCExtendBlockObject:
-  case CK_CopyAndAutoreleaseBlockObject:
-    return unknown(Ctx, E);
+    llvm_unreachable("refused by refusalOf");
   }
+#pragma clang diagnostic pop
   return unknown(Ctx, E);
 }
 
@@ -3992,9 +4057,11 @@ COperand CLowering::of(unsigned Ctx, const StringLiteral *S) {
   // of the solver's dump (SOLVER.md §8).
   if (S->isOrdinary() && S->getString().starts_with("flow-point:"))
     if (const CEffectIndex::CUse *Use = useOf(Ctx, S);
-        Use && (Use->Effect->Use == EUse::Statement ||
-                (Use->Effect->Use == EUse::Forward &&
-                 isa_and_nonnull<CompoundStmt>(Use->Parent)))) {
+        Use &&
+        (Use->Effect->Use == EUse::Statement ||
+         (Use->Effect->Use == EUse::Forward &&
+          isa_and_nonnull<CompoundStmt, LabelStmt, SwitchCase, AttributedStmt>(
+              Use->Parent)))) {
       CInstruction &Point = emit(EOp::Point, Ctx, S);
       Point.Index = IR.PointLabels.size();
       IR.PointLabels.push_back(
@@ -5847,7 +5914,6 @@ bool CLowering::run() {
     return false;
   exits(rootParameters());
   chains();
-  markCoreturns();
   if (!Decided && !Registrations.empty())
     decideRegistrations();
   foldReferences();

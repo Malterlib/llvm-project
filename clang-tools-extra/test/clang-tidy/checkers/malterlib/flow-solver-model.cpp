@@ -322,8 +322,8 @@ void fg_U8() {
   *reinterpret_cast<long *>(&Arr[1]) = 0;
   "flow-point: u8";
 // CHECK-LABEL: {{^}}point u8 @
-// CHECK-NEXT: Local(Arr).Elem(0) open = {Global(g_Static), unknown(any)}
-// CHECK-NEXT: Local(Arr).Elem(1) open = {Global(g_Static), unknown(any)}
+// CHECK-NEXT: Local(Arr).Elem(0) open = {Global(g_Static), unknown(any), unknown@{{[0-9]+:[0-9]+}}}
+// CHECK-NEXT: Local(Arr).Elem(1) open = {Global(g_Static), unknown(any), unknown@{{[0-9]+:[0-9]+}}}
 // CHECK-NOT: {{^  [^ ]}}
 }
 // U9: a repeated base: no cell (a class with a base is memory).
@@ -582,9 +582,11 @@ void fg_F3() {
   fg_Use(q);
 }
 
-// Finding 5: a trivial handle made in place by the caller through a
+// Finding 5: a class with `operator*` made in place by the caller through a
 // constructor template, or with a default member initializer that
-// publishes `this`: a by-value parameter of it is OPEN (C3).
+// publishes `this`. No trivial handle has a cell (Assignment 11): the first
+// is no simple aggregate (a user-provided constructor), so memory; the
+// second is a simple aggregate whose by-value parameter is OPEN (C3).
 struct CH5 {
   template <class T> CH5(T *_p);
   int *m_p;
@@ -597,8 +599,7 @@ void fg_F5(CH5 _h) {
   int *q = _h.m_p;
   "flow-point: f5";
 // CHECK-LABEL: {{^}}point f5 @
-// CHECK-NEXT: Local(_h) open = {Global(g_Static), Local(_h).Deref, unknown(any)}
-// CHECK-NEXT: Local(q) = {Global(g_Static), Local(_h).Deref, unknown(any)}
+// CHECK-NEXT: Local(q) = {Local(_h).Field(m_p).Deref, null}
 // CHECK-NOT: {{^  [^ ]}}
   fg_Use(q);
 }
@@ -614,14 +615,15 @@ void fg_F5b(CH5b _h) {
   int *q = _h.m_p;
   "flow-point: f5b";
 // CHECK-LABEL: {{^}}point f5b @
-// CHECK-NEXT: Local(_h) open = {Global(g_Static), Local(_h).Deref, unknown(any)}
-// CHECK-NEXT: Local(q) = {Global(g_Static), Local(_h).Deref, unknown(any)}
+// CHECK-NEXT: Local(_h).Field(m_p) open = {Global(g_Static), Local(_h).Field(m_p).Deref, null, unknown(any)}
+// CHECK-NEXT: Local(q) = {Global(g_Static), Local(_h).Field(m_p).Deref, null, unknown(any)}
 // CHECK-NOT: {{^  [^ ]}}
   fg_Use(q);
 }
 
-// Finding 6: a copy into a member of a trivial handle joins into its one
-// cell (only a store into the whole handle replaces).
+// Finding 6: a copy into a member of a class with `operator*`: no trivial
+// handle has a cell (Assignment 11), so it is a simple aggregate whose
+// member cells the copy replaces.
 struct CInner6 {
   int *m_p;
 };
@@ -638,8 +640,9 @@ void fg_F6(CInner6 _Src) {
   int *q = h.m_pOther;
   "flow-point: f6";
 // CHECK-LABEL: {{^}}point f6 @
-// CHECK-NEXT: Local(h) = {Global(g_Static), Local(_Src).Field(m_p).Deref, ThreadLocal(tl_Value), null, uninit}
-// CHECK-NEXT: Local(q) = {Global(g_Static), Local(_Src).Field(m_p).Deref, ThreadLocal(tl_Value), null, uninit}
+// CHECK-NEXT: Local(h).Field(m_Inner).Field(m_p) = {Local(_Src).Field(m_p).Deref, null}
+// CHECK-NEXT: Local(h).Field(m_pOther) = {ThreadLocal(tl_Value)}
+// CHECK-NEXT: Local(q) = {ThreadLocal(tl_Value)}
 // CHECK-NOT: {{^  [^ ]}}
   fg_Use(q);
 }
@@ -881,7 +884,6 @@ void fg_RangeFor(TCVector<int *> &_Vector) {
 // CELLS-NEXT: {{^}}  Local(s) OPEN by 27 a class that runs code of its own (C3){{$}}
 // CELLS-NEXT: {{^}}  Local(q) EXACT{{$}}
 // CELLS-LABEL: {{^}}cells fg_F5{{$}}
-// CELLS-NEXT: {{^}}  Local(_h) OPEN by 27 a class that runs code of its own (C3){{$}}
 // CELLS-NEXT: {{^}}  Local(q) EXACT{{$}}
 // CELLS-LABEL: {{^}}cells fg_F5b{{$}}
 // CELLS-NEXT: {{^}}  Local(_h) OPEN by 27 a class that runs code of its own (C3){{$}}

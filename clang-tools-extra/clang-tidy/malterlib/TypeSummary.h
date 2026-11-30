@@ -241,6 +241,11 @@ private:
   std::unique_ptr<CImpl> Impl;
 };
 
+/// Whether \p Class is a destructive iterator, which owns and clears its
+/// owner (CONTRACTS.md §1.C.6): by the flow core's declared names
+/// (FlowCells.cpp).
+bool isDestructiveIterator(const CXXRecordDecl *Class);
+
 /// The text of an operation's kind and effect, for the dump.
 llvm::StringRef operationKindName(EOperationKind Kind);
 llvm::StringRef operationEffectName(EOperationEffect Effect);

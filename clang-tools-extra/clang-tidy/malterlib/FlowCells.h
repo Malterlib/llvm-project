@@ -40,7 +40,7 @@ enum class ECellKind : uint8_t {
   /// An array of scalars or simple aggregates: a cell per element below 8
   /// and one for any element.
   Array,
-  /// A trivial or trusted handle: one cell for the whole object.
+  /// A trusted handle: one cell for the whole object.
   Handle,
 };
 
@@ -49,6 +49,8 @@ enum class ECellKind : uint8_t {
 /// it is none only because it is nested deeper than K.
 ECellKind cellKindOf(QualType Type, CTypeSummary *Types,
                      bool *bTooDeep = nullptr);
+/// Whether \p Type is a trusted handle (CONTRACTS.md §1.C.6): one cell.
+bool isTrustedHandleType(QualType Type, CTypeSummary *Types);
 /// Whether \p Type is a simple aggregate: trivially copyable, no base, no
 /// union, no `mutable` member, no user-provided constructor, assignment or
 /// destructor, every member a scalar, a simple aggregate or an array of
@@ -59,6 +61,8 @@ bool isSimpleAggregate(QualType Type);
 /// assignments, `++`, `--`, `+=`, `-=`, `f_Next`, `f_Prev`, a const member
 /// function, a conversion function, its destructor.
 bool isTrustedOperation(const FunctionDecl *Function, CTypeSummary *Types);
+/// Whether \p Function gives the address of its argument (`std::addressof`).
+bool isAddressOfFunction(const FunctionDecl *Function);
 /// Whether \p Function is declared to return twice (`setjmp` and the like,
 /// C4).
 bool returnsTwice(const FunctionDecl *Function);
@@ -103,6 +107,10 @@ struct CCellPlan {
   /// The frame objects that would be of a cell kind but are nested deeper
   /// than K (memory).
   unsigned DeepObjects = 0;
+  /// The cell-kind objects given to a `co_return`'s promise call, and of
+  /// them those row 8 (d) exempts.
+  unsigned CoreturnArguments = 0;
+  unsigned CoreturnExempt = 0;
   /// The object \p Place is in, or -1.
   int objectOf(const CPlace &Place) const;
 };

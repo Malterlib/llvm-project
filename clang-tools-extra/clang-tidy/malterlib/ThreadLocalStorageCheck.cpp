@@ -3162,6 +3162,12 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
     for (const auto &[At, What] : Solving.OpenPointersAt)
       Out << "solver-open-pointer-at " << Where(At) << " " << What << "\n";
     Out << "solver-open-requeues " << Solving.OpenRequeues << "\n";
+    Out << "solver-coreturn-arguments " << Solving.CoreturnArguments
+        << " exempt " << Solving.CoreturnExempt << "\n";
+    Out << "solver-range-for " << Solving.RangeForObjects << " open "
+        << Solving.RangeForOpen << "\n";
+    for (const auto &[By, Count] : Solving.RangeForOpenBy)
+      Out << "solver-range-for-open " << Count << " " << By << "\n";
     Out << "solver-value-holders " << Types.valueHolderClasses() << "\n";
     for (const SourceLocation At : Solving.DefaultsUnsolvedAt)
       Out << "solver-default-unsolved-at " << Where(At) << "\n";

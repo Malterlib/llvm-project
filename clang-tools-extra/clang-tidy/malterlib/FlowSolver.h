@@ -137,6 +137,16 @@ struct CSolverStats {
   std::vector<std::pair<SourceLocation, std::string>> OpenPointersAt;
   /// How often a block was taken again because an OPEN cell it loads grew.
   unsigned OpenRequeues = 0;
+  /// The cell-kind objects given to a `co_return`'s promise call, and of
+  /// them those row 8 (d) exempts.
+  unsigned CoreturnArguments = 0;
+  unsigned CoreturnExempt = 0;
+  /// The range-based `for`s' `__begin` and `__end` objects, how many are
+  /// OPEN, and by what: the row and the callee of the instruction that took
+  /// each first (SOLVER.md §9's limits).
+  unsigned RangeForObjects = 0;
+  unsigned RangeForOpen = 0;
+  std::map<std::string, unsigned> RangeForOpenBy;
   void merge(const CSolverStats &Other);
 };
 

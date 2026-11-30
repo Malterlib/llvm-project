@@ -299,41 +299,6 @@ bool CTypeSummary::CImpl::isValueHolder(const CXXRecordDecl *Class) const {
   return bAny;
 }
 
-/// Whether \p Class is one of the destructive iterators that own and clear
-/// their owner: the one place the list is declared (CONTRACTS.md §1.C.6).
-static bool isDestructiveIterator(const CXXRecordDecl *Class) {
-  // The map iterators with EMapIteratorFlags_Destructive.
-  struct CDestructive {
-    const char *Class;
-    const char *FlagEnum;
-    const char *Flag;
-  };
-  static const CDestructive Destructive[] = {
-      {"TCMapIterator", "EMapIteratorFlags", "EMapIteratorFlags_Destructive"},
-  };
-  const auto *Specialization =
-      dyn_cast_or_null<ClassTemplateSpecializationDecl>(Class);
-  if (!Specialization || !Specialization->getIdentifier())
-    return false;
-  for (const CDestructive &Each : Destructive) {
-    if (Specialization->getName() != Each.Class)
-      continue;
-    for (const TemplateArgument &Argument :
-         Specialization->getTemplateArgs().asArray()) {
-      if (Argument.getKind() != TemplateArgument::Integral)
-        continue;
-      const auto *Enum = Argument.getIntegralType()->getAsEnumDecl();
-      if (!Enum || !Enum->getIdentifier() || Enum->getName() != Each.FlagEnum)
-        continue;
-      for (const EnumConstantDecl *Constant : Enum->enumerators())
-        if (Constant->getName() == Each.Flag &&
-            (Argument.getAsIntegral() & Constant->getInitVal()) != 0)
-          return true;
-    }
-  }
-  return false;
-}
-
 /// Whether \p Method is named as an owner's iterator accessor: `begin`,
 /// `end`, `f_GetIterator…`.
 static bool isIteratorAccessorName(const CXXMethodDecl *Method) {

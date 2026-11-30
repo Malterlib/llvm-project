@@ -352,8 +352,8 @@ void fg_S14() {
   "flow-point: s14";
 // CHECK-LABEL: {{^}}point s14 @
 // CHECK-NEXT: Local(p) = {Local(x), unknown@{{[0-9]+:[0-9]+}}}
-// CHECK-NEXT: Local(x) open = {unknown(any)}
-// CHECK-NEXT: Local(y) = {unknown(any)}
+// CHECK-NEXT: Local(x) open = {unknown(any), unknown@{{[0-9]+:[0-9]+}}}
+// CHECK-NEXT: Local(y) = {unknown(any), unknown@{{[0-9]+:[0-9]+}}}
 // CHECK-NOT: {{^  [^ ]}}
 }
 

@@ -223,10 +223,10 @@ struct CInstruction {
   /// runs, a cleanup function, `va_arg`). For diagnostics only: no rule
   /// decides on it (LOWERING.md §3).
   bool bImplicit = false;
-  /// Of a call: the promise call a `co_return` makes (`return_value`), whose
-  /// exception, if it throws, leaves the body (to `unhandled_exception`, not
-  /// to a handler of the body): row 8 (d) of CONTRACTS.md §1.C.2.
-  bool bCoreturnLeavesBody = false;
+  /// Of a call: the promise call a `co_return` makes (`return_value`,
+  /// `return_void`), found from the CoreturnStmt; row 8 (d) of CONTRACTS.md
+  /// §1.C.2 decides on the IR whether its argument is exempt.
+  bool bCoreturn = false;
   /// The register it defines, 0 of none.
   unsigned Result = 0;
   /// The place it acts on: what a store, construct, dtor, decl, scope end
@@ -245,6 +245,10 @@ struct CInstruction {
   const Stmt *Source = nullptr;
   /// Of an unknown, the class it is of.
   const char *ClassName = nullptr;
+  /// Of a store: the type its destination is written as (an assignment's
+  /// left side), which a strong store must be of (CONTRACTS.md §1.C.1); null
+  /// of an initialization, whose place is its object's own.
+  QualType Type;
   /// Where a finding about it is reported (LOWERING.md §3).
   SourceLocation Anchor;
   /// The evaluation context it runs in.

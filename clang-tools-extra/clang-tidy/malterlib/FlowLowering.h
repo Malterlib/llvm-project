@@ -93,6 +93,25 @@ struct CRefusal {
 };
 CRefusal refusalOf(const CRoot &Root, ASTContext &Context);
 
+/// What a cast of a kind does (LOWERING.md §9, the cast table).
+enum class ECastClass : uint8_t {
+  /// The same place or value, or a step of it (a base, a derived class, a
+  /// qualification): seen as what it is.
+  KeepsPlace,
+  /// A place seen through another type: `ptr bits` of its address, so the
+  /// object is taken (CONTRACTS.md §1.C.1); of a prvalue pointer, `ptr`.
+  Reinterprets,
+  /// A value converted (arithmetic, a truth value, a decay, a load).
+  Value,
+  /// Code that runs (a conversion function or constructor, a block copied).
+  Call,
+  /// Outside the supported subset (LOWERING.md §0).
+  Refused,
+};
+/// THE CAST TABLE: one switch over clang's cast kinds, no default; of a
+/// refused kind, \p Reason is set.
+ECastClass castClassOf(CastKind Kind, const char **Reason = nullptr);
+
 /// The IR of \p Root; null when it is refused (refusalOf, counted in
 /// \p Stats as refused) or no CFG can be built of it (counted as failed).
 std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,

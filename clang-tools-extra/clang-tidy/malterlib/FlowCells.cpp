@@ -11,6 +11,7 @@
 #include "TypeSummary.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/DeclCXX.h"
+#include "clang/AST/DeclTemplate.h"
 #include "clang/Basic/Builtins.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/DenseSet.h"
@@ -98,14 +99,13 @@ bool isSimpleAggregate(QualType Type) {
 }
 
 /// The steps from an object of \p Type to its deepest cell: a member or an
-/// element is one; a scalar or a handle has none below it.
-static unsigned cellDepth(QualType Type, CTypeSummary *Types) {
+/// element is one; a scalar has none below it.
+static unsigned cellDepth(QualType Type) {
   const QualType Canonical = Type.getCanonicalType();
-  if (Canonical->isReferenceType() || Canonical->isScalarType() ||
-      (Types && Types->is(Canonical, KindHandle)))
+  if (Canonical->isReferenceType() || Canonical->isScalarType())
     return 0;
   if (const auto *Array = dyn_cast<ConstantArrayType>(Canonical.getTypePtr()))
-    return 1 + cellDepth(Array->getElementType(), Types);
+    return 1 + cellDepth(Array->getElementType());
   const auto *Class = Canonical->getAsCXXRecordDecl();
   if (!Class || !Class->hasDefinition())
     return 0;
@@ -115,8 +115,35 @@ static unsigned cellDepth(QualType Type, CTypeSummary *Types) {
     return *Known;
   unsigned Deepest = 0;
   for (const FieldDecl *Field : Class->fields())
-    Deepest = std::max(Deepest, 1 + cellDepth(Field->getType(), Types));
+    Deepest = std::max(Deepest, 1 + cellDepth(Field->getType()));
   return Memo.set(Class, Deepest);
+}
+
+/// Whether an object of \p Type holds a trusted handle at any depth (then
+/// it is memory: a simple aggregate has no member of handle kind,
+/// CONTRACTS.md §1.C.1).
+static bool holdsTrustedHandle(QualType Type, CTypeSummary *Types) {
+  if (!Types)
+    return false;
+  QualType Element = Type.getCanonicalType();
+  while (const auto *Array = dyn_cast<ConstantArrayType>(Element.getTypePtr()))
+    Element = Array->getElementType().getCanonicalType();
+  const auto *Class = Element->getAsCXXRecordDecl();
+  if (!Class || !Class->hasDefinition())
+    return false;
+  if (Types->isTrustedHandle(Element))
+    return true;
+  for (const FieldDecl *Field : Class->getDefinition()->fields())
+    if (holdsTrustedHandle(Field->getType(), Types))
+      return true;
+  return false;
+}
+
+bool isTrustedHandleType(QualType Type, CTypeSummary *Types) {
+  return Types && !Type.isNull() &&
+         Type.getCanonicalType()->getAsCXXRecordDecl() &&
+         Types->is(Type.getCanonicalType(), KindHandle) &&
+         Types->isTrustedHandle(Type.getCanonicalType());
 }
 
 ECellKind cellKindOf(QualType Type, CTypeSummary *Types, bool *bTooDeep) {
@@ -137,11 +164,10 @@ ECellKind cellKindOf(QualType Type, CTypeSummary *Types, bool *bTooDeep) {
     if (Element->isArrayType())
       return ECellKind::None;
     if (!Element->isScalarType() &&
-        !(isSimpleAggregate(Element) &&
-          !(Types && Types->is(Element, KindHandle))))
+        !(isSimpleAggregate(Element) && !holdsTrustedHandle(Element, Types)))
       return ECellKind::None;
     // Nested deeper than K: memory, so that no place has two names.
-    if (cellDepth(Canonical, Types) > CellDepthLimit) {
+    if (cellDepth(Canonical) > CellDepthLimit) {
       if (bTooDeep)
         *bTooDeep = true;
       return ECellKind::None;
@@ -151,23 +177,87 @@ ECellKind cellKindOf(QualType Type, CTypeSummary *Types, bool *bTooDeep) {
   const auto *Class = Canonical->getAsCXXRecordDecl();
   if (!Class || !Class->hasDefinition())
     return ECellKind::None;
-  // A handle: one cell, when it is trivial or trusted (§1.C.6).
-  if (Types && Types->is(Canonical, KindHandle)) {
-    const CXXRecordDecl *Definition = Class->getDefinition();
-    if ((Definition->isTriviallyCopyable() &&
-         Definition->hasTrivialDestructor()) ||
-        Types->isTrustedHandle(Canonical))
-      return ECellKind::Handle;
+  // A trusted handle: one cell (§1.C.6). No other class with `operator*`
+  // or `operator->` has a handle cell: it is a simple aggregate if it
+  // qualifies, else memory (§1.C.1).
+  if (isTrustedHandleType(Canonical, Types))
+    return ECellKind::Handle;
+  if (!isSimpleAggregate(Canonical) || holdsTrustedHandle(Canonical, Types))
     return ECellKind::None;
-  }
-  if (!isSimpleAggregate(Canonical))
-    return ECellKind::None;
-  if (cellDepth(Canonical, Types) > CellDepthLimit) {
+  if (cellDepth(Canonical) > CellDepthLimit) {
     if (bTooDeep)
       *bTooDeep = true;
     return ECellKind::None;
   }
   return ECellKind::Aggregate;
+}
+
+// THE DECLARED NAMES of the flow core, by qualified name through
+// hasQualifiedName (no other match by name): each list becomes an annotation
+// in stage 2 (SOLVER.md §9).
+
+/// The members of trusted handles that step within the same owner, as `++`
+/// does (§1.C.6): the container iterators' `f_Next` and `f_Prev`.
+static const char *const StepsWithinOwner[] = {
+    "NMib::NContainer::NPrivate::TCMapIterator::f_Next",
+    "NMib::NContainer::NPrivate::TCMapIterator::f_Prev",
+    "NMib::NContainer::TCMap::CIterator::f_Next",
+    "NMib::NContainer::TCMap::CIterator::f_Prev",
+    "NMib::NContainer::TCLinkedList::CIterator::f_Next",
+    "NMib::NContainer::TCLinkedList::CIterator::f_Prev",
+    "NMib::NContainer::TCLinkedList::CIteratorConst::f_Next",
+    "NMib::NContainer::TCLinkedList::CIteratorConst::f_Prev"};
+
+/// The functions declared to return twice by name, besides the attribute
+/// and the builtins (C4).
+static const char *const ReturnsTwice[] = {
+    "setjmp", "sigsetjmp",  "_setjmp", "__sigsetjmp",
+    "vfork",  "getcontext", "savectx"};
+
+/// The functions that give the address of their argument, as `&` does
+/// without its overloads, besides the builtins.
+static const char *const AddressOf[] = {"std::addressof", "std::__addressof"};
+
+/// The destructive iterators, which own and clear their owner (§1.C.6):
+/// the class, the enumeration of its flags and the flag.
+static const char *const DestructiveIterator[] = {
+    "NMib::NContainer::NPrivate::TCMapIterator"};
+static const char *const DestructiveFlags[] = {
+    "NMib::NContainer::EMapIteratorFlags"};
+
+bool isAddressOfFunction(const FunctionDecl *Function) {
+  if (!Function)
+    return false;
+  switch (Function->getBuiltinID()) {
+  case Builtin::BIaddressof:
+  case Builtin::BI__addressof:
+  case Builtin::BI__builtin_addressof:
+    return true;
+  default:
+    break;
+  }
+  return hasQualifiedName(Function, AddressOf);
+}
+
+bool isDestructiveIterator(const CXXRecordDecl *Class) {
+  const auto *Specialization =
+      dyn_cast_or_null<ClassTemplateSpecializationDecl>(Class);
+  if (!Specialization || !hasQualifiedName(Specialization, DestructiveIterator))
+    return false;
+  for (const TemplateArgument &Argument :
+       Specialization->getTemplateArgs().asArray()) {
+    if (Argument.getKind() != TemplateArgument::Integral)
+      continue;
+    const auto *Enum = Argument.getIntegralType()->getAsEnumDecl();
+    if (!Enum || !hasQualifiedName(Enum, DestructiveFlags))
+      continue;
+    for (const EnumConstantDecl *Constant : Enum->enumerators())
+      if (Constant->getIdentifier() &&
+          Constant->getName() == "EMapIteratorFlags_Destructive" &&
+          (Argument.getAsIntegral() & Constant->getInitVal()) != 0)
+        return true;
+  }
+  return false;
 }
 
 bool isTrustedOperation(const FunctionDecl *Function, CTypeSummary *Types) {
@@ -193,9 +283,8 @@ bool isTrustedOperation(const FunctionDecl *Function, CTypeSummary *Types) {
   default:
     break;
   }
-  if (const IdentifierInfo *Name = Method->getIdentifier())
-    if (Name->getName() == "f_Next" || Name->getName() == "f_Prev")
-      return true;
+  if (hasQualifiedName(Method, StepsWithinOwner))
+    return true;
   return Method->isConst();
 }
 
@@ -236,9 +325,6 @@ bool returnsTwice(const FunctionDecl *Function) {
       Function->getASTContext().BuiltinInfo.isReturnsTwice(
           Function->getBuiltinID()))
     return true;
-  static const char *const ReturnsTwice[] = {
-      "setjmp", "sigsetjmp",  "_setjmp", "__sigsetjmp",
-      "vfork",  "getcontext", "savectx"};
   return hasQualifiedName(Function, ReturnsTwice);
 }
 
@@ -283,6 +369,10 @@ private:
   bool trustedHandle(unsigned Object) const;
   /// Whether \p Function belongs to \p Object's class.
   bool ofClass(const FunctionDecl *Function, unsigned Object) const;
+  /// Row 8 (d): whether an instruction reachable from the instruction at
+  /// \p Block, \p Index on any way mentions \p Object, the entries of `ends`
+  /// and `unwound` aside.
+  bool mentionedAfter(unsigned Block, unsigned Index, unsigned Object) const;
   /// Of a call or construction initializing \p Object: whether it doesn't
   /// take it (C2).
   bool initializesWithoutTaking(unsigned Object,
@@ -458,6 +548,40 @@ bool CCellPass::initializesWithoutTaking(unsigned Object,
       return true;
     if (Types && Types->givesTrustedHandle(dyn_cast<CXXMethodDecl>(Callee)))
       return true;
+  }
+  return false;
+}
+
+bool CCellPass::mentionedAfter(unsigned Block, unsigned Index,
+                               unsigned Object) const {
+  auto Names = [&](const COperand &Operand) {
+    return llvm::is_contained(mentioned(Operand), Object);
+  };
+  auto Mentions = [&](const CInstruction &Made) {
+    if (Made.Op == EOp::Ends || Made.Op == EOp::Unwound)
+      return false;
+    return Names(Made.Target) || Names(Made.Callee) ||
+           llvm::any_of(Made.Operands, Names);
+  };
+  const auto &After = IR.Blocks[Block].Instructions;
+  for (unsigned iMade = Index + 1; iMade < After.size(); ++iMade)
+    if (Mentions(After[iMade]))
+      return true;
+  // Every block reachable on any way, normal or exceptional (its own block
+  // again through a loop).
+  std::vector<bool> Seen(IR.Blocks.size());
+  llvm::SmallVector<unsigned, 16> Work;
+  for (const CEdge &Edge : IR.Blocks[Block].Successors)
+    Work.push_back(Edge.Block);
+  while (!Work.empty()) {
+    const unsigned At = Work.pop_back_val();
+    if (Seen[At])
+      continue;
+    Seen[At] = true;
+    if (llvm::any_of(IR.Blocks[At].Instructions, Mentions))
+      return true;
+    for (const CEdge &Edge : IR.Blocks[At].Successors)
+      Work.push_back(Edge.Block);
   }
   return false;
 }
@@ -678,10 +802,16 @@ void CCellPass::classify(unsigned Block, unsigned Index) {
               Method->isMoveAssignmentOperator()) &&
              trustedHandle(Object) && isTrustedOperation(Callee, Types)))
           continue;
-        // (d) the argument of a `co_return`'s own promise call, marked by
-        // the lowering, whose exception leaves the body.
-        if (Made.bCoreturnLeavesBody)
-          continue;
+        // (d) an argument (not the promise) of a `co_return`'s own promise
+        // call, marked by the lowering, when nothing reachable from it
+        // mentions the object again: decided on the IR.
+        if (Made.bCoreturn && iOperand > 0) {
+          ++Plan.CoreturnArguments;
+          if (!mentionedAfter(Block, Index, Object)) {
+            ++Plan.CoreturnExempt;
+            continue;
+          }
+        }
         // A resume registration's closure, given to the resume function
         // (§1.C.5): only the splices read and write it.
         if (Plan.Objects[Object].Place != ~0u &&

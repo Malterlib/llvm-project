@@ -266,7 +266,102 @@ CClassSupport supportOf(const Stmt *S) {
   return Refused("an unclassified statement");
 }
 
+} // namespace
+
+ECastClass castClassOf(CastKind Kind, const char **Reason) {
+  auto Refused = [&](const char *Why) {
+    if (Reason)
+      *Reason = Why;
+    return ECastClass::Refused;
+  };
+  switch (Kind) {
+  case CK_NoOp:
+  case CK_DerivedToBase:
+  case CK_UncheckedDerivedToBase:
+  case CK_BaseToDerived:
+  case CK_Dynamic:
+  case CK_ToUnion:
+  case CK_AtomicToNonAtomic:
+  case CK_NonAtomicToAtomic:
+  case CK_BaseToDerivedMemberPointer:
+  case CK_DerivedToBaseMemberPointer:
+  case CK_NullToPointer:
+  case CK_NullToMemberPointer:
+  // Retain and release of an Objective-C object: the same pointer.
+  case CK_ARCProduceObject:
+  case CK_ARCConsumeObject:
+  case CK_ARCReclaimReturnedObject:
+    return ECastClass::KeepsPlace;
+  case CK_BitCast:
+  case CK_LValueBitCast:
+  case CK_LValueToRValueBitCast:
+  case CK_ReinterpretMemberPointer:
+  case CK_IntegralToPointer:
+  case CK_PointerToIntegral:
+  case CK_CPointerToObjCPointerCast:
+  case CK_BlockPointerToObjCPointerCast:
+  case CK_AnyPointerToBlockPointerCast:
+  case CK_ObjCObjectLValueCast:
+    return ECastClass::Reinterprets;
+  case CK_LValueToRValue:
+  case CK_ArrayToPointerDecay:
+  case CK_FunctionToPointerDecay:
+  case CK_BuiltinFnToFnPtr:
+  case CK_ToVoid:
+  case CK_PointerToBoolean:
+  case CK_MemberPointerToBoolean:
+  case CK_IntegralToBoolean:
+  case CK_FloatingToBoolean:
+  case CK_FixedPointToBoolean:
+  case CK_FloatingComplexToBoolean:
+  case CK_IntegralComplexToBoolean:
+  case CK_MatrixCast:
+  case CK_VectorSplat:
+  case CK_IntegralCast:
+  case CK_IntegralToFloating:
+  case CK_FloatingToFixedPoint:
+  case CK_FixedPointToFloating:
+  case CK_FixedPointCast:
+  case CK_FixedPointToIntegral:
+  case CK_IntegralToFixedPoint:
+  case CK_FloatingToIntegral:
+  case CK_BooleanToSignedIntegral:
+  case CK_FloatingCast:
+  case CK_FloatingRealToComplex:
+  case CK_FloatingComplexToReal:
+  case CK_FloatingComplexCast:
+  case CK_FloatingComplexToIntegralComplex:
+  case CK_IntegralRealToComplex:
+  case CK_IntegralComplexToReal:
+  case CK_IntegralComplexCast:
+  case CK_IntegralComplexToFloatingComplex:
+    return ECastClass::Value;
+  case CK_UserDefinedConversion:
+  case CK_ConstructorConversion:
+  // A block copied to the heap.
+  case CK_ARCExtendBlockObject:
+  case CK_CopyAndAutoreleaseBlockObject:
+    return ECastClass::Call;
+  case CK_AddressSpaceConversion:
+    return Refused("an address-space cast");
+  case CK_ZeroToOCLOpaqueType:
+  case CK_IntToOCLSampler:
+    return Refused("OpenCL");
+  case CK_HLSLVectorTruncation:
+  case CK_HLSLMatrixTruncation:
+  case CK_HLSLArrayRValue:
+  case CK_HLSLElementwiseCast:
+  case CK_HLSLAggregateSplatCast:
+    return Refused("HLSL");
+  case CK_Dependent:
+    return Refused("dependent or invalid code");
+  }
+  return Refused("an unclassified cast");
+}
+
 #pragma clang diagnostic pop
+
+namespace {
 
 /// Whether a designator of \p Init (of braces) names an array element.
 bool designatesElement(const Expr *Init) {
@@ -354,6 +449,13 @@ void CSubsetWalk::walk(const Stmt *Top) {
     if (Support.Support == ESupport::Refused) {
       refuse(Support.Reason, S);
       return;
+    }
+    if (const auto *Cast = dyn_cast<CastExpr>(S)) {
+      const char *Reason = nullptr;
+      if (castClassOf(Cast->getCastKind(), &Reason) == ECastClass::Refused) {
+        refuse(Reason, S);
+        return;
+      }
     }
     // Jumps out of or into a statement expression (a `goto` is compared at
     // the end, with its label's).
