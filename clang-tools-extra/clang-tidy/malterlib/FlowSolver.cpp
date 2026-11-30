@@ -117,20 +117,21 @@ namespace {
 struct CSolverPlace {
   CPlace Place;
   int Parent = -1;
+  /// The place its path starts at (itself when it has no steps).
+  unsigned Root = 0;
   QualType Type;
-  /// Its root is a local or a temporary, and no step leaves the object.
+  /// A frame object or a containment subplace of one: it is private while
+  /// its object hasn't left (CONTRACTS.md §1.A). Everything else is memory.
   bool bFrame = false;
   /// What it holds before anything is stored in it is `uninit`: a part of a
-  /// local, a temporary, a heap object, an exception, the return slot, or of
-  /// the object a constructor makes.
+  /// local that isn't a parameter, or of a temporary.
   bool bUninit = false;
   /// Every step is one place: no unknown element, member or `Any`.
   bool bConcrete = true;
-  /// Of static or thread storage duration.
-  bool bGlobal = false;
-  bool bHeap = false;
   /// The number of steps, `Any` not counted.
   unsigned Depth = 0;
+  /// Its last step is `Any` (past the path limit), which takes every
+  /// further step but a `Deref` of a frame place.
   bool bEndsInAny = false;
   llvm::SmallVector<unsigned, 2> Children;
   /// The children that are a base subobject, whose entries hold for the
@@ -176,6 +177,8 @@ public:
   llvm::DenseMap<unsigned, std::pair<unsigned, unsigned>> Definitions;
   std::vector<llvm::BitVector> LiveIn;
   bool bConstructor = false;
+  /// A default's root, whose `This` and `ReturnSlot` are the use's objects.
+  bool bDefault = false;
 
   std::vector<CState> In;
   std::vector<unsigned> Passes;
@@ -184,21 +187,16 @@ public:
   std::vector<CPointState> Points;
   bool bReplaying = false;
   unsigned CurrentSite = 0;
+  /// The instruction transferred is an array filler's.
+  bool bFilling = false;
 
   // Places.
   unsigned intern(const CPlace &Place);
   void finish(unsigned Id);
   unsigned stepPlace(unsigned Id, CStep Step);
+  unsigned stepPath(unsigned Id, llvm::ArrayRef<CStep> Suffix);
   QualType rootType(const CPlace &Place) const;
   QualType stepType(QualType Parent, const CStep &Step) const;
-  /// Whether what the place holds can designate a place: not a number.
-  bool canPoint(unsigned Id) const {
-    const QualType Type = Places[Id].Type;
-    if (Type.isNull() || Type->isReferenceType())
-      return true;
-    const QualType Canonical = Type.getCanonicalType();
-    return !(Canonical->isArithmeticType() || Canonical->isEnumeralType());
-  }
   bool mutOf(unsigned Id) const {
     return Places[Id].Type.isNull() || !Places[Id].Type.isConstQualified();
   }
@@ -211,39 +209,42 @@ public:
   unsigned functionId(const FunctionDecl *Function);
   bool covers(const CStep &Base, const CStep &Field) const;
 
-  // The environment.
-  CValue initial(unsigned Id) const;
+  // Private places and memory.
+  bool isPrivate(const CState &S, unsigned Id) const {
+    return Places[Id].bFrame && !S.Left.contains(Places[Id].Root);
+  }
+  CValue memoryValue(unsigned Id);
+  CValue initial(unsigned Id);
+  CValue sourced(unsigned Id);
+  CValue load(CState &S, unsigned Id);
+  bool hasValue(const CState &S, unsigned Id) const;
   int find(const CPlace &Place) const;
-  void aliasesOf(unsigned Id, llvm::SmallVectorImpl<unsigned> &Out) const;
-  /// Whether a step of the place stands for several places.
-  bool isWildcardPlace(unsigned Id) const { return !Places[Id].bConcrete; }
-  CValue lookup(const CState &S, unsigned Id) const;
-  CValue contents(const CState &S, unsigned Id) const;
-  template <typename F>
-  void forEachUnder(unsigned Id, bool bCross, F &&Fn) const;
-  bool isEscaped(const CState &S, unsigned Id) const;
-  bool strongable(const CState &S, unsigned Id) const;
+  void variantsOf(unsigned Id,
+                  llvm::SmallVectorImpl<std::pair<unsigned, unsigned>> &Out);
+  CValue lookup(const CState &S, unsigned Id);
+  CValue contents(const CState &S, unsigned Id);
+  template <typename F> void forEachUnder(unsigned Id, F &&Fn) const;
   void settle(CState &S, CValue &Value);
   void joinValue(CState &S, CValue &Into, const CValue &From);
-  void strongStore(CState &S, unsigned Id, CValue Value);
+  void strongStore(CState &S, unsigned Id, CValue Value,
+                   llvm::ArrayRef<unsigned> Sources = {});
   void weakStore(CState &S, unsigned Id, const CValue &Value);
-  void deepAdd(CState &S, unsigned Id, const CValue &Value);
-  void deepStore(CState &S, unsigned Id, const CValue &Value,
-                 llvm::DenseSet<unsigned> &Visited);
   void store(CState &S, const CValue &Destination, const CValue &Value);
-  void writeUnknown(CState &S, const CValue &Value);
-  void escape(CState &S, const CValue &Value);
-  void havoc(CState &S, unsigned Site);
+  bool copyObject(CState &S, const CValue &Destination, const CValue &Source);
+  void leave(CState &S, const CValue &Value, bool bConstView = false);
+  void leavePlace(CState &S, unsigned Id, bool bMut);
+  CValue reach(CState &S, const CValue &Value, bool *bMutInside);
   void setRegister(CState &S, unsigned Register, CValue Value);
 
   // Transfers.
-  CValue valueOf(const CState &S, const COperand &Operand) const;
+  CValue valueOf(const CState &S, const COperand &Operand);
   void transfer(CState &S, unsigned Block, unsigned Index);
   void call(CState &S, const FunctionDecl *Callee, ECallForm Form,
             llvm::ArrayRef<CValue> Arguments, const CInstruction &Instruction,
             const CValue *ResultObject);
+  void end(CState &S, const CValue &Ended, bool bBegins);
   void applyDefault(CState &S, const CInstruction &Instruction);
-  bool refine(CState &S, unsigned Block, bool bTrue) const;
+  bool refine(CState &S, unsigned Block, bool bTrue);
   bool pointerTest(unsigned Register, bool bTrue, unsigned &Pointer,
                    bool &bNonNull) const;
   bool joinState(CState &Into, const CState &From,
@@ -276,6 +277,38 @@ static std::vector<uintptr_t> keyOf(const CPlace &Place) {
   return Key;
 }
 
+/// Whether \p Step stands for several places: an element at an index that
+/// can't be told, a member a member pointer gives, a subplace past the path
+/// limit.
+static bool isWildcard(const CStep &Step) {
+  return (Step.Kind == EStep::Element && Step.Index < 0) ||
+         (Step.Kind == EStep::Field && !Step.Declaration) ||
+         Step.Kind == EStep::Any;
+}
+
+/// Whether the wildcard \p Wild may be the place \p Step makes.
+static bool wildcardCovers(const CStep &Wild, const CStep &Step) {
+  if (Step.Kind == EStep::Deref)
+    return false;
+  switch (Wild.Kind) {
+  case EStep::Element:
+    return Step.Kind == EStep::Element;
+  case EStep::Field:
+    return Step.Kind == EStep::Field;
+  case EStep::Any:
+    return Wild.Index <= 0;
+  case EStep::Base:
+  case EStep::Deref:
+    return false;
+  }
+  return false;
+}
+
+static bool sameStep(const CStep &Left, const CStep &Right) {
+  return Left.Kind == Right.Kind && Left.Declaration == Right.Declaration &&
+         Left.Index == Right.Index;
+}
+
 unsigned CFlowSolver::CImpl::intern(const CPlace &Place) {
   auto [It, bNew] = PlaceIds.try_emplace(keyOf(Place), Places.size());
   if (!bNew)
@@ -291,22 +324,21 @@ void CFlowSolver::CImpl::finish(unsigned Id) {
   const CPlace Place = Places[Id].Place;
   if (Place.Path.empty()) {
     CSolverPlace &Made = Places[Id];
+    Made.Root = Id;
     Made.Type = rootType(Place);
-    Made.bFrame = Place.Root == ERoot::Local || Place.Root == ERoot::Temporary;
+    // The frame: the root's locals and temporaries; of a default, also the
+    // objects of its use it makes (CONTRACTS.md §1.A).
+    Made.bFrame =
+        Place.Root == ERoot::Local || Place.Root == ERoot::Temporary ||
+        (bDefault &&
+         (Place.Root == ERoot::This || Place.Root == ERoot::ReturnSlot));
     const auto *Variable =
         Place.Root == ERoot::Local
             ? dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Place.Anchor))
             : nullptr;
     Made.bUninit = (Place.Root == ERoot::Local &&
                     !isa_and_nonnull<ParmVarDecl>(Variable)) ||
-                   Place.Root == ERoot::Temporary ||
-                   Place.Root == ERoot::Heap ||
-                   Place.Root == ERoot::Exception ||
-                   Place.Root == ERoot::ReturnSlot ||
-                   (Place.Root == ERoot::This && bConstructor);
-    Made.bGlobal =
-        Place.Root == ERoot::Global || Place.Root == ERoot::ThreadLocal;
-    Made.bHeap = Place.Root == ERoot::Heap;
+                   Place.Root == ERoot::Temporary;
     return;
   }
   CPlace Prefix = Place;
@@ -316,31 +348,35 @@ void CFlowSolver::CImpl::finish(unsigned Id) {
   const CSolverPlace &Up = Places[Parent];
   CSolverPlace &Made = Places[Id];
   Made.Parent = Parent;
+  Made.Root = Up.Root;
   Made.Type = stepType(Up.Type, Step);
-  const bool bLeaves = Step.Kind == EStep::Deref;
-  Made.bFrame = Up.bFrame && !bLeaves && Step.Kind != EStep::Any;
+  // Through a pointer is memory; `Any` of index 1 is somewhere reached
+  // through one.
+  const bool bLeaves =
+      Step.Kind == EStep::Deref || (Step.Kind == EStep::Any && Step.Index > 0);
+  Made.bFrame = Up.bFrame && !bLeaves;
   Made.bUninit = Up.bUninit && !bLeaves;
-  Made.bConcrete = Up.bConcrete && Step.Kind != EStep::Any &&
-                   !(Step.Kind == EStep::Element && Step.Index < 0) &&
-                   !(Step.Kind == EStep::Field && !Step.Declaration);
-  Made.bGlobal = Up.bGlobal;
-  Made.bHeap = Up.bHeap;
+  Made.bConcrete = Up.bConcrete && !isWildcard(Step);
   Made.bEndsInAny = Step.Kind == EStep::Any;
   Made.Depth = Up.Depth + (Step.Kind == EStep::Any ? 0 : 1);
   Places[Parent].Children.push_back(Id);
-  if (Step.Kind == EStep::Any || (Step.Kind == EStep::Element && Step.Index < 0) ||
-      (Step.Kind == EStep::Field && !Step.Declaration))
+  if (isWildcard(Step))
     Places[Parent].bWildcardChildren = true;
   if (Step.Kind == EStep::Base)
     Places[Parent].BaseChildren.push_back(Id);
 }
 
 unsigned CFlowSolver::CImpl::stepPlace(unsigned Id, CStep Step) {
-  if (Places[Id].bEndsInAny)
-    return Id;
+  // Past the path limit: `Any` takes every step, but a frame place's
+  // `Deref`, which leaves the object (SOLVER.md §1).
+  if (Places[Id].bEndsInAny) {
+    if (Step.Kind != EStep::Deref || !Places[Id].bFrame)
+      return Id;
+    Step = {EStep::Any, nullptr, 1};
+  }
   // A member of a base subobject is named by its declaration on the object
-  // (LOWERING.md §1).
-  if (Step.Kind == EStep::Field)
+  // (LOWERING.md §1), and a base of a base is a base of the object.
+  if (Step.Kind == EStep::Field || Step.Kind == EStep::Base)
     while (!Places[Id].Place.Path.empty() &&
            Places[Id].Place.Path.back().Kind == EStep::Base)
       Id = Places[Id].Parent;
@@ -351,10 +387,18 @@ unsigned CFlowSolver::CImpl::stepPlace(unsigned Id, CStep Step) {
       if (Stats.PathLimitAt.size() < 16)
         Stats.PathLimitAt.push_back(siteLocation(CurrentSite));
     }
-    Step = {EStep::Any, nullptr, -1};
+    Step = {EStep::Any, nullptr,
+            Step.Kind == EStep::Deref || !Places[Id].bFrame ? 1 : -1};
   }
   Place.Path.push_back(Step);
   return intern(Place);
+}
+
+unsigned CFlowSolver::CImpl::stepPath(unsigned Id,
+                                      llvm::ArrayRef<CStep> Suffix) {
+  for (const CStep &Step : Suffix)
+    Id = stepPlace(Id, Step);
+  return Id;
 }
 
 QualType CFlowSolver::CImpl::rootType(const CPlace &Place) const {
@@ -450,19 +494,22 @@ bool CFlowSolver::CImpl::covers(const CStep &Base, const CStep &Field) const {
          Class->isDerivedFrom(Owner);
 }
 
-// The environment.
+// Private places and memory.
 
-CValue CFlowSolver::CImpl::initial(unsigned Id) const {
-  // What a place holds before the root stores anything in it: `uninit`, or
-  // what it points to on entry, `place.Deref` (CONTRACTS.md §1).
+CValue CFlowSolver::CImpl::memoryValue(unsigned Id) {
+  // What the declaration of a place of memory says it holds: what it holds,
+  // `Held(place)` (the place `P.Deref`), of which nothing more is known; a
+  // pointer may be null (CONTRACTS.md §1.A).
   CValue Value;
-  const bool bUninit = Places[Id].bUninit;
-  const bool bEndsInAny = Places[Id].bEndsInAny;
-  const QualType Declared = Places[Id].Type;
-  if (bUninit) {
-    Value.add(CTarget::make(ETarget::Uninit, 0, false));
+  if (Places[Id].bEndsInAny) {
+    Value.add(CTarget::make(
+        ETarget::Place,
+        Places[Id].bFrame ? stepPlace(Id, {EStep::Deref, nullptr, -1}) : Id,
+        true));
+    Value.add(CTarget::make(ETarget::Null, 0, false));
     return Value;
   }
+  const QualType Declared = Places[Id].Type;
   const QualType Type = Declared.isNull()
                             ? QualType()
                             : Declared.getCanonicalType().getNonReferenceType();
@@ -474,44 +521,67 @@ CValue CFlowSolver::CImpl::initial(unsigned Id) const {
       (Type->isArithmeticType() || Type->isEnumeralType() ||
        Type->isFunctionType() || Type->isVectorType()))
     return Value;
-  // The pointee, a target that can change what it shows unless it is
-  // const; past the path limit, the place itself. The solver's place table
-  // is a cache that lookups add to.
-  if (bEndsInAny) {
-    Value.add(CTarget::make(ETarget::Place, Id, true));
-    return Value;
-  }
-  auto *Self = const_cast<CImpl *>(this);
-  const unsigned Pointee = Self->stepPlace(Id, {EStep::Deref, nullptr, -1});
-  Value.add(placeTarget(Pointee));
+  Value.add(placeTarget(stepPlace(Id, {EStep::Deref, nullptr, -1})));
+  if (Type.isNull() ||
+      (!Declared->isReferenceType() &&
+       (Type->isAnyPointerType() || Type->isBlockPointerType() ||
+        Type->isMemberPointerType())))
+    Value.add(CTarget::make(ETarget::Null, 0, false));
   return Value;
 }
 
-/// Whether \p Step stands for several places: an element at an index that
-/// can't be told, a member a member pointer gives, a subplace past the path
-/// limit.
-static bool isWildcard(const CStep &Step) {
-  return (Step.Kind == EStep::Element && Step.Index < 0) ||
-         (Step.Kind == EStep::Field && !Step.Declaration) ||
-         Step.Kind == EStep::Any;
+CValue CFlowSolver::CImpl::initial(unsigned Id) {
+  // A private place before the root stores anything in it: `uninit` of a
+  // local or a temporary, what it was given of a by-value parameter (its
+  // declaration's, as of memory).
+  if (Places[Id].bUninit) {
+    CValue Value;
+    Value.add(CTarget::make(ETarget::Uninit, 0, false));
+    return Value;
+  }
+  return memoryValue(Id);
 }
 
-/// Whether the wildcard \p Wild may be the place \p Step makes.
-static bool wildcardCovers(const CStep &Wild, const CStep &Step) {
-  if (Step.Kind == EStep::Deref || &Wild == &Step)
-    return false;
-  switch (Wild.Kind) {
-  case EStep::Element:
-    return Step.Kind == EStep::Element;
-  case EStep::Field:
-    return Step.Kind == EStep::Field;
-  case EStep::Any:
-    return true;
-  case EStep::Base:
-  case EStep::Deref:
-    return false;
+CValue CFlowSolver::CImpl::sourced(unsigned Id) {
+  // What a subplace of a copy holds of its source's: the source's initial
+  // content, or what the declaration of memory says.
+  return Places[Id].bFrame ? initial(Id) : memoryValue(Id);
+}
+
+bool CFlowSolver::CImpl::hasValue(const CState &S, unsigned Id) const {
+  // Of the object a constructor makes: whether the member or base the place
+  // is in has had its initializer on every path.
+  for (int At = Id; At >= 0; At = Places[At].Parent) {
+    if (llvm::binary_search(S.HasValue, static_cast<unsigned>(At)))
+      return true;
+    if (Places[At].Parent >= 0 &&
+        Places[At].Place.Path.back().Kind == EStep::Field)
+      for (const unsigned Base : Places[Places[At].Parent].BaseChildren)
+        if (covers(Places[Base].Place.Path.back(),
+                   Places[At].Place.Path.back()) &&
+            llvm::binary_search(S.HasValue, Base))
+          return true;
   }
   return false;
+}
+
+CValue CFlowSolver::CImpl::load(CState &S, unsigned Id) {
+  if (isPrivate(S, Id))
+    return lookup(S, Id);
+  // Memory: what the declaration says; of the object a constructor makes,
+  // nothing before its initializer has run (CONTRACTS.md §1).
+  CValue Value = memoryValue(Id);
+  if (bConstructor && Places[Places[Id].Root].Place.Root == ERoot::This &&
+      Places[Id].bFrame == false && !hasValue(S, Id)) {
+    bool bThrough = false;
+    for (int At = Id; Places[At].Parent >= 0; At = Places[At].Parent)
+      bThrough |= Places[At].Place.Path.back().Kind == EStep::Deref ||
+                  (Places[At].Place.Path.back().Kind == EStep::Any &&
+                   Places[At].Place.Path.back().Index > 0);
+    if (!bThrough)
+      Value.add(CTarget::make(ETarget::Uninit, 0, false));
+  }
+  return Value;
 }
 
 int CFlowSolver::CImpl::find(const CPlace &Place) const {
@@ -519,76 +589,91 @@ int CFlowSolver::CImpl::find(const CPlace &Place) const {
   return It == PlaceIds.end() ? -1 : static_cast<int>(It->second);
 }
 
-void CFlowSolver::CImpl::aliasesOf(unsigned Id,
-                                   llvm::SmallVectorImpl<unsigned> &Out) const {
-  // The places there are that \p Id may be, through its wildcard steps,
-  // and that may be it.
-  llvm::SmallVector<CStep, 4> Suffix;
-  for (unsigned At = Id; Places[At].Parent >= 0; At = Places[At].Parent) {
-    const CStep &Step = Places[At].Place.Path.back();
-    if (Step.Kind == EStep::Deref)
-      break;
-    if (!isWildcard(Step) && !Places[Places[At].Parent].bWildcardChildren) {
-      Suffix.push_back(Step);
-      continue;
-    }
-    for (const unsigned Sibling : Places[Places[At].Parent].Children) {
-      if (Sibling == At)
-        continue;
-      const CStep &Other = Places[Sibling].Place.Path.back();
-      if (!(isWildcard(Step) && wildcardCovers(Step, Other)) &&
-          !(isWildcard(Other) && wildcardCovers(Other, Step)))
-        continue;
-      CPlace Alias = Places[Sibling].Place;
-      Alias.Path.append(Suffix.rbegin(), Suffix.rend());
-      if (const int Found = find(Alias); Found >= 0)
-        Out.push_back(Found);
-    }
-    Suffix.push_back(Step);
-  }
+void CFlowSolver::CImpl::variantsOf(
+    unsigned Id, llvm::SmallVectorImpl<std::pair<unsigned, unsigned>> &Out) {
+  // The places \p Id may be, or that may be it, through the wildcard steps
+  // of its path or of its siblings', each with the depth of the first step
+  // where it differs from Id (SOLVER.md §2).
+  llvm::SmallVector<unsigned, 8> Chain;
+  for (int At = Id; At >= 0; At = Places[At].Parent)
+    Chain.push_back(At);
+  std::reverse(Chain.begin(), Chain.end());
+  const unsigned nSteps = Chain.size() - 1;
+  // Depth-first over the alternatives at each step.
+  std::function<void(unsigned, unsigned, int)> Walk =
+      [&](unsigned Depth, unsigned At, int Diverged) {
+        if (Depth == nSteps) {
+          if (Diverged >= 0)
+            Out.push_back({At, static_cast<unsigned>(Diverged)});
+          return;
+        }
+        const CStep &Step = Places[Chain[Depth + 1]].Place.Path.back();
+        for (const unsigned Child : Places[At].Children) {
+          const CStep &Other = Places[Child].Place.Path.back();
+          const bool bSame = sameStep(Other, Step);
+          if (!bSame && !(Places[At].bWildcardChildren &&
+                          ((isWildcard(Other) && wildcardCovers(Other, Step)) ||
+                           (isWildcard(Step) && wildcardCovers(Step, Other)))))
+            continue;
+          Walk(Depth + 1, Child,
+               Diverged >= 0 ? Diverged
+               : bSame       ? -1
+                             : static_cast<int>(Depth));
+        }
+      };
+  Walk(0, Chain[0], -1);
 }
 
-CValue CFlowSolver::CImpl::lookup(const CState &S, unsigned Id) const {
+CValue CFlowSolver::CImpl::lookup(const CState &S, unsigned Id) {
+  // The value of a private place: its prefixes' entries in the same object,
+  // up to a Whole one; then those of the places it may be (variants); then
+  // its initial content.
   CValue Result;
-  bool bCrossed = false;
-  bool bMutPath = true;
-  // What the places it may be, or that may be it, hold; their entries never
-  // decide alone.
-  if (!S.Env.empty()) {
-    llvm::SmallVector<unsigned, 4> Aliases;
-    aliasesOf(Id, Aliases);
-    for (const unsigned Alias : Aliases)
-      if (const auto It = S.Env.find(Alias); It != S.Env.end())
-        Result.join(It->second.Value);
-  }
-  for (unsigned At = Id;;) {
-    if (const auto It = S.Env.find(At); It != S.Env.end()) {
-      if (!bCrossed) {
-        Result.join(It->second.Value);
-        if (It->second.bWhole)
-          return Result;
-      } else if (bMutPath)
-        Result.join(It->second.Deep);
+  // From \p From up its prefixes; of a variant only those longer than
+  // \p Common, the length of the path it shares with Id.
+  auto Walk = [&](unsigned From, int Common) {
+    llvm::SmallVector<CStep, 4> Suffix;
+    for (unsigned At = From;;) {
+      if (Common >= 0 &&
+          Places[At].Place.Path.size() <= static_cast<unsigned>(Common))
+        return false;
+      if (const auto It = S.Env.find(At); It != S.Env.end()) {
+        const CEntry &Entry = It->second;
+        if (Suffix.empty() || Entry.Sources.empty())
+          Result.join(Entry.Value);
+        else {
+          llvm::SmallVector<CStep, 4> Path(Suffix.rbegin(), Suffix.rend());
+          for (const unsigned Source : Entry.Sources)
+            Result.join(sourced(stepPath(Source, Path)));
+        }
+        if (Entry.bWhole)
+          return true;
+      }
+      const CSolverPlace &Place = Places[At];
+      if (Place.Parent < 0)
+        return false;
+      const CStep &Step = Place.Place.Path.back();
+      // A member of a base subobject that has an entry of its own.
+      if (Step.Kind == EStep::Field)
+        for (const unsigned Base : Places[Place.Parent].BaseChildren)
+          if (covers(Places[Base].Place.Path.back(), Step))
+            if (const auto It = S.Env.find(Base); It != S.Env.end()) {
+              Result.join(It->second.Value);
+              if (It->second.bWhole)
+                return true;
+            }
+      Suffix.push_back(Step);
+      At = Place.Parent;
     }
-    const CSolverPlace &Place = Places[At];
-    if (Place.Parent < 0)
-      break;
-    const CStep &Step = Place.Place.Path.back();
-    // A member of a base subobject that has an entry of its own.
-    if (!bCrossed && Step.Kind == EStep::Field)
-      for (const unsigned Base : Places[Place.Parent].BaseChildren)
-        if (covers(Places[Base].Place.Path.back(), Step))
-          if (const auto It = S.Env.find(Base); It != S.Env.end()) {
-            Result.join(It->second.Value);
-            if (It->second.bWhole)
-              return Result;
-          }
-    if (Step.Kind == EStep::Deref) {
-      bCrossed = true;
-      bMutPath &= mutOf(At);
-    }
-    At = Place.Parent;
-  }
+  };
+  if (S.Env.empty())
+    return initial(Id);
+  llvm::SmallVector<std::pair<unsigned, unsigned>, 4> Variants;
+  variantsOf(Id, Variants);
+  for (const auto &[Variant, Common] : Variants)
+    Walk(Variant, static_cast<int>(Common));
+  if (Walk(Id, -1))
+    return Result;
   // An element at an index that can't be told of an array whose every
   // element has an entry holds what they hold.
   if (const int Parent = Places[Id].Parent;
@@ -602,24 +687,20 @@ CValue CFlowSolver::CImpl::lookup(const CState &S, unsigned Id) const {
         const CStep &Step = Places[Sibling].Place.Path.back();
         if (Step.Kind == EStep::Element && Step.Index >= 0 &&
             static_cast<unsigned>(Step.Index) < nElements &&
-            S.Env.count(Sibling))
+            S.Env.count(Sibling) && S.Env.find(Sibling)->second.bWhole)
           ++nTracked;
       }
       if (nElements && nTracked == nElements)
         return Result;
     }
   Result.join(initial(Id));
-  if (Places[Id].bGlobal && !S.GlobalHavoc.empty())
-    Result.join(S.GlobalHavoc);
   return Result;
 }
 
 template <typename F>
-void CFlowSolver::CImpl::forEachUnder(unsigned Id, bool bCross,
-                                      F &&Fn) const {
-  // The place, its subplaces in the same object, and with bCross those
-  // reached through pointers that can change what they show; a base
-  // subobject's members named on its object too.
+void CFlowSolver::CImpl::forEachUnder(unsigned Id, F &&Fn) const {
+  // The place and its subplaces in the same object; a base subobject's
+  // members named on its object too.
   llvm::SmallVector<unsigned, 16> Work{Id};
   llvm::DenseSet<unsigned> Seen;
   if (const CSolverPlace &Place = Places[Id];
@@ -633,33 +714,25 @@ void CFlowSolver::CImpl::forEachUnder(unsigned Id, bool bCross,
     if (!Seen.insert(At).second)
       continue;
     Fn(At);
-    for (const unsigned Child : Places[At].Children) {
-      const EStep Kind = Places[Child].Place.Path.back().Kind;
-      if (Kind == EStep::Deref && (!bCross || !mutOf(Child)))
-        continue;
-      Work.push_back(Child);
-    }
+    for (const unsigned Child : Places[At].Children)
+      if (Places[Child].bFrame == Places[At].bFrame)
+        Work.push_back(Child);
   }
 }
 
-bool CFlowSolver::CImpl::isEscaped(const CState &S, unsigned Id) const {
-  if (S.Escaped.empty())
-    return false;
-  for (int At = Id; At >= 0; At = Places[At].Parent)
-    if (S.Escaped.contains(At))
-      return true;
-  return false;
-}
-
-bool CFlowSolver::CImpl::strongable(const CState &S, unsigned Id) const {
-  // One place, which nothing else can write: no unknown step, not one of
-  // the objects a `new` stands for, its address not left.
-  return Places[Id].bConcrete && !Places[Id].bHeap && !isEscaped(S, Id);
+CValue CFlowSolver::CImpl::contents(const CState &S, unsigned Id) {
+  // Everything a private object holds: its value and its parts' entries.
+  CValue Result = lookup(S, Id);
+  forEachUnder(Id, [&](unsigned At) {
+    if (const auto It = S.Env.find(At); It != S.Env.end())
+      Result.join(It->second.Value);
+  });
+  return Result;
 }
 
 void CFlowSolver::CImpl::settle(CState &S, CValue &Value) {
-  // The target cap: past it the places leave and the value is `unknown`,
-  // which absorbs places from then on (SOLVER.md §4).
+  // The target cap: past it the value is `unknown`, the top, and its
+  // private places leave (SOLVER.md §4).
   unsigned nPlaces = 0;
   for (const CTarget Target : Value.Targets)
     nPlaces += Target.kind() == ETarget::Place;
@@ -685,7 +758,7 @@ void CFlowSolver::CImpl::settle(CState &S, CValue &Value) {
   }
   Kept.add(CTarget::make(ETarget::Unknown, 0, bMut));
   Value = std::move(Kept);
-  escape(S, Left);
+  leave(S, Left);
 }
 
 void CFlowSolver::CImpl::joinValue(CState &S, CValue &Into,
@@ -698,13 +771,14 @@ void CFlowSolver::CImpl::joinValue(CState &S, CValue &Into,
     settle(S, Into);
     return;
   }
-  CValue Places_;
+  // A capped value absorbs places: they leave.
+  CValue Absorbed;
   CValue Rest = From;
   Rest.Targets.clear();
   for (const CTarget Target : From.Targets)
-    (Target.kind() == ETarget::Place ? Places_ : Rest).add(Target);
+    (Target.kind() == ETarget::Place ? Absorbed : Rest).add(Target);
   Into.join(Rest);
-  escape(S, Places_);
+  leave(S, Absorbed);
 }
 
 void CFlowSolver::CImpl::setRegister(CState &S, unsigned Register,
@@ -715,29 +789,32 @@ void CFlowSolver::CImpl::setRegister(CState &S, unsigned Register,
   S.Registers[Register] = std::move(Value);
 }
 
-void CFlowSolver::CImpl::strongStore(CState &S, unsigned Id, CValue Value) {
+void CFlowSolver::CImpl::strongStore(CState &S, unsigned Id, CValue Value,
+                                     llvm::ArrayRef<unsigned> Sources) {
   settle(S, Value);
+  if (!isPrivate(S, Id))
+    return;
   llvm::SmallVector<unsigned, 8> Under;
-  forEachUnder(Id, false, [&](unsigned At) { Under.push_back(At); });
+  forEachUnder(Id, [&](unsigned At) { Under.push_back(At); });
   for (const unsigned At : Under)
     S.Env.erase(At);
   CEntry &Entry = S.Env[Id];
   Entry.Value = std::move(Value);
+  Entry.Sources.assign(Sources.begin(), Sources.end());
+  llvm::sort(Entry.Sources);
+  Entry.Sources.erase(std::unique(Entry.Sources.begin(), Entry.Sources.end()),
+                      Entry.Sources.end());
   Entry.bWhole = true;
 }
 
 void CFlowSolver::CImpl::weakStore(CState &S, unsigned Id,
                                    const CValue &Value) {
+  if (!isPrivate(S, Id))
+    return;
+  // Into every entry under the place (a Whole one there would otherwise
+  // hide it), and an added entry of its own.
   llvm::SmallVector<unsigned, 8> Tracked;
-  llvm::SmallVector<unsigned, 4> Aliases;
-  aliasesOf(Id, Aliases);
-  for (const unsigned Alias : Aliases)
-    if (isWildcardPlace(Id))
-      forEachUnder(Alias, false, [&](unsigned At) {
-        if (S.Env.count(At))
-          Tracked.push_back(At);
-      });
-  forEachUnder(Id, false, [&](unsigned At) {
+  forEachUnder(Id, [&](unsigned At) {
     if (S.Env.count(At))
       Tracked.push_back(At);
   });
@@ -747,135 +824,213 @@ void CFlowSolver::CImpl::weakStore(CState &S, unsigned Id,
     joinValue(S, S.Env[Id].Value, Value);
 }
 
-void CFlowSolver::CImpl::deepAdd(CState &S, unsigned Id,
-                                 const CValue &Value) {
-  // Value added to the place, to every subplace and to what is reached
-  // through pointers that can change what they show.
-  weakStore(S, Id, Value);
-  llvm::SmallVector<unsigned, 8> Tracked;
-  forEachUnder(Id, true, [&](unsigned At) {
-    if (S.Env.count(At))
-      Tracked.push_back(At);
-  });
-  for (const unsigned At : Tracked)
-    joinValue(S, S.Env[At].Value, Value);
-  joinValue(S, S.Env[Id].Deep, Value);
-}
-
-void CFlowSolver::CImpl::deepStore(CState &S, unsigned Id, const CValue &Value,
-                                   llvm::DenseSet<unsigned> &Visited) {
-  // What an unknown write through a view of the place may change: the place,
-  // what is in it, and what it points to through views that can change what
-  // they show, transitively (CONTRACTS.md §1, Mutate).
-  // What it points to is taken before the write adds to it. A target that
-  // can't be told is a place of its own, which no place the solver tracks
-  // is (SOLVER.md §3).
-  llvm::SmallVector<unsigned, 8> Work{Id};
-  while (!Work.empty()) {
-    const unsigned At = Work.pop_back_val();
-    if (!Visited.insert(At).second)
-      continue;
-    forEachUnder(At, true, [&](unsigned Under) {
-      const auto It = S.Env.find(Under);
-      if (It == S.Env.end() || !canPoint(Under))
-        return;
-      for (const CTarget Target : It->second.Value.Targets) {
-        if (!Target.mut())
-          continue;
-        if (Target.kind() == ETarget::Place)
-          Work.push_back(Target.id());
-      }
-    });
-    deepAdd(S, At, Value);
-  }
-}
-
-void CFlowSolver::CImpl::writeUnknown(CState &S, const CValue &Value) {
-  // A write through a view that can't be told: into anything that has left,
-  // and any variable of static storage duration.
-  llvm::SmallVector<unsigned, 8> Escaped(S.Escaped.begin(), S.Escaped.end());
-  llvm::sort(Escaped);
-  for (const unsigned Place : Escaped)
-    deepAdd(S, Place, Value);
-  llvm::SmallVector<unsigned, 8> Globals;
-  for (const auto &[Place, Entry] : S.Env)
-    if (Places[Place].bGlobal)
-      Globals.push_back(Place);
-  llvm::sort(Globals);
-  for (const unsigned Place : Globals) {
-    joinValue(S, S.Env[Place].Value, Value);
-    joinValue(S, S.Env[Place].Deep, Value);
-  }
-  joinValue(S, S.GlobalHavoc, Value);
-}
-
 void CFlowSolver::CImpl::store(CState &S, const CValue &Destination,
                                const CValue &Value) {
-  // Strong into one place that can be told and nothing else writes, weak
-  // otherwise; what goes into a place that isn't the frame's leaves
-  // (CONTRACTS.md §1).
-  unsigned nPlaces = 0;
-  unsigned Only = 0;
-  bool bLeaves = false;
+  // Into one private place that can be told, strong; into several, weak;
+  // into memory, or where it can't be told, the value leaves and nothing is
+  // remembered (CONTRACTS.md §1.A).
+  llvm::SmallVector<unsigned, 4> Private;
+  bool bMemory = false;
   for (const CTarget Target : Destination.Targets) {
-    if (Target.kind() == ETarget::Place) {
-      ++nPlaces;
-      Only = Target.id();
-      bLeaves |= !Places[Only].bFrame || isEscaped(S, Only);
-    } else if (Target.kind() == ETarget::Unknown) {
-      bLeaves = true;
+    if (Target.kind() == ETarget::Place)
+      if (isPrivate(S, Target.id()))
+        Private.push_back(Target.id());
+      else
+        bMemory = true;
+    else if (Target.kind() == ETarget::Unknown)
+      bMemory = true;
+  }
+  if (bMemory)
+    leave(S, Value);
+  // An array filler: every element without a value of its own gets it.
+  if (bFilling && Private.size() == 1 && !bMemory &&
+      Places[Private[0]].Parent >= 0 &&
+      Places[Private[0]].Place.Path.back().Kind == EStep::Element &&
+      Places[Private[0]].Place.Path.back().Index < 0 &&
+      Places[Places[Private[0]].Parent].bConcrete) {
+    const unsigned Array = Places[Private[0]].Parent;
+    llvm::SmallVector<std::pair<unsigned, CEntry>, 8> Written;
+    forEachUnder(Array, [&](unsigned At) {
+      if (At != Array)
+        if (const auto It = S.Env.find(At); It != S.Env.end())
+          Written.push_back({At, It->second});
+    });
+    strongStore(S, Array, Value);
+    for (auto &[At, Entry] : Written)
+      S.Env[At] = std::move(Entry);
+    return;
+  }
+  if (Private.size() == 1 && !bMemory && Places[Private[0]].bConcrete)
+    strongStore(S, Private[0], Value);
+  else
+    for (const unsigned Place : Private)
+      weakStore(S, Place, Value);
+}
+
+bool CFlowSolver::CImpl::copyObject(CState &S, const CValue &Destination,
+                                    const CValue &Source) {
+  // A memberwise copy (a trivial or defaulted copy or move): of a private
+  // object, its tracked contents, of memory, what the declarations say
+  // (SOLVER.md §3). False when it isn't one object into one object.
+  if (Destination.Targets.size() != 1 || Source.Targets.size() != 1 ||
+      Destination.Targets[0].kind() != ETarget::Place ||
+      Source.Targets[0].kind() != ETarget::Place)
+    return false;
+  const unsigned To = Destination.Targets[0].id();
+  const unsigned From = Source.Targets[0].id();
+  const QualType ToType = Places[To].Type, FromType = Places[From].Type;
+  if (ToType.isNull() || FromType.isNull() ||
+      ToType.getCanonicalType().getUnqualifiedType() !=
+          FromType.getCanonicalType().getUnqualifiedType())
+    return false;
+  const bool bFromPrivate = isPrivate(S, From);
+  if (!isPrivate(S, To) || !Places[To].bConcrete) {
+    // Into memory: what the source holds leaves.
+    if (bFromPrivate)
+      leave(S, contents(S, From));
+    if (isPrivate(S, To))
+      weakStore(S, To, bFromPrivate ? contents(S, From) : memoryValue(From));
+    return true;
+  }
+  if (!bFromPrivate) {
+    const unsigned Sources[] = {From};
+    strongStore(S, To, memoryValue(From), Sources);
+    return true;
+  }
+  // What governs the source's parts without entries: the Whole entry at or
+  // above it, or its initial content.
+  llvm::SmallVector<CStep, 4> Suffix;
+  llvm::SmallVector<unsigned, 1> Sources{From};
+  bool bExact = true;
+  for (unsigned At = From;;) {
+    if (const auto It = S.Env.find(At); It != S.Env.end()) {
+      if (!It->second.bWhole) {
+        bExact = false;
+        break;
+      }
+      Sources.clear();
+      llvm::SmallVector<CStep, 4> Path(Suffix.rbegin(), Suffix.rend());
+      for (const unsigned Source : It->second.Sources)
+        Sources.push_back(stepPath(Source, Path));
+      break;
+    }
+    if (Places[At].Parent < 0)
+      break;
+    Suffix.push_back(Places[At].Place.Path.back());
+    At = Places[At].Parent;
+  }
+  // A place the source may be through a wildcard that has an entry can't be
+  // copied part by part.
+  llvm::SmallVector<std::pair<unsigned, unsigned>, 4> Variants;
+  variantsOf(From, Variants);
+  for (const auto &[Variant, Common] : Variants)
+    for (int At = Variant; At >= 0 && Places[At].Place.Path.size() > Common;
+         At = Places[At].Parent)
+      bExact &= !S.Env.count(At);
+  if (!bExact) {
+    CValue All = contents(S, From);
+    All.add(unknownTarget(CurrentSite));
+    strongStore(S, To, All);
+    return true;
+  }
+  // The entries under the source, as they are now, then the copy.
+  llvm::SmallVector<std::pair<llvm::SmallVector<CStep, 4>, CEntry>, 8> Copied;
+  forEachUnder(From, [&](unsigned At) {
+    if (At == From)
+      return;
+    const auto It = S.Env.find(At);
+    if (It == S.Env.end())
+      return;
+    llvm::SmallVector<CStep, 4> Path;
+    for (unsigned Up = At; Up != From && Places[Up].Parent >= 0;
+         Up = Places[Up].Parent)
+      Path.push_back(Places[Up].Place.Path.back());
+    std::reverse(Path.begin(), Path.end());
+    Copied.push_back({Path, It->second});
+  });
+  strongStore(S, To, lookup(S, From), Sources);
+  for (auto &[Path, Entry] : Copied)
+    S.Env[stepPath(To, Path)] = Entry;
+  return true;
+}
+
+void CFlowSolver::CImpl::leavePlace(CState &S, unsigned Id, bool bMut) {
+  // THE leaving rule (CONTRACTS.md §1.A, SOLVER.md §3's table): a frame
+  // object whose address leaves with a view that can change it is memory
+  // from here, and so is every private object its contents refer to with
+  // such a view; one a const view of leaves keeps its contents and may come
+  // back from calls, and what it refers to with a view that can change it
+  // leaves.
+  llvm::SmallVector<std::pair<unsigned, bool>, 8> Work{{Id, bMut}};
+  while (!Work.empty()) {
+    const auto [At, bChange] = Work.pop_back_val();
+    if (!Places[At].bFrame)
+      continue;
+    const unsigned Root = Places[At].Root;
+    if (S.Left.contains(Root))
+      continue;
+    if (!bChange && !S.Exposed.insert(Root).second)
+      continue;
+    // What it holds, before it is forgotten.
+    llvm::SmallVector<unsigned, 8> Under;
+    forEachUnder(Root, [&](unsigned Under_) {
+      if (S.Env.count(Under_))
+        Under.push_back(Under_);
+    });
+    for (const unsigned Each : Under)
+      for (const CTarget Target : S.Env[Each].Value.Targets)
+        if (Target.kind() == ETarget::Place && Places[Target.id()].bFrame)
+          Work.push_back({Target.id(), Target.mut()});
+    if (bChange) {
+      S.Left.insert(Root);
+      S.Exposed.erase(Root);
+      for (const unsigned Each : Under)
+        S.Env.erase(Each);
     }
   }
-  // A target that can't be told is a place of its own: what goes there
-  // leaves, and no place the solver tracks changes (SOLVER.md §3).
-  const bool bUnknown = llvm::any_of(Destination.Targets, [](CTarget Target) {
-    return Target.kind() == ETarget::Unknown;
-  });
-  if (bLeaves)
-    escape(S, Value);
-  if (nPlaces == 1 && !bUnknown && strongable(S, Only))
-    strongStore(S, Only, Value);
-  else
-    for (const CTarget Target : Destination.Targets)
-      if (Target.kind() == ETarget::Place)
-        weakStore(S, Target.id(), Value);
 }
 
-void CFlowSolver::CImpl::escape(CState &S, const CValue &Value) {
-  // A place whose address leaves, and what is reached from it.
-  llvm::SmallVector<unsigned, 8> Work;
+void CFlowSolver::CImpl::leave(CState &S, const CValue &Value,
+                               bool bConstView) {
   for (const CTarget Target : Value.Targets)
-    if (Target.kind() == ETarget::Place)
-      Work.push_back(Target.id());
+    if (Target.kind() == ETarget::Place && isPrivate(S, Target.id()))
+      leavePlace(S, Target.id(), Target.mut() && !bConstView);
+}
+
+CValue CFlowSolver::CImpl::reach(CState &S, const CValue &Value,
+                                 bool *bMutInside) {
+  // The private places the value's private targets refer to through what
+  // they hold, transitively, each with the view it is held by; whether one
+  // is held by a view that can change it.
+  CValue Reached;
+  llvm::SmallVector<unsigned, 8> Work;
+  llvm::DenseSet<unsigned> Seen;
+  for (const CTarget Target : Value.Targets)
+    if (Target.kind() == ETarget::Place && isPrivate(S, Target.id()))
+      Work.push_back(Places[Target.id()].Root);
   while (!Work.empty()) {
-    const unsigned At = Work.pop_back_val();
-    if (!S.Escaped.insert(At).second)
+    const unsigned Root = Work.pop_back_val();
+    if (!Seen.insert(Root).second)
       continue;
-    forEachUnder(At, true, [&](unsigned Under) {
-      const auto It = S.Env.find(Under);
+    forEachUnder(Root, [&](unsigned At) {
+      const auto It = S.Env.find(At);
       if (It == S.Env.end())
         return;
-      for (const CValue *Held : {&It->second.Value, &It->second.Deep})
-        for (const CTarget Target : Held->Targets)
-          if (Target.kind() == ETarget::Place &&
-              !S.Escaped.contains(Target.id()))
-            Work.push_back(Target.id());
+      for (const CTarget Target : It->second.Value.Targets)
+        if (Target.kind() == ETarget::Place && isPrivate(S, Target.id())) {
+          Reached.add(Target);
+          if (Target.mut() && bMutInside)
+            *bMutInside = true;
+          Work.push_back(Places[Target.id()].Root);
+        }
     });
   }
-}
-
-void CFlowSolver::CImpl::havoc(CState &S, unsigned Site) {
-  // Code that can't be told ran: what has left, and every variable of
-  // static storage duration, may hold what can't be told.
-  CValue Unknown;
-  Unknown.add(unknownTarget(Site));
-  writeUnknown(S, Unknown);
+  return Reached;
 }
 
 // Transfers.
 
-CValue CFlowSolver::CImpl::valueOf(const CState &S,
-                                   const COperand &Operand) const {
+CValue CFlowSolver::CImpl::valueOf(const CState &S, const COperand &Operand) {
   CValue Value;
   switch (Operand.Kind) {
   case EOperand::None:
@@ -895,9 +1050,8 @@ CValue CFlowSolver::CImpl::valueOf(const CState &S,
     Value.add(CTarget::make(ETarget::Null, 0, false));
     break;
   case EOperand::Function:
-    Value.add(CTarget::make(
-        ETarget::Function,
-        const_cast<CImpl *>(this)->functionId(Operand.Function), false));
+    Value.add(
+        CTarget::make(ETarget::Function, functionId(Operand.Function), false));
     break;
   case EOperand::Unknown:
     Value.add(unknownTarget(CurrentSite));
@@ -906,13 +1060,16 @@ CValue CFlowSolver::CImpl::valueOf(const CState &S,
   return Value;
 }
 
-CValue CFlowSolver::CImpl::contents(const CState &S, unsigned Id) const {
-  CValue Result = lookup(S, Id);
-  forEachUnder(Id, false, [&](unsigned At) {
-    if (const auto It = S.Env.find(At); It != S.Env.end())
-      Result.join(It->second.Value);
-  });
-  return Result;
+/// Whether \p Function is a copy or move (constructor or assignment) that
+/// copies member by member: trivial, or defaulted.
+static bool isMemberwiseCopy(const FunctionDecl *Function) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
+  if (!Method || !(Method->isTrivial() || Method->isDefaulted()))
+    return false;
+  if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Method))
+    return Constructor->isCopyOrMoveConstructor();
+  return Method->isCopyAssignmentOperator() ||
+         Method->isMoveAssignmentOperator();
 }
 
 void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
@@ -922,59 +1079,99 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
                               const CValue *ResultObject) {
   const CCallContract Contract =
       Contracts.contractOf(Callee, Arguments.size(), Form);
+  // The result, from the state before the call: what it can't be told of,
+  // what it was given that it can refer to and the private places reached
+  // from that, the exposed objects it can refer to (CONTRACTS.md §1.A).
   CValue Result;
-  if (!Contract.bResolved) {
-    // Everything given leaves; what has left may change; the result can't
-    // be told (CONTRACTS.md §1).
-    for (const CValue &Argument : Arguments)
-      escape(S, Argument);
-    havoc(S, CurrentSite);
+  if (Contract.bResolved && Contract.Result == EResult::Argument &&
+      Contract.ResultArgument < Arguments.size()) {
+    Result = Arguments[Contract.ResultArgument];
+    // `as_const`: a view that can't change what it shows.
+    const QualType ResultType = Callee->getReturnType();
+    if ((ResultType->isReferenceType() || ResultType->isAnyPointerType()) &&
+        ResultType->getPointeeType().isConstQualified()) {
+      CValue Const;
+      Const.bStale = Result.bStale;
+      for (const CTarget Target : Result.Targets)
+        Const.add(Target.withMut(false));
+      Result = std::move(Const);
+    }
+  } else if (Form != ECallForm::Destroy) {
     Result.add(unknownTarget(CurrentSite));
-  } else {
-    CValue Unknown;
-    Unknown.add(unknownTarget(CurrentSite));
     for (unsigned iArgument = 0; iArgument < Arguments.size(); ++iArgument) {
-      const CValue &Argument = Arguments[iArgument];
-      switch (Contract.Arguments[iArgument].Transfer) {
-      case ETransfer::Copy:
-      case ETransfer::Read:
-        break;
-      case ETransfer::Mutate:
-      case ETransfer::Move: {
-        llvm::DenseSet<unsigned> Visited;
-        for (const CTarget Target : Argument.Targets)
-          if (Target.mut() && Target.kind() == ETarget::Place)
-            deepStore(S, Target.id(), Unknown, Visited);
-        break;
-      }
-      case ETransfer::Escape:
-        escape(S, Argument);
-        break;
-      }
+      // By the parameter's type, or by the argument's own (a derived
+      // object given as its base, S8b).
+      bool bRefers =
+          !Contract.bResolved || Contract.Arguments[iArgument].bResultMayRefer;
+      for (const CTarget Target : Arguments[iArgument].Targets)
+        if (!bRefers && Target.kind() == ETarget::Place &&
+            !Places[Target.id()].Type.isNull())
+          bRefers = Contracts.resultMayReferTo(Callee, Form,
+                                               Places[Target.id()].Type);
+      if (!bRefers)
+        continue;
+      Result.join(Arguments[iArgument]);
+      Result.join(reach(S, Arguments[iArgument], nullptr));
     }
-    if (Contract.Result == EResult::Argument &&
-        Contract.ResultArgument < Arguments.size()) {
-      Result = Arguments[Contract.ResultArgument];
-    } else {
-      Result.add(unknownTarget(CurrentSite));
-      for (unsigned iArgument = 0; iArgument < Arguments.size(); ++iArgument) {
-        if (!Contract.Arguments[iArgument].bResultMayRefer)
-          continue;
-        Result.join(Arguments[iArgument]);
-        // A class given by value: also what is in it.
-        for (const CTarget Target : Arguments[iArgument].Targets)
-          if (Target.kind() == ETarget::Place &&
-              Places[Target.id()].bFrame &&
-              Places[Target.id()].Place.Root == ERoot::Temporary)
-            Result.join(contents(S, Target.id()));
-      }
-      Result.bStale = false;
+    for (const unsigned Exposed : S.Exposed)
+      if (!Contract.bResolved ||
+          Contracts.resultMayReferTo(Callee, Form, Places[Exposed].Type))
+        Result.add(CTarget::make(ETarget::Place, Exposed, false));
+    Result.bStale = false;
+  }
+  // What leaves: every argument, but one only read through a const view
+  // that holds no view that can change a private object; of a destructor,
+  // what the object holds.
+  for (unsigned iArgument = 0; iArgument < Arguments.size(); ++iArgument) {
+    const CValue &Argument = Arguments[iArgument];
+    if (Form == ECallForm::Destroy && iArgument == 0) {
+      for (const CTarget Target : Argument.Targets)
+        if (Target.kind() == ETarget::Place && isPrivate(S, Target.id()))
+          leave(S, contents(S, Target.id()));
+      continue;
     }
+    const ETransfer Transfer = Contract.bResolved
+                                   ? Contract.Arguments[iArgument].Transfer
+                                   : ETransfer::Escape;
+    if (Transfer == ETransfer::Read) {
+      bool bMutInside = false;
+      reach(S, Argument, &bMutInside);
+      if (bMutInside)
+        leave(S, Argument, /*bConstView=*/true);
+      continue;
+    }
+    leave(S, Argument);
   }
   if (ResultObject)
     store(S, *ResultObject, Result);
   else
     setRegister(S, Instruction.Result, std::move(Result));
+}
+
+void CFlowSolver::CImpl::end(CState &S, const CValue &Ended, bool bBegins) {
+  // An object ends (or a catch parameter begins): a private place holds
+  // `uninit` (or what can't be told) from then, strongly when it is one
+  // place; a frame object that ends is no one's any more, private again;
+  // memory isn't remembered.
+  CValue Value;
+  Value.add(bBegins ? unknownTarget(CurrentSite)
+                    : CTarget::make(ETarget::Uninit, 0, false));
+  unsigned nPlaces = 0;
+  for (const CTarget Target : Ended.Targets)
+    nPlaces += Target.kind() == ETarget::Place;
+  for (const CTarget Target : Ended.Targets) {
+    if (Target.kind() != ETarget::Place || !Places[Target.id()].bFrame)
+      continue;
+    const unsigned Id = Target.id();
+    if (nPlaces == 1 && Places[Id].bConcrete) {
+      if (Places[Id].Parent < 0) {
+        S.Left.erase(Id);
+        S.Exposed.erase(Id);
+      }
+      strongStore(S, Id, Value);
+    } else
+      weakStore(S, Id, Value);
+  }
 }
 
 bool CFlowSolver::CImpl::pointerTest(unsigned Register, bool bTrue,
@@ -1024,10 +1221,11 @@ bool CFlowSolver::CImpl::pointerTest(unsigned Register, bool bTrue,
   return false;
 }
 
-bool CFlowSolver::CImpl::refine(CState &S, unsigned Block, bool bTrue) const {
+bool CFlowSolver::CImpl::refine(CState &S, unsigned Block, bool bTrue) {
   // A pointer compared with null, the one refinement (CONTRACTS.md §1): on
   // the way it isn't null, not `null`; on the way it is, `null`; a way that
-  // can't be taken isn't.
+  // can't be taken isn't. What memory holds may be null whatever its
+  // targets say (CONTRACTS.md §1.A).
   const CBlock &Made = IR.Blocks[Block];
   if (Made.Condition.Kind != EOperand::Register)
     return true;
@@ -1045,7 +1243,12 @@ bool CFlowSolver::CImpl::refine(CState &S, unsigned Block, bool bTrue) const {
   for (const CTarget Target : Before.Targets) {
     const ETarget Kind = Target.kind();
     bMayBeNull |=
-        Kind == ETarget::Null || Kind == ETarget::Unknown || Kind == ETarget::Uninit;
+        Kind == ETarget::Null || Kind == ETarget::Unknown ||
+        Kind == ETarget::Uninit ||
+        (Kind == ETarget::Place && !Places[Target.id()].bFrame &&
+         !Places[Target.id()].Place.Path.empty() &&
+         (Places[Target.id()].Place.Path.back().Kind == EStep::Deref ||
+          Places[Target.id()].bEndsInAny));
     if (bNonNull && Kind != ETarget::Null)
       After.add(Target);
   }
@@ -1055,8 +1258,7 @@ bool CFlowSolver::CImpl::refine(CState &S, unsigned Block, bool bTrue) const {
     After.add(CTarget::make(ETarget::Null, 0, false));
   } else if (After.Targets.empty())
     return false;
-  auto *Self = const_cast<CImpl *>(this);
-  // The place it was loaded from, when it still holds it.
+  // The private place it was loaded from, when it still holds it.
   if (const auto Def = Definitions.find(Pointer); Def != Definitions.end()) {
     const CInstruction &Loaded =
         IR.Blocks[Def->second.first].Instructions[Def->second.second];
@@ -1064,13 +1266,12 @@ bool CFlowSolver::CImpl::refine(CState &S, unsigned Block, bool bTrue) const {
       const CValue From = valueOf(S, Loaded.Target);
       if (From.Targets.size() == 1 &&
           From.Targets[0].kind() == ETarget::Place &&
-          strongable(S, From.Targets[0].id())) {
+          isPrivate(S, From.Targets[0].id()) &&
+          Places[From.Targets[0].id()].bConcrete) {
         CValue Held = lookup(S, From.Targets[0].id());
         Held.bStale = Before.bStale;
-        if (Held == Before) {
-          CValue Stored = After;
-          Self->strongStore(S, From.Targets[0].id(), Stored);
-        }
+        if (Held == Before)
+          strongStore(S, From.Targets[0].id(), After);
       }
     }
   }
@@ -1081,7 +1282,7 @@ bool CFlowSolver::CImpl::refine(CState &S, unsigned Block, bool bTrue) const {
 void CFlowSolver::CImpl::applyDefault(CState &S,
                                       const CInstruction &Instruction) {
   // The default's root applied at its use (SOLVER.md §6): its result, what
-  // it stored outside its own frame, what it let leave, each with what its
+  // it stored in the use's objects, what it let leave, each with what its
   // entry state held replaced by what this state holds there.
   const CFlowSolver *Solved = Defaults.solutionOf(Instruction.Key);
   const CValue Object = Instruction.Operands.empty()
@@ -1097,12 +1298,8 @@ void CFlowSolver::CImpl::applyDefault(CState &S,
         Stats.DefaultsUnsolvedAt.push_back(siteLocation(CurrentSite));
     }
     if (!Solved) {
-      havoc(S, CurrentSite);
-      const auto *Field = dyn_cast_or_null<FieldDecl>(Instruction.Declaration);
-      for (const CTarget Target : Object.Targets)
-        if (Target.kind() == ETarget::Place && Field)
-          weakStore(S, stepPlace(Target.id(), {EStep::Field, Field, -1}),
-                    Unknown);
+      // As a call that can't be told, given the object.
+      leave(S, Object);
       if (!ResultObject.Targets.empty())
         store(S, ResultObject, Unknown);
       setRegister(S, Instruction.Result, Unknown);
@@ -1150,11 +1347,12 @@ void CFlowSolver::CImpl::applyDefault(CState &S,
           Result.add(Target);
           continue;
         }
-        if (Step.Kind == EStep::Deref) {
-          // What it pointed to on the default's entry: what it holds here.
-          CValue Held = lookup(S, Target.id());
-          for (const CTarget Each : Held.Targets)
-            Result.add(Each.withMut(Each.mut() && Target.mut()));
+        if (Step.Kind == EStep::Deref ||
+            (Step.Kind == EStep::Any && Step.Index > 0)) {
+          // What it held on the default's entry: what it holds here.
+          for (const CTarget Each : load(S, Target.id()).Targets)
+            if (Each.kind() != ETarget::Null)
+              Result.add(Each.withMut(Each.mut() && Target.mut()));
         } else {
           const unsigned Made = stepPlace(Target.id(), Step);
           Result.add(placeTarget(Made).withMut(Target.mut() && mutOf(Made)));
@@ -1192,7 +1390,6 @@ void CFlowSolver::CImpl::applyDefault(CState &S,
   struct CWrite {
     CValue Places;
     CValue Value;
-    CValue Deep;
     bool bWhole = false;
   };
   llvm::SmallVector<std::pair<unsigned, unsigned>, 16> Order;
@@ -1203,44 +1400,47 @@ void CFlowSolver::CImpl::applyDefault(CState &S,
   std::vector<CWrite> Writes;
   for (const auto &[Depth, Place] : Order) {
     const CEntry &Entry = End.Env.find(Place)->second;
-    Writes.push_back({placeOf(Place), valueIn(Entry.Value),
-                      valueIn(Entry.Deep), Entry.bWhole});
+    CValue Value = valueIn(Entry.Value);
+    // A copy in the default: its subplaces' sources, as values.
+    for (const unsigned Source : Entry.Sources)
+      Value.join(valueIn(const_cast<CImpl &>(Default).sourced(Source)));
+    Writes.push_back({placeOf(Place), std::move(Value), Entry.bWhole});
   }
-  CValue Left;
-  for (const unsigned Place : End.Escaped)
-    if (Default.Places[Place].Place.Root != ERoot::Local)
-      Left.join(placeOf(Place));
+  CValue Leaving;
+  for (const unsigned Root : End.Left)
+    if (Default.Places[Root].Place.Root != ERoot::Local)
+      Leaving.join(placeOf(Root));
+  CValue Exposing;
+  for (const unsigned Root : End.Exposed)
+    if (Default.Places[Root].Place.Root != ERoot::Local)
+      Exposing.join(placeOf(Root));
   CValue Result = valueIn(Default.Returned);
   for (const CWrite &Write : Writes) {
     if (Write.bWhole)
       store(S, Write.Places, Write.Value);
     else {
-      bool bLeaves = false;
+      bool bMemory = false;
       for (const CTarget Target : Write.Places.Targets) {
-        if (Target.kind() == ETarget::Place) {
+        if (Target.kind() == ETarget::Place && isPrivate(S, Target.id()))
           weakStore(S, Target.id(), Write.Value);
-          bLeaves |= !Places[Target.id()].bFrame;
-        } else if (Target.kind() == ETarget::Unknown) {
-          bLeaves = true;
-        }
+        else if (Target.kind() == ETarget::Place ||
+                 Target.kind() == ETarget::Unknown)
+          bMemory = true;
       }
-      if (bLeaves)
-        escape(S, Write.Value);
+      if (bMemory)
+        leave(S, Write.Value);
     }
-    if (!Write.Deep.empty())
-      for (const CTarget Target : Write.Places.Targets)
-        if (Target.kind() == ETarget::Place)
-          deepAdd(S, Target.id(), Write.Deep);
   }
-  escape(S, Left);
-  if (!End.GlobalHavoc.empty())
-    havoc(S, CurrentSite);
+  leave(S, Leaving);
+  leave(S, Exposing, /*bConstView=*/true);
   setRegister(S, Instruction.Result, std::move(Result));
 }
 
 void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
   const CInstruction &Instruction = IR.Blocks[Block].Instructions[Index];
   CurrentSite = FirstSite[Block] + Index;
+  bFilling = Instruction.Context < IR.Contexts.size() &&
+             IR.Contexts[Instruction.Context].Kind == EContext::Filler;
   switch (Instruction.Op) {
   case EOp::Field:
   case EOp::Base:
@@ -1285,21 +1485,24 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
     for (const CTarget Target : From.Targets) {
       switch (Target.kind()) {
       case ETarget::Place: {
-        const bool bFrame = Places[Target.id()].bFrame;
-        const QualType Type = Places[Target.id()].Type.isNull()
+        const unsigned Id = Target.id();
+        const bool bPrivate = isPrivate(S, Id);
+        const QualType Type = Places[Id].Type.isNull()
                                   ? QualType()
-                                  : Places[Target.id()].Type.getCanonicalType();
+                                  : Places[Id].Type.getCanonicalType();
         CValue Held;
-        // A whole class or array: what is in it, and what can't be told of
-        // its parts without entries.
-        if (!Type.isNull() && (Type->isRecordType() || Type->isArrayType())) {
-          Held = contents(S, Target.id());
+        // A whole private class or array: what is in it, and what can't be
+        // told of its parts without entries.
+        if (bPrivate && !Type.isNull() &&
+            (Type->isRecordType() || Type->isArrayType())) {
+          Held = contents(S, Id);
           Held.add(unknownTarget(CurrentSite));
         } else
-          Held = lookup(S, Target.id());
-        // A load from the frame gives what was stored there, stale if it
-        // was stored before a suspension; from anywhere else a fresh value.
-        if (bFrame)
+          Held = load(S, Id);
+        // A private place gives what was stored there, stale if it was
+        // stored before a suspension; memory gives what its declaration
+        // says, now.
+        if (bPrivate)
           bStale |= Held.bStale;
         Held.bStale = false;
         Result.join(Held);
@@ -1325,9 +1528,17 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
       break;
     const CValue Destination = valueOf(S, Instruction.Target);
     const COperand &Given = Instruction.Operands[0];
-    CValue Value = Given.Kind == EOperand::Object ? contents(S, Given.Id)
-                                                  : valueOf(S, Given);
-    store(S, Destination, Value);
+    if (Given.Kind == EOperand::Object) {
+      CValue Source;
+      Source.add(placeTarget(Given.Id));
+      if (copyObject(S, Destination, Source))
+        break;
+      CValue Value = isPrivate(S, Given.Id) ? contents(S, Given.Id)
+                                            : memoryValue(Given.Id);
+      store(S, Destination, Value);
+      break;
+    }
+    store(S, Destination, valueOf(S, Given));
     break;
   }
   case EOp::Call: {
@@ -1337,24 +1548,39 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
     const CValue ResultObject = valueOf(S, Instruction.Target);
     const CValue *Into = Instruction.Target ? &ResultObject : nullptr;
     if (static_cast<ECall>(Instruction.Kind) != ECall::Indirect) {
-      call(S, dyn_cast_or_null<FunctionDecl>(Instruction.Declaration),
-           ECallForm::Call, Arguments, Instruction, Into);
+      const auto *Callee =
+          dyn_cast_or_null<FunctionDecl>(Instruction.Declaration);
+      // A memberwise assignment: the object gets the source's contents.
+      if (isMemberwiseCopy(Callee) && Arguments.size() == 2 &&
+          copyObject(S, Arguments[0], Arguments[1])) {
+        if (Into)
+          store(S, *Into, Arguments[0]);
+        else
+          setRegister(S, Instruction.Result, Arguments[0]);
+        break;
+      }
+      call(S, Callee, ECallForm::Call, Arguments, Instruction, Into);
       break;
     }
     // Through a function value: each function it can be, joined; anything
-    // else, a call that can't be told (CONTRACTS.md §1).
+    // else, a call that can't be told (CONTRACTS.md §1). A null callee is
+    // no call.
     const CValue Callee = valueOf(S, Instruction.Callee);
-    const bool bFunctions =
-        !Callee.Targets.empty() &&
-        llvm::all_of(Callee.Targets, [](CTarget Target) {
-          return Target.kind() == ETarget::Function;
-        });
-    if (!bFunctions) {
+    unsigned nFunctions = 0;
+    bool bOther = false;
+    for (const CTarget Target : Callee.Targets) {
+      nFunctions += Target.kind() == ETarget::Function;
+      bOther |=
+          Target.kind() != ETarget::Function && Target.kind() != ETarget::Null;
+    }
+    if (bOther || !nFunctions) {
       call(S, nullptr, ECallForm::Call, Arguments, Instruction, Into);
       break;
     }
     CState Joined;
     for (const CTarget Target : Callee.Targets) {
+      if (Target.kind() != ETarget::Function)
+        continue;
       CState Each = S;
       call(Each, Functions[Target.id()], ECallForm::Call, Arguments,
            Instruction, Into);
@@ -1368,7 +1594,19 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
     for (const COperand &Operand : Instruction.Operands)
       Arguments.push_back(valueOf(S, Operand));
     const CValue Made = valueOf(S, Instruction.Target);
-    call(S, dyn_cast_or_null<FunctionDecl>(Instruction.Declaration),
+    const auto *Constructor =
+        dyn_cast_or_null<CXXConstructorDecl>(Instruction.Declaration);
+    // A trivial default constructor sets nothing; a memberwise copy or move
+    // copies the contents.
+    if (Constructor && Constructor->isTrivial() &&
+        Constructor->isDefaultConstructor())
+      break;
+    if (isMemberwiseCopy(Constructor) && Arguments.size() == 1 &&
+        copyObject(S, Made, Arguments[0]))
+      break;
+    call(S,
+         Constructor ? Constructor
+                     : dyn_cast_or_null<FunctionDecl>(Instruction.Declaration),
          ECallForm::Construct, Arguments, Instruction, &Made);
     break;
   }
@@ -1376,6 +1614,23 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
     if (!Instruction.Declaration)
       break;
     const CValue Object = valueOf(S, Instruction.Target);
+    // A may-be-alive destruction (LOWERING.md §5.11): on the ways where the
+    // object wasn't made it holds `uninit`, and there nothing is destroyed
+    // or read; the destructor's contract applies to what it holds where it
+    // was made.
+    if (Instruction.Kind == 1) {
+      bool bMade = false;
+      for (const CTarget Target : Object.Targets) {
+        if (Target.kind() != ETarget::Place || !isPrivate(S, Target.id())) {
+          bMade = true;
+          continue;
+        }
+        for (const CTarget Held : contents(S, Target.id()).Targets)
+          bMade |= Held.kind() != ETarget::Uninit;
+      }
+      if (!bMade)
+        break;
+    }
     call(S, dyn_cast<FunctionDecl>(Instruction.Declaration),
          ECallForm::Destroy, {Object}, Instruction, nullptr);
     break;
@@ -1422,6 +1677,10 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
         break;
       }
     }
+    // A pointer made into a number lets its targets leave; one made from a
+    // number can't be told.
+    if (Kind == EPointer::ToInt)
+      leave(S, Given);
     if (Kind == EPointer::FromInt)
       Result.add(unknownTarget(CurrentSite));
     setRegister(S, Instruction.Result, std::move(Result));
@@ -1438,15 +1697,21 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
         Result.add(Target);
         continue;
       }
-      // Another element of the array the pointer is into; a pointer to an
-      // object that isn't an element stays at it.
-      const int Parent = Places[Target.id()].Parent;
-      if (Parent >= 0 &&
-          Places[Target.id()].Place.Path.back().Kind == EStep::Element)
+      // Somewhere in the array the pointer is into, never the same
+      // element: of an element, the element `*`; of anything else,
+      // somewhere in or around the object, which then leaves (SOLVER.md §3).
+      const unsigned Id = Target.id();
+      const int Parent = Places[Id].Parent;
+      if (Parent >= 0 && Places[Id].Place.Path.back().Kind == EStep::Element) {
         Result.add(placeTarget(stepPlace(Parent, {EStep::Element, nullptr, -1}))
                        .withMut(Target.mut()));
-      else
-        Result.add(Target);
+        continue;
+      }
+      if (isPrivate(S, Id))
+        leavePlace(S, Id, true);
+      Result.add(CTarget::make(ETarget::Place,
+                               stepPlace(Id, {EStep::Any, nullptr, 1}),
+                               Target.mut()));
     }
     setRegister(S, Instruction.Result, std::move(Result));
     break;
@@ -1467,11 +1732,12 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
     // places, by copy the values (CONTRACTS.md §1).
     if (static_cast<EClosure>(Instruction.Kind) == EClosure::Leaves)
       for (const CTarget Target : valueOf(S, Instruction.Target).Targets)
-        if (Target.kind() == ETarget::Place)
-          escape(S, contents(S, Target.id()));
+        if (Target.kind() == ETarget::Place && isPrivate(S, Target.id()))
+          leave(S, contents(S, Target.id()));
     break;
   case EOp::Suspend:
-    // Every value was made before the suspension.
+    // Every value was made before the suspension; private places keep
+    // their contents (nothing else can run on them).
     for (auto &[Place, Entry] : S.Env)
       Entry.Value.bStale = true;
     for (auto &[Register, Value] : S.Registers)
@@ -1487,12 +1753,20 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
       if (Instruction.Operands[0].Kind != EOperand::Object &&
           !(Instruction.Op == EOp::Ret &&
             IR.Kind == ERootKind::DefaultArgument))
-        escape(S, Value);
+        leave(S, Value);
+    }
+    break;
+  case EOp::Decl:
+    // A frame object begins: nothing refers to it yet.
+    if (Instruction.Target.Kind == EOperand::Place &&
+        Places[Instruction.Target.Id].bFrame &&
+        Places[Instruction.Target.Id].Parent < 0) {
+      S.Left.erase(Instruction.Target.Id);
+      S.Exposed.erase(Instruction.Target.Id);
     }
     break;
   case EOp::Coret:
   case EOp::Throw:
-  case EOp::Decl:
   case EOp::Param:
   case EOp::FormFn:
   case EOp::Point:
@@ -1506,31 +1780,19 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
     break;
   case EOp::ScopeEnd:
   case EOp::Expire:
-  case EOp::EndLife: {
-    // The object ends: what is left of it has no value.
-    CValue Ended;
-    Ended.add(CTarget::make(ETarget::Uninit, 0, false));
-    for (const CTarget Target : valueOf(S, Instruction.Target).Targets)
-      if (Target.kind() == ETarget::Place)
-        strongStore(S, Target.id(), Ended);
+  case EOp::EndLife:
+    end(S, valueOf(S, Instruction.Target), false);
     break;
-  }
-  case EOp::CatchParam: {
-    CValue Thrown;
-    Thrown.add(unknownTarget(CurrentSite));
-    for (const CTarget Target : valueOf(S, Instruction.Target).Targets)
-      if (Target.kind() == ETarget::Place)
-        strongStore(S, Target.id(), Thrown);
+  case EOp::CatchParam:
+    end(S, valueOf(S, Instruction.Target), true);
     break;
-  }
   case EOp::Default:
     applyDefault(S, Instruction);
     break;
   case EOp::Unknown: {
     // What isn't modelled: every operand leaves, the result can't be told.
     for (const COperand &Operand : Instruction.Operands)
-      escape(S, valueOf(S, Operand));
-    havoc(S, CurrentSite);
+      leave(S, valueOf(S, Operand));
     CValue Result;
     Result.add(unknownTarget(CurrentSite));
     setRegister(S, Instruction.Result, std::move(Result));
@@ -1554,6 +1816,14 @@ bool CFlowSolver::CImpl::joinState(CState &Into, const CState &From,
     return true;
   }
   bool bChanged = false;
+  // Left on some path is left.
+  for (const unsigned Root : From.Left)
+    bChanged |= Into.Left.insert(Root).second;
+  for (const unsigned Root : From.Exposed)
+    if (!Into.Left.contains(Root))
+      bChanged |= Into.Exposed.insert(Root).second;
+  for (const unsigned Root : Into.Left)
+    Into.Exposed.erase(Root);
   // An entry of only one side adds to what the other holds there.
   for (auto &[Place, Entry] : Into.Env)
     if (!From.Env.count(Place) && Entry.bWhole) {
@@ -1561,10 +1831,12 @@ bool CFlowSolver::CImpl::joinState(CState &Into, const CState &From,
       bChanged = true;
     }
   for (const auto &[Place, Entry] : From.Env) {
+    if (Into.Left.contains(Places[Place].Root))
+      continue;
     auto [It, bNew] = Into.Env.try_emplace(Place);
     if (bNew) {
       It->second.Value = Entry.Value;
-      It->second.Deep = Entry.Deep;
+      It->second.Sources = Entry.Sources;
       It->second.bWhole = false;
       bChanged = true;
       continue;
@@ -1574,8 +1846,24 @@ bool CFlowSolver::CImpl::joinState(CState &Into, const CState &From,
       bChanged = true;
     }
     bChanged |= It->second.Value.join(Entry.Value);
-    bChanged |= It->second.Deep.join(Entry.Deep);
+    if (!Entry.Sources.empty()) {
+      llvm::SmallVector<unsigned, 2> Merged;
+      std::set_union(It->second.Sources.begin(), It->second.Sources.end(),
+                     Entry.Sources.begin(), Entry.Sources.end(),
+                     std::back_inserter(Merged));
+      if (Merged.size() != It->second.Sources.size()) {
+        It->second.Sources.assign(Merged.begin(), Merged.end());
+        bChanged = true;
+      }
+    }
   }
+  // What left is memory: its entries go.
+  if (!Into.Left.empty())
+    for (auto It = Into.Env.begin(); It != Into.Env.end();) {
+      auto Current = It++;
+      if (Into.Left.contains(Places[Current->first].Root))
+        Into.Env.erase(Current);
+    }
   for (const auto &[Register, Value] : From.Registers) {
     if (Live && (Register >= Live->size() || !Live->test(Register)))
       continue;
@@ -1595,19 +1883,18 @@ bool CFlowSolver::CImpl::joinState(CState &Into, const CState &From,
     Into.HasValue = std::move(Both);
     bChanged = true;
   }
-  for (const unsigned Place : From.Escaped)
-    bChanged |= Into.Escaped.insert(Place).second;
-  bChanged |= Into.GlobalHavoc.join(From.GlobalHavoc);
   // The cap on what the joins made.
   if (bChanged) {
     llvm::SmallVector<unsigned, 8> Keys;
     for (const auto &[Place, Entry] : Into.Env)
       Keys.push_back(Place);
-    for (const unsigned Place : Keys) {
-      CEntry &Entry = Into.Env[Place];
-      settle(Into, Entry.Value);
-      settle(Into, Entry.Deep);
-    }
+    for (const unsigned Place : Keys)
+      if (const auto It = Into.Env.find(Place); It != Into.Env.end()) {
+        CValue Value = It->second.Value;
+        settle(Into, Value);
+        if (const auto Again = Into.Env.find(Place); Again != Into.Env.end())
+          Again->second.Value = std::move(Value);
+      }
     for (auto &[Register, Value] : Into.Registers)
       settle(Into, Value);
   }
@@ -1628,6 +1915,8 @@ static void forEachUse(const CInstruction &Instruction, F &&Fn) {
 
 void CFlowSolver::CImpl::prepare() {
   bConstructor = isa_and_nonnull<CXXConstructorDecl>(IR.Owner);
+  bDefault = IR.Kind == ERootKind::DefaultArgument ||
+             IR.Kind == ERootKind::DefaultInitializer;
   // The IR's places keep their ids; their prefixes are interned after them.
   Places.resize(IR.Places.size());
   for (unsigned Id = 0; Id < IR.Places.size(); ++Id) {
@@ -1937,24 +2226,34 @@ void CFlowSolver::dumpState(const CState &State, llvm::raw_ostream &Out,
   const CImpl &I = *Impl;
   {
     const CState &S = State;
-    // Each place with an entry, by what it holds; of the temporaries only
-    // those still alive.
+    // Each private place with an entry, by what it holds; of the
+    // temporaries only those still alive.
     std::vector<std::pair<std::string, std::string>> Lines;
     for (const auto &[Place, Entry] : S.Env) {
       if (I.Places[Place].Place.Root == ERoot::Temporary && !bTemporaries)
         continue;
-      const CValue Held = I.lookup(S, Place);
+      const CValue Held = const_cast<CImpl &>(I).lookup(S, Place);
       Lines.push_back({placeText(Place), I.valueText(Held, SM)});
     }
     llvm::sort(Lines);
     for (const auto &[Place, Value] : Lines)
       Out << "  " << Place << " = " << Value << "\n";
     std::vector<std::string> Texts;
-    for (const unsigned Place : S.Escaped)
+    for (const unsigned Place : S.Left)
       Texts.push_back(placeText(Place));
     llvm::sort(Texts);
     if (!Texts.empty()) {
-      Out << "  escaped:";
+      Out << "  left:";
+      for (const std::string &Text : Texts)
+        Out << " " << Text;
+      Out << "\n";
+    }
+    Texts.clear();
+    for (const unsigned Place : S.Exposed)
+      Texts.push_back(placeText(Place));
+    llvm::sort(Texts);
+    if (!Texts.empty()) {
+      Out << "  exposed:";
       for (const std::string &Text : Texts)
         Out << " " << Text;
       Out << "\n";
@@ -1969,8 +2268,6 @@ void CFlowSolver::dumpState(const CState &State, llvm::raw_ostream &Out,
         Out << " " << Text;
       Out << "\n";
     }
-    if (!S.GlobalHavoc.empty())
-      Out << "  globals: " << I.valueText(S.GlobalHavoc, SM) << "\n";
   }
 }
 

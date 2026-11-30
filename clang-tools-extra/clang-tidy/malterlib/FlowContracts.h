@@ -82,6 +82,11 @@ public:
   virtual CCallContract contractOf(const FunctionDecl *Callee,
                                    unsigned nOperands,
                                    ECallForm Form) const = 0;
+  /// Whether the result of a call of \p Callee made as \p Form can refer
+  /// to an object of type \p Object it wasn't given in this call (a frame
+  /// object a const view of has left before, CONTRACTS.md §1.A).
+  virtual bool resultMayReferTo(const FunctionDecl *Callee, ECallForm Form,
+                                QualType Object) const = 0;
 };
 
 /// The contracts of declarations that carry no annotation, and the
@@ -99,6 +104,8 @@ public:
   explicit CDefaultContracts(CTypeSummary *Types = nullptr) : Types(Types) {}
   CCallContract contractOf(const FunctionDecl *Callee, unsigned nOperands,
                            ECallForm Form) const override;
+  bool resultMayReferTo(const FunctionDecl *Callee, ECallForm Form,
+                        QualType Object) const override;
 
 private:
   /// Whether a result of type \p Result can refer to what an argument given

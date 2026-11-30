@@ -66,20 +66,16 @@ void fg_Updates(int _i, bool _b) {
   *ppEither = &c;
   "flow-point: updates";
 // CHECK-LABEL: {{^}}point updates @
-// CHECK-NEXT: Global(g_ppKept) = {Local(pLeft)}
-// CHECK-NEXT: Local(a) = {}
 // CHECK-NEXT: Local(aPointers).Elem(*) = {Local(a), Local(b)}
 // CHECK-NEXT: Local(aPointers).Elem(0) = {Local(a), Local(b)}
 // CHECK-NEXT: Local(aPointers).Elem(1) = {Local(a), Local(b)}
-// CHECK-NEXT: Local(b) = {}
 // CHECK-NEXT: Local(c) = {}
 // CHECK-NEXT: Local(pAny) = {Local(a), Local(b)}
 // CHECK-NEXT: Local(pElement) = {Local(a), Local(b)}
-// CHECK-NEXT: Local(pLeft) = {Local(a), Local(b)}
 // CHECK-NEXT: Local(pOne) = {Local(b)}
 // CHECK-NEXT: Local(pX) = {Local(a), Local(c)}
 // CHECK-NEXT: Local(pY) = {Local(b), Local(c)}
 // CHECK-NEXT: Local(ppEither) = {Local(pX), Local(pY)}
-// CHECK-NEXT: escaped: Local(a) Local(b) Local(pLeft)
+// CHECK-NEXT: left: Local(a) Local(b) Local(pLeft)
 // CHECK-NOT: {{^  [^ ]}}
 }

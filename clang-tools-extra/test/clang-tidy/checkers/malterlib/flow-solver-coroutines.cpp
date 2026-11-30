@@ -26,16 +26,13 @@ TCFuture<int> fg_Stale(CObject _Object, int *_pGiven) {
   co_await fg_Work();
   "flow-point: after-first";
 // CHECK-LABEL: {{^}}point after-first @
-// CHECK-NEXT: Global(g_pState) = {Global(g_A)} stale
 // CHECK-NEXT: Local(_Object') = {Local(_Object), unknown@{{[0-9]+:[0-9]+}}} stale
 // CHECK-NEXT: Local(_Object) = {uninit} stale
-// CHECK-NEXT: Local(__promise) = {unknown@{{[0-9]+:[0-9]+}}, unknown@{{[0-9]+:[0-9]+}}} stale
-// CHECK-NEXT: Local(_pGiven') = {Local(_pGiven).Deref} stale
+// CHECK-NEXT: Local(_pGiven') = {Local(_pGiven).Deref, null} stale
 // CHECK-NEXT: Local(_pGiven) = {uninit} stale
 // CHECK-NEXT: Local(a) = {} stale
 // CHECK-NEXT: Local(p) = {Local(a)} stale
-// CHECK-NEXT: ReturnSlot = {unknown@{{[0-9]+:[0-9]+}}} stale
-// CHECK-NEXT: escaped: Global(g_A)
+// CHECK-NEXT: left: Local(__promise)
 // CHECK-NOT: {{^  [^ ]}}
   int *q = p;
   int *pMember = _Object.m_pValue;
@@ -43,33 +40,26 @@ TCFuture<int> fg_Stale(CObject _Object, int *_pGiven) {
   co_await fg_Work();
   "flow-point: after-second";
 // CHECK-LABEL: {{^}}point after-second @
-// CHECK-NEXT: Global(g_pState) = {Global(g_B)} stale
 // CHECK-NEXT: Local(_Object') = {Local(_Object), unknown@{{[0-9]+:[0-9]+}}} stale
 // CHECK-NEXT: Local(_Object) = {uninit} stale
-// CHECK-NEXT: Local(__promise) = {unknown@{{[0-9]+:[0-9]+}}, unknown@{{[0-9]+:[0-9]+}}, unknown@{{[0-9]+:[0-9]+}}} stale
-// CHECK-NEXT: Local(_pGiven') = {Local(_pGiven).Deref} stale
+// CHECK-NEXT: Local(_pGiven') = {Local(_pGiven).Deref, null} stale
 // CHECK-NEXT: Local(_pGiven) = {uninit} stale
 // CHECK-NEXT: Local(a) = {} stale
 // CHECK-NEXT: Local(p) = {Local(a)} stale
 // CHECK-NEXT: Local(pMember) = {Local(_Object), unknown@{{[0-9]+:[0-9]+}}} stale
 // CHECK-NEXT: Local(q) = {Local(a)} stale
-// CHECK-NEXT: ReturnSlot = {unknown@{{[0-9]+:[0-9]+}}} stale
-// CHECK-NEXT: escaped: Global(g_A) Global(g_B)
+// CHECK-NEXT: left: Local(__promise)
 // CHECK-NOT: {{^  [^ ]}}
 // CHECK-LABEL: {{^}}exit{{$}}
-// CHECK-NEXT: Global(g_pState) = {Global(g_A), Global(g_B), Global(g_C), Global(g_pState).Deref} stale
 // CHECK-NEXT: Local(_Object') = {uninit}
-// CHECK-NEXT: Local(_Object) = {uninit, unknown@{{[0-9]+:[0-9]+}}} stale
 // CHECK-NEXT: Local(__promise) = {uninit}
 // CHECK-NEXT: Local(_pGiven') = {uninit}
 // CHECK-NEXT: Local(_pGiven) = {uninit} stale
-// CHECK-NEXT: Local(_pGiven).Deref = {unknown@{{[0-9]+:[0-9]+}}} stale
 // CHECK-NEXT: Local(a) = {uninit} stale
 // CHECK-NEXT: Local(p) = {uninit} stale
 // CHECK-NEXT: Local(pMember) = {uninit} stale
 // CHECK-NEXT: Local(q) = {uninit} stale
-// CHECK-NEXT: ReturnSlot = {unknown@{{[0-9]+:[0-9]+}}} stale
-// CHECK-NEXT: escaped: Global(g_A) Global(g_B) Global(g_C)
+// CHECK-NEXT: left: Local(_Object)
 // CHECK-NOT: {{^  [^ ]}}
   g_pState = &g_C;
   "flow-point: exit";

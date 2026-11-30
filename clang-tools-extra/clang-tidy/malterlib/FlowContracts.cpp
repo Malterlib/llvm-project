@@ -9,6 +9,7 @@
 #include "FlowContracts.h"
 #include "AnnotationVerifier.h"
 #include "TypeSummary.h"
+#include "clang/AST/Attr.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/Basic/Builtins.h"
 
@@ -37,6 +38,14 @@ bool CDefaultContracts::resultMayRefer(QualType Result, QualType Given) const {
           : Given;
   if (Gives.isNull())
     return true;
+  // A polymorphic class that isn't final can be of a derived class that
+  // holds anything (S8b, T4).
+  if (const auto *Class = Gives->getAsCXXRecordDecl();
+      Class && Class->hasDefinition() &&
+      Class->getDefinition()->isPolymorphic() &&
+      !Class->getDefinition()->hasAttr<FinalAttr>())
+    return Result->isReferenceType() || Result->isAnyPointerType() ||
+           Types->canRefer(Result);
   if (Result->isReferenceType() || Result->isAnyPointerType()) {
     const QualType Pointee = Result->getPointeeType();
     return Pointee->isVoidType() || Types->relatedTo(Pointee, Gives) ||
@@ -46,19 +55,29 @@ bool CDefaultContracts::resultMayRefer(QualType Result, QualType Given) const {
   return Types->canHold(Result, Gives);
 }
 
+/// Whether a const view of \p Type can still change it: a class with a
+/// `mutable` member, at any depth of its by-value members and bases.
+static bool hasMutableParts(QualType Type) {
+  const auto *Class = Type.isNull() ? nullptr : Type->getAsCXXRecordDecl();
+  return Class && Class->hasDefinition() &&
+         Class->getDefinition()->hasMutableFields();
+}
+
 /// What a parameter of type \p Type does with its argument.
 static ETransfer transferOf(QualType Type) {
   if (Type.isNull())
     return ETransfer::Escape;
   if (const auto *Reference = Type->getAs<ReferenceType>()) {
     const QualType Pointee = Reference->getPointeeType();
-    if (Pointee.isConstQualified() || Pointee->isFunctionType())
+    if ((Pointee.isConstQualified() && !hasMutableParts(Pointee)) ||
+        Pointee->isFunctionType())
       return ETransfer::Read;
     return Type->isRValueReferenceType() ? ETransfer::Move : ETransfer::Mutate;
   }
   if (Type->isAnyPointerType() || Type->isBlockPointerType()) {
     const QualType Pointee = Type->getPointeeType();
-    if (Pointee.isNull() || Pointee.isConstQualified() ||
+    if (Pointee.isNull() ||
+        (Pointee.isConstQualified() && !hasMutableParts(Pointee)) ||
         Pointee->isFunctionType())
       return ETransfer::Read;
     return ETransfer::Mutate;
@@ -112,9 +131,11 @@ CCallContract CDefaultContracts::contractOf(const FunctionDecl *Callee,
              !Method->getMethodQualifiers().hasConst())
       Object.Transfer = ETransfer::Move;
     else
-      Object.Transfer = Method->getMethodQualifiers().hasConst()
-                            ? ETransfer::Read
-                            : ETransfer::Mutate;
+      Object.Transfer =
+          Method->getMethodQualifiers().hasConst() &&
+                  !hasMutableParts(Method->getFunctionObjectParameterType())
+              ? ETransfer::Read
+              : ETransfer::Mutate;
     Object.bResultMayRefer =
         Form != ECallForm::Destroy &&
         resultMayRefer(ResultType, Method->getFunctionObjectParameterType());
@@ -139,6 +160,23 @@ CCallContract CDefaultContracts::contractOf(const FunctionDecl *Callee,
     Contract.Arguments[0].Transfer = ETransfer::Read;
   }
   return Contract;
+}
+
+bool CDefaultContracts::resultMayReferTo(const FunctionDecl *Callee,
+                                         ECallForm Form,
+                                         QualType Object) const {
+  if (!Callee || Object.isNull())
+    return true;
+  QualType ResultType = Callee->getReturnType();
+  if (const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+      Form == ECallForm::Construct && Method)
+    ResultType =
+        Method->getASTContext().getCanonicalTagType(Method->getParent());
+  if (Form == ECallForm::Destroy)
+    return false;
+  // As if it were given a pointer to the object.
+  return resultMayRefer(ResultType,
+                        Callee->getASTContext().getPointerType(Object));
 }
 
 } // namespace clang::tidy::malterlib::flow

@@ -49,11 +49,10 @@ void fg_Leaves() {
   });
   "flow-point: after-leaving";
 // CHECK-LABEL: {{^}}point after-leaving @
-// CHECK-NEXT: Local(a) = {unknown@{{[0-9]+:[0-9]+}}}
 // CHECK-NEXT: Local(p) = {Local(a)}
-// CHECK-NEXT: escaped: Local(a)
+// CHECK-NEXT: left: Local(a)
 // CHECK-NOT: {{^  [^ ]}}
 // CHECK-LABEL: {{^}}point leaving-body @
-// CHECK-NEXT: Local(q) = {This.Field(p).Deref}
+// CHECK-NEXT: Local(q) = {This.Field(p).Deref, null}
 // CHECK-NOT: {{^  [^ ]}}
 }

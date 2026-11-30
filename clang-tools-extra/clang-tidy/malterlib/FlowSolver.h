@@ -67,32 +67,34 @@ struct CValue {
   }
 };
 
-/// What the environment has of one place (SOLVER.md §2).
+/// What the environment has of one private place (SOLVER.md §2).
 struct CEntry {
   /// The place's value. When bWhole, also that of every subplace (in the
   /// same object) without an entry of its own; otherwise added to what they
   /// and it would hold without it.
   CValue Value;
-  /// Added to what is reached from the place through pointers that can
-  /// change what they show and that have no entry (a weak store of what an
-  /// unknown write may have put there).
-  CValue Deep;
+  /// Of a copy: the places (sorted) whose subplaces' initial contents, or
+  /// what their declarations say of memory, the subplaces of this one hold
+  /// in place of Value (a memberwise copy, SOLVER.md §3).
+  llvm::SmallVector<unsigned, 1> Sources;
   bool bWhole = false;
 };
 
 /// The state at a point (SOLVER.md §2).
 struct CState {
   bool bReached = false;
+  /// Only private places have entries: a frame object whose address hasn't
+  /// left (CONTRACTS.md §1.A).
   llvm::DenseMap<unsigned, CEntry> Env;
   llvm::DenseMap<unsigned, CValue> Registers;
   /// The parts of `This` whose initializer has run on every path.
   llvm::SmallVector<unsigned, 4> HasValue;
-  /// The places whose address has left (each with what is reached from
-  /// it).
-  llvm::DenseSet<unsigned> Escaped;
-  /// What code that can't be told may have stored in every variable of
-  /// static or thread storage duration without an entry.
-  CValue GlobalHavoc;
+  /// The frame objects (roots) that have left on some path: memory from
+  /// then on.
+  llvm::DenseSet<unsigned> Left;
+  /// The frame objects a const view of has left: they keep their contents,
+  /// and may come back from any call whose result can refer to them.
+  llvm::DenseSet<unsigned> Exposed;
 };
 
 /// The limits of the solver: neither is a cap on the work; each hit is
@@ -101,7 +103,8 @@ struct CSolverOptions {
   /// A target set with more places than this becomes `unknown`, and its
   /// places leave.
   unsigned TargetCap = 64;
-  /// A place made with a path longer than this ends in `Any`.
+  /// A place made with a path longer than this ends in `Any`, "somewhere
+  /// inside the prefix".
   unsigned PathLimit = 6;
 };
 

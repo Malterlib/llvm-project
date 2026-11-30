@@ -178,7 +178,9 @@ std::string placeText(const CFunctionIR &IR, const CPlace &Place) {
       Text += ".Deref";
       break;
     case EStep::Any:
-      Text += ".Any";
+      // Past the solver's path limit: somewhere inside the prefix, or
+      // (index 1) somewhere reached from it through a pointer.
+      Text += Step.Index > 0 ? ".Any(held)" : ".Any";
       break;
     }
   return Text;
