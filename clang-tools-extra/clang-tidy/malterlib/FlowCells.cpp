@@ -19,6 +19,33 @@
 
 namespace clang::tidy::malterlib::flow {
 
+namespace {
+
+/// Of each class of a translation unit, an answer of a question asked
+/// recursively over its members: each class's once, so that a class whose
+/// members repeat a class (a DAG) costs its size, never the tree's
+/// (Assignment 9: an object's class hierarchy took minutes).
+class CClassMemo {
+public:
+  int *find(const CXXRecordDecl *Class) {
+    if (Of != &Class->getASTContext()) {
+      Answers.clear();
+      Of = &Class->getASTContext();
+    }
+    const auto It = Answers.find(Class);
+    return It == Answers.end() ? nullptr : &It->second;
+  }
+  int &set(const CXXRecordDecl *Class, int Answer) {
+    return Answers[Class] = Answer;
+  }
+
+private:
+  const ASTContext *Of = nullptr;
+  llvm::DenseMap<const CXXRecordDecl *, int> Answers;
+};
+
+} // namespace
+
 bool isSimpleAggregate(QualType Type) {
   if (Type.isNull())
     return false;
@@ -26,42 +53,48 @@ bool isSimpleAggregate(QualType Type) {
   if (!Class || !Class->hasDefinition())
     return false;
   Class = Class->getDefinition();
-  if (Class->isUnion() || Class->getNumBases() || Class->getNumVBases() ||
-      !Class->isTriviallyCopyable() || Class->hasMutableFields())
-    return false;
-  for (const CXXConstructorDecl *Constructor : Class->ctors())
-    if (Constructor->isUserProvided())
+  thread_local CClassMemo Memo;
+  if (const int *Known = Memo.find(Class))
+    return *Known;
+  // A class can't hold itself by value: no cycle.
+  return Memo.set(Class, [&] {
+    if (Class->isUnion() || Class->getNumBases() || Class->getNumVBases() ||
+        !Class->isTriviallyCopyable() || Class->hasMutableFields())
       return false;
-  // A constructor or assignment template is user-provided too.
-  for (const Decl *Each : Class->decls())
-    if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each))
-      if (const auto *Method =
-              dyn_cast<CXXMethodDecl>(Template->getTemplatedDecl());
-          Method && (isa<CXXConstructorDecl>(Method) ||
-                     Method->getOverloadedOperator() == OO_Equal))
+    for (const CXXConstructorDecl *Constructor : Class->ctors())
+      if (Constructor->isUserProvided())
         return false;
-  for (const CXXMethodDecl *Method : Class->methods())
-    if ((Method->isCopyAssignmentOperator() ||
-         Method->isMoveAssignmentOperator()) &&
-        Method->isUserProvided())
+    // A constructor or assignment template is user-provided too.
+    for (const Decl *Each : Class->decls())
+      if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each))
+        if (const auto *Method =
+                dyn_cast<CXXMethodDecl>(Template->getTemplatedDecl());
+            Method && (isa<CXXConstructorDecl>(Method) ||
+                       Method->getOverloadedOperator() == OO_Equal))
+          return false;
+    for (const CXXMethodDecl *Method : Class->methods())
+      if ((Method->isCopyAssignmentOperator() ||
+           Method->isMoveAssignmentOperator()) &&
+          Method->isUserProvided())
+        return false;
+    if (const CXXDestructorDecl *Destructor = Class->getDestructor();
+        Destructor && Destructor->isUserProvided())
       return false;
-  if (const CXXDestructorDecl *Destructor = Class->getDestructor();
-      Destructor && Destructor->isUserProvided())
-    return false;
-  for (const FieldDecl *Field : Class->fields()) {
-    if (Field->isAnonymousStructOrUnion())
-      return false;
-    QualType Member = Field->getType().getCanonicalType();
-    while (const auto *Array = dyn_cast<ConstantArrayType>(Member))
-      Member = Array->getElementType().getCanonicalType();
-    if (Member->isArrayType())
-      return false;
-    if (Member->isReferenceType() || Member->isScalarType())
-      continue;
-    if (!isSimpleAggregate(Member))
-      return false;
-  }
-  return true;
+    for (const FieldDecl *Field : Class->fields()) {
+      if (Field->isAnonymousStructOrUnion())
+        return false;
+      QualType Member = Field->getType().getCanonicalType();
+      while (const auto *Array = dyn_cast<ConstantArrayType>(Member))
+        Member = Array->getElementType().getCanonicalType();
+      if (Member->isArrayType())
+        return false;
+      if (Member->isReferenceType() || Member->isScalarType())
+        continue;
+      if (!isSimpleAggregate(Member))
+        return false;
+    }
+    return true;
+  }());
 }
 
 /// The steps from an object of \p Type to its deepest cell: a member or an
@@ -73,12 +106,17 @@ static unsigned cellDepth(QualType Type, CTypeSummary *Types) {
     return 0;
   if (const auto *Array = dyn_cast<ConstantArrayType>(Canonical.getTypePtr()))
     return 1 + cellDepth(Array->getElementType(), Types);
+  const auto *Class = Canonical->getAsCXXRecordDecl();
+  if (!Class || !Class->hasDefinition())
+    return 0;
+  Class = Class->getDefinition();
+  thread_local CClassMemo Memo;
+  if (const int *Known = Memo.find(Class))
+    return *Known;
   unsigned Deepest = 0;
-  if (const auto *Class = Canonical->getAsCXXRecordDecl();
-      Class && Class->hasDefinition())
-    for (const FieldDecl *Field : Class->getDefinition()->fields())
-      Deepest = std::max(Deepest, 1 + cellDepth(Field->getType(), Types));
-  return Deepest;
+  for (const FieldDecl *Field : Class->fields())
+    Deepest = std::max(Deepest, 1 + cellDepth(Field->getType(), Types));
+  return Memo.set(Class, Deepest);
 }
 
 ECellKind cellKindOf(QualType Type, CTypeSummary *Types, bool *bTooDeep) {
@@ -387,20 +425,25 @@ static bool runsCodeOfItsOwn(QualType Type) {
   if (!Class || !Class->hasDefinition())
     return false;
   Class = Class->getDefinition();
-  for (const CXXConstructorDecl *Constructor : Class->ctors())
-    if (Constructor->isUserProvided())
-      return true;
-  for (const Decl *Each : Class->decls())
-    if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each);
-        Template && isa<CXXConstructorDecl>(Template->getTemplatedDecl()))
-      return true;
-  for (const CXXBaseSpecifier &Base : Class->bases())
-    if (runsCodeOfItsOwn(Base.getType()))
-      return true;
-  for (const FieldDecl *Field : Class->fields())
-    if (Field->hasInClassInitializer() || runsCodeOfItsOwn(Field->getType()))
-      return true;
-  return false;
+  thread_local CClassMemo Memo;
+  if (const int *Known = Memo.find(Class))
+    return *Known;
+  return Memo.set(Class, [&] {
+    for (const CXXConstructorDecl *Constructor : Class->ctors())
+      if (Constructor->isUserProvided())
+        return true;
+    for (const Decl *Each : Class->decls())
+      if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each);
+          Template && isa<CXXConstructorDecl>(Template->getTemplatedDecl()))
+        return true;
+    for (const CXXBaseSpecifier &Base : Class->bases())
+      if (runsCodeOfItsOwn(Base.getType()))
+        return true;
+    for (const FieldDecl *Field : Class->fields())
+      if (Field->hasInClassInitializer() || runsCodeOfItsOwn(Field->getType()))
+        return true;
+    return false;
+  }());
 }
 
 bool CCellPass::initializesWithoutTaking(unsigned Object,
