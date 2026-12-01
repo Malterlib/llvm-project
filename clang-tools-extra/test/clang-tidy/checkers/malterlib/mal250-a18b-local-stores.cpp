@@ -54,3 +54,5 @@ void w13() { int L = 0; int const *p = &gc_X; int const *q = p; p = q; q = &L; f
 // CHECK-MESSAGES: :[[@LINE-1]]:88: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void w14() { int L = 0; int const *p = &gc_X; [p, &L]() mutable { p = &L; fg_Need(p); }(); } // B the capture's copy written
 // CHECK-MESSAGES: :[[@LINE-1]]:83: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
+void w15() { int const *p = p; fg_Need(p); } // B read in its own initializer, before it has a value
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}

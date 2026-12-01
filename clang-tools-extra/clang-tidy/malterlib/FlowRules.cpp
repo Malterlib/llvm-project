@@ -379,6 +379,11 @@ private:
   /// store initializes.
   llvm::DenseMap<unsigned, llvm::SmallVector<COperand, 1>> StoresInto;
   llvm::DenseSet<unsigned> Initialized;
+  /// The values each place is initialized with (by its declaration): read
+  /// before the object has a value, the object itself proves nothing there
+  /// (`int const *p = p;`).
+  llvm::DenseMap<unsigned, llvm::SmallVector<COperand, 1>> Initializers;
+  unsigned InitializedNow = ~0u;
   llvm::SmallVector<const CInstruction *, 16> Stores;
   /// Fills StoresInto and Initialized, once, when the solver has its places:
   /// every place each store designates by its target's form (by name, or
@@ -395,8 +400,10 @@ private:
       for (const unsigned Place : Places) {
         StoresInto[Place].push_back(Each->Operands[0]);
         if (Each->Target.Kind == EOperand::Place &&
-            static_cast<EStore>(Each->Kind) != EStore::Assign)
+            static_cast<EStore>(Each->Kind) != EStore::Assign) {
           Initialized.insert(Place);
+          Initializers[Place].push_back(Each->Operands[0]);
+        }
       }
     }
   }
@@ -1360,7 +1367,7 @@ bool CVerification::localCandidate(unsigned Place) const {
 
 bool CVerification::localProven(unsigned Place, CState &S) {
   if (AssumedLocals)
-    return AssumedLocals->contains(Place);
+    return Place != InitializedNow && AssumedLocals->contains(Place);
   if (!ProvenLocals) {
     // The greatest set: every candidate assumed, those with a store not
     // proven under the assumption dropped, until nothing changes.
@@ -1372,14 +1379,22 @@ bool CVerification::localProven(unsigned Place, CState &S) {
       bChanged = false;
       AssumedLocals = &Assumed;
       llvm::SmallVector<unsigned, 4> Dropped;
-      for (const unsigned Each : Assumed)
+      for (const unsigned Each : Assumed) {
+        bool bProven = true;
         for (const COperand &Stored : StoresInto.lookup(Each)) {
           CProofs Seen;
-          if (!proven(Stored, S, Seen)) {
-            Dropped.push_back(Each);
-            break;
-          }
+          bProven = bProven && proven(Stored, S, Seen);
         }
+        // Its initializer, read while the object has no value yet.
+        InitializedNow = Each;
+        for (const COperand &Stored : Initializers.lookup(Each)) {
+          CProofs Seen;
+          bProven = bProven && proven(Stored, S, Seen);
+        }
+        InitializedNow = ~0u;
+        if (!bProven)
+          Dropped.push_back(Each);
+      }
       AssumedLocals = nullptr;
       for (const unsigned Each : Dropped)
         bChanged |= Assumed.erase(Each);
