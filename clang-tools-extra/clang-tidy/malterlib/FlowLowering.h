@@ -95,6 +95,12 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
                            std::map<std::string, unsigned> *Skipped = nullptr,
                            bool bWrittenDefaults = false);
 
+/// Whether \p Variable has thread storage duration, in any of its spellings
+/// (`thread_local`, `__thread`, `_Thread_local`, `__declspec(thread)`,
+/// OpenMP `threadprivate`): never static storage (CONTRACTS.md §2.5.0 after
+/// the ninth audit). The one place that tells thread storage from static.
+bool hasThreadStorage(const VarDecl *Variable);
+
 /// Whether \p Lambda is called where it is written: not generic, not a
 /// coroutine, and its closure is only the object of a call of its call
 /// operator (LOWERING.md §6). Its body is then lowered in the function that

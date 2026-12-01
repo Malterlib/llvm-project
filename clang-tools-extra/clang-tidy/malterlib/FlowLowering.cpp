@@ -559,7 +559,7 @@ private:
   /// The place that holds \p Variable itself, by its storage: of a
   /// reference, its slot, not what it is bound to.
   COperand slotOf(const VarDecl *Variable) {
-    if (Variable->getTLSKind() != VarDecl::TLS_None)
+    if (hasThreadStorage(Variable))
       return rootPlace(ERoot::ThreadLocal, Variable);
     if (Variable->hasGlobalStorage())
       return rootPlace(ERoot::Global, Variable);
@@ -3448,11 +3448,11 @@ COperand CLowering::variablePlace(unsigned Ctx, const ValueDecl *Declared,
   case SD_Automatic:
   case SD_FullExpression:
     break;
+  // Thread storage in every spelling, also those clang's storage duration
+  // takes for static (hasThreadStorage).
   case SD_Thread:
-    Storage = ERoot::ThreadLocal;
-    break;
   case SD_Static:
-    Storage = ERoot::Global;
+    Storage = hasThreadStorage(Variable) ? ERoot::ThreadLocal : ERoot::Global;
     break;
   // Not of a variable.
   case SD_Dynamic:
@@ -7425,6 +7425,19 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
   if (Skipped)
     *Skipped = std::move(Finder.Skipped);
   return std::move(Finder.Roots);
+}
+
+bool hasThreadStorage(const VarDecl *Variable) {
+  // `thread_local`, `__thread`, `_Thread_local` and `__declspec(thread)`
+  // (getTLSKind; the storage duration knows only the first three), and an
+  // OpenMP `threadprivate` variable, which getTLSKind knows only where
+  // OpenMP uses TLS for it. On any declaration of the variable: a pragma
+  // marks the declaration it follows.
+  for (const VarDecl *Each : Variable->redecls())
+    if (Each->getTLSKind() != VarDecl::TLS_None ||
+        Each->hasAttr<OMPThreadPrivateDeclAttr>())
+      return true;
+  return false;
 }
 
 bool isCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
