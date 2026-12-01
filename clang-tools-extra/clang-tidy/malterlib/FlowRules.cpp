@@ -403,10 +403,10 @@ private:
   llvm::DenseMap<unsigned, llvm::SmallVector<COperand, 1>> Initializers;
   unsigned InitializedNow = ~0u;
   llvm::SmallVector<const CInstruction *, 16> Stores;
-  /// Fills StoresInto, Initialized and Initializers, once, when the solver has its places:
-  /// every place each store designates by its target's form (by name, or
-  /// through a register of places: a conditional, a reference a lambda
-  /// called in place returns).
+  /// Fills StoresInto, Initialized and Initializers, once, when the solver
+  /// has its places: every place each store designates by its target's form
+  /// (by name, or through a register of places: a conditional, a reference a
+  /// lambda called in place returns, a recognised move or forward).
   void storesByPlace() {
     if (bStoresByPlace)
       return;
