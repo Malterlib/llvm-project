@@ -771,11 +771,19 @@ bool CVerification::loadProven(const COperand &Designated, CState &S,
     llvm::SmallVector<unsigned, 2> Places;
     llvm::DenseSet<unsigned> FormSeen;
     formPlaces(Designated, Places, FormSeen);
-    if (!Places.empty() && llvm::all_of(Places, [&](unsigned Place) {
+    // Per place: an annotated declaration's (it has its value), or a local
+    // proven by its stores.
+    auto PlaceProven = [&](unsigned Place) {
+      if (const Decl *Declared = declarationOf(Place);
+          Declared && !isa<FunctionDecl>(Declared) &&
+          sourceOf(Declared, ESite::Load))
+        return Solver.hasItsValue(S, Place);
+      return localCandidate(Place) && localProven(Place, S);
+    };
+    if (!Places.empty() && llvm::any_of(Places, [&](unsigned Place) {
           return localCandidate(Place);
         }))
-      return llvm::all_of(Places,
-                          [&](unsigned Place) { return localProven(Place, S); });
+      return llvm::all_of(Places, PlaceProven);
   }
   // A temporary of the same full expression: what it was made with.
   if ((Designated.Kind == EOperand::Place ||
