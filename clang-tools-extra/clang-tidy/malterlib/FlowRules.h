@@ -178,6 +178,10 @@ struct CCaptureCredits {
   /// By the captured member's declaration: a lambda's FieldDecl, or the
   /// variable a block's by-copy capture is named by.
   llvm::DenseMap<const Decl *, bool> Static;
+  /// By the captured member's declaration: whether every value a by-copy
+  /// capture was made with, in the roots solved so far, is proven by the
+  /// rule's proof (the closed list on value forms).
+  llvm::DenseMap<const Decl *, bool> Proven;
   /// The one cross-root question of the hand-out rule (CONTRACTS.md §2.5.0,
   /// after the fifth audit): whether the root of a call operator of the
   /// lambda class \p Closure loads the declaration \p Member (by what a load

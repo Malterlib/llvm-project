@@ -203,6 +203,17 @@ public:
           TemporaryLoaded.insert(Each.Target.Id);
         if (Each.Op == EOp::Store && !Each.Operands.empty())
           Stores.push_back(&Each);
+        if ((Each.Target.Kind == EOperand::Place ||
+             Each.Target.Kind == EOperand::Address ||
+             Each.Target.Kind == EOperand::Object) &&
+            !((Each.Op == EOp::Load || Each.Op == EOp::Store) &&
+              Each.Target.Kind == EOperand::Place))
+          NamedOtherwise.insert(Each.Target.Id);
+        for (const COperand &Operand : Each.Operands)
+          if (Operand.Kind == EOperand::Place ||
+              Operand.Kind == EOperand::Address ||
+              Operand.Kind == EOperand::Object)
+            NamedOtherwise.insert(Operand.Id);
         if (Each.Op == EOp::Default && Each.Result)
           Defaults.insert(Each.Result);
         if (Each.Op == EOp::MkClosure &&
@@ -429,6 +440,17 @@ private:
   /// the state of the first sink that asks, for `hasItsValue`).
   bool localProven(unsigned Place, CState &S);
   bool localCandidate(unsigned Place) const;
+  /// A by-copy capture of the closure whose call operator this root is (its
+  /// member, `This` stepped to it) (CONTRACTS.md §2.5.0, after the sixth
+  /// audit).
+  bool captureCandidate(unsigned Place) const;
+  /// Proven by all its stores: where the closure was made (in the roots
+  /// solved before: CCaptureCredits::Proven) and, of a `mutable` lambda, in
+  /// this root, when nothing here but a load or a store names it.
+  bool captureProven(unsigned Place, CState &S, CProofs &Seen);
+  /// The places an instruction names other than as a load's or a store's
+  /// target (what may take their address).
+  llvm::DenseSet<unsigned> NamedOtherwise;
   std::optional<llvm::DenseSet<unsigned>> ProvenLocals;
   /// While ProvenLocals is decided: the objects assumed proven.
   const llvm::DenseSet<unsigned> *AssumedLocals = nullptr;
@@ -786,10 +808,12 @@ bool CVerification::loadProven(const COperand &Designated, CState &S,
           Declared && !isa<FunctionDecl>(Declared) &&
           sourceOf(Declared, ESite::Load))
         return Solver.hasItsValue(S, Place);
+      if (captureCandidate(Place))
+        return captureProven(Place, S, Seen);
       return localCandidate(Place) && localProven(Place, S);
     };
     if (!Places.empty() && llvm::any_of(Places, [&](unsigned Place) {
-          return localCandidate(Place);
+          return localCandidate(Place) || captureCandidate(Place);
         }))
       return llvm::all_of(Places, PlaceProven);
   }
@@ -862,6 +886,12 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
       const auto [It, bNew] = Credits->Static.try_emplace(Declared, bStatic);
       if (!bNew)
         It->second = It->second && bStatic;
+      // The rule's own proof of what the capture is made with (a by-copy
+      // capture of a closure that is its own root is proven by it).
+      const bool bProven = proven(Instruction.Operands[0], S);
+      const auto [Was, bFirst] = Credits->Proven.try_emplace(Declared, bProven);
+      if (!bFirst)
+        Was->second = Was->second && bProven;
     }
   }
   for (const Decl *Declared : Sinks) {
@@ -1395,6 +1425,37 @@ bool CVerification::localCandidate(unsigned Place) const {
   return Solver.isExact(Place) &&
          (Initialized.contains(Place) || bDeclaredEmpty) &&
          !Solver.readWithoutValue(Place);
+}
+
+bool CVerification::captureCandidate(unsigned Place) const {
+  const CPlace &Made = Solver.place(Place);
+  if (IR.Kind != ERootKind::Lambda || Made.Root != ERoot::This ||
+      Made.Path.size() != 1 || Made.Path[0].Kind != EStep::Field)
+    return false;
+  const auto *Field = dyn_cast_or_null<FieldDecl>(Made.Path[0].Declaration);
+  const auto *Operator = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
+  return Field && Operator && Field->getParent()->isLambda() &&
+         Field->getParent() == Operator->getParent() &&
+         !Field->getType()->isReferenceType();
+}
+
+bool CVerification::captureProven(unsigned Place, CState &S, CProofs &Seen) {
+  if (!Credits)
+    return false;
+  const auto *Field = cast<FieldDecl>(Solver.place(Place).Path[0].Declaration);
+  const auto It = Credits->Proven.find(Field);
+  if (It == Credits->Proven.end() || !It->second)
+    return false;
+  if (cast<CXXMethodDecl>(IR.Owner)->isConst())
+    return true;
+  // A `mutable` lambda: its stores here, and nothing else naming the member.
+  storesByPlace();
+  if (NamedOtherwise.contains(Place))
+    return false;
+  for (const COperand &Stored : StoresInto.lookup(Place))
+    if (!proven(Stored, S, Seen))
+      return false;
+  return true;
 }
 
 bool CVerification::localProven(unsigned Place, CState &S) {
