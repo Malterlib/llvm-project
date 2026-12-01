@@ -12,7 +12,7 @@ FNeed g_f = fg_Need; // B namespace-scope variable
 inline FNeed g_fi = fg_Need; // B inline variable
 // CHECK-MESSAGES: :[[@LINE-1]]:21: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 static FNeed gs_f = &fg_Need; // B internal linkage
-// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 struct CS { static inline FNeed ms_f = fg_Need; }; // B static member
 // CHECK-MESSAGES: :[[@LINE-1]]:40: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 void q1() { int Local = 0; static FNeed s_f = fg_Need; s_f(&Local); } // B static local initializer

@@ -16,10 +16,10 @@ struct CDerivedPlain : CBase { void f_V(int const *_p) override; }; // B? overri
 // CHECK-MESSAGES: :[[@LINE-1]]:52: warning: '_p' of 'f_V' isn't declared to point to what has static storage duration (DMibStaticStorage) as the same parameter{{.*}}
 struct CFunctor { void operator ()(DMibStaticStorage int const *_p) const; };
 constexpr FNeed gc_aTable[] = {fg_Need, nullptr}; // B constexpr array at namespace scope
-// CHECK-MESSAGES: :[[@LINE-1]]:31: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 struct CTable { FNeed m_f; };
 constexpr CTable gc_Table{fg_Need}; // B constexpr struct at namespace scope
-// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 void i1(int _i) { int Local = 0; gc_aTable[_i](&Local); }
 void i2() { int Local = 0; gc_Table.m_f(&Local); }
 void i3(CS &_s) { int Local = 0; void (CS::*pm)(int const *) = &CS::f_Need; (_s.*pm)(&Local); } // B pointer to member in a variable
@@ -45,11 +45,10 @@ void i11() { int Local = 0; CDmi d; d.m_f(&Local); }
 void i12() { int Local = 0; static FNeed s_f = [](DMibStaticStorage int const *_p) { (void)_p; }; s_f(&Local); } // B lambda's static invoker in a static local
 // CHECK-MESSAGES: :[[@LINE-1]]:48: warning: a pointer to the lambda's call operator, which has a parameter declared DMibStaticStorage, can call it with what is{{.*}}
 void i13() { int Local = 0; static FNeed s_f = +[](DMibStaticStorage int const *_p) { (void)_p; }; s_f(&Local); } // B
-// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: a pointer to the lambda's call operator, which has a parameter declared DMibStaticStorage, can call it with what is{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:49: warning: a pointer to the lambda's call operator, which has a parameter declared DMibStaticStorage, can call it with what is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: a pointer to the lambda's call operator, which has a parameter declared DMibStaticStorage, can call it with what is{{.*}}
 template <FNeed tf_f> struct TCHolder { static constexpr FNeed mc_f = tf_f; };
-// CHECK-MESSAGES: :[[@LINE-1]]:71: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 void i14() { int Local = 0; TCHolder<fg_Need>::mc_f(&Local); } // B NTTP stored in a static member: reported once, in the template (the constant read here forms nothing)
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 void i15() { int Local = 0; auto &&f = fg_Need; f(&Local); } // B? reference to a function: direct? (audit 2 held)
 // CHECK-MESSAGES: :[[@LINE-1]]:40: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 void i16() { int Local = 0; FNeed f = &CS::fs_Need; f(&Local); } // B static member function
@@ -57,6 +56,6 @@ void i16() { int Local = 0; FNeed f = &CS::fs_Need; f(&Local); } // B static mem
 void i17() { int Local = 0; void (*f)(int const *) = nullptr; if (!f) f = fg_Need; f(&Local); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:75: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 void i18() { int Local = 0; auto l = [](DMibStaticStorage int const *_p) { (void)_p; }; void (*f)(int const *) = l; f(&Local); } // B
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: a pointer to the lambda's call operator, which has a parameter declared DMibStaticStorage, can call it with what is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:114: warning: a pointer to the lambda's call operator, which has a parameter declared DMibStaticStorage, can call it with what is{{.*}}
 void i19() { int Local = 0; NMib::NFunction::TCFunction<void (int const *)> f = [](DMibStaticStorage int const *_p) { (void)_p; }; f(&Local); } // B closure object into TCFunction
 CDerivedPlain g_Plain;

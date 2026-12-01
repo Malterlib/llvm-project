@@ -18,5 +18,5 @@ void d4(S &_s, int const *_pF) { PD pm = &S::m_p; _s.*pm = _pF; } // B control
 // CHECK-MESSAGES: :[[@LINE-1]]:43: warning: a pointer to 'm_p', a member declared to point to what has static storage duration (DMibStaticStorage), is taken he{{.*}}
 struct CT { PD m_pm; };
 constexpr CT gc_T[] = {{&S::m_p}}; // B
-// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: a pointer to 'm_p', a member declared to point to what has static storage duration (DMibStaticStorage), is taken he{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: a pointer to 'm_p', a member declared to point to what has static storage duration (DMibStaticStorage), is taken he{{.*}}
 void d5(S &_s, int const *_pF) { _s.*gc_T[0].m_pm = _pF; }

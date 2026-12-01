@@ -207,12 +207,6 @@ public:
             static_cast<EClosure>(Each.Kind) == EClosure::Leaves &&
             Each.Target.Kind == EOperand::Place)
           LeavingClosures.insert(Each.Target.Id);
-        if (const std::optional<CBoundCall> Bound = boundCallOf(Each);
-            Bound && Bound->FirstOperand >= 1 &&
-            Bound->FirstOperand - 1 < Each.Operands.size())
-          if (const COperand &Slot = Each.Operands[Bound->FirstOperand - 1];
-              Slot.Kind == EOperand::Address || Slot.Kind == EOperand::Place)
-            BinderSlots[Slot.Id] = Bound->Target;
         // The uses of each temporary, for the kept bound calls.
         for (unsigned iOperand = 0; iOperand < Each.Operands.size();
              ++iOperand)
@@ -483,18 +477,6 @@ private:
   bool kept(const COperand &Object, llvm::DenseSet<unsigned> &Seen) const;
   void bound(const CInstruction &Instruction, const CBoundCall &Bound,
              CState &S);
-  /// A pointer to an annotated data member formed (`formfn` of a field).
-  void formed(const CInstruction &Instruction);
-  /// The parameter of \p Function a formation is reported for, if any.
-  const ParmVarDecl *verifiedParameter(const FunctionDecl *Function) const;
-  /// THE pointer formations (§2.0.3, CONTRACTS.md §2.5.0 after the third
-  /// audit): every function value operand of \p Instruction (constants
-  /// included; a lambda's conversion gives its call operator) that isn't the
-  /// binder's target slot, of a function with a verified parameter.
-  void formations(const CInstruction &Instruction);
-  /// The binder's target slots: the temporary each actor call the binder
-  /// models is given its member function in, and that function.
-  llvm::DenseMap<unsigned, const FunctionDecl *> BinderSlots;
 
   /// The declarations whose view \p Operand's form shows: what a place, an
   /// address formed in its expression, a step, a conditional or a conversion
@@ -970,85 +952,6 @@ void CVerification::bound(const CInstruction &Instruction,
   }
 }
 
-void CVerification::formed(const CInstruction &Instruction) {
-  const auto *Declared = dyn_cast_or_null<NamedDecl>(Instruction.Declaration);
-  if (!Declared)
-    return;
-  auto Leaves = [&](const Decl *Each, EAnnotation &Annotation) {
-    for (const CRow &Row : Rows)
-      if (Row.Cell == ECell::Leaving && Row.Site == ESite::PointerFormation &&
-          carries(Each, Row.Annotation)) {
-        Annotation = Row.Annotation;
-        return true;
-      }
-    return false;
-  };
-  EAnnotation Annotation;
-  CRowFinding Finding;
-  Finding.At = Instruction.Source;
-  Finding.Anchor = Instruction.Anchor;
-  Finding.Declared = Declared;
-  if (isa<FieldDecl>(Declared)) {
-    if (!Leaves(Declared, Annotation))
-      return;
-    Finding.Kind = CRowFinding::EKind::PointerToMember;
-  } else
-    return;
-  if (!Done.insert({CurrentBlock, CurrentIndex, 0u, Declared}).second)
-    return;
-  Report(Finding);
-}
-
-const ParmVarDecl *
-CVerification::verifiedParameter(const FunctionDecl *Function) const {
-  for (const ParmVarDecl *Parameter : Function->parameters())
-    for (const CRow &Row : Rows)
-      if (Row.Cell == ECell::Leaving && Row.Site == ESite::PointerFormation &&
-          carries(Parameter, Row.Annotation))
-        return Parameter;
-  return nullptr;
-}
-
-void CVerification::formations(const CInstruction &Instruction) {
-  const std::optional<CBoundCall> Bound = boundCallOf(Instruction);
-  auto Formed = [&](const COperand &Operand, unsigned iOperand) {
-    if (Operand.Kind != EOperand::Function || !Operand.Function)
-      return;
-    const FunctionDecl *Function = Operand.Function;
-    const ParmVarDecl *Parameter = verifiedParameter(Function);
-    if (!Parameter)
-      return;
-    // The binder's target slot: given directly, or the temporary it is made
-    // in for the call.
-    if (Bound && iOperand + 1 == Bound->FirstOperand &&
-        Function == Bound->Target)
-      return;
-    if (Instruction.Op == EOp::Store &&
-        Instruction.Target.Kind == EOperand::Place &&
-        BinderSlots.lookup(Instruction.Target.Id) == Function)
-      return;
-    if (!Done.insert({CurrentBlock, CurrentIndex, iOperand, Function}).second)
-      return;
-    CRowFinding Finding;
-    const auto *Method = dyn_cast<CXXMethodDecl>(Function);
-    Finding.Kind = Method && Method->getParent()->isLambda()
-                       ? CRowFinding::EKind::PointerToLambda
-                       : CRowFinding::EKind::PointerToFunction;
-    Finding.At = iOperand < Instruction.OperandSources.size()
-                     ? static_cast<const void *>(
-                           Instruction.OperandSources[iOperand])
-                     : nullptr;
-    Finding.Anchor = Instruction.Anchor;
-    Finding.Declared = Function;
-    Finding.Parameter = Parameter;
-    Report(Finding);
-  };
-  for (unsigned iOperand = 0; iOperand < Instruction.Operands.size();
-       ++iOperand)
-    Formed(Instruction.Operands[iOperand], iOperand);
-  Formed(Instruction.Callee, ~0u);
-}
-
 void CVerification::call(const CInstruction &Instruction, CState &S) {
   const auto *Callee = dyn_cast_or_null<FunctionDecl>(Instruction.Declaration);
   if (!Callee)
@@ -1372,7 +1275,6 @@ void CVerification::visit(unsigned Block, unsigned Index, CState &S) {
   CurrentBlock = Block;
   CurrentIndex = Index;
   const CInstruction &Instruction = IR.Blocks[Block].Instructions[Index];
-  formations(Instruction);
   switch (Instruction.Op) {
   case EOp::Store:
     store(Instruction, S);
@@ -1383,9 +1285,6 @@ void CVerification::visit(unsigned Block, unsigned Index, CState &S) {
     break;
   case EOp::Ret:
     ret(Instruction, S);
-    break;
-  case EOp::FormFn:
-    formed(Instruction);
     break;
   default:
     break;

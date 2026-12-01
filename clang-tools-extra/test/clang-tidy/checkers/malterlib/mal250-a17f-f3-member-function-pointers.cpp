@@ -9,15 +9,15 @@ struct CM { void f_Need(DMibStaticStorage int const *_p); static void fs_Need(DM
 using PM = void (CM::*)(int const *);
 struct CEntry { PM m_pf; };
 constexpr CEntry gc_Table[] = {{&CM::f_Need}}; // B
-// CHECK-MESSAGES: :[[@LINE-1]]:31: warning: a pointer to 'f_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStora{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: a pointer to 'f_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStora{{.*}}
 constexpr PM gc_pf = &CM::f_Need; // B
-// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: a pointer to 'f_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStora{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: a pointer to 'f_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStora{{.*}}
 PM g_pf = &CM::f_Need; // B dynamic? (constant initialized)
-// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: a pointer to 'f_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStora{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: a pointer to 'f_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStora{{.*}}
 inline constexpr PM gc_pfI = &CM::f_Need; // B
-// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: a pointer to 'f_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStora{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:31: warning: a pointer to 'f_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStora{{.*}}
 struct CS { static constexpr PM mc_pf = &CM::f_Need; }; // B
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: a pointer to 'f_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStora{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: a pointer to 'f_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStora{{.*}}
 void m1(CM &_M) { int Local = 0; (_M.*gc_Table[0].m_pf)(&Local); }
 void m2(CM &_M) { int Local = 0; (_M.*gc_pf)(&Local); }
 void m3(CM &_M) { int Local = 0; static constexpr PM s_pf = &CM::f_Need; (_M.*s_pf)(&Local); } // B
@@ -29,10 +29,10 @@ void m5(CM &_M) { int Local = 0; constexpr PM c_pf = &CM::f_Need; (_M.*c_pf)(&Lo
 void m6(CM &_M) { int Local = 0; PM pf = &CM::f_Need; (_M.*pf)(&Local); } // B automatic
 // CHECK-MESSAGES: :[[@LINE-1]]:43: warning: a pointer to 'f_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStora{{.*}}
 void m7(CM &_M) { int Local = 0; static constexpr CEntry s_T[] = {{&CM::f_Need}}; (_M.*s_T[0].m_pf)(&Local); } // B
-// CHECK-MESSAGES: :[[@LINE-1]]:66: warning: a pointer to 'f_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStora{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:69: warning: a pointer to 'f_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStora{{.*}}
 void m8(CM &_M) { int Local = 0; thread_local PM t_pf = &CM::f_Need; (_M.*t_pf)(&Local); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:58: warning: a pointer to 'f_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStora{{.*}}
 constinit PM g_pfCI = &CM::f_Need; // B
-// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: a pointer to 'f_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStora{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: a pointer to 'f_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStora{{.*}}
 void m9() { int Local = 0; static constexpr void (*s_f)(int const *) = &CM::fs_Need; s_f(&Local); } // B static member function, control
 // CHECK-MESSAGES: :[[@LINE-1]]:73: warning: a pointer to 'fs_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}

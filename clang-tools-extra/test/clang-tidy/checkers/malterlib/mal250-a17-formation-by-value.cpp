@@ -19,8 +19,8 @@ TCFuture<int> fg_OtherBlock(TCActor<CApp> App) { co_await App(&CApp::f_Do, fg_Pl
 // CHECK-MESSAGES: :[[@LINE-1]]:76: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 TCFuture<int> fg_OtherBlock2(TCActor<CApp> App) { co_await App(&CApp::f_Do, (co_await fg_Wait(), &g_X)); co_return 0; }
 TCFuture<int> fg_Conditional(TCActor<CApp> App, bool b) { int Local = 0; co_await App(b ? &CApp::f_Do : &CApp::f_Do, &Local); co_return 0; }
-// CHECK-MESSAGES: :[[@LINE-1]]:91: warning: a pointer to 'f_Do', which has a parameter declared to point to what has static storage duration (DMibStaticStorage{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:105: warning: a pointer to 'f_Do', which has a parameter declared to point to what has static storage duration (DMibStaticStorage{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:92: warning: a pointer to 'f_Do', which has a parameter declared to point to what has static storage duration (DMibStaticStorage{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:106: warning: a pointer to 'f_Do', which has a parameter declared to point to what has static storage duration (DMibStaticStorage{{.*}}
 TCFuture<int> fg_LocalHolds(TCActor<CApp> App) { int Local = 0; auto pF = &CApp::f_Do; co_await App(pF, &Local); co_return 0; }
 // CHECK-MESSAGES: :[[@LINE-1]]:76: warning: a pointer to 'f_Do', which has a parameter declared to point to what has static storage duration (DMibStaticStorage{{.*}}
 template <typename F> void fg_Run(F f);

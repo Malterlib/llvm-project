@@ -117,6 +117,29 @@ struct CRefusal {
   std::vector<const CXXRecordDecl *> Classes;
 };
 CRefusal refusalOf(const CRoot &Root, ASTContext &Context);
+/// A reference the translation unit writes to a function, or to a data
+/// member for a pointer to it (`&C::m`), that is not, where it is written,
+/// the callee of a direct call or the actor binder's target (CONTRACTS.md
+/// §2.0.3, §2.5.0 after the fifth audit: pointer formation is a naming
+/// rule). Of a capture-less lambda converted to a function pointer, its call
+/// operator.
+struct CNamedReference {
+  enum class EKind : uint8_t { Function, Lambda, DataMember };
+  EKind Kind = EKind::Function;
+  const ValueDecl *Named = nullptr;
+  /// The expression it is written as (the `&C::m` of a data member, the
+  /// converted lambda of a conversion), and where it begins.
+  const void *At = nullptr;
+  SourceLocation Location;
+};
+/// Every such reference in \p Context's translation unit, by one traversal
+/// with instantiations and implicit code (template arguments as written,
+/// constant initializers, default arguments and default member initializers
+/// once where written, lifetime-extended temporaries); not in unevaluated
+/// operands, nor in a substituted template argument (reported where the
+/// argument is written), nor in a system header.
+void namedReferences(ASTContext &Context,
+                     llvm::function_ref<void(const CNamedReference &)> Each);
 /// Whether a data member of \p Class (its own, a base's, a member of an
 /// anonymous member's) satisfies \p Wanted: what "a class with a member
 /// carrying an annotation" asks of CRefusal::Classes.

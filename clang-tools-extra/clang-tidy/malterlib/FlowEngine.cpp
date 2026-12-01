@@ -172,6 +172,42 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
     verifyRows(Rows, Solver, Context, Types, Report, &Credits);
     Solver.solve();
   }
+  // Pointer formation is a NAMING rule (CONTRACTS.md §2.0.3, §2.5.0 after
+  // the fifth audit): each reference the lowering's traversal finds to a
+  // function with a parameter a row verifies, or to a data member a row
+  // verifies, that isn't a direct call's callee or the binder's target.
+  namedReferences(Context, [&](const CNamedReference &Reference) {
+    for (const CRow &Row : Rows) {
+      if (Row.Cell != ECell::Leaving || Row.Site != ESite::PointerFormation)
+        continue;
+      CRowFinding Finding;
+      Finding.At = Reference.At;
+      Finding.Anchor = Reference.Location;
+      Finding.Declared = Reference.Named;
+      if (Reference.Kind == CNamedReference::EKind::DataMember) {
+        if (!carries(Reference.Named, Row.Annotation))
+          continue;
+        Finding.Kind = CRowFinding::EKind::PointerToMember;
+        Report(Finding);
+        return;
+      }
+      const auto *Function = dyn_cast<FunctionDecl>(Reference.Named);
+      if (!Function)
+        return;
+      for (const ParmVarDecl *Parameter : Function->parameters())
+        if (carries(Parameter, Row.Annotation)) {
+          const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+          Finding.Kind =
+              Reference.Kind == CNamedReference::EKind::Lambda ||
+                      (Method && Method->getParent()->isLambda())
+                  ? CRowFinding::EKind::PointerToLambda
+                  : CRowFinding::EKind::PointerToFunction;
+          Finding.Parameter = Parameter;
+          Report(Finding);
+          return;
+        }
+    }
+  });
 }
 
 } // namespace clang::tidy::malterlib::flow

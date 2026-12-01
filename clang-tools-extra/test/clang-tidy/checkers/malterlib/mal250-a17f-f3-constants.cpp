@@ -15,26 +15,26 @@ struct CD : CM { void f_V(DMibStaticStorage int const *_p) override; };
 extern "C" void fg_CCallback(DMibStaticStorage int const *_p);
 extern "C" int c_setopt(void *_h, int _Opt, ...);
 template <FNeed tf_f> struct TCHolder { static constexpr FNeed mc_f = tf_f; };
-// CHECK-MESSAGES: :[[@LINE-1]]:71: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 template <auto tf_f> void fg_CallNTTP(int const *_p) { tf_f(_p); }
 // CHECK-MESSAGES: :[[@LINE-1]]:61: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 // a function nested two deep in a constant-evaluated aggregate
 void f1() { int Local = 0; static constexpr COuter s_O{1, {&fg_Need}}; s_O.m_In.m_f(&Local); } // B
-// CHECK-MESSAGES: :[[@LINE-1]]:55: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 constexpr COuter gc_O{1, {&fg_Need}}; // B namespace scope
-// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 void f2() { int Local = 0; gc_O.m_In.m_f(&Local); }
 // NTTP used only in a static constexpr member
 void f3() { int Local = 0; TCHolder<&fg_Need>::mc_f(&Local); } // B
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 // overloaded function resolved by a cast
 void f4() { int Local = 0; auto f = static_cast<FNeed>(&fg_Need); f(&Local); } // B
-// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 void f5() { int Local = 0; auto f = (FNeed)fg_Need; f(&Local); } // B
-// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 // member function pointer in a constexpr table called through .*
 struct CEntry { void (CM::*m_pf)(int const *); };
 constexpr CEntry gc_Table[] = {{&CM::f_Need}}; // B
-// CHECK-MESSAGES: :[[@LINE-1]]:31: warning: a pointer to 'f_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStora{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: a pointer to 'f_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStora{{.*}}
 void f6(CM &_M) { int Local = 0; (_M.*gc_Table[0].m_pf)(&Local); }
 void f7(CM &_M) { int Local = 0; static constexpr void (CM::*s_pf)(int const *) = &CM::f_Need; (_M.*s_pf)(&Local); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:84: warning: a pointer to 'f_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStora{{.*}}
@@ -54,17 +54,17 @@ void f12() { int Local = 0; decltype(&fg_CCallback) f = &fg_CCallback; f(&Local)
 void f13() { (void)sizeof(&fg_CCallback); (void)noexcept(fg_CCallback(nullptr)); } // C
 // NTTP call (direct)
 void f14() { int Local = 0; fg_CallNTTP<&fg_CCallback>(&Local); } // B? NTTP call: argument not verified at the call site (old treats NTTP as direct)
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: a pointer to 'fg_CCallback', which has a parameter declared to point to what has static storage duration (DMibStati{{.*}}
 // function reference
 void f15() { int Local = 0; void (&r)(int const *) = fg_CCallback; r(&Local); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:54: warning: a pointer to 'fg_CCallback', which has a parameter declared to point to what has static storage duration (DMibStati{{.*}}
 // lambda conversion inside a constant aggregate two deep
 constexpr COuter gc_O2{1, {[](DMibStaticStorage int const *_p) { (void)_p; }}}; // B
-// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: a pointer to the lambda's call operator, which has a parameter declared DMibStaticStorage, can call it with what is{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:28: warning: a pointer to the lambda's call operator, which has a parameter declared DMibStaticStorage, can call it with what is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: a pointer to the lambda's call operator, which has a parameter declared DMibStaticStorage, can call it with what is{{.*}}
 // a static member function in a constant array, called through it
 struct CS { static void fs_Need(DMibStaticStorage int const *_p); };
 void f16() { int Local = 0; static FNeed const s_A[] = {&CS::fs_Need}; s_A[0](&Local); } // B
-// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: a pointer to 'fs_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: a pointer to 'fs_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 // a function template specialization address
 template <typename T> void fg_NeedT(DMibStaticStorage T const *_p);
 void f17() { int Local = 0; auto f = &fg_NeedT<int>; f(&Local); } // B
@@ -75,11 +75,12 @@ void fg_WithDefault(FNeed _f = &fg_CCallback);
 void f18() { fg_WithDefault(); } // B at the default
 // address in a template argument default
 template <FNeed tf_f = &fg_CCallback> void fg_CallDef(int const *_p) { tf_f(_p); }
-// CHECK-MESSAGES: :[[@LINE-1]]:77: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: a pointer to 'fg_CCallback', which has a parameter declared to point to what has static storage duration (DMibStati{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:77: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void f19() { int Local = 0; fg_CallDef(&Local); } // B
 // pointer to a function with an annotated parameter in a variable template
 template <typename T> constexpr FNeed gc_fVT = &fg_CCallback;
-// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: a pointer to 'fg_CCallback', which has a parameter declared to point to what has static storage duration (DMibStati{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: a pointer to 'fg_CCallback', which has a parameter declared to point to what has static storage duration (DMibStati{{.*}}
 void f20() { int Local = 0; gc_fVT<int>(&Local); } // B
 // in a requires-expression / if constexpr discarded statement
 void f21() { if constexpr (false) { FNeed f = &fg_CCallback; (void)f; } } // C discarded

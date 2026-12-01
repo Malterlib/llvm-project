@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowLowering.h"
+#include "CoroutineUtils.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/DeclCXX.h"
@@ -15,6 +16,7 @@
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ExprConcepts.h"
 #include "clang/AST/ExprObjC.h"
+#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/DenseMap.h"
@@ -905,6 +907,147 @@ CRefusal refusalOf(const CRoot &Root, ASTContext &Context) {
   Walk.Found.bWouldWarn =
       wouldWarn(Owner, Walk.Found.Referred, Walk.Found.Classes);
   return Walk.Found;
+}
+
+namespace {
+
+/// The traversal of namedReferences.
+class CNamingVisitor : public RecursiveASTVisitor<CNamingVisitor> {
+  using CBase = RecursiveASTVisitor<CNamingVisitor>;
+
+public:
+  explicit CNamingVisitor(ASTContext &Context) : Context(Context) {}
+  bool shouldVisitTemplateInstantiations() const { return true; }
+  bool shouldVisitImplicitCode() const { return true; }
+
+  // Not evaluated: no use.
+  bool TraverseUnaryExprOrTypeTraitExpr(UnaryExprOrTypeTraitExpr *) {
+    return true;
+  }
+  bool TraverseCXXNoexceptExpr(CXXNoexceptExpr *) { return true; }
+  bool TraverseDecltypeTypeLoc(DecltypeTypeLoc, bool = false) { return true; }
+  bool TraverseRequiresExpr(RequiresExpr *) { return true; }
+  bool TraverseConceptSpecializationExpr(ConceptSpecializationExpr *) {
+    return true;
+  }
+  bool TraverseCXXTypeidExpr(CXXTypeidExpr *E) {
+    return !E->isPotentiallyEvaluated() || CBase::TraverseCXXTypeidExpr(E);
+  }
+  // A substituted template argument: written (and reported) at the argument.
+  bool TraverseSubstNonTypeTemplateParmExpr(SubstNonTypeTemplateParmExpr *) {
+    return true;
+  }
+  // A template's pattern: its instantiations are visited (each reference
+  // where it is written in the pattern), not the pattern itself.
+  bool TraverseDecl(Decl *D) {
+    if (D && isa<FunctionDecl, VarDecl, CXXRecordDecl>(D) && D->isTemplated() &&
+        !isa<ParmVarDecl>(D))
+      return true;
+    return CBase::TraverseDecl(D);
+  }
+  // A discarded statement of `if constexpr`: not evaluated.
+  bool TraverseIfStmt(IfStmt *S) {
+    if (!S->isConstexpr())
+      return CBase::TraverseIfStmt(S);
+    const std::optional<Stmt *> Taken = S->getNondiscardedCase(Context);
+    if (!Taken)
+      return CBase::TraverseIfStmt(S);
+    return TraverseStmt(S->getInit()) &&
+           TraverseDecl(S->getConditionVariable()) &&
+           TraverseStmt(S->getCond()) && (!*Taken || TraverseStmt(*Taken));
+  }
+
+  bool VisitCallExpr(CallExpr *Call) {
+    // The callee of a direct call, where it is written.
+    if (const Expr *Callee = Call->getCallee())
+      if (const Expr *Named = Callee->IgnoreParenImpCasts();
+          isa<DeclRefExpr, MemberExpr>(Named))
+        Excluded.insert(Named);
+    // The actor binder's target: `Actor(&C::f, …)`, `.f_Bind<&C::f>(…)`.
+    unsigned iFirst = 0;
+    if (actorCallTarget(Call, iFirst)) {
+      auto Exclude = [&](const Expr *Given) {
+        if (!Given)
+          return;
+        Given = Given->IgnoreParenImpCasts();
+        if (const auto *Address = dyn_cast<UnaryOperator>(Given);
+            Address && Address->getOpcode() == UO_AddrOf)
+          Given = Address->getSubExpr()->IgnoreParenImpCasts();
+        Excluded.insert(Given);
+      };
+      if (iFirst >= 1 && iFirst - 1 < Call->getNumArgs())
+        Exclude(Call->getArg(iFirst - 1));
+      if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Call))
+        if (const auto *Callee = dyn_cast_or_null<MemberExpr>(
+                Member->getCallee()->IgnoreParenImpCasts());
+            Callee && Callee->getNumTemplateArgs() >= 1)
+          Exclude(Callee->getTemplateArgs()[0].getSourceExpression());
+    }
+    return true;
+  }
+  bool VisitDeclRefExpr(DeclRefExpr *E) {
+    if (const auto *Function = dyn_cast<FunctionDecl>(E->getDecl()))
+      Found.push_back(
+          {CNamedReference::EKind::Function, Function, E, E->getBeginLoc()});
+    return true;
+  }
+  bool VisitMemberExpr(MemberExpr *E) {
+    const auto *Method = dyn_cast<CXXMethodDecl>(E->getMemberDecl());
+    if (!Method)
+      return true;
+    // A capture-less lambda's conversion to a function pointer: its call
+    // operator, where the lambda is converted.
+    if (isa<CXXConversionDecl>(Method) && Method->getParent()->isLambda()) {
+      if (const CXXMethodDecl *Operator =
+              Method->getParent()->getLambdaCallOperator())
+        Converted.push_back({CNamedReference::EKind::Lambda, Operator,
+                             E->getBase(), E->getBase()->getBeginLoc()});
+      return true;
+    }
+    Found.push_back(
+        {CNamedReference::EKind::Function, Method, E, E->getBeginLoc()});
+    return true;
+  }
+  bool VisitUnaryOperator(UnaryOperator *E) {
+    // A pointer to a data member.
+    if (E->getOpcode() != UO_AddrOf)
+      return true;
+    if (const auto *Ref =
+            dyn_cast<DeclRefExpr>(E->getSubExpr()->IgnoreParens());
+        Ref && isa<FieldDecl, IndirectFieldDecl>(Ref->getDecl())) {
+      const ValueDecl *Member = Ref->getDecl();
+      if (const auto *Indirect = dyn_cast<IndirectFieldDecl>(Member))
+        Member = Indirect->getAnonField();
+      Converted.push_back(
+          {CNamedReference::EKind::DataMember, Member, E, E->getBeginLoc()});
+    }
+    return true;
+  }
+
+  ASTContext &Context;
+  llvm::DenseSet<const Expr *> Excluded;
+  std::vector<CNamedReference> Found;
+  std::vector<CNamedReference> Converted;
+};
+
+} // namespace
+
+void namedReferences(ASTContext &Context,
+                     llvm::function_ref<void(const CNamedReference &)> Each) {
+  CNamingVisitor Visitor(Context);
+  Visitor.TraverseAST(Context);
+  const SourceManager &SM = Context.getSourceManager();
+  auto Wanted = [&](const CNamedReference &Reference) {
+    return Reference.At && Reference.Named &&
+           !SM.isInSystemHeader(SM.getExpansionLoc(Reference.Location));
+  };
+  for (const CNamedReference &Reference : Visitor.Found)
+    if (!Visitor.Excluded.contains(static_cast<const Expr *>(Reference.At)) &&
+        Wanted(Reference))
+      Each(Reference);
+  for (const CNamedReference &Reference : Visitor.Converted)
+    if (Wanted(Reference))
+      Each(Reference);
 }
 
 } // namespace clang::tidy::malterlib::flow
