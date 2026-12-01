@@ -439,6 +439,11 @@ std::string dumpName(const Decl *D);
 /// parameter refers to, which isn't the parameter's own storage; a base, an
 /// element, what a pointer points to, somewhere past a limit).
 const Decl *declarationNamed(const CPlace &Place);
+/// The declaration \p Declared stands for: of a coroutine's copy of a
+/// by-value parameter (the frame variable clang makes of it, named as it, in
+/// the coroutine), the parameter; of a parameter of an inheriting
+/// constructor, the inherited constructor's; else itself.
+const Decl *declaredAs(const Decl *Declared);
 /// The text of \p Place, which needn't be one of \p IR's.
 std::string placeText(const CFunctionIR &IR, const CPlace &Place);
 /// The text of \p Operand.

@@ -329,6 +329,12 @@ public:
       LeaveVisit;
   void viewUses(CState &S, unsigned Block, unsigned Index);
   CValue carried(CState &S, const CValue &Value);
+  /// Whether \p Target, held by the place \p Member, is the variable that
+  /// member, a plain by-reference capture of a lambda's closure, captures:
+  /// the closure's own root names it by its declaration (`Captured`), so a
+  /// view of it is FOLLOWED there, not carried out with the closure
+  /// (CONTRACTS.md §2.5.0, after the third audit).
+  bool capturedItself(unsigned Member, CTarget Target) const;
   /// In the replay, where the target cap cut the Mut places of \p From that
   /// \p Made doesn't show: the instruction leaves them (LeaveVisit).
   void capped(const CValue &From, const CValue &Made);
@@ -1056,6 +1062,33 @@ const Decl *CFlowSolver::CImpl::sourceOf(const Decl *Own, bool bOwnMember,
   return Found;
 }
 
+bool CFlowSolver::CImpl::capturedItself(unsigned Member,
+                                        CTarget Target) const {
+  // A plain (not init-) by-reference capture's member of a lambda's closure,
+  // holding the variable it captures.
+  const CPlace &Place = Places[Member].Place;
+  if (Target.kind() != ETarget::Place || Place.Path.empty() ||
+      Place.Path.back().Kind != EStep::Field)
+    return false;
+  const auto *Field = dyn_cast_or_null<FieldDecl>(Place.Path.back().Declaration);
+  if (!Field || !Field->getType()->isReferenceType())
+    return false;
+  const auto *Closure = dyn_cast<CXXRecordDecl>(Field->getParent());
+  if (!Closure || !Closure->isLambda())
+    return false;
+  llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
+  FieldDecl *ThisCapture = nullptr;
+  Closure->getCaptureFields(Captures, ThisCapture);
+  for (const auto &[Captured, Each] : Captures)
+    if (Each == Field) {
+      const auto *Variable = dyn_cast<VarDecl>(Captured);
+      return Variable && !Variable->isInitCapture() &&
+             declaredAs(declarationNamed(Places[Target.id()].Place)) ==
+                 declaredAs(Variable);
+    }
+  return false;
+}
+
 CValue CFlowSolver::CImpl::carried(CState &S, const CValue &Value) {
   CValue Out = Value;
   for (const CTarget Target : Value.Targets) {
@@ -1065,8 +1098,16 @@ CValue CFlowSolver::CImpl::carried(CState &S, const CValue &Value) {
     if (Root != ERoot::Local && Root != ERoot::Temporary)
       continue;
     const bool bExact = isExactObject(Places[Target.id()].Object);
-    for (const unsigned Cell : cellsOf(Places[Target.id()].Root).Cells)
-      Out.join(bExact ? cellValue(S, Cell) : openContents(Cell));
+    for (const unsigned Cell : cellsOf(Places[Target.id()].Root).Cells) {
+      const CValue &Held = bExact ? cellValue(S, Cell) : openContents(Cell);
+      // A closure's by-reference capture of a variable doesn't carry the
+      // variable out: the closure's root names it by its declaration
+      // (FOLLOW, viewUses).
+      for (const CTarget Each : Held.Targets)
+        if (!capturedItself(Cell, Each))
+          Out.add(Each);
+      Out.bStale |= Held.bStale;
+    }
   }
   return Out;
 }
@@ -1196,6 +1237,26 @@ void CFlowSolver::CImpl::viewUses(CState &S, unsigned Block, unsigned Index) {
     // cells, a cell copy), else LEAVE.
     if (Made.Operands.empty())
       break;
+    // A closure's by-reference capture of a variable: the variable FOLLOWS
+    // (the closure's root names it); what it holds LEAVES with the closure.
+    if (const CValue Into = valueOf(S, Made.Target),
+        Given = valueOf(S, Made.Operands[0]);
+        !Into.Targets.empty() && !Given.Targets.empty() &&
+        llvm::all_of(Into.Targets, [&](CTarget Member) {
+          return Member.kind() == ETarget::Place &&
+                 llvm::all_of(Given.Targets, [&](CTarget Each) {
+                   return capturedItself(Member.id(), Each);
+                 });
+        })) {
+      CValue Held;
+      for (const CTarget Each : carried(S, Given).Targets)
+        if (llvm::none_of(Given.Targets, [&](CTarget Captured) {
+              return Captured.identity() == Each.identity();
+            }))
+          Held.add(Each);
+      LeaveVisit(Block, Index, 0, S, CValue(), Held, false);
+      break;
+    }
     if (Made.Operands[0].Kind == EOperand::Object
             ? IntoExact(Made.Target)
             : IntoExactPointer(Made.Target)) {

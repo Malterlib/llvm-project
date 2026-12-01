@@ -46,29 +46,6 @@ static bool hasRow(llvm::ArrayRef<CRow> Rows, EAnnotation Annotation,
   return false;
 }
 
-/// A coroutine's copy of a by-value parameter is the parameter: the frame
-/// variable clang makes of it, named as it, in the coroutine. A parameter of
-/// an inheriting constructor is the inherited constructor's.
-static const Decl *declaredAs(const Decl *Declared) {
-  if (const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Declared))
-    if (const auto *Constructor =
-            dyn_cast<CXXConstructorDecl>(Parameter->getDeclContext());
-        Constructor && Constructor->isInheritingConstructor())
-      if (const CXXConstructorDecl *Inherited =
-              Constructor->getInheritedConstructor().getConstructor();
-          Inherited &&
-          Parameter->getFunctionScopeIndex() < Inherited->getNumParams())
-        return Inherited->getParamDecl(Parameter->getFunctionScopeIndex());
-  const auto *Variable = dyn_cast_or_null<VarDecl>(Declared);
-  if (!Variable || isa<ParmVarDecl>(Variable) || !Variable->isImplicit())
-    return Declared;
-  if (const auto *Function = dyn_cast<FunctionDecl>(Variable->getDeclContext()))
-    for (const ParmVarDecl *Parameter : Function->parameters())
-      if (Parameter->getName() == Variable->getName())
-        return Parameter;
-  return Declared;
-}
-
 bool carries(const Decl *Declared, EAnnotation Annotation) {
   Declared = declaredAs(Declared);
   if (!Declared)

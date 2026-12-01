@@ -195,6 +195,26 @@ std::string placeText(const CFunctionIR &IR, unsigned Id) {
   return placeText(IR, IR.Places[Id]);
 }
 
+const Decl *declaredAs(const Decl *Declared) {
+  if (const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Declared))
+    if (const auto *Constructor =
+            dyn_cast<CXXConstructorDecl>(Parameter->getDeclContext());
+        Constructor && Constructor->isInheritingConstructor())
+      if (const CXXConstructorDecl *Inherited =
+              Constructor->getInheritedConstructor().getConstructor();
+          Inherited &&
+          Parameter->getFunctionScopeIndex() < Inherited->getNumParams())
+        return Inherited->getParamDecl(Parameter->getFunctionScopeIndex());
+  const auto *Variable = dyn_cast_or_null<VarDecl>(Declared);
+  if (!Variable || isa<ParmVarDecl>(Variable) || !Variable->isImplicit())
+    return Declared;
+  if (const auto *Function = dyn_cast<FunctionDecl>(Variable->getDeclContext()))
+    for (const ParmVarDecl *Parameter : Function->parameters())
+      if (Parameter->getName() == Variable->getName())
+        return Parameter;
+  return Declared;
+}
+
 const Decl *declarationNamed(const CPlace &Place) {
   if (Place.Path.empty()) {
     switch (Place.Root) {
