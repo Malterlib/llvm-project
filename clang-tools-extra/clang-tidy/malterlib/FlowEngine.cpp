@@ -112,11 +112,12 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
   Defaults->Wanted = Wanted;
   Defaults->Report = Report;
   const std::vector<CRoot> Roots = rootsOf(Context, nullptr, true);
-  // The hand-out rule's one cross-root question: whether a lambda's own
-  // root, or the root of a closure made in it (a lambda or a block, at any
-  // depth), names a declaration: a member step to it or a place of it, in
-  // any form a read can take (a conditional of places, a reference bound to
-  // it, a cast); each root lowered once, on demand.
+  // The hand-out rule's one cross-root question (CONTRACTS.md §2.5.0, after
+  // the seventh audit): the "has its value" questions the rule's evaluation
+  // asks in a lambda's own root and in the root of every closure made in it
+  // (a lambda or a block, at any depth). Each root is lowered, solved and
+  // verified once more for its record, on demand, with its findings dropped
+  // (the root's own run reports them).
   llvm::DenseMap<const Decl *, llvm::SmallVector<const CRoot *, 1>> ByClosure;
   for (const CRoot &Root : Roots) {
     if (Root.Kind == ERootKind::Lambda && Root.Function)
@@ -125,61 +126,60 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
     if (Root.Kind == ERootKind::Block && Root.Block)
       ByClosure[Root.Block->getBlockDecl()].push_back(&Root);
   }
-  // Of each closure (a lambda class, a block), what its own roots name, and
+  // Of each closure (a lambda class, a block), what its own roots ask, and
   // the closures they make that leave.
-  struct CLoads {
-    llvm::DenseSet<const Decl *> Loaded;
+  struct COwn {
+    llvm::DenseSet<const Decl *> Asked;
     llvm::SmallVector<const Decl *, 2> Made;
   };
-  llvm::DenseMap<const Decl *, CLoads> Own;
-  auto OwnLoads = [&](const Decl *Closure) -> const CLoads & {
-    const auto Emplaced = Own.try_emplace(Closure);
-    CLoads &Into = Emplaced.first->second;
-    if (Emplaced.second)
-      for (const CRoot *Root : ByClosure.lookup(Closure)) {
-        CLoweringStats Unused;
-        std::unique_ptr<CFunctionIR> IR = lowerRoot(*Root, Context, Unused);
-        if (!IR)
-          continue;
-        // What the root names: a member step's member, each place's own
-        // declaration (a target or an operand of any instruction).
-        auto Name = [&](const COperand &Operand) {
-          if (Operand.Kind == EOperand::Place ||
-              Operand.Kind == EOperand::Address ||
-              Operand.Kind == EOperand::Object)
-            Into.Loaded.insert(declarationNamed(IR->Places[Operand.Id]));
-        };
-        for (const CBlock &Block : IR->Blocks)
-          for (const CInstruction &Each : Block.Instructions) {
-            if (Each.Op == EOp::MkClosure &&
-                static_cast<EClosure>(Each.Kind) == EClosure::Leaves &&
-                Each.Declaration)
-              Into.Made.push_back(Each.Declaration);
-            if (Each.Op == EOp::Field)
-              Into.Loaded.insert(Each.Declaration);
-            Name(Each.Target);
-            for (const COperand &Operand : Each.Operands)
-              Name(Operand);
-          }
-      }
+  llvm::DenseMap<const Decl *, std::unique_ptr<COwn>> Own;
+  auto OwnAsks = [&](const Decl *Closure) -> const COwn & {
+    std::unique_ptr<COwn> &Slot = Own[Closure];
+    if (Slot)
+      return *Slot;
+    Slot = std::make_unique<COwn>();
+    COwn &Into = *Slot;
+    for (const CRoot *Root : ByClosure.lookup(Closure)) {
+      CLoweringStats Unused;
+      std::unique_ptr<CFunctionIR> IR = lowerRoot(*Root, Context, Unused);
+      if (!IR)
+        continue;
+      for (const CBlock &Block : IR->Blocks)
+        for (const CInstruction &Each : Block.Instructions)
+          if (Each.Op == EOp::MkClosure &&
+              static_cast<EClosure>(Each.Kind) == EClosure::Leaves &&
+              Each.Declaration)
+            Into.Made.push_back(Each.Declaration);
+      CCaptureCredits Scratch;
+      Scratch.Static = Credits.Static;
+      Scratch.Proven = Credits.Proven;
+      Scratch.Asked = &Into.Asked;
+      CFlowSolver Solver(*IR, Context, Contracts, *Defaults);
+      verifyRows(Rows, Solver, Context, Types, [](const CRowFinding &) {},
+                 &Scratch);
+      Solver.solve();
+    }
     return Into;
   };
-  llvm::DenseMap<const Decl *, llvm::DenseSet<const Decl *>> Loaded;
-  Credits.RootLoads = [&, OwnLoads](const Decl *Closure, const Decl *Member) {
-    auto [It, bNew] = Loaded.try_emplace(Closure);
-    if (bNew) {
+  llvm::DenseMap<const Decl *, std::unique_ptr<llvm::DenseSet<const Decl *>>>
+      Asks;
+  Credits.RootAsks =
+      [&, OwnAsks](const Decl *Closure) -> const llvm::DenseSet<const Decl *> * {
+    std::unique_ptr<llvm::DenseSet<const Decl *>> &Slot = Asks[Closure];
+    if (!Slot) {
+      Slot = std::make_unique<llvm::DenseSet<const Decl *>>();
       // The closures reachable by making, each once.
       llvm::DenseSet<const Decl *> Seen{Closure};
       llvm::SmallVector<const Decl *, 4> Work{Closure};
       while (!Work.empty()) {
-        const CLoads &Each = OwnLoads(Work.pop_back_val());
-        It->second.insert(Each.Loaded.begin(), Each.Loaded.end());
+        const COwn &Each = OwnAsks(Work.pop_back_val());
+        Slot->insert(Each.Asked.begin(), Each.Asked.end());
         for (const Decl *Made : Each.Made)
           if (Seen.insert(Made).second)
             Work.push_back(Made);
       }
     }
-    return Member && It->second.contains(Member);
+    return Slot.get();
   };
   // Every refused root is warned when the translation unit declares anything
   // carrying an annotation the rows verify (CONTRACTS.md §5.14, §2.5.0 after
@@ -261,7 +261,7 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
         }
     }
   });
-  Credits.RootLoads = nullptr;
+  Credits.RootAsks = nullptr;
 }
 
 } // namespace clang::tidy::malterlib::flow

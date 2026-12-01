@@ -475,6 +475,21 @@ private:
     return Out;
   }
   void store(const CInstruction &Instruction, CState &S);
+  /// THE record of the "has its value" questions the rule asks in this root
+  /// (CONTRACTS.md §2.5.0, after the seventh audit), written where the proof
+  /// consults `hasItsValue`: the annotated declaration a load reads; of a
+  /// call of a function annotated on its result, the class of its object
+  /// and of each object a parameter refers or points to, and what each
+  /// argument names. The hand-out of a closure reads it (askedOf).
+  void asked(const Decl *Declared) {
+    if (Credits && Credits->Asked && Declared)
+      Credits->Asked->insert(Declared);
+  }
+  void askedOfCall(const CInstruction &Made);
+  /// Whether \p Asked (a closure's record) asks of \p Member: it, or an
+  /// object of a class \p Member is an annotated member of.
+  bool askedOf(const llvm::DenseSet<const Decl *> *Asked,
+               const Decl *Member) const;
   /// A copy of a whole object from \p Source (operand \p iOperand): each
   /// annotated member of the object (by-value members and bases included)
   /// is given the same member's value, proven by construction only when the
@@ -713,6 +728,8 @@ bool CVerification::proven(const COperand &Operand, CState &S,
            static_cast<ECall>(Made.Kind) != ECall::Indirect) &&
           ((Made.Awaited && sourceOf(Made.Awaited, ESite::AwaitResult)) ||
            (Callee && sourceOf(Callee, ESite::CallResult)));
+      if (bSource)
+        askedOfCall(Made);
       bProven = bSource && llvm::all_of(Made.Operands, [&](const COperand &Op) {
                   return givenValue(Op, S);
                 });
@@ -781,8 +798,11 @@ bool CVerification::loadProven(const COperand &Designated, CState &S,
   if (!Named.empty() && llvm::all_of(Named, [&](const Decl *Declared) {
         return Declared && !isa<FunctionDecl>(Declared) &&
                sourceOf(Declared, ESite::Load);
-      }))
+      })) {
+    for (const Decl *Declared : Named)
+      asked(Declared);
     return givenValue(Designated, S);
+  }
   // A reference variable is what it is bound to (it is bound once and can't
   // be re-bound: a spelling, as the lowering's fold of a local reference,
   // §1.C.4, where it doesn't fold one).
@@ -806,8 +826,10 @@ bool CVerification::loadProven(const COperand &Designated, CState &S,
     auto PlaceProven = [&](unsigned Place) {
       if (const Decl *Declared = declarationOf(Place);
           Declared && !isa<FunctionDecl>(Declared) &&
-          sourceOf(Declared, ESite::Load))
+          sourceOf(Declared, ESite::Load)) {
+        asked(Declared);
         return Solver.hasItsValue(S, Place);
+      }
       if (captureCandidate(Place))
         return captureProven(Place, S, Seen);
       return localCandidate(Place) && localProven(Place, S);
@@ -862,14 +884,14 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
     // closure goes (given to a call, wrapped, kept).
     if (const int Closure = Solver.parentOf(Target.id());
         Closure >= 0 && LeavingClosures.contains(Closure) && Credits &&
-        Credits->RootLoads)
+        Credits->RootAsks)
       if (const QualType Type = Solver.placeType(Closure); !Type.isNull())
         if (const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
             Class && Class->isLambda())
           handedOut(Instruction, S, 0,
                     Solver.valueOf(S, Instruction.Operands[0]),
                     [&](const Decl *Member) {
-                      return Credits->RootLoads(Class, Member);
+                      return askedOf(Credits->RootAsks(Class), Member);
                     });
     const Decl *Declared = declarationOf(Target.id());
     // A capture: a member of a closure (a lambda's field; a block's member,
@@ -901,6 +923,47 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
     prove(Annotation, proven(Instruction.Operands[0], S), Instruction, 0,
           dyn_cast<NamedDecl>(Declared));
   }
+}
+
+void CVerification::askedOfCall(const CInstruction &Made) {
+  if (!Credits || !Credits->Asked)
+    return;
+  auto ClassOf = [&](QualType Type) {
+    if (Type.isNull())
+      return;
+    if (Type->isReferenceType() || Type->isPointerType())
+      Type = Type->getPointeeType();
+    if (const auto *Class = Type->getAsCXXRecordDecl())
+      asked(Class->getCanonicalDecl());
+  };
+  const auto *Callee = dyn_cast_or_null<FunctionDecl>(
+      Made.Awaited ? Made.Awaited : Made.Declaration);
+  if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+      Method && Method->isImplicitObjectMemberFunction())
+    asked(Method->getParent()->getCanonicalDecl());
+  if (Callee)
+    for (const ParmVarDecl *Parameter : Callee->parameters())
+      ClassOf(Parameter->getType());
+  for (const COperand &Operand : Made.Operands)
+    for (const Decl *Declared : named(Operand))
+      asked(Declared);
+}
+
+bool CVerification::askedOf(const llvm::DenseSet<const Decl *> *Asked,
+                            const Decl *Member) const {
+  if (!Asked || !Member)
+    return false;
+  if (Asked->contains(Member))
+    return true;
+  for (const Decl *Each : *Asked)
+    if (const auto *Class = dyn_cast<CXXRecordDecl>(Each)) {
+      llvm::SmallVector<const FieldDecl *, 4> Members;
+      llvm::DenseSet<const Decl *> Seen;
+      annotatedMembers(Context.getCanonicalTagType(Class), Members, Seen);
+      if (llvm::is_contained(Members, Member))
+        return true;
+    }
+  return false;
 }
 
 void CVerification::annotatedMembers(

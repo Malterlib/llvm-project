@@ -183,10 +183,13 @@ struct CCaptureCredits {
   /// rule's proof (the closed list on value forms).
   llvm::DenseMap<const Decl *, bool> Proven;
   /// The one cross-root question of the hand-out rule (CONTRACTS.md §2.5.0,
-  /// after the fifth audit): whether the root of a call operator of the
-  /// lambda class \p Closure loads the declaration \p Member (by what a load
-  /// names).
-  std::function<bool(const Decl *Closure, const Decl *Member)> RootLoads;
+  /// after the seventh audit): the record of the "has its value" questions
+  /// the roots of the lambda class \p Closure, and of every closure made in
+  /// them, ask (CVerification::asked).
+  std::function<const llvm::DenseSet<const Decl *> *(const Decl *Closure)>
+      RootAsks;
+  /// While a root is verified for its record: where its questions go.
+  llvm::DenseSet<const Decl *> *Asked = nullptr;
 };
 
 /// Sets on \p Solver, before it solves, the verification query of the sink
