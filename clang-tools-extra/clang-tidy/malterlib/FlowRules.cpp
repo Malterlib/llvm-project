@@ -382,15 +382,17 @@ private:
   /// reference, read where it is used): never judged by what they were made
   /// with.
   llvm::DenseSet<unsigned> TemporaryLoaded;
-  /// The values stored into each place the IR names directly.
+  /// The values stored into each place the IR names directly; the places a
+  /// store initializes.
   llvm::DenseMap<unsigned, llvm::SmallVector<COperand, 1>> StoresInto;
+  llvm::DenseSet<unsigned> Initialized;
   /// The values each place is initialized with (by its declaration): read
   /// before the object has a value, the object itself proves nothing there
   /// (`int const *p = p;`).
   llvm::DenseMap<unsigned, llvm::SmallVector<COperand, 1>> Initializers;
   unsigned InitializedNow = ~0u;
   llvm::SmallVector<const CInstruction *, 16> Stores;
-  /// Fills StoresInto and Initializers, once, when the solver has its places:
+  /// Fills StoresInto, Initialized and Initializers, once, when the solver has its places:
   /// every place each store designates by its target's form (by name, or
   /// through a register of places: a conditional, a reference a lambda
   /// called in place returns).
@@ -405,8 +407,10 @@ private:
       for (const unsigned Place : Places) {
         StoresInto[Place].push_back(Each->Operands[0]);
         if (Each->Target.Kind == EOperand::Place &&
-            static_cast<EStore>(Each->Kind) != EStore::Assign)
+            static_cast<EStore>(Each->Kind) != EStore::Assign) {
+          Initialized.insert(Place);
           Initializers[Place].push_back(Each->Operands[0]);
+        }
       }
     }
   }
@@ -1377,9 +1381,20 @@ bool CVerification::localCandidate(unsigned Place) const {
         !Field->getParent()->isLambda() || Field->getType()->isReferenceType())
       return false;
   }
-  // Declared with an initializer or not; a read before any store (the
-  // solver's states: a load that may find no value) is no proof.
-  return Solver.isExact(Place) && !Solver.readWithoutValue(Place);
+  // Given its value by a store where it is made, or a variable declared
+  // without an initializer (CONTRACTS.md §2.5.0, after the sixth audit); not
+  // a parameter or a catch parameter, which the caller or the exception
+  // gives its value. A read before any store (the solver's states: a load
+  // that may find no value) is no proof.
+  const auto *Variable = Made.Path.empty()
+                             ? dyn_cast_or_null<VarDecl>(declarationOf(Place))
+                             : nullptr;
+  const bool bDeclaredEmpty = Variable && !isa<ParmVarDecl>(Variable) &&
+                              !Variable->isExceptionVariable() &&
+                              !Variable->hasInit();
+  return Solver.isExact(Place) &&
+         (Initialized.contains(Place) || bDeclaredEmpty) &&
+         !Solver.readWithoutValue(Place);
 }
 
 bool CVerification::localProven(unsigned Place, CState &S) {

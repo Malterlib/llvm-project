@@ -36,3 +36,10 @@ void w6() { int const *p; int const *q; q = p; p = &gc_X; fg_Need(q); } // B cop
 // CHECK-MESSAGES: :[[@LINE-1]]:67: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void w7() { int L = 0; int const *p; p = &gc_X; if (fg_B()) p = &L; fg_Need(p); } // B a second store unproven
 // CHECK-MESSAGES: :[[@LINE-1]]:77: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
+void w8(int const *_pF) { if (fg_B()) _pF = &gc_X; fg_Need(_pF); } // B a parameter has the caller's value
+// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
+void w9(int const *_pF) { _pF = _pF; fg_Need(_pF); } // B a parameter assigned itself
+// CHECK-MESSAGES: :[[@LINE-1]]:46: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
+void fg_Throw();
+void w10() { try { fg_Throw(); } catch (int const *x) { if (fg_B()) x = &gc_X; fg_Need(x); } } // B a catch parameter has the exception's value
+// CHECK-MESSAGES: :[[@LINE-1]]:88: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
