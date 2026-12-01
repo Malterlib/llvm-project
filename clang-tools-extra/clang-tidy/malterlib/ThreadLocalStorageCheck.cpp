@@ -3048,7 +3048,7 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
       const auto *Named = dyn_cast<NamedDecl>(Owner);
       Out << "root " << (Named ? flow::dumpName(Named) : std::string("block"));
       if (Stats.RefusedAt.size() > RefusedBefore) {
-        const auto &[At, Reason] = Stats.RefusedAt.back();
+        const auto &[At, Use, Reason] = Stats.RefusedAt.back();
         const PresumedLoc Loc = Context.getSourceManager().getPresumedLoc(At);
         Out << " refused: " << Reason;
         if (Loc.isValid())
@@ -3085,7 +3085,7 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
       Out << "lowering-refused " << Count << " " << Reason << "\n";
     for (const auto &[Reason, Count] : Stats.RefusedWouldWarn)
       Out << "lowering-refused-would-warn " << Count << " " << Reason << "\n";
-    for (const auto &[At, Reason] : Stats.RefusedAt)
+    for (const auto &[At, Use, Reason] : Stats.RefusedAt)
       Out << "lowering-refused-at "
           << (At.isValid() ? SM.getExpansionLoc(At).printToString(SM)
                            : std::string("?"))

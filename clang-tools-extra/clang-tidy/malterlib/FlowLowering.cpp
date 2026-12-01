@@ -7433,7 +7433,7 @@ std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,
           declaresAnnotated(Context, [](const Decl *) { return true; });
     if (Refusal.bWouldWarn || *Stats.bAnnotated)
       ++Stats.RefusedWouldWarn[Refusal.Reason];
-    Stats.RefusedAt.push_back({Refusal.At, Refusal.Reason});
+    Stats.RefusedAt.push_back({Refusal.At, Refusal.AtUse, Refusal.Reason});
     return nullptr;
   }
   auto IR = std::make_unique<CFunctionIR>();
@@ -7466,7 +7466,7 @@ std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,
           declaresAnnotated(Context, [](const Decl *) { return true; });
     if (*Stats.bAnnotated)
       ++Stats.RefusedWouldWarn[Reason];
-    Stats.RefusedAt.push_back({At, Reason});
+    Stats.RefusedAt.push_back({At, SourceLocation(), Reason});
     return nullptr;
   }
   return IR;

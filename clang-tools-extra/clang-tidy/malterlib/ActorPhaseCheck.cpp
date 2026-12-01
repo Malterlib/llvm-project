@@ -2069,13 +2069,28 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         NewStatic.push_back({Loc, Finding.Declared, Kind, {}});
       },
       [&](const flow::CRefusedRoot &Refused) {
-        // CONTRACTS.md §5.14: one warning at the refused construct, which
-        // NOLINT suppresses like any of the check's; once per construct,
-        // the other functions it refuses named in notes (§2.5.0).
-        if (!Refused.At.isValid())
-          return;
+        // CONTRACTS.md §5.14: one warning, which NOLINT suppresses like any
+        // of the check's; once per place, the other functions it refuses
+        // named in notes (§2.5.0). Placed where clang-tidy shows it (§2.5.0
+        // after the ninth audit): at the refused construct in user code;
+        // else at its use in user code (the call using a default argument,
+        // the braces using a default member initializer); else at the
+        // function; with a note at the construct then.
         const auto *Owner = dyn_cast_or_null<NamedDecl>(Refused.Owner);
-        const SourceLocation At = SM.getExpansionLoc(Refused.At);
+        auto Shown = [&](SourceLocation Loc) {
+          return Loc.isValid() ? reportLocation(SM.getExpansionLoc(Loc), SM)
+                               : SourceLocation();
+        };
+        const SourceLocation Construct =
+            Refused.At.isValid() ? SM.getExpansionLoc(Refused.At)
+                                 : SourceLocation();
+        SourceLocation At = Shown(Construct);
+        if (At.isInvalid())
+          At = Shown(Refused.Use);
+        if (At.isInvalid() && Refused.Owner)
+          At = Shown(Refused.Owner->getLocation());
+        if (At.isInvalid())
+          return;
         for (CStaticFinding &Each : NewStatic)
           if (Each.Kind == EStaticKind::Refused &&
               SM.getExpansionLoc(Each.At) == At) {
@@ -2084,8 +2099,9 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
               Each.Others.push_back(Owner);
             return;
           }
-        NewStatic.push_back(
-            {Refused.At, Owner, EStaticKind::Refused, Refused.Reason, {}});
+        NewStatic.push_back({At, Owner, EStaticKind::Refused, Refused.Reason,
+                             {}, At != Construct ? Construct
+                                                 : SourceLocation()});
       });
   // Each finding once (a default member initializer is verified in each
   // constructor that runs it).
@@ -2212,6 +2228,10 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
       diag(Each.At, "this is not analysed by the malterlib checks because it "
                     "uses %0; nothing in it is verified or credited "
                     "(DMibStaticStorage)")
+          << Each.Reason;
+    // The construct, where the warning isn't.
+    if (Each.Construct.isValid())
+      diag(Each.Construct, "%0 is written here", DiagnosticIDs::Note)
           << Each.Reason;
     // The functions it refuses, when there are several.
     if (!Each.Others.empty()) {

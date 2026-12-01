@@ -64,7 +64,14 @@ struct CLoweringStats {
   /// Whether the translation unit declares anything carrying one of this
   /// work's annotations (declaresAnnotated), once asked.
   std::optional<bool> bAnnotated;
-  std::vector<std::pair<SourceLocation, std::string>> RefusedAt;
+  /// Each refusal: the construct (the function's name when it has none),
+  /// of a construct in a default where the default is used, and why.
+  struct CRefusedAt {
+    SourceLocation At;
+    SourceLocation Use;
+    std::string Reason;
+  };
+  std::vector<CRefusedAt> RefusedAt;
   /// The roots that failed, where they are.
   std::vector<SourceLocation> FailedAt;
   /// The suspensions in the initialization of an aggregate, a closure or an
@@ -99,7 +106,8 @@ bool isCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context);
 struct CRefusal {
   const char *Reason = nullptr;
   SourceLocation At;
-  /// Of a construct in a default: where the default is used.
+  /// Of a construct in a default: where the default is used (the outermost
+  /// use, at its expansion).
   SourceLocation AtUse;
   /// Whether the root would get the "not analysed" warning (the counts):
   /// a coroutine, or any root of a translation unit that declares something

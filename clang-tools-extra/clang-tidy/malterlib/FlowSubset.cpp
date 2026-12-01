@@ -819,6 +819,8 @@ CRefusal refusalOf(const CRoot &Root, ASTContext &Context) {
   if (!At.isValid() && Owner)
     At = SM.getExpansionLoc(Owner->getLocation());
   Walk.Found.At = At;
+  if (Walk.Found.AtUse.isValid())
+    Walk.Found.AtUse = SM.getExpansionLoc(Walk.Found.AtUse);
   Walk.Found.bWouldWarn = isCoroutineRoot(Owner);
   return Walk.Found;
 }

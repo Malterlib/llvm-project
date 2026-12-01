@@ -205,8 +205,9 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
           Lowering.RefusedAt.size() > nRefused && Owner) {
         Refusals.insert(Owner);
         if (bAnnotated)
-          Refused({Owner, Lowering.RefusedAt.back().first,
-                   Lowering.RefusedAt.back().second});
+          Refused({Owner, Lowering.RefusedAt.back().At,
+                   Lowering.RefusedAt.back().Use,
+                   Lowering.RefusedAt.back().Reason});
       }
       continue;
     }
@@ -216,8 +217,9 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
         if (Owner)
           Refusals.insert(Owner);
         if (bAnnotated)
-          Refused({Owner, Lowering.RefusedAt.back().first,
-                   Lowering.RefusedAt.back().second});
+          Refused({Owner, Lowering.RefusedAt.back().At,
+                   Lowering.RefusedAt.back().Use,
+                   Lowering.RefusedAt.back().Reason});
       }
       continue;
     }
@@ -240,6 +242,7 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
                      ? Solved.DefaultsUnsolvedAt.front()
                  : Owner ? Owner->getLocation()
                          : SourceLocation(),
+                 SourceLocation(),
                  "a default argument or member initializer that isn't "
                  "analysed"});
       continue;

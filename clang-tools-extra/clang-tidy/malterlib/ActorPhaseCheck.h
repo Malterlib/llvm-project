@@ -114,6 +114,9 @@ private:
     /// Of a refused construct: the other functions it refuses, named in
     /// notes (one warning per construct).
     std::vector<const NamedDecl *> Others;
+    /// Of a refused construct the warning isn't placed at (one in a system
+    /// header): where it is, for a note.
+    SourceLocation Construct = {};
   };
   static const char *staticKindName(EStaticKind Kind);
   void reportStatic(const CStaticFinding &Each, ASTContext &Context);

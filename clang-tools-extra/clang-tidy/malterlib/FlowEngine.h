@@ -32,8 +32,10 @@ EEngine engineOf(llvm::StringRef Text);
 /// A refused root a rule needs (CONTRACTS.md §5.14).
 struct CRefusedRoot {
   const Decl *Owner = nullptr;
-  /// The refused construct, and what it is.
+  /// The refused construct, and what it is; of a construct in a default,
+  /// where the default is used.
   SourceLocation At;
+  SourceLocation Use;
   std::string Reason;
 };
 
