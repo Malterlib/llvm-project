@@ -226,3 +226,5 @@ void q03() { static TV const *const &r = &g_p; (void)r; } // C
 TV const *const &g_q04 = &g_p; // C
 void q05() { static TV const &r = g_p; (void)r; } // C
 TV const &g_q06 = g_p; // C
+void q07() { TV &rv = g_p; static TV *const &r = &rv; char L = 0; *r = &L; } // B through a local reference to the slot
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}

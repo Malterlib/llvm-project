@@ -955,8 +955,16 @@ public:
   /// an object (not a pointer to a member, `&C::m`).
   static const ValueDecl *slotOf(const Expr *E) {
     E = E->IgnoreParens();
-    if (const auto *Ref = dyn_cast<DeclRefExpr>(E))
-      return dyn_cast<VarDecl>(Ref->getDecl());
+    if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
+      const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
+      // A reference bound to a slot is that slot (a local reference used in
+      // a constant initializer is usable in constant expressions).
+      if (Variable && Variable->getType()->isReferenceType() &&
+          Variable->getInit())
+        if (const ValueDecl *Bound = slotOf(Variable->getInit()))
+          return Bound;
+      return Variable;
+    }
     if (const auto *Member = dyn_cast<MemberExpr>(E))
       return dyn_cast<FieldDecl>(Member->getMemberDecl());
     return nullptr;
