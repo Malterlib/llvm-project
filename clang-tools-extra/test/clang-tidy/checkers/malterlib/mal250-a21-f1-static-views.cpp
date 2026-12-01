@@ -169,7 +169,8 @@ void w02() { static TV CS::*const &rpm = &CS::m_p; char L = 0; g_aS[0].*rpm = &L
 void w03() { static auto const &rl = [] { return &g_p; }; char L = 0; *rl() = &L; }
 // CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void w04() { static TV *const &r = &*&g_p; char L = 0; *r = &L; }
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:38: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void w05() { static TV *const &r = &g_p; (void)r; }
 // CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 struct CW6 { TV *m; };
@@ -228,3 +229,9 @@ void q05() { static TV const &r = g_p; (void)r; } // C
 TV const &g_q06 = g_p; // C
 void q07() { TV &rv = g_p; static TV *const &r = &rv; char L = 0; *r = &L; } // B through a local reference to the slot
 // CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+void q08() { TV &rt0 = *(&g_p); static TV *const &r = &rt0; char L = 0; *r = &L; } // B through *& and a reference
+// CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+void q09() { TV const &rt0 = *(&g_p); static TV *const &r = const_cast<TV *>(&rt0); char L = 0; *r = &L; } // B a const reference's address, made non-const
+// CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+void q10() { TV &rt0 = *(&g_p); static TV *const &r = [&] { return &rt0; }(); char L = 0; *r = &L; } // B in a lambda called in the initializer
+// CHECK-MESSAGES: :[[@LINE-1]]:68: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}

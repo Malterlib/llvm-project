@@ -955,6 +955,12 @@ public:
   /// an object (not a pointer to a member, `&C::m`).
   static const ValueDecl *slotOf(const Expr *E) {
     E = E->IgnoreParens();
+    // A glvalue seen as const.
+    while (const auto *Cast = dyn_cast<ImplicitCastExpr>(E)) {
+      if (Cast->getCastKind() != CK_NoOp)
+        break;
+      E = Cast->getSubExpr()->IgnoreParens();
+    }
     if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
       const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
       // A reference bound to a slot is that slot (a local reference used in
@@ -965,6 +971,13 @@ public:
           return Bound;
       return Variable;
     }
+    // `*&slot`.
+    if (const auto *Deref = dyn_cast<UnaryOperator>(E);
+        Deref && Deref->getOpcode() == UO_Deref)
+      if (const auto *Address =
+              dyn_cast<UnaryOperator>(Deref->getSubExpr()->IgnoreParenImpCasts());
+          Address && Address->getOpcode() == UO_AddrOf)
+        return slotOf(Address->getSubExpr());
     if (const auto *Member = dyn_cast<MemberExpr>(E))
       return dyn_cast<FieldDecl>(Member->getMemberDecl());
     return nullptr;
@@ -1035,8 +1048,10 @@ public:
   bool VisitUnaryOperator(UnaryOperator *E) {
     if (E->getOpcode() != UO_AddrOf)
       return true;
-    // A view of a slot formed in a static initializer.
-    if (InStatic && !E->getType()->getPointeeType().isConstQualified())
+    // A view of a slot formed in a static initializer (also one of a const
+    // reference to it, which a cast can make non-const: only a conversion to
+    // a pointer to const where it is formed makes it none, MadeConst).
+    if (InStatic)
       if (const ValueDecl *Slot = slotOf(E->getSubExpr()))
         Views.push_back(
             {CNamedReference::EKind::View, Slot, E, E->getBeginLoc()});
