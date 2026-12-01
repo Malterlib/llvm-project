@@ -40,6 +40,12 @@ struct CRoot {
   const BlockExpr *Block = nullptr;
   /// Of an Objective-C method, the method.
   const ObjCMethodDecl *Method = nullptr;
+  /// Of a lambda's call operator, whether clang's parent map doesn't reach
+  /// its body: the closure type of a lambda written in an alias template or a
+  /// default template argument, which clang instantiates where only a type
+  /// names it. The lowering's walks up the syntax (the `try` blocks around a
+  /// statement, where a full expression ends) can't be made there: refused.
+  bool bUnparented = false;
 };
 
 /// Why the new engine leaves something out: a definition that isn't a root,

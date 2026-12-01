@@ -165,7 +165,8 @@ using FG = decltype([] { char L = 0; fg_CallWith(&CNeedObj::f_Need == nullptr ? 
 // CHECK-MESSAGES: :[[@LINE-3]]:91: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 void ug() { FG{}(); }
 template <class T = decltype([] { char L = 0; void (*pf)(TV) = fg_Need; pf(&L); })> void fh() { T{}(); }
-// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'operator()' is not analysed by the malterlib checks because it uses a lambda whose closure type only a template's {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:64: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 void uh() { fh(); }
 void ui() { decltype([] { char L = 0; void (*pf)(TV) = fg_Need; pf(&L); }) f; f(); }
 // CHECK-MESSAGES: :[[@LINE-1]]:56: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
@@ -199,8 +200,8 @@ template <class T> struct TD9 { using F = decltype([] { char L = 0; void (*pf)(T
 void v9c() { TD9<int>::F{}(); }
 // U1: lambdas written in a default template type argument and in an alias template (neither engine reported them before).
 template <class T = decltype([] { char L = 0; fg_Need(&L); })> void u04t() { T{}(); }
-// CHECK-MESSAGES: :[[@LINE-1]]:55: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'operator()' is not analysed by the malterlib checks because it uses a lambda whose closure type only a template's {{.*}}
 void u04() { u04t(); }
 template <class T> using AU19 = decltype([] { char L = 0; fg_Need(&L); });
-// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'operator()' is not analysed by the malterlib checks because it uses a lambda whose closure type only a template's {{.*}}
 void u19() { AU19<int>{}(); }

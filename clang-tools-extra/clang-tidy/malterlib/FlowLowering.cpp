@@ -7257,6 +7257,12 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
       return true;
     }
     llvm::DenseSet<const CXXRecordDecl *> Met;
+    /// Whether clang's parent map doesn't reach \p Function's body (CRoot).
+    bool unparented(const FunctionDecl *Function) {
+      TraversalKindScope AsIs(Context, TK_AsIs);
+      return Function->getBody() &&
+             Context.getParents(*Function->getBody()).empty();
+    }
     /// \p Function as a root, or why it isn't one.
     bool function(const FunctionDecl *Function) {
       if (const std::optional<EExclusion> Reason = notARoot(Function)) {
@@ -7269,8 +7275,10 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
       Root.Function = Function;
       if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
           Method && Method->getParent()->isLambda() &&
-          Method->getOverloadedOperator() == OO_Call)
+          Method->getOverloadedOperator() == OO_Call) {
         Root.Kind = ERootKind::Lambda;
+        Root.bUnparented = unparented(Function);
+      }
       Roots.push_back(Root);
       return true;
     }
@@ -7299,6 +7307,7 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
           Root.Kind = ERootKind::Lambda;
           Root.Function = Operator;
           Root.Lambda = Lambda;
+          Root.bUnparented = unparented(Operator);
           Roots.push_back(Root);
         }
       }
@@ -7430,10 +7439,18 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
   // meets: a closure type clang instantiates for a default template
   // argument, where the lambda is written in the template's parameter list.
   // Such a closure captures nothing (it is written outside any function).
-  for (const CXXMethodDecl *Operator : Finder.Closures)
-    if (!Finder.Met.contains(Operator->getParent()) &&
-        Operator->doesThisDeclarationHaveABody())
-      Finder.function(Operator);
+  // Its body is traversed then (the traversal didn't enter it): the lambdas,
+  // blocks and defaults in it, and the closure types it names, each in turn.
+  for (size_t i = 0; i < Finder.Closures.size(); ++i) {
+    const CXXMethodDecl *Operator = Finder.Closures[i];
+    if (Finder.Met.contains(Operator->getParent()) ||
+        !Operator->doesThisDeclarationHaveABody() ||
+        Finder.Seen.contains(Operator))
+      continue;
+    Finder.function(Operator);
+    if (Finder.Seen.contains(Operator))
+      Finder.TraverseStmt(const_cast<Stmt *>(Operator->getBody()));
+  }
   return std::move(Finder.Roots);
 }
 

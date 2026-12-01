@@ -156,3 +156,19 @@ void l03() { char L = 0; _Atomic(TV) a = &L; fg_NeedT21(a); } // LIMIT
 void l04() { [](auto) { char L = 0; try { throw &L; } catch (DMibStaticStorage TV x) { (void)x; } }(0); } // LIMIT
 // (g) An awaited actor call whose target is annotated on its result is not a source (a false positive of both engines):
 // the test header's bound calls give an int, so it is pinned by the real-header gate (real-headers/wrong-edits8.cpp C1).
+// Assignment 22 item 8 (CONTRACTS.md §2.5.0, after the ninth audit): two more limits shared with the old engine.
+// (h) `co_return &L` into a promise whose return_value parameter is annotated (the ninth audit's var/a4.cpp e03).
+struct CCoRV22
+{
+	struct promise_type
+	{
+		CCoRV22 get_return_object();
+		std::suspend_never initial_suspend() noexcept;
+		std::suspend_never final_suspend() noexcept;
+		void return_value(DMibStaticStorage TV _p);
+		void unhandled_exception();
+	};
+};
+CCoRV22 l05() { char L = 0; co_return &L; } // LIMIT
+// (i) `auto *p = this; ... p->m_p` in a member initializer before m_p has its value (the ninth audit's var/n1.cpp N04).
+struct CN22 { int m_i; DMibStaticStorage TV m_p = &gc_C; CN22() : m_i(({ auto *p = this; fg_NeedI(p->m_p); })) {} }; // LIMIT

@@ -809,6 +809,9 @@ CRefusal refusalOf(const CRoot &Root, ASTContext &Context,
     Owner = Root.Function;
     if (!Root.Function)
       break;
+    if (Root.bUnparented)
+      Walk.refuse("a lambda whose closure type only a template's type makes",
+                  nullptr);
     for (const ParmVarDecl *Parameter : Root.Function->parameters()) {
       // A parameter's variably modified type is evaluated at the entry.
       Walk.variablyModified(Parameter->getOriginalType(), nullptr);
