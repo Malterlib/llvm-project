@@ -4305,6 +4305,28 @@ COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
         Constant && !E->getType()->isRecordType())
       return constantValue(Ctx, E, *Constant, E->getType(), {}, nullptr,
                            false);
+    // A part of a template parameter object (a class-type template
+    // argument) is a constant: what it designates, as a constant's value
+    // (its functions were formed where the argument is written).
+    if (const Expr *Base = Operand->IgnoreParenImpCasts();
+        !E->getType()->isRecordType()) {
+      while (true) {
+        if (const auto *Member = dyn_cast<MemberExpr>(Base);
+            Member && !Member->isArrow())
+          Base = Member->getBase()->IgnoreParenImpCasts();
+        else if (const auto *Element = dyn_cast<ArraySubscriptExpr>(Base))
+          Base = Element->getBase()->IgnoreParenImpCasts();
+        else
+          break;
+      }
+      Expr::EvalResult Evaluated;
+      if (const auto *Named = dyn_cast<DeclRefExpr>(Base);
+          Named && isa<TemplateParamObjectDecl>(Named->getDecl()) &&
+          E->EvaluateAsRValue(Evaluated, Context) &&
+          !Evaluated.HasSideEffects)
+        return constantValue(Ctx, E, Evaluated.Val, E->getType(), {}, nullptr,
+                             false);
+    }
     return load(Ctx, E, Value);
   case CK_LValueToRValueBitCast:
     // The bits of a place read as another type.
@@ -5804,7 +5826,8 @@ COperand CLowering::of(unsigned Ctx, const BlockExpr *S) {
     const COperand Place = variablePlace(Ctx, Variable, nullptr);
     const COperand Member =
         step(Ctx, S, Made, {EStep::Field, Variable, -1});
-    if (Capture.isByRef())
+    // A copy of a reference refers to what the reference does.
+    if (Capture.isByRef() || Variable->getType()->isReferenceType())
       store(Ctx, S, Member, addressOf(Ctx, S, Place), EStore::Bind);
     else
       store(Ctx, S, Member, load(Ctx, S, Place), EStore::Init);
@@ -5842,11 +5865,14 @@ COperand CLowering::of(unsigned Ctx, const CXXNewExpr *S) {
   Place.Root = ERoot::Heap;
   Place.Anchor = S;
   Place.Context = Ctx;
-  if (S->getOperatorNew() &&
+  // A reserved placement `new` makes its object where its pointer points.
+  const bool bPlaced =
+      S->getOperatorNew() &&
       S->getOperatorNew()->isReservedGlobalPlacementOperator() &&
-      S->getNumPlacementArgs() == 1)
-    return valueOf(Ctx, S->getPlacementArg(0));
-  // A scalar initializer is stored (D16).
+      S->getNumPlacementArgs() == 1;
+  const COperand Placed =
+      bPlaced ? valueOf(Ctx, S->getPlacementArg(0)) : COperand{};
+  // A scalar initializer is stored (D16), also into a placed object.
   if (const Expr *Init = S->getInitializer(); Init && !S->isArray() &&
                                               !initializesObject(Init) &&
                                               !isa<CXXConstructExpr>(Init)) {
@@ -5854,9 +5880,14 @@ COperand CLowering::of(unsigned Ctx, const CXXNewExpr *S) {
     if (const auto *List = dyn_cast<ParenListExpr>(Init);
         List && List->getNumExprs() == 1)
       Value = List->getExpr(0);
-    store(Ctx, S, {EOperand::Place, IR.place(Place)}, valueOf(Ctx, Value),
-          EStore::Init);
+    const COperand Initialized = valueOf(Ctx, Value);
+    store(Ctx, S,
+          bPlaced ? derefOf(Ctx, S, Placed)
+                  : COperand{EOperand::Place, IR.place(Place)},
+          Initialized, EStore::Init);
   }
+  if (bPlaced)
+    return Placed;
   if (S->isArray())
     Place.Path.push_back({EStep::Element, nullptr, 0});
   // A non-throwing allocation function gives null when it fails

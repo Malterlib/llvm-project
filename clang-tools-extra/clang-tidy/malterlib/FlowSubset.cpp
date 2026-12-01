@@ -393,6 +393,11 @@ public:
   CSubsetWalk(ASTContext &Context) : Context(Context) {}
 
   CRefusal Found;
+  /// Of the root of a default member initializer of a local class: the
+  /// function the class is local to. Aggregate initialization evaluates the
+  /// initializer in that function's frame, so it can name that function's
+  /// automatic variables, which are no place of the default's own root.
+  const DeclContext *EnclosingFunction = nullptr;
   /// Refuses a variably modified \p Type at \p At, and walks its size
   /// expressions (evaluated there) for what they refer to.
   void variablyModified(QualType Type, const Stmt *At);
@@ -545,6 +550,26 @@ void CSubsetWalk::walk(const Stmt *Top) {
       refuse("an asm goto", S);
     if (const auto *Goto = dyn_cast<GotoStmt>(S))
       Gotos.push_back({Goto, innermostExpression(), currentUse()});
+    // An automatic variable of the function a local class is in, named in a
+    // default member initializer of the class (not a constant read without
+    // an odr-use): in the default's own root, and where a use applies it.
+    if (const auto *Named = dyn_cast<DeclRefExpr>(S))
+      if (const auto *Variable = dyn_cast<VarDecl>(Named->getDecl());
+          Variable && Variable->hasLocalStorage() &&
+          Named->isNonOdrUse() != NOUR_Constant) {
+        const DeclContext *Function = Variable->getParentFunctionOrMethod();
+        bool bForeign = Function && Function == EnclosingFunction;
+        for (const auto &[Kind, Entered] : Scopes)
+          if (const auto *Use = dyn_cast<CXXDefaultInitExpr>(Entered);
+              Kind == EScope::Function && Use &&
+              Use->getField()->getParent()->getParentFunctionOrMethod() ==
+                  Function)
+            bForeign = Function != nullptr;
+        if (bForeign)
+          refuse("a local variable of the enclosing function in a default "
+                 "member initializer",
+                 S);
+      }
     // An expansion statement is a declaration, not among the statement's
     // children. A static or thread-local local whose initializer suspends
     // is ill-formed, though clang accepts it (review 6's #11).
@@ -750,6 +775,8 @@ CRefusal refusalOf(const CRoot &Root, ASTContext &Context) {
   case ERootKind::DefaultInitializer:
     Owner = Root.Field ? static_cast<const Decl *>(Root.Field)
                        : static_cast<const Decl *>(Root.Parameter);
+    if (Root.Field)
+      Walk.EnclosingFunction = Root.Field->getParent()->getParentFunctionOrMethod();
     Walk.walk(Root.Default);
     break;
   case ERootKind::Block:
