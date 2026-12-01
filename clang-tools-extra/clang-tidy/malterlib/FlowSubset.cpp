@@ -1224,6 +1224,26 @@ class CAnnotatedVisitor : public RecursiveASTVisitor<CAnnotatedVisitor> {
 public:
   explicit CAnnotatedVisitor(llvm::function_ref<bool(const Decl *)> Wanted)
       : Wanted(Wanted) {}
+  // A lambda's call operator and its parameters are in its class, which only
+  // implicit code reaches.
+  bool shouldVisitImplicitCode() const { return true; }
+  // Each statement and type once: with implicit code a nested `co_await` is
+  // reached through every part that shares it (exponential), and types share
+  // their parts (as rootsOf and namedReferences).
+  bool shouldWalkTypesOfTypeLocs() const { return false; }
+  llvm::DenseSet<const Stmt *> SeenStmts;
+  llvm::DenseSet<const Type *> SeenTypes;
+  bool TraverseStmt(Stmt *S, DataRecursionQueue *Queue = nullptr) {
+    if (S && !SeenStmts.insert(S).second)
+      return true;
+    return RecursiveASTVisitor<CAnnotatedVisitor>::TraverseStmt(S, Queue);
+  }
+  bool TraverseType(QualType Type, bool TraverseQualifier = true) {
+    if (!Type.isNull() && !SeenTypes.insert(Type.getTypePtr()).second)
+      return true;
+    return RecursiveASTVisitor<CAnnotatedVisitor>::TraverseType(
+        Type, TraverseQualifier);
+  }
   bool VisitDecl(Decl *D) {
     for (const auto *Annotation : D->specific_attrs<AnnotateAttr>())
       if (Annotation->getAnnotation().starts_with("malterlib-") && Wanted(D)) {

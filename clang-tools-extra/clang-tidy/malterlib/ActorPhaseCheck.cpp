@@ -2001,6 +2001,20 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
 
 void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
   const SourceManager &SM = Context.getSourceManager();
+  // The engine runs for this rule only when the translation unit declares
+  // something its rows verify (SOLVER.md §9, decided after Assignment 22):
+  // every finding of a row is about such a declaration, a pointer formation
+  // needs such a parameter or member, a refusal is warned only then, and the
+  // capture credits have no consumer outside the engine. `both` and the debug
+  // mode run it on every translation unit, so that the gates exercise it.
+  if (Engine == flow::EEngine::New && DebugExclusions.empty() &&
+      !flow::declaresAnnotated(Context, [](const Decl *Declared) {
+        for (const flow::CRow &Row : flow::staticStorageRows())
+          if (flow::carries(Declared, Row.Annotation))
+            return true;
+        return false;
+      }))
+    return;
   flow::CFlowEngine NewEngine(Context, flow::staticStorageRows(), {});
   std::vector<CStaticFinding> NewStatic;
   // What the new engine leaves out, and why (DebugExclusions): its layers
