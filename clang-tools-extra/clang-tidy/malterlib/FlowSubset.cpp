@@ -441,6 +441,36 @@ public:
   }
   /// Whether an initializer has a suspension.
   static bool suspends(const Stmt *Init);
+  /// Where what the walk leaves out is recorded (the engine's debug mode).
+  CExclusions *Exclusions = nullptr;
+  /// THE ONE PLACE that says why a part of \p S isn't walked (CONTRACTS.md
+  /// §2.5.0 after the ninth audit, LOWERING.md §14): a lambda's body that
+  /// isn't lowered in place and a block's body are roots of their own; an
+  /// unevaluated operand, a pack index's pattern, a discarded branch of
+  /// `if constexpr` and the compile-time branch of `if consteval` define no
+  /// code that runs.
+  std::optional<EExclusion> notWalked(const Stmt *S) const {
+    if (const auto *Lambda = dyn_cast<LambdaExpr>(S))
+      return isCalledInPlace(Lambda, Context)
+                 ? std::nullopt
+                 : std::optional(EExclusion::OwnRoot);
+    if (isa<BlockExpr>(S))
+      return EExclusion::OwnRoot;
+    if (isa<PackIndexingExpr, UnaryExprOrTypeTraitExpr, CXXNoexceptExpr,
+            RequiresExpr, ConceptSpecializationExpr, GenericSelectionExpr>(S))
+      return EExclusion::UnevaluatedOperand;
+    if (const auto *Typeid = dyn_cast<CXXTypeidExpr>(S))
+      return Typeid->isPotentiallyEvaluated()
+                 ? std::nullopt
+                 : std::optional(EExclusion::UnevaluatedOperand);
+    if (const auto *If = dyn_cast<IfStmt>(S)) {
+      if (If->isConsteval())
+        return EExclusion::CompileTimeBranch;
+      if (If->isConstexpr() && If->getNondiscardedCase(Context))
+        return EExclusion::DiscardedBranch;
+    }
+    return std::nullopt;
+  }
   /// The gotos and their targets, each with its innermost statement
   /// expression, compared at the end: a jump into or out of one.
   void checkGotos();
@@ -616,6 +646,11 @@ void CSubsetWalk::walk(const Stmt *Top) {
       Scopes.push_back({*Opens, S});
       Work.push_back({S, true});
     }
+    // What of it isn't walked, and why (notWalked, the one place): the walk
+    // below enters exactly the rest.
+    if (Exclusions)
+      if (const std::optional<EExclusion> Reason = notWalked(S))
+        Exclusions->add("refusal walk", *Reason, S->getBeginLoc());
     // Into: a lambda's captures, and its body only where it is lowered in
     // place (any other lambda's body is a root of its own); a default
     // argument's or member initializer's expression (its use applies
@@ -763,8 +798,10 @@ std::optional<CRoot> defaultRootOf(const Decl *Declared, const void *Key) {
   return Root;
 }
 
-CRefusal refusalOf(const CRoot &Root, ASTContext &Context) {
+CRefusal refusalOf(const CRoot &Root, ASTContext &Context,
+                   CExclusions *Exclusions) {
   CSubsetWalk Walk(Context);
+  Walk.Exclusions = Exclusions;
   const Decl *Owner = nullptr;
   switch (Root.Kind) {
   case ERootKind::Function:
@@ -850,6 +887,26 @@ public:
   bool shouldVisitTemplateInstantiations() const { return true; }
   bool shouldVisitImplicitCode() const { return true; }
 
+  /// Each statement once: a suspension's operand is also in its common
+  /// expression, and with implicit code each nested `co_await` is visited
+  /// through every part that shares it (an exponential walk of nested
+  /// awaits).
+  llvm::DenseSet<const Stmt *> SeenStmts;
+  bool TraverseStmt(Stmt *S, DataRecursionQueue *Queue = nullptr) {
+    if (S && !SeenStmts.insert(S).second)
+      return true;
+    return CBase::TraverseStmt(S, Queue);
+  }
+  // What is written in a type is walked through its TypeLoc once, not again
+  // through the type; a type without one, each once: types share their
+  // parts, which a walk would repeat for each way to them (as rootsOf).
+  bool shouldWalkTypesOfTypeLocs() const { return false; }
+  llvm::DenseSet<const Type *> SeenTypes;
+  bool TraverseType(QualType Type, bool TraverseQualifier = true) {
+    if (!Type.isNull() && !SeenTypes.insert(Type.getTypePtr()).second)
+      return true;
+    return CBase::TraverseType(Type, TraverseQualifier);
+  }
   /// The functions whose bodies the traversal entered.
   bool VisitFunctionDecl(FunctionDecl *Function) {
     Entered.insert(Function);
@@ -857,30 +914,47 @@ public:
   }
   llvm::DenseSet<const FunctionDecl *> Entered;
 
-  // Not evaluated: no use (a lambda's body in it is entered from the roots,
-  // namedReferences).
-  bool TraverseUnaryExprOrTypeTraitExpr(UnaryExprOrTypeTraitExpr *) {
+  // THE ONE PLACE where the naming rule leaves something out (CONTRACTS.md
+  // §2.5.0 after the ninth audit, LOWERING.md §14), each with its reason:
+  // what isn't evaluated (a lambda's body in it is entered from the roots,
+  // namedReferences), a substituted template argument (written, and
+  // reported, at the argument), a template's pattern (its instantiations
+  // are visited, each reference where it is written in the pattern), a
+  // discarded statement of `if constexpr`; and, in namedReferences, what is
+  // written in a system header.
+  bool notNamed(EExclusion Reason, SourceLocation At) {
+    if (Exclusions)
+      Exclusions->add("naming", Reason, At);
     return true;
   }
-  bool TraverseCXXNoexceptExpr(CXXNoexceptExpr *) { return true; }
-  bool TraverseDecltypeTypeLoc(DecltypeTypeLoc, bool = false) { return true; }
-  bool TraverseRequiresExpr(RequiresExpr *) { return true; }
-  bool TraverseConceptSpecializationExpr(ConceptSpecializationExpr *) {
-    return true;
+  CExclusions *Exclusions = nullptr;
+  bool TraverseUnaryExprOrTypeTraitExpr(UnaryExprOrTypeTraitExpr *E) {
+    return notNamed(EExclusion::UnevaluatedOperand, E->getBeginLoc());
+  }
+  bool TraverseCXXNoexceptExpr(CXXNoexceptExpr *E) {
+    return notNamed(EExclusion::UnevaluatedOperand, E->getBeginLoc());
+  }
+  bool TraverseDecltypeTypeLoc(DecltypeTypeLoc TL, bool = false) {
+    return notNamed(EExclusion::UnevaluatedOperand, TL.getBeginLoc());
+  }
+  bool TraverseRequiresExpr(RequiresExpr *E) {
+    return notNamed(EExclusion::UnevaluatedOperand, E->getBeginLoc());
+  }
+  bool TraverseConceptSpecializationExpr(ConceptSpecializationExpr *E) {
+    return notNamed(EExclusion::UnevaluatedOperand, E->getBeginLoc());
   }
   bool TraverseCXXTypeidExpr(CXXTypeidExpr *E) {
-    return !E->isPotentiallyEvaluated() || CBase::TraverseCXXTypeidExpr(E);
+    return E->isPotentiallyEvaluated()
+               ? CBase::TraverseCXXTypeidExpr(E)
+               : notNamed(EExclusion::UnevaluatedOperand, E->getBeginLoc());
   }
-  // A substituted template argument: written (and reported) at the argument.
-  bool TraverseSubstNonTypeTemplateParmExpr(SubstNonTypeTemplateParmExpr *) {
-    return true;
+  bool TraverseSubstNonTypeTemplateParmExpr(SubstNonTypeTemplateParmExpr *E) {
+    return notNamed(EExclusion::SubstitutedArgument, E->getBeginLoc());
   }
-  // A template's pattern: its instantiations are visited (each reference
-  // where it is written in the pattern), not the pattern itself.
   bool TraverseDecl(Decl *D) {
     if (D && isa<FunctionDecl, VarDecl, CXXRecordDecl>(D) && D->isTemplated() &&
         !isa<ParmVarDecl>(D))
-      return true;
+      return notNamed(EExclusion::TemplatedPattern, D->getLocation());
     return CBase::TraverseDecl(D);
   }
   // The objects with static storage duration whose value the lowering takes
@@ -917,6 +991,7 @@ public:
     const std::optional<Stmt *> Taken = S->getNondiscardedCase(Context);
     if (!Taken)
       return CBase::TraverseIfStmt(S);
+    notNamed(EExclusion::DiscardedBranch, S->getBeginLoc());
     return TraverseStmt(S->getInit()) &&
            TraverseDecl(S->getConditionVariable()) &&
            TraverseStmt(S->getCond()) && (!*Taken || TraverseStmt(*Taken));
@@ -1105,8 +1180,10 @@ public:
 } // namespace
 
 void namedReferences(ASTContext &Context, llvm::ArrayRef<CRoot> Roots,
-                     llvm::function_ref<void(const CNamedReference &)> Each) {
+                     llvm::function_ref<void(const CNamedReference &)> Each,
+                     CExclusions *Exclusions) {
   CNamingVisitor Visitor(Context);
+  Visitor.Exclusions = Exclusions;
   Visitor.TraverseAST(Context);
   // A lambda's body is code wherever the lambda is written (CONTRACTS.md
   // §2.5.0 after the ninth audit): of each lambda's call operator the root
@@ -1117,8 +1194,12 @@ void namedReferences(ASTContext &Context, llvm::ArrayRef<CRoot> Roots,
       Visitor.TraverseStmt(const_cast<Stmt *>(Root.Function->getBody()));
   const SourceManager &SM = Context.getSourceManager();
   auto Wanted = [&](const CNamedReference &Reference) {
-    return Reference.At && Reference.Named &&
-           !SM.isInSystemHeader(SM.getExpansionLoc(Reference.Location));
+    if (!Reference.At || !Reference.Named || Reference.Location.isInvalid())
+      return !Visitor.notNamed(EExclusion::NoLocation, Reference.Location);
+    if (SM.isInSystemHeader(SM.getExpansionLoc(Reference.Location)))
+      return !Visitor.notNamed(EExclusion::SystemHeaderCode,
+                               Reference.Location);
+    return true;
   };
   for (const CNamedReference &Reference : Visitor.Found)
     if (!Visitor.Excluded.contains(static_cast<const Expr *>(Reference.At)) &&

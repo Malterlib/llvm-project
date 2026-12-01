@@ -45,13 +45,16 @@ public:
               llvm::ArrayRef<llvm::StringRef> FutureTypes);
   ~CFlowEngine();
 
-  /// Every root of the translation unit that \p Wanted accepts: refused (a
-  /// rule that needs its body, by \p Rows, gets \p Refused once), or
-  /// lowered, solved, its rows verified (\p Report). Once per translation
-  /// unit; later calls do nothing.
-  void run(std::function<bool(const CRoot &)> Wanted,
-           std::function<void(const CRowFinding &)> Report,
+  /// Every root of the translation unit a rule verifies (notVerified):
+  /// refused (a rule that needs its body, by \p Rows, gets \p Refused
+  /// once), or lowered, solved, its rows verified (\p Report). Once per
+  /// translation unit; later calls do nothing.
+  void run(std::function<void(const CRowFinding &)> Report,
            std::function<void(const CRefusedRoot &)> Refused);
+
+  /// Where the run records what it leaves out, with why (the check's debug
+  /// mode, LOWERING.md §14); none when null.
+  CExclusions *Exclusions = nullptr;
 
   /// Whether \p Owner's root was refused.
   bool refused(const Decl *Owner) const { return Refusals.count(Owner); }
@@ -80,6 +83,11 @@ private:
 /// The declaration a root is of: its function, variable, member or
 /// parameter.
 const Decl *ownerOf(const CRoot &Root);
+/// THE ONE PLACE that says why a root isn't verified by a rule (LOWERING.md
+/// §14): code written in a system header (CONTRACTS.md §5.7), an invalid
+/// declaration, a template's pattern; the roots the old engine verifies.
+std::optional<EExclusion> notVerified(const CRoot &Root,
+                                      const SourceManager &SM);
 
 } // namespace clang::tidy::malterlib::flow
 

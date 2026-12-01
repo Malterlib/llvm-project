@@ -2951,7 +2951,7 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
   CDefaultRoots Defaults(Context, Contracts, Stats, Solving, LoweringMs,
                          Points);
   flow::CVerifyStats Verified;
-  std::map<std::string, unsigned> Skipped;
+  flow::CExclusions Skipped;
   const std::vector<flow::CRoot> Roots = flow::rootsOf(Context, &Skipped);
   // A default is one root of its declaration (D8).
   llvm::DenseSet<const Decl *> DefaultRoots;
@@ -3092,8 +3092,9 @@ void ThreadLocalStorageCheck::debugLowering(ASTContext &Context) {
           << " " << Reason << "\n";
     Out << "lowering-constant-calls " << Stats.ConstantCalls << "\n";
     // The definitions that aren't roots, by why (LOWERING.md §12).
-    for (const auto &[Reason, Count] : Skipped)
-      Out << "lowering-not-roots " << Count << " " << Reason << "\n";
+    for (const auto &[Reason, Count] : Skipped.Counts)
+      Out << "lowering-not-roots " << Count << " "
+          << flow::exclusionText(Reason.second) << "\n";
     // The suspensions whose destroy ways don't end the parts built before
     // them (LOWERING.md §5.6).
     Out << "lowering-suspensions-in-parts " << Stats.SuspensionsInParts

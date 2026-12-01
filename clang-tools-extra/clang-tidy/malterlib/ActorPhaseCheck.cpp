@@ -30,6 +30,7 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
     : MalterlibCheck(Name, Context),
       EngineOption(Options.get("Engine", "old")),
       Engine(flow::engineOf(EngineOption)),
+      DebugExclusions(Options.get("DebugExclusions", "")),
       RemovingMethods(listOption("RemovingMethods",
                                  CVocabulary::builtIn("RemovingMethods"))),
       IteratorMethods(listOption("IteratorMethods", BuiltInIteratorMethods)),
@@ -103,6 +104,7 @@ static bool castToChangeable(const Expr *Address, ASTContext &Context) {
 
 void ActorPhaseCheck::storeCheckOptions(ClangTidyOptions::OptionMap &Opts) {
   Options.store(Opts, "Engine", EngineOption);
+  Options.store(Opts, "DebugExclusions", DebugExclusions);
   Options.store(Opts, "RemovingMethods", RemovingMethods);
   Options.store(Opts, "IteratorMethods", IteratorMethods);
   Options.store(Opts, "FreshKeyFunctions", FreshKeyFunctions);
@@ -2001,17 +2003,19 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
   const SourceManager &SM = Context.getSourceManager();
   flow::CFlowEngine NewEngine(Context, flow::staticStorageRows(), {});
   std::vector<CStaticFinding> NewStatic;
-  // The roots the old engine verifies (isVerifiedRoot), and what they run:
-  // a lambda's call operator, a constructor clang makes, a default.
-  auto Wanted = [&](const flow::CRoot &Root) {
-    const Decl *Owner = flow::ownerOf(Root);
-    if (!Owner || Owner->isInvalidDecl() ||
-        SM.isInSystemHeader(Owner->getLocation()) || Owner->isTemplated())
-      return false;
-    return true;
+  // What the new engine leaves out, and why (DebugExclusions): its layers
+  // record into it, and so does this report path, by excluded() (the one
+  // place here).
+  flow::CExclusions Exclusions;
+  Exclusions.bList = DebugExclusions == "list";
+  if (!DebugExclusions.empty())
+    NewEngine.Exclusions = &Exclusions;
+  auto excluded = [&](flow::EExclusion Reason, SourceLocation At) {
+    if (!DebugExclusions.empty())
+      Exclusions.add("report", Reason, At);
   };
+  unsigned nRefused = 0;
   NewEngine.run(
-      Wanted,
       [&](const flow::CRowFinding &Finding) {
         SourceLocation Loc;
         EStaticKind Kind = EStaticKind::Unproven;
@@ -2022,7 +2026,7 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
           // Every finding of the rows is about a declaration annotated so.
           if (!Finding.Declared ||
               !staticStorageOfDeclaration(Finding.Declared))
-            return;
+            return excluded(flow::EExclusion::NotAnnotated, Finding.Anchor);
           Loc = staticFindingLocation(Finding.At, Finding.Anchor, Context);
           Kind = Finding.Kind == flow::CRowFinding::EKind::Unfollowed
                      ? EStaticKind::Unfollowed
@@ -2065,7 +2069,7 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
             Raw.isMacroID() && !SM.isMacroArgExpansion(Raw))
           Loc = reportLocation(SM.getExpansionLoc(Raw), SM);
         if (Loc.isInvalid())
-          return;
+          return excluded(flow::EExclusion::NoLocation, Finding.Anchor);
         NewStatic.push_back({Loc, Finding.Declared, Kind, {}});
       },
       [&](const flow::CRefusedRoot &Refused) {
@@ -2084,13 +2088,20 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         const SourceLocation Construct =
             Refused.At.isValid() ? SM.getExpansionLoc(Refused.At)
                                  : SourceLocation();
+        ++nRefused;
         SourceLocation At = Shown(Construct);
         if (At.isInvalid())
           At = Shown(Refused.Use);
         if (At.isInvalid() && Refused.Owner)
           At = Shown(Refused.Owner->getLocation());
+        // Only of a function in a system header, which no rule verifies.
         if (At.isInvalid())
-          return;
+          return excluded(Refused.Owner &&
+                                  SM.isInSystemHeader(
+                                      Refused.Owner->getLocation())
+                              ? flow::EExclusion::SystemHeaderCode
+                              : flow::EExclusion::NoLocation,
+                          Construct);
         for (CStaticFinding &Each : NewStatic)
           if (Each.Kind == EStaticKind::Refused &&
               SM.getExpansionLoc(Each.At) == At) {
@@ -2121,22 +2132,26 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
                           return Each.Kind != EStaticKind::NoValue;
                         });
   using CKey = decltype(Key(std::declval<CStaticFinding>()));
-  auto Unique = [&](std::vector<CStaticFinding> &Findings) {
+  auto Unique = [&](std::vector<CStaticFinding> &Findings, bool bNew) {
     std::set<CKey> Seen;
     std::vector<CStaticFinding> Kept;
     for (const CStaticFinding &Each : Findings)
       if (Seen.insert(Key(Each)).second)
         Kept.push_back(Each);
+      else if (bNew)
+        excluded(flow::EExclusion::SameFinding, Each.At);
     Findings = std::move(Kept);
   };
-  Unique(NewStatic);
+  Unique(NewStatic, true);
+  if (!DebugExclusions.empty())
+    printExclusions(Exclusions, nRefused, Context);
   if (Engine == flow::EEngine::New) {
     for (const CStaticFinding &Each : NewStatic)
       reportStatic(Each, Context);
     return;
   }
   // `both`: every difference, as its own report with both verdicts.
-  Unique(OldStatic);
+  Unique(OldStatic, false);
   std::set<CKey> Old, New;
   for (const CStaticFinding &Each : OldStatic)
     Old.insert(Key(Each));
@@ -2152,6 +2167,29 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
       diag(Each.At, "engine difference (DMibStaticStorage): the new engine "
                     "reports %0 here (%1), the old engine doesn't")
           << Each.Declared << staticKindName(Each.Kind);
+}
+
+void ActorPhaseCheck::printExclusions(const flow::CExclusions &Exclusions,
+                                      unsigned nRefused,
+                                      ASTContext &Context) {
+  // `exclusion <layer> <count> <reason>: justified | NOT JUSTIFIED`, then,
+  // listed, `exclusion-at <layer> <location> <reason>` (LOWERING.md §14); and
+  // the refused roots (each warned when the translation unit declares
+  // anything this rule verifies, CONTRACTS.md §5.14).
+  llvm::raw_ostream &Out = llvm::outs();
+  const SourceManager &SM = Context.getSourceManager();
+  for (const auto &[Key, Count] : Exclusions.Counts)
+    Out << "exclusion " << Key.first << " " << Count << " "
+        << flow::exclusionText(Key.second) << ": "
+        << (flow::exclusionJustified(Key.second) ? "justified"
+                                                 : "NOT JUSTIFIED")
+        << "\n";
+  for (const flow::CExclusions::CEach &Each : Exclusions.Each)
+    Out << "exclusion-at " << Each.Layer << " "
+        << (Each.At.isValid() ? SM.getExpansionLoc(Each.At).printToString(SM)
+                              : std::string("?"))
+        << " " << flow::exclusionText(Each.Reason) << "\n";
+  Out << "exclusion-refused " << nRefused << "\n";
 }
 
 const char *ActorPhaseCheck::staticKindName(EStaticKind Kind) {

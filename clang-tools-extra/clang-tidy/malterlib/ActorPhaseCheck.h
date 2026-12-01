@@ -92,6 +92,10 @@ private:
   /// `new` or `both`); every other rule is the old engine's in all three.
   const std::string EngineOption;
   const flow::EEngine Engine;
+  /// The new engine's debug mode (the `DebugExclusions` option: `count` or
+  /// `list`): what it leaves out, by layer and reason, printed at the end of
+  /// each translation unit (LOWERING.md §14).
+  const std::string DebugExclusions;
   /// Of `both`, the old engine's static-storage findings, compared with the
   /// new engine's at the end of the translation unit: where each is
   /// reported, about what, and its text.
@@ -127,6 +131,9 @@ private:
   /// The new engine of the translation unit: the static-storage rows
   /// verified on every root, the refused roots the rule needs reported.
   void runNewEngine(ASTContext &Context);
+  /// The new engine's exclusions and refusals (DebugExclusions).
+  void printExclusions(const flow::CExclusions &Exclusions, unsigned nRefused,
+                       ASTContext &Context);
   /// The location a finding of either engine is reported at.
   SourceLocation staticFindingLocation(const void *At, SourceLocation Anchor,
                                        ASTContext &Context) const;

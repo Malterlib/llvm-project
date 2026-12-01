@@ -42,6 +42,88 @@ struct CRoot {
   const ObjCMethodDecl *Method = nullptr;
 };
 
+/// Why the new engine leaves something out: a definition that isn't a root,
+/// a root a rule doesn't verify, a part of a root that isn't walked or named,
+/// an expression lowered to `unknown`, a finding that isn't reported
+/// (CONTRACTS.md §2.5.0 after the ninth audit, NO SILENT EXCLUSION; LOWERING.md
+/// §14). Each reason is on the closed list the language justifies
+/// (exclusionJustified), or must never occur: what isn't justified is a
+/// refused function with the "not analysed" warning instead.
+enum class EExclusion : uint8_t {
+  /// A template's pattern: its instantiations are the roots.
+  TemplatedPattern,
+  /// An immediate (`consteval`) function: it never runs.
+  ImmediateFunction,
+  /// A lambda's static invoker: code generation fills its body, and a call
+  /// through it is a call of the call operator.
+  StaticInvoker,
+  /// A specialization declared but never defined (not odr-used): it never
+  /// runs.
+  NeverDefined,
+  /// An invalid declaration: the translation unit has errors (CONTRACTS.md
+  /// §5.6).
+  InvalidDeclaration,
+  /// A lambda called where it is written: lowered in the root that calls it.
+  CalledInPlace,
+  /// Code written in a system header (CONTRACTS.md §5.7): bodies there are
+  /// not verified and a report could only point into the library.
+  SystemHeaderCode,
+  /// An unevaluated operand (`sizeof`, `alignof`, `noexcept`, `decltype`,
+  /// `typeid` of a non-polymorphic operand, a requires-expression, a
+  /// concept, a generic selection's other associations, a pack index's
+  /// pattern): it defines no code. A lambda in it is a root of its own.
+  UnevaluatedOperand,
+  /// The discarded branch of `if constexpr`: never instantiated as code.
+  DiscardedBranch,
+  /// The compile-time branch of `if consteval`: it never runs at run time.
+  CompileTimeBranch,
+  /// The body of a lambda that isn't called in place, or of a block, in the
+  /// walk of the root it is written in: a root of its own.
+  OwnRoot,
+  /// A substituted template argument: named where the argument is written.
+  SubstitutedArgument,
+  /// An expression lowered to `unknown` (LOWERING.md §0's rule: a class
+  /// that runs no code that throws, jumps, suspends or makes an object;
+  /// inline assembly, an atomic or a builtin whose effect isn't modelled, a
+  /// block copied to the heap): its operands escape and its result is
+  /// unknown, which proves nothing. A write it makes is not a sink (a stated
+  /// limit shared with the old engine).
+  UnknownEffect,
+  /// A finding already reported at the same place about the same
+  /// declaration (a default member initializer verified in each constructor
+  /// that runs it).
+  SameFinding,
+  // Never to occur: each would leave something out without a word.
+  /// An expression that depends on a template parameter, lowered to
+  /// `unknown` in a root (the refusal walk refuses those).
+  DependentInRoot,
+  /// A finding or a reference with no location a report can be placed at.
+  NoLocation,
+  /// A finding of a row about a declaration without the row's annotation.
+  NotAnnotated,
+};
+/// The text of \p Reason, and whether the language (or the contract) justifies
+/// it: one case per reason, no default.
+const char *exclusionText(EExclusion Reason);
+bool exclusionJustified(EExclusion Reason);
+/// The exclusions a run made, counted per reason and layer, and each listed
+/// with where it is when asked for (the engine's debug mode).
+struct CExclusions {
+  struct CEach {
+    const char *Layer;
+    EExclusion Reason;
+    SourceLocation At;
+  };
+  bool bList = false;
+  std::map<std::pair<std::string, EExclusion>, unsigned> Counts;
+  std::vector<CEach> Each;
+  void add(const char *Layer, EExclusion Reason, SourceLocation At) {
+    ++Counts[{Layer, Reason}];
+    if (bList)
+      Each.push_back({Layer, Reason, At});
+  }
+};
+
 /// What the lowerings of a translation unit counted (LOWERING.md §10).
 struct CLoweringStats {
   /// Of each class of statement, how many were lowered to `unknown`.
@@ -85,14 +167,18 @@ struct CLoweringStats {
   unsigned SuspensionsInParts = 0;
   unsigned SuspensionsInPartsWithDestructor = 0;
   std::vector<SourceLocation> SuspensionsInPartsAt;
+  /// Where the refusal walk and the lowering record what they leave out
+  /// (the engine's debug mode); none when null.
+  CExclusions *Exclusions = nullptr;
 };
 
 /// Every root in the translation unit of \p Context, each once, in the
 /// order they are found.
 /// With \p bWrittenDefaults, also each default argument where it is written,
 /// of a function no call uses it in.
+/// Each definition that isn't a root is recorded in \p Exclusions with why.
 std::vector<CRoot> rootsOf(ASTContext &Context,
-                           std::map<std::string, unsigned> *Skipped = nullptr,
+                           CExclusions *Exclusions = nullptr,
                            bool bWrittenDefaults = false);
 
 /// Whether \p Variable has thread storage duration, in any of its spellings
@@ -120,7 +206,9 @@ struct CRefusal {
   /// carrying one of this work's annotations (lowerRoot).
   bool bWouldWarn = false;
 };
-CRefusal refusalOf(const CRoot &Root, ASTContext &Context);
+/// What the walk doesn't enter is recorded in \p Exclusions, with why.
+CRefusal refusalOf(const CRoot &Root, ASTContext &Context,
+                   CExclusions *Exclusions = nullptr);
 /// A reference the translation unit writes to a function, or to a data
 /// member for a pointer to it (`&C::m`), that is not, where it is written,
 /// the callee of a direct call or the actor binder's target (CONTRACTS.md
@@ -151,7 +239,8 @@ struct CNamedReference {
 /// for, a default template argument) are entered too: a lambda's body is
 /// code wherever it is written.
 void namedReferences(ASTContext &Context, llvm::ArrayRef<CRoot> Roots,
-                     llvm::function_ref<void(const CNamedReference &)> Each);
+                     llvm::function_ref<void(const CNamedReference &)> Each,
+                     CExclusions *Exclusions = nullptr);
 /// Whether \p Context's translation unit declares anything carrying one
 /// of this work's annotations (`malterlib-…`) that \p Wanted accepts: a rule
 /// warns every refused root then (CONTRACTS.md §5.14, §2.5.0 after the fifth

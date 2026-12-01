@@ -8,6 +8,7 @@
 
 #include "FlowEngine.h"
 #include "TypeSummary.h"
+#include "clang/Basic/SourceManager.h"
 
 namespace clang::tidy::malterlib::flow {
 
@@ -36,6 +37,20 @@ const Decl *ownerOf(const CRoot &Root) {
     return Root.Method;
   }
   return nullptr;
+}
+
+std::optional<EExclusion> notVerified(const CRoot &Root,
+                                      const SourceManager &SM) {
+  const Decl *Owner = ownerOf(Root);
+  if (!Owner)
+    return EExclusion::NoLocation;
+  if (Owner->isInvalidDecl())
+    return EExclusion::InvalidDeclaration;
+  if (SM.isInSystemHeader(Owner->getLocation()))
+    return EExclusion::SystemHeaderCode;
+  if (Owner->isTemplated())
+    return EExclusion::TemplatedPattern;
+  return std::nullopt;
 }
 
 /// The defaults' roots, lowered and solved once each when a use asks or the
@@ -68,7 +83,8 @@ public:
       return nullptr;
     auto Solver = std::make_unique<CFlowSolver>(*Entry.IR, Engine.Context,
                                                 Engine.Contracts, *this);
-    if (Report && (!Wanted || Wanted(Entry.Root)))
+    if (Report &&
+        !notVerified(Entry.Root, Engine.Context.getSourceManager()))
       verifyRows(Engine.Rows, *Solver, Engine.Context, Engine.Types, Report,
                  &Engine.Credits);
     Solver->solve();
@@ -77,7 +93,6 @@ public:
     return Entry.Solver.get();
   }
 
-  std::function<bool(const CRoot &)> Wanted;
   std::function<void(const CRowFinding &)> Report;
 
 private:
@@ -103,15 +118,15 @@ CFlowEngine::CFlowEngine(ASTContext &Context, llvm::ArrayRef<CRow> Rows,
 
 CFlowEngine::~CFlowEngine() = default;
 
-void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
-                      std::function<void(const CRowFinding &)> Report,
+void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
                       std::function<void(const CRefusedRoot &)> Refused) {
   if (bRun)
     return;
   bRun = true;
-  Defaults->Wanted = Wanted;
   Defaults->Report = Report;
-  const std::vector<CRoot> Roots = rootsOf(Context, nullptr, true);
+  Lowering.Exclusions = Exclusions;
+  const SourceManager &SM = Context.getSourceManager();
+  const std::vector<CRoot> Roots = rootsOf(Context, Exclusions, true);
   // The hand-out rule's one cross-root question (CONTRACTS.md §2.5.0, after
   // the seventh audit): the "has its value" questions the rule's evaluation
   // asks in a lambda's own root and in the root of every closure made in it
@@ -142,8 +157,12 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
     for (const CRoot *Root : ByClosure.lookup(Closure)) {
       CLoweringStats Unused;
       std::unique_ptr<CFunctionIR> IR = lowerRoot(*Root, Context, Unused);
-      if (!IR)
+      // A root that isn't analysed asks everything (CVerification::askedOf):
+      // what it reads can't be told.
+      if (!IR) {
+        Into.Asked.insert(nullptr);
         continue;
+      }
       for (const CBlock &Block : IR->Blocks)
         for (const CInstruction &Each : Block.Instructions)
           if (Each.Op == EOp::MkClosure &&
@@ -194,8 +213,13 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
     if (Root.Default)
       Defaults->add(Root);
   for (const CRoot &Root : Roots) {
-    if (!Wanted(Root))
+    if (const std::optional<EExclusion> Reason = notVerified(Root, SM)) {
+      if (Exclusions)
+        Exclusions->add("selection", *Reason,
+                        ownerOf(Root) ? ownerOf(Root)->getLocation()
+                                      : SourceLocation());
       continue;
+    }
     const Decl *Owner = ownerOf(Root);
     const size_t nRefused = Lowering.RefusedAt.size();
     if (Root.Default) {
@@ -254,7 +278,8 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
   // the fifth audit): each reference the lowering's traversal finds to a
   // function with a parameter a row verifies, or to a data member a row
   // verifies, that isn't a direct call's callee or the binder's target.
-  namedReferences(Context, Roots, [&](const CNamedReference &Reference) {
+  namedReferences(
+      Context, Roots, [&](const CNamedReference &Reference) {
     // A non-const view of an annotated slot formed in the initializer of an
     // object with static storage duration: a leaving, found by naming
     // (CONTRACTS.md §2.5.0 after the eighth audit; a constant initializer is
@@ -306,7 +331,8 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
           return;
         }
     }
-  });
+  },
+      Exclusions);
   Credits.RootAsks = nullptr;
 }
 

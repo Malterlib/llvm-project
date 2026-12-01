@@ -953,7 +953,8 @@ bool CVerification::askedOf(const llvm::DenseSet<const Decl *> *Asked,
                             const Decl *Member) const {
   if (!Asked || !Member)
     return false;
-  if (Asked->contains(Member))
+  // A closure root that isn't analysed asks everything (FlowEngine).
+  if (Asked->contains(Member) || Asked->contains(nullptr))
     return true;
   for (const Decl *Each : *Asked)
     if (const auto *Class = dyn_cast<CXXRecordDecl>(Each)) {

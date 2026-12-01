@@ -524,7 +524,11 @@ private:
   COperand compute(unsigned Ctx, const Stmt *Source,
                    llvm::ArrayRef<COperand> Operands,
                    ECompute Kind = ECompute::Other);
-  COperand unknown(unsigned Ctx, const Stmt *S);
+  /// \p S lowered to `unknown`, recorded with why (LOWERING.md §14): its
+  /// effect isn't modelled, or (never to occur) it depends on a template
+  /// parameter, which the refusal walk refuses.
+  COperand unknown(unsigned Ctx, const Stmt *S,
+                   EExclusion Reason = EExclusion::UnknownEffect);
 
   // Expressions.
   const CEffectIndex::CUse *useOf(unsigned Ctx, const Stmt *S) const;
@@ -2427,9 +2431,11 @@ QualType CLowering::rootTypeOf(ERoot Root, const void *Anchor) {
   return {};
 }
 
-COperand CLowering::unknown(unsigned Ctx, const Stmt *S) {
+COperand CLowering::unknown(unsigned Ctx, const Stmt *S, EExclusion Reason) {
   ++Stats.Unknown[className(S)];
   Stats.Example.try_emplace(className(S), anchorOf(Ctx, S));
+  if (Stats.Exclusions)
+    Stats.Exclusions->add("lowering", Reason, anchorOf(Ctx, S));
   llvm::SmallVector<COperand, 4> Operands;
   for (const Stmt *Child : S->children())
     if (const auto *E = dyn_cast_or_null<Expr>(Child))
@@ -5143,17 +5149,17 @@ COperand CLowering::of(unsigned Ctx, const CXXRewrittenBinaryOperator *S) {
 }
 COperand CLowering::of(unsigned Ctx, const GenericSelectionExpr *S) {
   if (S->isResultDependent())
-    return unknown(Ctx, S);
+    return unknown(Ctx, S, EExclusion::DependentInRoot);
   return valueOf(Ctx, S->getResultExpr());
 }
 COperand CLowering::of(unsigned Ctx, const ChooseExpr *S) {
   if (S->isConditionDependent())
-    return unknown(Ctx, S);
+    return unknown(Ctx, S, EExclusion::DependentInRoot);
   return valueOf(Ctx, S->getChosenSubExpr());
 }
 COperand CLowering::of(unsigned Ctx, const PackIndexingExpr *S) {
   if (S->isInstantiationDependent())
-    return unknown(Ctx, S);
+    return unknown(Ctx, S, EExclusion::DependentInRoot);
   return valueOf(Ctx, S->getSelectedExpr());
 }
 COperand CLowering::of(unsigned Ctx, const PseudoObjectExpr *S) {
@@ -5250,7 +5256,7 @@ COperand CLowering::of(unsigned Ctx, const UnaryOperator *S) {
   case UO_Extension:
     return Value;
   case UO_Coawait:
-    return unknown(Ctx, S);
+    return unknown(Ctx, S, EExclusion::DependentInRoot);
   }
   return unknown(Ctx, S);
 }
@@ -5578,6 +5584,9 @@ COperand CLowering::atomic(unsigned Ctx, const Expr *S,
       Counted = "builtin:" + std::string(Context.BuiltinInfo.getName(Builtin));
   ++Stats.Unknown[Counted];
   Stats.Example.try_emplace(Counted, anchorOf(Ctx, S));
+  if (Stats.Exclusions)
+    Stats.Exclusions->add("lowering", EExclusion::UnknownEffect,
+                          anchorOf(Ctx, S));
   if (S->getType()->isVoidType() || initializesObject(S)) {
     CInstruction &Made = emit(EOp::Unknown, Ctx, S);
     Made.Operands.assign(Operands.begin(), Operands.end());
@@ -5928,6 +5937,9 @@ COperand CLowering::of(unsigned Ctx, const CXXDeleteExpr *S) {
     ++Stats.Unknown["operator delete of the dynamic type"];
     Stats.Example.try_emplace("operator delete of the dynamic type",
                               anchorOf(Ctx, S));
+    if (Stats.Exclusions)
+      Stats.Exclusions->add("lowering", EExclusion::UnknownEffect,
+                            anchorOf(Ctx, S));
     CInstruction &Free = emit(EOp::Unknown, Ctx, S);
     Free.Operands.push_back(Pointer);
     Free.ClassName = S->getStmtClassName();
@@ -7079,20 +7091,75 @@ void CLowering::canonical() {
 
 } // namespace
 
-std::vector<CRoot> rootsOf(ASTContext &Context,
-                           std::map<std::string, unsigned> *Skipped,
+std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
                            bool bWrittenDefaults) {
   struct CFinder : RecursiveASTVisitor<CFinder> {
     ASTContext &Context;
     bool bWrittenDefaults = false;
     std::vector<CRoot> Roots;
-    /// Of each reason a definition isn't a root, how many (the verifier's
-    /// count, LOWERING.md §12).
-    std::map<std::string, unsigned> Skipped;
+    /// Each definition that isn't a root, once, with why (LOWERING.md §14).
+    CExclusions *Exclusions = nullptr;
     llvm::DenseSet<const Decl *> SeenSkipped;
-    void skip(const Decl *Declared, const char *Reason) {
-      if (SeenSkipped.insert(Declared).second)
-        ++Skipped[Reason];
+    void exclude(const Decl *Declared, EExclusion Reason) {
+      if (Exclusions && SeenSkipped.insert(Declared).second)
+        Exclusions->add("root finder", Reason, Declared->getLocation());
+    }
+    /// THE ONE PLACE that says why a definition isn't a root (CONTRACTS.md
+    /// §2.5.0 after the ninth audit): a function, a lambda's class (with the
+    /// lambda, when it is met), a block, a variable whose initializer would
+    /// be one, a parameter or member whose default a use in a pattern names.
+    /// Every reason is on the closed list (exclusionJustified); a definition
+    /// none applies to is a root, refused when the lowering can't take it.
+    std::optional<EExclusion> notARoot(const Decl *Declared,
+                                       const LambdaExpr *Lambda = nullptr) {
+      if (const auto *Function = dyn_cast<FunctionDecl>(Declared)) {
+        // Not a template's pattern, nor what is dependent in it: a member of
+        // a local class of a lambda in a template's signature.
+        if (Function->isTemplated() || Function->isDependentContext() ||
+            Function->getType()->isDependentType() ||
+            (isa<CXXMethodDecl>(Function) &&
+             cast<CXXMethodDecl>(Function)->getParent()->isDependentType()))
+          return EExclusion::TemplatedPattern;
+        if (Function->isInvalidDecl())
+          return EExclusion::InvalidDeclaration;
+        if (Function->isImmediateFunction())
+          return EExclusion::ImmediateFunction;
+        // A lambda's static invoker: its body in the AST is empty, code
+        // generation fills it (it calls the call operator). A call through
+        // the pointer the conversion gives is an indirect call of it, by its
+        // declaration (LOWERING.md §13, what code generation synthesizes;
+        // the seventh review's #1).
+        if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+            Method && Method->isLambdaStaticInvoker())
+          return EExclusion::StaticInvoker;
+        // A specialization of a generic lambda's call operator that clang
+        // declared (in an unevaluated operand) but never defined.
+        if (!Function->doesThisDeclarationHaveABody())
+          return EExclusion::NeverDefined;
+        return std::nullopt;
+      }
+      if (const auto *Class = dyn_cast<CXXRecordDecl>(Declared)) {
+        if (Class->isDependentContext() || Class->isTemplated())
+          return EExclusion::TemplatedPattern;
+        if (Lambda && isCalledInPlace(Lambda, Context))
+          return EExclusion::CalledInPlace;
+        return std::nullopt;
+      }
+      if (const auto *Block = dyn_cast<BlockDecl>(Declared))
+        return Block->isDependentContext()
+                   ? std::optional(EExclusion::TemplatedPattern)
+                   : std::nullopt;
+      // A variable's initializer, a default argument's or a default member
+      // initializer's use in a pattern.
+      if (const auto *Variable = dyn_cast<VarDecl>(Declared))
+        return Variable->isTemplated() ||
+                       (Variable->getInit() &&
+                        Variable->getInit()->isValueDependent())
+                   ? std::optional(EExclusion::TemplatedPattern)
+                   : std::nullopt;
+      if (isa<FieldDecl>(Declared))
+        return EExclusion::TemplatedPattern;
+      return std::nullopt;
     }
     llvm::DenseSet<const Decl *> Seen;
     explicit CFinder(ASTContext &Context) : Context(Context) {}
@@ -7192,32 +7259,8 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
     llvm::DenseSet<const CXXRecordDecl *> Met;
     /// \p Function as a root, or why it isn't one.
     bool function(const FunctionDecl *Function) {
-      // Not a template's pattern, nor what is dependent in it: a member of a
-      // local class of a lambda in a template's signature; nor what never
-      // runs.
-      if (Function->isTemplated() || Function->isDependentContext() ||
-          Function->getType()->isDependentType() ||
-          (isa<CXXMethodDecl>(Function) &&
-           cast<CXXMethodDecl>(Function)->getParent()->isDependentType())) {
-        skip(Function, "a templated pattern");
-        return true;
-      }
-      if (Function->isInvalidDecl()) {
-        skip(Function, "invalid");
-        return true;
-      }
-      if (Function->isImmediateFunction()) {
-        skip(Function, "an immediate function");
-        return true;
-      }
-      // A lambda's static invoker: its body in the AST is empty, code
-      // generation fills it (it calls the call operator); not a root. A call
-      // through the pointer the conversion gives is an indirect call of it,
-      // by its declaration (LOWERING.md §13, what code generation
-      // synthesizes; the seventh review's #1).
-      if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
-          Method && Method->isLambdaStaticInvoker()) {
-        skip(Function, "synthesized by code generation");
+      if (const std::optional<EExclusion> Reason = notARoot(Function)) {
+        exclude(Function, *Reason);
         return true;
       }
       if (!Seen.insert(Function).second)
@@ -7233,13 +7276,9 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
     }
     bool VisitLambdaExpr(LambdaExpr *Lambda) {
       Met.insert(Lambda->getLambdaClass());
-      if (Lambda->getLambdaClass()->isDependentContext() ||
-          Lambda->getLambdaClass()->isTemplated()) {
-        skip(Lambda->getLambdaClass(), "a templated pattern");
-        return true;
-      }
-      if (isCalledInPlace(Lambda, Context)) {
-        skip(Lambda->getLambdaClass(), "a lambda called in place (inlined)");
+      if (const std::optional<EExclusion> Reason =
+              notARoot(Lambda->getLambdaClass(), Lambda)) {
+        exclude(Lambda->getLambdaClass(), *Reason);
         return true;
       }
       // Of a generic lambda, each instantiation of its call operator.
@@ -7251,8 +7290,8 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
       else
         Operators.push_back(Lambda->getCallOperator());
       for (const FunctionDecl *Operator : Operators) {
-        if (!Operator->doesThisDeclarationHaveABody()) {
-          skip(Operator, "no body");
+        if (const std::optional<EExclusion> Reason = notARoot(Operator)) {
+          exclude(Operator, *Reason);
           continue;
         }
         if (Seen.insert(Operator).second) {
@@ -7274,8 +7313,9 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
     // declaration's, not one clang rewrote for a use), and an array filler,
     // which can have uses of defaults in them.
     bool VisitCXXDefaultArgExpr(CXXDefaultArgExpr *Use) {
+      // A use in a pattern.
       if (Use->getExpr() && Use->getExpr()->isValueDependent()) {
-        skip(Use->getParam(), "a dependent default");
+        exclude(Use->getParam(), EExclusion::TemplatedPattern);
         return true;
       }
       if (!Use->getExpr() || !SeenDefaults.insert(Use->getParam()).second)
@@ -7298,8 +7338,13 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
       return true;
     }
     bool VisitCXXDefaultInitExpr(CXXDefaultInitExpr *Use) {
-      if (!Use->getExpr() || Use->getExpr()->isValueDependent())
+      if (!Use->getExpr())
         return true;
+      // A use in a pattern.
+      if (Use->getExpr()->isValueDependent()) {
+        exclude(Use->getField(), *notARoot(Use->getField()));
+        return true;
+      }
       TraversalKindScope AsIs(Context, TK_AsIs);
       // In braces; an array filler, which the parent map doesn't have, is
       // braces too.
@@ -7319,8 +7364,9 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
       return true;
     }
     bool VisitBlockExpr(BlockExpr *Block) {
-      if (Block->getBlockDecl()->isDependentContext()) {
-        skip(Block->getBlockDecl(), "a templated pattern");
+      if (const std::optional<EExclusion> Reason =
+              notARoot(Block->getBlockDecl())) {
+        exclude(Block->getBlockDecl(), *Reason);
         return true;
       }
       if (!Block->getBody() || !Seen.insert(Block->getBlockDecl()).second)
@@ -7363,8 +7409,8 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
       if (!Variable->hasGlobalStorage() || Variable->isStaticLocal() ||
           !Variable->getInit() || isa<ParmVarDecl>(Variable))
         return true;
-      if (Variable->isTemplated() || Variable->getInit()->isValueDependent()) {
-        skip(Variable, "a templated pattern");
+      if (const std::optional<EExclusion> Reason = notARoot(Variable)) {
+        exclude(Variable, *Reason);
         return true;
       }
       if (!Seen.insert(Variable).second)
@@ -7378,6 +7424,7 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
   };
   CFinder Finder(Context);
   Finder.bWrittenDefaults = bWrittenDefaults;
+  Finder.Exclusions = Exclusions;
   Finder.TraverseDecl(Context.getTranslationUnitDecl());
   // The call operator of a closure whose lambda expression no traversal
   // meets: a closure type clang instantiates for a default template
@@ -7387,10 +7434,81 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
     if (!Finder.Met.contains(Operator->getParent()) &&
         Operator->doesThisDeclarationHaveABody())
       Finder.function(Operator);
-  if (Skipped)
-    *Skipped = std::move(Finder.Skipped);
   return std::move(Finder.Roots);
 }
+
+// One case per reason, no default: a reason added without its text and its
+// justification doesn't compile.
+#pragma clang diagnostic push
+#pragma clang diagnostic error "-Wswitch"
+const char *exclusionText(EExclusion Reason) {
+  switch (Reason) {
+  case EExclusion::TemplatedPattern:
+    return "a templated pattern";
+  case EExclusion::ImmediateFunction:
+    return "an immediate function";
+  case EExclusion::StaticInvoker:
+    return "a lambda's static invoker";
+  case EExclusion::NeverDefined:
+    return "a specialization never defined";
+  case EExclusion::InvalidDeclaration:
+    return "an invalid declaration";
+  case EExclusion::CalledInPlace:
+    return "a lambda called in place";
+  case EExclusion::SystemHeaderCode:
+    return "code in a system header";
+  case EExclusion::UnevaluatedOperand:
+    return "an unevaluated operand";
+  case EExclusion::DiscardedBranch:
+    return "a discarded branch";
+  case EExclusion::CompileTimeBranch:
+    return "the compile-time branch of if consteval";
+  case EExclusion::OwnRoot:
+    return "a root of its own";
+  case EExclusion::SubstitutedArgument:
+    return "a substituted template argument";
+  case EExclusion::UnknownEffect:
+    return "an expression lowered to unknown";
+  case EExclusion::SameFinding:
+    return "the same finding";
+  case EExclusion::DependentInRoot:
+    return "a dependent expression in a root";
+  case EExclusion::NoLocation:
+    return "no location";
+  case EExclusion::NotAnnotated:
+    return "a finding of no annotated declaration";
+  }
+  return "";
+}
+
+bool exclusionJustified(EExclusion Reason) {
+  switch (Reason) {
+  // What the language says doesn't run, or runs elsewhere, or is the same:
+  // CONTRACTS.md §2.5.0's closed list (after the ninth audit), §5.6, §5.7.
+  case EExclusion::TemplatedPattern:
+  case EExclusion::ImmediateFunction:
+  case EExclusion::StaticInvoker:
+  case EExclusion::NeverDefined:
+  case EExclusion::InvalidDeclaration:
+  case EExclusion::CalledInPlace:
+  case EExclusion::SystemHeaderCode:
+  case EExclusion::UnevaluatedOperand:
+  case EExclusion::DiscardedBranch:
+  case EExclusion::CompileTimeBranch:
+  case EExclusion::OwnRoot:
+  case EExclusion::SubstitutedArgument:
+  case EExclusion::UnknownEffect:
+  case EExclusion::SameFinding:
+    return true;
+  // Never to occur.
+  case EExclusion::DependentInRoot:
+  case EExclusion::NoLocation:
+  case EExclusion::NotAnnotated:
+    return false;
+  }
+  return false;
+}
+#pragma clang diagnostic pop
 
 bool hasThreadStorage(const VarDecl *Variable) {
   // `thread_local`, `__thread`, `_Thread_local` and `__declspec(thread)`
@@ -7484,7 +7602,8 @@ std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,
   ++Stats.Roots;
   // Outside the supported subset: refused, with its reason and where
   // (LOWERING.md §0).
-  if (const CRefusal Refusal = refusalOf(Root, Context); Refusal.Reason) {
+  if (const CRefusal Refusal = refusalOf(Root, Context, Stats.Exclusions);
+      Refusal.Reason) {
     ++Stats.Refused[Refusal.Reason];
     if (!Stats.bAnnotated)
       Stats.bAnnotated =
