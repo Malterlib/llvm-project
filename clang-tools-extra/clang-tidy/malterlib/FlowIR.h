@@ -248,6 +248,11 @@ struct CInstruction {
   bool bCoreturn = false;
   /// The register it defines, 0 of none.
   unsigned Result = 0;
+  /// Of each evaluation whose operands the language doesn't sequence that it
+  /// is part of (the arguments of a call or a construction in parentheses,
+  /// the operands of most binary operators; C++17 rules), the group and the
+  /// operand it is in (CONTRACTS.md §2.5.0 after the fifth audit, U1).
+  llvm::SmallVector<std::pair<unsigned, unsigned>, 0> Unsequenced;
   /// The place it acts on: what a store, construct, dtor, decl, scope end
   /// writes or ends; the base of a step; a call's result object.
   COperand Target;

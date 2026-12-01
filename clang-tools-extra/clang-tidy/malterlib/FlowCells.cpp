@@ -443,6 +443,12 @@ private:
   void takeAll(const COperand &Operand, llvm::StringRef Row, unsigned Block,
                unsigned Index);
   void classify(unsigned Block, unsigned Index);
+  /// Row 28 (CONTRACTS.md §2.5.0 after the fifth audit, U1): a cell-kind
+  /// object written in one operand of an evaluation whose operands the
+  /// language doesn't sequence and read or written in another operand of it
+  /// (the lowering's marks, CInstruction::Unsequenced) is taken: the order
+  /// the lowering picked for them is one of several.
+  void unsequenced();
   bool trustedHandle(unsigned Object) const;
   /// Whether \p Function belongs to \p Object's class.
   bool ofClass(const FunctionDecl *Function, unsigned Object) const;
@@ -1031,6 +1037,53 @@ void CCellPass::classify(unsigned Block, unsigned Index) {
   }
 }
 
+void CCellPass::unsequenced() {
+  struct CAccess {
+    unsigned Block, Index;
+    bool bWrite;
+  };
+  llvm::DenseMap<unsigned, llvm::SmallVector<CAccess, 4>> Accesses;
+  for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
+    for (unsigned Index = 0; Index < IR.Blocks[Block].Instructions.size();
+         ++Index) {
+      const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+      if (Made.Unsequenced.empty())
+        continue;
+      const bool bWrites = Made.Op == EOp::Store || Made.Op == EOp::Construct;
+      llvm::SmallVector<unsigned, 4> Written;
+      for (const unsigned Object : mentioned(Made.Target)) {
+        Accesses[Object].push_back({Block, Index, bWrites});
+        Written.push_back(Object);
+      }
+      for (const COperand &Operand : Made.Operands)
+        for (const unsigned Object : mentioned(Operand))
+          if (!llvm::is_contained(Written, Object))
+            Accesses[Object].push_back({Block, Index, false});
+    }
+  auto Siblings = [&](const CInstruction &A, const CInstruction &B) {
+    for (const auto &[Group, Operand] : A.Unsequenced)
+      for (const auto &[Other, OtherOperand] : B.Unsequenced)
+        if (Group == Other && Operand != OtherOperand)
+          return true;
+    return false;
+  };
+  for (const auto &[Object, Each] : Accesses)
+    for (const CAccess &Write : Each) {
+      if (!Write.bWrite)
+        continue;
+      const CInstruction &Written =
+          IR.Blocks[Write.Block].Instructions[Write.Index];
+      if (llvm::any_of(Each, [&](const CAccess &Other) {
+            return (Other.Block != Write.Block || Other.Index != Write.Index) &&
+                   Siblings(Written,
+                            IR.Blocks[Other.Block].Instructions[Other.Index]);
+          })) {
+        take(Object, "28 unsequenced operands", Write.Block, Write.Index);
+        break;
+      }
+    }
+}
+
 CCellPlan CCellPass::run() {
   objects();
   if (Plan.Objects.empty())
@@ -1054,6 +1107,7 @@ CCellPlan CCellPass::run() {
     for (unsigned Index = 0; Index < IR.Blocks[Block].Instructions.size();
          ++Index)
       classify(Block, Index);
+  unsequenced();
   for (unsigned Register = 0; Register < Mentions.size(); ++Register)
     if (!Mentions[Register].empty())
       Plan.Mentioning.insert(Register);

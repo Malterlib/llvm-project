@@ -371,6 +371,11 @@ private:
 
   // Blocks and instructions.
   CInstruction &emit(EOp Op, unsigned Ctx, const Stmt *Source);
+  /// The marks of the evaluations whose operands the language doesn't
+  /// sequence that \p Source, evaluated in \p Ctx, is in (CInstruction::
+  /// Unsequenced); each group numbered once per context.
+  void sequencing(unsigned Ctx, const Stmt *Source, CInstruction &Made);
+  llvm::DenseMap<std::pair<unsigned, const Stmt *>, unsigned> Groups;
   unsigned emitResult(EOp Op, unsigned Ctx, const Stmt *Source, bool bPlaces,
                       COperand Target, llvm::ArrayRef<COperand> Operands,
                       const Decl *Declaration = nullptr, uint8_t Kind = 0);
@@ -755,12 +760,105 @@ std::unique_ptr<CFG> CLowering::graphOf(const Decl *Owner, const Stmt *Body,
   return buildGraph(Owner, Body, Context, Options);
 }
 
+/// Of \p Parent, an evaluation of operands the language doesn't sequence
+/// (C++17), the operand \p Child is: its index, or -1 when \p Child is
+/// sequenced against the other operands (a callee, an object a member
+/// function is called on, a sequenced operator's operand, braces).
+static int unsequencedOperand(const Stmt *Parent, const Stmt *Child) {
+  auto IndexIn = [&](llvm::ArrayRef<const Expr *> Operands) {
+    for (unsigned i = 0; i < Operands.size(); ++i)
+      if (Operands[i] == Child)
+        return static_cast<int>(i);
+    return -1;
+  };
+  if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Parent)) {
+    // Operator notation follows the built-in operator's sequencing.
+    switch (Operator->getOperator()) {
+    case OO_Equal:
+    case OO_PlusEqual:
+    case OO_MinusEqual:
+    case OO_StarEqual:
+    case OO_SlashEqual:
+    case OO_PercentEqual:
+    case OO_CaretEqual:
+    case OO_AmpEqual:
+    case OO_PipeEqual:
+    case OO_LessLessEqual:
+    case OO_GreaterGreaterEqual:
+    case OO_LessLess:
+    case OO_GreaterGreater:
+    case OO_AmpAmp:
+    case OO_PipePipe:
+    case OO_Comma:
+    case OO_ArrowStar:
+    case OO_Subscript:
+      return -1;
+    case OO_Call: {
+      // The object called is sequenced before the arguments.
+      llvm::SmallVector<const Expr *, 4> Arguments;
+      for (unsigned i = 1; i < Operator->getNumArgs(); ++i)
+        Arguments.push_back(Operator->getArg(i));
+      return IndexIn(Arguments);
+    }
+    default:
+      break;
+    }
+  }
+  if (const auto *Call = dyn_cast<CallExpr>(Parent))
+    return IndexIn(llvm::ArrayRef<const Expr *>(Call->getArgs(),
+                                                Call->getNumArgs()));
+  if (const auto *Construct = dyn_cast<CXXConstructExpr>(Parent)) {
+    if (Construct->isListInitialization())
+      return -1;
+    return IndexIn(llvm::ArrayRef<const Expr *>(Construct->getArgs(),
+                                                Construct->getNumArgs()));
+  }
+  if (const auto *New = dyn_cast<CXXNewExpr>(Parent)) {
+    llvm::SmallVector<const Expr *, 4> Operands(New->placement_arguments());
+    if (New->hasInitializer())
+      Operands.push_back(New->getInitializer());
+    return IndexIn(Operands);
+  }
+  if (const auto *Binary = dyn_cast<BinaryOperator>(Parent)) {
+    if (Binary->isLogicalOp() || Binary->isCommaOp() ||
+        Binary->isAssignmentOp() || Binary->isShiftOp() ||
+        Binary->isPtrMemOp())
+      return -1;
+    return Child == Binary->getLHS() ? 0 : Child == Binary->getRHS() ? 1 : -1;
+  }
+  return -1;
+}
+
+void CLowering::sequencing(unsigned Ctx, const Stmt *Source,
+                           CInstruction &Made) {
+  // Up the uses from the instruction's statement, through the contexts it is
+  // evaluated in (an inlined lambda's call, a splice's use).
+  const Stmt *At = Source;
+  for (unsigned In = Ctx; At;) {
+    const CEffectIndex::CUse *Use = useOf(In, At);
+    if (!Use || !Use->Parent) {
+      if (!In || Contexts[In].Kind == EContext::Root)
+        break;
+      At = Contexts[In].Anchor;
+      In = Contexts[In].Parent;
+      continue;
+    }
+    if (const int Operand = unsequencedOperand(Use->Parent, At); Operand >= 0) {
+      const auto [It, bNew] = Groups.try_emplace(
+          {In, Use->Parent}, static_cast<unsigned>(Groups.size() + 1));
+      Made.Unsequenced.push_back({It->second, static_cast<unsigned>(Operand)});
+    }
+    At = Use->Parent;
+  }
+}
+
 CInstruction &CLowering::emit(EOp Op, unsigned Ctx, const Stmt *Source) {
   CInstruction Made;
   Made.Op = Op;
   Made.Source = Source;
   Made.Anchor = anchorOf(Ctx, Source);
   Made.Context = Ctx;
+  sequencing(Ctx, Source, Made);
   IR.Blocks[Current].Instructions.push_back(std::move(Made));
   return IR.Blocks[Current].Instructions.back();
 }
