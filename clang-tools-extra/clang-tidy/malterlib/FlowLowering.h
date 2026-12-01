@@ -114,7 +114,11 @@ CRefusal refusalOf(const CRoot &Root, ASTContext &Context);
 /// rule). Of a capture-less lambda converted to a function pointer, its call
 /// operator.
 struct CNamedReference {
-  enum class EKind : uint8_t { Function, Lambda, DataMember };
+  /// View: a non-const view of a declaration (`&slot`, a non-const reference
+  /// bound to it) formed in the initializer of an object with static storage
+  /// duration, where nothing consumes it (CONTRACTS.md §2.5.0, after the
+  /// eighth audit); Named is the declaration viewed.
+  enum class EKind : uint8_t { Function, Lambda, DataMember, View };
   EKind Kind = EKind::Function;
   const ValueDecl *Named = nullptr;
   /// The expression it is written as (the `&C::m` of a data member, the

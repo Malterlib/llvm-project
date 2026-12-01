@@ -859,6 +859,33 @@ public:
       return true;
     return CBase::TraverseDecl(D);
   }
+  // The objects with static storage duration whose value the lowering takes
+  // as a constant without lowering what it is made of: a temporary extended by
+  // a variable with static storage duration and constant initialization (a
+  // static or namespace-scope reference, a static data member, a variable
+  // template, a structured binding of such, an initializer_list's array) and
+  // a file-scope compound literal. A view formed in them is kept, nothing
+  // consumes it (CONTRACTS.md §2.5.0 after the eighth audit). The other
+  // constant initializers are lowered as values that keep what they name,
+  // and dynamic ones as roots: a view there is a leaving already (one
+  // finding).
+  bool TraverseMaterializeTemporaryExpr(MaterializeTemporaryExpr *E) {
+    const auto *Extending = dyn_cast_or_null<VarDecl>(E->getExtendingDecl());
+    const bool bStatic = E->getStorageDuration() == SD_Static && Extending &&
+                         Extending->getInit() &&
+                         !Extending->getInit()->isValueDependent() &&
+                         Extending->hasConstantInitialization();
+    InStatic += bStatic;
+    const bool bDone = CBase::TraverseMaterializeTemporaryExpr(E);
+    InStatic -= bStatic;
+    return bDone;
+  }
+  bool TraverseCompoundLiteralExpr(CompoundLiteralExpr *E) {
+    InStatic += E->isFileScope();
+    const bool bDone = CBase::TraverseCompoundLiteralExpr(E);
+    InStatic -= E->isFileScope();
+    return bDone;
+  }
   // A discarded statement of `if constexpr`: not evaluated.
   bool TraverseIfStmt(IfStmt *S) {
     if (!S->isConstexpr())
@@ -872,6 +899,8 @@ public:
   }
 
   bool VisitCallExpr(CallExpr *Call) {
+    boundArguments(Call->getDirectCallee(),
+                   llvm::ArrayRef(Call->getArgs(), Call->getNumArgs()));
     // The callee of a direct call, where it is written.
     if (const Expr *Callee = Call->getCallee())
       if (const Expr *Named = Callee->IgnoreParenImpCasts();
@@ -922,10 +951,88 @@ public:
         {CNamedReference::EKind::Function, Method, E, E->getBeginLoc()});
     return true;
   }
+  /// The declaration \p E designates as a place: a variable, or a member of
+  /// an object (not a pointer to a member, `&C::m`).
+  static const ValueDecl *slotOf(const Expr *E) {
+    E = E->IgnoreParens();
+    if (const auto *Ref = dyn_cast<DeclRefExpr>(E))
+      return dyn_cast<VarDecl>(Ref->getDecl());
+    if (const auto *Member = dyn_cast<MemberExpr>(E))
+      return dyn_cast<FieldDecl>(Member->getMemberDecl());
+    return nullptr;
+  }
+  /// A view bound to a reference of type \p Type that isn't to const.
+  void boundView(QualType Type, const Expr *Bound) {
+    if (!InStatic || !Bound || !Type->isLValueReferenceType() ||
+        Type.getNonReferenceType().isConstQualified())
+      return;
+    if (const ValueDecl *Slot = slotOf(Bound))
+      Views.push_back({CNamedReference::EKind::View, Slot, Bound,
+                       Bound->getBeginLoc()});
+  }
+  bool VisitVarDecl(VarDecl *D) {
+    if (D->getType()->isReferenceType() && D->getInit())
+      boundView(D->getType(), D->getInit());
+    return true;
+  }
+  bool VisitInitListExpr(InitListExpr *E) {
+    // A reference member of braces bound to the slot.
+    if (!InStatic || !E->isSemanticForm())
+      return true;
+    if (const auto *Record = E->getType()->getAsRecordDecl()) {
+      unsigned i = 0;
+      for (const FieldDecl *Field : Record->fields()) {
+        if (i >= E->getNumInits())
+          break;
+        boundView(Field->getType(), E->getInit(i++));
+      }
+    }
+    return true;
+  }
+  void boundArguments(const FunctionDecl *Callee,
+                      llvm::ArrayRef<const Expr *> Arguments) {
+    if (!InStatic || !Callee)
+      return;
+    for (unsigned i = 0; i < Arguments.size() && i < Callee->getNumParams(); ++i)
+      boundView(Callee->getParamDecl(i)->getType(), Arguments[i]);
+  }
+  bool VisitCXXConstructExpr(CXXConstructExpr *E) {
+    boundArguments(E->getConstructor(),
+                   llvm::ArrayRef(E->getArgs(), E->getNumArgs()));
+    return true;
+  }
+  bool VisitCastExpr(CastExpr *E) {
+    // A view made const where it is formed is none: a conversion to a pointer
+    // to const of the address, or of the temporary that holds it.
+    if (E->getCastKind() != CK_NoOp ||
+        !E->getType()->isPointerType() ||
+        !E->getType()->getPointeeType().isConstQualified())
+      return true;
+    const Expr *Under = E->getSubExpr();
+    while (true) {
+      Under = Under->IgnoreParens();
+      if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Under))
+        Under = Temporary->getSubExpr();
+      else if (const auto *Cast = dyn_cast<ImplicitCastExpr>(Under);
+               Cast && Cast->getCastKind() == CK_NoOp)
+        Under = Cast->getSubExpr();
+      else
+        break;
+    }
+    if (const auto *Address = dyn_cast<UnaryOperator>(Under);
+        Address && Address->getOpcode() == UO_AddrOf)
+      MadeConst.insert(Address);
+    return true;
+  }
   bool VisitUnaryOperator(UnaryOperator *E) {
-    // A pointer to a data member.
     if (E->getOpcode() != UO_AddrOf)
       return true;
+    // A view of a slot formed in a static initializer.
+    if (InStatic && !E->getType()->getPointeeType().isConstQualified())
+      if (const ValueDecl *Slot = slotOf(E->getSubExpr()))
+        Views.push_back(
+            {CNamedReference::EKind::View, Slot, E, E->getBeginLoc()});
+    // A pointer to a data member.
     if (const auto *Ref =
             dyn_cast<DeclRefExpr>(E->getSubExpr()->IgnoreParens());
         Ref && isa<FieldDecl, IndirectFieldDecl>(Ref->getDecl())) {
@@ -942,6 +1049,10 @@ public:
   llvm::DenseSet<const Expr *> Excluded;
   std::vector<CNamedReference> Found;
   std::vector<CNamedReference> Converted;
+  /// While in the initializer of an object with static storage duration.
+  unsigned InStatic = 0;
+  std::vector<CNamedReference> Views;
+  llvm::DenseSet<const Expr *> MadeConst;
 };
 
 } // namespace
@@ -961,6 +1072,10 @@ void namedReferences(ASTContext &Context,
       Each(Reference);
   for (const CNamedReference &Reference : Visitor.Converted)
     if (Wanted(Reference))
+      Each(Reference);
+  for (const CNamedReference &Reference : Visitor.Views)
+    if (!Visitor.MadeConst.contains(static_cast<const Expr *>(Reference.At)) &&
+        Wanted(Reference))
       Each(Reference);
 }
 

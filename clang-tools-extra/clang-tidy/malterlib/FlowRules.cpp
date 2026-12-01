@@ -1412,6 +1412,16 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
         Form = Initial;
     }
   }
+  // A view bound to a reference to const (a reference variable's binding,
+  // of static storage too) is a const view (CONTRACTS.md §2.5.0, after the
+  // eighth audit).
+  if (Instruction.Op == EOp::Store &&
+      static_cast<EStore>(Instruction.Kind) == EStore::Bind && iOperand == 0 &&
+      Instruction.Target.Kind == EOperand::Place)
+    if (const QualType Slot = Solver.placeType(Instruction.Target.Id);
+        !Slot.isNull() && Slot->isReferenceType() &&
+        Slot.getNonReferenceType().isConstQualified())
+      bMut = false;
   if (!bMut)
     return;
   llvm::SmallVector<const Decl *, 2> Slots;

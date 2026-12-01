@@ -252,6 +252,25 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
   // function with a parameter a row verifies, or to a data member a row
   // verifies, that isn't a direct call's callee or the binder's target.
   namedReferences(Context, [&](const CNamedReference &Reference) {
+    // A non-const view of an annotated slot formed in the initializer of an
+    // object with static storage duration: a leaving, found by naming
+    // (CONTRACTS.md §2.5.0 after the eighth audit; a constant initializer is
+    // lowered to its value, which keeps nothing of what it names).
+    if (Reference.Kind == CNamedReference::EKind::View) {
+      for (const CRow &Row : Rows)
+        if (Row.Cell == ECell::Leaving &&
+            Row.Site == ESite::MutableViewEscapes &&
+            carries(Reference.Named, Row.Annotation)) {
+          CRowFinding Finding;
+          Finding.Kind = CRowFinding::EKind::Unfollowed;
+          Finding.At = Reference.At;
+          Finding.Anchor = Reference.Location;
+          Finding.Declared = Reference.Named;
+          Report(Finding);
+          return;
+        }
+      return;
+    }
     for (const CRow &Row : Rows) {
       if (Row.Cell != ECell::Leaving || Row.Site != ESite::PointerFormation)
         continue;
@@ -259,6 +278,8 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
       Finding.At = Reference.At;
       Finding.Anchor = Reference.Location;
       Finding.Declared = Reference.Named;
+      if (Reference.Kind == CNamedReference::EKind::View)
+        continue;
       if (Reference.Kind == CNamedReference::EKind::DataMember) {
         if (!carries(Reference.Named, Row.Annotation))
           continue;
