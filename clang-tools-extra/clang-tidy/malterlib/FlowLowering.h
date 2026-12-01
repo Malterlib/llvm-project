@@ -109,8 +109,19 @@ struct CRefusal {
   /// declares, the members braces initialize, the defaults it uses. What a
   /// rule asks of a refused root to know whether it needs its body.
   std::vector<const Decl *> Referred;
+  /// The classes of what the root's evaluated expressions and the
+  /// declarations it refers to are, through pointers, references and arrays,
+  /// each once (CONTRACTS.md §5.14, §2.5.0 after the fourth audit): a rule
+  /// needs a refused body also when one of them has a member carrying an
+  /// annotation it verifies (a structured binding, `S(x)` name no member).
+  std::vector<const CXXRecordDecl *> Classes;
 };
 CRefusal refusalOf(const CRoot &Root, ASTContext &Context);
+/// Whether a data member of \p Class (its own, a base's, a member of an
+/// anonymous member's) satisfies \p Wanted: what "a class with a member
+/// carrying an annotation" asks of CRefusal::Classes.
+bool anyMember(const CXXRecordDecl *Class,
+               llvm::function_ref<bool(const FieldDecl *)> Wanted);
 /// The root of the default \p Key (its expression, a `default`
 /// instruction's Key) of \p Declared, a member or a parameter.
 std::optional<CRoot> defaultRootOf(const Decl *Declared, const void *Key);

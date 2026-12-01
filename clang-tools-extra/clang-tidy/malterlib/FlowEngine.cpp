@@ -103,18 +103,18 @@ CFlowEngine::CFlowEngine(ASTContext &Context, llvm::ArrayRef<CRow> Rows,
 
 CFlowEngine::~CFlowEngine() = default;
 
-/// Whether a rule of \p Rows needs the body of a root that names
-/// \p Mentioned: one of them, or a parameter of a function it names,
-/// carries an annotation the rows are of.
-static bool needsBody(llvm::ArrayRef<CRow> Rows,
-                      const std::vector<const Decl *> &Mentioned) {
+/// Whether a rule of \p Rows needs the body of the refused root \p Refused
+/// (CONTRACTS.md §5.14): a declaration it refers to, or a parameter of a
+/// function it names, or a member of a class of what it evaluates or
+/// declares, carries an annotation the rows are of.
+static bool needsBody(llvm::ArrayRef<CRow> Rows, const CRefusal &Refused) {
   auto Carried = [&](const Decl *Declared) {
     for (const CRow &Row : Rows)
       if (carries(Declared, Row.Annotation))
         return true;
     return false;
   };
-  for (const Decl *Declared : Mentioned) {
+  for (const Decl *Declared : Refused.Referred) {
     if (Carried(Declared))
       return true;
     if (const auto *Function = dyn_cast<FunctionDecl>(Declared))
@@ -122,6 +122,9 @@ static bool needsBody(llvm::ArrayRef<CRow> Rows,
         if (Carried(Parameter))
           return true;
   }
+  for (const CXXRecordDecl *Class : Refused.Classes)
+    if (anyMember(Class, Carried))
+      return true;
   return false;
 }
 
@@ -148,7 +151,7 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
       if (!Defaults->solutionOf(Root.Default) &&
           Lowering.RefusedAt.size() > nRefused && Owner) {
         Refusals.insert(Owner);
-        if (needsBody(Rows, refusalOf(Root, Context).Referred))
+        if (needsBody(Rows, refusalOf(Root, Context)))
           Refused({Owner, Lowering.RefusedAt.back().first,
                    Lowering.RefusedAt.back().second});
       }
@@ -159,7 +162,7 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
       if (Lowering.RefusedAt.size() > nRefused) {
         if (Owner)
           Refusals.insert(Owner);
-        if (needsBody(Rows, refusalOf(Root, Context).Referred))
+        if (needsBody(Rows, refusalOf(Root, Context)))
           Refused({Owner, Lowering.RefusedAt.back().first,
                    Lowering.RefusedAt.back().second});
       }

@@ -395,8 +395,33 @@ public:
   /// what a rule asks of a refused root to know whether it needs its body.
   llvm::DenseSet<const Decl *> ReferredSet;
   void refer(const Decl *Declared) {
-    if (Declared && ReferredSet.insert(Declared).second)
+    if (Declared && ReferredSet.insert(Declared).second) {
       Found.Referred.push_back(Declared);
+      if (const auto *Value = dyn_cast<ValueDecl>(Declared);
+          Value && !isa<FunctionDecl>(Value))
+        typed(Value->getType());
+    }
+  }
+  /// The classes of what the root's expressions and declarations are, each
+  /// once.
+  llvm::DenseSet<const CXXRecordDecl *> ClassSet;
+  /// Records the class \p Type is, through pointers, references and arrays.
+  void typed(QualType Type) {
+    while (!Type.isNull()) {
+      if (const auto *Reference = Type->getAs<ReferenceType>())
+        Type = Reference->getPointeeType();
+      else if (const auto *Pointer = Type->getAs<PointerType>())
+        Type = Pointer->getPointeeType();
+      else if (const ArrayType *Array = Type->getAsArrayTypeUnsafe())
+        Type = Array->getElementType();
+      else
+        break;
+    }
+    if (Type.isNull())
+      return;
+    if (const CXXRecordDecl *Class = Type->getAsCXXRecordDecl())
+      if ((Class = Class->getDefinition()) && ClassSet.insert(Class).second)
+        Found.Classes.push_back(Class);
   }
   /// What \p S names: a variable, a member, the function it calls or names,
   /// the constructor it runs, what it declares, the members braces
@@ -676,6 +701,8 @@ void CSubsetWalk::variablyModified(QualType Type, const Stmt *At) {
 }
 
 void CSubsetWalk::referredBy(const Stmt *S) {
+  if (const auto *E = dyn_cast<Expr>(S))
+    typed(E->getType());
   if (const auto *Ref = dyn_cast<DeclRefExpr>(S))
     refer(Ref->getDecl());
   else if (const auto *Member = dyn_cast<MemberExpr>(S))
@@ -742,10 +769,32 @@ void CSubsetWalk::checkGotos() {
 
 /// Whether a refused root would get the "not analysed" warning: a
 /// coroutine, or a declaration it refers to (\p Referred) or a parameter or
-/// the result of a function it refers to carries one of this work's
+/// the result of a function it refers to, or a member of a class of what it
+/// evaluates or declares (\p Classes), carries one of this work's
 /// annotations (`malterlib-…`).
+bool anyMember(const CXXRecordDecl *Class,
+               llvm::function_ref<bool(const FieldDecl *)> Wanted) {
+  llvm::SmallVector<const CXXRecordDecl *, 4> Work{Class};
+  llvm::DenseSet<const CXXRecordDecl *> Visited;
+  while (!Work.empty()) {
+    const CXXRecordDecl *At = Work.pop_back_val();
+    if (!At || !(At = At->getDefinition()) || !Visited.insert(At).second)
+      continue;
+    for (const FieldDecl *Field : At->fields()) {
+      if (Wanted(Field))
+        return true;
+      if (Field->isAnonymousStructOrUnion())
+        Work.push_back(Field->getType()->getAsCXXRecordDecl());
+    }
+    for (const CXXBaseSpecifier &Base : At->bases())
+      Work.push_back(Base.getType()->getAsCXXRecordDecl());
+  }
+  return false;
+}
+
 static bool wouldWarn(const Decl *Owner,
-                      llvm::ArrayRef<const Decl *> Referred) {
+                      llvm::ArrayRef<const Decl *> Referred,
+                      llvm::ArrayRef<const CXXRecordDecl *> Classes) {
   if (const auto *Function = dyn_cast_or_null<FunctionDecl>(Owner);
       Function && isa_and_nonnull<CoroutineBodyStmt>(Function->getBody()))
     return true;
@@ -763,6 +812,9 @@ static bool wouldWarn(const Decl *Owner,
         if (Annotated(Parameter))
           return true;
   }
+  for (const CXXRecordDecl *Class : Classes)
+    if (anyMember(Class, Annotated))
+      return true;
   return false;
 }
 
@@ -850,7 +902,8 @@ CRefusal refusalOf(const CRoot &Root, ASTContext &Context) {
   if (!At.isValid() && Owner)
     At = SM.getExpansionLoc(Owner->getLocation());
   Walk.Found.At = At;
-  Walk.Found.bWouldWarn = wouldWarn(Owner, Walk.Found.Referred);
+  Walk.Found.bWouldWarn =
+      wouldWarn(Owner, Walk.Found.Referred, Walk.Found.Classes);
   return Walk.Found;
 }
 
