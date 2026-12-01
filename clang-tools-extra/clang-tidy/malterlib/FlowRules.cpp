@@ -201,9 +201,8 @@ public:
           Definitions[Each.Result].push_back({Block, Index});
         if (Each.Op == EOp::Load && Each.Target.Kind == EOperand::Place)
           TemporaryLoaded.insert(Each.Target.Id);
-        if (Each.Op == EOp::Store && Each.Target.Kind == EOperand::Place &&
-            !Each.Operands.empty())
-          StoresInto[Each.Target.Id].push_back(Each.Operands[0]);
+        if (Each.Op == EOp::Store && !Each.Operands.empty())
+          Stores.push_back(&Each);
         if (Each.Op == EOp::Default && Each.Result)
           Defaults.insert(Each.Result);
         if (Each.Op == EOp::MkClosure &&
@@ -376,8 +375,48 @@ private:
   /// reference, read where it is used): never judged by what they were made
   /// with.
   llvm::DenseSet<unsigned> TemporaryLoaded;
-  /// The values stored into each place the IR names directly.
+  /// The values stored into each place the IR names directly; the places a
+  /// store initializes.
   llvm::DenseMap<unsigned, llvm::SmallVector<COperand, 1>> StoresInto;
+  llvm::DenseSet<unsigned> Initialized;
+  llvm::SmallVector<const CInstruction *, 16> Stores;
+  /// Fills StoresInto and Initialized, once, when the solver has its places:
+  /// every place each store designates by its target's form (by name, or
+  /// through a register of places: a conditional, a reference a lambda
+  /// called in place returns).
+  void storesByPlace() {
+    if (bStoresByPlace)
+      return;
+    bStoresByPlace = true;
+    for (const CInstruction *Each : Stores) {
+      llvm::SmallVector<unsigned, 2> Places;
+      llvm::DenseSet<unsigned> Seen;
+      formPlaces(Each->Target, Places, Seen);
+      for (const unsigned Place : Places) {
+        StoresInto[Place].push_back(Each->Operands[0]);
+        if (Each->Target.Kind == EOperand::Place &&
+            static_cast<EStore>(Each->Kind) != EStore::Assign)
+          Initialized.insert(Place);
+      }
+    }
+  }
+  bool bStoresByPlace = false;
+  /// THE proof of a cell-kind scalar frame object (CONTRACTS.md §2.5.0, the
+  /// correction after the fifth audit): a local, a lifetime-extended
+  /// temporary or a by-copy field of a lambda called in place whose address
+  /// is never taken (the pass's EXACT, the unsequenced row included), given
+  /// its value where it is declared, and into which EVERY store anywhere in
+  /// the root stores a proven value form, is proven where it is read; one
+  /// read from another such object counts by the same rule, a cycle is
+  /// proven when nothing unproven enters it. No flow: order, loops, joins and
+  /// conditions play no part. Decided once per root, as the greatest set
+  /// that holds (\p S, the state of the first sink that asks, for
+  /// `hasItsValue`).
+  bool localProven(unsigned Place, CState &S);
+  bool localCandidate(unsigned Place) const;
+  std::optional<llvm::DenseSet<unsigned>> ProvenLocals;
+  /// While ProvenLocals is decided: the objects assumed proven.
+  const llvm::DenseSet<unsigned> *AssumedLocals = nullptr;
   void report(CRowFinding::EKind Kind, const CInstruction &Instruction,
               unsigned iOperand, const NamedDecl *Declared);
   /// The declaration a place of the solver names (declarationNamed).
@@ -697,6 +736,7 @@ const COperand *CVerification::movedArgument(const COperand &Operand) const {
 
 bool CVerification::loadProven(const COperand &Designated, CState &S,
                                CProofs &Seen) {
+  storesByPlace();
   // A recognised move or forward designates what its argument designates.
   if (const COperand *Moved = movedArgument(Designated))
     return loadProven(*Moved, S, Seen);
@@ -718,6 +758,10 @@ bool CVerification::loadProven(const COperand &Designated, CState &S,
       if (const auto It = StoresInto.find(Designated.Id);
           It != StoresInto.end() && It->second.size() == 1)
         return proven(It->second.front(), S, Seen);
+  // A local, a lifetime-extended temporary, a by-copy field of a lambda
+  // called in place: every store into it proven.
+  if (Designated.Kind == EOperand::Place && localCandidate(Designated.Id))
+    return localProven(Designated.Id, S);
   // A temporary of the same full expression: what it was made with.
   if ((Designated.Kind == EOperand::Place ||
        Designated.Kind == EOperand::Address ||
@@ -1292,6 +1336,51 @@ CValue CVerification::coreturned(const CInstruction &Instruction, CState &S,
     for (CTarget &Target : Value.Targets)
       Target = Target.withMut(false);
   return Value;
+}
+
+bool CVerification::localCandidate(unsigned Place) const {
+  const CPlace &Made = Solver.place(Place);
+  if (Made.Root != ERoot::Local && Made.Root != ERoot::Temporary)
+    return false;
+  // The object itself, or a by-copy capture of a closure (a lambda's field).
+  for (const CStep &Step : Made.Path) {
+    const auto *Field = dyn_cast_or_null<FieldDecl>(Step.Declaration);
+    if (Step.Kind != EStep::Field || !Field ||
+        !Field->getParent()->isLambda() || Field->getType()->isReferenceType())
+      return false;
+  }
+  return Solver.isExact(Place) && Initialized.contains(Place);
+}
+
+bool CVerification::localProven(unsigned Place, CState &S) {
+  if (AssumedLocals)
+    return AssumedLocals->contains(Place);
+  if (!ProvenLocals) {
+    // The greatest set: every candidate assumed, those with a store not
+    // proven under the assumption dropped, until nothing changes.
+    llvm::DenseSet<unsigned> Assumed;
+    for (const auto &[Each, Stored] : StoresInto)
+      if (localCandidate(Each))
+        Assumed.insert(Each);
+    for (bool bChanged = true; bChanged;) {
+      bChanged = false;
+      AssumedLocals = &Assumed;
+      llvm::SmallVector<unsigned, 4> Dropped;
+      for (const unsigned Each : Assumed)
+        for (const COperand &Stored : StoresInto.lookup(Each)) {
+          CProofs Seen;
+          if (!proven(Stored, S, Seen)) {
+            Dropped.push_back(Each);
+            break;
+          }
+        }
+      AssumedLocals = nullptr;
+      for (const unsigned Each : Dropped)
+        bChanged |= Assumed.erase(Each);
+    }
+    ProvenLocals = std::move(Assumed);
+  }
+  return ProvenLocals->contains(Place);
 }
 
 bool CVerification::coreturnedProven(const CInstruction &Instruction,

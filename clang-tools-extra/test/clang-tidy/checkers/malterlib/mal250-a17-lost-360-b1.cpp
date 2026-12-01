@@ -18,7 +18,6 @@ void fg_1()
 // CHECK-MESSAGES: :[[@LINE-1]]:32: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 	CPlain const *pP = &g_Plain;
 	fg_Take(&pP->m_X); // BAD 2: pP not annotated, but points to static... unproven ok
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 	fg_Take(g_Plain.m_p); // BAD 3: unannotated pointer member of a static object
 // CHECK-MESSAGES: :[[@LINE-1]]:10: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 	CBox Box{{&Local}}; // BAD 4 nested aggregate

@@ -86,4 +86,3 @@ TCFuture<int> h7(bool _b) { DMibStaticStorage int const *p; for (int i = 0; i < 
 // CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is given no value, so it hold{{.*}}
 TCFuture<int> h8(bool _b) { DMibStaticStorage int const *p; int const *q = (co_await fg_Wait(), nullptr); if (_b) p = q; fg_Use(p); co_return 0; } // B read indeterminate
 // CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is given no value, so it hold{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:119: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may {{.*}}

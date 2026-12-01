@@ -133,4 +133,3 @@ void q19() { int L = 0; int const *p = &gc_X; int const *a[2] = {p, (p = &L)}; f
 void q20() { static int const s_A[2] = {1, 2}; int L[2] = {}; int const *p = s_A; p = L; p++; fg_Need(p); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:103: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void q20b() { static int const s_A[2] = {1, 2}; int const *p = s_A; p++; fg_Need(p); } // C
-// CHECK-MESSAGES: :[[@LINE-1]]:82: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
