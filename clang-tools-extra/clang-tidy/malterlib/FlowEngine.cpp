@@ -221,9 +221,31 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
       }
       continue;
     }
+    // Its findings are kept until it is known to be analysed: a default it
+    // applies that isn't analysed (refused or failed; the solver counts each
+    // use it couldn't apply) makes the root one that isn't, refused where it
+    // applies that default (CONTRACTS.md §2.5.0 after the seventh audit).
+    std::vector<CRowFinding> Found;
     CFlowSolver Solver(*IR, Context, Contracts, *Defaults);
-    verifyRows(Rows, Solver, Context, Types, Report, &Credits);
+    verifyRows(Rows, Solver, Context, Types,
+               [&](const CRowFinding &Finding) { Found.push_back(Finding); },
+               &Credits);
     Solver.solve();
+    if (const CSolverStats &Solved = Solver.stats(); Solved.DefaultsUnsolved) {
+      if (Owner)
+        Refusals.insert(Owner);
+      if (bAnnotated)
+        Refused({Owner,
+                 !Solved.DefaultsUnsolvedAt.empty()
+                     ? Solved.DefaultsUnsolvedAt.front()
+                 : Owner ? Owner->getLocation()
+                         : SourceLocation(),
+                 "a default argument or member initializer that isn't "
+                 "analysed"});
+      continue;
+    }
+    for (const CRowFinding &Finding : Found)
+      Report(Finding);
   }
   // Pointer formation is a NAMING rule (CONTRACTS.md §2.0.3, §2.5.0 after
   // the fifth audit): each reference the lowering's traversal finds to a

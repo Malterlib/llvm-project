@@ -7443,8 +7443,21 @@ std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,
   }
   if (!bBuilt) {
     ++Stats.Failed;
-    Stats.FailedAt.push_back(IR->Owner ? IR->Owner->getLocation()
-                                       : SourceLocation());
+    const SourceLocation At = IR->Owner ? Context.getSourceManager().getExpansionLoc(
+                                              IR->Owner->getLocation())
+                                        : SourceLocation();
+    Stats.FailedAt.push_back(At);
+    // A root that isn't lowered is refused like one outside the subset, with
+    // its reason, where its function is named (CONTRACTS.md §5.14, §2.5.0
+    // after the seventh audit): never skipped without a word.
+    const char *Reason = "code clang can't build a control-flow graph for";
+    ++Stats.Refused[Reason];
+    if (!Stats.bAnnotated)
+      Stats.bAnnotated =
+          declaresAnnotated(Context, [](const Decl *) { return true; });
+    if (*Stats.bAnnotated)
+      ++Stats.RefusedWouldWarn[Reason];
+    Stats.RefusedAt.push_back({At, Reason});
     return nullptr;
   }
   return IR;
