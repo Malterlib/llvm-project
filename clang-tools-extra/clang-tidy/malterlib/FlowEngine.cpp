@@ -112,6 +112,42 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
   Defaults->Wanted = Wanted;
   Defaults->Report = Report;
   const std::vector<CRoot> Roots = rootsOf(Context, nullptr, true);
+  // The hand-out rule's one cross-root question: whether a lambda's own
+  // root loads a declaration, by what its loads name (each root lowered
+  // once, on demand).
+  llvm::DenseMap<const Decl *, llvm::SmallVector<const CRoot *, 1>> ByClosure;
+  for (const CRoot &Root : Roots)
+    if (Root.Kind == ERootKind::Lambda && Root.Function)
+      if (const auto *Method = dyn_cast<CXXMethodDecl>(Root.Function))
+        ByClosure[Method->getParent()].push_back(&Root);
+  llvm::DenseMap<const Decl *, llvm::DenseSet<const Decl *>> Loaded;
+  Credits.RootLoads = [&](const Decl *Closure, const Decl *Member) {
+    auto [It, bNew] = Loaded.try_emplace(Closure);
+    if (bNew)
+      for (const CRoot *Root : ByClosure.lookup(Closure)) {
+        CLoweringStats Unused;
+        std::unique_ptr<CFunctionIR> IR = lowerRoot(*Root, Context, Unused);
+        if (!IR)
+          continue;
+        // What each load names: a place's own declaration, a member step's
+        // member.
+        llvm::DenseMap<unsigned, const Decl *> Members;
+        for (const CBlock &Block : IR->Blocks)
+          for (const CInstruction &Each : Block.Instructions)
+            if (Each.Op == EOp::Field && Each.Result)
+              Members[Each.Result] = Each.Declaration;
+        for (const CBlock &Block : IR->Blocks)
+          for (const CInstruction &Each : Block.Instructions) {
+            if (Each.Op != EOp::Load)
+              continue;
+            if (Each.Target.Kind == EOperand::Place)
+              It->second.insert(declarationNamed(IR->Places[Each.Target.Id]));
+            else if (Each.Target.Kind == EOperand::Register)
+              It->second.insert(Members.lookup(Each.Target.Id));
+          }
+      }
+    return Member && It->second.contains(Member);
+  };
   // Every refused root is warned when the translation unit declares anything
   // carrying an annotation the rows verify (CONTRACTS.md §5.14, §2.5.0 after
   // the fifth audit): no need is computed per function.
@@ -192,6 +228,7 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
         }
     }
   });
+  Credits.RootLoads = nullptr;
 }
 
 } // namespace clang::tidy::malterlib::flow

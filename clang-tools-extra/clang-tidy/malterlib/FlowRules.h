@@ -178,6 +178,11 @@ struct CCaptureCredits {
   /// By the captured member's declaration: a lambda's FieldDecl, or the
   /// variable a block's by-copy capture is named by.
   llvm::DenseMap<const Decl *, bool> Static;
+  /// The one cross-root question of the hand-out rule (CONTRACTS.md §2.5.0,
+  /// after the fifth audit): whether the root of a call operator of the
+  /// lambda class \p Closure loads the declaration \p Member (by what a load
+  /// names).
+  std::function<bool(const Decl *Closure, const Decl *Member)> RootLoads;
 };
 
 /// Sets on \p Solver, before it solves, the verification query of the sink

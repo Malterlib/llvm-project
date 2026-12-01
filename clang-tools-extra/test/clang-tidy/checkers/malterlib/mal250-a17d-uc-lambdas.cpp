@@ -52,7 +52,6 @@ struct CLamFn
 struct CRefArg
 {
 	CRefArg() : m_i(fg_ReadRef(m_p)), m_p(&gc_X) {} // B m_p bound by reference before it is given
-// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is read here before it is given its value{{.*}}
 	int m_i;
 	DMibStaticStorage int const *m_p = nullptr;
 };
