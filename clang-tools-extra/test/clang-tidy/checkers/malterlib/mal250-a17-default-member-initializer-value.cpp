@@ -10,8 +10,9 @@ inline CX g_X;
 struct SDefault
 {
 	DMibStaticStorage CX const *f_Get() const { return m_pB; }
-	DMibStaticStorage CX const *m_pA = f_Get(); // W: the object is being made
+	DMibStaticStorage CX const *m_pA = f_Get(); // W: the object is being made (its member function called while m_pB has no value: a read of m_pB, Assignment 17f item 5)
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'm_pA' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here m{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:37: warning: 'm_pB' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here m{{.*}}
 	DMibStaticStorage CX const *m_pB = &g_X;
 };
 struct SEarlier

@@ -864,6 +864,10 @@ void CVerification::call(const CInstruction &Instruction, CState &S) {
           Coroutine);
     return;
   }
+  // The object a member function is called on is handed out like any other
+  // argument (CONTRACTS.md §2.5.0, after the fourth audit).
+  if (Offset && !Instruction.Operands.empty())
+    handedOut(Instruction, S, 0, Solver.valueOf(S, Instruction.Operands[0]));
   for (unsigned iOperand = Offset; iOperand < Instruction.Operands.size();
        ++iOperand) {
     const unsigned iParameter = iOperand - Offset;
