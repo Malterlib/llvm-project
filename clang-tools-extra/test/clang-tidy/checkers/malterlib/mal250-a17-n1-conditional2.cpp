@@ -29,4 +29,5 @@ void f9(bool _b, int const *_pF) { int const *q = _pF; fg_Need(NMib::fg_Move(_b 
 void f10(bool _b, int const *_pF) { int const *q = _pF; fg_Need(static_cast<int const *const &>(_b ? g_p : q)); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:65: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void f11(S *_p, int const *_pF, int i) { int const *const *pp = &_p->m_p; fg_Need(*(pp + i)); } // B? pp+i may be m_q (UB? reaching m_q from &m_p+1 is UB): ok
-// CHECK-MESSAGES: :[[@LINE-1]]:83: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:83: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}

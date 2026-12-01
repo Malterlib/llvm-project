@@ -1154,6 +1154,51 @@ void CFlowSolver::CImpl::viewUses(CState &S, unsigned Block, unsigned Index) {
     for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
       Leaves(iOperand, Made.Operands[iOperand]);
   };
+  // THE predicate of a followed view (CONTRACTS.md §2.5.0, after the fourth
+  // audit): every place it may change is an exact place under a NAMED root
+  // (a frame object of this root, `This`, a parameter's referent, a global
+  // or thread-local, a captured variable): no step through a pointer, past a
+  // limit or at an unknown index, and no unknown it may change. A FOLLOW row
+  // follows only such a view; any other LEAVES there.
+  auto NamedExact = [&](const CValue &Value) {
+    return llvm::all_of(Value.Targets, [&](CTarget Target) {
+      if (!Target.mut())
+        return true;
+      if (Target.kind() == ETarget::Unknown)
+        return false;
+      if (Target.kind() != ETarget::Place)
+        return true;
+      const CPlace &Place = Places[Target.id()].Place;
+      switch (Places[Places[Target.id()].Root].Place.Root) {
+      case ERoot::Local:
+      case ERoot::This:
+      case ERoot::ParamReferent:
+      case ERoot::Global:
+      case ERoot::ThreadLocal:
+      case ERoot::Captured:
+        break;
+      case ERoot::StaticLiteral:
+      case ERoot::Temporary:
+      case ERoot::Heap:
+      case ERoot::ReturnSlot:
+      case ERoot::Exception:
+      case ERoot::Synthetic:
+        return false;
+      }
+      return llvm::all_of(Place.Path, [](const CStep &Step) {
+        return Step.Kind == EStep::Field || Step.Kind == EStep::Base ||
+               (Step.Kind == EStep::Element && Step.Index >= 0);
+      });
+    });
+  };
+  // Of a register of places (a glvalue: a conditional, a cast of one) no
+  // address is formed: that is an `addr` or a binding, asked there.
+  const bool bPlaces = Made.Result && Made.Result < IR.RegisterPlaces.size() &&
+                       IR.RegisterPlaces[Made.Result];
+  auto Follows = [&](unsigned iOperand, const COperand &Operand) {
+    if (Operand && !bPlaces && !NamedExact(valueOf(S, Operand)))
+      Leaves(iOperand, Operand);
+  };
   // Whether the operand \p iOperand of a call of \p Callee is bound to a
   // reference to const.
   auto ConstReference = [&](const FunctionDecl *Callee, unsigned iOperand,
@@ -1200,14 +1245,19 @@ void CFlowSolver::CImpl::viewUses(CState &S, unsigned Block, unsigned Index) {
            Method->isMoveAssignmentOperator())) {
         if (Made.Operands.size() == 2 && !IntoExact(Made.Operands[0]))
           Leaves(1, Made.Operands[1]);
+        else if (Made.Operands.size() == 2)
+          Follows(1, Made.Operands[1]);
         break;
       }
       // A recognised move or forward: FOLLOW (its result is what it was
       // given).
       const CCallContract Contract =
           Contracts.contractOf(Callee, Made.Operands.size(), ECallForm::Call);
-      if (Contract.bResolved && Contract.Result == EResult::Argument)
+      if (Contract.bResolved && Contract.Result == EResult::Argument) {
+        for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
+          Follows(iOperand, Made.Operands[iOperand]);
         break;
+      }
     }
     // Every other call: LEAVE, each operand and the callee value; a
     // closure's by-reference capture of a variable FOLLOWS into an argument
@@ -1242,6 +1292,8 @@ void CFlowSolver::CImpl::viewUses(CState &S, unsigned Block, unsigned Index) {
         (Constructor->isTrivial() || isTrustedOperation(Constructor, Types))) {
       if (!Made.Operands.empty() && !IntoExact(Made.Target))
         Leaves(0, Made.Operands[0]);
+      else if (!Made.Operands.empty())
+        Follows(0, Made.Operands[0]);
       break;
     }
     // Every other construction: LEAVE; a closure's by-reference capture of
@@ -1288,8 +1340,13 @@ void CFlowSolver::CImpl::viewUses(CState &S, unsigned Block, unsigned Index) {
     if (Made.Operands[0].Kind == EOperand::Object
             ? IntoExact(Made.Target)
             : IntoExactPointer(Made.Target)) {
-      if (Made.Operands[0].Kind != EOperand::Object)
-        Followed(0, Made.Operands[0]);
+      if (Made.Operands[0].Kind != EOperand::Object) {
+        if (NamedExact(valueOf(S, Made.Operands[0])))
+          Followed(0, Made.Operands[0]);
+        else
+          Leaves(0, Made.Operands[0]);
+      } else
+        Follows(0, Made.Operands[0]);
       break;
     }
     Leaves(0, Made.Operands[0]);
@@ -1305,7 +1362,8 @@ void CFlowSolver::CImpl::viewUses(CState &S, unsigned Block, unsigned Index) {
       Leaves(0, Made.Operands[0],
              !Result.isNull() && Result->isReferenceType() &&
                  Result.getNonReferenceType().isConstQualified());
-    }
+    } else if (!Made.Operands.empty())
+      Follows(0, Made.Operands[0]);
     break;
   case EOp::RampRet:
   case EOp::Unknown:
@@ -1327,6 +1385,10 @@ void CFlowSolver::CImpl::viewUses(CState &S, unsigned Block, unsigned Index) {
     case EPointer::Derived:
     case EPointer::Const:
     case EPointer::Unconst:
+      if (Made.Operands.empty())
+        Follows(TargetOperand, Made.Target);
+      else
+        Follows(0, Made.Operands[0]);
       break;
     case EPointer::Bits:
     case EPointer::ToInt:
@@ -1365,11 +1427,21 @@ void CFlowSolver::CImpl::viewUses(CState &S, unsigned Block, unsigned Index) {
     // a member pointer given: LEAVE.
     LeavesAll();
     break;
-  case EOp::Deref:
   case EOp::Addr:
-  case EOp::Load:
+    // The FORMATION of a view: followed only if the predicate admits it,
+    // else it leaves here (the address of what an unknown object, pointer
+    // arithmetic or an integer gives).
+    Follows(TargetOperand, Made.Target);
+    break;
   case EOp::Move:
-    // A place register, a conditional, a load: FOLLOW.
+    // A conditional: FOLLOW what the predicate admits.
+    for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
+      Follows(iOperand, Made.Operands[iOperand]);
+    break;
+  case EOp::Deref:
+  case EOp::Load:
+    // A place register, a load: FOLLOW (what they give is judged where it is
+    // used or re-formed as an address).
     break;
   // NONE: a `co_return`'s value and a `co_yield`'s leave by the promise's
   // call; an exception object is made by stores into what isn't the frame;

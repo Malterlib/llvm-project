@@ -39,7 +39,8 @@ void f9(S &_S) { int **pp = &_S.m_p; int **q = pp - 1 + 1; *q = g_pF; }
 void f10(S *_pS) { int **pp = &(_pS + 0)->m_p; *pp = g_pF; }
 // CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void f11(S *_pS) { int **pp = &_pS[0].m_p; *pp = g_pF; }
-// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:50: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
 void f12(S (&_aS)[2]) { int **pp = &_aS[1].m_p; *pp = g_pF; }
 // CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
 void f13(S (&_aS)[2]) { int **pp = &_aS[0].m_p + 0; *pp = g_pF; }

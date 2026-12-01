@@ -25,8 +25,9 @@ void n4() { int const **pp = &g_p; int const ***ppp = &pp; fg_TakePP(*ppp); } //
 void n5(bool _b) { int const **pp = &g_p; fg_TakeInt(_b ? (__INTPTR_TYPE__)pp : 0); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void n6() { int Local = 0; int const **pp = __builtin_launder(&g_p); *pp = &Local; } // B launder
-// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:76: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:63: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-3]]:76: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
 void n7() { int const **pp = &g_p; fg_TakePP((int const **)__builtin_assume_aligned(pp, 8)); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:85: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void n8() { int Local = 0; int const **pp = (int const **)__builtin_assume_aligned(&g_p, 8); *pp = &Local; } // B

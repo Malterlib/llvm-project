@@ -930,9 +930,11 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
   CurrentBlock = Block;
   CurrentIndex = Index;
   const CInstruction &Instruction = IR.Blocks[Block].Instructions[Index];
-  const bool bOperand = iOperand < Instruction.Operands.size();
-  const COperand Operand =
-      bOperand ? Instruction.Operands[iOperand] : COperand();
+  const bool bOperand =
+      iOperand < Instruction.Operands.size() || iOperand == TargetOperand;
+  const COperand Operand = iOperand == TargetOperand ? Instruction.Target
+                           : bOperand ? Instruction.Operands[iOperand]
+                                      : COperand();
   // A default argument is judged where it is written.
   if (Operand.Kind == EOperand::Register && Defaults.contains(Operand.Id))
     return;

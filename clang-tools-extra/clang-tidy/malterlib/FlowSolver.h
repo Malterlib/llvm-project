@@ -23,6 +23,10 @@
 
 namespace clang::tidy::malterlib::flow {
 
+/// The operand index the leave visitor is given for an instruction's Target
+/// (the place an `addr` forms the address of, a glvalue's conversion).
+inline constexpr unsigned TargetOperand = ~1u;
+
 /// What a target is (SOLVER.md §1).
 enum class ETarget : uint8_t { Place, Null, Uninit, Function, Unknown };
 
