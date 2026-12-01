@@ -2054,6 +2054,16 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
           break;
         }
         }
+        // A finding about code written in a macro's body is placed at the
+        // expansion in the function, as the old engine has it: one report per
+        // use, which a NOLINT at the use reaches (CONTRACTS.md §2.5.0, after
+        // the seventh audit).
+        if (const SourceLocation Raw =
+                Finding.At
+                    ? static_cast<const Stmt *>(Finding.At)->getBeginLoc()
+                    : Finding.Anchor;
+            Raw.isMacroID() && !SM.isMacroArgExpansion(Raw))
+          Loc = reportLocation(SM.getExpansionLoc(Raw), SM);
         if (Loc.isInvalid())
           return;
         NewStatic.push_back({Loc, Finding.Declared, Kind, {}});
