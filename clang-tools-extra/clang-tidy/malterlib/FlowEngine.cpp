@@ -113,52 +113,56 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
   Defaults->Report = Report;
   const std::vector<CRoot> Roots = rootsOf(Context, nullptr, true);
   // The hand-out rule's one cross-root question: whether a lambda's own
-  // root, or the root of a lambda made in it (at any depth), loads a
-  // declaration, by what its loads name (each root lowered once, on
-  // demand).
+  // root, or the root of a closure made in it (a lambda or a block, at any
+  // depth), names a declaration: a member step to it or a place of it, in
+  // any form a read can take (a conditional of places, a reference bound to
+  // it, a cast); each root lowered once, on demand.
   llvm::DenseMap<const Decl *, llvm::SmallVector<const CRoot *, 1>> ByClosure;
-  for (const CRoot &Root : Roots)
+  for (const CRoot &Root : Roots) {
     if (Root.Kind == ERootKind::Lambda && Root.Function)
       if (const auto *Method = dyn_cast<CXXMethodDecl>(Root.Function))
         ByClosure[Method->getParent()].push_back(&Root);
-  // Of each lambda class, what its own roots load, and the lambda classes
-  // they make that leave.
+    if (Root.Kind == ERootKind::Block && Root.Block)
+      ByClosure[Root.Block->getBlockDecl()].push_back(&Root);
+  }
+  // Of each closure (a lambda class, a block), what its own roots name, and
+  // the closures they make that leave.
   struct CLoads {
     llvm::DenseSet<const Decl *> Loaded;
     llvm::SmallVector<const Decl *, 2> Made;
   };
   llvm::DenseMap<const Decl *, CLoads> Own;
   auto OwnLoads = [&](const Decl *Closure) -> const CLoads & {
-    auto [It, bNew] = Own.try_emplace(Closure);
-    if (bNew)
+    const auto Emplaced = Own.try_emplace(Closure);
+    CLoads &Into = Emplaced.first->second;
+    if (Emplaced.second)
       for (const CRoot *Root : ByClosure.lookup(Closure)) {
         CLoweringStats Unused;
         std::unique_ptr<CFunctionIR> IR = lowerRoot(*Root, Context, Unused);
         if (!IR)
           continue;
-        // What each load names: a place's own declaration, a member step's
-        // member.
-        llvm::DenseMap<unsigned, const Decl *> Members;
-        for (const CBlock &Block : IR->Blocks)
-          for (const CInstruction &Each : Block.Instructions)
-            if (Each.Op == EOp::Field && Each.Result)
-              Members[Each.Result] = Each.Declaration;
+        // What the root names: a member step's member, each place's own
+        // declaration (a target or an operand of any instruction).
+        auto Name = [&](const COperand &Operand) {
+          if (Operand.Kind == EOperand::Place ||
+              Operand.Kind == EOperand::Address ||
+              Operand.Kind == EOperand::Object)
+            Into.Loaded.insert(declarationNamed(IR->Places[Operand.Id]));
+        };
         for (const CBlock &Block : IR->Blocks)
           for (const CInstruction &Each : Block.Instructions) {
             if (Each.Op == EOp::MkClosure &&
                 static_cast<EClosure>(Each.Kind) == EClosure::Leaves &&
-                isa_and_nonnull<CXXRecordDecl>(Each.Declaration))
-              It->second.Made.push_back(Each.Declaration);
-            if (Each.Op != EOp::Load)
-              continue;
-            if (Each.Target.Kind == EOperand::Place)
-              It->second.Loaded.insert(
-                  declarationNamed(IR->Places[Each.Target.Id]));
-            else if (Each.Target.Kind == EOperand::Register)
-              It->second.Loaded.insert(Members.lookup(Each.Target.Id));
+                Each.Declaration)
+              Into.Made.push_back(Each.Declaration);
+            if (Each.Op == EOp::Field)
+              Into.Loaded.insert(Each.Declaration);
+            Name(Each.Target);
+            for (const COperand &Operand : Each.Operands)
+              Name(Operand);
           }
       }
-    return It->second;
+    return Into;
   };
   llvm::DenseMap<const Decl *, llvm::DenseSet<const Decl *>> Loaded;
   Credits.RootLoads = [&, OwnLoads](const Decl *Closure, const Decl *Member) {
