@@ -3489,6 +3489,19 @@ COperand CLowering::variablePlace(unsigned Ctx, const ValueDecl *Declared,
   // place of another root's frame is named here (the verifier checks it);
   // it is static data, whose constant value a read gives (castOf).
   if (!OwnDecls.contains(dyn_cast<Decl>(Variable->getDeclContext()))) {
+    // A reference used so is bound to a constant place (it is usable in
+    // constant expressions): that place, as in its own root, where it is
+    // folded (CONTRACTS.md §1.C.4; a write through it from a lambda, a local
+    // class or a block is a write of that place).
+    if (const APValue *Bound =
+            Variable->getType()->isReferenceType() &&
+                    Variable->isUsableInConstantExpressions(Context)
+                ? Variable->evaluateValue()
+                : nullptr;
+        Bound && Bound->isLValue() && !Bound->isNullPointer())
+      if (const COperand Place = constantPlace(Ctx, Ref, *Bound);
+          Place.Kind == EOperand::Place)
+        return Place;
     const COperand Slot = rootPlace(ERoot::Global, Variable);
     if (Variable->getType()->isReferenceType())
       return derefOf(Ctx, Ref, load(Ctx, Ref, Slot));
