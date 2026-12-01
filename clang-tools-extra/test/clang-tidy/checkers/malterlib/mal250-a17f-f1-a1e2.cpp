@@ -21,24 +21,17 @@ CList g_List;
 template <typename F> void fg_New(F &&_f) { (void)new FV(static_cast<F &&>(_f)); }
 template <typename F> int fg_AsInt(F &&_f) { static F *s_p = &_f; return 0; }
 auto w1(DMibStaticStorage int const *_p) { return fg_Wrap([&] { fg_Need(_p); }); } // B result holds the closure, returned
-// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:60: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
 void w2(DMibStaticStorage int const *_p) { auto w = fg_Wrap([&] { fg_Need(_p); }); g_pW = new TCWrap<FV>{FV(w.m_f)}; } // B
-// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:62: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
 void w3(DMibStaticStorage int const *_p) { fg_Inner([&] { fg_Need(_p); }); } // B template forwards into a keeper
-// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:54: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
 void w4(DMibStaticStorage int const *_p) { g_List.f_Add([&] { fg_Need(_p); }); } // B member template keeps
-// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:58: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
 void w5(DMibStaticStorage int const *_p) { fg_New([&] { fg_Need(_p); }); } // B kept on the heap
-// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:52: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
 void w6(DMibStaticStorage int const *_p) { (void)fg_AsInt([&] { fg_Need(_p); }); } // B address of the parameter kept in a static
-// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:60: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
 template <typename F> void fg_Twice(F &&_f) { static FV s_f; s_f(); s_f = FV(_f); } // runs the closure kept from the PREVIOUS call
 void w7(DMibStaticStorage int const *_p) { fg_Twice([&] { fg_Need(_p); }); } // B second call runs the first call's closure
-// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:54: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}

@@ -11,22 +11,22 @@ void fg_Corrupt(CView _v);
 void fg_Param(DMibStaticStorage int const *_pA)
 {
 	CView v{&_pA};
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: '_pA' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 	fg_Corrupt(v); // B: _pA now points to a thread_local
-// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: '_pA' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 	fg_Need(_pA); // and is passed on as static
 }
 DMibStaticStorage int const *g_pGlobal = nullptr;
 void fg_Global()
 {
 	CView v{&g_pGlobal};
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'g_pGlobal' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given h{{.*}}
 	fg_Corrupt(v); // B: g_pGlobal now points to a thread_local
-// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'g_pGlobal' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given h{{.*}}
 }
 CView fg_Give()
 {
 	CView v{&g_pGlobal};
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'g_pGlobal' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given h{{.*}}
 	return v; // B: the caller can write anything into g_pGlobal
-// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'g_pGlobal' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given h{{.*}}
 }
 void fg_Caller()
 {
@@ -37,22 +37,20 @@ struct CHolder { CHolder(CView _v); };
 void fg_Ctor()
 {
 	CView v{&g_pGlobal};
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'g_pGlobal' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given h{{.*}}
 	CHolder h(v); // B
-// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'g_pGlobal' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given h{{.*}}
 	(void)h;
 }
 void fg_Lambda()
 {
 	CView v{&g_pGlobal};
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'g_pGlobal' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given h{{.*}}
 	auto l = [v] { int Local = 0; *v.m_pp = &Local; }; // B: written through the copy in the closure
-// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'g_pGlobal' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given h{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:12: warning: 'g_pGlobal' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given h{{.*}}
 	l(); // known duplicate (17e): the view captured by copy is reported at the capture, and again here
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'g_pGlobal' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given h{{.*}}
 }
 void fg_LambdaInPlace()
 {
 	CView v{&g_pGlobal};
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'g_pGlobal' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given h{{.*}}
 	[v] { int Local = 0; *v.m_pp = &Local; }(); // B
-// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'g_pGlobal' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it h{{.*}}
 }

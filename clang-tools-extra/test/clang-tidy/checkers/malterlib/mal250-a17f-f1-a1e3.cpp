@@ -20,18 +20,10 @@ void fg_StoreRef(CFnRef const &_r) { g_pRef = new CFnRef(_r); }
 void fg_StoreRefDecl(CFnRef _r);
 void fg_RunRef(CFnRef _r) { _r(); }
 void x1(DMibStaticStorage int const *_p) { auto l = [&] { fg_Need(_p); }; fg_StoreRef(l); } // B kept through a non-owning reference type
-// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:54: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
-// CHECK-MESSAGES: :[[@LINE-3]]:87: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
 void x2(DMibStaticStorage int const *_p) { auto l = [&] { fg_Need(_p); }; fg_StoreRefDecl(l); } // B
-// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:54: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
-// CHECK-MESSAGES: :[[@LINE-3]]:91: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
 void x3(DMibStaticStorage int const *_p) { auto l = [&] { fg_Need(_p); }; fg_RunRef(l); } // C runs during the call
-// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:54: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
-// CHECK-MESSAGES: :[[@LINE-3]]:85: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
 void x4(DMibStaticStorage int const *_p) { auto l = [&] { fg_Need(_p); }; CFnRef r(l); g_pRef = new CFnRef(r); } // B
-// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:54: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
-// CHECK-MESSAGES: :[[@LINE-3]]:84: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}

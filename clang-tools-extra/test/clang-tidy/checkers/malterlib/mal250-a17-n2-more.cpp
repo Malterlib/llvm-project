@@ -16,23 +16,21 @@ void w3(S &_s) { throw &_s.m_p; } // B
 TCFuture<int const **> w4(S &_s) { co_await fg_Wait(); co_return &_s.m_p; } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 CPairView w5(S &_s) { int const *Other = nullptr; CPairView v{&Other, &_s.m_p}; return v; } // B (second member, and a dangling local)
-// CHECK-MESSAGES: :[[@LINE-1]]:88: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:71: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 struct CWithView { int const **m_pp = nullptr; int m_X = 0; };
 void fg_TakeWV(CWithView _v);
 void w6(S &_s) { CWithView v; v.m_pp = &_s.m_p; fg_TakeWV(v); } // B (DMI makes it OPEN)
 // CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:59: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 struct CNonTrivial { int const **m_pp; CNonTrivial(int const **_pp) : m_pp(_pp) {} };
 void fg_TakeNT(CNonTrivial _v);
 void w7(S &_s) { CNonTrivial v(&_s.m_p); fg_TakeNT(v); } // B (memory)
 // CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void w8(S &_s) { int const **a[1] = {&_s.m_p}; struct { int const **m[1]; } box{{a[0]}}; fg_TakeNT(CNonTrivial(box.m[0])); } // B
-// CHECK-MESSAGES: :[[@LINE-1]]:112: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void fg_TakeArr(int const **(&_a)[1]);
 void w9(S &_s) { int const **a[1] = {&_s.m_p}; fg_TakeArr(a); } // B array by reference (taken)
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:59: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 struct CArrBox { int const **m_a[1]; };
 void fg_TakeArrBox(CArrBox _b);
 void w10(S &_s) { CArrBox b{{&_s.m_p}}; fg_TakeArrBox(b); } // B
-// CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}

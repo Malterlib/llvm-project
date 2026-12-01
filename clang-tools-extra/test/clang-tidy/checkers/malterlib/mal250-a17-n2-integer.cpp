@@ -12,9 +12,9 @@ void fg_TakeView(CView _v);
 void fg_TakeInt(__INTPTR_TYPE__ _i);
 void fg_TakeVoid(void *_p);
 void m1(S &_s) { CRef r{_s.m_p}; fg_TakeRef(r); } // B reference member
-// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void m2() { DMibStaticStorage int const *p = nullptr; CView v{&p}; fg_TakeView(v); (void)p; } // B annotated local
-// CHECK-MESSAGES: :[[@LINE-1]]:80: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wher{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wher{{.*}}
 void m3(S &_s) { __INTPTR_TYPE__ i = (__INTPTR_TYPE__)&_s.m_p; fg_TakeInt(i); } // B view as an integer, given
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void m4(S &_s) { void *pv = &_s.m_p; fg_TakeVoid(pv); } // B view as void *, given

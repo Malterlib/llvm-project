@@ -35,7 +35,8 @@ void j5(SP *_pA, SP *_pB, bool _b) { fg_Need((_b ? _pA : _pB)->m_q); } // B m_q 
 void j6(int const *_pF, bool _b, bool _c) { int const *pL = _pF; int const *const *pp = _b ? &g_p : (_c ? &g_Plain : &pL); fg_Need(*pp); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:132: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void j7(int const *_pF, bool _b) { int const *pL = _pF; auto &r = _b ? g_p : pL; fg_Need(r); } // B
-// CHECK-MESSAGES: :[[@LINE-1]]:90: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:90: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void j8(int const *_pF, int _n) { int const *a = &gc_X, *b = &gc_X, *c = &gc_X, *d = &gc_X, *e = &gc_X, *f = &gc_X, *g = &gc_X, *h = _pF;
 	int const **Arr[] = {&a, &b, &c, &d, &e, &f, &g, &h}; fg_Need(*Arr[_n]); } // B many places over the cap
 // CHECK-MESSAGES: :[[@LINE-1]]:64: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
@@ -60,8 +61,7 @@ void k6(int const *_pF) { CDer d; static_cast<CMid &>(d).m_p = _pF; fg_Need(d.m_
 void k7(int const *_pF) { CDer *p = fg_GetDer(); (p + 1)->CBase::m_p = _pF; } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
 void k8(int const *_pF) { auto pm = &CDer::m_i; (void)pm; CDer *p = fg_GetDer(); *&p->m_p = _pF; } // B
-// CHECK-MESSAGES: :[[@LINE-1]]:83: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:93: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:93: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
 void k9(int const *_pF) { CDer *p = fg_GetDer(); reinterpret_cast<CBase *>(reinterpret_cast<char *>(p) + 0)->m_p = _pF; } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:116: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
 void k10(int const *_pF) { CDer *p = fg_GetDer(); CBase b; b.m_p = &gc_X; *static_cast<CBase *>(p) = b; static_cast<CBase *>(p)->m_p = _pF; } // B
@@ -77,9 +77,7 @@ TCFuture<int> h3(bool _b) { DMibStaticStorage int const *p; if (_b) p = &gc_X; c
 // CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is given no value, so it hold{{.*}}
 TCFuture<int> h4(bool _b) { DMibStaticStorage int const *p; auto l = [&] { fg_Need(p); }; co_await fg_Wait(); if (_b) p = &gc_X; l(); co_return 0; } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is given no value, so it hold{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:70: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wher{{.*}}
-// CHECK-MESSAGES: :[[@LINE-3]]:71: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wher{{.*}}
-// CHECK-MESSAGES: :[[@LINE-4]]:130: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wher{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:71: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wher{{.*}}
 TCFuture<int> h5(bool _b) { struct { DMibStaticStorage int const *m_p; } s; co_await fg_Wait(); if (_b) s.m_p = &gc_X; fg_Need(s.m_p); co_return 0; } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but has no default member initi{{.*}}
 TCFuture<int> h6(bool _b) { DMibStaticStorage int const *p; for (int i = 0; i < 2; ++i) { if (i) fg_Need(p); co_await fg_Wait(); p = &gc_X; } co_return 0; } // C first read after assignment? i=1 reads p assigned at i=0: C

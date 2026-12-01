@@ -24,9 +24,7 @@ void e6() { int const **pp = (int const **)((char *)nullptr + (__INTPTR_TYPE__)&
 // CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void e7() { int Local = 0; unsigned long long u = (unsigned long long)&g_p; *(int const **)u = &Local; } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:96: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
 void e8() { int Local = 0; __INTPTR_TYPE__ i = (__INTPTR_TYPE__)&g_p; __INTPTR_TYPE__ j = i; *(int const **)j = &Local; } // B copy
 // CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:113: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
 void e9() { int Local = 0; __INTPTR_TYPE__ i = (__INTPTR_TYPE__)&g_p; *(int const **)(__INTPTR_TYPE__)(__UINTPTR_TYPE__)i = &Local; } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}

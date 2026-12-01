@@ -38,7 +38,7 @@ void c12() { __INTPTR_TYPE__ i = (__INTPTR_TYPE__)&g_p; fg_TakeInt(-(-i)); } // 
 void c13() { __INTPTR_TYPE__ i = (__INTPTR_TYPE__)&g_p; fg_TakeInt(~~i); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void c14() { int const **pp = &g_p; fg_TakePP(pp + 0); } // B pointer arithmetic
-// CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void c15() { char *pc = (char *)&g_p; fg_TakePP((int const **)(pc + 0)); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void c16() { __INTPTR_TYPE__ i = (__INTPTR_TYPE__)&g_p; fg_TakeInt(i + (__INTPTR_TYPE__)0); } // B

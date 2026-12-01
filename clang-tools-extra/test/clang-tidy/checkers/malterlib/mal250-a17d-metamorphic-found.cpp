@@ -38,14 +38,12 @@ void fg_Mutable(DMibStaticStorage int *_p)
 void fg_Direct(DMibStaticStorage int *_p)
 {
 	fg_Keep([&] [[clang::annotate("malterlib-static-storage")]] () -> int * { return _p; }()); // C the parameter itself
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:11: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
 }
 void fg_ByReference(DMibStaticStorage int *_p)
 {
 	[&]() { fg_Keep([&] [[clang::annotate("malterlib-static-storage")]] () -> int * { return _p; }()); }(); // C by reference throughout
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:19: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
 }
 // A view returned is seen through the function's result type: a reference to const can't change the slot.
 inline COperation g_Operation;

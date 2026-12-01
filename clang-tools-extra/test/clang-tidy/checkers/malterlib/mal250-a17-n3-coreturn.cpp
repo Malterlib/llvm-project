@@ -10,7 +10,7 @@ DMibStaticStorage int const *g_p = nullptr;
 TCFuture<int const **> x1(S &_s) { co_await fg_Wait(); co_return &_s.m_p; } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 TCFuture<int const **> x2(S &_s) { int const **pp = &_s.m_p; co_await fg_Wait(); co_return pp; } // B
-// CHECK-MESSAGES: :[[@LINE-1]]:92: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 TCFuture<int const **> x3() { co_return &g_p; } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 TCFuture<void *> x4() { co_return (void *)&g_p; } // B

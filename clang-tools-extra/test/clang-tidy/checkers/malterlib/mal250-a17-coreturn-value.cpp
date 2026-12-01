@@ -11,3 +11,4 @@ DMibStaticStorage TCFuture<int const *> fg_GiveStatic(DMibStaticStorage int cons
 TCFuture<int const **> fg_GiveSlot(DMibStaticStorage int const *_p) { co_await fg_Wait(); co_return &_p; } // W the slot
 // CHECK-MESSAGES: :[[@LINE-1]]:101: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
 TCFuture<int const *const *> fg_GiveConstSlot(DMibStaticStorage int const *_p) { co_await fg_Wait(); co_return &_p; } // C a const view
+// CHECK-MESSAGES: :[[@LINE-1]]:112: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}

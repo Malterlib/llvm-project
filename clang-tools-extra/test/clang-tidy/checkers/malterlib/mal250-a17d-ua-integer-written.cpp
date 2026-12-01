@@ -10,7 +10,6 @@ DMibStaticStorage int const *g_p = nullptr;
 struct S { DMibStaticStorage int const *m_p = nullptr; };
 void d1() { int Local = 0; __INTPTR_TYPE__ i = (__INTPTR_TYPE__)&g_p; *(int const **)i = &Local; } // B control: no arithmetic
 // CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:90: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
 void d2() { int Local = 0; __INTPTR_TYPE__ i = (__INTPTR_TYPE__)&g_p; *(int const **)(i + 0) = &Local; } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void d3() { int Local = 0; __INTPTR_TYPE__ i = (__INTPTR_TYPE__)&g_p; i |= 0; *(int const **)i = &Local; } // B

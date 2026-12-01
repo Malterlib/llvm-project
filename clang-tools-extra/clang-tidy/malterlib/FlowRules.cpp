@@ -496,17 +496,12 @@ private:
   /// models is given its member function in, and that function.
   llvm::DenseMap<unsigned, const FunctionDecl *> BinderSlots;
 
-  /// The leaving rows: a non-const view of an annotated slot given to a
-  /// call that may change it or keep it, returned, or stored where it isn't
-  /// followed (memory, an OPEN cell).
-  /// A view \p Given, of the operand that names \p Named, used by \p
-  /// Instruction: of each annotated slot it shows that it can change (its
-  /// places' own declarations; what the operand names), reported
-  /// Unfollowed unless \p bFollowed and it still shows that slot as a place
-  /// (CONTRACTS.md §2.5.0: followed only while it is an exact place).
-  void leavingValue(const CValue &Given, llvm::ArrayRef<const Decl *> Named,
-                    const CInstruction &Instruction, unsigned iOperand,
-                    bool bFollowed = false);
+  /// The declarations whose view \p Operand's form shows: what a place, an
+  /// address formed in its expression, a step, a conditional or a conversion
+  /// (not to const, not through an integer) names; a loaded or computed
+  /// value shows none.
+  void formViews(const COperand &Operand, llvm::SmallVectorImpl<const Decl *> &Out,
+                 llvm::DenseSet<unsigned> &Seen) const;
 
 public:
   /// THE leaving row: the solver's event of an operand its table says
@@ -710,8 +705,8 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
     TemporaryInit[Instruction.Target.Id] = Instruction.Operands[0];
   const CValue Destination = Solver.valueOf(S, Instruction.Target);
   // The sinks: the declarations the destination operand names, whatever
-  // the object is (CONTRACTS.md §2.5.0), and those of the places a followed
-  // view of a slot shows.
+  // the object is (CONTRACTS.md §2.5.0); no view is followed through a cell
+  // to a sink.
   llvm::SmallVector<const Decl *, 2> Sinks = named(Instruction.Target);
   for (const CTarget Target : Destination.Targets) {
     if (Target.kind() != ETarget::Place)
@@ -721,8 +716,6 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
         Closure >= 0 && LeavingClosures.contains(Closure))
       handedOut(Instruction, S, 0, Solver.valueOf(S, Instruction.Operands[0]));
     const Decl *Declared = declarationOf(Target.id());
-    if (Declared && !llvm::is_contained(Sinks, Declared))
-      Sinks.push_back(Declared);
     // A capture: a member of a closure (a lambda's field; a block's member,
     // named by the variable it copies).
     const CPlace &Stored = Solver.place(Target.id());
@@ -1133,64 +1126,119 @@ void CVerification::call(const CInstruction &Instruction, CState &S) {
   }
 }
 
-void CVerification::leavingValue(const CValue &Given,
-                                 llvm::ArrayRef<const Decl *> Named,
-                                 const CInstruction &Instruction,
-                                 unsigned iOperand, bool bFollowed) {
-  // The slots it shows and can change: each Mut place's own declaration;
-  // what the operand names, when the view can change what it shows.
-  llvm::SmallVector<const Decl *, 2> Slots;
-  bool bMut = false;
-  for (const CTarget Target : Given.Targets) {
-    if (!Target.mut() || (Target.kind() != ETarget::Place &&
-                          Target.kind() != ETarget::Unknown))
-      continue;
-    bMut = true;
-    if (Target.kind() != ETarget::Place)
-      continue;
-    if (const Decl *Declared = declarationOf(Target.id());
-        Declared && !llvm::is_contained(Slots, Declared))
-      Slots.push_back(Declared);
+void CVerification::formViews(const COperand &Operand,
+                              llvm::SmallVectorImpl<const Decl *> &Out,
+                              llvm::DenseSet<unsigned> &Seen) const {
+  auto Add = [&](const Decl *Declared) {
+    if (Declared && !llvm::is_contained(Out, Declared))
+      Out.push_back(Declared);
+  };
+  switch (Operand.Kind) {
+  case EOperand::Place:
+  case EOperand::Address:
+  case EOperand::Object:
+    Add(declarationOf(Operand.Id));
+    return;
+  case EOperand::Register:
+    break;
+  case EOperand::None:
+  case EOperand::Null:
+  case EOperand::Function:
+  case EOperand::Number:
+  case EOperand::Unknown:
+    return;
   }
-  if (bMut)
-    for (const Decl *Declared : Named)
-      if (!llvm::is_contained(Slots, Declared))
-        Slots.push_back(Declared);
-  for (const Decl *Declared : Slots) {
-    // Followed: while it shows the slot as a place.
-    if (bFollowed && llvm::any_of(Given.Targets, [&](CTarget Target) {
-          return Target.kind() == ETarget::Place &&
-                 declarationOf(Target.id()) == Declared;
-        }))
-      continue;
-    for (const CRow &Row : Rows)
-      if (Row.Cell == ECell::Leaving && Row.Site == ESite::MutableViewEscapes &&
-          carries(Declared, Row.Annotation))
-        report(CRowFinding::EKind::Unfollowed, Instruction, iOperand,
-               dyn_cast<NamedDecl>(Declared));
+  if (!Seen.insert(Operand.Id).second)
+    return;
+  const auto It = Definitions.find(Operand.Id);
+  if (It == Definitions.end())
+    return;
+  for (const auto &[Block, Index] : It->second) {
+    const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+    switch (Made.Op) {
+    case EOp::Field:
+      Add(Made.Declaration);
+      break;
+    case EOp::Move:
+      for (const COperand &Arm : Made.Operands)
+        formViews(Arm, Out, Seen);
+      break;
+    case EOp::Addr:
+    case EOp::Deref:
+      formViews(Made.Target, Out, Seen);
+      break;
+    case EOp::Pointer:
+      // Made const it is consumed; from or to an integer it is no view.
+      switch (static_cast<EPointer>(Made.Kind)) {
+      case EPointer::Base:
+      case EPointer::Derived:
+      case EPointer::Unconst:
+      case EPointer::Bits:
+      case EPointer::Dynamic:
+      case EPointer::OrNull:
+        formViews(Made.Operands.empty() ? Made.Target : Made.Operands[0], Out,
+                  Seen);
+        break;
+      case EPointer::Const:
+      case EPointer::FromInt:
+      case EPointer::ToInt:
+        break;
+      }
+      break;
+    default:
+      // A loaded or computed value: no view formed here.
+      break;
+    }
   }
 }
 
 void CVerification::leavesAt(unsigned Block, unsigned Index,
                             unsigned iOperand, CState &S, const CValue &Own,
-                            const CValue &Carried, bool bFollowed) {
+                            const CValue &, bool) {
   CurrentBlock = Block;
   CurrentIndex = Index;
   const CInstruction &Instruction = IR.Blocks[Block].Instructions[Index];
   const bool bOperand =
       iOperand < Instruction.Operands.size() || iOperand == TargetOperand;
+  if (!bOperand && iOperand != ~0u)
+    return;
   const COperand Operand = iOperand == TargetOperand ? Instruction.Target
-                           : bOperand ? Instruction.Operands[iOperand]
-                                      : COperand();
+                           : iOperand == ~0u
+                               ? (Instruction.Op == EOp::Call
+                                      ? Instruction.Callee
+                                      : Instruction.Target)
+                               : Instruction.Operands[iOperand];
   // A default argument is judged where it is written.
   if (Operand.Kind == EOperand::Register && Defaults.contains(Operand.Id))
     return;
-  CValue Leaving = Carried;
-  CValue Shown = Own;
+  // THE leaving row (CONTRACTS.md §2.5.0, after the fifth audit): the slots
+  // annotated so whose non-const view the operand's FORM shows (formed in
+  // its expression: an address, a place, its steps, a conditional, a
+  // conversion that isn't to const), when the operand can change what it
+  // shows (a reference to const can't). A value read from anywhere shows
+  // none: no view is followed through a cell.
+  COperand Form = Operand;
+  bool bMut = llvm::any_of(Own.Targets, [](CTarget Target) {
+    return Target.mut() && (Target.kind() == ETarget::Place ||
+                            Target.kind() == ETarget::Unknown);
+  });
+  // A prvalue given through a temporary (an actor call's argument, a
+  // `co_return`'s): what the temporary was made with.
+  auto Made = [&](const COperand &Given) -> COperand {
+    if ((Given.Kind == EOperand::Place || Given.Kind == EOperand::Address ||
+         Given.Kind == EOperand::Object) &&
+        Solver.place(Given.Id).Root == ERoot::Temporary &&
+        Solver.place(Given.Id).Path.empty())
+      if (const auto It = TemporaryInit.find(Given.Id);
+          It != TemporaryInit.end())
+        return It->second;
+    return {};
+  };
   // An argument of an actor call leaves as one of a direct call of the
   // member function: to a parameter by value, what it designates.
   if (const std::optional<CBoundCall> Bound = boundCallOf(Instruction);
-      Bound && bOperand && iOperand >= Bound->FirstOperand) {
+      Bound && iOperand < Instruction.Operands.size() &&
+      iOperand >= Bound->FirstOperand) {
     const auto *Method = dyn_cast<CXXMethodDecl>(Bound->Target);
     const unsigned Skip =
         Method && Method->isExplicitObjectMemberFunction() ? 1 : 0;
@@ -1198,40 +1246,40 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
     if (iParameter < Bound->Target->getNumParams()) {
       const QualType Type =
           Bound->Target->getParamDecl(iParameter)->getType();
-      CValue Given = Type->isReferenceType()
-                         ? Solver.valueOf(S, Operand)
-                         : Solver.load(S, Solver.valueOf(S, Operand),
-                                       namedAll(Operand));
-      // Seen through a reference to const it can't change what it shows.
-      if (Type->isReferenceType() &&
-          Type.getNonReferenceType().isConstQualified())
-        for (CTarget &Target : Given.Targets)
-          Target = Target.withMut(false);
-      Shown = Given;
-      Leaving = Solver.carried(S, Given);
+      if (Type->isReferenceType())
+        bMut = bMut && !Type.getNonReferenceType().isConstQualified();
+      else {
+        Form = Made(Operand);
+        bMut = true;
+      }
     }
   }
-  // What the operand names leaves only when its own view can change what it
-  // shows (not when what it carries can: that is judged by those targets).
-  // A `co_return`'s promise call: what leaves is the value the future gets
-  // (as the Coreturn sink reads it); an object `return_value` converts
-  // leaves itself.
-  if (Instruction.bCoreturn && bOperand && iOperand == 1) {
+  // A `co_return`'s promise call: what leaves is the value the future gets;
+  // an object `return_value` converts leaves itself.
+  if (Instruction.bCoreturn && iOperand == 1) {
     bool bConverted = false;
     const CValue Value = coreturned(Instruction, S, bConverted);
     if (!bConverted) {
-      Shown = Value;
-      Leaving = Solver.carried(S, Shown);
-    }
-  }
-  llvm::SmallVector<const Decl *, 2> Named;
-  if (bOperand && llvm::any_of(Shown.Targets, [](CTarget Target) {
+      bMut = llvm::any_of(Value.Targets, [](CTarget Target) {
         return Target.mut() && (Target.kind() == ETarget::Place ||
                                 Target.kind() == ETarget::Unknown);
-      }))
-    Named = named(Operand);
-  leavingValue(Leaving, Named, Instruction, bOperand ? iOperand : 0,
-               bFollowed);
+      });
+      if (const COperand Initial = Made(Operand))
+        Form = Initial;
+    }
+  }
+  if (!bMut)
+    return;
+  llvm::SmallVector<const Decl *, 2> Slots;
+  llvm::DenseSet<unsigned> Seen;
+  formViews(Form, Slots, Seen);
+  for (const Decl *Declared : Slots)
+    for (const CRow &Row : Rows)
+      if (Row.Cell == ECell::Leaving && Row.Site == ESite::MutableViewEscapes &&
+          carries(Declared, Row.Annotation))
+        report(CRowFinding::EKind::Unfollowed, Instruction,
+               iOperand < Instruction.Operands.size() ? iOperand : 0,
+               dyn_cast<NamedDecl>(Declared));
 }
 
 CValue CVerification::coreturned(const CInstruction &Instruction, CState &S,
