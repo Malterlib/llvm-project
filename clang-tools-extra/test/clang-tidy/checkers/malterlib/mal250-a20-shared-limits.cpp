@@ -143,3 +143,16 @@ struct D03 : B02 { DMibStaticStorage TV m_p = &gc_C; D03() : B02(m_p) {} }; // L
 struct VD2 : virtual VX, VB { VD2() : VX(m_p) {} }; // LIMIT
 void c01() { char L = 0; fg_Need(&L); } // B a control reported by both engines
 // CHECK-MESSAGES: :[[@LINE-1]]:34: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
+// Assignment 21 item 3 (CONTRACTS.md §2.5.0, after the eighth audit): more limits shared with the old engine.
+// (d) A member read after an explicit destructor call (and before the object is made again).
+struct CH21 { CS m_s; };
+void l01(CH21 &_h) { _h.m_s.~CS(); fg_Need(_h.m_s.m_p); new (&_h.m_s) CS; } // LIMIT
+void l02() { CS s; s.~CS(); fg_Need(s.m_p); new (&s) CS; } // LIMIT
+// (e) _Atomic(T) deduced into an annotated template parameter.
+template <typename T> void fg_NeedT21(DMibStaticStorage T _p);
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but the annotation is only {{.*}}
+void l03() { char L = 0; _Atomic(TV) a = &L; fg_NeedT21(a); } // LIMIT
+// (f) The catch-parameter misuse inside a generic lambda.
+void l04() { [](auto) { char L = 0; try { throw &L; } catch (DMibStaticStorage TV x) { (void)x; } }(0); } // LIMIT
+// (g) An awaited actor call whose target is annotated on its result is not a source (a false positive of both engines):
+// the test header's bound calls give an int, so it is pinned by the real-header gate (real-headers/wrong-edits8.cpp C1).
