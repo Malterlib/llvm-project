@@ -9,8 +9,11 @@ void fg_Need(DMibStaticStorage int const *_p);
 DMibStaticStorage int const *g_p = nullptr;
 int const *g_q = nullptr;
 void d8() { int const **pp = &g_p; if (pp == nullptr) return; int const *const *q = pp; fg_Need(*q); } // C
+// CHECK-MESSAGES: :[[@LINE-1]]:97: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void d9() { int const **pp = &g_p; if (pp) fg_Need(*pp); } // C
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void d10() { int const **pp = &g_p; if (pp != &g_q) fg_Need(*pp); } // C
+// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 bool d11() { int const **pp = &g_p; return !pp; } // C
 void d12() { int const **pp = &g_p; bool b = pp == &g_q; (void)b; } // C
 // A relational comparison or a difference is arithmetic: it leaves.

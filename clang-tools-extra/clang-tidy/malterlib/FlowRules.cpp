@@ -197,6 +197,10 @@ public:
       for (unsigned Index = 0; Index < IR.Blocks[Block].Instructions.size();
            ++Index) {
         const CInstruction &Each = IR.Blocks[Block].Instructions[Index];
+        if (Each.Result)
+          Definitions[Each.Result].push_back({Block, Index});
+        if (Each.Op == EOp::Load && Each.Target.Kind == EOperand::Place)
+          TemporaryLoaded.insert(Each.Target.Id);
         if (Each.Op == EOp::Default && Each.Result)
           Defaults.insert(Each.Result);
         if (Each.Op == EOp::MkClosure &&
@@ -249,10 +253,128 @@ public:
 private:
   /// The sink rows' annotation \p Declared carries, if any, at \p Site.
   bool sinkOf(const Decl *Declared, ESite Site, EAnnotation &Annotation) const;
-  /// Proves \p Value for the row of \p Annotation; reports a failure.
-  void prove(EAnnotation Annotation, const CValue &Value,
+  /// Reports \p Declared Unproven at operand \p iOperand of \p Instruction
+  /// unless \p bProven (the row of \p Annotation's proof).
+  void prove(EAnnotation Annotation, bool bProven,
              const CInstruction &Instruction, unsigned iOperand,
              const NamedDecl *Declared);
+  /// THE proof of the static-storage rows (CONTRACTS.md §2.5, §2.5.0 after
+  /// the fifth audit): whether \p Operand is proven static or null by the
+  /// specification's closed list alone, evaluated on VALUE FORMS through the
+  /// registers that make it (their definitions in the IR): null; the address
+  /// of a place of static storage and its containment steps (a member that
+  /// isn't a reference, a base, an element, a pointer stepped by a number);
+  /// what a load of a declaration annotated so gives (its declaration says,
+  /// whatever cell or memory it is in), after it has its value; the result
+  /// of a call of a function annotated on its result (awaited too) when no
+  /// object or argument is under initialization; a conditional or comma of
+  /// such (every arm, reached or not); an implicit conversion that keeps the
+  /// value (to a base, adding const); the result of a lambda called in
+  /// place. What the solver knows a cell holds is never read: from the solver
+  /// only the places an operand designates, for `hasItsValue`.
+  bool proven(const COperand &Operand, CState &S,
+              llvm::DenseSet<unsigned> &Seen);
+  bool proven(const COperand &Operand, CState &S) {
+    llvm::DenseSet<unsigned> Seen;
+    return proven(Operand, S, Seen);
+  }
+  /// What reading the place(s) \p Designated designates gives, proven: the
+  /// declarations it names, each annotated so (a load source), and each
+  /// place having its value; or, of a temporary of the same full expression
+  /// (written once, its address given only to calls, never loaded here), the
+  /// value it was made with.
+  bool loadProven(const COperand &Designated, CState &S,
+                  llvm::DenseSet<unsigned> &Seen);
+  /// Whether \p Declared is a source of a row at \p Site (CONTRACTS.md §2.5
+  /// (1)): a declaration annotated so loaded, a function annotated on its
+  /// result called, a coroutine annotated so whose result is a future
+  /// awaited.
+  bool sourceOf(const Decl *Declared, ESite Site) const {
+    for (const CRow &Row : Rows)
+      if (Row.Cell == ECell::Source && Row.Site == Site &&
+          carries(Declared, Row.Annotation) &&
+          (Site != ESite::AwaitResult ||
+           returnsMalterlibFuture(cast<FunctionDecl>(Declared))))
+        return true;
+    return false;
+  }
+  /// The places \p Operand designates by its form (the IR's places, their
+  /// steps, an address, a dereference of one, a conversion, the arms of a
+  /// conditional); a loaded or computed value designates none here.
+  void formPlaces(const COperand &Operand, llvm::SmallVectorImpl<unsigned> &Out,
+                  llvm::DenseSet<unsigned> &Seen) {
+    switch (Operand.Kind) {
+    case EOperand::Place:
+    case EOperand::Address:
+    case EOperand::Object:
+      Out.push_back(Operand.Id);
+      return;
+    case EOperand::Register:
+      break;
+    case EOperand::None:
+    case EOperand::Null:
+    case EOperand::Function:
+    case EOperand::Number:
+    case EOperand::Unknown:
+      return;
+    }
+    if (!Seen.insert(Operand.Id).second)
+      return;
+    const auto It = Definitions.find(Operand.Id);
+    if (It == Definitions.end())
+      return;
+    for (const auto &[Block, Index] : It->second) {
+      const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+      switch (Made.Op) {
+      case EOp::Deref:
+      case EOp::Addr:
+        formPlaces(Made.Target, Out, Seen);
+        break;
+      case EOp::Pointer:
+        if (static_cast<EPointer>(Made.Kind) != EPointer::FromInt &&
+            static_cast<EPointer>(Made.Kind) != EPointer::ToInt)
+          formPlaces(Made.Operands.empty() ? Made.Target : Made.Operands[0],
+                     Out, Seen);
+        break;
+      case EOp::Move:
+        for (const COperand &Arm : Made.Operands)
+          formPlaces(Arm, Out, Seen);
+        break;
+      case EOp::Field:
+      case EOp::Base:
+      case EOp::Element: {
+        llvm::SmallVector<unsigned, 2> Bases;
+        formPlaces(Made.Target, Bases, Seen);
+        const CStep Step{Made.Op == EOp::Field  ? EStep::Field
+                         : Made.Op == EOp::Base ? EStep::Base
+                                                : EStep::Element,
+                         Made.Declaration, Made.Index};
+        for (const unsigned Base : Bases)
+          Out.push_back(Solver.stepped(Base, {Step}));
+        break;
+      }
+      default:
+        break;
+      }
+    }
+  }
+  /// Whether every place \p Operand designates by its form has its value
+  /// (hasItsValue).
+  bool givenValue(const COperand &Operand, CState &S) {
+    llvm::SmallVector<unsigned, 2> Places;
+    llvm::DenseSet<unsigned> Seen;
+    formPlaces(Operand, Places, Seen);
+    return llvm::all_of(Places, [&](unsigned Place) {
+      return Solver.hasItsValue(S, Place);
+    });
+  }
+  /// The instructions defining each register.
+  llvm::DenseMap<unsigned, llvm::SmallVector<std::pair<unsigned, unsigned>, 1>>
+      Definitions;
+  /// The temporaries a `load` reads in this root (one extended by a
+  /// reference, read where it is used): never judged by what they were made
+  /// with.
+  llvm::DenseSet<unsigned> TemporaryLoaded;
   void report(CRowFinding::EKind Kind, const CInstruction &Instruction,
               unsigned iOperand, const NamedDecl *Declared);
   /// The declaration a place of the solver names (declarationNamed).
@@ -309,6 +431,8 @@ private:
   /// to const is a const view.
   CValue coreturned(const CInstruction &Instruction, CState &S,
                     bool &bConverted);
+  /// The same value, proven (proven, loadProven).
+  bool coreturnedProven(const CInstruction &Instruction, CState &S);
 
   llvm::ArrayRef<CRow> Rows;
   CFlowSolver &Solver;
@@ -336,7 +460,7 @@ private:
   /// The value each temporary was initialized with, where it is made: what
   /// a prvalue given to the binder is (it is judged as an argument of a
   /// direct call of the target, §2.0.4).
-  llvm::DenseMap<unsigned, CValue> TemporaryInit;
+  llvm::DenseMap<unsigned, COperand> TemporaryInit;
   /// Of each place, how often the IR writes it; the places whose address
   /// goes elsewhere than to a call. A temporary is judged by the value it was
   /// made with only when it is written once and its address goes only to
@@ -424,19 +548,149 @@ void CVerification::report(CRowFinding::EKind Kind,
   Report(Finding);
 }
 
-void CVerification::prove(EAnnotation Annotation, const CValue &Value,
+void CVerification::prove(EAnnotation, bool bProven,
                           const CInstruction &Instruction, unsigned iOperand,
                           const NamedDecl *Declared) {
-  bool bProven = false;
-  for (const CRow &Row : Rows)
-    if (Row.Annotation == Annotation && Row.Cell == ECell::Sink)
-      switch (Row.Proof) {
-      case EProof::StaticOrNull:
-        bProven = isStaticOrNull(Solver, Value);
-        break;
-      }
   if (!bProven)
     report(CRowFinding::EKind::Unproven, Instruction, iOperand, Declared);
+}
+
+bool CVerification::proven(const COperand &Operand, CState &S,
+                           llvm::DenseSet<unsigned> &Seen) {
+  switch (Operand.Kind) {
+  case EOperand::Null:
+    return true;
+  case EOperand::Place:
+  case EOperand::Address:
+  case EOperand::Object:
+    return isStaticPlace(Solver, Operand.Id);
+  case EOperand::None:
+  case EOperand::Function:
+  case EOperand::Number:
+  case EOperand::Unknown:
+    return false;
+  case EOperand::Register:
+    break;
+  }
+  if (!Seen.insert(Operand.Id).second)
+    return false;
+  const auto It = Definitions.find(Operand.Id);
+  if (It == Definitions.end())
+    return false;
+  // Every definition (every arm of a conditional, reached or not).
+  for (const auto &[Block, Index] : It->second) {
+    const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+    bool bProven = false;
+    switch (Made.Op) {
+    case EOp::Load:
+      bProven = loadProven(Made.Target, S, Seen);
+      break;
+    case EOp::Field:
+      // Containment: a member that isn't a reference (of a member pointer,
+      // some member of the object).
+      bProven = !(isa_and_nonnull<FieldDecl>(Made.Declaration) &&
+                  cast<FieldDecl>(Made.Declaration)
+                      ->getType()
+                      ->isReferenceType()) &&
+                proven(Made.Target, S, Seen);
+      break;
+    case EOp::Base:
+    case EOp::Element:
+    case EOp::Deref:
+    case EOp::Addr:
+      bProven = proven(Made.Target, S, Seen);
+      break;
+    case EOp::Move:
+      bProven = !Made.Operands.empty() &&
+                llvm::all_of(Made.Operands, [&](const COperand &Arm) {
+                  return proven(Arm, S, Seen);
+                });
+      break;
+    case EOp::Pointer:
+      // An implicit conversion keeping the value: to a base, adding const
+      // (list B); a null-checked allocation is the allocation or null.
+      switch (static_cast<EPointer>(Made.Kind)) {
+      case EPointer::Base:
+      case EPointer::Const:
+      case EPointer::OrNull:
+        bProven = proven(Made.Operands.empty() ? Made.Target : Made.Operands[0],
+                         S, Seen);
+        break;
+      case EPointer::Derived:
+      case EPointer::Bits:
+      case EPointer::Unconst:
+      case EPointer::FromInt:
+      case EPointer::ToInt:
+      case EPointer::Dynamic:
+        break;
+      }
+      break;
+    case EOp::PtrAdd:
+      bProven = !Made.Operands.empty() && proven(Made.Operands[0], S, Seen);
+      break;
+    case EOp::Call:
+    case EOp::Construct: {
+      // A call of a function annotated on its result, or an awaited call of
+      // a coroutine annotated so, made with nothing under initialization.
+      const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+      const bool bSource =
+          (Made.Op == EOp::Construct ||
+           static_cast<ECall>(Made.Kind) != ECall::Indirect) &&
+          ((Made.Awaited && sourceOf(Made.Awaited, ESite::AwaitResult)) ||
+           (Callee && sourceOf(Callee, ESite::CallResult)));
+      bProven = bSource && llvm::all_of(Made.Operands, [&](const COperand &Op) {
+                  return givenValue(Op, S);
+                });
+      break;
+    }
+    case EOp::Store:
+    case EOp::Compute:
+    case EOp::MkClosure:
+    case EOp::Suspend:
+    case EOp::Ret:
+    case EOp::Coret:
+    case EOp::RampRet:
+    case EOp::Throw:
+    case EOp::InitDone:
+    case EOp::Decl:
+    case EOp::Ends:
+    case EOp::Unwound:
+    case EOp::EndLife:
+    case EOp::Param:
+    case EOp::CatchParam:
+    case EOp::Default:
+    case EOp::FormFn:
+    case EOp::Point:
+    case EOp::Unknown:
+      break;
+    }
+    if (!bProven)
+      return false;
+  }
+  return true;
+}
+
+bool CVerification::loadProven(const COperand &Designated, CState &S,
+                               llvm::DenseSet<unsigned> &Seen) {
+  const llvm::SmallVector<const Decl *, 2> Named = namedAll(Designated);
+  if (!Named.empty() && llvm::all_of(Named, [&](const Decl *Declared) {
+        return Declared && !isa<FunctionDecl>(Declared) &&
+               sourceOf(Declared, ESite::Load);
+      }))
+    return givenValue(Designated, S);
+  // A temporary of the same full expression: what it was made with.
+  if ((Designated.Kind == EOperand::Place ||
+       Designated.Kind == EOperand::Address ||
+       Designated.Kind == EOperand::Object) &&
+      Solver.place(Designated.Id).Root == ERoot::Temporary &&
+      Solver.place(Designated.Id).Path.empty() &&
+      TemporaryWrites.lookup(Designated.Id) == 1 &&
+      !TemporaryAddressKept.contains(Designated.Id) &&
+      !TemporaryLoaded.contains(Designated.Id))
+    if (const auto It = TemporaryInit.find(Designated.Id);
+        It != TemporaryInit.end())
+      return proven(It->second, S, Seen);
+  return false;
 }
 
 void CVerification::store(const CInstruction &Instruction, CState &S) {
@@ -453,8 +707,7 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
       static_cast<EStore>(Instruction.Kind) == EStore::Init &&
       Solver.place(Instruction.Target.Id).Root == ERoot::Temporary &&
       Solver.place(Instruction.Target.Id).Path.empty())
-    TemporaryInit[Instruction.Target.Id] =
-        Solver.valueOf(S, Instruction.Operands[0]);
+    TemporaryInit[Instruction.Target.Id] = Instruction.Operands[0];
   const CValue Destination = Solver.valueOf(S, Instruction.Target);
   // The sinks: the declarations the destination operand names, whatever
   // the object is (CONTRACTS.md §2.5.0), and those of the places a followed
@@ -490,8 +743,8 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
     EAnnotation Annotation;
     if (!sinkOf(Declared, ESite::Store, Annotation))
       continue;
-    prove(Annotation, Solver.valueOf(S, Instruction.Operands[0]), Instruction,
-          0, dyn_cast<NamedDecl>(Declared));
+    prove(Annotation, proven(Instruction.Operands[0], S), Instruction, 0,
+          dyn_cast<NamedDecl>(Declared));
   }
 }
 
@@ -708,7 +961,6 @@ void CVerification::bound(const CInstruction &Instruction,
     }
     // A prvalue: the value its temporary was made with; an array: what it
     // decays to at the member function's parameter.
-    CValue Value;
     const bool bArray =
         Given.Targets.size() == 1 &&
         Given.Targets[0].kind() == ETarget::Place &&
@@ -716,20 +968,12 @@ void CVerification::bound(const CInstruction &Instruction,
         Solver.placeType(Given.Targets[0].id())
             ->getUnqualifiedDesugaredType()
             ->isArrayType();
-    if (Parameter->getType()->isReferenceType() || bArray)
-      Value = Given;
-    else if (const auto It =
-                 Given.Targets.size() == 1 &&
-                         Given.Targets[0].kind() == ETarget::Place &&
-                         TemporaryWrites.lookup(Given.Targets[0].id()) == 1 &&
-                         !TemporaryAddressKept.contains(Given.Targets[0].id())
-                     ? TemporaryInit.find(Given.Targets[0].id())
-                     : TemporaryInit.end();
-             It != TemporaryInit.end())
-      Value = It->second;
-    else
-      Value = Solver.load(S, Given, namedAll(Instruction.Operands[iOperand]));
-    prove(Annotation, Value, Instruction, iOperand, Parameter);
+    llvm::DenseSet<unsigned> Seen;
+    const bool bProven =
+        Parameter->getType()->isReferenceType() || bArray
+            ? proven(Instruction.Operands[iOperand], S)
+            : loadProven(Instruction.Operands[iOperand], S, Seen);
+    prove(Annotation, bProven, Instruction, iOperand, Parameter);
   }
 }
 
@@ -859,8 +1103,7 @@ void CVerification::call(const CInstruction &Instruction, CState &S) {
     if (!Coroutine || Instruction.Operands.size() < 2 ||
         !sinkOf(Coroutine, ESite::Coreturn, Annotation))
       return;
-    bool bConverted = false;
-    prove(Annotation, coreturned(Instruction, S, bConverted), Instruction, 1,
+    prove(Annotation, coreturnedProven(Instruction, S), Instruction, 1,
           Coroutine);
     return;
   }
@@ -885,7 +1128,7 @@ void CVerification::call(const CInstruction &Instruction, CState &S) {
     EAnnotation Annotation;
     if (!sinkOf(Parameter, ESite::Argument, Annotation))
       continue;
-    prove(Annotation, Solver.valueOf(S, Operand), Instruction, iOperand,
+    prove(Annotation, proven(Operand, S), Instruction, iOperand,
           Parameter);
   }
 }
@@ -1028,6 +1271,29 @@ CValue CVerification::coreturned(const CInstruction &Instruction, CState &S,
   return Value;
 }
 
+bool CVerification::coreturnedProven(const CInstruction &Instruction,
+                                     CState &S) {
+  const COperand &Operand = Instruction.Operands[1];
+  const auto *Callee = dyn_cast_or_null<FunctionDecl>(Instruction.Declaration);
+  if (!Callee || Callee->getNumParams() != 1 ||
+      !Callee->getParamDecl(0)->getType()->isReferenceType())
+    return proven(Operand, S);
+  QualType Future;
+  if (const auto *Coroutine = dyn_cast_or_null<FunctionDecl>(IR.Owner))
+    if (const auto *Made = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+            Coroutine->getReturnType()->getAsCXXRecordDecl());
+        Made && isMalterlibFutureType(Coroutine->getReturnType()) &&
+        Made->getTemplateArgs().size() >= 1 &&
+        Made->getTemplateArgs()[0].getKind() == TemplateArgument::Type)
+      Future = Made->getTemplateArgs()[0].getAsType();
+  if (!Future.isNull() && Future->isReferenceType())
+    return proven(Operand, S);
+  if (Callee->getParamDecl(0)->getType().getNonReferenceType()->isRecordType())
+    return false;
+  llvm::DenseSet<unsigned> Seen;
+  return loadProven(Operand, S, Seen);
+}
+
 void CVerification::ret(const CInstruction &Instruction, CState &S) {
   if (Instruction.Operands.empty() || Instruction.Context != 0)
     return;
@@ -1038,8 +1304,8 @@ void CVerification::ret(const CInstruction &Instruction, CState &S) {
   // parameter that can change it.
   if (IR.Kind == ERootKind::DefaultArgument) {
     if (sinkOf(Owner, ESite::Argument, Annotation))
-      prove(Annotation, Solver.valueOf(S, Instruction.Operands[0]),
-            Instruction, 0, Owner);
+      prove(Annotation, proven(Instruction.Operands[0], S), Instruction, 0,
+            Owner);
     return;
   }
   // A future returned that a call of a function annotated alike made.
@@ -1050,7 +1316,7 @@ void CVerification::ret(const CInstruction &Instruction, CState &S) {
   const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
   if (!Function || !sinkOf(Function, ESite::Return, Annotation))
     return;
-  prove(Annotation, Solver.valueOf(S, Instruction.Operands[0]), Instruction,
+  prove(Annotation, proven(Instruction.Operands[0], S), Instruction,
         0, Function);
 }
 

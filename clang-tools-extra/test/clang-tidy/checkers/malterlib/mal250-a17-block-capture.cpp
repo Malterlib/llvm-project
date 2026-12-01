@@ -11,6 +11,7 @@ void fg_Store(void (^)());
 void fg_Before() { CDescription Local; CDescription const *p = &gc_Description; p = &Local; fg_Store(^{ fg_Need(p); }); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:113: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void fg_After() { CDescription Local; CDescription const *p = &gc_Description; fg_Store(^{ fg_Need(p); }); p = &Local; fg_Need(p); } // C in the block, W after
-// CHECK-MESSAGES: :[[@LINE-1]]:128: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:100: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:128: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void fg_Two(bool b) { CDescription Local; CDescription const *p = &gc_Description; if (b) p = &Local; fg_Store(^{ fg_Need(p); }); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:123: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}

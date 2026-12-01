@@ -16,6 +16,7 @@ void fg_Reset(char const *&_rpName = g_pStatic);
 void fg_ResetGiven() { fg_Reset(g_pStatic); } // W the slot given to what can change it
 // CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'g_pStatic' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given h{{.*}}
 void fg_Take(DMibStaticStorage char const *_p = (char const *)&g_Plain); // W at the default
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void fg_TakeDefault() { fg_Take(); } // C reported where written
 struct CApp : CActor { TCFuture<int> f_Do(DMibStaticStorage CPlain const *_p) { co_await fg_Wait(); co_return 0; } };
 TCFuture<int> fg_PackKept(TCActor<CApp> App)

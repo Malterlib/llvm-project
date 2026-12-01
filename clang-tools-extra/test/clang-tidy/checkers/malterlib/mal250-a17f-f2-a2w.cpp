@@ -20,13 +20,17 @@ void w4(int const *_pF) { int const *&r = fg_Get()->m_p; r = _pF; } // B
 // CHECK-MESSAGES: :[[@LINE-2]]:43: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void w5(int const *_pF) { [&](int const *&_r) { _r = _pF; }(fg_Get()->m_p); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:54: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
 void w6(int const *_pF) { ([&]() -> int const *& { return fg_Get()->m_p; }()) = _pF; } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:81: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
 void w7(int const *_pF) { *[&]() { return &fg_Get()->m_p; }() = _pF; } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:43: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-3]]:65: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
 void w8(int const *_pF) { *({ &fg_Get()->m_p; }) = _pF; } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:52: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
 void w9(int const *_pF) { *(0, &fg_Get()->m_p) = _pF; } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:50: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}

@@ -19,3 +19,4 @@ void f2(bool b) { fg_Need(b ? fg_Get()->m_p : g_pS); } // C
 void f3(bool b, CD const *_pF) { fg_Need(b ? fg_Get()->m_p : _pF); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void f4(bool b) { CD const *const &r = *(fg_Plain() ? &g_pS : &g_pS); fg_Need(r); } // C
+// CHECK-MESSAGES: :[[@LINE-1]]:79: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}

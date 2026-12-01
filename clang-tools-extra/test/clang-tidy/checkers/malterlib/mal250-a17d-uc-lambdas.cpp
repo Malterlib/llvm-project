@@ -65,4 +65,3 @@ struct CNonTrivial
 };
 void l1() { auto f = [&]() -> TCFuture<int> { DMibStaticStorage int const *p; fg_Need(p); co_return 0; }; (void)f; } // B (declaration also)
 // CHECK-MESSAGES: :[[@LINE-1]]:76: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is given no value, so it hold{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:87: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}

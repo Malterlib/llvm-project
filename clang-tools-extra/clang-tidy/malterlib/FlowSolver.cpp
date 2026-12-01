@@ -997,9 +997,14 @@ void CFlowSolver::CImpl::namedDeclarations(
                                                     : Defining.Operands[0],
                           Out, Seen);
       break;
+    case EOp::Deref:
+      // The places an address formed here designates: what the address names
+      // (an `addr`, a conditional of them, a conversion); of a loaded value,
+      // nothing.
+      namedDeclarations(Defining.Target, Out, Seen);
+      break;
     case EOp::Base:
     case EOp::Element:
-    case EOp::Deref:
     case EOp::Load:
     case EOp::Call:
       Add(nullptr);
