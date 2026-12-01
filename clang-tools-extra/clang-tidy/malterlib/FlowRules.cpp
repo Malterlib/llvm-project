@@ -804,9 +804,15 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
     // under initialization: a read of each annotated member without its
     // value that the closure's own root loads (CONTRACTS.md §2.5.0, after
     // the fifth audit).
+    // Only a closure GIVEN TO A CALL (itself, or a temporary made from it in
+    // the same full expression), not one KEPT (a member or variable of a
+    // function-object type initialized or assigned): the bound calls' `kept`
+    // decision (§2.0.4).
+    llvm::DenseSet<unsigned> KeptSeen;
     if (const int Closure = Solver.parentOf(Target.id());
         Closure >= 0 && LeavingClosures.contains(Closure) && Credits &&
-        Credits->RootLoads)
+        Credits->RootLoads &&
+        !kept({EOperand::Place, static_cast<unsigned>(Closure)}, KeptSeen))
       if (const QualType Type = Solver.placeType(Closure); !Type.isNull())
         if (const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
             Class && Class->isLambda())
