@@ -109,6 +109,9 @@ private:
     const NamedDecl *Declared = nullptr;
     EStaticKind Kind = EStaticKind::Unproven;
     std::string Reason;
+    /// Of a refused construct: the other functions it refuses, named in
+    /// notes (one warning per construct).
+    std::vector<const NamedDecl *> Others;
   };
   static const char *staticKindName(EStaticKind Kind);
   void reportStatic(const CStaticFinding &Each, ASTContext &Context);

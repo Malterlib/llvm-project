@@ -2057,12 +2057,22 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
       },
       [&](const flow::CRefusedRoot &Refused) {
         // CONTRACTS.md §5.14: one warning at the refused construct, which
-        // NOLINT suppresses like any of the check's.
+        // NOLINT suppresses like any of the check's; once per construct,
+        // the other functions it refuses named in notes (§2.5.0).
         if (!Refused.At.isValid())
           return;
-        NewStatic.push_back({Refused.At,
-                             dyn_cast_or_null<NamedDecl>(Refused.Owner),
-                             EStaticKind::Refused, Refused.Reason});
+        const auto *Owner = dyn_cast_or_null<NamedDecl>(Refused.Owner);
+        const SourceLocation At = SM.getExpansionLoc(Refused.At);
+        for (CStaticFinding &Each : NewStatic)
+          if (Each.Kind == EStaticKind::Refused &&
+              SM.getExpansionLoc(Each.At) == At) {
+            if (Owner && Owner != Each.Declared &&
+                !llvm::is_contained(Each.Others, Owner))
+              Each.Others.push_back(Owner);
+            return;
+          }
+        NewStatic.push_back(
+            {Refused.At, Owner, EStaticKind::Refused, Refused.Reason, {}});
       });
   // Each finding once (a default member initializer is verified in each
   // constructor that runs it).
@@ -2168,6 +2178,19 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
                     "uses %0; nothing in it is verified or credited "
                     "(DMibStaticStorage)")
           << Each.Reason;
+    // The functions it refuses, when there are several.
+    if (!Each.Others.empty()) {
+      if (Each.Declared)
+        diag(Each.Declared->getLocation(),
+             "%0 is not analysed because it uses that construct",
+             DiagnosticIDs::Note)
+            << diagnosticDecl(Each.Declared);
+      for (const NamedDecl *Other : Each.Others)
+        diag(Other->getLocation(),
+             "%0 is not analysed because it uses that construct",
+             DiagnosticIDs::Note)
+            << diagnosticDecl(Other);
+    }
     return;
   }
 }

@@ -408,7 +408,8 @@ public:
   void variablyModified(QualType Type, const Stmt *At);
   void walk(const Stmt *Top);
   /// Keeps the FIRST refused construct in source order (CONTRACTS.md
-  /// §2.5.0): where the "not analysed" warning goes, so that a NOLINT on the
+  /// §2.5.0): where the "not analysed" warning goes, the construct itself
+  /// wherever it is written (in a default too), so that a NOLINT on the
   /// first refused line reaches it; the walk meets them in another order.
   void refuse(const char *Reason, const Stmt *At) {
     refuse(Reason, At, currentUse());
@@ -417,11 +418,8 @@ public:
     const SourceLocation Location = At ? At->getBeginLoc() : SourceLocation();
     if (Found.Reason) {
       const SourceManager &SM = Context.getSourceManager();
-      auto Where = [&](SourceLocation Construct, SourceLocation Used) {
-        return SM.getExpansionLoc(Used.isValid() ? Used : Construct);
-      };
-      const SourceLocation New = Where(Location, Use);
-      const SourceLocation Kept = Where(Found.At, Found.AtUse);
+      const SourceLocation New = SM.getExpansionLoc(Location);
+      const SourceLocation Kept = SM.getExpansionLoc(Found.At);
       if (!New.isValid() || (Kept.isValid() &&
                              !SM.isBeforeInTranslationUnit(New, Kept)))
         return;
@@ -840,30 +838,17 @@ CRefusal refusalOf(const CRoot &Root, ASTContext &Context) {
   Walk.checkGotos();
   if (!Walk.Found.Reason)
     return {};
-  // Where a "not analysed" diagnostic goes (CONTRACTS.md §5.14): the
-  // construct, at its expansion for a macro's, inside the root's own file
-  // range; else the use of the default it is in; else the root's own
-  // location.
+  // Where a "not analysed" diagnostic goes (CONTRACTS.md §5.14, §2.5.0
+  // after the third audit): the construct itself, at its expansion for a
+  // macro's, wherever it is written (inside a default argument or a default
+  // member initializer too); the root's own location only when the construct
+  // has none.
   const SourceManager &SM = Context.getSourceManager();
   SourceLocation At = Walk.Found.At.isValid()
                           ? SM.getExpansionLoc(Walk.Found.At)
                           : SourceLocation();
-  if (Owner) {
-    const SourceRange Range = Owner->getSourceRange();
-    const SourceLocation Begin = SM.getExpansionLoc(Range.getBegin());
-    const SourceLocation End = SM.getExpansionLoc(Range.getEnd());
-    auto Outside = [&](SourceLocation Location) {
-      return !Location.isValid() ||
-             SM.isBeforeInTranslationUnit(Location, Begin) ||
-             SM.isBeforeInTranslationUnit(End, Location);
-    };
-    if (Outside(At)) {
-      const SourceLocation Use = Walk.Found.AtUse.isValid()
-                                     ? SM.getExpansionLoc(Walk.Found.AtUse)
-                                     : SourceLocation();
-      At = !Outside(Use) ? Use : SM.getExpansionLoc(Owner->getLocation());
-    }
-  }
+  if (!At.isValid() && Owner)
+    At = SM.getExpansionLoc(Owner->getLocation());
   Walk.Found.At = At;
   Walk.Found.bWouldWarn = wouldWarn(Owner, Walk.Found.Referred);
   return Walk.Found;

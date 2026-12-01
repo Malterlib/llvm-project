@@ -483,6 +483,6 @@ void fUser() {
   use(1);
   take();
 // CHECK-LABEL: root fUser refused: a designated initializer of an array element
-// CHECK-SAME: {{^}} @[[@LINE-2]]:3
+// CHECK-SAME: {{^}} @[[@LINE-5]]:34
 }
 

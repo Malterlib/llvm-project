@@ -621,11 +621,11 @@ void fO5b() { P p = {.z = 1}; use(p.y); }
 // CHECK-NEXT: goto -> B5
 
 // A use of a default that has a refused construct refuses the root that
-// uses it (the use applies the default's root), at the root's location.
+// uses it (the use applies the default's root), at the construct itself.
 struct WD { int a[2] = {[1] = 3}; };
 void fWD() { WD w{}; use(w.a[0]); }
 // CHECK-LABEL: root fWD refused: a designated initializer of an array element
-// CHECK-SAME: {{^}} @[[@LINE-2]]:19
+// CHECK-SAME: {{^}} @[[@LINE-3]]:25
 
 // O3: an immediate invocation of a constructor initializes the argument by
 // its value, which of an empty class stores nothing (and no constructor
