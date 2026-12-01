@@ -12,7 +12,7 @@ int *fg_Plain();
 void fg_Warned()
 {
 	void *pLabel = &&Label;
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'fg_Warned' is not analysed by the malterlib checks because it uses the address of a label; nothing in it is verified or credited (DMibStaticStorage) [malterlib-actor-phase]
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'fg_Warned' is not analysed by the malterlib checks because it uses the address of a label; nothing in it is verified or credited (DMibStaticStorage) [malterlib-actor-phase]{{.*}}
 Label:
 	fg_Need(fg_Plain()); // nothing else is reported in it
 	(void)pLabel;
@@ -56,6 +56,7 @@ Label:
 void fg_Silent()
 {
 	void *pLabel = &&Label;
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'fg_Silent' is not analysed by the malterlib checks because it uses the address of a label; nothing in it is verifi{{.*}}
 Label:
 	(void)pLabel;
 }

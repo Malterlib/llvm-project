@@ -61,6 +61,9 @@ struct CLoweringStats {
   llvm::StringMap<unsigned> Refused;
   /// Of them, those that would get the "not analysed" warning.
   llvm::StringMap<unsigned> RefusedWouldWarn;
+  /// Whether the translation unit declares anything carrying one of this
+  /// work's annotations (declaresAnnotated), once asked.
+  std::optional<bool> bAnnotated;
   std::vector<std::pair<SourceLocation, std::string>> RefusedAt;
   /// The roots that failed, where they are.
   std::vector<SourceLocation> FailedAt;
@@ -98,23 +101,10 @@ struct CRefusal {
   SourceLocation At;
   /// Of a construct in a default: where the default is used.
   SourceLocation AtUse;
-  /// Whether the root would get the "not analysed" warning: a coroutine, or
-  /// a declaration it refers to, or a parameter or the result of a function
-  /// it refers to, carries one of this work's annotations (`malterlib-…`).
+  /// Whether the root would get the "not analysed" warning (the counts):
+  /// a coroutine, or any root of a translation unit that declares something
+  /// carrying one of this work's annotations (lowerRoot).
   bool bWouldWarn = false;
-  /// The declarations the root refers to in what is evaluated, each once,
-  /// which the refusal walk collects (CONTRACTS.md §5.14): the function and
-  /// its parameters, the members its constructor initializes, the variables,
-  /// members, functions and constructors it names, calls or runs, what it
-  /// declares, the members braces initialize, the defaults it uses. What a
-  /// rule asks of a refused root to know whether it needs its body.
-  std::vector<const Decl *> Referred;
-  /// The classes of what the root's evaluated expressions and the
-  /// declarations it refers to are, through pointers, references and arrays,
-  /// each once (CONTRACTS.md §5.14, §2.5.0 after the fourth audit): a rule
-  /// needs a refused body also when one of them has a member carrying an
-  /// annotation it verifies (a structured binding, `S(x)` name no member).
-  std::vector<const CXXRecordDecl *> Classes;
 };
 CRefusal refusalOf(const CRoot &Root, ASTContext &Context);
 /// A reference the translation unit writes to a function, or to a data
@@ -140,11 +130,12 @@ struct CNamedReference {
 /// argument is written), nor in a system header.
 void namedReferences(ASTContext &Context,
                      llvm::function_ref<void(const CNamedReference &)> Each);
-/// Whether a data member of \p Class (its own, a base's, a member of an
-/// anonymous member's) satisfies \p Wanted: what "a class with a member
-/// carrying an annotation" asks of CRefusal::Classes.
-bool anyMember(const CXXRecordDecl *Class,
-               llvm::function_ref<bool(const FieldDecl *)> Wanted);
+/// Whether \p Context's translation unit declares anything carrying one
+/// of this work's annotations (`malterlib-…`) that \p Wanted accepts: a rule
+/// warns every refused root then (CONTRACTS.md §5.14, §2.5.0 after the fifth
+/// audit).
+bool declaresAnnotated(ASTContext &Context,
+                       llvm::function_ref<bool(const Decl *)> Wanted);
 /// The root of the default \p Key (its expression, a `default`
 /// instruction's Key) of \p Declared, a member or a parameter.
 std::optional<CRoot> defaultRootOf(const Decl *Declared, const void *Key);

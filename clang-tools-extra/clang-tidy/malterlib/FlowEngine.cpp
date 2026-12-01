@@ -103,31 +103,6 @@ CFlowEngine::CFlowEngine(ASTContext &Context, llvm::ArrayRef<CRow> Rows,
 
 CFlowEngine::~CFlowEngine() = default;
 
-/// Whether a rule of \p Rows needs the body of the refused root \p Refused
-/// (CONTRACTS.md §5.14): a declaration it refers to, or a parameter of a
-/// function it names, or a member of a class of what it evaluates or
-/// declares, carries an annotation the rows are of.
-static bool needsBody(llvm::ArrayRef<CRow> Rows, const CRefusal &Refused) {
-  auto Carried = [&](const Decl *Declared) {
-    for (const CRow &Row : Rows)
-      if (carries(Declared, Row.Annotation))
-        return true;
-    return false;
-  };
-  for (const Decl *Declared : Refused.Referred) {
-    if (Carried(Declared))
-      return true;
-    if (const auto *Function = dyn_cast<FunctionDecl>(Declared))
-      for (const ParmVarDecl *Parameter : Function->parameters())
-        if (Carried(Parameter))
-          return true;
-  }
-  for (const CXXRecordDecl *Class : Refused.Classes)
-    if (anyMember(Class, Carried))
-      return true;
-  return false;
-}
-
 void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
                       std::function<void(const CRowFinding &)> Report,
                       std::function<void(const CRefusedRoot &)> Refused) {
@@ -137,6 +112,15 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
   Defaults->Wanted = Wanted;
   Defaults->Report = Report;
   const std::vector<CRoot> Roots = rootsOf(Context, nullptr, true);
+  // Every refused root is warned when the translation unit declares anything
+  // carrying an annotation the rows verify (CONTRACTS.md §5.14, §2.5.0 after
+  // the fifth audit): no need is computed per function.
+  const bool bAnnotated = declaresAnnotated(Context, [&](const Decl *Declared) {
+    for (const CRow &Row : Rows)
+      if (carries(Declared, Row.Annotation))
+        return true;
+    return false;
+  });
   for (const CRoot &Root : Roots)
     if (Root.Default)
       Defaults->add(Root);
@@ -151,7 +135,7 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
       if (!Defaults->solutionOf(Root.Default) &&
           Lowering.RefusedAt.size() > nRefused && Owner) {
         Refusals.insert(Owner);
-        if (needsBody(Rows, refusalOf(Root, Context)))
+        if (bAnnotated)
           Refused({Owner, Lowering.RefusedAt.back().first,
                    Lowering.RefusedAt.back().second});
       }
@@ -162,7 +146,7 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
       if (Lowering.RefusedAt.size() > nRefused) {
         if (Owner)
           Refusals.insert(Owner);
-        if (needsBody(Rows, refusalOf(Root, Context)))
+        if (bAnnotated)
           Refused({Owner, Lowering.RefusedAt.back().first,
                    Lowering.RefusedAt.back().second});
       }

@@ -7277,7 +7277,10 @@ std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,
   // (LOWERING.md §0).
   if (const CRefusal Refusal = refusalOf(Root, Context); Refusal.Reason) {
     ++Stats.Refused[Refusal.Reason];
-    if (Refusal.bWouldWarn)
+    if (!Stats.bAnnotated)
+      Stats.bAnnotated =
+          declaresAnnotated(Context, [](const Decl *) { return true; });
+    if (Refusal.bWouldWarn || *Stats.bAnnotated)
       ++Stats.RefusedWouldWarn[Refusal.Reason];
     Stats.RefusedAt.push_back({Refusal.At, Refusal.Reason});
     return nullptr;
