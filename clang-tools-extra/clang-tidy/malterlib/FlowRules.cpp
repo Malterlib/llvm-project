@@ -300,6 +300,15 @@ private:
   llvm::DenseSet<unsigned> LeavingClosures;
   void call(const CInstruction &Instruction, CState &S);
   void ret(const CInstruction &Instruction, CState &S);
+  /// THE value a `co_return` gives the coroutine's future: operand 1 of its
+  /// promise call, which `return_value(T &&)` takes by reference. Of a future
+  /// of a reference, the reference (what the operand designates); of an
+  /// object of a class that `return_value`'s body converts (it isn't read),
+  /// what can't be told (\p bConverted); otherwise what the operand
+  /// designates, loaded. Seen as the future's value: a pointer or reference
+  /// to const is a const view.
+  CValue coreturned(const CInstruction &Instruction, CState &S,
+                    bool &bConverted);
 
   llvm::ArrayRef<CRow> Rows;
   CFlowSolver &Solver;
@@ -850,16 +859,9 @@ void CVerification::call(const CInstruction &Instruction, CState &S) {
     if (!Coroutine || Instruction.Operands.size() < 2 ||
         !sinkOf(Coroutine, ESite::Coreturn, Annotation))
       return;
-    CValue Value = Solver.valueOf(S, Instruction.Operands[1]);
-    // `return_value(T &&)`: the value is what the reference designates.
-    if (Callee->getNumParams() == 1 &&
-        Callee->getParamDecl(0)->getType()->isReferenceType() &&
-        !Callee->getParamDecl(0)
-             ->getType()
-             .getNonReferenceType()
-             ->isRecordType())
-      Value = Solver.load(S, Value, namedAll(Instruction.Operands[1]));
-    prove(Annotation, Value, Instruction, 1, Coroutine);
+    bool bConverted = false;
+    prove(Annotation, coreturned(Instruction, S, bConverted), Instruction, 1,
+          Coroutine);
     return;
   }
   for (unsigned iOperand = Offset; iOperand < Instruction.Operands.size();
@@ -962,34 +964,16 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
   }
   // What the operand names leaves only when its own view can change what it
   // shows (not when what it carries can: that is judged by those targets).
-  // A `co_return`'s promise call: what leaves is the value it gives, which
-  // `return_value(T &&)` takes by reference (as the Coreturn sink reads it).
-  if (const auto *Callee =
-          dyn_cast_or_null<FunctionDecl>(Instruction.Declaration);
-      Instruction.bCoreturn && bOperand && iOperand == 1 && Callee &&
-      Callee->getNumParams() == 1 &&
-      Callee->getParamDecl(0)->getType()->isReferenceType() &&
-      !Callee->getParamDecl(0)
-           ->getType()
-           .getNonReferenceType()
-           ->isRecordType()) {
-    Shown = Solver.load(S, Solver.valueOf(S, Operand), namedAll(Operand));
-    // It leaves as the future's value, converted there (a forwarding
-    // `return_value` converts in its body): a pointer to const is a const
-    // view.
-    if (const auto *Coroutine = dyn_cast_or_null<FunctionDecl>(IR.Owner))
-      if (const auto *Future = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
-              Coroutine->getReturnType()->getAsCXXRecordDecl());
-          Future && isMalterlibFutureType(Coroutine->getReturnType()) &&
-          Future->getTemplateArgs().size() >= 1 &&
-          Future->getTemplateArgs()[0].getKind() == TemplateArgument::Type) {
-        const QualType Value = Future->getTemplateArgs()[0].getAsType();
-        if ((Value->isPointerType() || Value->isReferenceType()) &&
-            Value->getPointeeType().isConstQualified())
-          for (CTarget &Target : Shown.Targets)
-            Target = Target.withMut(false);
-      }
-    Leaving = Solver.carried(S, Shown);
+  // A `co_return`'s promise call: what leaves is the value the future gets
+  // (as the Coreturn sink reads it); an object `return_value` converts
+  // leaves itself.
+  if (Instruction.bCoreturn && bOperand && iOperand == 1) {
+    bool bConverted = false;
+    const CValue Value = coreturned(Instruction, S, bConverted);
+    if (!bConverted) {
+      Shown = Value;
+      Leaving = Solver.carried(S, Shown);
+    }
   }
   llvm::SmallVector<const Decl *, 2> Named;
   if (bOperand && llvm::any_of(Shown.Targets, [](CTarget Target) {
@@ -999,6 +983,43 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
     Named = named(Operand);
   leavingValue(Leaving, Named, Instruction, bOperand ? iOperand : 0,
                bFollowed);
+}
+
+CValue CVerification::coreturned(const CInstruction &Instruction, CState &S,
+                                 bool &bConverted) {
+  bConverted = false;
+  const COperand &Operand = Instruction.Operands[1];
+  CValue Value = Solver.valueOf(S, Operand);
+  const auto *Callee = dyn_cast_or_null<FunctionDecl>(Instruction.Declaration);
+  if (!Callee || Callee->getNumParams() != 1 ||
+      !Callee->getParamDecl(0)->getType()->isReferenceType())
+    return Value;
+  QualType Future;
+  if (const auto *Coroutine = dyn_cast_or_null<FunctionDecl>(IR.Owner))
+    if (const auto *Made = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+            Coroutine->getReturnType()->getAsCXXRecordDecl());
+        Made && isMalterlibFutureType(Coroutine->getReturnType()) &&
+        Made->getTemplateArgs().size() >= 1 &&
+        Made->getTemplateArgs()[0].getKind() == TemplateArgument::Type)
+      Future = Made->getTemplateArgs()[0].getAsType();
+  if (Future.isNull() || !Future->isReferenceType()) {
+    if (Callee->getParamDecl(0)
+            ->getType()
+            .getNonReferenceType()
+            ->isRecordType()) {
+      bConverted = true;
+      Value = CValue();
+      Value.add(CTarget::make(ETarget::Unknown, 0, true));
+      return Value;
+    }
+    Value = Solver.load(S, Value, namedAll(Operand));
+  }
+  if (!Future.isNull() &&
+      (Future->isPointerType() || Future->isReferenceType()) &&
+      Future->getPointeeType().isConstQualified())
+    for (CTarget &Target : Value.Targets)
+      Target = Target.withMut(false);
+  return Value;
 }
 
 void CVerification::ret(const CInstruction &Instruction, CState &S) {

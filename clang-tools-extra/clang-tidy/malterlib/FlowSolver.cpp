@@ -1268,10 +1268,16 @@ void CFlowSolver::CImpl::viewUses(CState &S, unsigned Block, unsigned Index) {
     break;
   }
   case EOp::Ret:
-    // Of the root: LEAVE; of a spliced lambda: FOLLOW, a move into its
-    // call's result.
-    if (Made.Context == 0 && !Made.Operands.empty())
-      Leaves(0, Made.Operands[0]);
+    // Of the root: LEAVE, seen through its result type (a reference to const
+    // is a const view); of a spliced lambda: FOLLOW, a move into its call's
+    // result.
+    if (Made.Context == 0 && !Made.Operands.empty()) {
+      const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+      const QualType Result = Function ? Function->getReturnType() : QualType();
+      Leaves(0, Made.Operands[0],
+             !Result.isNull() && Result->isReferenceType() &&
+                 Result.getNonReferenceType().isConstQualified());
+    }
     break;
   case EOp::RampRet:
   case EOp::Unknown:
