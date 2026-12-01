@@ -139,8 +139,12 @@ struct CNamedReference {
 /// constant initializers, default arguments and default member initializers
 /// once where written, lifetime-extended temporaries); not in unevaluated
 /// operands, nor in a substituted template argument (reported where the
-/// argument is written), nor in a system header.
-void namedReferences(ASTContext &Context,
+/// argument is written), nor in a system header. The bodies of the lambdas
+/// among \p Roots that the traversal doesn't enter (written in `decltype`,
+/// an unevaluated operand, a type an alias template's specialization stands
+/// for, a default template argument) are entered too: a lambda's body is
+/// code wherever it is written.
+void namedReferences(ASTContext &Context, llvm::ArrayRef<CRoot> Roots,
                      llvm::function_ref<void(const CNamedReference &)> Each);
 /// Whether \p Context's translation unit declares anything carrying one
 /// of this work's annotations (`malterlib-…`) that \p Wanted accepts: a rule

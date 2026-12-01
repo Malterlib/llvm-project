@@ -836,7 +836,15 @@ public:
   bool shouldVisitTemplateInstantiations() const { return true; }
   bool shouldVisitImplicitCode() const { return true; }
 
-  // Not evaluated: no use.
+  /// The functions whose bodies the traversal entered.
+  bool VisitFunctionDecl(FunctionDecl *Function) {
+    Entered.insert(Function);
+    return true;
+  }
+  llvm::DenseSet<const FunctionDecl *> Entered;
+
+  // Not evaluated: no use (a lambda's body in it is entered from the roots,
+  // namedReferences).
   bool TraverseUnaryExprOrTypeTraitExpr(UnaryExprOrTypeTraitExpr *) {
     return true;
   }
@@ -1082,10 +1090,17 @@ public:
 
 } // namespace
 
-void namedReferences(ASTContext &Context,
+void namedReferences(ASTContext &Context, llvm::ArrayRef<CRoot> Roots,
                      llvm::function_ref<void(const CNamedReference &)> Each) {
   CNamingVisitor Visitor(Context);
   Visitor.TraverseAST(Context);
+  // A lambda's body is code wherever the lambda is written (CONTRACTS.md
+  // §2.5.0 after the ninth audit): of each lambda's call operator the root
+  // finder found that the traversal didn't enter, its body.
+  for (const CRoot &Root : Roots)
+    if (Root.Kind == ERootKind::Lambda && Root.Function &&
+        !Visitor.Entered.contains(Root.Function))
+      Visitor.TraverseStmt(const_cast<Stmt *>(Root.Function->getBody()));
   const SourceManager &SM = Context.getSourceManager();
   auto Wanted = [&](const CNamedReference &Reference) {
     return Reference.At && Reference.Named &&

@@ -254,7 +254,7 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
   // the fifth audit): each reference the lowering's traversal finds to a
   // function with a parameter a row verifies, or to a data member a row
   // verifies, that isn't a direct call's callee or the binder's target.
-  namedReferences(Context, [&](const CNamedReference &Reference) {
+  namedReferences(Context, Roots, [&](const CNamedReference &Reference) {
     // A non-const view of an annotated slot formed in the initializer of an
     // object with static storage duration: a leaving, found by naming
     // (CONTRACTS.md §2.5.0 after the eighth audit; a constant initializer is

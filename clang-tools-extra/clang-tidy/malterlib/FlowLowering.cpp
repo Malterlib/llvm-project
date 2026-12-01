@@ -7144,14 +7144,81 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
         return true;
       return RecursiveASTVisitor<CFinder>::TraverseType(Type, TraverseQualifier);
     }
+    // A lambda's body is code wherever the lambda is written (CONTRACTS.md
+    // §2.5.0 after the ninth audit), also in a type no written type names
+    // but clang instantiates: what an alias template's specialization stands
+    // for, and the template arguments of a specialization that aren't
+    // written (a default template argument).
+    bool unwritten(const TemplateSpecializationType *T) {
+      if (T && T->isTypeAlias())
+        TraverseType(T->getAliasedType());
+      return true;
+    }
+    bool VisitTemplateSpecializationTypeLoc(TemplateSpecializationTypeLoc TL) {
+      return unwritten(TL.getTypePtr());
+    }
+    bool VisitTemplateSpecializationType(TemplateSpecializationType *T) {
+      return unwritten(T);
+    }
+    bool unwritten(const TemplateArgumentList *Arguments) {
+      if (Arguments)
+        for (const TemplateArgument &Argument : Arguments->asArray())
+          TraverseTemplateArgument(Argument);
+      return true;
+    }
+    bool VisitClassTemplateSpecializationDecl(
+        ClassTemplateSpecializationDecl *Specialization) {
+      return unwritten(&Specialization->getTemplateArgs());
+    }
+    bool VisitVarTemplateSpecializationDecl(
+        VarTemplateSpecializationDecl *Specialization) {
+      return unwritten(&Specialization->getTemplateArgs());
+    }
     bool VisitFunctionDecl(FunctionDecl *Function) {
+      unwritten(Function->getTemplateSpecializationArgs());
       if (!Function->doesThisDeclarationHaveABody())
         return true;
-      // A lambda's call operator is its lambda's (VisitLambdaExpr).
+      // A lambda's call operator is its lambda's (VisitLambdaExpr); one of
+      // a closure no lambda expression is found for (clang instantiates a
+      // closure type a default template argument names without one) is
+      // taken at the end (Closures).
       if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
           Method && Method->getParent()->isLambda() &&
-          Method->getOverloadedOperator() == OO_Call)
+          Method->getOverloadedOperator() == OO_Call) {
+        Closures.push_back(Method);
         return true;
+      }
+      return function(Function);
+    }
+    /// The call operators of closures, and the closures whose lambda
+    /// expression was met.
+    llvm::SmallVector<const CXXMethodDecl *, 8> Closures;
+    /// A closure type used (a traversal doesn't enter a closure's class
+    /// but through its lambda expression).
+    void closure(const Type *T) {
+      const auto *Class = T ? T->getAsCXXRecordDecl() : nullptr;
+      if (!Class || !Class->isLambda() || Met.contains(Class))
+        return;
+      if (const FunctionTemplateDecl *Template =
+              Class->getDependentLambdaCallOperator()) {
+        for (const FunctionDecl *Specialization : Template->specializations())
+          if (const auto *Method = dyn_cast<CXXMethodDecl>(Specialization))
+            Closures.push_back(Method);
+      } else if (const CXXMethodDecl *Operator =
+                     Class->getLambdaCallOperator())
+        Closures.push_back(Operator);
+    }
+    bool VisitRecordType(RecordType *T) {
+      closure(T);
+      return true;
+    }
+    bool VisitRecordTypeLoc(RecordTypeLoc TL) {
+      closure(TL.getTypePtr());
+      return true;
+    }
+    llvm::DenseSet<const CXXRecordDecl *> Met;
+    /// \p Function as a root, or why it isn't one.
+    bool function(const FunctionDecl *Function) {
       // Not a template's pattern, nor what is dependent in it: a member of a
       // local class of a lambda in a template's signature; nor what never
       // runs.
@@ -7188,10 +7255,15 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
         return true;
       CRoot Root;
       Root.Function = Function;
+      if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+          Method && Method->getParent()->isLambda() &&
+          Method->getOverloadedOperator() == OO_Call)
+        Root.Kind = ERootKind::Lambda;
       Roots.push_back(Root);
       return true;
     }
     bool VisitLambdaExpr(LambdaExpr *Lambda) {
+      Met.insert(Lambda->getLambdaClass());
       if (Lambda->getLambdaClass()->isDependentContext() ||
           Lambda->getLambdaClass()->isTemplated()) {
         skip(Lambda->getLambdaClass(), "a templated pattern");
@@ -7342,6 +7414,14 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
   CFinder Finder(Context);
   Finder.bWrittenDefaults = bWrittenDefaults;
   Finder.TraverseDecl(Context.getTranslationUnitDecl());
+  // The call operator of a closure whose lambda expression no traversal
+  // meets: a closure type clang instantiates for a default template
+  // argument, where the lambda is written in the template's parameter list.
+  // Such a closure captures nothing (it is written outside any function).
+  for (const CXXMethodDecl *Operator : Finder.Closures)
+    if (!Finder.Met.contains(Operator->getParent()) &&
+        Operator->doesThisDeclarationHaveABody())
+      Finder.function(Operator);
   if (Skipped)
     *Skipped = std::move(Finder.Skipped);
   return std::move(Finder.Roots);
