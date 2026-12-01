@@ -3,7 +3,8 @@
 // Assignment 19, Part B: the kinds of FINDING transports.py found at depth one (old engine reports, new silent), each
 // fixed in one place: a reserved placement new's scalar initializer (the lowering of new), a block's copy of a
 // reference (the lowering of a block), a default member initializer of a local class naming a local of the enclosing
-// function (refused: the subset walk), a member of a template parameter object read (the lowering of a read).
+// function (refused: the subset walk), a member of a template parameter object read (the lowering of a read); and in
+// the constructions: a block capturing this while the object is made (refused: the subset walk).
 #include "malterlib-actor-phase.h"
 typedef char const *TV;
 inline constexpr char gc_C = 'x';
@@ -41,3 +42,7 @@ template <auto V> constexpr auto fg_NTC2() { return V.m; }
 void t2() { TV &rv = g_p; char L = 0; *fg_NTC2<TBox<TV *>{&rv}>() = &L; } // reported in the template
 template <auto V> void fg_NTC3() { fg_Need(V.m); }
 void t3() { fg_NTC3<TBox<TV>{&gc_C}>(); } // C
+// A block that captures this while the object is made is not analysed (the hand-out of a closure under initialization
+// is decided for lambdas).
+struct S1 { int m_i; DMibStaticStorage TV m_p = &gc_C; S1() : m_i(({ ^{ fg_Need(m_p); }(); 0; })) {} }; // B (refused)
+// CHECK-MESSAGES: :[[@LINE-1]]:70: warning: 'S1' is not analysed by the malterlib checks because it uses a block capturing this while the object is made; nothi{{.*}}

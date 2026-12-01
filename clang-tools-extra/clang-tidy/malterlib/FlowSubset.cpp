@@ -398,6 +398,9 @@ public:
   /// initializer in that function's frame, so it can name that function's
   /// automatic variables, which are no place of the default's own root.
   const DeclContext *EnclosingFunction = nullptr;
+  /// While walking what runs before the object has its value (a
+  /// constructor's member initializers, a default member initializer).
+  bool bUnderConstruction = false;
   /// Refuses a variably modified \p Type at \p At, and walks its size
   /// expressions (evaluated there) for what they refer to.
   void variablyModified(QualType Type, const Stmt *At);
@@ -570,6 +573,11 @@ void CSubsetWalk::walk(const Stmt *Top) {
                  "member initializer",
                  S);
       }
+    // A block that captures `this` while the object is made: the hand-out of
+    // a closure under initialization is decided for lambdas only.
+    if (const auto *Block = dyn_cast<BlockExpr>(S);
+        Block && bUnderConstruction && Block->getBlockDecl()->capturesCXXThis())
+      refuse("a block capturing this while the object is made", S);
     // An expansion statement is a declaration, not among the statement's
     // children. A static or thread-local local whose initializer suspends
     // is ill-formed, though clang accepts it (review 6's #11).
@@ -762,7 +770,9 @@ CRefusal refusalOf(const CRoot &Root, ASTContext &Context) {
       Walk.refuse("a function-try-block of a constructor or a destructor", Try);
     if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Root.Function))
       for (const CXXCtorInitializer *Initializer : Constructor->inits()) {
+        Walk.bUnderConstruction = true;
         Walk.walk(Initializer->getInit());
+        Walk.bUnderConstruction = false;
       }
     Walk.walk(Root.Function->getBody());
     break;
@@ -775,8 +785,11 @@ CRefusal refusalOf(const CRoot &Root, ASTContext &Context) {
   case ERootKind::DefaultInitializer:
     Owner = Root.Field ? static_cast<const Decl *>(Root.Field)
                        : static_cast<const Decl *>(Root.Parameter);
-    if (Root.Field)
-      Walk.EnclosingFunction = Root.Field->getParent()->getParentFunctionOrMethod();
+    if (Root.Field) {
+      Walk.EnclosingFunction =
+          Root.Field->getParent()->getParentFunctionOrMethod();
+      Walk.bUnderConstruction = true;
+    }
     Walk.walk(Root.Default);
     break;
   case ERootKind::Block:
