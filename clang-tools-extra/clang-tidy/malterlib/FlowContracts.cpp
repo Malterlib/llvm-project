@@ -7,6 +7,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowContracts.h"
+#include "ActorAnnotations.h"
+#include "CoroutineUtils.h"
 #include "AnnotationVerifier.h"
 #include "TypeSummary.h"
 #include "clang/AST/Attr.h"
@@ -158,6 +160,40 @@ CCallContract CDefaultContracts::contractOf(const FunctionDecl *Callee,
     Contract.Result = EResult::Argument;
     Contract.ResultArgument = 0;
     Contract.Arguments[0].Transfer = ETransfer::Read;
+  }
+  // What may be kept beyond the call: an argument that leaves, one the
+  // result (or the object made) or the object called on can hold; every
+  // argument of an asynchronous callee or of one declared to keep a function;
+  // one declared kept.
+  const bool bKeepsAll = returnsMalterlibFuture(Callee) ||
+                         keepsGivenFunction(Callee) ||
+                         keepsGivenFunctionByClass(Callee);
+  const bool bObject = Form == ECallForm::Call && Method &&
+                       Method->isImplicitObjectMemberFunction() &&
+                       nOperands > 0;
+  const bool bObjectChanges =
+      bObject && Contract.Arguments[0].Transfer != ETransfer::Read;
+  for (unsigned i = 0; i < Contract.Arguments.size(); ++i) {
+    CArgumentContract &Argument = Contract.Arguments[i];
+    const unsigned iParameter = i - (bObject ? 1 : 0);
+    const bool bParameter = !(bObject && i == 0);
+    bool bHeldByObject = false;
+    if (bParameter && bObjectChanges && iParameter < Callee->getNumParams())
+      bHeldByObject = resultMayRefer(
+          Method->getFunctionObjectParameterType(),
+          Callee->getParamDecl(iParameter)->getType());
+    // A closure called keeps itself only when the call is asynchronous (what
+    // its result refers to is what it captured, not the closure).
+    if (!bParameter && Method->getParent()->isLambda() &&
+        Method->getOverloadedOperator() == OO_Call) {
+      Argument.bMayKeep = bKeepsAll;
+      continue;
+    }
+    Argument.bMayKeep =
+        Argument.Transfer == ETransfer::Escape || Argument.bResultMayRefer ||
+        bHeldByObject || bKeepsAll ||
+        (bParameter && iParameter < Callee->getNumParams() &&
+         keepsArgument(Callee, iParameter));
   }
   return Contract;
 }

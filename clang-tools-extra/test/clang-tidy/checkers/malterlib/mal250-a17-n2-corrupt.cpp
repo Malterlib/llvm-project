@@ -47,7 +47,7 @@ void fg_Lambda()
 	auto l = [v] { int Local = 0; *v.m_pp = &Local; }; // B: written through the copy in the closure
 // CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'g_pGlobal' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given h{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:12: warning: 'g_pGlobal' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given h{{.*}}
-	l();
+	l(); // known duplicate (17e): the view captured by copy is reported at the capture, and again here
 // CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'g_pGlobal' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given h{{.*}}
 }
 void fg_LambdaInPlace()
