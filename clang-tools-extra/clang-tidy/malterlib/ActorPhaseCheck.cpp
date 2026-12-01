@@ -2018,6 +2018,7 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         switch (Finding.Kind) {
         case flow::CRowFinding::EKind::Unproven:
         case flow::CRowFinding::EKind::Unfollowed:
+        case flow::CRowFinding::EKind::NoValue:
           // Every finding of the rows is about a declaration annotated so.
           if (!Finding.Declared ||
               !staticStorageOfDeclaration(Finding.Declared))
@@ -2025,6 +2026,8 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
           Loc = staticFindingLocation(Finding.At, Finding.Anchor, Context);
           Kind = Finding.Kind == flow::CRowFinding::EKind::Unfollowed
                      ? EStaticKind::Unfollowed
+                 : Finding.Kind == flow::CRowFinding::EKind::NoValue
+                     ? EStaticKind::NoValue
                      : EStaticKind::Unproven;
           break;
         case flow::CRowFinding::EKind::PointerToLambda:
@@ -2076,13 +2079,21 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
       });
   // Each finding once (a default member initializer is verified in each
   // constructor that runs it).
+  // A read before its value where the declaration is also reported as not
+  // given what it should be is that one report.
   auto Key = [&](const CStaticFinding &Each) {
     return std::make_tuple(
         SM.getFileOffset(SM.getExpansionLoc(Each.At)),
         SM.getFileID(SM.getExpansionLoc(Each.At)).getHashValue(),
         static_cast<const void *>(Each.Declared),
-        static_cast<unsigned>(Each.Kind));
+        static_cast<unsigned>(Each.Kind == EStaticKind::NoValue
+                                  ? EStaticKind::Unproven
+                                  : Each.Kind));
   };
+  std::stable_partition(NewStatic.begin(), NewStatic.end(),
+                        [](const CStaticFinding &Each) {
+                          return Each.Kind != EStaticKind::NoValue;
+                        });
   using CKey = decltype(Key(std::declval<CStaticFinding>()));
   auto Unique = [&](std::vector<CStaticFinding> &Findings) {
     std::set<CKey> Seen;
@@ -2129,6 +2140,8 @@ const char *ActorPhaseCheck::staticKindName(EStaticKind Kind) {
     return "a pointer to an annotated member";
   case EStaticKind::PointerToLambda:
     return "a pointer to a lambda's call operator with an annotated parameter";
+  case EStaticKind::NoValue:
+    return "read before it has its value";
   case EStaticKind::Refused:
     return "not analysed";
   }
@@ -2167,6 +2180,18 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
                   "parameter declared DMibStaticStorage, can call it with what "
                   "isn't verified; call the lambda directly");
     return;
+  case EStaticKind::NoValue: {
+    // The old engine's "no value" text, of a read (CONTRACTS.md §2.5).
+    const auto *Value = dyn_cast_or_null<ValueDecl>(Each.Declared);
+    diag(Each.At, "%0 is declared to %select{point|refer}1 to what has static "
+                  "storage duration (DMibStaticStorage), but is read here "
+                  "before it is given its value, so it holds an indeterminate "
+                  "%select{pointer|reference}1; give it its value before it is "
+                  "used")
+        << Each.Declared
+        << (Value && Value->getType()->isReferenceType());
+    return;
+  }
   case EStaticKind::Refused:
     if (Each.Declared)
       diag(Each.At, "%0 is not analysed by the malterlib checks because it "

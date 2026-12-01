@@ -12,7 +12,7 @@ struct CHolder { CHolder(DMibStaticStorage int const *_p) : m_p(_p) {} DMibStati
 struct CD1
 {
 	CD1(int) : m_Before(m_After), m_pFirst(m_Before.m_p) {}
-// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is read here before it is given its value{{.*}}
 	CSub m_Before;
 	DMibStaticStorage int const *m_pFirst = &gc_X;
 	CSub m_After;
@@ -21,16 +21,16 @@ struct CD1
 struct CD2 : CSub, CHolder
 {
 	CD2(int) : CSub(m_Later), CHolder(m_p_of()) {}
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is read here before it is given its value{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:36: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
-// CHECK-MESSAGES: :[[@LINE-3]]:36: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-3]]:36: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is read here before it is given its value{{.*}}
 	int const *m_p_of() const;
 	CSub m_Later;
 };
 struct CD3 : CSub, CHolder
 {
 	CD3(int) : CSub(m_Later), CHolder(CSub::m_p) {}
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is read here before it is given its value{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:36: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 	CSub m_Later;
 };

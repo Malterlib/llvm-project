@@ -101,6 +101,8 @@ private:
     PointerToFunction,
     PointerToMember,
     PointerToLambda,
+    /// Read before it has its value.
+    NoValue,
     /// A root the rule needs, refused (CONTRACTS.md §5.14).
     Refused,
   };

@@ -46,7 +46,7 @@ struct CLater
 struct CBefore
 {
 	CBefore() : m_i(fg_CallFn([this] { fg_Need(m_p); return 0; })), m_p(&gc_X) {} // W
-// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is read here before it is given its value{{.*}}
 	int m_i;
 	DMibStaticStorage int const *m_p = nullptr;
 };

@@ -525,7 +525,7 @@ void CVerification::handedOut(const CInstruction &Instruction, CState &S,
     EAnnotation Annotation;
     if (const Decl *Own = declarationOf(Target.id());
         Own && sinkOf(Own, ESite::Store, Annotation))
-      report(CRowFinding::EKind::Unproven, Instruction, iOperand,
+      report(CRowFinding::EKind::NoValue, Instruction, iOperand,
              dyn_cast<NamedDecl>(Own));
     llvm::SmallVector<CStep, 4> Path;
     partsWithoutValue(Solver.placeType(Target.id()), Target.id(), Path,
@@ -554,14 +554,14 @@ void CVerification::partsWithoutValue(QualType Type, unsigned Object,
     if (!Solver.hasItsValue(S, Member)) {
       EAnnotation Annotation;
       if (sinkOf(Field, ESite::Store, Annotation))
-        report(CRowFinding::EKind::Unproven, Instruction, iOperand, Field);
+        report(CRowFinding::EKind::NoValue, Instruction, iOperand, Field);
       else if (Field->getType()->isArrayType()) {
         // An array not made yet: every annotated member of its elements.
         llvm::SmallVector<const FieldDecl *, 4> Members;
         llvm::DenseSet<const Decl *> Seen;
         annotatedMembers(Field->getType(), Members, Seen);
         for (const FieldDecl *Each : Members)
-          report(CRowFinding::EKind::Unproven, Instruction, iOperand, Each);
+          report(CRowFinding::EKind::NoValue, Instruction, iOperand, Each);
       } else
         partsWithoutValue(Field->getType(), Object, Path, Instruction, S,
                           iOperand);
@@ -589,7 +589,7 @@ void CVerification::copied(const CInstruction &Instruction, CState &S,
   llvm::DenseSet<const Decl *> Seen;
   annotatedMembers(Type, Members, Seen);
   for (const FieldDecl *Member : Members)
-    report(CRowFinding::EKind::Unproven, Instruction, iOperand, Member);
+    report(CRowFinding::EKind::NoValue, Instruction, iOperand, Member);
 }
 
 bool CVerification::kept(const COperand &Object,

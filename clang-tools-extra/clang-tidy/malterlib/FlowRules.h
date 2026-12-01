@@ -146,6 +146,9 @@ struct CRowFinding {
     Unproven,
     /// A non-const view of its slot leaves (§2.5's Unfollowed).
     Unfollowed,
+    /// It is read (handed out, copied with its object) before it has its
+    /// value (§2.5's No value, §2.5.0: "has its value").
+    NoValue,
     /// A pointer to a function (Declared) with a parameter (Parameter)
     /// annotated so is formed (§2.0.3).
     PointerToFunction,
