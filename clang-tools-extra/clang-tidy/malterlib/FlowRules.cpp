@@ -300,7 +300,8 @@ private:
   }
   /// The places \p Operand designates by its form (the IR's places, their
   /// steps, an address, a dereference of one, a conversion, the arms of a
-  /// conditional); a loaded or computed value designates none here.
+  /// conditional, the result of a recognised move or forward); a loaded or
+  /// computed value designates none here.
   void formPlaces(const COperand &Operand, llvm::SmallVectorImpl<unsigned> &Out,
                   llvm::DenseSet<unsigned> &Seen) {
     switch (Operand.Kind) {
@@ -339,6 +340,12 @@ private:
       case EOp::Move:
         for (const COperand &Arm : Made.Operands)
           formPlaces(Arm, Out, Seen);
+        break;
+      case EOp::Call:
+        // A recognised move or forward designates what its argument
+        // designates: a store through its result is a store into that.
+        if (const COperand *Moved = movedArgument(Operand))
+          formPlaces(*Moved, Out, Seen);
         break;
       case EOp::Field:
       case EOp::Base:
