@@ -113,16 +113,23 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
   Defaults->Report = Report;
   const std::vector<CRoot> Roots = rootsOf(Context, nullptr, true);
   // The hand-out rule's one cross-root question: whether a lambda's own
-  // root loads a declaration, by what its loads name (each root lowered
-  // once, on demand).
+  // root, or the root of a lambda made in it (at any depth), loads a
+  // declaration, by what its loads name (each root lowered once, on
+  // demand).
   llvm::DenseMap<const Decl *, llvm::SmallVector<const CRoot *, 1>> ByClosure;
   for (const CRoot &Root : Roots)
     if (Root.Kind == ERootKind::Lambda && Root.Function)
       if (const auto *Method = dyn_cast<CXXMethodDecl>(Root.Function))
         ByClosure[Method->getParent()].push_back(&Root);
-  llvm::DenseMap<const Decl *, llvm::DenseSet<const Decl *>> Loaded;
-  Credits.RootLoads = [&](const Decl *Closure, const Decl *Member) {
-    auto [It, bNew] = Loaded.try_emplace(Closure);
+  // Of each lambda class, what its own roots load, and the lambda classes
+  // they make that leave.
+  struct CLoads {
+    llvm::DenseSet<const Decl *> Loaded;
+    llvm::SmallVector<const Decl *, 2> Made;
+  };
+  llvm::DenseMap<const Decl *, CLoads> Own;
+  auto OwnLoads = [&](const Decl *Closure) -> const CLoads & {
+    auto [It, bNew] = Own.try_emplace(Closure);
     if (bNew)
       for (const CRoot *Root : ByClosure.lookup(Closure)) {
         CLoweringStats Unused;
@@ -138,14 +145,36 @@ void CFlowEngine::run(std::function<bool(const CRoot &)> Wanted,
               Members[Each.Result] = Each.Declaration;
         for (const CBlock &Block : IR->Blocks)
           for (const CInstruction &Each : Block.Instructions) {
+            if (Each.Op == EOp::MkClosure &&
+                static_cast<EClosure>(Each.Kind) == EClosure::Leaves &&
+                isa_and_nonnull<CXXRecordDecl>(Each.Declaration))
+              It->second.Made.push_back(Each.Declaration);
             if (Each.Op != EOp::Load)
               continue;
             if (Each.Target.Kind == EOperand::Place)
-              It->second.insert(declarationNamed(IR->Places[Each.Target.Id]));
+              It->second.Loaded.insert(
+                  declarationNamed(IR->Places[Each.Target.Id]));
             else if (Each.Target.Kind == EOperand::Register)
-              It->second.insert(Members.lookup(Each.Target.Id));
+              It->second.Loaded.insert(Members.lookup(Each.Target.Id));
           }
       }
+    return It->second;
+  };
+  llvm::DenseMap<const Decl *, llvm::DenseSet<const Decl *>> Loaded;
+  Credits.RootLoads = [&, OwnLoads](const Decl *Closure, const Decl *Member) {
+    auto [It, bNew] = Loaded.try_emplace(Closure);
+    if (bNew) {
+      // The closures reachable by making, each once.
+      llvm::DenseSet<const Decl *> Seen{Closure};
+      llvm::SmallVector<const Decl *, 4> Work{Closure};
+      while (!Work.empty()) {
+        const CLoads &Each = OwnLoads(Work.pop_back_val());
+        It->second.insert(Each.Loaded.begin(), Each.Loaded.end());
+        for (const Decl *Made : Each.Made)
+          if (Seen.insert(Made).second)
+            Work.push_back(Made);
+      }
+    }
     return Member && It->second.contains(Member);
   };
   // Every refused root is warned when the translation unit declares anything

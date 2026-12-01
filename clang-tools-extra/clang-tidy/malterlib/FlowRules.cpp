@@ -832,17 +832,12 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
       continue;
     // A capture by a closure that leaves, made while what it captures is
     // under initialization: a read of each annotated member without its
-    // value that the closure's own root loads (CONTRACTS.md §2.5.0, after
-    // the fifth audit).
-    // Only a closure GIVEN TO A CALL (itself, or a temporary made from it in
-    // the same full expression), not one KEPT (a member or variable of a
-    // function-object type initialized or assigned): the bound calls' `kept`
-    // decision (§2.0.4).
-    llvm::DenseSet<unsigned> KeptSeen;
+    // value that the closure's own root, or a root of a closure made in it,
+    // loads (CONTRACTS.md §2.5.0, after the sixth audit), wherever the
+    // closure goes (given to a call, wrapped, kept).
     if (const int Closure = Solver.parentOf(Target.id());
         Closure >= 0 && LeavingClosures.contains(Closure) && Credits &&
-        Credits->RootLoads &&
-        !kept({EOperand::Place, static_cast<unsigned>(Closure)}, KeptSeen))
+        Credits->RootLoads)
       if (const QualType Type = Solver.placeType(Closure); !Type.isNull())
         if (const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
             Class && Class->isLambda())

@@ -21,7 +21,8 @@ struct F2 { DMibStaticStorage char const *m_pName = "x"; F2() { fg_Registry().f_
 // f3: a member function computing a size called before the annotated member, not reading it
 struct F3 { int m_Size; DMibStaticStorage char const *m_pName = "x"; static int fs_Compute() { return 1; } int f_Compute() const { return 2; } F3() : m_Size(f_Compute()) {} }; // C
 // f4: a callback member capturing this, run later
-struct F4 { NMib::NFunction::TCFunction<void ()> m_fOnChange; DMibStaticStorage char const *m_pName = "x"; F4() : m_fOnChange([this] { fg_Need(reinterpret_cast<int const *>(m_pName)); }) {} }; // C
+struct F4 { NMib::NFunction::TCFunction<void ()> m_fOnChange; DMibStaticStorage char const *m_pName = "x"; F4() : m_fOnChange([this] { fg_Need(reinterpret_cast<int const *>(m_pName)); }) {} }; // C, but reported: a callback kept in a member that reads a member declared after it (CONTRACTS.md §2.5.0, after the sixth audit)
+// CHECK-MESSAGES: :[[@LINE-1]]:128: warning: 'm_pName' is declared to point to what has static storage duration (DMibStaticStorage), but is read here before it is g{{.*}}
 // f5: base class given this (CRTP-like registration)
 struct B5 { explicit B5(void *_pDerived); };
 struct F5 : B5 { DMibStaticStorage char const *m_pName = "x"; F5() : B5(this) {} }; // C
