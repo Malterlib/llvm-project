@@ -263,6 +263,10 @@ public:
   /// isn't made yet (in a base's initializer); in a default member
   /// initializer's root nothing of `This`.
   bool hasItsValue(const CState &S, unsigned Place) const;
+  /// Whether a load of the EXACT cell \p Place may read it while it holds
+  /// no value yet (a frame object declared without an initializer, read
+  /// before any store on some way to the load), on the solved states.
+  bool readWithoutValue(unsigned Place) const;
   /// The place \p Path names from \p Place (a member of an object), made
   /// as the solver makes the places of its transfers.
   unsigned stepped(unsigned Place, llvm::ArrayRef<CStep> Path);

@@ -250,6 +250,9 @@ public:
   std::set<unsigned> *Work = nullptr;
   /// The pointer locals of a coroutine loaded after a suspension.
   llvm::DenseSet<unsigned> AfterSuspension;
+  /// The EXACT cells a load may read while they hold no value
+  /// (readWithoutValue).
+  llvm::DenseSet<unsigned> ReadWithoutValue;
 
   // Places.
   unsigned intern(const CPlace &Place);
@@ -920,6 +923,12 @@ CValue CFlowSolver::CImpl::loadPlace(CState &S, unsigned Id, bool &bStale) {
       bStale |= Held.bStale;
       Value.join(Held);
     }
+    // States only grow while solving: a read without a value on a solved
+    // state is seen on the way there.
+    if (llvm::any_of(Value.Targets, [](CTarget Target) {
+          return Target.kind() == ETarget::Uninit;
+        }))
+      ReadWithoutValue.insert(Id);
   } else {
     // OPEN: its contents, stale where a suspension may have run.
     for (const unsigned Cell : Named.Cells) {
@@ -2842,6 +2851,10 @@ CValue CFlowSolver::load(CState &S, const CValue &From,
 
 bool CFlowSolver::hasItsValue(const CState &S, unsigned Place) const {
   return Impl->hasItsValue(S, Place);
+}
+
+bool CFlowSolver::readWithoutValue(unsigned Place) const {
+  return Impl->ReadWithoutValue.contains(Place);
 }
 
 unsigned CFlowSolver::stepped(unsigned Place, llvm::ArrayRef<CStep> Path) {

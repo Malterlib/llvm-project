@@ -382,17 +382,15 @@ private:
   /// reference, read where it is used): never judged by what they were made
   /// with.
   llvm::DenseSet<unsigned> TemporaryLoaded;
-  /// The values stored into each place the IR names directly; the places a
-  /// store initializes.
+  /// The values stored into each place the IR names directly.
   llvm::DenseMap<unsigned, llvm::SmallVector<COperand, 1>> StoresInto;
-  llvm::DenseSet<unsigned> Initialized;
   /// The values each place is initialized with (by its declaration): read
   /// before the object has a value, the object itself proves nothing there
   /// (`int const *p = p;`).
   llvm::DenseMap<unsigned, llvm::SmallVector<COperand, 1>> Initializers;
   unsigned InitializedNow = ~0u;
   llvm::SmallVector<const CInstruction *, 16> Stores;
-  /// Fills StoresInto and Initialized, once, when the solver has its places:
+  /// Fills StoresInto and Initializers, once, when the solver has its places:
   /// every place each store designates by its target's form (by name, or
   /// through a register of places: a conditional, a reference a lambda
   /// called in place returns).
@@ -407,10 +405,8 @@ private:
       for (const unsigned Place : Places) {
         StoresInto[Place].push_back(Each->Operands[0]);
         if (Each->Target.Kind == EOperand::Place &&
-            static_cast<EStore>(Each->Kind) != EStore::Assign) {
-          Initialized.insert(Place);
+            static_cast<EStore>(Each->Kind) != EStore::Assign)
           Initializers[Place].push_back(Each->Operands[0]);
-        }
       }
     }
   }
@@ -418,14 +414,15 @@ private:
   /// THE proof of a cell-kind scalar frame object (CONTRACTS.md §2.5.0, the
   /// correction after the fifth audit): a local, a lifetime-extended
   /// temporary or a by-copy field of a lambda called in place whose address
-  /// is never taken (the pass's EXACT, the unsequenced row included), given
-  /// its value where it is declared, and into which EVERY store anywhere in
-  /// the root stores a proven value form, is proven where it is read; one
-  /// read from another such object counts by the same rule, a cycle is
-  /// proven when nothing unproven enters it. No flow: order, loops, joins and
-  /// conditions play no part. Decided once per root, as the greatest set
-  /// that holds (\p S, the state of the first sink that asks, for
-  /// `hasItsValue`).
+  /// is never taken (the pass's EXACT, the unsequenced row included), with an
+  /// initializer or without one (CONTRACTS.md §2.5.0, after the sixth
+  /// audit), and into which EVERY store anywhere in the root stores a proven
+  /// value form, is proven where it is read; one read from another such
+  /// object counts by the same rule, a cycle is proven when nothing unproven
+  /// enters it. No flow: order, loops, joins and conditions play no part;
+  /// only a read before any store (localCandidate: the solver's states) is
+  /// no proof. Decided once per root, as the greatest set that holds (\p S,
+  /// the state of the first sink that asks, for `hasItsValue`).
   bool localProven(unsigned Place, CState &S);
   bool localCandidate(unsigned Place) const;
   std::optional<llvm::DenseSet<unsigned>> ProvenLocals;
@@ -1380,7 +1377,9 @@ bool CVerification::localCandidate(unsigned Place) const {
         !Field->getParent()->isLambda() || Field->getType()->isReferenceType())
       return false;
   }
-  return Solver.isExact(Place) && Initialized.contains(Place);
+  // Declared with an initializer or not; a read before any store (the
+  // solver's states: a load that may find no value) is no proof.
+  return Solver.isExact(Place) && !Solver.readWithoutValue(Place);
 }
 
 bool CVerification::localProven(unsigned Place, CState &S) {
