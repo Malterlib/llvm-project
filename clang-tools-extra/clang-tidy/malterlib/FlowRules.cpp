@@ -201,6 +201,9 @@ public:
           Definitions[Each.Result].push_back({Block, Index});
         if (Each.Op == EOp::Load && Each.Target.Kind == EOperand::Place)
           TemporaryLoaded.insert(Each.Target.Id);
+        if (Each.Op == EOp::Store && Each.Target.Kind == EOperand::Place &&
+            !Each.Operands.empty())
+          StoresInto[Each.Target.Id].push_back(Each.Operands[0]);
         if (Each.Op == EOp::Default && Each.Result)
           Defaults.insert(Each.Result);
         if (Each.Op == EOp::MkClosure &&
@@ -369,6 +372,8 @@ private:
   /// reference, read where it is used): never judged by what they were made
   /// with.
   llvm::DenseSet<unsigned> TemporaryLoaded;
+  /// The values stored into each place the IR names directly.
+  llvm::DenseMap<unsigned, llvm::SmallVector<COperand, 1>> StoresInto;
   void report(CRowFinding::EKind Kind, const CInstruction &Instruction,
               unsigned iOperand, const NamedDecl *Declared);
   /// The declaration a place of the solver names (declarationNamed).
@@ -655,6 +660,18 @@ bool CVerification::loadProven(const COperand &Designated, CState &S,
                sourceOf(Declared, ESite::Load);
       }))
     return givenValue(Designated, S);
+  // A reference variable is what it is bound to (it is bound once and can't
+  // be re-bound: a spelling, as the lowering's fold of a local reference,
+  // §1.C.4, where it doesn't fold one).
+  if (Designated.Kind == EOperand::Place &&
+      Solver.place(Designated.Id).Root == ERoot::Local &&
+      Solver.place(Designated.Id).Path.empty() && Named.size() == 1)
+    if (const auto *Variable = dyn_cast_or_null<VarDecl>(Named.front());
+        Variable && Variable->getType()->isReferenceType() &&
+        !isa<ParmVarDecl>(Variable))
+      if (const auto It = StoresInto.find(Designated.Id);
+          It != StoresInto.end() && It->second.size() == 1)
+        return proven(It->second.front(), S, Seen);
   // A temporary of the same full expression: what it was made with.
   if ((Designated.Kind == EOperand::Place ||
        Designated.Kind == EOperand::Address ||
