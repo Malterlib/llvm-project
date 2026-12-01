@@ -2038,6 +2038,8 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         case flow::CRowFinding::EKind::PointerToMember: {
           // Where the function or member is named, past `&`.
           const auto *Formed = static_cast<const Stmt *>(Finding.At);
+          if (const auto *Written = dyn_cast_or_null<Expr>(Formed))
+            Formed = Written->IgnoreParenImpCasts();
           if (const auto *Address = dyn_cast_or_null<UnaryOperator>(Formed);
               Address && Address->getOpcode() == UO_AddrOf)
             Formed = Address->getSubExpr()->IgnoreParenImpCasts();

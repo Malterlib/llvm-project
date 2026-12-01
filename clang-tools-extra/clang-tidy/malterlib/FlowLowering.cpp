@@ -454,8 +454,11 @@ private:
                          const APValue &Value);
   /// A call of an immediate function: its value, or what can't be told.
   COperand immediateValue(unsigned Ctx, const Expr *E);
+  /// \p Written: the expression the constant is of, where a finding about
+  /// a value it stores is reported.
   void storeConstant(unsigned Ctx, const Stmt *Source, COperand Place,
-                     const APValue &Value, QualType Type);
+                     const APValue &Value, QualType Type,
+                     const Stmt *Written = nullptr);
   /// An atomic builtin: an `unknown` over \p Operands.
   COperand atomic(unsigned Ctx, const Expr *S,
                   llvm::ArrayRef<COperand> Operands);
@@ -4652,7 +4655,7 @@ COperand CLowering::of(unsigned Ctx, const ConstantExpr *S) {
   const APValue Value = S->getAPValueResult();
   if (initializesObject(S)) {
     const COperand Made = resultObjectOf(Ctx, S);
-    storeConstant(Ctx, S, Made, Value, S->getType());
+    storeConstant(Ctx, S, Made, Value, S->getType(), S);
     return Made.Kind == EOperand::Place ? COperand{EOperand::Object, Made.Id}
                                         : Made;
   }
@@ -4670,7 +4673,7 @@ COperand CLowering::immediateValue(unsigned Ctx, const Expr *E) {
   if (initializesObject(E)) {
     const COperand Made = resultObjectOf(Ctx, E);
     if (bValue)
-      storeConstant(Ctx, E, Made, Result.Val, E->getType());
+      storeConstant(Ctx, E, Made, Result.Val, E->getType(), E);
     else
       store(Ctx, E, Made, {EOperand::Unknown}, EStore::Init);
     return Made.Kind == EOperand::Place ? COperand{EOperand::Object, Made.Id}
@@ -4685,6 +4688,24 @@ COperand CLowering::immediateValue(unsigned Ctx, const Expr *E) {
 
 COperand CLowering::functionValue(unsigned Ctx, const Stmt *Source,
                                   const FunctionDecl *Function) {
+  // A lambda's static invoker stands for its call operator: what a call
+  // through the pointer runs (its body is the operator's, which code
+  // generation fills).
+  if (const auto *Invoker = dyn_cast<CXXMethodDecl>(Function);
+      Invoker && Invoker->isLambdaStaticInvoker()) {
+    const CXXRecordDecl *Lambda = Invoker->getParent();
+    if (const FunctionTemplateDecl *Template =
+            Lambda->getDependentLambdaCallOperator()) {
+      void *Position = nullptr;
+      if (const TemplateArgumentList *Arguments =
+              Invoker->getTemplateSpecializationArgs())
+        if (FunctionDecl *Operator =
+                const_cast<FunctionTemplateDecl *>(Template)
+                    ->findSpecialization(Arguments->asArray(), Position))
+          Function = Operator;
+    } else if (const CXXMethodDecl *Operator = Lambda->getLambdaCallOperator())
+      Function = Operator;
+  }
   emit(EOp::FormFn, Ctx, Source).Declaration = Function;
   COperand Made{EOperand::Function};
   Made.Function = Function;
@@ -4769,7 +4790,8 @@ COperand CLowering::constantOperand(unsigned Ctx, const Stmt *Source,
 }
 
 void CLowering::storeConstant(unsigned Ctx, const Stmt *Source, COperand Place,
-                              const APValue &Value, QualType Type) {
+                              const APValue &Value, QualType Type,
+                              const Stmt *Written) {
   // A constant-initialized object: each member and element its value.
   if (!Place || Type.isNull())
     return;
@@ -4782,6 +4804,8 @@ void CLowering::storeConstant(unsigned Ctx, const Stmt *Source, COperand Place,
     store(Ctx, Source, Place,
           Bound.Kind == EOperand::Place ? addressOf(Ctx, Source, Bound) : Bound,
           EStore::Bind);
+    if (Written)
+      IR.Blocks[Current].Instructions.back().OperandSources.assign(1, Written);
     return;
   }
   const QualType Canonical = Type.getCanonicalType();
@@ -4795,7 +4819,7 @@ void CLowering::storeConstant(unsigned Ctx, const Stmt *Source, COperand Place,
         if (const auto *BaseClass = Base.getType()->getAsCXXRecordDecl())
           storeConstant(Ctx, Source,
                         step(Ctx, Source, Place, {EStep::Base, BaseClass, -1}),
-                        Value.getStructBase(iBase), Base.getType());
+                        Value.getStructBase(iBase), Base.getType(), Written);
         ++iBase;
       }
       for (const FieldDecl *Field : Class->fields())
@@ -4803,13 +4827,13 @@ void CLowering::storeConstant(unsigned Ctx, const Stmt *Source, COperand Place,
             !Field->isUnnamedBitField())
           storeConstant(Ctx, Source, fieldOf(Ctx, Source, Place, Field),
                         Value.getStructField(Field->getFieldIndex()),
-                        Field->getType());
+                        Field->getType(), Written);
       return;
     }
   if (Value.isUnion()) {
     if (const FieldDecl *Field = Value.getUnionField())
       storeConstant(Ctx, Source, fieldOf(Ctx, Source, Place, Field),
-                    Value.getUnionValue(), Field->getType());
+                    Value.getUnionValue(), Field->getType(), Written);
     return;
   }
   if (Value.isArray())
@@ -4821,15 +4845,18 @@ void CLowering::storeConstant(unsigned Ctx, const Stmt *Source, COperand Place,
                       step(Ctx, Source, Place,
                            {EStep::Element, nullptr,
                             iElement < 8 ? static_cast<int>(iElement) : -1}),
-                      Value.getArrayInitializedElt(iElement), Element);
+                      Value.getArrayInitializedElt(iElement), Element,
+                      Written);
       if (Value.hasArrayFiller())
         storeConstant(Ctx, Source,
                       step(Ctx, Source, Place, {EStep::Element, nullptr, -1}),
-                      Value.getArrayFiller(), Element);
+                      Value.getArrayFiller(), Element, Written);
       return;
     }
   store(Ctx, Source, Place, constantOperand(Ctx, Source, Value, Type),
         EStore::Init);
+  if (Written)
+    IR.Blocks[Current].Instructions.back().OperandSources.assign(1, Written);
 }
 
 const APValue *constantInitializer(const VarDecl *Variable) {
@@ -5690,10 +5717,10 @@ COperand CLowering::of(unsigned Ctx, const DeclStmt *S) {
       // declared too (it is the same value): what it holds, the functions
       // whose pointers it forms.
       if (Variable->hasGlobalStorage()) {
-        storeConstant(Ctx, S, Slot, *Value, Variable->getType());
+        storeConstant(Ctx, S, Slot, *Value, Variable->getType(), Init);
         continue;
       }
-      storeConstant(Ctx, S, Slot, *Value, Variable->getType());
+      storeConstant(Ctx, S, Slot, *Value, Variable->getType(), Init);
       declare(Ctx, S, Slot, Variable->getType(), true);
       continue;
     }
