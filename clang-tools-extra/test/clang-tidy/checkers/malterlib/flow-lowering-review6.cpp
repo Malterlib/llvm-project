@@ -356,7 +356,9 @@ void fN1() noexcept { use(3); }
 // CHECK-NEXT: terminate
 
 // #9: a function's address made a value: `formfn`, also through a constant
-// and a reference; a function reference is the function.
+// and a reference; a function reference is the function. A constant variable
+// read without an odr-use doesn't form what it designates again: that was
+// formed where it was initialized, and what it gives is unknown.
 void fn();
 void callf(void (&f)());
 consteval auto fptr() { return &fn; }
@@ -368,8 +370,9 @@ void fF1() { constexpr auto f = &fn; callf(*f); }
 // CHECK-NEXT: formfn fn  ;{{.*}}
 // CHECK-NEXT: store init Local(f) [fn fn]  ;{{.*}}
 // CHECK-NEXT: decl Local(f)  ;{{.*}}
-// CHECK-NEXT: formfn fn  ;{{.*}}
-// CHECK-NEXT: call direct callf [fn fn] throws  ;{{.*}}
+// CHECK-NEXT: [[D:%[0-9]+]] = deref unknown  ;{{.*}}
+// CHECK-NEXT: [[A:%[0-9]+]] = addr [[D]]  ;{{.*}}
+// CHECK-NEXT: call direct callf [[[A]]] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B2 !B3
 // CHECK:  B2
 // CHECK-NEXT: ends [Local(f)]  ;{{.*}}

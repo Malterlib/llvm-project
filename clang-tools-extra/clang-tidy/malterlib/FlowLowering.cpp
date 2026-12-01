@@ -462,24 +462,28 @@ private:
   const Stmt *conditionKey(unsigned Ctx, const CFGBlock &Block);
   /// Whether \p To goes on evaluating the full expression \p Key.
   bool continuesIn(const CFGBlock &To, const Stmt *Key);
-  /// A constant's value (an immediate invocation's, a `constexpr`
-  /// variable's): of a scalar, the operand; of an lvalue, the place; into an
-  /// object, a store of each member's and element's.
-  COperand constantOperand(unsigned Ctx, const Stmt *Source,
-                           const APValue &Value, QualType Type);
+  /// THE ONE PLACE a constant becomes a value (an immediate invocation's, a
+  /// `constexpr` variable's, a constant initialization's; CONTRACTS.md
+  /// §2.5.0): one case per kind of constant. Into \p Into, when given, the
+  /// value is stored (an object's members and elements each); without it,
+  /// the value of a scalar. \p Written: the expression the constant is of,
+  /// where a finding about a value it stores is reported. \p bForms: whether
+  /// the functions and members it designates are formed here; not where a
+  /// constant variable is read without an odr-use (they were formed where it
+  /// was initialized, and what it gives there can't be told).
+  COperand constantValue(unsigned Ctx, const Stmt *Source,
+                         const APValue &Value, QualType Type,
+                         COperand Into = {}, const Stmt *Written = nullptr,
+                         bool bForms = true);
   /// THE ONE PLACE a function's address becomes a value (CONTRACTS.md
   /// §2.0.3): the `formfn` at \p Source, and the value.
   COperand functionValue(unsigned Ctx, const Stmt *Source,
                          const FunctionDecl *Function);
+  /// What a constant lvalue designates: a function, or a place.
   COperand constantPlace(unsigned Ctx, const Stmt *Source,
                          const APValue &Value);
   /// A call of an immediate function: its value, or what can't be told.
   COperand immediateValue(unsigned Ctx, const Expr *E);
-  /// \p Written: the expression the constant is of, where a finding about
-  /// a value it stores is reported.
-  void storeConstant(unsigned Ctx, const Stmt *Source, COperand Place,
-                     const APValue &Value, QualType Type,
-                     const Stmt *Written = nullptr);
   /// An atomic builtin: an `unknown` over \p Operands.
   COperand atomic(unsigned Ctx, const Expr *S,
                   llvm::ArrayRef<COperand> Operands);
@@ -4183,10 +4187,13 @@ COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
 #pragma clang diagnostic error "-Wswitch"
   switch (E->getCastKind()) {
   case CK_LValueToRValue:
-    // A constant read without an odr-use is its value (review 6's #2).
+    // A constant read without an odr-use is its value (review 6's #2); a
+    // function or member it designates was formed where it was initialized
+    // (reported there once, as the old engine does), not here.
     if (const APValue *Constant = nonOdrConstant(Operand);
         Constant && !E->getType()->isRecordType())
-      return constantOperand(Ctx, E, *Constant, E->getType());
+      return constantValue(Ctx, E, *Constant, E->getType(), {}, nullptr,
+                           false);
     return load(Ctx, E, Value);
   case CK_LValueToRValueBitCast:
     // The bits of a place read as another type.
@@ -4745,13 +4752,13 @@ COperand CLowering::of(unsigned Ctx, const ConstantExpr *S) {
   const APValue Value = S->getAPValueResult();
   if (initializesObject(S)) {
     const COperand Made = resultObjectOf(Ctx, S);
-    storeConstant(Ctx, S, Made, Value, S->getType(), S);
+    constantValue(Ctx, S, Value, S->getType(), Made, S);
     return Made.Kind == EOperand::Place ? COperand{EOperand::Object, Made.Id}
                                         : Made;
   }
   if (S->isGLValue())
     return constantPlace(Ctx, S, Value);
-  return constantOperand(Ctx, S, Value, S->getType());
+  return constantValue(Ctx, S, Value, S->getType());
 }
 
 COperand CLowering::immediateValue(unsigned Ctx, const Expr *E) {
@@ -4763,7 +4770,7 @@ COperand CLowering::immediateValue(unsigned Ctx, const Expr *E) {
   if (initializesObject(E)) {
     const COperand Made = resultObjectOf(Ctx, E);
     if (bValue)
-      storeConstant(Ctx, E, Made, Result.Val, E->getType(), E);
+      constantValue(Ctx, E, Result.Val, E->getType(), Made, E);
     else
       store(Ctx, E, Made, {EOperand::Unknown}, EStore::Init);
     return Made.Kind == EOperand::Place ? COperand{EOperand::Object, Made.Id}
@@ -4773,7 +4780,7 @@ COperand CLowering::immediateValue(unsigned Ctx, const Expr *E) {
     return {EOperand::Unknown};
   if (E->isGLValue())
     return constantPlace(Ctx, E, Result.Val);
-  return constantOperand(Ctx, E, Result.Val, E->getType());
+  return constantValue(Ctx, E, Result.Val, E->getType());
 }
 
 COperand CLowering::functionValue(unsigned Ctx, const Stmt *Source,
@@ -4843,110 +4850,128 @@ COperand CLowering::constantPlace(unsigned Ctx, const Stmt *Source,
   return Place;
 }
 
-COperand CLowering::constantOperand(unsigned Ctx, const Stmt *Source,
-                                    const APValue &Value, QualType Type) {
-  // The value of a constant of a scalar type: a number, null, the address
-  // of what it designates; what isn't one of those, unknown.
+COperand CLowering::constantValue(unsigned Ctx, const Stmt *Source,
+                                  const APValue &Value, QualType Type,
+                                  COperand Into, const Stmt *Written,
+                                  bool bForms) {
+  // The value of a leaf, stored into the object when there is one (a
+  // reference is bound).
+  auto Leaf = [&](COperand Made) -> COperand {
+    if (!Into)
+      return Made;
+    store(Ctx, Source, Into, Made,
+          !Type.isNull() && Type->isReferenceType() ? EStore::Bind
+                                                    : EStore::Init);
+    if (Written)
+      IR.Blocks[Current].Instructions.back().OperandSources.assign(1, Written);
+    return Made;
+  };
+  const QualType Canonical =
+      Type.isNull() ? QualType() : Type.getCanonicalType();
+  // THE CONSTANT TABLE by kind; a missing row is a compile error. Every leaf
+  // that designates a declaration keeps it: a function's or a member
+  // function's address is formed (functionValue), a pointer to a data member
+  // is formed (`formfn` of the member), a variable's address is its place.
+#pragma clang diagnostic push
+#pragma clang diagnostic error "-Wswitch"
   switch (Value.getKind()) {
+  case APValue::None:
+  case APValue::Indeterminate:
+    return Leaf({EOperand::Unknown});
   case APValue::Int:
   case APValue::Float:
   case APValue::FixedPoint:
   case APValue::ComplexInt:
   case APValue::ComplexFloat:
-  case APValue::MemberPointer:
   case APValue::AddrLabelDiff:
   case APValue::Vector:
   case APValue::Matrix:
-    return {EOperand::Number};
+    // Numbers, which point nowhere (a vector's and a matrix's elements are
+    // of arithmetic types; a label difference is a number).
+    return Leaf({EOperand::Number});
   case APValue::LValue: {
     if (Value.isNullPointer())
-      return {EOperand::Null};
+      return Leaf({EOperand::Null});
     const COperand Place = constantPlace(Ctx, Source, Value);
-    // A function's address made a value by a constant: formed (#9).
+    // A function's address made a value by a constant: formed (#9; a
+    // reference bound to a function too, review U9).
     if (Place.Kind == EOperand::Function)
-      return functionValue(Ctx, Source, Place.Function);
+      return Leaf(bForms ? functionValue(Ctx, Source, Place.Function)
+                         : COperand{EOperand::Unknown});
     if (Place.Kind == EOperand::Unknown)
-      return Place;
-    return addressOf(Ctx, Source, Place);
+      return Leaf(Place);
+    return Leaf(addressOf(Ctx, Source, Place));
   }
-  case APValue::None:
-  case APValue::Indeterminate:
-  case APValue::Array:
-  case APValue::Struct:
+  case APValue::MemberPointer: {
+    const ValueDecl *Member = Value.getMemberPointerDecl();
+    if (!Member)
+      return Leaf({EOperand::Null});
+    // A pointer to a member function: the function's value, formed.
+    if (const auto *Method = dyn_cast<CXXMethodDecl>(Member))
+      return Leaf(bForms ? functionValue(Ctx, Source, Method)
+                         : COperand{EOperand::Unknown});
+    // A pointer to a data member: a number, as `&C::m` is, formed
+    // (CONTRACTS.md §2.0.3); of a member of an anonymous member, the member.
+    const ValueDecl *Field = Member;
+    if (const auto *Indirect = dyn_cast<IndirectFieldDecl>(Member))
+      Field = Indirect->getAnonField();
+    if (isa<FieldDecl>(Field) && bForms)
+      emit(EOp::FormFn, Ctx, Written ? Written : Source).Declaration = Field;
+    return Leaf({EOperand::Number});
+  }
+  case APValue::Struct: {
+    const auto *Class =
+        Canonical.isNull() ? nullptr : Canonical->getAsCXXRecordDecl();
+    if (!Into || !Class || !Class->hasDefinition())
+      return Leaf({EOperand::Unknown});
+    unsigned iBase = 0;
+    for (const CXXBaseSpecifier &Base : Class->bases()) {
+      if (iBase >= Value.getStructNumBases())
+        break;
+      if (const auto *BaseClass = Base.getType()->getAsCXXRecordDecl())
+        constantValue(Ctx, Source, Value.getStructBase(iBase), Base.getType(),
+                      step(Ctx, Source, Into, {EStep::Base, BaseClass, -1}),
+                      Written, bForms);
+      ++iBase;
+    }
+    for (const FieldDecl *Field : Class->fields())
+      if (Field->getFieldIndex() < Value.getStructNumFields() &&
+          !Field->isUnnamedBitField())
+        constantValue(Ctx, Source, Value.getStructField(Field->getFieldIndex()),
+                      Field->getType(), fieldOf(Ctx, Source, Into, Field),
+                      Written, bForms);
+    return {EOperand::Object};
+  }
   case APValue::Union:
-    return {EOperand::Unknown};
-  }
-  return {EOperand::Unknown};
-}
-
-void CLowering::storeConstant(unsigned Ctx, const Stmt *Source, COperand Place,
-                              const APValue &Value, QualType Type,
-                              const Stmt *Written) {
-  // A constant-initialized object: each member and element its value.
-  if (!Place || Type.isNull())
-    return;
-  if (Type->isReferenceType()) {
-    COperand Bound = constantPlace(Ctx, Source, Value);
-    // A reference bound to a function makes its address a value: formed,
-    // as by a pointer (review U9).
-    if (Bound.Kind == EOperand::Function)
-      Bound = functionValue(Ctx, Source, Bound.Function);
-    store(Ctx, Source, Place,
-          Bound.Kind == EOperand::Place ? addressOf(Ctx, Source, Bound) : Bound,
-          EStore::Bind);
-    if (Written)
-      IR.Blocks[Current].Instructions.back().OperandSources.assign(1, Written);
-    return;
-  }
-  const QualType Canonical = Type.getCanonicalType();
-  if (Value.isStruct())
-    if (const auto *Class = Canonical->getAsCXXRecordDecl();
-        Class && Class->hasDefinition()) {
-      unsigned iBase = 0;
-      for (const CXXBaseSpecifier &Base : Class->bases()) {
-        if (iBase >= Value.getStructNumBases())
-          break;
-        if (const auto *BaseClass = Base.getType()->getAsCXXRecordDecl())
-          storeConstant(Ctx, Source,
-                        step(Ctx, Source, Place, {EStep::Base, BaseClass, -1}),
-                        Value.getStructBase(iBase), Base.getType(), Written);
-        ++iBase;
-      }
-      for (const FieldDecl *Field : Class->fields())
-        if (Field->getFieldIndex() < Value.getStructNumFields() &&
-            !Field->isUnnamedBitField())
-          storeConstant(Ctx, Source, fieldOf(Ctx, Source, Place, Field),
-                        Value.getStructField(Field->getFieldIndex()),
-                        Field->getType(), Written);
-      return;
-    }
-  if (Value.isUnion()) {
+    if (!Into)
+      return {EOperand::Unknown};
     if (const FieldDecl *Field = Value.getUnionField())
-      storeConstant(Ctx, Source, fieldOf(Ctx, Source, Place, Field),
-                    Value.getUnionValue(), Field->getType(), Written);
-    return;
+      constantValue(Ctx, Source, Value.getUnionValue(), Field->getType(),
+                    fieldOf(Ctx, Source, Into, Field), Written, bForms);
+    return {EOperand::Object};
+  case APValue::Array: {
+    const ArrayType *Array =
+        Canonical.isNull() ? nullptr : Canonical->getAsArrayTypeUnsafe();
+    if (!Into || !Array)
+      return Leaf({EOperand::Unknown});
+    const QualType Element = Array->getElementType();
+    for (unsigned iElement = 0; iElement < Value.getArrayInitializedElts();
+         ++iElement)
+      constantValue(Ctx, Source, Value.getArrayInitializedElt(iElement),
+                    Element,
+                    step(Ctx, Source, Into,
+                         {EStep::Element, nullptr,
+                          iElement < 8 ? static_cast<int>(iElement) : -1}),
+                    Written, bForms);
+    if (Value.hasArrayFiller())
+      constantValue(Ctx, Source, Value.getArrayFiller(), Element,
+                    step(Ctx, Source, Into, {EStep::Element, nullptr, -1}),
+                    Written, bForms);
+    return {EOperand::Object};
   }
-  if (Value.isArray())
-    if (const ArrayType *Array = Canonical->getAsArrayTypeUnsafe()) {
-      const QualType Element = Array->getElementType();
-      for (unsigned iElement = 0; iElement < Value.getArrayInitializedElts();
-           ++iElement)
-        storeConstant(Ctx, Source,
-                      step(Ctx, Source, Place,
-                           {EStep::Element, nullptr,
-                            iElement < 8 ? static_cast<int>(iElement) : -1}),
-                      Value.getArrayInitializedElt(iElement), Element,
-                      Written);
-      if (Value.hasArrayFiller())
-        storeConstant(Ctx, Source,
-                      step(Ctx, Source, Place, {EStep::Element, nullptr, -1}),
-                      Value.getArrayFiller(), Element, Written);
-      return;
-    }
-  store(Ctx, Source, Place, constantOperand(Ctx, Source, Value, Type),
-        EStore::Init);
-  if (Written)
-    IR.Blocks[Current].Instructions.back().OperandSources.assign(1, Written);
+  }
+#pragma clang diagnostic pop
+  return {EOperand::Unknown};
 }
 
 const APValue *constantInitializer(const VarDecl *Variable) {
@@ -5807,10 +5832,10 @@ COperand CLowering::of(unsigned Ctx, const DeclStmt *S) {
       // declared too (it is the same value): what it holds, the functions
       // whose pointers it forms.
       if (Variable->hasGlobalStorage()) {
-        storeConstant(Ctx, S, Slot, *Value, Variable->getType(), Init);
+        constantValue(Ctx, S, *Value, Variable->getType(), Slot, Init);
         continue;
       }
-      storeConstant(Ctx, S, Slot, *Value, Variable->getType(), Init);
+      constantValue(Ctx, S, *Value, Variable->getType(), Slot, Init);
       declare(Ctx, S, Slot, Variable->getType(), true);
       continue;
     }
@@ -6325,7 +6350,7 @@ bool CLowering::lowerInitializer(const VarDecl *Variable) {
   const Expr *Init = Variable->getInit();
   // A `constexpr` variable: its value, nothing of the initializer runs.
   if (const APValue *Value = constantInitializer(Variable)) {
-    storeConstant(0, Init, slotOf(Variable), *Value, Variable->getType());
+    constantValue(0, Init, *Value, Variable->getType(), slotOf(Variable));
     jump(IR.Exit);
     return true;
   }

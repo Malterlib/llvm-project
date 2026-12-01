@@ -14,10 +14,8 @@ void j3() { int Local = 0; static FNeed const s_f = [](DMibStaticStorage int con
 // CHECK-MESSAGES: :[[@LINE-1]]:53: warning: a pointer to the lambda's call operator, which has a parameter declared DMibStaticStorage, can call it with what is{{.*}}
 void j4() { int Local = 0; static constexpr FNeed s_f = [](DMibStaticStorage int const *_p) { (void)_p; }; s_f(&Local); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:57: warning: a pointer to the lambda's call operator, which has a parameter declared DMibStaticStorage, can call it with what is{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:108: warning: a pointer to the lambda's call operator, which has a parameter declared DMibStaticStorage, can call it with what is{{.*}}
 void j5() { int Local = 0; constexpr FNeed c_f = [](DMibStaticStorage int const *_p) { (void)_p; }; c_f(&Local); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:50: warning: a pointer to the lambda's call operator, which has a parameter declared DMibStaticStorage, can call it with what is{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:101: warning: a pointer to the lambda's call operator, which has a parameter declared DMibStaticStorage, can call it with what is{{.*}}
 FNeed g_f = [](DMibStaticStorage int const *_p) { (void)_p; }; // B namespace scope
 // CHECK-MESSAGES: :[[@LINE-1]]:13: warning: a pointer to the lambda's call operator, which has a parameter declared DMibStaticStorage, can call it with what is{{.*}}
 inline FNeed g_fi = [](DMibStaticStorage int const *_p) { (void)_p; }; // B

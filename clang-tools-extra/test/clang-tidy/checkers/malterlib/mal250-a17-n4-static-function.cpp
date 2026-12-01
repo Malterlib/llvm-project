@@ -25,10 +25,8 @@ void q4() { int Local = 0; static FNeed const s_f = fg_Need; s_f(&Local); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:53: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 void q5() { int Local = 0; static constexpr FNeed s_f = fg_Need; s_f(&Local); } // B static constexpr local
 // CHECK-MESSAGES: :[[@LINE-1]]:57: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:66: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 void q6() { int Local = 0; constexpr FNeed c_f = fg_Need; c_f(&Local); } // B constexpr local
 // CHECK-MESSAGES: :[[@LINE-1]]:50: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:59: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 void q7() { int Local = 0; FNeed const c_f = fg_Need; c_f(&Local); } // B const local
 // CHECK-MESSAGES: :[[@LINE-1]]:46: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 template <class T> FNeed g_vt = fg_Need; // B variable template

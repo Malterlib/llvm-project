@@ -49,8 +49,7 @@ void i13() { int Local = 0; static FNeed s_f = +[](DMibStaticStorage int const *
 // CHECK-MESSAGES: :[[@LINE-2]]:49: warning: a pointer to the lambda's call operator, which has a parameter declared DMibStaticStorage, can call it with what is{{.*}}
 template <FNeed tf_f> struct TCHolder { static constexpr FNeed mc_f = tf_f; };
 // CHECK-MESSAGES: :[[@LINE-1]]:71: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
-void i14() { int Local = 0; TCHolder<fg_Need>::mc_f(&Local); } // B NTTP stored in a static member
-// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
+void i14() { int Local = 0; TCHolder<fg_Need>::mc_f(&Local); } // B NTTP stored in a static member: reported once, in the template (the constant read here forms nothing)
 void i15() { int Local = 0; auto &&f = fg_Need; f(&Local); } // B? reference to a function: direct? (audit 2 held)
 // CHECK-MESSAGES: :[[@LINE-1]]:40: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 void i16() { int Local = 0; FNeed f = &CS::fs_Need; f(&Local); } // B static member function
