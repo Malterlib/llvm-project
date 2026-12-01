@@ -23,7 +23,6 @@ struct F3 { int m_Size; DMibStaticStorage char const *m_pName = "x"; static int 
 // f4: a callback member capturing this, run later
 struct F4 { NMib::NFunction::TCFunction<void ()> m_fOnChange; DMibStaticStorage char const *m_pName = "x"; F4() : m_fOnChange([this] { fg_Need(reinterpret_cast<int const *>(m_pName)); }) {} }; // C
 // CHECK-MESSAGES: :[[@LINE-1]]:128: warning: 'm_pName' is declared to point to what has static storage duration (DMibStaticStorage), but is read here before it {{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:144: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 // f5: base class given this (CRTP-like registration)
 struct B5 { explicit B5(void *_pDerived); };
 struct F5 : B5 { DMibStaticStorage char const *m_pName = "x"; F5() : B5(this) {} }; // C

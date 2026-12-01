@@ -282,6 +282,9 @@ private:
   /// value it was made with.
   bool loadProven(const COperand &Designated, CState &S,
                   llvm::DenseSet<unsigned> &Seen);
+  /// Of a register a recognised move or forward defines (its contract gives
+  /// its argument), that argument; else null.
+  const COperand *movedArgument(const COperand &Operand) const;
   /// Whether \p Declared is a source of a row at \p Site (CONTRACTS.md §2.5
   /// (1)): a declaration annotated so loaded, a function annotated on its
   /// result called, a coroutine annotated so whose result is a future
@@ -588,27 +591,34 @@ bool CVerification::proven(const COperand &Operand, CState &S,
       bProven = proven(Made.Target, S, Seen);
       break;
     case EOp::Move:
+      // Every arm, reached or not; an arm the lowering emitted nothing for
+      // (the CFG drops the arm of a condition clang evaluates as a constant)
+      // gives no value.
       bProven = !Made.Operands.empty() &&
                 llvm::all_of(Made.Operands, [&](const COperand &Arm) {
-                  return proven(Arm, S, Seen);
+                  return (Arm.Kind == EOperand::Register &&
+                          !Definitions.contains(Arm.Id)) ||
+                         proven(Arm, S, Seen);
                 });
       break;
     case EOp::Pointer:
-      // An implicit conversion keeping the value: to a base, adding const
-      // (list B); a null-checked allocation is the allocation or null.
+      // A cast that keeps the value (the address it designates): to a base or
+      // a derived class, to other bytes of the same address, adding or
+      // removing const, a dynamic cast (or null); a null-checked allocation
+      // is the allocation or null. Not through an integer.
       switch (static_cast<EPointer>(Made.Kind)) {
       case EPointer::Base:
+      case EPointer::Derived:
+      case EPointer::Bits:
       case EPointer::Const:
+      case EPointer::Unconst:
+      case EPointer::Dynamic:
       case EPointer::OrNull:
         bProven = proven(Made.Operands.empty() ? Made.Target : Made.Operands[0],
                          S, Seen);
         break;
-      case EPointer::Derived:
-      case EPointer::Bits:
-      case EPointer::Unconst:
       case EPointer::FromInt:
       case EPointer::ToInt:
-      case EPointer::Dynamic:
         break;
       }
       break;
@@ -628,6 +638,11 @@ bool CVerification::proven(const COperand &Operand, CState &S,
       bProven = bSource && llvm::all_of(Made.Operands, [&](const COperand &Op) {
                   return givenValue(Op, S);
                 });
+      // A recognised move or forward gives its argument (a spelling, list
+      // B): the same targets.
+      if (!bSource)
+        if (const COperand *Moved = movedArgument(Operand))
+          bProven = proven(*Moved, S, Seen);
       break;
     }
     case EOp::Store:
@@ -657,8 +672,31 @@ bool CVerification::proven(const COperand &Operand, CState &S,
   return true;
 }
 
+const COperand *CVerification::movedArgument(const COperand &Operand) const {
+  if (Operand.Kind != EOperand::Register)
+    return nullptr;
+  const auto It = Definitions.find(Operand.Id);
+  if (It == Definitions.end() || It->second.size() != 1)
+    return nullptr;
+  const CInstruction &Made =
+      IR.Blocks[It->second[0].first].Instructions[It->second[0].second];
+  const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+  if (Made.Op != EOp::Call || !Callee ||
+      static_cast<ECall>(Made.Kind) == ECall::Indirect)
+    return nullptr;
+  const CCallContract Contract = CDefaultContracts(Types).contractOf(
+      Callee, Made.Operands.size(), ECallForm::Call);
+  if (!Contract.bResolved || Contract.Result != EResult::Argument ||
+      Contract.ResultArgument >= Made.Operands.size())
+    return nullptr;
+  return &Made.Operands[Contract.ResultArgument];
+}
+
 bool CVerification::loadProven(const COperand &Designated, CState &S,
                                llvm::DenseSet<unsigned> &Seen) {
+  // A recognised move or forward designates what its argument designates.
+  if (const COperand *Moved = movedArgument(Designated))
+    return loadProven(*Moved, S, Seen);
   const llvm::SmallVector<const Decl *, 2> Named = namedAll(Designated);
   if (!Named.empty() && llvm::all_of(Named, [&](const Decl *Declared) {
         return Declared && !isa<FunctionDecl>(Declared) &&
