@@ -328,15 +328,7 @@ public:
                      const CValue &, bool)>
       LeaveVisit;
   void viewUses(CState &S, unsigned Block, unsigned Index);
-  /// \p bFollowCaptures: the row follows a closure's by-reference capture of
-  /// a variable (capturedItself), which then isn't carried.
-  CValue carried(CState &S, const CValue &Value, bool bFollowCaptures = false);
-  /// Whether \p Target, held by the place \p Member, is the variable that
-  /// member, a plain by-reference capture of a lambda's closure, captures:
-  /// the closure's own root names it by its declaration (`Captured`), so a
-  /// view of it is FOLLOWED there, not carried out with the closure
-  /// (CONTRACTS.md §2.5.0, after the third audit).
-  bool capturedItself(unsigned Member, CTarget Target) const;
+  CValue carried(CState &S, const CValue &Value);
   /// In the replay, where the target cap cut the Mut places of \p From that
   /// \p Made doesn't show: the instruction leaves them (LeaveVisit).
   void capped(const CValue &From, const CValue &Made);
@@ -1064,35 +1056,7 @@ const Decl *CFlowSolver::CImpl::sourceOf(const Decl *Own, bool bOwnMember,
   return Found;
 }
 
-bool CFlowSolver::CImpl::capturedItself(unsigned Member,
-                                        CTarget Target) const {
-  // A plain (not init-) by-reference capture's member of a lambda's closure,
-  // holding the variable it captures.
-  const CPlace &Place = Places[Member].Place;
-  if (Target.kind() != ETarget::Place || Place.Path.empty() ||
-      Place.Path.back().Kind != EStep::Field)
-    return false;
-  const auto *Field = dyn_cast_or_null<FieldDecl>(Place.Path.back().Declaration);
-  if (!Field || !Field->getType()->isReferenceType())
-    return false;
-  const auto *Closure = dyn_cast<CXXRecordDecl>(Field->getParent());
-  if (!Closure || !Closure->isLambda())
-    return false;
-  llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
-  FieldDecl *ThisCapture = nullptr;
-  Closure->getCaptureFields(Captures, ThisCapture);
-  for (const auto &[Captured, Each] : Captures)
-    if (Each == Field) {
-      const auto *Variable = dyn_cast<VarDecl>(Captured);
-      return Variable && !Variable->isInitCapture() &&
-             declaredAs(declarationNamed(Places[Target.id()].Place)) ==
-                 declaredAs(Variable);
-    }
-  return false;
-}
-
-CValue CFlowSolver::CImpl::carried(CState &S, const CValue &Value,
-                                   bool bFollowCaptures) {
+CValue CFlowSolver::CImpl::carried(CState &S, const CValue &Value) {
   CValue Out = Value;
   for (const CTarget Target : Value.Targets) {
     if (Target.kind() != ETarget::Place || !inCell(Target.id()))
@@ -1103,12 +1067,8 @@ CValue CFlowSolver::CImpl::carried(CState &S, const CValue &Value,
     const bool bExact = isExactObject(Places[Target.id()].Object);
     for (const unsigned Cell : cellsOf(Places[Target.id()].Root).Cells) {
       const CValue &Held = bExact ? cellValue(S, Cell) : openContents(Cell);
-      // A closure's by-reference capture of a variable, where the table's
-      // row follows it (viewUses), isn't carried: the closure's root names
-      // the variable by its declaration.
       for (const CTarget Each : Held.Targets)
-        if (!bFollowCaptures || !capturedItself(Cell, Each))
-          Out.add(Each);
+        Out.add(Each);
       Out.bStale |= Held.bStale;
     }
   }
@@ -1130,18 +1090,15 @@ void CFlowSolver::CImpl::viewUses(CState &S, unsigned Block, unsigned Index) {
   // the event.
   const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
   // A view seen through a reference to const can't change what it shows.
-  // \p bFollowCaptures: a closure's by-reference capture of a variable is
-  // FOLLOWED by this row, everything else it carries LEAVES.
   auto Leaves = [&](unsigned iOperand, const COperand &Operand,
-                    bool bConstView = false, bool bFollowCaptures = false) {
+                    bool bConstView = false) {
     if (!Operand)
       return;
     CValue Value = valueOf(S, Operand);
     if (bConstView)
       for (CTarget &Target : Value.Targets)
         Target = Target.withMut(false);
-    LeaveVisit(Block, Index, iOperand, S, Value,
-               carried(S, Value, bFollowCaptures), false);
+    LeaveVisit(Block, Index, iOperand, S, Value, carried(S, Value), false);
   };
   // Followed into a cell, by the places it shows.
   auto Followed = [&](unsigned iOperand, const COperand &Operand) {
@@ -1259,25 +1216,12 @@ void CFlowSolver::CImpl::viewUses(CState &S, unsigned Block, unsigned Index) {
         break;
       }
     }
-    // Every other call: LEAVE, each operand and the callee value; a
-    // closure's by-reference capture of a variable FOLLOWS into an argument
-    // (the closure called, or given) the callee can't keep beyond the call:
-    // not an actor call the binder models, not indirect, not kept by the
-    // contract (CONTRACTS.md §2.5.0, after the third audit).
+    // Every other call: LEAVE, each operand and the callee value.
     const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
     const bool bObjectFirst = Method && Method->isImplicitObjectMemberFunction();
-    const CCallContract Contract =
-        bIndirect ? CCallContract()
-                  : Contracts.contractOf(Callee, Made.Operands.size(),
-                                         ECallForm::Call);
-    auto Kept = [&](unsigned iOperand) {
-      return bIndirect || Made.BoundTarget || !Contract.bResolved ||
-             iOperand >= Contract.Arguments.size() ||
-             Contract.Arguments[iOperand].bMayKeep;
-    };
     for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
       Leaves(iOperand, Made.Operands[iOperand],
-             ConstReference(Callee, iOperand, bObjectFirst), !Kept(iOperand));
+             ConstReference(Callee, iOperand, bObjectFirst));
     if (bIndirect)
       Leaves(~0u, Made.Callee);
     break;
@@ -1296,17 +1240,10 @@ void CFlowSolver::CImpl::viewUses(CState &S, unsigned Block, unsigned Index) {
         Follows(0, Made.Operands[0]);
       break;
     }
-    // Every other construction: LEAVE; a closure's by-reference capture of
-    // a variable FOLLOWS into an argument the contract says isn't kept.
-    const CCallContract Contract = Contracts.contractOf(
-        Constructor ? Constructor
-                    : dyn_cast_or_null<FunctionDecl>(Made.Declaration),
-        Made.Operands.size(), ECallForm::Construct);
+    // Every other construction: LEAVE.
     for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
       Leaves(iOperand, Made.Operands[iOperand],
-             ConstReference(Constructor, iOperand, false),
-             Contract.bResolved && iOperand < Contract.Arguments.size() &&
-                 !Contract.Arguments[iOperand].bMayKeep);
+             ConstReference(Constructor, iOperand, false));
     break;
   }
   case EOp::Store: {
@@ -1315,28 +1252,6 @@ void CFlowSolver::CImpl::viewUses(CState &S, unsigned Block, unsigned Index) {
     // cells, a cell copy), else LEAVE.
     if (Made.Operands.empty())
       break;
-    // A closure's by-reference capture of a variable: the variable FOLLOWS
-    // (the closure's root names it); what it holds LEAVES with the closure.
-    if (const CValue Into = valueOf(S, Made.Target),
-        Given = valueOf(S, Made.Operands[0]);
-        !Into.Targets.empty() && !Given.Targets.empty() &&
-        llvm::all_of(Into.Targets, [&](CTarget Member) {
-          // Of a closure the solver follows (a cell): one in memory can't be
-          // followed to where its value goes.
-          return Member.kind() == ETarget::Place && inCell(Member.id()) &&
-                 llvm::all_of(Given.Targets, [&](CTarget Each) {
-                   return capturedItself(Member.id(), Each);
-                 });
-        })) {
-      CValue Held;
-      for (const CTarget Each : carried(S, Given).Targets)
-        if (llvm::none_of(Given.Targets, [&](CTarget Captured) {
-              return Captured.identity() == Each.identity();
-            }))
-          Held.add(Each);
-      LeaveVisit(Block, Index, 0, S, CValue(), Held, false);
-      break;
-    }
     if (Made.Operands[0].Kind == EOperand::Object
             ? IntoExact(Made.Target)
             : IntoExactPointer(Made.Target)) {
@@ -1370,11 +1285,12 @@ void CFlowSolver::CImpl::viewUses(CState &S, unsigned Block, unsigned Index) {
     LeavesAll();
     break;
   case EOp::MkClosure:
-    // A closure that leaves takes what it holds with it: LEAVE (its
-    // by-reference captures of variables FOLLOW: where its value goes decides
-    // them); one called in place is spliced: FOLLOW.
+    // A closure that leaves takes everything it holds with it, what it
+    // captures by reference included (CONTRACTS.md §2.5.0, after the fourth
+    // audit): LEAVE, where it is made; one called in place is spliced:
+    // FOLLOW.
     if (static_cast<EClosure>(Made.Kind) == EClosure::Leaves)
-      Leaves(~0u, Made.Target, false, true);
+      Leaves(~0u, Made.Target);
     break;
   case EOp::Pointer:
     // FOLLOW a step to a base or a derived class, adding or removing const;
@@ -3079,7 +2995,7 @@ void CFlowSolver::setLeaveVisitor(
 }
 
 CValue CFlowSolver::carried(CState &S, const CValue &Value) {
-  return Impl->carried(S, Value, false);
+  return Impl->carried(S, Value);
 }
 
 const CPlace &CFlowSolver::place(unsigned Place) const {

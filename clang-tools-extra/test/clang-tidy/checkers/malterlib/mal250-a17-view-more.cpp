@@ -21,7 +21,10 @@ void f2(DMibStaticStorage int *_pA) { int **pp = &_pA; auto L = [pp] { *pp = g_p
 // CHECK-MESSAGES: :[[@LINE-2]]:66: warning: '_pA' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 // CHECK-MESSAGES: :[[@LINE-3]]:87: warning: '_pA' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void f3(DMibStaticStorage int *_pA) { auto L = [&] { _pA = g_pF; }; fg_Run(L); }
-// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: '_pA' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: '_pA' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:49: warning: '_pA' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-3]]:60: warning: '_pA' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-4]]:76: warning: '_pA' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void f4(S &_S) { int **pp = &_S.m_p; pp++; pp--; *pp = g_pF; }
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void f5(S &_S) { int **pp = &_S.m_p; CBox B{pp}; *B.m_pp = g_pF; }

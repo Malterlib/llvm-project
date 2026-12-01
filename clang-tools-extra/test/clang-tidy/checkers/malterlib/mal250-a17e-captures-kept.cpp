@@ -24,16 +24,31 @@ struct CMember
 	NMib::NFunction::TCFunction<void ()> m_f;
 	void f_Set(DMibStaticStorage int const *_p) { m_f = [&] { fg_Need(_p); }; } // W stored in a member
 // CHECK-MESSAGES: :[[@LINE-1]]:54: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:55: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
 };
 void fg_Global(DMibStaticStorage int const *_p) { g_fStored = [&] { fg_Need(_p); }; } // W stored in a global
 // CHECK-MESSAGES: :[[@LINE-1]]:63: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:64: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
 void fg_Async(DMibStaticStorage int const *_p) { (void)fg_Later([&] { fg_Need(_p); }); } // W given to an asynchronous callee
 // CHECK-MESSAGES: :[[@LINE-1]]:65: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:66: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
 void fg_Kept(DMibStaticStorage int const *_p) { fg_KeepIt([&] { fg_Need(_p); }); } // W given to one declared to keep it
 // CHECK-MESSAGES: :[[@LINE-1]]:59: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
-void fg_Called(DMibStaticStorage int const *_p) { auto l = [&] { fg_Need(_p); }; l(); } // C called
-void fg_Given(DMibStaticStorage int const *_p) { fg_Call([&] { fg_Need(_p); }); } // C given to an ordinary callee
-void fg_GivenConst(DMibStaticStorage int const *_p) { auto l = [&] { fg_Need(_p); }; fg_CallConst(l); } // C
-void fg_GivenStored(DMibStaticStorage int const *_p) { fg_StoreIt([&] { fg_Need(_p); }); } // C the callee keeps it: its own contract's business
+// CHECK-MESSAGES: :[[@LINE-2]]:60: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+void fg_Called(DMibStaticStorage int const *_p) { auto l = [&] { fg_Need(_p); }; l(); } // W (17f: a closure that leaves is reported where it is made, with what it captures by reference) called
+// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:61: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-3]]:82: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+void fg_Given(DMibStaticStorage int const *_p) { fg_Call([&] { fg_Need(_p); }); } // W (17f: a closure that leaves is reported where it is made, with what it captures by reference) given to an ordinary callee
+// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:59: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+void fg_GivenConst(DMibStaticStorage int const *_p) { auto l = [&] { fg_Need(_p); }; fg_CallConst(l); } // W (17f: a closure that leaves is reported where it is made, with what it captures by reference)
+// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:65: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-3]]:99: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+void fg_GivenStored(DMibStaticStorage int const *_p) { fg_StoreIt([&] { fg_Need(_p); }); } // W (17f: a closure that leaves is reported where it is made, with what it captures by reference) the callee keeps it: its own contract's business
+// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:68: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
 void fg_Coroutine(DMibStaticStorage int const *_p) { (void)[&]() -> TCFuture<int> { fg_Need(_p); co_return 0; }(); } // W an asynchronous call operator
 // CHECK-MESSAGES: :[[@LINE-1]]:60: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:61: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here whe{{.*}}

@@ -46,11 +46,6 @@ struct CArgumentContract {
   ETransfer Transfer = ETransfer::Escape;
   /// Whether the result can refer to what this argument gives.
   bool bResultMayRefer = true;
-  /// Whether the callee may keep it beyond the call (CONTRACTS.md §2.5.0,
-  /// after the third audit): it leaves (no parameter), the result or the
-  /// object made or called on can hold it, the callee is asynchronous (it
-  /// gives a future), or it is declared to keep a function or the argument.
-  bool bMayKeep = true;
 };
 
 /// How the call is made, which tells what its operands are.
