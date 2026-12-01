@@ -41,3 +41,27 @@ NMib::NConcurrency::TCFuture<int> c3() noexcept { co_return 0; }
 // CHECK-NEXT: terminate
 // CHECK-NOT: !B22
 // CHECK: B22 unwind-exit
+// #7: an access of a namespace-scope or class-static thread_local with a dynamic initializer runs it once per thread:
+// the static local's `once` splice, with its exceptional way; not one with constant initialization.
+struct G { int *p; G(); };
+G mk();
+void useG(G *);
+thread_local G tg = mk();
+struct SG { static thread_local G ms_t; };
+thread_local G SG::ms_t = mk();
+thread_local int tc = 5;
+void f4() { useG(&tg); }
+void f5() { try { useG(&SG::ms_t); } catch (...) {} }
+int f6() { return tc; }
+// CHECK-LABEL: root f4 function
+// CHECK: once ThreadLocal(tg) -> B2 B3
+// CHECK-NEXT: {{^}} B2{{$}}
+// CHECK-NEXT: call direct mk -> ThreadLocal(tg) throws ; {{.*}} ctx 1
+// CHECK-LABEL: root f5 function
+// CHECK: once ThreadLocal(ms_t) -> B2 B3
+// CHECK-NEXT: {{^}} B2{{$}}
+// CHECK-NEXT: call direct mk -> ThreadLocal(ms_t) throws ; {{.*}} ctx 1
+// CHECK: dispatch
+// CHECK-LABEL: root f6 function
+// CHECK-NOT: once
+// CHECK: ret

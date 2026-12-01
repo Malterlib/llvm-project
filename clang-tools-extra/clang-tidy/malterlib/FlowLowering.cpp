@@ -365,6 +365,9 @@ private:
               const Decl *Owner = nullptr);
   unsigned context(EContext Kind, const Stmt *Anchor, unsigned Parent);
   void index(unsigned Ctx, const Stmt *Subtree);
+  /// The `thread_local`s whose initializer is being spliced at an access
+  /// (variablePlace): not again inside it.
+  llvm::DenseSet<const VarDecl *> SplicingThreadLocals;
 
   // Blocks and instructions.
   CInstruction &emit(EOp Op, unsigned Ctx, const Stmt *Source);
@@ -3346,6 +3349,33 @@ COperand CLowering::variablePlace(unsigned Ctx, const ValueDecl *Declared,
   }
   if (Storage != ERoot::Local) {
     const COperand Slot = rootPlace(Storage, Variable);
+    // A namespace-scope or class-static `thread_local` with a dynamic
+    // initializer: an access runs it the first time in each thread, as a
+    // static local's runs once (the same `once` splice, with its exceptional
+    // way; the seventh review's #7). Not in its own initializer's root, nor
+    // in its own initializer.
+    const VarDecl *Defined = nullptr;
+    const Expr *Init = Variable->getAnyInitializer(Defined);
+    if (Storage == ERoot::ThreadLocal && Init && Defined &&
+        Defined->getTLSKind() == VarDecl::TLS_Dynamic &&
+        !Defined->hasConstantInitialization() && !Variable->isStaticLocal() &&
+        !(Root.Kind == ERootKind::VariableInitializer &&
+          Root.Variable &&
+          Root.Variable->getCanonicalDecl() == Variable->getCanonicalDecl()) &&
+        SplicingThreadLocals.insert(Variable->getCanonicalDecl()).second) {
+      const unsigned Once = context(EContext::StaticInitializer, Ref, Ctx);
+      Contexts[Once].ResultObject = Slot;
+      const unsigned First = IR.block();
+      const unsigned After = IR.block();
+      endWith({{First, EEdge::Normal}, {After, EEdge::Normal}},
+              ETerminator::Once, Slot, Ref);
+      Current = First;
+      splice(Init, Once);
+      storeInto(Ctx, Ref, Slot, Init, valueOf(Once, Init));
+      endFullExpression(Once, Ref, true);
+      jump(After);
+      SplicingThreadLocals.erase(Variable->getCanonicalDecl());
+    }
     if (Variable->getType()->isReferenceType())
       return Variable->getType()->getPointeeType()->isFunctionType()
                  ? load(Ctx, Ref, Slot)
