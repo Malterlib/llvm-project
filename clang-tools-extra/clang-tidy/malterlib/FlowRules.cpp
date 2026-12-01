@@ -269,10 +269,12 @@ private:
   /// value (to a base, adding const); the result of a lambda called in
   /// place. What the solver knows a cell holds is never read: from the solver
   /// only the places an operand designates, for `hasItsValue`.
-  bool proven(const COperand &Operand, CState &S,
-              llvm::DenseSet<unsigned> &Seen);
+  /// Of each register asked, its answer, or false while it is being asked
+  /// (a register defined through itself proves nothing).
+  using CProofs = llvm::DenseMap<unsigned, bool>;
+  bool proven(const COperand &Operand, CState &S, CProofs &Seen);
   bool proven(const COperand &Operand, CState &S) {
-    llvm::DenseSet<unsigned> Seen;
+    CProofs Seen;
     return proven(Operand, S, Seen);
   }
   /// What reading the place(s) \p Designated designates gives, proven: the
@@ -280,8 +282,7 @@ private:
   /// place having its value; or, of a temporary of the same full expression
   /// (written once, its address given only to calls, never loaded here), the
   /// value it was made with.
-  bool loadProven(const COperand &Designated, CState &S,
-                  llvm::DenseSet<unsigned> &Seen);
+  bool loadProven(const COperand &Designated, CState &S, CProofs &Seen);
   /// Of a register a recognised move or forward defines (its contract gives
   /// its argument), that argument; else null.
   const COperand *movedArgument(const COperand &Operand) const;
@@ -546,7 +547,7 @@ void CVerification::prove(EAnnotation, bool bProven,
 }
 
 bool CVerification::proven(const COperand &Operand, CState &S,
-                           llvm::DenseSet<unsigned> &Seen) {
+                           CProofs &Seen) {
   switch (Operand.Kind) {
   case EOperand::Null:
     return true;
@@ -562,8 +563,9 @@ bool CVerification::proven(const COperand &Operand, CState &S,
   case EOperand::Register:
     break;
   }
-  if (!Seen.insert(Operand.Id).second)
-    return false;
+  if (const auto Asked = Seen.find(Operand.Id); Asked != Seen.end())
+    return Asked->second;
+  Seen[Operand.Id] = false;
   const auto It = Definitions.find(Operand.Id);
   if (It == Definitions.end())
     return false;
@@ -669,6 +671,7 @@ bool CVerification::proven(const COperand &Operand, CState &S,
     if (!bProven)
       return false;
   }
+  Seen[Operand.Id] = true;
   return true;
 }
 
@@ -693,7 +696,7 @@ const COperand *CVerification::movedArgument(const COperand &Operand) const {
 }
 
 bool CVerification::loadProven(const COperand &Designated, CState &S,
-                               llvm::DenseSet<unsigned> &Seen) {
+                               CProofs &Seen) {
   // A recognised move or forward designates what its argument designates.
   if (const COperand *Moved = movedArgument(Designated))
     return loadProven(*Moved, S, Seen);
@@ -1020,7 +1023,7 @@ void CVerification::bound(const CInstruction &Instruction,
         Solver.placeType(Given.Targets[0].id())
             ->getUnqualifiedDesugaredType()
             ->isArrayType();
-    llvm::DenseSet<unsigned> Seen;
+    CProofs Seen;
     const bool bProven =
         Parameter->getType()->isReferenceType() || bArray
             ? proven(Instruction.Operands[iOperand], S)
@@ -1310,7 +1313,7 @@ bool CVerification::coreturnedProven(const CInstruction &Instruction,
     return proven(Operand, S);
   if (Callee->getParamDecl(0)->getType().getNonReferenceType()->isRecordType())
     return false;
-  llvm::DenseSet<unsigned> Seen;
+  CProofs Seen;
   return loadProven(Operand, S, Seen);
 }
 
