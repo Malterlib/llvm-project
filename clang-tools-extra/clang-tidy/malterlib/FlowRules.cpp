@@ -767,8 +767,16 @@ bool CVerification::loadProven(const COperand &Designated, CState &S,
         return proven(It->second.front(), S, Seen);
   // A local, a lifetime-extended temporary, a by-copy field of a lambda
   // called in place: every store into it proven.
-  if (Designated.Kind == EOperand::Place && localCandidate(Designated.Id))
-    return localProven(Designated.Id, S);
+  {
+    llvm::SmallVector<unsigned, 2> Places;
+    llvm::DenseSet<unsigned> FormSeen;
+    formPlaces(Designated, Places, FormSeen);
+    if (!Places.empty() && llvm::all_of(Places, [&](unsigned Place) {
+          return localCandidate(Place);
+        }))
+      return llvm::all_of(Places,
+                          [&](unsigned Place) { return localProven(Place, S); });
+  }
   // A temporary of the same full expression: what it was made with.
   if ((Designated.Kind == EOperand::Place ||
        Designated.Kind == EOperand::Address ||
