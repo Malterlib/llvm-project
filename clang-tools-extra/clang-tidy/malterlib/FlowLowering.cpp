@@ -138,6 +138,10 @@ const CXXDestructorDecl *destructorOf(QualType Type) {
 /// throw.
 bool mayThrow(const FunctionDecl *Callee, QualType Type) {
   const FunctionProtoType *Proto = nullptr;
+  // Declared not to throw: clang marks the library builtins so, as code
+  // generation calls them.
+  if (Callee && Callee->hasAttr<NoThrowAttr>())
+    return false;
   if (Callee)
     Proto = Callee->getType()->getAs<FunctionProtoType>();
   else if (!Type.isNull()) {
@@ -374,6 +378,20 @@ private:
   /// Ends the current block after a throwing instruction, and goes on in a
   /// new one.
   void throwing(unsigned Ctx, const Stmt *Source);
+  /// THE one place that decides where an exception goes (LOWERING.md §5.6),
+  /// for every source of one: a throwing instruction (\p Source in \p Ctx), a
+  /// `try`'s dispatch when no handler matches (\p Past, the `try` itself,
+  /// whose handlers it has passed), a default's use, a coroutine's ramp. The
+  /// innermost `try` around it through the contexts it is evaluated in, or a
+  /// `noexcept` boundary first: an in-place lambda's call operator, the
+  /// root's own (of a coroutine, only on the ramp: what its body throws goes
+  /// to `unhandled_exception`), where `std::terminate` is called.
+  struct CRoute {
+    const CXXTryStmt *Try = nullptr;
+    bool bTerminates = false;
+  };
+  CRoute routeOf(unsigned Ctx, const Stmt *Source,
+                 const CXXTryStmt *Past = nullptr) const;
   SourceLocation anchorOf(unsigned Ctx, const Stmt *S) const;
 
   // Places and values.
@@ -1149,43 +1167,49 @@ unsigned CLowering::landing(CChainSite Site) {
   return Site.Landing;
 }
 
-void CLowering::throwing(unsigned Ctx, const Stmt *Source) {
-  if (!Exceptions)
-    return;
-  IR.Blocks[Current].Instructions.back().bThrows = true;
-  // The innermost `try` around it, through the contexts it is evaluated in;
-  // a `noexcept` boundary before one, an in-place lambda's non-throwing call
-  // operator or, out of a function's body, its own `noexcept` (not a
-  // coroutine's, whose body goes to `unhandled_exception`), ends the chain
-  // at a terminate (review 6's #8).
-  const CXXTryStmt *Try = nullptr;
-  bool bTerminates = false;
+CLowering::CRoute CLowering::routeOf(unsigned Ctx, const Stmt *Source,
+                                     const CXXTryStmt *Past) const {
+  CRoute Route;
   const Stmt *From = Source;
   for (unsigned At = Ctx;;) {
     for (const CXXTryStmt *Each : triesOf(From, Context))
-      if (Dispatches.count(Each)) {
-        Try = Each;
-        break;
+      if (Each != Past && Dispatches.count(Each)) {
+        Route.Try = Each;
+        return Route;
       }
-    if (Try || At == 0)
+    if (At == 0)
       break;
     if (Contexts[At].Kind == EContext::InlinedLambda && Contexts[At].Lambda &&
         !mayThrow(Contexts[At].Lambda->getCallOperator(), QualType())) {
-      bTerminates = true;
-      break;
+      Route.bTerminates = true;
+      return Route;
     }
     From = Contexts[At].Anchor;
     At = Contexts[At].Parent;
   }
-  if (!Try && !bTerminates && !Coroutine && Function &&
+  // The root's own boundary: a coroutine's only on its ramp (the body's
+  // exceptions go to `unhandled_exception`).
+  if (Function &&
       (Root.Kind == ERootKind::Function || Root.Kind == ERootKind::Lambda) &&
-      !mayThrow(Function, QualType()))
-    bTerminates = true;
+      !mayThrow(Function, QualType())) {
+    CChainSite Probe;
+    Probe.Context = Ctx;
+    Probe.Source = Source;
+    Route.bTerminates = !Coroutine || !goesToUnhandled(Probe);
+  }
+  return Route;
+}
+
+void CLowering::throwing(unsigned Ctx, const Stmt *Source) {
+  if (!Exceptions)
+    return;
+  IR.Blocks[Current].Instructions.back().bThrows = true;
+  const CRoute Route = routeOf(Ctx, Source);
   CChainSite Site;
-  Site.bTerminates = bTerminates;
+  Site.bTerminates = Route.bTerminates;
   Site.Block = Current;
   Site.Instruction = IR.Blocks[Current].Instructions.size() - 1;
-  Site.Try = Try;
+  Site.Try = Route.Try;
   Site.Context = Ctx;
   Site.Source = Source;
   const unsigned Landing = landing(Site);
@@ -1583,15 +1607,13 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
             To && isa_and_nonnull<CXXCatchStmt>(To->getLabel()))
           Handlers.push_back({Start.lookup(To), EEdge::Normal});
       if (!CatchesAll) {
+        // Where an exception no handler matches goes on to: routed as any
+        // exception from the `try` (routeOf), past its own handlers.
+        const CRoute Route = routeOf(Ctx, Try, Try);
         CChainSite Site;
         Site.Block = Current;
-        Site.Try = nullptr;
-        // The enclosing `try`, by the one this one is in.
-        for (const CXXTryStmt *Outer : triesAt(Ctx, Try))
-          if (Outer != Try && Dispatches.count(Outer)) {
-            Site.Try = Outer;
-            break;
-          }
+        Site.Try = Route.Try;
+        Site.bTerminates = Route.bTerminates;
         Site.Context = Ctx;
         Site.Source = Try;
         Handlers.push_back({landing(Site), EEdge::Exception});
@@ -3798,7 +3820,14 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
       isa_and_nonnull<CXXDestructorDecl>(Callee) && !Arguments.empty()
           ? Arguments.front()
           : COperand{};
-  if (mayThrow(Callee, E->getCallee()->getType()))
+  // Whether it can throw: by the callee's type as called; through `.*` or
+  // `->*`, the member pointer's.
+  QualType CalledType = E->getCallee()->getType();
+  if (const auto *Member =
+          dyn_cast<BinaryOperator>(E->getCallee()->IgnoreParens());
+      Member && Member->isPtrMemOp())
+    CalledType = Member->getRHS()->getType();
+  if (mayThrow(Callee, CalledType))
     throwing(Ctx, E);
   // A destructor called explicitly ends its object's lifetime, as `delete`
   // does (D19).
@@ -6056,9 +6085,13 @@ const CDefaultSummary &defaultSummary(const Expr *Use, ASTContext &Context) {
   }
   const CMakingOrder Making(*IR);
   llvm::DenseSet<const void *> Seen;
+  // It throws to its use only when its root reaches its unwind exit (not
+  // when what throws in it terminates or is caught in it).
+  for (const CBlock &Block : IR->Blocks)
+    for (const CEdge &Edge : Block.Successors)
+      Summary.bThrows |= Edge.Block == IR->UnwindExit && IR->UnwindExit;
   for (const CBlock &Block : IR->Blocks)
     for (const CInstruction &Made : Block.Instructions) {
-      Summary.bThrows |= Made.bThrows;
       if (Made.Op != EOp::Decl || Made.Kind != 3 ||
           Made.Target.Kind != EOperand::Place)
         continue;

@@ -12,8 +12,11 @@
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclObjC.h"
+#include "clang/AST/ExprCXX.h"
+#include "clang/AST/ExprConcepts.h"
 #include "clang/AST/ParentMapContext.h"
 #include "clang/AST/StmtCXX.h"
+#include "clang/AST/Attr.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 
@@ -70,11 +73,89 @@ bool indirectCanThrow(const CallExpr *Call) {
   return !Proto || !Proto->isNothrow();
 }
 
+bool canThrow(const FunctionDecl *Callee);
+bool typeidThrows(const CXXTypeidExpr *Typeid);
+
+/// Whether evaluating \p S can throw, from the statements alone (not from
+/// what the lowering recorded): a call or a construction of what can throw,
+/// a `throw`, an allocation, a `delete`, a `dynamic_cast` to a reference, a
+/// `typeid` of a dereference, a temporary's destructor that can throw. A
+/// lambda's or a block's body, and unevaluated operands, aren't evaluated
+/// here.
+bool subtreeCanThrow(const Stmt *S) {
+  if (!S)
+    return false;
+  if (const auto *Call = dyn_cast<CallExpr>(S)) {
+    if (const FunctionDecl *Callee = Call->getDirectCallee();
+        Callee ? canThrow(Callee) : indirectCanThrow(Call))
+      return true;
+  } else if (const auto *Construct = dyn_cast<CXXConstructExpr>(S)) {
+    if (canThrow(Construct->getConstructor()))
+      return true;
+  } else if (isa<CXXThrowExpr>(S))
+    return true;
+  else if (const auto *New = dyn_cast<CXXNewExpr>(S)) {
+    if (canThrow(New->getOperatorNew()))
+      return true;
+  } else if (const auto *Delete = dyn_cast<CXXDeleteExpr>(S)) {
+    if (canThrow(Delete->getOperatorDelete()))
+      return true;
+  } else if (const auto *Cast = dyn_cast<CXXDynamicCastExpr>(S)) {
+    if (Cast->getTypeAsWritten()->isReferenceType())
+      return true;
+  } else if (const auto *Typeid = dyn_cast<CXXTypeidExpr>(S)) {
+    if (Typeid->isTypeOperand() || !Typeid->isPotentiallyEvaluated())
+      return false;
+    if (typeidThrows(Typeid))
+      return true;
+  } else if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(S)) {
+    if (const CXXDestructorDecl *Destructor =
+            Bind->getTemporary()->getDestructor();
+        Destructor && canThrow(Destructor))
+      return true;
+  } else if (const auto *Lambda = dyn_cast<LambdaExpr>(S)) {
+    for (const Expr *Init : Lambda->capture_inits())
+      if (subtreeCanThrow(Init))
+        return true;
+    return false;
+  } else if (isa<BlockExpr>(S) || isa<UnaryExprOrTypeTraitExpr>(S) ||
+             isa<CXXNoexceptExpr>(S) || isa<RequiresExpr>(S))
+    return false;
+  for (const Stmt *Child : S->children())
+    if (subtreeCanThrow(Child))
+      return true;
+  return false;
+}
+
+/// Whether a `typeid` throws itself (`std::bad_typeid` of a null
+/// dereference), its operand aside.
+bool typeidThrows(const CXXTypeidExpr *Typeid) {
+  if (!Typeid || Typeid->isTypeOperand() || !Typeid->isPotentiallyEvaluated())
+    return false;
+  const auto *Deref =
+      dyn_cast<UnaryOperator>(Typeid->getExprOperand()->IgnoreParens());
+  return Deref && Deref->getOpcode() == UO_Deref;
+}
+
+/// Whether what an `unknown` stands for can throw, from the statements: an
+/// atomic builtin's, an `asm`'s or a builtin call's operation (its operands
+/// are lowered as instructions of their own) can't; a statement whose body
+/// isn't lowered, if anything in it can.
+bool unknownCanThrow(const Stmt *S) {
+  if (isa_and_nonnull<AtomicExpr>(S) || isa_and_nonnull<AsmStmt>(S))
+    return false;
+  if (const auto *Call = dyn_cast_or_null<CallExpr>(S))
+    return Call->getDirectCallee() ? canThrow(Call->getDirectCallee())
+                                   : indirectCanThrow(Call);
+  return subtreeCanThrow(S);
+}
+
 bool canThrow(const FunctionDecl *Callee) {
   if (!Callee)
     return true;
-  // A builtin doesn't throw.
-  if (Callee->getBuiltinID())
+  // Declared not to throw (clang marks the library builtins so; resuming
+  // or destroying a coroutine isn't: what it runs can throw).
+  if (Callee->hasAttr<NoThrowAttr>())
     return false;
   const auto *Proto = Callee->getType()->getAs<FunctionProtoType>();
   if (const auto *Destructor = dyn_cast<CXXDestructorDecl>(Callee);
@@ -178,6 +259,9 @@ static std::string placeIn(const CFunctionIR &IR, unsigned Place) {
   return Text;
 }
 
+static bool isWithin(const CFunctionIR &IR, ASTContext &Context,
+                     const Stmt *Source, unsigned Ctx, const Stmt *Block);
+
 /// The innermost `try` whose handlers an exception from \p Source in the
 /// context \p Ctx goes to, found from the statements and the contexts alone
 /// (not from what the lowering recorded); null when it leaves the root's
@@ -220,12 +304,27 @@ static const CXXTryStmt *expectedTry(const CFunctionIR &IR, ASTContext &Context,
     From = IR.Contexts[At].Anchor;
     At = IR.Contexts[At].Parent;
   }
+  // The root's own boundary; of a coroutine only on its ramp: what its body
+  // throws (and the initial suspension's await_resume, [dcl.fct.def.
+  // coroutine]) goes to `unhandled_exception`.
   if (const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
       Function &&
       (IR.Kind == ERootKind::Function || IR.Kind == ERootKind::Lambda) &&
-      !isa_and_nonnull<CoroutineBodyStmt>(Function->getBody()) &&
-      !canThrow(Function))
+      !canThrow(Function)) {
     bTerminates = true;
+    if (const auto *Coroutine =
+            dyn_cast_or_null<CoroutineBodyStmt>(Function->getBody())) {
+      const auto *Initial = dyn_cast_or_null<CoroutineSuspendExpr>(
+          Coroutine->getInitSuspendStmt());
+      if (const auto *Full =
+              dyn_cast_or_null<FullExpr>(Coroutine->getInitSuspendStmt()))
+        Initial = dyn_cast<CoroutineSuspendExpr>(Full->getSubExpr());
+      bTerminates =
+          !isWithin(IR, Context, Source, Ctx, Coroutine->getBody()) &&
+          !(Initial && isWithin(IR, Context, Source, Ctx,
+                                Initial->getResumeExpr()));
+    }
+  }
   return nullptr;
 }
 
@@ -376,6 +475,53 @@ static void checkEndPoints(const CFunctionIR &IR, const CScopes &Scopes,
     for (const CEdge &Edge : IR.Blocks[iBlock].Successors)
       if (Edge.Kind == EEdge::Normal && Edge.Block < nBlocks)
         Predecessors[Edge.Block].push_back(iBlock);
+  // The order the walks below rely on: a normal edge to a block not after
+  // its source is a loop's back edge, to a block that dominates it (over
+  // every edge, from the entry); a landing's edge on to its handlers or the
+  // exit, which the walks don't take back, aside. Asserted, not assumed.
+  {
+    std::vector<llvm::BitVector> Dominators(nBlocks, llvm::BitVector(nBlocks, true));
+    if (IR.Entry < nBlocks) {
+      Dominators[IR.Entry].reset();
+      Dominators[IR.Entry].set(IR.Entry);
+    }
+    std::vector<llvm::SmallVector<unsigned, 2>> AllPredecessors(nBlocks);
+    for (unsigned iBlock = 0; iBlock < nBlocks; ++iBlock)
+      for (const CEdge &Edge : IR.Blocks[iBlock].Successors)
+        if (Edge.Block < nBlocks)
+          AllPredecessors[Edge.Block].push_back(iBlock);
+    for (bool bChanged = true; bChanged;) {
+      bChanged = false;
+      for (unsigned iBlock = 0; iBlock < nBlocks; ++iBlock) {
+        if (iBlock == IR.Entry)
+          continue;
+        llvm::BitVector Made(nBlocks, true);
+        bool bAny = false;
+        for (const unsigned Previous : AllPredecessors[iBlock]) {
+          Made &= Dominators[Previous];
+          bAny = true;
+        }
+        if (!bAny)
+          Made.reset();
+        Made.set(iBlock);
+        if (Made != Dominators[iBlock]) {
+          Dominators[iBlock] = Made;
+          bChanged = true;
+        }
+      }
+    }
+    for (unsigned iBlock = 0; iBlock < nBlocks; ++iBlock) {
+      if (IR.Blocks[iBlock].bLanding)
+        continue;
+      for (const CEdge &Edge : IR.Blocks[iBlock].Successors)
+        if (Edge.Kind == EEdge::Normal && Edge.Block <= iBlock &&
+            Edge.Block < nBlocks && !Dominators[iBlock].test(Edge.Block))
+          Stats.add("a normal edge back to a block that doesn't dominate it "
+                    "(the end-point walks' order)",
+                    SourceLocation(), "B" + std::to_string(iBlock) + " -> B" +
+                                          std::to_string(Edge.Block));
+    }
+  }
   for (unsigned iBlock = 0; iBlock < nBlocks; ++iBlock) {
     const CBlock &Block = IR.Blocks[iBlock];
     for (unsigned Index = 0; Index < Block.Instructions.size(); ++Index) {
@@ -671,6 +817,10 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
     for (unsigned Index = 0; Index < Block.Instructions.size(); ++Index) {
       const CInstruction &Made = Block.Instructions[Index];
       bool bCan = false;
+      // Whether the statements tell if it can throw (a default's use, whose
+      // root decides, and a call with no declaration nor call expression,
+      // aren't asked the other way).
+      bool bAsked = Made.Op != EOp::Default && Made.Op != EOp::Call;
       switch (Made.Op) {
       case EOp::Call:
         // A callee that returns twice is marked (C4).
@@ -681,17 +831,33 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
         // Through a value: by the callee's type, from the call (review 6's
         // verifier); of no declaration nor call (a cleanup, `va_arg`): not
         // asked.
-        if (static_cast<ECall>(Made.Kind) == ECall::Indirect)
+        if (static_cast<ECall>(Made.Kind) == ECall::Indirect) {
           bCan = indirectCanThrow(dyn_cast_or_null<CallExpr>(Made.Source));
-        else
+          bAsked = isa_and_nonnull<CallExpr>(Made.Source);
+        } else {
           bCan = Made.Declaration &&
                  canThrow(dyn_cast<FunctionDecl>(Made.Declaration));
+          bAsked = Made.Declaration != nullptr;
+        }
         break;
       case EOp::Unknown:
         // An `unknown` is of what can't throw, jump, suspend or make an
-        // object (LOWERING.md §0).
-        if (Made.bThrows)
-          Stats.add("an unknown that throws", Made.Anchor);
+        // object (LOWERING.md §0): asked of its statement, not of what the
+        // lowering recorded.
+        if (bExceptions && unknownCanThrow(Made.Source))
+          Stats.add("an unknown of what can throw", Made.Anchor);
+        bAsked = true;
+        break;
+      case EOp::Pointer:
+        // A `dynamic_cast` to a reference throws when it fails.
+        bCan = isa_and_nonnull<CXXDynamicCastExpr>(Made.Source) &&
+               cast<CXXDynamicCastExpr>(Made.Source)
+                   ->getTypeAsWritten()
+                   ->isReferenceType();
+        break;
+      case EOp::Load:
+        // `typeid` of a dereference throws on null.
+        bCan = typeidThrows(dyn_cast_or_null<CXXTypeidExpr>(Made.Source));
         break;
       case EOp::Construct:
         // A catch parameter's copy that throws terminates.
@@ -719,6 +885,9 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
         bCan = false;
       if (bCan || Made.bThrows)
         ++Stats.Throwing;
+      if (bExceptions && bAsked && !bCan && Made.bThrows)
+        Stats.add("an exceptional edge on what can't throw", Made.Anchor,
+                  opName(Made.Op).str());
       if (bCan && !Made.bThrows)
         Stats.add("can throw but has no exceptional edge", Made.Anchor,
                   (opName(Made.Op) + " " +
@@ -768,6 +937,68 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
         Stats.add("an exceptional edge into a handler that doesn't enclose it",
                   Made.Anchor);
     }
+  }
+  // A `try`'s dispatch where no handler matches: on to where an exception
+  // from the `try` itself goes, past its own handlers (#2 of the seventh
+  // review), routed from the statements as every other.
+  for (unsigned iBlock = 0; bExceptions && iBlock < IR.Blocks.size();
+       ++iBlock) {
+    const CBlock &Block = IR.Blocks[iBlock];
+    const auto *Try = dyn_cast_or_null<CXXTryStmt>(Block.TerminatorStmt);
+    if (Block.Terminator != ETerminator::Dispatch || !Try)
+      continue;
+    bool bCatchesAll = false;
+    for (unsigned iHandler = 0; iHandler < Try->getNumHandlers(); ++iHandler)
+      bCatchesAll |= !Try->getHandler(iHandler)->getExceptionDecl();
+    unsigned Landing = ~0u;
+    for (const CEdge &Edge : Block.Successors)
+      if (Edge.Kind == EEdge::Exception)
+        Landing = Edge.Block;
+    if (bCatchesAll) {
+      if (Landing != ~0u)
+        Stats.add("a dispatch that catches all with an exceptional edge",
+                  Try->getBeginLoc());
+      continue;
+    }
+    if (Landing >= IR.Blocks.size()) {
+      Stats.add("a dispatch without catch (...) and no exceptional edge",
+                Try->getBeginLoc());
+      continue;
+    }
+    ++Stats.Landings;
+    const CBlock &Land = IR.Blocks[Landing];
+    // The context the `try` is evaluated in: its handlers'.
+    unsigned To = Landing, Ctx = 0;
+    for (const CEdge &Edge : Block.Successors)
+      if (Edge.Kind == EEdge::Normal && Edge.Block < IR.Blocks.size() &&
+          !IR.Blocks[Edge.Block].Instructions.empty()) {
+        Ctx = IR.Blocks[Edge.Block].Instructions.front().Context;
+        break;
+      }
+    if (Land.bLanding) {
+      if (Land.Instructions.size() != 1 ||
+          Land.Instructions[0].Op != EOp::Unwound ||
+          Land.Successors.size() != 1) {
+        Stats.add("a landing that isn't one unwound", Try->getBeginLoc());
+        continue;
+      }
+      To = Land.Successors[0].Block;
+    }
+    bool bTerminates = false;
+    const CXXTryStmt *Expected = expectedTry(IR, Context, Try, Ctx, bTerminates);
+    const CBlock &Target = IR.Blocks[To];
+    const bool bDispatch = Target.Terminator == ETerminator::Dispatch;
+    if (bTerminates != (Target.Terminator == ETerminator::Terminate))
+      Stats.add(bTerminates ? "an unmatched exception past a noexcept boundary"
+                            : "an unmatched exception to a terminate where no "
+                              "noexcept boundary is",
+                Try->getBeginLoc());
+    if (Expected && (!bDispatch || Target.TerminatorStmt != Expected))
+      Stats.add("an unmatched exception that misses its handler",
+                Try->getBeginLoc());
+    if (!Expected && bDispatch)
+      Stats.add("an unmatched exception into a handler that doesn't enclose it",
+                Try->getBeginLoc());
   }
   // The objects: every place a `decl` makes, but an exception object, which
   // has no lifetime in the IR (LOWERING.md §5.6).
