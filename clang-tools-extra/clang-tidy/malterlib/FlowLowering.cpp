@@ -352,6 +352,8 @@ private:
   void canonical();
 
   // Graphs.
+  /// Whether a graph of the root, or of a part of it, couldn't be built.
+  bool bGraphFailed = false;
   std::unique_ptr<CFG> graphOf(const Decl *Owner, const Stmt *Body,
                                bool bTemporaries);
   /// Lowers \p Graph in \p Ctx, from the current block; its exit goes to
@@ -757,7 +759,14 @@ std::unique_ptr<CFG> CLowering::graphOf(const Decl *Owner, const Stmt *Body,
   Options.AddCXXDefaultInitExprInCtors = true;
   // A virtual base is made only by the most derived class's constructor.
   Options.AddVirtualBaseBranches = true;
-  return buildGraph(Owner, Body, Context, Options);
+  std::unique_ptr<CFG> Graph = buildGraph(Owner, Body, Context, Options);
+  // A part of the root clang can't build a graph for (an in-place lambda's
+  // body, an expression): the root fails, whatever its fallback lowered
+  // there (CONTRACTS.md §2.5.0 after the seventh audit: never analysed in
+  // part without a word).
+  if (!Graph)
+    bGraphFailed = true;
+  return Graph;
 }
 
 /// Of \p Parent, an evaluation of operands the language doesn't sequence
@@ -6813,7 +6822,7 @@ bool CLowering::run() {
   markReturnsTwice();
   canonical();
   IR.markAmbiguousLocals();
-  return true;
+  return !bGraphFailed;
 }
 
 void CLowering::devirtualize() {

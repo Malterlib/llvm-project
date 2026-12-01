@@ -147,3 +147,5 @@ void e05(TV _pF) { CE e{0, _pF}; (void)e; } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
 void e06(TV _pF) { CE e{.m_p = _pF}; (void)e; }  // B the default member initializer of m_x runs in braces
 // CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
+void e07() { char L = 0; [&] { (void)fa14(); fg_Need(&L); }(); } // B (refused: the body of a lambda called in place)
+// CHECK-MESSAGES: :[[@LINE-1]]:6: warning: 'e07' is not analysed by the malterlib checks because it uses code clang can't build a control-flow graph for; noth{{.*}}
