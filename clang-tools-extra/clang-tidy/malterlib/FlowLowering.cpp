@@ -7079,33 +7079,6 @@ void CLowering::canonical() {
 
 } // namespace
 
-/// Whether \p Body has an expression that depends on a template parameter:
-/// a body clang keeps as written where it instantiates its declaration, a
-/// member of a local class of a lambda in a template's signature, whose
-/// declaration nothing else tells as dependent.
-static bool dependentBody(const Stmt *Body) {
-  // Each statement once: a coroutine's body shares subexpressions.
-  llvm::SmallVector<const Stmt *, 32> Work{Body};
-  llvm::DenseSet<const Stmt *> Seen;
-  while (!Work.empty()) {
-    const Stmt *S = Work.pop_back_val();
-    if (!S || !Seen.insert(S).second)
-      continue;
-    if (const auto *E = dyn_cast<Expr>(S); E && E->isInstantiationDependent())
-      return true;
-    // Not into a lambda's body: a generic lambda's call operator template
-    // is a pattern, its instantiations roots of their own (N1).
-    if (const auto *Lambda = dyn_cast<LambdaExpr>(S)) {
-      for (const Expr *Init : Lambda->capture_inits())
-        Work.push_back(Init);
-      continue;
-    }
-    for (const Stmt *Child : S->children())
-      Work.push_back(Child);
-  }
-  return false;
-}
-
 std::vector<CRoot> rootsOf(ASTContext &Context,
                            std::map<std::string, unsigned> *Skipped,
                            bool bWrittenDefaults) {
@@ -7247,10 +7220,6 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
         skip(Function, "synthesized by code generation");
         return true;
       }
-      if (dependentBody(Function->getBody())) {
-        skip(Function, "a dependent body");
-        return true;
-      }
       if (!Seen.insert(Function).second)
         return true;
       CRoot Root;
@@ -7284,10 +7253,6 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
       for (const FunctionDecl *Operator : Operators) {
         if (!Operator->doesThisDeclarationHaveABody()) {
           skip(Operator, "no body");
-          continue;
-        }
-        if (dependentBody(Operator->getBody())) {
-          skip(Operator, "a dependent body");
           continue;
         }
         if (Seen.insert(Operator).second) {

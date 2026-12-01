@@ -515,6 +515,12 @@ void CSubsetWalk::walk(const Stmt *Top) {
     const CClassSupport Support = supportOf(S);
     if (Support.Support == ESupport::Refused)
       refuse(Support.Reason, S);
+    // An expression clang left depending on a template parameter in a
+    // definition that isn't a template's pattern (its instantiations are
+    // the roots): nothing lowers it (CONTRACTS.md §2.5.0 after the ninth
+    // audit: an instantiated function is never a dependent body).
+    if (const auto *E = dyn_cast<Expr>(S); E && E->isInstantiationDependent())
+      refuse("an expression that depends on a template parameter", S);
     if (const auto *Cast = dyn_cast<CastExpr>(S)) {
       const char *Reason = nullptr;
       if (castClassOf(Cast->getCastKind(), &Reason) == ECastClass::Refused)
@@ -623,6 +629,14 @@ void CSubsetWalk::walk(const Stmt *Top) {
         Work.push_back({S, true});
         Work.push_back({Lambda->getBody(), false});
       }
+      continue;
+    }
+    // Of a pack index (C++26), what it selects: the pack's pattern and the
+    // index aren't evaluated (an instantiation keeps the pattern, which
+    // depends on the pack).
+    if (const auto *Indexing = dyn_cast<PackIndexingExpr>(S)) {
+      if (!Indexing->isInstantiationDependent())
+        Work.push_back({Indexing->getSelectedExpr(), false});
       continue;
     }
     const Expr *Default = nullptr;
