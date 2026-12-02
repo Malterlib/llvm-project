@@ -2879,7 +2879,10 @@ bool CVerification::entryLoaded(const COperand &Designated, CState &S,
     return true;
   // The loop variable of a range-for over Member, or over a collection
   // annotated alike, bound to an element (a reference's slot holds its
-  // address).
+  // address). By value it is an ordinary local (CONTRACTS.md §2.3 after the
+  // first audit of this rule): credited only while its address is never
+  // taken and nothing but the loop's own initialization stores into it;
+  // otherwise it is what the rules below say of a local.
   if (Designated.Kind == EOperand::Place &&
       Solver.place(Designated.Id).Root == ERoot::Local &&
       Solver.place(Designated.Id).Path.empty())
@@ -2887,9 +2890,15 @@ bool CVerification::entryLoaded(const COperand &Designated, CState &S,
             dyn_cast_or_null<VarDecl>(declarationOf(Designated.Id));
         Loop && llvm::is_contained(llvm::make_second_range(
                                        IR.RangeLoopVariables),
-                                   Loop))
-      return rangeElement(Designated.Id, Expected,
-                          !Loop->getType()->isReferenceType(), S);
+                                   Loop)) {
+      const bool bByValue = !Loop->getType()->isReferenceType();
+      storesByPlace();
+      const auto Stores = StoresInto.find(Designated.Id);
+      if (!bByValue ||
+          (localCandidate(Designated.Id) && Stores != StoresInto.end() &&
+           Stores->second.size() == 1))
+        return rangeElement(Designated.Id, Expected, bByValue, S);
+    }
   if (const COperand *Moved = movedArgument(Designated))
     return entryLoaded(*Moved, S, Expected, Seen);
   // A declaration annotated with the same member on the path (a member on
