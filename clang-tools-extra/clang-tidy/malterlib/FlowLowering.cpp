@@ -7524,31 +7524,37 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
   // above; one nothing uses never runs (clang makes such closures when it
   // substitutes a template's signature for deduction).
   {
-    llvm::SmallVector<const DeclContext *, 64> Work{
-        Context.getTranslationUnitDecl()};
+    // Each context with whether it is in a closure nothing uses (whose
+    // functions, those of its local classes too, never run).
+    llvm::SmallVector<std::pair<const DeclContext *, bool>, 64> Work{
+        {Context.getTranslationUnitDecl(), false}};
     llvm::DenseSet<const Decl *> Walked;
     while (!Work.empty()) {
-      const DeclContext *In = Work.pop_back_val();
+      const auto [In, bInUnused] = Work.pop_back_val();
       for (const Decl *Each : In->decls()) {
         if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each)) {
           for (const FunctionDecl *Function : Template->specializations())
             if (Walked.insert(Function).second)
-              Work.push_back(Function);
+              Work.push_back({Function, bInUnused});
           Each = Template->getTemplatedDecl();
         } else if (const auto *Template = dyn_cast<ClassTemplateDecl>(Each)) {
           for (const auto *Class : Template->specializations())
             if (Walked.insert(Class).second)
-              Work.push_back(Class);
+              Work.push_back({Class, bInUnused});
           Each = Template->getTemplatedDecl();
         } else if (const auto *Friend = dyn_cast<FriendDecl>(Each))
           Each = Friend->getFriendDecl();
         const auto *Inner = dyn_cast_or_null<DeclContext>(Each);
         if (!Inner || !Walked.insert(Each).second)
           continue;
-        Work.push_back(Inner);
+        if (const auto *Function = dyn_cast<FunctionDecl>(Each);
+            Function && bInUnused && Function->doesThisDeclarationHaveABody())
+          Finder.exclude(Function, EExclusion::NeverUsed);
         const auto *Class = dyn_cast<CXXRecordDecl>(Each);
-        if (!Class || !Class->isLambda() || Finder.Met.contains(Class))
+        if (!Class || !Class->isLambda() || Finder.Met.contains(Class)) {
+          Work.push_back({Inner, bInUnused});
           continue;
+        }
         llvm::SmallVector<const CXXMethodDecl *, 2> Operators;
         if (const FunctionTemplateDecl *Generic =
                 Class->getDependentLambdaCallOperator()) {
@@ -7571,6 +7577,7 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
             }
         if (!bUsed)
           Finder.exclude(Class, EExclusion::NeverUsed);
+        Work.push_back({Inner, bInUnused || !bUsed});
       }
     }
   }
