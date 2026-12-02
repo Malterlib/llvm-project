@@ -172,3 +172,42 @@ struct CCoRV22
 CCoRV22 l05() { char L = 0; co_return &L; } // LIMIT
 // (i) `auto *p = this; ... p->m_p` in a member initializer before m_p has its value (the ninth audit's var/n1.cpp N04).
 struct CN22 { int m_i; DMibStaticStorage TV m_p = &gc_C; CN22() : m_i(({ auto *p = this; fg_NeedI(p->m_p); })) {} }; // LIMIT
+// Assignment 27 item 4 (the second audit of DMibActorEntriesOf): limits of that rule shared with the old engine.
+struct CEntry27 { int m_Value = 0; CIntrusiveTestLink m_TestLink; };
+inline CEntry27 g_Foreign27;
+struct CDerived27 : CEntry27 {};
+inline CDerived27 g_ForeignD27;
+template <typename T> struct TCPool27 { T *f_GetFirst(); };
+template <typename T> struct TCPointers27
+{
+	using value_type = T *;
+	T *&operator [] (int);
+	T *const &operator [] (int) const;
+	void f_Insert(T *_p);
+	void f_SetLen(int _Len);
+	void f_Resize(int _Len);
+};
+template <typename T> struct DMibIntrusiveCollection TCFree27 { using value_type = T; void f_InsertLast(T *_p); T *f_Pop(); };
+struct CApp27 : CPhaseActor
+{
+	DMibActorEntries(Destroy) TCPool27<CEntry27> mp_Pool;
+	DMibActorEntriesOf(mp_Pool) TCPointers27<CEntry27> mp_Ptrs;
+	DMibActorEntriesOf(mp_Pool) CEntry27 *mp_pCur = nullptr;
+	// (l) A reference collection member is a misuse ("neither points"), reported at it; nothing given to it is judged.
+	DMibActorEntriesOf(mp_Pool) TCFree27<CEntry27> &mp_rFree;
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'mp_rFree' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but its type neither points to an element{{.*}}
+	CApp27(TCFree27<CEntry27> &_r) : mp_rFree(_r) {}
+	// (j) f_SetLen and f_Resize, removing names, on a pointer-form collection leave the new slots indeterminate (the real
+	// TCVector<T *>::f_SetLen does); what is then read from them is credited as an entry.
+	void l06() { mp_Ptrs.f_SetLen(4); mp_pCur = mp_Ptrs[3]; } // LIMIT
+	void l07() { mp_Ptrs.f_Resize(4); mp_pCur = mp_Ptrs[3]; } // LIMIT
+	// (k) A member function template's annotated `T *` parameter, instantiated with a class derived from the element:
+	// the annotation is a misuse in that instantiation (it points to another type than the element), so nothing given
+	// to it is judged (of the element type itself it is judged: l08b).
+	template <typename T> void fp_TT(DMibActorEntriesOf(mp_Pool) T *_p) { (void)_p; }
+// CHECK-MESSAGES: :[[@LINE-1]]:66: warning: '_p' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but its type neither points to an element of 'm{{.*}}
+	void l08() { fp_TT<CDerived27>(&g_ForeignD27); } // LIMIT
+	void l08b() { fp_TT<CEntry27>(&g_Foreign27); } // W, reported by both engines
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: '_p' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be on{{.*}}
+	void l09() { mp_rFree.f_InsertLast(&g_Foreign27); } // LIMIT
+};
