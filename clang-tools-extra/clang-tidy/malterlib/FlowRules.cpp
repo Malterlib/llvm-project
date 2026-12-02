@@ -1874,9 +1874,16 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
   // view formed (formViews names them through the conversion to const); of
   // what it can't be told to name (a value held in a local, a call's
   // result), Unfollowed here, for each rule with a slot or collection of
-  // the type the result points or refers to.
+  // the type the result points or refers to. `this` names the object the
+  // member function is called on: what a collection's own member function
+  // does to itself is judged at its calls.
   if (Instruction.Op == EOp::Pointer &&
       static_cast<EPointer>(Instruction.Kind) == EPointer::Unconst) {
+    if ((Operand.Kind == EOperand::Address ||
+         Operand.Kind == EOperand::Place) &&
+        Solver.place(Operand.Id).Root == ERoot::This &&
+        Solver.place(Operand.Id).Path.empty())
+      return;
     llvm::SmallVector<const Decl *, 2> Named;
     Solver.namedDeclarations(Operand, Named);
     if (!Named.empty() && !llvm::is_contained(Named, nullptr))

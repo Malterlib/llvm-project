@@ -211,3 +211,10 @@ struct CApp27 : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:32: warning: '_p' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be on{{.*}}
 	void l09() { mp_rFree.f_InsertLast(&g_Foreign27); } // LIMIT
 };
+// Assignment 28 item 2 (CONTRACTS.md §2.5.0, "A cast that removes const forms a view"): a view made const and cast back
+// inside a CONSTANT initializer of an object with static storage duration (the naming visitor takes the conversion to
+// const as the end of the view; the lowering keeps only the constant's value).
+auto &&r_Limit28 = const_cast<TV *>(static_cast<TV const *>(&g_p));
+void l10() { char L = 0; *r_Limit28 = &L; } // LIMIT
+static TV *const &rs_Limit28 = (TV *)static_cast<TV const *>(&g_p);
+void l11() { char L = 0; *rs_Limit28 = &L; } // LIMIT
