@@ -198,6 +198,10 @@ static bool formedOnlyForCall(const DeclRefExpr *Ref,
 }
 
 void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
+  // The translation unit itself: the new engine runs at its end whether or
+  // not anything in it is verified (its naming rule and its refusal warning
+  // don't depend on a function; CONTRACTS.md §2.5.0 after the tenth audit).
+  Finder->addMatcher(translationUnitDecl().bind("unit"), this);
   // What refers to an annotated function, and to an annotated field. Whether
   // it is evaluated is told in `check`, after what it refers to is known to be
   // annotated, since most references aren't, and telling it walks the parents.
@@ -581,6 +585,11 @@ static bool ownerResult(const FunctionDecl *Function) {
 }
 
 void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
+  // The translation unit, for the new engine at its end.
+  if (Result.Nodes.getNodeAs<TranslationUnitDecl>("unit")) {
+    Unit = Result.Context;
+    return;
+  }
   // Nothing in a translation unit with an error that stops it from compiling
   // (hasUncompilableErrors): no flow is built there, and what the errors leave
   // can't be relied on.
@@ -1993,7 +2002,13 @@ ActorPhaseCheck::staticFindingLocation(const void *At, SourceLocation Anchor,
 }
 
 void ActorPhaseCheck::onEndOfTranslationUnit() {
-  if (Engine != flow::EEngine::Old && Unit)
+  // Nothing in a translation unit with an error that stops it from compiling
+  // (CONTRACTS.md §5.6).
+  if (Engine != flow::EEngine::Old && Unit && hasUncompilableErrors(*Unit)) {
+    if (!DebugExclusions.empty())
+      llvm::outs() << "exclusion-engine not run: the translation unit has "
+                      "errors\n";
+  } else if (Engine != flow::EEngine::Old && Unit)
     runNewEngine(*Unit);
   OldStatic.clear();
   Unit = nullptr;
@@ -2007,14 +2022,23 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
   // needs such a parameter or member, a refusal is warned only then, and the
   // capture credits have no consumer outside the engine. `both` and the debug
   // mode run it on every translation unit, so that the gates exercise it.
-  if (Engine == flow::EEngine::New && DebugExclusions.empty() &&
+  // The debug mode `engine` prints whether it ran and doesn't force it;
+  // `count` and `list` force it (they are what the gates read).
+  const bool bForced = !DebugExclusions.empty() && DebugExclusions != "engine";
+  if (Engine == flow::EEngine::New && !bForced &&
       !flow::declaresAnnotated(Context, [](const Decl *Declared) {
         for (const flow::CRow &Row : flow::staticStorageRows())
           if (flow::carries(Declared, Row.Annotation))
             return true;
         return false;
-      }))
+      })) {
+    if (!DebugExclusions.empty())
+      llvm::outs() << "exclusion-engine not run: the translation unit "
+                      "declares nothing this rule verifies\n";
     return;
+  }
+  if (!DebugExclusions.empty())
+    llvm::outs() << "exclusion-engine ran\n";
   flow::CFlowEngine NewEngine(Context, flow::staticStorageRows(), {});
   std::vector<CStaticFinding> NewStatic;
   // What the new engine leaves out, and why (DebugExclusions): its layers
@@ -2022,10 +2046,10 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
   // place here).
   flow::CExclusions Exclusions;
   Exclusions.bList = DebugExclusions == "list";
-  if (!DebugExclusions.empty())
+  if (bForced)
     NewEngine.Exclusions = &Exclusions;
   auto excluded = [&](flow::EExclusion Reason, SourceLocation At) {
-    if (!DebugExclusions.empty())
+    if (bForced)
       Exclusions.add("report", Reason, At);
   };
   unsigned nRefused = 0;
@@ -2157,7 +2181,7 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
     Findings = std::move(Kept);
   };
   Unique(NewStatic, true);
-  if (!DebugExclusions.empty())
+  if (bForced)
     printExclusions(Exclusions, nRefused, Context);
   if (Engine == flow::EEngine::New) {
     for (const CStaticFinding &Each : NewStatic)
@@ -2204,6 +2228,69 @@ void ActorPhaseCheck::printExclusions(const flow::CExclusions &Exclusions,
                               : std::string("?"))
         << " " << flow::exclusionText(Each.Reason) << "\n";
   Out << "exclusion-refused " << nRefused << "\n";
+  // The accounting (CONTRACTS.md §2.5.0 after the tenth audit): every
+  // function definition with a body that clang has, from its own declaration
+  // contexts and template specializations (not from the engine's lists), is a
+  // root, a refused root, or an exclusion recorded with its reason (of a
+  // lambda, its class may stand for its call operators).
+  struct CDefinitions {
+    llvm::SmallVector<const FunctionDecl *, 0> Found;
+    llvm::DenseSet<const Decl *> Seen;
+    void function(const FunctionDecl *Function) {
+      if (!Function || !Seen.insert(Function).second)
+        return;
+      if (Function->doesThisDeclarationHaveABody())
+        Found.push_back(Function);
+      context(Function);
+    }
+    void record(const CXXRecordDecl *Class) {
+      if (Class && Seen.insert(Class).second)
+        context(Class);
+    }
+    void context(const DeclContext *Context) {
+      for (const Decl *Each : Context->decls()) {
+        if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each)) {
+          function(Template->getTemplatedDecl());
+          for (const FunctionDecl *Specialization :
+               Template->specializations())
+            function(Specialization);
+        } else if (const auto *Template = dyn_cast<ClassTemplateDecl>(Each)) {
+          record(Template->getTemplatedDecl());
+          for (const ClassTemplateSpecializationDecl *Specialization :
+               Template->specializations())
+            record(Specialization);
+        } else if (const auto *Friend = dyn_cast<FriendDecl>(Each)) {
+          if (const NamedDecl *Named = Friend->getFriendDecl()) {
+            if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Named))
+              function(Template->getTemplatedDecl());
+            else if (const auto *Function = dyn_cast<FunctionDecl>(Named))
+              function(Function);
+          }
+        } else if (const auto *Function = dyn_cast<FunctionDecl>(Each))
+          function(Function);
+        else if (const auto *Class = dyn_cast<CXXRecordDecl>(Each))
+          record(Class);
+        else if (const auto *Inner = dyn_cast<DeclContext>(Each);
+                 Inner && Seen.insert(Each).second)
+          context(Inner);
+      }
+    }
+  } Definitions;
+  Definitions.context(Context.getTranslationUnitDecl());
+  unsigned nUnaccounted = 0;
+  for (const FunctionDecl *Function : Definitions.Found) {
+    const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+    if (Exclusions.Accounted.contains(Function) ||
+        (Method && Method->getParent()->isLambda() &&
+         Exclusions.Accounted.contains(Method->getParent())))
+      continue;
+    if (++nUnaccounted <= 50)
+      Out << "exclusion-unaccounted "
+          << SM.getExpansionLoc(Function->getLocation()).printToString(SM)
+          << " " << Function->getQualifiedNameAsString() << "\n";
+  }
+  Out << "exclusion-accounting definitions " << Definitions.Found.size()
+      << " unaccounted " << nUnaccounted << "\n";
 }
 
 const char *ActorPhaseCheck::staticKindName(EStaticKind Kind) {

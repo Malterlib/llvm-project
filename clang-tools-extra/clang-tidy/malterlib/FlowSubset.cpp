@@ -450,10 +450,20 @@ public:
   /// `if constexpr` and the compile-time branch of `if consteval` define no
   /// code that runs.
   std::optional<EExclusion> notWalked(const Stmt *S) const {
-    if (const auto *Lambda = dyn_cast<LambdaExpr>(S))
-      return isCalledInPlace(Lambda, Context)
-                 ? std::nullopt
-                 : std::optional(EExclusion::OwnRoot);
+    if (const auto *Lambda = dyn_cast<LambdaExpr>(S)) {
+      if (isCalledInPlace(Lambda, Context))
+        return std::nullopt;
+      // A generic lambda never called: its pattern, which nothing executes.
+      if (const FunctionTemplateDecl *Template =
+              Lambda->getDependentCallOperator();
+          Template && Template->specializations().empty())
+        return EExclusion::NeverInstantiated;
+      return EExclusion::OwnRoot;
+    }
+    // The arguments of a builtin that doesn't evaluate them.
+    if (const auto *Call = dyn_cast<CallExpr>(S);
+        Call && hasUnevaluatedOperands(Call))
+      return EExclusion::UnevaluatedOperand;
     if (isa<BlockExpr>(S))
       return EExclusion::OwnRoot;
     if (isa<PackIndexingExpr, UnaryExprOrTypeTraitExpr, CXXNoexceptExpr,
@@ -688,6 +698,10 @@ void CSubsetWalk::walk(const Stmt *Top) {
     // Not into what isn't evaluated: an unevaluated operand, a discarded
     // `if constexpr` branch, the compile-time branch of `if consteval`.
     if (isa<UnaryExprOrTypeTraitExpr>(S))
+      continue;
+    // The arguments of a builtin that doesn't evaluate them.
+    if (const auto *Call = dyn_cast<CallExpr>(S);
+        Call && hasUnevaluatedOperands(Call))
       continue;
     if (isa<CXXNoexceptExpr, RequiresExpr, ConceptSpecializationExpr>(S))
       continue;

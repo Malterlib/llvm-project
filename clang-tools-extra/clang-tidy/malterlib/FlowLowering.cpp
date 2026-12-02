@@ -3891,9 +3891,14 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
       Immediate && Immediate->isImmediateFunction())
     return immediateValue(Ctx, E);
   const CEffects &Of = effectsOf(E, Context);
-  // A builtin that doesn't evaluate its arguments gives a number.
-  if (hasUnevaluatedOperands(E))
+  // A builtin that doesn't evaluate its arguments gives a number; its
+  // arguments are an unevaluated operand (recorded, LOWERING.md §14).
+  if (hasUnevaluatedOperands(E)) {
+    if (Stats.Exclusions)
+      Stats.Exclusions->add("lowering", EExclusion::UnevaluatedOperand,
+                            anchorOf(Ctx, E));
     return compute(Ctx, E, {});
+  }
   // `std::addressof` is an address taken (the table's AddressOf).
   if (isAddressOfFunction(E->getDirectCallee()) && E->getNumArgs() == 1)
     return addressOf(Ctx, E, valueOf(Ctx, E->getArg(0)));
@@ -7102,7 +7107,40 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
     llvm::DenseSet<const Decl *> SeenSkipped;
     void exclude(const Decl *Declared, EExclusion Reason) {
       if (Exclusions && SeenSkipped.insert(Declared).second)
-        Exclusions->add("root finder", Reason, Declared->getLocation());
+        Exclusions->add("root finder", Reason, Declared->getLocation(),
+                        Declared);
+    }
+    /// While in an operand clang doesn't evaluate (hasUnevaluatedOperands:
+    /// `sizeof`, `noexcept`, a requires-expression, the argument of a
+    /// builtin that doesn't evaluate it): a lambda called in place there is
+    /// never run, not lowered where it is called.
+    unsigned InUnevaluated = 0;
+    /// In an assumption, which nothing evaluates and clang's parent map
+    /// doesn't reach: every lambda there.
+    unsigned InAssumption = 0;
+    // `[[assume(e)]]`: `e` isn't evaluated, and the traversal doesn't reach
+    // it through the attribute.
+    bool VisitAttributedStmt(AttributedStmt *S) {
+      for (const Attr *Each : S->getAttrs())
+        if (const auto *Assume = dyn_cast<CXXAssumeAttr>(Each)) {
+          ++InUnevaluated;
+          ++InAssumption;
+          TraverseStmt(Assume->getAssumption());
+          --InAssumption;
+          --InUnevaluated;
+        }
+      return true;
+    }
+    bool TraverseStmt(Stmt *S, DataRecursionQueue *Queue = nullptr) {
+      if (S && !SeenStmts.insert(S).second)
+        return true;
+      const bool bUnevaluated = S && hasUnevaluatedOperands(S);
+      InUnevaluated += bUnevaluated;
+      // Its subtree now, not queued, so that the count holds for all of it.
+      const bool bDone = RecursiveASTVisitor<CFinder>::TraverseStmt(
+          S, bUnevaluated ? nullptr : Queue);
+      InUnevaluated -= bUnevaluated;
+      return bDone;
     }
     /// THE ONE PLACE that says why a definition isn't a root (CONTRACTS.md
     /// §2.5.0 after the ninth audit): a function, a lambda's class (with the
@@ -7141,8 +7179,11 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
       if (const auto *Class = dyn_cast<CXXRecordDecl>(Declared)) {
         if (Class->isDependentContext() || Class->isTemplated())
           return EExclusion::TemplatedPattern;
+        if (Lambda && InAssumption)
+          return EExclusion::UnevaluatedOperand;
         if (Lambda && isCalledInPlace(Lambda, Context))
-          return EExclusion::CalledInPlace;
+          return InUnevaluated ? EExclusion::UnevaluatedOperand
+                               : EExclusion::CalledInPlace;
         return std::nullopt;
       }
       if (const auto *Block = dyn_cast<BlockDecl>(Declared))
@@ -7174,11 +7215,6 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
     // A statement in several places (an opaque value's source, a default
     // argument), once.
     llvm::DenseSet<const Stmt *> SeenStmts;
-    bool TraverseStmt(Stmt *S, DataRecursionQueue *Queue = nullptr) {
-      if (S && !SeenStmts.insert(S).second)
-        return true;
-      return RecursiveASTVisitor<CFinder>::TraverseStmt(S, Queue);
-    }
     bool TraverseType(QualType Type, bool TraverseQualifier = true) {
       if (!Type.isNull() && !SeenTypes.insert(Type.getTypePtr()).second)
         return true;
@@ -7214,8 +7250,34 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
         VarTemplateSpecializationDecl *Specialization) {
       return unwritten(&Specialization->getTemplateArgs());
     }
+    // `decltype`'s operand isn't evaluated either (a lambda written there is
+    // still a root when it isn't called in place: its closure type can be
+    // used).
+    bool TraverseDecltypeTypeLoc(DecltypeTypeLoc TL, bool Qualifier = true) {
+      ++InUnevaluated;
+      const bool bDone =
+          RecursiveASTVisitor<CFinder>::TraverseDecltypeTypeLoc(TL, Qualifier);
+      --InUnevaluated;
+      return bDone;
+    }
+    bool TraverseDecltypeType(DecltypeType *T, bool Qualifier = true) {
+      ++InUnevaluated;
+      const bool bDone =
+          RecursiveASTVisitor<CFinder>::TraverseDecltypeType(T, Qualifier);
+      --InUnevaluated;
+      return bDone;
+    }
     bool VisitFunctionDecl(FunctionDecl *Function) {
       unwritten(Function->getTemplateSpecializationArgs());
+      // Of a specialization, its type as instantiated, which nothing written
+      // has: the lambdas in its `decltype`s and its exception specification
+      // (expressions that aren't evaluated).
+      if (Function->getTemplateSpecializationArgs() ||
+          Function->getInstantiatedFromMemberFunction()) {
+        ++InUnevaluated;
+        TraverseType(Function->getType());
+        --InUnevaluated;
+      }
       if (!Function->doesThisDeclarationHaveABody())
         return true;
       // A lambda's call operator is its lambda's (VisitLambdaExpr); one of
@@ -7289,13 +7351,18 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
         exclude(Lambda->getLambdaClass(), *Reason);
         return true;
       }
-      // Of a generic lambda, each instantiation of its call operator.
+      // Of a generic lambda, each instantiation of its call operator; the
+      // pattern is recorded, as one never instantiated when none was made
+      // (nothing can execute it, CONTRACTS.md §2.5.0 after the tenth audit).
       llvm::SmallVector<const FunctionDecl *, 2> Operators;
       if (const FunctionTemplateDecl *Template =
-              Lambda->getDependentCallOperator())
+              Lambda->getDependentCallOperator()) {
         for (const FunctionDecl *Specialization : Template->specializations())
           Operators.push_back(Specialization);
-      else
+        exclude(Template->getTemplatedDecl(),
+                Operators.empty() ? EExclusion::NeverInstantiated
+                                  : EExclusion::TemplatedPattern);
+      } else
         Operators.push_back(Lambda->getCallOperator());
       for (const FunctionDecl *Operator : Operators) {
         if (const std::optional<EExclusion> Reason = notARoot(Operator)) {
@@ -7451,6 +7518,72 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
     if (Finder.Seen.contains(Operator))
       Finder.TraverseStmt(const_cast<Stmt *>(Operator->getBody()));
   }
+  // The closures no traversal met, from the declaration contexts clang keeps
+  // them in (a lambda's class is reached only through its lambda expression):
+  // one whose call operator is used is a root like those found by type
+  // above; one nothing uses never runs (clang makes such closures when it
+  // substitutes a template's signature for deduction).
+  {
+    llvm::SmallVector<const DeclContext *, 64> Work{
+        Context.getTranslationUnitDecl()};
+    llvm::DenseSet<const Decl *> Walked;
+    while (!Work.empty()) {
+      const DeclContext *In = Work.pop_back_val();
+      for (const Decl *Each : In->decls()) {
+        if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each)) {
+          for (const FunctionDecl *Function : Template->specializations())
+            if (Walked.insert(Function).second)
+              Work.push_back(Function);
+          Each = Template->getTemplatedDecl();
+        } else if (const auto *Template = dyn_cast<ClassTemplateDecl>(Each)) {
+          for (const auto *Class : Template->specializations())
+            if (Walked.insert(Class).second)
+              Work.push_back(Class);
+          Each = Template->getTemplatedDecl();
+        } else if (const auto *Friend = dyn_cast<FriendDecl>(Each))
+          Each = Friend->getFriendDecl();
+        const auto *Inner = dyn_cast_or_null<DeclContext>(Each);
+        if (!Inner || !Walked.insert(Each).second)
+          continue;
+        Work.push_back(Inner);
+        const auto *Class = dyn_cast<CXXRecordDecl>(Each);
+        if (!Class || !Class->isLambda() || Finder.Met.contains(Class))
+          continue;
+        llvm::SmallVector<const CXXMethodDecl *, 2> Operators;
+        if (const FunctionTemplateDecl *Generic =
+                Class->getDependentLambdaCallOperator()) {
+          for (const FunctionDecl *Specialization : Generic->specializations())
+            if (const auto *Method = dyn_cast<CXXMethodDecl>(Specialization))
+              Operators.push_back(Method);
+        } else if (const CXXMethodDecl *Operator =
+                       Class->getLambdaCallOperator())
+          Operators.push_back(Operator);
+        bool bUsed = false;
+        for (const CXXMethodDecl *Operator : Operators)
+          bUsed |= Operator->isUsed() || Finder.Seen.contains(Operator);
+        if (bUsed)
+          for (const CXXMethodDecl *Operator : Operators)
+            if (!Finder.Seen.contains(Operator) &&
+                Operator->doesThisDeclarationHaveABody()) {
+              Finder.function(Operator);
+              if (Finder.Seen.contains(Operator))
+                Finder.TraverseStmt(const_cast<Stmt *>(Operator->getBody()));
+            }
+        if (!bUsed)
+          Finder.exclude(Class, EExclusion::NeverUsed);
+      }
+    }
+  }
+  // Every root's definition is accounted for (CExclusions::Accounted).
+  if (Exclusions)
+    for (const CRoot &Root : Finder.Roots)
+      for (const Decl *Declared :
+           {static_cast<const Decl *>(Root.Function),
+            static_cast<const Decl *>(Root.Method),
+            static_cast<const Decl *>(Root.Block ? Root.Block->getBlockDecl()
+                                                 : nullptr)})
+        if (Declared)
+          Exclusions->Accounted.insert(Declared);
   return std::move(Finder.Roots);
 }
 
@@ -7462,6 +7595,10 @@ const char *exclusionText(EExclusion Reason) {
   switch (Reason) {
   case EExclusion::TemplatedPattern:
     return "a templated pattern";
+  case EExclusion::NeverInstantiated:
+    return "a templated pattern never instantiated";
+  case EExclusion::NeverUsed:
+    return "a closure never used";
   case EExclusion::ImmediateFunction:
     return "an immediate function";
   case EExclusion::StaticInvoker:
@@ -7503,6 +7640,8 @@ bool exclusionJustified(EExclusion Reason) {
   // What the language says doesn't run, or runs elsewhere, or is the same:
   // CONTRACTS.md §2.5.0's closed list (after the ninth audit), §5.6, §5.7.
   case EExclusion::TemplatedPattern:
+  case EExclusion::NeverInstantiated:
+  case EExclusion::NeverUsed:
   case EExclusion::ImmediateFunction:
   case EExclusion::StaticInvoker:
   case EExclusion::NeverDefined:

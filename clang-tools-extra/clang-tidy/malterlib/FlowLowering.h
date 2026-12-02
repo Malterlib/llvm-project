@@ -13,6 +13,7 @@
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclObjC.h"
 #include "clang/AST/ExprCXX.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringMap.h"
 #include <map>
 #include <optional>
@@ -58,6 +59,9 @@ struct CRoot {
 enum class EExclusion : uint8_t {
   /// A template's pattern: its instantiations are the roots.
   TemplatedPattern,
+  /// A templated pattern no instantiation was made of (a generic lambda's
+  /// call operator never called): nothing can execute it.
+  NeverInstantiated,
   /// An immediate (`consteval`) function: it never runs.
   ImmediateFunction,
   /// A lambda's static invoker: code generation fills its body, and a call
@@ -66,6 +70,10 @@ enum class EExclusion : uint8_t {
   /// A specialization declared but never defined (not odr-used): it never
   /// runs.
   NeverDefined,
+  /// The class of a lambda that no code uses and no traversal meets (clang
+  /// makes one when it substitutes a template's signature for deduction):
+  /// its call operator is never odr-used, so it never runs.
+  NeverUsed,
   /// An invalid declaration: the translation unit has errors (CONTRACTS.md
   /// §5.6).
   InvalidDeclaration,
@@ -123,10 +131,17 @@ struct CExclusions {
   bool bList = false;
   std::map<std::pair<std::string, EExclusion>, unsigned> Counts;
   std::vector<CEach> Each;
-  void add(const char *Layer, EExclusion Reason, SourceLocation At) {
+  /// The definitions the root finder made roots of or recorded with a
+  /// reason (a lambda's class standing for its call operators): what the
+  /// accounting compares clang's own list of definitions with.
+  llvm::DenseSet<const Decl *> Accounted;
+  void add(const char *Layer, EExclusion Reason, SourceLocation At,
+           const Decl *Declared = nullptr) {
     ++Counts[{Layer, Reason}];
     if (bList)
       Each.push_back({Layer, Reason, At});
+    if (Declared)
+      Accounted.insert(Declared);
   }
 };
 
