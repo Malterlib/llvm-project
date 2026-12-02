@@ -205,7 +205,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   // the fifth audit): no need is computed per function.
   const bool bAnnotated = declaresAnnotated(Context, [&](const Decl *Declared) {
     for (const CRow &Row : Rows)
-      if (carries(Declared, Row.Annotation))
+      if (declaredWith(Declared, Row.Annotation))
         return true;
     return false;
   });

@@ -2053,9 +2053,12 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
   for (const llvm::ArrayRef<flow::CRow> Rule :
        {flow::staticStorageRows(), flow::actorEntriesOfRows()}) {
     const flow::EAnnotation Annotation = Rule.front().Annotation;
+    // Of the entries rows, any declaration written with the annotation, a
+    // template's pattern too: whether it is a misuse is decided on each
+    // instantiation, which the traversal doesn't visit.
     const bool bDeclared =
         flow::declaresAnnotated(Context, [&](const Decl *Declared) {
-          return flow::carries(Declared, Annotation);
+          return flow::declaredWith(Declared, Annotation);
         });
     if (!bEvery && !bDeclared)
       continue;

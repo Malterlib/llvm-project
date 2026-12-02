@@ -155,6 +155,12 @@ llvm::StringRef annotationName(EAnnotation Annotation);
 /// parameter.
 bool carries(const Decl *Declared, EAnnotation Annotation);
 
+/// Whether \p Declared is written with \p Annotation, as the rule's
+/// shortcut and its refusals ask: carries it, or, of an annotation whose
+/// misuse is decided on each instantiation (`DMibActorEntriesOf`), is declared
+/// with it (a template's pattern too).
+bool declaredWith(const Decl *Declared, EAnnotation Annotation);
+
 struct CCaptureCredits;
 
 /// The contracts of the default table with the source rows of \p Rows.
