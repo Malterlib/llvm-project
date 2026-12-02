@@ -2638,7 +2638,15 @@ CVerification::EGives CVerification::givesOf(const CInstruction &Call,
   };
   switch (entriesOfShape(Type, Expected.Of, Context)) {
   case EEntriesOfShape::Intrusive:
-    return IsElement(Element) ? EGives::Entry : EGives::None;
+    if (IsElement(Element))
+      return EGives::Entry;
+    // A reference to a slot it holds a pointer to an element in (`T *&`):
+    // judged as the pointer form's slot (CONTRACTS.md §2.3 after the first
+    // audit of this rule).
+    if (Result->isReferenceType() && Element->isPointerType() &&
+        IsElement(Element->getPointeeType()))
+      return EGives::Slot;
+    return EGives::None;
   case EEntriesOfShape::Pointers:
     // A stored pointer by value; the reference to its slot, an entry where it
     // is loaded at once.
