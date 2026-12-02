@@ -7,7 +7,8 @@ int g_X;
 thread_local int t_X;
 void fg_DefArg(DMibStaticStorage int const *_p = &t_X); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:50: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
-struct CDefault { DMibStaticStorage int const *m_p = &t_X; }; // W
+struct CDefault { DMibStaticStorage int const *m_p = &t_X; }; // W (a default member initializer no constructor uses is a root where it is written: Assignment 25)
+// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here m{{.*}}
 struct CStatic { DMibStaticStorage static inline int const *ms_p = &t_X; }; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:68: warning: 'ms_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here m{{.*}}
 void fg_1() { int Local = 0; DMibStaticStorage static int const *s_p = &Local; (void)s_p; } // W

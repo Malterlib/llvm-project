@@ -7525,6 +7525,20 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
       TraverseStmt(const_cast<Expr *>(Root.Default));
       return true;
     }
+    /// The default member initializers a constructor of the translation unit
+    /// uses (lowered in it), and every one written (in the order met): one
+    /// that neither a constructor nor braces use is a root where it is
+    /// written, as a default argument no call uses is (CONTRACTS.md §2.0.2):
+    /// the class may be made where this translation unit doesn't see it.
+    llvm::DenseSet<const Decl *> UsedDefaults;
+    std::vector<const FieldDecl *> WrittenDefaults;
+    bool VisitFieldDecl(FieldDecl *Field) {
+      if (Field->hasInClassInitializer() && Field->getInClassInitializer() &&
+          !Field->getInClassInitializer()->isValueDependent() &&
+          !Field->getParent()->isDependentContext())
+        WrittenDefaults.push_back(Field);
+      return true;
+    }
     bool VisitInitListExpr(InitListExpr *List) {
       if (List->hasArrayFiller())
         TraverseStmt(List->getArrayFiller());
@@ -7540,11 +7554,14 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
       }
       TraversalKindScope AsIs(Context, TK_AsIs);
       // In braces; an array filler, which the parent map doesn't have, is
-      // braces too.
+      // braces too. A constructor's use is lowered in the constructor.
       const auto Parents = Context.getParents(*Use);
-      if ((!Parents.empty() && !(Parents[0].get<InitListExpr>() ||
-                                 Parents[0].get<CXXParenListInitExpr>())) ||
-          !SeenDefaults.insert(Use->getField()).second)
+      if (!Parents.empty() && !(Parents[0].get<InitListExpr>() ||
+                                Parents[0].get<CXXParenListInitExpr>())) {
+        UsedDefaults.insert(Use->getField());
+        return true;
+      }
+      if (!SeenDefaults.insert(Use->getField()).second)
         return true;
       CRoot Root;
       Root.Kind = ERootKind::DefaultInitializer;
@@ -7619,6 +7636,16 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
   Finder.bWrittenDefaults = bWrittenDefaults;
   Finder.Exclusions = Exclusions;
   Finder.TraverseDecl(Context.getTranslationUnitDecl());
+  if (bWrittenDefaults)
+    for (const FieldDecl *Field : Finder.WrittenDefaults)
+      if (!Finder.UsedDefaults.contains(Field) &&
+          Finder.SeenDefaults.insert(Field).second) {
+        CRoot Root;
+        Root.Kind = ERootKind::DefaultInitializer;
+        Root.Field = Field;
+        Root.Default = Field->getInClassInitializer();
+        Finder.Roots.push_back(Root);
+      }
   // The call operator of a closure whose lambda expression no traversal
   // meets: a closure type clang instantiates for a default template
   // argument, where the lambda is written in the template's parameter list.

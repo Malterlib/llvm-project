@@ -37,6 +37,7 @@ namespace NP
 	};
 }
 typedef NP::TCIntrusive<CEntry> TIC;
+inline CEntry g_Unused;
 
 void fg_TakeSlotConst(TV const &_r);
 void fg_TakePointerToConst(TV const *_p);
@@ -91,4 +92,17 @@ struct CMade : CPhaseActor
 		: m_Made() // C
 	{
 	}
+};
+
+// (3) A default member initializer that no constructor or braces of the
+// translation unit use is a root where it is written (Assignment 25), as the
+// old engine judges it.
+struct CUnusedDefault : CPhaseActor
+{
+	DMibActorEntries(Destroy) NP::TCPool<CEntry> mp_Pool;
+	DMibActorEntriesOf(mp_Pool) CEntry *mp_pForeign = &g_Unused; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'mp_pForeign' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may{{.*}}
+	DMibActorEntriesOf(mp_Pool) CEntry *mp_pFirst = mp_Pool.f_GetFirst(); // C
+	DMibActorEntriesOf(mp_Pool) TIC mp_Free{&g_Unused}; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be on{{.*}}
 };

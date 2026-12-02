@@ -200,7 +200,8 @@ struct CLoweringStats {
 /// Every root in the translation unit of \p Context, each once, in the
 /// order they are found.
 /// With \p bWrittenDefaults, also each default argument where it is written,
-/// of a function no call uses it in.
+/// of a function no call uses it in, and each default member initializer no
+/// constructor of the translation unit and no braces use.
 /// Each definition that isn't a root is recorded in \p Exclusions with why.
 std::vector<CRoot> rootsOf(ASTContext &Context,
                            CExclusions *Exclusions = nullptr,
