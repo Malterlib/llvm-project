@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowLowering.h"
+#include "AnnotationVerifier.h"
 #include "CoroutineUtils.h"
 #include "ExprEffects.h"
 #include "FlowCells.h"
@@ -3662,6 +3663,38 @@ static llvm::SmallVector<QualType, 1> ownTypesOf(const Stmt *Source) {
       Work.push_back(Conditional->getTrueExpr());
       Work.push_back(Conditional->getFalseExpr());
       continue;
+    }
+    // A local reference or pointer by what it names where it is made once
+    // and never assigned (the old engine's localNamedSource); past `*` of
+    // the address of an object, that object.
+    if (const auto *Ref = dyn_cast<DeclRefExpr>(E))
+      if (const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
+          Local && !isa<ParmVarDecl>(Local) &&
+          (Local->hasLocalStorage() || Local->isInitCapture()))
+        if (const Expr *Named = localNamedSource(Local)) {
+          Work.push_back(Named);
+          continue;
+        }
+    if (const auto *Star = dyn_cast<UnaryOperator>(E);
+        Star && Star->getOpcode() == UO_Deref) {
+      // The pointer, through the local pointers that name what it points to.
+      const Expr *Pointer = Star->getSubExpr()->IgnoreParenImpCasts();
+      for (unsigned Depth = 0; Depth < 8; ++Depth) {
+        const auto *Ref = dyn_cast<DeclRefExpr>(Pointer);
+        const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
+        const Expr *Named =
+            Local && !isa<ParmVarDecl>(Local) && Local->hasLocalStorage()
+                ? localNamedSource(Local)
+                : nullptr;
+        if (!Named)
+          break;
+        Pointer = Named->IgnoreParenImpCasts();
+      }
+      if (const auto *Address = dyn_cast<UnaryOperator>(Pointer);
+          Address && Address->getOpcode() == UO_AddrOf) {
+        Work.push_back(Address->getSubExpr());
+        continue;
+      }
     }
     if (!E->getType().isNull())
       Types.push_back(E->getType().getNonReferenceType());

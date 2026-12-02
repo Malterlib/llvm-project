@@ -252,10 +252,13 @@ struct CCaptureCredits {
 /// `unknown` prove nothing); each failure is given to \p Report, once per
 /// instruction and declaration.
 /// With \p Credits, also the credit query of the captures into it.
+/// With \p Defaults, the solved roots of the defaults the root applies (what
+/// a default member initializer gives an aggregate's member).
 void verifyRows(llvm::ArrayRef<CRow> Rows, CFlowSolver &Solver,
                 ASTContext &Context, CTypeSummary *Types,
                 std::function<void(const CRowFinding &)> Report,
-                CCaptureCredits *Credits = nullptr);
+                CCaptureCredits *Credits = nullptr,
+                CDefaultSolutions *Defaults = nullptr);
 
 /// Whether \p Place of \p Solver is `static(P)` (CONTRACTS.md §2.0.1): a
 /// `Global` (not thread-local), `StaticLiteral` or `Synthetic(Static)` root,

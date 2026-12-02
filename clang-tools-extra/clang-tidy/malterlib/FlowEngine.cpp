@@ -86,7 +86,7 @@ public:
     if (Report &&
         !notVerified(Entry.Root, Engine.Context.getSourceManager()))
       verifyRows(Engine.Rows, *Solver, Engine.Context, Engine.Types, Report,
-                 &Engine.Credits);
+                 &Engine.Credits, this);
     Solver->solve();
     Solver->release();
     Entry.Solver = std::move(Solver);
@@ -175,7 +175,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       Scratch.Asked = &Into.Asked;
       CFlowSolver Solver(*IR, Context, Contracts, *Defaults);
       verifyRows(Rows, Solver, Context, Types, [](const CRowFinding &) {},
-                 &Scratch);
+                 &Scratch, Defaults.get());
       Solver.solve();
     }
     return Into;
@@ -255,7 +255,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     CFlowSolver Solver(*IR, Context, Contracts, *Defaults);
     verifyRows(Rows, Solver, Context, Types,
                [&](const CRowFinding &Finding) { Found.push_back(Finding); },
-               &Credits);
+               &Credits, Defaults.get());
     Solver.solve();
     if (const CSolverStats &Solved = Solver.stats(); Solved.DefaultsUnsolved) {
       if (Owner)
