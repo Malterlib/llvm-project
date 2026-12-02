@@ -3422,21 +3422,28 @@ CVerification::argumentOf(QualType Parameter, const COperand &Operand,
     Judged.bProven = false;
     return Judged;
   }
-  // A callable (of the parameter, or the argument's own type): the
-  // collection would run it on its slots; null of one too, as the old engine
-  // has it (REDESIGN-STATE.md Assignment 24 item 1, disagreement 4).
-  if (Types->holdsCallable(Parameter.getNonReferenceType()) ||
-      llvm::any_of(Own, [&](QualType Type) {
-        return Types->holdsCallable(Type);
-      })) {
-    Judged.bProven = false;
-    return Judged;
-  }
   const QualType Of = Expected.Of->getType();
   const QualType Referent = Parameter.getNonReferenceType();
   auto ElementOf = [&](QualType Type) {
     return isElementTypeOf(Type, Of, Context);
   };
+  // A callable (of the parameter, or the argument's own type): the
+  // collection would run it on its slots; null of one too, as the old engine
+  // has it (REDESIGN-STATE.md Assignment 24 item 1, disagreement 4). An
+  // element given to a pointer or reference to the element type is judged as
+  // an element, whatever its class holds (an entry holding an actor handle,
+  // whose class has a call operator), as the old engine has it.
+  const bool bElementParameter =
+      (Parameter->isPointerType() && ElementOf(Parameter->getPointeeType())) ||
+      (Parameter->isReferenceType() && ElementOf(Referent));
+  if (!bElementParameter &&
+      (Types->holdsCallable(Parameter.getNonReferenceType()) ||
+       llvm::any_of(Own, [&](QualType Type) {
+         return Types->holdsCallable(Type);
+       }))) {
+    Judged.bProven = false;
+    return Judged;
+  }
   if (!Parameter->isReferenceType() && !Parameter->isPointerType() &&
       (isElementTypeOf(Parameter, Collection, Context) ||
        ElementOf(Parameter))) {
