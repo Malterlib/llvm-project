@@ -291,6 +291,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
             carries(Reference.Named, Row.Annotation)) {
           CRowFinding Finding;
           Finding.Kind = CRowFinding::EKind::Unfollowed;
+          Finding.Annotation = Row.Annotation;
           Finding.At = Reference.At;
           Finding.Anchor = Reference.Location;
           Finding.Declared = Reference.Named;
@@ -303,6 +304,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       if (Row.Cell != ECell::Leaving || Row.Site != ESite::PointerFormation)
         continue;
       CRowFinding Finding;
+      Finding.Annotation = Row.Annotation;
       Finding.At = Reference.At;
       Finding.Anchor = Reference.Location;
       Finding.Declared = Reference.Named;

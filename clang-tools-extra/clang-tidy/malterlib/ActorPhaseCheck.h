@@ -88,8 +88,12 @@ private:
   void checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
                                  ASTContext &Context);
 
-  /// Which engine verifies `DMibStaticStorage` (the `Engine` option: `old`,
-  /// `new` or `both`); every other rule is the old engine's in all three.
+  /// Which engine verifies the rules the new core has rows of,
+  /// `DMibStaticStorage` and `DMibActorEntriesOf` (the `Engine` option:
+  /// `old`, `new` or `both`, one value for both rules; `both` compares each
+  /// rule's findings with its own); every other rule, and the declaration
+  /// rules of these two (the misuses, the class rule, a pointer declaration
+  /// given no value), is the old engine's in all three.
   const std::string EngineOption;
   const flow::EEngine Engine;
   /// The new engine's debug mode (the `DebugExclusions` option: `count` or
@@ -114,6 +118,8 @@ private:
     SourceLocation At;
     const NamedDecl *Declared = nullptr;
     EStaticKind Kind = EStaticKind::Unproven;
+    /// The rule it is of; of a refused root, the rules the engine ran.
+    flow::EAnnotation Annotation = flow::EAnnotation::StaticStorage;
     std::string Reason;
     /// Of a refused construct: the other functions it refuses, named in
     /// notes (one warning per construct).
@@ -126,8 +132,14 @@ private:
   void reportStatic(const CStaticFinding &Each, ASTContext &Context);
   std::vector<CStaticFinding> OldStatic;
   ASTContext *Unit = nullptr;
-  /// Whether \p Finding is one of `DMibStaticStorage`'s.
+  /// Whether \p Finding is one of the rules the new core has rows of
+  /// (`DMibStaticStorage`, `DMibActorEntriesOf`), and of which.
   static bool isStaticFinding(const CVerifyFinding &Finding);
+  static std::optional<flow::EAnnotation>
+  engineRuleOf(const CVerifyFinding &Finding);
+  /// The rules the new engine ran in the translation unit, for the text of
+  /// a refusal.
+  std::string RulesRun;
   /// The new engine of the translation unit: the static-storage rows
   /// verified on every root, the refused roots the rule needs reported.
   void runNewEngine(ASTContext &Context);

@@ -285,6 +285,13 @@ struct CInstruction {
   /// where none is written. Where a finding about the operand is reported
   /// (CONTRACTS.md §5.10); no rule looks into it.
   llvm::SmallVector<const Stmt *, 0> OperandSources;
+  /// Of a call and a construct: of each operand, the types of the argument as
+  /// written, before the implicit conversions that give it to its parameter
+  /// (CONTRACTS.md §3.2, "the argument's own type"): past no-op, derived-to-
+  /// base and to-`void *` conversions, a temporary, an implicit copy into a
+  /// by-value parameter, of a conditional each arm; empty where nothing is
+  /// written. The rules judge an argument by them and by its parameter.
+  llvm::SmallVector<llvm::SmallVector<QualType, 1>, 0> OperandOwnTypes;
   /// Of the `await_resume` call of a `co_await` or `co_yield`: the function
   /// its operand calls directly (through parentheses, temporaries and
   /// recognised moves), whose result the await is taken to give.
@@ -404,6 +411,10 @@ struct CFunctionIR {
   const void *Key = nullptr;
   /// The labels of the test points (EOp::Point).
   std::vector<std::string> PointLabels;
+  /// Of the hidden `__begin` and `__end` variables of each range-based `for`
+  /// lowered in the root, its loop variable: what the rules ask of a call of
+  /// `begin` or `end` whose result object is one of them.
+  llvm::DenseMap<const Decl *, const VarDecl *> RangeLoopVariables;
 
   /// The place of \p Place, interned.
   unsigned place(const CPlace &Place);

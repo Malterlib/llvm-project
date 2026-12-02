@@ -30,6 +30,8 @@ namespace clang::tidy::malterlib::flow {
 enum class EAnnotation : uint8_t {
   /// `DMibStaticStorage` (CONTRACTS.md §2.5).
   StaticStorage,
+  /// `DMibActorEntriesOf(Member)` (CONTRACTS.md §2.3).
+  ActorEntriesOf,
 };
 
 /// The cell of the table a row is in (CONTRACTS.md §2).
@@ -54,6 +56,16 @@ enum class ESite : uint8_t {
   /// An await of a call of a coroutine annotated on its result whose result
   /// type is a future.
   AwaitResult,
+  /// What a member function of a collection annotated with the same member,
+  /// called on it on the path, gives (CONTRACTS.md §2.3 (1) of the forms (a),
+  /// (b)): of the pointer form a stored `T *` (by value, or loaded at once
+  /// from the reference to its slot it gives), of the intrusive form a
+  /// pointer or reference to T; also what its iterator gives so.
+  CollectionElement,
+  /// What Member itself gives as one of its elements (list B): an accessor's
+  /// pointer or reference to an element, its iterator dereferenced, the loop
+  /// variable of a range-for over it bound to an element.
+  MemberElement,
   // Sinks (2), CONTRACTS.md §2.0.2.
   /// An initialization or an assignment of the declaration: a variable's
   /// initializer, a member initializer, a default member initializer (in
@@ -73,6 +85,24 @@ enum class ESite : uint8_t {
   /// call, and of `f_BindByValue`, the value given; of a kept bound call by
   /// reference, only an lvalue naming a declaration annotated alike.
   BoundArgument,
+  /// A construction of an annotated collection (a member initializer, a
+  /// default member initializer, the implicit construction of a member, an
+  /// aggregate's field): made empty, a copy or move of a collection on the
+  /// same path annotated alike, or given arguments that are each a proven
+  /// entry (CONTRACTS.md §2.3 (2)).
+  CollectionConstruct,
+  /// A whole copy, move or assignment of an annotated collection: from a
+  /// collection on the same path annotated alike, or one made empty.
+  CollectionAssign,
+  /// A non-const member function called on an annotated collection: an
+  /// insert given proven entries, a removal, or an accessor with a const
+  /// twin; every argument judged by the one routine; what it gives back
+  /// limited (CONTRACTS.md §2.3 (2), (3)); a range-for's `begin` and `end`
+  /// only with the loop variable holding the stored `T *` by value.
+  CollectionCall,
+  /// The reference to a slot of an annotated collection a call of it gives:
+  /// loaded at once, or the left side of an assignment of what is proven.
+  SlotResult,
   // Call (3).
   /// A parameter is checked at the call (the Argument sink); a result as a
   /// source; never through `DMibReturnsPart`.
@@ -91,7 +121,13 @@ enum class ESite : uint8_t {
 /// What a sink must prove of the value given.
 enum class EProof : uint8_t {
   /// None of a value's targets is anything but `static(P)` (§2.0.1) or null.
+  /// Its source rows are the solver's too: a load or a call they name gives a
+  /// `Synthetic` place of their kind.
   StaticOrNull,
+  /// `entryOf(path, Member)` or null (§2.0.1, §2.3): a value form made by a
+  /// source row on the object path the sink asks for, judged on the forms
+  /// alone; the solver makes nothing of these rows.
+  EntryOf,
 };
 
 /// One row of the contract table.
@@ -108,6 +144,11 @@ struct CRow {
 /// The rows of `DMibStaticStorage`, as CONTRACTS.md §2.5 with §2.0 states
 /// them.
 llvm::ArrayRef<CRow> staticStorageRows();
+/// The rows of `DMibActorEntriesOf`, as CONTRACTS.md §2.3 with §2.0 states
+/// them.
+llvm::ArrayRef<CRow> actorEntriesOfRows();
+/// The text of \p Annotation, as written in the source.
+llvm::StringRef annotationName(EAnnotation Annotation);
 
 /// Whether \p Declared carries \p Annotation as a row applies it: declared
 /// so and not a misuse (§4). A coroutine's copy of a parameter is the
@@ -160,6 +201,8 @@ struct CRowFinding {
     PointerToLambda,
   };
   EKind Kind = EKind::Unproven;
+  /// The annotation whose row it is of.
+  EAnnotation Annotation = EAnnotation::StaticStorage;
   /// Where it is reported: the expression the IR's operand was lowered
   /// from, never looked into; null when there is none (then Anchor).
   const void *At = nullptr;
@@ -182,6 +225,16 @@ struct CCaptureCredits {
   /// capture was made with, in the roots solved so far, is proven by the
   /// rule's proof (the closed list on value forms).
   llvm::DenseMap<const Decl *, bool> Proven;
+  /// Of the entries rows: by the captured member's declaration, the entry
+  /// every value a by-copy capture was made with is proven to be, in the
+  /// roots solved so far (the member Of, and the steps of its path from the
+  /// object the closure's `this` capture is); Of null where they disagree or
+  /// one isn't proven.
+  struct CEntryCapture {
+    const FieldDecl *Of = nullptr;
+    llvm::SmallVector<std::pair<int, const Decl *>, 2> Steps;
+  };
+  llvm::DenseMap<const Decl *, CEntryCapture> EntryOf;
   /// The one cross-root question of the hand-out rule (CONTRACTS.md §2.5.0,
   /// after the seventh audit): the record of the "has its value" questions
   /// the roots of the lambda class \p Closure, and of every closure made in

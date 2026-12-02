@@ -612,13 +612,16 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   if (const auto *Root = Result.Nodes.getNodeAs<Decl>("verifyRoot")) {
     Unit = &Context;
     verifyAnnotations(Root, Context, [&](const CVerifyFinding &Finding) {
-      // `DMibStaticStorage` by the engine the option names.
-      if (Engine != flow::EEngine::Old && isStaticFinding(Finding)) {
+      // `DMibStaticStorage` and `DMibActorEntriesOf` by the engine the
+      // option names.
+      if (const std::optional<flow::EAnnotation> Rule = engineRuleOf(Finding);
+          Engine != flow::EEngine::Old && Rule) {
         OldStatic.push_back(
             {findingLocation(Finding.At, Context), Finding.Declared,
              Finding.Kind == EVerifyFinding::Unfollowed
                  ? EStaticKind::Unfollowed
-                 : EStaticKind::Unproven});
+                 : EStaticKind::Unproven,
+             *Rule});
         if (Engine == flow::EEngine::New)
           return;
       }
@@ -773,12 +776,13 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     if (Verified && !Unevaluated(Conversion)) {
       const SourceLocation Loc =
           reportLocation(Conversion->getBeginLoc(), Context.getSourceManager());
-      // DMibStaticStorage's by the engine the option names.
-      if (Loc.isValid() && Engine != flow::EEngine::Old &&
-          !creditedEntriesOf(Verified)) {
+      // By the engine the option names.
+      if (Loc.isValid() && Engine != flow::EEngine::Old) {
         OldStatic.push_back(
             {Loc, Closure ? Closure->getLambdaCallOperator() : nullptr,
-             EStaticKind::PointerToLambda, {}});
+             EStaticKind::PointerToLambda,
+             creditedEntriesOf(Verified) ? flow::EAnnotation::ActorEntriesOf
+                                         : flow::EAnnotation::StaticStorage});
         if (Engine == flow::EEngine::Both)
           reportStatic(OldStatic.back(), Context);
       } else if (Loc.isValid())
@@ -810,18 +814,21 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       const SourceLocation Loc =
           reportLocation(Ref->getBeginLoc(), Context.getSourceManager());
       if (Loc.isValid()) {
-        if (creditedEntriesOf(Verified))
+        if (Engine != flow::EEngine::Old) {
+          // By the engine the option names.
+          OldStatic.push_back({Loc, Function, EStaticKind::PointerToFunction,
+                               creditedEntriesOf(Verified)
+                                   ? flow::EAnnotation::ActorEntriesOf
+                                   : flow::EAnnotation::StaticStorage});
+          if (Engine == flow::EEngine::Both)
+            reportStatic(OldStatic.back(), Context);
+        } else if (creditedEntriesOf(Verified))
           diag(Loc,
                "a pointer to %0, which has a parameter declared to hold "
                "entries of a member (DMibActorEntriesOf), can call it with "
                "what isn't verified to be one; call it directly")
               << Function;
-        else if (Engine != flow::EEngine::Old) {
-          // By the engine the option names.
-          OldStatic.push_back({Loc, Function, EStaticKind::PointerToFunction});
-          if (Engine == flow::EEngine::Both)
-            reportStatic(OldStatic.back(), Context);
-        } else
+        else
           diag(Loc, "a pointer to %0, which has a parameter declared to point "
                     "to what has static storage duration (DMibStaticStorage), "
                     "can call it with what isn't verified to be so; call it "
@@ -1464,21 +1471,23 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       return;
     // Also to const: a pointer to an annotated member formed (B).
     if (EntriesOfField) {
-      if (entriesOfDeclaration(Field))
+      if (Engine != flow::EEngine::Old) {
+        // By the engine the option names.
+        OldStatic.push_back(
+            {reportLocation(Ref->getBeginLoc(), Context.getSourceManager()),
+             Field, EStaticKind::PointerToMember,
+             entriesOfDeclaration(Field) ? flow::EAnnotation::ActorEntriesOf
+                                         : flow::EAnnotation::StaticStorage});
+        if (Engine == flow::EEngine::Both)
+          reportStatic(OldStatic.back(), Context);
+      } else if (entriesOfDeclaration(Field))
         diag(Ref->getBeginLoc(),
              "a pointer to %0, a member declared to hold entries of %1 "
              "(DMibActorEntriesOf), is taken here, through which what isn't "
              "one can be put in it or its slots given away; use the member "
              "directly")
             << Field << entriesOfDeclaration(Field);
-      else if (Engine != flow::EEngine::Old) {
-        // By the engine the option names.
-        OldStatic.push_back({reportLocation(Ref->getBeginLoc(),
-                                            Context.getSourceManager()),
-                             Field, EStaticKind::PointerToMember});
-        if (Engine == flow::EEngine::Both)
-          reportStatic(OldStatic.back(), Context);
-      } else
+      else
         diag(Ref->getBeginLoc(),
              "a pointer to %0, a member declared to point to what has static "
              "storage duration (DMibStaticStorage), is taken here, through "
@@ -1990,6 +1999,17 @@ bool ActorPhaseCheck::isStaticFinding(const CVerifyFinding &Finding) {
          Finding.Declared && staticStorageOfDeclaration(Finding.Declared);
 }
 
+std::optional<flow::EAnnotation>
+ActorPhaseCheck::engineRuleOf(const CVerifyFinding &Finding) {
+  if (isStaticFinding(Finding))
+    return flow::EAnnotation::StaticStorage;
+  if ((Finding.Kind == EVerifyFinding::Unproven ||
+       Finding.Kind == EVerifyFinding::Unfollowed) &&
+      Finding.Declared && creditedEntriesOf(Finding.Declared))
+    return flow::EAnnotation::ActorEntriesOf;
+  return std::nullopt;
+}
+
 SourceLocation
 ActorPhaseCheck::staticFindingLocation(const void *At, SourceLocation Anchor,
                                        ASTContext &Context) const {
@@ -2024,14 +2044,30 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
   // mode run it on every translation unit, so that the gates exercise it.
   // The debug mode `engine` prints whether it ran and doesn't force it;
   // `count` and `list` force it (they are what the gates read).
+  // Per rule (the shortcut is keyed by each rule's own annotations): the
+  // rows of each rule whose annotations the translation unit declares.
   const bool bForced = !DebugExclusions.empty() && DebugExclusions != "engine";
-  if (Engine == flow::EEngine::New && !bForced &&
-      !flow::declaresAnnotated(Context, [](const Decl *Declared) {
-        for (const flow::CRow &Row : flow::staticStorageRows())
-          if (flow::carries(Declared, Row.Annotation))
-            return true;
-        return false;
-      })) {
+  const bool bEvery = Engine == flow::EEngine::Both || bForced;
+  std::vector<flow::CRow> Rows;
+  RulesRun.clear();
+  for (const llvm::ArrayRef<flow::CRow> Rule :
+       {flow::staticStorageRows(), flow::actorEntriesOfRows()}) {
+    const flow::EAnnotation Annotation = Rule.front().Annotation;
+    const bool bDeclared =
+        flow::declaresAnnotated(Context, [&](const Decl *Declared) {
+          return flow::carries(Declared, Annotation);
+        });
+    if (!bEvery && !bDeclared)
+      continue;
+    Rows.insert(Rows.end(), Rule.begin(), Rule.end());
+    // A refusal names the rules the translation unit has declarations of.
+    if (bDeclared)
+      RulesRun += (RulesRun.empty() ? "" : ", ") +
+                  flow::annotationName(Annotation).str();
+  }
+  if (RulesRun.empty())
+    RulesRun = flow::annotationName(flow::EAnnotation::StaticStorage).str();
+  if (Rows.empty()) {
     if (!DebugExclusions.empty())
       llvm::outs() << "exclusion-engine not run: the translation unit "
                       "declares nothing this rule verifies\n";
@@ -2039,7 +2075,7 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
   }
   if (!DebugExclusions.empty())
     llvm::outs() << "exclusion-engine ran\n";
-  flow::CFlowEngine NewEngine(Context, flow::staticStorageRows(), {});
+  flow::CFlowEngine NewEngine(Context, Rows, {});
   std::vector<CStaticFinding> NewStatic;
   // What the new engine leaves out, and why (DebugExclusions): its layers
   // record into it, and so does this report path, by excluded() (the one
@@ -2063,7 +2099,9 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         case flow::CRowFinding::EKind::NoValue:
           // Every finding of the rows is about a declaration annotated so.
           if (!Finding.Declared ||
-              !staticStorageOfDeclaration(Finding.Declared))
+              !(Finding.Annotation == flow::EAnnotation::ActorEntriesOf
+                    ? creditedEntriesOf(Finding.Declared) != nullptr
+                    : staticStorageOfDeclaration(Finding.Declared)))
             return excluded(flow::EExclusion::NotAnnotated, Finding.Anchor);
           Loc = staticFindingLocation(Finding.At, Finding.Anchor, Context);
           Kind = Finding.Kind == flow::CRowFinding::EKind::Unfollowed
@@ -2108,7 +2146,7 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
           Loc = reportLocation(SM.getExpansionLoc(Raw), SM);
         if (Loc.isInvalid())
           return excluded(flow::EExclusion::NoLocation, Finding.Anchor);
-        NewStatic.push_back({Loc, Finding.Declared, Kind, {}});
+        NewStatic.push_back({Loc, Finding.Declared, Kind, Finding.Annotation});
       },
       [&](const flow::CRefusedRoot &Refused) {
         // CONTRACTS.md §5.14: one warning, which NOLINT suppresses like any
@@ -2148,7 +2186,8 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
               Each.Others.push_back(Owner);
             return;
           }
-        NewStatic.push_back({At, Owner, EStaticKind::Refused, Refused.Reason,
+        NewStatic.push_back({At, Owner, EStaticKind::Refused,
+                             flow::EAnnotation::StaticStorage, Refused.Reason,
                              {}, At != Construct ? Construct
                                                  : SourceLocation()});
       });
@@ -2163,7 +2202,8 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         static_cast<const void *>(Each.Declared),
         static_cast<unsigned>(Each.Kind == EStaticKind::NoValue
                                   ? EStaticKind::Unproven
-                                  : Each.Kind));
+                                  : Each.Kind),
+        static_cast<unsigned>(Each.Annotation));
   };
   std::stable_partition(NewStatic.begin(), NewStatic.end(),
                         [](const CStaticFinding &Each) {
@@ -2195,16 +2235,21 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
     Old.insert(Key(Each));
   for (const CStaticFinding &Each : NewStatic)
     New.insert(Key(Each));
+  // Each rule's findings against its own (a refusal is of the engine).
   for (const CStaticFinding &Each : OldStatic)
     if (!New.count(Key(Each)))
-      diag(Each.At, "engine difference (DMibStaticStorage): the old engine "
-                    "reports %0 here (%1), the new engine doesn't")
-          << Each.Declared << staticKindName(Each.Kind);
+      diag(Each.At, "engine difference (%2): the old engine reports %0 here "
+                    "(%1), the new engine doesn't")
+          << Each.Declared << staticKindName(Each.Kind)
+          << flow::annotationName(Each.Annotation);
   for (const CStaticFinding &Each : NewStatic)
     if (!Old.count(Key(Each)))
-      diag(Each.At, "engine difference (DMibStaticStorage): the new engine "
-                    "reports %0 here (%1), the old engine doesn't")
-          << Each.Declared << staticKindName(Each.Kind);
+      diag(Each.At, "engine difference (%2): the new engine reports %0 here "
+                    "(%1), the old engine doesn't")
+          << Each.Declared << staticKindName(Each.Kind)
+          << (Each.Kind == EStaticKind::Refused
+                  ? llvm::StringRef(RulesRun)
+                  : flow::annotationName(Each.Annotation));
 }
 
 void ActorPhaseCheck::printExclusions(const flow::CExclusions &Exclusions,
@@ -2327,25 +2372,51 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
     return;
   }
   case EStaticKind::PointerToFunction:
-    diag(Each.At, "a pointer to %0, which has a parameter declared to point "
-                  "to what has static storage duration (DMibStaticStorage), "
-                  "can call it with what isn't verified to be so; call it "
-                  "directly")
-        << Each.Declared;
+    if (Each.Annotation == flow::EAnnotation::ActorEntriesOf)
+      diag(Each.At, "a pointer to %0, which has a parameter declared to hold "
+                    "entries of a member (DMibActorEntriesOf), can call it "
+                    "with what isn't verified to be one; call it directly")
+          << Each.Declared;
+    else
+      diag(Each.At, "a pointer to %0, which has a parameter declared to point "
+                    "to what has static storage duration (DMibStaticStorage), "
+                    "can call it with what isn't verified to be so; call it "
+                    "directly")
+          << Each.Declared;
     return;
   case EStaticKind::PointerToMember:
-    diag(Each.At, "a pointer to %0, a member declared to point to what has "
-                  "static storage duration (DMibStaticStorage), is taken here, "
-                  "through which what may not be can be put in it or its slot "
-                  "given away; use the member directly")
-        << Each.Declared;
+    if (Each.Annotation == flow::EAnnotation::ActorEntriesOf)
+      diag(Each.At, "a pointer to %0, a member declared to hold entries of %1 "
+                    "(DMibActorEntriesOf), is taken here, through which what "
+                    "isn't one can be put in it or its slots given away; use "
+                    "the member directly")
+          << Each.Declared << entriesOfDeclaration(Each.Declared);
+    else
+      diag(Each.At, "a pointer to %0, a member declared to point to what has "
+                    "static storage duration (DMibStaticStorage), is taken "
+                    "here, through which what may not be can be put in it or "
+                    "its slot given away; use the member directly")
+          << Each.Declared;
     return;
   case EStaticKind::PointerToLambda:
     diag(Each.At, "a pointer to the lambda's call operator, which has a "
-                  "parameter declared DMibStaticStorage, can call it with what "
-                  "isn't verified; call the lambda directly");
+                  "parameter declared %0, can call it with what isn't "
+                  "verified; call the lambda directly")
+        << flow::annotationName(Each.Annotation);
     return;
   case EStaticKind::NoValue: {
+    if (Each.Annotation == flow::EAnnotation::ActorEntriesOf) {
+      const auto *Value = dyn_cast_or_null<ValueDecl>(Each.Declared);
+      diag(Each.At, "%0 is declared to %select{hold entries|point to an "
+                    "entry}1 of %2 (DMibActorEntriesOf), but is read here "
+                    "before it is given its value; give it its value before "
+                    "it is used")
+          << Each.Declared
+          << (Value && (Value->getType()->isPointerType() ||
+                        Value->getType()->isReferenceType()))
+          << entriesOfDeclaration(Each.Declared);
+      return;
+    }
     // The old engine's "no value" text, of a read (CONTRACTS.md §2.5).
     const auto *Value = dyn_cast_or_null<ValueDecl>(Each.Declared);
     diag(Each.At, "%0 is declared to %select{point|refer}1 to what has static "
@@ -2360,14 +2431,12 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
   case EStaticKind::Refused:
     if (Each.Declared)
       diag(Each.At, "%0 is not analysed by the malterlib checks because it "
-                    "uses %1; nothing in it is verified or credited "
-                    "(DMibStaticStorage)")
-          << diagnosticDecl(Each.Declared) << Each.Reason;
+                    "uses %1; nothing in it is verified or credited (%2)")
+          << diagnosticDecl(Each.Declared) << Each.Reason << RulesRun;
     else
       diag(Each.At, "this is not analysed by the malterlib checks because it "
-                    "uses %0; nothing in it is verified or credited "
-                    "(DMibStaticStorage)")
-          << Each.Reason;
+                    "uses %0; nothing in it is verified or credited (%1)")
+          << Each.Reason << RulesRun;
     // The construct, where the warning isn't.
     if (Each.Construct.isValid())
       diag(Each.Construct, "%0 is written here", DiagnosticIDs::Note)

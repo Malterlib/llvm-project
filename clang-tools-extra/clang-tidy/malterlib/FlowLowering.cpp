@@ -3614,6 +3614,61 @@ CLowering::argumentsOf(unsigned Ctx, const Stmt *Call, const CEffects &Of,
   return Arguments;
 }
 
+/// The types of the argument \p Source as written, before the conversions
+/// that give it to its parameter (CInstruction::OperandOwnTypes, CONTRACTS.md
+/// §3.2): past parentheses, no-op, derived-to-base (also written as a cast)
+/// and lvalue-to-rvalue conversions, an implicit one to `void *`, a
+/// temporary, the implicit copy into a by-value parameter; of a conditional
+/// each arm.
+static llvm::SmallVector<QualType, 1> ownTypesOf(const Stmt *Source) {
+  llvm::SmallVector<QualType, 1> Types;
+  llvm::SmallVector<const Expr *, 2> Work;
+  if (const auto *Argument = dyn_cast_or_null<Expr>(Source))
+    Work.push_back(Argument);
+  llvm::SmallPtrSet<const Expr *, 4> Seen;
+  while (!Work.empty()) {
+    const Expr *E = Work.pop_back_val()->IgnoreParens();
+    if (!Seen.insert(E).second)
+      continue;
+    if (const auto *Cast = dyn_cast<CastExpr>(E);
+        Cast && (Cast->getCastKind() == CK_NoOp ||
+                 Cast->getCastKind() == CK_DerivedToBase ||
+                 Cast->getCastKind() == CK_UncheckedDerivedToBase ||
+                 Cast->getCastKind() == CK_LValueToRValue ||
+                 (isa<ImplicitCastExpr>(Cast) &&
+                  Cast->getCastKind() == CK_BitCast &&
+                  Cast->getType()->isVoidPointerType()))) {
+      Work.push_back(Cast->getSubExpr());
+      continue;
+    }
+    if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E)) {
+      Work.push_back(Temporary->getSubExpr());
+      continue;
+    }
+    if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(E)) {
+      Work.push_back(Bind->getSubExpr());
+      continue;
+    }
+    if (const auto *Construct = dyn_cast<CXXConstructExpr>(E);
+        Construct && Construct->getNumArgs() == 1 &&
+        Construct->getConstructor() &&
+        Construct->getConstructor()->isCopyOrMoveConstructor() &&
+        !Construct->isListInitialization() &&
+        Construct->getParenOrBraceRange().isInvalid()) {
+      Work.push_back(Construct->getArg(0));
+      continue;
+    }
+    if (const auto *Conditional = dyn_cast<AbstractConditionalOperator>(E)) {
+      Work.push_back(Conditional->getTrueExpr());
+      Work.push_back(Conditional->getFalseExpr());
+      continue;
+    }
+    if (!E->getType().isNull())
+      Types.push_back(E->getType().getNonReferenceType());
+  }
+  return Types;
+}
+
 const FunctionDecl *CLowering::awaitedFunction(const Expr *Operand) const {
   // Through parentheses, temporaries and recognised moves, to a call.
   for (const Expr *E = Operand; E;) {
@@ -3791,9 +3846,15 @@ void CLowering::suspensionRoles(const Stmt *Subtree) {
               pastFullExpression(Return->getPromiseCall())))
         CoreturnCalls.insert(Call);
     }
-    if (const auto *Loop = dyn_cast<CXXForRangeStmt>(S))
+    if (const auto *Loop = dyn_cast<CXXForRangeStmt>(S)) {
       if (Loop->getEndStmt())
         RangeLoops[Loop->getEndStmt()] = Loop;
+      // The hidden iterators, for the rules (CFunctionIR::RangeLoopVariables).
+      for (const DeclStmt *Hidden : {Loop->getBeginStmt(), Loop->getEndStmt()})
+        if (Hidden && Hidden->isSingleDecl() && Loop->getLoopVariable())
+          IR.RangeLoopVariables[Hidden->getSingleDecl()] =
+              Loop->getLoopVariable();
+    }
   }
 }
 
@@ -3964,6 +4025,8 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
   Made.Declaration = Callee;
   Made.Operands.assign(Arguments.begin(), Arguments.end());
   Made.OperandSources.assign(Sources.begin(), Sources.end());
+  for (const Stmt *Source : Sources)
+    Made.OperandOwnTypes.push_back(ownTypesOf(Source));
   Made.Awaited = AwaitedOf.lookup(E);
   if (unsigned iFirst = 0; const FunctionDecl *Target = actorCallTarget(E, iFirst)) {
     // The operands are the object, then the call's arguments: of an
@@ -5632,6 +5695,8 @@ COperand CLowering::of(unsigned Ctx, const CXXConstructExpr *S) {
   Construct.Declaration = S->getConstructor();
   Construct.Operands.assign(Arguments.begin(), Arguments.end());
   Construct.OperandSources.assign(Sources.begin(), Sources.end());
+  for (const Stmt *Source : Sources)
+    Construct.OperandOwnTypes.push_back(ownTypesOf(Source));
   switch (S->getConstructionKind()) {
   // The object, or a base subobject the result object is (LOWERING.md §7).
   case CXXConstructionKind::Complete:
