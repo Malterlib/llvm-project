@@ -2495,6 +2495,21 @@ CVerification::parameterPath(const Decl *Parameter) const {
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
   // A constructor's parameter too (the old engine's annotatedAlike); what a
   // constructor is given is judged at the call against null alone.
+  // In a lambda that leaves, a parameter of the member function it was made
+  // in, captured by reference: on the object its `this` capture points to.
+  if (Given && Method && IR.Kind == ERootKind::Lambda &&
+      Method->getParent()->isLambda())
+    if (const auto *Enclosing = dyn_cast<CXXMethodDecl>(
+            Method->getParent()->getDeclContext());
+        Enclosing && Enclosing->isImplicitObjectMemberFunction() &&
+        Given->getDeclContext() == static_cast<const DeclContext *>(Enclosing)) {
+      llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
+      FieldDecl *ThisCapture = nullptr;
+      Method->getParent()->getCaptureFields(Captures, ThisCapture);
+      return ThisCapture ? thisPathOf(classOf(
+                               ThisCapture->getType()->getPointeeType()))
+                         : CPath();
+    }
   if (!Given || !Method || IR.Kind != ERootKind::Function ||
       !Method->isImplicitObjectMemberFunction() ||
       Given->getDeclContext() != static_cast<const DeclContext *>(Method))
@@ -2635,6 +2650,11 @@ CVerification::EGives CVerification::givesOf(const CInstruction &Call,
     if (Result->isReferenceType() && Element->isPointerType() &&
         IsElement(Element->getPointeeType()))
       return EGives::Slot;
+    // A pointer to a slot it can't change through (`T *const *`), loaded at
+    // once through `*` (r348).
+    if (Result->isPointerType() && Element->isPointerType() &&
+        Element.isConstQualified() && IsElement(Element->getPointeeType()))
+      return EGives::Slot;
     return EGives::None;
   case EEntriesOfShape::Points:
   case EEntriesOfShape::Invalid:
@@ -2645,7 +2665,8 @@ CVerification::EGives CVerification::givesOf(const CInstruction &Call,
 
 bool CVerification::iteratorOf(const COperand &Object, const CEntryOf &Expected,
                                bool bMember, llvm::DenseSet<unsigned> &Seen) {
-  if (Object.Kind != EOperand::Place && Object.Kind != EOperand::Object)
+  if (Object.Kind != EOperand::Place && Object.Kind != EOperand::Object &&
+      Object.Kind != EOperand::Address)
     return false;
   const CPlace &Made = Solver.place(Object.Id);
   if ((Made.Root != ERoot::Local && Made.Root != ERoot::Temporary) ||
@@ -2745,13 +2766,36 @@ CVerification::entryOrigin(const COperand &Operand) {
                             ? parameterPath(Declared)
                             : holderPath(Made->Target)};
   }
-  if (Made->Op == EOp::Call && !Made->Operands.empty())
+  if (Made->Op == EOp::Call && !Made->Operands.empty()) {
     if (const auto *Method =
             dyn_cast_or_null<CXXMethodDecl>(Made->Declaration);
         Method && Method->isImplicitObjectMemberFunction() &&
         creditedEntriesOf(Method))
       return CEntryOf{creditedEntriesOf(Method),
                       objectPath(Made->Operands[0])};
+    // A call on a member (an accessor of it) or on a collection annotated
+    // with one: an entry of that member, on its holder's path.
+    if (const CCollection Collection = collectionOf(Made->Operands[0]))
+      return CEntryOf{creditedEntriesOf(Collection.Declared),
+                      Collection.Holder};
+    const CPath Object = objectPath(Made->Operands[0]);
+    if (Object.bValid && !Object.Steps.empty() &&
+        Object.Steps.back().Kind == EStep::Field) {
+      CPath Holder = Object;
+      Holder.Steps.pop_back();
+      return CEntryOf{dyn_cast<FieldDecl>(Object.Steps.back().Declaration),
+                      Holder};
+    }
+  }
+  // A local given its value once.
+  if (Made->Op == EOp::Load && Made->Target.Kind == EOperand::Place &&
+      Solver.place(Made->Target.Id).Root == ERoot::Local &&
+      Solver.place(Made->Target.Id).Path.empty()) {
+    storesByPlace();
+    if (const auto It = StoresInto.find(Made->Target.Id);
+        It != StoresInto.end() && It->second.size() == 1)
+      return entryOrigin(It->second.front());
+  }
   return std::nullopt;
 }
 
@@ -2760,6 +2804,10 @@ bool CVerification::slotPointer(const COperand &Pointer,
   const CInstruction *Made = definition(Pointer);
   if (!Made)
     return false;
+  // A pointer to a slot a call gives.
+  if (Made->Op == EOp::Call && Made->Declaration &&
+      cast<FunctionDecl>(Made->Declaration)->getReturnType()->isPointerType())
+    return collectionGives(*Made, Expected) == EGives::Slot;
   if (Made->Op == EOp::Addr)
     if (const CInstruction *Call = definition(Made->Target);
         Call && Call->Op == EOp::Call)
@@ -3707,11 +3755,7 @@ void CVerification::collectionParts(const CInstruction &Instruction,
       Places(Instruction.Operands[0]))
     if (const CCollection Whole = collectionOf(
             {EOperand::Place, Instruction.Operands[0].Id, nullptr})) {
-      if (!defaultNull(Instruction) ||
-          (Types && isa_and_nonnull<FieldDecl>(Instruction.Declaration) &&
-           Types->holdsCallable(cast<FieldDecl>(Instruction.Declaration)
-                                    ->getType()
-                                    .getNonReferenceType())))
+      if (!defaultNull(Instruction))
         report(CRowFinding::EKind::Unproven, Instruction, 0,
                dyn_cast<NamedDecl>(Whole.Declared));
       return;
@@ -3885,7 +3929,16 @@ void CVerification::collectionCall(const CInstruction &Instruction,
       // declared, judged here as the argument of a call on the collection).
       if (const COperand &Given = Instruction.Operands[iOperand];
           Given.Kind == EOperand::Register && Defaults.contains(Given.Id)) {
-        if (!defaultArgumentNull(Given))
+        // (Of a parameter that can't carry an entry, a key, nothing.)
+        llvm::SmallVector<QualType, 4> Elements;
+        elementTypesOf(Of, Context, Elements);
+        const bool bKey =
+            !Parameter.isNull() &&
+            !Parameter.getNonReferenceType()->isPointerType() &&
+            !Elements.empty() && llvm::none_of(Elements, [&](QualType Element) {
+              return canGiveBack(Parameter, {}, Element);
+            });
+        if (!bKey && !defaultArgumentNull(Given))
           reportDefault(Given, Declared);
         // Of a parameter declared a pointer or reference to the element (or
         // a reference to such a pointer), still an insert.
@@ -3957,7 +4010,8 @@ void CVerification::collectionCall(const CInstruction &Instruction,
           Work.push_back({User.Result, bConditional || User.Op == EOp::Move});
           continue;
         }
-        if (bConditional && User.Op != EOp::Load)
+        if (bConditional && User.Op == EOp::Store &&
+            Use.Operand == TargetOperand)
           return false;
         if (!Allowed(User, Use.Operand))
           return false;
@@ -3965,8 +4019,11 @@ void CVerification::collectionCall(const CInstruction &Instruction,
     }
     return true;
   };
-  if (Result->isReferenceType() && Referent->isPointerType() &&
-      ElementOf(Referent->getPointeeType())) {
+  if ((Result->isReferenceType() && Referent->isPointerType() &&
+       ElementOf(Referent->getPointeeType())) ||
+      (Result->isPointerType() && Result->getPointeeType()->isPointerType() &&
+       Result->getPointeeType().isConstQualified() &&
+       ElementOf(Result->getPointeeType()->getPointeeType()))) {
     // Loaded at once, or assigned (judged at the store: SlotResult); or made
     // const: bound to a reference to const, given to a parameter that is
     // one.
