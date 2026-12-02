@@ -1875,14 +1875,38 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
   // what it can't be told to name (a value held in a local, a call's
   // result), Unfollowed here, for each rule with a slot or collection of
   // the type the result points or refers to. `this` names the object the
-  // member function is called on: what a collection's own member function
-  // does to itself is judged at its calls.
+  // member function is called on, and the function's own parameter (its
+  // value, or what a reference parameter refers to) names that parameter:
+  // what a function does to what it is given is judged where it is called;
+  // an annotated parameter is the rule's.
   if (Instruction.Op == EOp::Pointer &&
       static_cast<EPointer>(Instruction.Kind) == EPointer::Unconst) {
-    if ((Operand.Kind == EOperand::Address ||
-         Operand.Kind == EOperand::Place) &&
-        Solver.place(Operand.Id).Root == ERoot::This &&
-        Solver.place(Operand.Id).Path.empty())
+    auto OwnObject = [&](const COperand &Given) {
+      unsigned Place = ~0u;
+      if (Given.Kind == EOperand::Address || Given.Kind == EOperand::Place)
+        Place = Given.Id;
+      else if (const CInstruction *Made = definition(Given);
+               Made && Made->Op == EOp::Load &&
+               Made->Target.Kind == EOperand::Place &&
+               Solver.place(Made->Target.Id).Root == ERoot::Local)
+        Place = Made->Target.Id;
+      if (Place == ~0u || !Solver.place(Place).Path.empty())
+        return false;
+      const CPlace &Root = Solver.place(Place);
+      if (Root.Root == ERoot::This)
+        return Given.Kind != EOperand::Register;
+      if (Root.Root != ERoot::ParamReferent && Root.Root != ERoot::Local)
+        return false;
+      const auto *Parameter =
+          dyn_cast_or_null<ParmVarDecl>(static_cast<const Decl *>(Root.Anchor));
+      if (!Parameter)
+        return false;
+      for (const CRow &Row : Rows)
+        if (carries(Parameter, Row.Annotation))
+          return false;
+      return true;
+    };
+    if (OwnObject(Operand))
       return;
     llvm::SmallVector<const Decl *, 2> Named;
     Solver.namedDeclarations(Operand, Named);
