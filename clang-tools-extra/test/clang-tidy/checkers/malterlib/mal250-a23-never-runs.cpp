@@ -37,5 +37,9 @@ void n06() { char L = 0; __builtin_assume(([&] { g_p = &L; }(), true)); }
 // CHECK-DAG: exclusion-at refusal walk {{.*}}mal250-a23-never-runs.cpp:[[@LINE-1]]:26 an unevaluated operand
 void n08() { char L = 0; (void)__builtin_constant_p(g_p = &L); }
 // CHECK-DAG: exclusion-at lowering {{.*}}mal250-a23-never-runs.cpp:[[@LINE-1]]:32 an unevaluated operand
+// A constant initializer: the compiler evaluates it, and the lambda called in place in it isn't lowered anywhere.
+inline int g_c = [] { return 1; }();
+// CHECK-DAG: exclusion-at root finder {{.*}}mal250-a23-never-runs.cpp:[[@LINE-1]]:18 a constant initializer
+// CHECK-DAG: exclusion-at lowering {{.*}}mal250-a23-never-runs.cpp:[[@LINE-2]]:12 a constant initializer
 // CHECK-DAG: exclusion-engine ran
 // CHECK-DAG: exclusion-accounting definitions {{[0-9]+}} unaccounted 0

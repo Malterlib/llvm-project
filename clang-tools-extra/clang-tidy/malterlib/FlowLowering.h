@@ -70,6 +70,10 @@ enum class EExclusion : uint8_t {
   /// A specialization declared but never defined (not odr-used): it never
   /// runs.
   NeverDefined,
+  /// A constant initializer (a `constexpr` variable's, or a static one's
+  /// with constant initialization): the compiler evaluates it, none of it
+  /// runs; the lowering takes its value (the naming rule still reads it).
+  ConstantInitializer,
   /// The class of a lambda that no code uses and no traversal meets (clang
   /// makes one when it substitutes a template's signature for deduction):
   /// its call operator is never odr-used, so it never runs.

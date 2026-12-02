@@ -5996,6 +5996,9 @@ COperand CLowering::of(unsigned Ctx, const DeclStmt *S) {
     // runs (its elements are skipped, suspensionRoles); a static one is
     // constant before anything runs.
     if (const APValue *Value = constantInitializer(Variable)) {
+      if (Stats.Exclusions)
+        Stats.Exclusions->add("lowering", EExclusion::ConstantInitializer,
+                              Variable->getLocation());
       // Of a static or thread-local one, its value is stored where it is
       // declared too (it is the same value): what it holds, the functions
       // whose pointers it forms.
@@ -6518,6 +6521,9 @@ bool CLowering::lowerInitializer(const VarDecl *Variable) {
   const Expr *Init = Variable->getInit();
   // A `constexpr` variable: its value, nothing of the initializer runs.
   if (const APValue *Value = constantInitializer(Variable)) {
+    if (Stats.Exclusions)
+      Stats.Exclusions->add("lowering", EExclusion::ConstantInitializer,
+                            Variable->getLocation());
     constantValue(0, Init, *Value, Variable->getType(), slotOf(Variable));
     jump(IR.Exit);
     return true;
@@ -7115,6 +7121,17 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
     /// builtin that doesn't evaluate it): a lambda called in place there is
     /// never run, not lowered where it is called.
     unsigned InUnevaluated = 0;
+    /// In a constant initializer, which the compiler evaluates: a lambda
+    /// called in place there isn't lowered (its value is the variable's).
+    unsigned InConstant = 0;
+    bool TraverseVarDecl(VarDecl *Variable) {
+      const bool bConstant = !Variable->isTemplated() &&
+                             constantInitializer(Variable) != nullptr;
+      InConstant += bConstant;
+      const bool bDone = RecursiveASTVisitor<CFinder>::TraverseVarDecl(Variable);
+      InConstant -= bConstant;
+      return bDone;
+    }
     /// In an assumption, which nothing evaluates and clang's parent map
     /// doesn't reach: every lambda there.
     unsigned InAssumption = 0;
@@ -7181,6 +7198,8 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
           return EExclusion::TemplatedPattern;
         if (Lambda && InAssumption)
           return EExclusion::UnevaluatedOperand;
+        if (Lambda && InConstant && isCalledInPlace(Lambda, Context))
+          return EExclusion::ConstantInitializer;
         if (Lambda && isCalledInPlace(Lambda, Context))
           return InUnevaluated ? EExclusion::UnevaluatedOperand
                                : EExclusion::CalledInPlace;
@@ -7606,6 +7625,8 @@ const char *exclusionText(EExclusion Reason) {
     return "a templated pattern never instantiated";
   case EExclusion::NeverUsed:
     return "a closure never used";
+  case EExclusion::ConstantInitializer:
+    return "a constant initializer";
   case EExclusion::ImmediateFunction:
     return "an immediate function";
   case EExclusion::StaticInvoker:
@@ -7649,6 +7670,7 @@ bool exclusionJustified(EExclusion Reason) {
   case EExclusion::TemplatedPattern:
   case EExclusion::NeverInstantiated:
   case EExclusion::NeverUsed:
+  case EExclusion::ConstantInitializer:
   case EExclusion::ImmediateFunction:
   case EExclusion::StaticInvoker:
   case EExclusion::NeverDefined:
