@@ -310,8 +310,12 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       Finding.Declared = Reference.Named;
       if (Reference.Kind == CNamedReference::EKind::View)
         continue;
+      // A pointer to a data member declared with the annotation, also one
+      // whose annotation is a misuse (§4: it credits nothing, but the old
+      // engine reports the pointer; of DMibStaticStorage the same as
+      // `carries`).
       if (Reference.Kind == CNamedReference::EKind::DataMember) {
-        if (!carries(Reference.Named, Row.Annotation))
+        if (!declaredWith(Reference.Named, Row.Annotation))
           continue;
         Finding.Kind = CRowFinding::EKind::PointerToMember;
         Report(Finding);
