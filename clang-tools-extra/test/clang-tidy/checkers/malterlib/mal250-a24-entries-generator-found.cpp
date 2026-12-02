@@ -57,7 +57,8 @@ struct CApp : CPhaseActor
 		fg_TakePointerToConst(&mp_Ptrs.f_Slot(0)); // C
 		TV const &rAgain = *&mp_Ptrs.f_Slot(0); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Ptrs' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where what is{{.*}}
-		*const_cast<TV *>(&rAgain) = &Local;
+		*const_cast<TV *>(&rAgain) = &Local; // W (the cast removes const from what names no declaration: a view formed of what can't be told)
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_pForeign' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where what is{{.*}}
 		fg_TakeSlotConst(*&mp_Ptrs.f_Slot(0)); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'mp_Ptrs' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where what is{{.*}}
 		TV const &rTwice = *&*&mp_Ptrs.f_Slot(0); // W

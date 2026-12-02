@@ -249,6 +249,17 @@ struct CCaptureCredits {
       RootAsks;
   /// While a root is verified for its record: where its questions go.
   llvm::DenseSet<const Decl *> *Asked = nullptr;
+  /// Gives its argument every declaration of the translation unit carrying
+  /// one of this work's annotations (forEachAnnotated); unset where findings
+  /// are dropped.
+  std::function<void(llvm::function_ref<void(const Decl *)>)> EachAnnotated;
+  /// By rule and canonical type, once asked: the first declaration of the
+  /// translation unit carrying the rule's annotation that is a slot or a
+  /// collection of that type, or one of whose slots is (CONTRACTS.md §2.5.0,
+  /// "A cast that removes const forms a view").
+  std::optional<llvm::DenseMap<std::pair<unsigned, const Type *>,
+                               const NamedDecl *>>
+      Slots;
 };
 
 /// Sets on \p Solver, before it solves, the verification query of the sink

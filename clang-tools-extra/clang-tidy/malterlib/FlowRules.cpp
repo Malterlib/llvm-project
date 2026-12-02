@@ -873,9 +873,15 @@ private:
   bool slotOfCall(const COperand &Operand, CCollection &Collection,
                   CEntryOf &Expected);
   /// Reports at the instruction itself (where the old engine reports a call).
-  void reportAtInstruction(CRowFinding::EKind Kind,
-                           const CInstruction &Instruction,
-                           const NamedDecl *Declared);
+  void reportAtInstruction(
+      CRowFinding::EKind Kind, const CInstruction &Instruction,
+      const NamedDecl *Declared,
+      EAnnotation Annotation = EAnnotation::ActorEntriesOf);
+  /// Of a cast that removes const from what names no declaration (a `ptr
+  /// unconst`): of each rule, a declaration carrying its annotation that is
+  /// a slot or a collection of the type the cast's result points or refers
+  /// to, or one of whose slots is, if the translation unit has one.
+  const NamedDecl *slotOfType(EAnnotation Annotation, QualType Pointee);
   /// Of a default argument given to a call (the register a `default`
   /// defines, or its address), whether its root returns null; and the
   /// report of one that may not, where it is written.
@@ -1808,11 +1814,22 @@ void CVerification::formViews(const COperand &Operand,
       formViews(Made.Target, Out, Seen);
       break;
     case EOp::Pointer:
-      // Made const it is consumed; from or to an integer it is no view.
+      // Made const it is consumed, unless a cast removes the const again:
+      // that forms a view of what its operand names (CONTRACTS.md §2.5.0, "A
+      // cast that removes const forms a view"); from or to an integer it is
+      // no view.
       switch (static_cast<EPointer>(Made.Kind)) {
+      case EPointer::Unconst: {
+        llvm::SmallVector<const Decl *, 2> Named;
+        Solver.namedDeclarations(Made.Operands.empty() ? Made.Target
+                                                       : Made.Operands[0],
+                                 Named);
+        for (const Decl *Declared : Named)
+          Add(Declared);
+        break;
+      }
       case EPointer::Base:
       case EPointer::Derived:
-      case EPointer::Unconst:
       case EPointer::Bits:
       case EPointer::Dynamic:
       case EPointer::OrNull:
@@ -1851,6 +1868,30 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
   // A default argument is judged where it is written.
   if (Operand.Kind == EOperand::Register && Defaults.contains(Operand.Id))
     return;
+  // A cast that removes const FORMS a non-const view where it is written
+  // (CONTRACTS.md §2.5.0, "A cast that removes const forms a view"): of the
+  // declarations its operand names, judged where the view is used, as any
+  // view formed (formViews names them through the conversion to const); of
+  // what it can't be told to name (a value held in a local, a call's
+  // result), Unfollowed here, for each rule with a slot or collection of
+  // the type the result points or refers to.
+  if (Instruction.Op == EOp::Pointer &&
+      static_cast<EPointer>(Instruction.Kind) == EPointer::Unconst) {
+    llvm::SmallVector<const Decl *, 2> Named;
+    Solver.namedDeclarations(Operand, Named);
+    if (!Named.empty() && !llvm::is_contained(Named, nullptr))
+      return;
+    for (const CRow &Row : Rows)
+      if (Row.Cell == ECell::Leaving &&
+          Row.Site == ESite::MutableViewEscapes &&
+          !(Row.Annotation == EAnnotation::ActorEntriesOf &&
+            entriesExcluded(IR.Owner)))
+        if (const NamedDecl *Slot =
+                slotOfType(Row.Annotation, Instruction.Type))
+          reportAtInstruction(CRowFinding::EKind::Unfollowed, Instruction,
+                              Slot, Row.Annotation);
+    return;
+  }
   // The object of a member function of an annotated collection called on it
   // is judged by the collection's sinks (collectionCall), not as a view.
   // So is the collection given first to the free `begin` / `end` of a
@@ -1948,6 +1989,58 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
         report(CRowFinding::EKind::Unfollowed, Instruction,
                iOperand < Instruction.Operands.size() ? iOperand : 0,
                dyn_cast<NamedDecl>(Declared));
+}
+
+const NamedDecl *CVerification::slotOfType(EAnnotation Annotation,
+                                           QualType Pointee) {
+  if (!Credits || !Credits->EachAnnotated || Pointee.isNull())
+    return nullptr;
+  const QualType Wanted = Pointee.getCanonicalType().getUnqualifiedType();
+  if (!Wanted->isPointerType() && !Wanted->isRecordType())
+    return nullptr;
+  if (!Credits->Slots) {
+    Credits->Slots.emplace();
+    auto Add = [&](unsigned Rule, QualType Type, const NamedDecl *Declared) {
+      if (!Type.isNull() && !Type->isDependentType())
+        Credits->Slots->try_emplace(
+            {Rule, Type.getCanonicalType().getUnqualifiedType().getTypePtr()},
+            Declared);
+    };
+    // A declaration that is itself of the type is named before a collection
+    // one of whose slots is.
+    llvm::SmallVector<std::tuple<unsigned, QualType, const NamedDecl *>, 4>
+        CollectionSlots;
+    Credits->EachAnnotated([&](const Decl *Declared) {
+      const auto *Value = dyn_cast<ValueDecl>(Declared);
+      if (!Value || isa<FunctionDecl>(Value))
+        return;
+      const QualType Type = Value->getType();
+      for (const CRow &Row : Rows) {
+        if (!carries(Declared, Row.Annotation))
+          continue;
+        const unsigned Rule = static_cast<unsigned>(Row.Annotation);
+        // A slot (a pointer) or a collection by value; a reference is no
+        // slot of its own.
+        if (!Type->isReferenceType())
+          Add(Rule, Type, Value);
+        // The slots of a collection of entries: pointers to Member's
+        // elements (a stored pointer, an intrusive link).
+        if (Row.Annotation == EAnnotation::ActorEntriesOf &&
+            Type.getNonReferenceType()->isRecordType())
+          if (const FieldDecl *Member = creditedEntriesOf(Declared)) {
+            llvm::SmallVector<QualType, 2> Elements;
+            elementTypesOf(Member->getType(), Context, Elements);
+            for (const QualType Element : Elements)
+              CollectionSlots.push_back(
+                  {Rule, Context.getPointerType(Element), Value});
+          }
+      }
+    });
+    for (const auto &[Rule, Type, Declared] : CollectionSlots)
+      Add(Rule, Type, Declared);
+  }
+  return Credits->Slots->lookup(
+      {static_cast<unsigned>(Annotation), Wanted.getTypePtr()});
 }
 
 CValue CVerification::coreturned(const CInstruction &Instruction, CState &S,
@@ -3559,13 +3652,14 @@ CVerification::argumentOf(QualType Parameter, const COperand &Operand,
 
 void CVerification::reportAtInstruction(CRowFinding::EKind Kind,
                                         const CInstruction &Instruction,
-                                        const NamedDecl *Declared) {
+                                        const NamedDecl *Declared,
+                                        EAnnotation Annotation) {
   Declared = dyn_cast_or_null<NamedDecl>(declaredAs(Declared));
   if (!Done.insert({CurrentBlock, CurrentIndex, ~2u, Declared}).second)
     return;
   CRowFinding Finding;
   Finding.Kind = Kind;
-  Finding.Annotation = EAnnotation::ActorEntriesOf;
+  Finding.Annotation = Annotation;
   Finding.At = Instruction.Source;
   Finding.Anchor = Instruction.Anchor;
   Finding.Declared = Declared;

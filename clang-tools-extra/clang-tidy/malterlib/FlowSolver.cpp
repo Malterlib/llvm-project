@@ -1095,12 +1095,13 @@ void CFlowSolver::CImpl::viewUses(CState &S, unsigned Block, unsigned Index) {
   // instruction kinds, no default. A non-const view of a slot is CONSUMED
   // where it is formed, or it LEAVES there: it passes through the registers
   // of its expression only (an address, a dereference, a place step, a
-  // conditional or comma, a conversion to a base, a derived class, adding or
-  // removing const: NONE here), is the destination of a store (the store is
-  // then the sink), is read through, or is only tested (NONE); every other
-  // use LEAVES, reported there: stored anywhere (any local too), given to a
-  // call or a construction, captured, returned, converted to an integer or
-  // to other bytes, stepped. No view is followed through a cell.
+  // conditional or comma, a conversion to a base, a derived class, adding
+  // const: NONE here; removing const forms a view again), is the destination
+  // of a store (the store is then the sink), is read through, or is only
+  // tested (NONE); every other use LEAVES, reported there: stored anywhere
+  // (any local too), given to a call or a construction, captured, returned,
+  // converted to an integer or to other bytes, stepped. No view is followed
+  // through a cell.
   const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
   // A view seen through a reference to const can't change what it shows.
   auto Leaves = [&](unsigned iOperand, const COperand &Operand,
@@ -1184,14 +1185,21 @@ void CFlowSolver::CImpl::viewUses(CState &S, unsigned Block, unsigned Index) {
       Leaves(~0u, Made.Target);
     break;
   case EOp::Pointer:
-    // NONE: a step to a base or a derived class, adding or removing const;
-    // LEAVE a conversion to an integer or to other bytes, and every other
-    // kind. A glvalue's reinterpretation converts its address (Target).
+    // NONE: a step to a base or a derived class, adding const; a cast that
+    // removes const FORMS a non-const view where it is written (CONTRACTS.md
+    // §2.5.0, "A cast that removes const forms a view"): its operand is given
+    // to the leaving row, which judges what it names where the view is used
+    // and reports what can't be told here; LEAVE a conversion to an integer
+    // or to other bytes, and every other kind. A glvalue's reinterpretation
+    // converts its address (Target).
     switch (static_cast<EPointer>(Made.Kind)) {
     case EPointer::Base:
     case EPointer::Derived:
     case EPointer::Const:
+      break;
     case EPointer::Unconst:
+      if (!Made.Operands.empty())
+        Leaves(0, Made.Operands[0]);
       break;
     case EPointer::Bits:
     case EPointer::ToInt:

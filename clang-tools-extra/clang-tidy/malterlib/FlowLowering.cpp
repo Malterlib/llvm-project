@@ -4395,6 +4395,19 @@ COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
                     emitResult(EOp::Pointer, Ctx, E, false, {}, {Address},
                                nullptr, static_cast<uint8_t>(EPointer::Bits))});
   };
+  // A cast that removes const: `ptr unconst`, with the types its operand and
+  // its result point or refer to (CONTRACTS.md §2.5.0, "A cast that removes
+  // const forms a view": the rules judge it by its pointee type).
+  auto Unconsted = [&](COperand From, QualType FromPointee,
+                       QualType ToPointee) -> COperand {
+    const unsigned Register =
+        emitResult(EOp::Pointer, Ctx, E, false, {}, {From}, nullptr,
+                   static_cast<uint8_t>(EPointer::Unconst));
+    CInstruction &Made = IR.Blocks[Current].Instructions.back();
+    Made.ObjectType = FromPointee;
+    Made.Type = ToPointee;
+    return {EOperand::Register, Register};
+  };
   // Whether a pointer or reference changes its pointee's const.
   auto Qualification = [&]() -> COperand {
     QualType From = Operand->getType();
@@ -4407,7 +4420,9 @@ COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
     const bool IsConst = To->getPointeeType().isConstQualified();
     if (WasConst == IsConst)
       return Value;
-    return Pointer(IsConst ? EPointer::Const : EPointer::Unconst);
+    if (IsConst || Value.Kind == EOperand::Null)
+      return Pointer(EPointer::Const);
+    return Unconsted(Value, From->getPointeeType(), To->getPointeeType());
   };
   // THE CAST TABLE (castClassOf) by kind; a missing row is a compile error.
 #pragma clang diagnostic push
@@ -4456,10 +4471,8 @@ COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
       if (Operand->getType().isConstQualified() &&
           !E->getType().isConstQualified() && isa<ExplicitCastExpr>(E))
         return derefOf(Ctx, E,
-                       {EOperand::Register,
-                        emitResult(EOp::Pointer, Ctx, E, false, {},
-                                   {addressOf(Ctx, E, Value)}, nullptr,
-                                   static_cast<uint8_t>(EPointer::Unconst))});
+                       Unconsted(addressOf(Ctx, E, Value), Operand->getType(),
+                                 E->getType()));
       return Value;
     }
     return Qualification();
@@ -4525,10 +4538,11 @@ COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
       const bool bToConst = To->getPointeeType().isConstQualified();
       if (bFromConst != bToConst) {
         const COperand Bits = Pointer(EPointer::Bits);
+        if (!bToConst)
+          return Unconsted(Bits, From->getPointeeType(), To->getPointeeType());
         return {EOperand::Register,
                 emitResult(EOp::Pointer, Ctx, E, false, {}, {Bits}, nullptr,
-                           static_cast<uint8_t>(bToConst ? EPointer::Const
-                                                         : EPointer::Unconst))};
+                           static_cast<uint8_t>(EPointer::Const))};
       }
     }
     return Pointer(EPointer::Bits);

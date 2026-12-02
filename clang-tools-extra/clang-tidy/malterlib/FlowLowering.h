@@ -273,6 +273,11 @@ void namedReferences(ASTContext &Context, llvm::ArrayRef<CRoot> Roots,
 /// audit).
 bool declaresAnnotated(ASTContext &Context,
                        llvm::function_ref<bool(const Decl *)> Wanted);
+/// Gives \p Each every declaration of \p Context's translation unit that
+/// carries one of this work's annotations, of template instantiations too,
+/// once each.
+void forEachAnnotated(ASTContext &Context,
+                      llvm::function_ref<void(const Decl *)> Each);
 /// The root of the default \p Key (its expression, a `default`
 /// instruction's Key) of \p Declared, a member or a parameter.
 std::optional<CRoot> defaultRootOf(const Decl *Declared, const void *Key);

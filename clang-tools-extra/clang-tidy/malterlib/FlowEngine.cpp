@@ -200,6 +200,13 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     }
     return Slot.get();
   };
+  // The slots and collections of each rule by type, for a cast that removes
+  // const from what names no declaration (CONTRACTS.md §2.5.0): one walk of
+  // the translation unit, when first asked.
+  Credits.EachAnnotated =
+      [this](llvm::function_ref<void(const Decl *)> Each) {
+        forEachAnnotated(Context, Each);
+      };
   // Every refused root is warned when the translation unit declares anything
   // carrying an annotation the rows verify (CONTRACTS.md §5.14, §2.5.0 after
   // the fifth audit): no need is computed per function.
@@ -340,6 +347,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   },
       Exclusions);
   Credits.RootAsks = nullptr;
+  Credits.EachAnnotated = nullptr;
 }
 
 } // namespace clang::tidy::malterlib::flow

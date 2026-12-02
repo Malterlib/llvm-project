@@ -271,7 +271,9 @@ struct CInstruction {
   const char *ClassName = nullptr;
   /// Of a store: the type its destination is written as (an assignment's
   /// left side), which a strong store must be of (CONTRACTS.md §1.C.1); null
-  /// of an initialization, whose place is its object's own.
+  /// of an initialization, whose place is its object's own. Of a `ptr
+  /// unconst`: the type the cast's result points or refers to (CONTRACTS.md
+  /// §2.5.0, "A cast that removes const forms a view").
   QualType Type;
   /// Where a finding about it is reported (LOWERING.md §3).
   SourceLocation Anchor;
@@ -298,7 +300,8 @@ struct CInstruction {
   const FunctionDecl *Awaited = nullptr;
   /// Of a call of a member function, the type of the object it is called on
   /// as written (of `operator()` on an actor handle, the handle, also when
-  /// the operator is declared in a base class of it).
+  /// the operator is declared in a base class of it). Of a `ptr unconst`: the
+  /// type the cast's operand points or refers to.
   QualType ObjectType;
   /// Of an actor call the binder models (`actorCallTarget`, by the actor
   /// handle the call is made on): the member function it runs, and the
