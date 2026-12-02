@@ -860,6 +860,9 @@ private:
   /// The collection sinks of a call or a construction (CollectionConstruct,
   /// CollectionAssign, CollectionCall, SlotResult).
   void collectionCall(const CInstruction &Instruction, CState &S);
+  /// The loop variable of the range-for whose hidden `begin` or `end`
+  /// iterator \p Call makes (a member function or a free one), or null.
+  const VarDecl *rangeForCall(const CInstruction &Call);
   /// Whether \p Annotation has a row of \p Site.
   bool hasSite(EAnnotation Annotation, ECell Cell, ESite Site) const {
     return hasRow(Rows, Annotation, Cell, Site);
@@ -1850,10 +1853,13 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
     return;
   // The object of a member function of an annotated collection called on it
   // is judged by the collection's sinks (collectionCall), not as a view.
+  // So is the collection given first to the free `begin` / `end` of a
+  // range-for over it (rangeForCall).
   if (Instruction.Op == EOp::Call && iOperand == 0)
     if (const auto *Method =
             dyn_cast_or_null<CXXMethodDecl>(Instruction.Declaration);
-        onObject(Method) && collectionOf(Operand))
+        (onObject(Method) || rangeForCall(Instruction)) &&
+        collectionOf(Operand))
       return;
   // THE leaving row (CONTRACTS.md §2.5.0, after the fifth audit): the slots
   // annotated so whose non-const view the operand's FORM shows (formed in
@@ -3566,6 +3572,31 @@ void CVerification::reportAtInstruction(CRowFinding::EKind Kind,
   Report(Finding);
 }
 
+const VarDecl *CVerification::rangeForCall(const CInstruction &Call) {
+  // The hidden iterator of a range-for is the call's result object, or a
+  // pointer result is stored into it.
+  auto HiddenOf = [&](const COperand &Into) -> const VarDecl * {
+    if (Into.Kind != EOperand::Place ||
+        Solver.place(Into.Id).Root != ERoot::Local ||
+        !Solver.place(Into.Id).Path.empty())
+      return nullptr;
+    return IR.RangeLoopVariables.lookup(
+        static_cast<const Decl *>(Solver.place(Into.Id).Anchor));
+  };
+  if (Call.Op != EOp::Call)
+    return nullptr;
+  if (const VarDecl *Loop = HiddenOf(Call.Target))
+    return Loop;
+  if (Call.Result)
+    for (const CUse &Use : RegisterUses.lookup(Call.Result))
+      if (const CInstruction &User =
+              IR.Blocks[Use.Block].Instructions[Use.Index];
+          User.Op == EOp::Store && Use.Operand == 0)
+        if (const VarDecl *Loop = HiddenOf(User.Target))
+          return Loop;
+  return nullptr;
+}
+
 bool CVerification::slotOfCall(const COperand &Operand, CCollection &Collection,
                                CEntryOf &Expected) {
   const CInstruction *Made = definition(Operand);
@@ -3838,6 +3869,14 @@ bool CVerification::rangeElement(unsigned Place, const CEntryOf &Expected,
       if (!Call || Call->Op != EOp::Call || Call->Operands.empty() ||
           !givenValue(Call->Operands[0], S) || !pathMade(Call->Operands[0], S))
         return false;
+      // Of a free `begin` / `end`, only a pointer into what it ranges over
+      // (the real TCVector's), not an iterator object (the real TCMap's
+      // `f_GetIterator()`, which can remove the entry it is at), as the old
+      // engine has it.
+      if (const auto *Free = dyn_cast_or_null<FunctionDecl>(Call->Declaration);
+          Free && !onObject(dyn_cast<CXXMethodDecl>(Free)) &&
+          !Free->getReturnType()->isPointerType())
+        return false;
       bMember = bMember && objectPath(Call->Operands[0]) ==
                                member(Expected.Path, Expected.Of);
       const CCollection Collection = collectionOf(Call->Operands[0]);
@@ -3887,12 +3926,14 @@ void CVerification::collectionCall(const CInstruction &Instruction,
   if (!Callee)
     return;
   const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
-  if (Instruction.Op != EOp::Call || !onObject(Method) ||
-      Instruction.Operands.empty())
+  // On it: a member function, or the free `begin` / `end` of a range-for
+  // given it first (the real containers' `begin(tf_CContainer &&)`).
+  if (Instruction.Op != EOp::Call || Instruction.Operands.empty() ||
+      (!onObject(Method) && !rangeForCall(Instruction)))
     return;
-  const unsigned Shift = objectShift(Method);
+  const unsigned Shift = onObject(Method) ? objectShift(Method) : 0;
   const CCollection Collection = collectionOf(Instruction.Operands[0]);
-  if (!Collection || constObject(Method) ||
+  if (!Collection || (onObject(Method) && constObject(Method)) ||
       !hasRow(Rows, EAnnotation::ActorEntriesOf, ECell::Sink,
               ESite::CollectionCall))
     return;
@@ -3906,24 +3947,8 @@ void CVerification::collectionCall(const CInstruction &Instruction,
     return isElementTypeOf(Each, Of, Context);
   };
   // The `begin` and `end` of a range-for over it: only with the loop
-  // variable holding by value what it stores. The hidden iterator is the
-  // result object, or a pointer result is stored into it.
-  auto HiddenOf = [&](const COperand &Into) -> const VarDecl * {
-    if (Into.Kind != EOperand::Place ||
-        Solver.place(Into.Id).Root != ERoot::Local ||
-        !Solver.place(Into.Id).Path.empty())
-      return nullptr;
-    return IR.RangeLoopVariables.lookup(
-        static_cast<const Decl *>(Solver.place(Into.Id).Anchor));
-  };
-  const VarDecl *RangeLoop = HiddenOf(Instruction.Target);
-  if (!RangeLoop && Instruction.Result)
-    for (const CUse &Use : RegisterUses.lookup(Instruction.Result))
-      if (const CInstruction &User =
-              IR.Blocks[Use.Block].Instructions[Use.Index];
-          User.Op == EOp::Store && Use.Operand == 0)
-        RangeLoop = HiddenOf(User.Target);
-  if (RangeLoop) {
+  // variable holding by value what it stores.
+  if (const VarDecl *RangeLoop = rangeForCall(Instruction)) {
     const QualType Held = RangeLoop->getType().getCanonicalType();
     if (RangeLoop->getType()->isReferenceType() ||
         !(ElementOf(Held) ||

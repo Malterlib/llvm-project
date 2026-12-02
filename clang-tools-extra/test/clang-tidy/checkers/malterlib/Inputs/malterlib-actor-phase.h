@@ -97,6 +97,17 @@ namespace NMib::NContainer
 		t_CValue &f_Insert(t_CValue const &_Value);
 		void f_Clear();
 	};
+
+	// Iterated as Malterlib_Core_Misc.h iterates TCVector: a free begin / end
+	// that give a pointer into its data.
+	template <typename tf_CType>
+	tf_CType *begin(DMibReturnsPart() TCVector<tf_CType> &_Container);
+	template <typename tf_CType>
+	tf_CType const *begin(DMibReturnsPart() TCVector<tf_CType> const &_Container);
+	template <typename tf_CType>
+	tf_CType *end(DMibReturnsPart() TCVector<tf_CType> &_Container);
+	template <typename tf_CType>
+	tf_CType const *end(DMibReturnsPart() TCVector<tf_CType> const &_Container);
 }
 
 namespace NMib::NStr
