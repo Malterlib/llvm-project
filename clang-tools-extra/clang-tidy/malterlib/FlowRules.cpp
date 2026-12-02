@@ -2751,17 +2751,17 @@ CVerification::entryOrigin(const COperand &Operand) {
   const CInstruction *Made = definition(Operand);
   if (!Made)
     return std::nullopt;
+  // An annotated declaration loaded (a local without the annotation is
+  // asked below, by the value it was given).
   if (Made->Op == EOp::Load) {
     const llvm::SmallVector<const Decl *, 2> Named = namedAll(Made->Target);
     if (Named.size() != 1 || !Named.front())
       return std::nullopt;
     const Decl *Declared = declaredAs(Named.front());
-    const FieldDecl *Of = creditedEntriesOf(Declared);
-    if (!Of)
-      return std::nullopt;
-    return CEntryOf{Of, isa<ParmVarDecl>(Declared)
-                            ? parameterPath(Declared)
-                            : holderPath(Made->Target)};
+    if (const FieldDecl *Of = creditedEntriesOf(Declared))
+      return CEntryOf{Of, isa<ParmVarDecl>(Declared)
+                              ? parameterPath(Declared)
+                              : holderPath(Made->Target)};
   }
   if (Made->Op == EOp::Call && !Made->Operands.empty()) {
     if (const auto *Method =
@@ -3461,12 +3461,16 @@ CVerification::argumentOf(QualType Parameter, const COperand &Operand,
       (Parameter->isReferenceType() && Referent->isPointerType() &&
        ElementOf(Referent->getPointeeType()));
   // What a pointer or reference argument designates, past the address the
-  // IR gives a reference as.
+  // IR gives a reference as (made by an instruction, or the address of a
+  // static place).
   COperand Designated = Operand;
-  if (Parameter->isReferenceType())
+  if (Parameter->isReferenceType()) {
     if (const CInstruction *Made = definition(Operand);
         Made && Made->Op == EOp::Addr)
       Designated = Made->Target;
+    else if (Operand.Kind == EOperand::Address)
+      Designated = {EOperand::Place, Operand.Id, nullptr};
+  }
   CProofs Seen;
   if ((Parameter->isPointerType() || Parameter->isReferenceType()) &&
       !Judged.bInserts) {
@@ -3507,10 +3511,15 @@ CVerification::argumentOf(QualType Parameter, const COperand &Operand,
     Judged.bProven = Operand.Kind != EOperand::Null &&
                      collectionProven(Designated, S, Expected, Collection);
   } else {
-    // A key: what can't give back an element of Member.
+    // A key: what can't give back an element of Member; given by value or by
+    // reference to const. Bound to a reference to non-const (`K &&` of a
+    // forwarding reference too) it is reported, null and numbers included,
+    // as the old engine has it (REDESIGN-STATE.md Assignment 24,
+    // disagreement 9).
     llvm::SmallVector<QualType, 4> Elements;
     elementTypesOf(Of, Context, Elements);
     Judged.bProven =
+        !(Parameter->isReferenceType() && !Referent.isConstQualified()) &&
         !Elements.empty() && llvm::none_of(Elements, [&](QualType Element) {
           return canGiveBack(Parameter, Own, Element);
         });
