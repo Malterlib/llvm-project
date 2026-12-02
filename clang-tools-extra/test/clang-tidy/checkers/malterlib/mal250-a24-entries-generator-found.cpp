@@ -1,0 +1,94 @@
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: new}}" -- -I %S/Inputs -fblocks
+
+// Assignment 24: what the transport generator found for DMibActorEntriesOf
+// under the new engine (each reported by the old engine).
+// (1) The reference to a slot a call of an annotated collection gives, with
+// its address taken and dereferenced again (`*&`): only loaded or assigned;
+// made const there (bound to a reference to const, given to a parameter that
+// is one) a `const_cast` of it could change the slot unseen, and the old
+// engine reports the address. Bound or given directly it is made const.
+// (2) An annotated collection made as the result object of a call whose
+// callee has no declaration (a block's, a function pointer's).
+#include "malterlib-actor-phase.h"
+
+struct CEntry { int m_Value = 0; CIntrusiveTestLink m_TestLink; };
+typedef CEntry *TV;
+
+namespace NP
+{
+	template <typename T> struct TCPool
+	{
+		T *f_GetFirst();
+	};
+	template <typename T> struct DMibIntrusiveCollection TCIntrusive
+	{
+		using value_type = T;
+		T *f_Pop();
+		void f_InsertLast(T *_p);
+		TCIntrusive() = default;
+		TCIntrusive(T *_pFirst);
+	};
+	template <typename T> struct TCPointers
+	{
+		using value_type = T *;
+		T *&f_Slot(int);
+		T *const &f_Slot(int) const;
+		void f_Insert(T *_p);
+	};
+}
+typedef NP::TCIntrusive<CEntry> TIC;
+
+void fg_TakeSlotConst(TV const &_r);
+void fg_TakePointerToConst(TV const *_p);
+
+struct CApp : CPhaseActor
+{
+	DMibActorEntries(Destroy) NP::TCPool<CEntry> mp_Pool;
+	DMibActorEntriesOf(mp_Pool) NP::TCPointers<CEntry> mp_Ptrs;
+	DMibActorEntriesOf(mp_Pool) TIC mp_Free;
+
+	void f_Slots()
+	{
+		CEntry Local;
+		TV const &rDirect = mp_Ptrs.f_Slot(0); // C
+		(void)rDirect;
+		fg_TakeSlotConst(mp_Ptrs.f_Slot(0)); // C
+		fg_TakePointerToConst(&mp_Ptrs.f_Slot(0)); // C
+		TV const &rAgain = *&mp_Ptrs.f_Slot(0); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Ptrs' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where what is{{.*}}
+		*const_cast<TV *>(&rAgain) = &Local;
+		fg_TakeSlotConst(*&mp_Ptrs.f_Slot(0)); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'mp_Ptrs' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where what is{{.*}}
+		TV const &rTwice = *&*&mp_Ptrs.f_Slot(0); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'mp_Ptrs' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where what is{{.*}}
+		(void)rTwice;
+		*&mp_Ptrs.f_Slot(1) = mp_Pool.f_GetFirst(); // C (the old engine reports the address: a spelling the lowering normalizes)
+		*&mp_Ptrs.f_Slot(1) = &Local; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'mp_Ptrs' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be on{{.*}}
+	}
+};
+
+struct CMade : CPhaseActor
+{
+	DMibActorEntries(Destroy) NP::TCPool<CEntry> mp_Pool;
+	DMibActorEntriesOf(mp_Pool) TIC m_Made;
+	CMade(TIC &_Other)
+		: m_Made(^{ return _Other; }()) // W
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_Made' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be on{{.*}}
+	{
+	}
+	CMade(TIC &_Other, int)
+		: m_Made((+[](TIC _Copy) { return _Copy; })(_Other)) // W
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_Made' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be on{{.*}}
+	{
+	}
+	CMade(TIC (*_fMake)())
+		: m_Made(_fMake()) // W
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_Made' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be on{{.*}}
+	{
+	}
+	CMade()
+		: m_Made() // C
+	{
+	}
+};

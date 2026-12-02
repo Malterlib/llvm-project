@@ -1697,9 +1697,6 @@ void CVerification::call(const CInstruction &Instruction, CState &S) {
           (sinkOf(Function, ESite::Return, Annotation) &&
            carries(Callee, Annotation));
     }
-  // The sinks of an annotated collection: its construction, its whole
-  // replacement, a call on it (CONTRACTS.md §2.3 (2), (3)).
-  collectionCall(Instruction, S);
   // A copy or move of a whole object (a constructor or an assignment of its
   // class): its source is read.
   if (const auto *Method = dyn_cast<CXXMethodDecl>(Callee))
@@ -3833,11 +3830,11 @@ bool CVerification::rangeElement(unsigned Place, const CEntryOf &Expected,
 void CVerification::collectionCall(const CInstruction &Instruction,
                                    CState &S) {
   const auto *Callee = dyn_cast_or_null<FunctionDecl>(Instruction.Declaration);
-  if (!Callee || entriesExcluded(IR.Owner))
+  if (entriesExcluded(IR.Owner))
     return;
   // A construction of an annotated collection, or a call that makes one (a
-  // result object): made empty, a copy or move of one proven, or from
-  // proven entries.
+  // result object, whatever the callee): made empty, a copy or move of one
+  // proven, or from proven entries.
   if (const CCollection Made = collectionOf(Instruction.Target);
       Made && (Instruction.Op == EOp::Construct ||
                Instruction.Target.Kind == EOperand::Place ||
@@ -3854,6 +3851,8 @@ void CVerification::collectionCall(const CInstruction &Instruction,
                           dyn_cast<NamedDecl>(Made.Declared));
     return;
   }
+  if (!Callee)
+    return;
   const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
   if (Instruction.Op != EOp::Call || !onObject(Method) ||
       Instruction.Operands.empty())
@@ -3990,28 +3989,47 @@ void CVerification::collectionCall(const CInstruction &Instruction,
   // (Through its address: a reference bound to it is given its address.
   // Through a conditional it is only read: written through one, what is put
   // in it can't be told.)
+  // (Its address made const at once is const; through its address taken and
+  // dereferenced again, `*&`, it is only loaded or assigned: made const
+  // there, a `const_cast` of what was made const could change it, and the
+  // old engine reports the address. A reference bound to it is given its
+  // address, not dereferenced again.)
   auto UsedOnlyAs = [&](llvm::function_ref<bool(const CInstruction &User,
                                                 unsigned iOperand)>
                             Allowed) {
-    llvm::SmallVector<std::pair<unsigned, bool>, 2> Work;
+    struct CWork {
+      unsigned Register;
+      bool bConditional;
+      bool bAddress;
+      bool bDereferencedAgain;
+    };
+    llvm::SmallVector<CWork, 2> Work;
     if (Instruction.Result)
-      Work.push_back({Instruction.Result, false});
+      Work.push_back({Instruction.Result, false, false, false});
     llvm::DenseSet<unsigned> Seen;
     while (!Work.empty()) {
-      const auto [Register, bConditional] = Work.pop_back_val();
-      if (!Seen.insert(Register).second)
+      const CWork Each = Work.pop_back_val();
+      if (!Seen.insert(Each.Register).second)
         continue;
-      for (const CUse &Use : RegisterUses.lookup(Register)) {
+      for (const CUse &Use : RegisterUses.lookup(Each.Register)) {
         const CInstruction &User = IR.Blocks[Use.Block].Instructions[Use.Index];
         if (((User.Op == EOp::Addr || User.Op == EOp::Deref) &&
                  Use.Operand == TargetOperand ||
              User.Op == EOp::Move) &&
             User.Result) {
-          Work.push_back({User.Result, bConditional || User.Op == EOp::Move});
+          Work.push_back({User.Result,
+                          Each.bConditional || User.Op == EOp::Move,
+                          User.Op == EOp::Addr,
+                          Each.bDereferencedAgain ||
+                              (Each.bAddress && User.Op == EOp::Deref)});
           continue;
         }
-        if (bConditional && User.Op == EOp::Store &&
+        if (Each.bConditional && User.Op == EOp::Store &&
             Use.Operand == TargetOperand)
+          return false;
+        if (Each.bDereferencedAgain &&
+            !((User.Op == EOp::Load || User.Op == EOp::Store) &&
+              Use.Operand == TargetOperand))
           return false;
         if (!Allowed(User, Use.Operand))
           return false;
@@ -4112,6 +4130,11 @@ void CVerification::visit(unsigned Block, unsigned Index, CState &S) {
     break;
   case EOp::Call:
   case EOp::Construct:
+    // The sinks of an annotated collection: its construction (also by a call
+    // whose callee has no declaration, a block's or a function pointer's,
+    // that makes it as its result object), its whole replacement, a call on
+    // it (CONTRACTS.md §2.3 (2), (3)).
+    collectionCall(Instruction, S);
     call(Instruction, S);
     break;
   case EOp::Ret:
