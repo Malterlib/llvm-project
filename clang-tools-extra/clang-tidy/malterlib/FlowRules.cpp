@@ -708,9 +708,9 @@ private:
     return Path;
   }
   /// \p Path stepped to the member \p Member, when that step is creditable
-  /// (\p bCredit: not a reference or a member of a union; a `mutable` one
-  /// is, as the old engine has it: REDESIGN-STATE.md Assignment 24 item 1,
-  /// disagreement 2); to the base \p Base; through a pointer or owner member
+  /// (\p bCredit: not a reference; a `mutable` one and a member of a union
+  /// are, as the old engine has them: REDESIGN-STATE.md Assignment 24 item 1,
+  /// disagreements 2 and 8); to the base \p Base; through a pointer or owner member
   /// to an object of \p Pointee.
   static CPath member(CPath Path, const Decl *Member, bool bCredit = true);
   static CPath base(CPath Path, const Decl *Base);
@@ -882,6 +882,19 @@ private:
   /// Whether the default \p Default applies gives nothing an entry can be
   /// or come from (its root stores only null or numbers).
   bool defaultNull(const CInstruction &Default) const;
+  /// Whether every operand of the source call \p Made has its value (a
+  /// temporary made for it, which the language makes before the call, aside:
+  /// the state where it is asked may be after a conditional that made it on
+  /// one way only).
+  bool operandsMade(const CInstruction &Made, CState &S) {
+    return llvm::all_of(Made.Operands, [&](const COperand &Each) {
+      if ((Each.Kind == EOperand::Address || Each.Kind == EOperand::Place ||
+           Each.Kind == EOperand::Object) &&
+          Solver.place(Each.Id).Root == ERoot::Temporary)
+        return true;
+      return givenValue(Each, S);
+    });
+  }
   /// Whether every load the object path \p Operand is formed through (a
   /// pointer or owner member of an object) reads what has its value.
   bool pathMade(const COperand &Operand, CState &S);
@@ -936,6 +949,53 @@ static bool entriesExcluded(const Decl *Root) {
          ((Constructor && Constructor->isCopyOrMoveConstructor()) ||
           Method->isCopyAssignmentOperator() ||
           Method->isMoveAssignmentOperator());
+}
+
+/// Of a member function called on an object (an implicit object, or an
+/// explicit one taken by reference), how many operands come before its first
+/// parameter of its own: the implicit object's one; of an explicit object
+/// none (it is parameter 0).
+static bool onObject(const CXXMethodDecl *Method) {
+  return Method && !Method->isStatic() &&
+         (Method->isImplicitObjectMemberFunction() ||
+          (Method->getNumParams() &&
+           Method->getParamDecl(0)->getType()->isReferenceType()));
+}
+/// Whether \p Method has a const twin: of an implicit object the vocabulary's
+/// test; of an explicit one, a member function of the same name whose
+/// object is a reference to const and whose other parameters are the same.
+static bool constTwin(const CXXMethodDecl *Method, const ASTContext &Context) {
+  if (Method->isImplicitObjectMemberFunction())
+    return hasConstTwin(Method, Context);
+  for (const NamedDecl *Found : Method->getParent()->lookup(Method->getDeclName())) {
+    const auto *Twin = dyn_cast<CXXMethodDecl>(Found->getUnderlyingDecl());
+    if (!Twin || Twin == Method || Twin->isImplicitObjectMemberFunction() ||
+        Twin->getNumParams() != Method->getNumParams() ||
+        !Twin->getNumParams() ||
+        !Twin->getParamDecl(0)->getType()->isReferenceType() ||
+        !Twin->getParamDecl(0)->getType().getNonReferenceType().isConstQualified() ||
+        Twin->isDeleted())
+      continue;
+    bool bSame = true;
+    for (unsigned i = 1; i < Twin->getNumParams(); ++i)
+      bSame = bSame && Context.hasSameType(Twin->getParamDecl(i)->getType(),
+                                           Method->getParamDecl(i)->getType());
+    if (bSame)
+      return true;
+  }
+  return false;
+}
+static unsigned objectShift(const CXXMethodDecl *Method) {
+  return Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
+}
+/// Whether \p Method is called on its object as const.
+static bool constObject(const CXXMethodDecl *Method) {
+  if (Method->isImplicitObjectMemberFunction())
+    return Method->isConst();
+  return Method->getNumParams() && Method->getParamDecl(0)
+                                       ->getType()
+                                       .getNonReferenceType()
+                                       .isConstQualified();
 }
 
 bool CVerification::sinkOf(const Decl *Declared, ESite Site,
@@ -1796,8 +1856,7 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
   if (Instruction.Op == EOp::Call && iOperand == 0)
     if (const auto *Method =
             dyn_cast_or_null<CXXMethodDecl>(Instruction.Declaration);
-        Method && Method->isImplicitObjectMemberFunction() &&
-        collectionOf(Operand))
+        onObject(Method) && collectionOf(Operand))
       return;
   // THE leaving row (CONTRACTS.md §2.5.0, after the fifth audit): the slots
   // annotated so whose non-const view the operand's FORM shows (formed in
@@ -1880,7 +1939,9 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
   for (const Decl *Declared : Slots)
     for (const CRow &Row : Rows)
       if (Row.Cell == ECell::Leaving && Row.Site == ESite::MutableViewEscapes &&
-          carries(Declared, Row.Annotation))
+          carries(Declared, Row.Annotation) &&
+          !(Row.Annotation == EAnnotation::ActorEntriesOf &&
+            entriesExcluded(IR.Owner)))
         report(CRowFinding::EKind::Unfollowed, Instruction,
                iOperand < Instruction.Operands.size() ? iOperand : 0,
                dyn_cast<NamedDecl>(Declared));
@@ -2128,8 +2189,9 @@ CVerification::CPath CVerification::member(CPath Path, const Decl *Member,
   const auto *Field = dyn_cast_or_null<FieldDecl>(Member);
   if (!Path.bValid || !Field)
     return {};
-  if (bCredit &&
-      (Field->getType()->isReferenceType() || Field->getParent()->isUnion()))
+  // (A member of a union is, as the old engine has it: REDESIGN-STATE.md
+  // Assignment 24, disagreement 8.)
+  if (bCredit && Field->getType()->isReferenceType())
     return {};
   // Of the base steps before it, only those that tell the subobject: none
   // when the class declaring it occurs once in the whole object; else up to
@@ -2461,10 +2523,10 @@ bool CVerification::canGiveBack(QualType Parameter, llvm::ArrayRef<QualType> Own
 CVerification::EGives CVerification::memberGives(const CInstruction &Call,
                                                  const CEntryOf &Expected) {
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Call.Declaration);
-  if (Call.Op != EOp::Call || !Method || Method->isStatic() ||
-      !Method->isImplicitObjectMemberFunction() || Call.Operands.empty() ||
+  if (Call.Op != EOp::Call || !onObject(Method) || Call.Operands.empty() ||
       static_cast<ECall>(Call.Kind) == ECall::Indirect || !Expected.Of)
     return EGives::None;
+  const unsigned Shift = objectShift(Method);
   if (!(objectPath(Call.Operands[0]) == member(Expected.Path, Expected.Of)))
     return EGives::None;
   // A C-variadic one gives nothing, nor a virtual one that isn't final.
@@ -2477,9 +2539,9 @@ CVerification::EGives CVerification::memberGives(const CInstruction &Call,
                                 ? Result->getPointeeType()
                                 : Result.getNonReferenceType();
   for (unsigned iOperand = 1; iOperand < Call.Operands.size(); ++iOperand) {
-    if (iOperand - 1 >= Method->getNumParams())
+    if (iOperand - Shift >= Method->getNumParams())
       return EGives::None;
-    if (canGiveBack(Method->getParamDecl(iOperand - 1)->getType(),
+    if (canGiveBack(Method->getParamDecl(iOperand - Shift)->getType(),
                     iOperand < Call.OperandOwnTypes.size()
                         ? llvm::ArrayRef<QualType>(Call.OperandOwnTypes[iOperand])
                         : llvm::ArrayRef<QualType>(),
@@ -2523,10 +2585,10 @@ CVerification::EGives CVerification::givesOf(const CInstruction &Call,
                                              const CCollection &Collection,
                                              const CEntryOf &Expected) {
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Call.Declaration);
-  if (Call.Op != EOp::Call || !Method || Method->isStatic() ||
-      !Method->isImplicitObjectMemberFunction() || Call.Operands.empty() ||
+  if (Call.Op != EOp::Call || !onObject(Method) || Call.Operands.empty() ||
       static_cast<ECall>(Call.Kind) == ECall::Indirect || !Expected.Of)
     return EGives::None;
+  const unsigned Shift = objectShift(Method);
   const QualType Type =
       cast<ValueDecl>(Collection.Declared)->getType().getNonReferenceType();
   const QualType Result = Method->getReturnType();
@@ -2549,9 +2611,9 @@ CVerification::EGives CVerification::givesOf(const CInstruction &Call,
   if (isIteratorType(Element) || Method->isVariadic())
     return EGives::None;
   for (unsigned iOperand = 1; iOperand < Call.Operands.size(); ++iOperand) {
-    if (iOperand - 1 >= Method->getNumParams())
+    if (iOperand - Shift >= Method->getNumParams())
       return EGives::None;
-    if (canGiveBack(Method->getParamDecl(iOperand - 1)->getType(),
+    if (canGiveBack(Method->getParamDecl(iOperand - Shift)->getType(),
                     iOperand < Call.OperandOwnTypes.size()
                         ? llvm::ArrayRef<QualType>(Call.OperandOwnTypes[iOperand])
                         : llvm::ArrayRef<QualType>(),
@@ -2910,8 +2972,12 @@ bool CVerification::entryProven(const COperand &Operand, CState &S,
     return true;
   case EOperand::Register:
     break;
+  case EOperand::Address: {
+    // The address of what an annotated reference parameter refers to.
+    CProofs Inner;
+    return Expected.Of && entryDesignated(Operand, S, Expected, Inner);
+  }
   case EOperand::Place:
-  case EOperand::Address:
   case EOperand::Object:
   case EOperand::None:
   case EOperand::Function:
@@ -2988,9 +3054,7 @@ bool CVerification::entryProven(const COperand &Operand, CState &S,
           samePath(objectPath(Made.Operands[0]), Expected.Path,
                    Expected.Of)) {
         askedOfCall(Made);
-        bProven = llvm::all_of(Made.Operands, [&](const COperand &Each) {
-          return givenValue(Each, S);
-        });
+        bProven = operandsMade(Made, S);
         break;
       }
       if (Callee->getReturnType()->isPointerType() &&
@@ -3000,9 +3064,7 @@ bool CVerification::entryProven(const COperand &Operand, CState &S,
            (hasSite(EAnnotation::ActorEntriesOf, ECell::Source,
                     ESite::CollectionElement) &&
             collectionGives(Made, Expected) == EGives::Entry)))
-        bProven = llvm::all_of(Made.Operands, [&](const COperand &Each) {
-          return givenValue(Each, S);
-        });
+        bProven = operandsMade(Made, S);
       break;
     }
     default:
@@ -3017,6 +3079,15 @@ bool CVerification::entryProven(const COperand &Operand, CState &S,
 
 bool CVerification::entryDesignated(const COperand &Operand, CState &S,
                                     const CEntryOf &Expected, CProofs &Seen) {
+  // What a reference parameter annotated alike refers to (of the root's
+  // member function: on `This`).
+  if (Operand.Kind == EOperand::Place || Operand.Kind == EOperand::Address) {
+    const CPlace &Made = Solver.place(Operand.Id);
+    const Decl *Referred = static_cast<const Decl *>(Made.Anchor);
+    return Made.Root == ERoot::ParamReferent && Made.Path.empty() &&
+           creditedEntriesOf(declaredAs(Referred)) == Expected.Of &&
+           samePath(parameterPath(Referred), Expected.Path, Expected.Of);
+  }
   // A conditional of glvalues: each arm.
   if (llvm::SmallVector<COperand, 2> Arms; moveArms(Operand, Arms))
     return llvm::all_of(Arms, [&](const COperand &Arm) {
@@ -3030,6 +3101,9 @@ bool CVerification::entryDesignated(const COperand &Operand, CState &S,
     return entryProven(Made->Target, S, Expected, Seen);
   case EOp::Base:
     // A base of an entry is that entry seen as its base.
+    return entryDesignated(Made->Target, S, Expected, Seen);
+  case EOp::Addr:
+    // An address given where a reference is (a recognised move's argument).
     return entryDesignated(Made->Target, S, Expected, Seen);
   case EOp::Call: {
     const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made->Declaration);
@@ -3048,15 +3122,11 @@ bool CVerification::entryDesignated(const COperand &Operand, CState &S,
         samePath(objectPath(Made->Operands[0]), Expected.Path,
                  Expected.Of)) {
       askedOfCall(*Made);
-      return llvm::all_of(Made->Operands, [&](const COperand &Each) {
-        return givenValue(Each, S);
-      });
+      return operandsMade(*Made, S);
     }
     if (memberGives(*Made, Expected) == EGives::Entry ||
         collectionGives(*Made, Expected) == EGives::Entry)
-      return llvm::all_of(Made->Operands, [&](const COperand &Each) {
-        return givenValue(Each, S);
-      });
+      return operandsMade(*Made, S);
     // `*It` of an iterator of Member, or of a collection of the intrusive
     // form, at an element.
     if (Method && Method->getOverloadedOperator() == OO_Star &&
@@ -3123,11 +3193,9 @@ CVerification::collectionOf(const COperand &Operand) {
   if (llvm::SmallVector<COperand, 2> Arms; moveArms(Operand, Arms)) {
     CCollection First;
     for (const COperand &Arm : Arms) {
-      const CCollection Each = collectionOf(Arm);
-      if (Each && First &&
-          creditedEntriesOf(Each.Declared) != creditedEntriesOf(First.Declared))
-        return {};
-      if (!First)
+      // (Of collections of other members too: on no path, nothing proves
+      // what is put in it but null, and what it gives is an entry of none.)
+      if (const CCollection Each = collectionOf(Arm); !First)
         First = Each;
     }
     if (!First)
@@ -3486,7 +3554,10 @@ bool CVerification::defaultArgumentNull(const COperand &Given) {
   for (const CBlock &Block : Solved->ir().Blocks)
     for (const CInstruction &Each : Block.Instructions)
       if (Each.Op == EOp::Ret) {
-        if (Each.Operands.empty() || Each.Operands[0].Kind != EOperand::Null)
+        // Null, or a number (a key; no default can be an entry).
+        if (Each.Operands.empty() ||
+            (Each.Operands[0].Kind != EOperand::Null &&
+             Each.Operands[0].Kind != EOperand::Number))
           return false;
         bReturned = true;
       }
@@ -3740,12 +3811,12 @@ void CVerification::collectionCall(const CInstruction &Instruction,
     return;
   }
   const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
-  if (Instruction.Op != EOp::Call || !Method || Method->isStatic() ||
-      !Method->isImplicitObjectMemberFunction() ||
+  if (Instruction.Op != EOp::Call || !onObject(Method) ||
       Instruction.Operands.empty())
     return;
+  const unsigned Shift = objectShift(Method);
   const CCollection Collection = collectionOf(Instruction.Operands[0]);
-  if (!Collection || Method->isConst() ||
+  if (!Collection || constObject(Method) ||
       !hasRow(Rows, EAnnotation::ActorEntriesOf, ECell::Sink,
               ESite::CollectionCall))
     return;
@@ -3806,8 +3877,8 @@ void CVerification::collectionCall(const CInstruction &Instruction,
               : llvm::ArrayRef<QualType>();
       // Past the parameters of a C-variadic one, by its own type.
       const QualType Parameter =
-          iOperand - 1 < Method->getNumParams()
-              ? Method->getParamDecl(iOperand - 1)->getType()
+          iOperand - Shift < Method->getNumParams()
+              ? Method->getParamDecl(iOperand - Shift)->getType()
           : Own.empty() ? QualType()
                         : Own.front();
       // A default argument: what its root gives (written where it is
@@ -3845,7 +3916,7 @@ void CVerification::collectionCall(const CInstruction &Instruction,
         !(Method->getIdentifier() &&
           matchesNamePattern(identifierTextOf(Method),
                              vocabulary().RemovingMethods.names())) &&
-        !hasConstTwin(Method, Context)) {
+        !constTwin(Method, Context)) {
       reportAtInstruction(CRowFinding::EKind::Unfollowed, Instruction,
                           Declared);
       return;
@@ -3906,6 +3977,10 @@ void CVerification::collectionCall(const CInstruction &Instruction,
     if (!UsedOnlyAs([&](const CInstruction &User, unsigned iOperand) {
           if ((User.Op == EOp::Load || User.Op == EOp::Store) &&
               iOperand == TargetOperand)
+            return true;
+          // Its address made a pointer to const.
+          if (User.Op == EOp::Pointer &&
+              static_cast<EPointer>(User.Kind) == EPointer::Const)
             return true;
           if (User.Op == EOp::Store && iOperand == 0 &&
               static_cast<EStore>(User.Kind) == EStore::Bind &&
