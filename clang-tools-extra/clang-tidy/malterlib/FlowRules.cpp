@@ -1580,15 +1580,15 @@ void CVerification::bound(const CInstruction &Instruction,
     if (bKept) {
       // Kept by reference: only an lvalue naming a declaration annotated
       // alike (its value can't change before the call runs).
+      // (Of the entries rows nothing: an actor's member function runs on no
+      // object path the argument can be an entry on, as the old engine has
+      // it.)
       const bool bNamed =
+          Annotation != EAnnotation::ActorEntriesOf &&
           Given.Targets.size() == 1 &&
           Given.Targets[0].kind() == ETarget::Place &&
           declarationOf(Given.Targets[0].id()) &&
-          carries(declarationOf(Given.Targets[0].id()), Annotation) &&
-          (Annotation != EAnnotation::ActorEntriesOf ||
-           creditedEntriesOf(declaredAs(declarationOf(
-               Given.Targets[0].id()))) ==
-               creditedEntriesOf(declaredAs(Parameter)));
+          carries(declarationOf(Given.Targets[0].id()), Annotation);
       if (!bNamed)
         report(CRowFinding::EKind::Unproven, Instruction, iOperand, Parameter);
       continue;
@@ -2808,7 +2808,8 @@ bool CVerification::entryLoaded(const COperand &Designated, CState &S,
   if (const CInstruction *Made = definition(Designated);
       Made && Made->Op == EOp::Call) {
     if (collectionGives(*Made, Expected) == EGives::Slot)
-      return true;
+      return !Made->Operands.empty() && givenValue(Made->Operands[0], S) &&
+             pathMade(Made->Operands[0], S);
     const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Made->Declaration);
     llvm::DenseSet<unsigned> Iterators;
     if (Method && Method->getOverloadedOperator() == OO_Star &&
@@ -3119,8 +3120,7 @@ CVerification::collectionOf(const COperand &Operand) {
   // disagreement 3).
   // (Every arm annotated alike, or not annotated: the call on it is a call
   // on the annotated ones, as the old engine judges each arm.)
-  if (llvm::SmallVector<COperand, 2> Arms;
-      moveArms(Operand, Arms) && Arms.size() > 1) {
+  if (llvm::SmallVector<COperand, 2> Arms; moveArms(Operand, Arms)) {
     CCollection First;
     for (const COperand &Arm : Arms) {
       const CCollection Each = collectionOf(Arm);
@@ -3389,10 +3389,10 @@ CVerification::argumentOf(QualType Parameter, const COperand &Operand,
                    Collection.getCanonicalType().getUnqualifiedType()))) {
     // Anything else that can carry entries: only a collection on the same
     // path annotated with the same member, or one made empty.
+    // (Null too, as the old engine has it: REDESIGN-STATE.md Assignment 24
+    // item 1, disagreement 4.)
     Judged.bProven = Operand.Kind != EOperand::Null &&
                      collectionProven(Designated, S, Expected, Collection);
-    if (Operand.Kind == EOperand::Null && Referent->isPointerType())
-      Judged.bProven = true;
   } else {
     // A key: what can't give back an element of Member.
     llvm::SmallVector<QualType, 4> Elements;
@@ -3423,6 +3423,13 @@ void CVerification::reportAtInstruction(CRowFinding::EKind Kind,
 bool CVerification::slotOfCall(const COperand &Operand, CCollection &Collection,
                                CEntryOf &Expected) {
   const CInstruction *Made = definition(Operand);
+  // Through `*&` of it, the same slot.
+  while (Made && Made->Op == EOp::Deref)
+    if (const CInstruction *Address = definition(Made->Target);
+        Address && Address->Op == EOp::Addr)
+      Made = definition(Address->Target);
+    else
+      break;
   if (!Made || Made->Op != EOp::Call || Made->Operands.empty())
     return false;
   Collection = collectionOf(Made->Operands[0]);
