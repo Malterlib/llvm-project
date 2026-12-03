@@ -130,6 +130,14 @@ check:
   the closure until it is assigned another callable or cleared, by a member
   function that can change it, has no parameters and gives nothing,
   ``f_Clear()``.
+- ``ElementTypeAliases`` and ``KeyTypeAliases``: the names of the type
+  aliases a collection declares what it holds by, and its key by, which the
+  annotation checks' new engine (``Engine: new``) reads to tell what an owner
+  holds: whether a key or an argument is plain data that can't give an
+  element back. Built in are ``value_type``, ``mapped_type``,
+  ``element_type``, ``CData``, ``CValue`` and ``CChar``, and ``key_type`` and
+  ``CKey``: the standard library's spellings and Malterlib's (``TCStr``'s
+  ``CChar`` makes a string plain data).
   Built in are ``std::function``, ``std::move_only_function``,
   ``std::copyable_function`` and ``std::function_ref``; Malterlib's options
   file adds ``TCFunction`` and its variants, not the actor functors, which

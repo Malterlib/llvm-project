@@ -287,6 +287,10 @@ public:
   /// Whether \p Place names one EXACT cell (an object the pass decided is
   /// never taken).
   bool isExact(unsigned Place) const;
+  /// The cells pass's record of the object \p Place is the root of (or a
+  /// part of), or null: what took it first and whether anything else did
+  /// (read by the entries rule, CONTRACTS.md §2.3 P6 design (b)).
+  const CCellObject *cellObject(unsigned Place) const;
   /// A function a `Function` target names.
   const FunctionDecl *functionOf(CTarget Target) const;
 

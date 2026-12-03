@@ -7,9 +7,9 @@
 // to the element (`T *const &`, as TCVector's f_Insert takes it): what the
 // reference designates, loaded.
 // (2) A key, a number or null bound to a reference to non-const (`K &&`, a
-// forwarding reference included, `T &&`, `T &`) is reported, as the old
-// engine has it (disagreement 9); by value or by reference to const it is a
-// key.
+// forwarding reference included, `T &&`, `T &`) is a key, as by value or by
+// reference to const (Assignment 33, P1b: CONTRACTS.md §2.3 "Usability on
+// real actors"; it was reported as the old engine has it, disagreement 9).
 // (3) A by-copy capture of a const lambda made with a local that is given
 // its value once, an entry: an entry in the closure (as one made with an
 // annotated declaration loaded).
@@ -69,20 +69,13 @@ struct CApp : CPhaseActor
 
 	void f_Keys(CPlainKey &_Key, int _i)
 	{
-		mp_Free.f_RemoveBy(CPlainKey{}); // W (disagreement 9)
-// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be on{{.*}}
-		mp_Free.f_RemoveBy(_Key); // W (disagreement 9)
-// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be on{{.*}}
-		mp_Free.f_RemoveBy(_i); // W (disagreement 9)
-// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be on{{.*}}
-		mp_Free.f_RemoveBy(nullptr); // W (disagreement 9)
-// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be on{{.*}}
-		mp_Free.f_RemovePlain(CPlainKey{}); // W (disagreement 9)
-// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be on{{.*}}
-		mp_Free.f_RemovePlainRef(_Key); // W (disagreement 9)
-// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be on{{.*}}
-		mp_Free.f_RemoveNullRef(nullptr); // W (disagreement 9)
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be on{{.*}}
+		mp_Free.f_RemoveBy(CPlainKey{}); // C (P1b: a plain key by reference to non-const, Assignment 33; it was disagreement 9, as the old engine has it)
+		mp_Free.f_RemoveBy(_Key); // C (P1b: a plain key by reference to non-const, Assignment 33; it was disagreement 9, as the old engine has it)
+		mp_Free.f_RemoveBy(_i); // C (P1b: a plain key by reference to non-const, Assignment 33; it was disagreement 9, as the old engine has it)
+		mp_Free.f_RemoveBy(nullptr); // C (P1b: a plain key by reference to non-const, Assignment 33; it was disagreement 9, as the old engine has it)
+		mp_Free.f_RemovePlain(CPlainKey{}); // C (P1b: a plain key by reference to non-const, Assignment 33; it was disagreement 9, as the old engine has it)
+		mp_Free.f_RemovePlainRef(_Key); // C (P1b: a plain key by reference to non-const, Assignment 33; it was disagreement 9, as the old engine has it)
+		mp_Free.f_RemoveNullRef(nullptr); // C (P1b: a plain key by reference to non-const, Assignment 33; it was disagreement 9, as the old engine has it)
 		mp_Free.f_RemoveByConst(CPlainKey{}); // C
 		mp_Free.f_RemoveByConst(nullptr); // C
 		mp_Free.f_RemoveByValue(CPlainKey{}); // C

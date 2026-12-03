@@ -1796,9 +1796,15 @@ bool lookupMember(const CXXRecordDecl *Record, DeclarationName Name,
 /// \p pGuessed, when given, tells whether they are a guess: taken from the
 /// arguments of a template of several whose parameters don't say which is a
 /// key, nor its `key_type`.
+/// \p ElementAliases and \p KeyAliases, when given, are the names of the
+/// aliases read instead of `value_type`, `mapped_type`, `element_type` and
+/// `key_type` (the new engine's type summary gives the options'
+/// ElementTypeAliases and KeyTypeAliases; every other caller the default).
 void elementTypesOf(QualType Collection, const ASTContext &Context,
                     llvm::SmallVectorImpl<QualType> &Elements,
-                    bool *pGuessed = nullptr);
+                    bool *pGuessed = nullptr,
+                    llvm::ArrayRef<StringRef> ElementAliases = {},
+                    llvm::ArrayRef<StringRef> KeyAliases = {});
 
 /// What \p Collection holds: its element types (elementTypesOf) and its
 /// keys, `key_type` and the type arguments that aren't policies (round 328).
@@ -1871,8 +1877,12 @@ bool cantRefer(QualType Type, const ASTContext &Context);
 /// polymorphic or callable whose parts are all plain data.
 bool plainData(QualType Of, const ASTContext &Context);
 
+/// What a collection holds: elementTypesOf and its keys. \p ElementAliases
+/// and \p KeyAliases as there.
 void heldTypesOf(QualType Collection, const ASTContext &Context,
-                 llvm::SmallVectorImpl<QualType> &Held);
+                 llvm::SmallVectorImpl<QualType> &Held,
+                 llvm::ArrayRef<StringRef> ElementAliases = {},
+                 llvm::ArrayRef<StringRef> KeyAliases = {});
 
 /// Whether a template parameter named \p Name is a policy of a collection,
 /// not what it holds: a comparator, an allocator, a hash, traits.

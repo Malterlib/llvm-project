@@ -234,6 +234,9 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> BuiltInLists[] = {
     {"SynchronousFunctionTypes",
      "std::function;std::move_only_function;std::copyable_function;"
      "std::function_ref"},
+    {"ElementTypeAliases",
+     "value_type;mapped_type;element_type;CData;CValue;CChar"},
+    {"KeyTypeAliases", "key_type;CKey"},
 };
 
 } // namespace
@@ -286,7 +289,10 @@ CVocabulary::CVocabulary(
       SharedBufferOwnerTypes(ownersOfKind(OwnerTypes, "sharedbuffer")),
       BuiltinTypes(Resolve("BuiltinTypes", builtIn("BuiltinTypes"))),
       SynchronousFunctionTypes(Resolve("SynchronousFunctionTypes",
-                                       builtIn("SynchronousFunctionTypes"))) {}
+                                       builtIn("SynchronousFunctionTypes"))),
+      ElementTypeAliases(
+          Resolve("ElementTypeAliases", builtIn("ElementTypeAliases"))),
+      KeyTypeAliases(Resolve("KeyTypeAliases", builtIn("KeyTypeAliases"))) {}
 
 void CVocabulary::forEachList(
     llvm::function_ref<void(StringRef Name, const CNameList &List)> Each)
@@ -305,6 +311,8 @@ void CVocabulary::forEachList(
   Each("OwnerTypes", OwnerTypes);
   Each("BuiltinTypes", BuiltinTypes);
   Each("SynchronousFunctionTypes", SynchronousFunctionTypes);
+  Each("ElementTypeAliases", ElementTypeAliases);
+  Each("KeyTypeAliases", KeyTypeAliases);
 }
 
 const CVocabulary &vocabulary() {

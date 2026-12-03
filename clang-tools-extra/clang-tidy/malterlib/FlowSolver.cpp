@@ -2869,6 +2869,12 @@ bool CFlowSolver::isExact(unsigned Place) const {
   return Impl->isExactCell(Place);
 }
 
+const CCellObject *CFlowSolver::cellObject(unsigned Place) const {
+  if (Place >= Impl->Places.size() || Impl->Places[Place].Object < 0)
+    return nullptr;
+  return &Impl->Plan.Objects[Impl->Places[Place].Object];
+}
+
 const FunctionDecl *CFlowSolver::functionOf(CTarget Target) const {
   return Target.kind() == ETarget::Function &&
                  Target.id() < Impl->Functions.size()

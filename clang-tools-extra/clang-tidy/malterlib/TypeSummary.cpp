@@ -229,6 +229,16 @@ public:
 
 // Records and kinds.
 
+/// The names of the aliases a collection declares what it holds by, and its
+/// key by (the options' ElementTypeAliases and KeyTypeAliases: the standard
+/// library's spellings and Malterlib's, CONTRACTS.md §3.3).
+static llvm::ArrayRef<StringRef> elementAliases() {
+  return vocabulary().ElementTypeAliases.names();
+}
+static llvm::ArrayRef<StringRef> keyAliases() {
+  return vocabulary().KeyTypeAliases.names();
+}
+
 static QualType canonical(QualType Type) {
   return Type.isNull() ? Type : Type.getCanonicalType().getUnqualifiedType();
 }
@@ -518,7 +528,7 @@ void CTypeSummary::CImpl::kinds(CTypeRecord &Record) {
       if (isDeclaredOwnerType(Type, Context))
         Record.Kinds |= KindStableOwner;
       llvm::SmallVector<QualType, 4> Held;
-      heldTypesOf(Type, Context, Held);
+      heldTypesOf(Type, Context, Held, elementAliases(), keyAliases());
       // Without the definition, what it is a specialization for.
       if (Held.empty())
         if (const auto *Specialization =
@@ -593,7 +603,7 @@ void CTypeSummary::CImpl::kinds(CTypeRecord &Record) {
   // class its bases, its by-value members and its template type arguments.
   if (bOwner) {
     llvm::SmallVector<QualType, 4> Held;
-    heldTypesOf(Type, Context, Held);
+    heldTypesOf(Type, Context, Held, elementAliases(), keyAliases());
     for (const QualType Each : Held)
       Record.Contained.push_back(CFixpoint::keyOf(Each));
     return;
@@ -1219,9 +1229,11 @@ EAccessor CTypeSummary::accessorOf(const CXXMethodDecl *Method,
   if (!Method->isConst() && !hasConstTwin(Method, Impl->Context))
     return EAccessor::None;
   llvm::SmallVector<QualType, 4> Elements;
-  elementTypesOf(Owner.getNonReferenceType(), Impl->Context, Elements);
+  elementTypesOf(Owner.getNonReferenceType(), Impl->Context, Elements,
+                 nullptr, elementAliases(), keyAliases());
   llvm::SmallVector<QualType, 4> Held;
-  heldTypesOf(Owner.getNonReferenceType(), Impl->Context, Held);
+  heldTypesOf(Owner.getNonReferenceType(), Impl->Context, Held,
+              elementAliases(), keyAliases());
   for (const ParmVarDecl *Parameter : Method->parameters())
     for (const QualType Element : Elements)
       if (canGiveBack(Parameter->getType(), Element))
@@ -1391,7 +1403,8 @@ CCopiesOfEntries CTypeSummary::copiesOfEntries(const CXXRecordDecl *Collection,
     Result.bHoldsByValue |= HoldsElement(Field->getType());
   // (1) The keys: template type arguments by value at the top level that
   // are the element or related, unless the template as written declares
-  // value_type, mapped_type or element_type a pointer to the parameter the
+  // an element alias (value_type, mapped_type, element_type, Malterlib's
+  // CData, CValue, CChar: ElementTypeAliases) a pointer to the parameter the
   // argument is given for.
   const auto *Specialization =
       dyn_cast<ClassTemplateSpecializationDecl>(Collection);
@@ -1409,8 +1422,7 @@ CCopiesOfEntries CTypeSummary::copiesOfEntries(const CXXRecordDecl *Collection,
     if (!Alias || !Alias->getIdentifier())
       continue;
     const StringRef Name = Alias->getName();
-    if (Name != "value_type" && Name != "mapped_type" &&
-        Name != "element_type")
+    if (!llvm::is_contained(elementAliases(), Name))
       continue;
     const QualType Written = Alias->getUnderlyingType();
     if (const auto *Pointer = Written->getAs<PointerType>())

@@ -11740,7 +11740,16 @@ bool lookupMember(const CXXRecordDecl *Record, DeclarationName Name,
 }
 
 void elementTypesOf(QualType Collection, const ASTContext &Context,
-                    llvm::SmallVectorImpl<QualType> &Elements, bool *pGuessed) {
+                    llvm::SmallVectorImpl<QualType> &Elements, bool *pGuessed,
+                    llvm::ArrayRef<StringRef> ElementAliases,
+                    llvm::ArrayRef<StringRef> KeyAliases) {
+  static constexpr StringRef StdElementAliases[] = {"value_type", "mapped_type",
+                                                    "element_type"};
+  static constexpr StringRef StdKeyAliases[] = {"key_type"};
+  if (ElementAliases.empty())
+    ElementAliases = StdElementAliases;
+  if (KeyAliases.empty())
+    KeyAliases = StdKeyAliases;
   if (pGuessed)
     *pGuessed = false;
   Collection = Collection.getNonReferenceType();
@@ -11766,7 +11775,7 @@ void elementTypesOf(QualType Collection, const ASTContext &Context,
   };
   // What it declares it holds, `value_type`, `mapped_type`, `element_type`,
   // never `key_type`, also through its bases.
-  for (const StringRef Name : {"value_type", "mapped_type", "element_type"})
+  for (const StringRef Name : ElementAliases)
     if (const TypedefNameDecl *Alias = AliasOf(Record, Name))
       Elements.push_back(Canonical(Alias->getUnderlyingType()));
   if (!Elements.empty())
@@ -11784,13 +11793,15 @@ void elementTypesOf(QualType Collection, const ASTContext &Context,
       Specialization->getTemplateArgs().asArray();
   // The parameter the template declares its key as, `using key_type = K;`.
   std::optional<unsigned> iKey;
-  if (const TypedefNameDecl *Key = AliasOf(
-          Specialization->getSpecializedTemplate()->getTemplatedDecl(),
-          "key_type"))
-    if (const auto *Parameter =
-            Key->getUnderlyingType()->getAs<TemplateTypeParmType>();
-        Parameter && Parameter->getDepth() == Parameters->getDepth())
-      iKey = Parameter->getIndex();
+  for (const StringRef Name : KeyAliases)
+    if (const TypedefNameDecl *Key = AliasOf(
+            Specialization->getSpecializedTemplate()->getTemplatedDecl(),
+            Name);
+        Key && !iKey)
+      if (const auto *Parameter =
+              Key->getUnderlyingType()->getAs<TemplateTypeParmType>();
+          Parameter && Parameter->getDepth() == Parameters->getDepth())
+        iKey = Parameter->getIndex();
   llvm::SmallVector<std::pair<QualType, bool>, 4> Held;
   for (unsigned iArgument = 0; iArgument < Arguments.size(); ++iArgument) {
     if (Arguments[iArgument].getKind() != TemplateArgument::Type)
@@ -11826,23 +11837,31 @@ void elementTypesOf(QualType Collection, const ASTContext &Context,
 }
 
 void heldTypesOf(QualType Collection, const ASTContext &Context,
-                 llvm::SmallVectorImpl<QualType> &Held) {
-  elementTypesOf(Collection, Context, Held);
+                 llvm::SmallVectorImpl<QualType> &Held,
+                 llvm::ArrayRef<StringRef> ElementAliases,
+                 llvm::ArrayRef<StringRef> KeyAliases) {
+  static constexpr StringRef StdKeyAliases[] = {"key_type"};
+  elementTypesOf(Collection, Context, Held, nullptr, ElementAliases,
+                 KeyAliases);
+  if (KeyAliases.empty())
+    KeyAliases = StdKeyAliases;
   const auto *Record = Collection.getNonReferenceType()->getAsCXXRecordDecl();
   if (!Record || !Record->hasDefinition())
     return;
   Record = Record->getDefinition();
   // Its keys too: `key_type`, and the type arguments that aren't policies.
-  llvm::SmallVector<const NamedDecl *, 2> Found;
-  if (lookupMember(
-          Record,
-          DeclarationName(
-              &const_cast<ASTContext &>(Context).Idents.get("key_type")),
-          /*NonStatic=*/false, Found) &&
-      Found.size() == 1)
-    if (const auto *Alias = dyn_cast<TypedefNameDecl>(Found.front()))
-      Held.push_back(
-          Alias->getUnderlyingType().getCanonicalType().getUnqualifiedType());
+  for (const StringRef Name : KeyAliases) {
+    llvm::SmallVector<const NamedDecl *, 2> Found;
+    if (lookupMember(Record,
+                     DeclarationName(
+                         &const_cast<ASTContext &>(Context).Idents.get(Name)),
+                     /*NonStatic=*/false, Found) &&
+        Found.size() == 1)
+      if (const auto *Alias = dyn_cast<TypedefNameDecl>(Found.front()))
+        Held.push_back(Alias->getUnderlyingType()
+                           .getCanonicalType()
+                           .getUnqualifiedType());
+  }
   const auto *Specialization =
       dyn_cast<ClassTemplateSpecializationDecl>(Record);
   if (!Specialization)

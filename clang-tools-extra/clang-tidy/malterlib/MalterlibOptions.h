@@ -161,6 +161,13 @@ struct CVocabulary {
   /// called, on that thread, before the call returns,
   /// SynchronousFunctionTypes.
   CNameList SynchronousFunctionTypes;
+  /// The names of the type aliases a collection declares what it holds by,
+  /// ElementTypeAliases (the standard library's `value_type`, `mapped_type`,
+  /// `element_type` and Malterlib's `CData`, `CValue`, `CChar`), and its key
+  /// by, KeyTypeAliases (`key_type`, `CKey`). Read by the type summary of the
+  /// new engine of the annotation checks (CONTRACTS.md §3.3).
+  CNameList ElementTypeAliases;
+  CNameList KeyTypeAliases;
 };
 
 /// The vocabulary of the configuration of the checks that run on this thread,

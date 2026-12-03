@@ -6,8 +6,8 @@
 // begin / end is (the loop variable must hold by value what it stores).
 // TCVector's (a pointer into its data, Inputs/malterlib-actor-phase.h as
 // Malterlib_Core_Misc.h has it) gives entries; TCMap's (`begin(&&)` giving
-// `f_GetIterator()`, an iterator that can remove the entry it is at, and an
-// end sentinel) doesn't, as the old engine has it.
+// `f_GetIterator()`, its own iterator form, and an end sentinel) gives them
+// too, by value (Assignment 33, P4b; the old engine reports the element).
 #include "malterlib-actor-phase.h"
 
 struct CEntry { int m_Value = 0; };
@@ -53,7 +53,6 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may no{{.*}}
 		}
 		for (CEntry *p : mp_ByKey) // C
-			mp_pCur = p; // C (the old engine reports it, and so does the new one)
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may no{{.*}}
+			mp_pCur = p; // C (the old engine reports it; the new one credits it since Assignment 33, P4b: a range-for by value over a pointer-form collection whose free begin gives its own iterator form)
 	}
 };

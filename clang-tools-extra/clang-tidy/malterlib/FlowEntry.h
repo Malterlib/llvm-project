@@ -78,12 +78,15 @@ struct CEngineRun {
 /// modes run every rule's), with \p DebugExclusions (`engine`, `count`,
 /// `list`) printed as LOWERING.md §14 says. \p Credited tells whether a
 /// finding's declaration carries its row's annotation (every finding is
-/// about one; any other is recorded as an exclusion).
-CEngineRun runFlowEngine(ASTContext &Context,
-                         llvm::ArrayRef<llvm::ArrayRef<flow::CRow>> Rules,
-                         flow::EEngine Engine, llvm::StringRef DebugExclusions,
-                         llvm::function_ref<bool(const flow::CRowFinding &)>
-                             Credited);
+/// about one; any other is recorded as an exclusion). \p RemovesFrom is the
+/// phase rule's test the entries rule asks (CFlowEngine::RemovesFrom; unset:
+/// never).
+CEngineRun runFlowEngine(
+    ASTContext &Context, llvm::ArrayRef<llvm::ArrayRef<flow::CRow>> Rules,
+    flow::EEngine Engine, llvm::StringRef DebugExclusions,
+    llvm::function_ref<bool(const flow::CRowFinding &)> Credited,
+    std::function<bool(const Decl *Owner, const FieldDecl *Member)>
+        RemovesFrom = {});
 
 /// Of `both`: each difference between \p Old (the old engine's findings,
 /// made unique here) and \p New, given to \p Difference with whether it is

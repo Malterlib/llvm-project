@@ -2100,6 +2100,9 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
   Unit = nullptr;
 }
 
+static bool rootRemovesFrom(const Decl *Owner, const FieldDecl *Member,
+                            ASTContext &Context);
+
 void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
   // The rules the new engine decides (CEngineSelection): with `Engine` given
   // all alike; otherwise each by `NewEngineRules`, which names no rule `both`.
@@ -2126,6 +2129,17 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         default:
           return staticStorageOfDeclaration(Finding.Declared);
         }
+      },
+      // The phase rule's own test, asked by the entries rule (CONTRACTS.md
+      // §2.3, after the re-audit of the refinements): once per root and
+      // member.
+      [&Context, Cache = std::make_shared<llvm::DenseMap<
+                     std::pair<const Decl *, const FieldDecl *>, bool>>()](
+          const Decl *Owner, const FieldDecl *Member) {
+        const auto [It, bNew] = Cache->try_emplace({Owner, Member}, false);
+        if (bNew)
+          It->second = rootRemovesFrom(Owner, Member, Context);
+        return It->second;
       });
   if (Engine == flow::EEngine::New) {
     for (const CStaticFinding &Each : Run.Findings)
@@ -4682,6 +4696,58 @@ static bool isHeldByThis(const Expr *Object) {
   return false;
 }
 
+/// Whether the phase rule lets code in \p Enclosing (the function a removal
+/// is in, past the lambdas it is in; \p bDeferred: in a callback that can run
+/// later) remove from \p Field, declared to lose entries in \p Phases, on the
+/// actor's own object: a constructor or destructor of its class (or of one
+/// derived from it), not deferred, or a function of only those phases. Also
+/// asked by the new engine's entries rule (CONTRACTS.md §2.3, after the
+/// re-audit of the refinements).
+static bool removalsAllowedIn(const FunctionDecl *Enclosing, bool bDeferred,
+                              const FieldDecl *Field, unsigned Phases) {
+  if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Enclosing);
+      Method &&
+      (isa<CXXConstructorDecl>(Method) || isa<CXXDestructorDecl>(Method)) &&
+      !bDeferred) {
+    const CXXRecordDecl *Class = Method->getParent();
+    const auto *FieldClass = dyn_cast<CXXRecordDecl>(Field->getParent());
+    if (FieldClass &&
+        (Class->getCanonicalDecl() == FieldClass->getCanonicalDecl() ||
+         derivesFrom(Class, FieldClass)))
+      return true;
+  }
+  const unsigned EntryPhases = Phases & ~ActorPhase_Owner;
+  const unsigned Current = contextPhases(Enclosing);
+  return Current && !(Current & ~EntryPhases);
+}
+
+/// Of the new engine's root \p Owner (a function, a lambda's call operator,
+/// a block, a member's default initializer), whether the phase rule lets it
+/// remove from \p Member on the actor's own object: removalsAllowedIn of the
+/// function its body is in and whether that body can run later, as
+/// checkChange asks them of a removal written there.
+static bool rootRemovesFrom(const Decl *Owner, const FieldDecl *Member,
+                            ASTContext &Context) {
+  const std::optional<unsigned> Phases =
+      annotatedPhases(Member, AnnotationActorEntries);
+  if (!Owner || !Phases)
+    return false;
+  // A default member initializer runs where the object is made: of the
+  // class's own members (or a derived class's), as checkChange has it.
+  if (const auto *Initialized = dyn_cast<FieldDecl>(Owner)) {
+    const auto *Class = dyn_cast<CXXRecordDecl>(Initialized->getParent());
+    const auto *FieldClass = dyn_cast<CXXRecordDecl>(Member->getParent());
+    return Class && FieldClass &&
+           (Class->getCanonicalDecl() == FieldClass->getCanonicalDecl() ||
+            derivesFrom(Class, FieldClass));
+  }
+  const Stmt *Body = Owner->getBody();
+  if (!Body)
+    return false;
+  return removalsAllowedIn(enclosingPhaseFunction(Body, Context),
+                           inDeferredLambda(Body, Context), Member, *Phases);
+}
+
 void ActorPhaseCheck::checkChange(const Expr *Site, const Expr *Object,
                                   const Expr *Key, const FieldDecl *Field,
                                   unsigned Phases, ASTContext &Context) {
@@ -4751,16 +4817,14 @@ void ActorPhaseCheck::checkChange(const Expr *Site, const Expr *Object,
       Method &&
       (isa<CXXConstructorDecl>(Method) || isa<CXXDestructorDecl>(Method)) &&
       isOwnActorObject(Object, &Context) && !Deferred) {
-    const CXXRecordDecl *Class = Method->getParent();
     const auto *FieldClass = dyn_cast<CXXRecordDecl>(Field->getParent());
-    if (!FieldClass ||
-        Class->getCanonicalDecl() == FieldClass->getCanonicalDecl() ||
-        derivesFrom(Class, FieldClass) || isHeldByThis(Object))
+    if (!FieldClass || isHeldByThis(Object))
       return;
   }
+  // The constructor or destructor of its class, or a function of its phases
+  // (removalsAllowedIn).
   const unsigned EntryPhases = Phases & ~ActorPhase_Owner;
-  const unsigned Current = contextPhases(Enclosing);
-  if (Current && !(Current & ~EntryPhases) &&
+  if (removalsAllowedIn(Enclosing, Deferred, Field, Phases) &&
       isOwnActorObject(Object, &Context))
     return;
   // The call that added the entry with a fresh key removes it by that key.

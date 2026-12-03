@@ -311,6 +311,12 @@ struct CCaptureCredits {
   /// one of this work's annotations (the root finder's); unset where findings
   /// are dropped.
   std::function<void(llvm::function_ref<void(const Decl *)>)> EachAnnotated;
+  /// The phase rule's own test (ActorPhaseCheck): whether the root of
+  /// \p Owner may remove from \p Member on the actor's own object (a
+  /// function of Member's removal phases, its class's constructor or
+  /// destructor). There the entries rule's refinements credit nothing
+  /// (CONTRACTS.md §2.3, after the re-audit of the refinements); unset: never.
+  std::function<bool(const Decl *Owner, const FieldDecl *Member)> RemovesFrom;
   /// By rule and canonical type, once asked: the first declaration of the
   /// translation unit carrying the rule's annotation that is a slot or a
   /// collection of that type, or one of whose slots is (CONTRACTS.md §2.5.0,

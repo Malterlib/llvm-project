@@ -641,6 +641,15 @@ private:
   /// the state of the first sink that asks, for `hasItsValue`).
   bool localProven(unsigned Place, CState &S);
   bool localCandidate(unsigned Place) const;
+  /// Of the entries rule: localCandidate, or a local the cells pass takes
+  /// only where it binds it to a declared owner's parameter with a const
+  /// twin (P6, design (b)).
+  bool entryCandidate(unsigned Place) const;
+  /// Whether operand \p iOperand of \p Instruction is bound to a `T &`
+  /// parameter of a declared owner's member function (the object's own type)
+  /// with a const twin (P6).
+  bool ownerConstTwinArgument(const CInstruction &Instruction,
+                              unsigned iOperand) const;
   /// A by-copy capture of the closure whose call operator this root is (its
   /// member, `This` stepped to it) (CONTRACTS.md §2.5.0, after the sixth
   /// audit).
@@ -1210,6 +1219,41 @@ private:
   /// copy of one) and used only by its own member functions.
   bool iteratorOf(const COperand &Object, const CEntryOf &Expected,
                   bool bMember, llvm::DenseSet<unsigned> &Seen);
+  /// Whether Member is a declared owner (§3.3): it owns its elements, so one
+  /// leaves it only by a member function of it (CONTRACTS.md §2.3
+  /// "Usability on real actors", P2 and P4a), and the root may not remove
+  /// from it (removesFromMember).
+  bool ownedMember(const CEntryOf &Expected) const;
+  /// Whether the root may remove from Member by the phase rule's own test
+  /// (CCaptureCredits::RemovesFrom: a function of Member's removal phases,
+  /// the constructor or destructor of its class): there a removal between
+  /// the making of an iterator or handle and its use is reported by nothing,
+  /// so the refinements credit none (CONTRACTS.md §2.3, after the re-audit
+  /// of the refinements).
+  bool removesFromMember(const CEntryOf &Expected) const;
+  /// Whether \p Method, a member function of an iterator or handle of Member
+  /// (a declared owner), gives what it is at: a conversion function to a
+  /// pointer or reference to an element (P2: the real TCMap's iterator has
+  /// no `operator *`, its insert-or-find handle converts to the element).
+  bool memberDereference(const CXXMethodDecl *Method,
+                         const CEntryOf &Expected) const;
+  /// Whether \p Method, a member function of an iterator of Member (a
+  /// declared owner), only steps it or removes the element it is at (P4a).
+  bool memberIteratorStep(const CXXMethodDecl *Method,
+                          const CEntryOf &Expected) const;
+  /// Whether \p Method, a member function of \p Class (an iterator or
+  /// handle of Member) given it as operand \p iOperand, is on the closed
+  /// list of its uses (P4a; CONTRACTS.md §2.3 "After the audit of the
+  /// refinements"): a test, a step, `*`, `->`, `f_GetCurrent`, a conversion
+  /// to the element, `f_Next`, `f_Prev`, `f_Remove`, `f_GetIterator() const`,
+  /// the real framework's observers by name; not any const member function
+  /// (a `mutable` member can re-point it).
+  bool memberIteratorUse(const CXXMethodDecl *Method, unsigned iOperand,
+                         const CXXRecordDecl *Class,
+                         const CEntryOf &Expected) const;
+  /// Whether \p Call gives what an iterator or handle of Member (a declared
+  /// owner) is at: memberDereference on an object iteratorOf takes for one.
+  bool memberIteratorGives(const CInstruction &Call, const CEntryOf &Expected);
   /// Whether an argument of type \p Parameter, whose own types are \p Own,
   /// can give back an element \p Referent (CONTRACTS.md §3.4 canGiveBack).
   bool canGiveBack(QualType Parameter, llvm::ArrayRef<QualType> Own,
@@ -1393,6 +1437,58 @@ static bool constTwin(const CXXMethodDecl *Method, const ASTContext &Context) {
 }
 static unsigned objectShift(const CXXMethodDecl *Method) {
   return Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
+}
+/// Whether parameter \p iParameter of \p Method, a reference to non-const
+/// (`T &`), has a const twin: a member function of the same name found by
+/// member lookup, not deleted, with the same object (constness and
+/// reference qualifier) and the same parameter types but that one, which is
+/// `T const &` (CONTRACTS.md §2.3 "Usability on real actors", P6: the real
+/// TCVector's `f_Insert(t_CData &)` beside `f_Insert(t_CData const &)`).
+static bool parameterConstTwin(const CXXMethodDecl *Method,
+                               unsigned iParameter,
+                               const ASTContext &Context) {
+  if (!Method || iParameter >= Method->getNumParams())
+    return false;
+  const QualType Parameter = Method->getParamDecl(iParameter)->getType();
+  if (!Parameter->isLValueReferenceType() ||
+      Parameter.getNonReferenceType().isConstQualified())
+    return false;
+  llvm::SmallVector<const NamedDecl *, 4> Found;
+  if (!lookupMember(Method->getParent(), Method->getDeclName(),
+                    !Method->isStatic(), Found))
+    return false;
+  for (const NamedDecl *Each : Found) {
+    // Otherwise identical: also the result type, and neither a template
+    // (CONTRACTS.md §2.3 "After the audit of the refinements"; a member
+    // template is found as one, never as a twin).
+    const auto *Twin = dyn_cast<CXXMethodDecl>(Each->getUnderlyingDecl());
+    if (!Twin || Twin == Method || Twin->isDeleted() ||
+        Method->getPrimaryTemplate() ||
+        !Context.hasSameType(Twin->getReturnType(), Method->getReturnType()) ||
+        Twin->getNumParams() != Method->getNumParams() ||
+        Twin->isStatic() != Method->isStatic() ||
+        Twin->isConst() != Method->isConst() ||
+        Twin->getRefQualifier() != Method->getRefQualifier() ||
+        Twin->isExplicitObjectMemberFunction() !=
+            Method->isExplicitObjectMemberFunction())
+      continue;
+    bool bSame = true;
+    for (unsigned i = 0; i < Twin->getNumParams() && bSame; ++i) {
+      const QualType Mine = Twin->getParamDecl(i)->getType();
+      if (i != iParameter) {
+        bSame = Context.hasSameType(Mine, Method->getParamDecl(i)->getType());
+        continue;
+      }
+      bSame = Mine->isLValueReferenceType() &&
+              Mine.getNonReferenceType().isConstQualified() &&
+              Context.hasSameType(
+                  Mine.getNonReferenceType().getUnqualifiedType(),
+                  Parameter.getNonReferenceType().getUnqualifiedType());
+    }
+    if (bSame)
+      return true;
+  }
+  return false;
 }
 /// Whether \p Method is called on its object as const.
 static bool constObject(const CXXMethodDecl *Method) {
@@ -2276,6 +2372,25 @@ void CVerification::formViews(const COperand &Operand,
   }
 }
 
+bool CVerification::ownerConstTwinArgument(const CInstruction &Instruction,
+                                          unsigned iOperand) const {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Instruction.Declaration);
+  if (Instruction.Op != EOp::Call || !onObject(Method) || !Types ||
+      iOperand >= Instruction.Operands.size() || iOperand < 1 ||
+      static_cast<ECall>(Instruction.Kind) == ECall::Indirect)
+    return false;
+  const QualType Object =
+      !Instruction.OperandOwnTypes.empty() &&
+              !Instruction.OperandOwnTypes[0].empty()
+          ? Instruction.OperandOwnTypes[0].front()
+          : Context.getCanonicalTagType(Method->getParent());
+  return !Object.isNull() &&
+         Types->is(Object->isPointerType() ? Object->getPointeeType()
+                                           : Object.getNonReferenceType(),
+                   KindOwner) &&
+         parameterConstTwin(Method, iOperand - objectShift(Method), Context);
+}
+
 void CVerification::leavesAt(unsigned Block, unsigned Index,
                             unsigned iOperand, CState &S, const CValue &Own,
                             const CValue &, bool) {
@@ -2429,12 +2544,18 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
   llvm::SmallVector<const Decl *, 2> Slots;
   llvm::DenseSet<unsigned> Seen;
   formViews(Form, User, Slot, Slots, Seen);
+  // Of the entries rule, an argument bound to a reference to non-const of a
+  // member function of a declared owner (the object's own type) that has a
+  // const twin for it is judged as given to that twin: made const, not a
+  // view leaving (CONTRACTS.md §2.3 "Usability on real actors", P6; the
+  // trust of A3 / A4).
+  const bool bOwnerConstTwin = ownerConstTwinArgument(Instruction, iOperand);
   for (const Decl *Declared : Slots)
     for (const CRow &Row : Rows)
       if (Row.Cell == ECell::Leaving && Row.Site == ESite::MutableViewEscapes &&
           carries(Declared, Row.Annotation) &&
           !(Row.Annotation == EAnnotation::ActorEntriesOf &&
-            entriesExcluded(IR.Owner)))
+            (entriesExcluded(IR.Owner) || bOwnerConstTwin)))
         report(CRowFinding::EKind::Unfollowed, Instruction,
                iOperand < Instruction.Operands.size() ? iOperand : 0,
                dyn_cast<NamedDecl>(Declared));
@@ -2575,6 +2696,54 @@ bool CVerification::localCandidate(unsigned Place) const {
                               !Variable->isExceptionVariable() &&
                               !Variable->hasInit();
   return Solver.isExact(Place) &&
+         (Initialized.contains(Place) || bDeclaredEmpty) &&
+         !Solver.readWithoutValue(Place);
+}
+
+bool CVerification::entryCandidate(unsigned Place) const {
+  if (localCandidate(Place))
+    return true;
+  // (CONTRACTS.md §2.3 "Usability on real actors", P6, design (b).) A local
+  // the cells pass takes only where it binds it to a declared owner's `T &`
+  // parameter with a const twin, judged as that twin, which can't change
+  // it: the all-stores rule holds as for one not taken. Of the object
+  // itself (no steps), taken by that one instruction alone.
+  const CPlace &Made = Solver.place(Place);
+  const CCellObject *Object = Solver.cellObject(Place);
+  if (Made.Root != ERoot::Local || !Made.Path.empty() || !Object ||
+      Object->Place != Place || !Object->bTaken || !Object->bAtInstruction ||
+      Object->bAlsoByInstruction || Object->bParameter ||
+      Object->Block >= IR.Blocks.size() ||
+      Object->Index >= IR.Blocks[Object->Block].Instructions.size())
+    return false;
+  const CInstruction &Taking =
+      IR.Blocks[Object->Block].Instructions[Object->Index];
+  // Every operand of the taking call that names the local (its address, or
+  // a register made as its address) is such an argument; the object of the
+  // call isn't one.
+  bool bBound = false;
+  for (unsigned iOperand = 0; iOperand < Taking.Operands.size(); ++iOperand) {
+    const COperand &Given = Taking.Operands[iOperand];
+    const CInstruction *Addr = definition(Given);
+    const bool bNames =
+        ((Given.Kind == EOperand::Address || Given.Kind == EOperand::Place ||
+          Given.Kind == EOperand::Object) &&
+         Given.Id == Place) ||
+        (Addr && Addr->Op == EOp::Addr && Addr->Target.Kind == EOperand::Place &&
+         Addr->Target.Id == Place);
+    if (!bNames)
+      continue;
+    if (!ownerConstTwinArgument(Taking, iOperand))
+      return false;
+    bBound = true;
+  }
+  if (!bBound)
+    return false;
+  const auto *Variable = dyn_cast_or_null<VarDecl>(declarationOf(Place));
+  const bool bDeclaredEmpty = Variable && !isa<ParmVarDecl>(Variable) &&
+                              !Variable->isExceptionVariable() &&
+                              !Variable->hasInit();
+  return Variable && !isa<ParmVarDecl>(Variable) &&
          (Initialized.contains(Place) || bDeclaredEmpty) &&
          !Solver.readWithoutValue(Place);
 }
@@ -5248,9 +5417,23 @@ CVerification::EGives CVerification::memberGives(const CInstruction &Call,
   if (Result->isReferenceType() && Referent->isPointerType() &&
       isElementTypeOf(Referent->getPointeeType(), Of, Context))
     return EGives::OwnerSlot;
+  // An iterator or handle of Member (CONTRACTS.md §2.3 "After the audit of
+  // the refinements"): never what a REMOVAL gives (RemovingMethods: what it
+  // returns has left Member), and only of Member reached without a pointer
+  // or owner member on the path (one re-pointed while the iterator lives
+  // would leave it walking another object's Member).
   if (Result->isRecordType() &&
       isEntryOfOwnerType(Result, Of.getNonReferenceType(), Context))
-    return EGives::Iterator;
+    return Method->getIdentifier() &&
+                   matchesNamePattern(identifierTextOf(Method),
+                                      vocabulary().RemovingMethods.names())
+               ? EGives::None
+           : llvm::any_of(Expected.Path.Steps,
+                          [](const CStep &Step) {
+                            return Step.Kind == EStep::Deref;
+                          })
+               ? EGives::None
+               : EGives::Iterator;
   return EGives::None;
 }
 
@@ -5370,6 +5553,19 @@ bool CVerification::iteratorOf(const COperand &Object, const CEntryOf &Expected,
     return false;
   for (const CInstruction *Write : It->second) {
     if (Write->Op == EOp::Call) {
+      // Another iterator at the same place, from one of Member's own (a
+      // declared owner: `f_GetIterator() const`, P4a).
+      if (const auto *Copy = dyn_cast_or_null<CXXMethodDecl>(Write->Declaration);
+          bMember && ownedMember(Expected) && Copy && Copy->isConst() &&
+          !Copy->isStatic() && Copy->getNumParams() == 0 &&
+          Copy->getIdentifier() && Copy->getName() == "f_GetIterator" &&
+          Write->Operands.size() == 1 &&
+          static_cast<ECall>(Write->Kind) != ECall::Indirect &&
+          Copy->getReturnType()->getAsCXXRecordDecl() &&
+          Copy->getReturnType()->getAsCXXRecordDecl()->getCanonicalDecl() ==
+              Class->getCanonicalDecl() &&
+          iteratorOf(Write->Operands[0], Expected, bMember, Seen))
+        continue;
       if ((bMember ? memberGives(*Write, Expected)
                    : collectionGives(*Write, Expected)) != EGives::Iterator)
         return false;
@@ -5413,11 +5609,14 @@ bool CVerification::iteratorOf(const COperand &Object, const CEntryOf &Expected,
       return false;
     // Of it as the object: a const member function, a dereference, a step;
     // nothing that can move it elsewhere (an assignment, a member function
-    // that repoints it).
+    // that repoints it). Of Member's own (a declared owner), also what gives
+    // the element it is at (P2).
+    // Of Member's own, only the closed list (P4a).
     const OverloadedOperatorKind Operator = Method->getOverloadedOperator();
-    if (Use.Operand == 0 && !Method->isConst() && Operator != OO_Star &&
-        Operator != OO_Arrow && Operator != OO_PlusPlus &&
-        Operator != OO_MinusMinus)
+    if (bMember ? !memberIteratorUse(Method, Use.Operand, Class, Expected)
+                : Use.Operand == 0 && !Method->isConst() &&
+                      Operator != OO_Star && Operator != OO_Arrow &&
+                      Operator != OO_PlusPlus && Operator != OO_MinusMinus)
       return false;
     if (Use.Operand != 0) {
       const unsigned iParameter = Use.Operand - 1;
@@ -5431,6 +5630,107 @@ bool CVerification::iteratorOf(const COperand &Object, const CEntryOf &Expected,
     }
   }
   return true;
+}
+
+bool CVerification::ownedMember(const CEntryOf &Expected) const {
+  return Types && Expected.Of &&
+         Types->is(Expected.Of->getType().getNonReferenceType(), KindOwner) &&
+         !removesFromMember(Expected);
+}
+
+bool CVerification::removesFromMember(const CEntryOf &Expected) const {
+  return Expected.Of && Credits && Credits->RemovesFrom && IR.Owner &&
+         Credits->RemovesFrom(IR.Owner, Expected.Of);
+}
+
+bool CVerification::memberDereference(const CXXMethodDecl *Method,
+                                      const CEntryOf &Expected) const {
+  if (!Method || Method->isStatic() || !ownedMember(Expected))
+    return false;
+  // A conversion function (P2); `->`, `f_GetCurrent` and `f_GetResult` (the
+  // real TCMapResult's, which gives what `*` gives) with no argument (P4a's
+  // closed list).
+  const auto *Conversion = dyn_cast<CXXConversionDecl>(Method);
+  if (!Conversion && !(Method->getNumParams() == 0 &&
+                       (Method->getOverloadedOperator() == OO_Arrow ||
+                        (Method->getIdentifier() &&
+                         (Method->getName() == "f_GetCurrent" ||
+                          Method->getName() == "f_GetResult")))))
+    return false;
+  const QualType To = Conversion ? Conversion->getConversionType()
+                                 : Method->getReturnType();
+  return (To->isPointerType() || To->isReferenceType()) &&
+         isElementTypeOf(To->isPointerType() ? To->getPointeeType()
+                                             : To.getNonReferenceType(),
+                         Expected.Of->getType(), Context);
+}
+
+bool CVerification::memberIteratorStep(const CXXMethodDecl *Method,
+                                       const CEntryOf &Expected) const {
+  // P4a's closed list of what an iterator of Member (a declared owner) may
+  // be used by besides its const member functions, a dereference and `++`
+  // / `--`: `f_Next`, `f_Prev` (a step) and `f_Remove` (a removal from
+  // Member, judged by the phase rule), each with no argument.
+  return Method && !Method->isStatic() && Method->getNumParams() == 0 &&
+         Method->getIdentifier() &&
+         llvm::is_contained({StringRef("f_Next"), StringRef("f_Prev"),
+                             StringRef("f_Remove")},
+                            Method->getName()) &&
+         ownedMember(Expected);
+}
+
+bool CVerification::memberIteratorUse(const CXXMethodDecl *Method,
+                                      unsigned iOperand,
+                                      const CXXRecordDecl *Class,
+                                      const CEntryOf &Expected) const {
+  const OverloadedOperatorKind Operator = Method->getOverloadedOperator();
+  // A test: a comparison (either operand), `!`, the conversion to `bool`.
+  if (Operator == OO_EqualEqual || Operator == OO_ExclaimEqual)
+    return true;
+  if (iOperand != 0)
+    return false;
+  if (const auto *Conversion = dyn_cast<CXXConversionDecl>(Method);
+      Conversion && Conversion->getConversionType()->isBooleanType())
+    return true;
+  // A step, `*`, `->`.
+  if (Operator == OO_Exclaim || Operator == OO_PlusPlus ||
+      Operator == OO_MinusMinus || Operator == OO_Arrow ||
+      (Operator == OO_Star && Method->getNumParams() == 0))
+    return true;
+  // `f_GetIterator() const`, another such iterator.
+  if (const CXXRecordDecl *Result = Method->getReturnType()->getAsCXXRecordDecl();
+      Method->isConst() && Method->getNumParams() == 0 &&
+      Method->getIdentifier() && Method->getName() == "f_GetIterator" &&
+      Result && Class &&
+      Result->getCanonicalDecl() == Class->getCanonicalDecl())
+    return true;
+  // What only observes the real framework's iterators and handles (const,
+  // no argument; read in their declarations: TCMapResult's `f_WasCreated`,
+  // TCMapIterator's `f_GetKey`, the map, list and vector iterators'
+  // `f_GetLen`, the node handles' `f_IsEmpty`), of a declared owner's: the
+  // trust is on the framework's types.
+  if (Method->isConst() && Method->getNumParams() == 0 &&
+      Method->getIdentifier() &&
+      llvm::is_contained({StringRef("f_WasCreated"), StringRef("f_GetKey"),
+                          StringRef("f_GetLen"), StringRef("f_IsEmpty")},
+                         Method->getName()) &&
+      ownedMember(Expected))
+    return true;
+  // A conversion to the element, `f_GetCurrent`, `f_Next`, `f_Prev`,
+  // `f_Remove` (of a declared owner's).
+  return memberDereference(Method, Expected) ||
+         memberIteratorStep(Method, Expected);
+}
+
+bool CVerification::memberIteratorGives(const CInstruction &Call,
+                                        const CEntryOf &Expected) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Call.Declaration);
+  if (Call.Op != EOp::Call || Call.Operands.size() != 1 || !Method ||
+      Method->isStatic() || static_cast<ECall>(Call.Kind) == ECall::Indirect ||
+      !memberDereference(Method, Expected))
+    return false;
+  llvm::DenseSet<unsigned> Iterators;
+  return iteratorOf(Call.Operands[0], Expected, true, Iterators);
 }
 
 std::optional<CVerification::CEntryOf>
@@ -5574,7 +5874,7 @@ bool CVerification::entryLoaded(const COperand &Designated, CState &S,
       storesByPlace();
       const auto Stores = StoresInto.find(Designated.Id);
       if (!bByValue ||
-          (localCandidate(Designated.Id) && Stores != StoresInto.end() &&
+          (entryCandidate(Designated.Id) && Stores != StoresInto.end() &&
            Stores->second.size() == 1))
         return rangeElement(Designated.Id, Expected, bByValue, S);
     }
@@ -5640,7 +5940,7 @@ bool CVerification::entryLoaded(const COperand &Designated, CState &S,
     llvm::DenseSet<unsigned> FormSeen;
     formPlaces(Designated, Places, FormSeen);
     if (!Places.empty() && llvm::all_of(Places, [&](unsigned Place) {
-          return localCandidate(Place);
+          return entryCandidate(Place);
         }))
       return llvm::all_of(Places, [&](unsigned Place) {
         return localEntryProven(Place, S, Expected);
@@ -5676,7 +5976,7 @@ bool CVerification::localEntryProven(unsigned Place, CState &S,
   // under the assumption dropped, until nothing changes.
   llvm::DenseSet<unsigned> Assumed;
   for (const auto &[Each, Stored] : StoresInto)
-    if (localCandidate(Each))
+    if (entryCandidate(Each))
       Assumed.insert(Each);
   for (bool bChanged = true; bChanged;) {
     bChanged = false;
@@ -5781,6 +6081,14 @@ bool CVerification::entryProven(const COperand &Operand, CState &S,
         bProven = entryProven(*Moved, S, Expected, Seen);
         break;
       }
+      // What an iterator of Member (a declared owner) converts to (P2).
+      if (Callee->getReturnType()->isPointerType() &&
+          hasSite(EAnnotation::ActorEntriesOf, ECell::Source,
+                  ESite::MemberElement) &&
+          memberIteratorGives(Made, Expected)) {
+        bProven = true;
+        break;
+      }
       // A member function annotated alike on its result, called on the
       // path, nothing under initialization (form d).
       if (!Made.Operands.empty() &&
@@ -5854,6 +6162,12 @@ bool CVerification::entryDesignated(const COperand &Operand, CState &S,
       return false;
     if (const COperand *Moved = movedArgument(Operand))
       return entryDesignated(*Moved, S, Expected, Seen);
+    // What an iterator or handle of Member (a declared owner) converts to
+    // (P2: the insert-or-find handle the map declares as its own type).
+    if (hasSite(EAnnotation::ActorEntriesOf, ECell::Source,
+                ESite::MemberElement) &&
+        memberIteratorGives(*Made, Expected))
+      return true;
     if (!Made->Operands.empty() &&
         (fromBaseUnmade(objectPath(Made->Operands[0]), S) ||
          !pathMade(Made->Operands[0], S)))
@@ -6123,6 +6437,16 @@ CVerification::argumentOf(QualType Parameter, const COperand &Operand,
   auto ElementOf = [&](QualType Type) {
     return isElementTypeOf(Type, Of, Context);
   };
+  // Can it give back an element of Member (§3.4, the parameter's type and the
+  // argument's own types)? A Member whose elements can't be told: yes.
+  auto GivesBack = [&](QualType Given,
+                               llvm::ArrayRef<QualType> GivenOwn) {
+    llvm::SmallVector<QualType, 4> Elements;
+    elementTypesOf(Of, Context, Elements);
+    return Elements.empty() || llvm::any_of(Elements, [&](QualType Element) {
+             return canGiveBack(Given, GivenOwn, Element);
+           });
+  };
   // A callable (of the parameter, or the argument's own type): the
   // collection would run it on its slots; null of one too, as the old engine
   // has it (REDESIGN-STATE.md Assignment 24 item 1, disagreement 4). An
@@ -6204,28 +6528,26 @@ CVerification::argumentOf(QualType Parameter, const COperand &Operand,
     Judged.bProven = entryDesignated(Designated, S, Expected, Seen);
   } else if (Referent->isPointerType() ||
              ((Referent->isRecordType() || Referent->isArrayType()) &&
-              (isIteratorType(Referent) || canReferBack(Referent, Context) ||
+              (isIteratorType(Referent) ||
+               GivesBack(Parameter, Own) ||
                Referent.getCanonicalType().getUnqualifiedType() ==
                    Collection.getCanonicalType().getUnqualifiedType()))) {
-    // Anything else that can carry entries: only a collection on the same
-    // path annotated with the same member, or one made empty.
+    // Anything else that can carry entries (that can give an element back,
+    // §3.4 canGiveBack: a string holds characters only, CONTRACTS.md §2.3
+    // "Usability on real actors", P1a): only a collection on the same path
+    // annotated with the same member, or one made empty.
     // (Null too, as the old engine has it: REDESIGN-STATE.md Assignment 24
     // item 1, disagreement 4.)
     Judged.bProven = Operand.Kind != EOperand::Null &&
                      collectionProven(Designated, S, Expected, Collection);
   } else {
     // A key: what can't give back an element of Member; given by value or by
-    // reference to const. Bound to a reference to non-const (`K &&` of a
-    // forwarding reference too) it is reported, null and numbers included,
-    // as the old engine has it (REDESIGN-STATE.md Assignment 24,
-    // disagreement 9).
-    llvm::SmallVector<QualType, 4> Elements;
-    elementTypesOf(Of, Context, Elements);
-    Judged.bProven =
-        !(Parameter->isReferenceType() && !Referent.isConstQualified()) &&
-        !Elements.empty() && llvm::none_of(Elements, [&](QualType Element) {
-          return canGiveBack(Parameter, Own, Element);
-        });
+    // reference, to const or not (`K &&` of a forwarding reference too):
+    // plain data unrelated to the element can't carry one whatever the
+    // callee writes into it (CONTRACTS.md §2.3 "Usability on real actors",
+    // P1b, settling disagreement 9 as the text has it; a reference to a
+    // pointer to the element is judged above, as an element).
+    Judged.bProven = !GivesBack(Parameter, Own);
   }
   return Judged;
 }
@@ -6520,7 +6842,8 @@ bool CVerification::rangeElement(unsigned Place, const CEntryOf &Expected,
   if (!Loop || !Expected.Of)
     return false;
   // Its hidden iterators, each made by a call on what is asked.
-  bool bMember = true, bCollection = true, bAny = false;
+  bool bMember = true, bCollection = true, bAny = false, bIteratorForm = false;
+  QualType CollectionType;
   for (const auto &[Hidden, Variable] : IR.RangeLoopVariables) {
     if (Variable != Loop)
       continue;
@@ -6543,27 +6866,61 @@ bool CVerification::rangeElement(unsigned Place, const CEntryOf &Expected,
       if (!Call || Call->Op != EOp::Call || Call->Operands.empty() ||
           !givenValue(Call->Operands[0], S) || !pathMade(Call->Operands[0], S))
         return false;
-      // Of a free `begin` / `end`, only a pointer into what it ranges over
-      // (the real TCVector's), not an iterator object (the real TCMap's
-      // `f_GetIterator()`, which can remove the entry it is at), as the old
-      // engine has it.
+      // Of a free `begin` / `end`, a pointer into what it ranges over (the
+      // real TCVector's), or what it ranges over's own iterator form (the
+      // real TCMap's `f_GetIterator()`, through `begin(&&)`, an end sentinel
+      // of its own): of Member a declared owner (P4a) by reference, of a
+      // collection annotated alike of the pointer form by value (P4b),
+      // below; anything else (the old engine's rule) nothing.
       if (const auto *Free = dyn_cast_or_null<FunctionDecl>(Call->Declaration);
           Free && !onObject(dyn_cast<CXXMethodDecl>(Free)) &&
-          !Free->getReturnType()->isPointerType())
-        return false;
-      bMember = bMember && objectPath(Call->Operands[0]) ==
-                               member(Expected.Path, Expected.Of);
+          !Free->getReturnType()->isPointerType()) {
+        // (The `end` is only compared with the `begin`: never dereferenced.)
+        const QualType Ranged =
+            Free->getNumParams() ? Free->getParamDecl(0)->getType()
+                                 : QualType();
+        const bool bEnd = Free->getIdentifier() && Free->getName() == "end";
+        if (Ranged.isNull() || !Free->getReturnType()->isRecordType() ||
+            (!bEnd && !isEntryOfOwnerType(Free->getReturnType(),
+                                          Ranged.getNonReferenceType(),
+                                          Context)))
+          return false;
+        bIteratorForm = true;
+      }
+      // (Given by reference to a free `begin(&&)` that gives its own
+      // iterator form: the place it names. A free `begin` that gives a
+      // pointer is no range over Member, as before: nothing says the pointer
+      // is into it, round322-verify:144.)
+      const COperand Ranged = bIteratorForm &&
+                                      Call->Operands[0].Kind ==
+                                          EOperand::Address
+                                  ? COperand{EOperand::Place,
+                                             Call->Operands[0].Id, nullptr}
+                                  : Call->Operands[0];
+      bMember = bMember &&
+                objectPath(Ranged) == member(Expected.Path, Expected.Of);
       const CCollection Collection = collectionOf(Call->Operands[0]);
       bCollection = bCollection && Collection &&
                     creditedEntriesOf(Collection.Declared) == Expected.Of &&
                     samePath(Collection.Holder, Expected.Path, Expected.Of);
+      if (Collection)
+        CollectionType = cast<ValueDecl>(Collection.Declared)
+                             ->getType()
+                             .getNonReferenceType();
       bAny = true;
     }
   }
-  if (!bAny || (!bMember && !bCollection))
-    return false;
   const QualType Type = Loop->getType();
   const QualType Of = Expected.Of->getType();
+  if (bIteratorForm) {
+    bMember = bMember && ownedMember(Expected);
+    bCollection = bCollection && bLoaded && !CollectionType.isNull() &&
+                  entriesOfShape(CollectionType, Expected.Of, Context) ==
+                      EEntriesOfShape::Pointers &&
+                  !removesFromMember(Expected);
+  }
+  if (!bAny || (!bMember && !bCollection))
+    return false;
   // By reference, an element of Member or of a collection of the intrusive
   // form; by value, of a collection of pointers, the stored pointer.
   if (!bLoaded)

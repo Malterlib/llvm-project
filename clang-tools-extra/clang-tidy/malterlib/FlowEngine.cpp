@@ -348,6 +348,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       Scratch.Static = Credits.Static;
       Scratch.Proven = Credits.Proven;
       Scratch.Asked = &Into.Asked;
+      Scratch.RemovesFrom = Credits.RemovesFrom;
       CFlowSolver Solver(*IR, Context, Contracts, *Defaults);
       verifyRows(Had, Solver, Context, Types, [](const CRowFinding &) {},
                  &Scratch, Defaults.get());
@@ -379,6 +380,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   // const from what names no declaration (CONTRACTS.md §2.5.0): one walk of
   // the translation unit, when first asked.
   Credits.bListViews = Exclusions && Exclusions->bList;
+  Credits.RemovesFrom = RemovesFrom;
   Credits.EachAnnotated =
       [&AnnotatedDecls](llvm::function_ref<void(const Decl *)> Each) {
         for (const Decl *Declared : AnnotatedDecls)
@@ -555,6 +557,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       Exclusions);
   Credits.RootAsks = nullptr;
   Credits.EachAnnotated = nullptr;
+  Credits.RemovesFrom = nullptr;
 }
 
 } // namespace clang::tidy::malterlib::flow
