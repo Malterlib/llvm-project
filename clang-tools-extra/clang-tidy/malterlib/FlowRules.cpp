@@ -783,10 +783,13 @@ private:
   bool partLocal(unsigned Place);
   std::optional<llvm::DenseSet<unsigned>> PartLocals;
   const llvm::DenseSet<unsigned> *AssumedPartLocals = nullptr;
-  /// \p Operand points to a whole object, not into an array (the old
-  /// engine's namesWholeObject and wholeObjectPointer): `this`, the address
-  /// of a variable or of a member that isn't an array, a local holding one
-  /// or whose values can't be told.
+  /// \p Operand may point to a whole object, not into an array (the old
+  /// engine's namesWholeObject and wholeObjectPointer, through every spelling
+  /// the lowering normalizes): `this`, the address of a variable or of a
+  /// member that isn't an array, `&*` of one, any arm of a conditional (a
+  /// comma, a statement expression, a lambda called in place) that is one, a
+  /// conversion to a base or adding const of one, a local or a temporary a
+  /// reference extends holding one or whose values can't be told.
   bool partWhole(const COperand &Operand, llvm::DenseSet<unsigned> &Seen);
   /// \p Operand designates exactly the object of the function (`This`, its
   /// bases, the explicit object, a local pointer or reference made only from
@@ -3862,7 +3865,19 @@ bool CVerification::partWhole(const COperand &Operand,
                     dyn_cast_or_null<FieldDecl>(Stepped.Declaration);
                 Field && !Field->getType()->isArrayType())
               return true;
+          // `&*p` (spelled so, `__builtin_addressof(*p)`, through a reference
+          // bound to `*p` or cast to one): what `p` points to.
+          if (Stepped.Op == EOp::Deref && partWhole(Stepped.Target, Seen))
+            return true;
         }
+      break;
+    case EOp::Move:
+      // A conditional, a comma, a statement expression, a lambda called in
+      // place: any arm that is one (an arm that gives no value, a throw,
+      // isn't).
+      for (const COperand &Arm : Made.Operands)
+        if (partWhole(Arm, Seen))
+          return true;
       break;
     case EOp::Pointer:
       // Past a conversion to a base or adding const.
@@ -3873,8 +3888,9 @@ bool CVerification::partWhole(const COperand &Operand,
         return true;
       break;
     case EOp::Load: {
-      // A local: any value stored into it that is one, or values that can't
-      // be told (its address taken); a parameter isn't.
+      // A local, or a temporary a reference extends: any value stored into
+      // it that is one, or values that can't be told (its address taken); a
+      // parameter isn't.
       llvm::SmallVector<unsigned, 2> Places;
       llvm::DenseSet<unsigned> FormSeen;
       formPlaces(Made.Target, Places, FormSeen);
@@ -3882,8 +3898,10 @@ bool CVerification::partWhole(const COperand &Operand,
         const CPlace &Loaded = Solver.place(Place);
         const auto *Variable =
             dyn_cast_or_null<VarDecl>(declarationNamed(Loaded));
-        if (Loaded.Root != ERoot::Local || !Loaded.Path.empty() ||
-            !Variable || isa<ParmVarDecl>(Variable))
+        if (!Loaded.Path.empty() ||
+            (Loaded.Root != ERoot::Temporary &&
+             (Loaded.Root != ERoot::Local || !Variable ||
+              isa<ParmVarDecl>(Variable))))
           continue;
         if (!localCandidate(Place))
           return true;
