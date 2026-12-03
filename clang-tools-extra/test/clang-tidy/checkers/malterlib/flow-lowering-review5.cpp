@@ -492,7 +492,8 @@ void fO7c(D *p) { delete p; }
 // CHECK-NEXT: goto -> B2
 
 // O6: atomic builtins are `unknown` over their operands, written as an
-// AtomicExpr or as a call.
+// AtomicExpr; one written as a call that the builtin table doesn't list is a
+// call by its declaration (Assignment 35, design (a)).
 void fO6(_Atomic int *p, int *r) { use(__c11_atomic_fetch_add(p, 1, 5)); use(__atomic_load_n(r, 5)); __c11_atomic_store(p, 3, 0); use(__sync_fetch_and_add(r, 4)); }
 // CHECK-LABEL: root fO6 function
 // CHECK:  B0 entry
@@ -515,7 +516,7 @@ void fO6(_Atomic int *p, int *r) { use(__c11_atomic_fetch_add(p, 1, 5)); use(__a
 // CHECK-NEXT: %5 = load Local(p)  ;{{.*}}
 // CHECK-NEXT: unknown AtomicExpr [%5, num, num]  ;{{.*}}
 // CHECK-NEXT: %6 = load Local(r)  ;{{.*}}
-// CHECK-NEXT: %7 = unknown CallExpr [%6, num]  ;{{.*}}
+// CHECK-NEXT: %7 = call direct __sync_fetch_and_add_4 [%6, num]  ;{{.*}}
 // CHECK-NEXT: call direct use [%7] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B4 !B5
 

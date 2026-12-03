@@ -416,7 +416,8 @@ void fF3() { auto f = fptr(); f(); }
 // CHECK-NEXT: unwound [Local(f)]  ;{{.*}}
 // CHECK-NEXT: goto -> B5
 
-// #10: an atomic builtin, by its ID, is an `unknown`.
+// #10: an atomic builtin, by its ID, is an `unknown`; one written as a call that the builtin table doesn't list is a
+// call by its declaration (Assignment 35, design (a)), here not throwing: clang declares it nothrow.
 void fAtomic(long *p) { use(__sync_val_compare_and_swap(p, 1, 2)); }
 // CHECK-LABEL: root fAtomic function
 // CHECK:  B0 entry
@@ -427,7 +428,7 @@ void fAtomic(long *p) { use(__sync_val_compare_and_swap(p, 1, 2)); }
 // CHECK-NEXT: %1 = load Local(p)  ;{{.*}}
 // CHECK-NEXT: %2 = compute [num]  ;{{.*}}
 // CHECK-NEXT: %3 = compute [num]  ;{{.*}}
-// CHECK-NEXT: %4 = unknown CallExpr [%1, %2, %3]  ;{{.*}}
+// CHECK-NEXT: %4 = call direct __sync_val_compare_and_swap_8 [%1, %2, %3]  ;{{.*}}
 // CHECK-NEXT: %5 = compute [%4]  ;{{.*}}
 // CHECK-NEXT: call direct use [%5] throws  ;{{.*}}
 // CHECK-NEXT: goto -> B2 !B3

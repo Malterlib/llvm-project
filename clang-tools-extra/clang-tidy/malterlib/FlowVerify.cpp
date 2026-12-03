@@ -138,17 +138,15 @@ bool typeidThrows(const CXXTypeidExpr *Typeid) {
 }
 
 /// Whether what an `unknown` stands for can throw, from the statements: an
-/// atomic builtin's, an `asm`'s or a builtin call's operation (its operands
-/// are lowered as instructions of their own) can't; a statement whose body
-/// isn't lowered, if anything in it can.
+/// atomic builtin's or an `asm`'s operation (its operands are lowered as
+/// instructions of their own) can't; a call by its callee's declaration; a
+/// statement whose body isn't lowered, if anything in it can.
 bool unknownCanThrow(const Stmt *S) {
   if (isa_and_nonnull<AtomicExpr>(S) || isa_and_nonnull<AsmStmt>(S))
     return false;
   if (const auto *Call = dyn_cast_or_null<CallExpr>(S))
-    return Call->getDirectCallee()
-               ? canThrow(Call->getDirectCallee()) &&
-                     !unmodelledBuiltinCannotThrow(Call->getDirectCallee())
-               : indirectCanThrow(Call);
+    return Call->getDirectCallee() ? canThrow(Call->getDirectCallee())
+                                   : indirectCanThrow(Call);
   return subtreeCanThrow(S);
 }
 
