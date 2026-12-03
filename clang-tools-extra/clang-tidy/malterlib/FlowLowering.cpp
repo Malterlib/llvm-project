@@ -1313,12 +1313,13 @@ private:
       return Parent;
     if (!bOwnParents) {
       bOwnParents = true;
+      // Each node with the first parent it is met under, entered once (a
+      // node can be a child of several, as an awaited operand is).
       std::function<void(const Stmt *)> Add = [&](const Stmt *S) {
         for (const Stmt *Child : S->children())
-          if (Child) {
-            OwnParents[Child] = DynTypedNode::create(*S);
+          if (Child &&
+              OwnParents.try_emplace(Child, DynTypedNode::create(*S)).second)
             Add(Child);
-          }
         if (const auto *Statement = dyn_cast<DeclStmt>(S))
           for (const Decl *Declared : Statement->decls()) {
             OwnParents[Declared] = DynTypedNode::create(*S);
@@ -7454,10 +7455,13 @@ void CLowering::markConstViews() {
     if (!S || Depth > 8)
       return 0;
     int Found = 0;
+    // Each node once: a node can be a child of several (an awaited operand
+    // is the operand, and inside the awaiter, of a `co_await`).
     llvm::SmallVector<const Stmt *, 16> Work{S};
+    llvm::DenseSet<const Stmt *> Seen;
     while (!Work.empty()) {
       const Stmt *At = Work.pop_back_val();
-      if (!At)
+      if (!At || !Seen.insert(At).second)
         continue;
       const ValueDecl *Named = nullptr;
       if (const auto *Ref = dyn_cast<DeclRefExpr>(At))
@@ -7527,9 +7531,10 @@ void CLowering::markConstViews() {
   if (const auto *Function = dyn_cast_or_null<FunctionDecl>(Root.Function);
       Function && Function->getBody()) {
     llvm::SmallVector<const Stmt *, 32> Work{Function->getBody()};
+    llvm::DenseSet<const Stmt *> Seen;
     while (!Work.empty()) {
       const Stmt *At = Work.pop_back_val();
-      if (!At || isa<LambdaExpr, BlockExpr>(At))
+      if (!At || isa<LambdaExpr, BlockExpr>(At) || !Seen.insert(At).second)
         continue;
       const ValueDecl *Named = nullptr;
       if (const auto *Ref = dyn_cast<DeclRefExpr>(At))
