@@ -264,6 +264,7 @@ Clang-Tidy Checks
    :doc:`malterlib-actor-dispatch-this <malterlib/actor-dispatch-this>`,
    :doc:`malterlib-actor-phase <malterlib/actor-phase>`,
    :doc:`malterlib-async-destroy <malterlib/async-destroy>`,
+   :doc:`malterlib-cast-away-const <malterlib/cast-away-const>`,
    :doc:`malterlib-coawait-precedence <malterlib/coawait-precedence>`,
    :doc:`malterlib-conceptual-prefix <malterlib/conceptual-prefix>`,
    :doc:`malterlib-continue-running-on-actor <malterlib/continue-running-on-actor>`,

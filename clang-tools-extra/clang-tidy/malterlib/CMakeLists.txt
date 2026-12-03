@@ -11,6 +11,8 @@ add_clang_library(clangTidyMalterlibModule STATIC
   AnnotationVerifier.cpp
   UseClassifier.cpp
   AsyncDestroyCheck.cpp
+  CastAwayConstCheck.cpp
+  CastAwayConstClassifier.cpp
   CheckedAccess.cpp
   CoawaitPrecedenceCheck.cpp
   ConceptualPrefixCheck.cpp

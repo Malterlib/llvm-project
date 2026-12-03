@@ -11,6 +11,7 @@
 #include "ActorDispatchThisCheck.h"
 #include "ActorPhaseCheck.h"
 #include "AsyncDestroyCheck.h"
+#include "CastAwayConstCheck.h"
 #include "CoawaitPrecedenceCheck.h"
 #include "ConceptualPrefixCheck.h"
 #include "ContinueRunningOnActorCheck.h"
@@ -46,6 +47,8 @@ public:
         "malterlib-actor-dispatch-this");
     CheckFactories.registerCheck<ActorPhaseCheck>("malterlib-actor-phase");
     CheckFactories.registerCheck<AsyncDestroyCheck>("malterlib-async-destroy");
+    CheckFactories.registerCheck<CastAwayConstCheck>(
+        "malterlib-cast-away-const");
     CheckFactories.registerCheck<CoawaitPrecedenceCheck>(
         "malterlib-coawait-precedence");
     CheckFactories.registerCheck<ConceptualPrefixCheck>(
