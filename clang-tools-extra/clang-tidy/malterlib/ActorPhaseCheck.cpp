@@ -2050,16 +2050,30 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
   const bool bEvery = Engine == flow::EEngine::Both || bForced;
   std::vector<flow::CRow> Rows;
   RulesRun.clear();
-  for (const llvm::ArrayRef<flow::CRow> Rule :
-       {flow::staticStorageRows(), flow::actorEntriesOfRows()}) {
+  const llvm::ArrayRef<flow::CRow> Rules[] = {flow::staticStorageRows(),
+                                              flow::actorEntriesOfRows()};
+  // Which rules the translation unit declares annotations of, in one walk
+  // that ends when every rule has one. Of the entries rows, any declaration
+  // written with the annotation, a template's pattern too: whether it is a
+  // misuse is decided on each instantiation, which the traversal doesn't
+  // visit.
+  bool bDeclaredOf[std::size(Rules)] = {};
+  flow::declaresAnnotated(Context, [&](const Decl *Declared) {
+    bool bAll = true;
+    for (size_t i = 0; i < std::size(Rules); ++i) {
+      if (!bDeclaredOf[i])
+        bDeclaredOf[i] =
+            flow::declaredWith(Declared, Rules[i].front().Annotation);
+      bAll = bAll && bDeclaredOf[i];
+    }
+    return bAll;
+  });
+  bool bAnyDeclared = false;
+  for (size_t i = 0; i < std::size(Rules); ++i) {
+    const llvm::ArrayRef<flow::CRow> Rule = Rules[i];
     const flow::EAnnotation Annotation = Rule.front().Annotation;
-    // Of the entries rows, any declaration written with the annotation, a
-    // template's pattern too: whether it is a misuse is decided on each
-    // instantiation, which the traversal doesn't visit.
-    const bool bDeclared =
-        flow::declaresAnnotated(Context, [&](const Decl *Declared) {
-          return flow::declaredWith(Declared, Annotation);
-        });
+    const bool bDeclared = bDeclaredOf[i];
+    bAnyDeclared = bAnyDeclared || bDeclared;
     if (!bEvery && !bDeclared)
       continue;
     Rows.insert(Rows.end(), Rule.begin(), Rule.end());
@@ -2079,6 +2093,7 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
   if (!DebugExclusions.empty())
     llvm::outs() << "exclusion-engine ran\n";
   flow::CFlowEngine NewEngine(Context, Rows, {});
+  NewEngine.Annotated = bAnyDeclared;
   std::vector<CStaticFinding> NewStatic;
   // What the new engine leaves out, and why (DebugExclusions): its layers
   // record into it, and so does this report path, by excluded() (the one

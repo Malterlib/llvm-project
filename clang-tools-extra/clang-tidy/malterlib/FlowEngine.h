@@ -20,6 +20,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace clang::tidy::malterlib::flow {
 
@@ -55,6 +56,10 @@ public:
   /// Where the run records what it leaves out, with why (the check's debug
   /// mode, LOWERING.md §14); none when null.
   CExclusions *Exclusions = nullptr;
+  /// Whether the translation unit declares anything carrying an annotation
+  /// of the rows (declaresAnnotated), when the caller has asked it already;
+  /// the run asks it otherwise.
+  std::optional<bool> Annotated;
 
   /// Whether \p Owner's root was refused.
   bool refused(const Decl *Owner) const { return Refusals.count(Owner); }

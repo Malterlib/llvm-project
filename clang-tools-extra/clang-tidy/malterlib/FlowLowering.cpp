@@ -7876,11 +7876,26 @@ void CLowering::canonical() {
 } // namespace
 
 std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
-                           bool bWrittenDefaults) {
+                           bool bWrittenDefaults,
+                           std::vector<const Decl *> *Annotated) {
   struct CFinder : RecursiveASTVisitor<CFinder> {
     ASTContext &Context;
     bool bWrittenDefaults = false;
     std::vector<CRoot> Roots;
+    /// Each declaration met that carries one of this work's annotations
+    /// (`malterlib-…`), once, in the order met.
+    std::vector<const Decl *> *Annotated = nullptr;
+    llvm::DenseSet<const Decl *> SeenAnnotated;
+    bool VisitDecl(Decl *D) {
+      if (Annotated && D->hasAttrs())
+        for (const auto *Annotation : D->specific_attrs<AnnotateAttr>())
+          if (Annotation->getAnnotation().starts_with("malterlib-")) {
+            if (SeenAnnotated.insert(D).second)
+              Annotated->push_back(D);
+            break;
+          }
+      return true;
+    }
     /// Each definition that isn't a root, once, with why (LOWERING.md §14).
     CExclusions *Exclusions = nullptr;
     llvm::DenseSet<const Decl *> SeenSkipped;
@@ -8310,6 +8325,7 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
   CFinder Finder(Context);
   Finder.bWrittenDefaults = bWrittenDefaults;
   Finder.Exclusions = Exclusions;
+  Finder.Annotated = Annotated;
   Finder.TraverseDecl(Context.getTranslationUnitDecl());
   if (bWrittenDefaults)
     for (const FieldDecl *Field : Finder.WrittenDefaults)

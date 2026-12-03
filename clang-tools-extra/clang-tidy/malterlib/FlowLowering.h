@@ -203,9 +203,12 @@ struct CLoweringStats {
 /// of a function no call uses it in, and each default member initializer no
 /// constructor of the translation unit and no braces use.
 /// Each definition that isn't a root is recorded in \p Exclusions with why.
+/// With \p Annotated, every declaration the walk meets that carries one of
+/// this work's annotations is added to it, once, in the order met.
 std::vector<CRoot> rootsOf(ASTContext &Context,
                            CExclusions *Exclusions = nullptr,
-                           bool bWrittenDefaults = false);
+                           bool bWrittenDefaults = false,
+                           std::vector<const Decl *> *Annotated = nullptr);
 
 /// Whether \p Variable has thread storage duration, in any of its spellings
 /// (`thread_local`, `__thread`, `_Thread_local`, `__declspec(thread)`,
@@ -273,11 +276,6 @@ void namedReferences(ASTContext &Context, llvm::ArrayRef<CRoot> Roots,
 /// audit).
 bool declaresAnnotated(ASTContext &Context,
                        llvm::function_ref<bool(const Decl *)> Wanted);
-/// Gives \p Each every declaration of \p Context's translation unit that
-/// carries one of this work's annotations, of template instantiations too,
-/// once each.
-void forEachAnnotated(ASTContext &Context,
-                      llvm::function_ref<void(const Decl *)> Each);
 /// Whether the view of \p Declared formed where \p E names it is const by
 /// the old engine's condition (CONTRACTS.md §2.5.0, 2026-12-03).
 bool oldConstView(const Expr *E, const ValueDecl *Declared,

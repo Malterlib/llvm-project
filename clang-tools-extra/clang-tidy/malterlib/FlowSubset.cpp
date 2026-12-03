@@ -1226,15 +1226,11 @@ namespace {
 /// The traversal of declaresAnnotated.
 class CAnnotatedVisitor : public RecursiveASTVisitor<CAnnotatedVisitor> {
 public:
-  /// With \p bAll, every annotated declaration is given to \p Wanted, those
-  /// of template instantiations included, and the walk doesn't stop.
-  explicit CAnnotatedVisitor(llvm::function_ref<bool(const Decl *)> Wanted,
-                             bool bAll = false)
-      : Wanted(Wanted), bAll(bAll) {}
+  explicit CAnnotatedVisitor(llvm::function_ref<bool(const Decl *)> Wanted)
+      : Wanted(Wanted) {}
   // A lambda's call operator and its parameters are in its class, which only
   // implicit code reaches.
   bool shouldVisitImplicitCode() const { return true; }
-  bool shouldVisitTemplateInstantiations() const { return bAll; }
   // Each statement and type once: with implicit code a nested `co_await` is
   // reached through every part that shares it (exponential), and types share
   // their parts (as rootsOf and namedReferences).
@@ -1256,11 +1252,6 @@ public:
     for (const auto *Annotation : D->specific_attrs<AnnotateAttr>()) {
       if (!Annotation->getAnnotation().starts_with("malterlib-"))
         continue;
-      if (bAll) {
-        if (SeenDecls.insert(D).second)
-          Wanted(D);
-        return true;
-      }
       if (Wanted(D)) {
         bFound = true;
         return false;
@@ -1269,22 +1260,10 @@ public:
     return true;
   }
   llvm::function_ref<bool(const Decl *)> Wanted;
-  bool bAll = false;
-  llvm::DenseSet<const Decl *> SeenDecls;
   bool bFound = false;
 };
 
 } // namespace
-
-void forEachAnnotated(ASTContext &Context,
-                      llvm::function_ref<void(const Decl *)> Each) {
-  auto Wanted = [&](const Decl *Declared) {
-    Each(Declared);
-    return false;
-  };
-  CAnnotatedVisitor Visitor(Wanted, true);
-  Visitor.TraverseAST(Context);
-}
 
 bool declaresAnnotated(ASTContext &Context,
                        llvm::function_ref<bool(const Decl *)> Wanted) {

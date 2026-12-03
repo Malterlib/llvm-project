@@ -259,7 +259,7 @@ struct CCaptureCredits {
   /// the debug mode).
   bool bListViews = false;
   /// Gives its argument every declaration of the translation unit carrying
-  /// one of this work's annotations (forEachAnnotated); unset where findings
+  /// one of this work's annotations (the root finder's); unset where findings
   /// are dropped.
   std::function<void(llvm::function_ref<void(const Decl *)>)> EachAnnotated;
   /// By rule and canonical type, once asked: the first declaration of the

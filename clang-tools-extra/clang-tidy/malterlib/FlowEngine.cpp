@@ -126,7 +126,11 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   Defaults->Report = Report;
   Lowering.Exclusions = Exclusions;
   const SourceManager &SM = Context.getSourceManager();
-  const std::vector<CRoot> Roots = rootsOf(Context, Exclusions, true);
+  // The declarations carrying an annotation of this work, met by the root
+  // finder's walk (the translation unit with instantiations).
+  std::vector<const Decl *> AnnotatedDecls;
+  const std::vector<CRoot> Roots =
+      rootsOf(Context, Exclusions, true, &AnnotatedDecls);
   // The hand-out rule's one cross-root question (CONTRACTS.md §2.5.0, after
   // the seventh audit): the "has its value" questions the rule's evaluation
   // asks in a lambda's own root and in the root of every closure made in it
@@ -205,18 +209,21 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   // the translation unit, when first asked.
   Credits.bListViews = Exclusions && Exclusions->bList;
   Credits.EachAnnotated =
-      [this](llvm::function_ref<void(const Decl *)> Each) {
-        forEachAnnotated(Context, Each);
+      [&AnnotatedDecls](llvm::function_ref<void(const Decl *)> Each) {
+        for (const Decl *Declared : AnnotatedDecls)
+          Each(Declared);
       };
   // Every refused root is warned when the translation unit declares anything
   // carrying an annotation the rows verify (CONTRACTS.md §5.14, §2.5.0 after
   // the fifth audit): no need is computed per function.
-  const bool bAnnotated = declaresAnnotated(Context, [&](const Decl *Declared) {
-    for (const CRow &Row : Rows)
-      if (declaredWith(Declared, Row.Annotation))
-        return true;
-    return false;
-  });
+  const bool bAnnotated =
+      Annotated ? *Annotated
+                : declaresAnnotated(Context, [&](const Decl *Declared) {
+                    for (const CRow &Row : Rows)
+                      if (declaredWith(Declared, Row.Annotation))
+                        return true;
+                    return false;
+                  });
   for (const CRoot &Root : Roots)
     if (Root.Default)
       Defaults->add(Root);

@@ -194,7 +194,11 @@ public:
   const CXXRecordDecl *classOf(QualType Type) const;
   bool hasMember(const CXXRecordDecl *Class, OverloadedOperatorKind Operator,
                  bool bUnary) const;
-  bool isCoroutineClass(const CXXRecordDecl *Class, QualType Type) const;
+  bool isCoroutineClass(const CXXRecordDecl *Class, QualType Type);
+  /// The `std` namespace of the translation unit, found once (a lookup in
+  /// any of its redeclarations finds what all of them declare).
+  const DeclContext *StdNamespace = nullptr;
+  bool bStdFound = false;
   /// Whether \p Class holds its value itself (CONTRACTS.md §1.C.6): member
   /// lookup finds at least one `operator*` or `operator->`, and every
   /// overload found is declared `DMibReturnsPart()`.
@@ -215,6 +219,10 @@ public:
   const llvm::DenseSet<const clang::Type *> &closure(QualType Type);
   bool canHold(QualType Holder, QualType Held,
                llvm::DenseSet<const clang::Type *> &Visited);
+  /// The answers of canHold from the start, by the two types' keys: it
+  /// depends on nothing else.
+  llvm::DenseMap<std::pair<const clang::Type *, const clang::Type *>, bool>
+      Holds;
   COperation operation(const CXXRecordDecl *Class, bool bMove,
                        bool bAssignment);
 };
@@ -319,9 +327,9 @@ void CTypeSummary::CImpl::collectTrusted() {
     if (!Class || !Class->isThisDeclarationADefinition() ||
         Class->isDependentContext() || !Seen.insert(Class).second)
       return false;
-    const QualType Type = Context.getCanonicalTagType(Class);
-    if (!isOwnerOfAnyKind(Type, Context) && !isDeclaredOwnerType(Type, Context))
-      return true;
+    // The accessors first: whether the class is an owner (a match of its
+    // name) is asked only of one that has such an accessor.
+    llvm::SmallVector<const clang::Type *, 4> Results;
     for (const CXXMethodDecl *Method : Class->methods()) {
       if (!isIteratorAccessorName(Method))
         continue;
@@ -330,8 +338,14 @@ void CTypeSummary::CImpl::collectTrusted() {
       const auto *Iterator = Result->getAsCXXRecordDecl();
       if (!Iterator || isDestructiveIterator(Iterator))
         continue;
-      Trusted.insert(Result.getUnqualifiedType().getTypePtr());
+      Results.push_back(Result.getUnqualifiedType().getTypePtr());
     }
+    if (Results.empty())
+      return true;
+    const QualType Type = Context.getCanonicalTagType(Class);
+    if (!isOwnerOfAnyKind(Type, Context) && !isDeclaredOwnerType(Type, Context))
+      return true;
+    Trusted.insert(Results.begin(), Results.end());
     return true;
   };
   while (!Work.empty()) {
@@ -353,7 +367,7 @@ void CTypeSummary::CImpl::collectTrusted() {
 }
 
 bool CTypeSummary::CImpl::isCoroutineClass(const CXXRecordDecl *Class,
-                                           QualType Type) const {
+                                           QualType Type) {
   if (matchesTypeName(Type, FutureRefs, Context))
     return true;
   // One that declares or inherits `promise_type`.
@@ -373,11 +387,14 @@ bool CTypeSummary::CImpl::isCoroutineClass(const CXXRecordDecl *Class,
     Template = Specialization->getSpecializedTemplate();
     Pattern = Template->getTemplatedDecl();
   }
-  const DeclContext *Std = nullptr;
-  for (const Decl *Each : Context.getTranslationUnitDecl()->decls())
-    if (const auto *Namespace = dyn_cast<NamespaceDecl>(Each);
-        Namespace && Namespace->isStdNamespace())
-      Std = Namespace;
+  if (!bStdFound) {
+    bStdFound = true;
+    for (const Decl *Each : Context.getTranslationUnitDecl()->decls())
+      if (const auto *Namespace = dyn_cast<NamespaceDecl>(Each);
+          Namespace && Namespace->isStdNamespace())
+        StdNamespace = Namespace;
+  }
+  const DeclContext *Std = StdNamespace;
   if (!Std)
     return false;
   for (const NamedDecl *Each :
@@ -1051,9 +1068,16 @@ bool CTypeSummary::canRefer(QualType Type) {
 }
 
 bool CTypeSummary::canHold(QualType Holder, QualType Held) {
+  const QualType From = Holder.getNonReferenceType();
+  const QualType To = Held.getNonReferenceType();
+  const auto [It, bNew] = Impl->Holds.try_emplace(
+      {CFixpoint::keyOf(From), CFixpoint::keyOf(To)}, false);
+  if (!bNew)
+    return It->second;
   llvm::DenseSet<const clang::Type *> Visited;
-  return Impl->canHold(Holder.getNonReferenceType(), Held.getNonReferenceType(),
-                       Visited);
+  const bool bHolds = Impl->canHold(From, To, Visited);
+  Impl->Holds[{CFixpoint::keyOf(From), CFixpoint::keyOf(To)}] = bHolds;
+  return bHolds;
 }
 
 bool CTypeSummary::relatedTo(QualType Type, QualType Entry) {
