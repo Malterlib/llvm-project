@@ -7495,8 +7495,10 @@ void CLowering::markConstViews() {
     if (Operand.Kind != EOperand::Place && Operand.Kind != EOperand::Address &&
         Operand.Kind != EOperand::Object)
       return false;
-    const auto *Declared =
-        dyn_cast_or_null<ValueDecl>(declarationNamed(IR.Places[Operand.Id]));
+    // (A coroutine's parameter is named in its body; its place is the
+    // frame's copy of it.)
+    const auto *Declared = dyn_cast_or_null<ValueDecl>(
+        declaredAs(declarationNamed(IR.Places[Operand.Id])));
     return annotatedDeclaration(Declared) && Search(Scope, Declared, 0) > 0;
   };
   for (CBlock &Block : IR.Blocks)
