@@ -452,6 +452,17 @@ int *fg_X_Union(DMibReturnsPart() CPart *_p) { union { int *a; long b; } u; u.a 
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:114: warning: 'fg_X_Union' is declared to return a part of what it is given (DMibReturnsPart), but what it returns{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:114: warning: 'fg_X_Union' is declared to return a part of what it is given (DMibReturnsPart), but what it returns{{.*}}
 int &fg_X_OwnedDeref(DMibReturnsPart() NMib::NContainer::TCMap<int, int> &_m) { return *_m.f_GetIterator(); } // T:C * of its iterator
+struct CExplicitParameter
+{
+	int *f_Q1(DMibReturnsPart() this CExplicitParameter &Self) { return &Self.m_Value; } // T:C the explicit object declared so as a parameter
+	int *f_Q2(DMibReturnsPart() this CExplicitParameter &Self, CPart &_o) { return &_o.m_Value; } // T:W
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:81: warning: 'f_Q2' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:81: warning: 'f_Q2' is declared to return a part of what it is given (DMibReturnsPart), but what it returns here {{.*}}
+	int m_Value = 0;
+};
+int fg_X_Scalar(DMibReturnsPart() int const &_r) { return _r; } // T:C a result that can't refer (a misuse) returning the root's value
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:46: warning: '_r' is declared to be what 'fg_X_Scalar' returns a part of (DMibReturnsPart), but 'fg_X_Scalar' ret{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:46: warning: '_r' is declared to be what 'fg_X_Scalar' returns a part of (DMibReturnsPart), but 'fg_X_Scalar' ret{{.*}}
 template <typename T> T *fg_T_Generic(DMibReturnsPart() T *_p) { return _p; } // T:C instantiated below
 template <typename T> int *fg_T_Global(DMibReturnsPart() T *_p) { return &g_Shared; } // T:W instantiated below
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:74: warning: 'fg_T_Global' is declared to return a part of what it is given (DMibReturnsPart), but what it return{{.*}}

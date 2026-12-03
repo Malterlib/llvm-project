@@ -3017,8 +3017,17 @@ bool CVerification::partPlace(unsigned Place) const {
   const bool bObject = returnsPartOfObject(PartFunction);
   size_t i = 0;
   const Decl *Declared = rootDeclaration(Root);
-  if (Root.Root == ERoot::This ||
-      (Root.Root == ERoot::ParamReferent && partExplicitObject(Declared))) {
+  // An explicit object declared so itself is the parameter form (the IR
+  // names it `This`).
+  const auto *Method = dyn_cast<CXXMethodDecl>(PartFunction);
+  if (Root.Root == ERoot::This && Method &&
+      Method->isExplicitObjectMemberFunction() &&
+      partRootParameter(Method->getParamDecl(0))) {
+    if (!Method->getParamDecl(0)->getType()->isReferenceType())
+      return false;
+  } else if (Root.Root == ERoot::This ||
+      (Root.Root == ERoot::ParamReferent && partExplicitObject(Declared) &&
+       !partRootParameter(Declared))) {
     if (!bObject)
       return false;
     if (Name && !Name->empty()) {
@@ -3068,6 +3077,19 @@ bool CVerification::partReturned(const COperand &Operand) {
   CProofs Seen;
   if (Operand.Kind == EOperand::Object)
     return partHandle(Operand, Seen);
+  // A result by value that isn't a pointer: the root parameter itself, as a
+  // handle is (the old engine's: what isn't a glvalue or a pointer is judged
+  // as a handle).
+  const QualType Result = PartFunction->getReturnType();
+  if (!Result->isPointerType() && !Result->isReferenceType() &&
+      !Result->isNullPtrType() && Operand.Kind == EOperand::Register)
+    if (const auto It = Definitions.find(Operand.Id);
+        It != Definitions.end() && It->second.size() == 1) {
+      const CInstruction &Load =
+          IR.Blocks[It->second[0].first].Instructions[It->second[0].second];
+      if (Load.Op == EOp::Load && partHandle(Load.Target, Seen))
+        return true;
+    }
   return partProven(Operand, Seen);
 }
 
@@ -3688,7 +3710,10 @@ bool CVerification::partHandle(const COperand &Operand, CProofs &Seen,
       }
   if (!Maker || Maker->Op == EOp::Store)
     return false;
-  if (Made.Root == ERoot::Local && !partUnchanged(Operand.Id, Maker, Via))
+  // The hidden iterator of a range-based `for` is stepped and read only by
+  // the language (the old engine's loop variable of a range over a part).
+  if (Made.Root == ERoot::Local && !IR.RangeLoopVariables.count(Variable) &&
+      !partUnchanged(Operand.Id, Maker, Via))
     return false;
   if (Maker->Op == EOp::Call)
     return partCall(*Maker, Operand, Seen);
