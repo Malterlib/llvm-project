@@ -8687,6 +8687,18 @@ bool isCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
   return Up(DynTypedNode::create(*Lambda), Lambda);
 }
 
+// The builtins builtinClassOf calls with a known meaning that give their
+// argument (LOWERING.md §9's builtin list).
+bool builtinGivesItsArgument(const FunctionDecl *Callee) {
+  switch (Callee ? Callee->getBuiltinID() : 0) {
+  case Builtin::BI__builtin_launder:
+  case Builtin::BI__builtin_assume_aligned:
+    return true;
+  default:
+    return false;
+  }
+}
+
 bool destructorIsNoexcept(const CXXRecordDecl *Class) {
   return implicitNoexcept(Class);
 }

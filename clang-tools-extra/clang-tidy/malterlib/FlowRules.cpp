@@ -10,6 +10,7 @@
 #include "ActorAnnotations.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
+#include "FlowLowering.h"
 #include "MalterlibOptions.h"
 #include "StackSegments.h"
 #include "TypeSummary.h"
@@ -4631,13 +4632,18 @@ bool CVerification::ownArguments(const CInstruction &Made, CProofs &Seen) {
 /// it can write what can designate something: the object of a member
 /// function that isn't const, a pointer or reference to non-const (a
 /// forwarding reference bound to an lvalue included), C variadic arguments,
-/// or any argument of an indirect call or of a callee unknown.
+/// or any argument of an indirect call or of a callee unknown; never a
+/// builtin that gives its argument back (builtinGivesItsArgument).
 static bool ownWritable(const CInstruction &Made, ASTContext &Context,
                         CTypeSummary *Types) {
   const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
   if (!Callee ||
       (Made.Op == EOp::Call && static_cast<ECall>(Made.Kind) == ECall::Indirect))
     return !Made.Operands.empty();
+  // A builtin that gives its argument back writes nothing, as a recognised
+  // move or forward doesn't.
+  if (builtinGivesItsArgument(Callee))
+    return false;
   const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
   const bool bObject = Made.Op == EOp::Call && Method &&
                        Method->isImplicitObjectMemberFunction();

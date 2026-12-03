@@ -296,6 +296,11 @@ std::optional<CRoot> defaultRootOf(const Decl *Declared, const void *Key);
 /// destructor can throw.
 bool destructorIsNoexcept(const CXXRecordDecl *Class);
 
+/// Whether \p Callee is a builtin the lowering knows as giving its argument
+/// back (`__builtin_launder`, `__builtin_assume_aligned`: the same pointer, by
+/// the untyped result): it writes nothing through what it is given.
+bool builtinGivesItsArgument(const FunctionDecl *Callee);
+
 /// What a cast of a kind does (LOWERING.md §9, the cast table).
 enum class ECastClass : uint8_t {
   /// The same place or value, or a step of it (a base, a derived class, a
