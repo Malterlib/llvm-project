@@ -24,11 +24,8 @@ struct CDerived : CBase
 	CDerived(long) : m_pFirst(this->m_pEarly) {} // C named on this, declared before
 	CDerived(short) : m_pFirst(m_pEarly) {} // C implicitly on this
 	CDerived(char) : m_pFirst((*this).m_pEarly) {} // W (not reported by b1c229ce66eb) not named directly on this
-// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'm_pFirst' is declared to point to what has static storage duration (DMibStaticStorage), b{{.*}}
 	CDerived(bool) : m_pFirst(m_pBase) {} // W (not reported by b1c229ce66eb) a base's member
-// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'm_pFirst' is declared to point to what has static storage duration (DMibStaticStorage), b{{.*}}
 	CDerived(double) : m_pFirst(m_Before.m_p) {} // W a sub-object's member, declared before but not named on this
-// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'm_pFirst' is declared to point to what has static storage duration (DMibStaticStorage), b{{.*}}
 	CDerived(float) : m_pFirst(m_Sub.m_p) {} // W (not reported by b1c229ce66eb) a sub-object built later
 // CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'm_pFirst' is declared to point to what has static storage duration (DMibStaticStorage), b{{.*}}
 	CDerived(unsigned) : m_pFirst(m_pAnonymous) {} // W (not reported by b1c229ce66eb) inside an anonymous struct

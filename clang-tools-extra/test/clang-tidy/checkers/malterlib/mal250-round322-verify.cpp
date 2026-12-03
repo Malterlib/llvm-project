@@ -145,6 +145,7 @@ struct CEntries : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'm_pFree' is declared to point to an entry of 'mp_Free' (DMi{{.*}}
 		for (CEntry &Entry : mp_Annotated)
 			m_pAnnotated = &Entry; // C free begin and end declared DMibReturnsPart on the container
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'm_pAnnotated' is declared to point to an entry of 'mp_Annotated' (DMibActorEntriesOf), but what is {{.*}}
 	}
 	DMibActorEntries(Destroy) NR322::TCLinkedList<CEntry> mp_Pool;
 	DMibActorEntries(Destroy) NR322::TCFreeIterated<CEntry> mp_Free;

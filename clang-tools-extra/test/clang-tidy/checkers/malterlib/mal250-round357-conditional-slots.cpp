@@ -18,8 +18,8 @@ struct CApp : CPhaseActor
 		m_pCurrent = _b ? m_pCurrent : m_pOther; // C (reported by 37a5e3e01ef3): assigned from two annotated slots
 		m_pCurrent = _b ? mp_Index[3] : mp_Index[4]; // C (reported by 37a5e3e01ef3): assigned from two slots of an annotated collection
 		(_b ? m_pCurrent : m_pOther) = _pForeign; // W: a conditional written through
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here {{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:4: warning: 'm_pOther' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given t{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:34: warning: 'm_pOther' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to {{.*}}
 		return p->m_Value + *q;
 	}
 	DMibActorEntries(Destroy) TCLinkedList<CEntry> mp_Pool;

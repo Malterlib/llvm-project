@@ -46,6 +46,7 @@ struct CState : CPhaseActor
 		auto &AutoBad = _pAnnotated;
 // CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pAnnotated' is declared to point to what has static storag{{.*}}
 		AutoBad = _pForeign; // C (round 321 rewrite: reported where the slot reference is bound, above)
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: '_pAnnotated' is declared to point to what has static storage duration (DMibStaticStorage), but what{{.*}}
 	}
 	DMibActorEntries(Destroy) NE::TCPool<CEntry> mp_Pool;
 	DMibActorEntriesOf(mp_Pool) NE::TCIndex<CEntry *> mp_Index;

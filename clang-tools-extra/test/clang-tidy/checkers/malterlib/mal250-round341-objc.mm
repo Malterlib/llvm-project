@@ -77,6 +77,8 @@ __attribute__((objc_root_class))
 @end
 DMibKeepsGivenFunction void fg_Keeper(CF _f) { [CSink f_Take:_f]; } // W
 // CHECK-MESSAGES-KEEPS: :[[@LINE-1]]:62: warning: 'fg_Keeper' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:48: warning: 'fg_Keeper' is not analysed by the malterlib checks because it uses an Objective-C expression that r{{.*}}
 DMibReturnsThreadLocal CPlain *fg_ThreadLocal() { return [CSink f_Get]; } // W
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:58: warning: 'fg_ThreadLocal' is declared to return thread-local data of the thread that calls it (DMib{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:58: warning: 'fg_ThreadLocal' is not analysed by the malterlib checks because it uses an Objective-C expression t{{.*}}
 DMibReturnsThreadLocal CPlain *fg_ThreadLocalBlock() { (void)^{ return &g_Shared; }; return nullptr; } // C a return of the block

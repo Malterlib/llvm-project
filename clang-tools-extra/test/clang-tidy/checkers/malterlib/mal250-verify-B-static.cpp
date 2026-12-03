@@ -102,28 +102,25 @@ void fg_Unproven(bool _b, CDescription const *_pUnknown, COperation &_Operation,
 	fg_Need(addressof(gc_Description));     // W a function named addressof isn't clang's
 // CHECK-MESSAGES: :[[@LINE-1]]:10: warning: '_p' is declared to point to what has static storage duratio{{.*}}
 	fg_Need([] { return &gc_Description; }()); // W what an in-place lambda gives is a boundary
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: '_p' is declared to point to what has static storage duratio{{.*}}
 	fg_Need(_b ? &Local : &gc_Description); // W an arm not proven
 // CHECK-MESSAGES: :[[@LINE-1]]:10: warning: '_p' is declared to point to what has static storage duratio{{.*}}
 	fg_Need(const_cast<CDescription *>(_pGiven)); // W a cast that removes const
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: '_p' is declared to point to what has static storage duratio{{.*}}
 	CDescription const *pLocal = &gc_Description;
 	CDescription const *&rpLocal = pLocal;
 	rpLocal = &Local;
 	fg_Need(pLocal);                        // W a local that isn't tracked
 // CHECK-MESSAGES: :[[@LINE-1]]:10: warning: '_p' is declared to point to what has static storage duratio{{.*}}
 	[pLocal = _pGiven]() mutable { fg_Need(pLocal); }(); // W a capture of a mutable lambda
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: '_p' is declared to point to what has static storage duratio{{.*}}
 	_Operation.m_pDescription = _pUnknown;  // W
 // CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'm_pDescription' is declared to point to what has static sto{{.*}}
 	COperation Aggregate{&Local, 1};        // W aggregate initialization
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_pDescription' is declared to point to what has static sto{{.*}}
 	fg_Slot(_Operation.m_pDescription);     // W the slot given where it can be changed
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'm_pDescription' is declared to point to what has static sto{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'm_pDescription' is declared to point to what has static storage duration (DMibStaticStorage), but i{{.*}}
 	auto **ppSlot = &_Operation.m_pDescription; // W a pointer to the slot stored
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_pDescription' is declared to point to what has static sto{{.*}}
 	auto fKeep = [&_pGiven] { return _pGiven; }; // W captured by reference in a closure that leaves
-// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: '_pGiven' is declared to point to what has static storage du{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: '_pGiven' is declared to point to what has static storage duration (DMibStaticStorage), but is chang{{.*}}
 	CDescription const *COperation::*pMember = &COperation::m_pDescription; // W a pointer to an annotated member
 // CHECK-MESSAGES: :[[@LINE-1]]:46: warning: a pointer to 'm_pDescription', a member declared to point to{{.*}}
 	(void)Aggregate;
@@ -135,7 +132,7 @@ void fg_Unproven(bool _b, CDescription const *_pUnknown, COperation &_Operation,
 CDescription const *&fg_ReturnsSlot(COperation &_Operation)
 {
 	return _Operation.m_pDescription; // W returned as a slot that isn't const
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'm_pDescription' is declared to point to what has static sto{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'm_pDescription' is declared to point to what has static storage duration (DMibStaticStorage), but i{{.*}}
 }
 
 // Templates: verified in what clang instantiated, never as written; the

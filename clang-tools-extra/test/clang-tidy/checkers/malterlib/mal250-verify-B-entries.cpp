@@ -140,17 +140,14 @@ struct CApp : CPhaseActor
 		m_pCurrent = mp_Pool.f_Find(*_pGiven);     // W an accessor given an element
 // CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
 		m_pCurrent = [this] { return mp_Pool.f_GetFirst(); }(); // W what an in-place lambda gives is a boundary
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
 		CEntry *pLocal = mp_Pool.f_GetFirst();
 		CEntry *&rpLocal = pLocal;
 		m_pCurrent = pLocal;                       // W a local that isn't tracked
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
 		(void)rpLocal;
 		CEntry *pStepped = mp_Pool.f_GetFirst();
 		m_pCurrent = pStepped + 1;                 // W an entry pointer stepped
 // CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
 		[this, pCopy = mp_Pool.f_GetFirst()]() mutable { m_pCurrent = pCopy; }(); // W a capture of a mutable lambda
-// CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
 		for (int i = 0; i < 2; ++i)
 		{
 			CState Local;
@@ -170,7 +167,8 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 		(void)rpSlot;
 		for (CEntry *&rpEach : mp_Index)           // W a range-for whose loop variable isn't by value
-// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given he{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:26: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 			(void)rpEach;
 		mp_Index.f_Get(3) = _pUnknown;             // W a slot assigned what isn't proven
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}

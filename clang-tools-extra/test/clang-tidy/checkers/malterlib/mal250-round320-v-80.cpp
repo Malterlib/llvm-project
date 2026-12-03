@@ -9,7 +9,7 @@ void fg_X(DMibStaticStorage int *pAnnotated)
 {
 	int Local = 0;
 	fg_Mutate(pAnnotated, &Local); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'pAnnotated' is declared to point to what has static storage{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'pAnnotated' is declared to point to what has static storage duration (DMibStaticStorage), but is ch{{.*}}
 	fg_NoTwin(pAnnotated, &Local); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'pAnnotated' is declared to point to what has static storage{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'pAnnotated' is declared to point to what has static storage duration (DMibStaticStorage), but is ch{{.*}}
 }

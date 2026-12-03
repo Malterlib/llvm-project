@@ -54,6 +54,7 @@ void fg_ByCopy()
 {
 	CDescription const *p = &gc_Description;
 	fg_Store(^{ fg_Need(p); }); // C the copy is what p was where the block is made
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:22: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
 }
 DMibStaticStorage CDescription const *fg_BlockReturn()
 {
@@ -73,6 +74,7 @@ struct CApp : CPhaseActor
 		fg_Store(^{ m_pCurrent = &g_Foreign; }); // W (not reported by 31f22b1feb8a)
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:28: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what {{.*}}
 		fg_Store(^{ m_pCurrent = mp_Pool.f_GetFirst(); }); // C
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:28: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given t{{.*}}
 	}
 	void f_ByReference()
 	{

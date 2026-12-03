@@ -28,7 +28,7 @@ struct CState : CPhaseActor
 	DMibActorEntriesOf(mp_Pool) TCAgg<CEntry> mp_Empty{}; // C
 	DMibActorEntriesOf(mp_Pool) TCAgg<CEntry> mp_FromPool{mp_Pool.f_Get()}; // C (reported by 71f421aa469d; round 331: a brace construction of an aggregate is judged like the constructor form)
 	DMibActorEntriesOf(mp_Pool) TCAgg<CEntry> mp_Foreign{&g_Foreign}; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'mp_Foreign' is declared to hold entries of 'mp_Pool' (DMibA{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'mp_Foreign' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it {{.*}}
 	DMibActorEntriesOf(mp_Pool) TCAggDefault<CEntry> mp_DefaultForeign{}; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:68: warning: 'mp_DefaultForeign' is declared to hold entries of 'mp_Pool'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:69: warning: 'mp_DefaultForeign' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given{{.*}}
 };

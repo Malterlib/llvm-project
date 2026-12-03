@@ -1,4 +1,4 @@
-// RUN: clang-tidy --checks='-*,malterlib-actor-phase' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugExclusions: engine}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --allow-empty --check-prefix=DEFAULT --implicit-check-not="warning:"
+// RUN: clang-tidy --checks='-*,malterlib-actor-phase' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugExclusions: engine}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --check-prefix=STATIC --implicit-check-not="warning:"
 // RUN: clang-tidy --checks='-*,malterlib-actor-phase' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.NewEngineRules: 'DMibStaticStorage', malterlib-actor-phase.DebugExclusions: engine}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --check-prefix=STATIC --implicit-check-not="warning:"
 // RUN: clang-tidy --checks='-*,malterlib-actor-phase' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.NewEngineRules: 'DMibActorEntriesOf', malterlib-actor-phase.DebugExclusions: engine}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --check-prefix=ENTRIES --implicit-check-not="warning:"
 // RUN: clang-tidy --checks='-*,malterlib-actor-phase' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: old, malterlib-actor-phase.NewEngineRules: 'DMibStaticStorage;DMibActorEntriesOf', malterlib-actor-phase.DebugExclusions: engine}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --allow-empty --check-prefix=DEFAULT --implicit-check-not="warning:"
@@ -9,7 +9,8 @@
 // Assignment 34, item 0: the engine is selected per RULE. `Engine` (old, new, both), when given, decides every rule of
 // the check alike (the gates use it); when it isn't, the rules named in `NewEngineRules` (annotation names separated by
 // `;`; a rule is named by any of its annotations) are the new engine's and every other rule the old engine's. Its
-// default names no rule: everything is the old engine's.
+// default (since Assignment 35, the engine switch) names the two accepted rules, DMibStaticStorage and
+// DMibActorEntriesOf: the first RUN line (no option) behaves as the static-storage one; `Engine: old` is still all old.
 // DEFAULT-NOT: exclusion-engine
 // STATIC: exclusion-engine ran
 // ENTRIES: exclusion-engine not run: the translation unit declares nothing this rule verifies
@@ -20,7 +21,7 @@ thread_local CPlain t_X;
 void fg_Need(DMibStaticStorage CPlain const *_p);
 void fg_Static() { fg_Need(&g_X); }
 // Only the new engine warns of a function it doesn't analyse: it runs for the static-storage rule when that rule is
-// the new engine's, not for the entries rule (nothing in this translation unit is annotated for it), not by default;
+// the new engine's (also by default), not for the entries rule (nothing in this translation unit is annotated for it);
 // the thread-local rule has only the roots of the functions carrying its annotation (SOLVER.md §9f).
 int fg_Refused(int _i)
 {

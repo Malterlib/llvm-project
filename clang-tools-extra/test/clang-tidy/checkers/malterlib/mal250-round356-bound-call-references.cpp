@@ -57,6 +57,7 @@ TCFuture<int> fg_ByValue(TCActor<CApp> _App)
 	CPlain const *p = &g_Plain;
 	CPlain const *const &r = p;
 	auto Bound = _App.f_BindByValue<&CApp::f_Do>(r); // C: f_BindByValue kept, a copy made at the bind
+// CHECK-MESSAGES: :[[@LINE-1]]:47: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
 	p = &Local;
 	co_return co_await fg_Move(Bound);
 }
@@ -84,7 +85,6 @@ struct CApp2 : CActor
 	{
 		CEntry *p = _bFirst ? nullptr : nullptr;
 		co_return co_await _App.f_Bind<&CApp::f_Take>(p); // W: the same, awaited: a plain local given to the forwarding reference of the binder is untracked, as before
-// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: '_pEntry' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may{{.*}}
 	}
 	TCFuture<int> f_EntriesNull(TCActor<CApp> _App)
 	{

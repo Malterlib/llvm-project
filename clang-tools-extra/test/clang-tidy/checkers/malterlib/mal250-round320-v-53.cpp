@@ -29,6 +29,7 @@ struct CState : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 		mp_Index[0] = &Local; // W (a map's operator [] has no const twin: it can make an entry of its own)
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:17: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it he{{.*}}
 		mp_Index[1] = &mp_Pool[0]; // W (a map's operator [] has no const twin: it can make an entry of its own)
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 		mp_Index.f_GetPair(2).second = &mp_Pool[0]; // W (intended: a pair slot is not a listed form)

@@ -90,7 +90,8 @@ struct CApp : CDistributedAppActor
 	{
 		auto Guard = co_await f_CheckDestroyedOnResume();
 		for (CEntry &Entry : mp_Free)
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:22: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given her{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or{{.*}}
 		{
 			co_await fg_Suspend();
 			co_return Entry.m_Value; // W (round 352): iterating isn't credited, in every collection form; list B reports the loop above

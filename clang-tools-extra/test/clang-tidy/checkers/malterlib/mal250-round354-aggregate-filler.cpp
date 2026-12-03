@@ -30,13 +30,14 @@ struct CApp : CDistributedAppActor
 {
 	DMibActorEntries(Destroy) TCMap<int, CEntry> mp_Pool;
 	DMibActorEntriesOf(mp_Pool) TCAggIndex1<CEntry *> mp_Index1{}; // W: a field by its default member initializer
-// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 'mp_Index1' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may no{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'mp_Index1' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it h{{.*}}
 	DMibActorEntriesOf(mp_Pool) TCAggIndex<CEntry *, CSlot> mp_Index{}; // W (not reported by 26f5f16ff3ef): the array filler runs the default member initializer
-// CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it he{{.*}}
 	DMibActorEntriesOf(mp_Pool) TCAggIndex<CEntry *, CSlot> mp_IndexB{{{&g_Foreign}}}; // W: written
-// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'mp_IndexB' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may no{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:70: warning: 'mp_IndexB' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it h{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:81: warning: 'mp_IndexB' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it h{{.*}}
 	DMibActorEntriesOf(mp_Pool) TCAggIndex<CEntry *, CSlot> mp_IndexC{{{nullptr}}}; // W (not reported by 26f5f16ff3ef): the second element by the filler
-// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'mp_IndexC' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may no{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 'mp_IndexC' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it h{{.*}}
 	DMibActorEntriesOf(mp_Pool) TCAggIndex<CEntry *, CNullSlot> mp_IndexNull{}; // C: a filler of null-initialized slots
 	DMibActorEntriesOf(mp_Pool) TCAggIndex<CEntry *, CNullSlot> mp_IndexNullC{{{nullptr}}}; // C: one written null, the filler null
 	DMibActorEntriesOf(mp_Pool) TCAggIndex<CEntry *, CPlainSlot> mp_IndexValue{}; // C: value-initialized slots

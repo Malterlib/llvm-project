@@ -270,9 +270,9 @@ struct CStaticTransactionActor : CActor
 	bool f_Forwarded(COperationStatic &_Operation, CDescription const *_pOther)
 	{
 		fg_Store(_Operation.m_pDescription, _pOther);
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'm_pDescription' is declared to point to what has static sto{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:12: warning: 'm_pDescription' is declared to point to what has static storage duration (DMibStaticStorage), but i{{.*}}
 		return fg_Contains(_Operation.m_pDescription);
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:10: warning: 'm_pDescription' is declared to point to what has static sto{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:22: warning: 'm_pDescription' is declared to point to what has static storage duration (DMibStaticStorage), but i{{.*}}
 	}
 
 	TCFuture<int> fp_WarmStatic(DMibStaticStorage CDescription const *_pDescription)
@@ -338,7 +338,7 @@ struct CStaticTransactionActor : CActor
 		CDescription const **ppSlot = &_Operation.m_pDescription;
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:33: warning: 'm_pDescription' is declared to point to what has static sto{{.*}}
 		fg_ResetDescription(_Operation.m_pDescription);
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'm_pDescription' is declared to point to what has static sto{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:23: warning: 'm_pDescription' is declared to point to what has static storage duration (DMibStaticStorage), but i{{.*}}
 		(void)Aggregate;
 		(void)Designated;
 		(void)Clean;

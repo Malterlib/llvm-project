@@ -62,7 +62,8 @@ struct CState
 	void f_Loops()
 	{
 		for (auto Proxy : mp_Index) // W (not reported by 6d2991ef8181) a proxy by value
-// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given he{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:21: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
 			Proxy = &g_Foreign;
 		for (CEntry *pEntry : mp_Pointers) // C the stored pointer
 			(void)pEntry;

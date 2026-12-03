@@ -29,7 +29,7 @@ struct CEntries : CPhaseActor
 		mp_List.f_InsertAfter(_OtherList, pAnchor); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'mp_List' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
 		mp_List.f_InsertAfter(mp_Other, pAnchor); // W for mp_Other only, given where it can be changed; for mp_List a collection on the same path annotated alike
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Other' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'mp_Other' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given he{{.*}}
 		mp_List.f_InsertLast(pAnchor); // C
 		mp_List.f_RemoveAll(2); // C a number can't carry entries
 	}
@@ -39,7 +39,7 @@ struct CEntries : CPhaseActor
 		mp_List.f_Swap(_Foreign); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_List' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
 		mp_List.f_Swap(mp_Other); // W for mp_Other only, as above
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Other' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Other' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given he{{.*}}
 	}
 	// 4: the result form stated on a later declaration alone.
 	CEntry *fp_Later();

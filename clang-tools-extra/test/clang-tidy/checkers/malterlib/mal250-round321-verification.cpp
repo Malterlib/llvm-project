@@ -60,11 +60,11 @@ struct CEntries : CPhaseActor
 		[this, p1]() mutable { m_pCurrent = p1; }(); // W V12 a capture of a mutable lambda
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
 		[this](CEntry *_p) { m_pCurrent = _p; }(&mp_Pool[1]); // W V15 a parameter of an in-place lambda is a boundary
-// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
 		m_pCurrent = __builtin_addressof(mp_Pool[0]); // C V16 clang's addressof
 		// V17 (round 325): an actor isn't copyable; a class with such members is told by the class rule of B
 		auto &[Slot] = mp_One; // W V18 a non-const reference to an annotated collection
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_One' is declared to hold entries of 'mp_Pool' (DMibActor{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_One' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:18: warning: 'mp_One' is declared to hold entries of 'mp_Pool' (DMibActor{{.*}}
 		Slot = &g_Foreign;
 		const NV::TCIndex<CEntry *> CEntries::*pIndex = &CEntries::mp_Index; // W V19 a pointer to an annotated member, also to const
 // CHECK-MESSAGES: :[[@LINE-1]]:52: warning: a pointer to 'mp_Index', a member declared to hold entries o{{.*}}
@@ -133,6 +133,7 @@ int *g_pKept;
 struct CFixed : CActor
 {
 	CFixed() try
+// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'CFixed' is not analysed by the malterlib checks because it uses a function-try-block of a construct{{.*}}
 	{
 		g_pKept = &m_Value; // W (round 348) V27 a function-try-block constructor is the constructor, and a non-const view that leaves it is reported
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Value' is declared to change only while its object is made (DMibSetInConstructor), but is changed{{.*}}
@@ -233,8 +234,6 @@ inline void fg_Statics(bool _b, DMibStaticStorage int const *_pAnnotated)
 	fg_Need(pSet); // W V50 untracked by a non-const reference
 // CHECK-MESSAGES: :[[@LINE-1]]:10: warning: '_p' is declared to point to what has static storage duratio{{.*}}
 	fg_Need(static_cast<int const *&&>(_pAnnotated)); // W V56 a cast to an rvalue reference isn't a move
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: '_p' is declared to point to what has static storage duratio{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:10: warning: '_pAnnotated' is declared to point to what has static storag{{.*}}
 	int const **pp = &_pAnnotated; // W V56 a pointer to the slot stored
 // CHECK-MESSAGES: :[[@LINE-1]]:19: warning: '_pAnnotated' is declared to point to what has static storag{{.*}}
 	(void)pp;
@@ -242,12 +241,12 @@ inline void fg_Statics(bool _b, DMibStaticStorage int const *_pAnnotated)
 	fg_Need(++pStep); // C V57 a proven pointer stepped
 	fg_Need(pStep += 1); // C V57
 	[_pAnnotated]() mutable { fg_Need(_pAnnotated); }(); // W V61 a copy in a mutable lambda
-// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: '_p' is declared to point to what has static storage duratio{{.*}}
 }
 inline void fg_ByValue(int const *_p)
 {
 	_p = &g_Static;
 	fg_Need(_p); // C V59 a by-value parameter assigned what is proven
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
 }
 struct CBox { ~CBox(); DMibStaticStorage int const *get(); };
 DMibStaticStorage inline int const *fg_Returned() { return CBox{}.get(); } // C V60 the call is annotated

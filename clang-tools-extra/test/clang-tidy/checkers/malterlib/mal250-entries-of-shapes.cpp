@@ -243,7 +243,8 @@ struct CAuditEntries : CPhaseActor
 	void f_Slots(CPoolEntry *_pUnknown)
 	{
 		for (CPoolEntry *&rpSlot : mp_Index)
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:30: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:28: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given he{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:30: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 			rpSlot = _pUnknown;
 		*mp_Index.begin() = _pUnknown;
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:4: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
@@ -415,7 +416,7 @@ struct CRest : CPhaseActor
 		(void)mp_Stash.f_IsEmpty();
 		// Must warn: given where a const overload exists but isn't chosen.
 		fg_HandoffFree(mp_Plain);
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'mp_Plain' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:18: warning: 'mp_Plain' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given he{{.*}}
 		// Must warn: given no entry, it can put one in; clean: taking, and a
 		// removal.
 		mp_Plain.f_Emplace(1);

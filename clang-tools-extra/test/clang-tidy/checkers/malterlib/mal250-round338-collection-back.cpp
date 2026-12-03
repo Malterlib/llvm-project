@@ -32,19 +32,19 @@ void fg_Read(NB::TCFree<CEntry> const &_Free);
 struct CApp : CPhaseActor
 {
 	NB::TCFree<CEntry> &fp_Ref() { return mp_Free = {}; } // W (not reported by 4ee9b306f758)
-// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given her{{.*}}
 	void f_Assign()
 	{
 		(mp_Free = {}).f_InsertLast(&g_Foreign); // W (not reported by 4ee9b306f758)
 // CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given{{.*}}
 		auto &rFree = (mp_Free = {}); // W (not reported by 4ee9b306f758)
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given her{{.*}}
 		rFree.f_InsertLast(&g_Foreign);
 		NB::TCFree<CEntry> *pFree = &(mp_Free = {}); // W (not reported by 4ee9b306f758)
-// CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given her{{.*}}
 		pFree->f_InsertLast(&g_Foreign);
 		fg_Fill(mp_Free = {}); // W (not reported by 4ee9b306f758)
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given her{{.*}}
 		(mp_Index = {}).f_Get(0) = &g_Foreign; // W (not reported by 4ee9b306f758)
 // CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is give{{.*}}
 		mp_Free.f_InsertLast(&g_Foreign); // W
@@ -64,7 +64,7 @@ struct CApp : CPhaseActor
 		fg_Read(mp_Free.f_Push(mp_Pool.f_GetFirst())); // C (reported by 4ee9b306f758)
 		mp_Free = {}; // C
 		fg_Fill(mp_Free.f_Push(mp_Pool.f_GetFirst())); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given her{{.*}}
 	}
 	DMibActorEntries(Destroy) NB::TCPool<CEntry> mp_Pool;
 	DMibActorEntriesOf(mp_Pool) NB::TCFree<CEntry> mp_Free;

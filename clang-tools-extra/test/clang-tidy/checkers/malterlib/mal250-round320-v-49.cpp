@@ -22,9 +22,9 @@ struct CState : CPhaseActor
 		_Other.mp_Index[0] = &mp_Pool[0]; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibAct{{.*}}
 		_pOther->fp_Fill(mp_Free); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given her{{.*}}
 		fp_Fill(_pOther->mp_Free); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given her{{.*}}
 		m_pCurrent = &mp_Pool.f_InsertLast(); // C
 		mp_Free.f_InsertLast(&mp_Pool.f_InsertLast()); // C
 		mp_Index[0] = &mp_Pool[0]; // C

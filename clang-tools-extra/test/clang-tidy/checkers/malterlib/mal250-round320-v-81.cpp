@@ -12,7 +12,7 @@ void fg_X(CS &Obj, CS *pObj)
 	pObj->ms_p = &Local; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'ms_p' is declared to point to what has static storage durat{{.*}}
 	fg_Set(Obj.ms_p); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'ms_p' is declared to point to what has static storage durat{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'ms_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed {{.*}}
 	CS::ms_p = &Local; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'ms_p' is declared to point to what has static storage durat{{.*}}
 }

@@ -35,7 +35,7 @@ struct CApp : CDistributedAppActor
 {
 	CApp()
 		: mp_BaseRef{g_Foreign} // W a base-reference field bound to a foreign element
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:15: warning: 'mp_BaseRef' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is gi{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:16: warning: 'mp_BaseRef' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it {{.*}}
 		, mp_Ref{*mp_Pool.f_GetFirst()} // C (reported by 9a278adf2dd9): a reference field bound to a proven entry
 	{
 	}

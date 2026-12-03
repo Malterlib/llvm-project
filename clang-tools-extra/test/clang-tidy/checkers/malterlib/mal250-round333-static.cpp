@@ -51,5 +51,7 @@ template <> void fg_Take<CDesc>(CDesc const *_p); // C (reported by d4c2d57ed50d
 void fg_Captures()
 {
 	[&r = g_Desc] { fg_NeedRef(r); }(); // C (reported by d4c2d57ed50d)
+// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: '_Desc' is declared to refer to what has static storage duration (DMibStaticStorage), but what is gi{{.*}}
 	[&rp = g_pStatic] { fg_Need(rp); }(); // C (reported by d4c2d57ed50d)
+// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
 }

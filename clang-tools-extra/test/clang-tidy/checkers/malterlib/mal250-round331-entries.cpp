@@ -35,7 +35,7 @@ struct CState : CPhaseActor
 	TCFuture<CEntry *&> f_SlotFuture()
 	{
 		co_return mp_pCurrent; // W (not reported by 71f421aa469d)
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or {{.*}}
 	}
 	TCFuture<CEntry *> f_ValueFuture()
 	{

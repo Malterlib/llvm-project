@@ -22,9 +22,9 @@ void fg_New()
 {
 	CDescription Local;
 	auto *p = new (&Local) CNode; // W (not reported by d30e1c652e01): a placement argument
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: '_pTag' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: '_pTag' is declared to point to what has static storage duration (DMibStaticStorage), but what is gi{{.*}}
 	auto *q = new (&Local, 1) int; // W (not reported by d30e1c652e01): of a free operator new
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: '_pTag' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: '_pTag' is declared to point to what has static storage duration (DMibStaticStorage), but what is gi{{.*}}
 	auto *r = new (&gc_D) CNode; // C
 	(void)p;
 	(void)q;

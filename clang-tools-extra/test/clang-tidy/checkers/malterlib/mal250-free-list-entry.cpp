@@ -571,7 +571,7 @@ struct CEntriesOfNeighbours : CPhaseActor
 	void f_GiveAway()
 	{
 		fg_TakeAll(mp_Free);
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:14: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given her{{.*}}
 	}
 
 	// A parameter declared to point to an entry given what isn't one; a

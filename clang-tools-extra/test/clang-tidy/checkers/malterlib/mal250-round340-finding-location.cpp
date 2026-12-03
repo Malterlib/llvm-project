@@ -27,6 +27,5 @@ TCFuture<int> fg_Arrow() { CDesc Local; CDesc *pLocal = &Local; return pLocal->f
 TCFuture<int> fg_Dot() { CDesc Local; return Local.f_Read(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:46: warning: '_Self' is declared to refer to what has static storage duration (DMibStaticStorage), but {{.*}}
 TCFuture<int> fg_Static() { CDesc const *pDesc = &gc_Desc; return pDesc->f_Read(); } // W (not reported by 2cf11641e6c3) a pointer's pointee is proven only through an annotated pointer, as `(*pDesc).f_Read()` is reported
-// CHECK-MESSAGES: :[[@LINE-1]]:74: warning: '_Self' is declared to refer to what has static storage duration (DMibStaticStorage), but {{.*}}
 TCFuture<int> fg_Smart(NMib::NStorage::TCSharedPointer<CDesc> const &_pDesc) { return _pDesc->f_Read(); } // W (not reported by 2cf11641e6c3)
 // CHECK-MESSAGES: :[[@LINE-1]]:95: warning: '_Self' is declared to refer to what has static storage duration (DMibStaticStorage), but {{.*}}

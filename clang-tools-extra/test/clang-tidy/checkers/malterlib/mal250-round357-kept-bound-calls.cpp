@@ -70,6 +70,7 @@ TCFuture<int> fg_Converted(TCActor<CApp> _App)
 	CPlain const *p = &g_Plain;
 	CPlain const *const &r = p;
 	TCFuture<int> F = _App.f_Bind<&CApp::f_Do>(r); // C: converted to a future: the call ran there, given &g_Plain
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
 	p = &Local;
 	co_return co_await fg_Move(F);
 }

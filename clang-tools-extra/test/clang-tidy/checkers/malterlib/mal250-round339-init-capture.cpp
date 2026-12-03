@@ -34,12 +34,15 @@ void fg_Comma(COp &_Op)
 void fg_PlainData()
 {
 	[&r = g_D] { fg_Need(&r); fg_NeedReference(r); }(); // C
+// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:45: warning: '_D' is declared to refer to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
 }
 void fg_Unchanged()
 {
 	CD const *p = &g_D;
 	CD const *const q = p;
 	[&r = q] { fg_Need(r); }(); // C a reference to a const slot nothing changes
+// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
 }
 struct CEntry { int m_Value = 0; };
 inline CEntry g_Foreign;

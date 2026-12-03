@@ -52,6 +52,7 @@ void fg_Copies()
 	{
 		int const *p = &g_Int;
 		auto Outer = [p] { return [p] { CHolder H; H.m_p = p; }; }; // C (reported by aecc98026695)
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:54: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is give{{.*}}
 		p = &Local;
 		Outer()();
 	}

@@ -71,13 +71,13 @@ struct CApp : CPhaseActor
 	void f_Collection()
 	{
 		[&rIndex = mp_Index, this] { rIndex.f_Insert(mp_Scratch.f_FindEqual(1)); }(); // W (not reported by 26f5f16ff3ef): an init capture by reference of a collection, an insert
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where w{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given he{{.*}}
 		[&rIndex = mp_Index] { rIndex = NR354I::TCIndex<CEntry *>(); }(); // W (not reported by 26f5f16ff3ef): a whole-collection assignment
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where w{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given he{{.*}}
 		[&rIndex = mp_Index]() mutable { rIndex.f_Insert(nullptr); }(); // W (not reported by 26f5f16ff3ef): a mutable lambda
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where w{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given he{{.*}}
 		[&rIndex = mp_Index] { (void)rIndex.f_Count(); }(); // W (not reported by 26f5f16ff3ef): by reference, read only, still a non-const local reference
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where w{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given he{{.*}}
 		[&rIndex = static_cast<NR354I::TCIndex<CEntry *> const &>(mp_Index)] { (void)rIndex.f_Count(); }(); // C: by reference to const
 		[Copy = mp_Index]() mutable { Copy.f_Insert(nullptr); }(); // C: a copy
 		auto &rControl = mp_Index; // W: control: a local reference

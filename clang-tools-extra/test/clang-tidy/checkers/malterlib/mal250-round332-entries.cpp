@@ -26,10 +26,10 @@ struct CState : CPhaseActor
 		(mp_Index.f_Slot(0) = nullptr) = &g_Foreign; // W (not reported by e07b8e655b6f)
 // CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be one{{.*}}
 		CEntry *&r = (mp_Index.f_Slot(0) = nullptr); // W (not reported by e07b8e655b6f)
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given he{{.*}}
 		r = &g_Foreign;
 		fg_Escape(mp_Index.f_Slot(0) = nullptr); // W (not reported by e07b8e655b6f)
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Index' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given he{{.*}}
 		mp_Index.f_Slot(1) = mp_Pool.f_GetFirst(); // C
 		CEntry *p = mp_Index.f_Slot(1); // C loaded at once
 		(void)p;
