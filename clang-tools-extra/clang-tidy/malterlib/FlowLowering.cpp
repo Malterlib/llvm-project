@@ -1328,14 +1328,13 @@ private:
                   DynTypedNode::create(*Variable);
           }
       };
-      if (const auto *Function = dyn_cast<FunctionDecl>(Root)) {
-        if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Function))
-          for (const CXXCtorInitializer *Init : Constructor->inits())
-            if (Init->getInit())
-              Add(Init->getInit());
-        if (const Stmt *Body = Function->getBody())
-          Add(Body);
-      } else if (const auto *Variable = dyn_cast<VarDecl>(Root);
+      if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Root))
+        for (const CXXCtorInitializer *Init : Constructor->inits())
+          if (Init->getInit())
+            Add(Init->getInit());
+      if (const Stmt *Body = Root->getBody())
+        Add(Body);
+      else if (const auto *Variable = dyn_cast<VarDecl>(Root);
                  Variable && Variable->getInit()) {
         OwnParents[Variable->getInit()] = DynTypedNode::create(*Variable);
         Add(Variable->getInit());
@@ -7444,7 +7443,10 @@ void CLowering::markConstViews() {
   // expression where the IR keeps it) forms a const view. A local reference
   // folded into the declaration's place is named by its binding. None found:
   // not const.
-  COldFormation Old(Context, Root.Function);
+  COldFormation Old(Context, Root.Function
+                                 ? static_cast<const Decl *>(Root.Function)
+                             : Root.Block ? Root.Block->getBlockDecl()
+                                          : nullptr);
   llvm::DenseMap<const Expr *, bool> Verdicts;
   // 0: no naming found; 1: all const; -1: one isn't.
   std::function<int(const Stmt *, const ValueDecl *, int)> Search =
