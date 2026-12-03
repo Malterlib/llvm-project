@@ -1303,14 +1303,13 @@ public:
   }
 
 private:
-  /// The parent of \p Node; where the translation unit's parent map has none
-  /// (code that only a type reaches, as a local class of a lambda in an alias
-  /// template), the one it has in the root's own code, as the old engine
-  /// takes parents from the body it judges.
+  /// The parent of \p Node: the one it has in the root's own code (its body,
+  /// member initializers or initializer, as written: of a braced list its
+  /// semantic form), as the old engine takes parents from the body it judges;
+  /// else the translation unit's.
   DynTypedNode up(const DynTypedNode &Node) {
-    const DynTypedNode Parent = formationParent(Node, Context);
-    if (!Parent.getNodeKind().isNone() || !Root)
-      return Parent;
+    if (!Root)
+      return formationParent(Node, Context);
     if (!bOwnParents) {
       bOwnParents = true;
       // Each node with the first parent it is met under, entered once (a
@@ -1346,7 +1345,7 @@ private:
     const void *Key = Node.get<Stmt>() ? static_cast<const void *>(Node.get<Stmt>())
                                        : static_cast<const void *>(Node.get<Decl>());
     const auto It = OwnParents.find(Key);
-    return It == OwnParents.end() ? Parent : It->second;
+    return It == OwnParents.end() ? formationParent(Node, Context) : It->second;
   }
   const Decl *Root = nullptr;
   bool bOwnParents = false;
@@ -7468,6 +7467,13 @@ void CLowering::markConstViews() {
         Named = Ref->getDecl();
       else if (const auto *Member = dyn_cast<MemberExpr>(At))
         Named = Member->getMemberDecl();
+      // A structured binding names the member its binding designates, as the
+      // old engine takes a use of it.
+      if (const auto *Binding = dyn_cast_or_null<BindingDecl>(Named))
+        if (const auto *Bound = dyn_cast_or_null<MemberExpr>(
+                Binding->getBinding() ? Binding->getBinding()->IgnoreImplicit()
+                                      : nullptr))
+          Named = Bound->getMemberDecl();
       if (Named && Named->getCanonicalDecl() == Declared->getCanonicalDecl()) {
         const auto *E = cast<Expr>(At);
         auto [It, bNew] = Verdicts.try_emplace(E, false);
@@ -7513,8 +7519,23 @@ void CLowering::markConstViews() {
         Made.ConstViews |= 1u << ConstTargetBit;
       if (Made.Op == EOp::Field)
         if (const auto *Member = dyn_cast_or_null<ValueDecl>(Made.Declaration);
-            annotatedDeclaration(Member) && Search(Made.Source, Member, 0) > 0)
-          Made.ConstViews |= 1u << ConstSelfBit;
+            annotatedDeclaration(Member)) {
+          // Lowered from a structured binding's expression, per use: the use
+          // names the member (as the old engine takes it).
+          const Stmt *Scope = Made.Source;
+          for (unsigned At = Made.Context, Steps = 0;
+               At < Contexts.size() && Steps < 64; ++Steps) {
+            if (Contexts[At].Kind == EContext::Binding) {
+              Scope = Contexts[At].Anchor;
+              break;
+            }
+            if (At == Contexts[At].Parent)
+              break;
+            At = Contexts[At].Parent;
+          }
+          if (Search(Scope, Member, 0) > 0)
+            Made.ConstViews |= 1u << ConstSelfBit;
+        }
       // A call giving a reference to a pointer: the view of the slot it may
       // give is formed where the call is (the rules decide whether it gives
       // one).
