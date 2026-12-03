@@ -11,6 +11,7 @@
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
 #include "MalterlibOptions.h"
+#include "StackSegments.h"
 #include "TypeSummary.h"
 #include "clang/AST/DeclCXX.h"
 #include "llvm/ADT/DenseSet.h"
@@ -669,6 +670,11 @@ private:
   /// const (never one removing const, through an integer, dynamic, or
   /// stepped by a number), a call that gives it (threadLocalCall).
   bool threadLocalProven(const COperand &Operand, CState &S, CProofs &Seen);
+  /// threadLocalProven of the register \p Operand, from its definitions
+  /// \p Defined.
+  bool threadLocalDefined(const COperand &Operand,
+                          llvm::ArrayRef<std::pair<unsigned, unsigned>> Defined,
+                          CState &S, CProofs &Seen);
   /// What reading the place(s) \p Designated designates gives, proven: a
   /// local proven by all its stores, a local reference's binding, a
   /// temporary of the same full expression's initializer.
@@ -708,22 +714,45 @@ private:
   /// reference), no local reference bound to it. Of a parameter by value
   /// (\p bParameter), the same but for being given its value by a store.
   bool threadLocalTracked(unsigned Place, bool bParameter = false);
-  /// THE reaching-stores pass of this rule's roots, computed once per root on
-  /// the first read asked (only list D's proof asks): of each tracked local,
-  /// the stores that reach the entry of each block. A store is identified by
-  /// the instruction; ReachingEntry stands for a way on which nothing was
-  /// stored, ReachingAll for an exceptional way.
-  using CReaching = llvm::DenseMap<unsigned, llvm::SmallVector<const CInstruction *, 2>>;
-  std::optional<std::vector<CReaching>> ReachingAtBlocks;
-  /// The tracked locals the pass follows.
-  llvm::DenseSet<unsigned> ReachingPlaces;
+  /// THE reaching-stores pass of this rule's roots (only list D's proof
+  /// asks): the stores of ONE tracked local that reach a read of it, found
+  /// by a search backwards from the read, over the blocks reachable from the
+  /// entry, along each way until a store that replaces the local (a store
+  /// into it alone; one into it among several places is added and the way
+  /// goes on). A store is identified by the instruction; ReachingEntry
+  /// stands for a way back to the entry on which nothing was stored,
+  /// ReachingAll for an exceptional edge on the way (judged by every store
+  /// of the local: the old engine's handlers see what the whole `try`
+  /// stores). This is the gen / kill solution of reaching definitions over
+  /// the blocks (the meet over all paths, which is its fixpoint), computed
+  /// only for the local asked and from the sparse index below, so its cost
+  /// is the region between the read and the stores that reach it, not the
+  /// root's locals times its blocks.
   const CInstruction *const ReachingEntry =
       reinterpret_cast<const CInstruction *>(uintptr_t(1));
   const CInstruction *const ReachingAll =
       reinterpret_cast<const CInstruction *>(uintptr_t(2));
-  void reachingStores();
-  /// The stores of \p Reaching after \p Made.
-  void reachingStep(const CInstruction &Made, CReaching &Reaching);
+  void reachingStores(unsigned Place, std::pair<unsigned, unsigned> At,
+                      llvm::SmallVectorImpl<const CInstruction *> &Out);
+  /// The pass's index, built once per root on the first read asked: each
+  /// store of each place in block and instruction order, whether it replaces
+  /// the place; each block's predecessors (and whether by an exceptional
+  /// edge); the blocks reachable from the entry; the places a closure, a
+  /// lambda called in place or a folded local reference names (which the
+  /// old engine doesn't track).
+  struct CReachingStore {
+    unsigned Block = 0;
+    unsigned Index = 0;
+    const CInstruction *Made = nullptr;
+    bool bReplaces = false;
+  };
+  void reachingIndex();
+  bool bReachingIndex = false;
+  llvm::DenseMap<unsigned, llvm::SmallVector<CReachingStore, 2>> ReachingStoresOf;
+  std::vector<llvm::SmallVector<std::pair<unsigned, bool>, 2>> ReachingPredecessors;
+  std::vector<bool> ReachingReached;
+  llvm::DenseSet<unsigned> UntrackedPlaces;
+  llvm::DenseSet<unsigned> BoundPlaces;
 
   // `DMibReturnsPart` (CONTRACTS.md §2.9 (2), SOLVER.md §9e): what a `return`
   // gives, proven `partOf` the root the function declares, on value forms
@@ -2791,8 +2820,18 @@ bool CVerification::threadLocalProven(const COperand &Operand, CState &S,
   const auto It = Definitions.find(Operand.Id);
   if (It == Definitions.end())
     return false;
+  // A register's proof asks the proofs of what it is made from, and of a
+  // local the stores that reach its read: as deep as a chain of locals is
+  // long, so each register's on a stack with room for it (withStack).
+  return withStack([&] { return threadLocalDefined(Operand, It->second, S, Seen); });
+}
+
+bool CVerification::threadLocalDefined(
+    const COperand &Operand,
+    llvm::ArrayRef<std::pair<unsigned, unsigned>> Defined, CState &S,
+    CProofs &Seen) {
   // Every definition (every arm of a conditional, reached or not).
-  for (const auto &[Block, Index] : It->second) {
+  for (const auto &[Block, Index] : Defined) {
     const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
     bool bProven = false;
     switch (Made.Op) {
@@ -3219,130 +3258,159 @@ bool CVerification::threadLocalTracked(unsigned Place, bool bParameter) {
   // taken (EXACT) is asked of it.
   if (bParameter ? !Solver.isExact(Place) : !localCandidate(Place))
     return false;
-  auto Names = [&](const COperand &Operand) {
+  reachingIndex();
+  // A closure made with it, a lambda called in place that uses it; a local
+  // reference bound to a local (UntrackedPlaces, BoundPlaces).
+  if (UntrackedPlaces.contains(Place))
+    return false;
+  return Solver.place(Place).Root != ERoot::Local || !BoundPlaces.contains(Place);
+}
+
+void CVerification::reachingIndex() {
+  if (bReachingIndex)
+    return;
+  bReachingIndex = true;
+  // What an operand names: the places its form designates, and of a copy of
+  // it (a register a `load` defines) the places the load reads.
+  auto Names = [&](const COperand &Operand, llvm::DenseSet<unsigned> &Into) {
     llvm::SmallVector<unsigned, 2> Places;
     llvm::DenseSet<unsigned> FormSeen;
     formPlaces(Operand, Places, FormSeen);
-    if (llvm::is_contained(Places, Place))
-      return true;
-    // A copy of it: a load of it.
+    Into.insert(Places.begin(), Places.end());
     if (Operand.Kind != EOperand::Register)
-      return false;
+      return;
     const auto It = Definitions.find(Operand.Id);
     if (It == Definitions.end())
-      return false;
-    return llvm::any_of(It->second, [&](const auto &Where) {
-      const CInstruction &Made =
-          IR.Blocks[Where.first].Instructions[Where.second];
+      return;
+    for (const auto &[Block, Index] : It->second) {
+      const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
       if (Made.Op != EOp::Load)
-        return false;
+        continue;
       llvm::SmallVector<unsigned, 2> Loaded;
       llvm::DenseSet<unsigned> LoadSeen;
       formPlaces(Made.Target, Loaded, LoadSeen);
-      return llvm::is_contained(Loaded, Place);
-    });
-  };
-  // A closure made with it, by copy or by reference, a capture alone; a
-  // lambda called in place that uses it (its body is spliced here, its
-  // by-reference captures the local's own place).
-  for (const CBlock &Block : IR.Blocks)
-    for (const CInstruction &Each : Block.Instructions) {
-      if (Each.Op == EOp::MkClosure && llvm::any_of(Each.Operands, Names))
-        return false;
-      if (Each.Context < IR.Contexts.size() &&
-          IR.Contexts[Each.Context].Kind == EContext::InlinedLambda &&
-          (Names(Each.Target) || llvm::any_of(Each.Operands, Names)))
-        return false;
+      Into.insert(Loaded.begin(), Loaded.end());
     }
-  // A local reference bound to a local, written through or not (a reference
-  // that extends a temporary's lifetime is that temporary: the local).
-  if (Solver.place(Place).Root == ERoot::Local)
-    for (const CDiscard &Binding : IR.Bindings)
-      if (Names(Binding.Value))
-        return false;
-  return true;
-}
-
-void CVerification::reachingStep(const CInstruction &Made,
-                                 CReaching &Reaching) {
-  if (Made.Op != EOp::Store || Made.Operands.empty())
-    return;
-  llvm::SmallVector<unsigned, 2> Places;
-  llvm::DenseSet<unsigned> FormSeen;
-  formPlaces(Made.Target, Places, FormSeen);
-  for (const unsigned Place : Places) {
-    if (!ReachingPlaces.contains(Place))
-      continue;
-    // Into one place: it replaces what was there; into one of several, it is
-    // added.
-    if (Places.size() == 1)
-      Reaching[Place].clear();
-    if (!llvm::is_contained(Reaching[Place], &Made))
-      Reaching[Place].push_back(&Made);
-  }
-}
-
-void CVerification::reachingStores() {
-  if (ReachingAtBlocks)
-    return;
-  storesByPlace();
-  for (const auto &[Place, Stored] : StoresInto)
-    if (threadLocalTracked(Place))
-      ReachingPlaces.insert(Place);
-  for (const auto &[Place, Stored] : Initializers)
-    if (threadLocalTracked(Place))
-      ReachingPlaces.insert(Place);
-  std::vector<CReaching> At(IR.Blocks.size());
-  std::vector<bool> Reached(IR.Blocks.size(), false);
-  // At the entry nothing is stored in any of them.
-  for (const unsigned Place : ReachingPlaces)
-    At[0][Place] = {ReachingEntry};
-  Reached[0] = true;
-  auto Join = [](CReaching &Into, const CReaching &From) {
-    bool bChanged = false;
-    for (const auto &[Place, Stores] : From)
-      for (const CInstruction *Each : Stores)
-        if (!llvm::is_contained(Into[Place], Each)) {
-          Into[Place].push_back(Each);
-          bChanged = true;
-        }
-    return bChanged;
   };
-  llvm::SmallVector<unsigned, 16> Work{0};
-  while (!Work.empty()) {
-    const unsigned Block = Work.pop_back_val();
-    CReaching Out = At[Block];
-    for (const CInstruction &Each : IR.Blocks[Block].Instructions)
-      reachingStep(Each, Out);
-    for (const CEdge &Edge : IR.Blocks[Block].Successors) {
-      // An exceptional way: judged by every store (the old engine's
-      // handlers see what the whole `try` stores).
-      CReaching Given = Out;
-      if (Edge.Kind == EEdge::Exception)
-        for (auto &[Place, Stores] : Given)
-          Stores.push_back(ReachingAll);
-      const bool bChanged = Join(At[Edge.Block], Given);
-      if (bChanged || !Reached[Edge.Block]) {
-        Reached[Edge.Block] = true;
-        Work.push_back(Edge.Block);
+  const unsigned Count = IR.Blocks.size();
+  ReachingPredecessors.assign(Count, {});
+  ReachingReached.assign(Count, false);
+  for (unsigned Block = 0; Block < Count; ++Block) {
+    const CBlock &Made = IR.Blocks[Block];
+    for (const CEdge &Edge : Made.Successors)
+      if (Edge.Block < Count)
+        ReachingPredecessors[Edge.Block].push_back(
+            {Block, Edge.Kind == EEdge::Exception});
+    for (unsigned Index = 0; Index < Made.Instructions.size(); ++Index) {
+      const CInstruction &Each = Made.Instructions[Index];
+      // A closure made with it, by copy or by reference, a capture alone; a
+      // lambda called in place that uses it (its body is spliced here, its
+      // by-reference captures the local's own place).
+      if (Each.Op == EOp::MkClosure)
+        for (const COperand &Operand : Each.Operands)
+          Names(Operand, UntrackedPlaces);
+      if (Each.Context < IR.Contexts.size() &&
+          IR.Contexts[Each.Context].Kind == EContext::InlinedLambda) {
+        Names(Each.Target, UntrackedPlaces);
+        for (const COperand &Operand : Each.Operands)
+          Names(Operand, UntrackedPlaces);
+      }
+      if (Each.Op != EOp::Store || Each.Operands.empty())
+        continue;
+      // Into one place: it replaces what was there; into one of several, it
+      // is added.
+      llvm::SmallVector<unsigned, 2> Places;
+      llvm::DenseSet<unsigned> FormSeen;
+      formPlaces(Each.Target, Places, FormSeen);
+      for (const unsigned Place : Places) {
+        auto &Stores = ReachingStoresOf[Place];
+        if (Stores.empty() || Stores.back().Made != &Each)
+          Stores.push_back({Block, Index, &Each, Places.size() == 1});
       }
     }
   }
-  ReachingAtBlocks = std::move(At);
+  // A local reference bound to a local, written through or not (a reference
+  // that extends a temporary's lifetime is that temporary: the local).
+  for (const CDiscard &Binding : IR.Bindings)
+    Names(Binding.Value, BoundPlaces);
+  // The blocks reachable from the entry (no store reaches any other).
+  if (Count == 0)
+    return;
+  llvm::SmallVector<unsigned, 16> Work{0};
+  ReachingReached[0] = true;
+  while (!Work.empty()) {
+    const unsigned Block = Work.pop_back_val();
+    for (const CEdge &Edge : IR.Blocks[Block].Successors)
+      if (Edge.Block < Count && !ReachingReached[Edge.Block]) {
+        ReachingReached[Edge.Block] = true;
+        Work.push_back(Edge.Block);
+      }
+  }
+}
+
+void CVerification::reachingStores(
+    unsigned Place, std::pair<unsigned, unsigned> At,
+    llvm::SmallVectorImpl<const CInstruction *> &Out) {
+  reachingIndex();
+  if (At.first >= IR.Blocks.size() || !ReachingReached[At.first])
+    return;
+  llvm::ArrayRef<CReachingStore> Stores;
+  if (const auto It = ReachingStoresOf.find(Place); It != ReachingStoresOf.end())
+    Stores = It->second;
+  auto Add = [&](const CInstruction *Each) {
+    if (!llvm::is_contained(Out, Each))
+      Out.push_back(Each);
+  };
+  // The stores of the block before the instruction \p Limit, last first,
+  // down to one that replaces the local: true when one does (the way ends).
+  auto Within = [&](unsigned Block, unsigned Limit) {
+    const auto *End = llvm::partition_point(Stores, [&](const CReachingStore &Each) {
+      return Each.Block < Block || (Each.Block == Block && Each.Index < Limit);
+    });
+    for (const auto *It = End; It != Stores.begin();) {
+      --It;
+      if (It->Block != Block)
+        break;
+      Add(It->Made);
+      if (It->bReplaces)
+        return true;
+    }
+    return false;
+  };
+  // The ways go on before the block's first instruction: the entry, the
+  // predecessors reachable from it (an exceptional edge adds ReachingAll).
+  llvm::SmallVector<unsigned, 16> Work;
+  llvm::DenseSet<unsigned> Searched;
+  auto Before = [&](unsigned Block) {
+    if (Block == 0)
+      Add(ReachingEntry);
+    for (const auto &[Predecessor, bExceptional] : ReachingPredecessors[Block]) {
+      if (!ReachingReached[Predecessor])
+        continue;
+      if (bExceptional)
+        Add(ReachingAll);
+      if (Searched.insert(Predecessor).second)
+        Work.push_back(Predecessor);
+    }
+  };
+  if (!Within(At.first, At.second))
+    Before(At.first);
+  while (!Work.empty()) {
+    const unsigned Block = Work.pop_back_val();
+    if (!Within(Block, IR.Blocks[Block].Instructions.size()))
+      Before(Block);
+  }
 }
 
 bool CVerification::threadLocalReaching(unsigned Place,
                                         std::pair<unsigned, unsigned> At,
                                         CState &S, CProofs &Seen) {
-  reachingStores();
-  if (!ReachingPlaces.contains(Place))
+  storesByPlace();
+  if (!threadLocalTracked(Place) ||
+      (!StoresInto.contains(Place) && !Initializers.contains(Place)))
     return false;
-  CReaching Reaching = (*ReachingAtBlocks)[At.first];
-  const CBlock &Block = IR.Blocks[At.first];
-  for (unsigned Index = 0; Index < At.second && Index < Block.Instructions.size();
-       ++Index)
-    reachingStep(Block.Instructions[Index], Reaching);
-  const llvm::SmallVector<const CInstruction *, 2> &Stores = Reaching[Place];
+  llvm::SmallVector<const CInstruction *, 4> Stores;
+  reachingStores(Place, At, Stores);
   if (Stores.empty() || llvm::is_contained(Stores, ReachingEntry))
     return false;
   // An exceptional way: every store of it.
