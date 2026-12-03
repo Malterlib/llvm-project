@@ -1886,8 +1886,10 @@ ThreadLocalStorageCheck::ThreadLocalStorageCheck(StringRef Name,
       ScopeExitHelpers(listOption("ScopeExitHelpers", "")),
       DebugEffects(Options.get("DebugEffects", "")),
       DebugLowering(Options.get("DebugLowering", "")),
-      EngineOption(Options.get("Engine", "old")),
-      Engine(flow::engineOf(EngineOption)),
+      EngineOption(Options.get("Engine", "")),
+      NewEngineRules(Options.get("NewEngineRules",
+                                 flow::DefaultNewEngineRules)),
+      Engines(EngineOption, NewEngineRules),
       DebugExclusions(Options.get("DebugExclusions", "")) {
   splitOptionList(ThreadLocalFunctions, Lists.Functions);
   splitOptionList(ThreadLocalTypes, Lists.Types);
@@ -1906,6 +1908,7 @@ void ThreadLocalStorageCheck::storeCheckOptions(
   Options.store(Opts, "ThreadLocalHandlerTypes", ThreadLocalHandlerTypes);
   Options.store(Opts, "ScopeExitHelpers", ScopeExitHelpers);
   Options.store(Opts, "Engine", EngineOption);
+  Options.store(Opts, "NewEngineRules", NewEngineRules);
   Options.store(Opts, "DebugExclusions", DebugExclusions);
 }
 
@@ -3782,7 +3785,7 @@ void ThreadLocalStorageCheck::checkDeclaredReturns(
   const bool Given = returnsGivenThreadLocal(Function);
   // Under `new` the new engine verifies them (runNewEngine).
   if ((!Calling && !Given) || Function->isDependentContext() ||
-      Engine == flow::EEngine::New)
+      Engines.of(flow::EAnnotation::ReturnsThreadLocal) == flow::EEngine::New)
     return;
   ProvenLocals.clear();
   ASTContext &Context = Function->getASTContext();
@@ -3797,7 +3800,8 @@ void ThreadLocalStorageCheck::checkDeclaredReturns(
     const SourceLocation Loc = findingLocation(Value, Context);
     if (Loc.isInvalid())
       continue;
-    if (Engine == flow::EEngine::Both)
+    if (Engines.of(flow::EAnnotation::ReturnsThreadLocal) ==
+        flow::EEngine::Both)
       OldReturns.push_back({Loc, Function, CEngineFinding::EKind::Unproven,
                             Calling ? flow::EAnnotation::ReturnsThreadLocal
                                     : flow::EAnnotation::ReturnsGivenThreadLocal});
@@ -3820,6 +3824,7 @@ void ThreadLocalStorageCheck::checkDeclaredReturns(
 void ThreadLocalStorageCheck::onEndOfTranslationUnit() {
   // Nothing in a translation unit with an error that stops it from compiling
   // (CONTRACTS.md §5.6).
+  const flow::EEngine Engine = Engines.of(flow::EAnnotation::ReturnsThreadLocal);
   if (Engine != flow::EEngine::Old && Unit && DebugLowering.empty() &&
       hasUncompilableErrors(*Unit)) {
     if (!DebugExclusions.empty())
@@ -3839,6 +3844,7 @@ void ThreadLocalStorageCheck::runNewEngine(ASTContext &Context) {
   };
   const CListedThreadLocalScope Listed(IsListed, Lists.Functions);
   const llvm::ArrayRef<flow::CRow> Rules[] = {flow::threadLocalRows()};
+  const flow::EEngine Engine = Engines.of(flow::EAnnotation::ReturnsThreadLocal);
   CEngineRun Run = runFlowEngine(
       Context, Rules, Engine, DebugExclusions,
       [](const flow::CRowFinding &Finding) {

@@ -153,9 +153,12 @@ private:
   CThreadLocalLists Lists;
   /// Which engine verifies list D, the returns of a function declared
   /// `DMibReturnsThreadLocal` or `DMibReturnsGivenThreadLocal` (the option
-  /// `Engine`: `old`, `new` or `both`; CONTRACTS.md §2.8).
+  /// `Engine`: `old`, `new` or `both`, when given; otherwise the new engine's
+  /// when the option `NewEngineRules` names it, CEngineSelection; CONTRACTS.md
+  /// §2.8).
   const std::string EngineOption;
-  const flow::EEngine Engine;
+  const std::string NewEngineRules;
+  const flow::CEngineSelection Engines;
   /// The new engine's debug mode (the option `DebugExclusions`: `engine`,
   /// `count` or `list`), as malterlib-actor-phase's (LOWERING.md §14).
   const std::string DebugExclusions;

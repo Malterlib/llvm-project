@@ -94,6 +94,23 @@ llvm::StringRef annotationName(EAnnotation Annotation) {
   return "";
 }
 
+llvm::ArrayRef<EAnnotation> ruleAnnotations(EAnnotation Annotation) {
+  static const EAnnotation Static[] = {EAnnotation::StaticStorage};
+  static const EAnnotation Entries[] = {EAnnotation::ActorEntriesOf};
+  static const EAnnotation ThreadLocal[] = {
+      EAnnotation::ReturnsThreadLocal, EAnnotation::ReturnsGivenThreadLocal};
+  switch (Annotation) {
+  case EAnnotation::StaticStorage:
+    return Static;
+  case EAnnotation::ActorEntriesOf:
+    return Entries;
+  case EAnnotation::ReturnsThreadLocal:
+  case EAnnotation::ReturnsGivenThreadLocal:
+    return ThreadLocal;
+  }
+  return {};
+}
+
 /// Whether \p Rows has a row of \p Cell at \p Site of \p Annotation.
 static bool hasRow(llvm::ArrayRef<CRow> Rows, EAnnotation Annotation,
                    ECell Cell, ESite Site, const CRow **Found = nullptr) {

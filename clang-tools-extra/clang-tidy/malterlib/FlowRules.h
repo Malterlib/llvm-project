@@ -162,6 +162,9 @@ llvm::ArrayRef<CRow> actorEntriesOfRows();
 llvm::ArrayRef<CRow> threadLocalRows();
 /// The text of \p Annotation, as written in the source.
 llvm::StringRef annotationName(EAnnotation Annotation);
+/// The annotations of the rule \p Annotation is verified by (list D's two
+/// are one rule).
+llvm::ArrayRef<EAnnotation> ruleAnnotations(EAnnotation Annotation);
 
 /// Whether \p Declared carries \p Annotation as a row applies it: declared
 /// so and not a misuse (§4). A coroutine's copy of a parameter is the

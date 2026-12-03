@@ -29,8 +29,10 @@ namespace clang::tidy::malterlib {
 
 ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
     : MalterlibCheck(Name, Context),
-      EngineOption(Options.get("Engine", "old")),
-      Engine(flow::engineOf(EngineOption)),
+      EngineOption(Options.get("Engine", "")),
+      NewEngineRules(Options.get("NewEngineRules",
+                                 flow::DefaultNewEngineRules)),
+      Engines(EngineOption, NewEngineRules),
       DebugExclusions(Options.get("DebugExclusions", "")),
       RemovingMethods(listOption("RemovingMethods",
                                  CVocabulary::builtIn("RemovingMethods"))),
@@ -105,6 +107,7 @@ static bool castToChangeable(const Expr *Address, ASTContext &Context) {
 
 void ActorPhaseCheck::storeCheckOptions(ClangTidyOptions::OptionMap &Opts) {
   Options.store(Opts, "Engine", EngineOption);
+  Options.store(Opts, "NewEngineRules", NewEngineRules);
   Options.store(Opts, "DebugExclusions", DebugExclusions);
   Options.store(Opts, "RemovingMethods", RemovingMethods);
   Options.store(Opts, "IteratorMethods", IteratorMethods);
@@ -614,16 +617,16 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     Unit = &Context;
     verifyAnnotations(Root, Context, [&](const CVerifyFinding &Finding) {
       // `DMibStaticStorage` and `DMibActorEntriesOf` by the engine the
-      // option names.
+      // options name for the rule.
       if (const std::optional<flow::EAnnotation> Rule = engineRuleOf(Finding);
-          Engine != flow::EEngine::Old && Rule) {
+          Rule && Engines.of(*Rule) != flow::EEngine::Old) {
         OldStatic.push_back(
             {findingLocation(Finding.At, Context), Finding.Declared,
              Finding.Kind == EVerifyFinding::Unfollowed
                  ? EStaticKind::Unfollowed
                  : EStaticKind::Unproven,
              *Rule});
-        if (Engine == flow::EEngine::New)
+        if (Engines.of(*Rule) == flow::EEngine::New)
           return;
       }
       reportVerification(Finding, Context);
@@ -777,14 +780,15 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     if (Verified && !Unevaluated(Conversion)) {
       const SourceLocation Loc =
           reportLocation(Conversion->getBeginLoc(), Context.getSourceManager());
-      // By the engine the option names.
-      if (Loc.isValid() && Engine != flow::EEngine::Old) {
+      // By the engine the options name for the rule.
+      const flow::EAnnotation Rule = creditedEntriesOf(Verified)
+                                         ? flow::EAnnotation::ActorEntriesOf
+                                         : flow::EAnnotation::StaticStorage;
+      if (Loc.isValid() && Engines.of(Rule) != flow::EEngine::Old) {
         OldStatic.push_back(
             {Loc, Closure ? Closure->getLambdaCallOperator() : nullptr,
-             EStaticKind::PointerToLambda,
-             creditedEntriesOf(Verified) ? flow::EAnnotation::ActorEntriesOf
-                                         : flow::EAnnotation::StaticStorage});
-        if (Engine == flow::EEngine::Both)
+             EStaticKind::PointerToLambda, Rule});
+        if (Engines.of(Rule) == flow::EEngine::Both)
           reportStatic(OldStatic.back(), Context);
       } else if (Loc.isValid())
         diag(Loc, "a pointer to the lambda's call operator, which has a "
@@ -814,14 +818,15 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         !formedOnlyForCall(Ref, Function, Context)) {
       const SourceLocation Loc =
           reportLocation(Ref->getBeginLoc(), Context.getSourceManager());
+      const flow::EAnnotation Rule = creditedEntriesOf(Verified)
+                                         ? flow::EAnnotation::ActorEntriesOf
+                                         : flow::EAnnotation::StaticStorage;
       if (Loc.isValid()) {
-        if (Engine != flow::EEngine::Old) {
-          // By the engine the option names.
-          OldStatic.push_back({Loc, Function, EStaticKind::PointerToFunction,
-                               creditedEntriesOf(Verified)
-                                   ? flow::EAnnotation::ActorEntriesOf
-                                   : flow::EAnnotation::StaticStorage});
-          if (Engine == flow::EEngine::Both)
+        if (Engines.of(Rule) != flow::EEngine::Old) {
+          // By the engine the options name for the rule.
+          OldStatic.push_back(
+              {Loc, Function, EStaticKind::PointerToFunction, Rule});
+          if (Engines.of(Rule) == flow::EEngine::Both)
             reportStatic(OldStatic.back(), Context);
         } else if (creditedEntriesOf(Verified))
           diag(Loc,
@@ -1472,14 +1477,15 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       return;
     // Also to const: a pointer to an annotated member formed (B).
     if (EntriesOfField) {
-      if (Engine != flow::EEngine::Old) {
-        // By the engine the option names.
+      const flow::EAnnotation Rule = entriesOfDeclaration(Field)
+                                         ? flow::EAnnotation::ActorEntriesOf
+                                         : flow::EAnnotation::StaticStorage;
+      if (Engines.of(Rule) != flow::EEngine::Old) {
+        // By the engine the options name for the rule.
         OldStatic.push_back(
             {reportLocation(Ref->getBeginLoc(), Context.getSourceManager()),
-             Field, EStaticKind::PointerToMember,
-             entriesOfDeclaration(Field) ? flow::EAnnotation::ActorEntriesOf
-                                         : flow::EAnnotation::StaticStorage});
-        if (Engine == flow::EEngine::Both)
+             Field, EStaticKind::PointerToMember, Rule});
+        if (Engines.of(Rule) == flow::EEngine::Both)
           reportStatic(OldStatic.back(), Context);
       } else if (entriesOfDeclaration(Field))
         diag(Ref->getBeginLoc(),
@@ -2011,22 +2017,37 @@ ActorPhaseCheck::engineRuleOf(const CVerifyFinding &Finding) {
   return std::nullopt;
 }
 
+/// The rules of this check the new engine has rows of.
+static const flow::EAnnotation NewEngineAnnotations[] = {
+    flow::EAnnotation::StaticStorage, flow::EAnnotation::ActorEntriesOf};
+
 void ActorPhaseCheck::onEndOfTranslationUnit() {
   // Nothing in a translation unit with an error that stops it from compiling
   // (CONTRACTS.md §5.6).
-  if (Engine != flow::EEngine::Old && Unit && hasUncompilableErrors(*Unit)) {
+  const bool bNew = Engines.anyNew(NewEngineAnnotations);
+  if (bNew && Unit && hasUncompilableErrors(*Unit)) {
     if (!DebugExclusions.empty())
       llvm::outs() << "exclusion-engine not run: the translation unit has "
                       "errors\n";
-  } else if (Engine != flow::EEngine::Old && Unit)
+  } else if (bNew && Unit)
     runNewEngine(*Unit);
   OldStatic.clear();
   Unit = nullptr;
 }
 
 void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
-  const llvm::ArrayRef<flow::CRow> Rules[] = {flow::staticStorageRows(),
-                                              flow::actorEntriesOfRows()};
+  // The rules the new engine decides (CEngineSelection): with `Engine` given
+  // all alike; otherwise each by `NewEngineRules`, which names no rule `both`.
+  llvm::SmallVector<llvm::ArrayRef<flow::CRow>, 4> Rules;
+  flow::EEngine Engine = flow::EEngine::New;
+  for (llvm::ArrayRef<flow::CRow> Rule :
+       {flow::staticStorageRows(), flow::actorEntriesOfRows()})
+    if (const flow::EEngine Of = Engines.of(Rule.front().Annotation);
+        Of != flow::EEngine::Old) {
+      Rules.push_back(Rule);
+      if (Of == flow::EEngine::Both)
+        Engine = flow::EEngine::Both;
+    }
   CEngineRun Run = runFlowEngine(
       Context, Rules, Engine, DebugExclusions,
       [](const flow::CRowFinding &Finding) {

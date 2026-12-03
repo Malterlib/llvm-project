@@ -20,6 +20,33 @@ EEngine engineOf(llvm::StringRef Text) {
   return EEngine::Old;
 }
 
+CEngineSelection::CEngineSelection(llvm::StringRef EngineOption,
+                                   llvm::StringRef NewEngineRules) {
+  if (!EngineOption.trim().empty())
+    Forced = engineOf(EngineOption.trim());
+  llvm::SmallVector<llvm::StringRef, 4> Names;
+  NewEngineRules.split(Names, ';', -1, false);
+  for (llvm::StringRef Name : Names)
+    if (!Name.trim().empty())
+      NewRules.push_back(Name.trim().str());
+}
+
+EEngine CEngineSelection::of(EAnnotation Annotation) const {
+  if (Forced)
+    return *Forced;
+  // A rule is named by any of its annotations (list D's two are one rule).
+  for (EAnnotation Each : ruleAnnotations(Annotation))
+    if (llvm::is_contained(NewRules, annotationName(Each)))
+      return EEngine::New;
+  return EEngine::Old;
+}
+
+bool CEngineSelection::anyNew(llvm::ArrayRef<EAnnotation> Annotations) const {
+  return llvm::any_of(Annotations, [&](EAnnotation Each) {
+    return of(Each) != EEngine::Old;
+  });
+}
+
 const Decl *ownerOf(const CRoot &Root) {
   switch (Root.Kind) {
   case ERootKind::Function:

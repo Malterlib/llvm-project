@@ -30,6 +30,30 @@ enum class EEngine : uint8_t { Old, New, Both };
 /// Reads the option's text: `old`, `new` or `both`; anything else is `old`.
 EEngine engineOf(llvm::StringRef Text);
 
+/// The rules the new engine verifies when a check's `Engine` option isn't
+/// given (the default of the checks' `NewEngineRules` option): annotation
+/// names separated by `;`. A rule is named by any of its annotations.
+inline constexpr llvm::StringLiteral DefaultNewEngineRules = "";
+
+/// Which engine decides each rule of a check: `Engine` (`old`, `new`, `both`)
+/// when it is given decides every rule alike (what the gates use); otherwise
+/// each rule named in `NewEngineRules` is the new engine's and every other
+/// the old engine's.
+class CEngineSelection {
+public:
+  CEngineSelection(llvm::StringRef EngineOption,
+                   llvm::StringRef NewEngineRules);
+  /// The engine of the rule \p Annotation is of.
+  EEngine of(EAnnotation Annotation) const;
+  /// Whether any of \p Annotations is decided by the new engine (alone or
+  /// with the old one).
+  bool anyNew(llvm::ArrayRef<EAnnotation> Annotations) const;
+
+private:
+  std::optional<EEngine> Forced;
+  llvm::SmallVector<std::string, 4> NewRules;
+};
+
 /// A refused root a rule needs (CONTRACTS.md §5.14).
 struct CRefusedRoot {
   const Decl *Owner = nullptr;

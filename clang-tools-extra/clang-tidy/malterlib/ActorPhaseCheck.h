@@ -90,13 +90,16 @@ private:
                                  ASTContext &Context);
 
   /// Which engine verifies the rules the new core has rows of,
-  /// `DMibStaticStorage` and `DMibActorEntriesOf` (the `Engine` option:
-  /// `old`, `new` or `both`, one value for both rules; `both` compares each
-  /// rule's findings with its own); every other rule, and the declaration
-  /// rules of these two (the misuses, the class rule, a pointer declaration
-  /// given no value), is the old engine's in all three.
+  /// `DMibStaticStorage` and `DMibActorEntriesOf`, per rule (the `Engine`
+  /// option: `old`, `new` or `both`, when given one value for every rule;
+  /// `both` compares each rule's findings with its own; when not given, the
+  /// rules the `NewEngineRules` option names are the new engine's and the
+  /// others the old engine's, CEngineSelection); every other rule, and the
+  /// declaration rules of these (the misuses, the class rule, a pointer
+  /// declaration given no value), is the old engine's in all three.
   const std::string EngineOption;
-  const flow::EEngine Engine;
+  const std::string NewEngineRules;
+  const flow::CEngineSelection Engines;
   /// The new engine's debug mode (the `DebugExclusions` option: `count` or
   /// `list`): what it leaves out, by layer and reason, printed at the end of
   /// each translation unit (LOWERING.md §14).
