@@ -92,10 +92,13 @@ llvm::ArrayRef<CRow> returnsPartRows() {
 }
 
 llvm::ArrayRef<CRow> notGivenBackRows() {
-  // (2) each `return` of the function's own body, for each parameter
-  // declared so; (1), (3) and (4) are n/a for the verification.
+  // (2) each `return` of the function's own body, and each write in it
+  // where the caller can read what is written after the call, for each
+  // parameter declared so; (1), (3) and (4) are n/a for the verification.
   static const CRow Rows[] = {
       {EAnnotation::NotGivenBack, ECell::Sink, ESite::Return,
+       ESynthetic::Static, EProof::NotGivenBack},
+      {EAnnotation::NotGivenBack, ECell::Sink, ESite::Kept,
        ESynthetic::Static, EProof::NotGivenBack},
   };
   return Rows;
@@ -830,17 +833,33 @@ private:
   /// Every argument of \p Made and its object own, or bound to a parameter
   /// of the callee declared `DMibNotGivenBack`.
   bool ownArguments(const CInstruction &Made, CProofs &Seen);
-  /// The object whose root place is \p Root (MemoryObject for memory) is
-  /// proven own by all its writes: the greatest set of the root's tracked
-  /// objects and memory in which every write (a store's value, a call or
-  /// construction made into it, a catch parameter's exception, a thrown
-  /// value, what unknown code is given) is own, decided once per parameter.
+  /// The object whose root place is \p Root is proven own by all its
+  /// writes: the greatest set of the root's tracked objects in which every
+  /// write (a store's value, a call or construction made into it) is own,
+  /// decided once per parameter. MEMORY (MemoryObject) is own: each write
+  /// into it of what isn't own is reported where it is made (kept), so what
+  /// is read from it gives nothing back without a report.
   bool ownObject(unsigned Root);
   static constexpr unsigned MemoryObject = ~0u - 1;
   /// The object \p Place's writes are counted for: its root place when that
-  /// is a local or temporary whose address is never taken (EXACT), else
-  /// memory.
+  /// is a local or temporary whose address is never taken (EXACT), or the
+  /// result's object (judged at each return); else memory.
   unsigned ownObjectOf(unsigned Place) const;
+  /// The writes of the root into memory, where the caller can read what is
+  /// written after the call (a store, what a call or construction makes
+  /// there or can write through a view it is given, a thrown value, what
+  /// unknown code is given), each judged own (the Kept row): reported at
+  /// the write otherwise.
+  void kept(const CInstruction &Instruction);
+  /// Whether the write \p Write is own; of one that isn't, the operand
+  /// reported (\p iOperand, ~0u: the instruction).
+  struct COwnWrite;
+  bool ownWrite(const COwnWrite &Write, unsigned &iOperand);
+  /// The parameters of the root's function declared `DMibNotGivenBack`
+  /// whose rows run: its own body, not a lambda's or a default's.
+  llvm::SmallVector<const ParmVarDecl *, 1> notGivenBackParameters() const;
+  /// Judges G(p) of \p Parameter from here on.
+  void ownOf(const ParmVarDecl *Parameter);
   /// Each write of the root by the object it writes: the instruction, and of
   /// a store the value stored.
   struct COwnWrite {
@@ -851,6 +870,10 @@ private:
   };
   std::optional<llvm::DenseMap<unsigned, llvm::SmallVector<COwnWrite, 2>>>
       OwnWrites;
+  /// The writes into memory, by the instruction that makes them.
+  std::optional<
+      llvm::DenseMap<const CInstruction *, llvm::SmallVector<COwnWrite, 1>>>
+      KeptWrites;
   std::optional<llvm::DenseSet<unsigned>> OwnObjects;
   const llvm::DenseSet<unsigned> *AssumedOwn = nullptr;
   void report(CRowFinding::EKind Kind, const CInstruction &Instruction,
@@ -2660,21 +2683,17 @@ void CVerification::ret(const CInstruction &Instruction, CState &S) {
   // SOLVER.md §9g) beside whatever else: the function's own body, each
   // return, for each parameter declared so; of a result that can't refer
   // (an ordering, a bool, a number) nothing.
-  if (Function && IR.Kind == ERootKind::Function &&
+  if (Function &&
       hasRow(Rows, EAnnotation::NotGivenBack, ECell::Sink, ESite::Return) &&
       (refersUntyped(Function->getReturnType(), Context, Types) ||
        (Types && Types->canRefer(Function->getReturnType()))))
-    for (const ParmVarDecl *Parameter : Function->parameters())
-      if (notGivenBackParameter(Function, Parameter->getFunctionScopeIndex())) {
-        if (NotGivenBackOf != Parameter) {
-          NotGivenBackOf = Parameter;
-          OwnObjects.reset();
-        }
-        CProofs Seen;
-        prove(EAnnotation::NotGivenBack,
-              ownProven(Instruction.Operands[0], Seen), Instruction, 0,
-              Parameter);
-      }
+    for (const ParmVarDecl *Parameter : notGivenBackParameters()) {
+      ownOf(Parameter);
+      CProofs Seen;
+      prove(EAnnotation::NotGivenBack,
+            ownProven(Instruction.Operands[0], Seen), Instruction, 0,
+            Parameter);
+    }
   if (!Function || !sinkOf(Function, ESite::Return, Annotation) ||
       Annotation == EAnnotation::ReturnsPart ||
       Annotation == EAnnotation::NotGivenBack)
@@ -4272,6 +4291,9 @@ unsigned CVerification::ownObjectOf(unsigned Place) const {
   if ((Made.Root == ERoot::Local || Made.Root == ERoot::Temporary) &&
       Solver.isExact(Root))
     return Root;
+  // The result's object is what each return gives: judged there.
+  if (Made.Root == ERoot::ReturnSlot)
+    return Root;
   return MemoryObject;
 }
 
@@ -4572,7 +4594,11 @@ bool CVerification::ownObject(unsigned Root) {
           // out parameter, the object): memory.
           if (Each.Target.Kind != EOperand::None)
             Into(Each.Target, {&Each, nullptr});
-          if (ownWritable(Each, Context, Types))
+          // A recognised move or forward gives its argument and writes
+          // nothing.
+          if (ownWritable(Each, Context, Types) &&
+              !(Each.Op == EOp::Call && Each.Result &&
+                movedArgument({EOperand::Register, Each.Result})))
             (*OwnWrites)[MemoryObject].push_back({&Each, nullptr, true});
           break;
         case EOp::CatchParam:
@@ -4588,6 +4614,10 @@ bool CVerification::ownObject(unsigned Root) {
           break;
         }
   }
+  // Memory: each write into it of what isn't own is reported where it is
+  // made (kept).
+  if (Root == MemoryObject)
+    return true;
   auto Holds = [&](const llvm::DenseSet<unsigned> &Set) {
     return !OwnWrites->count(Root) || Set.contains(Root);
   };
@@ -4598,26 +4628,16 @@ bool CVerification::ownObject(unsigned Root) {
     // not own under the assumption dropped, until nothing changes.
     llvm::DenseSet<unsigned> Assumed;
     for (const auto &[Object, Writes] : *OwnWrites)
-      Assumed.insert(Object);
+      if (Object != MemoryObject)
+        Assumed.insert(Object);
     for (bool bChanged = true; bChanged;) {
       bChanged = false;
       AssumedOwn = &Assumed;
       llvm::SmallVector<unsigned, 4> Dropped;
       for (const unsigned Object : Assumed)
         for (const COwnWrite &Write : OwnWrites->lookup(Object)) {
-          CProofs Seen;
-          bool bOwn;
-          if (Write.Made->Op == EOp::CatchParam)
-            bOwn = ownObject(MemoryObject);
-          else if (Write.Value)
-            bOwn = ownProven(*Write.Value, Seen);
-          // A view written by a call: every argument own or declared so,
-          // whatever the result is.
-          else if (Write.bThrough)
-            bOwn = ownArguments(*Write.Made, Seen);
-          else
-            bOwn = ownCall(*Write.Made, Seen);
-          if (!bOwn) {
+          unsigned iOperand;
+          if (!ownWrite(Write, iOperand)) {
             Dropped.push_back(Object);
             break;
           }
@@ -4629,6 +4649,88 @@ bool CVerification::ownObject(unsigned Root) {
     OwnObjects = std::move(Assumed);
   }
   return Holds(*OwnObjects);
+}
+
+bool CVerification::ownWrite(const COwnWrite &Write, unsigned &iOperand) {
+  const CInstruction &Made = *Write.Made;
+  iOperand = ~0u;
+  CProofs Seen;
+  // A catch parameter: the exception, memory.
+  if (Made.Op == EOp::CatchParam)
+    return true;
+  if (Write.Value) {
+    iOperand = static_cast<unsigned>(Write.Value - Made.Operands.data());
+    // A value of a type that can't carry a designation (a number not of
+    // pointer width, a truth value, a class that can't refer) gives nothing
+    // back.
+    if (Made.Op == EOp::Store) {
+      QualType Stored = Made.Type;
+      if (Stored.isNull() && (Made.Target.Kind == EOperand::Place ||
+                              Made.Target.Kind == EOperand::Address))
+        Stored = Solver.placeType(Made.Target.Id);
+      if (!Stored.isNull() && !ownMayCarry(Stored, Context, Types))
+        return true;
+    }
+    return ownProven(*Write.Value, Seen);
+  }
+  // A view written by a call: every argument own or declared so, whatever
+  // the result is; what a call or construction makes: its result.
+  if (Write.bThrough ? ownArguments(Made, Seen) : ownCall(Made, Seen))
+    return true;
+  // Where reported: the first argument that is neither.
+  for (unsigned i = 0; i < Made.Operands.size(); ++i) {
+    CProofs Each;
+    const ParmVarDecl *Parameter = ownParameterOf(Made, i);
+    if (!ownProven(Made.Operands[i], Each) &&
+        !(Parameter &&
+          notGivenBackParameter(
+              cast<FunctionDecl>(Parameter->getDeclContext()),
+              Parameter->getFunctionScopeIndex()))) {
+      iOperand = i;
+      break;
+    }
+  }
+  return false;
+}
+
+llvm::SmallVector<const ParmVarDecl *, 1>
+CVerification::notGivenBackParameters() const {
+  llvm::SmallVector<const ParmVarDecl *, 1> Out;
+  const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+  if (!Function || IR.Kind != ERootKind::Function)
+    return Out;
+  for (const ParmVarDecl *Parameter : Function->parameters())
+    if (notGivenBackParameter(Function, Parameter->getFunctionScopeIndex()))
+      Out.push_back(Parameter);
+  return Out;
+}
+
+void CVerification::ownOf(const ParmVarDecl *Parameter) {
+  if (NotGivenBackOf != Parameter) {
+    NotGivenBackOf = Parameter;
+    OwnObjects.reset();
+  }
+}
+
+void CVerification::kept(const CInstruction &Instruction) {
+  if (!hasRow(Rows, EAnnotation::NotGivenBack, ECell::Sink, ESite::Kept))
+    return;
+  for (const ParmVarDecl *Parameter : notGivenBackParameters()) {
+    ownOf(Parameter);
+    ownObject(MemoryObject);
+    if (!KeptWrites) {
+      KeptWrites.emplace();
+      for (const COwnWrite &Write : OwnWrites->lookup(MemoryObject))
+        (*KeptWrites)[Write.Made].push_back(Write);
+    }
+    // Each write into memory of what isn't own, where it is made.
+    for (const COwnWrite &Write : KeptWrites->lookup(&Instruction)) {
+      unsigned iOperand;
+      if (!ownWrite(Write, iOperand))
+        report(CRowFinding::EKind::Unfollowed, Instruction, iOperand,
+               Parameter, EAnnotation::NotGivenBack);
+    }
+  }
 }
 
 // `DMibActorEntriesOf` (CONTRACTS.md §2.3, §2.0.1).
@@ -6768,6 +6870,18 @@ void CVerification::visit(unsigned Block, unsigned Index, CState &S) {
     default:
       break;
     }
+  }
+  // `DMibNotGivenBack`: what the caller can read after the call.
+  switch (Instruction.Op) {
+  case EOp::Store:
+  case EOp::Call:
+  case EOp::Construct:
+  case EOp::Throw:
+  case EOp::Unknown:
+    kept(Instruction);
+    break;
+  default:
+    break;
   }
   switch (Instruction.Op) {
   case EOp::Store:

@@ -43,7 +43,8 @@ enum class EAnnotation : uint8_t {
   /// containment.
   ReturnsPart,
   /// `DMibNotGivenBack` (CONTRACTS.md §2.3, "Usability on real actors"): on a
-  /// parameter, each return gives nothing derived from what it is given.
+  /// parameter, each return gives nothing derived from what it is given, and
+  /// nothing derived from it is stored where it can be read after the call.
   NotGivenBack,
 };
 
@@ -116,6 +117,13 @@ enum class ESite : uint8_t {
   /// The reference to a slot of an annotated collection a call of it gives:
   /// loaded at once, or the left side of an assignment of what is proven.
   SlotResult,
+  /// A write, in the annotated function's own body, into what the caller
+  /// can read after the call: anything but a local or temporary whose
+  /// address is never taken (a store, what a call or construction makes
+  /// there, what a call can write through a view it is given, a thrown
+  /// value, what unknown code is given), of `DMibNotGivenBack`: of nothing in
+  /// G(p).
+  Kept,
   // Call (3).
   /// A parameter is checked at the call (the Argument sink); a result as a
   /// source; never through `DMibReturnsPart`.
@@ -151,8 +159,9 @@ enum class EProof : uint8_t {
   Part,
   /// Derived from nothing in G(p) of each parameter declared
   /// `DMibNotGivenBack` (SOLVER.md §9g): a value form of the closed list,
-  /// with the root's own objects and memory each proven by all its writes;
-  /// the solver makes nothing of these rows.
+  /// with the root's own objects each proven by all its writes, and each
+  /// write into memory judged where it is made; the solver makes nothing of
+  /// these rows.
   NotGivenBack,
 };
 
@@ -181,7 +190,8 @@ llvm::ArrayRef<CRow> threadLocalRows();
 /// consumers').
 llvm::ArrayRef<CRow> returnsPartRows();
 /// The rows of `DMibNotGivenBack`: the verification of the function's own
-/// body at each return (its credit is the entries rule's, not built here).
+/// body at each return and at each write where the caller can read it after
+/// the call (its credit is the entries rule's, not built here).
 llvm::ArrayRef<CRow> notGivenBackRows();
 /// The text of \p Annotation, as written in the source.
 llvm::StringRef annotationName(EAnnotation Annotation);

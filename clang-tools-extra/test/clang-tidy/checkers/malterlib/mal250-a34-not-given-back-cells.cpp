@@ -2,12 +2,15 @@
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=OLD %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: old}}" -- -I %S/Inputs
 
 // Assignment 34 (the rest), item 2 (CONTRACTS.md §2.3 "Usability on real actors", SOLVER.md §9g): DMibNotGivenBack on
-// a parameter p, verified at each return of the function's own body by the new engine: what is returned is derived from
-// nothing in G(p) (the places rooted at what p refers to, points to or, by value, is, and every value loaded from them,
-// transitively); a call given something in G(p) gives a derived result unless the callee's parameter is declared the
-// same or its result can't refer; the root's own objects and memory are each proven by all their writes. There is no old
-// engine for this annotation (OLD: nothing reported). `// W`: reported at that return (every way a result can be, or
-// reach, the argument); `// C`: clean (results that only look related).
+// a parameter p, verified in the function's own body by the new engine: what is returned is derived from nothing in G(p)
+// (the places rooted at what p refers to, points to or, by value, is, and every value loaded from them, transitively); a
+// call given something in G(p) gives a derived result unless the callee's parameter is declared the same or its result
+// can't refer; the root's own objects are each proven by all their writes. Assignment 35 (design (c)): the function also
+// stores nothing derived from p where it can be read after the call: a write of something in G(p) into anything but a
+// local or temporary whose address is never taken (memory: a member, a global, a static, the heap, a thrown object, a
+// local whose address is taken, what a callee can write through a view it is given) is reported where it is made, and
+// what is read from memory is then the function's own. There is no old engine for this annotation (OLD: nothing
+// reported). `// W`: reported on that line; `// C`: clean.
 #include "malterlib-actor-phase.h"
 #include "malterlib-not-given-back.h"
 namespace NNgb
@@ -117,16 +120,16 @@ namespace NNgb
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:47: warning: 'f_W18' is declared not to give back what '_p' is given (DMibNotGivenBack), but what it returns here{{.*}}
 		CE *f_W19(DMibNotGivenBack CHint const &_Hint)
 		{
-			mp_pCache = _Hint.m_pEntry;
-			return mp_pCache; // W through the object's memory
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: 'f_W19' is declared not to give back what '_Hint' is given (DMibNotGivenBack), but what it returns h{{.*}}
+			mp_pCache = _Hint.m_pEntry; // W through the object's memory (a store: reported where it is made)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:16: warning: 'f_W19' is declared not to give back what '_Hint' is given (DMibNotGivenBack), but here it may store{{.*}}
+			return mp_pCache; // C: reported at the store above
 		}
 		CE *f_W20(DMibNotGivenBack CHint const &_Hint)
 		{
 			CE *p = nullptr;
-			fg_Fill(_Hint, p);
-			return p; // W an out parameter of a callee given it
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: 'f_W20' is declared not to give back what '_Hint' is given (DMibNotGivenBack), but what it returns h{{.*}}
+			fg_Fill(_Hint, p); // W an out parameter of a callee given it (a store: reported where it is made)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:12: warning: 'f_W20' is declared not to give back what '_Hint' is given (DMibNotGivenBack), but here it may store{{.*}}
+			return p; // C: reported at the store above
 		}
 		CE *f_W21(DMibNotGivenBack CHint _Hint) { return _Hint.m_pEntry; } // W a parameter by value
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:52: warning: 'f_W21' is declared not to give back what '_Hint' is given (DMibNotGivenBack), but what it returns h{{.*}}
@@ -137,12 +140,13 @@ namespace NNgb
 		CE &f_W24(DMibNotGivenBack CE &_r) { return _r; } // W a reference result
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:47: warning: 'f_W24' is declared not to give back what '_r' is given (DMibNotGivenBack), but what it returns here{{.*}}
 		CIt f_W26(DMibNotGivenBack CIt _It) { return _It; } // W a handle copied
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:48: warning: 'f_W26' is declared not to give back what '_It' is given (DMibNotGivenBack), but what it returns her{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:48: warning: 'f_W26' is declared not to give back what '_It' is given (DMibNotGivenBack), but here it may store t{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:48: warning: 'f_W26' is declared not to give back what '_It' is given (DMibNotGivenBack), but what it returns her{{.*}}
 		CIt f_W27(DMibNotGivenBack CIt const &_It)
 		{
-			CIt Copy = _It;
-			return Copy; // W a local copy of a handle
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: 'f_W27' is declared not to give back what '_It' is given (DMibNotGivenBack), but what it returns her{{.*}}
+			CIt Copy = _It; // W a local copy of a handle (a store: reported where it is made)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:15: warning: 'f_W27' is declared not to give back what '_It' is given (DMibNotGivenBack), but here it may store t{{.*}}
+			return Copy; // C: reported at the store above
 		}
 		CE *f_W28(DMibNotGivenBack CIt const &_It) { return &*_It; } // W what a handle designates
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:55: warning: 'f_W28' is declared not to give back what '_It' is given (DMibNotGivenBack), but what it returns her{{.*}}
@@ -156,35 +160,35 @@ namespace NNgb
 		}
 		CE *f_W30(DMibNotGivenBack CHint const &_Hint)
 		{
-			CHint Copy = _Hint;
-			return Copy.m_pEntry; // W a local struct copied from it
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: 'f_W30' is declared not to give back what '_Hint' is given (DMibNotGivenBack), but what it returns h{{.*}}
+			CHint Copy = _Hint; // W a local struct copied from it (a store: reported where it is made)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:17: warning: 'f_W30' is declared not to give back what '_Hint' is given (DMibNotGivenBack), but here it may store{{.*}}
+			return Copy.m_pEntry; // C: reported at the store above
 		}
 		CE *f_W31(DMibNotGivenBack CE *_p)
 		{
 			try
 			{
-				throw _p;
+				throw _p; // W thrown and caught (a store: reported where it is made)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: 'f_W31' is declared not to give back what '_p' is given (DMibNotGivenBack), but here it may store th{{.*}}
 			}
 			catch (CE *pCaught)
 			{
-				return pCaught; // W thrown and caught
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:12: warning: 'f_W31' is declared not to give back what '_p' is given (DMibNotGivenBack), but what it returns here{{.*}}
+				return pCaught; // C: reported at the store above
 			}
 			return nullptr; // C
 		}
 		CE *f_W32(DMibNotGivenBack CE *_p)
 		{
 			static CE *s_p = nullptr;
-			s_p = _p;
-			return s_p; // W a static local
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: 'f_W32' is declared not to give back what '_p' is given (DMibNotGivenBack), but what it returns here{{.*}}
+			s_p = _p; // W a static local (a store: reported where it is made)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:10: warning: 'f_W32' is declared not to give back what '_p' is given (DMibNotGivenBack), but here it may store th{{.*}}
+			return s_p; // C: reported at the store above
 		}
 		CE *f_W33(DMibNotGivenBack CE *_p)
 		{
-			g_pLast = _p;
-			return g_pLast; // W a global
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: 'f_W33' is declared not to give back what '_p' is given (DMibNotGivenBack), but what it returns here{{.*}}
+			g_pLast = _p; // W a global (a store: reported where it is made)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'f_W33' is declared not to give back what '_p' is given (DMibNotGivenBack), but here it may store th{{.*}}
+			return g_pLast; // C: reported at the store above
 		}
 		CE *f_W34(DMibNotGivenBack CE *_p)
 		{
@@ -198,9 +202,9 @@ namespace NNgb
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:59: warning: 'f_W36' is declared not to give back what '_Hint' is given (DMibNotGivenBack), but what it returns h{{.*}}
 		CE *f_W37(DMibNotGivenBack CHint const &_Hint)
 		{
-			auto fGet = [&] { return _Hint.m_pEntry; };
-			return fGet(); // W a closure capturing it, called later
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: 'f_W37' is declared not to give back what '_Hint' is given (DMibNotGivenBack), but what it returns h{{.*}}
+			auto fGet = [&] { return _Hint.m_pEntry; }; // W a closure capturing it, called later (a store: reported where it is made)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:17: warning: 'f_W37' is declared not to give back what '_Hint' is given (DMibNotGivenBack), but here it may store{{.*}}
+			return fGet(); // C: reported at the store above
 		}
 		CE *f_W38(DMibNotGivenBack CHint const &_Hint) { return fg_Two(g_Hint, _Hint); } // W given to a parameter not declared so
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:59: warning: 'f_W38' is declared not to give back what '_Hint' is given (DMibNotGivenBack), but what it returns h{{.*}}
@@ -210,9 +214,9 @@ namespace NNgb
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:59: warning: 'f_W40' is declared not to give back what '_Hint' is given (DMibNotGivenBack), but what it returns h{{.*}}
 		CE *f_W41(DMibNotGivenBack CE *_p)
 		{
-			CIt It(_p);
-			return It.m_p; // W a local handle made from it
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: 'f_W41' is declared not to give back what '_p' is given (DMibNotGivenBack), but what it returns here{{.*}}
+			CIt It(_p); // W a local handle made from it (a store: reported where it is made)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: 'f_W41' is declared not to give back what '_p' is given (DMibNotGivenBack), but here it may store th{{.*}}
+			return It.m_p; // C: reported at the store above
 		}
 		CPair f_W42(DMibNotGivenBack CE *_p) { return {_p, 1}; } // W braces holding it
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:49: warning: 'f_W42' is declared not to give back what '_p' is given (DMibNotGivenBack), but what it returns here{{.*}}
@@ -223,22 +227,22 @@ namespace NNgb
 		CE *f_W45(DMibNotGivenBack CE *_p)
 		{
 			UPun Pun;
-			Pun.m_p = _p;
-			return Pun.m_p; // W a union
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: 'f_W45' is declared not to give back what '_p' is given (DMibNotGivenBack), but what it returns here{{.*}}
+			Pun.m_p = _p; // W a union (a store: reported where it is made)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'f_W45' is declared not to give back what '_p' is given (DMibNotGivenBack), but here it may store th{{.*}}
+			return Pun.m_p; // C: reported at the store above
 		}
 		CE *f_W46(DMibNotGivenBack CE *_p)
 		{
 			CE *q;
-			__builtin_memcpy(&q, &_p, sizeof q);
-			return q; // W memcpy
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: 'f_W46' is declared not to give back what '_p' is given (DMibNotGivenBack), but what it returns here{{.*}}
+			__builtin_memcpy(&q, &_p, sizeof q); // W memcpy (a store: reported where it is made)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:25: warning: 'f_W46' is declared not to give back what '_p' is given (DMibNotGivenBack), but here it may store th{{.*}}
+			return q; // C: reported at the store above
 		}
 		CE *f_W47(DMibNotGivenBack CE *_p)
 		{
-			mp_It = CIt(_p);
-			return mp_It.m_p; // W a handle of the object assigned from it
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: 'f_W47' is declared not to give back what '_p' is given (DMibNotGivenBack), but what it returns here{{.*}}
+			mp_It = CIt(_p); // W a handle of the object assigned from it (a store: reported where it is made)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:16: warning: 'f_W47' is declared not to give back what '_p' is given (DMibNotGivenBack), but here it may store th{{.*}}
+			return mp_It.m_p; // C: reported at the store above
 		}
 		CE *f_W48(DMibNotGivenBack CE *_p, bool _b)
 		{
@@ -251,28 +255,29 @@ namespace NNgb
 		CE *f_W49(DMibNotGivenBack CE *_p)
 		{
 			CE *q = &g_E;
-			__asm__ volatile("" : "+r"(q) : "r"(_p));
-			return q; // W inline assembly given it
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: 'f_W49' is declared not to give back what '_p' is given (DMibNotGivenBack), but what it returns here{{.*}}
+			__asm__ volatile("" : "+r"(q) : "r"(_p)); // W inline assembly given it (a store: reported where it is made)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:4: warning: 'f_W49' is declared not to give back what '_p' is given (DMibNotGivenBack), but here it may store th{{.*}}
+			return q; // C: reported at the store above
 		}
 		CE *f_W50(DMibNotGivenBack CE *_p)
 		{
 			CE *q = &g_E;
-			fg_Call([&] { q = _p; });
-			return q; // W a closure given to a callee, capturing it
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: 'f_W50' is declared not to give back what '_p' is given (DMibNotGivenBack), but what it returns here{{.*}}
+			fg_Call([&] { q = _p; }); // W a closure given to a callee, capturing it (a store: reported where it is made)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:13: warning: 'f_W50' is declared not to give back what '_p' is given (DMibNotGivenBack), but here it may store th{{.*}}
+			return q; // C: reported at the store above
 		}
 		CE *f_W51(DMibNotGivenBack CE *_p)
 		{
-			g_pLast = _p;
-			return fg_ReadLast(); // W a callee reading memory the body gave it
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: 'f_W51' is declared not to give back what '_p' is given (DMibNotGivenBack), but what it returns here{{.*}}
+			g_pLast = _p; // W a callee reading memory the body gave it (a store: reported where it is made)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'f_W51' is declared not to give back what '_p' is given (DMibNotGivenBack), but here it may store th{{.*}}
+			return fg_ReadLast(); // C: reported at the store above
 		}
 		CE *f_W52(DMibNotGivenBack CHint const &_Hint)
 		{
 			CE *(*pFind)(CHint const &) = &fg_Declared;
 			return pFind(_Hint); // W an indirect call (no declaration is known)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: 'f_W52' is declared not to give back what '_Hint' is given (DMibNotGivenBack), but what it returns h{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:17: warning: 'f_W52' is declared not to give back what '_Hint' is given (DMibNotGivenBack), but here it may store{{.*}}
 		}
 
 		// Results that only look related (C: clean).
@@ -347,8 +352,9 @@ namespace NNgb
 		CBytes f_C30(DMibNotGivenBack CE *_p)
 		{
 			CBytes Bytes;
-			__builtin_memcpy(Bytes.m_Data, &_p, sizeof _p);
-			return Bytes; // C stated limit: a result of bytes isn't a pointer, reference, view, iterator or handle
+			__builtin_memcpy(Bytes.m_Data, &_p, sizeof _p); // W a store into a local whose address is taken (Assignment 35)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:35: warning: 'f_C30' is declared not to give back what '_p' is given (DMibNotGivenBack), but here it may store th{{.*}}
+			return Bytes; // C: the result isn't judged (stated limit: a result of bytes isn't a pointer, reference, view, iterator or handle)
 		}
 	};
 }

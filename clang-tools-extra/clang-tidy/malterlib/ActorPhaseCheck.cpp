@@ -2160,19 +2160,33 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
   switch (Each.Kind) {
   case EStaticKind::Unproven:
   case EStaticKind::Unfollowed: {
-    // Of the parameter declared so, at a return of its function.
+    // Of the parameter declared so: at a return of its function (Unproven),
+    // or at a write the caller can read after the call (Unfollowed: a store,
+    // or a call that can store what it is given).
     if (Each.Annotation == flow::EAnnotation::NotGivenBack) {
       const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Each.Declared);
       const auto *Function =
           Parameter ? dyn_cast<FunctionDecl>(Parameter->getDeclContext())
                     : nullptr;
-      diag(Each.At, "%0 is declared not to give back what %1 is given "
-                    "(DMibNotGivenBack), but what it returns here may be that "
-                    "argument, a part of it, or what is reached through it; "
-                    "return only what the function finds or makes itself")
-          << (Function ? static_cast<const NamedDecl *>(Function)
-                       : Each.Declared)
-          << Each.Declared;
+      if (Each.Kind == EStaticKind::Unfollowed)
+        diag(Each.At, "%0 is declared not to give back what %1 is given "
+                      "(DMibNotGivenBack), but here it may store that "
+                      "argument, a part of it, or what is reached through it "
+                      "where it can be read after the call; keep it only in "
+                      "local variables, or give it only to parameters declared "
+                      "so")
+            << (Function ? static_cast<const NamedDecl *>(Function)
+                         : Each.Declared)
+            << Each.Declared;
+      else
+        diag(Each.At, "%0 is declared not to give back what %1 is given "
+                      "(DMibNotGivenBack), but what it returns here may be "
+                      "that argument, a part of it, or what is reached through "
+                      "it; return only what the function finds or makes "
+                      "itself")
+            << (Function ? static_cast<const NamedDecl *>(Function)
+                         : Each.Declared)
+            << Each.Declared;
       return;
     }
     CVerifyFinding Finding;

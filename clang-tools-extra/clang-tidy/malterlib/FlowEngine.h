@@ -56,7 +56,8 @@ private:
 };
 
 /// Whether every sink of the rule whose rows are \p Rule is in the own body
-/// of a function carrying its annotation: no sink but a `return`, nothing
+/// of a function carrying its annotation: no sink but a `return` and a write
+/// the caller can read after the call (ESite::Kept), nothing
 /// that leaves, no call row and no source the solver makes (a source judged
 /// only as a value form by the proof is no sink). The body-verifying rules
 /// (list D, list E, `DMibNotGivenBack`): the engine runs such a rule only on

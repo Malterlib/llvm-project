@@ -52,7 +52,7 @@ bool bodyRule(llvm::ArrayRef<CRow> Rule) {
   return !Rule.empty() && llvm::all_of(Rule, [](const CRow &Row) {
     switch (Row.Cell) {
     case ECell::Sink:
-      return Row.Site == ESite::Return;
+      return Row.Site == ESite::Return || Row.Site == ESite::Kept;
     // Judged only as a value form by the proof at the rule's own sinks.
     case ECell::Source:
       return Row.Proof != EProof::StaticOrNull;
