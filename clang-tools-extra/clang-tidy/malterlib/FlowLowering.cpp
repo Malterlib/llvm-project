@@ -1115,8 +1115,25 @@ public:
   /// Whether the view of \p Declared that \p E (naming it) forms is const.
   bool isConst(const Expr *E, const ValueDecl *Declared) {
     const QualType Type = Declared->getType().getNonReferenceType();
-    const bool bCollection = Type->isRecordType();
-    const bool bStatic = staticStorageOfDeclaration(Declared);
+    return walk(E, Declared, Type->isRecordType(),
+                staticStorageOfDeclaration(Declared));
+  }
+
+  /// Whether the view of a slot that the call \p Call gives (a reference to
+  /// it) forms where the call is, is const: the old engine walks from the
+  /// call as from a name of an annotated pointer (`slotResult`).
+  bool isConstSlotResult(const Expr *Call) {
+    return walk(Call, nullptr, false, false);
+  }
+
+  /// Of the last isConst that reached `formsView`: the parent it decided at.
+  const Stmt *Decided = nullptr;
+
+private:
+  /// The walk from \p E up through its parents (`slotUse`, or of a collection
+  /// `collectionUse`); \p bStatic: of a DMibStaticStorage declaration.
+  bool walk(const Expr *E, const ValueDecl *Declared, bool bCollection,
+            bool bStatic) {
     const Stmt *At = E;
     // The old engine reports a use it has climbed from more than 32 times.
     for (int Depth = 0; Depth <= 32; ++Depth) {
@@ -1238,9 +1255,7 @@ public:
     return false;
   }
 
-  /// Of the last isConst that reached `formsView`: the parent it decided at.
-  const Stmt *Decided = nullptr;
-
+public:
   /// Whether the view \p E forms, not const, is discarded: what decides is a
   /// cast to `void`, or its address under one.
   bool discarded(const Expr *E, const ValueDecl *Declared) {
@@ -7431,7 +7446,7 @@ void CLowering::markConstViews() {
   };
   for (CBlock &Block : IR.Blocks)
     for (CInstruction &Made : Block.Instructions) {
-      for (unsigned k = 0; k < Made.Operands.size() && k < ConstTargetBit; ++k)
+      for (unsigned k = 0; k < Made.Operands.size() && k < ConstResultBit; ++k)
         if (Const(Made.Operands[k], k < Made.OperandSources.size() &&
                                             Made.OperandSources[k]
                                         ? Made.OperandSources[k]
@@ -7443,6 +7458,17 @@ void CLowering::markConstViews() {
         if (const auto *Member = dyn_cast_or_null<ValueDecl>(Made.Declaration);
             annotatedDeclaration(Member) && Search(Made.Source, Member, 0) > 0)
           Made.ConstViews |= 1u << ConstSelfBit;
+      // A call giving a reference to a pointer: the view of the slot it may
+      // give is formed where the call is (the rules decide whether it gives
+      // one).
+      if (Made.Op == EOp::Call)
+        if (const auto *Call = dyn_cast_or_null<CallExpr>(Made.Source);
+            Call && Call->getCallReturnType(Context)->isLValueReferenceType() &&
+            Call->getCallReturnType(Context)
+                .getNonReferenceType()
+                ->isPointerType() &&
+            Old.isConstSlotResult(Call))
+          Made.ConstViews |= 1u << ConstResultBit;
     }
   // The views discarded by a cast to `void`, which the lowering leaves out
   // (consumed on the spot, CONTRACTS.md §2.5.0, 2026-12-03): found in the

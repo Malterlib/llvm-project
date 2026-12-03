@@ -68,9 +68,11 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'mp_Ptrs' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where what is{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:78: warning: 'mp_Ptrs' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where what is{{.*}}
 	void f_PointerSlot() { CEntry *const *pc = (fg_Nop(), &mp_Ptrs.f_Slot(0)); *const_cast<CEntry **>(pc) = &g_Foreign; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'mp_Ptrs' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where what is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:78: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
 	void f_IntrusiveSlot() { CEntry *const *pc = (fg_Nop(), &mp_Free.f_FirstSlot()); *const_cast<CEntry **>(pc) = &g_Foreign; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:84: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where what is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:84: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
 	void f_Parameter(DMibActorEntriesOf(mp_Pool) CEntry *_pA) { CEntry *const *pc = (fg_Nop(), &_pA); *const_cast<CEntry **>(pc) = &g_Foreign; mp_pCur = _pA; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:82: warning: '_pA' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where what i{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:101: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}

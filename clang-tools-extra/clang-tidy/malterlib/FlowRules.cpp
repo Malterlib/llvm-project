@@ -1801,7 +1801,8 @@ void CVerification::formViews(const COperand &Operand,
   case EOperand::Place:
   case EOperand::Address:
   case EOperand::Object:
-    if (!(User && Slot < 32 && ((User->ConstViews >> Slot) & 1)))
+    if (!(User && Slot < 32 && Slot != ConstResultBit &&
+          ((User->ConstViews >> Slot) & 1)))
       Add(declarationOf(Operand.Id));
     return;
   case EOperand::Register:
@@ -1950,16 +1951,21 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
   }
   // The object of a member function of an annotated collection called on it
   // is judged by the collection's sinks (collectionCall), not as a view,
-  // where the old engine's condition reaches the call (a place named through
-  // a comma or a cast is a view formed there: ConstViews). So is the
-  // collection given first to the free `begin` / `end` of a range-for over
-  // it (rangeForCall).
+  // where the old engine's condition reaches the call: its form shows no view
+  // formed without it (a place named through a comma, a cast or its address
+  // is a view formed there: ConstViews; so is a member named so on an object
+  // reached through a pointer, as in a closure). So is the collection given
+  // first to the free `begin` / `end` of a range-for over it (rangeForCall).
+  auto NoView = [&] {
+    llvm::SmallVector<const Decl *, 2> Shown;
+    llvm::DenseSet<unsigned> Seen;
+    formViews(Operand, &Instruction, 0, Shown, Seen);
+    return Shown.empty();
+  };
   if (Instruction.Op == EOp::Call && iOperand == 0)
     if (const auto *Method =
             dyn_cast_or_null<CXXMethodDecl>(Instruction.Declaration);
-        (rangeForCall(Instruction) ||
-         (onObject(Method) && (Operand.Kind == EOperand::Register ||
-                               (Instruction.ConstViews & 1)))) &&
+        (rangeForCall(Instruction) || (onObject(Method) && NoView())) &&
         collectionOf(Operand))
       return;
   // THE leaving row (CONTRACTS.md §2.5.0, after the fifth audit; constness
@@ -4254,11 +4260,51 @@ void CVerification::collectionCall(const CInstruction &Instruction,
     }
     return true;
   };
-  if ((Result->isReferenceType() && Referent->isPointerType() &&
-       ElementOf(Referent->getPointeeType())) ||
-      (Result->isPointerType() && Result->getPointeeType()->isPointerType() &&
-       Result->getPointeeType().isConstQualified() &&
-       ElementOf(Result->getPointeeType()->getPointeeType()))) {
+  // A reference to a slot: a view of it formed where the call is, const only
+  // by the old engine's condition there (ConstResultBit, CONTRACTS.md §2.5.0,
+  // 2026-12-03); else consumed on the spot (loaded, tested, discarded, a
+  // store's destination) or reported at the call.
+  if (Result->isReferenceType() && Referent->isPointerType() &&
+      ElementOf(Referent->getPointeeType())) {
+    if ((Instruction.ConstViews >> ConstResultBit) & 1)
+      return;
+    llvm::SmallVector<std::pair<const char *, const Stmt *>, 2> Consumed;
+    if (!UsedOnlyAs([&](const CInstruction &User, unsigned iOperand) {
+          const char *How = nullptr;
+          if (User.Op == EOp::Load && iOperand == TargetOperand)
+            How = "loaded";
+          else if (User.Op == EOp::Store && iOperand == TargetOperand)
+            How = "a store's destination";
+          else if (User.Op == EOp::Compute &&
+                   static_cast<ECompute>(User.Kind) != ECompute::Other)
+            How = "tested";
+          if (How)
+            Consumed.push_back({How, User.Source});
+          return How != nullptr;
+        })) {
+      reportAtInstruction(CRowFinding::EKind::Unfollowed, Instruction,
+                          Declared);
+      return;
+    }
+    if (Credits && Credits->bListViews) {
+      if (Consumed.empty())
+        Consumed.push_back({"discarded", Instruction.Source});
+      for (const auto &[How, At] : Consumed) {
+        CRowFinding Finding;
+        Finding.Kind = CRowFinding::EKind::Consumed;
+        Finding.Annotation = EAnnotation::ActorEntriesOf;
+        Finding.At = At ? At : Instruction.Source;
+        Finding.Anchor = Instruction.Anchor;
+        Finding.Declared = Declared;
+        Finding.Consumption = How;
+        Report(Finding);
+      }
+    }
+    return;
+  }
+  if (Result->isPointerType() && Result->getPointeeType()->isPointerType() &&
+      Result->getPointeeType().isConstQualified() &&
+      ElementOf(Result->getPointeeType()->getPointeeType())) {
     // Loaded at once, or assigned (judged at the store: SlotResult); or made
     // const: bound to a reference to const, given to a parameter that is
     // one.

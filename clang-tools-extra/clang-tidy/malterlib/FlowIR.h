@@ -314,12 +314,15 @@ struct CInstruction {
   /// The views of annotated declarations this instruction forms that are
   /// CONST by the old engine's condition, decided at the expression naming
   /// the declaration (CONTRACTS.md §2.5.0, 2026-12-03; LOWERING.md §15): bit
-  /// k of operand k (k < ConstTargetBit), ConstTargetBit of Target (an `addr`,
-  /// a `deref`, a load's or a store's place), ConstSelfBit of the member a
-  /// `field` names. Every other view is non-const.
+  /// k of operand k (k < ConstResultBit), ConstResultBit of a call's result
+  /// when it is a reference to a pointer (the slot a collection's member
+  /// function gives, formed where the call is), ConstTargetBit of Target (an
+  /// `addr`, a `deref`, a load's or a store's place), ConstSelfBit of the
+  /// member a `field` names. Every other view is non-const.
   uint32_t ConstViews = 0;
 };
 /// The bits of CInstruction::ConstViews that aren't operands'.
+inline constexpr unsigned ConstResultBit = 29;
 inline constexpr unsigned ConstTargetBit = 30;
 inline constexpr unsigned ConstSelfBit = 31;
 
