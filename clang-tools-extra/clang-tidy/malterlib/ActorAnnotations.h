@@ -190,6 +190,11 @@ bool verifiedOnBody(StringRef Kind, bool OnParameter);
 const AnnotateAttr *bodilessMisuse(const FunctionDecl *Function,
                                    StringRef Kind);
 
+/// Whether \p Function is still on ThreadLocalFunctions of the check that
+/// runs (CListedThreadLocalScope): the list's rule applies to it, and it has
+/// no thread annotations.
+bool listedThreadLocalFunction(const FunctionDecl *Function);
+
 /// Whether \p Function is `DMibReturnsThreadLocal`, on its first declaration
 /// or what it was instantiated from: what it returns, by reference, pointer
 /// or view, is data of the thread that calls it, whatever it is given. Not

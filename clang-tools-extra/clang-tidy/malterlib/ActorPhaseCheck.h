@@ -13,6 +13,7 @@
 #include "NamingUtils.h"
 #include "AnnotationVerifier.h"
 #include "FlowEngine.h"
+#include "FlowEntry.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include <memory>
@@ -103,31 +104,8 @@ private:
   /// Of `both`, the old engine's static-storage findings, compared with the
   /// new engine's at the end of the translation unit: where each is
   /// reported, about what, and its text.
-  enum class EStaticKind : uint8_t {
-    Unproven,
-    Unfollowed,
-    PointerToFunction,
-    PointerToMember,
-    PointerToLambda,
-    /// Read before it has its value.
-    NoValue,
-    /// A root the rule needs, refused (CONTRACTS.md §5.14).
-    Refused,
-  };
-  struct CStaticFinding {
-    SourceLocation At;
-    const NamedDecl *Declared = nullptr;
-    EStaticKind Kind = EStaticKind::Unproven;
-    /// The rule it is of; of a refused root, the rules the engine ran.
-    flow::EAnnotation Annotation = flow::EAnnotation::StaticStorage;
-    std::string Reason;
-    /// Of a refused construct: the other functions it refuses, named in
-    /// notes (one warning per construct).
-    std::vector<const NamedDecl *> Others;
-    /// Of a refused construct the warning isn't placed at (one in a system
-    /// header): where it is, for a note.
-    SourceLocation Construct = {};
-  };
+  using EStaticKind = CEngineFinding::EKind;
+  using CStaticFinding = CEngineFinding;
   static const char *staticKindName(EStaticKind Kind);
   void reportStatic(const CStaticFinding &Each, ASTContext &Context);
   std::vector<CStaticFinding> OldStatic;
@@ -143,12 +121,6 @@ private:
   /// The new engine of the translation unit: the static-storage rows
   /// verified on every root, the refused roots the rule needs reported.
   void runNewEngine(ASTContext &Context);
-  /// The new engine's exclusions and refusals (DebugExclusions).
-  void printExclusions(const flow::CExclusions &Exclusions, unsigned nRefused,
-                       ASTContext &Context);
-  /// The location a finding of either engine is reported at.
-  SourceLocation staticFindingLocation(const void *At, SourceLocation Anchor,
-                                       ASTContext &Context) const;
 
   const std::string RemovingMethods;
   const std::string IteratorMethods;

@@ -12,6 +12,7 @@
 #include "../utils/ASTUtils.h"
 #include "ActorAnnotations.h"
 #include "CoroutineUtils.h"
+#include "FlowEntry.h"
 #include "ValueFlow.h"
 #include <set>
 #include "clang/AST/ASTContext.h"
@@ -2010,17 +2011,6 @@ ActorPhaseCheck::engineRuleOf(const CVerifyFinding &Finding) {
   return std::nullopt;
 }
 
-SourceLocation
-ActorPhaseCheck::staticFindingLocation(const void *At, SourceLocation Anchor,
-                                       ASTContext &Context) const {
-  if (At)
-    if (const SourceLocation Loc =
-            findingLocation(static_cast<const Stmt *>(At), Context);
-        Loc.isValid())
-      return Loc;
-  return reportLocation(Anchor, Context.getSourceManager());
-}
-
 void ActorPhaseCheck::onEndOfTranslationUnit() {
   // Nothing in a translation unit with an error that stops it from compiling
   // (CONTRACTS.md §5.6).
@@ -2035,365 +2025,42 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
 }
 
 void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
-  const SourceManager &SM = Context.getSourceManager();
-  // The engine runs for this rule only when the translation unit declares
-  // something its rows verify (SOLVER.md §9, decided after Assignment 22):
-  // every finding of a row is about such a declaration, a pointer formation
-  // needs such a parameter or member, a refusal is warned only then, and the
-  // capture credits have no consumer outside the engine. `both` and the debug
-  // mode run it on every translation unit, so that the gates exercise it.
-  // The debug mode `engine` prints whether it ran and doesn't force it;
-  // `count` and `list` force it (they are what the gates read).
-  // Per rule (the shortcut is keyed by each rule's own annotations): the
-  // rows of each rule whose annotations the translation unit declares.
-  const bool bForced = !DebugExclusions.empty() && DebugExclusions != "engine";
-  const bool bEvery = Engine == flow::EEngine::Both || bForced;
-  std::vector<flow::CRow> Rows;
-  RulesRun.clear();
   const llvm::ArrayRef<flow::CRow> Rules[] = {flow::staticStorageRows(),
                                               flow::actorEntriesOfRows()};
-  // Which rules the translation unit declares annotations of, in one walk
-  // that ends when every rule has one. Of the entries rows, any declaration
-  // written with the annotation, a template's pattern too: whether it is a
-  // misuse is decided on each instantiation, which the traversal doesn't
-  // visit.
-  bool bDeclaredOf[std::size(Rules)] = {};
-  flow::declaresAnnotated(Context, [&](const Decl *Declared) {
-    bool bAll = true;
-    for (size_t i = 0; i < std::size(Rules); ++i) {
-      if (!bDeclaredOf[i])
-        bDeclaredOf[i] =
-            flow::declaredWith(Declared, Rules[i].front().Annotation);
-      bAll = bAll && bDeclaredOf[i];
-    }
-    return bAll;
-  });
-  bool bAnyDeclared = false;
-  for (size_t i = 0; i < std::size(Rules); ++i) {
-    const llvm::ArrayRef<flow::CRow> Rule = Rules[i];
-    const flow::EAnnotation Annotation = Rule.front().Annotation;
-    const bool bDeclared = bDeclaredOf[i];
-    bAnyDeclared = bAnyDeclared || bDeclared;
-    if (!bEvery && !bDeclared)
-      continue;
-    Rows.insert(Rows.end(), Rule.begin(), Rule.end());
-    // A refusal names the rules the translation unit has declarations of.
-    if (bDeclared)
-      RulesRun += (RulesRun.empty() ? "" : ", ") +
-                  flow::annotationName(Annotation).str();
-  }
-  if (RulesRun.empty())
-    RulesRun = flow::annotationName(flow::EAnnotation::StaticStorage).str();
-  if (Rows.empty()) {
-    if (!DebugExclusions.empty())
-      llvm::outs() << "exclusion-engine not run: the translation unit "
-                      "declares nothing this rule verifies\n";
-    return;
-  }
-  if (!DebugExclusions.empty())
-    llvm::outs() << "exclusion-engine ran\n";
-  flow::CFlowEngine NewEngine(Context, Rows, {});
-  NewEngine.Annotated = bAnyDeclared;
-  std::vector<CStaticFinding> NewStatic;
-  // What the new engine leaves out, and why (DebugExclusions): its layers
-  // record into it, and so does this report path, by excluded() (the one
-  // place here).
-  flow::CExclusions Exclusions;
-  Exclusions.bList = DebugExclusions == "list";
-  if (bForced)
-    NewEngine.Exclusions = &Exclusions;
-  auto excluded = [&](flow::EExclusion Reason, SourceLocation At) {
-    if (bForced)
-      Exclusions.add("report", Reason, At);
-  };
-  unsigned nRefused = 0;
-  NewEngine.run(
-      [&](const flow::CRowFinding &Finding) {
-        SourceLocation Loc;
-        EStaticKind Kind = EStaticKind::Unproven;
-        switch (Finding.Kind) {
-        case flow::CRowFinding::EKind::Consumed: {
-          // A view consumed on the spot (CONTRACTS.md §2.5.0, 2026-12-03):
-          // listed in the debug mode, never reported.
-          if (Exclusions.bList) {
-            const SourceLocation At = staticFindingLocation(
-                Finding.At, Finding.Anchor, Context);
-            const PresumedLoc Presumed =
-                At.isValid() ? SM.getPresumedLoc(SM.getExpansionLoc(At))
-                             : PresumedLoc();
-            llvm::outs() << "view-consumed " << Finding.Consumption << " "
-                         << (Presumed.isValid() ? Presumed.getFilename() : "?")
-                         << ":" << (Presumed.isValid() ? Presumed.getLine() : 0)
-                         << ":" << (Presumed.isValid() ? Presumed.getColumn() : 0)
-                         << " '"
-                         << (Finding.Declared ? Finding.Declared->getName()
-                                              : llvm::StringRef("?"))
-                         << "'\n";
-          }
-          return;
-        }
-        case flow::CRowFinding::EKind::Unproven:
-        case flow::CRowFinding::EKind::Unfollowed:
-        case flow::CRowFinding::EKind::NoValue:
-          // Every finding of the rows is about a declaration annotated so.
-          if (!Finding.Declared ||
-              !(Finding.Annotation == flow::EAnnotation::ActorEntriesOf
-                    ? creditedEntriesOf(Finding.Declared) != nullptr
-                    : staticStorageOfDeclaration(Finding.Declared)))
-            return excluded(flow::EExclusion::NotAnnotated, Finding.Anchor);
-          Loc = staticFindingLocation(Finding.At, Finding.Anchor, Context);
-          Kind = Finding.Kind == flow::CRowFinding::EKind::Unfollowed
-                     ? EStaticKind::Unfollowed
-                 : Finding.Kind == flow::CRowFinding::EKind::NoValue
-                     ? EStaticKind::NoValue
-                     : EStaticKind::Unproven;
-          break;
-        case flow::CRowFinding::EKind::PointerToLambda:
-          Loc = reportLocation(
-              Finding.At ? static_cast<const Stmt *>(Finding.At)->getBeginLoc()
-                         : Finding.Anchor,
-              SM);
-          Kind = EStaticKind::PointerToLambda;
-          break;
-        case flow::CRowFinding::EKind::PointerToFunction:
-        case flow::CRowFinding::EKind::PointerToMember: {
-          // Where the function or member is named, past `&`.
-          const auto *Formed = static_cast<const Stmt *>(Finding.At);
-          if (const auto *Written = dyn_cast_or_null<Expr>(Formed))
-            Formed = Written->IgnoreParenImpCasts();
-          if (const auto *Address = dyn_cast_or_null<UnaryOperator>(Formed);
-              Address && Address->getOpcode() == UO_AddrOf)
-            Formed = Address->getSubExpr()->IgnoreParenImpCasts();
-          Loc = reportLocation(Formed ? Formed->getBeginLoc() : Finding.Anchor,
-                               SM);
-          Kind = Finding.Kind == flow::CRowFinding::EKind::PointerToFunction
-                     ? EStaticKind::PointerToFunction
-                     : EStaticKind::PointerToMember;
-          break;
-        }
-        }
-        // A finding about code written in a macro's body is placed at the
-        // expansion in the function, as the old engine has it: one report per
-        // use, which a NOLINT at the use reaches (CONTRACTS.md §2.5.0, after
-        // the seventh audit).
-        if (const SourceLocation Raw =
-                Finding.At
-                    ? static_cast<const Stmt *>(Finding.At)->getBeginLoc()
-                    : Finding.Anchor;
-            Raw.isMacroID() && !SM.isMacroArgExpansion(Raw))
-          Loc = reportLocation(SM.getExpansionLoc(Raw), SM);
-        if (Loc.isInvalid())
-          return excluded(flow::EExclusion::NoLocation, Finding.Anchor);
-        NewStatic.push_back({Loc, Finding.Declared, Kind, Finding.Annotation});
-      },
-      [&](const flow::CRefusedRoot &Refused) {
-        // CONTRACTS.md §5.14: one warning, which NOLINT suppresses like any
-        // of the check's; once per place, the other functions it refuses
-        // named in notes (§2.5.0). Placed where clang-tidy shows it (§2.5.0
-        // after the ninth audit): at the refused construct in user code;
-        // else at its use in user code (the call using a default argument,
-        // the braces using a default member initializer); else at the
-        // function; with a note at the construct then.
-        const auto *Owner = dyn_cast_or_null<NamedDecl>(Refused.Owner);
-        auto Shown = [&](SourceLocation Loc) {
-          return Loc.isValid() ? reportLocation(SM.getExpansionLoc(Loc), SM)
-                               : SourceLocation();
-        };
-        const SourceLocation Construct =
-            Refused.At.isValid() ? SM.getExpansionLoc(Refused.At)
-                                 : SourceLocation();
-        ++nRefused;
-        SourceLocation At = Shown(Construct);
-        if (At.isInvalid())
-          At = Shown(Refused.Use);
-        if (At.isInvalid() && Refused.Owner)
-          At = Shown(Refused.Owner->getLocation());
-        // Only of a function in a system header, which no rule verifies.
-        if (At.isInvalid())
-          return excluded(Refused.Owner &&
-                                  SM.isInSystemHeader(
-                                      Refused.Owner->getLocation())
-                              ? flow::EExclusion::SystemHeaderCode
-                              : flow::EExclusion::NoLocation,
-                          Construct);
-        for (CStaticFinding &Each : NewStatic)
-          if (Each.Kind == EStaticKind::Refused &&
-              SM.getExpansionLoc(Each.At) == At) {
-            if (Owner && Owner != Each.Declared &&
-                !llvm::is_contained(Each.Others, Owner))
-              Each.Others.push_back(Owner);
-            return;
-          }
-        NewStatic.push_back({At, Owner, EStaticKind::Refused,
-                             flow::EAnnotation::StaticStorage, Refused.Reason,
-                             {}, At != Construct ? Construct
-                                                 : SourceLocation()});
+  CEngineRun Run = runFlowEngine(
+      Context, Rules, Engine, DebugExclusions,
+      [](const flow::CRowFinding &Finding) {
+        return Finding.Annotation == flow::EAnnotation::ActorEntriesOf
+                   ? creditedEntriesOf(Finding.Declared) != nullptr
+                   : staticStorageOfDeclaration(Finding.Declared);
       });
-  // Each finding once (a default member initializer is verified in each
-  // constructor that runs it).
-  // A read before its value where the declaration is also reported as not
-  // given what it should be is that one report.
-  auto Key = [&](const CStaticFinding &Each) {
-    return std::make_tuple(
-        SM.getFileOffset(SM.getExpansionLoc(Each.At)),
-        SM.getFileID(SM.getExpansionLoc(Each.At)).getHashValue(),
-        static_cast<const void *>(Each.Declared),
-        static_cast<unsigned>(Each.Kind == EStaticKind::NoValue
-                                  ? EStaticKind::Unproven
-                                  : Each.Kind),
-        static_cast<unsigned>(Each.Annotation));
-  };
-  std::stable_partition(NewStatic.begin(), NewStatic.end(),
-                        [](const CStaticFinding &Each) {
-                          return Each.Kind != EStaticKind::NoValue;
-                        });
-  using CKey = decltype(Key(std::declval<CStaticFinding>()));
-  auto Unique = [&](std::vector<CStaticFinding> &Findings, bool bNew) {
-    std::set<CKey> Seen;
-    std::vector<CStaticFinding> Kept;
-    for (const CStaticFinding &Each : Findings)
-      if (Seen.insert(Key(Each)).second)
-        Kept.push_back(Each);
-      else if (bNew)
-        excluded(flow::EExclusion::SameFinding, Each.At);
-    Findings = std::move(Kept);
-  };
-  Unique(NewStatic, true);
-  if (bForced)
-    printExclusions(Exclusions, nRefused, Context);
+  RulesRun = Run.RulesRun;
   if (Engine == flow::EEngine::New) {
-    for (const CStaticFinding &Each : NewStatic)
+    for (const CStaticFinding &Each : Run.Findings)
       reportStatic(Each, Context);
     return;
   }
   // `both`: every difference, as its own report with both verdicts.
-  Unique(OldStatic, false);
-  std::set<CKey> Old, New;
-  for (const CStaticFinding &Each : OldStatic)
-    Old.insert(Key(Each));
-  for (const CStaticFinding &Each : NewStatic)
-    New.insert(Key(Each));
-  // Each rule's findings against its own (a refusal is of the engine).
-  for (const CStaticFinding &Each : OldStatic)
-    if (!New.count(Key(Each)))
-      diag(Each.At, "engine difference (%2): the old engine reports %0 here "
-                    "(%1), the new engine doesn't")
-          << Each.Declared << staticKindName(Each.Kind)
-          << flow::annotationName(Each.Annotation);
-  for (const CStaticFinding &Each : NewStatic)
-    if (!Old.count(Key(Each)))
-      diag(Each.At, "engine difference (%2): the new engine reports %0 here "
-                    "(%1), the old engine doesn't")
-          << Each.Declared << staticKindName(Each.Kind)
-          << (Each.Kind == EStaticKind::Refused
-                  ? llvm::StringRef(RulesRun)
-                  : flow::annotationName(Each.Annotation));
-}
-
-void ActorPhaseCheck::printExclusions(const flow::CExclusions &Exclusions,
-                                      unsigned nRefused,
-                                      ASTContext &Context) {
-  // `exclusion <layer> <count> <reason>: justified | NOT JUSTIFIED`, then,
-  // listed, `exclusion-at <layer> <location> <reason>` (LOWERING.md §14); and
-  // the refused roots (each warned when the translation unit declares
-  // anything this rule verifies, CONTRACTS.md §5.14).
-  llvm::raw_ostream &Out = llvm::outs();
-  const SourceManager &SM = Context.getSourceManager();
-  for (const auto &[Key, Count] : Exclusions.Counts)
-    Out << "exclusion " << Key.first << " " << Count << " "
-        << flow::exclusionText(Key.second) << ": "
-        << (flow::exclusionJustified(Key.second) ? "justified"
-                                                 : "NOT JUSTIFIED")
-        << "\n";
-  for (const flow::CExclusions::CEach &Each : Exclusions.Each)
-    Out << "exclusion-at " << Each.Layer << " "
-        << (Each.At.isValid() ? SM.getExpansionLoc(Each.At).printToString(SM)
-                              : std::string("?"))
-        << " " << flow::exclusionText(Each.Reason) << "\n";
-  Out << "exclusion-refused " << nRefused << "\n";
-  // The accounting (CONTRACTS.md §2.5.0 after the tenth audit): every
-  // function definition with a body that clang has, from its own declaration
-  // contexts and template specializations (not from the engine's lists), is a
-  // root, a refused root, or an exclusion recorded with its reason (of a
-  // lambda, its class may stand for its call operators).
-  struct CDefinitions {
-    llvm::SmallVector<const FunctionDecl *, 0> Found;
-    llvm::DenseSet<const Decl *> Seen;
-    void function(const FunctionDecl *Function) {
-      if (!Function || !Seen.insert(Function).second)
-        return;
-      if (Function->doesThisDeclarationHaveABody())
-        Found.push_back(Function);
-      context(Function);
-    }
-    void record(const CXXRecordDecl *Class) {
-      if (Class && Seen.insert(Class).second)
-        context(Class);
-    }
-    void context(const DeclContext *Context) {
-      for (const Decl *Each : Context->decls()) {
-        if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each)) {
-          function(Template->getTemplatedDecl());
-          for (const FunctionDecl *Specialization :
-               Template->specializations())
-            function(Specialization);
-        } else if (const auto *Template = dyn_cast<ClassTemplateDecl>(Each)) {
-          record(Template->getTemplatedDecl());
-          for (const ClassTemplateSpecializationDecl *Specialization :
-               Template->specializations())
-            record(Specialization);
-        } else if (const auto *Friend = dyn_cast<FriendDecl>(Each)) {
-          if (const NamedDecl *Named = Friend->getFriendDecl()) {
-            if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Named))
-              function(Template->getTemplatedDecl());
-            else if (const auto *Function = dyn_cast<FunctionDecl>(Named))
-              function(Function);
-          }
-        } else if (const auto *Function = dyn_cast<FunctionDecl>(Each))
-          function(Function);
-        else if (const auto *Class = dyn_cast<CXXRecordDecl>(Each))
-          record(Class);
-        else if (const auto *Inner = dyn_cast<DeclContext>(Each);
-                 Inner && Seen.insert(Each).second)
-          context(Inner);
-      }
-    }
-  } Definitions;
-  Definitions.context(Context.getTranslationUnitDecl());
-  unsigned nUnaccounted = 0;
-  for (const FunctionDecl *Function : Definitions.Found) {
-    const auto *Method = dyn_cast<CXXMethodDecl>(Function);
-    if (Exclusions.Accounted.contains(Function) ||
-        (Method && Method->getParent()->isLambda() &&
-         Exclusions.Accounted.contains(Method->getParent())))
-      continue;
-    if (++nUnaccounted <= 50)
-      Out << "exclusion-unaccounted "
-          << SM.getExpansionLoc(Function->getLocation()).printToString(SM)
-          << " " << Function->getQualifiedNameAsString() << "\n";
-  }
-  Out << "exclusion-accounting definitions " << Definitions.Found.size()
-      << " unaccounted " << nUnaccounted << "\n";
+  engineDifferences(
+      OldStatic, Run.Findings, Context.getSourceManager(),
+      [&](const CStaticFinding &Each, bool bOld) {
+        if (bOld)
+          diag(Each.At, "engine difference (%2): the old engine reports %0 "
+                        "here (%1), the new engine doesn't")
+              << Each.Declared << staticKindName(Each.Kind)
+              << flow::annotationName(Each.Annotation);
+        else
+          diag(Each.At, "engine difference (%2): the new engine reports %0 "
+                        "here (%1), the old engine doesn't")
+              << Each.Declared << staticKindName(Each.Kind)
+              << (Each.Kind == EStaticKind::Refused
+                      ? llvm::StringRef(RulesRun)
+                      : flow::annotationName(Each.Annotation));
+      });
 }
 
 const char *ActorPhaseCheck::staticKindName(EStaticKind Kind) {
-  switch (Kind) {
-  case EStaticKind::Unproven:
-    return "unproven";
-  case EStaticKind::Unfollowed:
-    return "unfollowed";
-  case EStaticKind::PointerToFunction:
-    return "a pointer to a function with an annotated parameter";
-  case EStaticKind::PointerToMember:
-    return "a pointer to an annotated member";
-  case EStaticKind::PointerToLambda:
-    return "a pointer to a lambda's call operator with an annotated parameter";
-  case EStaticKind::NoValue:
-    return "read before it has its value";
-  case EStaticKind::Refused:
-    return "not analysed";
-  }
-  return "";
+  return engineFindingKindName(Kind);
 }
 
 void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,

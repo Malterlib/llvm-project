@@ -1885,7 +1885,10 @@ ThreadLocalStorageCheck::ThreadLocalStorageCheck(StringRef Name,
       ThreadLocalHandlerTypes(listOption("ThreadLocalHandlerTypes", "")),
       ScopeExitHelpers(listOption("ScopeExitHelpers", "")),
       DebugEffects(Options.get("DebugEffects", "")),
-      DebugLowering(Options.get("DebugLowering", "")) {
+      DebugLowering(Options.get("DebugLowering", "")),
+      EngineOption(Options.get("Engine", "old")),
+      Engine(flow::engineOf(EngineOption)),
+      DebugExclusions(Options.get("DebugExclusions", "")) {
   splitOptionList(ThreadLocalFunctions, Lists.Functions);
   splitOptionList(ThreadLocalTypes, Lists.Types);
   splitOptionList(ThreadLocalScopeTypes, Lists.ScopeTypes);
@@ -1902,6 +1905,8 @@ void ThreadLocalStorageCheck::storeCheckOptions(
   Options.store(Opts, "ThreadLocalTemplates", ThreadLocalTemplates);
   Options.store(Opts, "ThreadLocalHandlerTypes", ThreadLocalHandlerTypes);
   Options.store(Opts, "ScopeExitHelpers", ScopeExitHelpers);
+  Options.store(Opts, "Engine", EngineOption);
+  Options.store(Opts, "DebugExclusions", DebugExclusions);
 }
 
 void ThreadLocalStorageCheck::registerMatchers(MatchFinder *Finder) {
@@ -3196,6 +3201,7 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
   if (Repeated.repeated(Result))
     return;
   ASTContext &Context = *Result.Context;
+  Unit = &Context;
   const CThreadLocalData Data(Context, Lists);
   // A function still listed has no thread annotations (round 332); the
   // predicate outlives the scope that refers to it.
@@ -3773,7 +3779,9 @@ void ThreadLocalStorageCheck::checkDeclaredReturns(
   // instantiated, where what it is given is told.
   const bool Calling = returnsThreadLocal(Function);
   const bool Given = returnsGivenThreadLocal(Function);
-  if ((!Calling && !Given) || Function->isDependentContext())
+  // Under `new` the new engine verifies them (runNewEngine).
+  if ((!Calling && !Given) || Function->isDependentContext() ||
+      Engine == flow::EEngine::New)
     return;
   ProvenLocals.clear();
   ASTContext &Context = Function->getASTContext();
@@ -3788,6 +3796,10 @@ void ThreadLocalStorageCheck::checkDeclaredReturns(
     const SourceLocation Loc = findingLocation(Value, Context);
     if (Loc.isInvalid())
       continue;
+    if (Engine == flow::EEngine::Both)
+      OldReturns.push_back({Loc, Function, CEngineFinding::EKind::Unproven,
+                            Calling ? flow::EAnnotation::ReturnsThreadLocal
+                                    : flow::EAnnotation::ReturnsGivenThreadLocal});
     if (Calling)
       diag(Loc, "%0 is declared to return thread-local data of the thread "
                 "that calls it (DMibReturnsThreadLocal), but what it returns "
@@ -3802,6 +3814,103 @@ void ThreadLocalStorageCheck::checkDeclaredReturns(
                 "given the thread, gives, or a part of it")
           << Function;
   }
+}
+
+void ThreadLocalStorageCheck::onEndOfTranslationUnit() {
+  // Nothing in a translation unit with an error that stops it from compiling
+  // (CONTRACTS.md §5.6).
+  if (Engine != flow::EEngine::Old && Unit && DebugLowering.empty() &&
+      !hasUncompilableErrors(*Unit))
+    runNewEngine(*Unit);
+  OldReturns.clear();
+  Unit = nullptr;
+}
+
+void ThreadLocalStorageCheck::runNewEngine(ASTContext &Context) {
+  // A function still listed has no thread annotations (round 332), in the
+  // engine's rows as in the old engine's.
+  const auto IsListed = [&](const FunctionDecl *Function) {
+    return namedFunction(Function, Lists.Functions);
+  };
+  const CListedThreadLocalScope Listed(IsListed, Lists.Functions);
+  const llvm::ArrayRef<flow::CRow> Rules[] = {flow::threadLocalRows()};
+  CEngineRun Run = runFlowEngine(
+      Context, Rules, Engine, DebugExclusions,
+      [](const flow::CRowFinding &Finding) {
+        return flow::carries(Finding.Declared, Finding.Annotation);
+      });
+  auto Report = [&](const CEngineFinding &Each) {
+    switch (Each.Kind) {
+    case CEngineFinding::EKind::Refused:
+      if (Each.Declared)
+        diag(Each.At, "%0 is not analysed by the malterlib checks because it "
+                      "uses %1; nothing in it is verified or credited (%2)")
+            << diagnosticDecl(Each.Declared) << Each.Reason << Run.RulesRun;
+      else
+        diag(Each.At, "this is not analysed by the malterlib checks because "
+                      "it uses %0; nothing in it is verified or credited (%1)")
+            << Each.Reason << Run.RulesRun;
+      if (Each.Construct.isValid())
+        diag(Each.Construct, "%0 is written here", DiagnosticIDs::Note)
+            << Each.Reason;
+      if (!Each.Others.empty()) {
+        if (Each.Declared)
+          diag(Each.Declared->getLocation(),
+               "%0 is not analysed because it uses that construct",
+               DiagnosticIDs::Note)
+              << diagnosticDecl(Each.Declared);
+        for (const NamedDecl *Other : Each.Others)
+          diag(Other->getLocation(),
+               "%0 is not analysed because it uses that construct",
+               DiagnosticIDs::Note)
+              << diagnosticDecl(Other);
+      }
+      return;
+    case CEngineFinding::EKind::Unproven:
+    case CEngineFinding::EKind::Unfollowed:
+    case CEngineFinding::EKind::NoValue:
+    case CEngineFinding::EKind::PointerToFunction:
+    case CEngineFinding::EKind::PointerToMember:
+    case CEngineFinding::EKind::PointerToLambda:
+      break;
+    }
+    // The rows of list D give no other finding than a return not proven.
+    if (Each.Annotation == flow::EAnnotation::ReturnsThreadLocal)
+      diag(Each.At, "%0 is declared to return thread-local data of the thread "
+                    "that calls it (DMibReturnsThreadLocal), but what it returns "
+                    "here may not be; return only a 'thread_local' variable, what "
+                    "a function declared so gives, or a part of those")
+          << Each.Declared;
+    else
+      diag(Each.At, "%0 is declared to return thread-local data of the thread "
+                    "its arguments name (DMibReturnsGivenThreadLocal), but what "
+                    "it returns here may not be, or is the calling thread's; "
+                    "return only what a function declared so, or listed and "
+                    "given the thread, gives, or a part of it")
+          << Each.Declared;
+  };
+  if (Engine == flow::EEngine::New) {
+    for (const CEngineFinding &Each : Run.Findings)
+      Report(Each);
+    return;
+  }
+  // `both`: every difference, as its own report with both verdicts.
+  engineDifferences(
+      OldReturns, Run.Findings, Context.getSourceManager(),
+      [&](const CEngineFinding &Each, bool bOld) {
+        if (bOld)
+          diag(Each.At, "engine difference (%2): the old engine reports %0 "
+                        "here (%1), the new engine doesn't")
+              << Each.Declared << engineFindingKindName(Each.Kind)
+              << flow::annotationName(Each.Annotation);
+        else
+          diag(Each.At, "engine difference (%2): the new engine reports %0 "
+                        "here (%1), the old engine doesn't")
+              << Each.Declared << engineFindingKindName(Each.Kind)
+              << (Each.Kind == CEngineFinding::EKind::Refused
+                      ? llvm::StringRef(Run.RulesRun)
+                      : flow::annotationName(Each.Annotation));
+      });
 }
 
 // What the default member initializer of \p Field gives, which the default

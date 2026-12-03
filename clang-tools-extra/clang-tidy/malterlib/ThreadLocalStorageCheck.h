@@ -10,6 +10,7 @@
 #define LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_THREADLOCALSTORAGECHECK_H
 
 #include "CoroutineUtils.h"
+#include "FlowEntry.h"
 #include "MalterlibCheck.h"
 #include "NamingUtils.h"
 #include "ThreadLocalUtils.h"
@@ -43,7 +44,10 @@ public:
     Repeated.invalidate();
     PatternsOf = nullptr;
     CheckedDefaults.clear();
+    OldReturns.clear();
+    Unit = nullptr;
   }
+  void onEndOfTranslationUnit() override;
   std::optional<TraversalKind> getCheckTraversalKind() const override {
     return TK_IgnoreUnlessSpelledInSource;
   }
@@ -147,6 +151,20 @@ private:
   /// DebugLowering tells.
   void debugLowering(ASTContext &Context);
   CThreadLocalLists Lists;
+  /// Which engine verifies list D, the returns of a function declared
+  /// `DMibReturnsThreadLocal` or `DMibReturnsGivenThreadLocal` (the option
+  /// `Engine`: `old`, `new` or `both`; CONTRACTS.md §2.8).
+  const std::string EngineOption;
+  const flow::EEngine Engine;
+  /// The new engine's debug mode (the option `DebugExclusions`: `engine`,
+  /// `count` or `list`), as malterlib-actor-phase's (LOWERING.md §14).
+  const std::string DebugExclusions;
+  /// Of `both`, the old engine's findings of list D, compared with the new
+  /// engine's at the end of the translation unit.
+  std::vector<CEngineFinding> OldReturns;
+  ASTContext *Unit = nullptr;
+  /// The new engine of the translation unit for list D, under the option.
+  void runNewEngine(ASTContext &Context);
   /// What is thread-local data in the translation unit checked, while it is.
   const CThreadLocalData *Classifier = nullptr;
   CRepeatedMatches Repeated;

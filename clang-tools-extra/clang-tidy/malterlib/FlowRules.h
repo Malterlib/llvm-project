@@ -32,6 +32,12 @@ enum class EAnnotation : uint8_t {
   StaticStorage,
   /// `DMibActorEntriesOf(Member)` (CONTRACTS.md §2.3).
   ActorEntriesOf,
+  /// `DMibReturnsThreadLocal` (CONTRACTS.md §2.8): data of the calling
+  /// thread.
+  ReturnsThreadLocal,
+  /// `DMibReturnsGivenThreadLocal` (CONTRACTS.md §2.8): data of the thread
+  /// the arguments name.
+  ReturnsGivenThreadLocal,
 };
 
 /// The cell of the table a row is in (CONTRACTS.md §2).
@@ -128,6 +134,10 @@ enum class EProof : uint8_t {
   /// source row on the object path the sink asks for, judged on the forms
   /// alone; the solver makes nothing of these rows.
   EntryOf,
+  /// Thread-local data of the thread the annotation says (§2.0.1 tl, §2.8):
+  /// a value form of the closed list, judged on the forms alone; the solver
+  /// makes nothing of these rows.
+  ThreadLocal,
 };
 
 /// One row of the contract table.
@@ -147,6 +157,9 @@ llvm::ArrayRef<CRow> staticStorageRows();
 /// The rows of `DMibActorEntriesOf`, as CONTRACTS.md §2.3 with §2.0 states
 /// them.
 llvm::ArrayRef<CRow> actorEntriesOfRows();
+/// The rows of `DMibReturnsThreadLocal` and `DMibReturnsGivenThreadLocal`, as
+/// CONTRACTS.md §2.8 states them (verified by malterlib-thread-local-storage).
+llvm::ArrayRef<CRow> threadLocalRows();
 /// The text of \p Annotation, as written in the source.
 llvm::StringRef annotationName(EAnnotation Annotation);
 

@@ -686,6 +686,10 @@ static bool listedThreadLocal(const FunctionDecl *Function) {
   return s_ListedThreadLocal && s_ListedThreadLocal(Function);
 }
 
+bool listedThreadLocalFunction(const FunctionDecl *Function) {
+  return listedThreadLocal(Function);
+}
+
 // Both on one function credit neither (round 327).
 bool returnsThreadLocal(const FunctionDecl *Function) {
   return !isLambdaFunction(Function) && !coroutineResult(Function) &&

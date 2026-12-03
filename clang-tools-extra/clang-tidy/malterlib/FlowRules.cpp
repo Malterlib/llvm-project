@@ -64,12 +64,32 @@ llvm::ArrayRef<CRow> actorEntriesOfRows() {
   return Rows;
 }
 
+llvm::ArrayRef<CRow> threadLocalRows() {
+  // CONTRACTS.md §2.8: (1) a call gives the data of its thread, judged as a
+  // value form by the proof (the solver makes nothing of it), (2) each
+  // `return`, (3) as (1); (4) n/a.
+  constexpr ESynthetic G = ESynthetic::Static;
+  constexpr EProof P = EProof::ThreadLocal;
+  static const CRow Rows[] = {
+      {EAnnotation::ReturnsThreadLocal, ECell::Source, ESite::CallResult, G, P},
+      {EAnnotation::ReturnsThreadLocal, ECell::Sink, ESite::Return, G, P},
+      {EAnnotation::ReturnsGivenThreadLocal, ECell::Source, ESite::CallResult,
+       G, P},
+      {EAnnotation::ReturnsGivenThreadLocal, ECell::Sink, ESite::Return, G, P},
+  };
+  return Rows;
+}
+
 llvm::StringRef annotationName(EAnnotation Annotation) {
   switch (Annotation) {
   case EAnnotation::StaticStorage:
     return "DMibStaticStorage";
   case EAnnotation::ActorEntriesOf:
     return "DMibActorEntriesOf";
+  case EAnnotation::ReturnsThreadLocal:
+    return "DMibReturnsThreadLocal";
+  case EAnnotation::ReturnsGivenThreadLocal:
+    return "DMibReturnsGivenThreadLocal";
   }
   return "";
 }
@@ -97,8 +117,27 @@ bool carries(const Decl *Declared, EAnnotation Annotation) {
   case EAnnotation::ActorEntriesOf:
     // Declared so, Member resolved, and not a misuse (§4).
     return creditedEntriesOf(Declared) != nullptr;
+  // On the first declaration, not a misuse (§4: a lambda, a coroutine, both
+  // on one function), not of a function still on ThreadLocalFunctions of the
+  // check that runs (§2.8). A defaulted or deleted function has no body.
+  case EAnnotation::ReturnsThreadLocal:
+    return isa<FunctionDecl>(Declared) &&
+           returnsThreadLocal(cast<FunctionDecl>(Declared));
+  case EAnnotation::ReturnsGivenThreadLocal:
+    return isa<FunctionDecl>(Declared) &&
+           returnsGivenThreadLocal(cast<FunctionDecl>(Declared));
   }
   return false;
+}
+
+/// Whether \p Declared is written with the annotation \p Kind itself, on
+/// this declaration.
+static bool writtenWith(const Decl *Declared, llvm::StringRef Kind) {
+  return Declared &&
+         llvm::any_of(Declared->specific_attrs<AnnotateAttr>(),
+                      [&](const AnnotateAttr *Annotation) {
+                        return Annotation->getAnnotation() == Kind;
+                      });
 }
 
 bool declaredWith(const Decl *Declared, EAnnotation Annotation) {
@@ -107,6 +146,14 @@ bool declaredWith(const Decl *Declared, EAnnotation Annotation) {
     return carries(Declared, Annotation);
   case EAnnotation::ActorEntriesOf:
     return entriesOfName(Declared).has_value();
+  // A function written so, a template's pattern too: what is verified is
+  // decided on each instantiation.
+  case EAnnotation::ReturnsThreadLocal:
+    return isa_and_nonnull<FunctionDecl>(Declared) &&
+           writtenWith(Declared, AnnotationReturnsThreadLocal);
+  case EAnnotation::ReturnsGivenThreadLocal:
+    return isa_and_nonnull<FunctionDecl>(Declared) &&
+           writtenWith(Declared, AnnotationReturnsGivenThreadLocal);
   }
   return false;
 }
@@ -529,6 +576,45 @@ private:
   std::optional<llvm::DenseSet<unsigned>> ProvenLocals;
   /// While ProvenLocals is decided: the objects assumed proven.
   const llvm::DenseSet<unsigned> *AssumedLocals = nullptr;
+
+  // `DMibReturnsThreadLocal`, `DMibReturnsGivenThreadLocal` (CONTRACTS.md
+  // §2.8, SOLVER.md §9d): what a `return` gives, proven to be data of the
+  // calling thread or, with bGivenThread, of the thread the arguments name,
+  // on value forms alone.
+  bool bGivenThread = false;
+  /// \p Operand's value is thread-local data of the thread the root's
+  /// annotation says: null; a place rooted at a `thread_local` variable
+  /// reached by containment (the calling thread only); of a register, every
+  /// definition: a load proven (threadLocalLoaded), a member that isn't a
+  /// reference, a base, an array element, `*`, `&`, a conditional's arms (not
+  /// a lambda's result: a lambda called in place returns no declared
+  /// result), a pointer cast to a base, a derived class, other bytes or to
+  /// const (never one removing const, through an integer, dynamic, or
+  /// stepped by a number), a call that gives it (threadLocalCall).
+  bool threadLocalProven(const COperand &Operand, CState &S, CProofs &Seen);
+  /// What reading the place(s) \p Designated designates gives, proven: a
+  /// local proven by all its stores, a local reference's binding, a
+  /// temporary of the same full expression's initializer.
+  bool threadLocalLoaded(const COperand &Designated, CState &S, CProofs &Seen);
+  /// The register \p Operand that the call or construction \p Made defines
+  /// is thread-local data: a recognised move or forward of what is; with
+  /// nothing under initialization, a call of a function annotated the same
+  /// way, of one still on ThreadLocalFunctions given nothing but its object
+  /// (the calling thread) or given the thread (the given thread), or of a
+  /// `DMibReturnsPart` function whose every part is (§2.9 (3)).
+  bool threadLocalCall(const CInstruction &Made, const COperand &Operand,
+                       CState &S, CProofs &Seen);
+  /// The one function the callee \p Callee of an indirect call can be: every
+  /// store into the locals it is loaded from (each proven by all its stores)
+  /// names it; null when there are several, or what it is can't be told.
+  const FunctionDecl *calledFunction(const COperand &Callee);
+  /// The value the one initializing store into the temporary \p Place
+  /// gives it; null when there isn't exactly one.
+  const COperand *temporaryInitializer(unsigned Place) const;
+  /// The local \p Place is proven by all its stores, by threadLocalProven.
+  bool threadLocalLocal(unsigned Place, CState &S);
+  std::optional<llvm::DenseSet<unsigned>> ThreadLocalLocals;
+  const llvm::DenseSet<unsigned> *AssumedThreadLocalLocals = nullptr;
   void report(CRowFinding::EKind Kind, const CInstruction &Instruction,
               unsigned iOperand, const NamedDecl *Declared);
   /// The declaration a place of the solver names (declarationNamed).
@@ -1049,9 +1135,14 @@ void CVerification::report(CRowFinding::EKind Kind,
     return;
   CRowFinding Finding;
   Finding.Kind = Kind;
-  Finding.Annotation = carries(Declared, EAnnotation::ActorEntriesOf)
-                           ? EAnnotation::ActorEntriesOf
-                           : EAnnotation::StaticStorage;
+  Finding.Annotation =
+      carries(Declared, EAnnotation::ActorEntriesOf)
+          ? EAnnotation::ActorEntriesOf
+      : carries(Declared, EAnnotation::ReturnsThreadLocal)
+          ? EAnnotation::ReturnsThreadLocal
+      : carries(Declared, EAnnotation::ReturnsGivenThreadLocal)
+          ? EAnnotation::ReturnsGivenThreadLocal
+          : EAnnotation::StaticStorage;
   Finding.At = iOperand < Instruction.OperandSources.size()
                    ? static_cast<const void *>(
                          Instruction.OperandSources[iOperand])
@@ -2327,8 +2418,429 @@ void CVerification::ret(const CInstruction &Instruction, CState &S) {
           Instruction, 0, Function);
     return;
   }
+  if (Annotation == EAnnotation::ReturnsThreadLocal ||
+      Annotation == EAnnotation::ReturnsGivenThreadLocal) {
+    // Data of the calling thread, or of the thread the arguments name
+    // (§2.8 (2)); of a reference, what it designates (given as its address).
+    bGivenThread = Annotation == EAnnotation::ReturnsGivenThreadLocal;
+    CProofs Seen;
+    prove(Annotation, threadLocalProven(Instruction.Operands[0], S, Seen),
+          Instruction, 0, Function);
+    return;
+  }
   prove(Annotation, proven(Instruction.Operands[0], S), Instruction,
         0, Function);
+}
+
+// `DMibReturnsThreadLocal`, `DMibReturnsGivenThreadLocal` (CONTRACTS.md §2.8,
+// SOLVER.md §9d).
+
+/// Whether \p Place is data of the calling thread by containment: rooted at
+/// a `thread_local` variable that isn't a reference, then members that
+/// aren't references, bases and array elements; never through a pointer,
+/// stepped by a number, or somewhere the path limit made unknown.
+static bool isThreadLocalPlace(const CFlowSolver &Solver, unsigned Place) {
+  unsigned At = Place;
+  for (int Parent = Solver.parentOf(At); Parent >= 0;
+       At = static_cast<unsigned>(Parent), Parent = Solver.parentOf(At)) {
+    const CStep &Step = Solver.place(At).Path.back();
+    switch (Step.Kind) {
+    case EStep::Field:
+      if (const auto *Field = dyn_cast_or_null<FieldDecl>(Step.Declaration);
+          !Field || Field->getType()->isReferenceType())
+        return false;
+      break;
+    case EStep::Base:
+    case EStep::Element:
+      break;
+    case EStep::Any:
+    case EStep::Deref:
+      return false;
+    }
+  }
+  const CPlace &Root = Solver.place(At);
+  if (Root.Root != ERoot::ThreadLocal)
+    return false;
+  const auto *Variable = dyn_cast_or_null<VarDecl>(declarationNamed(Root));
+  return Variable && !Variable->getType()->isReferenceType();
+}
+
+bool CVerification::threadLocalProven(const COperand &Operand, CState &S,
+                                      CProofs &Seen) {
+  switch (Operand.Kind) {
+  case EOperand::Null:
+    return true;
+  case EOperand::Place:
+  case EOperand::Address:
+  case EOperand::Object:
+    // The calling thread's: never what the given-thread form returns.
+    return !bGivenThread && isThreadLocalPlace(Solver, Operand.Id);
+  case EOperand::None:
+  case EOperand::Function:
+  case EOperand::Number:
+  case EOperand::Unknown:
+    return false;
+  case EOperand::Register:
+    break;
+  }
+  if (const auto Asked = Seen.find(Operand.Id); Asked != Seen.end())
+    return Asked->second;
+  Seen[Operand.Id] = false;
+  const auto It = Definitions.find(Operand.Id);
+  if (It == Definitions.end())
+    return false;
+  // Every definition (every arm of a conditional, reached or not).
+  for (const auto &[Block, Index] : It->second) {
+    const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+    bool bProven = false;
+    switch (Made.Op) {
+    case EOp::Load:
+      bProven = threadLocalLoaded(Made.Target, S, Seen);
+      break;
+    case EOp::Field:
+      bProven = isa_and_nonnull<FieldDecl>(Made.Declaration) &&
+                !cast<FieldDecl>(Made.Declaration)
+                     ->getType()
+                     ->isReferenceType() &&
+                threadLocalProven(Made.Target, S, Seen);
+      break;
+    case EOp::Base:
+    case EOp::Element:
+    case EOp::Deref:
+    case EOp::Addr:
+      bProven = threadLocalProven(Made.Target, S, Seen);
+      break;
+    case EOp::Move:
+      // A lambda called in place returns no declared result: what its body
+      // gives proves nothing (the old engine's: a call of no function
+      // declared so). Otherwise every arm, reached or not; an arm the
+      // lowering emitted nothing for gives no value.
+      if (Made.Context < IR.Contexts.size() &&
+          IR.Contexts[Made.Context].Kind == EContext::InlinedLambda)
+        break;
+      bProven = !Made.Operands.empty() &&
+                llvm::all_of(Made.Operands, [&](const COperand &Arm) {
+                  return (Arm.Kind == EOperand::Register &&
+                          !Definitions.contains(Arm.Id)) ||
+                         threadLocalProven(Arm, S, Seen);
+                });
+      break;
+    case EOp::Pointer:
+      // The same storage: to a base, a derived class, other bytes, adding
+      // const. Not a cast that removes const, a dynamic cast, through an
+      // integer (the old engine's: an explicit cast is followed only when it
+      // adds const or keeps the type, a pointer to another pointer type).
+      switch (static_cast<EPointer>(Made.Kind)) {
+      case EPointer::Base:
+      case EPointer::Derived:
+      case EPointer::Bits:
+      case EPointer::Const:
+        bProven = threadLocalProven(
+            Made.Operands.empty() ? Made.Target : Made.Operands[0], S, Seen);
+        break;
+      case EPointer::Unconst:
+      case EPointer::Dynamic:
+      case EPointer::OrNull:
+      case EPointer::FromInt:
+      case EPointer::ToInt:
+        break;
+      }
+      break;
+    case EOp::Call:
+    case EOp::Construct:
+      bProven = threadLocalCall(Made, Operand, S, Seen);
+      break;
+    // Stepped by a number: what it points to isn't a part by containment
+    // (the old engine's).
+    case EOp::PtrAdd:
+    case EOp::Store:
+    case EOp::Compute:
+    case EOp::MkClosure:
+    case EOp::Suspend:
+    case EOp::Ret:
+    case EOp::Coret:
+    case EOp::RampRet:
+    case EOp::Throw:
+    case EOp::InitDone:
+    case EOp::Decl:
+    case EOp::Ends:
+    case EOp::Unwound:
+    case EOp::EndLife:
+    case EOp::Param:
+    case EOp::CatchParam:
+    case EOp::Default:
+    case EOp::FormFn:
+    case EOp::Point:
+    case EOp::Unknown:
+      break;
+    }
+    if (!bProven)
+      return false;
+  }
+  Seen[Operand.Id] = true;
+  return true;
+}
+
+bool CVerification::threadLocalLoaded(const COperand &Designated, CState &S,
+                                      CProofs &Seen) {
+  storesByPlace();
+  // A recognised move or forward designates what its argument designates.
+  if (const COperand *Moved = movedArgument(Designated))
+    return threadLocalLoaded(*Moved, S, Seen);
+  const llvm::SmallVector<const Decl *, 2> Named = namedAll(Designated);
+  // A reference variable is what it is bound to.
+  if (Designated.Kind == EOperand::Place &&
+      Solver.place(Designated.Id).Root == ERoot::Local &&
+      Solver.place(Designated.Id).Path.empty() && Named.size() == 1)
+    if (const auto *Variable = dyn_cast_or_null<VarDecl>(Named.front());
+        Variable && Variable->getType()->isReferenceType() &&
+        !isa<ParmVarDecl>(Variable))
+      if (const auto It = StoresInto.find(Designated.Id);
+          It != StoresInto.end() && It->second.size() == 1)
+        return threadLocalProven(It->second.front(), S, Seen);
+  // A local proven by all its stores.
+  {
+    llvm::SmallVector<unsigned, 2> Places;
+    llvm::DenseSet<unsigned> FormSeen;
+    formPlaces(Designated, Places, FormSeen);
+    if (!Places.empty() && llvm::all_of(Places, [&](unsigned Place) {
+          return localCandidate(Place);
+        }))
+      return llvm::all_of(Places, [&](unsigned Place) {
+        return threadLocalLocal(Place, S);
+      });
+  }
+  // A temporary of the same full expression: what it was made with.
+  if ((Designated.Kind == EOperand::Place ||
+       Designated.Kind == EOperand::Address ||
+       Designated.Kind == EOperand::Object) &&
+      Solver.place(Designated.Id).Root == ERoot::Temporary &&
+      Solver.place(Designated.Id).Path.empty() &&
+      TemporaryWrites.lookup(Designated.Id) == 1 &&
+      !TemporaryAddressKept.contains(Designated.Id) &&
+      !TemporaryLoaded.contains(Designated.Id))
+    if (const COperand *Initializer = temporaryInitializer(Designated.Id))
+      return threadLocalProven(*Initializer, S, Seen);
+  return false;
+}
+
+const COperand *CVerification::temporaryInitializer(unsigned Place) const {
+  // The one store that makes it, from the IR (not from the order in which
+  // the replay visits the stores).
+  const COperand *Found = nullptr;
+  for (const CInstruction *Each : Stores)
+    if (Each->Target.Kind == EOperand::Place && Each->Target.Id == Place &&
+        static_cast<EStore>(Each->Kind) == EStore::Init) {
+      if (Found)
+        return nullptr;
+      Found = &Each->Operands[0];
+    }
+  return Found;
+}
+
+bool CVerification::threadLocalCall(const CInstruction &Made,
+                                    const COperand &Operand, CState &S,
+                                    CProofs &Seen) {
+  // A recognised move or forward gives its argument.
+  if (const COperand *Moved = movedArgument(Operand))
+    return threadLocalProven(*Moved, S, Seen);
+  // A call through a pointer: the one function every store into the local
+  // it is loaded from names (the old engine's `provenCallTarget`: one
+  // function, never several); else nothing is proven.
+  const bool bIndirect =
+      Made.Op == EOp::Call && static_cast<ECall>(Made.Kind) == ECall::Indirect;
+  const FunctionDecl *Callee =
+      bIndirect ? calledFunction(Made.Callee)
+                : dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+  if (!Callee)
+    return false;
+  // One made on, or given, what is still being initialized proves nothing
+  // (a temporary its own full expression makes for it has its value: it is
+  // asked where the return is, which a temporary of a branch or a loop
+  // doesn't reach).
+  askedOfCall(Made);
+  if (!llvm::all_of(Made.Operands, [&](const COperand &Op) {
+        return ((Op.Kind == EOperand::Place || Op.Kind == EOperand::Address ||
+                 Op.Kind == EOperand::Object) &&
+                Solver.place(Op.Id).Root == ERoot::Temporary) ||
+               givenValue(Op, S);
+      }))
+    return false;
+  // The operands are the arguments in parameter order, the object first of
+  // a member function with an implicit object (LOWERING.md §3); an explicit
+  // object is its first parameter.
+  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+  const bool bCall = Made.Op == EOp::Call && Method &&
+                     !isa<CXXConstructorDecl>(Method);
+  const unsigned Offset =
+      bCall && Method->isImplicitObjectMemberFunction() ? 1 : 0;
+  const unsigned nObject =
+      bCall && (Method->isImplicitObjectMemberFunction() ||
+                Method->isExplicitObjectMemberFunction())
+          ? 1
+          : 0;
+  // One still on ThreadLocalFunctions, by the list alone: of the calling
+  // thread given nothing but its object, of the thread named given more.
+  if (listedThreadLocalFunction(Callee)) {
+    const bool bGivenArguments = Made.Operands.size() > nObject;
+    return bGivenThread == bGivenArguments;
+  }
+  // Declared the same way; the other thread's never.
+  if (carries(Callee, bGivenThread ? EAnnotation::ReturnsGivenThreadLocal
+                                   : EAnnotation::ReturnsThreadLocal))
+    return true;
+  if (carries(Callee, bGivenThread ? EAnnotation::ReturnsThreadLocal
+                                   : EAnnotation::ReturnsGivenThreadLocal))
+    return false;
+  // A part of what it is given (§2.9 (3)), each part named: of the PLACE
+  // class the part itself, of the VALUE class what the slot given holds (a
+  // value given, or a temporary made for the call; a local or any other
+  // place given by reference is not), of both readings both.
+  if (Made.Op != EOp::Call || bIndirect || !returnsPart(Callee))
+    return false;
+  auto Part = [&](const COperand &Given, EPartResult Kind, bool bSlotByValue,
+                  bool bNamesMember) {
+    if (Kind != EPartResult::Value && !threadLocalProven(Given, S, Seen))
+      return false;
+    if (Kind == EPartResult::Place)
+      return true;
+    if (bNamesMember)
+      return false;
+    if (bSlotByValue)
+      return threadLocalProven(Given, S, Seen);
+    if (Given.Kind != EOperand::Place && Given.Kind != EOperand::Address &&
+        Given.Kind != EOperand::Object)
+      return false;
+    const CPlace &Slot = Solver.place(Given.Id);
+    if (Slot.Root != ERoot::Temporary || !Slot.Path.empty() ||
+        TemporaryWrites.lookup(Given.Id) != 1)
+      return false;
+    const COperand *Initializer = temporaryInitializer(Given.Id);
+    return Initializer && threadLocalProven(*Initializer, S, Seen);
+  };
+  bool bAny = false;
+  if (returnsPartOfObject(Callee)) {
+    if (nObject == 0 || Made.Operands.empty())
+      return false;
+    const std::optional<StringRef> Name = returnsPartName(Callee);
+    bAny = true;
+    if (!Part(Made.Operands[0], partResultKind(Callee, std::nullopt), false,
+              Name && !Name->empty()))
+      return false;
+  }
+  for (unsigned iParameter = 0; iParameter < Callee->getNumParams();
+       ++iParameter) {
+    if (!returnsPartOfParameter(Callee, iParameter))
+      continue;
+    if (iParameter + Offset >= Made.Operands.size())
+      return false;
+    const QualType Type = Callee->getParamDecl(iParameter)->getType();
+    bAny = true;
+    if (!Part(Made.Operands[iParameter + Offset],
+              partResultKind(Callee, iParameter),
+              !Type->isReferenceType() && !Type->isPointerType(), false))
+      return false;
+  }
+  return bAny;
+}
+
+const FunctionDecl *CVerification::calledFunction(const COperand &Callee) {
+  storesByPlace();
+  const FunctionDecl *Found = nullptr;
+  bool bOne = true;
+  llvm::DenseSet<unsigned> Seen;
+  // Each value the callee can be: a function named; of a register, each
+  // definition: a load of locals proven by all their stores, a conditional's
+  // arms.
+  std::function<void(const COperand &)> Each = [&](const COperand &Value) {
+    if (!bOne)
+      return;
+    if (Value.Kind == EOperand::Function && Value.Function) {
+      if (Found && Found->getCanonicalDecl() !=
+                       Value.Function->getCanonicalDecl())
+        bOne = false;
+      Found = Value.Function;
+      return;
+    }
+    if (Value.Kind != EOperand::Register || !Seen.insert(Value.Id).second) {
+      bOne = Value.Kind == EOperand::Register && bOne;
+      return;
+    }
+    const auto It = Definitions.find(Value.Id);
+    if (It == Definitions.end()) {
+      bOne = false;
+      return;
+    }
+    for (const auto &[Block, Index] : It->second) {
+      const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+      if (Made.Op == EOp::Move) {
+        for (const COperand &Arm : Made.Operands)
+          Each(Arm);
+        continue;
+      }
+      if (Made.Op != EOp::Load) {
+        bOne = false;
+        return;
+      }
+      llvm::SmallVector<unsigned, 2> Places;
+      llvm::DenseSet<unsigned> FormSeen;
+      formPlaces(Made.Target, Places, FormSeen);
+      if (Places.empty()) {
+        bOne = false;
+        return;
+      }
+      for (const unsigned Place : Places) {
+        if (!localCandidate(Place)) {
+          bOne = false;
+          return;
+        }
+        for (const COperand &Stored : StoresInto.lookup(Place))
+          Each(Stored);
+        for (const COperand &Stored : Initializers.lookup(Place))
+          Each(Stored);
+      }
+    }
+  };
+  Each(Callee);
+  return bOne ? Found : nullptr;
+}
+
+bool CVerification::threadLocalLocal(unsigned Place, CState &S) {
+  if (AssumedThreadLocalLocals)
+    return Place != InitializedNow && AssumedThreadLocalLocals->contains(Place);
+  if (!ThreadLocalLocals) {
+    // The greatest set: every candidate assumed, those with a store not
+    // proven under the assumption dropped, until nothing changes.
+    llvm::DenseSet<unsigned> Assumed;
+    for (const auto &[Each, Stored] : StoresInto)
+      if (localCandidate(Each))
+        Assumed.insert(Each);
+    for (bool bChanged = true; bChanged;) {
+      bChanged = false;
+      AssumedThreadLocalLocals = &Assumed;
+      llvm::SmallVector<unsigned, 4> Dropped;
+      for (const unsigned Each : Assumed) {
+        bool bProven = true;
+        for (const COperand &Stored : StoresInto.lookup(Each)) {
+          CProofs Seen;
+          bProven = bProven && threadLocalProven(Stored, S, Seen);
+        }
+        InitializedNow = Each;
+        for (const COperand &Stored : Initializers.lookup(Each)) {
+          CProofs Seen;
+          bProven = bProven && threadLocalProven(Stored, S, Seen);
+        }
+        InitializedNow = ~0u;
+        if (!bProven)
+          Dropped.push_back(Each);
+      }
+      AssumedThreadLocalLocals = nullptr;
+      for (const unsigned Each : Dropped)
+        bChanged |= Assumed.erase(Each);
+    }
+    ThreadLocalLocals = std::move(Assumed);
+  }
+  return ThreadLocalLocals->contains(Place);
 }
 
 // `DMibActorEntriesOf` (CONTRACTS.md §2.3, §2.0.1).
