@@ -5120,6 +5120,18 @@ COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
     return Value;
   case CK_PointerToBoolean:
     return compute(Ctx, E, {Value}, ECompute::Truth);
+  // An integral conversion between integer types: a fact for the rules (a
+  // thread parameter passed on through it, CONTRACTS.md §2.8).
+  case CK_IntegralCast: {
+    const COperand Converted = compute(Ctx, E, {Value});
+    if (CInstruction &Made = IR.Blocks[Current].Instructions.back();
+        Converted.Kind == EOperand::Register && Made.Op == EOp::Compute &&
+        Made.Result == Converted.Id && E->getType()->isIntegerType() &&
+        !E->getType()->isBooleanType() &&
+        E->getSubExpr()->getType()->isIntegerType())
+      Made.bIntegerConversion = true;
+    return Converted;
+  }
   case CK_MemberPointerToBoolean:
   case CK_IntegralToBoolean:
   case CK_FloatingToBoolean:
@@ -5128,7 +5140,6 @@ COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
   case CK_IntegralComplexToBoolean:
   case CK_MatrixCast:
   case CK_VectorSplat:
-  case CK_IntegralCast:
   case CK_IntegralToFloating:
   case CK_FloatingToFixedPoint:
   case CK_FixedPointToFloating:

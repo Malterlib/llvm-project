@@ -51,7 +51,8 @@ struct CStorage
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:72: warning: 'f_Conditional' is declared to return thread-local data of the thread its arguments name (DMibReturn{{.*}}
 	DMibReturnsGivenThreadLocal void *f_Constants(int _Thread) { return fg_Get(0, 1); } // W constants
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:70: warning: 'f_Constants' is declared to return thread-local data of the thread its arguments name (DMibReturnsG{{.*}}
-	DMibReturnsGivenThreadLocal void *f_Reference(int const &_Thread) { return fg_Get(_Thread, m_i); } // C a reference parameter
+	DMibReturnsGivenThreadLocal void *f_Reference(int const &_Thread) { return fg_Get(_Thread, m_i); } // W a reference parameter: what it refers to isn't a local the body tracks (fix list 3 of Assignment 35, G1)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:77: warning: 'f_Reference' is declared to return thread-local data of the thread its arguments name (DMibReturn{{.*}}
 	DMibReturnsGivenThreadLocal void *f_Chain(int _Thread) { return fg_Get(_Thread, m_i); } // C
 	DMibReturnsGivenThreadLocal CPlain *f_Through(int _Thread) { return fg_Right1(_Thread); } // C another given function given the parameter
 	DMibReturnsGivenThreadLocal CPlain *f_ThroughWrong(int _Thread) { return fg_Right1(fg_CurrentThread()); } // W

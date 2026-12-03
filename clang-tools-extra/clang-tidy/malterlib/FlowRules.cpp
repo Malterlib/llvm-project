@@ -705,8 +705,9 @@ private:
                            CState &S, CProofs &Seen);
   /// The old engine's tracked local (isTrackedLocal): its address never
   /// taken (localCandidate), no closure made with it (by copy or by
-  /// reference), no local reference bound to it.
-  bool threadLocalTracked(unsigned Place);
+  /// reference), no local reference bound to it. Of a parameter by value
+  /// (\p bParameter), the same but for being given its value by a store.
+  bool threadLocalTracked(unsigned Place, bool bParameter = false);
   /// THE reaching-stores pass of this rule's roots, computed once per root on
   /// the first read asked (only list D's proof asks): of each tracked local,
   /// the stores that reach the entry of each block. A store is identified by
@@ -2073,7 +2074,11 @@ void CVerification::call(const CInstruction &Instruction, CState &S) {
   const auto *Callee = dyn_cast_or_null<FunctionDecl>(Instruction.Declaration);
   if (!Callee)
     return;
-  // The root's result object made by a call of a function annotated alike.
+  // The root's result object made by a call of a function annotated alike,
+  // of a rule whose annotated call is a SOURCE (its result is proven by the
+  // annotation); a nested call of a rule without one (`DMibReturnsPart`, whose
+  // result is a part only of what the callee is given) is judged at the
+  // return like any other.
   if (Instruction.Target.Kind == EOperand::Place &&
       Solver.place(Instruction.Target.Id).Root == ERoot::ReturnSlot &&
       Solver.place(Instruction.Target.Id).Path.empty())
@@ -2082,6 +2087,7 @@ void CVerification::call(const CInstruction &Instruction, CState &S) {
       bReturnSlotFromSource =
           bReturnSlotFromSource ||
           (sinkOf(Function, ESite::Return, Annotation) &&
+           hasRow(Rows, Annotation, ECell::Source, ESite::CallResult) &&
            carries(Callee, Annotation));
     }
   // A copy or move of a whole object (a constructor or an assignment of its
@@ -3128,10 +3134,15 @@ bool CVerification::threadParameterPassed(const COperand &Operand,
         declaredAs(Made.Root == ERoot::ParamReferent
                        ? static_cast<const Decl *>(Made.Anchor)
                        : declarationNamed(Made)));
+    // The function's own parameter, by value: never stored into, nor
+    // untracked anywhere in the body (the test of a local: its address taken
+    // or a non-const reference bound, by the cells pass; a closure, a lambda
+    // called in place or a local reference naming it).
     if (Parameter && Function &&
         Parameter->getDeclContext() == Function &&
         (Made.Root == ERoot::ParamReferent || Made.Root == ERoot::Local))
-      return !StoresInto.contains(Id);
+      return Made.Root == ERoot::Local && !StoresInto.contains(Id) &&
+             threadLocalTracked(Id, true);
     if (Made.Root != ERoot::Local || !localCandidate(Id) ||
         !Seen.insert(Id).second)
       return false;
@@ -3189,8 +3200,9 @@ bool CVerification::threadParameterPassed(const COperand &Operand,
           Made.Operands.empty() ? Made.Target : Made.Operands[0], Seen);
       break;
     case EOp::Compute:
-      // A conversion of one value (an integer to another integer type).
-      bPassed = Made.Operands.size() == 1 &&
+      // An integral conversion between integer types (not to `bool`), as the
+      // lowering marks it; no operator.
+      bPassed = Made.bIntegerConversion && Made.Operands.size() == 1 &&
                 threadParameterPassed(Made.Operands[0], Seen);
       break;
     default:
@@ -3202,8 +3214,10 @@ bool CVerification::threadParameterPassed(const COperand &Operand,
   return true;
 }
 
-bool CVerification::threadLocalTracked(unsigned Place) {
-  if (!localCandidate(Place))
+bool CVerification::threadLocalTracked(unsigned Place, bool bParameter) {
+  // A parameter is given its value by the caller: only its address never
+  // taken (EXACT) is asked of it.
+  if (bParameter ? !Solver.isExact(Place) : !localCandidate(Place))
     return false;
   auto Names = [&](const COperand &Operand) {
     llvm::SmallVector<unsigned, 2> Places;

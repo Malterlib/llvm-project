@@ -235,6 +235,9 @@ struct CInstruction {
   uint8_t Kind = 0;
   /// Whether it can throw, which gave its block an exceptional successor.
   bool bThrows = false;
+  /// Of a `compute`: an integral conversion between integer types (not to
+  /// `bool`), of its one operand.
+  bool bIntegerConversion = false;
   /// Of a call: its callee returns twice (`setjmp` and the like, C4).
   bool bReturnsTwice = false;
   /// Of a call: it has no call expression of its own in the source (an
