@@ -143,7 +143,8 @@ static bool instantiatedDeclaration(const Decl *D) {
 /// Whether the annotation \p Kind of this work on \p D is on a declaration
 /// kind it isn't for, by the one table (round 351, PROOF-AUDIT), of the
 /// kinds no other rule reports: DMibSetInConstructor is for members only,
-/// DMibReturnsPart for parameters and functions, DMibKeepsGivenFunction for
+/// DMibReturnsPart for parameters and functions, DMibNotGivenBack for
+/// parameters only, DMibKeepsGivenFunction for
 /// functions, parameters and classes, the thread annotations for functions
 /// only, the intrusive ones for classes only.
 static bool misplacedKind(const Decl *D, StringRef Kind) {
@@ -155,6 +156,8 @@ static bool misplacedKind(const Decl *D, StringRef Kind) {
     return Parameter || Variable || Function;
   if (Kind == AnnotationReturnsPart || Kind == AnnotationKeepsGivenFunction)
     return Variable || Field;
+  if (Kind == AnnotationNotGivenBack)
+    return Variable || Field || Function;
   if (Kind == AnnotationReturnsThreadLocal ||
       Kind == AnnotationReturnsGivenThreadLocal)
     return Parameter || Variable || Field;
@@ -609,6 +612,12 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            "what it is given (DMibReturnsPart), which on a lambda is a misuse: "
            "its body isn't verified as a function's, so nothing is credited; "
            "declare a named function so instead");
+    if (annotatedLambda(Lambda, AnnotationNotGivenBack))
+      diag(Lambda->getBeginLoc(),
+           "a parameter of a lambda is declared not to be given back "
+           "(DMibNotGivenBack), which on a lambda is a misuse: its body isn't "
+           "verified as a function's, so nothing is credited; declare a named "
+           "function so instead");
     return;
   }
   // The verification of the annotations, one body at a time: of a template
@@ -708,6 +717,20 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
              "the same")
             << Override << Overridden;
     }
+    // DMibNotGivenBack alike, on its parameters: a virtual call is judged by
+    // the function it names.
+    for (const CXXMethodDecl *Overridden : Override->overridden_methods())
+      for (unsigned iParameter = 0;
+           iParameter < Override->getNumParams() &&
+           iParameter < Overridden->getNumParams();
+           ++iParameter)
+        if (notGivenBackParameter(Override, iParameter) !=
+            notGivenBackParameter(Overridden, iParameter))
+          diag(Override->getParamDecl(iParameter)->getLocation(),
+               "%0 of %1 isn't declared not to be given back "
+               "(DMibNotGivenBack) as the same parameter of %2, which it "
+               "overrides, is; declare them the same")
+              << Override->getParamDecl(iParameter) << Override << Overridden;
     // And declared DMibStaticStorage, of its result and its parameters, as
     // what it overrides is, which a virtual call is credited by.
     for (const CXXMethodDecl *Overridden : Override->overridden_methods()) {
@@ -1264,6 +1287,45 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
               << Parameter << Function << Function->getReturnType()
               << ownerResult(Function);
       }
+    }
+  // DMibNotGivenBack on a parameter (CONTRACTS.md §4, §2.3 "Usability on
+  // real actors"): of a coroutine; together with DMibReturnsPart; stated on
+  // a later declaration alone. Decided on what clang made, reported once at
+  // the written parameter.
+  if (const auto *Parameter =
+          Result.Nodes.getNodeAs<ParmVarDecl>("annotatedParameter");
+      Parameter && writtenAnnotation(Parameter, AnnotationNotGivenBack))
+    if (const auto *Function =
+            dyn_cast<FunctionDecl>(Parameter->getDeclContext());
+        Function && !isLambdaFunction(Function)) {
+      const FunctionDecl *Written = Function->getTemplateInstantiationPattern();
+      const unsigned Index = Parameter->getFunctionScopeIndex();
+      const ParmVarDecl *WrittenParameter =
+          Written && Index < Written->getNumParams()
+              ? Written->getParamDecl(Index)
+              : Parameter;
+      if (const FunctionDecl *Misused = coroutineMisuseAt(Function)) {
+        if (Once(WrittenParameter, 20))
+          diag(WrittenParameter->getLocation(),
+               "%0 is declared not to be given back by %1 (DMibNotGivenBack), "
+               "but %1 is a coroutine, on which that is a misuse: what its "
+               "future gives crosses a suspension before the caller sees it, "
+               "so nothing is credited")
+              << WrittenParameter << Misused;
+      } else if (writtenAnnotation(Parameter, AnnotationReturnsPart) &&
+                 Once(WrittenParameter, 21))
+        diag(WrittenParameter->getLocation(),
+             "%0 is declared both to be what %1 returns a part of "
+             "(DMibReturnsPart) and not to be given back (DMibNotGivenBack), "
+             "which is a misuse: neither is credited")
+            << WrittenParameter << (Written ? Written : Function);
+      if (!Written && parameterStatedOnlyLater(Function, AnnotationNotGivenBack))
+        diag(Function->getLocation(),
+             "%0 has a parameter declared not to be given back "
+             "(DMibNotGivenBack) here, but not where %0 is first declared, so "
+             "the calls that see only that declaration don't know it; declare "
+             "it so there")
+            << Function;
     }
   for (const char *Bound : {"annotatedField", "annotatedParameter"})
     if (const auto *Declared = Result.Nodes.getNodeAs<DeclaratorDecl>(Bound);
@@ -2022,7 +2084,7 @@ ActorPhaseCheck::engineRuleOf(const CVerifyFinding &Finding) {
 /// The rules of this check the new engine has rows of.
 static const flow::EAnnotation NewEngineAnnotations[] = {
     flow::EAnnotation::StaticStorage, flow::EAnnotation::ActorEntriesOf,
-    flow::EAnnotation::ReturnsPart};
+    flow::EAnnotation::ReturnsPart, flow::EAnnotation::NotGivenBack};
 
 void ActorPhaseCheck::onEndOfTranslationUnit() {
   // Nothing in a translation unit with an error that stops it from compiling
@@ -2045,7 +2107,7 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
   flow::EEngine Engine = flow::EEngine::New;
   for (llvm::ArrayRef<flow::CRow> Rule :
        {flow::staticStorageRows(), flow::actorEntriesOfRows(),
-        flow::returnsPartRows()})
+        flow::returnsPartRows(), flow::notGivenBackRows()})
     if (const flow::EEngine Of = Engines.of(Rule.front().Annotation);
         Of != flow::EEngine::Old) {
       Rules.push_back(Rule);
@@ -2059,6 +2121,7 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         case flow::EAnnotation::ActorEntriesOf:
           return creditedEntriesOf(Finding.Declared) != nullptr;
         case flow::EAnnotation::ReturnsPart:
+        case flow::EAnnotation::NotGivenBack:
           return flow::carries(Finding.Declared, Finding.Annotation);
         default:
           return staticStorageOfDeclaration(Finding.Declared);
@@ -2097,6 +2160,21 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
   switch (Each.Kind) {
   case EStaticKind::Unproven:
   case EStaticKind::Unfollowed: {
+    // Of the parameter declared so, at a return of its function.
+    if (Each.Annotation == flow::EAnnotation::NotGivenBack) {
+      const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Each.Declared);
+      const auto *Function =
+          Parameter ? dyn_cast<FunctionDecl>(Parameter->getDeclContext())
+                    : nullptr;
+      diag(Each.At, "%0 is declared not to give back what %1 is given "
+                    "(DMibNotGivenBack), but what it returns here may be that "
+                    "argument, a part of it, or what is reached through it; "
+                    "return only what the function finds or makes itself")
+          << (Function ? static_cast<const NamedDecl *>(Function)
+                       : Each.Declared)
+          << Each.Declared;
+      return;
+    }
     CVerifyFinding Finding;
     Finding.Kind = Each.Annotation == flow::EAnnotation::ReturnsPart
                        ? EVerifyFinding::NotPart

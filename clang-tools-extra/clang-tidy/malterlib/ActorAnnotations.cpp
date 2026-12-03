@@ -850,10 +850,22 @@ bool returnsPartOfObjectSlotMisuse(const FunctionDecl *Function) {
 
 bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter) {
   // The stated fact first: whether the result is a coroutine's is the
-  // costly question.
+  // costly question. Declared DMibNotGivenBack too: a misuse, neither is
+  // credited (CONTRACTS.md §4).
   return Function && !isLambdaFunction(Function) &&
          firstDeclarationParameterFact(Function, iParameter,
                                        AnnotationReturnsPart) &&
+         !firstDeclarationParameterFact(Function, iParameter,
+                                        AnnotationNotGivenBack) &&
+         !coroutineResult(Function);
+}
+
+bool notGivenBackParameter(const FunctionDecl *Function, unsigned iParameter) {
+  return Function && !isLambdaFunction(Function) &&
+         firstDeclarationParameterFact(Function, iParameter,
+                                       AnnotationNotGivenBack) &&
+         !firstDeclarationParameterFact(Function, iParameter,
+                                        AnnotationReturnsPart) &&
          !coroutineResult(Function);
 }
 

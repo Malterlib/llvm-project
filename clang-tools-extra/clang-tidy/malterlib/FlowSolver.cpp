@@ -1630,11 +1630,7 @@ CValue CFlowSolver::CImpl::valueOf(const CState &S, const COperand &Operand) {
   return Value;
 }
 
-/// Whether a result of \p Type can refer to whatever it was given, by any
-/// representation (CONTRACTS.md §1.C.1): a pointer, a reference, a handle,
-/// an integer of pointer width.
-static bool refersUntyped(QualType Type, ASTContext &Context,
-                          CTypeSummary *Types) {
+bool refersUntyped(QualType Type, ASTContext &Context, CTypeSummary *Types) {
   if (Type.isNull())
     return true;
   const QualType Canonical = Type.getCanonicalType();

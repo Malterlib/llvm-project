@@ -75,6 +75,8 @@ inline constexpr llvm::StringLiteral AnnotationReturnsGivenThreadLocal =
     "malterlib-returns-given-thread-local";
 inline constexpr llvm::StringLiteral AnnotationReturnsPart =
     "malterlib-returns-part";
+inline constexpr llvm::StringLiteral AnnotationNotGivenBack =
+    "malterlib-not-given-back";
 inline constexpr llvm::StringLiteral AnnotationKeepsThis =
     "malterlib-keeps-this";
 inline constexpr llvm::StringLiteral AnnotationDistinct =
@@ -221,6 +223,15 @@ bool returnsPartOfObject(const FunctionDecl *Function);
 /// on any declaration of it or of what it was instantiated from: what the
 /// function returns is that argument or a part of it by containment, or null.
 bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter);
+
+/// Whether the parameter \p iParameter of \p Function is `DMibNotGivenBack`,
+/// as the declaration rules count it (statedAnnotation: on its first
+/// declaration or what it was instantiated from), and not a misuse
+/// (CONTRACTS.md §4: of a lambda, of a coroutine, together with
+/// `DMibReturnsPart`): what the function returns, by pointer, reference,
+/// view, iterator or handle, is never that argument, a part of it, nor what
+/// is reached through it.
+bool notGivenBackParameter(const FunctionDecl *Function, unsigned iParameter);
 
 /// Whether DMibReturnsPart of the member or the object form naming a part of
 /// type \p Slot, a slot (a pointer, an iterator, a view or a handle; not an

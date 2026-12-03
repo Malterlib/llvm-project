@@ -42,6 +42,9 @@ enum class EAnnotation : uint8_t {
   /// (a parameter, the object, a member of it) or a part of it by
   /// containment.
   ReturnsPart,
+  /// `DMibNotGivenBack` (CONTRACTS.md §2.3, "Usability on real actors"): on a
+  /// parameter, each return gives nothing derived from what it is given.
+  NotGivenBack,
 };
 
 /// The cell of the table a row is in (CONTRACTS.md §2).
@@ -146,6 +149,11 @@ enum class EProof : uint8_t {
   /// (2)): a value form of the closed list as the old engine accepts it,
   /// judged on the forms alone; the solver makes nothing of these rows.
   Part,
+  /// Derived from nothing in G(p) of each parameter declared
+  /// `DMibNotGivenBack` (SOLVER.md §9g): a value form of the closed list,
+  /// with the root's own objects and memory each proven by all its writes;
+  /// the solver makes nothing of these rows.
+  NotGivenBack,
 };
 
 /// One row of the contract table.
@@ -172,6 +180,9 @@ llvm::ArrayRef<CRow> threadLocalRows();
 /// verification of the function's own body (the call side, §2.9 (3), is the
 /// consumers').
 llvm::ArrayRef<CRow> returnsPartRows();
+/// The rows of `DMibNotGivenBack`: the verification of the function's own
+/// body at each return (its credit is the entries rule's, not built here).
+llvm::ArrayRef<CRow> notGivenBackRows();
 /// The text of \p Annotation, as written in the source.
 llvm::StringRef annotationName(EAnnotation Annotation);
 /// The annotations of the rule \p Annotation is verified by (list D's two

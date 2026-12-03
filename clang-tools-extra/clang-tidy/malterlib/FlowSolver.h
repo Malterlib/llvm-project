@@ -296,6 +296,11 @@ private:
   std::unique_ptr<CImpl> Impl;
 };
 
+/// Whether a result of \p Type can refer to whatever it was given, by any
+/// representation (CONTRACTS.md §1.C.1): a pointer, a reference, a handle,
+/// an integer of pointer width.
+bool refersUntyped(QualType Type, ASTContext &Context, CTypeSummary *Types);
+
 } // namespace clang::tidy::malterlib::flow
 
 #endif // LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_FLOWSOLVER_H

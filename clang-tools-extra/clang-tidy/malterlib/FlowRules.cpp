@@ -91,6 +91,16 @@ llvm::ArrayRef<CRow> returnsPartRows() {
   return Rows;
 }
 
+llvm::ArrayRef<CRow> notGivenBackRows() {
+  // (2) each `return` of the function's own body, for each parameter
+  // declared so; (1), (3) and (4) are n/a for the verification.
+  static const CRow Rows[] = {
+      {EAnnotation::NotGivenBack, ECell::Sink, ESite::Return,
+       ESynthetic::Static, EProof::NotGivenBack},
+  };
+  return Rows;
+}
+
 llvm::StringRef annotationName(EAnnotation Annotation) {
   switch (Annotation) {
   case EAnnotation::StaticStorage:
@@ -103,6 +113,8 @@ llvm::StringRef annotationName(EAnnotation Annotation) {
     return "DMibReturnsGivenThreadLocal";
   case EAnnotation::ReturnsPart:
     return "DMibReturnsPart";
+  case EAnnotation::NotGivenBack:
+    return "DMibNotGivenBack";
   }
   return "";
 }
@@ -113,6 +125,7 @@ llvm::ArrayRef<EAnnotation> ruleAnnotations(EAnnotation Annotation) {
   static const EAnnotation ThreadLocal[] = {
       EAnnotation::ReturnsThreadLocal, EAnnotation::ReturnsGivenThreadLocal};
   static const EAnnotation Part[] = {EAnnotation::ReturnsPart};
+  static const EAnnotation NotGivenBack[] = {EAnnotation::NotGivenBack};
   switch (Annotation) {
   case EAnnotation::StaticStorage:
     return Static;
@@ -123,6 +136,8 @@ llvm::ArrayRef<EAnnotation> ruleAnnotations(EAnnotation Annotation) {
     return ThreadLocal;
   case EAnnotation::ReturnsPart:
     return Part;
+  case EAnnotation::NotGivenBack:
+    return NotGivenBack;
   }
   return {};
 }
@@ -164,6 +179,19 @@ bool carries(const Decl *Declared, EAnnotation Annotation) {
   case EAnnotation::ReturnsPart:
     return isa<FunctionDecl>(Declared) &&
            returnsPart(cast<FunctionDecl>(Declared));
+  // A parameter declared so, not a misuse (§4); a function with one.
+  case EAnnotation::NotGivenBack:
+    if (const auto *Parameter = dyn_cast<ParmVarDecl>(Declared))
+      return isa_and_nonnull<FunctionDecl>(Parameter->getDeclContext()) &&
+             notGivenBackParameter(
+                 cast<FunctionDecl>(Parameter->getDeclContext()),
+                 Parameter->getFunctionScopeIndex());
+    if (const auto *Function = dyn_cast<FunctionDecl>(Declared)) {
+      for (unsigned i = 0; i < Function->getNumParams(); ++i)
+        if (notGivenBackParameter(Function, i))
+          return true;
+    }
+    return false;
   }
   return false;
 }
@@ -196,6 +224,10 @@ bool declaredWith(const Decl *Declared, EAnnotation Annotation) {
   case EAnnotation::ReturnsPart:
     return isa_and_nonnull<FunctionDecl, ParmVarDecl>(Declared) &&
            writtenWith(Declared, AnnotationReturnsPart);
+  // A parameter written so.
+  case EAnnotation::NotGivenBack:
+    return isa_and_nonnull<ParmVarDecl>(Declared) &&
+           writtenWith(Declared, AnnotationNotGivenBack);
   }
   return false;
 }
@@ -762,6 +794,65 @@ private:
   bool partParameterKept(unsigned Place);
   bool partUnchanged(unsigned Place, const CInstruction *Initializer = nullptr,
                      const CInstruction *Via = nullptr);
+  // `DMibNotGivenBack` (CONTRACTS.md §2.3 "Usability on real actors",
+  // SOLVER.md §9g): what a `return` gives is derived from nothing in G(p),
+  // the places rooted at what the parameter p refers to or points to and
+  // every value loaded from them, transitively, on value forms alone.
+  /// The parameter p whose G(p) is judged.
+  const ParmVarDecl *NotGivenBackOf = nullptr;
+  /// \p Operand's value is derived from nothing in G(p): null, a number, a
+  /// function; the address of a place that isn't in G(p) (ownPlace); of an
+  /// object by value, its contents (ownContent); of a register every
+  /// definition: a load of what is own (ownLoaded), a member, base or element
+  /// step, `*` or `&` of what is own, a pointer stepped by a number, a
+  /// conditional's arms (a lambda called in place too), any pointer
+  /// conversion and any computation of what is own (an integer round trip
+  /// keeps what it is made from), a default argument, a call or
+  /// construction whose result is own (ownCall).
+  bool ownProven(const COperand &Operand, CProofs &Seen);
+  /// The place \p Place isn't in G(p): not rooted at what p refers to, and
+  /// not reached through a pointer whose value isn't own.
+  bool ownPlace(unsigned Place, CProofs &Seen);
+  /// What the place \p Place holds is own: it is own, isn't p's own object
+  /// (a parameter by value holds the argument's value), and its object is
+  /// proven by all its writes (ownObject: a local or temporary whose address
+  /// is never taken, by its own; every other place, memory, by all the
+  /// writes into memory).
+  bool ownContent(unsigned Place, CProofs &Seen);
+  /// What reading the place(s) \p Designated designates gives is own.
+  bool ownLoaded(const COperand &Designated, CProofs &Seen);
+  /// The result (or the object made) of the call or construction \p Made is
+  /// own: a recognised move or forward of what is; a callee whose result
+  /// can't refer (an ordering, a bool, a number); else every argument and
+  /// the object own, or bound to a parameter of the callee declared
+  /// `DMibNotGivenBack` (an indirect call: every argument own).
+  bool ownCall(const CInstruction &Made, CProofs &Seen);
+  /// Every argument of \p Made and its object own, or bound to a parameter
+  /// of the callee declared `DMibNotGivenBack`.
+  bool ownArguments(const CInstruction &Made, CProofs &Seen);
+  /// The object whose root place is \p Root (MemoryObject for memory) is
+  /// proven own by all its writes: the greatest set of the root's tracked
+  /// objects and memory in which every write (a store's value, a call or
+  /// construction made into it, a catch parameter's exception, a thrown
+  /// value, what unknown code is given) is own, decided once per parameter.
+  bool ownObject(unsigned Root);
+  static constexpr unsigned MemoryObject = ~0u - 1;
+  /// The object \p Place's writes are counted for: its root place when that
+  /// is a local or temporary whose address is never taken (EXACT), else
+  /// memory.
+  unsigned ownObjectOf(unsigned Place) const;
+  /// Each write of the root by the object it writes: the instruction, and of
+  /// a store the value stored.
+  struct COwnWrite {
+    const CInstruction *Made = nullptr;
+    const COperand *Value = nullptr;
+    /// Through a view the call or construction Made is given.
+    bool bThrough = false;
+  };
+  std::optional<llvm::DenseMap<unsigned, llvm::SmallVector<COwnWrite, 2>>>
+      OwnWrites;
+  std::optional<llvm::DenseSet<unsigned>> OwnObjects;
+  const llvm::DenseSet<unsigned> *AssumedOwn = nullptr;
   void report(CRowFinding::EKind Kind, const CInstruction &Instruction,
               unsigned iOperand, const NamedDecl *Declared,
               std::optional<EAnnotation> Rule = std::nullopt);
@@ -1309,7 +1400,8 @@ void CVerification::prove(EAnnotation Annotation, bool bProven,
   // finding is of the row that asks.
   if (!bProven)
     report(CRowFinding::EKind::Unproven, Instruction, iOperand, Declared,
-           Annotation == EAnnotation::ReturnsPart
+           Annotation == EAnnotation::ReturnsPart ||
+                   Annotation == EAnnotation::NotGivenBack
                ? std::optional<EAnnotation>(Annotation)
                : std::nullopt);
 }
@@ -2564,8 +2656,28 @@ void CVerification::ret(const CInstruction &Instruction, CState &S) {
     prove(EAnnotation::ReturnsPart, partReturned(Instruction.Operands[0]),
           Instruction, 0, Function);
   }
+  // `DMibNotGivenBack` (CONTRACTS.md §2.3 "Usability on real actors",
+  // SOLVER.md §9g) beside whatever else: the function's own body, each
+  // return, for each parameter declared so; of a result that can't refer
+  // (an ordering, a bool, a number) nothing.
+  if (Function && IR.Kind == ERootKind::Function &&
+      hasRow(Rows, EAnnotation::NotGivenBack, ECell::Sink, ESite::Return) &&
+      (refersUntyped(Function->getReturnType(), Context, Types) ||
+       (Types && Types->canRefer(Function->getReturnType()))))
+    for (const ParmVarDecl *Parameter : Function->parameters())
+      if (notGivenBackParameter(Function, Parameter->getFunctionScopeIndex())) {
+        if (NotGivenBackOf != Parameter) {
+          NotGivenBackOf = Parameter;
+          OwnObjects.reset();
+        }
+        CProofs Seen;
+        prove(EAnnotation::NotGivenBack,
+              ownProven(Instruction.Operands[0], Seen), Instruction, 0,
+              Parameter);
+      }
   if (!Function || !sinkOf(Function, ESite::Return, Annotation) ||
-      Annotation == EAnnotation::ReturnsPart)
+      Annotation == EAnnotation::ReturnsPart ||
+      Annotation == EAnnotation::NotGivenBack)
     return;
   if (Annotation == EAnnotation::ActorEntriesOf) {
     // An entry of Member on `This` of the member function (form d).
@@ -4108,6 +4220,404 @@ bool CVerification::partUnchanged(unsigned Place,
           return false;
     }
   return true;
+}
+
+// `DMibNotGivenBack` (CONTRACTS.md §2.3 "Usability on real actors", SOLVER.md
+// §9g).
+
+/// Whether a value of \p Type can carry what designates an object: a pointer,
+/// a reference, a handle, an integer of pointer width (refersUntyped), or a
+/// class that can refer (§3.4).
+static bool ownMayCarry(QualType Type, ASTContext &Context,
+                        CTypeSummary *Types) {
+  if (Type.isNull())
+    return true;
+  return refersUntyped(Type, Context, Types) ||
+         (Types && Type.getCanonicalType()->isRecordType() &&
+          Types->canRefer(Type));
+}
+
+/// The root place of \p Place.
+static unsigned rootPlaceOf(const CFlowSolver &Solver, unsigned Place) {
+  for (int Parent = Solver.parentOf(Place); Parent >= 0;
+       Parent = Solver.parentOf(Place))
+    Place = static_cast<unsigned>(Parent);
+  return Place;
+}
+
+bool CVerification::ownPlace(unsigned Place, CProofs &Seen) {
+  const int Parent = Solver.parentOf(Place);
+  if (Parent < 0) {
+    // What p refers to, or p's own object when it is by value (the copy the
+    // caller made of the argument is the argument here).
+    const CPlace &Root = Solver.place(Place);
+    return !((Root.Root == ERoot::ParamReferent ||
+              Root.Root == ERoot::Local) &&
+             rootDeclaration(Root) == NotGivenBackOf);
+  }
+  // Through a pointer (or somewhere the path limit made unknown): what the
+  // place holds must be own too.
+  const CStep &Last = Solver.place(Place).Path.back();
+  if (Last.Kind == EStep::Deref || Last.Kind == EStep::Any)
+    return ownPlace(static_cast<unsigned>(Parent), Seen) &&
+           ownContent(static_cast<unsigned>(Parent), Seen);
+  return ownPlace(static_cast<unsigned>(Parent), Seen);
+}
+
+unsigned CVerification::ownObjectOf(unsigned Place) const {
+  const unsigned Root = rootPlaceOf(Solver, Place);
+  const CPlace &Made = Solver.place(Root);
+  // A frame object whose address is never taken (the pass's EXACT: no value
+  // designates it, CONTRACTS.md §1.C.2) is written only by name.
+  if ((Made.Root == ERoot::Local || Made.Root == ERoot::Temporary) &&
+      Solver.isExact(Root))
+    return Root;
+  return MemoryObject;
+}
+
+bool CVerification::ownContent(unsigned Place, CProofs &Seen) {
+  // What can't designate anything (a number that isn't of pointer width, a
+  // truth value, a class that can't refer) gives nothing back.
+  if (!ownMayCarry(Solver.placeType(Place), Context, Types))
+    return true;
+  return ownPlace(Place, Seen) && ownObject(ownObjectOf(Place));
+}
+
+bool CVerification::ownLoaded(const COperand &Designated, CProofs &Seen) {
+  // A recognised move or forward designates what its argument designates.
+  if (const COperand *Moved = movedArgument(Designated))
+    return ownLoaded(*Moved, Seen);
+  switch (Designated.Kind) {
+  case EOperand::Place:
+  case EOperand::Address:
+  case EOperand::Object:
+    return ownContent(Designated.Id, Seen);
+  case EOperand::Register:
+    break;
+  case EOperand::None:
+  case EOperand::Null:
+  case EOperand::Function:
+  case EOperand::Number:
+  case EOperand::Unknown:
+    return false;
+  }
+  // Through an address that is own: the places its form names, and memory
+  // (what a loaded pointer designates is memory: no value designates an
+  // EXACT cell).
+  if (!ownProven(Designated, Seen))
+    return false;
+  llvm::SmallVector<unsigned, 2> Places;
+  llvm::DenseSet<unsigned> FormSeen;
+  formPlaces(Designated, Places, FormSeen);
+  for (const unsigned Place : Places)
+    if (!ownContent(Place, Seen))
+      return false;
+  return ownObject(MemoryObject);
+}
+
+bool CVerification::ownProven(const COperand &Operand, CProofs &Seen) {
+  switch (Operand.Kind) {
+  case EOperand::Null:
+  case EOperand::Number:
+  case EOperand::Function:
+    return true;
+  case EOperand::Place:
+  case EOperand::Address:
+    return ownPlace(Operand.Id, Seen);
+  // An object by value: what it holds.
+  case EOperand::Object:
+    return ownContent(Operand.Id, Seen);
+  case EOperand::None:
+  case EOperand::Unknown:
+    return false;
+  case EOperand::Register:
+    break;
+  }
+  if (const auto Asked = Seen.find(Operand.Id); Asked != Seen.end())
+    return Asked->second;
+  Seen[Operand.Id] = false;
+  const auto It = Definitions.find(Operand.Id);
+  if (It == Definitions.end())
+    return false;
+  // Every definition (every arm of a conditional, reached or not).
+  for (const auto &[Block, Index] : It->second) {
+    const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+    bool bOwn = false;
+    switch (Made.Op) {
+    case EOp::Load:
+      bOwn = ownLoaded(Made.Target, Seen);
+      break;
+    case EOp::Field:
+    case EOp::Base:
+    case EOp::Element:
+    case EOp::Deref:
+    case EOp::Addr:
+      bOwn = ownProven(Made.Target, Seen);
+      break;
+    // A pointer stepped by a number: what it points into.
+    case EOp::PtrAdd:
+      bOwn = !Made.Operands.empty() && ownProven(Made.Operands[0], Seen);
+      break;
+    // A conditional's arms, a lambda's result where it is called in place.
+    case EOp::Move:
+      bOwn = llvm::all_of(Made.Operands, [&](const COperand &Arm) {
+        return (Arm.Kind == EOperand::Register &&
+                !Definitions.contains(Arm.Id)) ||
+               ownProven(Arm, Seen);
+      });
+      break;
+    // Every conversion keeps what it is made from: other bytes, an integer
+    // and back.
+    case EOp::Pointer:
+      bOwn = ownProven(Made.Operands.empty() ? Made.Target : Made.Operands[0],
+                       Seen);
+      break;
+    case EOp::Compute:
+      bOwn = llvm::all_of(Made.Operands, [&](const COperand &Each) {
+        return ownProven(Each, Seen);
+      });
+      break;
+    case EOp::Call:
+    case EOp::Construct:
+      bOwn = ownCall(Made, Seen);
+      break;
+    // A default argument is written where its parameter is, with no
+    // parameter of the function in it.
+    case EOp::Default:
+      bOwn = true;
+      break;
+    case EOp::Store:
+    case EOp::MkClosure:
+    case EOp::Suspend:
+    case EOp::Ret:
+    case EOp::Coret:
+    case EOp::RampRet:
+    case EOp::Throw:
+    case EOp::InitDone:
+    case EOp::Decl:
+    case EOp::Ends:
+    case EOp::Unwound:
+    case EOp::EndLife:
+    case EOp::Param:
+    case EOp::CatchParam:
+    case EOp::FormFn:
+    case EOp::Point:
+    case EOp::Unknown:
+      break;
+    }
+    if (!bOwn)
+      return false;
+  }
+  Seen[Operand.Id] = true;
+  return true;
+}
+
+/// Of the call or construction \p Made, the parameter operand \p iOperand is
+/// bound to (null: none, the object, an indirect call's).
+static const ParmVarDecl *ownParameterOf(const CInstruction &Made,
+                                         unsigned iOperand) {
+  const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+  if (!Callee ||
+      (Made.Op == EOp::Call && static_cast<ECall>(Made.Kind) == ECall::Indirect))
+    return nullptr;
+  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+  const unsigned Offset = Made.Op == EOp::Call && Method &&
+                                  Method->isImplicitObjectMemberFunction()
+                              ? 1
+                              : 0;
+  if (iOperand < Offset || iOperand - Offset >= Callee->getNumParams())
+    return nullptr;
+  return Callee->getParamDecl(iOperand - Offset);
+}
+
+bool CVerification::ownCall(const CInstruction &Made, CProofs &Seen) {
+  // A recognised move or forward gives its argument.
+  if (Made.Op == EOp::Call && Made.Result)
+    if (const COperand *Moved = movedArgument({EOperand::Register, Made.Result}))
+      return ownProven(*Moved, Seen);
+  // A result that can't designate anything gives nothing back.
+  const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+  QualType Result;
+  if (const auto *Constructor = dyn_cast_or_null<CXXConstructorDecl>(Callee))
+    Result = Context.getCanonicalTagType(Constructor->getParent());
+  else if (Callee && !(Made.Op == EOp::Call &&
+                       static_cast<ECall>(Made.Kind) == ECall::Indirect))
+    Result = Callee->getReturnType();
+  if (!Result.isNull() && !ownMayCarry(Result, Context, Types))
+    return true;
+  // What the callee reads where it isn't given it (a global, the object's
+  // memory) is memory too.
+  return ownArguments(Made, Seen) && ownObject(MemoryObject);
+}
+
+bool CVerification::ownArguments(const CInstruction &Made, CProofs &Seen) {
+  // Each argument and the object own, or bound to a parameter declared
+  // DMibNotGivenBack (the callee's word, verified in its own body). Of
+  // what isn't a constant, what the callee can read through it too: the
+  // places its form names, and memory (a view of what a pointer points to,
+  // of an object that holds one).
+  auto Own = [&](const COperand &Given) {
+    switch (Given.Kind) {
+    case EOperand::Null:
+    case EOperand::Number:
+    case EOperand::Function:
+      return true;
+    case EOperand::Place:
+    case EOperand::Address:
+    case EOperand::Object:
+    case EOperand::Register:
+      break;
+    case EOperand::None:
+    case EOperand::Unknown:
+      return false;
+    }
+    if (!ownProven(Given, Seen))
+      return false;
+    llvm::SmallVector<unsigned, 2> Places;
+    llvm::DenseSet<unsigned> FormSeen;
+    formPlaces(Given, Places, FormSeen);
+    for (const unsigned Place : Places)
+      if (!ownContent(Place, Seen))
+        return false;
+    return ownObject(MemoryObject);
+  };
+  for (unsigned i = 0; i < Made.Operands.size(); ++i) {
+    if (Own(Made.Operands[i]))
+      continue;
+    const ParmVarDecl *Parameter = ownParameterOf(Made, i);
+    if (Parameter &&
+        notGivenBackParameter(cast<FunctionDecl>(Parameter->getDeclContext()),
+                              Parameter->getFunctionScopeIndex()))
+      continue;
+    return false;
+  }
+  return true;
+}
+
+/// Whether the call or construction \p Made is given a view through which
+/// it can write what can designate something: the object of a member
+/// function that isn't const, a pointer or reference to non-const (a
+/// forwarding reference bound to an lvalue included), C variadic arguments,
+/// or any argument of an indirect call or of a callee unknown.
+static bool ownWritable(const CInstruction &Made, ASTContext &Context,
+                        CTypeSummary *Types) {
+  const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+  if (!Callee ||
+      (Made.Op == EOp::Call && static_cast<ECall>(Made.Kind) == ECall::Indirect))
+    return !Made.Operands.empty();
+  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+  const bool bObject = Made.Op == EOp::Call && Method &&
+                       Method->isImplicitObjectMemberFunction();
+  if (bObject && !Method->isConst() && !Made.Operands.empty())
+    return true;
+  for (unsigned i = bObject ? 1 : 0; i < Made.Operands.size(); ++i) {
+    const ParmVarDecl *Parameter = ownParameterOf(Made, i);
+    if (!Parameter)
+      return true;
+    // Raw bytes (`void`, a character type, `std::byte`) hold any
+    // representation.
+    const QualType Type = Parameter->getType();
+    const QualType Pointee = Type->getPointeeType();
+    if ((Type->isPointerType() || Type->isReferenceType()) &&
+        !Pointee.isConstQualified() &&
+        (Pointee->isVoidType() || Pointee->isAnyCharacterType() ||
+         Pointee->isStdByteType() || ownMayCarry(Pointee, Context, Types)))
+      return true;
+  }
+  return false;
+}
+
+bool CVerification::ownObject(unsigned Root) {
+  if (!OwnWrites) {
+    // Each write of the root, by the object it writes (the same for every
+    // parameter).
+    OwnWrites.emplace();
+    auto Into = [&](const COperand &Target, COwnWrite Write) {
+      llvm::SmallVector<unsigned, 2> Places;
+      llvm::DenseSet<unsigned> FormSeen;
+      formPlaces(Target, Places, FormSeen);
+      llvm::SmallVector<unsigned, 2> Objects;
+      for (const unsigned Place : Places)
+        Objects.push_back(ownObjectOf(Place));
+      // Through a register: memory too (a loaded pointer's form names no
+      // place).
+      if (Target.Kind == EOperand::Register || Places.empty())
+        Objects.push_back(MemoryObject);
+      llvm::sort(Objects);
+      Objects.erase(std::unique(Objects.begin(), Objects.end()), Objects.end());
+      for (const unsigned Object : Objects)
+        (*OwnWrites)[Object].push_back(Write);
+    };
+    for (const CBlock &Block : IR.Blocks)
+      for (const CInstruction &Each : Block.Instructions)
+        switch (Each.Op) {
+        case EOp::Store:
+          if (!Each.Operands.empty())
+            Into(Each.Target, {&Each, &Each.Operands[0]});
+          break;
+        case EOp::Construct:
+        case EOp::Call:
+          // What it makes; what it may write through a view it is given (an
+          // out parameter, the object): memory.
+          if (Each.Target.Kind != EOperand::None)
+            Into(Each.Target, {&Each, nullptr});
+          if (ownWritable(Each, Context, Types))
+            (*OwnWrites)[MemoryObject].push_back({&Each, nullptr, true});
+          break;
+        case EOp::CatchParam:
+          Into(Each.Target, {&Each, nullptr});
+          break;
+        // The exception object, and what unknown code is given: memory.
+        case EOp::Throw:
+        case EOp::Unknown:
+          for (const COperand &Operand : Each.Operands)
+            (*OwnWrites)[MemoryObject].push_back({&Each, &Operand});
+          break;
+        default:
+          break;
+        }
+  }
+  auto Holds = [&](const llvm::DenseSet<unsigned> &Set) {
+    return !OwnWrites->count(Root) || Set.contains(Root);
+  };
+  if (AssumedOwn)
+    return Holds(*AssumedOwn);
+  if (!OwnObjects) {
+    // The greatest set: every object written assumed own, those with a write
+    // not own under the assumption dropped, until nothing changes.
+    llvm::DenseSet<unsigned> Assumed;
+    for (const auto &[Object, Writes] : *OwnWrites)
+      Assumed.insert(Object);
+    for (bool bChanged = true; bChanged;) {
+      bChanged = false;
+      AssumedOwn = &Assumed;
+      llvm::SmallVector<unsigned, 4> Dropped;
+      for (const unsigned Object : Assumed)
+        for (const COwnWrite &Write : OwnWrites->lookup(Object)) {
+          CProofs Seen;
+          bool bOwn;
+          if (Write.Made->Op == EOp::CatchParam)
+            bOwn = ownObject(MemoryObject);
+          else if (Write.Value)
+            bOwn = ownProven(*Write.Value, Seen);
+          // A view written by a call: every argument own or declared so,
+          // whatever the result is.
+          else if (Write.bThrough)
+            bOwn = ownArguments(*Write.Made, Seen);
+          else
+            bOwn = ownCall(*Write.Made, Seen);
+          if (!bOwn) {
+            Dropped.push_back(Object);
+            break;
+          }
+        }
+      AssumedOwn = nullptr;
+      for (const unsigned Each : Dropped)
+        bChanged |= Assumed.erase(Each);
+    }
+    OwnObjects = std::move(Assumed);
+  }
+  return Holds(*OwnObjects);
 }
 
 // `DMibActorEntriesOf` (CONTRACTS.md §2.3, §2.0.1).
