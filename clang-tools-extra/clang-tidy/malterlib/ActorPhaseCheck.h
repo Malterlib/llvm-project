@@ -118,9 +118,6 @@ private:
   static bool isStaticFinding(const CVerifyFinding &Finding);
   static std::optional<flow::EAnnotation>
   engineRuleOf(const CVerifyFinding &Finding);
-  /// The rules the new engine ran in the translation unit, for the text of
-  /// a refusal.
-  std::string RulesRun;
   /// The new engine of the translation unit: the static-storage rows
   /// verified on every root, the refused roots the rule needs reported.
   void runNewEngine(ASTContext &Context);

@@ -7877,7 +7877,8 @@ void CLowering::canonical() {
 
 std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
                            bool bWrittenDefaults,
-                           std::vector<const Decl *> *Annotated) {
+                           std::vector<const Decl *> *Annotated,
+                           llvm::ArrayRef<const Decl *> Within) {
   struct CFinder : RecursiveASTVisitor<CFinder> {
     ASTContext &Context;
     bool bWrittenDefaults = false;
@@ -8326,7 +8327,10 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
   Finder.bWrittenDefaults = bWrittenDefaults;
   Finder.Exclusions = Exclusions;
   Finder.Annotated = Annotated;
-  Finder.TraverseDecl(Context.getTranslationUnitDecl());
+  if (Within.empty())
+    Finder.TraverseDecl(Context.getTranslationUnitDecl());
+  for (const Decl *Each : Within)
+    Finder.TraverseDecl(const_cast<Decl *>(Each));
   if (bWrittenDefaults)
     for (const FieldDecl *Field : Finder.WrittenDefaults)
       if (!Finder.UsedDefaults.contains(Field) &&
@@ -8357,8 +8361,9 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
   // them in (a lambda's class is reached only through its lambda expression):
   // one whose call operator is used is a root like those found by type
   // above; one nothing uses never runs (clang makes such closures when it
-  // substitutes a template's signature for deduction).
-  {
+  // substitutes a template's signature for deduction). Of the whole
+  // translation unit only.
+  if (Within.empty()) {
     // Each context with whether it is in a closure nothing uses (whose
     // functions, those of its local classes too, never run).
     llvm::SmallVector<std::pair<const DeclContext *, bool>, 64> Work{
@@ -8469,6 +8474,8 @@ const char *exclusionText(EExclusion Reason) {
     return "an expression lowered to unknown";
   case EExclusion::SameFinding:
     return "the same finding";
+  case EExclusion::NoRuleHas:
+    return "a root no rule that runs has a sink in";
   case EExclusion::DependentInRoot:
     return "a dependent expression in a root";
   case EExclusion::NoLocation:
@@ -8500,6 +8507,9 @@ bool exclusionJustified(EExclusion Reason) {
   case EExclusion::SubstitutedArgument:
   case EExclusion::UnknownEffect:
   case EExclusion::SameFinding:
+  // No sink of any rule that runs is in it (a body-verifying rule's are all
+  // in the functions carrying its annotation).
+  case EExclusion::NoRuleHas:
     return true;
   // Never to occur.
   case EExclusion::DependentInRoot:

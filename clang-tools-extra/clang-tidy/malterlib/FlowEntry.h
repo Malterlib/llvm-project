@@ -51,7 +51,14 @@ struct CEngineFinding {
   /// Of a refused construct the warning isn't placed at (one in a system
   /// header): where it is, for a note.
   SourceLocation Construct = {};
+  /// Of a refused root: the rules that need it, each by its first
+  /// annotation (named in the warning).
+  llvm::SmallVector<flow::EAnnotation, 4> Rules = {};
 };
+
+/// The names of \p Rules, separated by commas: what a refusal's warning
+/// says needed the root.
+std::string ruleNames(llvm::ArrayRef<flow::EAnnotation> Rules);
 
 /// The text of \p Kind in the comparison of `both`.
 const char *engineFindingKindName(CEngineFinding::EKind Kind);
@@ -63,8 +70,6 @@ struct CEngineRun {
   bool bRan = false;
   /// Its findings, placed, each once.
   std::vector<CEngineFinding> Findings;
-  /// The rules that ran, by their annotations' names, for a refusal's text.
-  std::string RulesRun;
 };
 
 /// Runs the new engine of \p Context for the rules \p Rules (each the rows

@@ -3856,11 +3856,12 @@ void ThreadLocalStorageCheck::runNewEngine(ASTContext &Context) {
       if (Each.Declared)
         diag(Each.At, "%0 is not analysed by the malterlib checks because it "
                       "uses %1; nothing in it is verified or credited (%2)")
-            << diagnosticDecl(Each.Declared) << Each.Reason << Run.RulesRun;
+            << diagnosticDecl(Each.Declared) << Each.Reason
+            << ruleNames(Each.Rules);
       else
         diag(Each.At, "this is not analysed by the malterlib checks because "
                       "it uses %0; nothing in it is verified or credited (%1)")
-            << Each.Reason << Run.RulesRun;
+            << Each.Reason << ruleNames(Each.Rules);
       if (Each.Construct.isValid())
         diag(Each.Construct, "%0 is written here", DiagnosticIDs::Note)
             << Each.Reason;
@@ -3919,8 +3920,8 @@ void ThreadLocalStorageCheck::runNewEngine(ASTContext &Context) {
                         "here (%1), the old engine doesn't")
               << Each.Declared << engineFindingKindName(Each.Kind)
               << (Each.Kind == CEngineFinding::EKind::Refused
-                      ? llvm::StringRef(Run.RulesRun)
-                      : flow::annotationName(Each.Annotation));
+                      ? ruleNames(Each.Rules)
+                      : flow::annotationName(Each.Annotation).str());
       });
 }
 

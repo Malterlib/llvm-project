@@ -9,6 +9,7 @@
 #include "FlowEngine.h"
 #include "TypeSummary.h"
 #include "clang/Basic/SourceManager.h"
+#include <set>
 
 namespace clang::tidy::malterlib::flow {
 
@@ -45,6 +46,43 @@ bool CEngineSelection::anyNew(llvm::ArrayRef<EAnnotation> Annotations) const {
   return llvm::any_of(Annotations, [&](EAnnotation Each) {
     return of(Each) != EEngine::Old;
   });
+}
+
+bool bodyRule(llvm::ArrayRef<CRow> Rule) {
+  return !Rule.empty() && llvm::all_of(Rule, [](const CRow &Row) {
+    switch (Row.Cell) {
+    case ECell::Sink:
+      return Row.Site == ESite::Return;
+    // Judged only as a value form by the proof at the rule's own sinks.
+    case ECell::Source:
+      return Row.Proof != EProof::StaticOrNull;
+    case ECell::Call:
+    case ECell::Leaving:
+      return false;
+    }
+    return false;
+  });
+}
+
+bool inCarryingBody(const Decl *Owner, EAnnotation Rule) {
+  if (!Owner)
+    return false;
+  auto Carrying = [&](const DeclContext *In) {
+    const auto *Function = dyn_cast<FunctionDecl>(In);
+    return Function && llvm::any_of(ruleAnnotations(Rule), [&](EAnnotation Each) {
+             return carries(Function, Each);
+           });
+  };
+  const DeclContext *In = Owner->getDeclContext();
+  if (const auto *Function = dyn_cast<FunctionDecl>(Owner)) {
+    if (Carrying(Function))
+      return true;
+  } else if (isa<ParmVarDecl>(Owner) && In && isa<FunctionDecl>(In))
+    In = In->getParent();
+  for (; In; In = In->getParent())
+    if (Carrying(In))
+      return true;
+  return false;
 }
 
 const Decl *ownerOf(const CRoot &Root) {
@@ -112,8 +150,8 @@ public:
                                                 Engine.Contracts, *this);
     if (Report &&
         !notVerified(Entry.Root, Engine.Context.getSourceManager()))
-      verifyRows(Engine.Rows, *Solver, Engine.Context, Engine.Types, Report,
-                 &Engine.Credits, this);
+      verifyRows(Engine.rowsOf(Entry.Root), *Solver, Engine.Context,
+                 Engine.Types, Report, &Engine.Credits, this);
     Solver->solve();
     Solver->release();
     Entry.Solver = std::move(Solver);
@@ -145,6 +183,45 @@ CFlowEngine::CFlowEngine(ASTContext &Context, llvm::ArrayRef<CRow> Rows,
 
 CFlowEngine::~CFlowEngine() = default;
 
+llvm::ArrayRef<CRow>
+CFlowEngine::rowsOf(const CRoot &Root,
+                    llvm::SmallVectorImpl<EAnnotation> *Warns,
+                    llvm::SmallVectorImpl<EAnnotation> *Bodies) {
+  // The rules, each by its first annotation, in the order of the rows, and
+  // whether each is a body rule: once.
+  if (Keys.empty())
+    for (const CRow &Row : Rows)
+      if (!llvm::is_contained(Keys, ruleAnnotations(Row.Annotation).front())) {
+        Keys.push_back(ruleAnnotations(Row.Annotation).front());
+        llvm::SmallVector<CRow, 16> Rule;
+        for (const CRow &Each : Rows)
+          if (ruleAnnotations(Each.Annotation).front() == Keys.back())
+            Rule.push_back(Each);
+        BodyKeys.push_back(bodyRule(Rule));
+      }
+  const Decl *Owner = ownerOf(Root);
+  unsigned Set = 0;
+  for (size_t i = 0; i < Keys.size(); ++i) {
+    const bool bBody = BodyKeys[i];
+    if (bBody && !inCarryingBody(Owner, Keys[i]))
+      continue;
+    Set |= 1u << i;
+    if (Bodies && bBody)
+      Bodies->push_back(Keys[i]);
+    if (Warns &&
+        (bBody || (Declared && llvm::is_contained(*Declared, Keys[i]))))
+      Warns->push_back(Keys[i]);
+  }
+  auto [It, bNew] = RowSets.try_emplace(Set);
+  if (bNew)
+    for (const CRow &Row : Rows)
+      if (Set & (1u << (llvm::find(Keys,
+                                   ruleAnnotations(Row.Annotation).front()) -
+                        Keys.begin())))
+        It->second.push_back(Row);
+  return It->second;
+}
+
 void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
                       std::function<void(const CRefusedRoot &)> Refused) {
   if (bRun)
@@ -156,8 +233,71 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   // The declarations carrying an annotation of this work, met by the root
   // finder's walk (the translation unit with instantiations).
   std::vector<const Decl *> AnnotatedDecls;
-  const std::vector<CRoot> Roots =
-      rootsOf(Context, Exclusions, true, &AnnotatedDecls);
+  // A body rule's roots are in the definitions carrying its annotation
+  // (rowsOf): when only body rules run, the roots are found in those alone.
+  // The debug mode (what the gates read) also finds them in the whole
+  // translation unit, for the accounting and to compare the two.
+  const bool bWithin = llvm::all_of(Rows, [&](const CRow &Row) {
+    llvm::SmallVector<CRow, 16> Rule;
+    for (const CRow &Each : Rows)
+      if (ruleAnnotations(Each.Annotation).front() ==
+          ruleAnnotations(Row.Annotation).front())
+        Rule.push_back(Each);
+    return bodyRule(Rule);
+  });
+  std::vector<CRoot> Whole, InBodies;
+  if (!bWithin || Exclusions)
+    Whole = rootsOf(Context, Exclusions, true, &AnnotatedDecls);
+  if (!BodyDefinitions.empty() && (bWithin || Exclusions))
+    InBodies = rootsOf(Context, nullptr, false, nullptr, BodyDefinitions);
+  const std::vector<CRoot> &Roots = bWithin ? InBodies : Whole;
+  if (Exclusions) {
+    // The roots a body rule has, found both ways (CONTRACTS.md §2.5.0 point
+    // 11: a listing the gate trusts is itself gated).
+    auto BodyOwners = [&](llvm::ArrayRef<CRoot> Of) {
+      std::map<std::pair<const Decl *, unsigned>, const CRoot *> Owners;
+      for (const CRoot &Root : Of) {
+        llvm::SmallVector<EAnnotation, 4> Unused, Bodies;
+        if (notVerified(Root, SM))
+          continue;
+        rowsOf(Root, &Unused, &Bodies);
+        if (!Bodies.empty())
+          Owners.try_emplace({ownerOf(Root), static_cast<unsigned>(Root.Kind)},
+                             &Root);
+      }
+      return Owners;
+    };
+    const auto InWhole = BodyOwners(Whole);
+    const auto InDefinitions = BodyOwners(InBodies);
+    // What the run then doesn't look at: no rule that runs has it.
+    if (bWithin) {
+      std::set<std::pair<const Decl *, unsigned>> Looked;
+      for (const CRoot &Root : InBodies)
+        Looked.insert({ownerOf(Root), static_cast<unsigned>(Root.Kind)});
+      for (const CRoot &Root : Whole)
+        if (!notVerified(Root, SM) &&
+            !Looked.count({ownerOf(Root), static_cast<unsigned>(Root.Kind)}))
+          Exclusions->add("selection", EExclusion::NoRuleHas,
+                          ownerOf(Root) ? ownerOf(Root)->getLocation()
+                                        : SourceLocation());
+    }
+    auto Describe = [&](const CRoot &Root, const char *Where) {
+      const auto *Named = dyn_cast_or_null<NamedDecl>(ownerOf(Root));
+      return (ownerOf(Root) ? SM.getExpansionLoc(ownerOf(Root)->getLocation())
+                                  .printToString(SM)
+                            : std::string("?")) +
+             " " + (Named ? Named->getQualifiedNameAsString() : "?") +
+             " (a root a body rule has, found only " + Where + ")";
+    };
+    for (const auto &[Key, Root] : InWhole)
+      if (!InDefinitions.count(Key))
+        BodyRootsDiffer.push_back(
+            Describe(*Root, "in the whole translation unit"));
+    for (const auto &[Key, Root] : InDefinitions)
+      if (!InWhole.count(Key))
+        BodyRootsDiffer.push_back(
+            Describe(*Root, "in the definitions carrying the annotation"));
+  }
   // The hand-out rule's one cross-root question (CONTRACTS.md §2.5.0, after
   // the seventh audit): the "has its value" questions the rule's evaluation
   // asks in a lambda's own root and in the root of every closure made in it
@@ -186,6 +326,10 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     Slot = std::make_unique<COwn>();
     COwn &Into = *Slot;
     for (const CRoot *Root : ByClosure.lookup(Closure)) {
+      // No rule evaluates anything in a root it doesn't have.
+      const llvm::ArrayRef<CRow> Had = rowsOf(*Root);
+      if (Had.empty())
+        continue;
       CLoweringStats Unused;
       std::unique_ptr<CFunctionIR> IR = lowerRoot(*Root, Context, Unused);
       // A root that isn't analysed asks everything (CVerification::askedOf):
@@ -205,7 +349,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       Scratch.Proven = Credits.Proven;
       Scratch.Asked = &Into.Asked;
       CFlowSolver Solver(*IR, Context, Contracts, *Defaults);
-      verifyRows(Rows, Solver, Context, Types, [](const CRowFinding &) {},
+      verifyRows(Had, Solver, Context, Types, [](const CRowFinding &) {},
                  &Scratch, Defaults.get());
       Solver.solve();
     }
@@ -240,17 +384,25 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
         for (const Decl *Declared : AnnotatedDecls)
           Each(Declared);
       };
-  // Every refused root is warned when the translation unit declares anything
-  // carrying an annotation the rows verify (CONTRACTS.md §5.14, §2.5.0 after
-  // the fifth audit): no need is computed per function.
-  const bool bAnnotated =
-      Annotated ? *Annotated
-                : declaresAnnotated(Context, [&](const Decl *Declared) {
-                    for (const CRow &Row : Rows)
-                      if (declaredWith(Declared, Row.Annotation))
-                        return true;
-                    return false;
-                  });
+  // Every refused root a rule has is warned when the translation unit
+  // declares anything carrying an annotation that rule verifies
+  // (CONTRACTS.md §5.14, §2.5.0 after the fifth audit): no need is computed
+  // per function; a body rule has only the roots of the functions carrying
+  // its annotation, and warns each of them (rowsOf).
+  if (!Declared) {
+    Declared.emplace();
+    if (declaresAnnotated(Context, [&](const Decl *Each) {
+          for (const CRow &Row : Rows)
+            if (declaredWith(Each, Row.Annotation))
+              return true;
+          return false;
+        }))
+      for (const CRow &Row : Rows)
+        if (!llvm::is_contained(*Declared,
+                                ruleAnnotations(Row.Annotation).front()))
+          Declared->push_back(ruleAnnotations(Row.Annotation).front());
+  }
+  Lowering.bAnnotated = !Declared->empty();
   for (const CRoot &Root : Roots)
     if (Root.Default)
       Defaults->add(Root);
@@ -263,6 +415,17 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       continue;
     }
     const Decl *Owner = ownerOf(Root);
+    llvm::SmallVector<EAnnotation, 4> Warns, Bodies;
+    const llvm::ArrayRef<CRow> Had = rowsOf(Root, &Warns, &Bodies);
+    if (Had.empty()) {
+      if (Exclusions)
+        Exclusions->add("selection", EExclusion::NoRuleHas,
+                        Owner ? Owner->getLocation() : SourceLocation());
+      continue;
+    }
+    for (const EAnnotation Key : Bodies)
+      if (!llvm::is_contained(BodyRulesWithRoots, Key))
+        BodyRulesWithRoots.push_back(Key);
     const size_t nRefused = Lowering.RefusedAt.size();
     if (Root.Default) {
       // A default's root: solved (and verified) once, by the first use
@@ -270,10 +433,10 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       if (!Defaults->solutionOf(Root.Default) &&
           Lowering.RefusedAt.size() > nRefused && Owner) {
         Refusals.insert(Owner);
-        if (bAnnotated)
+        if (!Warns.empty())
           Refused({Owner, Lowering.RefusedAt.back().At,
                    Lowering.RefusedAt.back().Use,
-                   Lowering.RefusedAt.back().Reason});
+                   Lowering.RefusedAt.back().Reason, Warns});
       }
       continue;
     }
@@ -282,10 +445,10 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       if (Lowering.RefusedAt.size() > nRefused) {
         if (Owner)
           Refusals.insert(Owner);
-        if (bAnnotated)
+        if (!Warns.empty())
           Refused({Owner, Lowering.RefusedAt.back().At,
                    Lowering.RefusedAt.back().Use,
-                   Lowering.RefusedAt.back().Reason});
+                   Lowering.RefusedAt.back().Reason, Warns});
       }
       continue;
     }
@@ -295,14 +458,14 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     // applies that default (CONTRACTS.md §2.5.0 after the seventh audit).
     std::vector<CRowFinding> Found;
     CFlowSolver Solver(*IR, Context, Contracts, *Defaults);
-    verifyRows(Rows, Solver, Context, Types,
+    verifyRows(Had, Solver, Context, Types,
                [&](const CRowFinding &Finding) { Found.push_back(Finding); },
                &Credits, Defaults.get());
     Solver.solve();
     if (const CSolverStats &Solved = Solver.stats(); Solved.DefaultsUnsolved) {
       if (Owner)
         Refusals.insert(Owner);
-      if (bAnnotated)
+      if (!Warns.empty())
         Refused({Owner,
                  !Solved.DefaultsUnsolvedAt.empty()
                      ? Solved.DefaultsUnsolvedAt.front()
@@ -310,7 +473,8 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
                          : SourceLocation(),
                  SourceLocation(),
                  "a default argument or member initializer that isn't "
-                 "analysed"});
+                 "analysed",
+                 Warns});
       continue;
     }
     for (const CRowFinding &Finding : Found)
@@ -320,6 +484,14 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   // the fifth audit): each reference the lowering's traversal finds to a
   // function with a parameter a row verifies, or to a data member a row
   // verifies, that isn't a direct call's callee or the binder's target.
+  // Only a rule that has rows of what leaves names anything.
+  if (llvm::none_of(Rows, [](const CRow &Row) {
+        return Row.Cell == ECell::Leaving;
+      })) {
+    Credits.RootAsks = nullptr;
+    Credits.EachAnnotated = nullptr;
+    return;
+  }
   namedReferences(
       Context, Roots, [&](const CNamedReference &Reference) {
     // A non-const view of an annotated slot formed in the initializer of an

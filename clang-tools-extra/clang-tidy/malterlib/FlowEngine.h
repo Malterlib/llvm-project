@@ -19,6 +19,7 @@
 #include "FlowRules.h"
 #include "llvm/ADT/DenseMap.h"
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 
@@ -54,6 +55,22 @@ private:
   llvm::SmallVector<std::string, 4> NewRules;
 };
 
+/// Whether every sink of the rule whose rows are \p Rule is in the own body
+/// of a function carrying its annotation: no sink but a `return`, nothing
+/// that leaves, no call row and no source the solver makes (a source judged
+/// only as a value form by the proof is no sink). The body-verifying rules
+/// (list D, list E, `DMibNotGivenBack`): the engine runs such a rule only on
+/// the roots of those functions (inCarryingBody), and its shortcut asks
+/// whether the translation unit defines one.
+bool bodyRule(llvm::ArrayRef<CRow> Rule);
+
+/// Whether the root of \p Owner (ownerOf) is in the own body of a function
+/// carrying an annotation of the rule \p Rule: the function itself, or a
+/// lambda, block, local class or default member initializer of a local class
+/// in it, at any depth. A parameter's default argument runs at the calls
+/// that use it, not in its function's body.
+bool inCarryingBody(const Decl *Owner, EAnnotation Rule);
+
 /// A refused root a rule needs (CONTRACTS.md §5.14).
 struct CRefusedRoot {
   const Decl *Owner = nullptr;
@@ -62,6 +79,9 @@ struct CRefusedRoot {
   SourceLocation At;
   SourceLocation Use;
   std::string Reason;
+  /// The rules that need it and warn it, each by its first annotation, in
+  /// the order of the rows.
+  llvm::SmallVector<EAnnotation, 4> Rules;
 };
 
 class CFlowEngine {
@@ -70,9 +90,9 @@ public:
               llvm::ArrayRef<llvm::StringRef> FutureTypes);
   ~CFlowEngine();
 
-  /// Every root of the translation unit a rule verifies (notVerified):
-  /// refused (a rule that needs its body, by \p Rows, gets \p Refused
-  /// once), or lowered, solved, its rows verified (\p Report). Once per
+  /// Every root of the translation unit a rule verifies (notVerified) and
+  /// has (rowsOf): refused (\p Refused once, when a rule that has it warns
+  /// it), or lowered, solved, the rows it has verified (\p Report). Once per
   /// translation unit; later calls do nothing.
   void run(std::function<void(const CRowFinding &)> Report,
            std::function<void(const CRefusedRoot &)> Refused);
@@ -80,10 +100,24 @@ public:
   /// Where the run records what it leaves out, with why (the check's debug
   /// mode, LOWERING.md §14); none when null.
   CExclusions *Exclusions = nullptr;
-  /// Whether the translation unit declares anything carrying an annotation
-  /// of the rows (declaresAnnotated), when the caller has asked it already;
-  /// the run asks it otherwise.
-  std::optional<bool> Annotated;
+  /// The rules, each by its first annotation, of which the translation unit
+  /// declares something carrying an annotation (of a body rule: defines a
+  /// function carrying one), when the caller has asked it already; the run
+  /// asks declaresAnnotated otherwise. Such a rule warns each refused root
+  /// it has.
+  std::optional<llvm::SmallVector<EAnnotation, 4>> Declared;
+  /// After the run: the body rules (bodyRule), each by its first annotation,
+  /// that had a root in it (what the debug mode compares the shortcut with).
+  llvm::SmallVector<EAnnotation, 4> BodyRulesWithRoots;
+  /// The definitions carrying an annotation of a body rule of the rows (the
+  /// caller's shortcut found them). When every rule of the rows is a body
+  /// rule, the run finds roots only in them (rootsOf's Within), not in the
+  /// whole translation unit.
+  std::vector<const Decl *> BodyDefinitions;
+  /// After a run that records exclusions (the debug mode): each root a body
+  /// rule has that one way of finding them (the whole translation unit,
+  /// rowsOf) finds and the other (in BodyDefinitions) doesn't, described.
+  std::vector<std::string> BodyRootsDiffer;
 
   /// Whether \p Owner's root was refused.
   bool refused(const Decl *Owner) const { return Refusals.count(Owner); }
@@ -97,8 +131,25 @@ public:
   class CDefaults;
 
 private:
+  /// THE ONE PLACE that decides which rules a root has (SOLVER.md §9f): every
+  /// rule whose sinks can be anywhere, and a body rule only where
+  /// inCarryingBody holds. Its rows (kept by the engine, so that a solver
+  /// can keep them), in \p Warns the rules that warn it when it is refused
+  /// (a body rule it has; another rule that Declared names), and in
+  /// \p Bodies the body rules it has.
+  llvm::ArrayRef<CRow>
+  rowsOf(const CRoot &Root,
+         llvm::SmallVectorImpl<EAnnotation> *Warns = nullptr,
+         llvm::SmallVectorImpl<EAnnotation> *Bodies = nullptr);
   ASTContext &Context;
   llvm::ArrayRef<CRow> Rows;
+  /// The rules of Rows, each by its first annotation, in their order, and
+  /// whether each is a body rule (rowsOf, once).
+  llvm::SmallVector<EAnnotation, 4> Keys;
+  llvm::SmallVector<bool, 4> BodyKeys;
+  /// The rows of each set of rules a root can have, by the set (a bit per
+  /// rule, in the order of Keys).
+  std::map<unsigned, std::vector<CRow>> RowSets;
   CTypeSummary *Types = nullptr;
   std::unique_ptr<CTypeSummary> OwnTypes;
   CRowContracts Contracts;

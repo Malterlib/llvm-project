@@ -18,7 +18,8 @@ DMibReturnsThreadLocal CPlain *fg_Unproven() { return &g_Shared; }
 // NEW: :[[@LINE-1]]:55: warning: 'fg_Unproven' is declared to return thread-local data of the thread that calls it (DMibReturnsThreadLocal)
 DMibReturnsThreadLocal CPlain *fg_Proven() { return &t_X; }
 #endif
-// A function the lowering refuses (an indirect goto): warned in a translation unit that declares the annotation.
+// A function the lowering refuses (an indirect goto) that carries no annotation of the rule: not warned, the rule has
+// only the roots of the functions carrying its annotation (SOLVER.md §9f).
 int fg_Refused(int _i)
 {
 	void *pLabel = &&Done;
@@ -26,7 +27,7 @@ int fg_Refused(int _i)
 Done:
 	return _i;
 }
-// NEW: :24:17: warning: 'fg_Refused' is not analysed by the malterlib checks because it uses the address of a label
+// NEW-NOT: :25:17: warning:
 int fg_RefusedSuppressed(int _i)
 {
 	void *pLabel = &&Done; // NOLINT(malterlib-thread-local-storage)
@@ -43,4 +44,16 @@ DMibReturnsThreadLocal CPlain *fg_ThroughLocal()
 	return pFunction();
 }
 #endif
-// BOTH: :24:17: warning: engine difference (DMibReturnsThreadLocal): the new engine reports 'fg_Refused' here (not analysed)
+// BOTH-NOT: :25:17: warning:
+#ifndef NO_ANNOTATION
+// A function carrying the annotation that the lowering refuses: warned, once, naming the rule.
+DMibReturnsThreadLocal CPlain *fg_RefusedAnnotated(int _i)
+{
+	void *pLabel = &&Done;
+// NEW: :[[@LINE-1]]:17: warning: 'fg_RefusedAnnotated' is not analysed by the malterlib checks because it uses the address of a label; nothing in it is verified or credited (DMibReturnsThreadLocal)
+// BOTH: :[[@LINE-2]]:17: warning: engine difference (DMibReturnsThreadLocal): the new engine reports 'fg_RefusedAnnotated' here (not analysed)
+	goto *pLabel;
+Done:
+	return _i ? &t_X : nullptr;
+}
+#endif

@@ -111,6 +111,10 @@ enum class EExclusion : uint8_t {
   /// declaration (a default member initializer verified in each constructor
   /// that runs it).
   SameFinding,
+  /// A root no rule that runs has: a body-verifying rule has only the roots
+  /// in the own body of a function carrying its annotation, where all its
+  /// sinks are (SOLVER.md §9f), and no other rule runs.
+  NoRuleHas,
   // Never to occur: each would leave something out without a word.
   /// An expression that depends on a template parameter, lowered to
   /// `unknown` in a root (the refusal walk refuses those).
@@ -205,10 +209,14 @@ struct CLoweringStats {
 /// Each definition that isn't a root is recorded in \p Exclusions with why.
 /// With \p Annotated, every declaration the walk meets that carries one of
 /// this work's annotations is added to it, once, in the order met.
+/// With \p Within, only the roots in those definitions (each traversed with
+/// the lambdas, blocks, local classes and defaults in it), not in the whole
+/// translation unit (the body-verifying rules, SOLVER.md §9f).
 std::vector<CRoot> rootsOf(ASTContext &Context,
                            CExclusions *Exclusions = nullptr,
                            bool bWrittenDefaults = false,
-                           std::vector<const Decl *> *Annotated = nullptr);
+                           std::vector<const Decl *> *Annotated = nullptr,
+                           llvm::ArrayRef<const Decl *> Within = {});
 
 /// Whether \p Variable has thread storage duration, in any of its spellings
 /// (`thread_local`, `__thread`, `_Thread_local`, `__declspec(thread)`,

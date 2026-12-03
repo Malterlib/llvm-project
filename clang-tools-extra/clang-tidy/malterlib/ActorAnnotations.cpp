@@ -692,15 +692,21 @@ bool listedThreadLocalFunction(const FunctionDecl *Function) {
 
 // Both on one function credit neither (round 327).
 bool returnsThreadLocal(const FunctionDecl *Function) {
-  return !isLambdaFunction(Function) && !coroutineResult(Function) &&
+  // The stated fact first: whether the result is a coroutine's is the
+  // costly question.
+  return !isLambdaFunction(Function) &&
          firstDeclarationFact(Function, AnnotationReturnsThreadLocal) &&
-         !statedThreadLocalBoth(Function) && !listedThreadLocal(Function);
+         !coroutineResult(Function) && !statedThreadLocalBoth(Function) &&
+         !listedThreadLocal(Function);
 }
 
 bool returnsGivenThreadLocal(const FunctionDecl *Function) {
-  return !isLambdaFunction(Function) && !coroutineResult(Function) &&
+  // The stated fact first: whether the result is a coroutine's is the
+  // costly question.
+  return !isLambdaFunction(Function) &&
          firstDeclarationFact(Function, AnnotationReturnsGivenThreadLocal) &&
-         !statedThreadLocalBoth(Function) && !listedThreadLocal(Function);
+         !coroutineResult(Function) && !statedThreadLocalBoth(Function) &&
+         !listedThreadLocal(Function);
 }
 
 static const AnnotateAttr *returnsPartAnnotation(const FunctionDecl *Function);
@@ -843,18 +849,24 @@ bool returnsPartOfObjectSlotMisuse(const FunctionDecl *Function) {
 }
 
 bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter) {
+  // The stated fact first: whether the result is a coroutine's is the
+  // costly question.
   return Function && !isLambdaFunction(Function) &&
-         !coroutineResult(Function) &&
          firstDeclarationParameterFact(Function, iParameter,
-                                       AnnotationReturnsPart);
+                                       AnnotationReturnsPart) &&
+         !coroutineResult(Function);
 }
 
 /// The `DMibReturnsPart` annotation of \p Function itself, as the
 /// declaration rules count it (statedAnnotation).
 static const AnnotateAttr *returnsPartAnnotation(const FunctionDecl *Function) {
-  if (isLambdaFunction(Function) || coroutineResult(Function))
+  if (isLambdaFunction(Function))
     return nullptr;
-  return statedAnnotation(Function, std::nullopt, AnnotationReturnsPart);
+  // The stated fact first: whether the result is a coroutine's is the
+  // costly question.
+  const AnnotateAttr *Stated =
+      statedAnnotation(Function, std::nullopt, AnnotationReturnsPart);
+  return Stated && !coroutineResult(Function) ? Stated : nullptr;
 }
 
 std::optional<StringRef> returnsPartName(const FunctionDecl *Function) {

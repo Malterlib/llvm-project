@@ -2064,7 +2064,6 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
           return staticStorageOfDeclaration(Finding.Declared);
         }
       });
-  RulesRun = Run.RulesRun;
   if (Engine == flow::EEngine::New) {
     for (const CStaticFinding &Each : Run.Findings)
       reportStatic(Each, Context);
@@ -2084,8 +2083,8 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
                         "here (%1), the old engine doesn't")
               << Each.Declared << staticKindName(Each.Kind)
               << (Each.Kind == EStaticKind::Refused
-                      ? llvm::StringRef(RulesRun)
-                      : flow::annotationName(Each.Annotation));
+                      ? ruleNames(Each.Rules)
+                      : flow::annotationName(Each.Annotation).str());
       });
 }
 
@@ -2169,11 +2168,12 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
     if (Each.Declared)
       diag(Each.At, "%0 is not analysed by the malterlib checks because it "
                     "uses %1; nothing in it is verified or credited (%2)")
-          << diagnosticDecl(Each.Declared) << Each.Reason << RulesRun;
+          << diagnosticDecl(Each.Declared) << Each.Reason
+          << ruleNames(Each.Rules);
     else
       diag(Each.At, "this is not analysed by the malterlib checks because it "
                     "uses %0; nothing in it is verified or credited (%1)")
-          << Each.Reason << RulesRun;
+          << Each.Reason << ruleNames(Each.Rules);
     // The construct, where the warning isn't.
     if (Each.Construct.isValid())
       diag(Each.Construct, "%0 is written here", DiagnosticIDs::Note)

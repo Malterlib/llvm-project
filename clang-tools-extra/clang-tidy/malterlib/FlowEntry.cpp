@@ -38,6 +38,13 @@ const char *engineFindingKindName(CEngineFinding::EKind Kind) {
   return "";
 }
 
+std::string ruleNames(llvm::ArrayRef<flow::EAnnotation> Rules) {
+  std::string Names;
+  for (const flow::EAnnotation Rule : Rules)
+    Names += (Names.empty() ? "" : ", ") + flow::annotationName(Rule).str();
+  return Names;
+}
+
 /// Where a finding at the expression \p At (or, without one, at \p Anchor)
 /// is reported.
 static SourceLocation findingAt(const void *At, SourceLocation Anchor,
@@ -87,31 +94,12 @@ static void uniqueFindings(
   Findings = std::move(Kept);
 }
 
-/// `exclusion <layer> <count> <reason>: justified | NOT JUSTIFIED`, then,
-/// listed, `exclusion-at <layer> <location> <reason>` (LOWERING.md §14); the
-/// refused roots (each warned when the translation unit declares anything
-/// the rules verify, CONTRACTS.md §5.14); and the accounting.
-static void printExclusions(const flow::CExclusions &Exclusions,
-                            unsigned nRefused, ASTContext &Context) {
-  llvm::raw_ostream &Out = llvm::outs();
-  const SourceManager &SM = Context.getSourceManager();
-  for (const auto &[Key, Count] : Exclusions.Counts)
-    Out << "exclusion " << Key.first << " " << Count << " "
-        << flow::exclusionText(Key.second) << ": "
-        << (flow::exclusionJustified(Key.second) ? "justified"
-                                                 : "NOT JUSTIFIED")
-        << "\n";
-  for (const flow::CExclusions::CEach &Each : Exclusions.Each)
-    Out << "exclusion-at " << Each.Layer << " "
-        << (Each.At.isValid() ? SM.getExpansionLoc(Each.At).printToString(SM)
-                              : std::string("?"))
-        << " " << flow::exclusionText(Each.Reason) << "\n";
-  Out << "exclusion-refused " << nRefused << "\n";
-  // The accounting (CONTRACTS.md §2.5.0 after the tenth audit): every
-  // function definition with a body that clang has, from its own declaration
-  // contexts and template specializations (not from the engine's lists), is a
-  // root, a refused root, or an exclusion recorded with its reason (of a
-  // lambda, its class may stand for its call operators).
+/// Every function definition with a body that clang has in the translation
+/// unit of \p Context, from its own declaration contexts and template
+/// specializations, independently of the engine (the accounting's list, and
+/// the body rules' shortcut).
+static llvm::SmallVector<const FunctionDecl *, 0>
+definitionsOf(ASTContext &Context) {
   struct CDefinitions {
     llvm::SmallVector<const FunctionDecl *, 0> Found;
     llvm::DenseSet<const Decl *> Seen;
@@ -156,8 +144,38 @@ static void printExclusions(const flow::CExclusions &Exclusions,
     }
   } Definitions;
   Definitions.context(Context.getTranslationUnitDecl());
+  return std::move(Definitions.Found);
+}
+
+/// `exclusion <layer> <count> <reason>: justified | NOT JUSTIFIED`, then,
+/// listed, `exclusion-at <layer> <location> <reason>` (LOWERING.md §14); the
+/// refused roots (each warned when the translation unit declares anything
+/// the rules verify, CONTRACTS.md §5.14); and the accounting.
+static void printExclusions(const flow::CExclusions &Exclusions,
+                            unsigned nRefused, ASTContext &Context,
+                            llvm::ArrayRef<std::string> ShortcutMissed) {
+  llvm::raw_ostream &Out = llvm::outs();
+  const SourceManager &SM = Context.getSourceManager();
+  for (const auto &[Key, Count] : Exclusions.Counts)
+    Out << "exclusion " << Key.first << " " << Count << " "
+        << flow::exclusionText(Key.second) << ": "
+        << (flow::exclusionJustified(Key.second) ? "justified"
+                                                 : "NOT JUSTIFIED")
+        << "\n";
+  for (const flow::CExclusions::CEach &Each : Exclusions.Each)
+    Out << "exclusion-at " << Each.Layer << " "
+        << (Each.At.isValid() ? SM.getExpansionLoc(Each.At).printToString(SM)
+                              : std::string("?"))
+        << " " << flow::exclusionText(Each.Reason) << "\n";
+  Out << "exclusion-refused " << nRefused << "\n";
+  // The accounting (CONTRACTS.md §2.5.0 after the tenth audit): every
+  // function definition with a body that clang has, from its own declaration
+  // contexts and template specializations (not from the engine's lists), is a
+  // root, a refused root, or an exclusion recorded with its reason (of a
+  // lambda, its class may stand for its call operators).
+  const llvm::SmallVector<const FunctionDecl *, 0> Found = definitionsOf(Context);
   unsigned nUnaccounted = 0;
-  for (const FunctionDecl *Function : Definitions.Found) {
+  for (const FunctionDecl *Function : Found) {
     const auto *Method = dyn_cast<CXXMethodDecl>(Function);
     if (Exclusions.Accounted.contains(Function) ||
         (Method && Method->getParent()->isLambda() &&
@@ -168,7 +186,13 @@ static void printExclusions(const flow::CExclusions &Exclusions,
           << SM.getExpansionLoc(Function->getLocation()).printToString(SM)
           << " " << Function->getQualifiedNameAsString() << "\n";
   }
-  Out << "exclusion-accounting definitions " << Definitions.Found.size()
+  // A body rule the shortcut found no definition of (its walk is the one
+  // above) whose annotation a root carries: what it would skip.
+  for (const std::string &Missed : ShortcutMissed) {
+    ++nUnaccounted;
+    Out << "exclusion-unaccounted " << Missed << "\n";
+  }
+  Out << "exclusion-accounting definitions " << Found.size()
       << " unaccounted " << nUnaccounted << "\n";
 }
 
@@ -203,40 +227,72 @@ CEngineRun runFlowEngine(ASTContext &Context,
     return false;
   };
   llvm::SmallVector<bool, 4> DeclaredOf(Rules.size(), false);
-  flow::declaresAnnotated(Context, [&](const Decl *Declared) {
-    bool bAll = true;
-    for (size_t i = 0; i < Rules.size(); ++i) {
-      if (!DeclaredOf[i])
-        DeclaredOf[i] = Declares(Rules[i], Declared);
-      bAll = bAll && DeclaredOf[i];
-    }
-    return bAll;
-  });
-  std::vector<flow::CRow> Rows;
-  bool bAnyDeclared = false;
+  // Of a body rule (below) the list of definitions decides.
+  if (llvm::any_of(Rules, [](llvm::ArrayRef<flow::CRow> Rule) {
+        return !flow::bodyRule(Rule);
+      }))
+    flow::declaresAnnotated(Context, [&](const Decl *Declared) {
+      bool bAll = true;
+      for (size_t i = 0; i < Rules.size(); ++i) {
+        if (flow::bodyRule(Rules[i]))
+          continue;
+        if (!DeclaredOf[i])
+          DeclaredOf[i] = Declares(Rules[i], Declared);
+        bAll = bAll && DeclaredOf[i];
+      }
+      return bAll;
+    });
+  // A rule all of whose sinks are in the own bodies of the functions
+  // carrying its annotation (flow::bodyRule: list D, list E) has only their
+  // roots (CFlowEngine::rowsOf): it runs when the translation unit DEFINES
+  // such a function in code the engine analyses (not in a system header, not
+  // a template's pattern, not invalid), which clang's own list of definitions
+  // tells, not when it merely declares one (SOLVER.md §9f).
+  // Those definitions are where the engine then finds the rule's roots
+  // (CFlowEngine::BodyDefinitions).
+  std::optional<llvm::SmallVector<const FunctionDecl *, 0>> Definitions;
+  std::vector<const Decl *> BodyDefinitions;
   for (size_t i = 0; i < Rules.size(); ++i) {
-    bAnyDeclared = bAnyDeclared || DeclaredOf[i];
+    if (!flow::bodyRule(Rules[i]))
+      continue;
+    if (!Definitions)
+      Definitions = definitionsOf(Context);
+    DeclaredOf[i] = false;
+    for (const FunctionDecl *Each : *Definitions)
+      if (!Each->isInvalidDecl() && !Each->isTemplated() &&
+          !SM.isInSystemHeader(Each->getLocation()) &&
+          llvm::any_of(flow::ruleAnnotations(Rules[i].front().Annotation),
+                       [&](flow::EAnnotation Annotation) {
+                         return flow::carries(Each, Annotation);
+                       })) {
+        DeclaredOf[i] = true;
+        if (!llvm::is_contained(BodyDefinitions, Each))
+          BodyDefinitions.push_back(Each);
+      }
+  }
+  std::vector<flow::CRow> Rows;
+  llvm::SmallVector<flow::EAnnotation, 4> Declared;
+  for (size_t i = 0; i < Rules.size(); ++i) {
+    if (DeclaredOf[i])
+      Declared.push_back(
+          flow::ruleAnnotations(Rules[i].front().Annotation).front());
     if (!bEvery && !DeclaredOf[i])
       continue;
     Rows.insert(Rows.end(), Rules[i].begin(), Rules[i].end());
-    // A refusal names the rules the translation unit has declarations of.
-    if (DeclaredOf[i])
-      Run.RulesRun += (Run.RulesRun.empty() ? "" : ", ") +
-                      flow::annotationName(Rules[i].front().Annotation).str();
   }
-  if (Run.RulesRun.empty() && !Rules.empty())
-    Run.RulesRun = flow::annotationName(Rules.front().front().Annotation).str();
   if (Rows.empty()) {
     if (!DebugExclusions.empty())
       llvm::outs() << "exclusion-engine not run: the translation unit "
-                      "declares nothing this rule verifies\n";
+                      "declares nothing this rule verifies, or defines no "
+                      "function a rule verifies the body of\n";
     return Run;
   }
   Run.bRan = true;
   if (!DebugExclusions.empty())
     llvm::outs() << "exclusion-engine ran\n";
   flow::CFlowEngine NewEngine(Context, Rows, {});
-  NewEngine.Annotated = bAnyDeclared;
+  NewEngine.Declared = Declared;
+  NewEngine.BodyDefinitions = std::move(BodyDefinitions);
   std::vector<CEngineFinding> &Found = Run.Findings;
   // What the new engine leaves out, and why (DebugExclusions): its layers
   // record into it, and so does this report path, by excluded() (the one
@@ -362,19 +418,38 @@ CEngineRun runFlowEngine(ASTContext &Context,
             if (Owner && Owner != Each.Declared &&
                 !llvm::is_contained(Each.Others, Owner))
               Each.Others.push_back(Owner);
+            for (const flow::EAnnotation Rule : Refused.Rules)
+              if (!llvm::is_contained(Each.Rules, Rule))
+                Each.Rules.push_back(Rule);
             return;
           }
         Found.push_back({At, Owner, CEngineFinding::EKind::Refused,
                          Rules.front().front().Annotation, Refused.Reason,
-                         {}, At != Construct ? Construct : SourceLocation()});
+                         {}, At != Construct ? Construct : SourceLocation(),
+                         Refused.Rules});
       });
   // Each finding once (a default member initializer is verified in each
   // constructor that runs it).
   uniqueFindings(Found, SM, [&](const CEngineFinding &Each) {
     excluded(flow::EExclusion::SameFinding, Each.At);
   });
+  // The shortcut's walk against the roots (the gate of the shortcut,
+  // CONTRACTS.md §2.5.0 point 11): a body rule with a root here that the
+  // walk found no definition for would have been skipped without a word.
+  llvm::SmallVector<std::string, 1> ShortcutMissed;
+  for (size_t i = 0; i < Rules.size(); ++i)
+    if (flow::bodyRule(Rules[i]) && !DeclaredOf[i] &&
+        llvm::is_contained(
+            NewEngine.BodyRulesWithRoots,
+            flow::ruleAnnotations(Rules[i].front().Annotation).front()))
+      ShortcutMissed.push_back(
+          ("? the shortcut found no definition carrying " +
+           flow::annotationName(Rules[i].front().Annotation))
+              .str());
+  ShortcutMissed.append(NewEngine.BodyRootsDiffer.begin(),
+                        NewEngine.BodyRootsDiffer.end());
   if (bForced)
-    printExclusions(Exclusions, nRefused, Context);
+    printExclusions(Exclusions, nRefused, Context, ShortcutMissed);
   return Run;
 }
 
