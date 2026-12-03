@@ -21,6 +21,34 @@ namespace NRedeclared
 	struct CHolder { static constexpr CPlain const *ms_p = &g_Y; };
 	extern const int g_ExternConst;
 	const int g_ExternConst = 7;
+	// The forms of fix list 2, each a constant pointer that must still fold to its value where it is named.
+	struct CForms
+	{
+		static constexpr CPlain const *ms_pInClass = &g_X; // also defined outside the class without an initializer
+		static constexpr CPlain const *ms_pConstexpr = &g_Y;
+		static inline constexpr CPlain const *ms_pInline = &g_X;
+		static CPlain const *const ms_pOutOfClass;
+	};
+	constexpr CPlain const *CForms::ms_pInClass;
+	CPlain const *const CForms::ms_pOutOfClass = &g_Y;
+	template <typename T> constexpr CPlain const *tv_p = &g_X;
+	extern const int g_ExternLater;
+	int fg_ReadLater() { return g_ExternLater; }
+	const int g_ExternLater = 9;
+	void fg_Forms()
+	{
+		fg_Need(CForms::ms_pInClass); // C defined outside its class without an initializer: folds
+// CHECK-MESSAGES-OLD: :[[@LINE-1]]:11: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
+		fg_Need(CForms::ms_pConstexpr); // C a constexpr static member
+// CHECK-MESSAGES-OLD: :[[@LINE-1]]:11: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
+		fg_Need(CForms::ms_pInline); // C an inline static member
+// CHECK-MESSAGES-OLD: :[[@LINE-1]]:11: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
+		fg_Need(tv_p<int>); // C a variable template
+// CHECK-MESSAGES-OLD: :[[@LINE-1]]:11: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
+		fg_Need(CForms::ms_pOutOfClass); // W initialized outside its class: not a constant where it is named, an unannotated variable
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:11: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
+	}
 	int fg_Numbers()
 	{
 		fg_Need(&g_X); // C

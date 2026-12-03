@@ -315,6 +315,12 @@ enum class ECastClass : uint8_t {
 /// refused kind, \p Reason is set.
 ECastClass castClassOf(CastKind Kind, const char **Reason = nullptr);
 
+/// Whether \p Callee is a builtin whose effect the lowering doesn't model (an
+/// `unknown` over its operands) and that can't throw, though clang doesn't
+/// declare it `nothrow` (LOWERING.md §14: the builtin table): the
+/// non-temporal load and store, x86's `rdtscp` and `rdpmc`.
+bool unmodelledBuiltinCannotThrow(const FunctionDecl *Callee);
+
 /// The IR of \p Root; null when it is refused (refusalOf, counted in
 /// \p Stats as refused) or no CFG can be built of it (counted as failed).
 std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,

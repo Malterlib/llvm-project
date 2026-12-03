@@ -4824,7 +4824,9 @@ EBuiltin builtinClassOf(unsigned Builtin, const ASTContext &Context) {
     // A library function clang knows (`memcpy`, `malloc`, `printf`, their
     // `__builtin_` forms, the standard library's): a function with a
     // declaration, called like any; one that returns twice too (C4 takes
-    // every object at it).
+    // every object at it). Every other builtin is an `unknown` over its
+    // operands; of those, the ones clang doesn't declare `nothrow` that
+    // can't throw are unmodelledBuiltinCannotThrow's list.
     return Context.BuiltinInfo.isPredefinedLibFunction(Builtin) ||
                    Context.BuiltinInfo.isLibFunction(Builtin) ||
                    Context.BuiltinInfo.isInStdNamespace(Builtin) ||
@@ -8534,6 +8536,19 @@ bool exclusionJustified(EExclusion Reason) {
   return false;
 }
 #pragma clang diagnostic pop
+
+bool unmodelledBuiltinCannotThrow(const FunctionDecl *Callee) {
+  // By name: the x86 ones are target builtins, whose IDs mean other builtins
+  // on another target.
+  const unsigned Builtin = Callee ? Callee->getBuiltinID() : 0;
+  if (!Builtin)
+    return false;
+  const std::string Name =
+      Callee->getASTContext().BuiltinInfo.getName(Builtin);
+  return Name == "__builtin_nontemporal_store" ||
+         Name == "__builtin_nontemporal_load" ||
+         Name == "__builtin_ia32_rdtscp" || Name == "__builtin_ia32_rdpmc";
+}
 
 bool hasThreadStorage(const VarDecl *Variable) {
   // `thread_local`, `__thread`, `_Thread_local` and `__declspec(thread)`

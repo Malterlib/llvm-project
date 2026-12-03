@@ -145,8 +145,10 @@ bool unknownCanThrow(const Stmt *S) {
   if (isa_and_nonnull<AtomicExpr>(S) || isa_and_nonnull<AsmStmt>(S))
     return false;
   if (const auto *Call = dyn_cast_or_null<CallExpr>(S))
-    return Call->getDirectCallee() ? canThrow(Call->getDirectCallee())
-                                   : indirectCanThrow(Call);
+    return Call->getDirectCallee()
+               ? canThrow(Call->getDirectCallee()) &&
+                     !unmodelledBuiltinCannotThrow(Call->getDirectCallee())
+               : indirectCanThrow(Call);
   return subtreeCanThrow(S);
 }
 
