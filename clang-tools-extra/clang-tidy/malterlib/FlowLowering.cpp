@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowLowering.h"
+#include "ActorAnnotations.h"
 #include "AnnotationVerifier.h"
 #include "CoroutineUtils.h"
 #include "ExprEffects.h"
@@ -319,6 +320,9 @@ public:
         Exceptions(Context.getLangOpts().CXXExceptions), Decided(Decided) {}
 
   bool run();
+  /// Puts on each instruction which views of annotated declarations it forms
+  /// are const by the old engine's condition (CInstruction::ConstViews).
+  void markConstViews();
   /// Of a first lowering that found resume registrations: where their
   /// callbacks run, which a second lowering splices.
   bool hasRegistrations() const { return !Registrations.empty(); }
@@ -1058,6 +1062,413 @@ static DynTypedNode parentOf(const DynTypedNodeList &Parents,
       return Parents[i];
   }
   return Parents[Parents.size() - 1];
+}
+
+/// The parent of \p Node, as the old engine's walk takes it.
+static DynTypedNode formationParent(const DynTypedNode &Node,
+                                    ASTContext &Context) {
+  const auto Parents = Context.getParents(Node);
+  if (Parents.empty())
+    return DynTypedNode();
+  return parentOf(Parents, Context);
+}
+
+/// Whether \p S is in a statement that discards its value (the old engine's
+/// `discards`).
+static bool discardsChild(const Stmt *S, const Stmt *Child) {
+  if (!S || !Child)
+    return false;
+  if (isa<CompoundStmt>(S))
+    return true;
+  if (const auto *If = dyn_cast<IfStmt>(S))
+    return Child == If->getThen() || Child == If->getElse();
+  if (const auto *While = dyn_cast<WhileStmt>(S))
+    return Child == While->getBody();
+  if (const auto *Do = dyn_cast<DoStmt>(S))
+    return Child == Do->getBody();
+  if (const auto *For = dyn_cast<ForStmt>(S))
+    return Child == For->getBody() || Child == For->getInit() ||
+           Child == For->getInc();
+  if (const auto *Range = dyn_cast<CXXForRangeStmt>(S))
+    return Child == Range->getBody() || Child == Range->getInc();
+  if (const auto *Switch = dyn_cast<SwitchStmt>(S))
+    return Child == Switch->getBody();
+  if (const auto *Case = dyn_cast<SwitchCase>(S))
+    return Child == Case->getSubStmt();
+  if (const auto *Label = dyn_cast<LabelStmt>(S))
+    return Child == Label->getSubStmt();
+  return false;
+}
+
+namespace {
+
+/// THE condition of a const view (CONTRACTS.md §2.5.0, 2026-12-03; SOLVER.md
+/// §9, Assignment 29 item 1): the old engine's, taken from its code
+/// (AnnotationVerifier: `slotUse`, `collectionUse`, `formsView`). A view of
+/// the declaration an expression names is const only where the walk from that
+/// expression through its parents meets one of the old engine's exemptions;
+/// nothing else makes a view const.
+class COldFormation {
+public:
+  explicit COldFormation(ASTContext &Context) : Context(Context) {}
+
+  /// Whether the view of \p Declared that \p E (naming it) forms is const.
+  bool isConst(const Expr *E, const ValueDecl *Declared) {
+    const QualType Type = Declared->getType().getNonReferenceType();
+    const bool bCollection = Type->isRecordType();
+    const bool bStatic = staticStorageOfDeclaration(Declared);
+    const Stmt *At = E;
+    for (int Depth = 0; Depth < 64; ++Depth) {
+      const DynTypedNode Parent = up(DynTypedNode::create(*At));
+      if (const auto *Variable = Parent.get<VarDecl>()) {
+        // The hidden range of a range-for over a collection: const, or a
+        // loop variable that holds an element by value.
+        if (bCollection)
+          if (const CXXForRangeStmt *Range = rangeOf(Variable))
+            return E->getType().isConstQualified() ||
+                   (Range->getLoopVariable() &&
+                    !Range->getLoopVariable()->getType()->isReferenceType());
+        return Variable->getType()->isReferenceType() &&
+               Variable->getType().getNonReferenceType().isConstQualified();
+      }
+      const Stmt *P = Parent.get<Stmt>();
+      if (!P)
+        return false;
+      if (const auto *Up = dyn_cast<Expr>(P);
+          Up && Up->isInstantiationDependent())
+        return true;
+      if (unevaluated(At) || discardsChild(P, At))
+        return true;
+      if (isa<ParenExpr, ExprWithCleanups, ConstantExpr>(P)) {
+        At = P;
+        continue;
+      }
+      if (const auto *Conditional = dyn_cast<AbstractConditionalOperator>(P);
+          Conditional && Conditional->isGLValue() &&
+          Conditional->getCond() != At) {
+        if (!bCollection) {
+          const Stmt *Above = above(Conditional);
+          while (isa_and_nonnull<ParenExpr>(Above))
+            Above = above(Above);
+          if (const auto *Assign = dyn_cast_or_null<BinaryOperator>(Above);
+              Assign && Assign->isAssignmentOp() &&
+              Assign->getLHS()->IgnoreParens() == Conditional)
+            return false;
+        }
+        At = Conditional;
+        continue;
+      }
+      if (const auto *Cast = dyn_cast<ImplicitCastExpr>(P)) {
+        if (Cast->getCastKind() == CK_LValueToRValue)
+          return true;
+        if (Cast->getCastKind() == CK_NoOp ||
+            (bCollection &&
+             (Cast->getCastKind() == CK_DerivedToBase ||
+              Cast->getCastKind() == CK_UncheckedDerivedToBase))) {
+          if (Cast->getType().isConstQualified())
+            return true;
+          At = Cast;
+          continue;
+        }
+        return false;
+      }
+      if (bCollection) {
+        if (const auto *Member = dyn_cast<MemberExpr>(P)) {
+          const auto *Method =
+              dyn_cast<CXXMethodDecl>(Member->getMemberDecl());
+          const Stmt *Above = Member;
+          while (isa_and_nonnull<ParenExpr>(above(Above)))
+            Above = above(Above);
+          const auto *Call = dyn_cast_or_null<CXXMemberCallExpr>(above(Above));
+          // A member function called on it: the collection's sinks judge it.
+          return Method && Call && Call->getCallee() == Above;
+        }
+        if (const auto *Call = dyn_cast<CallExpr>(P)) {
+          const auto *Method =
+              dyn_cast_or_null<CXXMethodDecl>(Call->getDirectCallee());
+          if (Method && receiverOf(Call, Method).Object == At)
+            return true;
+          if (isRecognisedMoveOrForward(Call)) {
+            At = Call;
+            continue;
+          }
+        }
+        if (const auto *Unary = dyn_cast<UnaryOperator>(P);
+            Unary && Unary->getOpcode() != UO_AddrOf)
+          return false;
+        Decided = P;
+        return formsView(At, Parent);
+      }
+      if (const auto *Binary = dyn_cast<BinaryOperator>(P)) {
+        if (Binary->getOpcode() == BO_Comma) {
+          if (Binary->getLHS() == At)
+            return true;
+          At = Binary;
+          continue;
+        }
+        if ((Binary->getOpcode() == BO_Assign ||
+             (bStatic && (Binary->getOpcode() == BO_AddAssign ||
+                          Binary->getOpcode() == BO_SubAssign))) &&
+            Binary->getLHS() == At) {
+          At = Binary;
+          continue;
+        }
+        return false;
+      }
+      if (const auto *Unary = dyn_cast<UnaryOperator>(P)) {
+        if (bStatic && Unary->isIncrementDecrementOp()) {
+          if (!Unary->isPrefix())
+            return true;
+          At = Unary;
+          continue;
+        }
+        if (Unary->getOpcode() != UO_AddrOf)
+          return false;
+      }
+      if (const auto *Call = dyn_cast<CallExpr>(P);
+          Call && isRecognisedMoveOrForward(Call)) {
+        At = Call;
+        continue;
+      }
+      Decided = P;
+      return formsView(At, Parent);
+    }
+    return false;
+  }
+
+  /// Of the last isConst that reached `formsView`: the parent it decided at.
+  const Stmt *Decided = nullptr;
+
+  /// Whether the view \p E forms, not const, is discarded: what decides is a
+  /// cast to `void`, or its address under one.
+  bool discarded(const Expr *E, const ValueDecl *Declared) {
+    Decided = nullptr;
+    if (isConst(E, Declared) || !Decided)
+      return false;
+    // From where the view is formed, through what keeps the same value (a
+    // conversion, parentheses, an arm of a conditional, the right side of a
+    // comma, the value of a statement expression), to a cast to `void`.
+    const Stmt *At = Decided;
+    for (int Depth = 0; At && Depth < 64; ++Depth) {
+      const Stmt *Up = above(At);
+      if (!Up)
+        return false;
+      if (const auto *Cast = dyn_cast<ExplicitCastExpr>(Up))
+        if (Cast->getCastKind() == CK_ToVoid)
+          return true;
+      if (const auto *Conditional = dyn_cast<AbstractConditionalOperator>(Up);
+          Conditional && Conditional->getCond() == At)
+        return false;
+      if (const auto *Binary = dyn_cast<BinaryOperator>(Up);
+          Binary && !(Binary->isCommaOp() && Binary->getRHS() == At))
+        return false;
+      if (const auto *Compound = dyn_cast<CompoundStmt>(Up)) {
+        const Stmt *Statement = above(Compound);
+        if (!isa_and_nonnull<StmtExpr>(Statement) ||
+            Compound->body_back() != At)
+          return false;
+        At = Statement;
+        continue;
+      }
+      if (!isa<ParenExpr, CastExpr, AbstractConditionalOperator, BinaryOperator,
+               UnaryOperator, ExprWithCleanups, ConstantExpr>(Up))
+        return false;
+      if (const auto *Unary = dyn_cast<UnaryOperator>(Up);
+          Unary && Unary->getOpcode() != UO_AddrOf)
+        return false;
+      At = Up;
+    }
+    return false;
+  }
+
+private:
+  DynTypedNode up(const DynTypedNode &Node) {
+    return formationParent(Node, Context);
+  }
+  /// The statement above \p S (a variable's: its declaration statement).
+  const Stmt *above(const Stmt *S) {
+    const DynTypedNode Parent = up(DynTypedNode::create(*S));
+    if (Parent.get<VarDecl>())
+      return up(Parent).get<Stmt>();
+    return Parent.get<Stmt>();
+  }
+  const CXXForRangeStmt *rangeOf(const VarDecl *Variable) {
+    const DynTypedNode Declaration = up(DynTypedNode::create(*Variable));
+    const auto *Statement = Declaration.get<DeclStmt>();
+    if (!Statement)
+      return nullptr;
+    const auto *Range = up(Declaration).get<CXXForRangeStmt>();
+    return Range && Range->getRangeStmt() == Statement ? Range : nullptr;
+  }
+  bool unevaluated(const Stmt *S) {
+    const Stmt *At = S;
+    for (int Depth = 0; At && Depth < 256; ++Depth) {
+      if (const auto *Trait = dyn_cast<UnaryExprOrTypeTraitExpr>(At);
+          Trait && (Trait->isArgumentType()
+                        ? Trait->getArgumentType()->isVariablyModifiedType()
+                        : Trait->getArgumentExpr()
+                              ->getType()
+                              ->isVariablyModifiedType()))
+        return false;
+      if (isa<UnaryExprOrTypeTraitExpr, CXXNoexceptExpr, RequiresExpr>(At))
+        return At != S;
+      if (const auto *Typeid = dyn_cast<CXXTypeidExpr>(At);
+          Typeid && At != S && !Typeid->isPotentiallyEvaluated())
+        return true;
+      At = above(At);
+    }
+    return false;
+  }
+  bool calledInPlace(const LambdaExpr *Lambda) {
+    if (Lambda->isGenericLambda() ||
+        isa_and_nonnull<CoroutineBodyStmt>(Lambda->getCallOperator()->getBody()))
+      return false;
+    const Stmt *Closure = Lambda;
+    for (int Depth = 0; Depth < 8; ++Depth) {
+      const Stmt *Up = up(DynTypedNode::create(*Closure)).get<Stmt>();
+      if (!Up)
+        return false;
+      if (isa<ParenExpr, ImplicitCastExpr, MaterializeTemporaryExpr,
+              CXXBindTemporaryExpr>(Up)) {
+        Closure = Up;
+        continue;
+      }
+      if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Up))
+        return Operator->getOperator() == OO_Call &&
+               Operator->getNumArgs() >= 1 && Operator->getArg(0) == Closure;
+      if (const auto *Call = dyn_cast<CallExpr>(Up))
+        return Call->getCallee() == Closure;
+      if (const auto *Member = dyn_cast<MemberExpr>(Up)) {
+        const auto *Method = dyn_cast<CXXMethodDecl>(Member->getMemberDecl());
+        const auto *Call =
+            up(DynTypedNode::create(*Member)).get<CXXMemberCallExpr>();
+        return Method && Method->getOverloadedOperator() == OO_Call && Call &&
+               Call->getCallee() == Member;
+      }
+      return false;
+    }
+    return false;
+  }
+  /// The innermost function \p S is in: a lambda's call operator, none of a
+  /// block, else the function.
+  const FunctionDecl *functionOf(const Stmt *S) {
+    DynTypedNode Node = DynTypedNode::create(*S);
+    for (int Depth = 0; Depth < 1024; ++Depth) {
+      Node = up(Node);
+      if (const auto *Lambda = Node.get<LambdaExpr>())
+        return Lambda->getCallOperator();
+      if (Node.get<BlockExpr>())
+        return nullptr;
+      if (const auto *Function = Node.get<FunctionDecl>())
+        return Function;
+      if (Node.get<Decl>() && !Node.get<VarDecl>() && !Node.get<DeclStmt>())
+        return nullptr;
+      if (!Node.get<Stmt>() && !Node.get<Decl>())
+        return nullptr;
+    }
+    return nullptr;
+  }
+  static bool takesConst(const ParmVarDecl *Parameter) {
+    const QualType Type = Parameter ? Parameter->getType() : QualType();
+    return !Type.isNull() &&
+           (!Type->isReferenceType() ||
+            Type.getNonReferenceType().isConstQualified());
+  }
+  static const ParmVarDecl *boundParameter(const CallExpr *Call,
+                                           const Expr *Argument) {
+    llvm::SmallVector<const Expr *, 4> Arguments;
+    if (const FunctionDecl *Target = bindActorCallArguments(Call, Arguments)) {
+      for (unsigned i = 0; i < Arguments.size(); ++i)
+        if (Arguments[i] == Argument)
+          return Target->getParamDecl(i);
+      return nullptr;
+    }
+    const FunctionDecl *Callee = Call->getDirectCallee();
+    return Callee ? parameterOfArgument(Call, Callee, Argument) : nullptr;
+  }
+  /// `formsView`: what the first parent that isn't a step makes of it.
+  bool formsView(const Stmt *E, const DynTypedNode &Parent) {
+    auto NonConstReference = [](QualType Type) {
+      return Type->isReferenceType() &&
+             !Type.getNonReferenceType().isConstQualified();
+    };
+    if (const auto *Variable = Parent.get<VarDecl>())
+      return Variable->getType()->isReferenceType() &&
+             Variable->getType().getNonReferenceType().isConstQualified();
+    const Stmt *P = Parent.get<Stmt>();
+    if (!P)
+      return false;
+    if (const auto *Lambda = dyn_cast<LambdaExpr>(P)) {
+      for (const auto &[Capture, Init] :
+           llvm::zip(Lambda->captures(), Lambda->capture_inits())) {
+        if (Init != E)
+          continue;
+        if (Capture.getCaptureKind() == LCK_ByRef && !calledInPlace(Lambda))
+          return false;
+        const auto *Variable = Capture.capturesVariable()
+                                   ? dyn_cast<VarDecl>(Capture.getCapturedVar())
+                                   : nullptr;
+        return !(Variable && Variable->isInitCapture() &&
+                 NonConstReference(Variable->getType()));
+      }
+      return true;
+    }
+    if (const auto *Call = dyn_cast<CallExpr>(P))
+      return takesConst(boundParameter(Call, cast<Expr>(E)));
+    if (const auto *Construct = dyn_cast<CXXConstructExpr>(P)) {
+      for (unsigned i = 0; i < Construct->getNumArgs(); ++i)
+        if (Construct->getArg(i) == E && Construct->getConstructor() &&
+            i < Construct->getConstructor()->getNumParams()) {
+          const QualType Type =
+              Construct->getConstructor()->getParamDecl(i)->getType();
+          return Type->isReferenceType() &&
+                 Type.getNonReferenceType().isConstQualified();
+        }
+      return false;
+    }
+    if (const auto *Unary = dyn_cast<UnaryOperator>(P);
+        Unary && Unary->getOpcode() == UO_AddrOf) {
+      const auto *Cast = dyn_cast_or_null<ImplicitCastExpr>(above(Unary));
+      return Cast && Cast->getCastKind() == CK_NoOp &&
+             Cast->getType()->isPointerType() &&
+             Cast->getType()->getPointeeType().isConstQualified();
+    }
+    if (const auto *Return = dyn_cast<ReturnStmt>(P)) {
+      const FunctionDecl *Function = functionOf(Return);
+      return !(Function && NonConstReference(Function->getReturnType()));
+    }
+    if (const auto *Return = dyn_cast<CoreturnStmt>(P)) {
+      const FunctionDecl *Function = functionOf(Return);
+      const QualType Given =
+          Function ? declaredResultType(Function) : QualType();
+      return !(!Given.isNull() && NonConstReference(Given));
+    }
+    if (const auto *Cast = dyn_cast<ExplicitCastExpr>(P))
+      return Cast->getTypeAsWritten()->isVoidType() ||
+             (Cast->getTypeAsWritten()->isReferenceType() &&
+              Cast->getTypeAsWritten()
+                  .getNonReferenceType()
+                  .isConstQualified());
+    return isa<UnaryExprOrTypeTraitExpr, CXXNoexceptExpr>(P);
+  }
+  ASTContext &Context;
+};
+
+/// Whether \p Declared carries one of this work's annotations.
+bool annotatedDeclaration(const Decl *Declared) {
+  if (!Declared)
+    return false;
+  for (const auto *Annotation : Declared->specific_attrs<AnnotateAttr>())
+    if (Annotation->getAnnotation().starts_with("malterlib-"))
+      return true;
+  return false;
+}
+
+} // namespace
+
+bool oldConstView(const Expr *E, const ValueDecl *Declared,
+                  ASTContext &Context) {
+  return COldFormation(Context).isConst(E, Declared);
 }
 
 /// The `try`s whose blocks \p S is in, innermost first, also through the
@@ -6957,7 +7368,104 @@ bool CLowering::run() {
   markReturnsTwice();
   canonical();
   IR.markAmbiguousLocals();
+  markConstViews();
   return !bGraphFailed;
+}
+
+void CLowering::markConstViews() {
+  // Of each place operand naming an annotated declaration: whether every
+  // expression naming it in what the instruction lowers (the operand's own
+  // expression where the IR keeps it) forms a const view. A local reference
+  // folded into the declaration's place is named by its binding. None found:
+  // not const.
+  COldFormation Old(Context);
+  llvm::DenseMap<const Expr *, bool> Verdicts;
+  // 0: no naming found; 1: all const; -1: one isn't.
+  std::function<int(const Stmt *, const ValueDecl *, int)> Search =
+      [&](const Stmt *S, const ValueDecl *Declared, int Depth) -> int {
+    if (!S || Depth > 8)
+      return 0;
+    int Found = 0;
+    llvm::SmallVector<const Stmt *, 16> Work{S};
+    while (!Work.empty()) {
+      const Stmt *At = Work.pop_back_val();
+      if (!At)
+        continue;
+      const ValueDecl *Named = nullptr;
+      if (const auto *Ref = dyn_cast<DeclRefExpr>(At))
+        Named = Ref->getDecl();
+      else if (const auto *Member = dyn_cast<MemberExpr>(At))
+        Named = Member->getMemberDecl();
+      if (Named && Named->getCanonicalDecl() == Declared->getCanonicalDecl()) {
+        const auto *E = cast<Expr>(At);
+        auto [It, bNew] = Verdicts.try_emplace(E, false);
+        if (bNew)
+          It->second = Old.isConst(E, Declared);
+        if (!It->second)
+          return -1;
+        Found = 1;
+      } else if (const auto *Variable = dyn_cast_or_null<VarDecl>(Named);
+                 Variable && Variable->getType()->isReferenceType() &&
+                 Variable->isLocalVarDecl() && Variable->getInit()) {
+        // A local reference bound to it: its view was formed, and judged,
+        // where the reference is bound (IR.Bindings).
+        if (Search(Variable->getInit(), Declared, Depth + 1) != 0)
+          Found = 1;
+      }
+      if (isa<BlockExpr>(At))
+        continue;
+      for (const Stmt *Child : At->children())
+        Work.push_back(Child);
+    }
+    return Found;
+  };
+  auto Const = [&](const COperand &Operand, const Stmt *Scope) {
+    if (Operand.Kind != EOperand::Place && Operand.Kind != EOperand::Address &&
+        Operand.Kind != EOperand::Object)
+      return false;
+    const auto *Declared =
+        dyn_cast_or_null<ValueDecl>(declarationNamed(IR.Places[Operand.Id]));
+    return annotatedDeclaration(Declared) && Search(Scope, Declared, 0) > 0;
+  };
+  for (CBlock &Block : IR.Blocks)
+    for (CInstruction &Made : Block.Instructions) {
+      for (unsigned k = 0; k < Made.Operands.size() && k < ConstTargetBit; ++k)
+        if (Const(Made.Operands[k], k < Made.OperandSources.size() &&
+                                            Made.OperandSources[k]
+                                        ? Made.OperandSources[k]
+                                        : Made.Source))
+          Made.ConstViews |= 1u << k;
+      if (Const(Made.Target, Made.Source))
+        Made.ConstViews |= 1u << ConstTargetBit;
+      if (Made.Op == EOp::Field)
+        if (const auto *Member = dyn_cast_or_null<ValueDecl>(Made.Declaration);
+            annotatedDeclaration(Member) && Search(Made.Source, Member, 0) > 0)
+          Made.ConstViews |= 1u << ConstSelfBit;
+    }
+  // The views discarded by a cast to `void`, which the lowering leaves out
+  // (consumed on the spot, CONTRACTS.md §2.5.0, 2026-12-03): found in the
+  // function's own statements.
+  if (const auto *Function = dyn_cast_or_null<FunctionDecl>(Root.Function);
+      Function && Function->getBody()) {
+    llvm::SmallVector<const Stmt *, 32> Work{Function->getBody()};
+    while (!Work.empty()) {
+      const Stmt *At = Work.pop_back_val();
+      if (!At || isa<LambdaExpr, BlockExpr>(At))
+        continue;
+      const ValueDecl *Named = nullptr;
+      if (const auto *Ref = dyn_cast<DeclRefExpr>(At))
+        Named = Ref->getDecl();
+      else if (const auto *Member = dyn_cast<MemberExpr>(At))
+        Named = Member->getMemberDecl();
+      if (Named && annotatedDeclaration(Named) &&
+          Old.discarded(cast<Expr>(At), Named))
+        IR.Discards.push_back({{}, At, false, Named});
+      for (const Stmt *Child : At->children())
+        Work.push_back(Child);
+    }
+  }
+  for (CDiscard &Binding : IR.Bindings)
+    Binding.bConst = Const(Binding.Value, Binding.Source);
 }
 
 void CLowering::devirtualize() {
@@ -7107,12 +7615,25 @@ void CLowering::foldReferences() {
     for (CBlock &Block : IR.Blocks) {
       llvm::SmallVector<CInstruction, 8> Kept;
       for (CInstruction &Made : Block.Instructions) {
-        // The slot's bind, `decl`, loads; the `deref`s of its loads.
+        // The slot's bind, `decl`, loads; the `deref`s of its loads. The bind
+        // stays as the formation of a view where it is written (CONTRACTS.md
+        // §2.5.0, 2026-12-03: bound, a leaving unless the old engine's
+        // condition makes it const).
         if (Made.Target.Kind == EOperand::Place &&
             Folded.count(Made.Target.Id) &&
             (Made.Op == EOp::Store || Made.Op == EOp::Decl ||
-             Made.Op == EOp::Load))
+             Made.Op == EOp::Load)) {
+          if (Made.Op == EOp::Store && !Made.Operands.empty()) {
+            COperand Bound = Made.Operands[0];
+            Rewrite(Bound);
+            IR.Bindings.push_back(
+                {Bound,
+                 !Made.OperandSources.empty() && Made.OperandSources[0]
+                     ? Made.OperandSources[0]
+                     : Made.Source});
+          }
           continue;
+        }
         if ((Made.Op == EOp::Deref || Made.Op == EOp::Addr) && Made.Result &&
             Replaced.count(Made.Result))
           continue;

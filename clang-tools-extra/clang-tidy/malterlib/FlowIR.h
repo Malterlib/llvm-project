@@ -311,6 +311,30 @@ struct CInstruction {
   /// Of an `ends`, the objects whose lifetimes end, by place (no order is
   /// meant).
   llvm::SmallVector<CEnd, 0> Ends;
+  /// The views of annotated declarations this instruction forms that are
+  /// CONST by the old engine's condition, decided at the expression naming
+  /// the declaration (CONTRACTS.md §2.5.0, 2026-12-03; LOWERING.md §15): bit
+  /// k of operand k (k < ConstTargetBit), ConstTargetBit of Target (an `addr`,
+  /// a `deref`, a load's or a store's place), ConstSelfBit of the member a
+  /// `field` names. Every other view is non-const.
+  uint32_t ConstViews = 0;
+};
+/// The bits of CInstruction::ConstViews that aren't operands'.
+inline constexpr unsigned ConstTargetBit = 30;
+inline constexpr unsigned ConstSelfBit = 31;
+
+/// A view formed outside any instruction: discarded by a cast to `void`
+/// (Declared; the rules list it as consumed), or a local reference's folded
+/// binding (Value, bound where Source is: a leaving unless const), CONTRACTS.md
+/// §2.5.0, 2026-12-03.
+struct CDiscard {
+  COperand Value;
+  const Stmt *Source = nullptr;
+  /// The view of a declaration Value names directly is const by the old
+  /// engine's condition.
+  bool bConst = false;
+  /// Of a discard: the declaration whose view is discarded.
+  const ValueDecl *Declared = nullptr;
 };
 
 /// How a block ends.
@@ -418,6 +442,11 @@ struct CFunctionIR {
   /// lowered in the root, its loop variable: what the rules ask of a call of
   /// `begin` or `end` whose result object is one of them.
   llvm::DenseMap<const Decl *, const VarDecl *> RangeLoopVariables;
+  /// The views discarded by a cast to `void`.
+  std::vector<CDiscard> Discards;
+  /// The bindings of local references folded into what they are bound to
+  /// (LOWERING.md §1.C.4): the formation of a view where each is written.
+  std::vector<CDiscard> Bindings;
 
   /// The place of \p Place, interned.
   unsigned place(const CPlace &Place);

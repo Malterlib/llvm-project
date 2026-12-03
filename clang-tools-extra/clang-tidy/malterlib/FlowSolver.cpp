@@ -1103,55 +1103,33 @@ void CFlowSolver::CImpl::viewUses(CState &S, unsigned Block, unsigned Index) {
   // converted to an integer or to other bytes, stepped. No view is followed
   // through a cell.
   const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
-  // A view seen through a reference to const can't change what it shows.
-  auto Leaves = [&](unsigned iOperand, const COperand &Operand,
-                    bool bConstView = false) {
+  // Whether the view is const is decided where it is formed (the lowering's
+  // CInstruction::ConstViews, read by the leaving row; CONTRACTS.md §2.5.0,
+  // 2026-12-03), never here: not by the parameter it is given to.
+  auto Leaves = [&](unsigned iOperand, const COperand &Operand) {
     if (!Operand)
       return;
-    CValue Value = valueOf(S, Operand);
-    if (bConstView)
-      for (CTarget &Target : Value.Targets)
-        Target = Target.withMut(false);
+    const CValue Value = valueOf(S, Operand);
     LeaveVisit(Block, Index, iOperand, S, Value, Value, false);
   };
   auto LeavesAll = [&]() {
     for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
       Leaves(iOperand, Made.Operands[iOperand]);
   };
-  // Whether the operand \p iOperand of a call of \p Callee is bound to a
-  // reference to const.
-  auto ConstReference = [&](const FunctionDecl *Callee, unsigned iOperand,
-                            bool bObjectFirst) {
-    if (!Callee || (bObjectFirst && iOperand == 0))
-      return false;
-    const unsigned iParameter = iOperand - (bObjectFirst ? 1 : 0);
-    if (iParameter >= Callee->getNumParams())
-      return false;
-    const QualType Type = Callee->getParamDecl(iParameter)->getType();
-    return Type->isReferenceType() &&
-           Type.getNonReferenceType().isConstQualified();
-  };
   switch (Made.Op) {
   case EOp::Call: {
     // LEAVE: each operand and the callee value.
-    const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
     const bool bIndirect = static_cast<ECall>(Made.Kind) == ECall::Indirect;
-    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
-    const bool bObjectFirst = Method && Method->isImplicitObjectMemberFunction();
     for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
-      Leaves(iOperand, Made.Operands[iOperand],
-             ConstReference(Callee, iOperand, bObjectFirst));
+      Leaves(iOperand, Made.Operands[iOperand]);
     if (bIndirect)
       Leaves(~0u, Made.Callee);
     break;
   }
   case EOp::Construct: {
     // LEAVE: each argument.
-    const auto *Constructor =
-        dyn_cast_or_null<CXXConstructorDecl>(Made.Declaration);
     for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
-      Leaves(iOperand, Made.Operands[iOperand],
-             ConstReference(Constructor, iOperand, false));
+      Leaves(iOperand, Made.Operands[iOperand]);
     break;
   }
   case EOp::Store:
@@ -1161,17 +1139,9 @@ void CFlowSolver::CImpl::viewUses(CState &S, unsigned Block, unsigned Index) {
       Leaves(0, Made.Operands[0]);
     break;
   case EOp::Ret:
-    // LEAVE, of the root seen through its result type (a reference to const
-    // is a const view); of a lambda called in place too.
-    if (!Made.Operands.empty()) {
-      const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
-      const QualType Result = Made.Context == 0 && Function
-                                  ? Function->getReturnType()
-                                  : QualType();
-      Leaves(0, Made.Operands[0],
-             !Result.isNull() && Result->isReferenceType() &&
-                 Result.getNonReferenceType().isConstQualified());
-    }
+    // LEAVE, of the root and of a lambda called in place.
+    if (!Made.Operands.empty())
+      Leaves(0, Made.Operands[0]);
     break;
   case EOp::RampRet:
   case EOp::Unknown:

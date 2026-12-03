@@ -23,17 +23,20 @@ struct SP { DMibStaticStorage int const *m_p; int const *m_q; };
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but has no default member initi{{.*}}
 // per-place joins
 void j1(int const *_pF, bool _b) { int const *Arr[2] = {&gc_X, _pF}; int const *const *pp = _b ? &g_p : &Arr[1]; fg_Need(*pp); } // B
-// CHECK-MESSAGES: :[[@LINE-1]]:122: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:93: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:122: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void j2(int const *_pF, int _i) { int const *Arr[3] = {&gc_X, &gc_X, _pF}; fg_Need(Arr[_i]); } // B (plain array: not a source anyway)
 // CHECK-MESSAGES: :[[@LINE-1]]:84: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void j3(int const *_pF, bool _b) { SP s{&gc_X, _pF}; int const *const *pp = _b ? &s.m_p : &s.m_q; fg_Need(*pp); } // B m_q is unproven
-// CHECK-MESSAGES: :[[@LINE-1]]:107: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:77: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:107: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void j4(int const *_pF, bool _b) { SP Arr[2] = {{&gc_X, _pF}, {&gc_X, _pF}}; SP *pS = _b ? &Arr[0] : &Arr[1]; fg_Need(_b ? pS->m_p : pS->m_q); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:119: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void j5(SP *_pA, SP *_pB, bool _b) { fg_Need((_b ? _pA : _pB)->m_q); } // B m_q plain
 // CHECK-MESSAGES: :[[@LINE-1]]:46: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void j6(int const *_pF, bool _b, bool _c) { int const *pL = _pF; int const *const *pp = _b ? &g_p : (_c ? &g_Plain : &pL); fg_Need(*pp); } // B
-// CHECK-MESSAGES: :[[@LINE-1]]:132: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:89: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:132: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void j7(int const *_pF, bool _b) { int const *pL = _pF; auto &r = _b ? g_p : pL; fg_Need(r); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:90: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
@@ -44,7 +47,8 @@ void j9(int const *_pF, int _n) { int const *a = &gc_X, *b = &gc_X, *c = &gc_X, 
 	int const **pp = &a; switch (_n) { case 1: pp = &b; break; case 2: pp = &c; break; case 3: pp = &d; break; case 4: pp = &e; break; case 5: pp = &f; break; case 6: pp = &g; break; case 7: pp = &h; break; case 8: pp = &i; break; case 9: pp = &j; break; case 10: pp = &k; break; case 11: pp = &l; break; case 12: pp = &m; break; case 13: pp = &n; break; case 14: pp = &o; break; case 15: pp = &p; break; case 16: pp = &q; break; case 17: pp = &r; break; } fg_Need(*pp); } // B cap of targets
 // CHECK-MESSAGES: :[[@LINE-1]]:463: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void j10(int const *_pF, int _n) { DMibStaticStorage int const *a = &gc_X; int const *b = _pF; int const *const *pp = &a; for (int i = 0; i < _n; ++i) pp = (i & 1) ? &a : &b; fg_Need(*pp); } // B loop join
-// CHECK-MESSAGES: :[[@LINE-1]]:184: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:157: warning: 'a' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wher{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:184: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 // sink through a base-class subobject of an unknown object
 void k1(int const *_pF) { fg_GetDer()->m_p = _pF; } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}

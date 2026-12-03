@@ -18,17 +18,23 @@ struct CS { DMibStaticStorage TV m_p = &gc_C; TV m_q = &gc_C; };
 
 // Made const through a spelling the lowering normalizes, kept in a local pointer to const, made writable by a cast.
 void f_Conditional(char const *_pLocal) { TV const *pc = fg_B() ? &g_p : nullptr; *const_cast<TV *>(pc) = _pLocal; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:84: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:84: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void f_Comma(char const *_pLocal) { TV const *pc = (fg_Nop(), &g_p); *const_cast<TV *>(pc) = _pLocal; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:71: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:71: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void f_StaticCast(char const *_pLocal) { TV const *pc = static_cast<TV *>(&g_p); *const_cast<TV *>(pc) = _pLocal; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:83: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:57: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:83: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void f_Addressof(char const *_pLocal) { TV const *pc = __builtin_addressof(g_p); *const_cast<TV *>(pc) = _pLocal; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:83: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:83: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void f_Member(CS &_s, char const *_pLocal) { TV const *pc = (fg_Nop(), &_s.m_p); *const_cast<TV *>(pc) = _pLocal; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:83: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:83: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void f_CStyle(char const *_pLocal) { TV const *pc = (fg_Nop(), &g_p); *(TV *)pc = _pLocal; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:72: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 // The direct forms, which neither engine reported before (gains).
 void f_Direct(char const *_pLocal) { TV const *pc = &g_p; *const_cast<TV *>(pc) = _pLocal; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}

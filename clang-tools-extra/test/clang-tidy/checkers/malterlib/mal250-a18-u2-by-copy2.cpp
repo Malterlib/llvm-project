@@ -26,6 +26,7 @@ void f4(int const *_pF) { int const **pp = &g_p; [=] { [=] { *pp = _pF; }(); }()
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 // f5: a by-copy capture of a reference to the slot (captures the referent's value? no: captures a copy of the pointer object)
 void f5(int const *_pF) { int const *&r = g_p; [r, _pF]() mutable { r = _pF; }(); } // C: the copy is written, not g_p
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 // f6: the view passed as an in-place lambda's parameter by value (not a capture)
 void f6(int const *_pF) { [](int const **_pp, int const *_p) { *_pp = _p; }(&g_p, _pF); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}

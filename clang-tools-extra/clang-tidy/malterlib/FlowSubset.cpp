@@ -1139,24 +1139,14 @@ public:
     return true;
   }
   bool VisitCastExpr(CastExpr *E) {
-    // A view made const where it is formed is none: a conversion to a pointer
-    // to const of the address, or of the temporary that holds it.
-    if (E->getCastKind() != CK_NoOp ||
+    // A view made const where it is formed is none, by the old engine's
+    // condition (CONTRACTS.md §2.5.0, 2026-12-03): the address IMMEDIATELY
+    // converted by an implicit conversion to a pointer to const.
+    if (!isa<ImplicitCastExpr>(E) || E->getCastKind() != CK_NoOp ||
         !E->getType()->isPointerType() ||
         !E->getType()->getPointeeType().isConstQualified())
       return true;
-    const Expr *Under = E->getSubExpr();
-    while (true) {
-      Under = Under->IgnoreParens();
-      if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Under))
-        Under = Temporary->getSubExpr();
-      else if (const auto *Cast = dyn_cast<ImplicitCastExpr>(Under);
-               Cast && Cast->getCastKind() == CK_NoOp)
-        Under = Cast->getSubExpr();
-      else
-        break;
-    }
-    if (const auto *Address = dyn_cast<UnaryOperator>(Under);
+    if (const auto *Address = dyn_cast<UnaryOperator>(E->getSubExpr());
         Address && Address->getOpcode() == UO_AddrOf)
       MadeConst.insert(Address);
     return true;

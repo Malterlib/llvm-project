@@ -193,6 +193,10 @@ struct CRowFinding {
     Unproven,
     /// A non-const view of its slot leaves (§2.5's Unfollowed).
     Unfollowed,
+    /// A non-const view of its slot is consumed on the spot (Consumption:
+    /// how); listed in the debug mode only, never reported (CONTRACTS.md
+    /// §2.5.0, 2026-12-03).
+    Consumed,
     /// It is read (handed out, copied with its object) before it has its
     /// value (§2.5's No value, §2.5.0: "has its value").
     NoValue,
@@ -217,6 +221,8 @@ struct CRowFinding {
   /// function for its result.
   const NamedDecl *Declared = nullptr;
   const NamedDecl *Parameter = nullptr;
+  /// Of Consumed: how the view is consumed.
+  const char *Consumption = nullptr;
 };
 
 /// The credit query of coroutine-reference-capture (CONTRACTS.md §2.11):
@@ -249,6 +255,9 @@ struct CCaptureCredits {
       RootAsks;
   /// While a root is verified for its record: where its questions go.
   llvm::DenseSet<const Decl *> *Asked = nullptr;
+  /// Whether the views consumed on the spot are listed (CRowFinding::Consumed,
+  /// the debug mode).
+  bool bListViews = false;
   /// Gives its argument every declaration of the translation unit carrying
   /// one of this work's annotations (forEachAnnotated); unset where findings
   /// are dropped.

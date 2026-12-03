@@ -2097,6 +2097,26 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         SourceLocation Loc;
         EStaticKind Kind = EStaticKind::Unproven;
         switch (Finding.Kind) {
+        case flow::CRowFinding::EKind::Consumed: {
+          // A view consumed on the spot (CONTRACTS.md §2.5.0, 2026-12-03):
+          // listed in the debug mode, never reported.
+          if (Exclusions.bList) {
+            const SourceLocation At = staticFindingLocation(
+                Finding.At, Finding.Anchor, Context);
+            const PresumedLoc Presumed =
+                At.isValid() ? SM.getPresumedLoc(SM.getExpansionLoc(At))
+                             : PresumedLoc();
+            llvm::outs() << "view-consumed " << Finding.Consumption << " "
+                         << (Presumed.isValid() ? Presumed.getFilename() : "?")
+                         << ":" << (Presumed.isValid() ? Presumed.getLine() : 0)
+                         << ":" << (Presumed.isValid() ? Presumed.getColumn() : 0)
+                         << " '"
+                         << (Finding.Declared ? Finding.Declared->getName()
+                                              : llvm::StringRef("?"))
+                         << "'\n";
+          }
+          return;
+        }
         case flow::CRowFinding::EKind::Unproven:
         case flow::CRowFinding::EKind::Unfollowed:
         case flow::CRowFinding::EKind::NoValue:

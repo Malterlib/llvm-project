@@ -41,29 +41,39 @@ struct CApp : CPhaseActor
 	// Made const through a spelling the lowering normalizes, kept in a local pointer to const, made writable by a cast:
 	// the cast is a view formed of what can't be told (the old engine reports the formation instead).
 	void f_Comma() { CEntry *const *pc = (fg_Nop(), &mp_pCur); *const_cast<CEntry **>(pc) = &g_Foreign; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:62: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
 	void f_Conditional() { CEntry *const *pc = fg_B() ? &mp_pCur : &mp_pOther; *const_cast<CEntry **>(pc) = &g_Foreign; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:78: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
 	void f_ConditionalNull() { CEntry *const *pc = fg_B() ? &mp_pCur : nullptr; *const_cast<CEntry **>(pc) = &g_Foreign; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:79: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:79: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
 	void f_Addressof() { CEntry *const *pc = __builtin_addressof(mp_pCur); *const_cast<CEntry **>(pc) = &g_Foreign; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:74: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:74: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
 	void f_StaticCast() { CEntry *const *pc = static_cast<CEntry **>(&mp_pCur); *const_cast<CEntry **>(pc) = &g_Foreign; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:79: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:79: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
 	void f_CStyle() { CEntry *const *pc = (CEntry **)&mp_pCur; *const_cast<CEntry **>(pc) = &g_Foreign; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:62: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
 	void f_Statement() { CEntry *const *pc = ({ &mp_pCur; }); *const_cast<CEntry **>(pc) = &g_Foreign; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:61: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
 	void f_Collection() { TCFree<CEntry> const *pc = fg_B() ? &mp_Free : &mp_OtherFree; const_cast<TCFree<CEntry> *>(pc)->f_InsertLast(&g_Foreign); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:86: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where what is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where what is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:86: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where what is{{.*}}
 	void f_PointerForm() { TCPointers<CEntry> const *pc = (fg_Nop(), &mp_Ptrs); const_cast<TCPointers<CEntry> *>(pc)->f_Insert(&g_Foreign); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 'mp_Ptrs' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where what is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'mp_Ptrs' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where what is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:78: warning: 'mp_Ptrs' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where what is{{.*}}
 	void f_PointerSlot() { CEntry *const *pc = (fg_Nop(), &mp_Ptrs.f_Slot(0)); *const_cast<CEntry **>(pc) = &g_Foreign; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
 	void f_IntrusiveSlot() { CEntry *const *pc = (fg_Nop(), &mp_Free.f_FirstSlot()); *const_cast<CEntry **>(pc) = &g_Foreign; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:84: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
 	void f_Parameter(DMibActorEntriesOf(mp_Pool) CEntry *_pA) { CEntry *const *pc = (fg_Nop(), &_pA); *const_cast<CEntry **>(pc) = &g_Foreign; mp_pCur = _pA; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:101: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:82: warning: '_pA' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where what i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:101: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
 	// The direct form, which neither engine reported before (a gain).
 	void f_Direct() { CEntry *const *pc = &mp_pCur; *const_cast<CEntry **>(pc) = &g_Foreign; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:51: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}

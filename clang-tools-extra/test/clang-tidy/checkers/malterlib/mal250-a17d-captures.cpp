@@ -31,7 +31,7 @@ void r6() { DMibStaticStorage int const *p = &gc_X; auto pp = &p; fg_Keep([pp] {
 void r7() { DMibStaticStorage int const *p = &gc_X; fg_Keep([&r = p] { r = &g_Y; }); } // W an init-capture by reference
 // CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wher{{.*}}
 void r8() { DMibStaticStorage int const *p = &gc_X; int const *&r = *&p; fg_Keep([&r] { r = &g_Y; }); } // W through a reference
-// CHECK-MESSAGES: :[[@LINE-1]]:84: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wher{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:69: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wher{{.*}}
 void r9(int const *_pF) { DMibStaticStorage int const *p = &gc_X; auto l = [&] { p = _pF; }; l(); } // W reported once, in the closure
 // CHECK-MESSAGES: :[[@LINE-1]]:77: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wher{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:86: warning: 'p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may {{.*}}

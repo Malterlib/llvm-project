@@ -203,6 +203,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   // The slots and collections of each rule by type, for a cast that removes
   // const from what names no declaration (CONTRACTS.md §2.5.0): one walk of
   // the translation unit, when first asked.
+  Credits.bListViews = Exclusions && Exclusions->bList;
   Credits.EachAnnotated =
       [this](llvm::function_ref<void(const Decl *)> Each) {
         forEachAnnotated(Context, Each);

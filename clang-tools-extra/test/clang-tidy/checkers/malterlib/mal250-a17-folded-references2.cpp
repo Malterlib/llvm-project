@@ -10,7 +10,8 @@ DMibStaticStorage int const *g_pS = nullptr;
 struct CS { static int const *ms_p; };
 int const *fg_Plain();
 void f1() { int L = 0; auto &r = g_pS; r = &L; }
-// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'g_pS' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here m{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'g_pS' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here w{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:44: warning: 'g_pS' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here m{{.*}}
 void f2() { fg_Take(CS::ms_p); }
 // CHECK-MESSAGES: :[[@LINE-1]]:21: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void f3() { auto const &r = CS::ms_p; fg_Take(r); }

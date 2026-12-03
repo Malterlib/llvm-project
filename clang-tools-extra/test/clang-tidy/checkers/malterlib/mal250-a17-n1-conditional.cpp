@@ -22,8 +22,7 @@ void e4(bool _b, int const *_pF) { int Local = 0; int const *q = &Local; fg_Need
 void e5(bool _b, DMibStaticStorage int const *_pA, int const *_pF) { fg_Need(_b ? _pA : _pF); } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:78: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void e6(bool _b, int const *_pF) { int const *const &r = _b ? g_p : _pF; fg_Need(r); } // B
-// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:82: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:82: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here may{{.*}}
 void e7(bool _b, int const *_pF) { S s; s.m_p = _b ? g_p : _pF; (void)s; } // B
 // CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
 DMibStaticStorage int const *e8(bool _b, int const *_pF) { return _b ? g_p : _pF; } // B

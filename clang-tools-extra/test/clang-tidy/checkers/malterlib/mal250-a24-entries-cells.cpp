@@ -167,6 +167,7 @@ struct CApp : CPhaseActor
 			m_pCur = p; // a1-range-for-element C
 		for (CEntry &e : mp_Free) // a2-range-for-reference-intrusive W
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where what is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:20: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where what is{{.*}}
 			m_pCur = &e;
 	}
 
@@ -249,6 +250,7 @@ struct CApp : CPhaseActor
 	void f_Leaving()
 	{
 		auto &rFree = mp_Free; // a4-mutable-view-local W
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where what is{{.*}}
 		(void)rFree;
 		auto const &rConst = mp_Free; // a4-const-view C
 		(void)rConst;
@@ -306,7 +308,6 @@ struct CApp : CPhaseActor
 		m_pCur = _b ? fp_First() : _pGiven; // b-conditional C
 		m_pCur = (fp_First(), _pGiven); // b-comma C
 		m_pCur = fg_Move(_pGiven); // b-move C
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: '_pGiven' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or given here where wh{{.*}}
 		m_pCur = mp_Pool.f_GetFirst() + 1; // b-stepped W
 // CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not b{{.*}}
 		CEntry *pLocal = mp_Pool.f_GetFirst();

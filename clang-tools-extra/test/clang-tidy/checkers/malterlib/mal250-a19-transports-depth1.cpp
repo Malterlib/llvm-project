@@ -23,9 +23,11 @@ void p3(TV _pF) { alignas(TV) unsigned char b[sizeof(TV)]; TV *p = new (b) TV(_p
 void p4() { alignas(TV) unsigned char b[sizeof(TV)]; TV *p = new (b) TV(&gc_C); (void)p; } // C
 // A block's copy of a reference refers to what the reference does.
 void b1(CS &_s) { TV &rv = _s.m_p; ^{ char L = 0; rv = &L; }(); } // B written through the block's copy of a reference
-// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:36: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void b2() { TV &rv = g_p; ^{ char L = 0; *&rv = &L; }(); } // B
-// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:49: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given to it here ma{{.*}}
 // A default member initializer of a local class that names a local of the enclosing function (aggregate
 // initialization evaluates it in that function's frame) is not analysed.
 void d1(CS &_s) { TV &rv = _s.m_p; struct It { TV *m = &rv; }; char L = 0; *It{}.m = &L; } // B (refused)
@@ -40,6 +42,7 @@ void t1() { char L = 0; *fg_NTC1<TBox<TV *>{&g_p}>() = &L; } // reported in the 
 template <auto V> constexpr auto fg_NTC2() { return V.m; }
 // CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void t2() { TV &rv = g_p; char L = 0; *fg_NTC2<TBox<TV *>{&rv}>() = &L; } // reported in the template
+// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 template <auto V> void fg_NTC3() { fg_Need(V.m); }
 void t3() { fg_NTC3<TBox<TV>{&gc_C}>(); } // C
 // A block that captures this while the object is made is not analysed (the hand-out of a closure under initialization
