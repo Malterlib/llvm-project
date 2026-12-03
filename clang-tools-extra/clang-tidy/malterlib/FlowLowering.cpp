@@ -1130,8 +1130,17 @@ public:
     return walk(Call, nullptr, false, false);
   }
 
-  /// Of the last isConst that reached `formsView`: the parent it decided at.
+  /// Whether the view of a slot the call \p Call gives, not const, is itself
+  /// what a cast to `void` discards.
+  bool discardedSlotResult(const Expr *Call) {
+    Decided = nullptr;
+    return !isConstSlotResult(Call) && Decided && discardedFrom();
+  }
+
+  /// Of the last isConst that reached `formsView`: the parent it decided at,
+  /// and the view as that parent has it.
   const Stmt *Decided = nullptr;
+  const Stmt *DecidedFrom = nullptr;
 
 private:
   /// The walk from \p E up through its parents (`slotUse`, or of a collection
@@ -1220,6 +1229,7 @@ private:
             Unary && Unary->getOpcode() != UO_AddrOf)
           return false;
         Decided = P;
+        DecidedFrom = At;
         return formsView(At, Parent);
       }
       if (const auto *Binary = dyn_cast<BinaryOperator>(P)) {
@@ -1254,6 +1264,7 @@ private:
         continue;
       }
       Decided = P;
+      DecidedFrom = At;
       return formsView(At, Parent);
     }
     return false;
@@ -1266,10 +1277,18 @@ public:
     Decided = nullptr;
     if (isConst(E, Declared) || !Decided)
       return false;
-    // From where the view is formed, through what keeps the same value (a
-    // conversion, parentheses, an arm of a conditional, the right side of a
-    // comma, the value of a statement expression), to a cast to `void`.
-    const Stmt *At = Decided;
+    return discardedFrom();
+  }
+
+private:
+  /// Of the last walk that reached `formsView`: whether its view is discarded.
+  bool discardedFrom() {
+    // From the view itself, through what keeps the same value (its address,
+    // a conversion, parentheses, an arm of a conditional, the right side of a
+    // comma, the value of a statement expression), to a cast to `void`; never
+    // past a call, an overloaded operator or anything else that is given the
+    // view and whose own result is what is discarded.
+    const Stmt *At = DecidedFrom;
     for (int Depth = 0; At && Depth < 64; ++Depth) {
       const Stmt *Up = above(At);
       if (!Up)
@@ -1289,6 +1308,12 @@ public:
             Compound->body_back() != At)
           return false;
         At = Statement;
+        continue;
+      }
+      // (`__builtin_addressof`, the address as `&` is.)
+      if (const auto *Call = dyn_cast<CallExpr>(Up);
+          Call && Call->getBuiltinCallee() == Builtin::BI__builtin_addressof) {
+        At = Up;
         continue;
       }
       if (!isa<ParenExpr, CastExpr, AbstractConditionalOperator, BinaryOperator,
@@ -7509,7 +7534,8 @@ void CLowering::markConstViews() {
   };
   for (CBlock &Block : IR.Blocks)
     for (CInstruction &Made : Block.Instructions) {
-      for (unsigned k = 0; k < Made.Operands.size() && k < ConstResultBit; ++k)
+      for (unsigned k = 0; k < Made.Operands.size() && k < DiscardedResultBit;
+           ++k)
         if (Const(Made.Operands[k], k < Made.OperandSources.size() &&
                                             Made.OperandSources[k]
                                         ? Made.OperandSources[k]
@@ -7547,6 +7573,13 @@ void CLowering::markConstViews() {
                 ->isPointerType() &&
             Old.isConstSlotResult(Call))
           Made.ConstViews |= 1u << ConstResultBit;
+        else if (Call && Call->getCallReturnType(Context)
+                             ->isLValueReferenceType() &&
+                 Call->getCallReturnType(Context)
+                     .getNonReferenceType()
+                     ->isPointerType() &&
+                 Old.discardedSlotResult(Call))
+          Made.ConstViews |= 1u << DiscardedResultBit;
     }
   // The views discarded by a cast to `void`, which the lowering leaves out
   // (consumed on the spot, CONTRACTS.md §2.5.0, 2026-12-03): found in the

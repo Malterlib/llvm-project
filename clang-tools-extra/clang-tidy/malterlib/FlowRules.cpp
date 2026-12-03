@@ -1802,6 +1802,7 @@ void CVerification::formViews(const COperand &Operand,
   case EOperand::Address:
   case EOperand::Object:
     if (!(User && Slot < 32 && Slot != ConstResultBit &&
+          Slot != DiscardedResultBit &&
           ((User->ConstViews >> Slot) & 1)))
       Add(declarationOf(Operand.Id));
     return;
@@ -4287,7 +4288,10 @@ void CVerification::collectionCall(const CInstruction &Instruction,
       return;
     }
     if (Credits && Credits->bListViews) {
-      if (Consumed.empty())
+      // No use: listed only where that view itself is what a cast to `void`
+      // discards (else it is judged where it goes, as a static's initializer).
+      if (Consumed.empty() &&
+          ((Instruction.ConstViews >> DiscardedResultBit) & 1))
         Consumed.push_back({"discarded", Instruction.Source});
       for (const auto &[How, At] : Consumed) {
         CRowFinding Finding;
