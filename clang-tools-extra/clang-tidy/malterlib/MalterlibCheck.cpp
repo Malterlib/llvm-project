@@ -470,8 +470,9 @@ MalterlibCheck::configuredValue(StringRef Key) const {
 }
 
 SmallVector<std::pair<std::string, std::string>, 2>
-MalterlibCheck::configuredInOrder(StringRef Name) const {
-  const std::string Local = CheckName + "." + Name.str();
+MalterlibCheck::configuredInOrder(StringRef Name, StringRef Of) const {
+  const std::string Local =
+      (Of.empty() ? CheckName : Of.str()) + "." + Name.str();
   // Each value of each configuration, also those a configuration that
   // inherits it replaced, by priority, and of one configuration the plain one
   // first.
@@ -508,23 +509,29 @@ std::optional<StringRef> MalterlibCheck::ofFile(StringRef Key) const {
 
 StringRef MalterlibCheck::listOption(StringRef Name, StringRef BuiltIn) {
   ListNames.insert(Name);
-  const std::string Local = CheckName + "." + Name.str();
+  return listOptionOf(CheckName, Name, BuiltIn);
+}
+
+StringRef MalterlibCheck::listOptionOf(StringRef Of, StringRef Name,
+                                       StringRef BuiltIn) {
+  const std::string Local = Of.str() + "." + Name.str();
   std::string List = BuiltIn.str();
   for (StringRef Key : {Name, StringRef(Local)})
     if (std::optional<StringRef> Edit = ofFile(Key))
       List = editList(List, *Edit);
-  for (const auto &[Key, Edit] : configuredInOrder(Name))
+  for (const auto &[Key, Edit] : configuredInOrder(Name, Of))
     List = editList(List, Edit);
   return Lists.emplace_back(std::move(List));
 }
 
 std::optional<std::pair<std::string, std::string>>
-MalterlibCheck::findValueOption(StringRef Name) const {
+MalterlibCheck::findValueOption(StringRef Name, StringRef Of) const {
   // The configured value of the highest priority, or else that of the
   // options file.
-  if (auto Values = configuredInOrder(Name); !Values.empty())
+  if (auto Values = configuredInOrder(Name, Of); !Values.empty())
     return Values.back();
-  const std::string Local = CheckName + "." + Name.str();
+  const std::string Local =
+      (Of.empty() ? CheckName : Of.str()) + "." + Name.str();
   for (StringRef Key : {StringRef(Local), Name})
     if (std::optional<StringRef> Value = ofFile(Key))
       return std::make_pair(Key.str(), Value->str());
@@ -562,7 +569,12 @@ void MalterlibCheck::budgetWork(unsigned BuiltInLimit) {
 }
 
 bool MalterlibCheck::boolOption(StringRef Name, bool BuiltIn) const {
-  auto Found = findValueOption(Name);
+  return boolOptionOf(CheckName, Name, BuiltIn);
+}
+
+bool MalterlibCheck::boolOptionOf(StringRef Of, StringRef Name,
+                                  bool BuiltIn) const {
+  auto Found = findValueOption(Name, Of);
   if (!Found)
     return BuiltIn;
   const StringRef Value = StringRef(Found->second).trim();

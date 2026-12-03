@@ -317,6 +317,11 @@ struct CCaptureCredits {
   /// destructor). There the entries rule's refinements credit nothing
   /// (CONTRACTS.md §2.3, after the re-audit of the refinements); unset: never.
   std::function<bool(const Decl *Owner, const FieldDecl *Member)> RemovesFrom;
+  /// Whether malterlib-cast-away-const runs too (its option Enabled, a fact
+  /// of the run): it then reports at the site a cast that takes const away
+  /// from what its peeling traces to no declaration, and the rules don't
+  /// (CONTRACTS.md §2.12 phase 2).
+  bool bConstCheckEnabled = false;
   /// By rule and canonical type, once asked: the first declaration of the
   /// translation unit carrying the rule's annotation that is a slot or a
   /// collection of that type, or one of whose slots is (CONTRACTS.md §2.5.0,

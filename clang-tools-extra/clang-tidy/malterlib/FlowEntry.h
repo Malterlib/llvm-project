@@ -86,7 +86,8 @@ CEngineRun runFlowEngine(
     flow::EEngine Engine, llvm::StringRef DebugExclusions,
     llvm::function_ref<bool(const flow::CRowFinding &)> Credited,
     std::function<bool(const Decl *Owner, const FieldDecl *Member)>
-        RemovesFrom = {});
+        RemovesFrom = {},
+    const CCastAwayConstOptions *CastAwayConst = nullptr);
 
 /// Of `both`: each difference between \p Old (the old engine's findings,
 /// made unique here) and \p New, given to \p Difference with whether it is

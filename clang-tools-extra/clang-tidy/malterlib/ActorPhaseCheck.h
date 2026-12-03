@@ -104,6 +104,11 @@ private:
   /// `list`): what it leaves out, by layer and reason, printed at the end of
   /// each translation unit (LOWERING.md §14).
   const std::string DebugExclusions;
+  /// The configuration of malterlib-cast-away-const (whether it runs, its
+  /// lists), read once whether or not it runs: the new engine asks that
+  /// check's facts of declarations and leaves to it the casts it reports
+  /// (CONTRACTS.md §2.12 phase 2).
+  CCastAwayConstOptions CastAwayConst;
   /// Of `both`, the old engine's static-storage findings, compared with the
   /// new engine's at the end of the translation unit: where each is
   /// reported, about what, and its text.

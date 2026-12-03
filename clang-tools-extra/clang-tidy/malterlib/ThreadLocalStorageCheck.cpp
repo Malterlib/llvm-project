@@ -1891,6 +1891,7 @@ ThreadLocalStorageCheck::ThreadLocalStorageCheck(StringRef Name,
                                  flow::DefaultNewEngineRules)),
       Engines(EngineOption, NewEngineRules),
       DebugExclusions(Options.get("DebugExclusions", "")) {
+  CastAwayConst = castAwayConstOptions(*this);
   splitOptionList(ThreadLocalFunctions, Lists.Functions);
   splitOptionList(ThreadLocalTypes, Lists.Types);
   splitOptionList(ThreadLocalScopeTypes, Lists.ScopeTypes);
@@ -3849,7 +3850,8 @@ void ThreadLocalStorageCheck::runNewEngine(ASTContext &Context) {
       Context, Rules, Engine, DebugExclusions,
       [](const flow::CRowFinding &Finding) {
         return flow::carries(Finding.Declared, Finding.Annotation);
-      });
+      },
+      {}, &CastAwayConst);
   auto Report = [&](const CEngineFinding &Each) {
     switch (Each.Kind) {
     case CEngineFinding::EKind::Refused:

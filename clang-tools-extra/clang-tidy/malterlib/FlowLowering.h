@@ -9,6 +9,7 @@
 #ifndef LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_FLOWLOWERING_H
 #define LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_FLOWLOWERING_H
 
+#include "CastAwayConstFacts.h"
 #include "FlowIR.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclObjC.h"
@@ -193,6 +194,11 @@ struct CLoweringStats {
   /// (an immediate invocation) and in a `constexpr` variable's initializer:
   /// none of them runs (LOWERING.md §9).
   unsigned ConstantCalls = 0;
+  /// What malterlib-cast-away-const knows of the translation unit's
+  /// declarations, which the lowering asks at a cast that takes const away
+  /// (CastAwayConstFacts.h); unset: the lowering's own, of the built-in
+  /// lists.
+  CCastAwayConstFacts *ConstFacts = nullptr;
   unsigned SuspensionsInParts = 0;
   unsigned SuspensionsInPartsWithDestructor = 0;
   std::vector<SourceLocation> SuspensionsInPartsAt;

@@ -9,6 +9,7 @@
 #ifndef LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_CASTAWAYCONSTCHECK_H
 #define LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_CASTAWAYCONSTCHECK_H
 
+#include "CastAwayConstFacts.h"
 #include "MalterlibCheck.h"
 #include "NamingUtils.h"
 #include "llvm/ADT/DenseMap.h"
@@ -44,12 +45,7 @@ public:
     return TK_AsIs;
   }
 
-  /// A function and which of its parameters an option list names, by
-  /// `Name` (every parameter) or `Name:Index`, or a field by `Class::Name`.
-  struct CListedEntry {
-    std::string Name;
-    int Index = -1;
-  };
+  using CListedEntry = CCastAwayConstFacts::CListedEntry;
 
 private:
   /// Whether \p Text at \p Loc was reported in this translation unit: a
@@ -67,12 +63,9 @@ private:
   /// configuration or the options file turns it on): the framework's
   /// .clang-tidy files enable `malterlib-*`, and off it registers nothing.
   bool Enabled;
-  /// The parameter lists of CastsAwayConstFunctions, ReadOnlyDeclarations.
-  std::vector<CListedEntry> CastsAwayConstFunctions;
-  std::vector<CListedEntry> ReadOnlyDeclarations;
-  /// The copy functions (memcpy...) and the bit casts (std::bit_cast...).
-  std::vector<StringRef> MemoryCopyFunctions;
-  std::vector<StringRef> BitCastFunctions;
+  /// Its option lists and what it worked out of the declarations of the
+  /// translation unit, which the flow engine asks too (CastAwayConstFacts.h).
+  std::unique_ptr<CCastAwayConstFacts> Facts;
   /// The debug listing of every site (`list`), empty without one.
   std::string DebugSites;
 
@@ -81,22 +74,6 @@ private:
   /// The sites listed, by location and line, so a template's instantiations
   /// list each site once per outcome.
   std::set<std::string> Listed;
-  /// Per translation unit, what the declarations tell, asked for every call:
-  /// whether a declaration is declared so and credited; which parameters of
-  /// a function are sites at a call; a cast helper's parameter.
-  llvm::DenseMap<const Decl *, bool> CreditedCache;
-  llvm::DenseMap<std::pair<const Decl *, unsigned>, bool> ParameterCache;
-  llvm::DenseMap<const Decl *, int> HelperCache;
-  llvm::DenseMap<const Decl *, bool> AnnotatedCache;
-  /// Of each body, its locals written after their initializer.
-  llvm::DenseMap<const Decl *, llvm::DenseSet<const VarDecl *>> WrittenCache;
-  /// Of each body, whether it makes an integer narrower than a pointer from
-  /// a pointer, or from an integer that may hold one (decision 3c without
-  /// store tracking, after the third audit).
-  llvm::DenseMap<const Decl *, bool> NarrowsCache;
-  /// The record each option entry's qualifier names, through typedefs and
-  /// aliases, in this translation unit (null for none).
-  llvm::StringMap<const RecordDecl *> EntryRecords;
   friend class CCastAwayConstAnalysis;
 };
 

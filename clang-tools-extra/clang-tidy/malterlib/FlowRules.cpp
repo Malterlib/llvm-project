@@ -1331,6 +1331,12 @@ private:
   /// a slot or a collection of the type the cast's result points or refers
   /// to, or one of whose slots is, if the translation unit has one.
   const NamedDecl *slotOfType(EAnnotation Annotation, QualType Pointee);
+  /// Whether every use of \p Instruction's result is one \p Allowed takes
+  /// (through conditionals, its address and its dereference again).
+  bool usedOnlyAs(const CInstruction &Instruction,
+                  llvm::function_ref<bool(const CInstruction &User,
+                                          unsigned iOperand)>
+                      Allowed);
   /// Of a default argument given to a call (the register a `default`
   /// defines, or its address), whether its root returns null; and the
   /// report of one that may not, where it is written.
@@ -2348,16 +2354,22 @@ void CVerification::formViews(const COperand &Operand,
       // or to an integer it is no view.
       switch (static_cast<EPointer>(Made.Kind)) {
       case EPointer::Unconst: {
-        // A cast that removes const FORMS a non-const view of what its
-        // operand names, where it is written (CONTRACTS.md §2.5.0, "A cast
-        // that removes const forms a view"), whatever the operand's own
-        // formation was.
+        // A cast that removes const FORMS a non-const view, where it is
+        // written (CONTRACTS.md §2.5.0, "A cast that removes const forms a
+        // view"), whatever the operand's own formation was: of the
+        // declarations malterlib-cast-away-const's peeling traces its operand
+        // back to, which the lowering put on it (§2.12 phase 2), and of those
+        // the IR names it by (a reference the peeling doesn't follow into a
+        // closure, which the IR folds to its place).
+        for (const ValueDecl *Declared : Made.Traced)
+          Add(Declared);
         llvm::SmallVector<const Decl *, 2> Named;
         Solver.namedDeclarations(Made.Operands.empty() ? Made.Target
                                                        : Made.Operands[0],
                                  Named);
         for (const Decl *Declared : Named)
-          Add(Declared);
+          if (Declared)
+            Add(Declared);
         break;
       }
       case EPointer::Const:
@@ -2423,15 +2435,18 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
     return;
   // A cast that removes const FORMS a non-const view where it is written
   // (CONTRACTS.md §2.5.0, "A cast that removes const forms a view"): of the
-  // declarations its operand names, judged where the view is used, as any
-  // view formed (formViews names them through the conversion to const); of
-  // what it can't be told to name (a value held in a local, a call's
-  // result), Unfollowed here, for each rule with a slot or collection of
-  // the type the result points or refers to. `this` names the object the
-  // member function is called on, and the function's own parameter (its
-  // value, or what a reference parameter refers to) names that parameter:
-  // what a function does to what it is given is judged where it is called;
-  // an annotated parameter is the rule's.
+  // declarations malterlib-cast-away-const's peeling traces its operand back
+  // to (the lowering's Traced), judged where the view is used, as any view
+  // formed (formViews names them through the conversion to const). Of what
+  // traces to no declaration (a call's result, a struct member's value, a
+  // capture), malterlib-cast-away-const reports the cast at the site when
+  // it runs; when it doesn't, Unfollowed here, for each rule with a slot or
+  // collection of the type the result points or refers to (CONTRACTS.md
+  // §2.12 phase 2). `this` names the object the member function is called
+  // on, and the function's own parameter (its value, or what a reference
+  // parameter refers to) names that parameter: what a function does to what
+  // it is given is judged where it is called; an annotated parameter is the
+  // rule's.
   if (Instruction.Op == EOp::Pointer &&
       static_cast<EPointer>(Instruction.Kind) == EPointer::Unconst) {
     auto OwnObject = [&](const COperand &Given) {
@@ -2461,9 +2476,43 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
     };
     if (OwnObject(Operand))
       return;
+    // A traced declaration the operand doesn't name in the IR (the peeling
+    // went through a pointer local written only by its initializer, a
+    // reference local): a store through the cast's result names no
+    // declaration and is no sink, so the view isn't consumed by it: a
+    // leaving here. Every other use is judged where the view goes
+    // (formViews names it).
     llvm::SmallVector<const Decl *, 2> Named;
     Solver.namedDeclarations(Operand, Named);
-    if (!Named.empty() && !llvm::is_contained(Named, nullptr))
+    bool bStored = false;
+    for (const ValueDecl *Traced : Instruction.Traced) {
+      if (llvm::is_contained(Named, Traced))
+        continue;
+      if (!bStored)
+        bStored = !usedOnlyAs(Instruction, [](const CInstruction &User,
+                                              unsigned iOperand) {
+          return !(User.Op == EOp::Store && iOperand == TargetOperand);
+        });
+      if (!bStored)
+        break;
+      for (const CRow &Row : Rows)
+        if (Row.Cell == ECell::Leaving &&
+            Row.Site == ESite::MutableViewEscapes &&
+            carries(Traced, Row.Annotation) &&
+            !(Row.Annotation == EAnnotation::ActorEntriesOf &&
+              entriesExcluded(IR.Owner)))
+          reportAtInstruction(CRowFinding::EKind::Unfollowed, Instruction,
+                              Traced, Row.Annotation);
+    }
+    // What traces to no declaration: the IR may still name it (a folded
+    // local reference: a store through the cast's result is then a sink by
+    // that declaration); otherwise malterlib-cast-away-const's report when it
+    // runs and reports the cast, the type-keyed Unfollowed here when it
+    // doesn't run or justifies the cast as a place it can't name.
+    if ((!Instruction.bUntraced && !Instruction.bUntracedPlace) ||
+        (!Named.empty() && !llvm::is_contained(Named, nullptr)) ||
+        (!Instruction.bUntracedPlace && Credits &&
+         Credits->bConstCheckEnabled))
       return;
     for (const CRow &Row : Rows)
       if (Row.Cell == ECell::Leaving &&
@@ -2580,10 +2629,18 @@ void CVerification::consumed(const CInstruction &Instruction,
   llvm::SmallVector<const Decl *, 2> Slots;
   llvm::DenseSet<unsigned> Seen;
   formViews(Operand, &Instruction, Slot, Slots, Seen);
+  // A store consumes the view only of a declaration it names, of which it is
+  // then the sink (a view a const-removing cast forms of a declaration the IR
+  // doesn't name is a leaving at the cast when it is stored through).
+  llvm::SmallVector<const Decl *, 2> Named;
+  if (Instruction.Op == EOp::Store)
+    Solver.namedDeclarations(Operand, Named);
   for (const Decl *Declared : Slots)
     for (const CRow &Row : Rows)
       if (Row.Cell == ECell::Leaving && Row.Site == ESite::MutableViewEscapes &&
-          carries(Declared, Row.Annotation)) {
+          carries(Declared, Row.Annotation) &&
+          (Instruction.Op != EOp::Store ||
+           llvm::is_contained(Named, Declared))) {
         CRowFinding Finding;
         Finding.Kind = CRowFinding::EKind::Consumed;
         Finding.Annotation = Row.Annotation;
@@ -6953,6 +7010,55 @@ bool CVerification::rangeElement(unsigned Place, const CEntryOf &Expected,
          isElementTypeOf(Type->getPointeeType(), Of, Context);
 }
 
+/// Whether every use of \p Instruction's result, through a conditional, its
+/// address and its dereference again, is one \p Allowed takes (a written
+/// conditional's result as a store's destination, and anything but a load or
+/// a store through `*&`, never).
+bool CVerification::usedOnlyAs(
+    const CInstruction &Instruction,
+    llvm::function_ref<bool(const CInstruction &User, unsigned iOperand)>
+        Allowed) {
+  struct CWork {
+    unsigned Register;
+    bool bConditional;
+    bool bAddress;
+    bool bDereferencedAgain;
+  };
+  llvm::SmallVector<CWork, 2> Work;
+  if (Instruction.Result)
+    Work.push_back({Instruction.Result, false, false, false});
+  llvm::DenseSet<unsigned> Seen;
+  while (!Work.empty()) {
+    const CWork Each = Work.pop_back_val();
+    if (!Seen.insert(Each.Register).second)
+      continue;
+    for (const CUse &Use : RegisterUses.lookup(Each.Register)) {
+      const CInstruction &User = IR.Blocks[Use.Block].Instructions[Use.Index];
+      if (((User.Op == EOp::Addr || User.Op == EOp::Deref) &&
+               Use.Operand == TargetOperand ||
+           User.Op == EOp::Move) &&
+          User.Result) {
+        Work.push_back({User.Result,
+                        Each.bConditional || User.Op == EOp::Move,
+                        User.Op == EOp::Addr,
+                        Each.bDereferencedAgain ||
+                            (Each.bAddress && User.Op == EOp::Deref)});
+        continue;
+      }
+      if (Each.bConditional && User.Op == EOp::Store &&
+          Use.Operand == TargetOperand)
+        return false;
+      if (Each.bDereferencedAgain &&
+          !((User.Op == EOp::Load || User.Op == EOp::Store) &&
+            Use.Operand == TargetOperand))
+        return false;
+      if (!Allowed(User, Use.Operand))
+        return false;
+    }
+  }
+  return true;
+}
+
 void CVerification::collectionCall(const CInstruction &Instruction,
                                    CState &S) {
   const auto *Callee = dyn_cast_or_null<FunctionDecl>(Instruction.Declaration);
@@ -7108,47 +7214,7 @@ void CVerification::collectionCall(const CInstruction &Instruction,
   // address, not dereferenced again.)
   auto UsedOnlyAs = [&](llvm::function_ref<bool(const CInstruction &User,
                                                 unsigned iOperand)>
-                            Allowed) {
-    struct CWork {
-      unsigned Register;
-      bool bConditional;
-      bool bAddress;
-      bool bDereferencedAgain;
-    };
-    llvm::SmallVector<CWork, 2> Work;
-    if (Instruction.Result)
-      Work.push_back({Instruction.Result, false, false, false});
-    llvm::DenseSet<unsigned> Seen;
-    while (!Work.empty()) {
-      const CWork Each = Work.pop_back_val();
-      if (!Seen.insert(Each.Register).second)
-        continue;
-      for (const CUse &Use : RegisterUses.lookup(Each.Register)) {
-        const CInstruction &User = IR.Blocks[Use.Block].Instructions[Use.Index];
-        if (((User.Op == EOp::Addr || User.Op == EOp::Deref) &&
-                 Use.Operand == TargetOperand ||
-             User.Op == EOp::Move) &&
-            User.Result) {
-          Work.push_back({User.Result,
-                          Each.bConditional || User.Op == EOp::Move,
-                          User.Op == EOp::Addr,
-                          Each.bDereferencedAgain ||
-                              (Each.bAddress && User.Op == EOp::Deref)});
-          continue;
-        }
-        if (Each.bConditional && User.Op == EOp::Store &&
-            Use.Operand == TargetOperand)
-          return false;
-        if (Each.bDereferencedAgain &&
-            !((User.Op == EOp::Load || User.Op == EOp::Store) &&
-              Use.Operand == TargetOperand))
-          return false;
-        if (!Allowed(User, Use.Operand))
-          return false;
-      }
-    }
-    return true;
-  };
+                            Allowed) { return usedOnlyAs(Instruction, Allowed); };
   // A reference to a slot: a view of it formed where the call is, const only
   // by the old engine's condition there (ConstResultBit, CONTRACTS.md §2.5.0,
   // 2026-12-03); else consumed on the spot (loaded, tested, discarded, a

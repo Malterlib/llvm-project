@@ -99,6 +99,12 @@ public:
   MalterlibCheck(StringRef Name, ClangTidyContext *Context);
   ~MalterlibCheck() override;
 
+  /// listOption and boolOption of another check, \p Of
+  /// (`malterlib-<check>`), as that check reads them: for a fact one check
+  /// asks of another's configuration whether or not that check runs.
+  StringRef listOptionOf(StringRef Of, StringRef Name, StringRef BuiltIn);
+  bool boolOptionOf(StringRef Of, StringRef Name, bool BuiltIn) const;
+
   /// The options of the check, storeCheckOptions, with each list as it is
   /// (`-*;Name...`), which takes the place of the one built in and of the
   /// options file, and the options of all checks: the options file and the
@@ -196,13 +202,13 @@ private:
   /// another's over the other's, and that of this check over that of all
   /// checks where it is the same.
   SmallVector<std::pair<std::string, std::string>, 2>
-  configuredInOrder(StringRef Name) const;
+  configuredInOrder(StringRef Name, StringRef Of = {}) const;
   /// The value of the option \p Key of the options file, or none.
   std::optional<StringRef> ofFile(StringRef Key) const;
   /// The key and the value of the value option \p Name, as valueOption finds
   /// it, or none.
   std::optional<std::pair<std::string, std::string>>
-  findValueOption(StringRef Name) const;
+  findValueOption(StringRef Name, StringRef Of = {}) const;
 
   const ast_matchers::MatchFinder::MatchResult *CurrentResult = nullptr;
   const Decl *ScopeInstantiation = nullptr;

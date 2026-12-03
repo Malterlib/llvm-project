@@ -123,6 +123,10 @@ public:
   /// The phase rule's test, set by the check: whether the root of \p Owner
   /// may remove from \p Member (CCaptureCredits::RemovesFrom); unset: never.
   std::function<bool(const Decl *Owner, const FieldDecl *Member)> RemovesFrom;
+  /// The configuration of malterlib-cast-away-const in this run, set by the
+  /// check that runs the engine (castAwayConstOptions); unset: the built-in
+  /// lists, the check off.
+  const CCastAwayConstOptions *CastAwayConst = nullptr;
 
   /// Whether \p Owner's root was refused.
   bool refused(const Decl *Owner) const { return Refusals.count(Owner); }
@@ -159,6 +163,8 @@ private:
   std::unique_ptr<CTypeSummary> OwnTypes;
   CRowContracts Contracts;
   CLoweringStats Lowering;
+  /// What the lowering asks malterlib-cast-away-const (Lowering.ConstFacts).
+  std::unique_ptr<CCastAwayConstFacts> ConstFacts;
   std::unique_ptr<CDefaults> Defaults;
   CCaptureCredits Credits;
   llvm::DenseSet<const Decl *> Refusals;

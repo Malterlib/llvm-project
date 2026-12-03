@@ -229,6 +229,9 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   bRun = true;
   Defaults->Report = Report;
   Lowering.Exclusions = Exclusions;
+  ConstFacts = std::make_unique<CCastAwayConstFacts>(
+      CastAwayConst ? *CastAwayConst : castAwayConstBuiltInOptions());
+  Lowering.ConstFacts = ConstFacts.get();
   const SourceManager &SM = Context.getSourceManager();
   // The declarations carrying an annotation of this work, met by the root
   // finder's walk (the translation unit with instantiations).
@@ -381,6 +384,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   // the translation unit, when first asked.
   Credits.bListViews = Exclusions && Exclusions->bList;
   Credits.RemovesFrom = RemovesFrom;
+  Credits.bConstCheckEnabled = CastAwayConst && CastAwayConst->bEnabled;
   Credits.EachAnnotated =
       [&AnnotatedDecls](llvm::function_ref<void(const Decl *)> Each) {
         for (const Decl *Declared : AnnotatedDecls)

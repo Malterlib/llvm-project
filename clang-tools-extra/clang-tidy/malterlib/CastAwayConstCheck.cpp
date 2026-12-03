@@ -584,8 +584,12 @@ struct CCallBinding;
 
 class CCastAwayConstAnalysis : public DynamicRecursiveASTVisitor {
 public:
-  CCastAwayConstAnalysis(CastAwayConstCheck &Check, ASTContext &Context)
-      : Check(Check), Context(Context), SM(Context.getSourceManager()) {
+  /// Of \p Check, which judges and reports; without one (null) only the
+  /// facts of the declarations are asked (castAwayConstTrace and friends).
+  CCastAwayConstAnalysis(CastAwayConstCheck *Check, CCastAwayConstFacts &Facts,
+                         ASTContext &Context)
+      : Check(Check), Facts(Facts), Context(Context),
+        SM(Context.getSourceManager()) {
     ShouldVisitTemplateInstantiations = true;
     ShouldVisitImplicitCode = true;
   }
@@ -632,11 +636,11 @@ public:
   bool credited(const Decl *D) const {
     if (!D)
       return false;
-    if (auto Found = Check.CreditedCache.find(D);
-        Found != Check.CreditedCache.end())
+    if (auto Found = Facts.CreditedCache.find(D);
+        Found != Facts.CreditedCache.end())
       return Found->second;
     const bool Result = stated(D) && misuse(D).empty() && !overrideMisuse(D);
-    Check.CreditedCache[D] = Result;
+    Facts.CreditedCache[D] = Result;
     return Result;
   }
 
@@ -646,8 +650,8 @@ public:
   bool mayBeAnnotated(const FunctionDecl *Function) const {
     if (!Function)
       return false;
-    if (auto Found = Check.AnnotatedCache.find(Function);
-        Found != Check.AnnotatedCache.end())
+    if (auto Found = Facts.AnnotatedCache.find(Function);
+        Found != Facts.AnnotatedCache.end())
       return Found->second;
     bool Result = false;
     llvm::SmallVector<const FunctionDecl *, 4> Work{Function};
@@ -671,7 +675,7 @@ public:
         for (const CXXMethodDecl *Overridden : Method->overridden_methods())
           Work.push_back(Overridden);
     }
-    Check.AnnotatedCache[Function] = Result;
+    Facts.AnnotatedCache[Function] = Result;
     return Result;
   }
 
@@ -760,6 +764,16 @@ public:
   };
   using CRoots = llvm::SmallVector<CRoot, 2>;
 
+  /// The roots of the operand \p Operand of a cast that takes const away:
+  /// of the object it designates (\p Glvalue), else of what it points to.
+  void castOperandRoots(const Expr *Operand, bool Glvalue, CRoots &Roots) {
+    if (Glvalue)
+      objectRoots(Operand, Roots);
+    else
+      pointerRoots(Operand, Roots);
+  }
+  /// castAwayConstTrace, of the body Body.
+  CCastAwayConstTrace trace(const Expr *Operand);
   /// The roots of the object the glvalue \p E designates.
   void objectRoots(const Expr *E, CRoots &Roots, unsigned Depth = 0);
   /// The roots of what the pointer \p P points to.
@@ -1196,15 +1210,24 @@ private:
   /// `void *` (after the third audit).
   const Expr *beforeConversions(const Expr *E) const;
 
-  CastAwayConstCheck &Check;
+  CastAwayConstCheck *Check;
+  CCastAwayConstFacts &Facts;
   ASTContext &Context;
   const SourceManager &SM;
   /// The body being visited: a function, a lambda's call operator, a block,
   /// an Objective-C method; null outside one.
   const Decl *Body = nullptr;
+  /// Whether the walk is a trace for the flow engine (castAwayConstTrace):
+  /// it stops at the first declaration the object is designated by (a
+  /// member, not the object it is a part of), the declaration a view formed
+  /// there is of.
+  bool Designating = false;
   /// The pointer locals peeled in the current root walk (cycles).
   llvm::SmallPtrSet<const VarDecl *, 8> Peeling;
   friend class CastAwayConstCheck;
+  friend CCastAwayConstTrace castAwayConstTrace(const Expr *, const Decl *,
+                                                CCastAwayConstFacts &,
+                                                ASTContext &);
 };
 
 // ===========================================================================
@@ -1286,25 +1309,32 @@ static constexpr llvm::StringLiteral BuiltInMemoryCopyFunctions =
     "fg_MemCopy;fg_MemMove";
 static constexpr llvm::StringLiteral BuiltInBitCastFunctions = "bit_cast";
 
-CastAwayConstCheck::CastAwayConstCheck(StringRef Name,
-                                       ClangTidyContext *Context)
-    : MalterlibCheck(Name, Context), Enabled(boolOption("Enabled", false)),
-      CastsAwayConstFunctions(parseEntries(listOption(
-          "CastsAwayConstFunctions", BuiltInCastsAwayConstFunctions))),
-      ReadOnlyDeclarations(parseEntries(
-          listOption("ReadOnlyDeclarations", BuiltInReadOnlyDeclarations))),
-      MemoryCopyFunctions(utils::options::parseStringList(
-          listOption("MemoryCopyFunctions", BuiltInMemoryCopyFunctions))),
-      BitCastFunctions(utils::options::parseStringList(
-          listOption("BitCastFunctions", BuiltInBitCastFunctions))),
-      DebugSites(Options.get("DebugSites", "")) {}
+static constexpr llvm::StringLiteral CheckName = "malterlib-cast-away-const";
 
-void CastAwayConstCheck::storeCheckOptions(ClangTidyOptions::OptionMap &Opts) {
-  Options.store(Opts, "Enabled", Enabled);
-  Options.store(Opts, "DebugSites", DebugSites);
+CCastAwayConstOptions castAwayConstOptions(MalterlibCheck &Check) {
+  CCastAwayConstOptions Read;
+  Read.bEnabled = Check.boolOptionOf(CheckName, "Enabled", false);
+  Read.CastsAwayConstFunctions = Check.listOptionOf(
+      CheckName, "CastsAwayConstFunctions", BuiltInCastsAwayConstFunctions);
+  Read.ReadOnlyDeclarations = Check.listOptionOf(
+      CheckName, "ReadOnlyDeclarations", BuiltInReadOnlyDeclarations);
+  Read.MemoryCopyFunctions = Check.listOptionOf(
+      CheckName, "MemoryCopyFunctions", BuiltInMemoryCopyFunctions);
+  Read.BitCastFunctions = Check.listOptionOf(CheckName, "BitCastFunctions",
+                                             BuiltInBitCastFunctions);
+  return Read;
 }
 
-void CastAwayConstCheck::onStartOfTranslationUnit() {
+CCastAwayConstFacts::CCastAwayConstFacts(CCastAwayConstOptions Given)
+    : Options(std::move(Given)),
+      CastsAwayConstFunctions(parseEntries(Options.CastsAwayConstFunctions)),
+      ReadOnlyDeclarations(parseEntries(Options.ReadOnlyDeclarations)),
+      MemoryCopyFunctions(
+          utils::options::parseStringList(Options.MemoryCopyFunctions)),
+      BitCastFunctions(
+          utils::options::parseStringList(Options.BitCastFunctions)) {}
+
+void CCastAwayConstFacts::clear() {
   CreditedCache.clear();
   ParameterCache.clear();
   HelperCache.clear();
@@ -1312,6 +1342,23 @@ void CastAwayConstCheck::onStartOfTranslationUnit() {
   WrittenCache.clear();
   NarrowsCache.clear();
   EntryRecords.clear();
+}
+
+CastAwayConstCheck::CastAwayConstCheck(StringRef Name,
+                                       ClangTidyContext *Context)
+    : MalterlibCheck(Name, Context),
+      Facts(std::make_unique<CCastAwayConstFacts>(castAwayConstOptions(*this))),
+      DebugSites(Options.get("DebugSites", "")) {
+  Enabled = Facts->Options.bEnabled;
+}
+
+void CastAwayConstCheck::storeCheckOptions(ClangTidyOptions::OptionMap &Opts) {
+  Options.store(Opts, "Enabled", Enabled);
+  Options.store(Opts, "DebugSites", DebugSites);
+}
+
+void CastAwayConstCheck::onStartOfTranslationUnit() {
+  Facts->clear();
   Reported.clear();
   Listed.clear();
 }
@@ -1355,7 +1402,7 @@ void CastAwayConstCheck::check(const MatchFinder::MatchResult &Result) {
   const auto *Unit = Result.Nodes.getNodeAs<TranslationUnitDecl>("unit");
   if (!Unit)
     return;
-  CCastAwayConstAnalysis Analysis(*this, *Result.Context);
+  CCastAwayConstAnalysis Analysis(this, *Facts, *Result.Context);
   // Nothing is judged in a translation unit that doesn't compile (§5.6);
   // its casts are listed, so that nothing is left out without a word.
   Analysis.Uncompilable = hasUncompilableErrors(*Result.Context);
@@ -1390,9 +1437,9 @@ bool CCastAwayConstAnalysis::TraverseDecl(Decl *D) {
     ++ParameterDefault;
   Ancestors.push_back({nullptr, EBoundary::Declaration, nullptr, {}, D});
   Declarations.push_back(D);
-  const Decl *SavedScope = Check.ReportScope;
+  const Decl *SavedScope = Check->ReportScope;
   if (!isa<TranslationUnitDecl>(D))
-    Check.ReportScope = D;
+    Check->ReportScope = D;
   if (!Uncompilable)
     judgeDeclaration(D);
   bool Result = DynamicRecursiveASTVisitor::TraverseDecl(D);
@@ -1402,7 +1449,7 @@ bool CCastAwayConstAnalysis::TraverseDecl(Decl *D) {
   if (auto *Function = dyn_cast<FunctionDecl>(D); Result && Function)
     if (Expr *Explicit = ExplicitSpecifier::getFromDecl(Function).getExpr())
       Result = TraverseStmt(Explicit);
-  Check.ReportScope = SavedScope;
+  Check->ReportScope = SavedScope;
   Declarations.pop_back();
   Ancestors.pop_back();
   if (Default)
@@ -1488,7 +1535,7 @@ bool CCastAwayConstAnalysis::TraverseStmt(Stmt *S) {
              Operator ? Operator->parameters() : ArrayRef<ParmVarDecl *>())
           Annotated = Annotated || writtenAnnotation(Parameter);
         if (Annotated)
-          Check.report(S->getBeginLoc(),
+          Check->report(S->getBeginLoc(),
                        "a lambda or one of its parameters is declared "
                        "DMibCastsAwayConst, which on a lambda is a misuse: its "
                        "body isn't verified as a function's, so nothing is "
@@ -1736,7 +1783,7 @@ SourceLocation CCastAwayConstAnalysis::reportAt(SourceLocation Loc,
 void CCastAwayConstAnalysis::list(const Expr *E, SourceLocation Loc,
                                   const Expr *Operand, StringRef Kind,
                                   StringRef Outcome, StringRef Detail) {
-  if (Check.DebugSites.empty())
+  if (Check->DebugSites.empty())
     return;
   auto Where = [&](SourceLocation At) {
     if (At.isInvalid())
@@ -1767,7 +1814,7 @@ void CCastAwayConstAnalysis::list(const Expr *E, SourceLocation Loc,
       << Outcome;
   if (!Detail.empty())
     Out << " " << Detail;
-  if (Check.Listed.insert(Line).second)
+  if (Check->Listed.insert(Line).second)
     llvm::outs() << Line << "\n";
 }
 
@@ -1950,7 +1997,7 @@ void CCastAwayConstAnalysis::judgeMisuse(const Decl *D) {
   if (const auto *Function = dyn_cast<FunctionDecl>(D)) {
     // [FIRST] for the function and each of its parameters.
     if (statedOnlyLater(Function, AnnotationCastsAwayConst))
-      Check.report(Loc,
+      Check->report(Loc,
                    name(Function) +
                        " is declared DMibCastsAwayConst here, but not where it "
                        "is first declared, so the calls that see only that "
@@ -1961,20 +2008,20 @@ void CCastAwayConstAnalysis::judgeMisuse(const Decl *D) {
     if (const FunctionDecl *Function = functionOf(Parameter);
         Function && statedOnlyLater(Function, Parameter->getFunctionScopeIndex(),
                                     AnnotationCastsAwayConst))
-      Check.report(Loc,
+      Check->report(Loc,
                    name(Parameter) +
                        " is declared DMibCastsAwayConst here, but not where it "
                        "is first declared, so the calls that see only that "
                        "declaration don't know it; declare it so there",
                    SM);
     if (const std::string Text = misuse(Parameter); !Text.empty())
-      Check.report(Loc, Text, SM);
+      Check->report(Loc, Text, SM);
     return;
   } else if (const auto *Variable = dyn_cast<VarDecl>(D);
              Variable && !isa<ParmVarDecl>(Variable) &&
              Variable->getFirstDecl() != Variable &&
              !ownAnnotation(Variable->getFirstDecl())) {
-    Check.report(Loc,
+    Check->report(Loc,
                  name(Variable) +
                      " is declared DMibCastsAwayConst here, but not where it "
                      "is first declared, so the calls that see only that "
@@ -1983,7 +2030,7 @@ void CCastAwayConstAnalysis::judgeMisuse(const Decl *D) {
     return;
   }
   if (const std::string Text = misuse(D); !Text.empty())
-    Check.report(Loc, Text, SM);
+    Check->report(Loc, Text, SM);
 }
 
 void CCastAwayConstAnalysis::judgeOverride(const CXXMethodDecl *Override) {
@@ -1992,7 +2039,7 @@ void CCastAwayConstAnalysis::judgeOverride(const CXXMethodDecl *Override) {
     return;
   for (const CXXMethodDecl *Overridden : Override->overridden_methods()) {
     if (stated(Override) && !stated(Overridden))
-      Check.report(reportAt(Override->getLocation()),
+      Check->report(reportAt(Override->getLocation()),
                    name(Override) +
                        " is declared DMibCastsAwayConst, but " +
                        name(Overridden) +
@@ -2005,7 +2052,7 @@ void CCastAwayConstAnalysis::judgeOverride(const CXXMethodDecl *Override) {
          ++Index)
       if (stated(Override->getParamDecl(Index)) &&
           !stated(Overridden->getParamDecl(Index)))
-        Check.report(reportAt(Override->getParamDecl(Index)->getLocation()),
+        Check->report(reportAt(Override->getParamDecl(Index)->getLocation()),
                      name(Override->getParamDecl(Index)) + " of " +
                          name(Override) +
                          " is declared DMibCastsAwayConst, but the same "
@@ -2026,11 +2073,11 @@ bool CCastAwayConstAnalysis::castsAwayParameter(const FunctionDecl *Function,
   if (Function->getTemplateSpecializationKind() == TSK_ExplicitSpecialization)
     Function = Function->getMostRecentDecl();
   const auto Key = std::make_pair(static_cast<const Decl *>(Function), Index);
-  if (auto Found = Check.ParameterCache.find(Key);
-      Found != Check.ParameterCache.end())
+  if (auto Found = Facts.ParameterCache.find(Key);
+      Found != Facts.ParameterCache.end())
     return Found->second;
   const bool Result = castsAwayParameterUncached(Function, Index);
-  Check.ParameterCache[Key] = Result;
+  Facts.ParameterCache[Key] = Result;
   return Result;
 }
 
@@ -2045,7 +2092,7 @@ bool CCastAwayConstAnalysis::castsAwayParameterUncached(
         credited(Method))
       return true;
   }
-  for (const auto &Entry : Check.CastsAwayConstFunctions)
+  for (const auto &Entry : Facts.CastsAwayConstFunctions)
     if ((Entry.Index < 0 || static_cast<unsigned>(Entry.Index) == Index) &&
         entryNames(Function, Entry.Name)) {
       // Not an overload that gives back const (libc++'s const strchr).
@@ -2062,12 +2109,12 @@ std::optional<unsigned>
 CCastAwayConstAnalysis::castHelperParameter(const FunctionDecl *Function) const {
   if (!Function || !mayBeAnnotated(Function))
     return std::nullopt;
-  if (auto Found = Check.HelperCache.find(Function);
-      Found != Check.HelperCache.end())
+  if (auto Found = Facts.HelperCache.find(Function);
+      Found != Facts.HelperCache.end())
     return Found->second < 0 ? std::nullopt
                              : std::optional<unsigned>(Found->second);
   const std::optional<unsigned> Result = castHelperParameterUncached(Function);
-  Check.HelperCache[Function] = Result ? static_cast<int>(*Result) : -1;
+  Facts.HelperCache[Function] = Result ? static_cast<int>(*Result) : -1;
   return Result;
 }
 
@@ -2546,7 +2593,8 @@ void CCastAwayConstAnalysis::objectRoots(const Expr *E, CRoots &Roots,
     }
     // A member declared so, a reference member, a mutable member or a const
     // member is a root itself; a by-value member is a part of its object.
-    if (stated(Field) || Field->getType()->isReferenceType() ||
+    // A trace for the flow engine stops at the member: the view is of it.
+    if (Designating || stated(Field) || Field->getType()->isReferenceType() ||
         Field->isMutable() || isConst(Field->getType(), Context)) {
       CRoot Root;
       Root.Kind = ERoot::Declaration;
@@ -2801,7 +2849,7 @@ void CCastAwayConstAnalysis::pointerRoots(const Expr *P, CRoots &Roots,
       return;
     }
     if (Call->getNumArgs() == 1 &&
-        listedFunction(Call->getDirectCallee(), Check.BitCastFunctions)) {
+        listedFunction(Call->getDirectCallee(), Facts.BitCastFunctions)) {
       BitCastRoots(Call->getArg(0));
       return;
     }
@@ -3312,10 +3360,10 @@ void CCastAwayConstAnalysis::integerTerms(const Expr *I,
 bool CCastAwayConstAnalysis::narrowsPointers(const Decl *Function) {
   if (!Function || !Function->getBody())
     return false;
-  if (auto Found = Check.NarrowsCache.find(Function);
-      Found != Check.NarrowsCache.end())
+  if (auto Found = Facts.NarrowsCache.find(Function);
+      Found != Facts.NarrowsCache.end())
     return Found->second;
-  Check.NarrowsCache[Function] = false;
+  Facts.NarrowsCache[Function] = false;
   // Every conversion of the body (not of a closure's body, another
   // function) to an integer narrower than a pointer: from a pointer, from an
   // integer the walk makes from a pointer (or a tag of one, or an integer
@@ -3360,7 +3408,7 @@ bool CCastAwayConstAnalysis::narrowsPointers(const Decl *Function) {
   }
   Body = SavedBody;
   Narrows = Narrows || (Unknown && FromPointer);
-  Check.NarrowsCache[Function] = Narrows;
+  Facts.NarrowsCache[Function] = Narrows;
   return Narrows;
 }
 
@@ -3373,7 +3421,7 @@ bool CCastAwayConstAnalysis::writtenOnce(const VarDecl *Variable) {
   const Decl *Function = Owner ? Decl::castFromDeclContext(Owner) : nullptr;
   if (!Function)
     return false;
-  auto &Cache = Check.WrittenCache;
+  auto &Cache = Facts.WrittenCache;
   auto Found = Cache.find(Function);
   if (Found == Cache.end()) {
     llvm::DenseSet<const VarDecl *> Written;
@@ -3723,7 +3771,7 @@ CCastAwayConstAnalysis::CUse CCastAwayConstAnalysis::useOf(CLevels Levels,
           return Done(EUse::ReadOnlyDeclaration);
         // A variable the option lists by name, `__crashreporter_info__`.
         if (const auto *Variable = dyn_cast<VarDecl>(Destination))
-          for (const auto &Entry : Check.ReadOnlyDeclarations)
+          for (const auto &Entry : Facts.ReadOnlyDeclarations)
             if (Entry.Index < 0 && entryNames(Variable, Entry.Name))
               return Done(EUse::ReadOnlyDeclaration);
       }
@@ -3868,7 +3916,7 @@ void CCastAwayConstAnalysis::destinationDecls(
 
 bool CCastAwayConstAnalysis::listedReadOnlyParameter(
     const FunctionDecl *Function, unsigned Index) const {
-  for (const auto &Entry : Check.ReadOnlyDeclarations)
+  for (const auto &Entry : Facts.ReadOnlyDeclarations)
     if ((Entry.Index < 0 || static_cast<unsigned>(Entry.Index) == Index) &&
         entryNames(Function, Entry.Name))
       return true;
@@ -3876,7 +3924,7 @@ bool CCastAwayConstAnalysis::listedReadOnlyParameter(
 }
 
 bool CCastAwayConstAnalysis::listedReadOnlyField(const FieldDecl *Field) const {
-  for (const auto &Entry : Check.ReadOnlyDeclarations)
+  for (const auto &Entry : Facts.ReadOnlyDeclarations)
     if (Entry.Index < 0 && StringRef(Entry.Name).contains("::") &&
         entryNames(Field, Entry.Name))
       return true;
@@ -3885,7 +3933,7 @@ bool CCastAwayConstAnalysis::listedReadOnlyField(const FieldDecl *Field) const {
 
 const RecordDecl *
 CCastAwayConstAnalysis::entryRecord(StringRef Qualifier) const {
-  auto [Found, Inserted] = Check.EntryRecords.try_emplace(Qualifier, nullptr);
+  auto [Found, Inserted] = Facts.EntryRecords.try_emplace(Qualifier, nullptr);
   if (!Inserted)
     return Found->second;
   if (Qualifier.starts_with("::"))
@@ -4279,7 +4327,7 @@ void CCastAwayConstAnalysis::judge(const CSite &Site, const CRoots &Roots,
         continue;
       }
       RootReported = true;
-      Check.report(Site.Loc, reportText(Root, Site, Level), SM, Site.Note);
+      Check->report(Site.Loc, reportText(Root, Site, Level), SM, Site.Note);
       Outcome += (Outcome.empty() ? "" : ",") + ("reported:" +
                  rootName(Root.Kind) + "@" + std::to_string(Level)).str();
       break;
@@ -4316,7 +4364,7 @@ void CCastAwayConstAnalysis::judgeConversion(const CastExpr *Cast,
   // A translation unit that doesn't compile: its casts that change
   // qualifiers are listed, judged nowhere (§5.6).
   if (Uncompilable) {
-    if (!Removing || Check.DebugSites.empty() ||
+    if (!Removing || Check->DebugSites.empty() ||
         SM.isInSystemHeader(SM.getExpansionLoc(Cast->getBeginLoc())))
       return;
     const QualType From = Operand->getType();
@@ -4458,7 +4506,7 @@ void CCastAwayConstAnalysis::judgeConversion(const CastExpr *Cast,
   // A type the table doesn't classify at one of its levels: what is taken
   // away there can't be told (after the fourth audit).
   if (!Change.Unclassified.isNull()) {
-    Check.report(Site.Loc,
+    Check->report(Site.Loc,
                  "the type '" + Change.Unclassified.getAsString() +
                      "' at a level of this conversion is one the check "
                      "doesn't analyse, so whether const is taken away from "
@@ -4471,10 +4519,7 @@ void CCastAwayConstAnalysis::judgeConversion(const CastExpr *Cast,
   }
   if (Change.Const) {
     CRoots Roots;
-    if (Glvalue)
-      objectRoots(Operand, Roots);
-    else
-      pointerRoots(Operand, Roots);
+    castOperandRoots(Operand, Glvalue, Roots);
     judge(Site, Roots, Change.Const);
   }
   if (Change.UnsafeAddLevels)
@@ -4493,7 +4538,7 @@ void CCastAwayConstAnalysis::judgeUnsafeAdd(const CSite &Site, CLevels Levels,
          ("adds-const-below:" + useName(Use.Kind)).str());
     return;
   }
-  Check.report(Site.Loc,
+  Check->report(Site.Loc,
                "const is added here below a level that isn't const, through "
                "which a pointer to const can be stored where a pointer to "
                "non-const is read back; make the levels above it const too, "
@@ -4740,7 +4785,7 @@ bool CCastAwayConstAnalysis::judgeFilledMembers(
     if (!declaredSlot(Field))
       continue;
     Judged = true;
-    Check.report(Site.Loc, declaredViewText(Field), SM, Site.Note);
+    Check->report(Site.Loc, declaredViewText(Field), SM, Site.Note);
     list(Site.E, Site.Loc, Site.Operand, Kind, "reported",
          "reported:declared-member");
   }
@@ -4997,8 +5042,8 @@ bool CCastAwayConstAnalysis::callMayBeSite(const CallExpr *Call,
       Method && Method->isInstance() && Method->isConst() &&
       mayBeAnnotated(Method) && credited(Method))
     return true;
-  if (listedFunction(Callee, Check.MemoryCopyFunctions) ||
-      listedFunction(Callee, Check.BitCastFunctions))
+  if (listedFunction(Callee, Facts.MemoryCopyFunctions) ||
+      listedFunction(Callee, Facts.BitCastFunctions))
     return true;
   unsigned First = 0;
   if (const FunctionDecl *Target = actorCallTarget(Call, First))
@@ -5088,11 +5133,11 @@ void CCastAwayConstAnalysis::judgeCall(const Expr *E,
           judgeArgument(Call->getArg(First + Index), Target->getParamDecl(Index),
                         Target, Call);
     // Site 5: a typed copy of the bytes of a pointer to const.
-    if (listedFunction(Callee, Check.MemoryCopyFunctions) &&
+    if (listedFunction(Callee, Facts.MemoryCopyFunctions) &&
         Call->getNumArgs() >= 2)
       judgeMemoryCopy(Call, Call->getArg(0), Call->getArg(1));
     // Site 4: a bit cast by a function.
-    if (listedFunction(Callee, Check.BitCastFunctions) &&
+    if (listedFunction(Callee, Facts.BitCastFunctions) &&
         Call->getNumArgs() == 1)
       judgeBitCast(Call, Call->getArg(0), Call->getType());
     return;
@@ -5453,7 +5498,7 @@ void CCastAwayConstAnalysis::judgeDeclaredView(const Expr *Ref,
     list(Ref, Loc, Ref, Kind, "consumed", useName(Use.Kind));
     return;
   }
-  Check.report(Loc, declaredViewText(Declared), SM, Note);
+  Check->report(Loc, declaredViewText(Declared), SM, Note);
   list(Ref, Loc, Ref, Kind, "reported", "reported:declared-view");
 }
 
@@ -5474,7 +5519,7 @@ void CCastAwayConstAnalysis::judgeUnion(const RecordDecl *Union) {
               stripAllQualifiers(Type, Context) &&
           !levelChange(Type, Them, /*Glvalue=*/false, Context).Const)
         continue;
-      Check.report(reportAt(Member->getLocation()),
+      Check->report(reportAt(Member->getLocation()),
                    name(Member) +
                        " holds a pointer to const in a union with " +
                        name(Other) +
@@ -5566,7 +5611,7 @@ bool CCastAwayConstAnalysis::namesAnnotated(const FunctionDecl *Function) const 
 
 void CCastAwayConstAnalysis::reportNaming(const FunctionDecl *Function,
                                           SourceLocation Loc) {
-  Check.report(reportAt(Loc),
+  Check->report(reportAt(Loc),
                "a pointer to " + name(Function) +
                    ", which takes the const away from what it is given, can "
                    "call it with what isn't verified to allow it; call it "
@@ -5714,7 +5759,7 @@ void CCastAwayConstAnalysis::judgeConvertedArguments(
            "const-view");
       continue;
     }
-    Check.report(At, declaredViewText(D), SM, Note);
+    Check->report(At, declaredViewText(D), SM, Note);
     list(Reference, At, Reference, "declared-view", "reported",
          "reported:declared-view");
   }
@@ -5762,7 +5807,7 @@ void CCastAwayConstAnalysis::judgeNotClassified(const Stmt *S) {
     list(nullptr, Loc, nullptr, "not-classified", "not-a-site", Detail);
     return;
   }
-  Check.report(Loc,
+  Check->report(Loc,
                "a pointer to const is given here to " +
                    std::string(S->getStmtClassName()) +
                    ", which the check doesn't analyse, so what it does with "
@@ -5770,6 +5815,100 @@ void CCastAwayConstAnalysis::judgeNotClassified(const Stmt *S) {
                    "or keep it out of the construct",
                SM);
   list(nullptr, Loc, nullptr, "not-classified", "reported", Detail);
+}
+
+// ===========================================================================
+// The facts the flow engine asks (CastAwayConstFacts.h)
+// ===========================================================================
+
+CCastAwayConstTrace CCastAwayConstAnalysis::trace(const Expr *Operand) {
+  CCastAwayConstTrace Trace;
+  if (!Operand)
+    return Trace;
+  CRoots Roots;
+  if (Operand->isGLValue())
+    castOperandRoots(Operand, /*Glvalue=*/true, Roots);
+  else if (isPointerLike(Operand->getType(), Context))
+    castOperandRoots(Operand, /*Glvalue=*/false, Roots);
+  else if (isIntegerType(Operand->getType()))
+    integerRoots(Operand, Roots);
+  else
+    Trace.bUntraced = true;
+  for (const CRoot &Root : Roots) {
+    switch (Root.Kind) {
+    case ERoot::Declaration:
+      // The declaration's own object; or what a reference declaration
+      // refers to, which is the declaration's as well as an object the
+      // trace can't tell (what it was bound to); what a pointer declaration
+      // points to is not its object.
+      if (!Root.CutOff && Root.Decl &&
+          (Root.Level == 0 ||
+           (Root.Level == 1 && Root.Decl->getType()->isReferenceType()))) {
+        if (!llvm::is_contained(Trace.Declarations, Root.Decl))
+          Trace.Declarations.push_back(Root.Decl);
+        if (Root.Level == 0)
+          continue;
+      }
+      Trace.bUntraced = true;
+      continue;
+    case ERoot::This:
+    case ERoot::Constant:
+    case ERoot::Narrow:
+      // The object a member function is called on, null, an integer that
+      // can't hold a pointer: no declaration, nothing unknown.
+      if (Root.CutOff)
+        Trace.bUntraced = true;
+      continue;
+    case ERoot::StringLiteral:
+    case ERoot::ConstTemporary:
+    case ERoot::Call:
+    case ERoot::Integer:
+    case ERoot::Other:
+      break;
+    }
+    // No declaration: the check reports the cast unless it justifies the
+    // root, as a place the function holds without const (a non-const
+    // reference a call gives) whose declaration can't be told.
+    CSite Site;
+    Site.Kind = ESite::Cast;
+    std::string Reason;
+    if (justified(Root, 1, Site, CUse(), Reason)) {
+      if (Reason == "place")
+        Trace.bUntracedPlace = true;
+    } else
+      Trace.bUntraced = true;
+  }
+  return Trace;
+}
+
+bool castAwayConstCredited(const Decl *D, CCastAwayConstFacts &Facts,
+                           ASTContext &Context) {
+  return CCastAwayConstAnalysis(nullptr, Facts, Context).credited(D);
+}
+
+std::optional<unsigned> castHelperParameter(const FunctionDecl *Function,
+                                            CCastAwayConstFacts &Facts,
+                                            ASTContext &Context) {
+  return CCastAwayConstAnalysis(nullptr, Facts, Context)
+      .castHelperParameter(Function);
+}
+
+CCastAwayConstTrace castAwayConstTrace(const Expr *Operand, const Decl *Body,
+                                       CCastAwayConstFacts &Facts,
+                                       ASTContext &Context) {
+  CCastAwayConstAnalysis Analysis(nullptr, Facts, Context);
+  Analysis.Body = Body;
+  Analysis.Designating = true;
+  return Analysis.trace(Operand);
+}
+
+CCastAwayConstOptions castAwayConstBuiltInOptions() {
+  CCastAwayConstOptions BuiltIn;
+  BuiltIn.CastsAwayConstFunctions = BuiltInCastsAwayConstFunctions.str();
+  BuiltIn.ReadOnlyDeclarations = BuiltInReadOnlyDeclarations.str();
+  BuiltIn.MemoryCopyFunctions = BuiltInMemoryCopyFunctions.str();
+  BuiltIn.BitCastFunctions = BuiltInBitCastFunctions.str();
+  return BuiltIn;
 }
 
 } // namespace clang::tidy::malterlib

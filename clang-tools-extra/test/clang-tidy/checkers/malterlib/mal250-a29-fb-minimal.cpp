@@ -20,6 +20,7 @@ struct CApp : CPhaseActor
 	void f1() { CEntry *const *pc = (fg_Nop(), &mp_pCur); *static_cast<CEntry **>(const_cast<void *>(static_cast<void const *>(pc))) = &g_Foreign; }
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:34: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or give{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:45: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or give{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-3]]:57: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 	void f2() { CEntry *const *pc = (fg_Nop(), &mp_pCur); *reinterpret_cast<CEntry **>(reinterpret_cast<TUPtr>(pc)) = &g_Foreign; }
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:34: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or give{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:45: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or give{{.*}}
@@ -35,6 +36,7 @@ struct CApp : CPhaseActor
 	void f6() { CEntry *const *pc = (fg_Nop(), &mp_pCur); *const_cast<CEntry const **>(pc) = &g_Foreign; }
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:34: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or give{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:45: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or give{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-3]]:57: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 	void f7() const { *__builtin_bit_cast(CEntry **, &mp_pCur) = &g_Foreign; }
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:51: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or give{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:51: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but is changed or give{{.*}}

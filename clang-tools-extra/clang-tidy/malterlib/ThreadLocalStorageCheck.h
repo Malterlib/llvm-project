@@ -162,6 +162,11 @@ private:
   /// The new engine's debug mode (the option `DebugExclusions`: `engine`,
   /// `count` or `list`), as malterlib-actor-phase's (LOWERING.md §14).
   const std::string DebugExclusions;
+  /// The configuration of malterlib-cast-away-const (whether it runs, its
+  /// lists), read once whether or not it runs: the new engine asks that
+  /// check's facts of declarations and leaves to it the casts it reports
+  /// (CONTRACTS.md §2.12 phase 2).
+  CCastAwayConstOptions CastAwayConst;
   /// Of `both`, the old engine's findings of list D, compared with the new
   /// engine's at the end of the translation unit.
   std::vector<CEngineFinding> OldReturns;

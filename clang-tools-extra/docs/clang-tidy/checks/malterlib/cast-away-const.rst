@@ -169,6 +169,22 @@ or in the ``CheckOptions`` of a ``.clang-tidy`` file, or on the command line:
 
 A ``.clang-tidy`` value wins over the options file's.
 
+With the annotation checks
+--------------------------
+
+The new engine of malterlib-actor-phase and malterlib-thread-local-storage
+asks this check's facts of declarations whether or not it is enabled: at a
+cast that takes const away, the view the cast forms is of the declarations
+this check's peeling traces its operand back to (a pointer local written only
+by its initializer, a reference local, a conditional's arms, a comma, casts
+that keep the object), judged as any view those checks judge: consumed where
+it is formed, or reported there. A cast whose operand traces to no declaration
+(a call's result, a value held in a struct member, a capture) is reported by
+this check when it is enabled; when it isn't, those checks report it for each
+annotated slot or collection of the type the cast gives, as before. A cast
+this check allows as a place it can't name (a non-const reference a call
+gives) is reported by them either way.
+
 Options
 -------
 

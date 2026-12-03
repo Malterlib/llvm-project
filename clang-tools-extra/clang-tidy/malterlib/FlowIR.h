@@ -245,6 +245,12 @@ struct CInstruction {
   /// runs, a cleanup function, `va_arg`). For diagnostics only: no rule
   /// decides on it (LOWERING.md §3).
   bool bImplicit = false;
+  /// Of a `ptr unconst`: some way its operand can be made is traced back to
+  /// no declaration (Traced), and malterlib-cast-away-const reports the cast
+  /// (bUntraced) or justifies it as a place whose declaration can't be told
+  /// (bUntracedPlace).
+  bool bUntraced = false;
+  bool bUntracedPlace = false;
   /// Of a call: the promise call a `co_return` makes (`return_value`,
   /// `return_void`), found from the CoreturnStmt; row 8 (d) of CONTRACTS.md
   /// §1.C.2 decides on the IR whether its argument is exempt.
@@ -314,6 +320,10 @@ struct CInstruction {
   /// Of an `ends`, the objects whose lifetimes end, by place (no order is
   /// meant).
   llvm::SmallVector<CEnd, 0> Ends;
+  /// Of a `ptr unconst`: the declarations its operand is traced back to by
+  /// malterlib-cast-away-const's peeling (castAwayConstTrace, CONTRACTS.md
+  /// §2.12 phase 2): the view the cast forms is of these.
+  llvm::SmallVector<const ValueDecl *, 0> Traced;
   /// The views of annotated declarations this instruction forms that are
   /// CONST by the old engine's condition, decided at the expression naming
   /// the declaration (CONTRACTS.md §2.5.0, 2026-12-03; LOWERING.md §15): bit

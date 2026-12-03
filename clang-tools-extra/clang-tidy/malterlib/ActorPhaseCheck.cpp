@@ -40,6 +40,7 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
       FreshKeyFunctions(listOption("FreshKeyFunctions", "")),
       NodeStableContainers(
           listOption("NodeStableContainers", BuiltInNodeStableContainers)) {
+  CastAwayConst = castAwayConstOptions(*this);
   splitOptionList(NodeStableContainers, NodeStableContainerList);
   splitOptionList(RemovingMethods, RemovingMethodList);
   splitOptionList(IteratorMethods, IteratorMethodList);
@@ -2143,7 +2144,8 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         if (bNew)
           It->second = rootRemovesFrom(Owner, Member, Context);
         return It->second;
-      });
+      },
+      &CastAwayConst);
   if (Engine == flow::EEngine::New) {
     for (const CStaticFinding &Each : Run.Findings)
       reportStatic(Each, Context);

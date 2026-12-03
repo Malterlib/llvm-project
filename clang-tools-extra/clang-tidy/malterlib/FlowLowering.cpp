@@ -330,6 +330,20 @@ public:
   CRegistrationDecisions Decisions;
 
 private:
+  /// What malterlib-cast-away-const knows of declarations (the engine's, or
+  /// the lowering's own of the built-in lists).
+  CCastAwayConstFacts &constFacts() {
+    if (Stats.ConstFacts)
+      return *Stats.ConstFacts;
+    if (!OwnConstFacts)
+      OwnConstFacts =
+          std::make_unique<CCastAwayConstFacts>(castAwayConstBuiltInOptions());
+    return *OwnConstFacts;
+  }
+  std::unique_ptr<CCastAwayConstFacts> OwnConstFacts;
+  /// The body the code of context \p Ctx is written in: the innermost lambda
+  /// called in place, or the root's function, block or method.
+  const Decl *bodyOf(unsigned Ctx) const;
   // The parts of a root.
   bool lowerFunction(const FunctionDecl *Function, const Stmt *Body);
   bool lowerCoroutine(const FunctionDecl *Function,
@@ -4949,6 +4963,17 @@ const APValue *nonOdrConstant(const Expr *E) {
   return nullptr;
 }
 
+const Decl *CLowering::bodyOf(unsigned Ctx) const {
+  for (unsigned At = Ctx; At; At = Contexts[At].Parent)
+    if (Contexts[At].Kind == EContext::InlinedLambda && Contexts[At].Lambda)
+      return Contexts[At].Lambda->getCallOperator();
+  if (Root.Function)
+    return Root.Function;
+  if (Root.Block)
+    return Root.Block->getBlockDecl();
+  return Root.Method;
+}
+
 COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
   const Expr *Operand = E->getSubExpr();
   const COperand Value = valueOf(Ctx, Operand);
@@ -4971,14 +4996,21 @@ COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
   // A cast that removes const: `ptr unconst`, with the types its operand and
   // its result point or refer to (CONTRACTS.md §2.5.0, "A cast that removes
   // const forms a view": the rules judge it by its pointee type).
+  // The view it forms is of the declarations malterlib-cast-away-const's
+  // peeling traces the operand back to (CONTRACTS.md §2.12 phase 2).
   auto Unconsted = [&](COperand From, QualType FromPointee,
                        QualType ToPointee) -> COperand {
+    const CCastAwayConstTrace Trace =
+        castAwayConstTrace(Operand, bodyOf(Ctx), constFacts(), Context);
     const unsigned Register =
         emitResult(EOp::Pointer, Ctx, E, false, {}, {From}, nullptr,
                    static_cast<uint8_t>(EPointer::Unconst));
     CInstruction &Made = IR.Blocks[Current].Instructions.back();
     Made.ObjectType = FromPointee;
     Made.Type = ToPointee;
+    Made.Traced.assign(Trace.Declarations.begin(), Trace.Declarations.end());
+    Made.bUntraced = Trace.bUntraced;
+    Made.bUntracedPlace = Trace.bUntracedPlace;
     return {EOperand::Register, Register};
   };
   // Whether a pointer or reference changes its pointee's const.
