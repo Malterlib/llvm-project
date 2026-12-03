@@ -343,6 +343,7 @@ namespace NNgb
 		CE *f_C27(DMibNotGivenBack CE *_p, CE *_q) { return _p == _q ? _q : nullptr; } // C another parameter, compared with it
 		CE *f_C28(DMibNotGivenBack CHint const &_Hint) { return fg_Two(_Hint, g_Hint); } // C given to the parameter declared so
 		CE *f_C29(DMibNotGivenBack CE *_p) { return fg_ReadLast(); } // C a callee reading memory the body gave nothing
+		CE *f_C31(DMibNotGivenBack CHint const *_pHint) { return fg_ByIndex(_pHint->m_Index); } // C a number read through a pointer key
 		CBytes f_C30(DMibNotGivenBack CE *_p)
 		{
 			CBytes Bytes;

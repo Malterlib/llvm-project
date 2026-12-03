@@ -4301,6 +4301,17 @@ bool CVerification::ownLoaded(const COperand &Designated, CProofs &Seen) {
   case EOperand::Unknown:
     return false;
   }
+  // What can't designate anything gives nothing back: of a member, by its
+  // declared type (of anything else the type isn't told here).
+  if (const auto It = Definitions.find(Designated.Id);
+      It != Definitions.end() && It->second.size() == 1) {
+    const CInstruction &Made =
+        IR.Blocks[It->second[0].first].Instructions[It->second[0].second];
+    if (const auto *Field = dyn_cast_or_null<FieldDecl>(Made.Declaration);
+        Made.Op == EOp::Field && Field &&
+        !ownMayCarry(Field->getType(), Context, Types))
+      return true;
+  }
   // Through an address that is own: the places its form names, and memory
   // (what a loaded pointer designates is memory: no value designates an
   // EXACT cell).

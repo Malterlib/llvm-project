@@ -53,6 +53,7 @@ bool implicitNoexcept(const CXXRecordDecl *Class);
 const APValue *constantInitializer(const VarDecl *Variable);
 /// Of a name used without an odr-use because it is a constant, its value.
 const APValue *nonOdrConstant(const Expr *E);
+static const APValue *constantValueOf(const VarDecl *Variable);
 /// What a builtin call is lowered as (LOWERING.md §9's builtin list).
 enum class EBuiltin : uint8_t {
   /// A value computed from its operands (`compute`).
@@ -4013,7 +4014,7 @@ COperand CLowering::variablePlace(unsigned Ctx, const ValueDecl *Declared,
     if (const APValue *Bound =
             Variable->getType()->isReferenceType() &&
                     Variable->isUsableInConstantExpressions(Context)
-                ? Variable->evaluateValue()
+                ? constantValueOf(Variable)
                 : nullptr;
         Bound && Bound->isLValue() && !Bound->isNullPointer())
       if (const COperand Place = constantPlace(Ctx, Ref, *Bound);
@@ -4833,6 +4834,19 @@ EBuiltin builtinClassOf(unsigned Builtin, const ASTContext &Context) {
   }
 }
 
+/// The value of the constant variable \p Variable, evaluated on the
+/// declaration that has its initializer: the declaration a name refers to may
+/// have none (a static data member's definition outside its class, an
+/// `extern` declaration); none when no declaration has one that can be
+/// evaluated.
+static const APValue *constantValueOf(const VarDecl *Variable) {
+  const VarDecl *Initialized = nullptr;
+  const Expr *Init = Variable ? Variable->getAnyInitializer(Initialized) : nullptr;
+  if (!Init || !Initialized || Init->isValueDependent() || Init->containsErrors())
+    return nullptr;
+  return Initialized->evaluateValue();
+}
+
 const APValue *nonOdrConstant(const Expr *E) {
   // A name of a variable or a static member, used without an odr-use
   // because it is a constant: its value.
@@ -4857,7 +4871,7 @@ const APValue *nonOdrConstant(const Expr *E) {
     const auto *Variable = dyn_cast_or_null<VarDecl>(Named);
     if (!Variable)
       return nullptr;
-    const APValue *Value = Variable->evaluateValue();
+    const APValue *Value = constantValueOf(Variable);
     if (!Value || !Variable->getType()->isReferenceType())
       return Value;
     // A reference's constant is what it refers to, never what reading it
@@ -4871,7 +4885,7 @@ const APValue *nonOdrConstant(const Expr *E) {
     if (!Referent || Referent->getType()->isReferenceType() ||
         !Referent->isUsableInConstantExpressions(Referent->getASTContext()))
       return nullptr;
-    return Referent->evaluateValue();
+    return constantValueOf(Referent);
   }
   }
   return nullptr;
