@@ -583,6 +583,10 @@ private:
   argumentsOf(unsigned Ctx, const Stmt *Call, const CEffects &Of,
               llvm::SmallVectorImpl<const Stmt *> *Sources = nullptr);
   COperand call(unsigned Ctx, const CallExpr *E);
+  /// `__builtin_malterlib_destroy(p, ppMemory)` (the fork's builtin under
+  /// -fmalterlib-sized-destructors), given its two arguments \p Arguments.
+  COperand malterlibDestroy(unsigned Ctx, const CallExpr *E,
+                            llvm::ArrayRef<COperand> Arguments);
   COperand inlineLambda(unsigned Ctx, const CallExpr *E,
                         const LambdaExpr *Lambda);
   COperand castOf(unsigned Ctx, const CastExpr *E);
@@ -4502,6 +4506,10 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
   const llvm::SmallVector<COperand, 4> Arguments =
       argumentsOf(Ctx, E, Of, &Sources);
   const FunctionDecl *Callee = E->getDirectCallee();
+  if (Callee &&
+      Callee->getBuiltinID() == Builtin::BI__builtin_malterlib_destroy &&
+      Arguments.size() == 2)
+    return malterlibDestroy(Ctx, E, Arguments);
   // A builtin, by its ID (LOWERING.md §9's builtin list, review 6's #10):
   // a value computation, a call with a known meaning (or a library
   // function's, a call like any), or else an `unknown` over its operands.
@@ -4601,6 +4609,60 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
   if (!Register)
     return {};
   return {EOperand::Register, Register};
+}
+
+COperand CLowering::malterlibDestroy(unsigned Ctx, const CallExpr *E,
+                                    llvm::ArrayRef<COperand> Arguments) {
+  // It runs the destructor of the dynamic type of `*p` (by the deleting
+  // destructor in its sized mode, which frees nothing), as the explicit
+  // destructor call `p->~T()` does: the same call of T's virtual destructor
+  // (its overrider when the dynamic type is known), which can throw as that
+  // destructor can, and the end of the object's lifetime. Before it, it reads
+  // the dynamic type for the address of the complete object
+  // (`dynamic_cast<void *>(p)`), which it stores into `*ppMemory` after; it
+  // gives the dynamic type's size, a number.
+  const Expr *Written = E->getArg(0);
+  const CXXRecordDecl *Class = Written->getType()->getPointeeCXXRecordDecl();
+  const CXXDestructorDecl *Destructor =
+      Class && Class->hasDefinition() ? Class->getDefinition()->getDestructor()
+                                      : nullptr;
+  const COperand Object = derefOf(Ctx, E, Arguments[0]);
+  load(Ctx, E, Object);
+  const COperand Complete = {
+      EOperand::Register,
+      emitResult(EOp::Pointer, Ctx, E, false, {}, {Arguments[0]}, nullptr,
+                 static_cast<uint8_t>(EPointer::Dynamic))};
+  if (Destructor) {
+    ECall Kind = ECall::Direct;
+    const FunctionDecl *Called = Destructor;
+    if (Destructor->isVirtual()) {
+      if (const CXXMethodDecl *Overrider = overriderIn(
+              Destructor, dynamicTypeKnown(Destructor, Written, Arguments[0])))
+        Called = Overrider;
+      else
+        Kind = ECall::Virtual;
+    }
+    CInstruction &Made = emit(EOp::Call, Ctx, E);
+    Made.Kind = static_cast<uint8_t>(Kind);
+    Made.Declaration = Called;
+    Made.Operands.push_back(Object);
+    Made.OperandSources.push_back(Written);
+    Made.OperandOwnTypes.push_back(ownTypesOf(Written));
+    Made.ObjectType = Written->getType()->getPointeeType();
+    if (mayThrow(Called, Called->getType()))
+      throwing(Ctx, E);
+  } else {
+    // A destructor clang didn't resolve (Sema requires a virtual one): what
+    // can't be told, as a call by the builtin's declaration is.
+    CInstruction &Made = emit(EOp::Call, Ctx, E);
+    Made.Declaration = E->getDirectCallee();
+    Made.Operands.push_back(Object);
+    throwing(Ctx, E);
+  }
+  if (Object.Kind != EOperand::Unknown)
+    emit(EOp::EndLife, Ctx, E).Target = Object;
+  store(Ctx, E, derefOf(Ctx, E, Arguments[1]), Complete, EStore::Assign);
+  return compute(Ctx, E, {});
 }
 
 const CXXRecordDecl *CLowering::dynamicTypeKnown(const CXXMethodDecl *Method,
