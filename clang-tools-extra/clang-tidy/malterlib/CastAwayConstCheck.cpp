@@ -1288,7 +1288,7 @@ static constexpr llvm::StringLiteral BuiltInBitCastFunctions = "bit_cast";
 
 CastAwayConstCheck::CastAwayConstCheck(StringRef Name,
                                        ClangTidyContext *Context)
-    : MalterlibCheck(Name, Context),
+    : MalterlibCheck(Name, Context), Enabled(boolOption("Enabled", false)),
       CastsAwayConstFunctions(parseEntries(listOption(
           "CastsAwayConstFunctions", BuiltInCastsAwayConstFunctions))),
       ReadOnlyDeclarations(parseEntries(
@@ -1300,6 +1300,7 @@ CastAwayConstCheck::CastAwayConstCheck(StringRef Name,
       DebugSites(Options.get("DebugSites", "")) {}
 
 void CastAwayConstCheck::storeCheckOptions(ClangTidyOptions::OptionMap &Opts) {
+  Options.store(Opts, "Enabled", Enabled);
   Options.store(Opts, "DebugSites", DebugSites);
 }
 
@@ -1342,6 +1343,9 @@ void CastAwayConstCheck::report(SourceLocation Loc, const std::string &Text,
 // ===========================================================================
 
 void CastAwayConstCheck::registerMatchers(MatchFinder *Finder) {
+  // Off unless enabled: nothing to match, nothing run.
+  if (!Enabled)
+    return;
   // One visitor over the translation unit, which classifies every node
   // (CastAwayConstClassifier) instead of a matcher for each kind of site.
   Finder->addMatcher(translationUnitDecl().bind("unit"), this);
@@ -5487,8 +5491,11 @@ void CCastAwayConstAnalysis::judgeUnion(const RecordDecl *Union) {
 /// the target of an actor call that actorCallTarget recognises:
 /// `Actor(&C::f, ...)`, `Actor.f_Call(&C::f, ...)`, and the binder forms
 /// `Actor.f_Bind<&C::f>(...)` and f_BindByValue, the function given as the
-/// member call's template argument (after the second audit). The walk of
-/// ActorPhaseCheck's formedOnlyForCall, which replaces this one at the merge.
+/// member call's template argument (after the second audit).
+/// ActorPhaseCheck's formedOnlyForCall asks the same of a pointer formation,
+/// but takes only a callee that is the name itself: there `(*f)(...)` and
+/// `(&f)(...)` are formations, here calls. Kept apart while the old engine
+/// that formedOnlyForCall also serves is frozen.
 bool CCastAwayConstAnalysis::namedOnlyForCall(const FunctionDecl *Function) {
   // Past a template argument only the binder forms' member call counts.
   bool ThroughArgument = false;

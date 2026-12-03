@@ -1,4 +1,4 @@
-// RUN: %check_clang_tidy %s malterlib-cast-away-const %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -std=c17
+// RUN: %check_clang_tidy %s malterlib-cast-away-const %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-cast-away-const.Enabled: true}}" -- -std=c17
 
 // C: casts take const away as in C++; an implicit conversion that discards
 // const, a warning in C, is a site too, judged like the cast it stands for

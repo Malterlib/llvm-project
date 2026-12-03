@@ -63,6 +63,10 @@ private:
   /// reports note (the match is the translation unit).
   const Decl *ReportScope = nullptr;
 
+  /// Whether the check runs at all (`Enabled`, false unless the
+  /// configuration or the options file turns it on): the framework's
+  /// .clang-tidy files enable `malterlib-*`, and off it registers nothing.
+  bool Enabled;
   /// The parameter lists of CastsAwayConstFunctions, ReadOnlyDeclarations.
   std::vector<CListedEntry> CastsAwayConstFunctions;
   std::vector<CListedEntry> ReadOnlyDeclarations;

@@ -1,4 +1,4 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-cast-away-const %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-cast-away-const.CastsAwayConstFunctions: '-*;fg_Mine:1', malterlib-cast-away-const.ReadOnlyDeclarations: 'fg_Reads:0;CData::m_pReads;g_pReads', malterlib-cast-away-const.MemoryCopyFunctions: '-*;fg_Copy', malterlib-cast-away-const.BitCastFunctions: 'fg_Bits'}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-cast-away-const %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-cast-away-const.Enabled: true, malterlib-cast-away-const.CastsAwayConstFunctions: '-*;fg_Mine:1', malterlib-cast-away-const.ReadOnlyDeclarations: 'fg_Reads:0;CData::m_pReads;g_pReads', malterlib-cast-away-const.MemoryCopyFunctions: '-*;fg_Copy', malterlib-cast-away-const.BitCastFunctions: 'fg_Bits'}}" -- -I %S/Inputs
 
 // The option lists edited by the configuration: `-*` removes the built-in
 // entries, a name adds one.

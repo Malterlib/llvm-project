@@ -170,7 +170,10 @@ static bool misplacedKind(const Decl *D, StringRef Kind) {
 /// that the argument binder sees (round 355): the callee of a direct call,
 /// also with operator syntax, or the member function of a call form the
 /// binder models, an actor call `Actor(&C::f, ...)`, `Actor.f_Call(&C::f,
-/// ...)` or `Actor.f_Bind<&C::f>(...)` (actorCallTarget).
+/// ...)` or `Actor.f_Bind<&C::f>(...)` (actorCallTarget). The check
+/// malterlib-cast-away-const asks the same in CCastAwayConstAnalysis::
+/// namedOnlyForCall, which also takes `(*f)(...)` and `(&f)(...)` as calls;
+/// this one, which the frozen old engine shares, doesn't.
 static bool formedOnlyForCall(const DeclRefExpr *Ref,
                               const FunctionDecl *Function,
                               ASTContext &Context) {

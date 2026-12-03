@@ -1,4 +1,4 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-cast-away-const %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-cast-away-const.ReadOnlyDeclarations: 'z_stream::next_in;TAnonymous::m_pData;NLibrary::TAlias::m_pData;TTwice::m_pData;TMethods::f_Read:0;NMissing::TNone::m_pData'}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-cast-away-const %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-cast-away-const.Enabled: true, malterlib-cast-away-const.ReadOnlyDeclarations: 'z_stream::next_in;TAnonymous::m_pData;NLibrary::TAlias::m_pData;TTwice::m_pData;TMethods::f_Read:0;NMissing::TNone::m_pData'}}" -- -I %S/Inputs
 
 // Decision 14 (CONTRACTS §2.12): an option entry may name the record through
 // a typedef or an alias (`z_stream::next_in`); it is resolved to the

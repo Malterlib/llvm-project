@@ -1,4 +1,4 @@
-// RUN: %check_clang_tidy -std=c99,c11,c17 %s malterlib-cast-away-const %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}"
+// RUN: %check_clang_tidy -std=c99,c11,c17 %s malterlib-cast-away-const %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-cast-away-const.Enabled: true}}"
 
 // After the fifth audit: a function without a prototype (C17 and earlier; in
 // C23 `()` is a prototype) takes its arguments as C variable arguments do,

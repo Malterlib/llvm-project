@@ -148,8 +148,34 @@ right side. What the peeling can't follow to the end (a depth cut-off) is
 reported. A site written in a macro's body is reported where the macro is
 expanded, with a note where it is written.
 
+Enabling the check
+------------------
+
+The check does nothing unless its option `Enabled` is `true`: naming it among
+the checks, also through ``malterlib-*``, isn't enough, so that it isn't run on
+code that has none of its annotations yet. Turn it on in the Malterlib options
+file (the file ``malterlib.OptionsFile`` names):
+
+.. code-block:: yaml
+
+  malterlib-cast-away-const.Enabled: true
+
+or in the ``CheckOptions`` of a ``.clang-tidy`` file, or on the command line:
+
+.. code-block:: console
+
+  clang-tidy --checks='-*,malterlib-cast-away-const' \
+    --config="{CheckOptions: {malterlib.OptionsFile: 'Malterlib/Core/ClangTidyOptions.yaml', malterlib-cast-away-const.Enabled: true}}" ...
+
+A ``.clang-tidy`` value wins over the options file's.
+
 Options
 -------
+
+.. option:: Enabled
+
+   Whether the check runs. Default is `false`: off, it matches nothing and
+   costs nothing.
 
 .. option:: CastsAwayConstFunctions
 
