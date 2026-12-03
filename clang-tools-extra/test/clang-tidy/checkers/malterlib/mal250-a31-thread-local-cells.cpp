@@ -182,8 +182,7 @@ DMibReturnsThreadLocal CPlain *fg_P7_LocalLaterStore(bool _b)
 {
 	CPlain *pLocal = &t_X;
 	if (_b)
-		return pLocal; // T:C E only a later store is unproven (all stores: reported)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:10: warning: 'fg_P7_LocalLaterStore' is declared to return thread-local data of the thread that calls it (DMibRet{{.*}}
+		return pLocal; // T:C E only a later store is unproven (the stores reaching the return decide: clean in both)
 	pLocal = &g_Shared;
 	return nullptr;
 }

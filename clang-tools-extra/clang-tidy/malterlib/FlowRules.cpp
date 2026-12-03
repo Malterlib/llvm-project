@@ -637,7 +637,8 @@ private:
   /// What reading the place(s) \p Designated designates gives, proven: a
   /// local proven by all its stores, a local reference's binding, a
   /// temporary of the same full expression's initializer.
-  bool threadLocalLoaded(const COperand &Designated, CState &S, CProofs &Seen);
+  bool threadLocalLoaded(const COperand &Designated, CState &S, CProofs &Seen,
+                         std::pair<unsigned, unsigned> At);
   /// The register \p Operand that the call or construction \p Made defines
   /// is thread-local data: a recognised move or forward of what is; with
   /// nothing under initialization, a call of a function annotated the same
@@ -654,9 +655,34 @@ private:
   /// gives it; null when there isn't exactly one.
   const COperand *temporaryInitializer(unsigned Place) const;
   /// The local \p Place is proven by all its stores, by threadLocalProven.
-  bool threadLocalLocal(unsigned Place, CState &S);
-  std::optional<llvm::DenseSet<unsigned>> ThreadLocalLocals;
-  const llvm::DenseSet<unsigned> *AssumedThreadLocalLocals = nullptr;
+  /// The local \p Place read at the instruction \p At is proven by the
+  /// stores that REACH it (the old engine's condition for this rule,
+  /// CONTRACTS.md §2.8 after its first audit): a local the old engine
+  /// tracks (threadLocalTracked), each store reaching the read proven; one
+  /// a way without a store reaches, or an exceptional way (judged by every
+  /// store of the local), as the old engine has them.
+  bool threadLocalReaching(unsigned Place, std::pair<unsigned, unsigned> At,
+                           CState &S, CProofs &Seen);
+  /// The old engine's tracked local (isTrackedLocal): its address never
+  /// taken (localCandidate), no closure made with it (by copy or by
+  /// reference), no local reference bound to it.
+  bool threadLocalTracked(unsigned Place);
+  /// THE reaching-stores pass of this rule's roots, computed once per root on
+  /// the first read asked (only list D's proof asks): of each tracked local,
+  /// the stores that reach the entry of each block. A store is identified by
+  /// the instruction; ReachingEntry stands for a way on which nothing was
+  /// stored, ReachingAll for an exceptional way.
+  using CReaching = llvm::DenseMap<unsigned, llvm::SmallVector<const CInstruction *, 2>>;
+  std::optional<std::vector<CReaching>> ReachingAtBlocks;
+  /// The tracked locals the pass follows.
+  llvm::DenseSet<unsigned> ReachingPlaces;
+  const CInstruction *const ReachingEntry =
+      reinterpret_cast<const CInstruction *>(uintptr_t(1));
+  const CInstruction *const ReachingAll =
+      reinterpret_cast<const CInstruction *>(uintptr_t(2));
+  void reachingStores();
+  /// The stores of \p Reaching after \p Made.
+  void reachingStep(const CInstruction &Made, CReaching &Reaching);
 
   // `DMibReturnsPart` (CONTRACTS.md §2.9 (2), SOLVER.md §9e): what a `return`
   // gives, proven `partOf` the root the function declares, on value forms
@@ -2629,7 +2655,7 @@ bool CVerification::threadLocalProven(const COperand &Operand, CState &S,
     bool bProven = false;
     switch (Made.Op) {
     case EOp::Load:
-      bProven = threadLocalLoaded(Made.Target, S, Seen);
+      bProven = threadLocalLoaded(Made.Target, S, Seen, {Block, Index});
       break;
     case EOp::Field:
       bProven = isa_and_nonnull<FieldDecl>(Made.Declaration) &&
@@ -2716,11 +2742,12 @@ bool CVerification::threadLocalProven(const COperand &Operand, CState &S,
 }
 
 bool CVerification::threadLocalLoaded(const COperand &Designated, CState &S,
-                                      CProofs &Seen) {
+                                      CProofs &Seen,
+                                      std::pair<unsigned, unsigned> At) {
   storesByPlace();
   // A recognised move or forward designates what its argument designates.
   if (const COperand *Moved = movedArgument(Designated))
-    return threadLocalLoaded(*Moved, S, Seen);
+    return threadLocalLoaded(*Moved, S, Seen, At);
   const llvm::SmallVector<const Decl *, 2> Named = namedAll(Designated);
   // A reference variable is what it is bound to.
   if (Designated.Kind == EOperand::Place &&
@@ -2732,7 +2759,7 @@ bool CVerification::threadLocalLoaded(const COperand &Designated, CState &S,
       if (const auto It = StoresInto.find(Designated.Id);
           It != StoresInto.end() && It->second.size() == 1)
         return threadLocalProven(It->second.front(), S, Seen);
-  // A local proven by all its stores.
+  // A local proven by the stores that reach the read.
   {
     llvm::SmallVector<unsigned, 2> Places;
     llvm::DenseSet<unsigned> FormSeen;
@@ -2741,7 +2768,7 @@ bool CVerification::threadLocalLoaded(const COperand &Designated, CState &S,
           return localCandidate(Place);
         }))
       return llvm::all_of(Places, [&](unsigned Place) {
-        return threadLocalLocal(Place, S);
+        return threadLocalReaching(Place, At, S, Seen);
       });
   }
   // A temporary of the same full expression: what it was made with.
@@ -2939,42 +2966,148 @@ const FunctionDecl *CVerification::calledFunction(const COperand &Callee) {
   return bOne ? Found : nullptr;
 }
 
-bool CVerification::threadLocalLocal(unsigned Place, CState &S) {
-  if (AssumedThreadLocalLocals)
-    return Place != InitializedNow && AssumedThreadLocalLocals->contains(Place);
-  if (!ThreadLocalLocals) {
-    // The greatest set: every candidate assumed, those with a store not
-    // proven under the assumption dropped, until nothing changes.
-    llvm::DenseSet<unsigned> Assumed;
-    for (const auto &[Each, Stored] : StoresInto)
-      if (localCandidate(Each))
-        Assumed.insert(Each);
-    for (bool bChanged = true; bChanged;) {
-      bChanged = false;
-      AssumedThreadLocalLocals = &Assumed;
-      llvm::SmallVector<unsigned, 4> Dropped;
-      for (const unsigned Each : Assumed) {
-        bool bProven = true;
-        for (const COperand &Stored : StoresInto.lookup(Each)) {
-          CProofs Seen;
-          bProven = bProven && threadLocalProven(Stored, S, Seen);
-        }
-        InitializedNow = Each;
-        for (const COperand &Stored : Initializers.lookup(Each)) {
-          CProofs Seen;
-          bProven = bProven && threadLocalProven(Stored, S, Seen);
-        }
-        InitializedNow = ~0u;
-        if (!bProven)
-          Dropped.push_back(Each);
-      }
-      AssumedThreadLocalLocals = nullptr;
-      for (const unsigned Each : Dropped)
-        bChanged |= Assumed.erase(Each);
+bool CVerification::threadLocalTracked(unsigned Place) {
+  if (!localCandidate(Place))
+    return false;
+  auto Names = [&](const COperand &Operand) {
+    llvm::SmallVector<unsigned, 2> Places;
+    llvm::DenseSet<unsigned> FormSeen;
+    formPlaces(Operand, Places, FormSeen);
+    if (llvm::is_contained(Places, Place))
+      return true;
+    // A copy of it: a load of it.
+    if (Operand.Kind != EOperand::Register)
+      return false;
+    const auto It = Definitions.find(Operand.Id);
+    if (It == Definitions.end())
+      return false;
+    return llvm::any_of(It->second, [&](const auto &Where) {
+      const CInstruction &Made =
+          IR.Blocks[Where.first].Instructions[Where.second];
+      if (Made.Op != EOp::Load)
+        return false;
+      llvm::SmallVector<unsigned, 2> Loaded;
+      llvm::DenseSet<unsigned> LoadSeen;
+      formPlaces(Made.Target, Loaded, LoadSeen);
+      return llvm::is_contained(Loaded, Place);
+    });
+  };
+  // A closure made with it, by copy or by reference, a capture alone; a
+  // lambda called in place that uses it (its body is spliced here, its
+  // by-reference captures the local's own place).
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Each : Block.Instructions) {
+      if (Each.Op == EOp::MkClosure && llvm::any_of(Each.Operands, Names))
+        return false;
+      if (Each.Context < IR.Contexts.size() &&
+          IR.Contexts[Each.Context].Kind == EContext::InlinedLambda &&
+          (Names(Each.Target) || llvm::any_of(Each.Operands, Names)))
+        return false;
     }
-    ThreadLocalLocals = std::move(Assumed);
+  // A local reference bound to a local, written through or not (a reference
+  // that extends a temporary's lifetime is that temporary: the local).
+  if (Solver.place(Place).Root == ERoot::Local)
+    for (const CDiscard &Binding : IR.Bindings)
+      if (Names(Binding.Value))
+        return false;
+  return true;
+}
+
+void CVerification::reachingStep(const CInstruction &Made,
+                                 CReaching &Reaching) {
+  if (Made.Op != EOp::Store || Made.Operands.empty())
+    return;
+  llvm::SmallVector<unsigned, 2> Places;
+  llvm::DenseSet<unsigned> FormSeen;
+  formPlaces(Made.Target, Places, FormSeen);
+  for (const unsigned Place : Places) {
+    if (!ReachingPlaces.contains(Place))
+      continue;
+    // Into one place: it replaces what was there; into one of several, it is
+    // added.
+    if (Places.size() == 1)
+      Reaching[Place].clear();
+    if (!llvm::is_contained(Reaching[Place], &Made))
+      Reaching[Place].push_back(&Made);
   }
-  return ThreadLocalLocals->contains(Place);
+}
+
+void CVerification::reachingStores() {
+  if (ReachingAtBlocks)
+    return;
+  storesByPlace();
+  for (const auto &[Place, Stored] : StoresInto)
+    if (threadLocalTracked(Place))
+      ReachingPlaces.insert(Place);
+  for (const auto &[Place, Stored] : Initializers)
+    if (threadLocalTracked(Place))
+      ReachingPlaces.insert(Place);
+  std::vector<CReaching> At(IR.Blocks.size());
+  std::vector<bool> Reached(IR.Blocks.size(), false);
+  // At the entry nothing is stored in any of them.
+  for (const unsigned Place : ReachingPlaces)
+    At[0][Place] = {ReachingEntry};
+  Reached[0] = true;
+  auto Join = [](CReaching &Into, const CReaching &From) {
+    bool bChanged = false;
+    for (const auto &[Place, Stores] : From)
+      for (const CInstruction *Each : Stores)
+        if (!llvm::is_contained(Into[Place], Each)) {
+          Into[Place].push_back(Each);
+          bChanged = true;
+        }
+    return bChanged;
+  };
+  llvm::SmallVector<unsigned, 16> Work{0};
+  while (!Work.empty()) {
+    const unsigned Block = Work.pop_back_val();
+    CReaching Out = At[Block];
+    for (const CInstruction &Each : IR.Blocks[Block].Instructions)
+      reachingStep(Each, Out);
+    for (const CEdge &Edge : IR.Blocks[Block].Successors) {
+      // An exceptional way: judged by every store (the old engine's
+      // handlers see what the whole `try` stores).
+      CReaching Given = Out;
+      if (Edge.Kind == EEdge::Exception)
+        for (auto &[Place, Stores] : Given)
+          Stores.push_back(ReachingAll);
+      const bool bChanged = Join(At[Edge.Block], Given);
+      if (bChanged || !Reached[Edge.Block]) {
+        Reached[Edge.Block] = true;
+        Work.push_back(Edge.Block);
+      }
+    }
+  }
+  ReachingAtBlocks = std::move(At);
+}
+
+bool CVerification::threadLocalReaching(unsigned Place,
+                                        std::pair<unsigned, unsigned> At,
+                                        CState &S, CProofs &Seen) {
+  reachingStores();
+  if (!ReachingPlaces.contains(Place))
+    return false;
+  CReaching Reaching = (*ReachingAtBlocks)[At.first];
+  const CBlock &Block = IR.Blocks[At.first];
+  for (unsigned Index = 0; Index < At.second && Index < Block.Instructions.size();
+       ++Index)
+    reachingStep(Block.Instructions[Index], Reaching);
+  const llvm::SmallVector<const CInstruction *, 2> &Stores = Reaching[Place];
+  if (Stores.empty() || llvm::is_contained(Stores, ReachingEntry))
+    return false;
+  // An exceptional way: every store of it.
+  if (llvm::is_contained(Stores, ReachingAll)) {
+    for (const COperand &Stored : StoresInto.lookup(Place))
+      if (!threadLocalProven(Stored, S, Seen))
+        return false;
+    for (const COperand &Stored : Initializers.lookup(Place))
+      if (!threadLocalProven(Stored, S, Seen))
+        return false;
+  }
+  for (const CInstruction *Each : Stores)
+    if (Each != ReachingAll && !threadLocalProven(Each->Operands[0], S, Seen))
+      return false;
+  return true;
 }
 
 // `DMibReturnsPart` (CONTRACTS.md §2.9 (2), SOLVER.md §9e).
