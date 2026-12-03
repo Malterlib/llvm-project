@@ -38,6 +38,10 @@ enum class EAnnotation : uint8_t {
   /// `DMibReturnsGivenThreadLocal` (CONTRACTS.md §2.8): data of the thread
   /// the arguments name.
   ReturnsGivenThreadLocal,
+  /// `DMibReturnsPart` (CONTRACTS.md §2.9): each return gives null, the root
+  /// (a parameter, the object, a member of it) or a part of it by
+  /// containment.
+  ReturnsPart,
 };
 
 /// The cell of the table a row is in (CONTRACTS.md §2).
@@ -138,6 +142,10 @@ enum class EProof : uint8_t {
   /// a value form of the closed list, judged on the forms alone; the solver
   /// makes nothing of these rows.
   ThreadLocal,
+  /// `partOf` the root of the function's `DMibReturnsPart` (§2.0.1, §2.9
+  /// (2)): a value form of the closed list as the old engine accepts it,
+  /// judged on the forms alone; the solver makes nothing of these rows.
+  Part,
 };
 
 /// One row of the contract table.
@@ -160,6 +168,10 @@ llvm::ArrayRef<CRow> actorEntriesOfRows();
 /// The rows of `DMibReturnsThreadLocal` and `DMibReturnsGivenThreadLocal`, as
 /// CONTRACTS.md §2.8 states them (verified by malterlib-thread-local-storage).
 llvm::ArrayRef<CRow> threadLocalRows();
+/// The rows of `DMibReturnsPart`, as CONTRACTS.md §2.9 states them: the
+/// verification of the function's own body (the call side, §2.9 (3), is the
+/// consumers').
+llvm::ArrayRef<CRow> returnsPartRows();
 /// The text of \p Annotation, as written in the source.
 llvm::StringRef annotationName(EAnnotation Annotation);
 /// The annotations of the rule \p Annotation is verified by (list D's two
