@@ -1110,7 +1110,11 @@ namespace {
 /// nothing else makes a view const.
 class COldFormation {
 public:
-  explicit COldFormation(ASTContext &Context) : Context(Context) {}
+  /// \p Root: the declaration whose code is judged (its body, member
+  /// initializers or initializer), for the parents the translation unit's
+  /// parent map doesn't have.
+  explicit COldFormation(ASTContext &Context, const Decl *Root = nullptr)
+      : Root(Root), Context(Context) {}
 
   /// Whether the view of \p Declared that \p E (naming it) forms is const.
   bool isConst(const Expr *E, const ValueDecl *Declared) {
@@ -1299,9 +1303,54 @@ public:
   }
 
 private:
+  /// The parent of \p Node; where the translation unit's parent map has none
+  /// (code that only a type reaches, as a local class of a lambda in an alias
+  /// template), the one it has in the root's own code, as the old engine
+  /// takes parents from the body it judges.
   DynTypedNode up(const DynTypedNode &Node) {
-    return formationParent(Node, Context);
+    const DynTypedNode Parent = formationParent(Node, Context);
+    if (!Parent.getNodeKind().isNone() || !Root)
+      return Parent;
+    if (!bOwnParents) {
+      bOwnParents = true;
+      std::function<void(const Stmt *)> Add = [&](const Stmt *S) {
+        for (const Stmt *Child : S->children())
+          if (Child) {
+            OwnParents[Child] = DynTypedNode::create(*S);
+            Add(Child);
+          }
+        if (const auto *Statement = dyn_cast<DeclStmt>(S))
+          for (const Decl *Declared : Statement->decls()) {
+            OwnParents[Declared] = DynTypedNode::create(*S);
+            if (const auto *Variable = dyn_cast<VarDecl>(Declared);
+                Variable && Variable->getInit())
+              OwnParents[Variable->getInit()] =
+                  DynTypedNode::create(*Variable);
+          }
+      };
+      if (const auto *Function = dyn_cast<FunctionDecl>(Root)) {
+        if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Function))
+          for (const CXXCtorInitializer *Init : Constructor->inits())
+            if (Init->getInit())
+              Add(Init->getInit());
+        if (const Stmt *Body = Function->getBody())
+          Add(Body);
+      } else if (const auto *Variable = dyn_cast<VarDecl>(Root);
+                 Variable && Variable->getInit()) {
+        OwnParents[Variable->getInit()] = DynTypedNode::create(*Variable);
+        Add(Variable->getInit());
+      } else if (const auto *Field = dyn_cast<FieldDecl>(Root);
+                 Field && Field->getInClassInitializer())
+        Add(Field->getInClassInitializer());
+    }
+    const void *Key = Node.get<Stmt>() ? static_cast<const void *>(Node.get<Stmt>())
+                                       : static_cast<const void *>(Node.get<Decl>());
+    const auto It = OwnParents.find(Key);
+    return It == OwnParents.end() ? Parent : It->second;
   }
+  const Decl *Root = nullptr;
+  bool bOwnParents = false;
+  llvm::DenseMap<const void *, DynTypedNode> OwnParents;
   /// The statement above \p S (a variable's: its declaration statement).
   const Stmt *above(const Stmt *S) {
     const DynTypedNode Parent = up(DynTypedNode::create(*S));
@@ -7395,7 +7444,7 @@ void CLowering::markConstViews() {
   // expression where the IR keeps it) forms a const view. A local reference
   // folded into the declaration's place is named by its binding. None found:
   // not const.
-  COldFormation Old(Context);
+  COldFormation Old(Context, Root.Function);
   llvm::DenseMap<const Expr *, bool> Verdicts;
   // 0: no naming found; 1: all const; -1: one isn't.
   std::function<int(const Stmt *, const ValueDecl *, int)> Search =
