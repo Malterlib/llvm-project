@@ -1118,16 +1118,18 @@ public:
     const bool bCollection = Type->isRecordType();
     const bool bStatic = staticStorageOfDeclaration(Declared);
     const Stmt *At = E;
-    for (int Depth = 0; Depth < 64; ++Depth) {
+    // The old engine reports a use it has climbed from more than 32 times.
+    for (int Depth = 0; Depth <= 32; ++Depth) {
       const DynTypedNode Parent = up(DynTypedNode::create(*At));
       if (const auto *Variable = Parent.get<VarDecl>()) {
         // The hidden range of a range-for over a collection: const, or a
-        // loop variable that holds an element by value.
+        // loop variable that holds by value, loaded from the element, what
+        // the collection stores.
         if (bCollection)
           if (const CXXForRangeStmt *Range = rangeOf(Variable))
-            return E->getType().isConstQualified() ||
-                   (Range->getLoopVariable() &&
-                    !Range->getLoopVariable()->getType()->isReferenceType());
+            return cast<Expr>(At)->getType().isConstQualified() ||
+                   storedByValue(Range->getLoopVariable(),
+                                 creditedEntriesOf(Declared), Context);
         return Variable->getType()->isReferenceType() &&
                Variable->getType().getNonReferenceType().isConstQualified();
       }

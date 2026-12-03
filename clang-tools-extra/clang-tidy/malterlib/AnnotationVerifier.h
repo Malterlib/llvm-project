@@ -270,6 +270,13 @@ bool isListedMoveOrForward(const FunctionDecl *Function);
 /// class that declares it, past the anonymous structs and unions it is in.
 const CXXRecordDecl *madeClassOf(const FieldDecl *Field);
 
+/// Whether the loop variable \p Loop of a range-for over an annotated
+/// collection holds by value, loaded from the element itself, the type an
+/// entry of \p Of is stored as (a pointer to its element type, or of the
+/// intrusive form the element).
+bool storedByValue(const VarDecl *Loop, const FieldDecl *Of,
+                   const ASTContext &Context);
+
 } // namespace clang::tidy::malterlib
 
 #endif // LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_ANNOTATIONVERIFIER_H

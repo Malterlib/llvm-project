@@ -5769,8 +5769,8 @@ void CVerifier::slotResult(const Expr *Call, const ValueDecl *Declared,
 /// collection holds by value the type an entry of \p Of is stored as: a
 /// pointer to its element type, or of the intrusive form the element (B,
 /// round 326); not a proxy or anything else by value.
-static bool storedByValue(const VarDecl *Loop, const FieldDecl *Of,
-                          const ASTContext &Context) {
+bool storedByValue(const VarDecl *Loop, const FieldDecl *Of,
+                   const ASTContext &Context) {
   // Loaded from the element itself (boundToElement, round 336).
   if (!Loop || !Of || Loop->getType()->isReferenceType() ||
       !boundToElement(Loop, /*Loaded=*/true))
