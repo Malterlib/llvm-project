@@ -3193,6 +3193,8 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
       debugLowering(*Result.Context);
     return;
   }
+  // The translation unit, for the new engine at its end.
+  Unit = Result.Context;
   // Nothing in a translation unit with an error that stops it from compiling
   // (hasUncompilableErrors): no flow is built there, and what the errors leave
   // can't be relied on.
@@ -3201,7 +3203,6 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
   if (Repeated.repeated(Result))
     return;
   ASTContext &Context = *Result.Context;
-  Unit = &Context;
   const CThreadLocalData Data(Context, Lists);
   // A function still listed has no thread annotations (round 332); the
   // predicate outlives the scope that refers to it.
@@ -3820,7 +3821,11 @@ void ThreadLocalStorageCheck::onEndOfTranslationUnit() {
   // Nothing in a translation unit with an error that stops it from compiling
   // (CONTRACTS.md §5.6).
   if (Engine != flow::EEngine::Old && Unit && DebugLowering.empty() &&
-      !hasUncompilableErrors(*Unit))
+      hasUncompilableErrors(*Unit)) {
+    if (!DebugExclusions.empty())
+      llvm::outs() << "exclusion-engine not run: the translation unit has "
+                      "errors\n";
+  } else if (Engine != flow::EEngine::Old && Unit && DebugLowering.empty())
     runNewEngine(*Unit);
   OldReturns.clear();
   Unit = nullptr;
