@@ -1258,6 +1258,17 @@ private:
   /// can give back an element \p Referent (CONTRACTS.md §3.4 canGiveBack).
   bool canGiveBack(QualType Parameter, llvm::ArrayRef<QualType> Own,
                    QualType Referent);
+  /// The argument test of a lookup (memberGives, givesOf): whether the
+  /// argument bound to the parameter \p iParameter of \p Method, whose own
+  /// types are \p Own, can give back an element \p Referent; never one bound
+  /// to a parameter declared DMibNotGivenBack (the callee's verified word:
+  /// the result is never that argument nor what is reached through it, and
+  /// it isn't kept: CONTRACTS.md §2.3 "Usability on real actors", SOLVER.md
+  /// §9g).
+  bool lookupArgumentGivesBack(const CXXMethodDecl *Method,
+                               unsigned iParameter,
+                               llvm::ArrayRef<QualType> Own,
+                               QualType Referent);
   /// A local all of whose stores are proven entries (localProven's rule, for
   /// the entries proof), decided once per root and expectation.
   bool localEntryProven(unsigned Place, CState &S, const CEntryOf &Expected);
@@ -5380,6 +5391,16 @@ bool CVerification::canGiveBack(QualType Parameter, llvm::ArrayRef<QualType> Own
   });
 }
 
+bool CVerification::lookupArgumentGivesBack(const CXXMethodDecl *Method,
+                                            unsigned iParameter,
+                                            llvm::ArrayRef<QualType> Own,
+                                            QualType Referent) {
+  if (notGivenBackParameter(Method, iParameter))
+    return false;
+  return canGiveBack(Method->getParamDecl(iParameter)->getType(), Own,
+                     Referent);
+}
+
 CVerification::EGives CVerification::memberGives(const CInstruction &Call,
                                                  const CEntryOf &Expected) {
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Call.Declaration);
@@ -5401,11 +5422,12 @@ CVerification::EGives CVerification::memberGives(const CInstruction &Call,
   for (unsigned iOperand = 1; iOperand < Call.Operands.size(); ++iOperand) {
     if (iOperand - Shift >= Method->getNumParams())
       return EGives::None;
-    if (canGiveBack(Method->getParamDecl(iOperand - Shift)->getType(),
-                    iOperand < Call.OperandOwnTypes.size()
-                        ? llvm::ArrayRef<QualType>(Call.OperandOwnTypes[iOperand])
-                        : llvm::ArrayRef<QualType>(),
-                    Referent))
+    if (lookupArgumentGivesBack(
+            Method, iOperand - Shift,
+            iOperand < Call.OperandOwnTypes.size()
+                ? llvm::ArrayRef<QualType>(Call.OperandOwnTypes[iOperand])
+                : llvm::ArrayRef<QualType>(),
+            Referent))
       return EGives::None;
   }
   const QualType Of = Expected.Of->getType();
@@ -5487,11 +5509,12 @@ CVerification::EGives CVerification::givesOf(const CInstruction &Call,
   for (unsigned iOperand = 1; iOperand < Call.Operands.size(); ++iOperand) {
     if (iOperand - Shift >= Method->getNumParams())
       return EGives::None;
-    if (canGiveBack(Method->getParamDecl(iOperand - Shift)->getType(),
-                    iOperand < Call.OperandOwnTypes.size()
-                        ? llvm::ArrayRef<QualType>(Call.OperandOwnTypes[iOperand])
-                        : llvm::ArrayRef<QualType>(),
-                    Element))
+    if (lookupArgumentGivesBack(
+            Method, iOperand - Shift,
+            iOperand < Call.OperandOwnTypes.size()
+                ? llvm::ArrayRef<QualType>(Call.OperandOwnTypes[iOperand])
+                : llvm::ArrayRef<QualType>(),
+            Element))
       return EGives::None;
   }
   const QualType Of = Expected.Of->getType();

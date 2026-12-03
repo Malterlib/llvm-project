@@ -4,8 +4,10 @@
 // Assignment 34 (the rest), item 2: the design's test (reviews/design-keyed-entries/tests/p1c-not-given-back.cpp, with
 // the macro from the lit Inputs). This assignment builds the VERIFICATION only: f_FindHinted's false declaration is
 // reported at its return (W2) by the new engine; the credit (the entries rule skipping an argument bound to a parameter
-// declared so, which makes C1 to C3 clean) comes after the keyed-entries branch merges, so the entries rule's reports of
-// C1 to C3, W1, W2 and W3 are as today in each engine.
+// declared so, which makes C1 to C3 clean) comes after the keyed-entries branch merges. Assignment 37 (the credit, built
+// after the merge): the new engine no longer reports C1 and C2 (the pointer key bound to f_FindEqual's parameter declared
+// so) nor f_W2's call (f_FindHinted's parameter is declared so: its false declaration is reported in its own body, W2,
+// and the caller is credited, by the design); W1 and W3 as before; the old engine as before.
 // P1c: DMibNotGivenBack on a key parameter: the function's result is never that argument, a part of it, nor what is reached
 // through it, verified at each return of the annotated function's own body (every instantiation); a call's argument bound
 // to such a parameter is skipped by the accessor test (argumentCanGiveBack / canGiveBack). Lit headers; the annotation is
@@ -44,19 +46,16 @@ namespace NP1c
 		DMibActorEntriesOf(mp_ByDesc) CE *mp_pDesc = nullptr;
 		DMibActorEntriesOf(mp_ById) CE *mp_pId = nullptr;
 		void f_C1(CDesc const *_pDesc) { mp_pDesc = mp_ByDesc.f_FindEqual(_pDesc); }       // C: a pointer key (the SQLite backend's shape)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:47: warning: 'mp_pDesc' is declared to point to an entry of 'mp_ByDesc' (DMibActorEntriesOf), but what is given t{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:47: warning: 'mp_pDesc' is declared to point to an entry of 'mp_ByDesc' (DMibActorEntriesOf), but what is given t{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-1]]:47: warning: 'mp_pDesc' is declared to point to an entry of 'mp_ByDesc' (DMibActorEntriesOf), but what is given t{{.*}}
 		void f_C2(CDesc const *_pDesc) { if (auto *p = mp_ByDesc.f_FindEqual(_pDesc)) mp_pDesc = p; }
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:92: warning: 'mp_pDesc' is declared to point to an entry of 'mp_ByDesc' (DMibActorEntriesOf), but what is given t{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:92: warning: 'mp_pDesc' is declared to point to an entry of 'mp_ByDesc' (DMibActorEntriesOf), but what is given t{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-1]]:92: warning: 'mp_pDesc' is declared to point to an entry of 'mp_ByDesc' (DMibActorEntriesOf), but what is given t{{.*}}
 		void f_C3(CHint const &_Hint) { mp_pId = mp_ById.f_FindEqual(_Hint.m_pEntry->m_V); } // C: a key computed from what holds an element pointer
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:44: warning: 'mp_pId' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but what is given to it{{.*}}
 		void f_W1(CHint const &_Hint) { mp_pId = mp_ById.f_FindByHint(_Hint); }            // W: an undeclared parameter given what can give back
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:44: warning: 'mp_pId' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but what is given to it{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:44: warning: 'mp_pId' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but what is given to it{{.*}}
 		void f_W2(CHint const &_Hint) { mp_pId = mp_ById.f_FindHinted(_Hint); }            // W: reported in f_FindHinted at its return
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:44: warning: 'mp_pId' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but what is given to it{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:44: warning: 'mp_pId' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but what is given to it{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-1]]:44: warning: 'mp_pId' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but what is given to it{{.*}}
 		void f_W3(CApp &_Other, CDesc const *_pDesc) { mp_pDesc = _Other.mp_ByDesc.f_FindEqual(_pDesc); } // W: another object's map
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:61: warning: 'mp_pDesc' is declared to point to an entry of 'mp_ByDesc' (DMibActorEntriesOf), but what is given t{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:61: warning: 'mp_pDesc' is declared to point to an entry of 'mp_ByDesc' (DMibActorEntriesOf), but what is given t{{.*}}
