@@ -647,6 +647,11 @@ private:
   /// `DMibReturnsPart` function whose every part is (§2.9 (3)).
   bool threadLocalCall(const CInstruction &Made, const COperand &Operand,
                        CState &S, CProofs &Seen);
+  /// \p Operand is one of the root function's own parameters passed on: the
+  /// parameter (never stored into) as it is, or through a conditional's
+  /// arms, a conversion, a recognised move, a local whose every store is.
+  bool threadParameterPassed(const COperand &Operand,
+                             llvm::DenseSet<unsigned> &Seen);
   /// The one function the callee \p Callee of an indirect call can be: every
   /// store into the locals it is loaded from (each proven by all its stores)
   /// names it; null when there are several, or what it is can't be told.
@@ -2842,14 +2847,26 @@ bool CVerification::threadLocalCall(const CInstruction &Made,
           : 0;
   // One still on ThreadLocalFunctions, by the list alone: of the calling
   // thread given nothing but its object, of the thread named given more.
+  // The given form, stricter than the old engine (CONTRACTS.md §2.8, after
+  // its first audit): a call of the thread named proves it only when at least
+  // one of its arguments is one of the function's own parameters passed on.
+  auto PassesOwnParameter = [&] {
+    for (unsigned i = nObject; i < Made.Operands.size(); ++i) {
+      llvm::DenseSet<unsigned> ParameterSeen;
+      if (threadParameterPassed(Made.Operands[i], ParameterSeen))
+        return true;
+    }
+    return false;
+  };
   if (listedThreadLocalFunction(Callee)) {
     const bool bGivenArguments = Made.Operands.size() > nObject;
-    return bGivenThread == bGivenArguments;
+    return bGivenThread == bGivenArguments &&
+           (!bGivenThread || PassesOwnParameter());
   }
   // Declared the same way; the other thread's never.
   if (carries(Callee, bGivenThread ? EAnnotation::ReturnsGivenThreadLocal
                                    : EAnnotation::ReturnsThreadLocal))
-    return true;
+    return !bGivenThread || PassesOwnParameter();
   if (carries(Callee, bGivenThread ? EAnnotation::ReturnsThreadLocal
                                    : EAnnotation::ReturnsGivenThreadLocal))
     return false;
@@ -2964,6 +2981,94 @@ const FunctionDecl *CVerification::calledFunction(const COperand &Callee) {
   };
   Each(Callee);
   return bOne ? Found : nullptr;
+}
+
+bool CVerification::threadParameterPassed(const COperand &Operand,
+                                          llvm::DenseSet<unsigned> &Seen) {
+  storesByPlace();
+  const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+  // A place that is the parameter (of a reference parameter what it refers
+  // to), never stored into; a local every store of which is one passed on.
+  auto Place = [&](unsigned Id) {
+    const CPlace &Made = Solver.place(Id);
+    if (!Made.Path.empty())
+      return false;
+    const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(
+        declaredAs(Made.Root == ERoot::ParamReferent
+                       ? static_cast<const Decl *>(Made.Anchor)
+                       : declarationNamed(Made)));
+    if (Parameter && Function &&
+        Parameter->getDeclContext() == Function &&
+        (Made.Root == ERoot::ParamReferent || Made.Root == ERoot::Local))
+      return !StoresInto.contains(Id);
+    if (Made.Root != ERoot::Local || !localCandidate(Id) ||
+        !Seen.insert(Id).second)
+      return false;
+    bool bAny = false;
+    for (const COperand &Stored : StoresInto.lookup(Id)) {
+      bAny = true;
+      if (!threadParameterPassed(Stored, Seen))
+        return false;
+    }
+    for (const COperand &Stored : Initializers.lookup(Id)) {
+      bAny = true;
+      if (!threadParameterPassed(Stored, Seen))
+        return false;
+    }
+    return bAny;
+  };
+  switch (Operand.Kind) {
+  case EOperand::Place:
+  case EOperand::Address:
+  case EOperand::Object:
+    return Place(Operand.Id);
+  case EOperand::Register:
+    break;
+  case EOperand::None:
+  case EOperand::Null:
+  case EOperand::Function:
+  case EOperand::Number:
+  case EOperand::Unknown:
+    return false;
+  }
+  if (const COperand *Moved = movedArgument(Operand))
+    return threadParameterPassed(*Moved, Seen);
+  const auto It = Definitions.find(Operand.Id);
+  if (It == Definitions.end())
+    return false;
+  for (const auto &[Block, Index] : It->second) {
+    const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+    bool bPassed = false;
+    switch (Made.Op) {
+    case EOp::Load: {
+      llvm::SmallVector<unsigned, 2> Places;
+      llvm::DenseSet<unsigned> FormSeen;
+      formPlaces(Made.Target, Places, FormSeen);
+      bPassed = !Places.empty() && llvm::all_of(Places, Place);
+      break;
+    }
+    case EOp::Move:
+      bPassed = !Made.Operands.empty() &&
+                llvm::all_of(Made.Operands, [&](const COperand &Arm) {
+                  return threadParameterPassed(Arm, Seen);
+                });
+      break;
+    case EOp::Pointer:
+      bPassed = threadParameterPassed(
+          Made.Operands.empty() ? Made.Target : Made.Operands[0], Seen);
+      break;
+    case EOp::Compute:
+      // A conversion of one value (an integer to another integer type).
+      bPassed = Made.Operands.size() == 1 &&
+                threadParameterPassed(Made.Operands[0], Seen);
+      break;
+    default:
+      break;
+    }
+    if (!bPassed)
+      return false;
+  }
+  return true;
 }
 
 bool CVerification::threadLocalTracked(unsigned Place) {
