@@ -8521,6 +8521,15 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
       holder(E);
       return true;
     }
+    // A generic lambda called in place is lowered as the specialization the
+    // call names (inPlaceOperator), whose body is the code that runs; the
+    // lambda expression holds the pattern's.
+    bool VisitLambdaExpr(LambdaExpr *E) {
+      if (const CXXMethodDecl *Operator = inPlaceOperator(E, Context);
+          Operator && Operator->getBody() != E->getBody())
+        TraverseStmt(Operator->getBody());
+      return true;
+    }
   } Scan(Context, Facts, Set, Const);
   for (const Stmt *Each : Code)
     if (Each)
@@ -8544,7 +8553,9 @@ bool rootNamesFixedPlainly(const CRoot &Root, ASTContext &Context,
         : Context(Context), Facts(Facts), Set(Set), Const(Const) {}
     bool shouldVisitImplicitCode() const { return true; }
     // Not into the instantiations of a template the code names (a generic
-    // lambda's call operators are roots of their own).
+    // lambda's call operators are roots of their own), except the
+    // specialization a generic lambda called in place is lowered as
+    // (inPlaceOperator: the code that runs here).
     // Each statement and each type once (a DAG); a default's expression
     // where it is used.
     bool TraverseStmt(Stmt *S, DataRecursionQueue * = nullptr) {
@@ -8600,6 +8611,12 @@ bool rootNamesFixedPlainly(const CRoot &Root, ASTContext &Context,
       for (const auto &[Object, Fields] : holderChangedMembers(S, Context))
         for (const FieldDecl *Field : Fields)
           bHolder = bHolder || Set(Field);
+    }
+    bool VisitLambdaExpr(LambdaExpr *E) {
+      if (const CXXMethodDecl *Operator = inPlaceOperator(E, Context);
+          Operator && Operator->getBody() != E->getBody())
+        TraverseStmt(Operator->getBody());
+      return true;
     }
   } Plain(Context, Facts, Set, Const);
   switch (Root.Kind) {
