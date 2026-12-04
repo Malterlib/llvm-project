@@ -3,9 +3,9 @@
 // Fix list 16 (reviews/audit-sixth-2 A-F2, reviews/audit-sixth-3 B-F1): a handle is followed in a local or a temporary
 // only while EVERY use of it, and of every value that designates it (a reference alias, its address, a base subobject),
 // is on the closed list of its trusted operations (`*`, `->`, `[]`, steps, comparisons, a copy or move into another
-// such handle object, its end). Anything else (a data member, `.*`, a bit cast, a const member function or a conversion
-// that isn't an operator) leaves the handle unfollowed: its making from the member by a non-const accessor is reported,
-// as before handles were followed.
+// such handle object, its end; a const member function or a conversion with no parameter, by what it gives). Anything
+// else (a data member, `.*`, a bit cast) leaves the handle unfollowed: its making from the member by a non-const
+// accessor is reported, as before handles were followed.
 
 #include "malterlib-actor-phase.h"
 using namespace NMib::NContainer;
@@ -135,10 +135,16 @@ struct CActorF : CActor
 	void f_PostStepRead() { auto It = m_SV.begin(); g_I = (*It++).m_X; } // C
 	void f_PlusRead() { auto It = m_SV.begin(); g_I = (It + 1)->m_X; } // C
 	void f_EndLoopRead() { for (auto It = m_SV.begin(); !(It == m_SV.end()); ++It) g_I += It->m_X; } // C
-	// The price of the closed list (fix list 16): a const member function or conversion that isn't an operator is no
-	// trusted operation, so the handle isn't followed and its making is reported (the old engine is silent).
-	void f_BoolLoopRead() { for (auto It = m_SV.f_GetIterator(); It; ++It) g_I += It->m_X; } // C (price)
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'm_SV' is declared to change only while its object is made ({{.*}}
-	void f_CurrentRead() { auto It = m_SV.begin(); g_I = It.f_GetCurrent()->m_X; } // C (price)
-// CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'm_SV' is declared to change only while its object is made ({{.*}}
+	// A const member function or a conversion with no parameter, by what it gives.
+	void f_BoolLoopRead() { for (auto It = m_SV.f_GetIterator(); It; ++It) g_I += It->m_X; } // C
+	void f_BoolLoopWrite() { for (auto It = m_SV.f_GetIterator(); It; ++It) It->m_X = 1; } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:74: warning: 'm_SV' is declared to change only while its object is made ({{.*}}
+	void f_CurrentRead() { auto It = m_SV.begin(); g_I = It.f_GetCurrent()->m_X; } // C
+	void f_CurrentWrite() { auto It = m_SV.begin(); It.f_GetCurrent()->m_X = 1; } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'm_SV' is declared to change only while its object is made ({{.*}}
+	void f_ConvertKept() { auto It = m_SV.begin(); g_pValF = It; } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'm_SV' is declared to change only while its object is made ({{.*}}
+	void f_SelfDerefWrite() { auto It = m_SV.begin(); (*It.f_Self()).m_X = 1; } // W (the old engine is silent)
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'm_SV' is declared to change only while its object is made ({{.*}}
+	void f_SelfArrowRead() { auto It = m_SV.begin(); g_I = It.f_Self()->m_X; } // C
 };

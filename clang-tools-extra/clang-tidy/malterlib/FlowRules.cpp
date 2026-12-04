@@ -8988,10 +8988,32 @@ CVerification::handleUse(const CInstruction &Made, unsigned Position) const {
                  : EHandleUse::Trusted;
     }
     default:
-      // Any other member function (its assignment, a conversion, a named
-      // member, its destructor called by name) or function given it.
-      return EHandleUse::Untrusted;
+      break;
     }
+    // A const member function or a conversion of it with no parameter, by
+    // what it gives: a number or plain data is read; a reference or pointer
+    // is followed as a view of what the handle is into, one to the handle's
+    // own class is the handle; a class by value is a copy.
+    if (bOperand && Method && Offset == 1 && Method->getNumParams() == 0 &&
+        !isa<CXXDestructorDecl>(Method) &&
+        (Method->isConst() || isa<CXXConversionDecl>(Method)) &&
+        Method->getRefQualifier() != RQ_RValue) {
+      const QualType Result = Callee->getReturnType();
+      if (Result->isReferenceType() || Result->isPointerType()) {
+        const CXXRecordDecl *Into = Result->getPointeeType()->getAsCXXRecordDecl();
+        return Into && Own &&
+                       Into->getCanonicalDecl() == Own->getCanonicalDecl()
+                   ? EHandleUse::Gives
+                   : EHandleUse::Trusted;
+      }
+      if (!canReferBack(Result, Context))
+        return EHandleUse::Trusted;
+      return Result->isRecordType() ? EHandleUse::Copies
+                                    : EHandleUse::Untrusted;
+    }
+    // Any other member function (its assignment, a named member that isn't
+    // const, its destructor called by name) or function given it.
+    return EHandleUse::Untrusted;
   }
   // Its making as a closure object.
   case EOp::MkClosure:
@@ -9841,7 +9863,22 @@ void CVerification::fixedUses() {
           default:
             break;
           }
-          Changed(true, true);
+          // A const member function or a conversion (fixedHandles: no
+          // parameter), by what it gives: a reference or pointer to the
+          // handle's own class is the handle.
+          const QualType Result = Callee->getReturnType();
+          if ((Result->isReferenceType() || Result->isPointerType()) &&
+              Result->getPointeeType()->getAsCXXRecordDecl() &&
+              Result->getPointeeType()
+                      ->getAsCXXRecordDecl()
+                      ->getCanonicalDecl() ==
+                  Method->getParent()->getCanonicalDecl())
+            AddRegister(Made.Result, View);
+          else if (Result->isReferenceType() || Result->isPointerType() ||
+              (Result->isRecordType() && canReferBack(Result, Context)))
+            Accessor(true);
+          else if (canReferBack(Result, Context))
+            Change(At);
           break;
         }
         if (bConstObject)
