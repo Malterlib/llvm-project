@@ -2449,7 +2449,7 @@ static void aggregateMembers(
   switch (Node.Kind) {
   case castaway::EKind::InitList: {
     const auto *List = cast<InitListExpr>(Made);
-    if (List->isGLValue() || List->isTransparent())
+    if (List->isGLValue() || isTransparentList(List))
       return;
     Inits = List->inits();
     UnionField = List->getInitializedFieldInUnion();

@@ -4335,7 +4335,7 @@ void CLowering::partsBefore(const CoroutineSuspendExpr *Suspension) {
       break;
     int Most = -1;
     if (const auto *List = dyn_cast<InitListExpr>(Parent);
-        List && !List->isTransparent() &&
+        List && !isTransparentList(List) &&
         (List->getType()->isRecordType() || List->getType()->isArrayType())) {
       for (const InitListExpr *Form :
            {List, static_cast<const InitListExpr *>(List->getSyntacticForm()),
@@ -6647,7 +6647,7 @@ COperand CLowering::of(unsigned Ctx, const InitListExpr *S) {
   // reference, are their element.
   if (S->isSyntacticForm() && S->getSemanticForm())
     return valueOf(Ctx, S->getSemanticForm());
-  if (S->isGLValue() || S->isTransparent() || !bracesMakeElements(S)) {
+  if (S->isGLValue() || isTransparentList(S) || !bracesMakeElements(S)) {
     if (S->getNumInits() == 1)
       return valueOf(Ctx, S->getInit(0));
     // Empty braces of a scalar value-initialize it: null of a pointer.

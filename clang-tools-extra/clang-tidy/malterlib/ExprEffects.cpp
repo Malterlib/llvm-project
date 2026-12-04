@@ -890,7 +890,7 @@ void CEffectsBuilder::of(const InitListExpr *E) {
     return;
   }
   // Braces that bind a reference, `int &Value{x}`, are what they bind.
-  if (E->isGLValue() || E->isTransparent()) {
+  if (E->isGLValue() || isTransparentList(E)) {
     for (const Expr *Init : E->inits())
       add(Init, EUse::Forward, 0);
     return;

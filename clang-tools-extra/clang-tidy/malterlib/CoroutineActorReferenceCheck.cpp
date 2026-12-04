@@ -9263,7 +9263,7 @@ public:
     // to a record, `auto const &r{mp_Fixed[0]}` (isTransparent).
     if (const auto *List = dyn_cast<InitListExpr>(E)) {
       if (List->getNumInits() == 1 &&
-          (List->isTransparent() || (!List->getType()->isRecordType() &&
+          (isTransparentList(List) || (!List->getType()->isRecordType() &&
                                      !List->getType()->isArrayType())))
         return stabilityIn(List->getInit(0), Depth + 1);
       return EStable::None;
