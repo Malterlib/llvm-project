@@ -1489,6 +1489,13 @@ private:
   bool captureEntry(unsigned Place, const CEntryOf &Expected) const;
   /// Whether the maker recorded the capture \p Place as \p Expected.
   bool inPlaceEntryOf(unsigned Place, const CEntryOf &Expected) const;
+  /// Whether something in this root can remove from \p Expected's Member,
+  /// which the in-place credit then doesn't take for an entry kept (fix list
+  /// 11): a call of a non-const member function of that Member other than a
+  /// lookup the rule takes for what it gives (memberGives); and, when
+  /// \p Given (the call the closure is given to) is set, that call given the
+  /// Member by a reference or pointer to non-const.
+  bool removesInPlace(const CEntryOf &Expected, const CInstruction *Given);
   /// Whether the glvalue \p Operand designates `entryOf(Expected)`: what a
   /// proven pointer points to, a reference an entry source gives.
   bool entryDesignated(const COperand &Operand, CState &S,
@@ -3309,9 +3316,25 @@ void CVerification::inPlaceCapture(const CInstruction &Instruction,
             if (const std::optional<CEntryOf> Origin =
                     entryOrigin({EOperand::Register, Each.Result}))
               Candidates.push_back(*Origin);
+      // The call the closure is given to.
+      const CInstruction *Given = nullptr;
+      for (const CBlock &Block : IR.Blocks)
+        for (const CInstruction &Each : Block.Instructions)
+          if ((Each.Op == EOp::Call || Each.Op == EOp::Construct) &&
+              llvm::any_of(Each.Operands, [&](const COperand &Operand) {
+                return (Operand.Kind == EOperand::Place ||
+                        Operand.Kind == EOperand::Address ||
+                        Operand.Kind == EOperand::Object) &&
+                       Operand.Id == Closure;
+              }))
+            Given = &Each;
       InPlaceTaken = Local;
       for (const CEntryOf &Origin : Candidates) {
         if (!Origin.Of || !Origin.Path.bValid)
+          continue;
+        // Nothing here may remove from the Member: not a function the phase
+        // rule lets remove from it, nor one calling it otherwise.
+        if (removesFromMember(Origin) || removesInPlace(Origin, Given))
           continue;
         CCaptureCredits::CEntryCapture Candidate;
         Candidate.Of = Origin.Of;
@@ -3340,6 +3363,58 @@ void CVerification::inPlaceCapture(const CInstruction &Instruction,
       Was.bAny = false;
     }
   }
+}
+
+bool CVerification::removesInPlace(const CEntryOf &Expected,
+                                   const CInstruction *Given) {
+  if (!Expected.Of || !Expected.Path.bValid)
+    return true;
+  const CPath Member = member(Expected.Path, Expected.Of);
+  auto NamesMember = [&](const COperand &Operand) {
+    const CPath Path = objectPath(Operand);
+    return Path.bValid && Path == Member;
+  };
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Each : Block.Instructions) {
+      if (Each.Op != EOp::Call || Each.Operands.empty())
+        continue;
+      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Each.Declaration);
+      if (!onObject(Method) || !NamesMember(Each.Operands[0]))
+        continue;
+      bool bConst = Method->isConst();
+      if (Method->isExplicitObjectMemberFunction()) {
+        const QualType Self = Method->getParamDecl(0)->getType();
+        bConst = !Self->isReferenceType() ||
+                 Self.getNonReferenceType().isConstQualified();
+      }
+      // (A lookup the rule takes for what it gives: an entry, a slot of
+      // one, an iterator at one; never a removal by name.)
+      if (!bConst && memberGives(Each, Expected) == EGives::None)
+        return true;
+    }
+  if (!Given)
+    return false;
+  // The Member given to the call by a reference or pointer to non-const.
+  const auto *Callee = dyn_cast_or_null<FunctionDecl>(Given->Declaration);
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+  const unsigned Offset = Given->Op == EOp::Call && Method && onObject(Method)
+                              ? objectShift(Method)
+                              : 0;
+  for (unsigned k = Offset; k < Given->Operands.size(); ++k) {
+    if (!NamesMember(Given->Operands[k]))
+      continue;
+    const ParmVarDecl *Parameter =
+        Callee && k - Offset < Callee->getNumParams()
+            ? Callee->getParamDecl(k - Offset)
+            : nullptr;
+    const QualType Type = Parameter ? Parameter->getType() : QualType();
+    if (Type.isNull() ||
+        (Type->isReferenceType() &&
+         !Type.getNonReferenceType().isConstQualified()) ||
+        (Type->isPointerType() && !Type->getPointeeType().isConstQualified()))
+      return true;
+  }
+  return false;
 }
 
 bool CVerification::inPlaceEntryOf(unsigned Place,
@@ -7238,7 +7313,10 @@ bool CVerification::localEntryProven(unsigned Place, CState &S,
     AssumedEntryLocals = &Assumed;
     llvm::SmallVector<unsigned, 4> Dropped;
     for (const unsigned Each : Assumed) {
-      bool bProven = !inPlaceCaptured(Each) || inPlaceEntryOf(Each, Expected);
+      // (Nothing in the closure may remove from the Member either.)
+      bool bProven = !inPlaceCaptured(Each) ||
+                     (inPlaceEntryOf(Each, Expected) &&
+                      !removesInPlace(Expected, nullptr));
       for (const COperand &Stored : StoresInto.lookup(Each)) {
         CProofs Seen;
         bProven = bProven && entryProven(Stored, S, Expected, Seen);
