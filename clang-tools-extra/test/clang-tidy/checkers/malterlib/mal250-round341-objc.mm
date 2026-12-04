@@ -75,8 +75,8 @@ __attribute__((objc_root_class))
 + (void)f_Take:(CF)_f;
 + (CPlain *)f_Get;
 @end
-DMibKeepsGivenFunction void fg_Keeper(CF _f) { [CSink f_Take:_f]; } // W
-// CHECK-MESSAGES-KEEPS: :[[@LINE-1]]:62: warning: 'fg_Keeper' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f{{.*}}
+DMibKeepsGivenFunction void fg_Keeper(CF _f) { [CSink f_Take:_f]; } // W (the new engine: not analysed, an Objective-C message)
+// CHECK-MESSAGES-KEEPS: :[[@LINE-1]]:48: warning: 'fg_Keeper' is not analysed by the malterlib checks because it uses an Objective-C expression{{.*}}
 // CHECK-MESSAGES-PHASE: :[[@LINE-2]]:48: warning: 'fg_Keeper' is not analysed by the malterlib checks because it uses an Objective-C expression that r{{.*}}
 DMibReturnsThreadLocal CPlain *fg_ThreadLocal() { return [CSink f_Get]; } // W
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:58: warning: 'fg_ThreadLocal' is not analysed by the malterlib checks because it uses an Objective-C expression t{{.*}}

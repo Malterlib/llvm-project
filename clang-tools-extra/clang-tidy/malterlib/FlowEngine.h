@@ -36,7 +36,7 @@ EEngine engineOf(llvm::StringRef Text);
 /// names separated by `;`. A rule is named by any of its annotations.
 inline constexpr llvm::StringLiteral DefaultNewEngineRules =
     "DMibStaticStorage;DMibActorEntriesOf;DMibReturnsPart;"
-    "DMibReturnsThreadLocal";
+    "DMibReturnsThreadLocal;DMibKeepsGivenFunction";
 
 /// Which engine decides each rule of a check: `Engine` (`old`, `new`, `both`)
 /// when it is given decides every rule alike (what the gates use); otherwise

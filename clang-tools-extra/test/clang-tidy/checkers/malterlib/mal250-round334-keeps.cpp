@@ -20,7 +20,7 @@ struct CRun { TCFuture<int> operator () () const; };
 DMibKeepsGivenFunction TCFuture<int> fg_M(CKeeper _f)
 {
 	CKeeper Local(fg_Move(_f)); // W: a copy or move constructor of the class copies a keeper and doesn't vouch for a kept parameter of that class (C1(b), round 334)
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'fg_M' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' can{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'fg_M' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' can{{.*}}
 	co_return co_await Local();
 }
 DMibKeepsGivenFunction TCFuture<int> fg_N(CRun _f)

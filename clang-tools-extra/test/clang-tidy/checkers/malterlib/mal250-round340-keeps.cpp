@@ -39,20 +39,20 @@ template <typename F> int fg_Leak(F _f);
 template <typename F> DMibKeepsGivenFunction void fg_Local(F _f)
 {
 	char Buffer[fg_Leak(_f)]; // W (not reported by 2cf11641e6c3)
-// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'fg_Local' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'fg_Local' is not analysed by the malterlib checks because it uses a variably modified typ{{.*}}
 	(void)Buffer;
 }
 template <typename F> DMibKeepsGivenFunction void fg_Typedef(F _f)
 {
 	typedef char CBuffer[fg_Leak(_f)]; // W (not reported by 2cf11641e6c3)
-// CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'fg_Typedef' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'fg_Typedef' is not analysed by the malterlib checks because it uses a variably modified t{{.*}}
 	CBuffer *pBuffer = nullptr;
 	(void)pBuffer;
 }
 template <typename F> DMibKeepsGivenFunction unsigned long fg_Sizeof(F _f)
 {
 	return sizeof(char[fg_Leak(_f)]); // W (not reported by 2cf11641e6c3)
-// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'fg_Sizeof' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'fg_Sizeof' is not analysed by the malterlib checks because it uses a variably modified ty{{.*}}
 }
 template <typename F> DMibKeepsGivenFunction unsigned long fg_SizeofPlain(F _f)
 {

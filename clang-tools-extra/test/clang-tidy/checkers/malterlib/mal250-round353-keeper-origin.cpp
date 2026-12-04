@@ -31,13 +31,13 @@ struct CHolder
 	CHolder();
 };
 DMibKeepsGivenFunction void fg_Ref(CKeeperB _f) { CKeeperC Local(_f); } // W: a copy of a keeper, by reference to a base (round 351)
-// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'fg_Ref' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' can be let go here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 'fg_Ref' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' c{{.*}}
 DMibKeepsGivenFunction void fg_RefAssign(CKeeperB _f) { CKeeperC Local; Local = _f; } // W: a copy assignment of a keeper (round 351)
-// CHECK-MESSAGES: :[[@LINE-1]]:81: warning: 'fg_RefAssign' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' can be let go h{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:81: warning: 'fg_RefAssign' is declared to keep the callable it is given (DMibKeepsGivenFunction), but {{.*}}
 DMibKeepsGivenFunction void fg_Val(CKeeperB _f) { CKeeperV Local(_f); } // W (not reported by 3fa7def7828b): sliced into a by-value base parameter
-// CHECK-MESSAGES: :[[@LINE-1]]:60: warning: 'fg_Val' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' can be let go here wh{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 'fg_Val' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' c{{.*}}
 DMibKeepsGivenFunction void fg_ValAssign(CKeeperB _f) { CKeeperV Local; Local = _f; } // W (not reported by 3fa7def7828b): sliced into a by-value base parameter of operator =
-// CHECK-MESSAGES: :[[@LINE-1]]:81: warning: 'fg_ValAssign' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' can be let go h{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:81: warning: 'fg_ValAssign' is declared to keep the callable it is given (DMibKeepsGivenFunction), but {{.*}}
 DMibKeepsGivenFunction void fg_PlainVal(CPlainCallable _f) { CKeeperV Local(_f); } // C: not a keeper, kept by the keeper's constructor
 DMibKeepsGivenFunction void fg_PlainValAssign(CPlainCallable _f) { CKeeperV Local; Local = _f; } // C: not a keeper, kept by the keeper's operator =
 DMibKeepsGivenFunction void fg_Set(CKeeperB _f) { CHolder H; H.f_Set(_f); } // C: C1(a), a member function declared so

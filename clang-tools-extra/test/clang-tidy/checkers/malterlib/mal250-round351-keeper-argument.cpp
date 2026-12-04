@@ -18,10 +18,10 @@ struct DMibKeepsGivenFunction CKeeperC
 };
 struct CPlainCallable : CCallableBase { };
 DMibKeepsGivenFunction void fg_Base(CKeeperB _f) { CKeeperC Local(_f); } // W (not reported by 81043598c645): a copy of a keeper
-// CHECK-MESSAGES: :[[@LINE-1]]:61: warning: 'fg_Base' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' can be let go here w{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'fg_Base' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' {{.*}}
 DMibKeepsGivenFunction void fg_Assign(CKeeperB _f) { CKeeperC Local; Local = _f; } // W (not reported by 81043598c645): a copy assignment of a keeper
-// CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 'fg_Assign' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' can be let go here{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:78: warning: 'fg_Assign' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f{{.*}}
 DMibKeepsGivenFunction void fg_Control(CKeeperB _f) { CKeeperC Local(_f, 0); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:70: warning: 'fg_Control' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' can be let go her{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:70: warning: 'fg_Control' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_{{.*}}
 DMibKeepsGivenFunction void fg_Plain(CPlainCallable _f) { CKeeperC Local(_f); } // C a callable that isn't a keeper, kept by the keeper's constructor
 DMibKeepsGivenFunction void fg_PlainAssign(CPlainCallable _f) { CKeeperC Local; Local = _f; } // C

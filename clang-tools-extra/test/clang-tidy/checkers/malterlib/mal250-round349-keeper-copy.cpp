@@ -23,10 +23,10 @@ template <class T> struct DMibKeepsGivenFunction TCKeeper
 	TCFuture<int> operator () () const;
 };
 DMibKeepsGivenFunction void fg_A(CKeeper _f) { CKeeper Local(_f); } // W a copy into a local
-// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'fg_A' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' can be let go here whil{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:62: warning: 'fg_A' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' can{{.*}}
 DMibKeepsGivenFunction void fg_B(CDerivedKeeper _f) { CKeeper Local(_f); } // W (not reported by 7a287ed2a9e1): from a derived keeper
-// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'fg_B' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' can be let go here whil{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:69: warning: 'fg_B' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' can{{.*}}
 DMibKeepsGivenFunction void fg_C(TCKeeper<int> _f) { TCKeeper<int> Local(_f); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:68: warning: 'fg_C' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' can be let go here whil{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:74: warning: 'fg_C' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' can{{.*}}
 DMibKeepsGivenFunction void fg_D(TCKeeper<int> _f) { TCKeeper<long> Local(_f); } // W (not reported by 7a287ed2a9e1): from another specialization
-// CHECK-MESSAGES: :[[@LINE-1]]:69: warning: 'fg_D' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' can be let go here whil{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:75: warning: 'fg_D' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' can{{.*}}

@@ -711,3 +711,22 @@ Options
    coroutine that holds it (``co_await _fFunction()``). None are built in; the
    Malterlib options file adds ``TCFuture``, ``TCFutureWithFlags`` and
    ``TCUnsafeFuture``.
+
+.. option:: Engine
+
+   Which implementation verifies the annotations of this check
+   (``DMibKeepsGivenFunction``, ``DMibRunsGivenFunctionInPlace``): ``new``
+   (the analysis of each function body over its control flow, by declarations
+   only), ``old`` (the earlier implementation), or ``both`` (the new one's
+   reports, with a warning at each place where the two differ). When it isn't
+   given, `NewEngineRules` decides per rule.
+
+.. option:: NewEngineRules
+
+   Semicolon-separated list of the rules the new implementation verifies when
+   `Engine` isn't given, each named by one of its annotations; every other
+   rule is verified by the old one. The default names
+   ``DMibKeepsGivenFunction`` (and the rules of the other checks:
+   ``DMibStaticStorage``, ``DMibActorEntriesOf``, ``DMibReturnsPart``,
+   ``DMibReturnsThreadLocal``); ``DMibRunsGivenFunctionInPlace`` is verified
+   only when it is named here or `Engine` is ``new``.

@@ -37,7 +37,7 @@ DMibKeepsGivenFunction void fg_V1(CKeeper _f)
 DMibKeepsGivenFunction void fg_V2(CKeeper _f)
 {
 	CKeeper Local(_f); // W the implicit copy constructor
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'fg_V2' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' ca{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'fg_V2' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' ca{{.*}}
 	fg_Escape(fg_Move(Local));
 }
 DMibKeepsGivenFunction void fg_Moved(CMoveAssigned _f)
@@ -50,6 +50,6 @@ DMibKeepsGivenFunction void fg_Moved(CMoveAssigned _f)
 DMibKeepsGivenFunction void fg_Forwarded(CForwarding _f)
 {
 	CForwarding Local(_f); // W (not reported by 023bd083b264) the forwarding constructor template
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'fg_Forwarded' is declared to keep the callable it is given (DMibKeepsGivenFunction), but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'fg_Forwarded' is declared to keep the callable it is given (DMibKeepsGivenFunction), but {{.*}}
 	fg_EscapeForwarded(fg_Move(Local));
 }

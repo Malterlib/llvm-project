@@ -92,12 +92,12 @@ struct CF { TCFuture<int> operator()() const; };
 DMibKeepsGivenFunction void fg_Block(CF _f)
 {
 	fg_Store(^{ _f(); }); // W (not reported by 31f22b1feb8a)
-// CHECK-MESSAGES-KEEPS: :[[@LINE-1]]:14: warning: 'fg_Block' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f'{{.*}}
+// CHECK-MESSAGES-KEEPS: :[[@LINE-1]]:11: warning: 'fg_Block' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f'{{.*}}
 }
 DMibKeepsGivenFunction void fg_BlockInPlace(CF _f)
 {
 	^{ _f(); }(); // W a block is never called in place
-// CHECK-MESSAGES-KEEPS: :[[@LINE-1]]:5: warning: 'fg_BlockInPlace' is declared to keep the callable it is given (DMibKeepsGivenFunction), b{{.*}}
+// CHECK-MESSAGES-KEEPS: :[[@LINE-1]]:2: warning: 'fg_BlockInPlace' is declared to keep the callable it is given (DMibKeepsGivenFunction), b{{.*}}
 }
 DMibKeepsGivenFunction TCFuture<int> fg_Given(CF _f)
 {

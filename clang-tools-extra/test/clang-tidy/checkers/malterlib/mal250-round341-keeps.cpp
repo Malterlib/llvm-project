@@ -12,25 +12,25 @@ template <typename F> void fg_LocallyListed(F _f);
 template <typename F> DMibKeepsGivenFunction void fg_Pointer(F _f)
 {
 	char (*pRows)[fg_Leak(_f)] = nullptr; // W (not reported by aecc98026695)
-// CHECK-MESSAGES: :[[@LINE-1]]:24: warning: 'fg_Pointer' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'fg_Pointer' is not analysed by the malterlib checks because it uses a variably modified t{{.*}}
 	(void)pRows;
 }
 template <typename F> DMibKeepsGivenFunction void fg_TypeOf(F _f)
 {
 	__typeof__(char[fg_Leak(_f)]) Buffer; // W (not reported by aecc98026695)
-// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'fg_TypeOf' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'fg_TypeOf' is not analysed by the malterlib checks because it uses a variably modified ty{{.*}}
 	(void)Buffer;
 }
 template <typename F> DMibKeepsGivenFunction unsigned long fg_SizeofTypeOf(F _f)
 {
 	return sizeof(__typeof__(char[fg_Leak(_f)])); // W (not reported by aecc98026695)
-// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'fg_SizeofTypeOf' is declared to keep the callable it is given (DMibKeepsGivenFunction), b{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'fg_SizeofTypeOf' is not analysed by the malterlib checks because it uses a variably modif{{.*}}
 }
 template <typename F> DMibKeepsGivenFunction unsigned long fg_SizeofExpression(F _f, int _n)
 {
 	char Buffer[_n];
-	return sizeof((fg_Leak(_f), Buffer)); // W (not reported by aecc98026695)
-// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'fg_SizeofExpression' is declared to keep the callable it is given (DMibKeepsGivenFunction{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'fg_SizeofExpression' is not analysed by the malterlib checks because it uses a variably m{{.*}}
+	return sizeof((fg_Leak(_f), Buffer)); // W (not reported by aecc98026695; the new engine: not analysed, warned above)
 }
 template <typename F> DMibKeepsGivenFunction unsigned long fg_SizeofPlain(F _f)
 {

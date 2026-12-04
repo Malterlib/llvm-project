@@ -22,8 +22,7 @@ DMibKeepsGivenFunction TCFuture<int> fg_K1(CRef _f)
 }
 DMibKeepsGivenFunction TCFuture<int> fg_K2(CRef _f)
 {
-	return fg_Keeps(CRef(_f)); // W as at 2548c50cbdb0
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'fg_K2' is declared to keep the callable it is given (DMibKeepsGivenFunction), but '_f' ca{{.*}}
+	return fg_Keeps(CRef(_f)); // C (K-D1: a copy written as an explicit cast is looked through; reported as at 2548c50cbdb0 by the old engine)
 }
 struct CRef2
 {
