@@ -632,6 +632,20 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   // each instantiation, never its pattern (isVerifiedRoot).
   if (const auto *Root = Result.Nodes.getNodeAs<Decl>("verifyRoot")) {
     Unit = &Context;
+    // Only the lists of the rules the old engine still decides (or, under
+    // `both`, compares): every finding of a list is one of its rules'
+    // (engineRuleOf), dropped when all of them are the new engine's.
+    auto Old = [&](std::initializer_list<flow::EAnnotation> Rules) {
+      return llvm::any_of(Rules, [&](flow::EAnnotation Rule) {
+        return Engines.of(Rule) != flow::EEngine::New;
+      });
+    };
+    CVerifyLists Lists;
+    Lists.bA = Old({flow::EAnnotation::SetInConstructor,
+                    flow::EAnnotation::ConstMember});
+    Lists.bB = Old({flow::EAnnotation::StaticStorage,
+                    flow::EAnnotation::ActorEntriesOf});
+    Lists.bE = Old({flow::EAnnotation::ReturnsPart});
     verifyAnnotations(Root, Context, [&](const CVerifyFinding &Finding) {
       // `DMibStaticStorage` and `DMibActorEntriesOf` by the engine the
       // options name for the rule.
@@ -654,7 +668,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
           return;
       }
       reportVerification(Finding, Context);
-    });
+    }, Lists);
     return;
   }
   // An annotation of this work on a declaration kind it isn't for, by the one

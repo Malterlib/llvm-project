@@ -5330,8 +5330,9 @@ namespace {
 class CVerifier {
 public:
   CVerifier(const CBody &Body,
-            llvm::function_ref<void(const CVerifyFinding &)> Report)
-      : Body(Body), Context(Body.Context), Report(Report) {}
+            llvm::function_ref<void(const CVerifyFinding &)> Report,
+            CVerifyLists Lists)
+      : Body(Body), Context(Body.Context), Report(Report), Lists(Lists) {}
   void run();
   void members();
 
@@ -5360,6 +5361,8 @@ private:
   const CBody &Body;
   ASTContext &Context;
   llvm::function_ref<void(const CVerifyFinding &)> Report;
+  /// The lists that run.
+  CVerifyLists Lists;
   llvm::DenseSet<std::pair<const Stmt *, const NamedDecl *>> Reported;
   /// Whether slotUse follows a slot of an annotated collection
   /// (slotResult): what is assigned to it is judged as an entry.
@@ -6265,37 +6268,40 @@ void CVerifier::members() {
 }
 
 void CVerifier::run() {
+  const bool bA = Lists.bA, bB = Lists.bB, bE = Lists.bE;
   // What a member, a function or a variable is initialized or given.
-  members();
-  if (const auto *Field = dyn_cast<FieldDecl>(Body.Root))
+  if (bB)
+    members();
+  if (const auto *Field = dyn_cast<FieldDecl>(Body.Root); bB && Field)
     given(Field, Field->getInClassInitializer(),
           creditedEntriesOf(Field)
               ? memberPath(thisPath(),
                            dyn_cast<CXXRecordDecl>(Field->getParent()),
                            creditedEntriesOf(Field))
               : CPath());
-  if (const auto *Variable = dyn_cast<VarDecl>(Body.Root))
+  if (const auto *Variable = dyn_cast<VarDecl>(Body.Root); bB && Variable)
     given(Variable, Variable->getInit(), CPath());
-  for (const VarDecl *Variable : Body.Variables)
-    if (Variable->getInit() && !isa<ParmVarDecl>(Variable))
-      given(Variable, Variable->getInit(), CPath());
+  if (bB)
+    for (const VarDecl *Variable : Body.Variables)
+      if (Variable->getInit() && !isa<ParmVarDecl>(Variable))
+        given(Variable, Variable->getInit(), CPath());
   for (const Stmt *S : Body.Order) {
     const auto *E = dyn_cast<Expr>(S);
     if (E && (E->isInstantiationDependent() || E->getType().isNull()))
       continue;
     if (const auto *Member = dyn_cast<MemberExpr>(S)) {
       if (const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
-          Field && isFixedField(Field))
+          bA && Field && isFixedField(Field))
         fixedUse(Member, Field);
       if (const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
-          Field && isConstField(Field))
+          bA && Field && isConstField(Field))
         constCastUse(Member, Field);
       if (const auto *Declared = dyn_cast<ValueDecl>(Member->getMemberDecl());
-          Declared && isa<FieldDecl, VarDecl>(Declared) &&
+          bB && Declared && isa<FieldDecl, VarDecl>(Declared) &&
           (staticAnnotated(Declared) || creditedEntriesOf(Declared)))
         annotatedUse(Member, Declared);
     } else if (const auto *Applied = dyn_cast<BinaryOperator>(S);
-               Applied && Applied->isPtrMemOp()) {
+               bA && Applied && Applied->isPtrMemOp()) {
       // A pointer to M applied right away to `this` where it is made,
       // `this->*&CApp::m_Value`, which the declaration check lets through
       // there: a use of M (round 349).
@@ -6327,50 +6333,52 @@ void CVerifier::run() {
         // DMibStaticStorage and DMibActorEntriesOf a binding by value is
         // verified like the member of any other object (round 327).
         if (Field && Decomposed) {
-          if (Decomposed->getType()->isReferenceType() && isFixedField(Field))
+          if (bA && Decomposed->getType()->isReferenceType() &&
+              isFixedField(Field))
             fixedUse(Ref, Field);
-          if (staticAnnotated(Field) || creditedEntriesOf(Field))
+          if (bB && (staticAnnotated(Field) || creditedEntriesOf(Field)))
             annotatedUse(Ref, Field);
         }
       } else if (const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
-                 Variable && (staticAnnotated(Variable) ||
+                 bB && Variable && (staticAnnotated(Variable) ||
                               creditedEntriesOf(Variable)))
         annotatedUse(Ref, Variable);
     }
-    if (isa<CallExpr, CXXConstructExpr, CXXNewExpr>(S))
+    if (bB && isa<CallExpr, CXXConstructExpr, CXXNewExpr>(S))
       calls(cast<Expr>(S));
-    if (std::optional<CHolderOperation> Operation = holderOperation(S))
-      if (!Body.unevaluated(cast<Expr>(S)))
-        holder(*Operation);
+    if (bA)
+      if (std::optional<CHolderOperation> Operation = holderOperation(S))
+        if (!Body.unevaluated(cast<Expr>(S)))
+          holder(*Operation);
     // The calls the language makes of a resolved declaration without a
     // written call (round 352): a co_await operand given to the promise's
     // await_transform, a coroutine's parameters given to the promise's
     // constructor (co_yield and co_return are calls the walk reads).
-    if (const auto *Await = dyn_cast<CoawaitExpr>(S))
+    if (const auto *Await = dyn_cast<CoawaitExpr>(S); bB && Await)
       if (const CallExpr *Transform = awaitTransformCall(Await))
         calls(Transform);
-    if (const auto *Coroutine = dyn_cast<CoroutineBodyStmt>(S))
+    if (const auto *Coroutine = dyn_cast<CoroutineBodyStmt>(S); bB && Coroutine)
       if (const auto *Promise =
               dyn_cast_or_null<VarDecl>(Coroutine->getPromiseDecl()))
         if (const auto *Construct = dyn_cast_or_null<CXXConstructExpr>(
                 Promise->getInit() ? Promise->getInit()->IgnoreImplicit()
                                    : nullptr))
           calls(Construct);
-    if (const auto *Return = dyn_cast<ReturnStmt>(S))
+    if (const auto *Return = dyn_cast<ReturnStmt>(S); bB && Return)
       if (const FunctionDecl *Function = Body.functionOf(Return))
         givenToFunction(Function, Return->getRetValue());
     // Each co_return of a coroutine declared DMibStaticStorage on its
     // result, like a return: the one result annotation a coroutine takes
     // (round 326).
-    if (const auto *Return = dyn_cast<CoreturnStmt>(S))
+    if (const auto *Return = dyn_cast<CoreturnStmt>(S); bB && Return)
       if (const FunctionDecl *Function = Body.functionOf(Return);
           Function && coroutineResult(Function))
         givenToFunction(Function, Return->getOperand());
-    if (isa<InitListExpr, CXXParenListInitExpr>(S))
+    if (bB && isa<InitListExpr, CXXParenListInitExpr>(S))
       aggregate(cast<Expr>(S));
     // E: a return of a function declared DMibReturnsPart (never of a
     // coroutine, on which it is a misuse, round 326).
-    if (isa<ReturnStmt>(S))
+    if (bE && isa<ReturnStmt>(S))
       if (const FunctionDecl *Function = Body.functionOf(S);
           Function && returnsPart(Function)) {
         const Expr *Value = cast<ReturnStmt>(S)->getRetValue();
@@ -6459,7 +6467,10 @@ bool isVerifiedRoot(const Decl *Root, const ASTContext &Context) {
 }
 
 void verifyAnnotations(const Decl *Root, ASTContext &Context,
-                       llvm::function_ref<void(const CVerifyFinding &)> Report) {
+                       llvm::function_ref<void(const CVerifyFinding &)> Report,
+                       CVerifyLists Lists) {
+  if (!Lists.bA && !Lists.bB && !Lists.bE)
+    return;
   // Of a constructor clang declares or one defaulted, which has no body to
   // verify, the members it makes (round 334); every constructor clang makes
   // is a root for what it initializes, also the INHERITING constructor of
@@ -6474,14 +6485,17 @@ void verifyAnnotations(const Decl *Root, ASTContext &Context,
       !Constructor->isInvalidDecl() && !Constructor->isTemplated() &&
       !Context.getSourceManager().isInSystemHeader(
           Constructor->getParent()->getLocation())) {
+    // What it initializes (B).
+    if (!Lists.bB)
+      return;
     const CAsIsParents AsIs(Context);
-    CVerifier(bodyOf(Root, Context), Report).members();
+    CVerifier(bodyOf(Root, Context), Report, Lists).members();
     return;
   }
   if (!isVerifiedRoot(Root, Context))
     return;
   const CAsIsParents AsIs(Context);
-  CVerifier(bodyOf(Root, Context), Report).run();
+  CVerifier(bodyOf(Root, Context), Report, Lists).run();
 }
 
 //===----------------------------------------------------------------------===//

@@ -85,13 +85,26 @@ bool isVerifiedRoot(const Decl *Root, const ASTContext &Context);
 /// lambda that leaves (round 342).
 bool lambdaInType(const LambdaExpr *Lambda, ASTContext &Context);
 
+/// The lists of the verification that run: a list whose rules are all
+/// decided by the new engine is left out, since every finding it makes is
+/// one of those rules' (ActorPhaseCheck::engineRuleOf).
+struct CVerifyLists {
+  /// A: `DMibSetInConstructor` and const members.
+  bool bA = true;
+  /// B: `DMibStaticStorage` and `DMibActorEntriesOf`.
+  bool bB = true;
+  /// E: `DMibReturnsPart`.
+  bool bE = true;
+};
+
 /// Verifies what \p Root (isVerifiedRoot) does with the declarations
 /// annotated `DMibSetInConstructor`, `DMibActorEntriesOf` and
 /// `DMibStaticStorage` (VERIFY-GRAMMAR A and B), and what a function
 /// declared `DMibReturnsPart` returns (VERIFY-GRAMMAR E), reporting each
-/// finding once.
+/// finding once; of these, the lists \p Lists names.
 void verifyAnnotations(const Decl *Root, ASTContext &Context,
-                       llvm::function_ref<void(const CVerifyFinding &)> Report);
+                       llvm::function_ref<void(const CVerifyFinding &)> Report,
+                       CVerifyLists Lists = {});
 
 /// What the verification of `DMibKeepsGivenFunction` is told by the options.
 struct CKeepsOptions {
