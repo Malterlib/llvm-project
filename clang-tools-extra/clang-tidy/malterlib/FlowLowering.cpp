@@ -2402,15 +2402,16 @@ COperand CLowering::fieldOf(unsigned Ctx, const Stmt *Source, COperand Base,
 QualType CLowering::placeType(const CPlace &Place) const {
   // From the root's declaration or recorded type, then the steps'.
   QualType Type;
-  const auto *Declared =
-      dyn_cast_or_null<ValueDecl>(static_cast<const Decl *>(Place.Anchor));
   switch (Place.Root) {
   case ERoot::Local:
   case ERoot::Global:
   case ERoot::ThreadLocal:
   case ERoot::ParamReferent:
   case ERoot::Captured:
-    Type = Declared ? Declared->getType().getNonReferenceType() : QualType();
+    // The roots whose anchor is a declaration.
+    if (const auto *Declared = dyn_cast_or_null<ValueDecl>(
+            static_cast<const Decl *>(Place.Anchor)))
+      Type = Declared->getType().getNonReferenceType();
     break;
   case ERoot::Temporary:
   case ERoot::Heap:
@@ -2844,8 +2845,10 @@ void CLowering::endJumpedBack(unsigned Ctx, const GotoStmt *Goto) {
       continue;
     const CPlace &Place = IR.Places[Info.Place];
     const auto *Variable =
-        dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Place.Anchor));
-    if (Place.Root != ERoot::Local || !Variable || isa<ParmVarDecl>(Variable))
+        Place.Root == ERoot::Local
+            ? dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Place.Anchor))
+            : nullptr;
+    if (!Variable || isa<ParmVarDecl>(Variable))
       continue;
     const SourceLocation At = Variable->getLocation();
     if (!SM.isBeforeInTranslationUnit(Label->getBeginLoc(), At) ||
@@ -2942,7 +2945,26 @@ COperand CLowering::compute(unsigned Ctx, const Stmt *Source,
 }
 
 QualType CLowering::rootTypeOf(ERoot Root, const void *Anchor) {
-  const auto *E = dyn_cast_or_null<Expr>(static_cast<const Stmt *>(Anchor));
+  // The roots whose anchor is an expression; of the others it is a
+  // declaration or nothing, and isn't looked at.
+  const Expr *E = nullptr;
+  switch (Root) {
+  case ERoot::Temporary:
+  case ERoot::StaticLiteral:
+  case ERoot::Heap:
+  case ERoot::Exception:
+    E = dyn_cast_or_null<Expr>(static_cast<const Stmt *>(Anchor));
+    break;
+  case ERoot::Local:
+  case ERoot::ParamReferent:
+  case ERoot::This:
+  case ERoot::Global:
+  case ERoot::ThreadLocal:
+  case ERoot::Captured:
+  case ERoot::ReturnSlot:
+  case ERoot::Synthetic:
+    return {};
+  }
   if (!E)
     return {};
   switch (Root) {
@@ -4850,9 +4872,14 @@ const CXXRecordDecl *CLowering::dynamicTypeKnown(const CXXMethodDecl *Method,
   QualType Type;
   if (Place.Root == ERoot::Temporary)
     Type = Place.Type;
-  else if (const auto *Declared = dyn_cast_or_null<ValueDecl>(
-               static_cast<const Decl *>(Place.Anchor)))
-    Type = Declared->getType();
+  // Of the roots whose anchor is a declaration.
+  else if (Place.Root == ERoot::Local || Place.Root == ERoot::Global ||
+           Place.Root == ERoot::ThreadLocal ||
+           Place.Root == ERoot::ParamReferent ||
+           Place.Root == ERoot::Captured)
+    if (const auto *Declared = dyn_cast_or_null<ValueDecl>(
+            static_cast<const Decl *>(Place.Anchor)))
+      Type = Declared->getType();
   QualType Complete = Place.Root == ERoot::This ? QualType() : Type;
   // A by-value member or element: of its declared class whatever its root
   // (review 6's #12).

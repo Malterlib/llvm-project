@@ -505,16 +505,23 @@ unsigned CFlowSolver::CImpl::stepPath(unsigned Id,
 }
 
 QualType CFlowSolver::CImpl::rootType(const CPlace &Place) const {
-  const auto *Declared =
-      dyn_cast_or_null<ValueDecl>(static_cast<const Decl *>(Place.Anchor));
+  // The anchor is a declaration only of the roots that name one (of the
+  // others a statement or nothing): it is cast only there.
+  auto Declared = [&]() {
+    return dyn_cast_or_null<ValueDecl>(static_cast<const Decl *>(Place.Anchor));
+  };
   switch (Place.Root) {
   case ERoot::Local:
   case ERoot::Global:
   case ERoot::ThreadLocal:
-    return Declared ? Declared->getType() : QualType();
+    if (const ValueDecl *Variable = Declared())
+      return Variable->getType();
+    return {};
   case ERoot::ParamReferent:
   case ERoot::Captured:
-    return Declared ? Declared->getType().getNonReferenceType() : QualType();
+    if (const ValueDecl *Variable = Declared())
+      return Variable->getType().getNonReferenceType();
+    return {};
   case ERoot::This:
     if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner))
       return Method->getFunctionObjectParameterType();

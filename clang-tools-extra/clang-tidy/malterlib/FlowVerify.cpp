@@ -165,17 +165,26 @@ bool canThrow(const FunctionDecl *Callee) {
   return !Proto || !Proto->isNothrow();
 }
 
+/// The variable a `Local` root is of; null of any other root, whose anchor
+/// is a statement or another declaration and isn't looked at.
+static const VarDecl *localVariable(const CPlace &Place) {
+  return Place.Root == ERoot::Local
+             ? dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Place.Anchor))
+             : nullptr;
+}
+
 /// The type of \p Place, from its root's declaration or recorded type and
 /// its steps' declarations; null where it can't be told.
 QualType typeOf(const CFunctionIR &IR, const CPlace &Place) {
   QualType Type;
-  const auto *Declared =
-      dyn_cast_or_null<ValueDecl>(static_cast<const Decl *>(Place.Anchor));
   switch (Place.Root) {
   case ERoot::Local:
   case ERoot::Global:
   case ERoot::ThreadLocal:
-    Type = Declared ? Declared->getType() : QualType();
+    // The roots whose anchor is a declaration.
+    if (const auto *Declared = dyn_cast_or_null<ValueDecl>(
+            static_cast<const Decl *>(Place.Anchor)))
+      Type = Declared->getType();
     break;
   case ERoot::Temporary:
   case ERoot::Heap:
@@ -570,9 +579,8 @@ static void checkEndPoints(const CFunctionIR &IR, const CScopes &Scopes,
         if (End.Object.Kind != EOperand::Place)
           continue;
         const CPlace &Place = IR.Places[End.Object.Id];
-        const auto *Variable =
-            dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Place.Anchor));
-        if (Place.Root != ERoot::Local || !Place.Path.empty() || !Variable)
+        const VarDecl *Variable = localVariable(Place);
+        if (!Place.Path.empty() || !Variable)
           continue;
         const Stmt *Scope = Scopes.scopeOf(Variable);
         if (!Scope)
@@ -695,10 +703,8 @@ static void checkOwnPlaces(const CFunctionIR &IR, const CScopes &Scopes,
     if (Operand.Id >= IR.Places.size())
       return;
     const CPlace &Place = IR.Places[Operand.Id];
-    const auto *Variable =
-        dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Place.Anchor));
-    if (Place.Root != ERoot::Local || !Variable ||
-        Scopes.ownVariable(Variable) || !Reported.insert(Operand.Id).second)
+    const VarDecl *Variable = localVariable(Place);
+    if (!Variable || Scopes.ownVariable(Variable) || !Reported.insert(Operand.Id).second)
       return;
     Stats.add("a place of another root's frame", At, placeText(IR, Operand.Id));
   };
@@ -1032,8 +1038,7 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
     } else if (!ObjectOf.count(Place)) {
       // A local whose declaration no way reaches is in scope where a jump
       // passed over it (LOWERING.md §5.10): one of the root's own.
-      const auto *Variable =
-          dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Listed.Anchor));
+      const VarDecl *Variable = localVariable(Listed);
       const auto *Function = Variable
                                  ? dyn_cast_or_null<CXXMethodDecl>(
                                        Variable->getParentFunctionOrMethod())
@@ -1109,9 +1114,9 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
     const QualType Type = typeOf(IR, Place);
     NeedsDestructor[iObject] = hasDestructor(Type);
     bLocal[iObject] = Place.Root == ERoot::Local;
-    if (const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(
-            static_cast<const Decl *>(Place.Anchor));
-        Parameter && bLocal[iObject] && Place.Path.empty())
+    if (const auto *Parameter =
+            dyn_cast_or_null<ParmVarDecl>(localVariable(Place));
+        Parameter && Place.Path.empty())
       bParameter[iObject] =
           Parameter->getDeclContext() ==
           dyn_cast_or_null<DeclContext>(const_cast<Decl *>(IR.Owner));
@@ -1247,9 +1252,8 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
           case EOp::Load:
             if (Made.Target.Kind == EOperand::Place) {
               const CPlace &Slot = IR.Places[Made.Target.Id];
-              const auto *Variable = dyn_cast_or_null<VarDecl>(
-                  static_cast<const Decl *>(Slot.Anchor));
-              if (Slot.Root == ERoot::Local && Slot.Path.empty() && Variable &&
+              const VarDecl *Variable = localVariable(Slot);
+              if (Slot.Path.empty() && Variable &&
                   Variable->getType()->isReferenceType())
                 if (const auto It = Bound.find(Made.Target.Id);
                     It != Bound.end() && It->second.first == 1)
