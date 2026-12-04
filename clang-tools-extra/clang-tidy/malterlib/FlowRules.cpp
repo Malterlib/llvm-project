@@ -3370,9 +3370,36 @@ bool CVerification::removesInPlace(const CEntryOf &Expected,
   if (!Expected.Of || !Expected.Path.bValid)
     return true;
   const CPath Member = member(Expected.Path, Expected.Of);
+  // The member a step of \p Operand's object (\p bAddress: of what the
+  // address \p Operand points to) is made by, null of another step.
+  std::function<const Decl *(const COperand &, bool)> StepOf =
+      [&](const COperand &Operand, bool bAddress) -> const Decl * {
+    if (Operand.Kind == (bAddress ? EOperand::Address : EOperand::Place) ||
+        (!bAddress && Operand.Kind == EOperand::Object)) {
+      const CPlace &Named = IR.Places[Operand.Id];
+      return !Named.Path.empty() && Named.Path.back().Kind == EStep::Field
+                 ? Named.Path.back().Declaration
+                 : nullptr;
+    }
+    const CInstruction *Made = definition(Operand);
+    if (!Made)
+      return nullptr;
+    if (bAddress)
+      return Made->Op == EOp::Addr ? StepOf(Made->Target, false) : nullptr;
+    return Made->Op == EOp::Field ? Made->Declaration : nullptr;
+  };
+  // The Member as an object or by its address (a reference parameter is
+  // given the address); where the path to it can't be told (through a
+  // pointer to the actor, `pThis->mp_List`), any object made by a step to
+  // the Member's declaration.
   auto NamesMember = [&](const COperand &Operand) {
-    const CPath Path = objectPath(Operand);
-    return Path.bValid && Path == Member;
+    for (const bool bAddress : {false, true}) {
+      const CPath Path = bAddress ? pointerPath(Operand) : objectPath(Operand);
+      if (Path.bValid ? Path == Member
+                      : StepOf(Operand, bAddress) == Expected.Of)
+        return true;
+    }
+    return false;
   };
   for (const CBlock &Block : IR.Blocks)
     for (const CInstruction &Each : Block.Instructions) {
