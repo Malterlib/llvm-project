@@ -624,38 +624,40 @@ void MalterlibCheck::noteAliasUse(SourceLocation Use, const NamedDecl *Alias) {
 }
 
 namespace {
-/// The boundary of registerFunctionBoundary: at an outermost function
-/// definition, the first time it is reached, whichever check's matcher
-/// reaches it first.
+/// The boundary of registerFunctionBoundary: at each outermost function
+/// definition, of the one matcher added to the finder of the translation
+/// unit, whichever check adds it first.
 class CFunctionBoundary : public ast_matchers::MatchFinder::MatchCallback {
 public:
   void run(const ast_matchers::MatchFinder::MatchResult &Result) override {
     const auto *Function = Result.Nodes.getNodeAs<FunctionDecl>("function");
     // Not a lambda's call operator or a member of a local class, whose
     // bodies are analyzed with their function's.
-    if (!Function || Function->getParentFunctionOrMethod())
-      return;
-    const uint64_t AST = astIdentity(*Result.Context);
-    if (Function == s_Last.first && AST == s_Last.second)
-      return;
-    s_Last = {Function, AST};
-    releaseFunctionFacts();
+    if (Function && !Function->getParentFunctionOrMethod())
+      releaseFunctionFacts();
   }
   // Also of an instantiation, which the traversal reaches under its template.
   std::optional<TraversalKind> getCheckTraversalKind() const override {
     return TK_AsIs;
   }
+  // The finder of the next translation unit gets it again.
+  void onEndOfTranslationUnit() override { s_AddedTo = nullptr; }
 
-private:
-  static thread_local std::pair<const FunctionDecl *, uint64_t> s_Last;
+  /// The finder it was added to last, on this thread, until the end of its
+  /// translation unit.
+  static thread_local const ast_matchers::MatchFinder *s_AddedTo;
 };
-thread_local std::pair<const FunctionDecl *, uint64_t>
-    CFunctionBoundary::s_Last;
+thread_local const ast_matchers::MatchFinder *CFunctionBoundary::s_AddedTo =
+    nullptr;
 } // namespace
 
 void MalterlibCheck::registerFunctionBoundary(
     ast_matchers::MatchFinder *Finder) {
   using namespace ast_matchers;
+  // Once: each matcher added is matched against every function.
+  if (CFunctionBoundary::s_AddedTo == Finder)
+    return;
+  CFunctionBoundary::s_AddedTo = Finder;
   static CFunctionBoundary s_Boundary;
   Finder->addMatcher(functionDecl(isDefinition()).bind("function"),
                      &s_Boundary);

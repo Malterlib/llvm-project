@@ -132,7 +132,7 @@ protected:
   /// of the bodies they analyzed so far is dropped (releaseFunctionFacts):
   /// between two matches, before the matches at and in that function. Each
   /// check adds it first in registerMatchers, so that it comes before the
-  /// check's own matchers; it acts once at each such function.
+  /// check's own matchers; it is added once to a finder.
   static void registerFunctionBoundary(ast_matchers::MatchFinder *Finder);
 
   /// Makes each match of this check a root of work (CWorkScope) of

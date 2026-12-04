@@ -239,14 +239,40 @@ private:
   mutable llvm::DenseMap<const VarDecl *, CLocalFacts> Facts;
 };
 
+// The bodies of the translation unit, each made once (bodyOf), until the
+// traversal reaches another outermost function definition
+// (releaseFunctionFacts) or the translation unit is done (releaseAstFacts):
+// what is asked of a body after that is made again, the same.
 struct CBodies {
+  uint64_t AST = 0;
   llvm::DenseMap<const Decl *, std::unique_ptr<CBody>> Of;
+  CBodies() {
+    addAstFactsRelease(
+        +[](void *Kept) {
+          auto *Bodies = static_cast<CBodies *>(Kept);
+          Bodies->AST = 0;
+          Bodies->Of = decltype(Bodies->Of)();
+        },
+        this);
+    addFunctionFactsRelease(
+        +[](void *Kept) {
+          auto *Bodies = static_cast<CBodies *>(Kept);
+          Bodies->Of = decltype(Bodies->Of)();
+        },
+        this);
+  }
 };
+thread_local CBodies s_Bodies;
 
 } // namespace
 
 static const CBody &bodyOf(const Decl *Root, ASTContext &Context) {
-  std::unique_ptr<CBody> &Body = astCache<CBodies>(Context).Of[Root];
+  CBodies &Bodies = s_Bodies;
+  if (const uint64_t AST = astIdentity(Context); Bodies.AST != AST) {
+    Bodies.AST = AST;
+    Bodies.Of = decltype(Bodies.Of)();
+  }
+  std::unique_ptr<CBody> &Body = Bodies.Of[Root];
   if (!Body)
     Body = std::make_unique<CBody>(Root, Context);
   return *Body;
