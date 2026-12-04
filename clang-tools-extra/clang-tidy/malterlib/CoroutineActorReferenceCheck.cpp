@@ -10368,6 +10368,38 @@ private:
              isRootedForLookup(Argument)) &&
             !givesOnlyMembers(Values, Definition->getParamDecl(iArgument)))
           return true;
+        // Of one whose body can't be seen, what it is given by a pointer, by
+        // value or in a reference to a pointer, as what it is given by
+        // reference above: a lookup, `fg_Id(mp_Items.f_FindEqual(1))`, or
+        // the address of the data or the object, `fg_Find(&mp_Items, 1)` or
+        // `fs_Find(this, 1)`, which it can look up in. Not where its
+        // declaration says it gives back none of it: a new object
+        // (DMibReturnsNew), not that argument (DMibNotGivenBack), or a part
+        // of another (DMibReturnsPart). Nor a pointer whose value is proven
+        // static (staticValueOf), also one a reference to a pointer is bound
+        // to, `fg_Text(mp_Items[1].m_pStatic)`, which isn't the actor's data.
+        if (!Definition &&
+            (Parameter->isPointerType() ||
+             (Parameter->isReferenceType() &&
+              Argument->getType()->isPointerType())) &&
+            !returnsNew(Free->getDirectCallee()) &&
+            !notGivenBackParameter(Free->getDirectCallee(), iArgument) &&
+            !llvm::any_of(
+                llvm::seq<unsigned>(0, Free->getDirectCallee()->getNumParams()),
+                [&](unsigned iPart) {
+                  return iPart != iArgument &&
+                         returnsPartOfParameter(Free->getDirectCallee(), iPart);
+                }) &&
+            (!Context ||
+             staticValueOf(Argument, const_cast<ASTContext &>(*Context)) !=
+                 EStatic::Static)) {
+          if (isa<CXXThisExpr>(Argument->IgnoreParenImpCasts()) ||
+              isRawLookupIntoActor(Argument))
+            return true;
+          if (const Expr *Addressed = addressedExpr(Argument);
+              Addressed && isRootedForLookup(Addressed))
+            return true;
+        }
       }
     }
     // A pointer that a free function gives back as it is, `fg_Const(pEntry)`
