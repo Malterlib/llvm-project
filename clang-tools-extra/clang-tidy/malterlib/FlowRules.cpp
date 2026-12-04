@@ -1014,6 +1014,12 @@ private:
   /// of one that gives it on, what it gives is added to \p State.
   EKeptUse keptUse(CKeptState &State, const CInstruction &Made,
                    unsigned Position, EKept How, bool bCoroutine);
+  /// A copy of Kept(f) by \p Made (a looked-through construction, a store of
+  /// a scalar): into a temporary of the full expression, or into the by-copy
+  /// capture of the parameter itself of a closure called in place (judged by
+  /// its uses in the closure's body), it holds Kept(f) in turn; into anything
+  /// else it is let go there.
+  EKeptUse keptCopy(CKeptState &State, const CInstruction &Made);
   /// C1: whether the callee of the call or construction \p Made vouches for
   /// Kept(f) given as its operand \p k.
   bool keptVouched(const CKeptState &State, const CInstruction &Made,
@@ -5442,36 +5448,22 @@ CVerification::EKeptUse CVerification::keptUse(CKeptState &State,
                      }) &&
         keeperCopyLookedThrough(Constructor, Made.Operands.size(),
                                 State.bKeeper)) {
-      if (Made.Target.Kind != EOperand::Place ||
-          Made.Target.Id >= IR.Places.size())
-        return EKeptUse::LetGo;
-      const CPlace &Into = IR.Places[Made.Target.Id];
-      bool bInto = Into.Root == ERoot::Temporary && Into.Path.empty();
-      if (Into.Root == ERoot::Temporary && Into.Path.size() == 1 &&
-          Into.Path[0].Kind == EStep::Field &&
-          KeptInPlace.contains({Into.Anchor, Into.Context}))
-        if (const auto *Field =
-                dyn_cast_or_null<FieldDecl>(Into.Path[0].Declaration);
-            Field && !Field->getType()->isReferenceType())
-          if (const auto *Closure = dyn_cast<CXXRecordDecl>(Field->getParent());
-              Closure && Closure->isLambda()) {
-            llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
-            FieldDecl *ThisCapture = nullptr;
-            Closure->getCaptureFields(Captures, ThisCapture);
-            for (const auto &[Variable, Captured] : Captures)
-              bInto = bInto || (Captured == Field &&
-                                declaredAs(Variable) == State.Parameter);
-          }
-      if (!bInto)
-        return EKeptUse::LetGo;
-      if (!llvm::is_contained(State.Places, Made.Target.Id))
-        State.Places.push_back(Made.Target.Id);
-      State.Copies.insert(Made.Target.Id);
-      return EKeptUse::Gives;
+      return keptCopy(State, Made);
     }
     return keptVouched(State, Made, Position, How) ? EKeptUse::Consumed
                                                     : EKeptUse::LetGo;
   }
+  // A callable held by value as a scalar (a pointer to a function) is copied
+  // by a store, looked through as a construction is; a store of it anywhere
+  // else, or into it, lets it go.
+  case EOp::Store:
+    if (Position == 0 && How == EKept::Value &&
+        static_cast<EStore>(Made.Kind) == EStore::Init)
+      return keptCopy(State, Made);
+    if (Position == TargetOperand && Made.Target.Kind == EOperand::Place &&
+        State.Copies.contains(Made.Target.Id))
+      return EKeptUse::Ignore;
+    return EKeptUse::LetGo;
   case EOp::Call: {
     if (Position == TargetOperand)
       return EKeptUse::LetGo;
@@ -5503,6 +5495,35 @@ CVerification::EKeptUse CVerification::keptUse(CKeptState &State,
   default:
     return EKeptUse::LetGo;
   }
+}
+
+CVerification::EKeptUse CVerification::keptCopy(CKeptState &State,
+                                                 const CInstruction &Made) {
+  if (Made.Target.Kind != EOperand::Place || Made.Target.Id >= IR.Places.size())
+    return EKeptUse::LetGo;
+  const CPlace &Into = IR.Places[Made.Target.Id];
+  bool bInto = Into.Root == ERoot::Temporary && Into.Path.empty();
+  if (Into.Root == ERoot::Temporary && Into.Path.size() == 1 &&
+      Into.Path[0].Kind == EStep::Field &&
+      KeptInPlace.contains({Into.Anchor, Into.Context}))
+    if (const auto *Field =
+            dyn_cast_or_null<FieldDecl>(Into.Path[0].Declaration);
+        Field && !Field->getType()->isReferenceType())
+      if (const auto *Closure = dyn_cast<CXXRecordDecl>(Field->getParent());
+          Closure && Closure->isLambda()) {
+        llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
+        FieldDecl *ThisCapture = nullptr;
+        Closure->getCaptureFields(Captures, ThisCapture);
+        for (const auto &[Variable, Captured] : Captures)
+          bInto = bInto ||
+                  (Captured == Field && declaredAs(Variable) == State.Parameter);
+      }
+  if (!bInto)
+    return EKeptUse::LetGo;
+  if (!llvm::is_contained(State.Places, Made.Target.Id))
+    State.Places.push_back(Made.Target.Id);
+  State.Copies.insert(Made.Target.Id);
+  return EKeptUse::Gives;
 }
 
 void CVerification::keptUses() {
@@ -5580,7 +5601,12 @@ void CVerification::keptUses() {
               keptUse(State, Each, Position, *How, bCoroutine);
           });
     }
-    // Then each use: let go where it is (a part of it named: let go).
+    // Then each use: let go where it is (a part of it named: let go). A
+    // copy into a temporary that nothing uses is let go where it is made (the
+    // old engine's walk ends there): of each, where it is made and whether it
+    // is used.
+    llvm::DenseMap<unsigned, std::pair<std::pair<unsigned, unsigned>, bool>>
+        CopyUsed;
     for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
       for (unsigned Index = 0; Index < IR.Blocks[Block].Instructions.size();
            ++Index) {
@@ -5590,12 +5616,28 @@ void CVerification::keptUses() {
           const std::optional<EKept> How = keptOperand(State, Operand, bPart);
           if (!How || keptIgnored(Each.Op))
             return;
-          if (bPart ||
-              keptUse(State, Each, Position, *How, bCoroutine) ==
-                  EKeptUse::LetGo)
+          const EKeptUse Use =
+              bPart ? EKeptUse::LetGo
+                    : keptUse(State, Each, Position, *How, bCoroutine);
+          if (Use == EKeptUse::LetGo)
             (*KeptLetGo)[{Block, Index}].push_back({Position, Parameter});
+          if (Operand.Kind == EOperand::Place ||
+              Operand.Kind == EOperand::Address ||
+              Operand.Kind == EOperand::Object) {
+            if (Position == TargetOperand &&
+                (Each.Op == EOp::Construct || Each.Op == EOp::Store) &&
+                State.Copies.contains(Operand.Id))
+              CopyUsed.try_emplace(Operand.Id,
+                                   std::make_pair(std::make_pair(Block, Index),
+                                                  false));
+            else if (Use != EKeptUse::Ignore)
+              CopyUsed[Operand.Id].second = true;
+          }
         });
       }
+    for (const auto &[Copy, Made] : CopyUsed)
+      if (!Made.second && IR.Places[Copy].Path.empty())
+        (*KeptLetGo)[Made.first].push_back({0u, Parameter});
     // A local reference bound to it, folded into what it is bound to: let go
     // where it is bound, as the old engine has it.
     for (const CDiscard &Binding : IR.Bindings) {
