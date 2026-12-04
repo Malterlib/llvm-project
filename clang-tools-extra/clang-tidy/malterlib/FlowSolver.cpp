@@ -2385,8 +2385,10 @@ bool CFlowSolver::CImpl::joinState(CState &Into, const CState &From,
     return false;
   if (!Into.bReached) {
     Into = From;
-    // (DenseMap's erase closes the hole by moving later entries back: no
-    // erase while iterating.)
+    // The registers not live there are dropped by remove_if: the map closes
+    // the gap an erase leaves by moving a later entry into it, so erasing
+    // while iterating skips entries and erases buckets that hold none (the
+    // count wrapped below zero, and each insertion then doubled the table).
     if (Live)
       Into.Registers.remove_if([&](const auto &Entry) {
         return Entry.first >= Live->size() || !Live->test(Entry.first);
