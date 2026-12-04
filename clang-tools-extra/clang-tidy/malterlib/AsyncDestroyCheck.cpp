@@ -1197,6 +1197,11 @@ static bool ofThisUncached(const COfThisKey &Key) {
 /// a captured pointer points to is not in the captured storage, so neither
 /// `auto *pCopy = pCaptured` nor `auto &Pointee = *pCaptured` refers to it.
 ///
+/// A pointer the cleanup captures by copy that points to what is gone after
+/// its first suspension, as what it captures by reference is (captureAlive),
+/// the address of a local, `[pValue = &Value]`, or a copy of a local pointer
+/// to one, `[pValue]`, points into the storage from the start.
+///
 /// References can't be rebound, so they are found once. Pointers can be
 /// assigned, so whether one points into the storage is followed along the
 /// control flow, in a bit per pointer that may.
@@ -1204,18 +1209,34 @@ class CleanupStorage : public OncePerTypeVisitor<CleanupStorage> {
 public:
   explicit CleanupStorage(const LambdaExpr *Cleanup) {
     for (const LambdaCapture &Capture : Cleanup->captures()) {
-      if (Capture.capturesVariable() && Capture.getCaptureKind() == LCK_ByRef &&
-          !captureAlive(Cleanup, Capture,
-                        Cleanup->getCallOperator()->getASTContext(),
-                        /*EachUse=*/false))
-        Storage.insert(Capture.getCapturedVar());
+      if (!Capture.capturesVariable())
+        continue;
+      const ValueDecl *Captured = Capture.getCapturedVar();
+      const bool ByReference = Capture.getCaptureKind() == LCK_ByRef;
+      // What it refers to: by reference, the variable; a copied pointer,
+      // what it points to (captureRoots).
+      if ((!ByReference && !Captured->getType()->isPointerType()) ||
+          captureAlive(Cleanup, Capture,
+                       Cleanup->getCallOperator()->getASTContext(),
+                       /*EachUse=*/false))
+        continue;
+      if (ByReference) {
+        Storage.insert(Captured);
+      } else if (Pointers.try_emplace(Captured, Pointers.size()).second) {
+        Copied.insert(Captured);
+        Initial.push_back(Pointers.find(Captured)->second);
+      }
     }
   }
 
-  bool empty() const { return Storage.empty(); }
+  bool empty() const { return Storage.empty() && Initial.empty(); }
 
   /// The pointers that may point into the storage, by their bits.
   llvm::DenseMap<const ValueDecl *, unsigned> Pointers;
+  /// The pointers the cleanup captures by copy that point into the storage
+  /// where it starts, and their bits.
+  llvm::SmallPtrSet<const ValueDecl *, 2> Copied;
+  llvm::SmallVector<unsigned, 2> Initial;
   /// The captured variables and the references bound into them. A reference
   /// bound through a pointer, like `auto &Value = *pValue`, is added when the
   /// control flow reaches it with the pointer pointing into the storage.
@@ -1488,6 +1509,19 @@ void AsyncDestroyCheck::checkCleanup(const LambdaExpr *Cleanup,
     }
     for (const ValueDecl *Variable : Outliving)
       Storage.Storage.erase(Variable);
+    // Nor what a pointer it copies points to, alive until the join.
+    if (Join)
+      for (const LambdaCapture &Capture : Cleanup->captures()) {
+        const ValueDecl *Variable =
+            Capture.capturesVariable() ? Capture.getCapturedVar() : nullptr;
+        const Expr *Init = Variable && Storage.Copied.contains(Variable)
+                               ? captureInitOf(Cleanup, Capture)
+                               : nullptr;
+        // A level down of the pointer, of a pointer value its pointee.
+        if (Init && aliveAtUse(Init, Init->isGLValue() ? 1 : 0, UntilJoin,
+                               Context))
+          llvm::erase(Storage.Initial, Storage.Pointers.lookup(Variable));
+      }
     if (Storage.empty())
       return;
   }
@@ -1885,6 +1919,11 @@ void AsyncDestroyCheck::checkCleanup(const LambdaExpr *Cleanup,
       StateThrown;
   auto Entry = [&](const CFGBlock *Block) {
     CState State = Empty();
+    // Where the cleanup starts, the pointers it copies that point into the
+    // storage.
+    if (Block == &Graph->getEntry())
+      for (const unsigned Index : Storage.Initial)
+        State.Pointers.set(Index);
     for (const CFGBlock::AdjacentBlock &Predecessor : Block->preds()) {
       if (const CFGBlock *Pred = Predecessor.getReachableBlock()) {
         if (!isHandlerDispatch(Block)) {
