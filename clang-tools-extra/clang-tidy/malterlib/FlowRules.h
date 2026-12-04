@@ -55,6 +55,10 @@ enum class EAnnotation : uint8_t {
   /// or, in a coroutine holding it by value, called and awaited in one full
   /// expression (C2).
   KeepsGivenFunction,
+  /// `DMibRunsGivenFunctionInPlace` (CONTRACTS.md §2.3 "Usability on real
+  /// actors", P3): in the annotated body the parameter's value may only be
+  /// called, or given to a parameter declared the same.
+  RunsGivenFunctionInPlace,
 };
 
 /// The cell of the table a row is in (CONTRACTS.md §2).
@@ -145,6 +149,10 @@ enum class ESite : uint8_t {
   /// awaited in the same full expression and what is awaited of one of
   /// FutureTypes (CONTRACTS.md §2.6 C2).
   AwaitedCall,
+  /// Kept(f) of a parameter declared `DMibRunsGivenFunctionInPlace` called
+  /// (any call: the function returns after it, being no coroutine), or given
+  /// to a parameter of a direct call or a construction declared the same.
+  InPlaceCall,
   // Call (3).
   /// A parameter is checked at the call (the Argument sink); a result as a
   /// source; never through `DMibReturnsPart`.
@@ -193,6 +201,10 @@ enum class EProof : uint8_t {
   /// followed as the old engine follows them, on the IR's def-use alone; the
   /// solver makes nothing of these rows.
   KeepsGivenFunction,
+  /// Every use of the parameter's value in the annotated body consumed by a
+  /// call of it or a parameter declared the same, followed as
+  /// `DMibKeepsGivenFunction`'s; the solver makes nothing of these rows.
+  RunsGivenFunctionInPlace,
 };
 
 /// One row of the contract table.
@@ -227,6 +239,10 @@ llvm::ArrayRef<CRow> notGivenBackRows();
 /// the verification of the function's own body (verified by
 /// malterlib-coroutine-lambda-call; the credit side is the crediting checks').
 llvm::ArrayRef<CRow> keepsGivenFunctionRows();
+/// The rows of `DMibRunsGivenFunctionInPlace`: the verification of the
+/// function's own body (malterlib-coroutine-lambda-call); its credit is the
+/// entries rule's.
+llvm::ArrayRef<CRow> runsInPlaceRows();
 /// The text of \p Annotation, as written in the source.
 llvm::StringRef annotationName(EAnnotation Annotation);
 /// The annotations of the rule \p Annotation is verified by (list D's two

@@ -125,6 +125,21 @@ llvm::ArrayRef<CRow> keepsGivenFunctionRows() {
   return Rows;
 }
 
+llvm::ArrayRef<CRow> runsInPlaceRows() {
+  // (1) the parameter's value carries Kept(f) in the annotated body; (2) it may
+  // only be called or given to a parameter declared the same; (4) every other
+  // flow is reported at the use.
+  constexpr EAnnotation A = EAnnotation::RunsGivenFunctionInPlace;
+  constexpr ESynthetic G = ESynthetic::Static;
+  constexpr EProof P = EProof::RunsGivenFunctionInPlace;
+  static const CRow Rows[] = {
+      {A, ECell::Source, ESite::KeptParameter, G, P},
+      {A, ECell::Sink, ESite::InPlaceCall, G, P},
+      {A, ECell::Leaving, ESite::LetGo, G, P},
+  };
+  return Rows;
+}
+
 llvm::StringRef annotationName(EAnnotation Annotation) {
   switch (Annotation) {
   case EAnnotation::StaticStorage:
@@ -141,6 +156,8 @@ llvm::StringRef annotationName(EAnnotation Annotation) {
     return "DMibNotGivenBack";
   case EAnnotation::KeepsGivenFunction:
     return "DMibKeepsGivenFunction";
+  case EAnnotation::RunsGivenFunctionInPlace:
+    return "DMibRunsGivenFunctionInPlace";
   }
   return "";
 }
@@ -153,6 +170,7 @@ llvm::ArrayRef<EAnnotation> ruleAnnotations(EAnnotation Annotation) {
   static const EAnnotation Part[] = {EAnnotation::ReturnsPart};
   static const EAnnotation NotGivenBack[] = {EAnnotation::NotGivenBack};
   static const EAnnotation Keeps[] = {EAnnotation::KeepsGivenFunction};
+  static const EAnnotation InPlace[] = {EAnnotation::RunsGivenFunctionInPlace};
   switch (Annotation) {
   case EAnnotation::StaticStorage:
     return Static;
@@ -167,6 +185,8 @@ llvm::ArrayRef<EAnnotation> ruleAnnotations(EAnnotation Annotation) {
     return NotGivenBack;
   case EAnnotation::KeepsGivenFunction:
     return Keeps;
+  case EAnnotation::RunsGivenFunctionInPlace:
+    return InPlace;
   }
   return {};
 }
@@ -236,6 +256,18 @@ bool carries(const Decl *Declared, EAnnotation Annotation) {
       return keepsGivenFunctionVerified(Function, Function->getASTContext()) &&
              !keptFunctionParameters(Function).empty();
     return false;
+  // A parameter declared so, not a misuse (§4); a function with one.
+  case EAnnotation::RunsGivenFunctionInPlace:
+    if (const auto *Parameter = dyn_cast<ParmVarDecl>(Declared))
+      return isa_and_nonnull<FunctionDecl>(Parameter->getDeclContext()) &&
+             runsInPlaceParameter(
+                 cast<FunctionDecl>(Parameter->getDeclContext()),
+                 Parameter->getFunctionScopeIndex());
+    if (const auto *Function = dyn_cast<FunctionDecl>(Declared))
+      for (unsigned i = 0; i < Function->getNumParams(); ++i)
+        if (runsInPlaceParameter(Function, i))
+          return true;
+    return false;
   }
   return false;
 }
@@ -277,6 +309,10 @@ bool declaredWith(const Decl *Declared, EAnnotation Annotation) {
     return (isa_and_nonnull<FunctionDecl, ParmVarDecl>(Declared) &&
             writtenWith(Declared, AnnotationKeepsGivenFunction)) ||
            carries(Declared, Annotation);
+  // A parameter written so.
+  case EAnnotation::RunsGivenFunctionInPlace:
+    return isa_and_nonnull<ParmVarDecl>(Declared) &&
+           writtenWith(Declared, AnnotationRunsGivenFunctionInPlace);
   }
   return false;
 }
@@ -982,6 +1018,9 @@ private:
   enum class EKeptUse : uint8_t { Ignore, Gives, Consumed, LetGo };
   struct CKeptState {
     const ParmVarDecl *Parameter = nullptr;
+    /// The rule: `DMibKeepsGivenFunction` or `DMibRunsGivenFunctionInPlace`
+    /// (only the uses that consume it differ).
+    EAnnotation Rule = EAnnotation::KeepsGivenFunction;
     /// Whether what starts from the parameter is a keeper (keeperOriginOf).
     bool bKeeper = false;
     /// The places that hold Kept(f): the parameter (its coroutine's copy in
@@ -994,10 +1033,10 @@ private:
   };
   /// Of each instruction, the operands at which Kept(f) of a parameter is
   /// let go (CalleeOperand: the callee; TargetOperand: the target).
-  std::optional<llvm::DenseMap<std::pair<unsigned, unsigned>,
-                               llvm::SmallVector<std::pair<unsigned,
-                                                           const ParmVarDecl *>,
-                                                 1>>>
+  std::optional<llvm::DenseMap<
+      std::pair<unsigned, unsigned>,
+      llvm::SmallVector<std::tuple<unsigned, const ParmVarDecl *, EAnnotation>,
+                        1>>>
       KeptLetGo;
   static constexpr unsigned CalleeOperand = ~2u;
   /// The closures called in place in the root, by their temporary.
@@ -1027,6 +1066,10 @@ private:
   /// Kept(f) given as its operand \p k.
   bool keptVouched(const CKeptState &State, const CInstruction &Made,
                    unsigned k, EKept How);
+  /// Of `DMibRunsGivenFunctionInPlace`: whether the call or construction
+  /// \p Made gives Kept(f), its operand \p k, to a parameter declared the same
+  /// (a direct or virtual call, not an actor call).
+  bool keptInPlaceGiven(const CInstruction &Made, unsigned k, EKept How) const;
   /// C2: whether \p Made, a call of Kept(f), is awaited in the same full
   /// expression in a coroutine, what is awaited of one of FutureTypes.
   bool keptAwaited(const CInstruction &Made, bool bCoroutine) const;
@@ -5456,6 +5499,9 @@ CVerification::EKeptUse CVerification::keptUse(CKeptState &State,
                                 State.bKeeper)) {
       return keptCopy(State, Made);
     }
+    if (State.Rule == EAnnotation::RunsGivenFunctionInPlace)
+      return keptInPlaceGiven(Made, Position, How) ? EKeptUse::Consumed
+                                                   : EKeptUse::LetGo;
     return keptVouched(State, Made, Position, How) ? EKeptUse::Consumed
                                                     : EKeptUse::LetGo;
   }
@@ -5475,8 +5521,10 @@ CVerification::EKeptUse CVerification::keptUse(CKeptState &State,
       return EKeptUse::LetGo;
     // C2: called through a pointer or reference to a function.
     if (Position == CalleeOperand)
-      return keptAwaited(Made, bCoroutine) ? EKeptUse::Consumed
-                                           : EKeptUse::LetGo;
+      return State.Rule == EAnnotation::RunsGivenFunctionInPlace ||
+                     keptAwaited(Made, bCoroutine)
+                 ? EKeptUse::Consumed
+                 : EKeptUse::LetGo;
     if (Position >= Made.Operands.size())
       return EKeptUse::LetGo;
     // A recognised move or forward gives it.
@@ -5493,8 +5541,13 @@ CVerification::EKeptUse CVerification::keptUse(CKeptState &State,
         Position == 0 && Method && !Method->isStatic() &&
         Method->getOverloadedOperator() == OO_Call &&
         static_cast<ECall>(Made.Kind) != ECall::Indirect)
-      return keptAwaited(Made, bCoroutine) ? EKeptUse::Consumed
-                                           : EKeptUse::LetGo;
+      return State.Rule == EAnnotation::RunsGivenFunctionInPlace ||
+                     keptAwaited(Made, bCoroutine)
+                 ? EKeptUse::Consumed
+                 : EKeptUse::LetGo;
+    if (State.Rule == EAnnotation::RunsGivenFunctionInPlace)
+      return keptInPlaceGiven(Made, Position, How) ? EKeptUse::Consumed
+                                                   : EKeptUse::LetGo;
     return keptVouched(State, Made, Position, How) ? EKeptUse::Consumed
                                                     : EKeptUse::LetGo;
   }
@@ -5532,14 +5585,42 @@ CVerification::EKeptUse CVerification::keptCopy(CKeptState &State,
   return EKeptUse::Gives;
 }
 
+bool CVerification::keptInPlaceGiven(const CInstruction &Made, unsigned k,
+                                     EKept How) const {
+  const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+  if (!Callee || boundCallOf(Made) ||
+      (Made.Op == EOp::Call &&
+       static_cast<ECall>(Made.Kind) == ECall::Indirect))
+    return false;
+  const ParmVarDecl *Parameter =
+      Made.Op == EOp::Construct
+          ? (k < Callee->getNumParams() ? Callee->getParamDecl(k) : nullptr)
+          : ownParameterOf(Made, k);
+  // An address given where no reference is bound: the address taken.
+  return Parameter &&
+         !(How == EKept::Address && !Parameter->getType()->isReferenceType()) &&
+         runsInPlaceParameter(cast<FunctionDecl>(Parameter->getDeclContext()),
+                              Parameter->getFunctionScopeIndex());
+}
+
 void CVerification::keptUses() {
   KeptLetGo.emplace();
-  if (!hasRow(Rows, EAnnotation::KeepsGivenFunction, ECell::Source,
-              ESite::KeptParameter))
-    return;
   const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
-  if (!Function || IR.Kind != ERootKind::Function ||
-      !carries(Function, EAnnotation::KeepsGivenFunction))
+  if (!Function || IR.Kind != ERootKind::Function)
+    return;
+  // The parameters each rule follows the value of: kept, or run in place.
+  llvm::SmallVector<std::pair<const ParmVarDecl *, EAnnotation>, 2> Followed;
+  if (hasRow(Rows, EAnnotation::KeepsGivenFunction, ECell::Source,
+             ESite::KeptParameter) &&
+      carries(Function, EAnnotation::KeepsGivenFunction))
+    for (const ParmVarDecl *Parameter : keptFunctionParameters(Function))
+      Followed.push_back({Parameter, EAnnotation::KeepsGivenFunction});
+  if (hasRow(Rows, EAnnotation::RunsGivenFunctionInPlace, ECell::Source,
+             ESite::KeptParameter))
+    for (const ParmVarDecl *Parameter : Function->parameters())
+      if (runsInPlaceParameter(Function, Parameter->getFunctionScopeIndex()))
+        Followed.push_back({Parameter, EAnnotation::RunsGivenFunctionInPlace});
+  if (Followed.empty())
     return;
   const bool bCoroutine =
       llvm::any_of(IR.Contexts, [](const CContextInfo &Each) {
@@ -5568,9 +5649,10 @@ void CVerification::keptUses() {
     if (Each.Callee)
       Visit(Each.Callee, CalleeOperand);
   };
-  for (const ParmVarDecl *Parameter : keptFunctionParameters(Function)) {
+  for (const auto &[Parameter, Rule] : Followed) {
     // (1) Of a coroutine, held by value: a reference can be gone when it
-    // resumes, reported at the parameter (round 329).
+    // resumes, reported at the parameter (round 329). (A coroutine declared
+    // to run it in place is a misuse.)
     if (bCoroutine && Parameter->getType()->isReferenceType()) {
       CRowFinding Finding;
       Finding.Kind = CRowFinding::EKind::Unfollowed;
@@ -5582,6 +5664,7 @@ void CVerification::keptUses() {
     }
     CKeptState State;
     State.Parameter = Parameter;
+    State.Rule = Rule;
     State.bKeeper = keeperOriginOf(Parameter);
     // The parameter's own place; of a coroutine its copy in the frame, which
     // the body names.
@@ -5630,7 +5713,7 @@ void CVerification::keptUses() {
               bPart ? EKeptUse::LetGo
                     : keptUse(State, Each, Position, *How, bCoroutine);
           if (Use == EKeptUse::LetGo)
-            (*KeptLetGo)[{Block, Index}].push_back({Position, Parameter});
+            (*KeptLetGo)[{Block, Index}].push_back({Position, Parameter, Rule});
           if (Operand.Kind == EOperand::Place ||
               Operand.Kind == EOperand::Address ||
               Operand.Kind == EOperand::Object) {
@@ -5647,7 +5730,7 @@ void CVerification::keptUses() {
       }
     for (const auto &[Copy, Made] : CopyUsed)
       if (!Made.second && IR.Places[Copy].Path.empty())
-        (*KeptLetGo)[Made.first].push_back({0u, Parameter});
+        (*KeptLetGo)[Made.first].push_back({0u, Parameter, Rule});
     // A local reference bound to it, folded into what it is bound to: let go
     // where it is bound, as the old engine has it.
     for (const CDiscard &Binding : IR.Bindings) {
@@ -5656,7 +5739,7 @@ void CVerification::keptUses() {
         continue;
       CRowFinding Finding;
       Finding.Kind = CRowFinding::EKind::Unproven;
-      Finding.Annotation = EAnnotation::KeepsGivenFunction;
+      Finding.Annotation = Rule;
       Finding.At = Binding.Source;
       Finding.Declared = Parameter;
       Report(Finding);
@@ -8018,9 +8101,9 @@ void CVerification::visit(unsigned Block, unsigned Index, CState &S) {
   if (!KeptLetGo)
     keptUses();
   if (const auto It = KeptLetGo->find({Block, Index}); It != KeptLetGo->end())
-    for (const auto &[Position, Parameter] : It->second)
+    for (const auto &[Position, Parameter, Rule] : It->second)
       report(CRowFinding::EKind::Unproven, Instruction, Position, Parameter,
-             EAnnotation::KeepsGivenFunction);
+             Rule);
   // `DMibNotGivenBack`: what the caller can read after the call.
   switch (Instruction.Op) {
   case EOp::Store:

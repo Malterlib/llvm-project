@@ -869,6 +869,22 @@ bool notGivenBackParameter(const FunctionDecl *Function, unsigned iParameter) {
          !coroutineResult(Function);
 }
 
+bool runsInPlaceParameter(const FunctionDecl *Function, unsigned iParameter) {
+  if (!Function || isLambdaFunction(Function) ||
+      !firstDeclarationParameterFact(Function, iParameter,
+                                     AnnotationRunsGivenFunctionInPlace))
+    return false;
+  // Together with what says the opposite, or something else, of the same
+  // function's callables: neither is credited by this annotation.
+  if (statedAnnotation(Function, std::nullopt, AnnotationKeepsGivenFunction) ||
+      statedAnnotation(Function, std::nullopt, AnnotationRunsGivenFunction))
+    return false;
+  for (unsigned i = 0; i < Function->getNumParams(); ++i)
+    if (firstDeclarationParameterFact(Function, i, AnnotationKeepsGivenFunction))
+      return false;
+  return !coroutineResult(Function);
+}
+
 /// The `DMibReturnsPart` annotation of \p Function itself, as the
 /// declaration rules count it (statedAnnotation).
 static const AnnotateAttr *returnsPartAnnotation(const FunctionDecl *Function) {

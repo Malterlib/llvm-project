@@ -59,6 +59,8 @@ inline constexpr llvm::StringLiteral AnnotationKeepsArgument =
     "malterlib-keeps-argument";
 inline constexpr llvm::StringLiteral AnnotationKeepsGivenFunction =
     "malterlib-keeps-given-function";
+inline constexpr llvm::StringLiteral AnnotationRunsGivenFunctionInPlace =
+    "malterlib-runs-given-function-in-place";
 inline constexpr llvm::StringLiteral AnnotationSetByOwnClass =
     "malterlib-set-by-own-class";
 inline constexpr llvm::StringLiteral AnnotationSetInConstructor =
@@ -232,6 +234,15 @@ bool returnsPartOfParameter(const FunctionDecl *Function, unsigned iParameter);
 /// view, iterator or handle, is never that argument, a part of it, nor what
 /// is reached through it.
 bool notGivenBackParameter(const FunctionDecl *Function, unsigned iParameter);
+
+/// Whether the parameter \p iParameter of \p Function is
+/// `DMibRunsGivenFunctionInPlace` (the function calls the callable it is
+/// given only before it returns, and keeps no copy of it), as the
+/// declaration rules count it (on its first declaration or what it was
+/// instantiated from), and not a misuse (CONTRACTS.md §4: of a lambda, of a
+/// coroutine, of a function declared `DMibKeepsGivenFunction` or
+/// `DMibRunsGivenFunction`).
+bool runsInPlaceParameter(const FunctionDecl *Function, unsigned iParameter);
 
 /// Whether DMibReturnsPart of the member or the object form naming a part of
 /// type \p Slot, a slot (a pointer, an iterator, a view or a handle; not an

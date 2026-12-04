@@ -218,6 +218,14 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
     return;
   // On a lambda or its parameter, a misuse, credited nowhere.
   if (const auto *Lambda = Result.Nodes.getNodeAs<LambdaExpr>("lambda");
+      Lambda && annotatedLambda(Lambda, AnnotationRunsGivenFunctionInPlace))
+    diag(Lambda->getBeginLoc(),
+         "a lambda or one of its parameters is declared to call the callable "
+         "it is given only before it returns (DMibRunsGivenFunctionInPlace), "
+         "which on a lambda is a misuse: its body isn't verified as a "
+         "function's, so nothing is credited; declare a named function so "
+         "instead");
+  if (const auto *Lambda = Result.Nodes.getNodeAs<LambdaExpr>("lambda");
       Lambda && annotatedLambda(Lambda, AnnotationKeepsGivenFunction))
     diag(Lambda->getBeginLoc(),
          "a lambda or one of its parameters is declared to keep the callable "
@@ -226,6 +234,57 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
          "declare a named function so instead");
   if (const auto *Function =
           Result.Nodes.getNodeAs<FunctionDecl>("keepsParameterDeclaration")) {
+    // DMibRunsGivenFunctionInPlace on a parameter (CONTRACTS.md §4, §2.3
+    // "Usability on real actors"): of a coroutine, which returns at its first
+    // suspension; together with what keeps or runs the function's callables
+    // otherwise; stated on a later declaration only. Each once, at the
+    // written declaration.
+    if (!isLambdaFunction(Function) && !Function->isTemplateInstantiation())
+      for (const ParmVarDecl *Parameter : Function->parameters()) {
+        if (!llvm::any_of(Parameter->specific_attrs<AnnotateAttr>(),
+                          [](const AnnotateAttr *Attribute) {
+                            return Attribute->getAnnotation() ==
+                                   AnnotationRunsGivenFunctionInPlace;
+                          }))
+          continue;
+        const FunctionDecl *Definition = Function->getDefinition();
+        if (coroutineResult(Definition ? Definition : Function))
+          diag(Parameter->getLocation(),
+               "%0 is declared to be called by %1 only before it returns "
+               "(DMibRunsGivenFunctionInPlace), but %1 is a coroutine, on "
+               "which that is a misuse: it returns at its first suspension, "
+               "before what it calls after it; nothing is credited")
+              << Parameter << diagnosticDecl(Function);
+        else if (statedAnnotation(Function, std::nullopt,
+                                  AnnotationKeepsGivenFunction) ||
+                 statedAnnotation(Function, std::nullopt,
+                                  AnnotationRunsGivenFunction) ||
+                 llvm::any_of(Function->parameters(),
+                              [](const ParmVarDecl *Other) {
+                                return llvm::any_of(
+                                    Other->specific_attrs<AnnotateAttr>(),
+                                    [](const AnnotateAttr *Attribute) {
+                                      return Attribute->getAnnotation() ==
+                                             AnnotationKeepsGivenFunction;
+                                    });
+                              }))
+          diag(Parameter->getLocation(),
+               "%0 is declared to be called by %1 only before it returns "
+               "(DMibRunsGivenFunctionInPlace), but %1 is also declared to "
+               "keep or run what it is given otherwise "
+               "(DMibKeepsGivenFunction, DMibRunsGivenFunction), which is a "
+               "misuse: neither is credited; declare one")
+              << Parameter << diagnosticDecl(Function);
+        else if (Function != Function->getFirstDecl() &&
+                 !runsInPlaceParameter(Function,
+                                       Parameter->getFunctionScopeIndex()))
+          diag(Parameter->getLocation(),
+               "%0 is declared to be called by %1 only before it returns "
+               "(DMibRunsGivenFunctionInPlace) here, but not where %1 is "
+               "first declared, so the calls that see only that declaration "
+               "don't know it; declare it so there")
+              << Parameter << diagnosticDecl(Function);
+      }
     // On an operator's object operand, a misuse that keeps nothing (round
     // 339).
     if (!isLambdaFunction(Function))
@@ -338,6 +397,17 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
         Indices.push_back(Parameter->getFunctionScopeIndex());
       return Indices;
     };
+    for (const CXXMethodDecl *Overridden : Override->overridden_methods())
+      for (unsigned i = 0; i < Override->getNumParams() &&
+                           i < Overridden->getNumParams();
+           ++i)
+        if (runsInPlaceParameter(Override, i) !=
+            runsInPlaceParameter(Overridden, i))
+          diag(Override->getLocation(),
+               "%0 of %1 isn't declared to be called only before it returns "
+               "(DMibRunsGivenFunctionInPlace) as the same parameter of %2, "
+               "which it overrides, is; declare them the same")
+              << Override->getParamDecl(i) << Override << Overridden;
     for (const CXXMethodDecl *Overridden : Override->overridden_methods())
       if (keepsGivenFunction(Overridden) != keepsGivenFunction(Override) ||
           Kept(Overridden) != Kept(Override))
@@ -549,13 +619,15 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
 void CoroutineLambdaCallCheck::onEndOfTranslationUnit() {
   // Nothing in a translation unit with an error that stops it from compiling
   // (CONTRACTS.md §5.6).
-  const flow::EEngine Engine =
-      Engines.of(flow::EAnnotation::KeepsGivenFunction);
-  if (Engine != flow::EEngine::Old && Unit && hasUncompilableErrors(*Unit)) {
+  static const flow::EAnnotation NewEngineAnnotations[] = {
+      flow::EAnnotation::KeepsGivenFunction,
+      flow::EAnnotation::RunsGivenFunctionInPlace};
+  const bool bNew = Engines.anyNew(NewEngineAnnotations);
+  if (bNew && Unit && hasUncompilableErrors(*Unit)) {
     if (!DebugExclusions.empty())
       llvm::outs() << "exclusion-engine not run: the translation unit has "
                       "errors\n";
-  } else if (Engine != flow::EEngine::Old && Unit)
+  } else if (bNew && Unit)
     runNewEngine(*Unit);
   OldKeeps.clear();
   Unit = nullptr;
@@ -564,9 +636,20 @@ void CoroutineLambdaCallCheck::onEndOfTranslationUnit() {
 void CoroutineLambdaCallCheck::runNewEngine(ASTContext &Context) {
   llvm::SmallVector<StringRef, 16> Safe;
   const CKeepsOptions Keeps = keepsOptions(Safe);
-  const llvm::ArrayRef<flow::CRow> Rules[] = {flow::keepsGivenFunctionRows()};
-  const flow::EEngine Engine =
-      Engines.of(flow::EAnnotation::KeepsGivenFunction);
+  // The rules the new engine decides (CEngineSelection): with `Engine` given
+  // all alike; otherwise each by `NewEngineRules`. DMibRunsGivenFunctionInPlace
+  // has no old engine: under `old` it isn't verified (its misuses are
+  // reported).
+  llvm::SmallVector<llvm::ArrayRef<flow::CRow>, 2> Rules;
+  flow::EEngine Engine = flow::EEngine::New;
+  for (llvm::ArrayRef<flow::CRow> Rule :
+       {flow::keepsGivenFunctionRows(), flow::runsInPlaceRows()})
+    if (const flow::EEngine Of = Engines.of(Rule.front().Annotation);
+        Of != flow::EEngine::Old) {
+      Rules.push_back(Rule);
+      if (Of == flow::EEngine::Both)
+        Engine = flow::EEngine::Both;
+    }
   CEngineRun Run = runFlowEngine(
       Context, Rules, Engine, DebugExclusions,
       [](const flow::CRowFinding &Finding) {
@@ -622,6 +705,14 @@ void CoroutineLambdaCallCheck::runNewEngine(ASTContext &Context) {
     case CEngineFinding::EKind::PointerToMember:
     case CEngineFinding::EKind::PointerToLambda:
       break;
+    }
+    if (Each.Annotation == flow::EAnnotation::RunsGivenFunctionInPlace) {
+      diag(Each.At, "%0 is declared to call the callable it is given only "
+                    "before it returns (DMibRunsGivenFunctionInPlace), but %1 "
+                    "can be kept here or called after it returns; only call "
+                    "it, or give it on to a parameter declared so")
+          << FunctionOf(Each.Declared) << Each.Declared;
+      return;
     }
     diag(Each.At, "%0 is declared to keep the callable it is given "
                   "(DMibKeepsGivenFunction), but %1 can be let go here while "

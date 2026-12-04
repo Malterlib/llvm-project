@@ -53,7 +53,8 @@ bool bodyRule(llvm::ArrayRef<CRow> Rule) {
     switch (Row.Cell) {
     case ECell::Sink:
       return Row.Site == ESite::Return || Row.Site == ESite::Kept ||
-             Row.Site == ESite::Vouched || Row.Site == ESite::AwaitedCall;
+             Row.Site == ESite::Vouched || Row.Site == ESite::AwaitedCall ||
+             Row.Site == ESite::InPlaceCall;
     // Judged only as a value form by the proof at the rule's own sinks.
     case ECell::Source:
       return Row.Proof != EProof::StaticOrNull;
