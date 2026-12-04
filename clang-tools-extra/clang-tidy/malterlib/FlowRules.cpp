@@ -1150,6 +1150,9 @@ private:
     const FieldDecl *Member;
     CRowFinding::EKind Kind;
     const void *At;
+    /// Of a default member initializer a constructor runs: its member (the
+    /// finding is the initializer's, once, where it is written).
+    const FieldDecl *Default = nullptr;
   };
   /// Of each instruction, what it changes (Changed, also a view that leaves)
   /// or which holder of a member it replaces (HolderChanged).
@@ -8884,14 +8887,32 @@ void CVerification::fixedUses() {
         !carries(View.Member, EAnnotation::SetInConstructor))
       return;
     // In a default member initializer's use, at what it is written with
-    // there (where the old engine reports it), not at the use.
+    // there (where the old engine reports it), not at the use; of one a
+    // constructor runs, once, as the initializer's.
     const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
     // (Of the instruction, or of what makes the value it is given there.)
     unsigned Context = Made.Context;
+    const FieldDecl *Default = Made.DefaultMember;
     if (Position < Made.Operands.size() &&
         Made.Operands[Position].Kind == EOperand::Register)
-      if (const CInstruction *Value = definition(Made.Operands[Position]))
+      if (const CInstruction *Value = definition(Made.Operands[Position])) {
         Context = Value->Context;
+        if (!Default)
+          Default = Value->DefaultMember;
+      }
+    if (Default) {
+      if (Position < Made.OperandSources.size() &&
+          Made.OperandSources[Position])
+        At = Made.OperandSources[Position];
+      else if (Position < Made.Operands.size() &&
+               Made.Operands[Position].Kind == EOperand::Register &&
+               Made.Operands[Position].Id < IR.RegisterSources.size() &&
+               IR.RegisterSources[Made.Operands[Position].Id])
+        At = IR.RegisterSources[Made.Operands[Position].Id];
+      (*FixedFound)[{Block, Index}].push_back(
+          {Position, View.Member, Kind, At, Default});
+      return;
+    }
     for (unsigned C = Context; C < IR.Contexts.size() && C;
          C = IR.Contexts[C].Parent)
       if (IR.Contexts[C].Kind == EContext::DefaultInitializer) {
@@ -9695,7 +9716,11 @@ void CVerification::visit(unsigned Block, unsigned Index, CState &S) {
       Finding.At = Each.At;
       Finding.Anchor = Instruction.Anchor;
       Finding.Declared = Each.Member;
-      fixedWhere(Instruction, Finding.Where, Finding.WhereKind);
+      if (Each.Default) {
+        Finding.Where = Each.Default;
+        Finding.WhereKind = 2;
+      } else
+        fixedWhere(Instruction, Finding.Where, Finding.WhereKind);
       Report(Finding);
     }
   // `DMibNotGivenBack`: what the caller can read after the call.

@@ -7808,8 +7808,33 @@ void CLowering::markFixedFacts() {
         castAwayConstPeelsLocal(Local, constFacts(), Context))
       IR.PeeledLocals.insert(Id);
   }
+  // The default member initializers a constructor runs: each expression of
+  // one, and the initialization from it, by the member.
+  llvm::DenseMap<const Stmt *, const FieldDecl *> DefaultOf;
+  if (const auto *Constructor =
+          dyn_cast_or_null<CXXConstructorDecl>(Root.Function))
+    for (const CXXCtorInitializer *Initializer : Constructor->inits()) {
+      const auto *Default =
+          dyn_cast_or_null<CXXDefaultInitExpr>(Initializer->getInit());
+      if (!Default || !Default->getExpr())
+        continue;
+      DefaultOf[Default] = Default->getField();
+      llvm::SmallVector<const Stmt *, 16> Work{Default->getExpr()};
+      while (!Work.empty()) {
+        const Stmt *S = Work.pop_back_val();
+        if (!S || !DefaultOf.try_emplace(S, Default->getField()).second)
+          continue;
+        for (const Stmt *Child : S->children())
+          Work.push_back(Child);
+      }
+    }
   for (CBlock &Block : IR.Blocks)
     for (CInstruction &Made : Block.Instructions) {
+      if (!DefaultOf.empty())
+        if (const auto Found =
+                DefaultOf.find(static_cast<const Stmt *>(Made.Source));
+            Found != DefaultOf.end())
+          Made.DefaultMember = Found->second;
       if ((Made.Op != EOp::Call && Made.Op != EOp::Construct) ||
           !isa_and_nonnull<Expr>(Made.Source))
         continue;

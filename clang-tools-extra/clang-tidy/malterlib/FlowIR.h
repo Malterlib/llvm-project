@@ -373,6 +373,11 @@ struct CInstruction {
   /// `DMibSetInConstructor` its memberwise operations change (the old engine's
   /// `holderChangedMembers`).
   llvm::SmallVector<std::pair<unsigned, const FieldDecl *>, 0> HolderChanged;
+  /// Of an instruction a constructor runs for a member's default member
+  /// initializer (its expression, or the member's initialization from it):
+  /// that member. A finding of the members that never change there is the
+  /// initializer's, where it is written (CONTRACTS.md §2.2).
+  const FieldDecl *DefaultMember = nullptr;
 };
 /// The bits of CInstruction::ConstViews that aren't operands'. Of a call
 /// whose result is a reference to a pointer, DiscardedResultBit: that view
