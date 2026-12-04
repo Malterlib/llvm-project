@@ -1161,6 +1161,11 @@ private:
   /// Whether \p Operand designates, or points to, `This` itself (past base
   /// steps), also through the locals the lowering names (PeeledLocals).
   bool fixedThis(const COperand &Operand, llvm::DenseSet<unsigned> &Seen);
+  /// Of a member \p Member a const-removing cast's operand \p Operand is
+  /// traced to: whether every place naming it that the operand's expression
+  /// is made from (its registers' operands, to any depth) is on `This`, and
+  /// there is one.
+  bool fixedTracedThis(const COperand &Operand, const FieldDecl *Member);
   /// The places followed as A5 says (design (b)): the locals the lowering
   /// names (PeeledLocals) and the hidden iterators of a range-based `for`
   /// (A6: an iterator of the range, stepped by the language only).
@@ -8628,6 +8633,65 @@ bool CVerification::fixedThis(const COperand &Operand,
   return true;
 }
 
+bool CVerification::fixedTracedThis(const COperand &Operand,
+                                    const FieldDecl *Member) {
+  bool bFound = false;
+  bool bOther = false;
+  llvm::DenseSet<unsigned> Seen;
+  std::function<void(const COperand &)> Walk = [&](const COperand &Given) {
+    switch (Given.Kind) {
+    case EOperand::Place:
+    case EOperand::Address:
+    case EOperand::Object: {
+      const CPlace &Made = Solver.place(Given.Id);
+      bool bPrefixThis = Made.Root == ERoot::This;
+      for (const CStep &Step : Made.Path) {
+        if (Step.Kind == EStep::Field && Step.Declaration == Member) {
+          (bPrefixThis ? bFound : bOther) = true;
+          return;
+        }
+        if (Step.Kind != EStep::Base)
+          bPrefixThis = false;
+      }
+      return;
+    }
+    case EOperand::Register:
+      break;
+    case EOperand::None:
+    case EOperand::Null:
+    case EOperand::Function:
+    case EOperand::Number:
+    case EOperand::Unknown:
+      return;
+    }
+    if (!Seen.insert(Given.Id).second)
+      return;
+    const auto It = Definitions.find(Given.Id);
+    if (It == Definitions.end())
+      return;
+    for (const auto &[Block, Index] : It->second) {
+      const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+      if (Made.Op == EOp::Field && Made.Declaration == Member) {
+        llvm::DenseSet<unsigned> ThisSeen;
+        (fixedThis(Made.Target, ThisSeen) ? bFound : bOther) = true;
+        continue;
+      }
+      if (Made.Op == EOp::Load && Made.Target.Kind == EOperand::Place &&
+          IR.PeeledLocals.contains(Made.Target.Id)) {
+        for (const CInstruction *Store :
+             FixedInitializers.lookup(Made.Target.Id))
+          Walk(Store->Operands[0]);
+        continue;
+      }
+      Walk(Made.Target);
+      for (const COperand &Each : Made.Operands)
+        Walk(Each);
+    }
+  };
+  Walk(Operand);
+  return bFound && !bOther;
+}
+
 void CVerification::fixedWhere(const CInstruction &Made,
                                const NamedDecl *&Where,
                                unsigned &WhereKind) const {
@@ -8888,6 +8952,8 @@ void CVerification::fixedUses() {
             View.Member = Member;
             View.Kind = EFixedView::Pointer;
             View.bCast = true;
+            View.bThis = fixedTracedThis(
+                Made.Operands.empty() ? Made.Target : Made.Operands[0], Member);
             AddRegister(Made.Result, View);
           }
     }
@@ -9119,7 +9185,9 @@ void CVerification::fixedUses() {
             Changed(false, false);
             break;
           }
+          // (A move from what is const is a copy.)
           if (!Result.isNull() && Result->isRValueReferenceType() &&
+              !Result.getNonReferenceType().isConstQualified() &&
               !Constructing(View))
             Change(At);
           else
@@ -9281,8 +9349,9 @@ void CVerification::fixedUses() {
                                ->isCopyOrMoveConstructor()
                          : Method->isCopyAssignmentOperator() ||
                                Method->isMoveAssignmentOperator());
-      if (View.Kind == EFixedView::Object && Type->isLValueReferenceType() &&
-          !Method && isDeclaredOwnerType(Type.getNonReferenceType(), Context) &&
+      // (Bound to a reference, the IR gives the address: either view.)
+      if (Type->isLValueReferenceType() && !Method &&
+          isDeclaredOwnerType(Type.getNonReferenceType(), Context) &&
           !GivenCallable() && iParameter < 32 &&
           ((Made.ConstTwins >> iParameter) & 1)) {
         Accessor(false);

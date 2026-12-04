@@ -5909,22 +5909,30 @@ COperand CLowering::constantPlace(unsigned Ctx, const Stmt *Source,
     return {EOperand::Unknown};
   if (!Value.hasLValuePath() || Value.isLValueOnePastTheEnd())
     return Place;
+  // Each entry of the path is an array index or a base or member, which only
+  // the type it steps from tells (the entry is a union of the two): an array's
+  // element, else a base or a member.
+  QualType Current = Base.getType();
   for (const APValue::LValuePathEntry &Entry : Value.getLValuePath()) {
-    if (Place.Kind != EOperand::Place)
+    if (Place.Kind != EOperand::Place || Current.isNull())
       break;
-    if (const Decl *Member = Entry.getAsBaseOrMember().getPointer()) {
-      if (const auto *Field = dyn_cast<FieldDecl>(Member))
-        Place = fieldOf(Ctx, Source, Place, Field);
-      else if (const auto *Class = dyn_cast<CXXRecordDecl>(Member))
-        Place = step(Ctx, Source, Place, {EStep::Base, Class, -1});
-      else
-        break;
-    } else {
+    if (const ArrayType *Array = Context.getAsArrayType(Current)) {
       const uint64_t Index = Entry.getAsArrayIndex();
       Place = step(
           Ctx, Source, Place,
           {EStep::Element, nullptr, Index < 8 ? static_cast<int>(Index) : -1});
+      Current = Array->getElementType();
+      continue;
     }
+    const Decl *Member = Entry.getAsBaseOrMember().getPointer();
+    if (const auto *Field = dyn_cast_or_null<FieldDecl>(Member)) {
+      Place = fieldOf(Ctx, Source, Place, Field);
+      Current = Field->getType();
+    } else if (const auto *Class = dyn_cast_or_null<CXXRecordDecl>(Member)) {
+      Place = step(Ctx, Source, Place, {EStep::Base, Class, -1});
+      Current = Context.getCanonicalTagType(Class);
+    } else
+      break;
   }
   return Place;
 }
