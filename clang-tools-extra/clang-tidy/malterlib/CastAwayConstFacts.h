@@ -126,6 +126,16 @@ CCastAwayConstTrace castAwayConstTrace(const Expr *Operand, const Decl *Body,
                                        CCastAwayConstFacts &Facts,
                                        ASTContext &Context);
 
+/// Whether the peeling of castAwayConstTrace follows the local \p Local, named
+/// in its own body, to what its initializer designates or points to: a
+/// reference bound once, a pointer local declared const or never written
+/// after its initializer (PROPOSAL §2.2), not one declared DMibCastsAwayConst,
+/// nor an init capture. The flow engine's lowering asks it of each local so
+/// that a view held in such a local is followed as the trace follows it
+/// (CONTRACTS.md §2.2 A5).
+bool castAwayConstPeelsLocal(const VarDecl *Local, CCastAwayConstFacts &Facts,
+                             ASTContext &Context);
+
 } // namespace clang::tidy::malterlib
 
 #endif // LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_CASTAWAYCONSTFACTS_H

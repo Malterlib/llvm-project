@@ -298,6 +298,31 @@ const CXXRecordDecl *madeClassOf(const FieldDecl *Field);
 bool storedByValue(const VarDecl *Loop, const FieldDecl *Of,
                    const ASTContext &Context);
 
+/// Whether \p Field is verified as `DMibSetInConstructor` (list A): declared
+/// so, not `mutable` and not a reference.
+bool isVerifiedFixedField(const FieldDecl *Field);
+/// Whether \p Field is a const member the cast rule verifies (CONTRACTS.md
+/// §2.1): const itself, not `mutable` and not a reference.
+bool isVerifiedConstField(const FieldDecl *Field);
+
+/// Of the call \p Call, as written, list A's const twins (CONTRACTS.md §2.2
+/// A3, A4), as the old engine decides them: of a member function called on an
+/// object, bit 0 when it has a declared, callable const twin (by member
+/// lookup, the one const overload callable with the arguments written, not
+/// beside a deleted const one that isn't volatile); of a free function, bit k
+/// when its parameter k is a reference to non-const for which a const twin
+/// overload is declared before the call (freeConstTwin).
+uint32_t fixedConstTwins(const Expr *Call, ASTContext &Context);
+
+/// Of \p S, a call or a construction that is a holder operation (A7, the
+/// report FixedHolder): each object it changes as a whole, as the expression
+/// given (the object of an assignment, or an argument), with the members
+/// declared `DMibSetInConstructor` its memberwise operations change. Empty for
+/// any other statement.
+llvm::SmallVector<std::pair<const Expr *, llvm::SmallVector<const FieldDecl *, 4>>,
+                  2>
+holderChangedMembers(const Stmt *S, const ASTContext &Context);
+
 } // namespace clang::tidy::malterlib
 
 #endif // LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_ANNOTATIONVERIFIER_H

@@ -1226,8 +1226,9 @@ namespace {
 /// The traversal of declaresAnnotated.
 class CAnnotatedVisitor : public RecursiveASTVisitor<CAnnotatedVisitor> {
 public:
-  explicit CAnnotatedVisitor(llvm::function_ref<bool(const Decl *)> Wanted)
-      : Wanted(Wanted) {}
+  CAnnotatedVisitor(llvm::function_ref<bool(const Decl *)> Wanted,
+                    bool bConstMembers)
+      : Wanted(Wanted), bConstMembers(bConstMembers) {}
   // A lambda's call operator and its parameters are in its class, which only
   // implicit code reaches.
   bool shouldVisitImplicitCode() const { return true; }
@@ -1249,6 +1250,13 @@ public:
         Type, TraverseQualifier);
   }
   bool VisitDecl(Decl *D) {
+    // A const member carries the language's annotation (CONTRACTS.md §2.1).
+    if (const auto *Field = dyn_cast<FieldDecl>(D);
+        bConstMembers && Field && Field->getType().isConstQualified() &&
+        Wanted(D)) {
+      bFound = true;
+      return false;
+    }
     for (const auto *Annotation : D->specific_attrs<AnnotateAttr>()) {
       if (!Annotation->getAnnotation().starts_with("malterlib-"))
         continue;
@@ -1260,14 +1268,16 @@ public:
     return true;
   }
   llvm::function_ref<bool(const Decl *)> Wanted;
+  bool bConstMembers = false;
   bool bFound = false;
 };
 
 } // namespace
 
 bool declaresAnnotated(ASTContext &Context,
-                       llvm::function_ref<bool(const Decl *)> Wanted) {
-  CAnnotatedVisitor Visitor(Wanted);
+                       llvm::function_ref<bool(const Decl *)> Wanted,
+                       bool bConstMembers) {
+  CAnnotatedVisitor Visitor(Wanted, bConstMembers);
   Visitor.TraverseAST(Context);
   return Visitor.bFound;
 }

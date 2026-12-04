@@ -2885,6 +2885,10 @@ static bool givenCallable(const Expr *Call, const Expr *Except,
 
 /// A member function called on it (A3).
 static bool holdsCallable(QualType Type, const ASTContext &Context);
+static const CXXMethodDecl *fixedTwinOf(const CallExpr *Call,
+                                        const CXXMethodDecl *Method,
+                                        const Expr *Receiver,
+                                        const ASTContext &Context);
 
 const Stmt *CFixedUses::method(const CallExpr *Call,
                                const CXXMethodDecl *Method,
@@ -2925,6 +2929,34 @@ const Stmt *CFixedUses::method(const CallExpr *Call,
   // function and a wrapped one too.
   if (givenCallable(Call, Receiver, Context))
     return changed(Call, Call, Depth);
+  if (!fixedTwinOf(Call, Method, Receiver, Context))
+    return changed(Call, Call, Depth);
+  // Only on M or a part of it whose class is a declared owner, by no class
+  // name (round 339): on any other class the non-const overload may do
+  // something else, like a copy-on-write detach, so there a non-const call
+  // is a change whatever twins exist (round 324). The handles an owner's
+  // accessor gives are judged where they are followed (handleOperator). Of
+  // the object's own type, before a conversion to the base the member
+  // function was inherited from (round 332).
+  const Expr *Own = Receiver ? objectBeforeBase(Receiver) : nullptr;
+  const QualType OwnType =
+      Own ? (Own->getType()->isPointerType() ? Own->getType()->getPointeeType()
+                                             : Own->getType())
+          : QualType();
+  if (OwnType.isNull() ||
+      !isDeclaredOwnerType(OwnType.getNonReferenceType(), Context))
+    return changed(Call, Call, Depth);
+  return accessor(Call, Depth);
+}
+
+/// The const twin of \p Method called by \p Call on \p Receiver (A3):
+/// constTwinOf, or the one const overload that isn't volatile callable with
+/// the arguments written, on what isn't volatile; none where a deleted const
+/// overload that isn't volatile would be chosen instead of a volatile twin.
+static const CXXMethodDecl *fixedTwinOf(const CallExpr *Call,
+                                        const CXXMethodDecl *Method,
+                                        const Expr *Receiver,
+                                        const ASTContext &Context) {
   const CXXMethodDecl *Twin = constTwinOf(Method, Context, Receiver);
   // Also one that is the same but const, beside a const volatile one, which
   // a call on what is const doesn't choose: the one const overload that isn't
@@ -2965,22 +2997,7 @@ const Stmt *CFixedUses::method(const CallExpr *Call,
       Twin = Only;
   }
   if (!Twin)
-    return changed(Call, Call, Depth);
-  // Only on M or a part of it whose class is a declared owner, by no class
-  // name (round 339): on any other class the non-const overload may do
-  // something else, like a copy-on-write detach, so there a non-const call
-  // is a change whatever twins exist (round 324). The handles an owner's
-  // accessor gives are judged where they are followed (handleOperator). Of
-  // the object's own type, before a conversion to the base the member
-  // function was inherited from (round 332).
-  const Expr *Own = Receiver ? objectBeforeBase(Receiver) : nullptr;
-  const QualType OwnType =
-      Own ? (Own->getType()->isPointerType() ? Own->getType()->getPointeeType()
-                                             : Own->getType())
-          : QualType();
-  if (OwnType.isNull() ||
-      !isDeclaredOwnerType(OwnType.getNonReferenceType(), Context))
-    return changed(Call, Call, Depth);
+    return nullptr;
   // Not callable where a deleted const overload that isn't volatile would be
   // chosen instead.
   if (Twin->isVolatile())
@@ -2995,8 +3012,41 @@ const Stmt *CFixedUses::method(const CallExpr *Call,
                              std::get<0>(Pair)->getType(),
                              std::get<1>(Pair)->getType());
                        }))
-        return changed(Call, Call, Depth);
-  return accessor(Call, Depth);
+        return nullptr;
+  return Twin;
+}
+
+uint32_t fixedConstTwins(const Expr *Call, ASTContext &Context) {
+  const auto *Function = dyn_cast_or_null<CallExpr>(Call);
+  const FunctionDecl *Callee =
+      Function ? Function->getDirectCallee() : nullptr;
+  if (!Callee)
+    return 0;
+  if (const auto *Method = dyn_cast<CXXMethodDecl>(Callee)) {
+    const Expr *Receiver = receiverOf(Function, Method).Object;
+    return Receiver && !Method->isStatic() &&
+                   fixedTwinOf(Function, Method, Receiver, Context)
+               ? 1u
+               : 0u;
+  }
+  uint32_t Mask = 0;
+  for (const Expr *Argument : Function->arguments()) {
+    const ParmVarDecl *Bound = parameterOfArgument(Function, Callee, Argument);
+    if (!Bound || Bound->getFunctionScopeIndex() >= 32 ||
+        !Bound->getType()->isLValueReferenceType())
+      continue;
+    if (freeConstTwin(Function, Callee, Bound, Context))
+      Mask |= 1u << Bound->getFunctionScopeIndex();
+  }
+  return Mask;
+}
+
+bool isVerifiedFixedField(const FieldDecl *Field) {
+  return isFixedField(Field);
+}
+
+bool isVerifiedConstField(const FieldDecl *Field) {
+  return isConstField(Field);
 }
 
 /// What a non-const call with a const twin gives (A3, A4), allowed only as
@@ -5428,6 +5478,50 @@ void CVerifier::holder(const CHolderOperation &Operation) {
       report(EVerifyFinding::FixedHolder, Operation.At, Field);
     }
   }
+}
+
+llvm::SmallVector<std::pair<const Expr *, llvm::SmallVector<const FieldDecl *, 4>>,
+                  2>
+holderChangedMembers(const Stmt *S, const ASTContext &Context) {
+  llvm::SmallVector<
+      std::pair<const Expr *, llvm::SmallVector<const FieldDecl *, 4>>, 2>
+      Result;
+  const std::optional<CHolderOperation> Operation =
+      S ? holderOperation(S) : std::nullopt;
+  if (!Operation)
+    return Result;
+  // As CVerifier::holder judges it; where the object is and who acts on it
+  // are the rule's.
+  for (const auto &[Object, Kinds] : Operation->Changed) {
+    if (!Object || Object->isInstantiationDependent())
+      continue;
+    QualType Type = Object->getType().getNonReferenceType();
+    if (Type->isPointerType())
+      Type = Type->getPointeeType();
+    const CXXRecordDecl *Class =
+        Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+    if (!Class)
+      continue;
+    llvm::SmallVector<const FieldDecl *, 4> Fields;
+    for (const EMemberwise Kind : Kinds) {
+      if (Operation->Helper) {
+        const CSelected Selected = selectedOperation(Class, Kind);
+        if (!defaultedSelection(Selected) ||
+            (Selected.Copy && !isTargetKind(Kind)))
+          continue;
+        memberwiseChanged(Class, memberKind(Kind, Selected), Context, Fields);
+        continue;
+      }
+      memberwiseChanged(Class, Kind, Context, Fields);
+    }
+    llvm::SmallVector<const FieldDecl *, 4> Unique;
+    for (const FieldDecl *Field : Fields)
+      if (!llvm::is_contained(Unique, Field))
+        Unique.push_back(Field);
+    if (!Unique.empty())
+      Result.push_back({Object, std::move(Unique)});
+  }
+  return Result;
 }
 
 /// The object path what is put in \p Declared is asked to be an entry on,

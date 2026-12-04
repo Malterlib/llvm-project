@@ -324,6 +324,12 @@ public:
   /// Puts on each instruction which views of annotated declarations it forms
   /// are const by the old engine's condition (CInstruction::ConstViews).
   void markConstViews();
+  /// Puts on the IR the facts the rule of the members that never change
+  /// reads (LOWERING.md §19): the locals malterlib-cast-away-const's peeling
+  /// follows (PeeledLocals), the old engine's const twins of list A3 / A4 of
+  /// each call (ConstTwins), the members a holder operation changes
+  /// (HolderChanged).
+  void markFixedFacts();
   /// Of a first lowering that found resume registrations: where their
   /// callbacks run, which a second lowering splices.
   bool hasRegistrations() const { return !Registrations.empty(); }
@@ -767,6 +773,8 @@ unsigned CLowering::context(EContext Kind, const Stmt *Anchor,
   }
   Contexts.push_back(std::move(Made));
   IR.Contexts.push_back({Kind, Anchor, Parent});
+  if (const auto *Initializer = dyn_cast_or_null<CXXDefaultInitExpr>(Anchor))
+    IR.Contexts.back().Declaration = Initializer->getField();
   return Contexts.size() - 1;
 }
 
@@ -7766,7 +7774,48 @@ bool CLowering::run() {
   canonical();
   IR.markAmbiguousLocals();
   markConstViews();
+  if (Stats.bFixedFacts)
+    markFixedFacts();
   return !bGraphFailed;
+}
+
+void CLowering::markFixedFacts() {
+  // A local reference with a slot and a pointer local, followed as the
+  // peeling follows them to their initializer (CONTRACTS.md §2.2 A5, design
+  // (b)): asked of the declaration, ONE condition with the trace.
+  for (unsigned Id = 0; Id < IR.Places.size(); ++Id) {
+    const CPlace &Each = IR.Places[Id];
+    if (Each.Root != ERoot::Local || !Each.Path.empty())
+      continue;
+    const auto *Local =
+        dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Each.Anchor));
+    if (Local && !isa<ParmVarDecl>(Local) &&
+        (Local->getType()->isReferenceType() ||
+         Local->getType()->isPointerType()) &&
+        castAwayConstPeelsLocal(Local, constFacts(), Context))
+      IR.PeeledLocals.insert(Id);
+  }
+  for (CBlock &Block : IR.Blocks)
+    for (CInstruction &Made : Block.Instructions) {
+      if ((Made.Op != EOp::Call && Made.Op != EOp::Construct) ||
+          !isa_and_nonnull<Expr>(Made.Source))
+        continue;
+      const auto *Written = cast<Expr>(Made.Source);
+      if (Made.Op == EOp::Call)
+        Made.ConstTwins = fixedConstTwins(Written, Context);
+      // Each changed object as the operand it was lowered from.
+      for (const auto &[Object, Fields] :
+           holderChangedMembers(Written, Context))
+        for (unsigned k = 0; k < Made.OperandSources.size(); ++k)
+          if (const auto *Source =
+                  dyn_cast_or_null<Expr>(Made.OperandSources[k]);
+              Source && Source->IgnoreParenImpCasts() ==
+                            Object->IgnoreParenImpCasts()) {
+            for (const FieldDecl *Field : Fields)
+              Made.HolderChanged.push_back({k, Field});
+            break;
+          }
+    }
 }
 
 void CLowering::markConstViews() {

@@ -59,6 +59,14 @@ enum class EAnnotation : uint8_t {
   /// actors", P3): in the annotated body the parameter's value may only be
   /// called, or given to a parameter declared the same.
   RunsGivenFunctionInPlace,
+  /// `DMibSetInConstructor` on a member (CONTRACTS.md §2.2, list A): changed
+  /// only in a constructor or the destructor of its class, acting on the
+  /// object it makes or ends.
+  SetInConstructor,
+  /// A `const` member (CONTRACTS.md §2.1): changed nowhere, which only a cast
+  /// that takes its const away can attempt. One rule with SetInConstructor:
+  /// the members that never change.
+  ConstMember,
 };
 
 /// The cell of the table a row is in (CONTRACTS.md §2).
@@ -153,6 +161,20 @@ enum class ESite : uint8_t {
   /// (any call: the function returns after it, being no coroutine), or given
   /// to a parameter of a direct call or a construction declared the same.
   InPlaceCall,
+  /// A change of a member that never changes, or of a part of it by
+  /// containment, on any object (CONTRACTS.md §2.1, §2.2 (2), list A): a store;
+  /// a member function called on it that isn't const, without A3's const
+  /// twin on a declared owner, or that gives no view; a parameter by
+  /// reference or pointer to non-const given it, without A4's twin; a move
+  /// out (the xvalue rule); also through a view held in a local the lowering
+  /// names (A5, design (b)). Outside a constructor or the destructor of its
+  /// class acting on `This`; there, what the change gives is followed on.
+  Changed,
+  /// A holder operation (a defaulted copy or move assignment, a defaulted move
+  /// construction, a swap or an exchange) of an object that holds a member
+  /// declared `DMibSetInConstructor` by value, outside the constructors and the
+  /// destructor of its class acting on `This` (FixedHolder).
+  HolderChanged,
   // Call (3).
   /// A parameter is checked at the call (the Argument sink); a result as a
   /// source; never through `DMibReturnsPart`.
@@ -170,6 +192,12 @@ enum class ESite : uint8_t {
   /// closure that leaves, given to what doesn't vouch, called and let go,
   /// its address taken, stepped, converted (CONTRACTS.md §2.6 (4)).
   LetGo,
+  /// A non-const view of a member that never changes that leaves: stored in
+  /// what isn't a local the lowering names (A5), returned, captured by a
+  /// closure that leaves, converted to an integer, given to a keeping
+  /// parameter or a callee that runs after the call returns; reported in
+  /// constructors too (CONTRACTS.md §2.2 (4)).
+  FixedViewLeaves,
 };
 
 /// What a sink must prove of the value given.
@@ -205,6 +233,11 @@ enum class EProof : uint8_t {
   /// call of it or a parameter declared the same, followed as
   /// `DMibKeepsGivenFunction`'s; the solver makes nothing of these rows.
   RunsGivenFunctionInPlace,
+  /// Every use of the member, or of a view of it, in any root, is one of list
+  /// A's allowed uses (SOLVER.md §9j), followed on the IR's def-use alone (and
+  /// through the locals the lowering names); the solver makes nothing of
+  /// these rows.
+  NeverChanges,
 };
 
 /// One row of the contract table.
@@ -243,6 +276,11 @@ llvm::ArrayRef<CRow> keepsGivenFunctionRows();
 /// function's own body (malterlib-coroutine-lambda-call); its credit is the
 /// entries rule's.
 llvm::ArrayRef<CRow> runsInPlaceRows();
+/// The rows of the members that never change (`DMibSetInConstructor` and
+/// `const` members, CONTRACTS.md §2.1, §2.2): verified by
+/// malterlib-actor-phase; the credit ("stable") is
+/// malterlib-coroutine-actor-reference's.
+llvm::ArrayRef<CRow> fixedMemberRows();
 /// The text of \p Annotation, as written in the source.
 llvm::StringRef annotationName(EAnnotation Annotation);
 /// The annotations of the rule \p Annotation is verified by (list D's two
@@ -308,6 +346,12 @@ struct CRowFinding {
     /// annotated so is converted to a function pointer (Declared, the
     /// operator).
     PointerToLambda,
+    /// A member that never changes (Declared) is changed, or a non-const
+    /// view of it leaves (Fixed; ConstCast of a const member).
+    Changed,
+    /// What holds a member declared `DMibSetInConstructor` (Declared) is
+    /// replaced or moved from by a holder operation (FixedHolder).
+    HolderChanged,
   };
   EKind Kind = EKind::Unproven;
   /// The annotation whose row it is of.
@@ -322,6 +366,10 @@ struct CRowFinding {
   const NamedDecl *Parameter = nullptr;
   /// Of Consumed: how the view is consumed.
   const char *Consumption = nullptr;
+  /// Of Changed and HolderChanged: the function, member or variable it is in
+  /// (Where), and whether in a lambda in it (1) or in an initializer (2).
+  const NamedDecl *Where = nullptr;
+  unsigned WhereKind = 0;
 };
 
 /// The credit query of coroutine-reference-capture (CONTRACTS.md §2.11):

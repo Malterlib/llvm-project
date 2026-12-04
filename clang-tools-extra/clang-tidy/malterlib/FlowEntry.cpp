@@ -34,6 +34,10 @@ const char *engineFindingKindName(CEngineFinding::EKind Kind) {
     return "read before it has its value";
   case CEngineFinding::EKind::Refused:
     return "not analysed";
+  case CEngineFinding::EKind::Changed:
+    return "changed";
+  case CEngineFinding::EKind::HolderChanged:
+    return "what holds it changed";
   }
   return "";
 }
@@ -238,17 +242,24 @@ CEngineRun runFlowEngine(
   if (llvm::any_of(Rules, [](llvm::ArrayRef<flow::CRow> Rule) {
         return !flow::bodyRule(Rule);
       }))
-    flow::declaresAnnotated(Context, [&](const Decl *Declared) {
-      bool bAll = true;
-      for (size_t i = 0; i < Rules.size(); ++i) {
-        if (flow::bodyRule(Rules[i]))
-          continue;
-        if (!DeclaredOf[i])
-          DeclaredOf[i] = Declares(Rules[i], Declared);
-        bAll = bAll && DeclaredOf[i];
-      }
-      return bAll;
-    });
+    flow::declaresAnnotated(
+        Context,
+        [&](const Decl *Declared) {
+          bool bAll = true;
+          for (size_t i = 0; i < Rules.size(); ++i) {
+            if (flow::bodyRule(Rules[i]))
+              continue;
+            if (!DeclaredOf[i])
+              DeclaredOf[i] = Declares(Rules[i], Declared);
+            bAll = bAll && DeclaredOf[i];
+          }
+          return bAll;
+        },
+        llvm::any_of(Rules, [](llvm::ArrayRef<flow::CRow> Rule) {
+          return llvm::any_of(Rule, [](const flow::CRow &Row) {
+            return Row.Annotation == flow::EAnnotation::ConstMember;
+          });
+        }));
   // A rule all of whose sinks are in the own bodies of the functions
   // carrying its annotation (flow::bodyRule: list D, list E) has only their
   // roots (CFlowEngine::rowsOf): it runs when the translation unit DEFINES
@@ -344,6 +355,8 @@ CEngineRun runFlowEngine(
         case flow::CRowFinding::EKind::Unproven:
         case flow::CRowFinding::EKind::Unfollowed:
         case flow::CRowFinding::EKind::NoValue:
+        case flow::CRowFinding::EKind::Changed:
+        case flow::CRowFinding::EKind::HolderChanged:
           // Every finding of the rows is about a declaration annotated so.
           if (!Finding.Declared || !Credited(Finding))
             return excluded(flow::EExclusion::NotAnnotated, Finding.Anchor);
@@ -352,6 +365,10 @@ CEngineRun runFlowEngine(
                      ? CEngineFinding::EKind::Unfollowed
                  : Finding.Kind == flow::CRowFinding::EKind::NoValue
                      ? CEngineFinding::EKind::NoValue
+                 : Finding.Kind == flow::CRowFinding::EKind::Changed
+                     ? CEngineFinding::EKind::Changed
+                 : Finding.Kind == flow::CRowFinding::EKind::HolderChanged
+                     ? CEngineFinding::EKind::HolderChanged
                      : CEngineFinding::EKind::Unproven;
           break;
         case flow::CRowFinding::EKind::PointerToLambda:
@@ -391,6 +408,8 @@ CEngineRun runFlowEngine(
         if (Loc.isInvalid())
           return excluded(flow::EExclusion::NoLocation, Finding.Anchor);
         Found.push_back({Loc, Finding.Declared, Kind, Finding.Annotation});
+        Found.back().Where = Finding.Where;
+        Found.back().WhereKind = Finding.WhereKind;
       },
       [&](const flow::CRefusedRoot &Refused) {
         // CONTRACTS.md §5.14: one warning, which NOLINT suppresses like any

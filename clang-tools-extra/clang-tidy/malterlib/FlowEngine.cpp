@@ -236,6 +236,10 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   ConstFacts = std::make_unique<CCastAwayConstFacts>(
       CastAwayConst ? *CastAwayConst : castAwayConstBuiltInOptions());
   Lowering.ConstFacts = ConstFacts.get();
+  Lowering.bFixedFacts = llvm::any_of(Rows, [](const CRow &Row) {
+    return Row.Annotation == EAnnotation::SetInConstructor ||
+           Row.Annotation == EAnnotation::ConstMember;
+  });
   const SourceManager &SM = Context.getSourceManager();
   // The declarations carrying an annotation of this work, met by the root
   // finder's walk (the translation unit with instantiations).
@@ -339,6 +343,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
         continue;
       CLoweringStats Unused;
       Unused.ConstFacts = Lowering.ConstFacts;
+      Unused.bFixedFacts = Lowering.bFixedFacts;
       std::unique_ptr<CFunctionIR> IR = lowerRoot(*Root, Context, Unused);
       // A root that isn't analysed asks everything (CVerification::askedOf):
       // what it reads can't be told.
@@ -404,12 +409,15 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   // its annotation, and warns each of them (rowsOf).
   if (!Declared) {
     Declared.emplace();
-    if (declaresAnnotated(Context, [&](const Decl *Each) {
-          for (const CRow &Row : Rows)
-            if (declaredWith(Each, Row.Annotation))
-              return true;
-          return false;
-        }))
+    if (declaresAnnotated(
+            Context,
+            [&](const Decl *Each) {
+              for (const CRow &Row : Rows)
+                if (declaredWith(Each, Row.Annotation))
+                  return true;
+              return false;
+            },
+            Lowering.bFixedFacts))
       for (const CRow &Row : Rows)
         if (!llvm::is_contained(*Declared,
                                 ruleAnnotations(Row.Annotation).front()))

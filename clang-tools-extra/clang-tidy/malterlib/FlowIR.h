@@ -14,6 +14,7 @@
 #include "clang/AST/Stmt.h"
 #include "clang/Basic/SourceLocation.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/raw_ostream.h"
 #include <map>
@@ -358,6 +359,20 @@ struct CInstruction {
   /// pointer local written only by its initializer, `std::as_const`), as
   /// Traced of a cast: the view given is of these too.
   llvm::SmallVector<std::pair<unsigned, const ValueDecl *>, 0> OperandTraced;
+  /// Of a call: bit 0 when the old engine's const twin of list A3 is found for
+  /// the member function it calls on its object (CONTRACTS.md §2.2 A3: a
+  /// declared, callable const twin, by member lookup); bit k when operand k is
+  /// a reference to non-const given to a free function with a declared const
+  /// twin for that parameter (A4). Asked of the call as written (the old
+  /// engine's `fixedConstTwins`).
+  uint32_t ConstTwins = 0;
+  /// Of a call or a construct that is a holder operation (CONTRACTS.md §2.2,
+  /// FixedHolder; §3.10): a defaulted copy or move assignment, a defaulted
+  /// move construction, a swap or an exchange by the recognised helpers. Of
+  /// each operand it changes as a whole, the members declared
+  /// `DMibSetInConstructor` its memberwise operations change (the old engine's
+  /// `holderChangedMembers`).
+  llvm::SmallVector<std::pair<unsigned, const FieldDecl *>, 0> HolderChanged;
 };
 /// The bits of CInstruction::ConstViews that aren't operands'. Of a call
 /// whose result is a reference to a pointer, DiscardedResultBit: that view
@@ -439,6 +454,8 @@ struct CContextInfo {
   /// an inlined lambda, the part of a coroutine, the declaration.
   const Stmt *Anchor = nullptr;
   unsigned Parent = 0;
+  /// Of a default member initializer's use, the member it initializes.
+  const Decl *Declaration = nullptr;
 };
 
 /// What a root is (LOWERING.md §8).
@@ -492,6 +509,13 @@ struct CFunctionIR {
   /// The bindings of local references folded into what they are bound to
   /// (LOWERING.md §1.C.4): the formation of a view where each is written.
   std::vector<CDiscard> Bindings;
+  /// The local references with a slot and the pointer locals that
+  /// malterlib-cast-away-const's peeling follows to their initializer
+  /// (castAwayConstPeelsLocal: a reference bound once, a pointer local never
+  /// written after its initializer), by their places: a view of a member
+  /// held in one is followed through it (CONTRACTS.md §2.2 A5, design (b);
+  /// LOWERING.md §19).
+  llvm::DenseSet<unsigned> PeeledLocals;
 
   /// The place of \p Place, interned.
   unsigned place(const CPlace &Place);

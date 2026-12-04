@@ -637,8 +637,15 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
             {findingLocation(Finding.At, Context), Finding.Declared,
              Finding.Kind == EVerifyFinding::Unfollowed
                  ? EStaticKind::Unfollowed
+             : Finding.Kind == EVerifyFinding::Fixed ||
+                     Finding.Kind == EVerifyFinding::ConstCast
+                 ? EStaticKind::Changed
+             : Finding.Kind == EVerifyFinding::FixedHolder
+                 ? EStaticKind::HolderChanged
                  : EStaticKind::Unproven,
              *Rule});
+        OldStatic.back().Where = Finding.Where;
+        OldStatic.back().WhereKind = Finding.WhereKind;
         if (Engines.of(*Rule) == flow::EEngine::New)
           return;
       }
@@ -2095,6 +2102,11 @@ std::optional<flow::EAnnotation>
 ActorPhaseCheck::engineRuleOf(const CVerifyFinding &Finding) {
   if (Finding.Kind == EVerifyFinding::NotPart)
     return flow::EAnnotation::ReturnsPart;
+  if (Finding.Kind == EVerifyFinding::Fixed ||
+      Finding.Kind == EVerifyFinding::FixedHolder)
+    return flow::EAnnotation::SetInConstructor;
+  if (Finding.Kind == EVerifyFinding::ConstCast)
+    return flow::EAnnotation::ConstMember;
   if (isStaticFinding(Finding))
     return flow::EAnnotation::StaticStorage;
   if ((Finding.Kind == EVerifyFinding::Unproven ||
@@ -2107,7 +2119,8 @@ ActorPhaseCheck::engineRuleOf(const CVerifyFinding &Finding) {
 /// The rules of this check the new engine has rows of.
 static const flow::EAnnotation NewEngineAnnotations[] = {
     flow::EAnnotation::StaticStorage, flow::EAnnotation::ActorEntriesOf,
-    flow::EAnnotation::ReturnsPart, flow::EAnnotation::NotGivenBack};
+    flow::EAnnotation::ReturnsPart, flow::EAnnotation::NotGivenBack,
+    flow::EAnnotation::SetInConstructor, flow::EAnnotation::ConstMember};
 
 void ActorPhaseCheck::onEndOfTranslationUnit() {
   // Nothing in a translation unit with an error that stops it from compiling
@@ -2133,7 +2146,8 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
   flow::EEngine Engine = flow::EEngine::New;
   for (llvm::ArrayRef<flow::CRow> Rule :
        {flow::staticStorageRows(), flow::actorEntriesOfRows(),
-        flow::returnsPartRows(), flow::notGivenBackRows()})
+        flow::returnsPartRows(), flow::notGivenBackRows(),
+        flow::fixedMemberRows()})
     if (const flow::EEngine Of = Engines.of(Rule.front().Annotation);
         Of != flow::EEngine::Old) {
       Rules.push_back(Rule);
@@ -2148,6 +2162,8 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
           return creditedEntriesOf(Finding.Declared) != nullptr;
         case flow::EAnnotation::ReturnsPart:
         case flow::EAnnotation::NotGivenBack:
+        case flow::EAnnotation::SetInConstructor:
+        case flow::EAnnotation::ConstMember:
           return flow::carries(Finding.Declared, Finding.Annotation);
         default:
           return staticStorageOfDeclaration(Finding.Declared);
@@ -2196,6 +2212,21 @@ const char *ActorPhaseCheck::staticKindName(EStaticKind Kind) {
 void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
                                    ASTContext &Context) {
   switch (Each.Kind) {
+  case EStaticKind::Changed:
+  case EStaticKind::HolderChanged: {
+    // The members that never change: the old engine's texts.
+    CVerifyFinding Finding;
+    Finding.Kind = Each.Kind == EStaticKind::HolderChanged
+                       ? EVerifyFinding::FixedHolder
+                   : Each.Annotation == flow::EAnnotation::ConstMember
+                       ? EVerifyFinding::ConstCast
+                       : EVerifyFinding::Fixed;
+    Finding.Declared = Each.Declared;
+    Finding.Where = Each.Where;
+    Finding.WhereKind = Each.WhereKind;
+    reportVerificationAt(Finding, Each.At, Context);
+    return;
+  }
   case EStaticKind::Unproven:
   case EStaticKind::Unfollowed: {
     // Of the parameter declared so: at a return of its function (Unproven),

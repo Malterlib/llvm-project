@@ -38,6 +38,12 @@ struct CEngineFinding {
     NoValue,
     /// A root a rule needs, refused (CONTRACTS.md §5.14).
     Refused,
+    /// A member that never changes, changed or given where it can be (Fixed;
+    /// of a const member through a cast that takes const away, ConstCast).
+    Changed,
+    /// What holds a member declared `DMibSetInConstructor` replaced or moved
+    /// from (FixedHolder).
+    HolderChanged,
   };
   SourceLocation At;
   const NamedDecl *Declared = nullptr;
@@ -54,6 +60,10 @@ struct CEngineFinding {
   /// Of a refused root: the rules that need it, each by its first
   /// annotation (named in the warning).
   llvm::SmallVector<flow::EAnnotation, 4> Rules = {};
+  /// Of Changed and HolderChanged: the function, member or variable it is in,
+  /// and whether in a lambda in it (1) or in an initializer (2).
+  const NamedDecl *Where = nullptr;
+  unsigned WhereKind = 0;
 };
 
 /// The names of \p Rules, separated by commas: what a refusal's warning

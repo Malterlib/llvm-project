@@ -140,6 +140,24 @@ llvm::ArrayRef<CRow> runsInPlaceRows() {
   return Rows;
 }
 
+llvm::ArrayRef<CRow> fixedMemberRows() {
+  // CONTRACTS.md §2.1, §2.2: (2) a change of the member, or of a part of it
+  // by containment, outside the constructors and the destructor of its class
+  // acting on `This`; a holder operation; (4) a non-const view that leaves.
+  // (1) and (3), the credit, are the crediting check's.
+  constexpr ESynthetic G = ESynthetic::Static;
+  constexpr EProof P = EProof::NeverChanges;
+  static const CRow Rows[] = {
+      {EAnnotation::SetInConstructor, ECell::Sink, ESite::Changed, G, P},
+      {EAnnotation::SetInConstructor, ECell::Sink, ESite::HolderChanged, G, P},
+      {EAnnotation::SetInConstructor, ECell::Leaving, ESite::FixedViewLeaves, G,
+       P},
+      {EAnnotation::ConstMember, ECell::Sink, ESite::Changed, G, P},
+      {EAnnotation::ConstMember, ECell::Leaving, ESite::FixedViewLeaves, G, P},
+  };
+  return Rows;
+}
+
 llvm::StringRef annotationName(EAnnotation Annotation) {
   switch (Annotation) {
   case EAnnotation::StaticStorage:
@@ -158,6 +176,10 @@ llvm::StringRef annotationName(EAnnotation Annotation) {
     return "DMibKeepsGivenFunction";
   case EAnnotation::RunsGivenFunctionInPlace:
     return "DMibRunsGivenFunctionInPlace";
+  case EAnnotation::SetInConstructor:
+    return "DMibSetInConstructor";
+  case EAnnotation::ConstMember:
+    return "const";
   }
   return "";
 }
@@ -171,6 +193,8 @@ llvm::ArrayRef<EAnnotation> ruleAnnotations(EAnnotation Annotation) {
   static const EAnnotation NotGivenBack[] = {EAnnotation::NotGivenBack};
   static const EAnnotation Keeps[] = {EAnnotation::KeepsGivenFunction};
   static const EAnnotation InPlace[] = {EAnnotation::RunsGivenFunctionInPlace};
+  static const EAnnotation Fixed[] = {EAnnotation::SetInConstructor,
+                                      EAnnotation::ConstMember};
   switch (Annotation) {
   case EAnnotation::StaticStorage:
     return Static;
@@ -187,6 +211,9 @@ llvm::ArrayRef<EAnnotation> ruleAnnotations(EAnnotation Annotation) {
     return Keeps;
   case EAnnotation::RunsGivenFunctionInPlace:
     return InPlace;
+  case EAnnotation::SetInConstructor:
+  case EAnnotation::ConstMember:
+    return Fixed;
   }
   return {};
 }
@@ -268,6 +295,15 @@ bool carries(const Decl *Declared, EAnnotation Annotation) {
         if (runsInPlaceParameter(Function, i))
           return true;
     return false;
+  // A member the old engine verifies: declared so, or const, and neither
+  // `mutable` nor a reference (decision D2: such a member is neither verified
+  // nor credited).
+  case EAnnotation::SetInConstructor:
+    return isa<FieldDecl>(Declared) &&
+           isVerifiedFixedField(cast<FieldDecl>(Declared));
+  case EAnnotation::ConstMember:
+    return isa<FieldDecl>(Declared) &&
+           isVerifiedConstField(cast<FieldDecl>(Declared));
   }
   return false;
 }
@@ -313,6 +349,9 @@ bool declaredWith(const Decl *Declared, EAnnotation Annotation) {
   case EAnnotation::RunsGivenFunctionInPlace:
     return isa_and_nonnull<ParmVarDecl>(Declared) &&
            writtenWith(Declared, AnnotationRunsGivenFunctionInPlace);
+  case EAnnotation::SetInConstructor:
+  case EAnnotation::ConstMember:
+    return carries(Declared, Annotation);
   }
   return false;
 }
@@ -1078,6 +1117,65 @@ private:
   /// a coroutine taking the parameter by reference, at the parameter; a
   /// local reference bound to it, where it is bound).
   void keptUses();
+
+  // The members that never change (CONTRACTS.md §2.1, §2.2, list A; SOLVER.md
+  // §9j): a FOLLOWING of the views of each such member over the IR's def-use,
+  // each use classified by the instruction it is an operand of.
+
+  /// What a view of a member that never changes is: what designates the
+  /// member or a part of it by containment (an object), points into it (a
+  /// pointer), or is a handle into it (a class by value a non-const accessor
+  /// with a const twin of a declared owner gives: A3, A5).
+  enum class EFixedView : uint8_t { Object, Pointer, Handle };
+  struct CFixedView {
+    const FieldDecl *Member = nullptr;
+    EFixedView Kind = EFixedView::Object;
+    /// The object the member is of is `This` (past base steps only): a
+    /// constructor or the destructor of its class acts on it.
+    bool bThis = false;
+    /// Const by C++'s types where it is formed (a const member, a part
+    /// reached through one, a conversion to const): only a cast that takes
+    /// the const away can change the member through it.
+    bool bConst = false;
+    /// Formed by a cast that takes const away.
+    bool bCast = false;
+    bool operator==(const CFixedView &Other) const {
+      return Member == Other.Member && Kind == Other.Kind &&
+             bThis == Other.bThis && bConst == Other.bConst &&
+             bCast == Other.bCast;
+    }
+  };
+  struct CFixedFinding {
+    unsigned Position;
+    const FieldDecl *Member;
+    CRowFinding::EKind Kind;
+    const void *At;
+  };
+  /// Of each instruction, what it changes (Changed, also a view that leaves)
+  /// or which holder of a member it replaces (HolderChanged).
+  std::optional<llvm::DenseMap<std::pair<unsigned, unsigned>,
+                               llvm::SmallVector<CFixedFinding, 1>>>
+      FixedFound;
+  /// Decides FixedFound once per root.
+  void fixedUses();
+  /// Whether \p Operand designates, or points to, `This` itself (past base
+  /// steps), also through the locals the lowering names (PeeledLocals).
+  bool fixedThis(const COperand &Operand, llvm::DenseSet<unsigned> &Seen);
+  /// The places followed as A5 says (design (b)): the locals the lowering
+  /// names (PeeledLocals) and the hidden iterators of a range-based `for`
+  /// (A6: an iterator of the range, stepped by the language only).
+  llvm::DenseSet<unsigned> FixedFollowed;
+  /// The initializing stores of the followed locals, by place.
+  llvm::DenseMap<unsigned, llvm::SmallVector<const CInstruction *, 1>>
+      FixedInitializers;
+  /// Each finding once: the instruction, the operand, the kind, the member.
+  llvm::DenseSet<std::tuple<unsigned, unsigned, unsigned, unsigned,
+                            const FieldDecl *>>
+      FixedDone;
+  /// Where a finding of the rule is: the function, member or variable, and
+  /// whether in a lambda in it (1) or in an initializer (2).
+  void fixedWhere(const CInstruction &Made, const NamedDecl *&Where,
+                  unsigned &WhereKind) const;
   /// Whether \p Operand holds Kept(f) of \p State, and how; \p bPart: it
   /// names a part of such a place (a member, an element), a use let go.
   std::optional<EKept> keptOperand(const CKeptState &State,
@@ -8461,6 +8559,848 @@ void CVerification::outside() {
   }
 }
 
+bool CVerification::fixedThis(const COperand &Operand,
+                              llvm::DenseSet<unsigned> &Seen) {
+  auto IsThis = [&](unsigned Place) {
+    const CPlace &Made = Solver.place(Place);
+    return Made.Root == ERoot::This &&
+           llvm::all_of(Made.Path, [](const CStep &Step) {
+             return Step.Kind == EStep::Base;
+           });
+  };
+  switch (Operand.Kind) {
+  case EOperand::Place:
+  case EOperand::Address:
+  case EOperand::Object:
+    return IsThis(Operand.Id);
+  case EOperand::Register:
+    break;
+  case EOperand::None:
+  case EOperand::Null:
+  case EOperand::Function:
+  case EOperand::Number:
+  case EOperand::Unknown:
+    return false;
+  }
+  if (!Seen.insert(Operand.Id).second)
+    return false;
+  const auto It = Definitions.find(Operand.Id);
+  if (It == Definitions.end())
+    return false;
+  for (const auto &[Block, Index] : It->second) {
+    const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+    bool bThis = false;
+    switch (Made.Op) {
+    case EOp::Deref:
+    case EOp::Addr:
+    case EOp::Base:
+      bThis = fixedThis(Made.Target, Seen);
+      break;
+    case EOp::Pointer:
+      bThis = (static_cast<EPointer>(Made.Kind) == EPointer::Base ||
+               static_cast<EPointer>(Made.Kind) == EPointer::Derived ||
+               static_cast<EPointer>(Made.Kind) == EPointer::Const) &&
+              fixedThis(Made.Operands.empty() ? Made.Target : Made.Operands[0],
+                        Seen);
+      break;
+    case EOp::Move:
+      bThis = !Made.Operands.empty() &&
+              llvm::all_of(Made.Operands, [&](const COperand &Arm) {
+                return fixedThis(Arm, Seen);
+              });
+      break;
+    case EOp::Load:
+      // A local the lowering names, made from `this`.
+      if (Made.Target.Kind == EOperand::Place &&
+          IR.PeeledLocals.contains(Made.Target.Id))
+        if (const auto Found = FixedInitializers.find(Made.Target.Id);
+            Found != FixedInitializers.end())
+          bThis = llvm::all_of(Found->second, [&](const CInstruction *Store) {
+            return fixedThis(Store->Operands[0], Seen);
+          });
+      break;
+    default:
+      break;
+    }
+    if (!bThis)
+      return false;
+  }
+  return true;
+}
+
+void CVerification::fixedWhere(const CInstruction &Made,
+                               const NamedDecl *&Where,
+                               unsigned &WhereKind) const {
+  bool bLambda = false;
+  const Decl *Initializer = nullptr;
+  for (unsigned At = Made.Context; At < IR.Contexts.size();
+       At = IR.Contexts[At].Parent) {
+    if (IR.Contexts[At].Kind == EContext::InlinedLambda)
+      bLambda = true;
+    if (IR.Contexts[At].Kind == EContext::DefaultInitializer && !Initializer)
+      Initializer = IR.Contexts[At].Declaration;
+    if (!At)
+      break;
+  }
+  // A lambda's call operator, a root of its own: the function, member or
+  // variable it is written in.
+  const Decl *Owner = IR.Owner;
+  for (int Depth = 0; Depth < 64; ++Depth) {
+    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Owner);
+    if (!Method || !Method->getParent()->isLambda())
+      break;
+    bLambda = true;
+    const CXXRecordDecl *Closure = Method->getParent();
+    if (const Decl *In = Closure->getLambdaContextDecl();
+        isa_and_nonnull<FieldDecl, VarDecl>(In) && !isa<ParmVarDecl>(In)) {
+      Owner = In;
+      break;
+    }
+    Owner = dyn_cast_or_null<Decl>(Closure->getDeclContext());
+  }
+  WhereKind = 0;
+  if (Initializer) {
+    Where = dyn_cast<NamedDecl>(Initializer);
+    WhereKind = 2;
+  } else if (isa_and_nonnull<FieldDecl, VarDecl>(Owner)) {
+    Where = cast<NamedDecl>(Owner);
+    WhereKind = 2;
+  } else if (const auto *Function = dyn_cast_or_null<FunctionDecl>(Owner)) {
+    Where = diagnosticDecl(Function);
+    WhereKind = bLambda ? 1 : 0;
+  } else
+    Where = dyn_cast_or_null<NamedDecl>(Owner);
+}
+
+void CVerification::fixedUses() {
+  FixedFound.emplace();
+  bool bSet = false;
+  bool bConstMembers = false;
+  for (const CRow &Row : Rows) {
+    bSet = bSet || Row.Annotation == EAnnotation::SetInConstructor;
+    bConstMembers = bConstMembers || Row.Annotation == EAnnotation::ConstMember;
+  }
+  if (!bSet && !bConstMembers)
+    return;
+  // A defaulted or implicit member function has no body of its own: what it
+  // does is the operation that calls it (the holder report, at the call), as
+  // the old engine has it (isVerifiedRoot).
+  if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
+      Method && !Method->getParent()->isLambda() &&
+      (Method->isDefaulted() || Method->isImplicit()))
+    return;
+  auto Verified = [&](const Decl *Declared) -> const FieldDecl * {
+    const auto *Field = dyn_cast_or_null<FieldDecl>(Declared);
+    return Field && ((bSet && carries(Field, EAnnotation::SetInConstructor)) ||
+                     (bConstMembers &&
+                      carries(Field, EAnnotation::ConstMember)))
+               ? Field
+               : nullptr;
+  };
+  // The class whose object the root makes or ends on `This`: of a
+  // constructor or the destructor, its class; of a default member
+  // initializer's root, the member's (a lambda called in place there is
+  // inlined; one that leaves, or a coroutine, is a root of its own).
+  const CXXRecordDecl *Makes = nullptr;
+  if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
+      Method && isa<CXXConstructorDecl, CXXDestructorDecl>(Method))
+    Makes = Method->getParent()->getCanonicalDecl();
+  else if (const auto *Field = dyn_cast_or_null<FieldDecl>(IR.Owner))
+    Makes = madeClassOf(Field);
+  auto Constructing = [&](const CFixedView &View) {
+    return Makes && View.bThis && Makes == madeClassOf(View.Member);
+  };
+  // The locals followed (A5, design (b); A6), their initializing stores and
+  // their loads.
+  llvm::DenseMap<const Decl *, unsigned> LocalPlaces;
+  for (unsigned Id = 0; Id < IR.Places.size(); ++Id)
+    if (IR.Places[Id].Root == ERoot::Local && IR.Places[Id].Path.empty())
+      LocalPlaces[static_cast<const Decl *>(IR.Places[Id].Anchor)] = Id;
+  FixedFollowed.insert(IR.PeeledLocals.begin(), IR.PeeledLocals.end());
+  for (const auto &[Hidden, Loop] : IR.RangeLoopVariables)
+    if (const auto Found = LocalPlaces.find(Hidden); Found != LocalPlaces.end())
+      FixedFollowed.insert(Found->second);
+  llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 2>> LoadsOf;
+  for (const CBlock &Made : IR.Blocks)
+    for (const CInstruction &Each : Made.Instructions) {
+      if (Each.Op == EOp::Load && Each.Target.Kind == EOperand::Place &&
+          Each.Result && FixedFollowed.contains(Each.Target.Id))
+        LoadsOf[Each.Target.Id].push_back(Each.Result);
+      if (Each.Op == EOp::Store && !Each.Operands.empty() &&
+          Each.Target.Kind == EOperand::Place &&
+          FixedFollowed.contains(Each.Target.Id) &&
+          static_cast<EStore>(Each.Kind) != EStore::Assign)
+        FixedInitializers[Each.Target.Id].push_back(&Each);
+    }
+
+  // THE FOLLOWING: views of registers, and what followed places hold.
+  struct CWork {
+    unsigned Block, Index, Position;
+    CFixedView View;
+  };
+  std::vector<CWork> Work;
+  llvm::DenseMap<unsigned, llvm::SmallVector<CFixedView, 1>> RegisterViews;
+  llvm::DenseMap<unsigned, llvm::SmallVector<CFixedView, 1>> PlaceViews;
+  auto AddRegister = [&](unsigned Register, CFixedView View) {
+    if (!Register)
+      return;
+    auto &Views = RegisterViews[Register];
+    if (llvm::is_contained(Views, View))
+      return;
+    Views.push_back(View);
+    if (const auto Found = RegisterUses.find(Register);
+        Found != RegisterUses.end())
+      for (const CUse &Use : Found->second)
+        Work.push_back({Use.Block, Use.Index, Use.Operand, View});
+  };
+  // What a followed local holds (its loads give it), or a handle object of a
+  // temporary or a hidden iterator (its uses are uses of the handle).
+  auto AddPlace = [&](unsigned Place, CFixedView View) {
+    auto &Views = PlaceViews[Place];
+    if (llvm::is_contained(Views, View))
+      return;
+    Views.push_back(View);
+    if (View.Kind != EFixedView::Handle) {
+      for (const unsigned Loaded : LoadsOf.lookup(Place))
+        AddRegister(Loaded, View);
+      return;
+    }
+    if (const auto Found = Uses.find(Place); Found != Uses.end())
+      for (const CUse &Use : Found->second)
+        Work.push_back({Use.Block, Use.Index, Use.Operand, View});
+  };
+  auto Record = [&](unsigned Block, unsigned Index, unsigned Position,
+                   const CFixedView &View, CRowFinding::EKind Kind,
+                   const void *At) {
+    // A const member changes only through a view a cast that takes its
+    // const away formed (CONTRACTS.md §2.1).
+    if (View.Member->getType().isConstQualified() && !View.bCast &&
+        !carries(View.Member, EAnnotation::SetInConstructor))
+      return;
+    (*FixedFound)[{Block, Index}].push_back(
+        {Position, View.Member, Kind, At});
+  };
+
+  // The views each place operand is, by its path: each member that never
+  // changes on it followed by containment steps only (a member that isn't
+  // `mutable` or a reference, an element, a base); a data member of a
+  // declared owner named past it is the owner's internals, reported where it
+  // is named (§5.2) and not followed.
+  auto PlaceOperand = [&](unsigned Block, unsigned Index, unsigned Position,
+                          const COperand &Operand) {
+    if (Operand.Kind != EOperand::Place && Operand.Kind != EOperand::Address &&
+        Operand.Kind != EOperand::Object)
+      return;
+    const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+    const CPlace &Place = Solver.place(Operand.Id);
+    bool bConstPrefix = false;
+    bool bThisPrefix = Place.Root == ERoot::This;
+    for (size_t i = 0; i < Place.Path.size(); ++i) {
+      const CStep &Step = Place.Path[i];
+      const auto *Member = Step.Kind == EStep::Field ? Verified(Step.Declaration)
+                                                     : nullptr;
+      if (Member) {
+        CFixedView View;
+        View.Member = Member;
+        View.Kind = Operand.Kind == EOperand::Address ? EFixedView::Pointer
+                                                      : EFixedView::Object;
+        View.bThis = bThisPrefix;
+        View.bConst = bConstPrefix || Member->getType().isConstQualified();
+        QualType Class = Member->getType();
+        bool bPart = true;
+        for (size_t j = i + 1; j < Place.Path.size() && bPart; ++j) {
+          const CStep &Next = Place.Path[j];
+          switch (Next.Kind) {
+          case EStep::Field: {
+            const auto *Field = dyn_cast_or_null<FieldDecl>(Next.Declaration);
+            if (!Field || Field->isMutable() ||
+                Field->getType()->isReferenceType()) {
+              bPart = false;
+              break;
+            }
+            if (!Class.isNull() &&
+                isDeclaredOwnerType(Class.getNonReferenceType(), Context)) {
+              Record(Block, Index, Position, View, CRowFinding::EKind::Changed,
+                    Position < Made.OperandSources.size() &&
+                            Made.OperandSources[Position]
+                        ? static_cast<const void *>(
+                              Made.OperandSources[Position])
+                        : Made.Source);
+              bPart = false;
+              View.Member = nullptr;
+              break;
+            }
+            View.bConst = View.bConst || Field->getType().isConstQualified();
+            Class = Field->getType();
+            break;
+          }
+          case EStep::Element:
+            if (const ArrayType *Array =
+                    Class.isNull() ? nullptr : Context.getAsArrayType(Class))
+              Class = Array->getElementType();
+            break;
+          case EStep::Base:
+            if (const auto *Base =
+                    dyn_cast_or_null<CXXRecordDecl>(Next.Declaration))
+              Class = Context.getCanonicalTagType(Base);
+            break;
+          case EStep::Deref:
+          case EStep::Any:
+            bPart = false;
+            break;
+          }
+        }
+        if (bPart && View.Member)
+          Work.push_back({Block, Index, Position, View});
+      }
+      if (Step.Kind != EStep::Base)
+        bThisPrefix = false;
+      if (Step.Kind == EStep::Field)
+        if (const auto *Field = dyn_cast_or_null<FieldDecl>(Step.Declaration))
+          bConstPrefix = bConstPrefix || Field->getType().isConstQualified();
+    }
+  };
+  for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
+    for (unsigned Index = 0; Index < IR.Blocks[Block].Instructions.size();
+         ++Index) {
+      const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+      for (unsigned k = 0; k < Made.Operands.size(); ++k)
+        PlaceOperand(Block, Index, k, Made.Operands[k]);
+      PlaceOperand(Block, Index, TargetOperand, Made.Target);
+      // A member named on an object a register designates.
+      if (Made.Op == EOp::Field)
+        if (const FieldDecl *Member = Verified(Made.Declaration)) {
+          llvm::DenseSet<unsigned> Seen;
+          CFixedView View;
+          View.Member = Member;
+          View.bThis = fixedThis(Made.Target, Seen);
+          View.bConst = Member->getType().isConstQualified();
+          AddRegister(Made.Result, View);
+        }
+      // A cast that takes const away forms a non-const view of what
+      // malterlib-cast-away-const's peeling traces its operand back to
+      // (CONTRACTS.md §2.12 phase 2; decision D1).
+      if (Made.Op == EOp::Pointer &&
+          static_cast<EPointer>(Made.Kind) == EPointer::Unconst)
+        for (const ValueDecl *Traced : Made.Traced)
+          if (const FieldDecl *Member = Verified(Traced)) {
+            CFixedView View;
+            View.Member = Member;
+            View.Kind = EFixedView::Pointer;
+            View.bCast = true;
+            AddRegister(Made.Result, View);
+          }
+    }
+
+  // Each use, classified by the instruction it is an operand of.
+  while (!Work.empty()) {
+    const CWork Each = Work.back();
+    Work.pop_back();
+    const unsigned Block = Each.Block, Index = Each.Index;
+    const unsigned Position = Each.Position;
+    const CFixedView &View = Each.View;
+    const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+    const void *At = Made.Source;
+    const bool bTarget = Position == TargetOperand;
+    auto Change = [&](const void *Where) {
+      Record(Block, Index, Position, View, CRowFinding::EKind::Changed, Where);
+    };
+    // A view that leaves: a const one is fine everywhere (r350).
+    auto Leaves = [&]() {
+      if (!View.bConst)
+        Change(At);
+    };
+    auto With = [&](EFixedView Kind) {
+      CFixedView Other = View;
+      Other.Kind = Kind;
+      return Other;
+    };
+    // What a call or a store designating it gives, followed as a view of it
+    // where a constructor may change it (r349, r353).
+    auto Gives = [&](const FunctionDecl *Callee) {
+      if (!Callee || !Made.Result)
+        return;
+      const QualType Result = Callee->getReturnType();
+      if (Result->isReferenceType()) {
+        if (!Result.getNonReferenceType().isConstQualified())
+          AddRegister(Made.Result, With(EFixedView::Object));
+      } else if (Result->isPointerType()) {
+        if (!Result->getPointeeType().isConstQualified())
+          AddRegister(Made.Result, With(EFixedView::Pointer));
+      }
+    };
+    switch (Made.Op) {
+    case EOp::Field: {
+      if (!bTarget)
+        break;
+      const auto *Field = dyn_cast_or_null<FieldDecl>(Made.Declaration);
+      if (!Field || Field->isMutable() || Field->getType()->isReferenceType())
+        break;
+      // A data member of a declared owner that is a part of it: the owner's
+      // internals (§5.2).
+      if (const auto *Class = dyn_cast<CXXRecordDecl>(Field->getParent());
+          Class &&
+          isDeclaredOwnerType(Context.getCanonicalTagType(Class), Context)) {
+        Change(At);
+        break;
+      }
+      CFixedView Part = With(EFixedView::Object);
+      Part.bConst = Part.bConst || Field->getType().isConstQualified();
+      AddRegister(Made.Result, Part);
+      break;
+    }
+    case EOp::Base:
+    case EOp::Element:
+      if (bTarget)
+        AddRegister(Made.Result, With(EFixedView::Object));
+      break;
+    case EOp::Deref:
+      if (bTarget && View.Kind == EFixedView::Pointer)
+        AddRegister(Made.Result, With(EFixedView::Object));
+      break;
+    case EOp::Addr:
+      if (bTarget && View.Kind == EFixedView::Object)
+        AddRegister(Made.Result, With(EFixedView::Pointer));
+      break;
+    case EOp::Load:
+      // A1: a read.
+      break;
+    case EOp::Store: {
+      if (bTarget) {
+        // Written (an initialization is the object's making).
+        if (static_cast<EStore>(Made.Kind) == EStore::Assign &&
+            View.Kind != EFixedView::Handle && !Constructing(View))
+          Change(At);
+        break;
+      }
+      if (Position != 0)
+        break;
+      // A copy of a whole object from it: a read.
+      if (Made.Operands[0].Kind == EOperand::Object ||
+          View.Kind == EFixedView::Object)
+        break;
+      // Into a local the lowering names, or a hidden iterator: followed.
+      if (Made.Target.Kind == EOperand::Place &&
+          FixedFollowed.contains(Made.Target.Id)) {
+        AddPlace(Made.Target.Id, View);
+        break;
+      }
+      // A handle copied into a temporary: still a handle.
+      if (View.Kind == EFixedView::Handle) {
+        if (Made.Target.Kind == EOperand::Place &&
+            Solver.place(Made.Target.Id).Root == ERoot::Temporary &&
+            Solver.place(Made.Target.Id).Path.empty())
+          AddPlace(Made.Target.Id, View);
+        else
+          Leaves();
+        break;
+      }
+      // Stored anywhere else: made const there (A2), or a view that leaves.
+      QualType Into = Made.Type;
+      if (Into.isNull() && Made.Target.Kind == EOperand::Place)
+        Into = Solver.placeType(Made.Target.Id);
+      if (!Into.isNull() &&
+          ((Into->isPointerType() && Into->getPointeeType().isConstQualified()) ||
+           (Into->isReferenceType() &&
+            Into.getNonReferenceType().isConstQualified())))
+        break;
+      Leaves();
+      break;
+    }
+    case EOp::Call:
+    case EOp::Construct: {
+      if (bTarget || Position >= Made.Operands.size())
+        break;
+      const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+      const bool bIndirect = Made.Op == EOp::Call &&
+                             static_cast<ECall>(Made.Kind) == ECall::Indirect;
+      const unsigned Offset =
+          Made.Op == EOp::Call && Method &&
+                  Method->isImplicitObjectMemberFunction() &&
+                  !isa<CXXConstructorDecl>(Method)
+              ? 1
+              : 0;
+      // Of an actor call the binder models, the member function it runs.
+      const FunctionDecl *Target = Made.BoundTarget ? Made.BoundTarget : Callee;
+      const bool bActor =
+          Made.BoundTarget && Position >= Made.BoundFirst;
+      unsigned iParameter = ~0u;
+      if (bActor) {
+        const auto *Run = dyn_cast<CXXMethodDecl>(Made.BoundTarget);
+        iParameter = Position - Made.BoundFirst +
+                     (Run && Run->isExplicitObjectMemberFunction() ? 1 : 0);
+      } else if (Position >= Offset)
+        iParameter = Position - Offset;
+      const ParmVarDecl *Parameter =
+          Target && iParameter < Target->getNumParams()
+              ? Target->getParamDecl(iParameter)
+              : nullptr;
+      // Given anything else that holds a callable (A3, A4 (d)).
+      auto GivenCallable = [&]() {
+        for (unsigned k = 0; k < Made.Operands.size(); ++k) {
+          if (k == Position)
+            continue;
+          if (k < Made.OperandOwnTypes.size())
+            for (const QualType Own : Made.OperandOwnTypes[k])
+              if (!Own.isNull() && holdsCallableAnywhere(Own, Context))
+                return true;
+          if (Callee && k >= Offset && k - Offset < Callee->getNumParams() &&
+              holdsCallableAnywhere(
+                  Callee->getParamDecl(k - Offset)->getType().getNonReferenceType(),
+                  Context))
+            return true;
+        }
+        return false;
+      };
+      // Whether a constructor's change through this call is a change made
+      // while constructing (§2.2 (4), r355): a callee known directly, the
+      // view bound to a declared parameter or the object, not kept, not a
+      // coroutine's, not an actor call. Else judged as anywhere else.
+      auto AllowedWhileConstructing = [&](bool bObject) {
+        if (!Constructing(View) || !Callee || bIndirect || bActor)
+          return false;
+        if (bObject) {
+          if (!Method || (Method->isExplicitObjectMemberFunction() &&
+                          keepsArgument(Method, 0)))
+            return false;
+        } else if (!Parameter ||
+                   keepsArgument(Callee, Parameter->getFunctionScopeIndex()))
+          return false;
+        return !coroutineResult(Callee);
+      };
+      // A change, dropped where a constructor makes the member (what the
+      // call gives followed on), reported anywhere else.
+      auto Changed = [&](bool bObject, bool bGives) {
+        if (AllowedWhileConstructing(bObject)) {
+          if (bGives)
+            Gives(Callee);
+          return;
+        }
+        Change(At);
+      };
+      // What an accessor gives (A3, A4 (c)): a reference or a pointer is a
+      // view, a class by value a handle; anything else is a change.
+      auto Accessor = [&](bool bObject) {
+        const QualType Result = Callee->getReturnType();
+        if (Result->isReferenceType()) {
+          if (!Result.getNonReferenceType().isConstQualified())
+            AddRegister(Made.Result, With(EFixedView::Object));
+          return;
+        }
+        if (Result->isPointerType()) {
+          if (!Result->getPointeeType().isConstQualified())
+            AddRegister(Made.Result, With(EFixedView::Pointer));
+          return;
+        }
+        if (Result->isRecordType()) {
+          // A handle in what the call makes: a temporary or a hidden
+          // iterator is followed; kept anywhere else, it leaves.
+          if (Made.Target.Kind == EOperand::Place &&
+              ((Solver.place(Made.Target.Id).Root == ERoot::Temporary &&
+                Solver.place(Made.Target.Id).Path.empty()) ||
+               FixedFollowed.contains(Made.Target.Id)))
+            AddPlace(Made.Target.Id, With(EFixedView::Handle));
+          else if (!AllowedWhileConstructing(bObject))
+            Change(At);
+          return;
+        }
+        Changed(bObject, false);
+      };
+      // A recognised move or forward: what it gives is its argument; as an
+      // xvalue it is moved from, a change wherever it goes (r332).
+      if (Made.Result)
+        if (const COperand *Moved =
+                movedArgument({EOperand::Register, Made.Result});
+            Moved && Moved == &Made.Operands[Position]) {
+          const QualType Result =
+              Callee ? Callee->getReturnType() : QualType();
+          if (View.Kind == EFixedView::Handle) {
+            Changed(false, false);
+            break;
+          }
+          if (!Result.isNull() && Result->isRValueReferenceType() &&
+              !Constructing(View))
+            Change(At);
+          else
+            AddRegister(Made.Result,
+                        With(!Result.isNull() && Result->isReferenceType()
+                                 ? EFixedView::Object
+                                 : View.Kind));
+          break;
+        }
+      // The object of a member function (A3; a handle's operators, A5).
+      const bool bObject =
+          Made.Op == EOp::Call && Method && !isa<CXXConstructorDecl>(Method) &&
+          !bActor &&
+          (Offset == 1 ? Position == 0
+                       : Method->isExplicitObjectMemberFunction() &&
+                             Position == 0);
+      if (bObject && View.Kind != EFixedView::Pointer) {
+        if (Method->isStatic())
+          break;
+        if (isa<CXXDestructorDecl>(Method)) {
+          Changed(true, false);
+          break;
+        }
+        bool bConstObject = Method->isConst();
+        if (Method->isExplicitObjectMemberFunction()) {
+          const QualType Self = Method->getParamDecl(0)->getType();
+          bConstObject = !Self->isReferenceType() ||
+                         Self.getNonReferenceType().isConstQualified();
+          if (!bConstObject &&
+              (keepsArgument(Method, 0) || coroutineResult(Method))) {
+            Leaves();
+            break;
+          }
+        } else if (!bConstObject && coroutineResult(Method)) {
+          Leaves();
+          break;
+        }
+        if (View.Kind == EFixedView::Handle) {
+          // A handle's own operators (A5): `*`, `[]` give what it is into,
+          // `->` a pointer into it; a step keeps it (of a postfix one, the
+          // copy it gives); a comparison reads; a const member function is
+          // judged by what it gives; anything else changes it.
+          switch (Method->getOverloadedOperator()) {
+          case OO_Star:
+          case OO_Subscript:
+            Accessor(true);
+            continue;
+          case OO_Arrow:
+            if (!Callee->getReturnType()->isPointerType() ||
+                !Callee->getReturnType()->getPointeeType().isConstQualified())
+              AddRegister(Made.Result, With(EFixedView::Pointer));
+            continue;
+          case OO_PlusPlus:
+          case OO_MinusMinus:
+          case OO_PlusEqual:
+          case OO_MinusEqual:
+            if (Callee->getReturnType()->isReferenceType())
+              AddRegister(Made.Result, View);
+            else if (Callee->getReturnType()->isRecordType() &&
+                     Made.Target.Kind == EOperand::Place)
+              AddPlace(Made.Target.Id, View);
+            continue;
+          case OO_EqualEqual:
+          case OO_ExclaimEqual:
+          case OO_Less:
+          case OO_LessEqual:
+          case OO_Greater:
+          case OO_GreaterEqual:
+          case OO_Spaceship:
+            continue;
+          default:
+            break;
+          }
+          if (!bConstObject) {
+            Changed(true, true);
+            break;
+          }
+          const QualType Result = Callee->getReturnType();
+          if (Result->isReferenceType() || Result->isPointerType() ||
+              (Result->isRecordType() && canReferBack(Result, Context)))
+            Accessor(true);
+          else if (canReferBack(Result, Context))
+            Change(At);
+          break;
+        }
+        if (bConstObject)
+          break;
+        if (GivenCallable() || !(Made.ConstTwins & 1)) {
+          Changed(true, true);
+          break;
+        }
+        // On a declared owner, by the object's own type (r332, r339).
+        QualType Own = !Made.OperandOwnTypes.empty() &&
+                               !Made.OperandOwnTypes[0].empty()
+                           ? Made.OperandOwnTypes[0].front()
+                           : Context.getCanonicalTagType(Method->getParent());
+        if (!Own.isNull() && Own->isPointerType())
+          Own = Own->getPointeeType();
+        if (Own.isNull() ||
+            !isDeclaredOwnerType(Own.getNonReferenceType(), Context)) {
+          Changed(true, true);
+          break;
+        }
+        Accessor(true);
+        break;
+      }
+      // An argument (A2, A4).
+      if (!Parameter || bIndirect) {
+        Changed(false, true);
+        break;
+      }
+      // Bound to a reference (the IR gives it the address), or given as a
+      // pointer: a view that can change it unless to const; by value a copy.
+      const QualType Type = Parameter->getType();
+      const bool bNonConst =
+          View.Kind == EFixedView::Handle ||
+          (Type->isReferenceType()
+               ? !Type.getNonReferenceType().isConstQualified()
+           : Type->isPointerType()
+               ? View.Kind == EFixedView::Pointer &&
+                     !Type->getPointeeType().isConstQualified()
+               : false);
+      // Of a const member through a cast: not followed into a written call
+      // (§2.1); an allocation `new` makes (a placement over it) isn't one.
+      if (!carries(View.Member, EAnnotation::SetInConstructor) &&
+          View.Member->getType().isConstQualified() && !Made.bImplicit)
+        break;
+      // Kept by the callee, or by one that runs after the call returns: a
+      // view that leaves, in a constructor too (r349, r352).
+      if (bNonConst && (bActor || coroutineResult(Target) ||
+                        keepsArgument(Target, iParameter))) {
+        Leaves();
+        break;
+      }
+      // A copy of a handle (its copy or move constructor): another handle.
+      if (View.Kind == EFixedView::Handle) {
+        const auto *Constructor = dyn_cast_or_null<CXXConstructorDecl>(Callee);
+        if (Made.Op == EOp::Construct && Constructor &&
+            Constructor->isCopyOrMoveConstructor() && Position == 0) {
+          if (Made.Target.Kind == EOperand::Place &&
+              ((Solver.place(Made.Target.Id).Root == ERoot::Temporary &&
+                Solver.place(Made.Target.Id).Path.empty()) ||
+               FixedFollowed.contains(Made.Target.Id)))
+            AddPlace(Made.Target.Id, View);
+          else
+            Leaves();
+          break;
+        }
+        Changed(false, false);
+        break;
+      }
+      if (!bNonConst)
+        break;
+      // A copy or a move of it, or what is assigned from it, is another
+      // object: nothing to follow from it.
+      const bool bSpecial =
+          Method && (isa<CXXConstructorDecl>(Method)
+                         ? cast<CXXConstructorDecl>(Method)
+                               ->isCopyOrMoveConstructor()
+                         : Method->isCopyAssignmentOperator() ||
+                               Method->isMoveAssignmentOperator());
+      if (View.Kind == EFixedView::Object && Type->isLValueReferenceType() &&
+          !Method && isDeclaredOwnerType(Type.getNonReferenceType(), Context) &&
+          !GivenCallable() && iParameter < 32 &&
+          ((Made.ConstTwins >> iParameter) & 1)) {
+        Accessor(false);
+        break;
+      }
+      Changed(false, !bSpecial);
+      break;
+    }
+    case EOp::Ret: {
+      if (Position != 0)
+        break;
+      const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+      const QualType Result =
+          Function ? Function->getReturnType() : QualType();
+      if (View.Kind != EFixedView::Handle &&
+          (Result.isNull() ||
+           (Result->isReferenceType()
+                ? Result.getNonReferenceType().isConstQualified()
+            : Result->isPointerType()
+                ? Result->getPointeeType().isConstQualified()
+                : View.Kind == EFixedView::Object)))
+        break;
+      Leaves();
+      break;
+    }
+    case EOp::PtrAdd:
+      if (Position == 0)
+        AddRegister(Made.Result, View);
+      break;
+    case EOp::Pointer:
+      switch (static_cast<EPointer>(Made.Kind)) {
+      case EPointer::Base:
+      case EPointer::Derived:
+      case EPointer::Bits:
+      case EPointer::Dynamic:
+      case EPointer::OrNull:
+        AddRegister(Made.Result, View);
+        break;
+      case EPointer::Const: {
+        CFixedView Converted = View;
+        Converted.bConst = true;
+        AddRegister(Made.Result, Converted);
+        break;
+      }
+      case EPointer::Unconst: {
+        CFixedView Converted = View;
+        Converted.bConst = false;
+        Converted.bCast = true;
+        AddRegister(Made.Result, Converted);
+        break;
+      }
+      case EPointer::ToInt:
+        // Converted to an integer: reported (docs).
+        Leaves();
+        break;
+      case EPointer::FromInt:
+        break;
+      }
+      break;
+    case EOp::Move:
+      AddRegister(Made.Result, View);
+      break;
+    case EOp::Unknown:
+    case EOp::RampRet:
+      Leaves();
+      break;
+    // Read, tested, or what acts on places without changing what they hold.
+    case EOp::Compute:
+    case EOp::MkClosure:
+    case EOp::Suspend:
+    case EOp::Coret:
+    case EOp::Throw:
+    case EOp::InitDone:
+    case EOp::Decl:
+    case EOp::Ends:
+    case EOp::Unwound:
+    case EOp::EndLife:
+    case EOp::Param:
+    case EOp::CatchParam:
+    case EOp::FormFn:
+    case EOp::Default:
+    case EOp::Point:
+      break;
+    }
+  }
+
+  // A holder operation (FixedHolder): of an object that isn't the function's
+  // own (a local or a temporary), outside the constructors and the
+  // destructor of the member's class acting on `This`.
+  if (!bSet)
+    return;
+  for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
+    for (unsigned Index = 0; Index < IR.Blocks[Block].Instructions.size();
+         ++Index) {
+      const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+      for (const auto &[k, Field] : Made.HolderChanged) {
+        if (k >= Made.Operands.size() ||
+            !carries(Field, EAnnotation::SetInConstructor))
+          continue;
+        llvm::SmallVector<unsigned, 2> Places;
+        llvm::DenseSet<unsigned> Seen;
+        formPlaces(Made.Operands[k], Places, Seen);
+        if (!Places.empty() &&
+            llvm::all_of(Places, [&](unsigned Place) {
+              const ERoot Root = Solver.place(Place).Root;
+              return Root == ERoot::Local || Root == ERoot::Temporary;
+            }))
+          continue;
+        llvm::DenseSet<unsigned> ThisSeen;
+        if (Makes && Makes == madeClassOf(Field) &&
+            fixedThis(Made.Operands[k], ThisSeen))
+          continue;
+        (*FixedFound)[{Block, Index}].push_back(
+            {k, Field, CRowFinding::EKind::HolderChanged, Made.Source});
+      }
+    }
+}
+
 void CVerification::visit(unsigned Block, unsigned Index, CState &S) {
   CurrentBlock = Block;
   CurrentIndex = Index;
@@ -8501,6 +9441,27 @@ void CVerification::visit(unsigned Block, unsigned Index, CState &S) {
     for (const auto &[Position, Parameter, Rule] : It->second)
       report(CRowFinding::EKind::Unproven, Instruction, Position, Parameter,
              Rule);
+  // The members that never change: what this instruction changes.
+  if (!FixedFound)
+    fixedUses();
+  if (const auto It = FixedFound->find({Block, Index}); It != FixedFound->end())
+    for (const CFixedFinding &Each : It->second) {
+      if (!FixedDone
+               .insert({Block, Index, Each.Position,
+                        static_cast<unsigned>(Each.Kind), Each.Member})
+               .second)
+        continue;
+      CRowFinding Finding;
+      Finding.Kind = Each.Kind;
+      Finding.Annotation = carries(Each.Member, EAnnotation::SetInConstructor)
+                               ? EAnnotation::SetInConstructor
+                               : EAnnotation::ConstMember;
+      Finding.At = Each.At;
+      Finding.Anchor = Instruction.Anchor;
+      Finding.Declared = Each.Member;
+      fixedWhere(Instruction, Finding.Where, Finding.WhereKind);
+      Report(Finding);
+    }
   // `DMibNotGivenBack`: what the caller can read after the call.
   switch (Instruction.Op) {
   case EOp::Store:

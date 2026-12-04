@@ -199,6 +199,11 @@ struct CLoweringStats {
   /// (CastAwayConstFacts.h); unset: the lowering's own, of the built-in
   /// lists.
   CCastAwayConstFacts *ConstFacts = nullptr;
+  /// Whether the rule of the members that never change runs (CONTRACTS.md
+  /// §2.1, §2.2): the lowering then records the facts only it reads
+  /// (CFunctionIR::PeeledLocals, CInstruction::ConstTwins and
+  /// HolderChanged).
+  bool bFixedFacts = false;
   unsigned SuspensionsInParts = 0;
   unsigned SuspensionsInPartsWithDestructor = 0;
   std::vector<SourceLocation> SuspensionsInPartsAt;
@@ -288,8 +293,11 @@ void namedReferences(ASTContext &Context, llvm::ArrayRef<CRoot> Roots,
 /// of this work's annotations (`malterlib-…`) that \p Wanted accepts: a rule
 /// warns every refused root then (CONTRACTS.md §5.14, §2.5.0 after the fifth
 /// audit).
+/// With \p bConstMembers, a const member counts as carrying the language's
+/// annotation (CONTRACTS.md §2.1).
 bool declaresAnnotated(ASTContext &Context,
-                       llvm::function_ref<bool(const Decl *)> Wanted);
+                       llvm::function_ref<bool(const Decl *)> Wanted,
+                       bool bConstMembers = false);
 /// Whether the view of \p Declared formed where \p E names it is const by
 /// the old engine's condition (CONTRACTS.md §2.5.0, 2026-12-03).
 bool oldConstView(const Expr *E, const ValueDecl *Declared,

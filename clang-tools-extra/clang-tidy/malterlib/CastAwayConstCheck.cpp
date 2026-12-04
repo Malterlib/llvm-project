@@ -1214,6 +1214,11 @@ private:
   /// Whether the pointer local \p Variable is never written after its
   /// initializer in its body (the syntactic scan of 2.2).
   bool writtenOnce(const VarDecl *Variable);
+  /// Whether the peeling follows the local \p Variable, named in its own
+  /// body, to its initializer: a reference bound once, or a pointer local
+  /// declared const or never written after its initializer (2.2); not one
+  /// declared so (stated), nor an init capture.
+  bool peeledLocal(const VarDecl *Variable);
   /// The declarations a store's destination \p E designates directly:
   /// through wrappers, both arms of a conditional and a comma's right side
   /// (after the first audit; one mechanism with the views of decision 9).
@@ -1242,6 +1247,8 @@ private:
   friend CCastAwayConstTrace castAwayConstTrace(const Expr *, const Decl *,
                                                 CCastAwayConstFacts &,
                                                 ASTContext &);
+  friend bool castAwayConstPeelsLocal(const VarDecl *, CCastAwayConstFacts &,
+                                      ASTContext &);
 };
 
 // ===========================================================================
@@ -2635,10 +2642,8 @@ void CCastAwayConstAnalysis::objectRoots(const Expr *E, CRoots &Roots,
                            Variable->getParentFunctionOrMethod() !=
                                dyn_cast<DeclContext>(Body));
     // A reference variable of the same body, bound once: its initializer.
-    if (Variable && !Captured && !stated(Variable) &&
-        Variable->getType()->isReferenceType() && Variable->isLocalVarDecl() &&
-        Variable->getInit() && !Variable->isInitCapture() &&
-        Peeling.insert(Variable).second) {
+    if (Variable && !Captured && Variable->getType()->isReferenceType() &&
+        peeledLocal(Variable) && Peeling.insert(Variable).second) {
       objectRoots(Variable->getInit(), Roots, Depth + 1);
       Peeling.erase(Variable);
       return;
@@ -3060,9 +3065,8 @@ void CCastAwayConstAnalysis::loadedRoots(const Expr *X, CRoots &Roots,
         (Variable && Variable->isLocalVarDeclOrParm() && Body &&
          Variable->getParentFunctionOrMethod() &&
          Variable->getParentFunctionOrMethod() != dyn_cast<DeclContext>(Body));
-    if (Variable && !Captured && !stated(Variable) &&
-        Variable->isLocalVarDecl() && !Variable->isInitCapture() &&
-        Variable->getInit() && Peeling.insert(Variable).second) {
+    if (Variable && !Captured && peeledLocal(Variable) &&
+        Peeling.insert(Variable).second) {
       const llvm::scope_exit Done([&] { Peeling.erase(Variable); });
       // A reference to a pointer, bound once: the pointer it is bound to.
       if (Variable->getType()->isReferenceType()) {
@@ -3071,12 +3075,8 @@ void CCastAwayConstAnalysis::loadedRoots(const Expr *X, CRoots &Roots,
       }
       // A pointer local declared const itself, or never written after its
       // initializer: its initializer.
-      if (Variable->hasLocalStorage() &&
-          isPointerLike(Variable->getType(), Context) &&
-          (Variable->getType().isConstQualified() || writtenOnce(Variable))) {
-        pointerRoots(Variable->getInit(), Roots, Depth + 1);
-        return;
-      }
+      pointerRoots(Variable->getInit(), Roots, Depth + 1);
+      return;
     }
     Declaration(Declared, Captured);
     return;
@@ -3500,6 +3500,17 @@ bool CCastAwayConstAnalysis::narrowsPointers(const Decl *Function) {
 // ===========================================================================
 // Pointer locals written only by their initializer (2.2: the syntactic scan)
 // ===========================================================================
+
+bool CCastAwayConstAnalysis::peeledLocal(const VarDecl *Variable) {
+  if (!Variable || stated(Variable) || !Variable->isLocalVarDecl() ||
+      Variable->isInitCapture() || !Variable->getInit())
+    return false;
+  if (Variable->getType()->isReferenceType())
+    return true;
+  return Variable->hasLocalStorage() &&
+         isPointerLike(Variable->getType(), Context) &&
+         (Variable->getType().isConstQualified() || writtenOnce(Variable));
+}
 
 bool CCastAwayConstAnalysis::writtenOnce(const VarDecl *Variable) {
   const DeclContext *Owner = Variable->getParentFunctionOrMethod();
@@ -5994,6 +6005,11 @@ CCastAwayConstTrace castAwayConstTrace(const Expr *Operand, const Decl *Body,
   Analysis.Body = Body;
   Analysis.Designating = true;
   return Analysis.trace(Operand);
+}
+
+bool castAwayConstPeelsLocal(const VarDecl *Local, CCastAwayConstFacts &Facts,
+                             ASTContext &Context) {
+  return CCastAwayConstAnalysis(nullptr, Facts, Context).peeledLocal(Local);
 }
 
 CCastAwayConstOptions castAwayConstBuiltInOptions() {
