@@ -2981,10 +2981,15 @@ COperand CLowering::unknown(unsigned Ctx, const Stmt *S, EExclusion Reason) {
   if (Stats.Exclusions)
     Stats.Exclusions->add("lowering", Reason, anchorOf(Ctx, S));
   llvm::SmallVector<COperand, 4> Operands;
+  // Each operand's value, also of one written in parentheses (the value is
+  // the expression's inside them: `"=r"((m_Value))`, `"=r"((*&m_Value))`).
   for (const Stmt *Child : S->children())
-    if (const auto *E = dyn_cast_or_null<Expr>(Child))
+    if (const auto *E = dyn_cast_or_null<Expr>(Child)) {
       if (const COperand Found = Values.lookup({Ctx, E}))
         Operands.push_back(Found);
+      else if (const COperand Inside = Values.lookup({Ctx, E->IgnoreParens()}))
+        Operands.push_back(Inside);
+    }
   // Every frame place the unlowered subtree names, by its address
   // (CONTRACTS.md §1.C.3): what it does to them can't be told.
   {
