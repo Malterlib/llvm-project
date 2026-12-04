@@ -598,7 +598,10 @@ public:
 
   bool TraverseDecl(Decl *D) override;
   bool TraverseStmt(Stmt *S) override;
+  /// TraverseStmt of \p S once it is entered.
+  bool traverseEntered(Stmt *S);
   bool TraverseTypeLoc(TypeLoc TL, bool TraverseQualifier = true) override;
+  bool TraverseType(QualType T, bool TraverseQualifier = true) override;
   bool TraverseTemplateArgumentLoc(const TemplateArgumentLoc &Argument) override;
   bool TraverseConstructorInitializer(CXXCtorInitializer *Init) override;
 
@@ -1131,6 +1134,14 @@ private:
 
   /// The declarations being visited, innermost last.
   std::vector<const Decl *> Declarations;
+  /// The expressions entered in the code of the innermost declaration
+  /// (TraverseStmt); of a default's use, of that use.
+  llvm::DenseSet<const Stmt *> Entered;
+  /// The parameters traversed in the translation unit (TraverseDecl).
+  llvm::DenseSet<const Decl *> EnteredParameters;
+  /// The types without a location entered there, with the state they are
+  /// entered in (TraverseType): a type names others as a DAG.
+  llvm::DenseSet<std::pair<const void *, unsigned>> EnteredTypes;
   /// Depth inside unevaluated operands.
   unsigned Unevaluated = 0;
   /// Inside the default argument of a template parameter: judged where
@@ -1412,6 +1423,12 @@ void CastAwayConstCheck::check(const MatchFinder::MatchResult &Result) {
 bool CCastAwayConstAnalysis::TraverseDecl(Decl *D) {
   if (!D)
     return true;
+  // A parameter, with its default argument, is judged where it is declared,
+  // once: the traversal meets a lambda's parameters from its expression and
+  // from its type, and with lambdas in default arguments nested in each other
+  // a walk of every path is exponential.
+  if (isa<ParmVarDecl>(D) && !EnteredParameters.insert(D).second)
+    return true;
   // Code the check doesn't analyse: a system header's declarations (§5.7).
   if (!isa<TranslationUnitDecl>(D) && D->getLocation().isValid() &&
       SM.isInSystemHeader(SM.getExpansionLoc(D->getLocation())))
@@ -1437,6 +1454,11 @@ bool CCastAwayConstAnalysis::TraverseDecl(Decl *D) {
     ++ParameterDefault;
   Ancestors.push_back({nullptr, EBoundary::Declaration, nullptr, {}, D});
   Declarations.push_back(D);
+  // The expressions entered in this declaration's own code (TraverseStmt).
+  llvm::DenseSet<const Stmt *> SavedEntered;
+  SavedEntered.swap(Entered);
+  llvm::DenseSet<std::pair<const void *, unsigned>> SavedTypes;
+  SavedTypes.swap(EnteredTypes);
   const Decl *SavedScope = Check->ReportScope;
   if (!isa<TranslationUnitDecl>(D))
     Check->ReportScope = D;
@@ -1450,6 +1472,8 @@ bool CCastAwayConstAnalysis::TraverseDecl(Decl *D) {
     if (Expr *Explicit = ExplicitSpecifier::getFromDecl(Function).getExpr())
       Result = TraverseStmt(Explicit);
   Check->ReportScope = SavedScope;
+  Entered.swap(SavedEntered);
+  EnteredTypes.swap(SavedTypes);
   Declarations.pop_back();
   Ancestors.pop_back();
   if (Default)
@@ -1486,6 +1510,17 @@ bool CCastAwayConstAnalysis::TraverseConstructorInitializer(
 bool CCastAwayConstAnalysis::TraverseStmt(Stmt *S) {
   if (!S)
     return true;
+  // Each expression is judged once in a declaration's code: an expression can
+  // be a child of several (an awaited operand is the `co_await`'s operand and
+  // inside its awaiter; a default argument's expression is in each use of it,
+  // and a default can use another), and with such nodes nested in each other
+  // a walk of every path is exponential.
+  if (isa<Expr>(S) && !Entered.insert(S).second)
+    return true;
+  return traverseEntered(S);
+}
+
+bool CCastAwayConstAnalysis::traverseEntered(Stmt *S) {
   const castaway::CNode Node = castaway::classify(S, Context);
   const castaway::EClass Class = castaway::classOf(Node.Kind);
   // The syntactic form of what has a semantic one: the semantic one is
@@ -1647,6 +1682,21 @@ bool CCastAwayConstAnalysis::TraverseTypeLoc(TypeLoc TL,
   ArgumentsOwner = SavedOwner;
   Unevaluated = SavedUnevaluated;
   return Result;
+}
+
+bool CCastAwayConstAnalysis::TraverseType(QualType T, bool TraverseQualifier) {
+  // A type without a location (a substituted template argument, a type a
+  // declaration has desugared) is traversed once in a declaration's code in
+  // each state it can be judged in: a type names others as a DAG (a function
+  // type its result and parameters), and a walk of every path is exponential.
+  // Judged the same each time it is met, so once is the same.
+  if (!EnteredTypes
+           .insert({T.getAsOpaquePtr(),
+                    (static_cast<unsigned>(ArgumentsOwner) << 1) |
+                        (Unevaluated != 0 ? 1u : 0u)})
+           .second)
+    return true;
+  return DynamicRecursiveASTVisitor::TraverseType(T, TraverseQualifier);
 }
 
 bool CCastAwayConstAnalysis::TraverseTemplateArgumentLoc(
@@ -3391,11 +3441,13 @@ bool CCastAwayConstAnalysis::narrowsPointers(const Decl *Function) {
   bool Unknown = false;
   bool FromPointer = false;
   llvm::SmallVector<const Stmt *, 64> Work{Function->getBody()};
+  // Each node once (a node can be a child of several: an awaited operand).
+  llvm::DenseSet<const Stmt *> Seen;
   const Decl *SavedBody = Body;
   Body = Function;
   while (!Work.empty() && !Narrows) {
     const Stmt *S = Work.pop_back_val();
-    if (!S)
+    if (!S || !Seen.insert(S).second)
       continue;
     const castaway::CNode Node = castaway::classify(S, Context);
     if (castaway::classOf(Node.Kind) == castaway::EClass::Closure)
@@ -3448,12 +3500,19 @@ bool CCastAwayConstAnalysis::writtenOnce(const VarDecl *Variable) {
     // and anything else that isn't only reading its value. Only a load
     // reads: any reference bound to it, to const too, can be cast back and
     // written through (after the first audit).
-    llvm::SmallVector<std::pair<const Stmt *, castaway::CNode>, 64> Work;
+    // Each node once with each parent it is met under (an awaited operand is
+    // the `co_await`'s operand and inside its awaiter: a walk of every path
+    // through such nested nodes is exponential); what it is depends on the
+    // parent only.
+    llvm::SmallVector<std::tuple<const Stmt *, castaway::CNode, const Stmt *>,
+                      64>
+        Work;
+    llvm::DenseSet<std::pair<const Stmt *, const Stmt *>> Seen;
     if (Code)
-      Work.push_back({Code, castaway::CNode()});
+      Work.push_back({Code, castaway::CNode(), nullptr});
     while (!Work.empty()) {
-      auto [S, Parent] = Work.pop_back_val();
-      if (!S)
+      auto [S, Parent, ParentStmt] = Work.pop_back_val();
+      if (!S || !Seen.insert({S, ParentStmt}).second)
         continue;
       const castaway::CNode Node = castaway::classify(S, Context);
       switch (Node.Kind) {
@@ -3466,8 +3525,8 @@ bool CCastAwayConstAnalysis::writtenOnce(const VarDecl *Variable) {
                     dyn_cast<VarDecl>(Capture.getCapturedVar()))
               Written.insert(Captured);
         for (const Expr *Init : Lambda->capture_inits())
-          Work.push_back({Init, Node});
-        Work.push_back({Lambda->getBody(), Node});
+          Work.push_back({Init, Node, S});
+        Work.push_back({Lambda->getBody(), Node, S});
         continue;
       }
       case castaway::EKind::Block: {
@@ -3476,7 +3535,7 @@ bool CCastAwayConstAnalysis::writtenOnce(const VarDecl *Variable) {
              Block->getBlockDecl()->captures())
           if (Capture.isByRef())
             Written.insert(Capture.getVariable());
-        Work.push_back({Block->getBody(), Node});
+        Work.push_back({Block->getBody(), Node, S});
         continue;
       }
       case castaway::EKind::Name:
@@ -3522,13 +3581,15 @@ bool CCastAwayConstAnalysis::writtenOnce(const VarDecl *Variable) {
       // Through parentheses the parent is what is around them.
       const castaway::CNode ChildParent =
           Node.Kind == castaway::EKind::Paren ? Parent : Node;
+      const Stmt *ChildParentStmt =
+          Node.Kind == castaway::EKind::Paren ? ParentStmt : S;
       for (const Stmt *Child : S->children())
-        Work.push_back({Child, ChildParent});
+        Work.push_back({Child, ChildParent, ChildParentStmt});
       // The initializers of the declarations of a statement.
       if (Node.Kind == castaway::EKind::DeclarationStatement)
         for (const Decl *D : cast<DeclStmt>(S)->decls())
           if (const auto *Local = dyn_cast<VarDecl>(D); Local && Local->getInit())
-            Work.push_back({Local->getInit(), castaway::CNode()});
+            Work.push_back({Local->getInit(), castaway::CNode(), nullptr});
     }
     Found = Cache.try_emplace(Function, std::move(Written)).first;
   }
