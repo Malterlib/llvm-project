@@ -1108,7 +1108,7 @@ void AsyncDestroyCheck::checkAsyncDestroy(const CallExpr *Call,
         std::optional<InstantiationScope> Scope;
         if (Operator != Pattern)
           Scope.emplace(*this, Operator);
-        checkCleanup(Cleanup, Operator, Context);
+        checkCleanup(Cleanup, Operator, Name, Context);
       }
     }
   }
@@ -1476,7 +1476,7 @@ public:
 
 void AsyncDestroyCheck::checkCleanup(const LambdaExpr *Cleanup,
                                      const FunctionDecl *Function,
-                                     ASTContext &Context) {
+                                     StringRef Name, ASTContext &Context) {
   CleanupStorage Storage(Cleanup);
   if (Storage.empty())
     return;
@@ -1991,12 +1991,12 @@ void AsyncDestroyCheck::checkCleanup(const LambdaExpr *Cleanup,
                CLifetimeUse Of;
                Of.Use = Use;
                auto Arguments = [&](const MalterlibDiagnostic &Diag) {
-                 Diag << Used;
+                 Diag << Name << Used;
                };
                if (reportLifetime(
                        *this, Of, Context,
                        {reportLocation(UseLoc, SM),
-                        "the cleanup function of 'fg_AsyncDestroy' uses %0, "
+                        "the cleanup function of '%0' uses %1, "
                         "which it captures by reference, after its first "
                         "suspension, where the reference is gone; copy or "
                         "move it into a local before the suspension",

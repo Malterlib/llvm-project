@@ -43,10 +43,10 @@ public:
 
 private:
   void checkAsyncDestroy(const CallExpr *Call, ASTContext &Context);
-  /// Checks the cleanup \p Cleanup by the body of \p Function, its call
-  /// operator or what that is instantiated as.
+  /// Checks the cleanup \p Cleanup given to the function named \p Name by the
+  /// body of \p Function, its call operator or what that is instantiated as.
   void checkCleanup(const LambdaExpr *Cleanup, const FunctionDecl *Function,
-                    ASTContext &Context);
+                    StringRef Name, ASTContext &Context);
   void checkScopeExit(const Expr *Divide, const Expr *Left, const Expr *Right,
                       ASTContext &Context);
   /// The nodes checked before in the translation unit.

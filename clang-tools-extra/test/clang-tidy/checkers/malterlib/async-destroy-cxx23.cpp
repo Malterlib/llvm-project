@@ -70,7 +70,7 @@ namespace NReview2Round193Generic
 	{
 		int Value = 42;
 		auto Cleanup = co_await fg_AsyncDestroyGeneric([&Value](this auto const &_Self) -> TCFuture<int> { co_await fg_Work(); Value = 0; co_return 0; });
-// CHECK-MESSAGES: :[[@LINE-1]]:122: warning: the cleanup function of 'fg_AsyncDestroy' uses 'Value', which it captures by reference, after its first suspension, where the reference is gone; copy or move it into a local before the suspension [malterlib-async-destroy]
+// CHECK-MESSAGES: :[[@LINE-1]]:122: warning: the cleanup function of 'fg_AsyncDestroyGeneric' uses 'Value', which it captures by reference, after its first suspension, where the reference is gone; copy or move it into a local before the suspension [malterlib-async-destroy]
 		co_return 0;
 	}
 }
