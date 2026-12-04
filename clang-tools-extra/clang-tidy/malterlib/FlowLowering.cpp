@@ -8471,12 +8471,25 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
     /// In a constant initializer, which the compiler evaluates: a lambda
     /// called in place there isn't lowered (its value is the variable's).
     unsigned InConstant = 0;
+    /// In the constant initializer of a variable whose value is a number, an
+    /// enumerator, a bool or null (or an array of them): the value can't hold
+    /// a closure nor lead to code, so nothing written in the initializer runs
+    /// after the compiler evaluated it. A lambda there that captures has no
+    /// default constructor (its closure is made only where it is written),
+    /// so it is never called either, wherever it is called there.
+    unsigned InClosedConstant = 0;
     bool TraverseVarDecl(VarDecl *Variable) {
       const bool bConstant = !Variable->isTemplated() &&
                              constantInitializer(Variable) != nullptr;
+      const QualType Held = Context.getBaseElementType(Variable->getType());
+      const bool bClosed = bConstant && (Held->isArithmeticType() ||
+                                         Held->isEnumeralType() ||
+                                         Held->isNullPtrType());
       InConstant += bConstant;
+      InClosedConstant += bClosed;
       const bool bDone = RecursiveASTVisitor<CFinder>::TraverseVarDecl(Variable);
       InConstant -= bConstant;
+      InClosedConstant -= bClosed;
       return bDone;
     }
     /// In an assumption, which nothing evaluates and clang's parent map
@@ -8545,7 +8558,9 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
           return EExclusion::TemplatedPattern;
         if (Lambda && InAssumption)
           return EExclusion::UnevaluatedOperand;
-        if (Lambda && InConstant && isCalledInPlace(Lambda, Context))
+        if (Lambda && InConstant &&
+            (isCalledInPlace(Lambda, Context) ||
+             (InClosedConstant && Lambda->capture_size() != 0)))
           return EExclusion::ConstantInitializer;
         if (Lambda && isCalledInPlace(Lambda, Context))
           return InUnevaluated ? EExclusion::UnevaluatedOperand
