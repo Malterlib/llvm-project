@@ -1002,6 +1002,9 @@ private:
   static constexpr unsigned CalleeOperand = ~2u;
   /// The closures called in place in the root, by their temporary.
   llvm::DenseSet<std::pair<const void *, unsigned>> KeptInPlace;
+  /// The objects a default argument of a class type makes (a `default`'s
+  /// target), given as an argument after what a copy copies.
+  llvm::DenseSet<unsigned> KeptDefaultObjects;
   /// Decides KeptLetGo once per root (and reports what has no instruction:
   /// a coroutine taking the parameter by reference, at the parameter; a
   /// local reference bound to it, where it is bound).
@@ -5443,8 +5446,11 @@ CVerification::EKeptUse CVerification::keptUse(CKeptState &State,
     if (Position == 0 && Constructor &&
         llvm::all_of(llvm::drop_begin(Made.Operands),
                      [&](const COperand &Other) {
-                       return Other.Kind == EOperand::Register &&
-                              Defaults.contains(Other.Id);
+                       return (Other.Kind == EOperand::Register &&
+                               Defaults.contains(Other.Id)) ||
+                              ((Other.Kind == EOperand::Object ||
+                                Other.Kind == EOperand::Place) &&
+                               KeptDefaultObjects.contains(Other.Id));
                      }) &&
         keeperCopyLookedThrough(Constructor, Made.Operands.size(),
                                 State.bKeeper)) {
@@ -5482,9 +5488,9 @@ CVerification::EKeptUse CVerification::keptUse(CKeptState &State,
                                           IR.RegisterPlaces[Made.Result]
                                       ? EKept::Places
                                       : EKept::Value);
-    // C2: the object of its call operator.
+    // C2: the object of its call operator (implicit or explicit).
     if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Made.Declaration);
-        Position == 0 && Method && Method->isImplicitObjectMemberFunction() &&
+        Position == 0 && Method && !Method->isStatic() &&
         Method->getOverloadedOperator() == OO_Call &&
         static_cast<ECall>(Made.Kind) != ECall::Indirect)
       return keptAwaited(Made, bCoroutine) ? EKeptUse::Consumed
@@ -5547,6 +5553,10 @@ void CVerification::keptUses() {
           Each.Target.Id < IR.Places.size())
         KeptInPlace.insert({IR.Places[Each.Target.Id].Anchor,
                             IR.Places[Each.Target.Id].Context});
+      else if (Each.Op == EOp::Default &&
+               (Each.Target.Kind == EOperand::Place ||
+                Each.Target.Kind == EOperand::Object))
+        KeptDefaultObjects.insert(Each.Target.Id);
   // Each operand, the target and the callee of \p Each, with its position.
   auto EachPosition = [](const CInstruction &Each,
                          llvm::function_ref<void(const COperand &, unsigned)>

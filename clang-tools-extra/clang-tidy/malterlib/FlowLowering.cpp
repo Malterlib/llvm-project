@@ -4438,7 +4438,38 @@ void CLowering::suspensionRoles(const Stmt *Subtree) {
           else
             break;
         }
-        if (isa<CallExpr>(Operand))
+        // What is awaited must be the call's result itself: the awaiter is
+        // made from it as it is (by `await_transform` and `operator co_await`
+        // taking it, by reference or as their object), not from an object
+        // converted from it (an `await_transform` taking another class).
+        std::function<bool(const Expr *)> TakesOperand = [&](const Expr *E) {
+          while (E) {
+            if (const auto *Paren = dyn_cast<ParenExpr>(E))
+              E = Paren->getSubExpr();
+            else if (const auto *Implicit = dyn_cast<ImplicitCastExpr>(E))
+              E = Implicit->getSubExpr();
+            else if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
+              E = Temporary->getSubExpr();
+            else if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(E))
+              E = Bind->getSubExpr();
+            else if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(E))
+              E = Cleanups->getSubExpr();
+            else
+              break;
+          }
+          if (!E)
+            return false;
+          if (E == Operand)
+            return true;
+          const auto *Call = dyn_cast<CallExpr>(E);
+          if (!Call)
+            return false;
+          if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Call);
+              Member && TakesOperand(Member->getImplicitObjectArgument()))
+            return true;
+          return llvm::any_of(Call->arguments(), TakesOperand);
+        };
+        if (isa<CallExpr>(Operand) && TakesOperand(Await->getCommonExpr()))
           AwaitedCalls[Operand] = Await->getOperand()->getType();
       }
     }

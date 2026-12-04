@@ -128,9 +128,14 @@ definitionsOf(ASTContext &Context) {
             record(Specialization);
         } else if (const auto *Friend = dyn_cast<FriendDecl>(Each)) {
           if (const NamedDecl *Named = Friend->getFriendDecl()) {
-            if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Named))
+            if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Named)) {
+              // A friend function template's specializations are made from
+              // it like a member template's.
               function(Template->getTemplatedDecl());
-            else if (const auto *Function = dyn_cast<FunctionDecl>(Named))
+              for (const FunctionDecl *Specialization :
+                   Template->specializations())
+                function(Specialization);
+            } else if (const auto *Function = dyn_cast<FunctionDecl>(Named))
               function(Function);
           }
         } else if (const auto *Function = dyn_cast<FunctionDecl>(Each))
