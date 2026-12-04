@@ -305,6 +305,18 @@ private:
 /// an integer of pointer width.
 bool refersUntyped(QualType Type, ASTContext &Context, CTypeSummary *Types);
 
+/// Whether the result of a call of \p Callee made as \p Form, of type
+/// \p ResultType, by the contract \p Contract, can refer to what its operand
+/// \p iOperand gives when that is the address of objects of the types
+/// \p Objects (CONTRACTS.md §1.C.1, Calls): the solver's transfer of a call,
+/// and the cells pass for an operand it lets a call be given (row 8 (f)).
+bool resultMayReferToOperand(const CContractResolver &Contracts,
+                             const CCallContract &Contract,
+                             const FunctionDecl *Callee, ECallForm Form,
+                             QualType ResultType, unsigned iOperand,
+                             llvm::ArrayRef<QualType> Objects,
+                             ASTContext &Context, CTypeSummary *Types);
+
 } // namespace clang::tidy::malterlib::flow
 
 #endif // LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_FLOWSOLVER_H

@@ -55,7 +55,6 @@ DMibReturnsThreadLocal CPlain *fg_TakeBefore(bool _b) { CPlain *p = &t_X; fg_Tak
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:102: warning: 'fg_TakeBefore' is declared to return thread-local data of the thread that calls it (DMibReturnsThre{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:102: warning: 'fg_TakeBefore' is declared to return thread-local data of the thread that calls it (DMibReturnsThre{{.*}}
 DMibReturnsThreadLocal CPlain *fg_ConstAfter(bool _b) { CPlain *p = &t_X; if (_b) return p; fg_TakeConst(p); return nullptr; } // C const reference
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:90: warning: 'fg_ConstAfter' is declared to return thread-local data of the thread that calls it (DMibReturnsThre{{.*}}
 DMibReturnsThreadLocal CPlain *fg_Capture(bool _b) { CPlain *p = &t_X; if (_b) return p; [&] { p = &g_Shared; }(); return nullptr; } // C? captured after
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:87: warning: 'fg_Capture' is declared to return thread-local data of the thread that calls it (DMibReturnsThreadL{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:87: warning: 'fg_Capture' is declared to return thread-local data of the thread that calls it (DMibReturnsThreadL{{.*}}

@@ -8,6 +8,7 @@
 
 #include "FlowCells.h"
 #include "FlowLowering.h"
+#include "FlowSolver.h"
 #include "TypeSummary.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/DeclCXX.h"
@@ -442,7 +443,57 @@ private:
   /// take it (C2).
   bool initializesWithoutTaking(unsigned Object,
                                 const FunctionDecl *Callee) const;
+  /// Row 8 (f) and row 9: whether operand \p iOperand of the call or
+  /// construct \p Made, by \p Callee made as \p Form, gives \p Object without
+  /// taking it: the local lent for the call alone (CInstruction::LentOperands),
+  /// read by the contract, and a result that can't refer to it.
+  bool lentForTheCall(const CInstruction &Made, unsigned iOperand,
+                      unsigned Object, const FunctionDecl *Callee,
+                      ECallForm Form) const;
 };
+
+bool CCellPass::lentForTheCall(const CInstruction &Made, unsigned iOperand,
+                               unsigned Object, const FunctionDecl *Callee,
+                               ECallForm Form) const {
+  // The lowering decided the old engine's condition (LentOperands): a const
+  // view of the whole local, bound to a reference parameter that isn't
+  // declared to keep it or to take its const away, of a callee with no body
+  // here. The callee can't change the local through it, and keeps nothing
+  // the caller can't see. What remains is the pass's own invariant (no
+  // value has an EXACT cell as a target): the callee's contract reads the
+  // argument (a const view of nothing `mutable`), and the result, of the
+  // call or the object constructed, can't refer to it, by the solver's own
+  // rule.
+  const unsigned Place = Plan.Objects[Object].Place;
+  if (!Callee || iOperand >= DiscardedResultBit ||
+      !((Made.LentOperands >> iOperand) & 1) || Place >= IR.Places.size() ||
+      Made.Operands[iOperand].Kind != EOperand::Address ||
+      Made.Operands[iOperand].Id != Place)
+    return false;
+  const CCallContract Contract =
+      Contracts.contractOf(Callee, Made.Operands.size(), Form);
+  if (iOperand >= Contract.Arguments.size() ||
+      Contract.Arguments[iOperand].Transfer != ETransfer::Read)
+    return false;
+  QualType ResultType = Callee->getReturnType();
+  if (Form == ECallForm::Construct) {
+    // The object constructed: a local, whose type the solver takes as the
+    // result's (anything else isn't lent).
+    const COperand &Target = Made.Target;
+    const auto *Constructed =
+        (Target.Kind == EOperand::Address || Target.Kind == EOperand::Place) &&
+                Target.Id < IR.Places.size() &&
+                IR.Places[Target.Id].Root == ERoot::Local
+            ? dyn_cast_or_null<ValueDecl>(declarationNamed(IR.Places[Target.Id]))
+            : nullptr;
+    if (!Constructed)
+      return false;
+    ResultType = Constructed->getType();
+  }
+  return !resultMayReferToOperand(Contracts, Contract, Callee, Form,
+                                  ResultType, iOperand,
+                                  {Plan.Objects[Object].Type}, Context, Types);
+}
 
 void CCellPass::objects() {
   // Every frame object of a cell kind: a local, a by-value parameter, a
@@ -922,6 +973,10 @@ void CCellPass::classify(unsigned Block, unsigned Index) {
             llvm::is_contained(IR.RegistrationClosures,
                                Plan.Objects[Object].Place))
           continue;
+        // (f) a local lent for the call alone, by reference to const to a
+        // callee that doesn't keep it (the old engine's keptBeyondCall).
+        if (lentForTheCall(Made, iOperand, Object, Callee, ECallForm::Call))
+          continue;
         take(Object, "8 call argument", Block, Index);
       }
     // The object the result initializes (C2).
@@ -940,9 +995,10 @@ void CCellPass::classify(unsigned Block, unsigned Index) {
     const bool bCopy =
         Constructor && Constructor->isCopyOrMoveConstructor() &&
         (Constructor->isTrivial() || isTrustedOperation(Constructor, Types));
-    for (const COperand &Operand : Made.Operands)
-      for (const unsigned Object : mentioned(Operand))
-        if (!bCopy)
+    for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
+      for (const unsigned Object : mentioned(Made.Operands[iOperand]))
+        if (!bCopy && !lentForTheCall(Made, iOperand, Object, Constructor,
+                                      ECallForm::Construct))
           take(Object, "9 construct argument", Block, Index);
     return;
   }

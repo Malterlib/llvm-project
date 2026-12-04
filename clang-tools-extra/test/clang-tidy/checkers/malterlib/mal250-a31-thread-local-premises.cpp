@@ -30,7 +30,6 @@ DMibReturnsThreadLocal CPlain *fg_PR3_ConstReferenceParameter()
 	CPlain *pLocal = &t_X;
 	fg_TakeConst(pLocal);
 	return pLocal; // T:C E bound to a reference to const: can't be changed through it
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:9: warning: 'fg_PR3_ConstReferenceParameter' is declared to return thread-local data of the thread that calls it{{.*}}
 }
 DMibReturnsThreadLocal CPlain *fg_PR3_PointerToConstSlot()
 {

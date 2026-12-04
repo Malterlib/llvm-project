@@ -7933,10 +7933,52 @@ void CLowering::markConstViews() {
         declaredAs(declarationNamed(IR.Places[Operand.Id])));
     return annotatedDeclaration(Declared) && Search(Scope, Declared, 0) > 0;
   };
+  // Whether operand k of a direct call or a construct is a local variable
+  // lent for the call alone (CInstruction::LentOperands): the old engine's
+  // condition for a local bound to a parameter (`keptBeyondCall`), with the
+  // constness of the view decided as ConstViews decides it.
+  auto Lent = [&](const CInstruction &Made, unsigned k) {
+    const COperand &Given = Made.Operands[k];
+    if ((Made.Op != EOp::Call && Made.Op != EOp::Construct) ||
+        (Made.Op == EOp::Call &&
+         static_cast<ECall>(Made.Kind) == ECall::Indirect) ||
+        Given.Kind != EOperand::Address || Given.Id >= IR.Places.size() ||
+        IR.Places[Given.Id].Root != ERoot::Local ||
+        ((Made.CastsAwayOperands >> k) & 1))
+      return false;
+    const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+    const auto *Variable =
+        dyn_cast_or_null<VarDecl>(declarationNamed(IR.Places[Given.Id]));
+    if (!Callee || !Variable || !Variable->hasLocalStorage() ||
+        Variable->getType()->isReferenceType() || Callee->hasBody())
+      return false;
+    // The parameter it is bound to: of a member function with an implicit
+    // object, operand 0 is the object.
+    const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+    const unsigned Offset = Made.Op == EOp::Call && Method &&
+                                    Method->isImplicitObjectMemberFunction()
+                                ? 1
+                                : 0;
+    if (k < Offset || k - Offset >= Callee->getNumParams() ||
+        !Callee->getParamDecl(k - Offset)->getType()->isReferenceType() ||
+        keepsArgument(Callee, k - Offset))
+      return false;
+    const auto *Declared =
+        dyn_cast<ValueDecl>(declaredAs(static_cast<const Decl *>(Variable)));
+    return Declared &&
+           Search(k < Made.OperandSources.size() && Made.OperandSources[k]
+                      ? Made.OperandSources[k]
+                      : Made.Source,
+                  Declared, 0) > 0;
+  };
   for (CBlock &Block : IR.Blocks)
     for (CInstruction &Made : Block.Instructions) {
       Made.CastsAwayOperands = castsAwayOperands(Made);
       traceCastsAwayOperands(Made);
+      for (unsigned k = 0; k < Made.Operands.size() && k < DiscardedResultBit;
+           ++k)
+        if (Lent(Made, k))
+          Made.LentOperands |= 1u << k;
       // (Of an operand in CastsAwayOperands the bit is the formation's all
       // the same: the leaving row doesn't read it there, and the object of a
       // const member function declared so called on an annotated collection

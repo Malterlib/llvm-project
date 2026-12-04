@@ -356,6 +356,18 @@ struct CInstruction {
   /// so its value where it is declared, bit 0: the same for the value (the
   /// local is a view through which the const may be taken away).
   uint32_t CastsAwayOperands = 0;
+  /// Of a direct call and a construct: bit k (k < DiscardedResultBit) when
+  /// operand k is the address of a local variable LENT for the call alone, by
+  /// the old engine's condition for a local bound to a parameter
+  /// (`keptBeyondCall`; SOLVER.md "Side branch: locals given by reference to
+  /// const"): the view of the local the argument forms is const by the
+  /// condition of ConstViews, it is bound to a reference parameter of the
+  /// callee that isn't declared DMibKeepsArgument nor DMibCastsAwayConst, and
+  /// no body of the callee is in the translation unit (the old engine reads a
+  /// visible body for what it keeps; the new one reads none, so such a callee
+  /// keeps it). The cells pass doesn't count such an operand as taking the
+  /// local (CONTRACTS.md §1.C.2, row 8 (f)).
+  uint32_t LentOperands = 0;
   /// Of each operand with its bit in CastsAwayOperands, the declarations
   /// malterlib-cast-away-const's peeling traces its expression back to (a
   /// pointer local written only by its initializer, `std::as_const`), as

@@ -90,7 +90,9 @@ void fg_S2Result() {
 }
 
 // S3: a const view of an object that holds a pointer that can change: what
-// it points to is OPEN or memory; a lambda's by-reference captures are taken.
+// it points to is OPEN or memory (the object itself, lent by reference to const
+// for the call alone, isn't taken: row 8 (f)); a lambda's by-reference captures
+// are taken.
 void fg_WriteThrough(const CPointerPointer &);
 void fg_S3Shallow() {
   int *x = nullptr;
@@ -99,7 +101,7 @@ void fg_S3Shallow() {
   fg_WriteThrough(s);
   "flow-point: s3-shallow";
 // CHECK-LABEL: {{^}}point s3-shallow @
-// CHECK-NEXT: Local(s).Field(m_pp) open = {Local(x), unknown(any)}
+// CHECK-NEXT: Local(s).Field(m_pp) = {Local(x)}
 // CHECK-NEXT: Local(x) open = {null, unknown(any)}
 // CHECK-NOT: {{^  [^ ]}}
 }

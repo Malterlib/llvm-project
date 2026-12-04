@@ -55,8 +55,7 @@ struct CApp : CPhaseActor
 		mp_Ptrs.f_InsertRef(mp_pCur); // C
 		mp_Ptrs.f_InsertRef(_pGiven); // C
 		CEntry *pLocal = mp_Pool.f_GetFirst();
-		mp_Ptrs.f_InsertRef(pLocal); // C (a false positive of the new engine: the local given to a reference parameter is taken, so it is no candidate of the all-stores proof; the old engine accepts it)
-// CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'mp_Ptrs' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be on{{.*}}
+		mp_Ptrs.f_InsertRef(pLocal); // C (lent by reference to const for the call alone: proven by all its stores, as the old engine has it)
 		mp_Ptrs.f_InsertRef(_pUnknown); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'mp_Ptrs' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be on{{.*}}
 		CEntry Local;

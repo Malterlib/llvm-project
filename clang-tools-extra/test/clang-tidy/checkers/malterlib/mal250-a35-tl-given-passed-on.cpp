@@ -46,6 +46,5 @@ namespace NG
 	DMibReturnsGivenThreadLocal void *fg_C3(short _Thread) { return fg_Get(_Thread, 0); } // T:C an implicit integral conversion
 	DMibReturnsGivenThreadLocal void *fg_C4(int _Thread, bool _b) { return fg_Get(_b ? _Thread : (int)(long)_Thread, 0); } // T:C a conditional of two passed-on forms
 	DMibReturnsGivenThreadLocal void *fg_C5(int _Thread) { int t = _Thread; return fg_Get(t, 0); } // T:C a local made only from it
-	DMibReturnsGivenThreadLocal void *fg_C6(int _Thread) { fg_UseConst(_Thread); return fg_Get(_Thread, 0); } // T:W new only: bound to a reference to const, which the taking pass counts (the known kind of a local given to a reference-to-const parameter)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:86: warning: 'fg_C6' is declared to return thread-local data of the thread its arguments name (DMibReturnsGivenTh{{.*}}
+	DMibReturnsGivenThreadLocal void *fg_C6(int _Thread) { fg_UseConst(_Thread); return fg_Get(_Thread, 0); } // T:C bound to a reference to const for the call alone: not taken (as the old engine has it)
 }

@@ -1649,6 +1649,21 @@ bool refersUntyped(QualType Type, ASTContext &Context, CTypeSummary *Types) {
   return Types && Canonical->isRecordType() && Types->is(Canonical, KindHandle);
 }
 
+bool resultMayReferToOperand(const CContractResolver &Contracts,
+                             const CCallContract &Contract,
+                             const FunctionDecl *Callee, ECallForm Form,
+                             QualType ResultType, unsigned iOperand,
+                             llvm::ArrayRef<QualType> Objects,
+                             ASTContext &Context, CTypeSummary *Types) {
+  if (!Callee || refersUntyped(ResultType, Context, Types) ||
+      !Contract.bResolved || iOperand >= Contract.Arguments.size() ||
+      Contract.Arguments[iOperand].bResultMayRefer)
+    return true;
+  return llvm::any_of(Objects, [&](QualType Object) {
+    return Contracts.resultMayReferTo(Callee, Form, Object);
+  });
+}
+
 void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
                               ECallForm Form,
                               llvm::ArrayRef<CValue> Arguments,
@@ -1696,16 +1711,16 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
       ResultType = Places[ResultObject->Targets[0].id()].Type;
     else if (Callee)
       ResultType = Callee->getReturnType();
-    const bool bUntyped = !Callee || refersUntyped(ResultType, Context, Types);
     llvm::SmallVector<const CValue *, 4> Referred;
     for (unsigned iArgument = 0; iArgument < Arguments.size(); ++iArgument) {
-      bool bRefers = bUntyped || !Contract.bResolved ||
-                     Contract.Arguments[iArgument].bResultMayRefer;
+      llvm::SmallVector<QualType, 4> Objects;
       for (const CTarget Target : Arguments[iArgument].Targets)
-        if (!bRefers && Target.kind() == ETarget::Place &&
+        if (Target.kind() == ETarget::Place &&
             !Places[Target.id()].Type.isNull())
-          bRefers = Contracts.resultMayReferTo(Callee, Form,
-                                               Places[Target.id()].Type);
+          Objects.push_back(Places[Target.id()].Type);
+      const bool bRefers =
+          resultMayReferToOperand(Contracts, Contract, Callee, Form, ResultType,
+                                  iArgument, Objects, Context, Types);
       if (bRefers) {
         // Given through a reference or pointer to const, it comes back a
         // view that can't change it (converting to const clears Mut).

@@ -43,14 +43,15 @@ void fg_Open() {
   fg_Keep(&p);
   p = &g_Other;
 }
-// The const-reference exception is gone (P's §2): a `T const &` parameter
-// takes too.
+// Lent by reference to const for the call alone (row 8 (f), the old engine's
+// keptBeyondCall): a callee with no body here, not declared to keep it, whose
+// result can't refer to it, can't change it: it doesn't take.
 void fg_ConstReference() {
   int *p = &g_Static;
   fg_Read(p);
   "flow-point: const-reference";
 // CHECK-LABEL: {{^}}point const-reference @
-// CHECK-NEXT: Local(p) open = {Global(g_Static), unknown(any)}
+// CHECK-NEXT: Local(p) = {Global(g_Static)}
 // CHECK-NOT: {{^  [^ ]}}
 }
 
@@ -765,7 +766,7 @@ void fg_RangeFor(TCVector<int *> &_Vector) {
 // CELLS-LABEL: {{^}}cells fg_Open{{$}}
 // CELLS-NEXT: {{^}}  Local(p) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
 // CELLS-LABEL: {{^}}cells fg_ConstReference{{$}}
-// CELLS-NEXT: {{^}}  Local(p) OPEN by 8 call argument: call @{{[0-9]+:[0-9]+}}{{$}}
+// CELLS-NEXT: {{^}}  Local(p) EXACT{{$}}
 // CELLS-LABEL: {{^}}cells CLink::CLink{{$}}
 // CELLS-LABEL: {{^}}cells fg_P1{{$}}
 // CELLS-NEXT: {{^}}  Local(Link) OPEN by 27 a class that runs code of its own (C3){{$}}

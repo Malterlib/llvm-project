@@ -183,7 +183,6 @@ int *fg_P_Local3(DMibReturnsPart() CPart *_p, bool _b) { int *x = &_p->m_Value; 
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:96: warning: 'fg_P_Local3' is declared to return a part of what it is given (DMibReturnsPart), but what it return{{.*}}
 int *fg_P_Local4(DMibReturnsPart() CPart *_p) { int &x = _p->m_Value; return &x; } // T:C a local reference
 int *fg_P_Local5(DMibReturnsPart() CPart *_p) { int *x = &_p->m_Value; fg_TakeConst(x); return x; } // T:C given by reference to const (edge)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:96: warning: 'fg_P_Local5' is declared to return a part of what it is given (DMibReturnsPart), but what it return{{.*}}
 int *fg_P_Local6(DMibReturnsPart() CPart *_p) { int *x = &_p->m_Value; int **px = &x; *px = &g_Shared; return x; } // T:W address taken
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:111: warning: 'fg_P_Local6' is declared to return a part of what it is given (DMibReturnsPart), but what it return{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:111: warning: 'fg_P_Local6' is declared to return a part of what it is given (DMibReturnsPart), but what it return{{.*}}
