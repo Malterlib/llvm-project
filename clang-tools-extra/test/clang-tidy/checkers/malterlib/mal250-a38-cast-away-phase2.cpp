@@ -19,6 +19,7 @@ void fg_Later(void (*_f)());
 template <typename tf_CType> tf_CType &fg_RemoveQualifiers(DMibReturnsPart() tf_CType const &_In)
 {
 	return const_cast<tf_CType &>(_In);
+// CHECK-MESSAGES-BOTH: :[[@LINE-1]]:9: warning: 'fg_RemoveQualifiers' is declared to return a part of what it is given (DMibReturnsPart){{.*}}
 }
 
 // (c) `this` of a const member function: the flow rules say nothing; the const check reports it unless declared so.

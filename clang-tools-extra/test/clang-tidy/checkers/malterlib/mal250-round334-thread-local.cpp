@@ -17,6 +17,7 @@ DMibReturnsThreadLocal CPlain *fg_HiddenPointer();
 DMibReturnsThreadLocal CView fg_ViewWrap() { return fg_View(); } // C (reported by 026fb01c1dce)
 // 2: a class-typed tracked local by the shared routine.
 DMibReturnsThreadLocal CIter fg_IterLocal() { CIter It = fg_Iter(); return It; } // C (reported by 026fb01c1dce)
+// CHECK-MESSAGES: :[[@LINE-1]]:76: warning: 'fg_IterLocal' is declared to return thread-local data of the thread that calls it (DMibReturnsThrea{{.*}}
 DMibReturnsThreadLocal CIter fg_IterChanged() { CIter It = fg_Iter(); ++It; return It; } // W stepped, proves nothing
 // CHECK-MESSAGES: :[[@LINE-1]]:84: warning: 'fg_IterChanged' is declared to return thread-local data of the thread that calls it (DMib{{.*}}
 // 3: a reference to plain data is judged by its initializer.

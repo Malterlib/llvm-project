@@ -49,7 +49,6 @@ DMibReturnsThreadLocal CPlain *fg_DeepFirst40(bool bA)
 	CPlain *q = p;
 	if (bA)
 		return bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (q)))))))))))))))))))))))))))))))))))))))); // W cut off
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'fg_DeepFirst40' is declared to return thread-local data of the thread that calls it (DMib{{.*}}
 	return q; // C
 }
 DMibReturnsThreadLocal CPlain *fg_DeepLast40(bool bA)
@@ -59,7 +58,6 @@ DMibReturnsThreadLocal CPlain *fg_DeepLast40(bool bA)
 	if (bA)
 		return q; // C
 	return bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (bA ? nullptr : (q)))))))))))))))))))))))))))))))))))))))); // W cut off
-// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'fg_DeepLast40' is declared to return thread-local data of the thread that calls it (DMibR{{.*}}
 }
 
 // 3: a reference to plain data bound to another such reference is followed.

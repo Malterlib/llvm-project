@@ -2,15 +2,16 @@
 // RUN: clang-tidy --checks='-*,malterlib-actor-phase' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.NewEngineRules: 'DMibStaticStorage', malterlib-actor-phase.DebugExclusions: engine}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --check-prefix=STATIC --implicit-check-not="warning:"
 // RUN: clang-tidy --checks='-*,malterlib-actor-phase' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.NewEngineRules: 'DMibActorEntriesOf', malterlib-actor-phase.DebugExclusions: engine}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --check-prefix=ENTRIES --implicit-check-not="warning:"
 // RUN: clang-tidy --checks='-*,malterlib-actor-phase' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: old, malterlib-actor-phase.NewEngineRules: 'DMibStaticStorage;DMibActorEntriesOf', malterlib-actor-phase.DebugExclusions: engine}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --allow-empty --check-prefix=DEFAULT --implicit-check-not="warning:"
-// RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --check-prefix=TL-OLD --implicit-check-not="warning:"
+// RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --allow-empty --check-prefix=TL-NEW
 // RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.NewEngineRules: 'DMibReturnsGivenThreadLocal'}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --allow-empty --check-prefix=TL-NEW
 // RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.Engine: old, malterlib-thread-local-storage.NewEngineRules: 'DMibReturnsThreadLocal'}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --check-prefix=TL-OLD --implicit-check-not="warning:"
 
 // Assignment 34, item 0: the engine is selected per RULE. `Engine` (old, new, both), when given, decides every rule of
 // the check alike (the gates use it); when it isn't, the rules named in `NewEngineRules` (annotation names separated by
 // `;`; a rule is named by any of its annotations) are the new engine's and every other rule the old engine's. Its
-// default (since Assignment 35, the engine switch) names the two accepted rules, DMibStaticStorage and
-// DMibActorEntriesOf: the first RUN line (no option) behaves as the static-storage one; `Engine: old` is still all old.
+// default names the accepted rules: DMibStaticStorage and DMibActorEntriesOf (since Assignment 35, the first engine
+// switch), DMibReturnsPart and list D (since Assignment 39): the first RUN line (no option) behaves as the static-storage
+// one, the thread-local check's line without options as its new engine; `Engine: old` is still all old.
 // DEFAULT-NOT: exclusion-engine
 // STATIC: exclusion-engine ran
 // ENTRIES: exclusion-engine not run: the translation unit declares nothing this rule verifies

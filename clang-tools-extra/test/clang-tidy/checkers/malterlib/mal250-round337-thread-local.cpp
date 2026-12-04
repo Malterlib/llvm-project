@@ -18,6 +18,7 @@ DMibReturnsThreadLocal CIter fg_ThreadIter();
 DMibReturnsThreadLocal CPlain *fg_ThreadPointer();
 CIter fg_SharedIter();
 DMibReturnsThreadLocal CIter fg_Conditional(bool _b) { CIter It1 = fg_ThreadIter(); CIter It2 = fg_ThreadIter(); return _b ? It1 : It2; } // C (reported by 31f22b1feb8a)
+// CHECK-MESSAGES: :[[@LINE-1]]:121: warning: 'fg_Conditional' is declared to return thread-local data of the thread that calls it (DMibReturnsThr{{.*}}
 DMibReturnsThreadLocal CIter fg_ConditionalShared(bool _b) { CIter It1 = fg_ThreadIter(); CIter It2 = fg_SharedIter(); return _b ? It1 : It2; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:127: warning: 'fg_ConditionalShared' is declared to return thread-local data of the thread that calls it{{.*}}
 DMibReturnsThreadLocal CIter fg_ConditionalStepped(bool _b) { CIter It1 = fg_ThreadIter(); CIter It2 = fg_ThreadIter(); ++It2; return _b ? It1 : It2; } // W

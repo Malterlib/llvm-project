@@ -45,4 +45,5 @@ DMibReturnsThreadLocal inline CPlain *fg_PtrWhole()
 DMibReturnsThreadLocal CIt fg_Given();
 DMibReturnsThreadLocal inline CIt fg_ItCall() { return fg_Given(); } // C a prvalue
 DMibReturnsThreadLocal inline CIt fg_ItTracked() { CIt It = fg_Given(); return It; } // C a tracked local
+// CHECK-MESSAGES: :[[@LINE-1]]:80: warning: 'fg_ItTracked' is declared to return thread-local data of the thread that calls it (DMibReturnsThrea{{.*}}
 void fg_Init() { t_It.m_p = &g_Shared[0]; t_Holder.m_It.m_p = &g_Shared[1]; }
