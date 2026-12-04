@@ -334,6 +334,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       if (Had.empty())
         continue;
       CLoweringStats Unused;
+      Unused.ConstFacts = Lowering.ConstFacts;
       std::unique_ptr<CFunctionIR> IR = lowerRoot(*Root, Context, Unused);
       // A root that isn't analysed asks everything (CVerification::askedOf):
       // what it reads can't be told.

@@ -8876,6 +8876,7 @@ std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,
     auto Again = std::make_unique<CFunctionIR>();
     Again->Kind = Root.Kind;
     CLoweringStats Unused;
+    Unused.ConstFacts = Stats.ConstFacts;
     CLowering Second(Root, Context, *Again, Unused, &Lowering.Decisions);
     bBuilt = Second.run();
     IR = std::move(Again);
