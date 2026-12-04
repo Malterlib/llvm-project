@@ -2,11 +2,13 @@
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-actor-phase,malterlib-coroutine-actor-reference %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.NewEngineRules: 'DMibStaticStorage;DMibActorEntriesOf;DMibReturnsPart;DMibReturnsThreadLocal;DMibSetInConstructor'}}" -- -I %S/Inputs
 
 // Assignment 42, the members that never change (CONTRACTS.md §2.2 A5; SOLVER.md §9j): a HANDLE of the member held in a
-// local (an iterator of a declared owner: begin, end, f_GetIterator, a lookup), design (b): a local of a trusted handle
-// type (CONTRACTS.md §1.C.6) whose cell the cells pass leaves EXACT is followed, a read through it is a read of the member
-// and a write a change reported at the write; any other local holding a handle of it (its address taken, given by
-// reference, an operation of the handle that isn't trusted, made by a call that isn't its own constructor or its
-// owner's iterator accessor) leaves where the handle is made. The TCMap and TCLinkedList of the lit header have no
+// local (an iterator of a declared owner: begin, end, f_GetIterator, a lookup), design (b) as fix list 16 turned it: a
+// local of a trusted handle type (CONTRACTS.md §1.C.6) whose cell the cells pass leaves EXACT is followed only while
+// every use of it is on the closed list of the handle's trusted operations (`*`, `->`, `[]`, steps, comparisons, a copy
+// or move into another such handle object, its end); then a read through it is a read of the member and a write a change
+// reported at the write. Any other local holding a handle of it (its address taken, given to a call, kept, assigned, a
+// const member function or conversion that isn't an operator: `// C (price)` marks the correct forms this reports, the
+// old engine doesn't) leaves where the handle is made. The TCMap and TCLinkedList of the lit header have no
 // const twin of f_GetIterator: there both engines report the call. CActorC: a handle given to a call or assigned to a
 // member in a constructor leaves (the old engine's handle given to a call). Marks: // W wrong, // C correct code (A5's
 // text); SOLVER.md §9j has the table with both engines.
@@ -191,7 +193,7 @@ struct CActorH : CActor
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:36: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 	void f_set_by_value() { auto It = m_S.begin(); fg_SetByValue(It); } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:49: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:49: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:36: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	// captured
 	void f_capref_inplace_read() { auto It = m_M.f_GetIterator(); [&] { g_I = *It; }(); } // C
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:43: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
@@ -257,10 +259,10 @@ struct CActorH : CActor
 	CActorH() { auto It = m_M.f_GetIterator(); *It = 1; } // C
 	CActorH(int) { auto It = m_M.f_GetIterator(); fg_Later([It] { *It = 2; }); } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:57: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:58: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:27: warning: 'm_M' is declared to change only while its object is made (D{{.*}}
 	CActorH(char) { auto It = m_M.f_GetIterator(); m_Kept = It; } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:49: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:49: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:28: warning: 'm_M' is declared to change only while its object is made (D{{.*}}
 	// THE SAME CELLS on an owner whose accessors have const twins (TCSet)
 	// made by begin / end / f_GetIterator / a lookup, read through and written through
 	void f_s_begin_read() { auto It = m_S.begin(); g_I = *It; } // C
@@ -288,15 +290,18 @@ struct CActorH : CActor
 	void f_s_list_write() { auto It = m_SV.f_GetIterator(); It->m_X = 1; } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:58: warning: 'm_SV' is declared to change only while its object is made (DMibSetInConstructor), but is {{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:58: warning: 'm_SV' is declared to change only while its object is made (DMibSetInConstructor), but is {{.*}}
-	void f_s_list_current_read() { auto It = m_SV.f_GetIterator(); g_I = It.f_GetCurrent()->m_X; } // C
+	void f_s_list_current_read() { auto It = m_SV.f_GetIterator(); g_I = It.f_GetCurrent()->m_X; } // C (price)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:43: warning: 'm_SV' is declared to change only while its object is made ({{.*}}
 	void f_s_list_current_write() { auto It = m_SV.f_GetIterator(); It.f_GetCurrent()->m_X = 1; } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:66: warning: 'm_SV' is declared to change only while its object is made (DMibSetInConstructor), but is {{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:66: warning: 'm_SV' is declared to change only while its object is made (DMibSetInConstructor), but is {{.*}}
-	void f_s_list_convert_read() { auto It = m_SV.f_GetIterator(); CVal *p = It; g_I = p->m_X; } // C
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:44: warning: 'm_SV' is declared to change only while its object is made ({{.*}}
+	void f_s_list_convert_read() { auto It = m_SV.f_GetIterator(); CVal *p = It; g_I = p->m_X; } // C (price)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:43: warning: 'm_SV' is declared to change only while its object is made ({{.*}}
 	void f_s_list_convert_write() { auto It = m_SV.f_GetIterator(); CVal *p = It; p->m_X = 1; } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:80: warning: 'm_SV' is declared to change only while its object is made (DMibSetInConstructor), but is {{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:80: warning: 'm_SV' is declared to change only while its object is made (DMibSetInConstructor), but is {{.*}}
-	void f_s_bool_read() { auto It = m_S.f_GetIterator(); g_B = bool(It); } // C
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:44: warning: 'm_SV' is declared to change only while its object is made ({{.*}}
+	void f_s_bool_read() { auto It = m_S.f_GetIterator(); g_B = bool(It); } // C (price)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:35: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	void f_s_compare_read() { auto It = m_S.begin(); g_B = It == m_S.end(); } // C
 	// stepped
 	void f_s_step_read() { auto It = m_S.f_GetIterator(); ++It; g_I = *It; } // C
@@ -312,10 +317,11 @@ struct CActorH : CActor
 	void f_s_next_read() { auto It = m_S.f_GetIterator(); It.f_Next(); g_I = *It; } // W (text: any other member function is a change)
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:56: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:35: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-	void f_s_loop_read() { for (auto It = m_S.f_GetIterator(); It; ++It) g_I += *It; } // C
+	void f_s_loop_read() { for (auto It = m_S.f_GetIterator(); It; ++It) g_I += *It; } // C (price)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:40: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	void f_s_loop_write() { for (auto It = m_S.f_GetIterator(); It; ++It) *It = 1; } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:72: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:72: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:41: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	void f_s_remove() { auto It = m_S.f_GetIterator(); It.f_Remove(); } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:53: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:32: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
@@ -326,7 +332,7 @@ struct CActorH : CActor
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:70: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 	void f_s_copyassign_write() { auto It = m_S.f_GetIterator(); CSetIt J; J = It; *J = 1; } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:73: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:73: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:42: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	// re-assigned from another container
 	void f_s_reassign_other_write() { auto It = m_S.f_GetIterator(); It = m_OtherS.f_GetIterator(); *It = 1; } // C
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:67: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
@@ -336,14 +342,14 @@ struct CActorH : CActor
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:45: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 	void f_s_reassign_to_m_write() { auto It = m_OtherS.f_GetIterator(); It = m_S.f_GetIterator(); *It = 1; } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:71: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:71: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:76: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	void f_s_reassign_cond_write() { auto It = m_OtherS.f_GetIterator(); if (fg_Cond()) It = m_S.f_GetIterator(); *It = 1; } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:86: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:86: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:91: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	// passed on by value / by reference
 	void f_s_by_value() { auto It = m_S.f_GetIterator(); fg_SByValue(It); } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:55: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:55: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:34: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	void f_s_by_ref() { auto It = m_S.f_GetIterator(); fg_SByRef(It); } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:53: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:32: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
@@ -352,7 +358,7 @@ struct CActorH : CActor
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:38: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 	void f_s_set_by_value() { auto It = m_S.begin(); fg_SetByValue(It); } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:51: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:51: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:38: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	// captured
 	void f_s_capref_inplace_read() { auto It = m_S.f_GetIterator(); [&] { g_I = *It; }(); } // C
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:66: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
@@ -360,25 +366,25 @@ struct CActorH : CActor
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:67: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:73: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 	void f_s_capcopy_inplace_read() { auto It = m_S.f_GetIterator(); [It] { g_I = *It; }(); } // C
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:68: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:46: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	void f_s_capcopy_inplace_write() { auto It = m_S.f_GetIterator(); [It] { *It = 1; }(); } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:75: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:69: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:47: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	void f_s_capref_leaves_read() { auto It = m_S.f_GetIterator(); fg_Later([&] { g_I = *It; }); } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:74: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:44: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 	void f_s_capcopy_leaves_read() { auto It = m_S.f_GetIterator(); fg_Later([It] { g_I = *It; }); } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:75: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:76: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:45: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	// a handle of a handle
-	void f_s_hoh_read() { auto It = m_S.f_GetIterator(); auto J = It.f_GetIterator(); g_I = *J; } // C
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:64: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+	void f_s_hoh_read() { auto It = m_S.f_GetIterator(); auto J = It.f_GetIterator(); g_I = *J; } // C (price)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:34: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	void f_s_hoh_write() { auto It = m_S.f_GetIterator(); auto J = It.f_GetIterator(); *J = 1; } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:85: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:65: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:35: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	void f_s_hoh_list_write() { auto It = m_SV.f_GetIterator(); auto J = It.f_GetIterator(); J->m_X = 1; } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:91: warning: 'm_SV' is declared to change only while its object is made (DMibSetInConstructor), but is {{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:71: warning: 'm_SV' is declared to change only while its object is made (DMibSetInConstructor), but is {{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:40: warning: 'm_SV' is declared to change only while its object is made ({{.*}}
 	// a const and a non-const handle type
 	void f_s_const_call_read() const { auto It = m_S.begin(); g_I = *It; } // C
 	void f_s_as_const_read() { auto It = static_cast<TCSet<int> const &>(m_S).begin(); g_I = *It; } // C
@@ -394,13 +400,13 @@ struct CActorH : CActor
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:39: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 	void f_s_kept_member() { auto It = m_S.f_GetIterator(); m_SKept = It; } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:58: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:58: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:37: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	void f_s_kept_global() { auto It = m_S.f_GetIterator(); g_SIt = It; } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:58: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:58: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:37: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	CSetIt f_s_returned() { auto It = m_S.f_GetIterator(); return It; } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:57: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:64: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:36: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	TCFuture<int> f_s_coro_read() { auto It = m_S.f_GetIterator(); co_await fg_Wait(); co_return *It; } // C
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:85: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:85: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
@@ -411,10 +417,10 @@ struct CActorH : CActor
 	CActorH(float) { auto It = m_S.f_GetIterator(); *It = 1; } // C
 	CActorH(double) { auto It = m_S.f_GetIterator(); fg_Later([It] { *It = 2; }); } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:60: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:61: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:30: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	CActorH(short) { auto It = m_S.f_GetIterator(); m_SKept = It; } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:50: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:50: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:29: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 };
 using NMib::fg_Move;
 struct CActorC : CActor
@@ -423,34 +429,34 @@ struct CActorC : CActor
 	CSetIt m_SKept;
 	CActorC(int) { m_SKept = m_S.f_GetIterator(); } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:17: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:17: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:27: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	CActorC(char) { fg_SByValue(m_S.f_GetIterator()); } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:18: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:18: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:30: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	CActorC(short) { auto It = m_S.f_GetIterator(); fg_SByValue(It); } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:50: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:50: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:29: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	CActorC(long) { auto It = m_S.f_GetIterator(); m_SKept = fg_Move(It); } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:49: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:28: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 	CActorC(float) { auto It = m_S.f_GetIterator(); m_SKept = It; } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:50: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:50: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:29: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	CActorC(double) { auto It = m_S.f_GetIterator(); CSetIt J(fg_Move(It)); *J = 1; } // C
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:58: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:30: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 	CActorC(bool) { fg_SByConstRef(m_S.f_GetIterator()); } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:18: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:18: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:33: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	CActorC(unsigned) { auto It = m_S.f_GetIterator(); fg_SByConstRef(It); } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:53: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:32: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 	void f_1() { m_SKept = m_S.f_GetIterator(); } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:15: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:15: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:25: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	void f_2() { fg_SByValue(m_S.f_GetIterator()); } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:15: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:15: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:27: warning: 'm_S' is declared to change only while its object is made (D{{.*}}
 	void f_4() { auto It = m_S.f_GetIterator(); m_SKept = fg_Move(It); } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:46: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:25: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}

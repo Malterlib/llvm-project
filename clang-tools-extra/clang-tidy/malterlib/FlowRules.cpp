@@ -1169,11 +1169,42 @@ private:
   /// is made from (its registers' operands, to any depth) is on `This`, and
   /// there is one.
   bool fixedTracedThis(const COperand &Operand, const FieldDecl *Member);
+  /// What a use of a handle object (or of a value that designates it: its
+  /// address, a reference to it, a base subobject of it) at \p Position of
+  /// \p Made is, by the closed list of the handle's trusted operations
+  /// (CONTRACTS.md §2.2 A5; fix list 16).
+  enum class EHandleUse : uint8_t {
+    /// On the list, and it gives nothing that designates the handle: its
+    /// own `*`, `->`, `[]` (what they give is followed as a view of what the
+    /// handle is into), a comparison, its making, its end.
+    Trusted,
+    /// On the list, and its result designates the handle too: its address,
+    /// a dereference, a base subobject, a conditional of it, a conversion
+    /// that keeps designating it, a recognised move, a step that gives a
+    /// reference to it.
+    Gives,
+    /// On the list when the object it makes (the instruction's target) is
+    /// itself a handle object used only by trusted operations: a copy or a
+    /// move constructor, a step that gives a handle by value.
+    Copies,
+    /// Anything else: the handle is not followed.
+    Untrusted,
+  };
+  EHandleUse handleUse(const CInstruction &Made, unsigned Position) const;
+  /// Of \p Candidates (temporaries, locals of a trusted handle type, hidden
+  /// iterators: whole objects), those every use of which, and of every
+  /// value that designates them, is on the closed list (handleUse): the
+  /// handle objects the following may hold a handle in (fix list 16).
+  llvm::DenseSet<unsigned>
+  fixedHandles(const llvm::DenseSet<unsigned> &Candidates) const;
   /// The places followed as A5 says (design (b)): the locals the lowering
   /// names (PeeledLocals), the locals of a trusted handle type the cells
-  /// pass leaves EXACT, and the hidden iterators of a range-based `for` (A6:
-  /// an iterator of the range, stepped by the language only).
+  /// pass leaves EXACT and every use of which is a trusted operation of the
+  /// handle (fixedHandles), and the hidden iterators of a range-based `for`
+  /// (A6: an iterator of the range, stepped by the language only).
   llvm::DenseSet<unsigned> FixedFollowed;
+  /// The handle objects a handle may be followed in (fixedHandles).
+  llvm::DenseSet<unsigned> FixedHandles;
   /// The initializing stores of the followed locals, by place.
   llvm::DenseMap<unsigned, llvm::SmallVector<const CInstruction *, 1>>
       FixedInitializers;
@@ -8807,6 +8838,315 @@ bool CVerification::fixedTracedThis(const COperand &Operand,
   return bFound && !bOther;
 }
 
+CVerification::EHandleUse
+CVerification::handleUse(const CInstruction &Made, unsigned Position) const {
+  const bool bTarget = Position == TargetOperand;
+  // Its making: the object a call, a construction, an initialization or a
+  // closure makes is the handle object itself.
+  const bool bMaking = bTarget && (Made.Target.Kind == EOperand::Place ||
+                                   Made.Target.Kind == EOperand::Object);
+  // Called through it: never.
+  if (Position == CalleeOperand)
+    return EHandleUse::Untrusted;
+  switch (Made.Op) {
+  // A data member or an element of it, its bytes read as a value (a bit
+  // cast), its address offset or computed with: none is an operation of the
+  // handle's own.
+  case EOp::Field:
+  case EOp::Element:
+  case EOp::Load:
+  case EOp::PtrAdd:
+  case EOp::Compute:
+    return EHandleUse::Untrusted;
+  // Its address, a dereference of it, a base subobject of it.
+  case EOp::Addr:
+  case EOp::Deref:
+  case EOp::Base:
+    return bTarget ? EHandleUse::Gives : EHandleUse::Untrusted;
+  // A conditional or a comma of it.
+  case EOp::Move:
+    return bTarget ? EHandleUse::Untrusted : EHandleUse::Gives;
+  case EOp::Store:
+    // Initialized where it is made; assigned, or stored anywhere (its
+    // address kept, its value written), it isn't followed.
+    if (bMaking)
+      switch (static_cast<EStore>(Made.Kind)) {
+      case EStore::Init:
+        return EHandleUse::Trusted;
+      case EStore::Assign:
+      case EStore::Bind:
+        return EHandleUse::Untrusted;
+      }
+    return EHandleUse::Untrusted;
+  case EOp::Pointer:
+    switch (static_cast<EPointer>(Made.Kind)) {
+    // A conversion that keeps designating it.
+    case EPointer::Base:
+    case EPointer::Derived:
+    case EPointer::Const:
+    case EPointer::Unconst:
+      return EHandleUse::Gives;
+    case EPointer::Bits:
+    case EPointer::FromInt:
+    case EPointer::ToInt:
+    case EPointer::Dynamic:
+    case EPointer::OrNull:
+      return EHandleUse::Untrusted;
+    }
+    return EHandleUse::Untrusted;
+  case EOp::Construct: {
+    if (bTarget)
+      return bMaking ? EHandleUse::Trusted : EHandleUse::Untrusted;
+    // A copy or a move of it into the object constructed.
+    const auto *Constructor =
+        dyn_cast_or_null<CXXConstructorDecl>(Made.Declaration);
+    return Constructor && Constructor->isCopyOrMoveConstructor() &&
+                   Position == 0
+               ? EHandleUse::Copies
+               : EHandleUse::Untrusted;
+  }
+  case EOp::Call: {
+    if (bTarget)
+      return bMaking ? EHandleUse::Trusted : EHandleUse::Untrusted;
+    const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+    if (static_cast<ECall>(Made.Kind) == ECall::Indirect || !Callee ||
+        Position >= Made.Operands.size() ||
+        (Made.BoundTarget && Position >= Made.BoundFirst))
+      return EHandleUse::Untrusted;
+    // A recognised move or forward of it.
+    if (Made.Result)
+      if (const COperand *Moved =
+              movedArgument({EOperand::Register, Made.Result});
+          Moved && Moved == &Made.Operands[Position])
+        return EHandleUse::Gives;
+    // Its own operators: as the object of a member operator, or the first
+    // operand of a free one.
+    const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+    const bool bOperand =
+        Position == 0 && (!Method || !isa<CXXConstructorDecl>(Method));
+    const CXXRecordDecl *Own =
+        Method ? Method->getParent()
+        : Callee->getNumParams()
+            ? Callee->getParamDecl(0)
+                  ->getType()
+                  .getNonReferenceType()
+                  ->getAsCXXRecordDecl()
+            : nullptr;
+    // The parameter it is given to, of an operand that isn't the object.
+    const unsigned Offset =
+        Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
+    const ParmVarDecl *Parameter =
+        Position >= Offset && Position - Offset < Callee->getNumParams()
+            ? Callee->getParamDecl(Position - Offset)
+            : nullptr;
+    switch (Callee->getOverloadedOperator()) {
+    // What it is into: followed as a view of that.
+    case OO_Star:
+    case OO_Subscript:
+    case OO_Arrow:
+      return bOperand ? EHandleUse::Trusted : EHandleUse::Untrusted;
+    // A step: a reference to it is it; a handle by value is a copy, at
+    // another place in its owner; a number (a difference) is a read.
+    case OO_PlusPlus:
+    case OO_MinusMinus:
+    case OO_PlusEqual:
+    case OO_MinusEqual:
+    case OO_Plus:
+    case OO_Minus: {
+      if (!bOperand)
+        return EHandleUse::Untrusted;
+      const QualType Result = Callee->getReturnType();
+      if (Result->isRecordType())
+        return EHandleUse::Copies;
+      if (Result->isReferenceType() || Result->isPointerType()) {
+        const CXXRecordDecl *Into = Result->getPointeeType()->getAsCXXRecordDecl();
+        return Into && Own &&
+                       Into->getCanonicalDecl() == Own->getCanonicalDecl()
+                   ? EHandleUse::Gives
+                   : EHandleUse::Untrusted;
+      }
+      return EHandleUse::Trusted;
+    }
+    // A comparison, as either side: read, when it can't change it (a const
+    // member function's object; a parameter by value or by reference to
+    // const).
+    case OO_EqualEqual:
+    case OO_ExclaimEqual:
+    case OO_Less:
+    case OO_LessEqual:
+    case OO_Greater:
+    case OO_GreaterEqual:
+    case OO_Spaceship: {
+      if (Method && Offset == 1 && Position == 0)
+        return Method->isConst() ? EHandleUse::Trusted : EHandleUse::Untrusted;
+      if (!Parameter)
+        return EHandleUse::Untrusted;
+      const QualType Type = Parameter->getType();
+      return (Type->isReferenceType() || Type->isPointerType()) &&
+                     !Type->getPointeeType().isConstQualified()
+                 ? EHandleUse::Untrusted
+                 : EHandleUse::Trusted;
+    }
+    default:
+      // Any other member function (its assignment, a conversion, a named
+      // member, its destructor called by name) or function given it.
+      return EHandleUse::Untrusted;
+    }
+  }
+  // Its making as a closure object.
+  case EOp::MkClosure:
+    return bMaking ? EHandleUse::Trusted : EHandleUse::Untrusted;
+  // Suspended with, returned, thrown, a parameter or a catch parameter made
+  // by what isn't this body, a default applied, code that can't be told.
+  case EOp::Suspend:
+  case EOp::Ret:
+  case EOp::Coret:
+  case EOp::RampRet:
+  case EOp::Throw:
+  case EOp::Param:
+  case EOp::CatchParam:
+  case EOp::FormFn:
+  case EOp::Default:
+  case EOp::Unknown:
+    return EHandleUse::Untrusted;
+  // Its declaration, its end, and what acts on no value.
+  case EOp::InitDone:
+  case EOp::Decl:
+  case EOp::Ends:
+  case EOp::Unwound:
+  case EOp::EndLife:
+  case EOp::Point:
+    return EHandleUse::Trusted;
+  }
+  return EHandleUse::Untrusted;
+}
+
+llvm::DenseSet<unsigned>
+CVerification::fixedHandles(const llvm::DenseSet<unsigned> &Candidates) const {
+  // Of a place, the candidate whole object it is in, and whether it is that
+  // object or a base subobject of it (else a part: a data member, an
+  // element, what it points to).
+  auto ObjectOf = [&](unsigned Place, bool &bWhole) -> int {
+    bWhole = true;
+    unsigned At = Place;
+    for (int Up = Solver.parentOf(At); Up >= 0; Up = Solver.parentOf(At)) {
+      if (Solver.place(At).Path.back().Kind != EStep::Base)
+        bWhole = false;
+      At = static_cast<unsigned>(Up);
+    }
+    return Candidates.contains(At) ? static_cast<int>(At) : -1;
+  };
+  // The registers that designate a candidate (its address, a reference to
+  // it), by what gives them (EHandleUse::Gives).
+  llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 1>> Designating;
+  auto Designated = [&](const COperand &Operand,
+                        llvm::SmallVectorImpl<unsigned> &Whole,
+                        llvm::SmallVectorImpl<unsigned> &Parts) {
+    switch (Operand.Kind) {
+    case EOperand::Place:
+    case EOperand::Address:
+    case EOperand::Object: {
+      bool bWhole = true;
+      if (const int Object = ObjectOf(Operand.Id, bWhole); Object >= 0)
+        (bWhole ? Whole : Parts).push_back(static_cast<unsigned>(Object));
+      return;
+    }
+    case EOperand::Register:
+      if (const auto Found = Designating.find(Operand.Id);
+          Found != Designating.end())
+        Whole.append(Found->second.begin(), Found->second.end());
+      return;
+    case EOperand::None:
+    case EOperand::Null:
+    case EOperand::Function:
+    case EOperand::Number:
+    case EOperand::Unknown:
+      return;
+    }
+  };
+  // Each operand position of an instruction: the target, the operands, an
+  // indirect call's callee (an `ends`' objects are ended: trusted).
+  auto EachPosition = [&](const CInstruction &Made, auto &&Visit) {
+    Visit(TargetOperand, Made.Target);
+    Visit(CalleeOperand, Made.Callee);
+    for (unsigned k = 0; k < Made.Operands.size(); ++k)
+      Visit(k, Made.Operands[k]);
+  };
+  for (bool bMore = true; bMore;) {
+    bMore = false;
+    for (const CBlock &Block : IR.Blocks)
+      for (const CInstruction &Made : Block.Instructions) {
+        if (!Made.Result)
+          continue;
+        EachPosition(Made, [&](unsigned Position, const COperand &Operand) {
+          llvm::SmallVector<unsigned, 2> Whole, Parts;
+          Designated(Operand, Whole, Parts);
+          if (Whole.empty() ||
+              handleUse(Made, Position) != EHandleUse::Gives)
+            return;
+          auto &Into = Designating[Made.Result];
+          for (const unsigned Object : Whole)
+            if (!llvm::is_contained(Into, Object)) {
+              Into.push_back(Object);
+              bMore = true;
+            }
+        });
+      }
+  }
+  // Every use: one off the list, or a part named, isn't followed; a copy is
+  // followed only into a candidate that is itself followed.
+  llvm::DenseSet<unsigned> Untrusted;
+  llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 1>> CopiedInto;
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Made : Block.Instructions)
+      EachPosition(Made, [&](unsigned Position, const COperand &Operand) {
+        llvm::SmallVector<unsigned, 2> Whole, Parts;
+        Designated(Operand, Whole, Parts);
+        Untrusted.insert(Parts.begin(), Parts.end());
+        if (Whole.empty())
+          return;
+        switch (handleUse(Made, Position)) {
+        case EHandleUse::Trusted:
+        case EHandleUse::Gives:
+          return;
+        case EHandleUse::Copies: {
+          bool bWhole = true;
+          const int Into =
+              Made.Target.Kind == EOperand::Place ||
+                      Made.Target.Kind == EOperand::Object
+                  ? ObjectOf(Made.Target.Id, bWhole)
+                  : -1;
+          if (Into >= 0 && bWhole) {
+            for (const unsigned Object : Whole)
+              CopiedInto[Object].push_back(static_cast<unsigned>(Into));
+            return;
+          }
+          Untrusted.insert(Whole.begin(), Whole.end());
+          return;
+        }
+        case EHandleUse::Untrusted:
+          Untrusted.insert(Whole.begin(), Whole.end());
+          return;
+        }
+      });
+  for (bool bMore = true; bMore;) {
+    bMore = false;
+    for (const auto &[Object, Into] : CopiedInto)
+      if (!Untrusted.contains(Object) &&
+          llvm::any_of(Into, [&](unsigned Copy) {
+            return Untrusted.contains(Copy);
+          })) {
+        Untrusted.insert(Object);
+        bMore = true;
+      }
+  }
+  llvm::DenseSet<unsigned> Followed;
+  for (const unsigned Object : Candidates)
+    if (!Untrusted.contains(Object))
+      Followed.insert(Object);
+  return Followed;
+}
+
 void CVerification::fixedWhere(const CInstruction &Made,
                                const NamedDecl *&Where,
                                unsigned &WhereKind) const {
@@ -8904,42 +9244,46 @@ void CVerification::fixedUses() {
     if (IR.Places[Id].Root == ERoot::Local && IR.Places[Id].Path.empty())
       LocalPlaces[static_cast<const Decl *>(IR.Places[Id].Anchor)] = Id;
   FixedFollowed.insert(IR.PeeledLocals.begin(), IR.PeeledLocals.end());
-  // A local of a trusted handle type (an iterator of a declared owner,
-  // CONTRACTS.md §1.C.6) whose cell the cells pass leaves EXACT: used only by
-  // its own trusted operations, its copies and its loads and stores by name,
-  // each of which the following classifies; and, as a pointer local the
-  // lowering names, written only where it is made: never assigned (a step
-  // keeps it in the same owner). One declared const is left out: its cell is
-  // EXACT whatever takes its address.
-  auto Assigned = [&](unsigned Id) {
-    for (const CUse &Use : Uses.lookup(Id)) {
-      const CInstruction &At = IR.Blocks[Use.Block].Instructions[Use.Index];
-      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(At.Declaration);
-      if (At.Op == EOp::Call && Use.Operand == 0 && Method &&
-          (Method->isCopyAssignmentOperator() ||
-           Method->isMoveAssignmentOperator()))
-        return true;
-    }
-    return llvm::any_of(Writes.lookup(Id), [](const CInstruction *Write) {
-      return Write->Op == EOp::Store &&
-             static_cast<EStore>(Write->Kind) == EStore::Assign;
-    });
-  };
+  // The handle objects (fix list 16): a handle (a class by value an accessor
+  // gives) is followed only in a temporary, a hidden iterator of a
+  // range-based `for`, or a local of a trusted handle type (an iterator of a
+  // declared owner, CONTRACTS.md §1.C.6) whose cell the cells pass leaves
+  // EXACT, and only while EVERY use of that object, and of every value that
+  // designates it, is on the closed list of its trusted operations
+  // (handleUse). Anywhere else the making is judged as a handle kept where
+  // it isn't followed: it leaves. One declared const is left out: its cell
+  // is EXACT whatever takes its address.
+  llvm::DenseSet<unsigned> HandleCandidates;
+  llvm::DenseSet<unsigned> HandleLocals;
   for (unsigned Id = 0; Id < IR.Places.size(); ++Id) {
     const CPlace &Each = IR.Places[Id];
-    if (Each.Root != ERoot::Local || !Each.Path.empty())
+    if (!Each.Path.empty())
+      continue;
+    if (Each.Root == ERoot::Temporary) {
+      HandleCandidates.insert(Id);
+      continue;
+    }
+    if (Each.Root != ERoot::Local)
       continue;
     const auto *Local =
         dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Each.Anchor));
     const CCellObject *Object = Solver.cellObject(Id);
     if (Local && !isa<ParmVarDecl>(Local) && Object && Object->Place == Id &&
         Object->Kind == ECellKind::Handle && !Object->bTaken &&
-        !Object->bConst && !Object->bParameter && !Assigned(Id))
-      FixedFollowed.insert(Id);
+        !Object->bConst && !Object->bParameter) {
+      HandleCandidates.insert(Id);
+      HandleLocals.insert(Id);
+    }
   }
   for (const auto &[Hidden, Loop] : IR.RangeLoopVariables)
-    if (const auto Found = LocalPlaces.find(Hidden); Found != LocalPlaces.end())
+    if (const auto Found = LocalPlaces.find(Hidden); Found != LocalPlaces.end()) {
       FixedFollowed.insert(Found->second);
+      HandleCandidates.insert(Found->second);
+    }
+  FixedHandles = fixedHandles(HandleCandidates);
+  for (const unsigned Id : HandleLocals)
+    if (FixedHandles.contains(Id))
+      FixedFollowed.insert(Id);
   llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 2>> LoadsOf;
   for (const CBlock &Made : IR.Blocks)
     for (const CInstruction &Each : Made.Instructions) {
@@ -8957,9 +9301,6 @@ void CVerification::fixedUses() {
   struct CWork {
     unsigned Block, Index, Position;
     CFixedView View;
-    /// A use of a data member of the handle the view is (a place stepped
-    /// from the handle's: `It.m_pCur`), not of the handle itself.
-    bool bHandlePart = false;
   };
   std::vector<CWork> Work;
   llvm::DenseMap<unsigned, llvm::SmallVector<CFixedView, 1>> RegisterViews;
@@ -8976,8 +9317,9 @@ void CVerification::fixedUses() {
       for (const CUse &Use : Found->second)
         Work.push_back({Use.Block, Use.Index, Use.Operand, View});
   };
-  // What a followed local holds (its loads give it), or a handle object of a
-  // temporary or a hidden iterator (its uses are uses of the handle).
+  // What a followed local holds (its loads give it), or a handle object
+  // (its uses are uses of the handle, each a trusted operation of it:
+  // fixedHandles).
   auto AddPlace = [&](unsigned Place, CFixedView View) {
     auto &Views = PlaceViews[Place];
     if (llvm::is_contained(Views, View))
@@ -8991,35 +9333,13 @@ void CVerification::fixedUses() {
     if (const auto Found = Uses.find(Place); Found != Uses.end())
       for (const CUse &Use : Found->second)
         Work.push_back({Use.Block, Use.Index, Use.Operand, View});
-    // A data member of the handle, named as a place stepped from it
-    // (`It.m_pCur`, `m_S.begin().m_pCur`): no operation of the handle's own.
-    llvm::DenseSet<unsigned> Parts;
-    for (unsigned Part = 0; Part < IR.Places.size(); ++Part)
-      for (int At = Solver.parentOf(Part); At >= 0;
-           At = Solver.parentOf(static_cast<unsigned>(At)))
-        if (static_cast<unsigned>(At) == Place) {
-          Parts.insert(Part);
-          break;
-        }
-    if (Parts.empty())
-      return;
-    auto NamesPart = [&](const COperand &Operand) {
-      return (Operand.Kind == EOperand::Place ||
-              Operand.Kind == EOperand::Address ||
-              Operand.Kind == EOperand::Object) &&
-             Parts.contains(Operand.Id);
-    };
-    for (unsigned iBlock = 0; iBlock < IR.Blocks.size(); ++iBlock)
-      for (unsigned iMade = 0; iMade < IR.Blocks[iBlock].Instructions.size();
-           ++iMade) {
-        const CInstruction &Made = IR.Blocks[iBlock].Instructions[iMade];
-        if (NamesPart(Made.Target))
-          Work.push_back({iBlock, iMade, TargetOperand, View, true});
-        for (unsigned iOperand = 0; iOperand < Made.Operands.size();
-             ++iOperand)
-          if (NamesPart(Made.Operands[iOperand]))
-            Work.push_back({iBlock, iMade, iOperand, View, true});
-      }
+  };
+  // A handle made in, or copied into, \p Into: followed when it is a handle
+  // object (fixedHandles); kept anywhere else, it leaves.
+  auto HandleInto = [&](const COperand &Into) {
+    return (Into.Kind == EOperand::Place || Into.Kind == EOperand::Address ||
+            Into.Kind == EOperand::Object) &&
+           FixedHandles.contains(Into.Id);
   };
   auto Record = [&](unsigned Block, unsigned Index, unsigned Position,
                    const CFixedView &View, CRowFinding::EKind Kind,
@@ -9214,32 +9534,20 @@ void CVerification::fixedUses() {
       Other.Kind = Kind;
       return Other;
     };
-    // A data member of a handle, used in any way: what it gives leaves, as
-    // the old engine has it (only the handle's own operations are trusted);
-    // a handle made by a const accessor still holds what its data members
-    // point to as non-const.
-    if (Each.bHandlePart) {
-      Change(At);
-      continue;
-    }
     // What a call or a store designating it gives, followed as a view of it
     // where a constructor may change it (r349, r353).
     auto Gives = [&](const FunctionDecl *Callee) {
       if (!Callee)
         return;
       // A class by value (also the object a constructor makes from it) is a
-      // handle into it: in a temporary or a hidden iterator it is followed;
-      // kept anywhere else, it leaves (a handle in a local isn't followed:
-      // SOLVER.md §9j).
+      // handle into it: in a handle object it is followed; kept anywhere
+      // else, it leaves.
       const QualType Result = isa<CXXConstructorDecl>(Callee)
                                   ? QualType()
                                   : Callee->getReturnType();
       if (isa<CXXConstructorDecl>(Callee) ||
           (!Result.isNull() && Result->isRecordType())) {
-        if (Made.Target.Kind == EOperand::Place &&
-            ((Solver.place(Made.Target.Id).Root == ERoot::Temporary &&
-              Solver.place(Made.Target.Id).Path.empty()) ||
-             FixedFollowed.contains(Made.Target.Id)))
+        if (HandleInto(Made.Target))
           AddPlace(Made.Target.Id, With(EFixedView::Handle));
         else if (Made.Target.Kind == EOperand::Place ||
                  Made.Target.Kind == EOperand::Object)
@@ -9265,12 +9573,6 @@ void CVerification::fixedUses() {
       // told, so it is taken for a part of it.
       if (!Made.Declaration) {
         AddRegister(Made.Result, With(EFixedView::Object));
-        break;
-      }
-      // A data member of a handle (`(*pIt).m_pCur`) is no operation of the
-      // handle's own: what it gives leaves, as the old engine has it.
-      if (View.Kind == EFixedView::Handle) {
-        Change(At);
         break;
       }
       if (!Field || Field->isMutable() || Field->getType()->isReferenceType())
@@ -9323,20 +9625,16 @@ void CVerification::fixedUses() {
       if (Made.Operands[0].Kind == EOperand::Object ||
           View.Kind == EFixedView::Object)
         break;
+      // A handle stored (its address kept): no trusted operation of it, so
+      // a handle object followed is never stored (fixedHandles).
+      if (View.Kind == EFixedView::Handle) {
+        Leaves();
+        break;
+      }
       // Into a local the lowering names, or a hidden iterator: followed.
       if (Made.Target.Kind == EOperand::Place &&
           FixedFollowed.contains(Made.Target.Id)) {
         AddPlace(Made.Target.Id, View);
-        break;
-      }
-      // A handle copied into a temporary: still a handle.
-      if (View.Kind == EFixedView::Handle) {
-        if (Made.Target.Kind == EOperand::Place &&
-            Solver.place(Made.Target.Id).Root == ERoot::Temporary &&
-            Solver.place(Made.Target.Id).Path.empty())
-          AddPlace(Made.Target.Id, View);
-        else
-          Leaves();
         break;
       }
       // Stored anywhere else: made const there (A2), or a view that leaves.
@@ -9438,12 +9736,9 @@ void CVerification::fixedUses() {
           return;
         }
         if (Result->isRecordType()) {
-          // A handle in what the call makes: a temporary or a hidden
-          // iterator is followed; kept anywhere else, it leaves.
-          if (Made.Target.Kind == EOperand::Place &&
-              ((Solver.place(Made.Target.Id).Root == ERoot::Temporary &&
-                Solver.place(Made.Target.Id).Path.empty()) ||
-               FixedFollowed.contains(Made.Target.Id)))
+          // A handle in what the call makes: a handle object is followed;
+          // kept anywhere else, it leaves.
+          if (HandleInto(Made.Target))
             AddPlace(Made.Target.Id, With(EFixedView::Handle));
           else
             Leaves();
@@ -9507,9 +9802,9 @@ void CVerification::fixedUses() {
         }
         if (View.Kind == EFixedView::Handle) {
           // A handle's own operators (A5): `*`, `[]` give what it is into,
-          // `->` a pointer into it; a step keeps it (of a postfix one, the
-          // copy it gives); a comparison reads; a const member function is
-          // judged by what it gives; anything else changes it.
+          // `->` a pointer into it; a step keeps it (of a postfix one or `+`,
+          // `-`, the copy it gives); a comparison reads. No other member
+          // function is called on a followed handle (fixedHandles).
           switch (Method->getOverloadedOperator()) {
           case OO_Star:
           case OO_Subscript:
@@ -9524,11 +9819,16 @@ void CVerification::fixedUses() {
           case OO_MinusMinus:
           case OO_PlusEqual:
           case OO_MinusEqual:
+          case OO_Plus:
+          case OO_Minus:
             if (Callee->getReturnType()->isReferenceType())
               AddRegister(Made.Result, View);
-            else if (Callee->getReturnType()->isRecordType() &&
-                     Made.Target.Kind == EOperand::Place)
-              AddPlace(Made.Target.Id, View);
+            else if (Callee->getReturnType()->isRecordType()) {
+              if (HandleInto(Made.Target))
+                AddPlace(Made.Target.Id, View);
+              else
+                Leaves();
+            }
             continue;
           case OO_EqualEqual:
           case OO_ExclaimEqual:
@@ -9541,16 +9841,7 @@ void CVerification::fixedUses() {
           default:
             break;
           }
-          if (!bConstObject) {
-            Changed(true, true);
-            break;
-          }
-          const QualType Result = Callee->getReturnType();
-          if (Result->isReferenceType() || Result->isPointerType() ||
-              (Result->isRecordType() && canReferBack(Result, Context)))
-            Accessor(true);
-          else if (canReferBack(Result, Context))
-            Change(At);
+          Changed(true, true);
           break;
         }
         if (bConstObject)
@@ -9648,12 +9939,7 @@ void CVerification::fixedUses() {
                  (Method->isCopyAssignmentOperator() ||
                   Method->isMoveAssignmentOperator()))
           Into = &Made.Operands[0];
-        if (Into &&
-            (Into->Kind == EOperand::Place || Into->Kind == EOperand::Address ||
-             Into->Kind == EOperand::Object) &&
-            ((Solver.place(Into->Id).Root == ERoot::Temporary &&
-              Solver.place(Into->Id).Path.empty()) ||
-             FixedFollowed.contains(Into->Id)))
+        if (Into && HandleInto(*Into))
           AddPlace(Into->Id, View);
         else
           Leaves();
