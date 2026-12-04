@@ -8957,6 +8957,9 @@ void CVerification::fixedUses() {
   struct CWork {
     unsigned Block, Index, Position;
     CFixedView View;
+    /// A use of a data member of the handle the view is (a place stepped
+    /// from the handle's: `It.m_pCur`), not of the handle itself.
+    bool bHandlePart = false;
   };
   std::vector<CWork> Work;
   llvm::DenseMap<unsigned, llvm::SmallVector<CFixedView, 1>> RegisterViews;
@@ -8988,6 +8991,35 @@ void CVerification::fixedUses() {
     if (const auto Found = Uses.find(Place); Found != Uses.end())
       for (const CUse &Use : Found->second)
         Work.push_back({Use.Block, Use.Index, Use.Operand, View});
+    // A data member of the handle, named as a place stepped from it
+    // (`It.m_pCur`, `m_S.begin().m_pCur`): no operation of the handle's own.
+    llvm::DenseSet<unsigned> Parts;
+    for (unsigned Part = 0; Part < IR.Places.size(); ++Part)
+      for (int At = Solver.parentOf(Part); At >= 0;
+           At = Solver.parentOf(static_cast<unsigned>(At)))
+        if (static_cast<unsigned>(At) == Place) {
+          Parts.insert(Part);
+          break;
+        }
+    if (Parts.empty())
+      return;
+    auto NamesPart = [&](const COperand &Operand) {
+      return (Operand.Kind == EOperand::Place ||
+              Operand.Kind == EOperand::Address ||
+              Operand.Kind == EOperand::Object) &&
+             Parts.contains(Operand.Id);
+    };
+    for (unsigned iBlock = 0; iBlock < IR.Blocks.size(); ++iBlock)
+      for (unsigned iMade = 0; iMade < IR.Blocks[iBlock].Instructions.size();
+           ++iMade) {
+        const CInstruction &Made = IR.Blocks[iBlock].Instructions[iMade];
+        if (NamesPart(Made.Target))
+          Work.push_back({iBlock, iMade, TargetOperand, View, true});
+        for (unsigned iOperand = 0; iOperand < Made.Operands.size();
+             ++iOperand)
+          if (NamesPart(Made.Operands[iOperand]))
+            Work.push_back({iBlock, iMade, iOperand, View, true});
+      }
   };
   auto Record = [&](unsigned Block, unsigned Index, unsigned Position,
                    const CFixedView &View, CRowFinding::EKind Kind,
@@ -9182,6 +9214,14 @@ void CVerification::fixedUses() {
       Other.Kind = Kind;
       return Other;
     };
+    // A data member of a handle, used in any way: what it gives leaves, as
+    // the old engine has it (only the handle's own operations are trusted);
+    // a handle made by a const accessor still holds what its data members
+    // point to as non-const.
+    if (Each.bHandlePart) {
+      Change(At);
+      continue;
+    }
     // What a call or a store designating it gives, followed as a view of it
     // where a constructor may change it (r349, r353).
     auto Gives = [&](const FunctionDecl *Callee) {
@@ -9225,6 +9265,12 @@ void CVerification::fixedUses() {
       // told, so it is taken for a part of it.
       if (!Made.Declaration) {
         AddRegister(Made.Result, With(EFixedView::Object));
+        break;
+      }
+      // A data member of a handle (`(*pIt).m_pCur`) is no operation of the
+      // handle's own: what it gives leaves, as the old engine has it.
+      if (View.Kind == EFixedView::Handle) {
+        Change(At);
         break;
       }
       if (!Field || Field->isMutable() || Field->getType()->isReferenceType())
