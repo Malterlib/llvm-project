@@ -680,6 +680,25 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
              "%0 is declared %1, but has no body of its own to verify, being "
              "defaulted or deleted, which is a misuse: it credits nothing")
             << Function << Name;
+  // DMibNotGivenBack on a parameter of a template's pattern stated on a later
+  // declaration alone (a member of a class template annotated only on its
+  // definition outside the class: what is instantiated from it has the
+  // parameters of the first declaration), reported on the pattern once,
+  // whether or not it is instantiated.
+  if (const auto *Parameter =
+          Result.Nodes.getNodeAs<ParmVarDecl>("annotatedParameter");
+      Parameter && writtenAnnotation(Parameter, AnnotationNotGivenBack))
+    if (const auto *Function =
+            dyn_cast<FunctionDecl>(Parameter->getDeclContext());
+        Function && Function->isTemplated() && !isLambdaFunction(Function) &&
+        parameterStatedOnlyLater(Function, AnnotationNotGivenBack) &&
+        WrittenMisuses.insert({Function->getCanonicalDecl(), 22}).second)
+      diag(Function->getLocation(),
+           "%0 has a parameter declared not to be given back "
+           "(DMibNotGivenBack) here, but not where %0 is first declared, so "
+           "the calls that see only that declaration don't know it; declare "
+           "it so there")
+          << Function;
   // What a template is instantiated as, not the template, whose types and
   // calls its instantiations tell.
   // A member initializer has no parent of its own: by its initializer.
