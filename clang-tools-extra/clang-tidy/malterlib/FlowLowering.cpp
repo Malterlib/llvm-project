@@ -8324,6 +8324,84 @@ void CLowering::canonical() {
 
 } // namespace
 
+/// Whether the written type \p TL can hold code of the function it is written
+/// in: an expression of its own (an array's size, `decltype`, `typeof`,
+/// `noexcept(…)` of a function type, an attribute's argument, a template
+/// argument, a qualifier's `decltype`) or another written type that can. One
+/// case for each kind of type location and no default: a new kind fails to
+/// compile until it is classified.
+static bool typeLocMayHoldCode(TypeLoc TL) {
+  switch (TL.getTypeLocClass()) {
+  // Expressions of their own, or written types inside.
+  case TypeLoc::Qualified:
+  case TypeLoc::Adjusted:
+  case TypeLoc::Decayed:
+  case TypeLoc::ConstantArray:
+  case TypeLoc::ArrayParameter:
+  case TypeLoc::DependentSizedArray:
+  case TypeLoc::IncompleteArray:
+  case TypeLoc::VariableArray:
+  case TypeLoc::Atomic:
+  case TypeLoc::Attributed:
+  case TypeLoc::BTFTagAttributed:
+  case TypeLoc::BlockPointer:
+  case TypeLoc::CountAttributed:
+  case TypeLoc::Decltype:
+  case TypeLoc::Auto:
+  case TypeLoc::DeducedTemplateSpecialization:
+  case TypeLoc::DependentAddressSpace:
+  case TypeLoc::DependentBitInt:
+  case TypeLoc::DependentName:
+  case TypeLoc::DependentSizedExtVector:
+  case TypeLoc::DependentVector:
+  case TypeLoc::FunctionNoProto:
+  case TypeLoc::FunctionProto:
+  case TypeLoc::HLSLAttributedResource:
+  case TypeLoc::MacroQualified:
+  case TypeLoc::DependentSizedMatrix:
+  case TypeLoc::MemberPointer:
+  case TypeLoc::ObjCObjectPointer:
+  case TypeLoc::ObjCObject:
+  case TypeLoc::PackExpansion:
+  case TypeLoc::PackIndexing:
+  case TypeLoc::Paren:
+  case TypeLoc::Pipe:
+  case TypeLoc::Pointer:
+  case TypeLoc::LValueReference:
+  case TypeLoc::RValueReference:
+  case TypeLoc::TemplateSpecialization:
+  case TypeLoc::TypeOfExpr:
+  case TypeLoc::TypeOf:
+  case TypeLoc::UnaryTransform:
+  // A name with a qualifier, which can be `decltype(…)::`.
+  case TypeLoc::Enum:
+  case TypeLoc::InjectedClassName:
+  case TypeLoc::Record:
+  case TypeLoc::Typedef:
+  case TypeLoc::Using:
+  case TypeLoc::UnresolvedUsing:
+    return true;
+  // Neither: a name or a builtin with nothing written inside.
+  case TypeLoc::Builtin:
+  case TypeLoc::BitInt:
+  case TypeLoc::Complex:
+  case TypeLoc::Vector:
+  case TypeLoc::ExtVector:
+  case TypeLoc::ConstantMatrix:
+  case TypeLoc::HLSLInlineSpirv:
+  case TypeLoc::ObjCInterface:
+  case TypeLoc::ObjCTypeParam:
+  case TypeLoc::OverflowBehavior:
+  case TypeLoc::PredefinedSugar:
+  case TypeLoc::SubstBuiltinTemplatePack:
+  case TypeLoc::SubstTemplateTypeParmPack:
+  case TypeLoc::SubstTemplateTypeParm:
+  case TypeLoc::TemplateTypeParm:
+    return false;
+  }
+  llvm_unreachable("every kind of type location is classified");
+}
+
 bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
                         CCastAwayConstFacts &Facts,
                         llvm::function_ref<bool(const FieldDecl *)> Set,
@@ -8377,9 +8455,19 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
         return true;
       return RecursiveASTVisitor<CScan>::TraverseStmt(S, Queue);
     }
-    // No type is code (a name in one is unevaluated), and a type that names
-    // another twice at each level would be walked once per path.
-    bool TraverseTypeLoc(TypeLoc, bool = true) { return true; }
+    // The types WRITTEN in the code, which can hold its code (an array of
+    // variable length's size: `char Buf[(m_Set = 4)]`, also in a `typedef`
+    // or a cast), by the kinds that can (typeLocMayHoldCode); a written type
+    // is walked as written, once. A type without its written location (of
+    // an expression, a declaration's canonical type) holds none of the
+    // function's code, and one that names another twice at each level would
+    // be walked once per path.
+    bool TraverseTypeLoc(TypeLoc TL, bool TraverseQualifier = true) {
+      if (TL.isNull() || !typeLocMayHoldCode(TL))
+        return true;
+      return RecursiveASTVisitor<CScan>::TraverseTypeLoc(TL,
+                                                         TraverseQualifier);
+    }
     bool TraverseType(QualType, bool = true) { return true; }
     void named(const ValueDecl *Declared) {
       if (const auto *Field = dyn_cast_or_null<FieldDecl>(Declared)) {
