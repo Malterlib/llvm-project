@@ -8324,6 +8324,115 @@ void CLowering::canonical() {
 
 } // namespace
 
+bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
+                        CCastAwayConstFacts &Facts,
+                        llvm::function_ref<bool(const FieldDecl *)> Set,
+                        llvm::function_ref<bool(const FieldDecl *)> Const) {
+  // The code of the root: what lowerRoot lowers, and the default member
+  // initializers a constructor runs (each a node of every constructor's).
+  llvm::SmallVector<const Stmt *, 4> Code;
+  switch (Root.Kind) {
+  case ERootKind::Function:
+  case ERootKind::Lambda:
+    if (!Root.Function)
+      return true;
+    Code.push_back(Root.Function->getBody());
+    if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Root.Function))
+      for (const CXXCtorInitializer *Initializer : Constructor->inits()) {
+        Code.push_back(Initializer->getInit());
+        if (const auto *Default =
+                dyn_cast_or_null<CXXDefaultInitExpr>(Initializer->getInit()))
+          Code.push_back(Default->getExpr());
+      }
+    break;
+  case ERootKind::VariableInitializer:
+    Code.push_back(Root.Variable ? Root.Variable->getInit() : nullptr);
+    break;
+  case ERootKind::DefaultArgument:
+  case ERootKind::DefaultInitializer:
+    Code.push_back(Root.Default);
+    break;
+  case ERootKind::Block:
+    Code.push_back(Root.Block ? Root.Block->getBody() : nullptr);
+    break;
+  case ERootKind::ObjCMethod:
+    Code.push_back(Root.Method ? Root.Method->getBody() : nullptr);
+    break;
+  }
+  struct CScan : RecursiveASTVisitor<CScan> {
+    ASTContext &Context;
+    CCastAwayConstFacts &Facts;
+    llvm::function_ref<bool(const FieldDecl *)> Set, Const;
+    bool bSet = false, bConst = false, bCast = false, bHolder = false;
+    CScan(ASTContext &Context, CCastAwayConstFacts &Facts,
+          llvm::function_ref<bool(const FieldDecl *)> Set,
+          llvm::function_ref<bool(const FieldDecl *)> Const)
+        : Context(Context), Facts(Facts), Set(Set), Const(Const) {}
+    bool shouldVisitImplicitCode() const { return true; }
+    // Each node once: an awaited operand is a child of its `co_await` and
+    // of the awaiter's calls (a walk of every path is exponential).
+    llvm::DenseSet<const Stmt *> Seen;
+    bool TraverseStmt(Stmt *S, DataRecursionQueue *Queue = nullptr) {
+      if (S && !Seen.insert(S).second)
+        return true;
+      return RecursiveASTVisitor<CScan>::TraverseStmt(S, Queue);
+    }
+    // No type is code (a name in one is unevaluated), and a type that names
+    // another twice at each level would be walked once per path.
+    bool TraverseTypeLoc(TypeLoc, bool = true) { return true; }
+    bool TraverseType(QualType, bool = true) { return true; }
+    void named(const ValueDecl *Declared) {
+      if (const auto *Field = dyn_cast_or_null<FieldDecl>(Declared)) {
+        bSet = bSet || Set(Field);
+        bConst = bConst || Const(Field);
+      }
+    }
+    bool VisitMemberExpr(MemberExpr *E) {
+      named(E->getMemberDecl());
+      return true;
+    }
+    bool VisitDeclRefExpr(DeclRefExpr *E) {
+      named(E->getDecl());
+      return true;
+    }
+    // A cast that can remove const, or a cast helper's call.
+    bool VisitCXXConstCastExpr(CXXConstCastExpr *) {
+      bCast = true;
+      return true;
+    }
+    bool VisitCStyleCastExpr(CStyleCastExpr *) {
+      bCast = true;
+      return true;
+    }
+    bool VisitCXXFunctionalCastExpr(CXXFunctionalCastExpr *) {
+      bCast = true;
+      return true;
+    }
+    void holder(const Stmt *S) {
+      if (bHolder)
+        return;
+      for (const auto &[Object, Fields] : holderChangedMembers(S, Context))
+        for (const FieldDecl *Field : Fields)
+          bHolder = bHolder || Set(Field);
+    }
+    bool VisitCallExpr(CallExpr *E) {
+      if (const FunctionDecl *Callee = E->getDirectCallee();
+          !bCast && Callee && castHelperParameter(Callee, Facts, Context))
+        bCast = true;
+      holder(E);
+      return true;
+    }
+    bool VisitCXXConstructExpr(CXXConstructExpr *E) {
+      holder(E);
+      return true;
+    }
+  } Scan(Context, Facts, Set, Const);
+  for (const Stmt *Each : Code)
+    if (Each)
+      Scan.TraverseStmt(const_cast<Stmt *>(Each));
+  return Scan.bSet || Scan.bHolder || (Scan.bConst && Scan.bCast);
+}
+
 std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
                            bool bWrittenDefaults,
                            std::vector<const Decl *> *Annotated,

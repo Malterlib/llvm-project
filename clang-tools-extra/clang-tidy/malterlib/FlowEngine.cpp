@@ -155,7 +155,8 @@ public:
     if (Report &&
         !notVerified(Entry.Root, Engine.Context.getSourceManager()))
       verifyRows(Engine.rowsOf(Entry.Root), *Solver, Engine.Context,
-                 Engine.Types, Report, &Engine.Credits, this);
+                 Engine.Types, Engine.scopedReport(Entry.Root, Report),
+                 &Engine.Credits, this);
     Solver->solve();
     Solver->release();
     Entry.Solver = std::move(Solver);
@@ -209,6 +210,13 @@ CFlowEngine::rowsOf(const CRoot &Root,
     const bool bBody = BodyKeys[i];
     if (bBody && !inCarryingBody(Owner, Keys[i]))
       continue;
+    // The members that never change: only a root whose code can hold one of
+    // their sinks; in the debug mode every root (scopedReport checks it).
+    if (Keys[i] == EAnnotation::SetInConstructor && !fixedScoped(Root)) {
+      if (Exclusions)
+        Set |= 1u << i;
+      continue;
+    }
     Set |= 1u << i;
     if (Bodies && bBody)
       Bodies->push_back(Keys[i]);
@@ -224,6 +232,54 @@ CFlowEngine::rowsOf(const CRoot &Root,
                         Keys.begin())))
         It->second.push_back(Row);
   return It->second;
+}
+
+bool CFlowEngine::fixedScoped(const CRoot &Root) {
+  const auto Key = std::make_pair(
+      Root.Default ? static_cast<const void *>(Root.Default)
+                   : static_cast<const void *>(ownerOf(Root)),
+      static_cast<unsigned>(Root.Kind));
+  if (const auto It = FixedScoped.find(Key); It != FixedScoped.end())
+    return It->second;
+  const bool bSet = llvm::any_of(Rows, [](const CRow &Row) {
+    return Row.Annotation == EAnnotation::SetInConstructor;
+  });
+  const bool bConst = llvm::any_of(Rows, [](const CRow &Row) {
+    return Row.Annotation == EAnnotation::ConstMember;
+  });
+  const bool bScoped = rootMayChangeFixed(
+      Root, Context, *ConstFacts,
+      [&](const FieldDecl *Field) {
+        return bSet && carries(Field, EAnnotation::SetInConstructor);
+      },
+      [&](const FieldDecl *Field) {
+        return bConst && carries(Field, EAnnotation::ConstMember);
+      });
+  FixedScoped[Key] = bScoped;
+  return bScoped;
+}
+
+std::function<void(const CRowFinding &)>
+CFlowEngine::scopedReport(const CRoot &Root,
+                          std::function<void(const CRowFinding &)> Report) {
+  if (!Exclusions || fixedScoped(Root))
+    return Report;
+  return [this, Root, Report](const CRowFinding &Finding) {
+    if (Finding.Annotation != EAnnotation::SetInConstructor &&
+        Finding.Annotation != EAnnotation::ConstMember) {
+      Report(Finding);
+      return;
+    }
+    const SourceManager &SM = Context.getSourceManager();
+    const Decl *Owner = ownerOf(Root);
+    const auto *Named = dyn_cast_or_null<NamedDecl>(Owner);
+    BodyRootsDiffer.push_back(
+        (Owner ? SM.getExpansionLoc(Owner->getLocation()).printToString(SM)
+               : std::string("?")) +
+        " " + (Named ? Named->getQualifiedNameAsString() : "?") +
+        " (a finding of the members that never change in a root whose code "
+        "names none of them)");
+  };
 }
 
 void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
@@ -480,7 +536,10 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     std::vector<CRowFinding> Found;
     CFlowSolver Solver(*IR, Context, Contracts, *Defaults);
     verifyRows(Had, Solver, Context, Types,
-               [&](const CRowFinding &Finding) { Found.push_back(Finding); },
+               scopedReport(Root,
+                            [&](const CRowFinding &Finding) {
+                              Found.push_back(Finding);
+                            }),
                &Credits, Defaults.get());
     Solver.solve();
     if (const CSolverStats &Solved = Solver.stats(); Solved.DefaultsUnsolved) {

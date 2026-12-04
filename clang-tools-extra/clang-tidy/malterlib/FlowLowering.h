@@ -229,6 +229,20 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
                            std::vector<const Decl *> *Annotated = nullptr,
                            llvm::ArrayRef<const Decl *> Within = {});
 
+/// Of the members that never change (SOLVER.md §9j): whether the code of
+/// \p Root (its body, a constructor's initializers and the default member
+/// initializers it runs, an initializer, a default) can hold one of the
+/// rule's sinks: it names a member \p Set accepts (declared
+/// `DMibSetInConstructor`), or makes a holder operation that changes one (the
+/// lowering's HolderChanged fact), or names a member \p Const accepts (a
+/// const member) and has a cast that can remove const or a cast helper's
+/// call. Every sink of the rule is an instruction lowered from such a name,
+/// holder operation or cast in the root's own code.
+bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
+                        CCastAwayConstFacts &Facts,
+                        llvm::function_ref<bool(const FieldDecl *)> Set,
+                        llvm::function_ref<bool(const FieldDecl *)> Const);
+
 /// Whether \p Variable has thread storage duration, in any of its spellings
 /// (`thread_local`, `__thread`, `_Thread_local`, `__declspec(thread)`,
 /// OpenMP `threadprivate`): never static storage (CONTRACTS.md §2.5.0 after

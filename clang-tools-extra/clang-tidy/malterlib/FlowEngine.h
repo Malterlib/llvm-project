@@ -154,6 +154,19 @@ private:
   rowsOf(const CRoot &Root,
          llvm::SmallVectorImpl<EAnnotation> *Warns = nullptr,
          llvm::SmallVectorImpl<EAnnotation> *Bodies = nullptr);
+  /// Whether the members that never change have \p Root (SOLVER.md §9j):
+  /// its code can hold one of their sinks (rootMayChangeFixed), once per
+  /// root. In the debug mode (Exclusions) the rule has every root, and a
+  /// finding of it in a root outside these fails the accounting
+  /// (BodyRootsDiffer).
+  bool fixedScoped(const CRoot &Root);
+  std::map<std::pair<const void *, unsigned>, bool> FixedScoped;
+  /// What \p Report gets of \p Root's findings: in the debug mode, of a root
+  /// fixedScoped doesn't take, a finding of the members that never change is
+  /// a failure, not a report.
+  std::function<void(const CRowFinding &)>
+  scopedReport(const CRoot &Root,
+               std::function<void(const CRowFinding &)> Report);
   ASTContext &Context;
   llvm::ArrayRef<CRow> Rows;
   /// The rules of Rows, each by its first annotation, in their order, and
