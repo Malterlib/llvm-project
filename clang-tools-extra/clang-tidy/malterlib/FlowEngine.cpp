@@ -904,6 +904,28 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       }
       continue;
     }
+    // THE ONE PLACE where a root's solve is skipped: one that can give
+    // nothing (solveNeeded, SOLVER.md §9k), neither solved nor verified (its
+    // rows judge nothing outside the solve either: a folded reference's
+    // binding names its place). The debug mode verifies and solves it and
+    // checks that it gives nothing: no finding, no capture credit, no
+    // default asked. It runs every rule; the check is of the roots the run
+    // without it skips: by the rules the translation unit declares
+    // something of, and of their findings.
+    auto Declares = [&](EAnnotation Annotation) {
+      return Declared &&
+             llvm::is_contained(*Declared,
+                                ruleAnnotations(Annotation).front());
+    };
+    llvm::SmallVector<CRow, 16> Declaring;
+    if (Exclusions)
+      for (const CRow &Row : Had)
+        if (Declares(Row.Annotation))
+          Declaring.push_back(Row);
+    const bool bNeeded = solveNeeded(
+        Root, *IR, Exclusions ? llvm::ArrayRef<CRow>(Declaring) : Had);
+    if (!bNeeded && !Exclusions)
+      continue;
     // Its findings are kept until it is known to be analysed: a default it
     // applies that isn't analysed (refused or failed; the solver counts each
     // use it couldn't apply) makes the root one that isn't, refused where it
@@ -916,33 +938,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
                               Found.push_back(Finding);
                             }),
                &Credits, Defaults.get());
-    // THE ONE PLACE where a root's solve is skipped: one that can give
-    // nothing (solveNeeded, SOLVER.md §9k). The debug mode solves it and
-    // checks that it gives nothing: no finding, no capture credit, no
-    // default asked.
-    // The debug mode runs every rule; the check is of the roots the run
-    // without it skips: by the rules the translation unit declares
-    // something of, and of their findings.
-    llvm::SmallVector<CRow, 16> Declaring;
-    auto Declares = [&](EAnnotation Annotation) {
-      return Declared &&
-             llvm::is_contained(*Declared,
-                                ruleAnnotations(Annotation).front());
-    };
-    if (Exclusions)
-      for (const CRow &Row : Had)
-        if (Declares(Row.Annotation))
-          Declaring.push_back(Row);
-    auto DeclaredFindings = [&] {
-      return llvm::count_if(Found, [&](const CRowFinding &Finding) {
-        return Declares(Finding.Annotation);
-      });
-    };
-    if (const bool bNeeded =
-            solveNeeded(Root, *IR,
-                        Exclusions ? llvm::ArrayRef<CRow>(Declaring) : Had);
-        bNeeded || Exclusions) {
-      const size_t nFound = Exclusions && !bNeeded ? DeclaredFindings() : 0;
+    {
       const unsigned nAsked = Defaults->nAsked;
       std::optional<CCaptureCredits> Before;
       if (!bNeeded) {
@@ -977,7 +973,11 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
           return true;
         };
         const char *Gave =
-            static_cast<size_t>(DeclaredFindings()) != nFound ? "a finding"
+            llvm::any_of(Found,
+                         [&](const CRowFinding &Finding) {
+                           return Declares(Finding.Annotation);
+                         })
+                ? "a finding"
             : Defaults->nAsked != nAsked ? "a default"
             : Solver.stats().DefaultsUnsolved ? "a default not analysed"
             : Before->Static != Credits.Static ||
