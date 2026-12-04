@@ -42,7 +42,10 @@ inline constexpr llvm::StringLiteral DefaultNewEngineRules =
 /// Which engine decides each rule of a check: `Engine` (`old`, `new`, `both`)
 /// when it is given decides every rule alike (what the gates use); otherwise
 /// each rule named in `NewEngineRules` is the new engine's and every other
-/// the old engine's.
+/// the old engine's. A valid `NewEngineRules` list replaces the default one
+/// (DefaultNewEngineRules) whole: the gates name the rules they compare. An
+/// invalid value of either option is reported and changes nothing: the
+/// check runs its default rules.
 class CEngineSelection {
 public:
   CEngineSelection(llvm::StringRef EngineOption,
@@ -53,9 +56,9 @@ public:
   /// with the old one).
   bool anyNew(llvm::ArrayRef<EAnnotation> Annotations) const;
   /// What the options give that names nothing: an `Engine` that isn't `old`,
-  /// `new` or `both` (read as `old`), and each name in `NewEngineRules` that
-  /// isn't an annotation of a rule of the new engine (ignored). The checks
-  /// report them as invalid configuration values.
+  /// `new` or `both`, and each name in `NewEngineRules` that isn't an
+  /// annotation of a rule of the new engine. The checks report them as
+  /// invalid configuration values; the option they are in is then ignored.
   std::string BadEngine;
   llvm::SmallVector<std::string, 1> UnknownRules;
 

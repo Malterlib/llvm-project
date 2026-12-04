@@ -24,9 +24,10 @@ EEngine engineOf(llvm::StringRef Text) {
 CEngineSelection::CEngineSelection(llvm::StringRef EngineOption,
                                    llvm::StringRef NewEngineRules) {
   if (const llvm::StringRef Engine = EngineOption.trim(); !Engine.empty()) {
-    Forced = engineOf(Engine);
     if (Engine != "old" && Engine != "new" && Engine != "both")
       BadEngine = Engine.str();
+    else
+      Forced = engineOf(Engine);
   }
   // The names of the rules: an annotation of any rule of the new engine.
   static const EAnnotation Every[] = {
@@ -45,6 +46,15 @@ CEngineSelection::CEngineSelection(llvm::StringRef EngineOption,
           return annotationName(Each) == Name.trim();
         }))
       UnknownRules.push_back(Name.trim().str());
+  }
+  // A list with a name of no rule: the default rules.
+  if (!UnknownRules.empty()) {
+    NewRules.clear();
+    Names.clear();
+    DefaultNewEngineRules.split(Names, ';', -1, false);
+    for (llvm::StringRef Name : Names)
+      if (!Name.trim().empty())
+        NewRules.push_back(Name.trim().str());
   }
 }
 
