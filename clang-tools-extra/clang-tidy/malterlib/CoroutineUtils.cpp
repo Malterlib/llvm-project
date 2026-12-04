@@ -12379,11 +12379,12 @@ SourceLocation findingLocation(const Stmt *At, ASTContext &Context) {
 const Expr *bracedValue(const Expr *E) {
   // A braced initializer of one value, `T *p{nullptr}`, `T *p{&x}`, `T
   // &r{x}`, `return {&x};`: of a scalar, or one that only binds a reference
-  // (isTransparent); not an aggregate's or an array's.
+  // (isTransparent, asked of the semantic form: the parent map can give the
+  // syntactic one); not an aggregate's or an array's.
   const auto *List = dyn_cast_or_null<InitListExpr>(E);
   if (!List || List->getNumInits() != 1)
     return nullptr;
-  if (List->isTransparent() ||
+  if (isTransparentList(List) ||
       (!List->getType()->isRecordType() && !List->getType()->isArrayType()))
     return List->getInit(0);
   return nullptr;

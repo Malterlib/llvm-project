@@ -236,6 +236,24 @@ bool isExternalDeclaration(const Decl *D, const SourceManager &SM);
 /// template (isExternalDeclaration).
 bool isInExternalSpecialization(const Decl *D, const SourceManager &SM);
 
+/// The semantic form of \p List, the one clang evaluates (its elements after
+/// brace elision and designators, its array filler, its union member), or
+/// null where it has none (a list in a dependent context). The parent map and
+/// a RecursiveASTVisitor hand out the syntactic form too, of which clang's
+/// semantic questions (isTransparent) assert.
+inline const InitListExpr *semanticFormOf(const InitListExpr *List) {
+  if (!List || List->isSemanticForm())
+    return List;
+  return List->getSemanticForm();
+}
+
+/// Whether \p List is transparent (braces of one glvalue of its own type),
+/// asked of its semantic form; false of a list that has none.
+inline bool isTransparentList(const InitListExpr *List) {
+  const InitListExpr *Semantic = semanticFormOf(List);
+  return Semantic && Semantic->isTransparent();
+}
+
 /// Matches a `typeid` whose operand is not evaluated: a type, or an
 /// expression that is not a glvalue of a polymorphic class.
 AST_MATCHER(Expr, isUnevaluatedTypeid) {
