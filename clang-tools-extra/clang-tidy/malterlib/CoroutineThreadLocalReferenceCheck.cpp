@@ -62,6 +62,7 @@ void CoroutineThreadLocalReferenceCheck::storeCheckOptions(
 }
 
 void CoroutineThreadLocalReferenceCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   Finder->addMatcher(functionDecl(isDefinition()).bind("function"), this);
   Finder->addMatcher(lambdaExpr().bind("lambda"), this);
 }

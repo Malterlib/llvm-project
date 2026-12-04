@@ -38,6 +38,7 @@ void HeaderDeclarationsOnlyCheck::storeCheckOptions(
 }
 
 void HeaderDeclarationsOnlyCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   Finder->addMatcher(functionDecl(isDefinition()).bind("function"), this);
 }
 

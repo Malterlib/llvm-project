@@ -1918,6 +1918,7 @@ void ThreadLocalStorageCheck::storeCheckOptions(
 }
 
 void ThreadLocalStorageCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   // Only the lowering, of the whole translation unit.
   if (!DebugLowering.empty()) {
     Finder->addMatcher(translationUnitDecl().bind("lowering"), this);

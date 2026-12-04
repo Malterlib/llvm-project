@@ -1411,6 +1411,7 @@ void CastAwayConstCheck::report(SourceLocation Loc, const std::string &Text,
 // ===========================================================================
 
 void CastAwayConstCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   // Off unless enabled: nothing to match, nothing run.
   if (!Enabled)
     return;

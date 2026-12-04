@@ -3148,6 +3148,7 @@ std::optional<unsigned> CoroutineActorReferenceCheck::requiredPhasesOf(
 }
 
 void CoroutineActorReferenceCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   Finder->addMatcher(cxxMethodDecl(isDefinition()).bind("method"), this);
   Finder->addMatcher(
       functionDecl(isDefinition()).bind("function"),

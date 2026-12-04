@@ -49,6 +49,7 @@ void ContinueRunningOnActorCheck::storeCheckOptions(
 }
 
 void ContinueRunningOnActorCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   Finder->addMatcher(
       callExpr(callee(functionDecl(hasName("fg_ContinueRunningOnActor"))))
           .bind("switch"),

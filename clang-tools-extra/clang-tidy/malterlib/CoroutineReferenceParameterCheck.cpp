@@ -37,6 +37,7 @@ void CoroutineReferenceParameterCheck::storeCheckOptions(
 }
 
 void CoroutineReferenceParameterCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   Finder->addMatcher(functionDecl(isDefinition()).bind("function"), this);
   // Lambda call operators are reached through their expressions.
   Finder->addMatcher(lambdaExpr().bind("lambda"), this);

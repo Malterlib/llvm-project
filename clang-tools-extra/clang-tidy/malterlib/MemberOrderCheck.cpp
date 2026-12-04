@@ -23,6 +23,7 @@ using namespace clang::ast_matchers;
 namespace clang::tidy::malterlib {
 
 void MemberOrderCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   Finder->addMatcher(
       cxxRecordDecl(isDefinition(), unless(isLambda()), unless(isImplicit()))
           .bind("record"),

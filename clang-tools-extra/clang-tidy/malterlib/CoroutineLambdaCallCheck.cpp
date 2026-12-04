@@ -66,6 +66,7 @@ CoroutineLambdaCallCheck::keepsOptions(llvm::SmallVectorImpl<StringRef> &Safe) {
 }
 
 void CoroutineLambdaCallCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   // Whether it is evaluated is told in `check`, for a lambda coroutine,
   // since telling it walks the parents.
   Finder->addMatcher(

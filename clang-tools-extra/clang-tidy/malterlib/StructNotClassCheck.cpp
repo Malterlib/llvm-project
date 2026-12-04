@@ -164,6 +164,7 @@ AST_MATCHER(Decl, isClassExplicitInstantiation) {
 } // namespace
 
 void StructNotClassCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   Finder->addMatcher(cxxRecordDecl().bind("record"), this);
   Finder->addMatcher(decl(isClassExplicitInstantiation()).bind("instantiation"),
                      this);

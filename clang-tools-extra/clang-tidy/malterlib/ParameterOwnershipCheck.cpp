@@ -55,6 +55,7 @@ void ParameterOwnershipCheck::storeCheckOptions(
 }
 
 void ParameterOwnershipCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   Finder->addMatcher(functionDecl(isDefinition()).bind("function"), this);
   // An interface can't be a coroutine, but its overrides take its signature.
   Finder->addMatcher(cxxMethodDecl(isPure(), unless(isDefinition()))

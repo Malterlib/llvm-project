@@ -623,6 +623,44 @@ void MalterlibCheck::noteAliasUse(SourceLocation Use, const NamedDecl *Alias) {
     diag(Use, "in this use of %0", DiagnosticIDs::Note) << diagnosticName(Alias);
 }
 
+namespace {
+/// The boundary of registerFunctionBoundary: at an outermost function
+/// definition, the first time it is reached, whichever check's matcher
+/// reaches it first.
+class CFunctionBoundary : public ast_matchers::MatchFinder::MatchCallback {
+public:
+  void run(const ast_matchers::MatchFinder::MatchResult &Result) override {
+    const auto *Function = Result.Nodes.getNodeAs<FunctionDecl>("function");
+    // Not a lambda's call operator or a member of a local class, whose
+    // bodies are analyzed with their function's.
+    if (!Function || Function->getParentFunctionOrMethod())
+      return;
+    const uint64_t AST = astIdentity(*Result.Context);
+    if (Function == s_Last.first && AST == s_Last.second)
+      return;
+    s_Last = {Function, AST};
+    releaseFunctionFacts();
+  }
+  // Also of an instantiation, which the traversal reaches under its template.
+  std::optional<TraversalKind> getCheckTraversalKind() const override {
+    return TK_AsIs;
+  }
+
+private:
+  static thread_local std::pair<const FunctionDecl *, uint64_t> s_Last;
+};
+thread_local std::pair<const FunctionDecl *, uint64_t>
+    CFunctionBoundary::s_Last;
+} // namespace
+
+void MalterlibCheck::registerFunctionBoundary(
+    ast_matchers::MatchFinder *Finder) {
+  using namespace ast_matchers;
+  static CFunctionBoundary s_Boundary;
+  Finder->addMatcher(functionDecl(isDefinition()).bind("function"),
+                     &s_Boundary);
+}
+
 void MalterlibCheck::run(
     const ast_matchers::MatchFinder::MatchResult &Result) {
   // What the walks tell constant conditions in (keptChildren), only while

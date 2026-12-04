@@ -62,6 +62,7 @@ void NoZeroBitScanCheck::storeCheckOptions(ClangTidyOptions::OptionMap &Opts) {
 }
 
 void NoZeroBitScanCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   Finder->addMatcher(callExpr(callee(functionDecl(hasAnyName(Functions))),
                               argumentCountIs(1))
                          .bind("call"),

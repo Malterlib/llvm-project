@@ -117,6 +117,22 @@ void releaseAstFacts() {
     Release(Kept);
 }
 
+namespace {
+std::vector<CAstFactsRelease> &functionFactsReleases() {
+  static thread_local std::vector<CAstFactsRelease> s_Releases;
+  return s_Releases;
+}
+} // namespace
+
+void addFunctionFactsRelease(void (*Release)(void *), void *Kept) {
+  functionFactsReleases().emplace_back(Release, Kept);
+}
+
+void releaseFunctionFacts() {
+  for (const auto &[Release, Kept] : functionFactsReleases())
+    Release(Kept);
+}
+
 bool splitStoragePrefix(StringRef Name, StringRef &Prefix, StringRef &Rest) {
   const size_t Underscore = Name.find('_');
   if (Underscore == StringRef::npos)

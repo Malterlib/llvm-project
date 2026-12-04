@@ -113,6 +113,7 @@ static bool overridesInInstantiation(const CXXMethodDecl *Method) {
 }
 
 void FunctionNamingCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   Finder->addMatcher(functionDecl().bind("function"), this);
 }
 

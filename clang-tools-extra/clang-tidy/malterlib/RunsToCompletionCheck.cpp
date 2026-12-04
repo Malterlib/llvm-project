@@ -25,6 +25,7 @@ using namespace clang::ast_matchers;
 namespace clang::tidy::malterlib {
 
 void RunsToCompletionCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   // Whether a use is evaluated is told in `check`, for the functions that run
   // to completion, since telling it walks the parents.
   Finder->addMatcher(declRefExpr(to(functionDecl())).bind("ref"), this);

@@ -810,6 +810,7 @@ void CoroutineUnsafeThisCheck::storeCheckOptions(
 }
 
 void CoroutineUnsafeThisCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   Finder->addMatcher(cxxMethodDecl(isDefinition()).bind("method"), this);
   Finder->addMatcher(lambdaExpr().bind("lambda"), this);
   // Also the calls of template instantiations, which a dependent call,

@@ -109,6 +109,7 @@ void ConceptualPrefixCheck::storeCheckOptions(
 }
 
 void ConceptualPrefixCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   Finder->addMatcher(
       decl(anyOf(varDecl(), fieldDecl(), nonTypeTemplateParmDecl(),
                  bindingDecl()))

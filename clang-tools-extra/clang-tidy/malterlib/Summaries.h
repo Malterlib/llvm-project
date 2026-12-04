@@ -166,6 +166,11 @@ public:
       Idle.push_back(std::move(fIdle));
   }
 
+  /// Whether no summary is being worked out, as between two matches: then
+  /// each summary is final or not worked out, and what nothing being worked
+  /// out refers to can be dropped.
+  bool idle() const { return Stack.empty(); }
+
   void addLocal(CSummaryLocal *Local) { Locals.push_back(Local); }
   void removeLocal(CSummaryLocal *Local) {
     Locals.erase(std::remove(Locals.begin(), Locals.end(), Local),
@@ -416,6 +421,9 @@ public:
 
   /// Whether the summary of \p Key is there, worked out or being worked out.
   bool contains(const t_CKey &Key) const { return Entries.count(Key) != 0; }
+
+  /// Whether no summary is there.
+  bool empty() const { return Entries.empty(); }
 
   /// Whether the summary of \p Key can be dropped (drop): none, or one that
   /// is final and isn't kept warm for a recursion the outermost still works

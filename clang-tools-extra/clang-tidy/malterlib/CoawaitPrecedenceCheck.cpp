@@ -17,6 +17,7 @@ using namespace clang::ast_matchers;
 namespace clang::tidy::malterlib {
 
 void CoawaitPrecedenceCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   // Each kind of node by itself, which the finder tries only on nodes of that
   // kind, not on every expression.
   Finder->addMatcher(

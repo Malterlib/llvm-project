@@ -38,6 +38,7 @@ AST_MATCHER_P(Expr, ignoringVoidCasts, ast_matchers::internal::Matcher<Expr>,
 } // namespace
 
 void UnusedParameterCastCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   Finder->addMatcher(
       explicitCastExpr(
           hasDestinationType(voidType()),

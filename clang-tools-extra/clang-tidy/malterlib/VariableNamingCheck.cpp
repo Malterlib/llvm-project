@@ -19,6 +19,7 @@ using namespace clang::ast_matchers;
 namespace clang::tidy::malterlib {
 
 void VariableNamingCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   Finder->addMatcher(varDecl(unless(parmVarDecl())).bind("variable"), this);
   Finder->addMatcher(fieldDecl().bind("field"), this);
   Finder->addMatcher(bindingDecl().bind("binding"), this);

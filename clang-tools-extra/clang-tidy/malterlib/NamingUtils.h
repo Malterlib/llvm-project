@@ -52,6 +52,21 @@ void addAstFactsRelease(void (*Release)(void *), void *Kept);
 /// memory. What is asked of the AST after that is made again.
 void releaseAstFacts();
 
+/// Makes \p Release run with \p Kept each time the traversal of the
+/// translation unit reaches another outermost function definition
+/// (releaseFunctionFacts): it drops what \p Kept holds of the bodies analyzed
+/// so far that is made again, the same, where it is asked again, like a CFG
+/// and an effect index of a body. What is kept registers itself where it is
+/// made, once for the thread.
+void addFunctionFactsRelease(void (*Release)(void *), void *Kept);
+
+/// Drops what this thread keeps of the bodies analyzed so far that is made
+/// again where it is asked again (addFunctionFactsRelease), between two
+/// matches, where nothing being analyzed refers to it: MalterlibCheck does at
+/// each outermost function definition, so that what a translation unit's
+/// functions need of their bodies doesn't add up over all of them.
+void releaseFunctionFacts();
+
 /// The \p t_CFacts this thread keeps of the AST of \p Context, the one it
 /// analyzes, whose declarations can be at the same addresses in the next one.
 template <typename t_CFacts> t_CFacts &astCache(const ASTContext &Context) {

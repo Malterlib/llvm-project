@@ -213,6 +213,7 @@ static bool formedOnlyForCall(const DeclRefExpr *Ref,
 }
 
 void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   // The translation unit itself: the new engine runs at its end whether or
   // not anything in it is verified (its naming rule and its refusal warning
   // don't depend on a function; CONTRACTS.md §2.5.0 after the tenth audit).

@@ -127,6 +127,14 @@ protected:
   /// The options of the check, for storeOptions.
   virtual void storeCheckOptions(ClangTidyOptions::OptionMap &Opts) {}
 
+  /// Adds to \p Finder the matcher of the outermost function definitions,
+  /// those no function, lambda or block encloses, where what the checks keep
+  /// of the bodies they analyzed so far is dropped (releaseFunctionFacts):
+  /// between two matches, before the matches at and in that function. Each
+  /// check adds it first in registerMatchers, so that it comes before the
+  /// check's own matchers; it acts once at each such function.
+  static void registerFunctionBoundary(ast_matchers::MatchFinder *Finder);
+
   /// Makes each match of this check a root of work (CWorkScope) of
   /// \p BuiltInLimit steps, or of the option `WorkLimit`; the option
   /// `malterlib.WorkReport` prints the roots' counts when the process ends.

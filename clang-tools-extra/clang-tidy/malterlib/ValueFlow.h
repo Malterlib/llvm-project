@@ -445,6 +445,13 @@ public:
   void check(ASTContext &Context);
   // Drops what it keeps of the translation unit (releaseAstFacts).
   void release();
+  // Drops what it keeps of the bodies analyzed so far (releaseFunctionFacts):
+  // the local flows, with the facts, parts and targets of their writes
+  // (CFlowSummaries::release), then the graphs, effect indexes, names and
+  // wrapper flows of the bodies, which only a kept local flow refers to
+  // beyond a match. The other summaries stay. Each is made again, the same,
+  // where it is asked again.
+  void releaseBodies();
   ~CFlowCache();
 };
 

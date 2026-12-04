@@ -26,6 +26,7 @@ using namespace clang::ast_matchers;
 namespace clang::tidy::malterlib {
 
 void CoroutineReferenceCaptureCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   Finder->addMatcher(lambdaExpr().bind("lambda"), this);
 }
 

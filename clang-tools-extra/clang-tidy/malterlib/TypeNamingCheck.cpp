@@ -35,6 +35,7 @@ void TypeNamingCheck::storeCheckOptions(ClangTidyOptions::OptionMap &Opts) {
 }
 
 void TypeNamingCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   Finder->addMatcher(
       decl(anyOf(recordDecl(), enumDecl(), enumConstantDecl(), namespaceDecl(),
                  namespaceAliasDecl(), typedefNameDecl(), conceptDecl()))

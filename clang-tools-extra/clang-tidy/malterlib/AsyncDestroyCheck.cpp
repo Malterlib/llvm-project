@@ -65,6 +65,7 @@ AST_MATCHER(FunctionDecl, returnsAsyncDestroy) {
 } // namespace
 
 void AsyncDestroyCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   Finder->addMatcher(
       callExpr(callee(functionDecl(returnsAsyncDestroy())),
                unless(isInUnevaluatedContext()))

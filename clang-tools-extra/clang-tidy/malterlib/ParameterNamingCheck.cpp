@@ -23,6 +23,7 @@ using namespace clang::ast_matchers;
 namespace clang::tidy::malterlib {
 
 void ParameterNamingCheck::registerMatchers(MatchFinder *Finder) {
+  registerFunctionBoundary(Finder);
   Finder->addMatcher(namedDecl().bind("declaration"), this);
   Finder->addMatcher(lambdaExpr().bind("lambda"), this);
   // What the templates that are used are instantiated with, which tells what

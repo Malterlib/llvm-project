@@ -11713,6 +11713,26 @@ void CFlowSummaries::release(const FunctionDecl *Function) {
   LocalFlows.drop(Function);
 }
 
+void CFlowCache::releaseBodies() {
+  // Only where no summary is being worked out, as between two matches, where
+  // each local flow is final and can be dropped.
+  if (!Summaries || !CSummaryEngine::engine().idle())
+    return;
+  // Each function whose local flow is made (CFlowSummaries::Made).
+  llvm::SmallVector<const FunctionDecl *, 16> Flows;
+  for (const auto &Each : Summaries->Made)
+    Flows.push_back(Each.first);
+  for (const FunctionDecl *Function : Flows)
+    Summaries->release(Function);
+  // A local flow still kept refers to the graph, order and index of its body.
+  if (!Summaries->LocalFlows.empty())
+    return;
+  Graphs = decltype(Graphs)();
+  Indexes = decltype(Indexes)();
+  Names = decltype(Names)();
+  WrapperFlows = decltype(WrapperFlows)();
+}
+
 llvm::SmallVector<CSetParameter, 1>
 summarySetParameters(const FunctionDecl *Function) {
   llvm::SmallVector<CSetParameter, 1> Sets;
@@ -11760,6 +11780,9 @@ CFlowCache &sharedFlowCache() {
     CShared() {
       addAstFactsRelease(
           +[](void *Kept) { static_cast<CShared *>(Kept)->release(); }, this);
+      addFunctionFactsRelease(
+          +[](void *Kept) { static_cast<CShared *>(Kept)->releaseBodies(); },
+          this);
     }
   };
   // The cache as a WHOLE, every summary in it, kept per ThreadLocalFunctions
