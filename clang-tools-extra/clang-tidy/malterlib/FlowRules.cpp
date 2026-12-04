@@ -5514,7 +5514,8 @@ bool CVerification::ownArguments(const CInstruction &Made, CProofs &Seen) {
 /// Whether the call or construction \p Made is given a view through which
 /// it can write what can designate something: the object of a member
 /// function that isn't const, a pointer or reference to non-const (a
-/// forwarding reference bound to an lvalue included), C variadic arguments,
+/// forwarding reference bound to an lvalue included), a parameter declared
+/// `DMibKeepsArgument` (the contract's escape), C variadic arguments,
 /// or any argument of an indirect call or of a callee unknown; never a
 /// builtin that gives its argument back (builtinGivesItsArgument).
 static bool ownWritable(const CInstruction &Made, ASTContext &Context,
@@ -5535,6 +5536,11 @@ static bool ownWritable(const CInstruction &Made, ASTContext &Context,
   for (unsigned i = bObject ? 1 : 0; i < Made.Operands.size(); ++i) {
     const ParmVarDecl *Parameter = ownParameterOf(Made, i);
     if (!Parameter)
+      return true;
+    // Declared to keep it (DMibKeepsArgument): stored where it can be read
+    // after the call, through a view to const too.
+    if (keepsArgument(cast<FunctionDecl>(Parameter->getDeclContext()),
+                      Parameter->getFunctionScopeIndex()))
       return true;
     // Raw bytes (`void`, a character type, `std::byte`) hold any
     // representation.
