@@ -8711,7 +8711,10 @@ void CVerification::fixedWhere(const CInstruction &Made,
   const Decl *Owner = IR.Owner;
   for (int Depth = 0; Depth < 64; ++Depth) {
     const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Owner);
-    if (!Method || !Method->getParent()->isLambda())
+    // (The call operator of a generic lambda is a body of its own, named so,
+    // as the old engine names it.)
+    if (!Method || !Method->getParent()->isLambda() ||
+        Method->getParent()->isGenericLambda())
       break;
     bLambda = true;
     const CXXRecordDecl *Closure = Method->getParent();
@@ -8746,12 +8749,17 @@ void CVerification::fixedUses() {
   }
   if (!bSet && !bConstMembers)
     return;
-  // A defaulted or implicit member function has no body of its own: what it
-  // does is the operation that calls it (the holder report, at the call), as
-  // the old engine has it (isVerifiedRoot).
+  // A defaulted or implicit copy or move constructor or assignment has no
+  // body of its own: what it does is the operation that calls it (the holder
+  // report, at the call), as the old engine has it (isVerifiedRoot). (Of a
+  // defaulted default constructor, the default member initializers it runs
+  // are judged.)
   if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
       Method && !Method->getParent()->isLambda() &&
-      (Method->isDefaulted() || Method->isImplicit()))
+      (Method->isDefaulted() || Method->isImplicit()) &&
+      (Method->isCopyAssignmentOperator() || Method->isMoveAssignmentOperator() ||
+       (isa<CXXConstructorDecl>(Method) &&
+        cast<CXXConstructorDecl>(Method)->isCopyOrMoveConstructor())))
     return;
   auto Verified = [&](const Decl *Declared) -> const FieldDecl * {
     const auto *Field = dyn_cast_or_null<FieldDecl>(Declared);
@@ -8841,6 +8849,28 @@ void CVerification::fixedUses() {
     if (View.Member->getType().isConstQualified() && !View.bCast &&
         !carries(View.Member, EAnnotation::SetInConstructor))
       return;
+    // In a default member initializer's use, at what it is written with
+    // there (where the old engine reports it), not at the use.
+    const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+    // (Of the instruction, or of what makes the value it is given there.)
+    unsigned Context = Made.Context;
+    if (Position < Made.Operands.size() &&
+        Made.Operands[Position].Kind == EOperand::Register)
+      if (const CInstruction *Value = definition(Made.Operands[Position]))
+        Context = Value->Context;
+    for (unsigned C = Context; C < IR.Contexts.size() && C;
+         C = IR.Contexts[C].Parent)
+      if (IR.Contexts[C].Kind == EContext::DefaultInitializer) {
+        if (Position < Made.OperandSources.size() &&
+            Made.OperandSources[Position])
+          At = Made.OperandSources[Position];
+        else if (Position < Made.Operands.size() &&
+                 Made.Operands[Position].Kind == EOperand::Register &&
+                 Made.Operands[Position].Id < IR.RegisterSources.size() &&
+                 IR.RegisterSources[Made.Operands[Position].Id])
+          At = IR.RegisterSources[Made.Operands[Position].Id];
+        break;
+      }
     (*FixedFound)[{Block, Index}].push_back(
         {Position, View.Member, Kind, At});
   };
@@ -8917,7 +8947,12 @@ void CVerification::fixedUses() {
         if (bPart && View.Member)
           Work.push_back({Block, Index, Position, View});
       }
-      if (Step.Kind != EStep::Base)
+      // (A member of an anonymous struct or union is named on the object
+      // that holds it.)
+      if (Step.Kind != EStep::Base &&
+          !(Step.Kind == EStep::Field &&
+            isa_and_nonnull<FieldDecl>(Step.Declaration) &&
+            cast<FieldDecl>(Step.Declaration)->isAnonymousStructOrUnion()))
         bThisPrefix = false;
       if (Step.Kind == EStep::Field)
         if (const auto *Field = dyn_cast_or_null<FieldDecl>(Step.Declaration))
@@ -8984,9 +9019,29 @@ void CVerification::fixedUses() {
     // What a call or a store designating it gives, followed as a view of it
     // where a constructor may change it (r349, r353).
     auto Gives = [&](const FunctionDecl *Callee) {
-      if (!Callee || !Made.Result)
+      if (!Callee)
         return;
-      const QualType Result = Callee->getReturnType();
+      // A class by value (also the object a constructor makes from it) is a
+      // handle into it: in a temporary or a hidden iterator it is followed;
+      // kept anywhere else, it leaves (a handle in a local isn't followed:
+      // SOLVER.md §9j).
+      const QualType Result = isa<CXXConstructorDecl>(Callee)
+                                  ? QualType()
+                                  : Callee->getReturnType();
+      if (isa<CXXConstructorDecl>(Callee) ||
+          (!Result.isNull() && Result->isRecordType())) {
+        if (Made.Target.Kind == EOperand::Place &&
+            ((Solver.place(Made.Target.Id).Root == ERoot::Temporary &&
+              Solver.place(Made.Target.Id).Path.empty()) ||
+             FixedFollowed.contains(Made.Target.Id)))
+          AddPlace(Made.Target.Id, With(EFixedView::Handle));
+        else if (Made.Target.Kind == EOperand::Place ||
+                 Made.Target.Kind == EOperand::Object)
+          Leaves();
+        return;
+      }
+      if (!Made.Result)
+        return;
       if (Result->isReferenceType()) {
         if (!Result.getNonReferenceType().isConstQualified())
           AddRegister(Made.Result, With(EFixedView::Object));
@@ -9000,6 +9055,12 @@ void CVerification::fixedUses() {
       if (!bTarget)
         break;
       const auto *Field = dyn_cast_or_null<FieldDecl>(Made.Declaration);
+      // A member a pointer to data member names (`M.*pm`): which one can't be
+      // told, so it is taken for a part of it.
+      if (!Made.Declaration) {
+        AddRegister(Made.Result, With(EFixedView::Object));
+        break;
+      }
       if (!Field || Field->isMutable() || Field->getType()->isReferenceType())
         break;
       // A data member of a declared owner that is a part of it: the owner's
@@ -9167,8 +9228,8 @@ void CVerification::fixedUses() {
                 Solver.place(Made.Target.Id).Path.empty()) ||
                FixedFollowed.contains(Made.Target.Id)))
             AddPlace(Made.Target.Id, With(EFixedView::Handle));
-          else if (!AllowedWhileConstructing(bObject))
-            Change(At);
+          else
+            Leaves();
           return;
         }
         Changed(bObject, false);
@@ -9322,6 +9383,31 @@ void CVerification::fixedUses() {
         Leaves();
         break;
       }
+      // A handle given to an operator not as its object (A5, the old engine's
+      // handleOperator): compared, it reads; a free `*` or `[]` gives what it
+      // is into; any other changes it.
+      if (View.Kind == EFixedView::Handle && Callee &&
+          Callee->getOverloadedOperator() != OO_None) {
+        switch (Callee->getOverloadedOperator()) {
+        case OO_EqualEqual:
+        case OO_ExclaimEqual:
+        case OO_Less:
+        case OO_LessEqual:
+        case OO_Greater:
+        case OO_GreaterEqual:
+        case OO_Spaceship:
+          continue;
+        case OO_Star:
+        case OO_Subscript:
+          if (!Method) {
+            Accessor(false);
+            continue;
+          }
+          break;
+        default:
+          break;
+        }
+      }
       // A copy of a handle (its copy or move constructor): another handle.
       if (View.Kind == EFixedView::Handle) {
         const auto *Constructor = dyn_cast_or_null<CXXConstructorDecl>(Callee);
@@ -9363,6 +9449,31 @@ void CVerification::fixedUses() {
     case EOp::Ret: {
       if (Position != 0)
         break;
+      // A default argument's root gives its value to its parameter: one by
+      // reference or pointer to non-const, or a handle by value, defaulted to
+      // it is a change, decided once where it is written (r334, r335).
+      if (const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(IR.Owner)) {
+        const QualType Type = Parameter->getType();
+        if (View.Kind == EFixedView::Handle ||
+            (Type->isReferenceType()
+                 ? !Type.getNonReferenceType().isConstQualified()
+                 : Type->isPointerType() && View.Kind == EFixedView::Pointer &&
+                       !Type->getPointeeType().isConstQualified()))
+          Change(At);
+        break;
+      }
+      // A default member initializer's root gives its value to its member:
+      // stored there (a view kept in a member leaves, in a constructor too).
+      if (const auto *Field = dyn_cast_or_null<FieldDecl>(IR.Owner)) {
+        const QualType Type = Field->getType();
+        if (View.Kind == EFixedView::Handle ||
+            (Type->isReferenceType()
+                 ? !Type.getNonReferenceType().isConstQualified()
+                 : Type->isPointerType() && View.Kind == EFixedView::Pointer &&
+                       !Type->getPointeeType().isConstQualified()))
+          Leaves();
+        break;
+      }
       const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
       const QualType Result =
           Function ? Function->getReturnType() : QualType();
