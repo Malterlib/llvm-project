@@ -29,8 +29,6 @@ void CoroutineReferenceCaptureCheck::registerMatchers(MatchFinder *Finder) {
   Finder->addMatcher(lambdaExpr().bind("lambda"), this);
 }
 
-static const llvm::ArrayRef<StringRef> AsyncDestroyNames(AsyncDestroyFunctions);
-
 /// Whether \p E, through parentheses, implicit nodes and `fg_Move`, is the
 /// cleanup argument of a call of `fg_AsyncDestroy`.
 static bool isAsyncDestroyArgument(const Expr *E, ASTContext &Context) {
@@ -47,8 +45,12 @@ static bool isAsyncDestroyArgument(const Expr *E, ASTContext &Context) {
       }
       // A guard that is returned, or moved elsewhere, runs the cleanup after
       // the variables are gone.
-      return asCallTo(Call, AsyncDestroyNames) && Call->getNumArgs() >= 1 &&
-             Call->getArg(0)->IgnoreUnlessSpelledInSource() ==
+      CAsyncDestroyFunction Destroy;
+      const Expr *Argument = asAsyncDestroyCall(Call, &Destroy)
+                                 ? Destroy.cleanupOf(Call)
+                                 : nullptr;
+      return Argument &&
+             Argument->IgnoreUnlessSpelledInSource() ==
                  Node.get<Expr>()->IgnoreUnlessSpelledInSource() &&
              isCleanupJoined(Call, Context);
     }

@@ -127,6 +127,43 @@ inline constexpr llvm::StringRef AsyncDestroyFunctions[] = {
     "fg_AsyncDestroy", "fg_AsyncDestroyByValue", "fg_AsyncDestroyGeneric",
     "fg_AsyncDestroyLogError"};
 
+/// A function that returns an async destroy, as every check reads it: an
+/// awaiter whose `co_await` gives a guard, which runs a cleanup when the
+/// awaiting scope ends. The one answer of "is this an async destroy, and
+/// which argument is its cleanup" (asyncDestroyOf). Its only input is the
+/// table AsyncDestroyFunctions, whose functions take the cleanup as their
+/// first argument and say nothing of what the guard reads when the scope ends.
+struct CAsyncDestroyFunction {
+  /// The function; null when it isn't one.
+  const FunctionDecl *Function = nullptr;
+  /// The index, among a call's arguments, of the cleanup: the callable the
+  /// guard runs when the scope ends. None when it has no such argument.
+  std::optional<unsigned> Cleanup;
+  /// The indices of the arguments whose objects the guard uses when the scope
+  /// ends; the table tells none.
+  llvm::SmallVector<unsigned, 2> ReadAtScopeEnd;
+  /// The name to print for it.
+  StringRef Name;
+
+  explicit operator bool() const { return Function; }
+  /// The cleanup argument of \p Call, a call of the function; null when it
+  /// has none.
+  const Expr *cleanupOf(const CallExpr *Call) const;
+};
+
+/// Whether \p Function returns an async destroy, and how
+/// (CAsyncDestroyFunction).
+CAsyncDestroyFunction asyncDestroyOf(const FunctionDecl *Function);
+
+/// asyncDestroyOf the function \p Call names, its direct callee.
+CAsyncDestroyFunction asyncDestroyCall(const CallExpr *Call);
+
+/// \p E as a call of a free function that returns an async destroy, in the
+/// shapes asCallTo sees through, with what it is in \p Destroy; null
+/// otherwise.
+const CallExpr *asAsyncDestroyCall(const Expr *E,
+                                   CAsyncDestroyFunction *Destroy = nullptr);
+
 /// The blocks of \p Graph that can run: those reachable from its entry,
 /// indexed by block ID.
 llvm::BitVector reachableBlocks(const CFG &Graph);

@@ -54,18 +54,20 @@ namespace {
 AST_MATCHER(CallExpr, callsAsyncDestroyIndirectly) {
   if (Node.getDirectCallee())
     return false;
-  const FunctionDecl *Called = functionCalledBy(&Node);
-  return Called && Called->getIdentifier() &&
-         llvm::is_contained(llvm::ArrayRef<StringRef>(AsyncDestroyFunctions),
-                            identifierTextOf(Called));
+  return bool(asyncDestroyOf(functionCalledBy(&Node)));
+}
+
+/// Whether \p Node is a function that returns an async destroy
+/// (asyncDestroyOf).
+AST_MATCHER(FunctionDecl, returnsAsyncDestroy) {
+  return bool(asyncDestroyOf(&Node));
 }
 } // namespace
 
 void AsyncDestroyCheck::registerMatchers(MatchFinder *Finder) {
-  const auto Names =
-      hasAnyName(llvm::ArrayRef<StringRef>(AsyncDestroyFunctions));
   Finder->addMatcher(
-      callExpr(callee(functionDecl(Names)), unless(isInUnevaluatedContext()))
+      callExpr(callee(functionDecl(returnsAsyncDestroy())),
+               unless(isInUnevaluatedContext()))
           .bind("destroy"),
       this);
   // Also through a local pointer to one, `auto fDestroy =
@@ -392,13 +394,14 @@ static const Stmt *finishingAt(const DeclRefExpr *Named, ASTContext &Context) {
   return nullptr;
 }
 
-/// Reports where a pointer that the cleanup of \p Call, named \p Name,
-/// captures by reference, and whose pointee the cleanup uses when it runs,
-/// is pointed at a local of \p Function declared after the guard \p Guard,
-/// which is destroyed before the guard runs the cleanup. The pointer is each
-/// slot a by-reference capture designates (designatedSlots), past local
-/// references; what it holds where the cleanup can run is asked of the slot
-/// analysis (localSlotDefinitionsReaching), which tells every definition of
+/// Reports where a pointer that the cleanup \p Callable of an async destroy
+/// named \p Name captures by reference, and whose pointee the cleanup uses
+/// when it runs, is pointed at a local of \p Function declared after the
+/// guard \p Guard, which is destroyed before the guard runs the cleanup. The
+/// pointer is each slot a by-reference capture designates (designatedSlots),
+/// past local references; what it holds where the cleanup can run is asked
+/// of the slot analysis (localSlotDefinitionsReaching), which tells every
+/// definition of
 /// it, an assignment, also through what designates it, a swap, an exchange, a
 /// setter or a local closure that assigns it where it runs: each definition
 /// that points it at such a local, made where the guard isn't finished on
@@ -409,12 +412,11 @@ static const Stmt *finishingAt(const DeclRefExpr *Named, ASTContext &Context) {
 /// function of (finishingAt), also in a local closure called, each way
 /// through whose body does that (passesOnEachWay). Unless what it is pointed
 /// at is alive where the cleanup keeps it (Rule K, reportLifetime).
-static void checkRetargets(MalterlibCheck &Check, const CallExpr *Call,
+static void checkRetargets(MalterlibCheck &Check, const Expr *Callable,
                            const FunctionDecl *Function, const VarDecl *Guard,
                            llvm::ArrayRef<const VarDecl *> Aliases,
                            StringRef Name, ASTContext &Context) {
-  const LambdaExpr *Cleanup =
-      Call->getNumArgs() >= 1 ? cleanupLambdaOf(Call->getArg(0)) : nullptr;
+  const LambdaExpr *Cleanup = Callable ? cleanupLambdaOf(Callable) : nullptr;
   const Stmt *Body = Function->getBody();
   if (!Cleanup || !Body)
     return;
@@ -596,11 +598,12 @@ void AsyncDestroyCheck::checkAsyncDestroy(const CallExpr *Call,
   const DynTypedNode Parent =
       outerParent(DynTypedNode::create(*Call), Context);
   const auto *Await = Parent.get<CoroutineSuspendExpr>();
-  const FunctionDecl *Callee = functionCalledBy(Call);
-  if (!Callee)
+  const CAsyncDestroyFunction Destroy = asyncDestroyOf(functionCalledBy(Call));
+  if (!Destroy)
     return;
-  const StringRef Name =
-      Callee->getIdentifier() ? identifierTextOf(Callee) : StringRef();
+  const StringRef Name = Destroy.Name;
+  // The callable the guard runs when the scope ends.
+  const Expr *Callable = Destroy.cleanupOf(Call);
 
   // A function that returns the awaiter leaves the awaiting to its caller,
   // also through a local it is kept in that is only returned, `auto Awaiter
@@ -646,7 +649,6 @@ void AsyncDestroyCheck::checkAsyncDestroy(const CallExpr *Call,
   // `fg_AsyncDestroy`, unlike `fg_AsyncDestroyByValue`, which keeps a copy, is
   // returned as it is, not converted to one that keeps a copy: a temporary or
   // a local of the function that returns it is gone by then.
-  const Expr *Callable = Call->getNumArgs() >= 1 ? Call->getArg(0) : nullptr;
   const auto *Awaiter = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
       Call->getType()->getAsCXXRecordDecl());
   const FunctionDecl *Returning =
@@ -1089,7 +1091,7 @@ void AsyncDestroyCheck::checkAsyncDestroy(const CallExpr *Call,
       }
       // A pointer the cleanup reads, pointed later at a local that is
       // destroyed before it runs.
-      checkRetargets(*this, Call, Function, Variable,
+      checkRetargets(*this, Callable, Function, Variable,
                      llvm::SmallVector<const VarDecl *, 4>(Aliases.begin(),
                                                            Aliases.end()),
                      Name, Context);
@@ -1097,8 +1099,8 @@ void AsyncDestroyCheck::checkAsyncDestroy(const CallExpr *Call,
   }
 
   // Also one a factory makes, `fg_AsyncDestroy(fMakeCleanup())`.
-  if (Call->getNumArgs() >= 1) {
-    if (const LambdaExpr *Cleanup = cleanupLambdaOf(Call->getArg(0))) {
+  if (Callable) {
+    if (const LambdaExpr *Cleanup = cleanupLambdaOf(Callable)) {
       // What its call operator is instantiated as, of a generic one.
       const CXXMethodDecl *Pattern = Cleanup->getCallOperator();
       for (const FunctionDecl *Operator :

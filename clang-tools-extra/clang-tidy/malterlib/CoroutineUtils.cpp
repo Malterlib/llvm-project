@@ -648,9 +648,7 @@ static bool lambdaNeverSuspendsUncached(const FunctionDecl *Operator) {
     }
     static bool isAsyncDestroy(const Stmt *S) {
       const auto *Call = dyn_cast_or_null<CallExpr>(S);
-      return Call && llvm::is_contained(
-                         llvm::ArrayRef<StringRef>(AsyncDestroyFunctions),
-                         calleeName(Call));
+      return Call && asyncDestroyCall(Call);
     }
     // The cleanups of `fg_AsyncDestroy` in \p Compound whose guard is
     // cleared, `Cleanup.f_Clear()`, after nothing that can leave or throw,
@@ -1164,7 +1162,7 @@ static bool isSuspensionImpl(const Stmt *S, int Depth) {
       }))
     return false;
   return !asCallTo(Operand, {"fg_OnResume", "fg_MoveThis", "fg_CopyThis"}) &&
-         !asCallTo(Operand, llvm::ArrayRef<StringRef>(AsyncDestroyFunctions)) &&
+         !asAsyncDestroyCall(Operand) &&
          !isNonSuspendingLambdaCall(Operand, Depth);
 }
 
@@ -15392,7 +15390,10 @@ holderAwaits(const Expr *Init, const ASTContext *Context) {
   return Awaits;
 }
 
-const CallExpr *asCallTo(const Expr *E, llvm::ArrayRef<StringRef> Names) {
+/// \p E, ignoring parentheses, implicit nodes and a construction from one
+/// argument, as a call of a free function, not a member or an operator; null
+/// otherwise.
+static const CallExpr *asFreeFunctionCall(const Expr *E) {
   if (!E)
     return nullptr;
   E = E->IgnoreImplicit()->IgnoreParens()->IgnoreImplicit();
@@ -15402,8 +15403,50 @@ const CallExpr *asCallTo(const Expr *E, llvm::ArrayRef<StringRef> Names) {
   const auto *Call = dyn_cast<CallExpr>(E);
   if (!Call || isMemberCall(Call) || isa<CXXOperatorCallExpr>(Call))
     return nullptr;
+  return Call;
+}
+
+const CallExpr *asCallTo(const Expr *E, llvm::ArrayRef<StringRef> Names) {
+  const CallExpr *Call = asFreeFunctionCall(E);
+  if (!Call)
+    return nullptr;
   const StringRef Name = calleeName(Call);
   return !Name.empty() && llvm::is_contained(Names, Name) ? Call : nullptr;
+}
+
+const Expr *CAsyncDestroyFunction::cleanupOf(const CallExpr *Call) const {
+  return Function && Call && Cleanup && *Cleanup < Call->getNumArgs()
+             ? Call->getArg(*Cleanup)
+             : nullptr;
+}
+
+CAsyncDestroyFunction asyncDestroyOf(const FunctionDecl *Function) {
+  CAsyncDestroyFunction Destroy;
+  if (!Function || !Function->getIdentifier())
+    return Destroy;
+  const StringRef Name = identifierTextOf(Function);
+  if (!llvm::is_contained(llvm::ArrayRef<StringRef>(AsyncDestroyFunctions),
+                          Name))
+    return Destroy;
+  Destroy.Function = Function;
+  Destroy.Cleanup = 0;
+  Destroy.Name = Name;
+  return Destroy;
+}
+
+CAsyncDestroyFunction asyncDestroyCall(const CallExpr *Call) {
+  return asyncDestroyOf(Call ? Call->getDirectCallee() : nullptr);
+}
+
+const CallExpr *asAsyncDestroyCall(const Expr *E,
+                                   CAsyncDestroyFunction *Destroy) {
+  const CallExpr *Call = asFreeFunctionCall(E);
+  CAsyncDestroyFunction Found = asyncDestroyCall(Call);
+  if (!Found)
+    return nullptr;
+  if (Destroy)
+    *Destroy = std::move(Found);
+  return Call;
 }
 
 const Stmt *firstCaptureUseAfterSuspension(const CXXMethodDecl *CallOperator,
@@ -17731,10 +17774,11 @@ asyncDestroyLambdas(const VarDecl *Holder) {
         Await ? dyn_cast<CallExpr>(
                     skipWrappers(Await->getOperand())->IgnoreParenImpCasts())
               : nullptr;
-    if (!Call || Call->getNumArgs() < 1 ||
-        !llvm::is_contained(AsyncDestroyFunctions, calleeName(Call)))
+    const Expr *Argument =
+        Call ? asyncDestroyCall(Call).cleanupOf(Call) : nullptr;
+    if (!Argument)
       continue;
-    if (const LambdaExpr *Lambda = cleanupLambdaOf(Call->getArg(0)))
+    if (const LambdaExpr *Lambda = cleanupLambdaOf(Argument))
       Lambdas.push_back(Lambda);
   }
   return Lambdas;

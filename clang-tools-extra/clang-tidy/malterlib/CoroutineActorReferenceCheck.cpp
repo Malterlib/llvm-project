@@ -1310,12 +1310,17 @@ static bool isDeferredCleanup(const LambdaExpr *Lambda, const VarDecl *Variable,
         Divide && Divide->getOperator() == OO_Slash)
       return false;
     if (const auto *Call = Parents[0].get<CallExpr>()) {
-      if (Call->getNumArgs() < 1 || asLambda(Call->getArg(0)) != Lambda)
+      // What an async destroy runs is its cleanup argument, what a scope exit
+      // function runs its first.
+      const CAsyncDestroyFunction Destroy = asyncDestroyCall(Call);
+      const Expr *Run = Destroy                   ? Destroy.cleanupOf(Call)
+                        : Call->getNumArgs() >= 1 ? Call->getArg(0)
+                                                  : nullptr;
+      if (!Run || asLambda(Run) != Lambda)
         return false;
       const StringRef Name = calleeName(Call);
       // Run when the coroutine ends, unless awaited before.
-      if (llvm::is_contained(llvm::ArrayRef<StringRef>(AsyncDestroyFunctions),
-                             Name)) {
+      if (Destroy) {
         bool AwaitedEarly = false;
         if (!isCleanupJoined(Call, Context, &AwaitedEarly) || AwaitedEarly)
           return false;

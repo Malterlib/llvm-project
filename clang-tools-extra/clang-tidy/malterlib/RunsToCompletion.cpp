@@ -608,11 +608,12 @@ static bool decideJoinGuard(const VarDecl *Guard, const VarDecl *Collection,
   const auto *Await = dyn_cast<CoawaitExpr>(Init);
   if (!Await)
     return false;
-  const CallExpr *Call = asCallTo(
-      Await->getOperand(), llvm::ArrayRef<StringRef>(AsyncDestroyFunctions));
-  if (!Call || Call->getNumArgs() < 1)
+  CAsyncDestroyFunction Destroy;
+  const CallExpr *Call = asAsyncDestroyCall(Await->getOperand(), &Destroy);
+  const Expr *Argument = Call ? Destroy.cleanupOf(Call) : nullptr;
+  if (!Argument)
     return false;
-  const LambdaExpr *Cleanup = asLambda(Call->getArg(0));
+  const LambdaExpr *Cleanup = asLambda(Argument);
   const CompoundStmt *Body = Cleanup ? Cleanup->getCompoundStmtBody() : nullptr;
   if (!Body)
     return false;
@@ -1147,14 +1148,13 @@ std::optional<RunsToCompletionJoin> joinOf(const Expr *Future,
     // The cleanup of an awaited `fg_AsyncDestroy`, which its guard starts
     // when its scope ends and the coroutine joins when it finishes, after its
     // locals are gone, or where the guard is awaited early.
-    if (const auto *Call = dyn_cast<CallExpr>(ParentExpr);
-        Call && Call->getNumArgs() >= 1 &&
-        isSameOperand(Call->getArg(0), Child) &&
-        llvm::is_contained(llvm::ArrayRef<StringRef>(AsyncDestroyFunctions),
-                           calleeName(Call))) {
-      SourceLocation EarlyAwait;
-      if (const VarDecl *Guard = cleanupGuard(Call, Context, EarlyAwait))
-        return RunsToCompletionJoin{Guard, nullptr, EarlyAwait};
+    if (const auto *Call = dyn_cast<CallExpr>(ParentExpr)) {
+      if (const Expr *Argument = asyncDestroyCall(Call).cleanupOf(Call);
+          Argument && isSameOperand(Argument, Child)) {
+        SourceLocation EarlyAwait;
+        if (const VarDecl *Guard = cleanupGuard(Call, Context, EarlyAwait))
+          return RunsToCompletionJoin{Guard, nullptr, EarlyAwait};
+      }
     }
     return std::nullopt;
   }
@@ -1288,9 +1288,8 @@ lambdaJoinUncached(const LambdaExpr *Lambda, ASTContext &Context,
     // the cleanup of `fg_AsyncDestroy` runs when its guard is destroyed.
     const bool FirstArgument =
         Call->getNumArgs() >= 1 && asLambda(Call->getArg(0)) == Lambda;
-    if (FirstArgument &&
-        llvm::is_contained(llvm::ArrayRef<StringRef>(AsyncDestroyFunctions),
-                           calleeName(Call))) {
+    if (const Expr *Argument = asyncDestroyCall(Call).cleanupOf(Call);
+        Argument && asLambda(Argument) == Lambda) {
       SourceLocation EarlyAwait;
       if (const VarDecl *Guard = cleanupGuard(Call, Context, EarlyAwait))
         return RunsToCompletionJoin{Guard, nullptr, EarlyAwait};
