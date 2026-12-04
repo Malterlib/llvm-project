@@ -344,6 +344,12 @@ private:
   /// The body the code of context \p Ctx is written in: the innermost lambda
   /// called in place, or the root's function, block or method.
   const Decl *bodyOf(unsigned Ctx) const;
+  /// CInstruction::CastsAwayOperands of \p Made, by its callee's declaration.
+  uint32_t castsAwayOperands(const CInstruction &Made);
+  /// A `ptr unconst` of \p From, written as \p E, whose source operand is
+  /// \p Operand: a cast that takes const away, or a cast helper's call.
+  COperand unconsted(unsigned Ctx, const Expr *E, const Expr *Operand,
+                     COperand From, QualType FromPointee, QualType ToPointee);
   // The parts of a root.
   bool lowerFunction(const FunctionDecl *Function, const Stmt *Body);
   bool lowerCoroutine(const FunctionDecl *Function,
@@ -4524,6 +4530,39 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
       Callee->getBuiltinID() == Builtin::BI__builtin_malterlib_destroy &&
       Arguments.size() == 2)
     return malterlibDestroy(Ctx, E, Arguments);
+  // A cast helper's call (a DMibReturnsPart() parameter whose type its
+  // result is without const, `fg_RemoveQualifiers`): the step that takes the
+  // const away from its argument, as a cast is (CONTRACTS.md §2.12 phase 2).
+  // A free or static function only: its arguments are its parameters. Only
+  // where the result is the argument's object itself (the same type without
+  // const): malterlib-cast-away-const takes a wider set as its helpers (any
+  // const its result lacks, `int &f(DMibReturnsPart() CIt const &)`), whose
+  // result is another object, a call as any.
+  auto SameObject = [&](QualType From, QualType To) {
+    return Context.hasSameUnqualifiedType(From, To);
+  };
+  if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+      Callee && (!Method || !Method->isImplicitObjectMemberFunction()))
+    if (const std::optional<unsigned> Helper =
+            castHelperParameter(Callee, constFacts(), Context);
+        Helper && *Helper < Arguments.size() && *Helper < E->getNumArgs()) {
+      const Expr *Argument = E->getArg(*Helper);
+      const QualType Result = E->getCallReturnType(Context);
+      if (Argument->isGLValue() && Result->isReferenceType() &&
+          SameObject(Argument->getType(), Result.getNonReferenceType()))
+        // (A glvalue argument is given as its address, argumentsOf.)
+        return derefOf(Ctx, E,
+                       unconsted(Ctx, E, Argument, Arguments[*Helper],
+                                 Argument->getType(),
+                                 Result.getNonReferenceType()));
+      if (!Argument->isGLValue() && Result->isPointerType() &&
+          Argument->getType()->isPointerType() &&
+          SameObject(Argument->getType()->getPointeeType(),
+                     Result->getPointeeType()))
+        return unconsted(Ctx, E, Argument, Arguments[*Helper],
+                         Argument->getType()->getPointeeType(),
+                         Result->getPointeeType());
+    }
   // A builtin, by its ID (LOWERING.md §9's builtin list, review 6's #10):
   // a value computation, a call with a known meaning (or a library
   // function's, a call like any), or else an `unknown` over its operands.
@@ -4963,6 +5002,50 @@ const APValue *nonOdrConstant(const Expr *E) {
   return nullptr;
 }
 
+uint32_t CLowering::castsAwayOperands(const CInstruction &Made) {
+  if (Made.Op != EOp::Call && Made.Op != EOp::Construct)
+    return 0;
+  const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+  if (!Callee)
+    return 0;
+  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+  const unsigned Shift = Made.Op == EOp::Call && Method &&
+                                 Method->isImplicitObjectMemberFunction()
+                             ? 1
+                             : 0;
+  uint32_t Mask = 0;
+  // The object of a const member function declared so.
+  if (Shift && Method->isConst() && !Made.Operands.empty() &&
+      castAwayConstCredited(Method, constFacts(), Context))
+    Mask |= 1u;
+  for (unsigned k = Shift; k < Made.Operands.size() && k < DiscardedResultBit;
+       ++k)
+    if (k - Shift < Callee->getNumParams() &&
+        castAwayConstCredited(Callee->getParamDecl(k - Shift), constFacts(),
+                              Context))
+      Mask |= 1u << k;
+  return Mask;
+}
+
+COperand CLowering::unconsted(unsigned Ctx, const Expr *E,
+                              const Expr *Operand, COperand From,
+                              QualType FromPointee, QualType ToPointee) {
+  // The view it forms is of the declarations malterlib-cast-away-const's
+  // peeling traces the operand back to (CONTRACTS.md §2.12 phase 2).
+  const CCastAwayConstTrace Trace =
+      castAwayConstTrace(Operand, bodyOf(Ctx), constFacts(), Context);
+  const unsigned Register =
+      emitResult(EOp::Pointer, Ctx, E, false, {}, {From}, nullptr,
+                 static_cast<uint8_t>(EPointer::Unconst));
+  CInstruction &Made = IR.Blocks[Current].Instructions.back();
+  Made.ObjectType = FromPointee;
+  Made.Type = ToPointee;
+  Made.Traced.assign(Trace.Declarations.begin(), Trace.Declarations.end());
+  Made.bUntraced = Trace.bUntraced;
+  Made.bUntracedPlace = Trace.bUntracedPlace;
+  return {EOperand::Register, Register};
+}
+
 const Decl *CLowering::bodyOf(unsigned Ctx) const {
   for (unsigned At = Ctx; At; At = Contexts[At].Parent)
     if (Contexts[At].Kind == EContext::InlinedLambda && Contexts[At].Lambda)
@@ -4996,22 +5079,9 @@ COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
   // A cast that removes const: `ptr unconst`, with the types its operand and
   // its result point or refer to (CONTRACTS.md §2.5.0, "A cast that removes
   // const forms a view": the rules judge it by its pointee type).
-  // The view it forms is of the declarations malterlib-cast-away-const's
-  // peeling traces the operand back to (CONTRACTS.md §2.12 phase 2).
   auto Unconsted = [&](COperand From, QualType FromPointee,
                        QualType ToPointee) -> COperand {
-    const CCastAwayConstTrace Trace =
-        castAwayConstTrace(Operand, bodyOf(Ctx), constFacts(), Context);
-    const unsigned Register =
-        emitResult(EOp::Pointer, Ctx, E, false, {}, {From}, nullptr,
-                   static_cast<uint8_t>(EPointer::Unconst));
-    CInstruction &Made = IR.Blocks[Current].Instructions.back();
-    Made.ObjectType = FromPointee;
-    Made.Type = ToPointee;
-    Made.Traced.assign(Trace.Declarations.begin(), Trace.Declarations.end());
-    Made.bUntraced = Trace.bUntraced;
-    Made.bUntracedPlace = Trace.bUntracedPlace;
-    return {EOperand::Register, Register};
+    return unconsted(Ctx, E, Operand, From, FromPointee, ToPointee);
   };
   // Whether a pointer or reference changes its pointee's const.
   auto Qualification = [&]() -> COperand {
@@ -7649,9 +7719,11 @@ void CLowering::markConstViews() {
   };
   for (CBlock &Block : IR.Blocks)
     for (CInstruction &Made : Block.Instructions) {
+      Made.CastsAwayOperands = castsAwayOperands(Made);
       for (unsigned k = 0; k < Made.Operands.size() && k < DiscardedResultBit;
            ++k)
-        if (Const(Made.Operands[k], k < Made.OperandSources.size() &&
+        if (!((Made.CastsAwayOperands >> k) & 1) &&
+            Const(Made.Operands[k], k < Made.OperandSources.size() &&
                                             Made.OperandSources[k]
                                         ? Made.OperandSources[k]
                                         : Made.Source))
@@ -7696,6 +7768,49 @@ void CLowering::markConstViews() {
                  Old.discardedSlotResult(Call))
           Made.ConstViews |= 1u << DiscardedResultBit;
     }
+  // The slot a call gives, given on (its address, through conversions that
+  // keep it) to a parameter declared DMibCastsAwayConst or as the object of a
+  // const member function declared so: formed without the const bit there
+  // too (CastsAwayOperands, CONTRACTS.md §2.12 phase 2).
+  llvm::DenseMap<unsigned, llvm::SmallVector<std::pair<CInstruction *, unsigned>,
+                                             2>>
+      Users;
+  for (CBlock &Block : IR.Blocks)
+    for (CInstruction &Made : Block.Instructions) {
+      for (unsigned k = 0; k < Made.Operands.size(); ++k)
+        if (Made.Operands[k].Kind == EOperand::Register)
+          Users[Made.Operands[k].Id].push_back({&Made, k});
+      if (Made.Target.Kind == EOperand::Register)
+        Users[Made.Target.Id].push_back({&Made, ConstTargetBit});
+    }
+  auto GivenToCastsAway = [&](unsigned Register) {
+    llvm::SmallVector<unsigned, 4> Work{Register};
+    llvm::DenseSet<unsigned> Seen;
+    while (!Work.empty()) {
+      const unsigned At = Work.pop_back_val();
+      if (!Seen.insert(At).second)
+        continue;
+      for (const auto &[User, k] : Users.lookup(At)) {
+        if (k < 32 && ((User->CastsAwayOperands >> k) & 1))
+          return true;
+        const bool bKeeps =
+            ((User->Op == EOp::Addr || User->Op == EOp::Deref) &&
+             k == ConstTargetBit) ||
+            User->Op == EOp::Move ||
+            (User->Op == EOp::Pointer &&
+             static_cast<EPointer>(User->Kind) != EPointer::ToInt &&
+             static_cast<EPointer>(User->Kind) != EPointer::FromInt);
+        if (bKeeps && User->Result)
+          Work.push_back(User->Result);
+      }
+    }
+    return false;
+  };
+  for (CBlock &Block : IR.Blocks)
+    for (CInstruction &Made : Block.Instructions)
+      if (Made.Op == EOp::Call && ((Made.ConstViews >> ConstResultBit) & 1) &&
+          Made.Result && GivenToCastsAway(Made.Result))
+        Made.ConstViews &= ~(1u << ConstResultBit);
   // The views discarded by a cast to `void`, which the lowering leaves out
   // (consumed on the spot, CONTRACTS.md §2.5.0, 2026-12-03): found in the
   // function's own statements.

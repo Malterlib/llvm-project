@@ -333,6 +333,12 @@ struct CInstruction {
   /// `addr`, a `deref`, a load's or a store's place), ConstSelfBit of the
   /// member a `field` names. Every other view is non-const.
   uint32_t ConstViews = 0;
+  /// Of a call and a construct: bit k when operand k is bound to a parameter
+  /// declared DMibCastsAwayConst, or is the object of a const member function
+  /// declared so (CONTRACTS.md §2.12 phase 2): a view formed in it is a
+  /// formation without the const bit, whatever its formation says (the
+  /// callee may take the const away).
+  uint32_t CastsAwayOperands = 0;
 };
 /// The bits of CInstruction::ConstViews that aren't operands'. Of a call
 /// whose result is a reference to a pointer, DiscardedResultBit: that view

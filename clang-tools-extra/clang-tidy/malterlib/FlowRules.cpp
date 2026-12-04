@@ -1060,9 +1060,12 @@ private:
   /// \p User's bit \p Slot for \p Operand itself; CONTRACTS.md §2.5.0,
   /// 2026-12-03: nothing else makes a view const); a loaded or computed value
   /// shows none.
+  /// With \p bWithoutConst (an operand bound to what may take the const away,
+  /// CInstruction::CastsAwayOperands), no formation's bit makes a view const.
   void formViews(const COperand &Operand, const CInstruction *User,
                  unsigned Slot, llvm::SmallVectorImpl<const Decl *> &Out,
-                 llvm::DenseSet<unsigned> &Seen) const;
+                 llvm::DenseSet<unsigned> &Seen,
+                 bool bWithoutConst = false) const;
   /// A non-const view the instruction consumes on the spot (CONTRACTS.md
   /// §2.5.0, 2026-12-03: loaded through, tested, discarded, a store's
   /// destination), listed in the debug mode.
@@ -2305,7 +2308,8 @@ void CVerification::call(const CInstruction &Instruction, CState &S) {
 void CVerification::formViews(const COperand &Operand,
                               const CInstruction *User, unsigned Slot,
                               llvm::SmallVectorImpl<const Decl *> &Out,
-                              llvm::DenseSet<unsigned> &Seen) const {
+                              llvm::DenseSet<unsigned> &Seen,
+                              bool bWithoutConst) const {
   auto Add = [&](const Decl *Declared) {
     if (Declared && !llvm::is_contained(Out, Declared))
       Out.push_back(Declared);
@@ -2316,7 +2320,7 @@ void CVerification::formViews(const COperand &Operand,
   case EOperand::Object:
     if (!(User && Slot < 32 && Slot != ConstResultBit &&
           Slot != DiscardedResultBit &&
-          ((User->ConstViews >> Slot) & 1)))
+          ((User->ConstViews >> Slot) & 1) && !bWithoutConst))
       Add(declarationOf(Operand.Id));
     return;
   case EOperand::Register:
@@ -2337,16 +2341,17 @@ void CVerification::formViews(const COperand &Operand,
     const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
     switch (Made.Op) {
     case EOp::Field:
-      if (!((Made.ConstViews >> ConstSelfBit) & 1))
+      if (!((Made.ConstViews >> ConstSelfBit) & 1) || bWithoutConst)
         Add(Made.Declaration);
       break;
     case EOp::Move:
       for (unsigned k = 0; k < Made.Operands.size(); ++k)
-        formViews(Made.Operands[k], &Made, k, Out, Seen);
+        formViews(Made.Operands[k], &Made, k, Out, Seen, bWithoutConst);
       break;
     case EOp::Addr:
     case EOp::Deref:
-      formViews(Made.Target, &Made, ConstTargetBit, Out, Seen);
+      formViews(Made.Target, &Made, ConstTargetBit, Out, Seen,
+                bWithoutConst);
       break;
     case EOp::Pointer:
       // A conversion keeps the view, to const or from it as well: its
@@ -2379,9 +2384,10 @@ void CVerification::formViews(const COperand &Operand,
       case EPointer::Dynamic:
       case EPointer::OrNull:
         if (Made.Operands.empty())
-          formViews(Made.Target, &Made, ConstTargetBit, Out, Seen);
+          formViews(Made.Target, &Made, ConstTargetBit, Out, Seen,
+                bWithoutConst);
         else
-          formViews(Made.Operands[0], &Made, 0, Out, Seen);
+          formViews(Made.Operands[0], &Made, 0, Out, Seen, bWithoutConst);
         break;
       case EPointer::FromInt:
       case EPointer::ToInt:
@@ -2532,10 +2538,15 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
   // is a view formed there: ConstViews; so is a member named so on an object
   // reached through a pointer, as in a closure). So is the collection given
   // first to the free `begin` / `end` of a range-for over it (rangeForCall).
+  // An operand bound to a parameter declared DMibCastsAwayConst, or the
+  // object of a const member function declared so: a formation without the
+  // const bit (CONTRACTS.md §2.12 phase 2).
+  const bool bWithoutConst =
+      iOperand < 32 && ((Instruction.CastsAwayOperands >> iOperand) & 1);
   auto NoView = [&] {
     llvm::SmallVector<const Decl *, 2> Shown;
     llvm::DenseSet<unsigned> Seen;
-    formViews(Operand, &Instruction, 0, Shown, Seen);
+    formViews(Operand, &Instruction, 0, Shown, Seen, bWithoutConst);
     return Shown.empty();
   };
   if (Instruction.Op == EOp::Call && iOperand == 0)
@@ -2603,7 +2614,7 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
   }
   llvm::SmallVector<const Decl *, 2> Slots;
   llvm::DenseSet<unsigned> Seen;
-  formViews(Form, User, Slot, Slots, Seen);
+  formViews(Form, User, Slot, Slots, Seen, bWithoutConst);
   // Of the entries rule, an argument bound to a reference to non-const of a
   // member function of a declared owner (the object's own type) that has a
   // const twin for it is judged as given to that twin: made const, not a
