@@ -507,6 +507,35 @@ relied on.
     }
   };
 
+``DMibRunsGivenFunctionInPlace`` on a callable parameter says that the function
+calls the callable it is given only before it returns and keeps no copy of it.
+It is verified in the annotated function's own body: the callable, as it is or
+through a recognised move or forward, may only be called, or given to a
+parameter declared the same; storing it, returning it, copying it into a local
+or a closure that leaves, capturing it by reference in a lambda that isn't
+called in place, or giving it to any other parameter is reported where it is
+done. A closure written at an argument bound to such a parameter is judged by
+:doc:`malterlib-actor-phase <actor-phase>`'s entries rule as a lambda called in
+place there: its captures of the caller's locals keep what they hold, unless
+something in the caller or the closure can remove from the collection the entry
+came from.
+
+.. code-block:: c++
+
+  template <typename tf_CFunction>
+  bool fg_Visit(int _X, DMibRunsGivenFunctionInPlace tf_CFunction &&_fOnValid) // fine: only called
+  {
+    if (_X)
+      _fOnValid(_X);
+    return _X != 0;
+  }
+  template <typename tf_CFunction>
+  bool fg_VisitKeeps(int _X, DMibRunsGivenFunctionInPlace tf_CFunction &&_fOnValid)
+  {
+    static tf_CFunction s_fKept = _fOnValid; // reported: a copy kept after it returns
+    return _X != 0;
+  }
+
 Options
 -------
 
@@ -712,21 +741,3 @@ Options
    Malterlib options file adds ``TCFuture``, ``TCFutureWithFlags`` and
    ``TCUnsafeFuture``.
 
-.. option:: Engine
-
-   Which implementation verifies the annotations of this check
-   (``DMibKeepsGivenFunction``, ``DMibRunsGivenFunctionInPlace``): ``new``
-   (the analysis of each function body over its control flow, by declarations
-   only), ``old`` (the earlier implementation), or ``both`` (the new one's
-   reports, with a warning at each place where the two differ). When it isn't
-   given, `NewEngineRules` decides per rule.
-
-.. option:: NewEngineRules
-
-   Semicolon-separated list of the rules the new implementation verifies when
-   `Engine` isn't given, each named by one of its annotations; every other
-   rule is verified by the old one. The default names
-   ``DMibKeepsGivenFunction`` (and the rules of the other checks:
-   ``DMibStaticStorage``, ``DMibActorEntriesOf``, ``DMibReturnsPart``,
-   ``DMibReturnsThreadLocal``); ``DMibRunsGivenFunctionInPlace`` is verified
-   only when it is named here or `Engine` is ``new``.

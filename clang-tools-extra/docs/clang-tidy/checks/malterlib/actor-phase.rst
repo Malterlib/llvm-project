@@ -1160,6 +1160,28 @@ relied on.
     }
   };
 
+``DMibNotGivenBack`` on a parameter says that the function never gives back
+what it is given there: what it returns, by pointer, reference, view, iterator
+or handle, is never that argument, a part of it, nor what is reached through
+it, and it stores none of those where they can be read after the call (a
+member, a global, the heap, an out parameter, a parameter declared
+``DMibKeepsArgument``). It is verified in the annotated function's own body, at
+each return and at each such store, and reported there; a callee given only a
+view to const that isn't declared to keep it is trusted. A lookup whose key
+parameter is declared so is credited where it is called: a key that holds or
+points to an element doesn't make what the lookup gives unproven as an entry
+of the collection.
+
+.. code-block:: c++
+
+  struct CHint { CEntry *m_pEntry = nullptr; };
+  CEntry *f_FindHinted(DMibNotGivenBack CHint const &_Hint)
+  {
+    return _Hint.m_pEntry; // reported: what it returns is reached through _Hint
+  }
+  template <typename tf_CKey>
+  CEntry *f_FindEqual(DMibNotGivenBack tf_CKey &&_Key); // fine where its body only compares _Key
+
 Options
 -------
 
