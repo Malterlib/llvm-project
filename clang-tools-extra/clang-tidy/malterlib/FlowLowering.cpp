@@ -8517,6 +8517,111 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
   return Scan.bSet || Scan.bHolder || (Scan.bConst && Scan.bCast);
 }
 
+bool rootNamesFixedPlainly(const CRoot &Root, ASTContext &Context,
+                           CCastAwayConstFacts &Facts,
+                           llvm::function_ref<bool(const FieldDecl *)> Set,
+                           llvm::function_ref<bool(const FieldDecl *)> Const) {
+  struct CPlain : RecursiveASTVisitor<CPlain> {
+    ASTContext &Context;
+    CCastAwayConstFacts &Facts;
+    llvm::function_ref<bool(const FieldDecl *)> Set, Const;
+    bool bSet = false, bConst = false, bCast = false, bHolder = false;
+    llvm::DenseSet<const void *> Seen;
+    CPlain(ASTContext &Context, CCastAwayConstFacts &Facts,
+           llvm::function_ref<bool(const FieldDecl *)> Set,
+           llvm::function_ref<bool(const FieldDecl *)> Const)
+        : Context(Context), Facts(Facts), Set(Set), Const(Const) {}
+    bool shouldVisitImplicitCode() const { return true; }
+    // Not into the instantiations of a template the code names (a generic
+    // lambda's call operators are roots of their own).
+    // Each statement and each type once (a DAG); a default's expression
+    // where it is used.
+    bool TraverseStmt(Stmt *S, DataRecursionQueue * = nullptr) {
+      if (!S || !Seen.insert(S).second)
+        return true;
+      if (const auto *Argument = dyn_cast<CXXDefaultArgExpr>(S))
+        TraverseStmt(const_cast<Expr *>(Argument->getExpr()));
+      if (const auto *Initializer = dyn_cast<CXXDefaultInitExpr>(S))
+        TraverseStmt(const_cast<Expr *>(Initializer->getExpr()));
+      return RecursiveASTVisitor<CPlain>::TraverseStmt(S);
+    }
+    bool TraverseType(QualType T, bool TraverseQualifier = true) {
+      if (T.isNull() || !Seen.insert(T.getAsOpaquePtr()).second)
+        return true;
+      return RecursiveASTVisitor<CPlain>::TraverseType(T, TraverseQualifier);
+    }
+    void named(const ValueDecl *Declared) {
+      if (const auto *Indirect = dyn_cast_or_null<IndirectFieldDecl>(Declared))
+        for (const NamedDecl *Each : Indirect->chain())
+          named(dyn_cast<ValueDecl>(Each));
+      if (const auto *Field = dyn_cast_or_null<FieldDecl>(Declared)) {
+        bSet = bSet || Set(Field);
+        bConst = bConst || Const(Field);
+      }
+    }
+    bool VisitMemberExpr(MemberExpr *E) {
+      named(E->getMemberDecl());
+      return true;
+    }
+    bool VisitDeclRefExpr(DeclRefExpr *E) {
+      named(E->getDecl());
+      return true;
+    }
+    // The casts that can remove const: `const_cast`, and the C-style and
+    // functional casts that can be one.
+    bool VisitExplicitCastExpr(ExplicitCastExpr *E) {
+      bCast = bCast || isa<CXXConstCastExpr, CStyleCastExpr,
+                           CXXFunctionalCastExpr>(E);
+      return true;
+    }
+    bool VisitCallExpr(CallExpr *E) {
+      if (const FunctionDecl *Callee = E->getDirectCallee();
+          Callee && castHelperParameter(Callee, Facts, Context))
+        bCast = true;
+      holder(E);
+      return true;
+    }
+    bool VisitCXXConstructExpr(CXXConstructExpr *E) {
+      holder(E);
+      return true;
+    }
+    void holder(const Stmt *S) {
+      for (const auto &[Object, Fields] : holderChangedMembers(S, Context))
+        for (const FieldDecl *Field : Fields)
+          bHolder = bHolder || Set(Field);
+    }
+  } Plain(Context, Facts, Set, Const);
+  switch (Root.Kind) {
+  case ERootKind::Function:
+  case ERootKind::Lambda:
+    if (Root.Function) {
+      Plain.TraverseStmt(const_cast<Stmt *>(Root.Function->getBody()));
+      if (const auto *Constructor =
+              dyn_cast<CXXConstructorDecl>(Root.Function))
+        for (const CXXCtorInitializer *Initializer : Constructor->inits())
+          Plain.TraverseStmt(const_cast<Expr *>(Initializer->getInit()));
+    }
+    break;
+  case ERootKind::VariableInitializer:
+    if (Root.Variable)
+      Plain.TraverseStmt(const_cast<Expr *>(Root.Variable->getInit()));
+    break;
+  case ERootKind::DefaultArgument:
+  case ERootKind::DefaultInitializer:
+    Plain.TraverseStmt(const_cast<Expr *>(Root.Default));
+    break;
+  case ERootKind::Block:
+    if (Root.Block)
+      Plain.TraverseStmt(const_cast<Stmt *>(Root.Block->getBody()));
+    break;
+  case ERootKind::ObjCMethod:
+    if (Root.Method)
+      Plain.TraverseStmt(const_cast<Stmt *>(Root.Method->getBody()));
+    break;
+  }
+  return Plain.bSet || Plain.bHolder || (Plain.bConst && Plain.bCast);
+}
+
 std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
                            bool bWrittenDefaults,
                            std::vector<const Decl *> *Annotated,

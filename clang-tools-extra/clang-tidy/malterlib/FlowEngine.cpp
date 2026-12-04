@@ -271,6 +271,27 @@ bool CFlowEngine::fixedScoped(const CRoot &Root) {
       [&](const FieldDecl *Field) {
         return bConst && carries(Field, EAnnotation::ConstMember);
       });
+  // The debug mode: a second, independent answer (rootNamesFixedPlainly)
+  // that says yes where the scoping says no is a defect of the scoping.
+  if (Exclusions && !bScoped &&
+      rootNamesFixedPlainly(
+          Root, Context, *ConstFacts,
+          [&](const FieldDecl *Field) {
+            return bSet && carries(Field, EAnnotation::SetInConstructor);
+          },
+          [&](const FieldDecl *Field) {
+            return bConst && carries(Field, EAnnotation::ConstMember);
+          })) {
+    const SourceManager &SM = Context.getSourceManager();
+    const Decl *Owner = ownerOf(Root);
+    const auto *Named = dyn_cast_or_null<NamedDecl>(Owner);
+    BodyRootsDiffer.push_back(
+        (Owner ? SM.getExpansionLoc(Owner->getLocation()).printToString(SM)
+               : std::string("?")) +
+        " " + (Named ? Named->getQualifiedNameAsString() : "?") +
+        " (a root the plain walk finds naming a member that never changes, "
+        "outside the scope)");
+  }
   FixedScoped[Key] = bScoped;
   return bScoped;
 }

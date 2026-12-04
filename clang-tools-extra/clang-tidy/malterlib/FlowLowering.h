@@ -243,6 +243,19 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
                         llvm::function_ref<bool(const FieldDecl *)> Set,
                         llvm::function_ref<bool(const FieldDecl *)> Const);
 
+/// The debug mode's second, independent answer to rootMayChangeFixed's
+/// question (the gate of the scoping): a plain walk of
+/// EVERYTHING in the root's code, implicit code, every written and unwritten
+/// type, and the default arguments and default member initializers it uses,
+/// that answers whether it names a member \p Set accepts, makes a holder
+/// operation that changes one, or names a member \p Const accepts and has a
+/// cast that can remove const or a cast helper's call. A root it says yes for
+/// that rootMayChangeFixed leaves out is a defect of the scoping.
+bool rootNamesFixedPlainly(const CRoot &Root, ASTContext &Context,
+                           CCastAwayConstFacts &Facts,
+                           llvm::function_ref<bool(const FieldDecl *)> Set,
+                           llvm::function_ref<bool(const FieldDecl *)> Const);
+
 /// Whether \p Variable has thread storage duration, in any of its spellings
 /// (`thread_local`, `__thread`, `_Thread_local`, `__declspec(thread)`,
 /// OpenMP `threadprivate`): never static storage (CONTRACTS.md §2.5.0 after

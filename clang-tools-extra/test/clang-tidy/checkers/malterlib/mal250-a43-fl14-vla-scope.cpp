@@ -1,9 +1,14 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.NewEngineRules: 'DMibStaticStorage;DMibActorEntriesOf;DMibReturnsPart;DMibReturnsThreadLocal;DMibSetInConstructor'}}" -- -I %S/Inputs
+// RUN: clang-tidy --checks='-*,malterlib-actor-phase' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.NewEngineRules: 'DMibSetInConstructor', malterlib-actor-phase.DebugExclusions: list}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --check-prefix=ACC --implicit-check-not=exclusion-unaccounted
 
 // Fix list 14 item 1 (reviews/audit-sixth-2 A-F1): the sixth rule runs the engine only in functions whose code can
 // change a fixed member; the code written in a TYPE counts (an array of variable length's size, in a declaration, a
 // typedef, an alias, a pointer to one). Such a function is not analysed (a variably modified type): it is warned,
 // never silently out of scope.
+
+// The scoping's gate (fix list 14 item 3): a second, plain walk of everything in each root (implicit code, types,
+// the defaults it uses); a root it finds naming a fixed member outside the scope is unaccounted.
+// ACC: exclusion-accounting definitions {{[0-9]+}} unaccounted 0
 
 #include "malterlib-actor-phase.h"
 
