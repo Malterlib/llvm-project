@@ -101,16 +101,6 @@ bool isRecognisedMoveOrForward(const CallExpr *Call) {
 
 /// Whether \p Call takes the address of its argument as clang knows it,
 /// `std::addressof` and `__builtin_addressof`.
-static bool isBuiltinAddressOf(const CallExpr *Call) {
-  if (!Call || Call->getNumArgs() != 1)
-    return false;
-  const FunctionDecl *Callee = Call->getDirectCallee();
-  if (!Callee)
-    return false;
-  const unsigned Id = Callee->getBuiltinID();
-  return Id == Builtin::BIaddressof || Id == Builtin::BI__addressof ||
-         Id == Builtin::BI__builtin_addressof;
-}
 
 /// Whether \p Type, a pointer, points to const.
 static bool pointeeConst(QualType Type) {

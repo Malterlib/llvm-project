@@ -62,8 +62,6 @@ bool isSimpleAggregate(QualType Type);
 /// assignments, `++`, `--`, `+=`, `-=`, `f_Next`, `f_Prev`, a const member
 /// function, a conversion function, its destructor.
 bool isTrustedOperation(const FunctionDecl *Function, CTypeSummary *Types);
-/// Whether \p Function gives the address of its argument (`std::addressof`).
-bool isAddressOfFunction(const FunctionDecl *Function);
 /// Whether \p Function is declared to return twice (`setjmp` and the like,
 /// C4).
 bool returnsTwice(const FunctionDecl *Function);

@@ -11472,6 +11472,17 @@ static bool isOwnActorImpl(const Expr *E, ASTContext &Context) {
          });
 }
 
+bool isBuiltinAddressOf(const CallExpr *Call) {
+  if (!Call || Call->getNumArgs() != 1)
+    return false;
+  const FunctionDecl *Callee = Call->getDirectCallee();
+  if (!Callee)
+    return false;
+  const unsigned Id = Callee->getBuiltinID();
+  return Id == Builtin::BIaddressof || Id == Builtin::BI__addressof ||
+         Id == Builtin::BI__builtin_addressof;
+}
+
 bool isAddressOfCall(const CallExpr *Call) {
   if (!Call || Call->getNumArgs() != 1)
     return false;

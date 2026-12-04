@@ -290,30 +290,12 @@ static const char *const ReturnsTwice[] = {
     "setjmp", "sigsetjmp",  "_setjmp", "__sigsetjmp",
     "vfork",  "getcontext", "savectx"};
 
-/// The functions that give the address of their argument, as `&` does
-/// without its overloads, besides the builtins.
-static const char *const AddressOf[] = {"std::addressof", "std::__addressof"};
-
 /// The destructive iterators, which own and clear their owner (§1.C.6):
 /// the class, the enumeration of its flags and the flag.
 static const char *const DestructiveIterator[] = {
     "NMib::NContainer::NPrivate::TCMapIterator"};
 static const char *const DestructiveFlags[] = {
     "NMib::NContainer::EMapIteratorFlags"};
-
-bool isAddressOfFunction(const FunctionDecl *Function) {
-  if (!Function)
-    return false;
-  switch (Function->getBuiltinID()) {
-  case Builtin::BIaddressof:
-  case Builtin::BI__addressof:
-  case Builtin::BI__builtin_addressof:
-    return true;
-  default:
-    break;
-  }
-  return hasQualifiedName(Function, AddressOf);
-}
 
 bool isDestructiveIterator(const CXXRecordDecl *Class) {
   const auto *Specialization =

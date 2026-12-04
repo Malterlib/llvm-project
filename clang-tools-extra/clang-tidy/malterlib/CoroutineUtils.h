@@ -1625,6 +1625,13 @@ bool isNeverRun(const Stmt *S, ASTContext &Context);
 /// `fg_AddressOf` or `__builtin_addressof`, like `&` without its overloads.
 bool isAddressOfCall(const CallExpr *Call);
 
+/// Whether \p Call is clang's address-of (`std::addressof`, `__addressof`,
+/// `__builtin_addressof` by their builtin IDs): what it gives is the address
+/// of its argument, as `&` without its overloads. A function only NAMED so
+/// (isAddressOfCall) takes the address of its argument, but what it gives is
+/// a call's result.
+bool isBuiltinAddressOf(const CallExpr *Call);
+
 /// Whether \p Call gives back what it is given, as it is: one of
 /// MoveFunctions or ForwardFunctions, also when its body can't be seen, and
 /// the builtins of `std::move` and `std::forward`, also an address taken

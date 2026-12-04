@@ -4127,6 +4127,15 @@ CLowering::argumentsOf(unsigned Ctx, const Stmt *Call, const CEffects &Of,
       Ordered.push_back({-1, Object, Argument});
       continue;
     }
+    // Given to a function named like an address-of helper (isAddressOfCall,
+    // the effects pass's AddressOf use): its address, as its first argument.
+    if (Effect.Use == EUse::AddressOf) {
+      COperand Given = valueOf(Ctx, Argument);
+      if (Argument->isGLValue())
+        Given = addressOf(Ctx, Call, Given);
+      Ordered.push_back({0, Given, Argument});
+      continue;
+    }
     if ((Effect.Use != EUse::Copy && Effect.Use != EUse::Bind) ||
         Effect.Into.Kind != EDestination::Parameter)
       continue;
@@ -4525,8 +4534,13 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
                             anchorOf(Ctx, E));
     return compute(Ctx, E, {});
   }
-  // `std::addressof` is an address taken (the table's AddressOf).
-  if (isAddressOfFunction(E->getDirectCallee()) && E->getNumArgs() == 1)
+  // Clang's address-of is an address taken, as `&` (isBuiltinAddressOf, the
+  // old engine's test of the value form). A function only named like one
+  // (isAddressOfCall: `addressof`, `__addressof`, `fg_AddressOf` in any
+  // namespace) is a call given the ADDRESS of its argument (argumentsOf,
+  // the effects pass's AddressOf use): the argument's object is taken, what
+  // the call gives is a call's result.
+  if (isBuiltinAddressOf(E))
     return addressOf(Ctx, E, valueOf(Ctx, E->getArg(0)));
   llvm::SmallVector<const Stmt *, 4> Sources;
   const llvm::SmallVector<COperand, 4> Arguments =
