@@ -262,11 +262,27 @@ bool rootNamesFixedPlainly(const CRoot &Root, ASTContext &Context,
 /// the ninth audit). The one place that tells thread storage from static.
 bool hasThreadStorage(const VarDecl *Variable);
 
-/// Whether \p Lambda is called where it is written: not generic, not a
-/// coroutine, and its closure is only the object of a call of its call
-/// operator (LOWERING.md §6). Its body is then lowered in the function that
-/// calls it, not as a root.
-bool isCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context);
+/// THE predicate of a lambda called where it is written: the call operator
+/// its call names, or null. Not a coroutine, not one with an explicit object
+/// parameter (whose body can call the closure again through it), and its
+/// closure is only the object of a call of its call operator (LOWERING.md
+/// §6). Of a generic lambda, the specialization the call names; a closure
+/// with several parents (a default member initializer's) is called in place
+/// when every one calls it, each naming the same operator.
+const CXXMethodDecl *inPlaceOperator(const LambdaExpr *Lambda,
+                                     ASTContext &Context);
+
+/// The operator whose body is lowered where \p Lambda is called
+/// (inPlaceOperator), or null: not of a lambda whose call operator, result or
+/// a parameter carries one of this work's annotations, which is a root of its
+/// own, a call of it bound by its declaration.
+const CXXMethodDecl *inlinedOperator(const LambdaExpr *Lambda,
+                                     ASTContext &Context);
+
+/// Whether \p Lambda's body is lowered where it is called (inlinedOperator).
+inline bool isCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
+  return inlinedOperator(Lambda, Context) != nullptr;
+}
 
 /// Why \p Root is outside the supported subset, and where (LOWERING.md
 /// §0); a null reason when everything in it is supported.

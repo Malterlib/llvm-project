@@ -367,7 +367,7 @@ static bool isWithin(const CFunctionIR &IR, ASTContext &Context,
 /// each statement's parent, and each local's declaring scope.
 class CScopes {
 public:
-  explicit CScopes(const Decl *Owner) : Owner(Owner) {
+  CScopes(const Decl *Owner, ASTContext &Context) : Owner(Owner) {
     llvm::SmallVector<const Stmt *, 4> Tops;
     if (const auto *Function = dyn_cast_or_null<FunctionDecl>(Owner)) {
       if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Function))
@@ -404,8 +404,19 @@ public:
         if (const auto *Catch = dyn_cast<CXXCatchStmt>(S))
           if (const VarDecl *Variable = Catch->getExceptionDecl())
             DeclaredBy[Variable] = S;
-        if (const auto *Lambda = dyn_cast<LambdaExpr>(S))
+        if (const auto *Lambda = dyn_cast<LambdaExpr>(S)) {
           Functions.insert(Lambda->getCallOperator());
+          // Of a generic lambda called in place, the specialization the
+          // call names: its body is the one lowered (the lambda expression
+          // holds the pattern's).
+          if (const CXXMethodDecl *Operator = inlinedOperator(Lambda, Context);
+              Operator && Operator != Lambda->getCallOperator()) {
+            Functions.insert(Operator);
+            if (const Stmt *Body = Operator->getBody();
+                Body && Parent.try_emplace(Body, S).second)
+              Work.push_back(Body);
+          }
+        }
         // A default member initializer a constructor runs inline.
         if (const auto *Default = dyn_cast<CXXDefaultInitExpr>(S))
           if (const Expr *Initializer = Default->getExpr();
@@ -803,7 +814,7 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
   checkReturns(IR, Stats);
   ++Stats.Roots;
   {
-    const CScopes Scopes(IR.Owner);
+    const CScopes Scopes(IR.Owner, Context);
     checkEndPoints(IR, Scopes, Stats);
     checkOwnPlaces(IR, Scopes, Stats);
   }

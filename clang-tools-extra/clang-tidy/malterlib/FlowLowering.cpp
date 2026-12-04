@@ -223,9 +223,12 @@ struct CContext {
   llvm::SmallVector<const CEffectIndex *, 2> Indexes;
   /// The value `this` has.
   COperand This;
-  /// Of an inlined lambda: the lambda, its closure's place, the register a
-  /// return gives the call's result to.
+  /// Of an inlined lambda: the lambda, the call operator the call names (of
+  /// a generic lambda the specialization, whose body and declarations are
+  /// what is lowered), its closure's place, the register a return gives the
+  /// call's result to.
   const LambdaExpr *Lambda = nullptr;
+  const CXXMethodDecl *Operator = nullptr;
   COperand Closure;
   unsigned ResultRegister = 0;
   /// The result object of what the context evaluates: of a splice whose top
@@ -619,8 +622,11 @@ private:
   /// -fmalterlib-sized-destructors), given its two arguments \p Arguments.
   COperand malterlibDestroy(unsigned Ctx, const CallExpr *E,
                             llvm::ArrayRef<COperand> Arguments);
+  /// \p Lambda's body lowered where \p E calls it: the body of \p Operator,
+  /// the call operator \p E names (inPlaceOperator).
   COperand inlineLambda(unsigned Ctx, const CallExpr *E,
-                        const LambdaExpr *Lambda);
+                        const LambdaExpr *Lambda,
+                        const CXXMethodDecl *Operator);
   COperand castOf(unsigned Ctx, const CastExpr *E);
   void suspensionRoles(const Stmt *Subtree);
   /// Counts \p Suspension when it is in the initialization of an aggregate,
@@ -1447,36 +1453,6 @@ private:
     }
     return false;
   }
-  bool calledInPlace(const LambdaExpr *Lambda) {
-    if (Lambda->isGenericLambda() ||
-        isa_and_nonnull<CoroutineBodyStmt>(Lambda->getCallOperator()->getBody()))
-      return false;
-    const Stmt *Closure = Lambda;
-    for (int Depth = 0; Depth < 8; ++Depth) {
-      const Stmt *Up = up(DynTypedNode::create(*Closure)).get<Stmt>();
-      if (!Up)
-        return false;
-      if (isa<ParenExpr, ImplicitCastExpr, MaterializeTemporaryExpr,
-              CXXBindTemporaryExpr>(Up)) {
-        Closure = Up;
-        continue;
-      }
-      if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Up))
-        return Operator->getOperator() == OO_Call &&
-               Operator->getNumArgs() >= 1 && Operator->getArg(0) == Closure;
-      if (const auto *Call = dyn_cast<CallExpr>(Up))
-        return Call->getCallee() == Closure;
-      if (const auto *Member = dyn_cast<MemberExpr>(Up)) {
-        const auto *Method = dyn_cast<CXXMethodDecl>(Member->getMemberDecl());
-        const auto *Call =
-            up(DynTypedNode::create(*Member)).get<CXXMemberCallExpr>();
-        return Method && Method->getOverloadedOperator() == OO_Call && Call &&
-               Call->getCallee() == Member;
-      }
-      return false;
-    }
-    return false;
-  }
   /// The innermost function \p S is in: a lambda's call operator, none of a
   /// block, else the function.
   const FunctionDecl *functionOf(const Stmt *S) {
@@ -1531,7 +1507,8 @@ private:
            llvm::zip(Lambda->captures(), Lambda->capture_inits())) {
         if (Init != E)
           continue;
-        if (Capture.getCaptureKind() == LCK_ByRef && !calledInPlace(Lambda))
+        if (Capture.getCaptureKind() == LCK_ByRef &&
+            !inPlaceOperator(Lambda, Context))
           return false;
         const auto *Variable = Capture.capturesVariable()
                                    ? dyn_cast<VarDecl>(Capture.getCapturedVar())
@@ -1837,8 +1814,8 @@ CLowering::CRoute CLowering::routeOf(unsigned Ctx, const Stmt *Source,
       }
     if (At == 0)
       break;
-    if (Contexts[At].Kind == EContext::InlinedLambda && Contexts[At].Lambda &&
-        !mayThrow(Contexts[At].Lambda->getCallOperator(), QualType())) {
+    if (Contexts[At].Kind == EContext::InlinedLambda && Contexts[At].Operator &&
+        !mayThrow(Contexts[At].Operator, QualType())) {
       Route.bTerminates = true;
       return Route;
     }
@@ -3504,6 +3481,7 @@ void CLowering::spliceCallback(unsigned Ctx, const CRegistration &Registration,
   OwnDecls.insert(Operator);
   const unsigned Inlined = context(EContext::InlinedLambda, Anchor, Ctx);
   Contexts[Inlined].Lambda = Lambda;
+  Contexts[Inlined].Operator = Operator;
   Contexts[Inlined].Closure =
       Registration.Closure ? Registration.Closure : COperand{EOperand::Unknown};
   std::unique_ptr<CFG> Graph = graphOf(Operator, Operator->getBody(), true);
@@ -3956,7 +3934,7 @@ COperand CLowering::variablePlace(unsigned Ctx, const ValueDecl *Declared,
                 capturePlace(At, In.Lambda, Declared, /*bRoot=*/false))
           return Captured;
       const DeclContext *Owner = Declared->getDeclContext();
-      if (Owner == In.Lambda->getCallOperator())
+      if (Owner == In.Operator)
         break;
       if (const COperand Captured =
               capturePlace(At, In.Lambda, Declared, /*bRoot=*/false))
@@ -4526,8 +4504,8 @@ void CLowering::suspensionRoles(const Stmt *Subtree) {
 }
 
 COperand CLowering::inlineLambda(unsigned Ctx, const CallExpr *E,
-                                 const LambdaExpr *Lambda) {
-  const CXXMethodDecl *Operator = Lambda->getCallOperator();
+                                 const LambdaExpr *Lambda,
+                                 const CXXMethodDecl *Operator) {
   OwnDecls.insert(Operator);
   const CEffects &Of = effectsOf(E, Context);
   const llvm::SmallVector<COperand, 4> Arguments = argumentsOf(Ctx, E, Of);
@@ -4535,6 +4513,7 @@ COperand CLowering::inlineLambda(unsigned Ctx, const CallExpr *E,
   {
     CContext &In = Contexts[Inlined];
     In.Lambda = Lambda;
+    In.Operator = Operator;
     In.Closure =
         Arguments.empty() ? COperand{EOperand::Unknown} : Arguments.front();
     if (initializesObject(E))
@@ -4605,8 +4584,8 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
         else if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(Object))
           Object = Bind->getSubExpr();
         else if (const auto *Lambda = dyn_cast<LambdaExpr>(Object)) {
-          if (isCalledInPlace(Lambda, Context))
-            return inlineLambda(Ctx, E, Lambda);
+          if (const CXXMethodDecl *Operator = inlinedOperator(Lambda, Context))
+            return inlineLambda(Ctx, E, Lambda, Operator);
           break;
         } else
           break;
@@ -5209,8 +5188,8 @@ COperand CLowering::unconsted(unsigned Ctx, const Expr *E,
 
 const Decl *CLowering::bodyOf(unsigned Ctx) const {
   for (unsigned At = Ctx; At; At = Contexts[At].Parent)
-    if (Contexts[At].Kind == EContext::InlinedLambda && Contexts[At].Lambda)
-      return Contexts[At].Lambda->getCallOperator();
+    if (Contexts[At].Kind == EContext::InlinedLambda && Contexts[At].Operator)
+      return Contexts[At].Operator;
   if (Root.Function)
     return Root.Function;
   if (Root.Block)
@@ -9328,34 +9307,43 @@ bool hasThreadStorage(const VarDecl *Variable) {
   return false;
 }
 
-bool isCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
-  if (!Lambda || Lambda->isGenericLambda())
-    return false;
-  const CXXMethodDecl *Operator = Lambda->getCallOperator();
-  if (!Operator || isa_and_nonnull<CoroutineBodyStmt>(Operator->getBody()))
-    return false;
-  // A lambda whose call operator, result or a parameter carries one of this
-  // work's annotations is a root of its own, and a call of it is bound by
-  // its declaration (decided after Assignment 17b): its body is verified as
-  // a function's.
-  auto Annotated = [](const Decl *Declared) {
-    return llvm::any_of(Declared->specific_attrs<AnnotateAttr>(),
-                        [](const AnnotateAttr *Annotation) {
-                          return Annotation->getAnnotation().starts_with(
-                              "malterlib-");
-                        });
+const CXXMethodDecl *inPlaceOperator(const LambdaExpr *Lambda,
+                                     ASTContext &Context) {
+  if (!Lambda)
+    return nullptr;
+  // The call operator as written: of a generic lambda the template's
+  // pattern, whose specializations are what a call names.
+  const CXXMethodDecl *Pattern = Lambda->getCallOperator();
+  const FunctionTemplateDecl *Generic = Lambda->getDependentCallOperator();
+  // Not one with an explicit object parameter: its body can call the
+  // closure again through it, a call no splice of the body stands for.
+  if (!Pattern || Pattern->isExplicitObjectMemberFunction())
+    return nullptr;
+  // The operator a call names: the call operator, or a specialization of the
+  // generic one.
+  auto Operator = [&](const Decl *Callee) -> const CXXMethodDecl * {
+    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+    if (!Method)
+      return nullptr;
+    if (Method == Pattern && !Generic)
+      return Method;
+    if (Generic && Method->getPrimaryTemplate() == Generic)
+      return Method;
+    return nullptr;
   };
-  if (Annotated(Operator) ||
-      llvm::any_of(Operator->parameters(), [&](const ParmVarDecl *Parameter) {
-        return Annotated(Parameter);
-      }))
-    return false;
   // Up through the temporary and the casts to the call of its operator, as
   // the AST has them, implicit nodes included, whatever the check's
   // traversal is. A node with several parents (a default member
   // initializer's lambda, in the initializer and in a use's rewritten copy)
-  // is called in place when it is by every one, so that every use of the
-  // initializer decides alike (O1).
+  // is called in place when it is by every one, each naming the same
+  // operator, so that every use of the initializer decides alike (O1).
+  const CXXMethodDecl *Named = nullptr;
+  auto Names = [&](const CXXMethodDecl *Called) {
+    if (!Called || (Named && Named != Called))
+      return false;
+    Named = Called;
+    return true;
+  };
   TraversalKindScope AsIs(Context, TK_AsIs);
   std::function<bool(const DynTypedNode &, const Expr *)> Up =
       [&](const DynTypedNode &Node, const Expr *Object) {
@@ -9375,13 +9363,13 @@ bool isCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
           if (const auto *Call = dyn_cast<CXXOperatorCallExpr>(Parent)) {
             if (!(Call->getOperator() == OO_Call && Call->getNumArgs() > 0 &&
                   Call->getArg(0) == Object &&
-                  Call->getDirectCallee() == Operator))
+                  Names(Operator(Call->getDirectCallee()))))
               return false;
             continue;
           }
           if (const auto *Member = dyn_cast<MemberExpr>(Parent)) {
             if (Member->getBase() != Object ||
-                Member->getMemberDecl() != Operator)
+                !Names(Operator(Member->getMemberDecl())))
               return false;
             const auto Calls = Context.getParents(*Member);
             if (Calls.empty() ||
@@ -9395,7 +9383,40 @@ bool isCalledInPlace(const LambdaExpr *Lambda, ASTContext &Context) {
         }
         return true;
       };
-  return Up(DynTypedNode::create(*Lambda), Lambda);
+  if (!Up(DynTypedNode::create(*Lambda), Lambda) || !Named)
+    return nullptr;
+  // Not a coroutine, which can outlive the call that starts it; not a
+  // specialization clang didn't define.
+  if (!Named->doesThisDeclarationHaveABody() ||
+      isa_and_nonnull<CoroutineBodyStmt>(Named->getBody()) ||
+      isa_and_nonnull<CoroutineBodyStmt>(Pattern->getBody()))
+    return nullptr;
+  return Named;
+}
+
+const CXXMethodDecl *inlinedOperator(const LambdaExpr *Lambda,
+                                     ASTContext &Context) {
+  const CXXMethodDecl *Operator = inPlaceOperator(Lambda, Context);
+  if (!Operator)
+    return nullptr;
+  // A lambda whose call operator, result or a parameter carries one of this
+  // work's annotations is a root of its own, and a call of it is bound by
+  // its declaration (decided after Assignment 17b): its body is verified as
+  // a function's.
+  auto Annotated = [](const Decl *Declared) {
+    return llvm::any_of(Declared->specific_attrs<AnnotateAttr>(),
+                        [](const AnnotateAttr *Annotation) {
+                          return Annotation->getAnnotation().starts_with(
+                              "malterlib-");
+                        });
+  };
+  const CXXMethodDecl *Pattern = Lambda->getCallOperator();
+  if (Annotated(Pattern) ||
+      llvm::any_of(Pattern->parameters(), [&](const ParmVarDecl *Parameter) {
+        return Annotated(Parameter);
+      }))
+    return nullptr;
+  return Operator;
 }
 
 // The builtins builtinClassOf calls with a known meaning that give their

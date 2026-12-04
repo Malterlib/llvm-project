@@ -18,12 +18,13 @@ DMibKeepsGivenFunction TCFuture<int> fg_CoroutineLambda(F _f)
 	co_return 0;
 }
 
-// 4: nor a generic lambda, whose body is another instantiation.
+// 4: a generic lambda called in place: the specialization its call names is lowered where it is called, and the use in
+// it is reported there.
 template <typename F>
 DMibKeepsGivenFunction TCFuture<int> fg_GenericLambda(F _f)
 {
 	[&](auto _Value) { fg_Store(_Value, _f); }(1); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'fg_GenericLambda' is declared to keep the callable it is giv{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'fg_GenericLambda' is declared to keep the callable it is giv{{.*}}
 	co_return co_await _f(); // C
 }
 

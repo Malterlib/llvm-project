@@ -675,10 +675,12 @@ void CSubsetWalk::walk(const Stmt *Top) {
     if (const auto *Lambda = dyn_cast<LambdaExpr>(S)) {
       for (const Expr *Init : Lambda->capture_inits())
         Work.push_back({Init, false});
-      if (isCalledInPlace(Lambda, Context)) {
+      // The body of the operator the call names (of a generic lambda the
+      // specialization, not the pattern the lambda expression holds).
+      if (const CXXMethodDecl *Operator = inlinedOperator(Lambda, Context)) {
         Scopes.push_back({EScope::Function, S});
         Work.push_back({S, true});
-        Work.push_back({Lambda->getBody(), false});
+        Work.push_back({Operator->getBody(), false});
       }
       continue;
     }
