@@ -2385,12 +2385,12 @@ bool CFlowSolver::CImpl::joinState(CState &Into, const CState &From,
     return false;
   if (!Into.bReached) {
     Into = From;
+    // (DenseMap's erase closes the hole by moving later entries back: no
+    // erase while iterating.)
     if (Live)
-      for (auto It = Into.Registers.begin(); It != Into.Registers.end();) {
-        auto Current = It++;
-        if (Current->first >= Live->size() || !Live->test(Current->first))
-          Into.Registers.erase(Current);
-      }
+      Into.Registers.remove_if([&](const auto &Entry) {
+        return Entry.first >= Live->size() || !Live->test(Entry.first);
+      });
     return true;
   }
   bool bChanged = false;
