@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowEngine.h"
+#include "FlowCells.h"
 #include "TypeSummary.h"
 #include "clang/Basic/SourceManager.h"
 #include <set>
@@ -166,6 +167,7 @@ public:
   }
 
   const CFlowSolver *solutionOf(const void *Key) override {
+    ++nAsked;
     const auto It = Roots.find(Key);
     if (It == Roots.end())
       return nullptr;
@@ -190,6 +192,9 @@ public:
   }
 
   std::function<void(const CRowFinding &)> Report;
+  /// How many times a solution was asked (the debug mode's check that a
+  /// root whose solve is skipped applies no default).
+  unsigned nAsked = 0;
 
 private:
   struct CEntry {
@@ -327,6 +332,329 @@ CFlowEngine::scopedReport(const CRoot &Root,
         " (a finding of the members that never change in a root whose code "
         "names none of them)");
   };
+}
+
+bool CFlowEngine::holdsCarrying(QualType Type, EAnnotation Annotation) {
+  if (Type.isNull())
+    return true;
+  const auto *Class = Type.getNonReferenceType()
+                          ->getBaseElementTypeUnsafe()
+                          ->getAsCXXRecordDecl();
+  if (!Class || !Class->hasDefinition())
+    return false;
+  Class = Class->getDefinition();
+  const auto [It, bNew] = HoldsCarrying.try_emplace(
+      {Class, static_cast<unsigned>(Annotation)}, false);
+  if (!bNew)
+    return It->second;
+  bool bHolds = false;
+  for (const CXXBaseSpecifier &Base : Class->bases())
+    bHolds = bHolds || holdsCarrying(Base.getType(), Annotation);
+  for (const FieldDecl *Field : Class->fields())
+    bHolds = bHolds || carries(Field, Annotation) ||
+             (!Field->getType()->isReferenceType() &&
+              holdsCarrying(Field->getType(), Annotation));
+  HoldsCarrying[{Class, static_cast<unsigned>(Annotation)}] = bHolds;
+  return bHolds;
+}
+
+/// The type of the object \p Place of \p IR designates, null when it can't
+/// be told.
+static QualType placeTypeOf(const CPlace &Place, const CFunctionIR &IR,
+                            ASTContext &Context) {
+  QualType Type;
+  switch (Place.Root) {
+  case ERoot::Local:
+  case ERoot::ParamReferent:
+  case ERoot::Global:
+  case ERoot::ThreadLocal:
+  case ERoot::Captured:
+    if (const auto *Value = dyn_cast_or_null<ValueDecl>(
+            static_cast<const Decl *>(Place.Anchor)))
+      Type = Value->getType();
+    break;
+  case ERoot::This:
+    if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner))
+      Type = Context.getCanonicalTagType(Method->getParent());
+    break;
+  case ERoot::ReturnSlot:
+    if (const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner))
+      Type = Function->getReturnType();
+    break;
+  case ERoot::StaticLiteral:
+  case ERoot::Temporary:
+  case ERoot::Heap:
+  case ERoot::Exception:
+    Type = Place.Type;
+    break;
+  case ERoot::Synthetic:
+    return QualType();
+  }
+  for (const CStep &Step : Place.Path) {
+    if (Type.isNull())
+      return Type;
+    Type = Type.getNonReferenceType();
+    switch (Step.Kind) {
+    case EStep::Field:
+      if (const auto *Field = dyn_cast_or_null<FieldDecl>(Step.Declaration))
+        Type = Field->getType();
+      else
+        return QualType();
+      break;
+    case EStep::Base:
+      if (const auto *Base = dyn_cast_or_null<CXXRecordDecl>(Step.Declaration))
+        Type = Context.getCanonicalTagType(Base);
+      else
+        return QualType();
+      break;
+    case EStep::Element:
+      if (const ArrayType *Array = Context.getAsArrayType(Type))
+        Type = Array->getElementType();
+      else if (Type->isPointerType())
+        Type = Type->getPointeeType();
+      else
+        return QualType();
+      break;
+    case EStep::Deref:
+      if (Type->isPointerType())
+        Type = Type->getPointeeType();
+      break;
+    case EStep::Any:
+      return QualType();
+    }
+  }
+  return Type;
+}
+
+bool CFlowEngine::carrying(const Decl *Declared, EAnnotation Annotation) {
+  if (!Declared)
+    return false;
+  const auto [It, bNew] = Carrying.try_emplace(
+      {Declared, static_cast<unsigned>(Annotation)}, false);
+  if (bNew)
+    It->second = carries(Declared, Annotation);
+  return It->second;
+}
+
+bool CFlowEngine::calleeCarrying(const FunctionDecl *Callee,
+                                 EAnnotation Annotation) {
+  if (!Callee)
+    return false;
+  const auto [It, bNew] = CalleeCarrying.try_emplace(
+      {Callee, static_cast<unsigned>(Annotation)}, false);
+  if (bNew)
+    It->second = carrying(Callee, Annotation) ||
+                 llvm::any_of(Callee->parameters(),
+                              [&](const ParmVarDecl *Parameter) {
+                                return carrying(Parameter, Annotation);
+                              });
+  return It->second;
+}
+
+bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
+                              llvm::ArrayRef<CRow> Had) {
+  // Each row by its cell and site (no default: a site added decides here):
+  // what the verification judges there, asked of the IR below.
+  llvm::SmallVector<EAnnotation, 4> NamedRules, CopiedRules;
+  bool bCast = false;
+  auto Add = [](llvm::SmallVectorImpl<EAnnotation> &Into, EAnnotation Rule) {
+    if (!llvm::is_contained(Into, Rule))
+      Into.push_back(Rule);
+  };
+  for (const CRow &Row : Had) {
+    switch (Row.Cell) {
+    case ECell::Source:
+    case ECell::Call:
+      // Read at the root's own sinks only.
+      continue;
+    case ECell::Sink:
+    case ECell::Leaving:
+      break;
+    }
+    switch (Row.Site) {
+    case ESite::Load:
+    case ESite::CallResult:
+    case ESite::AwaitResult:
+    case ESite::CollectionElement:
+    case ESite::KeptParameter:
+    case ESite::MemberElement:
+    case ESite::CallParameter:
+      continue;
+    // Judged where the declaration is formed into a pointer: the naming
+    // rule, outside the solve.
+    case ESite::PointerFormation:
+      continue;
+    // A store into what the IR names carrying the annotation; a whole copy
+    // of an object holding a member that carries it (a member read before
+    // it has its value).
+    case ESite::Store:
+      Add(NamedRules, Row.Annotation);
+      Add(CopiedRules, Row.Annotation);
+      continue;
+    // A view of what the IR names carrying the annotation, or a cast that
+    // removes const from what traces to no declaration (judged by type).
+    case ESite::MutableViewEscapes:
+      Add(NamedRules, Row.Annotation);
+      bCast = true;
+      continue;
+    // What the IR names: a callee's or an actor call's target's parameter,
+    // the function's own result, an annotated collection.
+    case ESite::Argument:
+    case ESite::Return:
+    case ESite::Coreturn:
+    case ESite::BoundArgument:
+    case ESite::CollectionConstruct:
+    case ESite::CollectionAssign:
+    case ESite::CollectionCall:
+    case ESite::SlotResult:
+      Add(NamedRules, Row.Annotation);
+      continue;
+    // The members that never change: the roots rowsOf scopes them to.
+    case ESite::Changed:
+    case ESite::HolderChanged:
+    case ESite::FixedViewLeaves:
+      if (fixedScoped(Root))
+        return true;
+      continue;
+    // Judged on the function's own body, which a rule of these has only
+    // where the root is in it (rowsOf): every such root.
+    case ESite::Kept:
+    case ESite::Vouched:
+    case ESite::AwaitedCall:
+    case ESite::InPlaceCall:
+    case ESite::LetGo:
+      return true;
+    }
+  }
+  auto Named = [&](const Decl *Declared) {
+    return Declared && llvm::any_of(NamedRules, [&](EAnnotation Rule) {
+             return carrying(Declared, Rule);
+           });
+  };
+  auto Callee = [&](const Decl *Declared) {
+    const auto *Function = dyn_cast_or_null<FunctionDecl>(Declared);
+    return Function && llvm::any_of(NamedRules, [&](EAnnotation Rule) {
+             return calleeCarrying(Function, Rule);
+           });
+  };
+  auto Copied = [&](QualType Type) {
+    return llvm::any_of(CopiedRules, [&](EAnnotation Rule) {
+      return holdsCarrying(Type, Rule);
+    });
+  };
+  // A capture written, of a lambda (its field) or a block (named by the
+  // variable it copies): the capture credits other roots' solves read
+  // (SOLVER.md §9k), written where a store's destination is one (a place
+  // whose last step is such a member, CVerification::store). A store's
+  // destination is one only where the root uses its place other than by
+  // loading what it holds: as a store's destination, its address, an
+  // operand (a call's result may refer to its object or an argument), a
+  // `field` step to it.
+  auto CaptureMember = [](const Decl *Declared) {
+    return isa_and_nonnull<VarDecl>(Declared) ||
+           (isa_and_nonnull<FieldDecl>(Declared) &&
+            cast<FieldDecl>(Declared)->getParent()->isLambda());
+  };
+  auto Capture = [&](const COperand &Operand) {
+    if ((Operand.Kind != EOperand::Place &&
+         Operand.Kind != EOperand::Address &&
+         Operand.Kind != EOperand::Object) ||
+        Operand.Id >= IR.Places.size() || IR.Places[Operand.Id].Path.empty())
+      return false;
+    const CStep &Last = IR.Places[Operand.Id].Path.back();
+    return Last.Kind == EStep::Field && CaptureMember(Last.Declaration);
+  };
+  if (Named(IR.Owner))
+    return true;
+  if (!NamedRules.empty()) {
+    for (const CPlace &Place : IR.Places) {
+      switch (Place.Root) {
+      case ERoot::Local:
+      case ERoot::ParamReferent:
+      case ERoot::Global:
+      case ERoot::ThreadLocal:
+      case ERoot::Captured:
+      case ERoot::Synthetic:
+        if (Named(static_cast<const Decl *>(Place.Anchor)))
+          return true;
+        break;
+      case ERoot::This:
+      case ERoot::StaticLiteral:
+      case ERoot::Temporary:
+      case ERoot::Heap:
+      case ERoot::ReturnSlot:
+      case ERoot::Exception:
+        break;
+      }
+      for (const CStep &Step : Place.Path)
+        if (Named(Step.Declaration))
+          return true;
+    }
+    for (const CDiscard &Discard : IR.Discards)
+      if (Named(Discard.Declared))
+        return true;
+  }
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Made : Block.Instructions) {
+      // A closure made, a default applied.
+      if (Made.Op == EOp::MkClosure || Made.Op == EOp::Default)
+        return true;
+      if ((Made.Op != EOp::Load && Capture(Made.Target)) ||
+          Capture(Made.Callee) || llvm::any_of(Made.Operands, Capture))
+        return true;
+      if (Made.Op == EOp::Field && CaptureMember(Made.Declaration))
+        return true;
+      if (bCast && Made.Op == EOp::Pointer &&
+          static_cast<EPointer>(Made.Kind) == EPointer::Unconst &&
+          (Made.bUntraced || Made.bUntracedPlace))
+        return true;
+      if (!CopiedRules.empty()) {
+        if (Made.Op == EOp::Store && !Made.Operands.empty() &&
+            Made.Operands[0].Kind == EOperand::Object &&
+            Copied(Made.Operands[0].Id < IR.Places.size()
+                       ? placeTypeOf(IR.Places[Made.Operands[0].Id], IR,
+                                     Context)
+                       : QualType()))
+          return true;
+        if (const auto *Method =
+                dyn_cast_or_null<CXXMethodDecl>(Made.Declaration))
+          if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Method);
+              ((Constructor && Constructor->isCopyOrMoveConstructor()) ||
+               Method->isCopyAssignmentOperator() ||
+               Method->isMoveAssignmentOperator()) &&
+              Copied(Context.getCanonicalTagType(Method->getParent())))
+            return true;
+      }
+      if (NamedRules.empty())
+        continue;
+      if (Named(Made.Declaration) || Named(Made.Awaited) ||
+          llvm::any_of(Made.Traced, Named) ||
+          llvm::any_of(Made.OperandTraced,
+                       [&](const auto &Each) { return Named(Each.second); }))
+        return true;
+      // The callee's parameters; the target of an actor call the binder
+      // models and its parameters (boundCallOf's targets: what the lowering
+      // recorded, a function given as an operand, `f_Bind`'s template
+      // argument).
+      if (Callee(Made.Declaration) || Callee(Made.Awaited) ||
+          Callee(Made.BoundTarget) ||
+          llvm::any_of(Made.Operands, [&](const COperand &Operand) {
+            return Operand.Kind == EOperand::Function &&
+                   Callee(Operand.Function);
+          }))
+        return true;
+      if (const auto *Binder = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+          Binder && Binder->getIdentifier() &&
+          (Binder->getName() == "f_Bind" ||
+           Binder->getName() == "f_BindByValue"))
+        if (const TemplateArgumentList *Arguments =
+                Binder->getTemplateSpecializationArgs())
+          for (const TemplateArgument &Argument : Arguments->asArray())
+            if (Argument.getKind() == TemplateArgument::Declaration &&
+                Callee(Argument.getAsDecl()))
+              return true;
+    }
+  return false;
 }
 
 void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
@@ -588,7 +916,86 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
                               Found.push_back(Finding);
                             }),
                &Credits, Defaults.get());
-    Solver.solve();
+    // THE ONE PLACE where a root's solve is skipped: one that can give
+    // nothing (solveNeeded, SOLVER.md §9k). The debug mode solves it and
+    // checks that it gives nothing: no finding, no capture credit, no
+    // default asked.
+    // The debug mode runs every rule; the check is of the roots the run
+    // without it skips: by the rules the translation unit declares
+    // something of, and of their findings.
+    llvm::SmallVector<CRow, 16> Declaring;
+    auto Declares = [&](EAnnotation Annotation) {
+      return Declared &&
+             llvm::is_contained(*Declared,
+                                ruleAnnotations(Annotation).front());
+    };
+    if (Exclusions)
+      for (const CRow &Row : Had)
+        if (Declares(Row.Annotation))
+          Declaring.push_back(Row);
+    auto DeclaredFindings = [&] {
+      return llvm::count_if(Found, [&](const CRowFinding &Finding) {
+        return Declares(Finding.Annotation);
+      });
+    };
+    if (const bool bNeeded =
+            solveNeeded(Root, *IR,
+                        Exclusions ? llvm::ArrayRef<CRow>(Declaring) : Had);
+        bNeeded || Exclusions) {
+      const size_t nFound = Exclusions && !bNeeded ? DeclaredFindings() : 0;
+      const unsigned nAsked = Defaults->nAsked;
+      std::optional<CCaptureCredits> Before;
+      if (!bNeeded) {
+        Before.emplace();
+        Before->Static = Credits.Static;
+        Before->Proven = Credits.Proven;
+        Before->EntryOf = Credits.EntryOf;
+        Before->InPlaceEntryOf = Credits.InPlaceEntryOf;
+      }
+      Solver.solve();
+      if (Before) {
+        auto SameEntries = [&] {
+          if (Before->EntryOf.size() != Credits.EntryOf.size())
+            return false;
+          for (const auto &[Key, Each] : Credits.EntryOf) {
+            const auto It = Before->EntryOf.find(Key);
+            if (It == Before->EntryOf.end() || !(It->second == Each))
+              return false;
+          }
+          return true;
+        };
+        auto SameInPlace = [&] {
+          if (Before->InPlaceEntryOf.size() != Credits.InPlaceEntryOf.size())
+            return false;
+          for (const auto &[Key, Each] : Credits.InPlaceEntryOf) {
+            const auto It = Before->InPlaceEntryOf.find(Key);
+            if (It == Before->InPlaceEntryOf.end() ||
+                It->second.bAny != Each.bAny ||
+                It->second.Entries != Each.Entries)
+              return false;
+          }
+          return true;
+        };
+        const char *Gave =
+            static_cast<size_t>(DeclaredFindings()) != nFound ? "a finding"
+            : Defaults->nAsked != nAsked ? "a default"
+            : Solver.stats().DefaultsUnsolved ? "a default not analysed"
+            : Before->Static != Credits.Static ||
+                    Before->Proven != Credits.Proven || !SameEntries() ||
+                    !SameInPlace()
+                ? "a capture credit"
+                : nullptr;
+        if (Gave) {
+          const auto *Named = dyn_cast_or_null<NamedDecl>(Owner);
+          BodyRootsDiffer.push_back(
+              (Owner ? SM.getExpansionLoc(Owner->getLocation())
+                           .printToString(SM)
+                     : std::string("?")) +
+              " " + (Named ? Named->getQualifiedNameAsString() : "?") +
+              " (a root whose solve is skipped gave " + Gave + ")");
+        }
+      }
+    }
     if (const CSolverStats &Solved = Solver.stats(); Solved.DefaultsUnsolved) {
       if (Owner)
         Refusals.insert(Owner);

@@ -170,6 +170,28 @@ private:
   /// finding of it in a root outside these fails the accounting
   /// (BodyRootsDiffer).
   bool fixedScoped(const CRoot &Root);
+  /// Whether the solve of \p Root, lowered to \p IR, with the rows \p Had,
+  /// can give anything (SOLVER.md §9k): a site of one of the rows, as each
+  /// row's cell and site say what the verification judges there; a closure
+  /// made or a capture written (the capture credits other roots' solves
+  /// read); a default applied (solved, verified and counted through its
+  /// use). A root without any is verified outside the solve (verifyRows) and
+  /// not solved; in the debug mode it is solved, and what its solve gives
+  /// fails the accounting (BodyRootsDiffer).
+  bool solveNeeded(const CRoot &Root, const CFunctionIR &IR,
+                   llvm::ArrayRef<CRow> Had);
+  /// Whether an object of \p Type holds, by containment, a member that
+  /// carries \p Annotation (what the verification judges of a whole copy of
+  /// it: CVerification::annotatedMembers); true when the type can't be told.
+  bool holdsCarrying(QualType Type, EAnnotation Annotation);
+  /// carries(\p Declared, \p Annotation), once per pair.
+  bool carrying(const Decl *Declared, EAnnotation Annotation);
+  llvm::DenseMap<std::pair<const Decl *, unsigned>, bool> Carrying;
+  /// Whether \p Callee or one of its parameters carries \p Annotation, once
+  /// per pair.
+  bool calleeCarrying(const FunctionDecl *Callee, EAnnotation Annotation);
+  llvm::DenseMap<std::pair<const Decl *, unsigned>, bool> CalleeCarrying;
+  llvm::DenseMap<std::pair<const Decl *, unsigned>, bool> HoldsCarrying;
   std::map<std::pair<const void *, unsigned>, bool> FixedScoped;
   /// What \p Report gets of \p Root's findings: in the debug mode, of a root
   /// fixedScoped doesn't take, a finding of the members that never change is
