@@ -3341,15 +3341,18 @@ unsigned CLowering::registrationResume(unsigned Ctx,
   // way into its `await_resume`; else the resume.
   for (const CRegistration &Each : Registrations)
     if (Each.Await == Suspension) {
-      auto [It, bNew] = RegistrationSplices.try_emplace(Suspension, 0);
-      if (bNew) {
-        It->second = IR.block();
-        const unsigned Saved = Current;
-        Current = It->second;
-        spliceCallback(Ctx, Each, Suspension, Resume);
-        Current = Saved;
-      }
-      return It->second;
+      // (The iterator isn't kept across the splice, whose lowering can
+      // insert into the map and so move its entries.)
+      if (const auto It = RegistrationSplices.find(Suspension);
+          It != RegistrationSplices.end())
+        return It->second;
+      const unsigned Splice = IR.block();
+      RegistrationSplices[Suspension] = Splice;
+      const unsigned Saved = Current;
+      Current = Splice;
+      spliceCallback(Ctx, Each, Suspension, Resume);
+      Current = Saved;
+      return Splice;
     }
   return Resume;
 }
@@ -7117,11 +7120,13 @@ void CLowering::parameters(llvm::ArrayRef<const ParmVarDecl *> Parameters,
       Made.Target = rootPlace(ERoot::ParamReferent, Parameter);
     else {
       // A by-value parameter is an object the root's exits end.
-      Made.Target = rootPlace(ERoot::Local, Parameter);
-      emit(EOp::Decl, Ctx, nullptr).Target = Made.Target;
-      if (!ObjectOf.count(Made.Target.Id)) {
+      // (Copied: the next `emit` can move the instruction `Made` is.)
+      const COperand Target = rootPlace(ERoot::Local, Parameter);
+      Made.Target = Target;
+      emit(EOp::Decl, Ctx, nullptr).Target = Target;
+      if (!ObjectOf.count(Target.Id)) {
         const unsigned Object =
-            registerObject(Ctx, nullptr, Made.Target.Id, Parameter->getType(),
+            registerObject(Ctx, nullptr, Target.Id, Parameter->getType(),
                            EObjectEnd::Owner);
         Objects[Object].bChain = false;
       }
