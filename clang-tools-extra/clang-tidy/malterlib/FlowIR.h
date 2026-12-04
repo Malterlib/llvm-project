@@ -15,11 +15,13 @@
 #include "clang/Basic/SourceLocation.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/Hashing.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/raw_ostream.h"
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace clang {
@@ -479,6 +481,14 @@ enum class ERootKind : uint8_t {
   ObjCMethod,
 };
 
+/// The hash of a place's interning key (CFunctionIR::place, the solver's
+/// intern): the places of a root are looked up by it, never listed by it.
+struct CPlaceKeyHash {
+  size_t operator()(const std::vector<uintptr_t> &Key) const {
+    return llvm::hash_combine_range(Key.begin(), Key.end());
+  }
+};
+
 /// The IR of one root.
 struct CFunctionIR {
   ERootKind Kind = ERootKind::Function;
@@ -539,7 +549,7 @@ struct CFunctionIR {
   std::map<std::pair<const void *, unsigned>, unsigned> RootNumbers;
 
 private:
-  std::map<std::vector<uintptr_t>, unsigned> PlaceIds;
+  std::unordered_map<std::vector<uintptr_t>, unsigned, CPlaceKeyHash> PlaceIds;
 };
 
 /// Whether \p Base is a base class of \p Object that occurs in it once (or

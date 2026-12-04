@@ -210,7 +210,7 @@ public:
   CCellPlan Plan;
 
   std::vector<CSolverPlace> Places;
-  std::map<std::vector<uintptr_t>, unsigned> PlaceIds;
+  std::unordered_map<std::vector<uintptr_t>, unsigned, CPlaceKeyHash> PlaceIds;
   std::vector<const FunctionDecl *> Functions;
   llvm::DenseMap<const FunctionDecl *, unsigned> FunctionIds;
   /// Of each site (an instruction; 0 is the target cap), its block and
