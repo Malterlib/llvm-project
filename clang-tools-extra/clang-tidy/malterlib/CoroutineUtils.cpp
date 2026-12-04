@@ -335,6 +335,15 @@ bool coroutineResult(const FunctionDecl *Function) {
   return Coroutine;
 }
 
+bool coroutineByBody(const FunctionDecl *Function) {
+  if (!Function)
+    return false;
+  if (const FunctionDecl *Definition = Function->getDefinition();
+      Definition && Definition->getBody())
+    return isa<CoroutineBodyStmt>(Definition->getBody());
+  return coroutineResult(Function);
+}
+
 const FunctionDecl *coroutineMisuseAt(const FunctionDecl *Function) {
   if (!Function)
     return nullptr;

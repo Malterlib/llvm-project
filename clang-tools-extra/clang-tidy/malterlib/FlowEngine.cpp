@@ -357,6 +357,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       Scratch.Proven = Credits.Proven;
       Scratch.Asked = &Into.Asked;
       Scratch.RemovesFrom = Credits.RemovesFrom;
+      Scratch.bInPlaceAssumed = true;
       CFlowSolver Solver(*IR, Context, Contracts, *Defaults);
       verifyRows(Had, Solver, Context, Types, [](const CRowFinding &) {},
                  &Scratch, Defaults.get());

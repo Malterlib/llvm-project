@@ -882,7 +882,7 @@ bool runsInPlaceParameter(const FunctionDecl *Function, unsigned iParameter) {
   for (unsigned i = 0; i < Function->getNumParams(); ++i)
     if (firstDeclarationParameterFact(Function, i, AnnotationKeepsGivenFunction))
       return false;
-  return !coroutineResult(Function);
+  return !coroutineByBody(Function);
 }
 
 /// The `DMibReturnsPart` annotation of \p Function itself, as the

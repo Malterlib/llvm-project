@@ -247,8 +247,7 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
                                    AnnotationRunsGivenFunctionInPlace;
                           }))
           continue;
-        const FunctionDecl *Definition = Function->getDefinition();
-        if (coroutineResult(Definition ? Definition : Function))
+        if (coroutineByBody(Function))
           diag(Parameter->getLocation(),
                "%0 is declared to be called by %1 only before it returns "
                "(DMibRunsGivenFunctionInPlace), but %1 is a coroutine, on "

@@ -725,6 +725,33 @@ private:
   /// only where it binds it to a declared owner's parameter with a const
   /// twin (P6, design (b)).
   bool entryCandidate(unsigned Place) const;
+  /// The value conditions of a local candidate (localCandidate's): given its
+  /// value where it is made or declared without an initializer, not a
+  /// parameter, no read before a store.
+  bool givenValueWhereMade(unsigned Place) const;
+  /// The credit of `DMibRunsGivenFunctionInPlace` in the entries rule
+  /// (CONTRACTS.md §2.3 "Usability on real actors", P3; SOLVER.md §9c): a
+  /// closure written at an argument bound to a parameter declared so is
+  /// judged as a lambda called in place there, zero or more times. Its
+  /// by-reference capture of a local is proven by ALL the local's stores:
+  /// those of the root that made it (recorded there, inPlaceCapture, as
+  /// CCaptureCredits::InPlaceEntryOf) and those of the closure's own root.
+  /// Whether the closure temporary \p Closure is given, as it is, to one
+  /// parameter declared so of a direct or virtual call or a construction
+  /// (keptInPlaceGiven) and named nowhere else but where it is made and its
+  /// captures are stored.
+  bool inPlaceClosure(unsigned Closure) const;
+  /// At the store of a by-reference capture into such a closure: records
+  /// the entry the captured local is proven to be by all its stores, when
+  /// that store is the only thing that takes its address.
+  void inPlaceCapture(const CInstruction &Instruction, const FieldDecl *Field,
+                      unsigned Closure, CState &S);
+  /// While inPlaceCapture decides: the local it accepts as a candidate.
+  unsigned InPlaceTaken = ~0u;
+  /// In the root of such a closure: \p Place is a by-reference capture
+  /// (`Captured`) the maker recorded, and nothing here but a load or a store
+  /// names it or a part of it.
+  bool inPlaceCaptured(unsigned Place) const;
   /// Whether operand \p iOperand of \p Instruction is bound to a `T &`
   /// parameter of a declared owner's member function (the object's own type)
   /// with a const twin (P6).
@@ -1029,6 +1056,9 @@ private:
     llvm::SmallVector<unsigned, 4> Places;
     /// Of Places, those a looked-through copy constructs.
     llvm::DenseSet<unsigned> Copies;
+    /// Every use is let go (a by-reference capture followed in the root of a
+    /// closure that is a coroutine).
+    bool bLetGo = false;
     llvm::DenseMap<unsigned, EKept> Registers;
   };
   /// Of each instruction, the operands at which Kept(f) of a parameter is
@@ -1340,6 +1370,8 @@ private:
   /// parameter's on `This`), a call of a member function annotated on its
   /// result (on its object's path); none otherwise.
   std::optional<CEntryOf> entryOrigin(const COperand &Operand);
+  /// The locals entryOrigin is following the one store of.
+  llvm::DenseSet<unsigned> OriginLocals;
   /// Whether the pointer \p Pointer is the address of a slot of a collection
   /// annotated alike on the path, which a call of it gives by reference: so
   /// bound, also through a local reference bound once.
@@ -1348,6 +1380,8 @@ private:
   /// made (in the roots solved before) only with values proven to be
   /// `entryOf(Expected)`, of a lambda that can't change it.
   bool captureEntry(unsigned Place, const CEntryOf &Expected) const;
+  /// Whether the maker recorded the capture \p Place as \p Expected.
+  bool inPlaceEntryOf(unsigned Place, const CEntryOf &Expected) const;
   /// Whether the glvalue \p Operand designates `entryOf(Expected)`: what a
   /// proven pointer points to, a reference an entry source gives.
   bool entryDesignated(const COperand &Operand, CState &S,
@@ -2040,6 +2074,14 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
         if (!bNewEntry && (Into->second.Of != Made.Of ||
                            Into->second.Steps != Made.Steps))
           Into->second.Of = nullptr;
+        // A by-reference capture (the credit of
+        // DMibRunsGivenFunctionInPlace).
+        if (const auto *Field = dyn_cast_or_null<FieldDecl>(Declared);
+            Field && Field->getType()->isReferenceType() &&
+            Solver.parentOf(Target.id()) >= 0)
+          inPlaceCapture(Instruction, Field,
+                         static_cast<unsigned>(Solver.parentOf(Target.id())),
+                         S);
       }
     }
   }
@@ -2241,6 +2283,14 @@ bool CVerification::kept(const COperand &Object,
     return Object.Kind != EOperand::None;
   const CPlace &Made = Solver.place(Object.Id);
   if (Made.Root != ERoot::Temporary || !Made.Path.empty())
+    return true;
+  // A temporary a local reference is bound to (the reference folded by the
+  // lowering, IR.Bindings) lives as long as that reference, beyond its full
+  // expression: kept, as by a local.
+  if (llvm::any_of(IR.Bindings, [&](const CDiscard &Binding) {
+        return Binding.Value.Kind == EOperand::Address &&
+               Binding.Value.Id == Object.Id;
+      }))
     return true;
   if (!Seen.insert(Object.Id).second)
     return false;
@@ -2958,6 +3008,13 @@ bool CVerification::localCandidate(unsigned Place) const {
 bool CVerification::entryCandidate(unsigned Place) const {
   if (localCandidate(Place))
     return true;
+  // The credit of DMibRunsGivenFunctionInPlace: the local inPlaceCapture
+  // decides on (taken only by that capture), and in the closure's own root
+  // the capture.
+  if (Place == InPlaceTaken)
+    return givenValueWhereMade(Place);
+  if (inPlaceCaptured(Place))
+    return true;
   // (CONTRACTS.md §2.3 "Usability on real actors", P6, design (b).) A local
   // the cells pass takes only where it binds it to a declared owner's `T &`
   // parameter with a const twin, judged as that twin, which can't change
@@ -2994,6 +3051,10 @@ bool CVerification::entryCandidate(unsigned Place) const {
   }
   if (!bBound)
     return false;
+  return givenValueWhereMade(Place);
+}
+
+bool CVerification::givenValueWhereMade(unsigned Place) const {
   const auto *Variable = dyn_cast_or_null<VarDecl>(declarationOf(Place));
   const bool bDeclaredEmpty = Variable && !isa<ParmVarDecl>(Variable) &&
                               !Variable->isExceptionVariable() &&
@@ -3001,6 +3062,222 @@ bool CVerification::entryCandidate(unsigned Place) const {
   return Variable && !isa<ParmVarDecl>(Variable) &&
          (Initialized.contains(Place) || bDeclaredEmpty) &&
          !Solver.readWithoutValue(Place);
+}
+
+bool CVerification::inPlaceClosure(unsigned Closure) const {
+  const CPlace &Made = Solver.place(Closure);
+  if (Made.Root != ERoot::Temporary || !Made.Path.empty())
+    return false;
+  // A place in the closure: the closure itself, or one of its members.
+  auto In = [&](const COperand &Operand) {
+    if (Operand.Kind != EOperand::Place && Operand.Kind != EOperand::Address &&
+        Operand.Kind != EOperand::Object)
+      return false;
+    for (int At = static_cast<int>(Operand.Id); At >= 0;
+         At = Solver.parentOf(static_cast<unsigned>(At)))
+      if (static_cast<unsigned>(At) == Closure)
+        return true;
+    return false;
+  };
+  unsigned nGiven = 0;
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Each : Block.Instructions) {
+      switch (Each.Op) {
+      case EOp::Decl:
+      case EOp::Ends:
+      case EOp::Unwound:
+      case EOp::EndLife:
+        // Its lifetime.
+        continue;
+      case EOp::MkClosure:
+        if (In(Each.Target) && Each.Target.Id != Closure)
+          return false;
+        break;
+      case EOp::Store:
+        // A capture stored into one of its members.
+        if (In(Each.Target) && Each.Target.Id == Closure)
+          return false;
+        break;
+      case EOp::Call:
+      case EOp::Construct:
+        if (In(Each.Target) || In(Each.Callee))
+          return false;
+        for (unsigned k = 0; k < Each.Operands.size(); ++k) {
+          if (!In(Each.Operands[k]))
+            continue;
+          if (Each.Operands[k].Id != Closure ||
+              !keptInPlaceGiven(Each, k,
+                                Each.Operands[k].Kind == EOperand::Address
+                                    ? EKept::Address
+                                    : EKept::Places))
+            return false;
+          ++nGiven;
+        }
+        continue;
+      default:
+        if (In(Each.Target))
+          return false;
+        break;
+      }
+      for (const COperand &Operand : Each.Operands)
+        if (In(Operand))
+          return false;
+      if (In(Each.Callee))
+        return false;
+    }
+  return nGiven == 1;
+}
+
+static const CXXRecordDecl *classOf(QualType Type);
+
+void CVerification::inPlaceCapture(const CInstruction &Instruction,
+                                   const FieldDecl *Field, unsigned Closure,
+                                   CState &S) {
+  // The captured local, by its address.
+  const COperand &Given = Instruction.Operands[0];
+  unsigned Local = ~0u;
+  if (Given.Kind == EOperand::Address)
+    Local = Given.Id;
+  else if (const CInstruction *Addr = definition(Given);
+           Addr && Addr->Op == EOp::Addr &&
+           Addr->Target.Kind == EOperand::Place)
+    Local = Addr->Target.Id;
+  if (Local == ~0u)
+    return;
+  const CPlace &Made = Solver.place(Local);
+  const auto *Variable = dyn_cast_or_null<VarDecl>(declarationOf(Local));
+  if (Made.Root != ERoot::Local || !Made.Path.empty() || !Variable)
+    return;
+  CCaptureCredits::CInPlaceCapture Recorded;
+  // Taken by this store alone (the cells pass's record), or declared const
+  // (EXACT whatever takes its address: nothing can change it), of a closure
+  // given only to a parameter declared so.
+  const CCellObject *Object = Solver.cellObject(Local);
+  if (Object && Object->Place == Local && !Object->bParameter &&
+      ((Object->bConst && !Object->bTaken) ||
+       (Object->bTaken && Object->bAtInstruction &&
+        !Object->bAlsoByInstruction && Object->Block < IR.Blocks.size() &&
+        Object->Index < IR.Blocks[Object->Block].Instructions.size() &&
+        &IR.Blocks[Object->Block].Instructions[Object->Index] ==
+            &Instruction)) &&
+      inPlaceClosure(Closure)) {
+    storesByPlace();
+    const llvm::SmallVector<COperand, 1> Stores = StoresInto.lookup(Local);
+    if (!Stores.empty() && llvm::all_of(Stores, [](const COperand &Stored) {
+          return Stored.Kind == EOperand::Null;
+        }))
+      Recorded.bAny = true;
+    else {
+      // The entries tried, each recorded when every store is proven that
+      // entry: each Member of the translation unit on the object this root
+      // is of (its `this`, or what a lambda's `this` capture points to), and
+      // each entry a value form of this root names (entryOrigin of every
+      // register).
+      llvm::SmallVector<CEntryOf, 4> Candidates;
+      CPath Object;
+      if (IR.Kind == ERootKind::Function)
+        Object = thisPath();
+      else if (const auto *Operator = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
+               Operator && IR.Kind == ERootKind::Lambda &&
+               Operator->getParent()->isLambda()) {
+        llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
+        FieldDecl *ThisCapture = nullptr;
+        Operator->getParent()->getCaptureFields(Captures, ThisCapture);
+        if (ThisCapture)
+          Object =
+              thisPathOf(classOf(ThisCapture->getType()->getPointeeType()));
+      }
+      if (Object.bValid && Object.Class && Credits->EachAnnotated) {
+        llvm::SmallPtrSet<const FieldDecl *, 4> Members;
+        Credits->EachAnnotated([&](const Decl *Declared) {
+          if (const FieldDecl *Of = creditedEntriesOf(declaredAs(Declared)))
+            Members.insert(Of);
+        });
+        for (const FieldDecl *Of : Members)
+          Candidates.push_back(CEntryOf{Of, Object});
+      }
+      for (const CBlock &Block : IR.Blocks)
+        for (const CInstruction &Each : Block.Instructions)
+          if (Each.Result)
+            if (const std::optional<CEntryOf> Origin =
+                    entryOrigin({EOperand::Register, Each.Result}))
+              Candidates.push_back(*Origin);
+      InPlaceTaken = Local;
+      for (const CEntryOf &Origin : Candidates) {
+        if (!Origin.Of || !Origin.Path.bValid)
+          continue;
+        CCaptureCredits::CEntryCapture Candidate;
+        Candidate.Of = Origin.Of;
+        for (const CStep &Step : Origin.Path.Steps)
+          Candidate.Steps.push_back(
+              {static_cast<int>(Step.Kind), Step.Declaration});
+        if (!llvm::is_contained(Recorded.Entries, Candidate) &&
+            localEntryProven(Local, S, Origin))
+          Recorded.Entries.push_back(std::move(Candidate));
+      }
+      InPlaceTaken = ~0u;
+    }
+  }
+  // At every making: what each proves.
+  const auto [Into, bNew] = Credits->InPlaceEntryOf.try_emplace(
+      {Field->getParent(), Variable}, Recorded);
+  if (!bNew) {
+    CCaptureCredits::CInPlaceCapture &Was = Into->second;
+    if (!Recorded.bAny) {
+      if (Was.bAny)
+        Was.Entries = Recorded.Entries;
+      else
+        llvm::erase_if(Was.Entries, [&](const auto &Entry) {
+          return !llvm::is_contained(Recorded.Entries, Entry);
+        });
+      Was.bAny = false;
+    }
+  }
+}
+
+bool CVerification::inPlaceEntryOf(unsigned Place,
+                                   const CEntryOf &Expected) const {
+  if (Credits->bInPlaceAssumed)
+    return true;
+  const auto *Operator = cast<CXXMethodDecl>(IR.Owner);
+  const auto It = Credits->InPlaceEntryOf.find(
+      {Operator->getParent(),
+       static_cast<const Decl *>(Solver.place(Place).Anchor)});
+  if (It == Credits->InPlaceEntryOf.end())
+    return false;
+  if (It->second.bAny)
+    return true;
+  if (!Expected.Path.bValid)
+    return false;
+  CCaptureCredits::CEntryCapture Asked;
+  Asked.Of = Expected.Of;
+  for (const CStep &Step : Expected.Path.Steps)
+    Asked.Steps.push_back({static_cast<int>(Step.Kind), Step.Declaration});
+  return llvm::is_contained(It->second.Entries, Asked);
+}
+
+bool CVerification::inPlaceCaptured(unsigned Place) const {
+  if (!Credits || IR.Kind != ERootKind::Lambda)
+    return false;
+  const CPlace &Made = Solver.place(Place);
+  const auto *Operator = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
+  if (Made.Root != ERoot::Captured || !Made.Path.empty() || !Operator)
+    return false;
+  const auto It = Credits->InPlaceEntryOf.find(
+      {Operator->getParent(), static_cast<const Decl *>(Made.Anchor)});
+  if (!Credits->bInPlaceAssumed &&
+      (It == Credits->InPlaceEntryOf.end() ||
+       (!It->second.bAny && It->second.Entries.empty())))
+    return false;
+  // Nothing here takes it: no instruction names it but as a load's or a
+  // store's place, and no part of it is named at all.
+  if (NamedOtherwise.contains(Place))
+    return false;
+  for (const CPlace &Each : IR.Places)
+    if (Each.Root == ERoot::Captured && Each.Anchor == Made.Anchor &&
+        !Each.Path.empty())
+      return false;
+  return true;
 }
 
 bool CVerification::captureCandidate(unsigned Place) const {
@@ -5444,6 +5721,8 @@ CVerification::EKeptUse CVerification::keptUse(CKeptState &State,
                                                 bool bCoroutine) {
   if (keptIgnored(Made.Op))
     return EKeptUse::Ignore;
+  if (State.bLetGo)
+    return EKeptUse::LetGo;
   auto Gives = [&](unsigned Register, EKept As) {
     State.Registers.try_emplace(Register, As);
     return EKeptUse::Gives;
@@ -5469,6 +5748,13 @@ CVerification::EKeptUse CVerification::keptUse(CKeptState &State,
   case EOp::Base:
     return Position == TargetOperand && Made.Result ? Gives(Made.Result, How)
                                                     : EKeptUse::LetGo;
+  // Of DMibRunsGivenFunctionInPlace, what the address a reference init
+  // capture holds designates (`[&r = _f] { r(1); }()`): the callable.
+  case EOp::Deref:
+    return Position == TargetOperand && Made.Result && How == EKept::Address &&
+                   State.Rule == EAnnotation::RunsGivenFunctionInPlace
+               ? Gives(Made.Result, EKept::Places)
+               : EKeptUse::LetGo;
   case EOp::Construct: {
     // A looked-through copy makes what it constructs; any other
     // construction into it changes it.
@@ -5512,6 +5798,55 @@ CVerification::EKeptUse CVerification::keptUse(CKeptState &State,
     if (Position == 0 && How == EKept::Value &&
         static_cast<EStore>(Made.Kind) == EStore::Init)
       return keptCopy(State, Made);
+    // Of DMibRunsGivenFunctionInPlace, a by-reference capture: of a closure
+    // written at an argument bound to a parameter declared so
+    // (inPlaceClosure), consumed here, its uses followed in the closure's own
+    // root (keptUses); a reference init capture of a closure called in place
+    // (`[&r = _f]`): what each load of that member gives is its address (the
+    // member can't be re-bound).
+    if (Position == 0 && How == EKept::Address &&
+        State.Rule == EAnnotation::RunsGivenFunctionInPlace &&
+        static_cast<EStore>(Made.Kind) == EStore::Bind &&
+        Made.Target.Kind == EOperand::Place &&
+        Made.Target.Id < IR.Places.size()) {
+      const CPlace &Into = IR.Places[Made.Target.Id];
+      const auto *Field =
+          Into.Path.size() == 1 && Into.Path[0].Kind == EStep::Field
+              ? dyn_cast_or_null<FieldDecl>(Into.Path[0].Declaration)
+              : nullptr;
+      const auto *Closure =
+          Field ? dyn_cast<CXXRecordDecl>(Field->getParent()) : nullptr;
+      bool bByReference = false;
+      if (Closure && Closure->isLambda()) {
+        llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
+        FieldDecl *ThisCapture = nullptr;
+        Closure->getCaptureFields(Captures, ThisCapture);
+        for (const LambdaCapture &Capture : Closure->captures())
+          bByReference =
+              bByReference ||
+              (Capture.capturesVariable() &&
+               Capture.getCaptureKind() == LCK_ByRef &&
+               Captures.lookup(Capture.getCapturedVar()) == Field &&
+               declaredAs(Capture.getCapturedVar()) == State.Parameter);
+      }
+      if (Into.Root == ERoot::Temporary && Field && bByReference &&
+          Solver.parentOf(Made.Target.Id) >= 0 &&
+          inPlaceClosure(
+              static_cast<unsigned>(Solver.parentOf(Made.Target.Id))))
+        return EKeptUse::Consumed;
+      if (Into.Root == ERoot::Temporary && Field &&
+          Field->getType()->isReferenceType() && Closure &&
+          Closure->isLambda() &&
+          KeptInPlace.contains({Into.Anchor, Into.Context})) {
+        for (const CBlock &Block : IR.Blocks)
+          for (const CInstruction &Each : Block.Instructions)
+            if (Each.Op == EOp::Load && Each.Result &&
+                Each.Target.Kind == EOperand::Place &&
+                Each.Target.Id == Made.Target.Id)
+              Gives(Each.Result, EKept::Address);
+        return EKeptUse::Gives;
+      }
+    }
     if (Position == TargetOperand && Made.Target.Kind == EOperand::Place &&
         State.Copies.contains(Made.Target.Id))
       return EKeptUse::Ignore;
@@ -5573,9 +5908,15 @@ CVerification::EKeptUse CVerification::keptCopy(CKeptState &State,
         llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
         FieldDecl *ThisCapture = nullptr;
         Closure->getCaptureFields(Captures, ThisCapture);
+        // Of DMibRunsGivenFunctionInPlace any capture by copy, an init
+        // capture too: the copy lives only as long as the closure, which
+        // doesn't outlive the body (CONTRACTS.md §2.3, the in-place
+        // definition, B-3).
         for (const auto &[Variable, Captured] : Captures)
           bInto = bInto ||
-                  (Captured == Field && declaredAs(Variable) == State.Parameter);
+                  (Captured == Field &&
+                   (declaredAs(Variable) == State.Parameter ||
+                    State.Rule == EAnnotation::RunsGivenFunctionInPlace));
       }
   if (!bInto)
     return EKeptUse::LetGo;
@@ -5606,20 +5947,49 @@ bool CVerification::keptInPlaceGiven(const CInstruction &Made, unsigned k,
 void CVerification::keptUses() {
   KeptLetGo.emplace();
   const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
-  if (!Function || IR.Kind != ERootKind::Function)
+  if (!Function ||
+      (IR.Kind != ERootKind::Function && IR.Kind != ERootKind::Lambda))
     return;
   // The parameters each rule follows the value of: kept, or run in place.
   llvm::SmallVector<std::pair<const ParmVarDecl *, EAnnotation>, 2> Followed;
-  if (hasRow(Rows, EAnnotation::KeepsGivenFunction, ECell::Source,
-             ESite::KeptParameter) &&
-      carries(Function, EAnnotation::KeepsGivenFunction))
-    for (const ParmVarDecl *Parameter : keptFunctionParameters(Function))
-      Followed.push_back({Parameter, EAnnotation::KeepsGivenFunction});
-  if (hasRow(Rows, EAnnotation::RunsGivenFunctionInPlace, ECell::Source,
-             ESite::KeptParameter))
-    for (const ParmVarDecl *Parameter : Function->parameters())
-      if (runsInPlaceParameter(Function, Parameter->getFunctionScopeIndex()))
-        Followed.push_back({Parameter, EAnnotation::RunsGivenFunctionInPlace});
+  // In the root of a closure (a lambda that leaves) made in a function with
+  // a parameter declared DMibRunsGivenFunctionInPlace, a by-reference capture
+  // of that parameter (`Captured`): the closure is judged as called in place
+  // where its making gives the capture to a parameter declared so
+  // (inPlaceClosure, at the making: keptUse), so its own uses are followed
+  // here, by the same rule (CONTRACTS.md §2.3 "Usability on real actors",
+  // P3).
+  const bool bClosure = IR.Kind == ERootKind::Lambda;
+  if (bClosure) {
+    if (hasRow(Rows, EAnnotation::RunsGivenFunctionInPlace, ECell::Source,
+               ESite::KeptParameter))
+      for (const CPlace &Each : IR.Places)
+        if (Each.Root == ERoot::Captured && Each.Path.empty())
+          if (const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(
+                  static_cast<const Decl *>(Each.Anchor)))
+            if (const auto *Of =
+                    dyn_cast<FunctionDecl>(Parameter->getDeclContext());
+                Of && runsInPlaceParameter(
+                          Of, Parameter->getFunctionScopeIndex()) &&
+                !llvm::is_contained(
+                    Followed,
+                    std::make_pair(Parameter,
+                                   EAnnotation::RunsGivenFunctionInPlace)))
+              Followed.push_back(
+                  {Parameter, EAnnotation::RunsGivenFunctionInPlace});
+  } else {
+    if (hasRow(Rows, EAnnotation::KeepsGivenFunction, ECell::Source,
+               ESite::KeptParameter) &&
+        carries(Function, EAnnotation::KeepsGivenFunction))
+      for (const ParmVarDecl *Parameter : keptFunctionParameters(Function))
+        Followed.push_back({Parameter, EAnnotation::KeepsGivenFunction});
+    if (hasRow(Rows, EAnnotation::RunsGivenFunctionInPlace, ECell::Source,
+               ESite::KeptParameter))
+      for (const ParmVarDecl *Parameter : Function->parameters())
+        if (runsInPlaceParameter(Function, Parameter->getFunctionScopeIndex()))
+          Followed.push_back(
+              {Parameter, EAnnotation::RunsGivenFunctionInPlace});
+  }
   if (Followed.empty())
     return;
   const bool bCoroutine =
@@ -5653,7 +6023,7 @@ void CVerification::keptUses() {
     // (1) Of a coroutine, held by value: a reference can be gone when it
     // resumes, reported at the parameter (round 329). (A coroutine declared
     // to run it in place is a misuse.)
-    if (bCoroutine && Parameter->getType()->isReferenceType()) {
+    if (bCoroutine && !bClosure && Parameter->getType()->isReferenceType()) {
       CRowFinding Finding;
       Finding.Kind = CRowFinding::EKind::Unfollowed;
       Finding.Annotation = EAnnotation::KeepsGivenFunction;
@@ -5666,10 +6036,19 @@ void CVerification::keptUses() {
     State.Parameter = Parameter;
     State.Rule = Rule;
     State.bKeeper = keeperOriginOf(Parameter);
+    // A closure that is a coroutine returns at its first suspension: what it
+    // does with the capture after one is after the callee returned.
+    State.bLetGo = bClosure && bCoroutine;
     // The parameter's own place; of a coroutine its copy in the frame, which
-    // the body names.
+    // the body names; in a closure's root its by-reference capture.
     for (unsigned Id = 0; Id < IR.Places.size(); ++Id) {
       const CPlace &Each = IR.Places[Id];
+      if (bClosure) {
+        if (Each.Root == ERoot::Captured && Each.Path.empty() &&
+            Each.Anchor == Parameter)
+          State.Places.push_back(Id);
+        continue;
+      }
       if (!Each.Path.empty() ||
           (Each.Root != ERoot::Local && Each.Root != ERoot::ParamReferent))
         continue;
@@ -6522,14 +6901,19 @@ CVerification::entryOrigin(const COperand &Operand) {
                       Holder};
     }
   }
-  // A local given its value once.
+  // A local given its value once (by a value not loaded from itself:
+  // `p = p;` gives it no origin).
   if (Made->Op == EOp::Load && Made->Target.Kind == EOperand::Place &&
       Solver.place(Made->Target.Id).Root == ERoot::Local &&
-      Solver.place(Made->Target.Id).Path.empty()) {
+      Solver.place(Made->Target.Id).Path.empty() &&
+      OriginLocals.insert(Made->Target.Id).second) {
     storesByPlace();
+    std::optional<CEntryOf> Origin;
     if (const auto It = StoresInto.find(Made->Target.Id);
         It != StoresInto.end() && It->second.size() == 1)
-      return entryOrigin(It->second.front());
+      Origin = entryOrigin(It->second.front());
+    OriginLocals.erase(Made->Target.Id);
+    return Origin;
   }
   return std::nullopt;
 }
@@ -6720,21 +7104,34 @@ bool CVerification::localEntryProven(unsigned Place, CState &S,
   for (const CStep &Step : Expected.Path.Steps)
     Key.push_back({static_cast<int>(Step.Kind), Step.Declaration});
   Key.push_back({Expected.Path.bValid ? 1 : 0, nullptr});
+  // The local inPlaceCapture decides on is a candidate only then.
+  if (InPlaceTaken != ~0u)
+    Key.push_back({2, reinterpret_cast<const void *>(
+                          static_cast<uintptr_t>(InPlaceTaken) + 1)});
   const auto Found = ProvenEntryLocals.find({Expected.Of, Key});
   if (Found != ProvenEntryLocals.end())
     return Found->second.contains(Place);
   // The greatest set: every candidate assumed, those with a store not proven
-  // under the assumption dropped, until nothing changes.
+  // under the assumption dropped, until nothing changes. A by-reference
+  // capture of a closure written at a parameter declared
+  // DMibRunsGivenFunctionInPlace is a candidate stored into here or not; it
+  // is proven when the root that made the closure proved the local the same
+  // entry (inPlaceCaptured).
   llvm::DenseSet<unsigned> Assumed;
   for (const auto &[Each, Stored] : StoresInto)
     if (entryCandidate(Each))
+      Assumed.insert(Each);
+  if (InPlaceTaken != ~0u)
+    Assumed.insert(InPlaceTaken);
+  for (unsigned Each = 0; Each < IR.Places.size(); ++Each)
+    if (IR.Places[Each].Root == ERoot::Captured && inPlaceCaptured(Each))
       Assumed.insert(Each);
   for (bool bChanged = true; bChanged;) {
     bChanged = false;
     AssumedEntryLocals = &Assumed;
     llvm::SmallVector<unsigned, 4> Dropped;
     for (const unsigned Each : Assumed) {
-      bool bProven = true;
+      bool bProven = !inPlaceCaptured(Each) || inPlaceEntryOf(Each, Expected);
       for (const COperand &Stored : StoresInto.lookup(Each)) {
         CProofs Seen;
         bProven = bProven && entryProven(Stored, S, Expected, Seen);

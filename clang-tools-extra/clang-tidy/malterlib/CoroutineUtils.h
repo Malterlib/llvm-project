@@ -512,6 +512,12 @@ const FieldDecl *creditedEntriesOfAt(const Expr *Use, ASTContext &Context);
 
 bool coroutineResult(const FunctionDecl *Function);
 
+/// Whether \p Function is a coroutine as CONTRACTS.md §5.8 has it for an
+/// annotation verified in the body (`DMibRunsGivenFunctionInPlace`): of a
+/// definition that is seen, by its body; of a declaration alone, by its
+/// result type (coroutineResult).
+bool coroutineByBody(const FunctionDecl *Function);
+
 /// Whether \p Function, as written, is a coroutine by its result type
 /// (coroutineResult): of a template whose result type is dependent, as one
 /// of its instantiations in the translation unit is (round 327).

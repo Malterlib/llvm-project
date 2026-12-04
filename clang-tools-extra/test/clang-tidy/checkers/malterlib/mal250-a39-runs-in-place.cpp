@@ -52,8 +52,7 @@ int fg_Dispatched(TCActor<CRunner> _Actor, DMibRunsGivenFunctionInPlace CRun _f)
 // CHECK-MESSAGES: :[[@LINE-1]]:114: warning: 'fg_Dispatched' is declared to call the callable it is given only before it returns (DMibR{{.*}}
 int fg_Reference(DMibRunsGivenFunctionInPlace CRun const &_f) { CRun const &r = _f; return r(1); } // W a reference bound to it
 // CHECK-MESSAGES: :[[@LINE-1]]:81: warning: 'fg_Reference' is declared to call the callable it is given only before it returns (DMibRu{{.*}}
-int fg_InitCapture(DMibRunsGivenFunctionInPlace CRun _f) { return [g = _f] { return g(1); }(); } // W copied into an init capture
-// CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'fg_InitCapture' is declared to call the callable it is given only before it returns (DMib{{.*}}
+int fg_InitCapture(DMibRunsGivenFunctionInPlace CRun _f) { return [g = _f] { return g(1); }(); } // C copied into an init capture of a lambda called in place (Assignment 40 fix list 8, B-3: decided)
 int fg_OtherParameterUntouched(int _x, DMibRunsGivenFunctionInPlace CRun const &_f) { return _x + _f(_x); } // C
 
 // The misuses.

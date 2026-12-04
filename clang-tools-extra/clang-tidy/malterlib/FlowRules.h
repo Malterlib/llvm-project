@@ -344,8 +344,32 @@ struct CCaptureCredits {
   struct CEntryCapture {
     const FieldDecl *Of = nullptr;
     llvm::SmallVector<std::pair<int, const Decl *>, 2> Steps;
+    bool operator==(const CEntryCapture &Other) const {
+      return Of == Other.Of && Steps == Other.Steps;
+    }
   };
   llvm::DenseMap<const Decl *, CEntryCapture> EntryOf;
+  /// Of the entries rows, the credit of `DMibRunsGivenFunctionInPlace`
+  /// (CONTRACTS.md §2.3 "Usability on real actors", P3): by the closure class
+  /// and the local a by-reference capture of it refers to, the entries that
+  /// local is proven to be by ALL its stores in the root that made the
+  /// closure (each entry the root's value forms name, tried; every store
+  /// null: any), where the closure is written at an argument bound to a
+  /// parameter declared so (and named nowhere else) and that capture is the
+  /// only thing that takes the local's address; at every making (none where
+  /// one isn't so). The closure's own root adds its stores into the local
+  /// (CVerification::inPlaceCaptured).
+  struct CInPlaceCapture {
+    bool bAny = false;
+    llvm::SmallVector<CEntryCapture, 1> Entries;
+  };
+  llvm::DenseMap<std::pair<const Decl *, const Decl *>, CInPlaceCapture>
+      InPlaceEntryOf;
+  /// Set where a closure's root is verified for its record of "has its
+  /// value" questions (RootAsks): every such capture counts as recorded, so
+  /// that the record holds what the credited run may ask whatever the maker
+  /// records.
+  bool bInPlaceAssumed = false;
   /// The one cross-root question of the hand-out rule (CONTRACTS.md §2.5.0,
   /// after the seventh audit): the record of the "has its value" questions
   /// the roots of the lambda class \p Closure, and of every closure made in
