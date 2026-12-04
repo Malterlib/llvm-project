@@ -1167,8 +1167,9 @@ private:
   /// there is one.
   bool fixedTracedThis(const COperand &Operand, const FieldDecl *Member);
   /// The places followed as A5 says (design (b)): the locals the lowering
-  /// names (PeeledLocals) and the hidden iterators of a range-based `for`
-  /// (A6: an iterator of the range, stepped by the language only).
+  /// names (PeeledLocals), the locals of a trusted handle type the cells
+  /// pass leaves EXACT, and the hidden iterators of a range-based `for` (A6:
+  /// an iterator of the range, stepped by the language only).
   llvm::DenseSet<unsigned> FixedFollowed;
   /// The initializing stores of the followed locals, by place.
   llvm::DenseMap<unsigned, llvm::SmallVector<const CInstruction *, 1>>
@@ -8789,6 +8790,39 @@ void CVerification::fixedUses() {
     if (IR.Places[Id].Root == ERoot::Local && IR.Places[Id].Path.empty())
       LocalPlaces[static_cast<const Decl *>(IR.Places[Id].Anchor)] = Id;
   FixedFollowed.insert(IR.PeeledLocals.begin(), IR.PeeledLocals.end());
+  // A local of a trusted handle type (an iterator of a declared owner,
+  // CONTRACTS.md §1.C.6) whose cell the cells pass leaves EXACT: used only by
+  // its own trusted operations, its copies and its loads and stores by name,
+  // each of which the following classifies; and, as a pointer local the
+  // lowering names, written only where it is made: never assigned (a step
+  // keeps it in the same owner). One declared const is left out: its cell is
+  // EXACT whatever takes its address.
+  auto Assigned = [&](unsigned Id) {
+    for (const CUse &Use : Uses.lookup(Id)) {
+      const CInstruction &At = IR.Blocks[Use.Block].Instructions[Use.Index];
+      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(At.Declaration);
+      if (At.Op == EOp::Call && Use.Operand == 0 && Method &&
+          (Method->isCopyAssignmentOperator() ||
+           Method->isMoveAssignmentOperator()))
+        return true;
+    }
+    return llvm::any_of(Writes.lookup(Id), [](const CInstruction *Write) {
+      return Write->Op == EOp::Store &&
+             static_cast<EStore>(Write->Kind) == EStore::Assign;
+    });
+  };
+  for (unsigned Id = 0; Id < IR.Places.size(); ++Id) {
+    const CPlace &Each = IR.Places[Id];
+    if (Each.Root != ERoot::Local || !Each.Path.empty())
+      continue;
+    const auto *Local =
+        dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Each.Anchor));
+    const CCellObject *Object = Solver.cellObject(Id);
+    if (Local && !isa<ParmVarDecl>(Local) && Object && Object->Place == Id &&
+        Object->Kind == ECellKind::Handle && !Object->bTaken &&
+        !Object->bConst && !Object->bParameter && !Assigned(Id))
+      FixedFollowed.insert(Id);
+  }
   for (const auto &[Hidden, Loop] : IR.RangeLoopVariables)
     if (const auto Found = LocalPlaces.find(Hidden); Found != LocalPlaces.end())
       FixedFollowed.insert(Found->second);
@@ -9084,10 +9118,15 @@ void CVerification::fixedUses() {
     case EOp::Deref:
       if (bTarget && View.Kind == EFixedView::Pointer)
         AddRegister(Made.Result, With(EFixedView::Object));
+      // A handle, by its address or its place, is the handle.
+      else if (bTarget && View.Kind == EFixedView::Handle)
+        AddRegister(Made.Result, View);
       break;
     case EOp::Addr:
       if (bTarget && View.Kind == EFixedView::Object)
         AddRegister(Made.Result, With(EFixedView::Pointer));
+      else if (bTarget && View.Kind == EFixedView::Handle)
+        AddRegister(Made.Result, View);
       break;
     case EOp::Load:
       // A1: a read.
@@ -9242,8 +9281,10 @@ void CVerification::fixedUses() {
             Moved && Moved == &Made.Operands[Position]) {
           const QualType Result =
               Callee ? Callee->getReturnType() : QualType();
+          // A handle moved is still the handle (the old engine's `named`
+          // follows it through the move).
           if (View.Kind == EFixedView::Handle) {
-            Changed(false, false);
+            AddRegister(Made.Result, View);
             break;
           }
           // (A move from what is const is a copy.)
@@ -9385,7 +9426,8 @@ void CVerification::fixedUses() {
       }
       // A handle given to an operator not as its object (A5, the old engine's
       // handleOperator): compared, it reads; a free `*` or `[]` gives what it
-      // is into; any other changes it.
+      // is into; `+` and `-` give a handle at another place in it (or a
+      // number, a read); any other changes it.
       if (View.Kind == EFixedView::Handle && Callee &&
           Callee->getOverloadedOperator() != OO_None) {
         switch (Callee->getOverloadedOperator()) {
@@ -9396,6 +9438,10 @@ void CVerification::fixedUses() {
         case OO_Greater:
         case OO_GreaterEqual:
         case OO_Spaceship:
+          continue;
+        case OO_Plus:
+        case OO_Minus:
+          Gives(Callee);
           continue;
         case OO_Star:
         case OO_Subscript:
@@ -9408,21 +9454,31 @@ void CVerification::fixedUses() {
           break;
         }
       }
-      // A copy of a handle (its copy or move constructor): another handle.
+      // A copy of a handle (its copy or move constructor, or its copy or
+      // move assignment from it): another handle, followed in a temporary or
+      // a followed local; anywhere else, and given to any other call, it
+      // leaves, in a constructor too (the old engine's handle given to a
+      // call, or assigned to what isn't a local).
       if (View.Kind == EFixedView::Handle) {
         const auto *Constructor = dyn_cast_or_null<CXXConstructorDecl>(Callee);
+        const COperand *Into = nullptr;
         if (Made.Op == EOp::Construct && Constructor &&
-            Constructor->isCopyOrMoveConstructor() && Position == 0) {
-          if (Made.Target.Kind == EOperand::Place &&
-              ((Solver.place(Made.Target.Id).Root == ERoot::Temporary &&
-                Solver.place(Made.Target.Id).Path.empty()) ||
-               FixedFollowed.contains(Made.Target.Id)))
-            AddPlace(Made.Target.Id, View);
-          else
-            Leaves();
-          break;
-        }
-        Changed(false, false);
+            Constructor->isCopyOrMoveConstructor() && Position == 0)
+          Into = &Made.Target;
+        else if (Made.Op == EOp::Call && Method && Offset == 1 &&
+                 Position == 1 &&
+                 (Method->isCopyAssignmentOperator() ||
+                  Method->isMoveAssignmentOperator()))
+          Into = &Made.Operands[0];
+        if (Into &&
+            (Into->Kind == EOperand::Place || Into->Kind == EOperand::Address ||
+             Into->Kind == EOperand::Object) &&
+            ((Solver.place(Into->Id).Root == ERoot::Temporary &&
+              Solver.place(Into->Id).Path.empty()) ||
+             FixedFollowed.contains(Into->Id)))
+          AddPlace(Into->Id, View);
+        else
+          Leaves();
         break;
       }
       if (!bNonConst)
