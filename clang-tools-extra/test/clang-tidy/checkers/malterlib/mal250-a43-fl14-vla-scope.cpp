@@ -38,3 +38,15 @@ void fg_VLAGlobal() { char b[(g_pActorS->m_Set = 1)]; (void)b; } // W
 template <typename T> void fg_TplVLA(T &o) { char b[(o.m_Set = 1)]; (void)b; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'fg_TplVLA' is not analysed by the malterlib checks because {{.*}}
 void fg_UseTplVLA(CActorS &a) { fg_TplVLA(a); }
+
+// Fix list 14 item 2: the operand of `sizeof` whose type is an array of variable length is evaluated (and so is the
+// size in its type): one predicate for the flow lowering, its walks and malterlib-cast-away-const's table.
+inline int g_ISize;
+struct CActorZ : CActor
+{
+	DMibSetInConstructor int m_Set = 0;
+	void f_VLACast(void *p) { g_ISize = sizeof(*(char (*)[(m_Set = 1)])p); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'f_VLACast' is not analysed by the malterlib checks because {{.*}}
+	void f_SizeofPlain() { g_ISize = sizeof(m_Set = 1); } // C: unevaluated
+	void f_SizeofPointer(void *p) { g_ISize = sizeof((char (*)[4])p); } // C
+};

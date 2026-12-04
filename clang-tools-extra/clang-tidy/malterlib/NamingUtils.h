@@ -246,6 +246,13 @@ bool isInUnevaluatedOperand(const DynTypedNode &Node, ASTContext &Context);
 /// `__assume(...)` is given. The one classifier of what isn't evaluated.
 bool hasUnevaluatedOperands(const Stmt *S);
 
+/// Whether the operand of \p Trait is evaluated: of `sizeof` or `_Countof`
+/// when the type of its operand is an array of variable length, whose size is
+/// told at run time (`sizeof(*(char (*)[(n = 1)])p)` evaluates `n = 1`). The
+/// one test of it: the flow lowering, its walks and the effects pass,
+/// malterlib-cast-away-const's table and hasUnevaluatedOperands ask it.
+bool traitEvaluatesOperand(const UnaryExprOrTypeTraitExpr *Trait);
+
 /// Whether \p Current is in an unevaluated operand of \p Parent, its parent:
 /// a type, what hasUnevaluatedOperands tells of, not the callee of a builtin,
 /// or an arm, or the condition, of `__builtin_choose_expr` or `_Generic` that

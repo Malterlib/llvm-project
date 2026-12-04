@@ -621,8 +621,7 @@ void CEffectsBuilder::of(const UnaryOperator *E) {
 
 void CEffectsBuilder::of(const UnaryExprOrTypeTraitExpr *E) {
   // The operand of `sizeof` of an array of variable length is evaluated.
-  const bool Evaluated = E->getKind() == UETT_SizeOf &&
-                         E->getTypeOfArgument()->isVariableArrayType();
+  const bool Evaluated = traitEvaluatesOperand(E);
   if (!E->isArgumentType())
     add(E->getArgumentExpr(), Evaluated ? EUse::Value : EUse::Unevaluated, 0);
   // Of a type, `sizeof(int[n])`, its sizes, which aren't children.

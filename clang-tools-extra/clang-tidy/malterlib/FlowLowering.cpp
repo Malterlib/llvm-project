@@ -1436,11 +1436,7 @@ private:
     const Stmt *At = S;
     for (int Depth = 0; At && Depth < 256; ++Depth) {
       if (const auto *Trait = dyn_cast<UnaryExprOrTypeTraitExpr>(At);
-          Trait && (Trait->isArgumentType()
-                        ? Trait->getArgumentType()->isVariablyModifiedType()
-                        : Trait->getArgumentExpr()
-                              ->getType()
-                              ->isVariablyModifiedType()))
+          Trait && traitEvaluatesOperand(Trait))
         return false;
       if (isa<UnaryExprOrTypeTraitExpr, CXXNoexceptExpr, RequiresExpr>(At))
         return At != S;

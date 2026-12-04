@@ -5220,8 +5220,7 @@ bool hasUnevaluatedOperands(const Stmt *S) {
   // But the size of a variable length array, which is told at run time, not
   // its alignment.
   if (const auto *Trait = dyn_cast<UnaryExprOrTypeTraitExpr>(S))
-    return Trait->getKind() != UETT_SizeOf || Trait->isArgumentType() ||
-           !Trait->getArgumentExpr()->getType()->isVariableArrayType();
+    return Trait->isArgumentType() || !traitEvaluatesOperand(Trait);
   if (isa<CXXNoexceptExpr, CXXUuidofExpr, TypeTraitExpr, ArrayTypeTraitExpr,
           ExpressionTraitExpr, RequiresExpr, ConceptSpecializationExpr>(S))
     return true;
@@ -5237,6 +5236,13 @@ bool hasUnevaluatedOperands(const Stmt *S) {
               Call->getCalleeDecl()->getASTContext().BuiltinInfo.isUnevaluated(
                   Builtin));
   return false;
+}
+
+bool traitEvaluatesOperand(const UnaryExprOrTypeTraitExpr *Trait) {
+  return Trait &&
+         (Trait->getKind() == UETT_SizeOf ||
+          Trait->getKind() == UETT_CountOf) &&
+         Trait->getTypeOfArgument()->isVariableArrayType();
 }
 
 bool isUnevaluatedOperandOf(const DynTypedNode &Current,

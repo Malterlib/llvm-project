@@ -466,8 +466,14 @@ public:
       return EExclusion::UnevaluatedOperand;
     if (isa<BlockExpr>(S))
       return EExclusion::OwnRoot;
-    if (isa<PackIndexingExpr, UnaryExprOrTypeTraitExpr, CXXNoexceptExpr,
-            RequiresExpr, ConceptSpecializationExpr, GenericSelectionExpr>(S))
+    // Not the operand of `sizeof` of an array of variable length, which is
+    // evaluated (traitEvaluatesOperand).
+    if (const auto *Trait = dyn_cast<UnaryExprOrTypeTraitExpr>(S))
+      return traitEvaluatesOperand(Trait)
+                 ? std::nullopt
+                 : std::optional(EExclusion::UnevaluatedOperand);
+    if (isa<PackIndexingExpr, CXXNoexceptExpr, RequiresExpr,
+            ConceptSpecializationExpr, GenericSelectionExpr>(S))
       return EExclusion::UnevaluatedOperand;
     if (const auto *Typeid = dyn_cast<CXXTypeidExpr>(S))
       return Typeid->isPotentiallyEvaluated()
@@ -697,7 +703,8 @@ void CSubsetWalk::walk(const Stmt *Top) {
     }
     // Not into what isn't evaluated: an unevaluated operand, a discarded
     // `if constexpr` branch, the compile-time branch of `if consteval`.
-    if (isa<UnaryExprOrTypeTraitExpr>(S))
+    if (const auto *Trait = dyn_cast<UnaryExprOrTypeTraitExpr>(S);
+        Trait && !traitEvaluatesOperand(Trait))
       continue;
     // The arguments of a builtin that doesn't evaluate them.
     if (const auto *Call = dyn_cast<CallExpr>(S);
@@ -946,6 +953,9 @@ public:
   }
   CExclusions *Exclusions = nullptr;
   bool TraverseUnaryExprOrTypeTraitExpr(UnaryExprOrTypeTraitExpr *E) {
+    if (traitEvaluatesOperand(E))
+      return RecursiveASTVisitor<CNamingVisitor>::TraverseUnaryExprOrTypeTraitExpr(
+          E);
     return notNamed(EExclusion::UnevaluatedOperand, E->getBeginLoc());
   }
   bool TraverseCXXNoexceptExpr(CXXNoexceptExpr *E) {

@@ -285,8 +285,7 @@ public:
   // ----- unevaluated --------------------------------------------------------
   CNode of(const UnaryExprOrTypeTraitExpr *E) {
     // The operand of `sizeof` of an array of variable length is evaluated.
-    if ((E->getKind() == UETT_SizeOf || E->getKind() == UETT_CountOf) &&
-        E->getTypeOfArgument()->isVariableArrayType())
+    if (traitEvaluatesOperand(E))
       return node(EKind::EvaluatedQuery);
     return node(EKind::UnevaluatedOperand);
   }
