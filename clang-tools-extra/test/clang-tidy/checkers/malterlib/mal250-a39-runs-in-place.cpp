@@ -2,8 +2,8 @@
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=DEFAULT %s malterlib-coroutine-lambda-call %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
 // Assignment 39 (CONTRACTS.md §2.3 "Usability on real actors", P3): DMibRunsGivenFunctionInPlace verified in the
-// annotated body by the new engine (`// W` reported, `// C` clean), and its misuses (by both: under the default the
-// body isn't verified, only the misuses are reported).
+// annotated body by the new engine (`// W` reported, `// C` clean), and its misuses (by both). Since Assignment 42 (fix
+// list 13) the verification is a default: the run without an engine option reports the same.
 #include "malterlib-concurrency.h"
 #include "malterlib-runs-in-place.h"
 using NMib::fg_Move;
@@ -32,26 +32,37 @@ int fg_InPlaceLambdaCopy(DMibRunsGivenFunctionInPlace CRun _f) { return [_f] { r
 int fg_Function(DMibRunsGivenFunctionInPlace int (*_f)(int)) { return _f(1); } // C a pointer to a function called
 int fg_Stored(DMibRunsGivenFunctionInPlace CRun const &_f) { g_Kept = _f; return 0; } // W stored
 // CHECK-MESSAGES: :[[@LINE-1]]:71: warning: 'fg_Stored' is declared to call the callable it is given only before it returns (DMibRunsG{{.*}}
+// CHECK-MESSAGES-DEFAULT: :[[@LINE-2]]:71: warning: 'fg_Stored' is declared to call the callable it is given only before it returns (DMibRunsG{{.*}}
 CRun fg_Returned(DMibRunsGivenFunctionInPlace CRun _f) { return _f; } // W returned
 // CHECK-MESSAGES: :[[@LINE-1]]:65: warning: 'fg_Returned' is declared to call the callable it is given only before it returns (DMibRun{{.*}}
+// CHECK-MESSAGES-DEFAULT: :[[@LINE-2]]:65: warning: 'fg_Returned' is declared to call the callable it is given only before it returns (DMibRun{{.*}}
 int fg_Address(DMibRunsGivenFunctionInPlace CRun &_f) { g_pKept = &_f; return 0; } // W its address kept
 // CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'fg_Address' is declared to call the callable it is given only before it returns (DMibRuns{{.*}}
+// CHECK-MESSAGES-DEFAULT: :[[@LINE-2]]:67: warning: 'fg_Address' is declared to call the callable it is given only before it returns (DMibRuns{{.*}}
 int fg_Local(DMibRunsGivenFunctionInPlace CRun const &_f) { CRun Copy = _f; return Copy(1); } // W a copy kept in a local
 // CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'fg_Local' is declared to call the callable it is given only before it returns (DMibRunsGi{{.*}}
+// CHECK-MESSAGES-DEFAULT: :[[@LINE-2]]:73: warning: 'fg_Local' is declared to call the callable it is given only before it returns (DMibRunsGi{{.*}}
 int fg_Leaving(DMibRunsGivenFunctionInPlace CRun const &_f) { fg_Store([&] { return _f(1); }); return 0; } // W captured by a closure that leaves
 // CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'fg_Leaving' is declared to call the callable it is given only before it returns (DMibRuns{{.*}}
+// CHECK-MESSAGES-DEFAULT: :[[@LINE-2]]:73: warning: 'fg_Leaving' is declared to call the callable it is given only before it returns (DMibRuns{{.*}}
 int fg_LeavingCopy(DMibRunsGivenFunctionInPlace CRun _f) { fg_Store([_f] { return _f(1); }); return 0; } // W captured by copy by a closure that leaves
 // CHECK-MESSAGES: :[[@LINE-1]]:70: warning: 'fg_LeavingCopy' is declared to call the callable it is given only before it returns (DMib{{.*}}
+// CHECK-MESSAGES-DEFAULT: :[[@LINE-2]]:70: warning: 'fg_LeavingCopy' is declared to call the callable it is given only before it returns (DMib{{.*}}
 int fg_LaterLambda(DMibRunsGivenFunctionInPlace CRun const &_f) { auto l = [&] { return _f(1); }; return l(); } // W a lambda not called in place
 // CHECK-MESSAGES: :[[@LINE-1]]:77: warning: 'fg_LaterLambda' is declared to call the callable it is given only before it returns (DMib{{.*}}
+// CHECK-MESSAGES-DEFAULT: :[[@LINE-2]]:77: warning: 'fg_LaterLambda' is declared to call the callable it is given only before it returns (DMib{{.*}}
 int fg_GivenElsewhere(DMibRunsGivenFunctionInPlace CRun const &_f) { return fg_Other(_f); } // W given to a parameter not declared so
 // CHECK-MESSAGES: :[[@LINE-1]]:86: warning: 'fg_GivenElsewhere' is declared to call the callable it is given only before it returns (D{{.*}}
+// CHECK-MESSAGES-DEFAULT: :[[@LINE-2]]:86: warning: 'fg_GivenElsewhere' is declared to call the callable it is given only before it returns (D{{.*}}
 int fg_Kept(DMibRunsGivenFunctionInPlace CRun _f) { (void)fg_Keeps(_f); return 0; } // W given to what keeps it
 // CHECK-MESSAGES: :[[@LINE-1]]:68: warning: 'fg_Kept' is declared to call the callable it is given only before it returns (DMibRunsGiv{{.*}}
+// CHECK-MESSAGES-DEFAULT: :[[@LINE-2]]:68: warning: 'fg_Kept' is declared to call the callable it is given only before it returns (DMibRunsGiv{{.*}}
 int fg_Dispatched(TCActor<CRunner> _Actor, DMibRunsGivenFunctionInPlace CRun _f) { (void)_Actor(&CRunner::f_Run, fg_Move(_f)); return 0; } // W an actor call runs it later
 // CHECK-MESSAGES: :[[@LINE-1]]:114: warning: 'fg_Dispatched' is declared to call the callable it is given only before it returns (DMibR{{.*}}
+// CHECK-MESSAGES-DEFAULT: :[[@LINE-2]]:114: warning: 'fg_Dispatched' is declared to call the callable it is given only before it returns (DMibR{{.*}}
 int fg_Reference(DMibRunsGivenFunctionInPlace CRun const &_f) { CRun const &r = _f; return r(1); } // W a reference bound to it
 // CHECK-MESSAGES: :[[@LINE-1]]:81: warning: 'fg_Reference' is declared to call the callable it is given only before it returns (DMibRu{{.*}}
+// CHECK-MESSAGES-DEFAULT: :[[@LINE-2]]:81: warning: 'fg_Reference' is declared to call the callable it is given only before it returns (DMibRu{{.*}}
 int fg_InitCapture(DMibRunsGivenFunctionInPlace CRun _f) { return [g = _f] { return g(1); }(); } // C copied into an init capture of a lambda called in place (Assignment 40 fix list 8, B-3: decided)
 int fg_OtherParameterUntouched(int _x, DMibRunsGivenFunctionInPlace CRun const &_f) { return _x + _f(_x); } // C
 
