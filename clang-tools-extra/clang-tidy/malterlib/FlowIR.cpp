@@ -22,15 +22,14 @@
 namespace clang::tidy::malterlib::flow {
 
 unsigned CFunctionIR::place(const CPlace &Place) {
-  std::vector<uintptr_t> Key{static_cast<uintptr_t>(Place.Root),
-                             reinterpret_cast<uintptr_t>(Place.Anchor),
-                             Place.Context};
+  CPlaceKey Key{static_cast<uintptr_t>(Place.Root),
+               reinterpret_cast<uintptr_t>(Place.Anchor), Place.Context};
   for (const CStep &Step : Place.Path) {
     Key.push_back(static_cast<uintptr_t>(Step.Kind));
     Key.push_back(reinterpret_cast<uintptr_t>(Step.Declaration));
     Key.push_back(static_cast<uintptr_t>(Step.Index + 1));
   }
-  const auto [It, Inserted] = PlaceIds.try_emplace(std::move(Key), Places.size());
+  const auto [Id, Inserted] = PlaceIds.intern(Key, Places.size());
   if (Inserted) {
     Places.push_back(Place);
     if (Place.Root == ERoot::Temporary || Place.Root == ERoot::Heap ||
@@ -38,7 +37,7 @@ unsigned CFunctionIR::place(const CPlace &Place) {
       RootNumbers.try_emplace({Place.Anchor, Place.Context},
                               RootNumbers.size() + 1);
   }
-  return It->second;
+  return Id;
 }
 
 static std::string nameOf(const Decl *D);

@@ -210,7 +210,7 @@ public:
   CCellPlan Plan;
 
   std::vector<CSolverPlace> Places;
-  std::unordered_map<std::vector<uintptr_t>, unsigned, CPlaceKeyHash> PlaceIds;
+  CPlaceIds PlaceIds;
   std::vector<const FunctionDecl *> Functions;
   llvm::DenseMap<const FunctionDecl *, unsigned> FunctionIds;
   /// Of each site (an instruction; 0 is the target cap), its block and
@@ -399,10 +399,9 @@ public:
 // Places.
 
 /// The key of \p Place in the interning map.
-static std::vector<uintptr_t> keyOf(const CPlace &Place) {
-  std::vector<uintptr_t> Key{static_cast<uintptr_t>(Place.Root),
-                             reinterpret_cast<uintptr_t>(Place.Anchor),
-                             Place.Context};
+static CPlaceKey keyOf(const CPlace &Place) {
+  CPlaceKey Key{static_cast<uintptr_t>(Place.Root),
+               reinterpret_cast<uintptr_t>(Place.Anchor), Place.Context};
   for (const CStep &Step : Place.Path) {
     Key.push_back(static_cast<uintptr_t>(Step.Kind));
     Key.push_back(reinterpret_cast<uintptr_t>(Step.Declaration));
@@ -421,9 +420,9 @@ static bool isWildcard(const CStep &Step) {
 }
 
 unsigned CFlowSolver::CImpl::intern(const CPlace &Place) {
-  auto [It, bNew] = PlaceIds.try_emplace(keyOf(Place), Places.size());
+  const auto [Known, bNew] = PlaceIds.intern(keyOf(Place), Places.size());
   if (!bNew)
-    return It->second;
+    return Known;
   const unsigned Id = Places.size();
   Places.emplace_back();
   Places[Id].Place = Place;
@@ -2508,7 +2507,7 @@ void CFlowSolver::CImpl::prepare() {
   Places.resize(IR.Places.size());
   for (unsigned Id = 0; Id < IR.Places.size(); ++Id) {
     Places[Id].Place = IR.Places[Id];
-    PlaceIds.emplace(keyOf(IR.Places[Id]), Id);
+    PlaceIds.intern(keyOf(IR.Places[Id]), Id);
   }
   // Roots first, then by length, so that a parent is finished first.
   std::vector<unsigned> Order(IR.Places.size());

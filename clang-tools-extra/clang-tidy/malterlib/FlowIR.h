@@ -13,15 +13,15 @@
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/Stmt.h"
 #include "clang/Basic/SourceLocation.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
-#include "llvm/ADT/Hashing.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/raw_ostream.h"
+#include <deque>
 #include <map>
 #include <memory>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace clang {
@@ -481,12 +481,34 @@ enum class ERootKind : uint8_t {
   ObjCMethod,
 };
 
-/// The hash of a place's interning key (CFunctionIR::place, the solver's
-/// intern): the places of a root are looked up by it, never listed by it.
-struct CPlaceKeyHash {
-  size_t operator()(const std::vector<uintptr_t> &Key) const {
-    return llvm::hash_combine_range(Key.begin(), Key.end());
+/// The key a place is interned by (CFunctionIR::place, the solver's intern).
+using CPlaceKey = llvm::SmallVector<uintptr_t, 12>;
+
+/// The ids of interned places by their keys: looked up by a hash of the key,
+/// which is copied only when a place is first met; never listed by key.
+class CPlaceIds {
+public:
+  CPlaceIds() = default;
+  CPlaceIds(CPlaceIds &&) = default;
+  CPlaceIds &operator=(CPlaceIds &&) = default;
+  // The map refers to the keys this object keeps.
+  CPlaceIds(const CPlaceIds &) = delete;
+  CPlaceIds &operator=(const CPlaceIds &) = delete;
+
+  /// The id of \p Key and false, or, when it has none, \p New (now its id)
+  /// and true.
+  std::pair<unsigned, bool> intern(llvm::ArrayRef<uintptr_t> Key,
+                                   unsigned New) {
+    if (const auto It = Ids.find(Key); It != Ids.end())
+      return {It->second, false};
+    Keys.emplace_back(Key.begin(), Key.end());
+    Ids.try_emplace(llvm::ArrayRef<uintptr_t>(Keys.back()), New);
+    return {New, true};
   }
+
+private:
+  llvm::DenseMap<llvm::ArrayRef<uintptr_t>, unsigned> Ids;
+  std::deque<std::vector<uintptr_t>> Keys;
 };
 
 /// The IR of one root.
@@ -549,7 +571,7 @@ struct CFunctionIR {
   std::map<std::pair<const void *, unsigned>, unsigned> RootNumbers;
 
 private:
-  std::unordered_map<std::vector<uintptr_t>, unsigned, CPlaceKeyHash> PlaceIds;
+  CPlaceIds PlaceIds;
 };
 
 /// Whether \p Base is a base class of \p Object that occurs in it once (or
