@@ -1511,6 +1511,15 @@ static bool parameterConstTwin(const CXXMethodDecl *Method,
   return false;
 }
 /// Whether \p Method is called on its object as const.
+/// Whether \p Instruction calls a const member function declared
+/// DMibCastsAwayConst on its implicit object (CastsAwayOperands' bit 0).
+static bool castsAwayObjectCall(const CInstruction &Instruction) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Instruction.Declaration);
+  return Instruction.Op == EOp::Call && Method &&
+         Method->isImplicitObjectMemberFunction() &&
+         (Instruction.CastsAwayOperands & 1);
+}
+
 static bool constObject(const CXXMethodDecl *Method) {
   if (Method->isImplicitObjectMemberFunction())
     return Method->isConst();
@@ -2541,12 +2550,17 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
   // An operand bound to a parameter declared DMibCastsAwayConst, or the
   // object of a const member function declared so: a formation without the
   // const bit (CONTRACTS.md §2.12 phase 2).
+  // Of a const member function declared so called on an annotated
+  // collection, the object is the collection's: the call is judged by the
+  // collection's sinks as its non-const signature would be (collectionCall),
+  // not as a view given away (fix list 5, FP-1).
   const bool bWithoutConst =
       iOperand < 32 && ((Instruction.CastsAwayOperands >> iOperand) & 1);
   auto NoView = [&] {
     llvm::SmallVector<const Decl *, 2> Shown;
     llvm::DenseSet<unsigned> Seen;
-    formViews(Operand, &Instruction, 0, Shown, Seen, bWithoutConst);
+    formViews(Operand, &Instruction, 0, Shown, Seen,
+              bWithoutConst && !castsAwayObjectCall(Instruction));
     return Shown.empty();
   };
   if (Instruction.Op == EOp::Call && iOperand == 0)
@@ -2615,6 +2629,14 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
   llvm::SmallVector<const Decl *, 2> Slots;
   llvm::DenseSet<unsigned> Seen;
   formViews(Form, User, Slot, Slots, Seen, bWithoutConst);
+  // Bound to what may take the const away: also of the declarations
+  // malterlib-cast-away-const's peeling traces the operand back to (a pointer
+  // local written only by its initializer, `std::as_const`), as at a cast
+  // (CONTRACTS.md §2.12, after the audit of phase 2).
+  if (bWithoutConst)
+    for (const auto &[Traced, Declared] : Instruction.OperandTraced)
+      if (Traced == iOperand && !llvm::is_contained(Slots, Declared))
+        Slots.push_back(Declared);
   // Of the entries rule, an argument bound to a reference to non-const of a
   // member function of a declared owner (the object's own type) that has a
   // const twin for it is judged as given to that twin: made const, not a
@@ -7104,7 +7126,10 @@ void CVerification::collectionCall(const CInstruction &Instruction,
     return;
   const unsigned Shift = onObject(Method) ? objectShift(Method) : 0;
   const CCollection Collection = collectionOf(Instruction.Operands[0]);
-  if (!Collection || (onObject(Method) && constObject(Method)) ||
+  // (A const member function declared DMibCastsAwayConst: as its non-const
+  // signature would be, its own const form its twin: fix list 5, FP-1.)
+  const bool bCastsAway = castsAwayObjectCall(Instruction);
+  if (!Collection || (onObject(Method) && constObject(Method) && !bCastsAway) ||
       !hasRow(Rows, EAnnotation::ActorEntriesOf, ECell::Sink,
               ESite::CollectionCall))
     return;
@@ -7197,7 +7222,7 @@ void CVerification::collectionCall(const CInstruction &Instruction,
         !(Method->getIdentifier() &&
           matchesNamePattern(identifierTextOf(Method),
                              vocabulary().RemovingMethods.names())) &&
-        !constTwin(Method, Context)) {
+        !constTwin(Method, Context) && !bCastsAway) {
       reportAtInstruction(CRowFinding::EKind::Unfollowed, Instruction,
                           Declared);
       return;

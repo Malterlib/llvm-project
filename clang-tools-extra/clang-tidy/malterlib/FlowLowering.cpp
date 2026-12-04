@@ -344,8 +344,14 @@ private:
   /// The body the code of context \p Ctx is written in: the innermost lambda
   /// called in place, or the root's function, block or method.
   const Decl *bodyOf(unsigned Ctx) const;
-  /// CInstruction::CastsAwayOperands of \p Made, by its callee's declaration.
+  /// CInstruction::CastsAwayOperands of \p Made, by its callee's declaration
+  /// (of a store, by the local it gives its value).
   uint32_t castsAwayOperands(const CInstruction &Made);
+  /// Whether \p Declared is a local declared DMibCastsAwayConst and credited
+  /// (malterlib-cast-away-const's own test).
+  bool castsAwayLocal(const Decl *Declared);
+  /// CInstruction::OperandTraced of \p Made, of its CastsAwayOperands.
+  void traceCastsAwayOperands(CInstruction &Made);
   /// A `ptr unconst` of \p From, written as \p E, whose source operand is
   /// \p Operand: a cast that takes const away, or a cast helper's call.
   COperand unconsted(unsigned Ctx, const Expr *E, const Expr *Operand,
@@ -5003,6 +5009,19 @@ const APValue *nonOdrConstant(const Expr *E) {
 }
 
 uint32_t CLowering::castsAwayOperands(const CInstruction &Made) {
+  // A local declared so, given its value (malterlib-cast-away-const credits
+  // only a reference or a const pointer, which get it where they are
+  // declared): the value it is given is a view the const may be taken away
+  // from through it, as one given to a parameter declared so.
+  if (Made.Op == EOp::Store) {
+    if (Made.Operands.empty() || Made.Target.Kind != EOperand::Place)
+      return 0;
+    const CPlace &Into = IR.Places[Made.Target.Id];
+    return Into.Root == ERoot::Local && Into.Path.empty() &&
+                   castsAwayLocal(declarationNamed(Into))
+               ? 1u
+               : 0u;
+  }
   if (Made.Op != EOp::Call && Made.Op != EOp::Construct)
     return 0;
   const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
@@ -5025,6 +5044,27 @@ uint32_t CLowering::castsAwayOperands(const CInstruction &Made) {
                               Context))
       Mask |= 1u << k;
   return Mask;
+}
+
+bool CLowering::castsAwayLocal(const Decl *Declared) {
+  const auto *Local = dyn_cast_or_null<VarDecl>(Declared);
+  return Local && Local->isLocalVarDecl() &&
+         castAwayConstCredited(Local, constFacts(), Context);
+}
+
+void CLowering::traceCastsAwayOperands(CInstruction &Made) {
+  for (unsigned k = 0; k < Made.Operands.size() && k < 32; ++k) {
+    if (!((Made.CastsAwayOperands >> k) & 1))
+      continue;
+    const auto *Operand = dyn_cast_or_null<Expr>(
+        k < Made.OperandSources.size() ? Made.OperandSources[k] : nullptr);
+    if (!Operand)
+      continue;
+    const CCastAwayConstTrace Trace =
+        castAwayConstTrace(Operand, bodyOf(Made.Context), constFacts(), Context);
+    for (const ValueDecl *Declared : Trace.Declarations)
+      Made.OperandTraced.push_back({k, Declared});
+  }
 }
 
 COperand CLowering::unconsted(unsigned Ctx, const Expr *E,
@@ -7720,13 +7760,17 @@ void CLowering::markConstViews() {
   for (CBlock &Block : IR.Blocks)
     for (CInstruction &Made : Block.Instructions) {
       Made.CastsAwayOperands = castsAwayOperands(Made);
+      traceCastsAwayOperands(Made);
+      // (Of an operand in CastsAwayOperands the bit is the formation's all
+      // the same: the leaving row doesn't read it there, and the object of a
+      // const member function declared so called on an annotated collection
+      // is judged by the collection's sinks when its formation is const.)
       for (unsigned k = 0; k < Made.Operands.size() && k < DiscardedResultBit;
            ++k)
-        if (!((Made.CastsAwayOperands >> k) & 1) &&
-            Const(Made.Operands[k], k < Made.OperandSources.size() &&
-                                            Made.OperandSources[k]
-                                        ? Made.OperandSources[k]
-                                        : Made.Source))
+        if (Const(Made.Operands[k], k < Made.OperandSources.size() &&
+                                        Made.OperandSources[k]
+                                    ? Made.OperandSources[k]
+                                    : Made.Source))
           Made.ConstViews |= 1u << k;
       if (Const(Made.Target, Made.Source))
         Made.ConstViews |= 1u << ConstTargetBit;
@@ -7834,8 +7878,11 @@ void CLowering::markConstViews() {
         Work.push_back(Child);
     }
   }
+  // A local reference declared DMibCastsAwayConst: its binding is a view
+  // the const may be taken away from (as a parameter declared so).
   for (CDiscard &Binding : IR.Bindings)
-    Binding.bConst = Const(Binding.Value, Binding.Source);
+    Binding.bConst = !castsAwayLocal(Binding.Declared) &&
+                     Const(Binding.Value, Binding.Source);
 }
 
 void CLowering::devirtualize() {
@@ -8000,7 +8047,10 @@ void CLowering::foldReferences() {
                 {Bound,
                  !Made.OperandSources.empty() && Made.OperandSources[0]
                      ? Made.OperandSources[0]
-                     : Made.Source});
+                     : Made.Source,
+                 false,
+                 dyn_cast_or_null<ValueDecl>(
+                     declarationNamed(IR.Places[Made.Target.Id]))});
           }
           continue;
         }

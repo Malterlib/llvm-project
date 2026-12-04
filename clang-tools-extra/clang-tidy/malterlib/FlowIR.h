@@ -337,8 +337,15 @@ struct CInstruction {
   /// declared DMibCastsAwayConst, or is the object of a const member function
   /// declared so (CONTRACTS.md §2.12 phase 2): a view formed in it is a
   /// formation without the const bit, whatever its formation says (the
-  /// callee may take the const away).
+  /// callee may take the const away). Of a store that gives a local declared
+  /// so its value where it is declared, bit 0: the same for the value (the
+  /// local is a view through which the const may be taken away).
   uint32_t CastsAwayOperands = 0;
+  /// Of each operand with its bit in CastsAwayOperands, the declarations
+  /// malterlib-cast-away-const's peeling traces its expression back to (a
+  /// pointer local written only by its initializer, `std::as_const`), as
+  /// Traced of a cast: the view given is of these too.
+  llvm::SmallVector<std::pair<unsigned, const ValueDecl *>, 0> OperandTraced;
 };
 /// The bits of CInstruction::ConstViews that aren't operands'. Of a call
 /// whose result is a reference to a pointer, DiscardedResultBit: that view
@@ -358,7 +365,8 @@ struct CDiscard {
   /// The view of a declaration Value names directly is const by the old
   /// engine's condition.
   bool bConst = false;
-  /// Of a discard: the declaration whose view is discarded.
+  /// Of a discard: the declaration whose view is discarded. Of a binding:
+  /// the local reference bound.
   const ValueDecl *Declared = nullptr;
 };
 
