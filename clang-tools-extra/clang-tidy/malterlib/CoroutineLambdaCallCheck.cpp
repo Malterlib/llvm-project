@@ -28,7 +28,12 @@ CoroutineLambdaCallCheck::CoroutineLambdaCallCheck(StringRef Name,
     : MalterlibCheck(Name, Context),
       SafeCallees(utils::options::parseStringList(
           listOption("SafeCallees", CVocabulary::builtIn("SafeCallees")))),
-      FutureTypes(listOption("FutureTypes", "")) {
+      FutureTypes(listOption("FutureTypes", "")),
+      EngineOption(Options.get("Engine", "")),
+      NewEngineRules(Options.get("NewEngineRules",
+                                 flow::DefaultNewEngineRules)),
+      Engines(EngineOption, NewEngineRules),
+      DebugExclusions(Options.get("DebugExclusions", "")) {
   splitOptionList(FutureTypes, FutureTypeList);
 }
 
@@ -37,6 +42,23 @@ void CoroutineLambdaCallCheck::storeCheckOptions(
   Options.store(Opts, "SafeCallees",
                 utils::options::serializeStringList(SafeCallees));
   Options.store(Opts, "FutureTypes", FutureTypes);
+  Options.store(Opts, "Engine", EngineOption);
+  Options.store(Opts, "NewEngineRules", NewEngineRules);
+  Options.store(Opts, "DebugExclusions", DebugExclusions);
+}
+
+CKeepsOptions
+CoroutineLambdaCallCheck::keepsOptions(llvm::SmallVectorImpl<StringRef> &Safe) {
+  // A name vouches only on the SHARED list (round 341: the keeper is
+  // credited by several checks, none of which sees this check's own
+  // additions) and on this check's own effective list (round 343: a removal
+  // here stops it vouching). The other crediting checks' own edits aren't
+  // seen.
+  const llvm::ArrayRef<StringRef> Shared = vocabulary().SafeCallees.names();
+  for (const StringRef Name : Shared)
+    if (llvm::is_contained(SafeCallees, Name))
+      Safe.push_back(Name);
+  return CKeepsOptions{Safe, FutureTypeList, Shared};
 }
 
 void CoroutineLambdaCallCheck::registerMatchers(MatchFinder *Finder) {
@@ -66,6 +88,8 @@ void CoroutineLambdaCallCheck::registerMatchers(MatchFinder *Finder) {
                          .bind("keepsParameterDeclaration"),
                      this);
   Finder->addMatcher(cxxMethodDecl(isOverride()).bind("keepsOverride"), this);
+  // The translation unit, for the new engine at its end.
+  Finder->addMatcher(translationUnitDecl().bind("unit"), this);
 }
 
 /// The first use after a suspension of the captures of the lambda whose call
@@ -182,6 +206,10 @@ void CoroutineLambdaCallCheck::reportCaptureUse(
 }
 
 void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
+  if (Result.Nodes.getNodeAs<TranslationUnitDecl>("unit")) {
+    Unit = Result.Context;
+    return;
+  }
   // Nothing in a translation unit with an error that stops it from compiling
   // (hasUncompilableErrors): no flow is built there, and what the errors leave
   // can't be relied on. Also not the verification of what is declared to keep
@@ -258,18 +286,14 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
           << Function;
     // Verified in each body clang made of it (VERIFY-GRAMMAR C): the
     // parameter it keeps is only given on to what vouches for it, or called
-    // in its coroutine and awaited there.
-    // A name vouches only on the SHARED list (round 341: the keeper is
-    // credited by several checks, none of which sees this check's own
-    // additions) and on this check's own effective list (round 343: a removal
-    // here stops it vouching). The other crediting checks' own edits aren't
-    // seen.
-    const llvm::ArrayRef<StringRef> Shared = vocabulary().SafeCallees.names();
+    // in its coroutine and awaited there. Under `new` the new engine verifies
+    // it (runNewEngine); under `both` both, and the differences are reported.
+    const flow::EEngine Engine =
+        Engines.of(flow::EAnnotation::KeepsGivenFunction);
+    if (Engine == flow::EEngine::New)
+      return;
     llvm::SmallVector<StringRef, 16> Safe;
-    for (const StringRef Name : Shared)
-      if (llvm::is_contained(SafeCallees, Name))
-        Safe.push_back(Name);
-    const CKeepsOptions Keeps{Safe, FutureTypeList, Shared};
+    const CKeepsOptions Keeps = keepsOptions(Safe);
     verifyKeepsGivenFunction(
         Function, Keeps, *Result.Context,
         [&](const Stmt *Use, const ParmVarDecl *Parameter) {
@@ -277,6 +301,10 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
           if (!Use) {
             const SourceLocation Loc = findingLocation(
                 Parameter->getLocation(), nullptr, Function, *Result.Context);
+            if (Loc.isValid() && Engine == flow::EEngine::Both)
+              OldKeeps.push_back({Loc, Parameter,
+                                  CEngineFinding::EKind::Unfollowed,
+                                  flow::EAnnotation::KeepsGivenFunction});
             if (Loc.isValid())
               diag(Loc,
                    "%0 is declared to keep the callable it is given "
@@ -287,6 +315,9 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
             return;
           }
           const SourceLocation Loc = findingLocation(Use, *Result.Context);
+          if (Loc.isValid() && Engine == flow::EEngine::Both)
+            OldKeeps.push_back({Loc, Parameter, CEngineFinding::EKind::Unproven,
+                                flow::EAnnotation::KeepsGivenFunction});
           if (Loc.isValid())
             diag(Loc,
                  "%0 is declared to keep the callable it is given "
@@ -513,6 +544,114 @@ void CoroutineLambdaCallCheck::check(const MatchFinder::MatchResult &Result) {
     reportCaptureUse(Use, Found, Loc, GivenToCaller, Arguments,
                      *Result.Context);
   }
+}
+
+void CoroutineLambdaCallCheck::onEndOfTranslationUnit() {
+  // Nothing in a translation unit with an error that stops it from compiling
+  // (CONTRACTS.md §5.6).
+  const flow::EEngine Engine =
+      Engines.of(flow::EAnnotation::KeepsGivenFunction);
+  if (Engine != flow::EEngine::Old && Unit && hasUncompilableErrors(*Unit)) {
+    if (!DebugExclusions.empty())
+      llvm::outs() << "exclusion-engine not run: the translation unit has "
+                      "errors\n";
+  } else if (Engine != flow::EEngine::Old && Unit)
+    runNewEngine(*Unit);
+  OldKeeps.clear();
+  Unit = nullptr;
+}
+
+void CoroutineLambdaCallCheck::runNewEngine(ASTContext &Context) {
+  llvm::SmallVector<StringRef, 16> Safe;
+  const CKeepsOptions Keeps = keepsOptions(Safe);
+  const llvm::ArrayRef<flow::CRow> Rules[] = {flow::keepsGivenFunctionRows()};
+  const flow::EEngine Engine =
+      Engines.of(flow::EAnnotation::KeepsGivenFunction);
+  CEngineRun Run = runFlowEngine(
+      Context, Rules, Engine, DebugExclusions,
+      [](const flow::CRowFinding &Finding) {
+        return flow::carries(Finding.Declared, Finding.Annotation);
+      },
+      {}, nullptr, &Keeps);
+  // Of a parameter, the function that keeps it.
+  auto FunctionOf = [](const NamedDecl *Parameter) -> const NamedDecl * {
+    const auto *Function =
+        dyn_cast_or_null<FunctionDecl>(Parameter->getDeclContext());
+    return Function ? diagnosticDecl(Function) : Parameter;
+  };
+  auto Report = [&](const CEngineFinding &Each) {
+    switch (Each.Kind) {
+    case CEngineFinding::EKind::Refused:
+      if (Each.Declared)
+        diag(Each.At, "%0 is not analysed by the malterlib checks because it "
+                      "uses %1; nothing in it is verified or credited (%2)")
+            << diagnosticDecl(Each.Declared) << Each.Reason
+            << ruleNames(Each.Rules);
+      else
+        diag(Each.At, "this is not analysed by the malterlib checks because "
+                      "it uses %0; nothing in it is verified or credited (%1)")
+            << Each.Reason << ruleNames(Each.Rules);
+      if (Each.Construct.isValid())
+        diag(Each.Construct, "%0 is written here", DiagnosticIDs::Note)
+            << Each.Reason;
+      if (!Each.Others.empty()) {
+        if (Each.Declared)
+          diag(Each.Declared->getLocation(),
+               "%0 is not analysed because it uses that construct",
+               DiagnosticIDs::Note)
+              << diagnosticDecl(Each.Declared);
+        for (const NamedDecl *Other : Each.Others)
+          diag(Other->getLocation(),
+               "%0 is not analysed because it uses that construct",
+               DiagnosticIDs::Note)
+              << diagnosticDecl(Other);
+      }
+      return;
+    case CEngineFinding::EKind::Unfollowed:
+      // Of a coroutine, the kept parameter taken by reference (round 329).
+      diag(Each.At, "%0 is declared to keep the callable it is given "
+                    "(DMibKeepsGivenFunction), but it is a coroutine that "
+                    "takes %1 by reference, which can be gone when it "
+                    "resumes; take it by value, so that it lives in the "
+                    "coroutine frame")
+          << FunctionOf(Each.Declared) << Each.Declared;
+      return;
+    case CEngineFinding::EKind::Unproven:
+    case CEngineFinding::EKind::NoValue:
+    case CEngineFinding::EKind::PointerToFunction:
+    case CEngineFinding::EKind::PointerToMember:
+    case CEngineFinding::EKind::PointerToLambda:
+      break;
+    }
+    diag(Each.At, "%0 is declared to keep the callable it is given "
+                  "(DMibKeepsGivenFunction), but %1 can be let go here while "
+                  "what it started still runs; give it on only to what keeps "
+                  "it, or hold it by value in a coroutine frame and await what "
+                  "it starts there")
+        << FunctionOf(Each.Declared) << Each.Declared;
+  };
+  if (Engine == flow::EEngine::New) {
+    for (const CEngineFinding &Each : Run.Findings)
+      Report(Each);
+    return;
+  }
+  // `both`: every difference, as its own report with both verdicts.
+  engineDifferences(
+      OldKeeps, Run.Findings, Context.getSourceManager(),
+      [&](const CEngineFinding &Each, bool bOld) {
+        if (bOld)
+          diag(Each.At, "engine difference (%2): the old engine reports %0 "
+                        "here (%1), the new engine doesn't")
+              << Each.Declared << engineFindingKindName(Each.Kind)
+              << flow::annotationName(Each.Annotation);
+        else
+          diag(Each.At, "engine difference (%2): the new engine reports %0 "
+                        "here (%1), the old engine doesn't")
+              << Each.Declared << engineFindingKindName(Each.Kind)
+              << (Each.Kind == CEngineFinding::EKind::Refused
+                      ? ruleNames(Each.Rules)
+                      : flow::annotationName(Each.Annotation).str());
+      });
 }
 
 } // namespace clang::tidy::malterlib

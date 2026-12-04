@@ -738,6 +738,9 @@ private:
   /// Of each `await_resume` call, the function the await's operand calls
   /// directly (CInstruction::Awaited).
   llvm::DenseMap<const Expr *, const FunctionDecl *> AwaitedOf;
+  /// Of each call a `co_await` awaits directly, the type of the await's
+  /// operand (CInstruction::AwaitedOperandType).
+  llvm::DenseMap<const Expr *, QualType> AwaitedCalls;
   /// The decisions of a first lowering, null in it.
   const CRegistrationDecisions *Decided = nullptr;
   /// Of the first lowering: each suspension a callback may run at, with the
@@ -4413,6 +4416,31 @@ void CLowering::suspensionRoles(const Stmt *Subtree) {
         if (const FunctionDecl *Awaited =
                 awaitedFunction(Suspension->getOperand()))
           AwaitedOf[pastFullExpression(Resume)] = Awaited;
+      // The call a `co_await` awaits directly, as the old engine's
+      // verification of a kept callable reads it (AnnotationVerifier.cpp
+      // letGo, C2): its operand past these nodes only.
+      if (const auto *Await = dyn_cast<CoawaitExpr>(Suspension);
+          Await && Await->getOperand() &&
+          !Await->getOperand()->isInstantiationDependent()) {
+        const Expr *Operand = Await->getOperand();
+        while (true) {
+          if (const auto *Paren = dyn_cast<ParenExpr>(Operand))
+            Operand = Paren->getSubExpr();
+          else if (const auto *Implicit = dyn_cast<ImplicitCastExpr>(Operand))
+            Operand = Implicit->getSubExpr();
+          else if (const auto *Temporary =
+                       dyn_cast<MaterializeTemporaryExpr>(Operand))
+            Operand = Temporary->getSubExpr();
+          else if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(Operand))
+            Operand = Bind->getSubExpr();
+          else if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(Operand))
+            Operand = Cleanups->getSubExpr();
+          else
+            break;
+        }
+        if (isa<CallExpr>(Operand))
+          AwaitedCalls[Operand] = Await->getOperand()->getType();
+      }
     }
     // A `co_return`'s own promise call (row 8 (d) of CONTRACTS.md §1.C.2).
     if (const auto *Return = dyn_cast<CoreturnStmt>(S)) {
@@ -4642,6 +4670,15 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
   for (const Stmt *Source : Sources)
     Made.OperandOwnTypes.push_back(ownTypesOf(Source));
   Made.Awaited = AwaitedOf.lookup(E);
+  Made.AwaitedOperandType = AwaitedCalls.lookup(E);
+  // The old engine's name rule, of each operand as it is written
+  // (DMibKeepsGivenFunction C1 (c), (d)).
+  Made.JudgedName = callTargetName(E);
+  if (!Made.JudgedName.empty())
+    for (unsigned k = 0; k < Sources.size() && k < 32; ++k)
+      if (const auto *Argument = dyn_cast_or_null<Expr>(Sources[k]);
+          Argument && namedCalleeCredits(E, Made.JudgedName, Argument))
+        Made.NameCredits |= 1u << k;
   if (unsigned iFirst = 0; const FunctionDecl *Target = actorCallTarget(E, iFirst)) {
     // The operands are the object, then the call's arguments: of an
     // operator call the object is its first argument already.

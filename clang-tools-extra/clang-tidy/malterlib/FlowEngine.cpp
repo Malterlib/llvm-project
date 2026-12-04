@@ -52,12 +52,15 @@ bool bodyRule(llvm::ArrayRef<CRow> Rule) {
   return !Rule.empty() && llvm::all_of(Rule, [](const CRow &Row) {
     switch (Row.Cell) {
     case ECell::Sink:
-      return Row.Site == ESite::Return || Row.Site == ESite::Kept;
+      return Row.Site == ESite::Return || Row.Site == ESite::Kept ||
+             Row.Site == ESite::Vouched || Row.Site == ESite::AwaitedCall;
     // Judged only as a value form by the proof at the rule's own sinks.
     case ECell::Source:
       return Row.Proof != EProof::StaticOrNull;
-    case ECell::Call:
+    // What lets the kept callable go, at a use in the body itself.
     case ECell::Leaving:
+      return Row.Site == ESite::LetGo;
+    case ECell::Call:
       return false;
     }
     return false;
@@ -385,6 +388,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   // the translation unit, when first asked.
   Credits.bListViews = Exclusions && Exclusions->bList;
   Credits.RemovesFrom = RemovesFrom;
+  Credits.Keeps = Keeps;
   Credits.bConstCheckEnabled = CastAwayConst && CastAwayConst->bEnabled;
   Credits.EachAnnotated =
       [&AnnotatedDecls](llvm::function_ref<void(const Decl *)> Each) {
@@ -491,9 +495,12 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   // the fifth audit): each reference the lowering's traversal finds to a
   // function with a parameter a row verifies, or to a data member a row
   // verifies, that isn't a direct call's callee or the binder's target.
-  // Only a rule that has rows of what leaves names anything.
+  // Only a rule that has rows of what leaves by a naming (a view, a pointer
+  // formation) names anything.
   if (llvm::none_of(Rows, [](const CRow &Row) {
-        return Row.Cell == ECell::Leaving;
+        return Row.Cell == ECell::Leaving &&
+               (Row.Site == ESite::MutableViewEscapes ||
+                Row.Site == ESite::PointerFormation);
       })) {
     Credits.RootAsks = nullptr;
     Credits.EachAnnotated = nullptr;

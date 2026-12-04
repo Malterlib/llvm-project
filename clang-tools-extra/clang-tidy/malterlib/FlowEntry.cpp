@@ -202,7 +202,7 @@ CEngineRun runFlowEngine(
     llvm::function_ref<bool(const flow::CRowFinding &)> Credited,
     std::function<bool(const Decl *Owner, const FieldDecl *Member)>
         RemovesFrom,
-    const CCastAwayConstOptions *CastAwayConst) {
+    const CCastAwayConstOptions *CastAwayConst, const CKeepsOptions *Keeps) {
   CEngineRun Run;
   const SourceManager &SM = Context.getSourceManager();
   // The engine runs for a rule only when the translation unit declares
@@ -297,6 +297,7 @@ CEngineRun runFlowEngine(
   NewEngine.BodyDefinitions = std::move(BodyDefinitions);
   NewEngine.RemovesFrom = std::move(RemovesFrom);
   NewEngine.CastAwayConst = CastAwayConst;
+  NewEngine.Keeps = Keeps;
   std::vector<CEngineFinding> &Found = Run.Findings;
   // What the new engine leaves out, and why (DebugExclusions): its layers
   // record into it, and so does this report path, by excluded() (the one

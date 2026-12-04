@@ -6551,14 +6551,13 @@ static bool keptByOwnDeclaration(const FunctionDecl *Function, unsigned Index);
 /// from a keeper (\p Keeper, keeperOrigin), any such constructor is looked
 /// through, but one whose parameter is kept by its own declaration, which
 /// vouches (round 353).
-static bool keeperCopyConstructor(const CXXConstructExpr *Construct,
-                                  bool Keeper) {
+static bool keeperCopyConstructor(const CXXConstructorDecl *Constructor,
+                                  unsigned nArguments, bool Keeper) {
   // Whether the class form covers THE CODE THAT RUNS (round 356): an
   // inherited constructor is its base's, an explicit specialization has
   // only its own annotation (keepsGivenFunctionByClass), never the class the
   // constructor is written for.
-  const CXXConstructorDecl *Constructor = Construct->getConstructor();
-  if (!Constructor || Construct->getNumArgs() != 1 ||
+  if (!Constructor || nArguments != 1 ||
       Constructor->getNumParams() != 1 ||
       !keepsGivenFunctionByClass(Constructor))
     return false;
@@ -6942,7 +6941,8 @@ static const Stmt *letGo(const DeclRefExpr *Ref, const ParmVarDecl *Parameter,
         // only then a copy, by the class form of the code that runs.
         !keptByOwnDeclaration(Construct->getConstructor(), 0) &&
         (Construct->getConstructor()->isCopyOrMoveConstructor() ||
-         keeperCopyConstructor(Construct, Keeper))) {
+         keeperCopyConstructor(Construct->getConstructor(),
+                               Construct->getNumArgs(), Keeper))) {
       Given = Construct;
       continue;
     }
@@ -7016,6 +7016,27 @@ static const Stmt *letGo(const DeclRefExpr *Ref, const ParmVarDecl *Parameter,
     return Given;
   }
   return Given;
+}
+
+bool keeperOriginOf(const ParmVarDecl *Parameter) {
+  return keeperOrigin(Parameter);
+}
+
+bool keeperVouches(const FunctionDecl *Callee, unsigned Index, bool Keeper,
+                   bool ClassForm) {
+  return vouchesForOrigin(Callee, Index, Keeper, ClassForm);
+}
+
+bool keeperCopyLookedThrough(const CXXConstructorDecl *Constructor,
+                             unsigned nArguments, bool Keeper) {
+  return Constructor && !keptByOwnDeclaration(Constructor, 0) &&
+         (Constructor->isCopyOrMoveConstructor() ||
+          keeperCopyConstructor(Constructor, nArguments, Keeper));
+}
+
+bool keeperObjectOperand(const FunctionDecl *Function,
+                         const ParmVarDecl *Parameter) {
+  return Function && Parameter && objectOperand(Function, Parameter);
 }
 
 void verifyKeepsGivenFunction(

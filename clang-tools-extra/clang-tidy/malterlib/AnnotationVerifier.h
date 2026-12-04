@@ -148,6 +148,27 @@ void verifyKeepsGivenFunction(
     ASTContext &Context,
     llvm::function_ref<void(const Stmt *, const ParmVarDecl *)> Report);
 
+/// The declaration-level decisions of verifyKeepsGivenFunction, which the new
+/// engine's rows of DMibKeepsGivenFunction ask (FlowRules.cpp, SOLVER.md §9h):
+/// whether what starts from the kept parameter \p Parameter is a keeper,
+/// decided at its origin (round 353).
+bool keeperOriginOf(const ParmVarDecl *Parameter);
+/// Whether \p Callee vouches by its declaration for what started from a
+/// keeper or not (\p Keeper) given to its parameter \p Index (§5.4): its own
+/// declaration, then (\p ClassForm) the class form, never for a keeper.
+bool keeperVouches(const FunctionDecl *Callee, unsigned Index, bool Keeper,
+                   bool ClassForm);
+/// Whether a construction by \p Constructor given \p nArguments arguments,
+/// the first what started from the kept parameter and every other a default
+/// argument, is looked through as a copy (§2.6 copies of keepers): not a
+/// constructor whose own declaration keeps the parameter, and a copy or move
+/// constructor or the one-parameter constructor of a keeper class.
+bool keeperCopyLookedThrough(const CXXConstructorDecl *Constructor,
+                             unsigned nArguments, bool Keeper);
+/// Whether \p Parameter of \p Function is its object operand (round 333).
+bool keeperObjectOperand(const FunctionDecl *Function,
+                         const ParmVarDecl *Parameter);
+
 /// Whether \p Local, a local variable or parameter of a pointer, iterator or
 /// reference type, is tracked: nothing in its function takes its address,
 /// binds a non-const reference to it, or captures it by reference in a

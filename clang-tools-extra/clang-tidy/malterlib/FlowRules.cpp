@@ -8,6 +8,7 @@
 
 #include "FlowRules.h"
 #include "ActorAnnotations.h"
+#include "AnnotationVerifier.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
 #include "FlowLowering.h"
@@ -106,6 +107,24 @@ llvm::ArrayRef<CRow> notGivenBackRows() {
   return Rows;
 }
 
+llvm::ArrayRef<CRow> keepsGivenFunctionRows() {
+  // CONTRACTS.md §2.6: (1) the kept parameter's value carries Kept(f) in the
+  // annotated body (a coroutine's taken by value); (2) it may only be given
+  // to what vouches (C1) or called and awaited in one full expression (C2);
+  // (4) every other flow is reported at the use. (3), the credit, is the
+  // crediting checks'.
+  constexpr EAnnotation A = EAnnotation::KeepsGivenFunction;
+  constexpr ESynthetic G = ESynthetic::Static;
+  constexpr EProof P = EProof::KeepsGivenFunction;
+  static const CRow Rows[] = {
+      {A, ECell::Source, ESite::KeptParameter, G, P},
+      {A, ECell::Sink, ESite::Vouched, G, P},
+      {A, ECell::Sink, ESite::AwaitedCall, G, P},
+      {A, ECell::Leaving, ESite::LetGo, G, P},
+  };
+  return Rows;
+}
+
 llvm::StringRef annotationName(EAnnotation Annotation) {
   switch (Annotation) {
   case EAnnotation::StaticStorage:
@@ -120,6 +139,8 @@ llvm::StringRef annotationName(EAnnotation Annotation) {
     return "DMibReturnsPart";
   case EAnnotation::NotGivenBack:
     return "DMibNotGivenBack";
+  case EAnnotation::KeepsGivenFunction:
+    return "DMibKeepsGivenFunction";
   }
   return "";
 }
@@ -131,6 +152,7 @@ llvm::ArrayRef<EAnnotation> ruleAnnotations(EAnnotation Annotation) {
       EAnnotation::ReturnsThreadLocal, EAnnotation::ReturnsGivenThreadLocal};
   static const EAnnotation Part[] = {EAnnotation::ReturnsPart};
   static const EAnnotation NotGivenBack[] = {EAnnotation::NotGivenBack};
+  static const EAnnotation Keeps[] = {EAnnotation::KeepsGivenFunction};
   switch (Annotation) {
   case EAnnotation::StaticStorage:
     return Static;
@@ -143,6 +165,8 @@ llvm::ArrayRef<EAnnotation> ruleAnnotations(EAnnotation Annotation) {
     return Part;
   case EAnnotation::NotGivenBack:
     return NotGivenBack;
+  case EAnnotation::KeepsGivenFunction:
+    return Keeps;
   }
   return {};
 }
@@ -197,6 +221,21 @@ bool carries(const Decl *Declared, EAnnotation Annotation) {
           return true;
     }
     return false;
+  // A function whose body the old engine verifies (keepsGivenFunctionVerified:
+  // declared so in the function or the parameter form, or covered by the
+  // class form only where that doesn't trust it), with the parameter it keeps
+  // told (keptFunctionParameters); a parameter so kept.
+  case EAnnotation::KeepsGivenFunction:
+    if (const auto *Parameter = dyn_cast<ParmVarDecl>(Declared)) {
+      const auto *Function =
+          dyn_cast_or_null<FunctionDecl>(Parameter->getDeclContext());
+      return Function && carries(Function, Annotation) &&
+             llvm::is_contained(keptFunctionParameters(Function), Parameter);
+    }
+    if (const auto *Function = dyn_cast<FunctionDecl>(Declared))
+      return keepsGivenFunctionVerified(Function, Function->getASTContext()) &&
+             !keptFunctionParameters(Function).empty();
+    return false;
   }
   return false;
 }
@@ -233,6 +272,11 @@ bool declaredWith(const Decl *Declared, EAnnotation Annotation) {
   case EAnnotation::NotGivenBack:
     return isa_and_nonnull<ParmVarDecl>(Declared) &&
            writtenWith(Declared, AnnotationNotGivenBack);
+  // A function or a parameter written so, or what the rows verify.
+  case EAnnotation::KeepsGivenFunction:
+    return (isa_and_nonnull<FunctionDecl, ParmVarDecl>(Declared) &&
+            writtenWith(Declared, AnnotationKeepsGivenFunction)) ||
+           carries(Declared, Annotation);
   }
   return false;
 }
@@ -919,6 +963,64 @@ private:
       KeptWrites;
   std::optional<llvm::DenseSet<unsigned>> OwnObjects;
   const llvm::DenseSet<unsigned> *AssumedOwn = nullptr;
+
+  // `DMibKeepsGivenFunction` (CONTRACTS.md §2.6, SOLVER.md §9h): every use
+  // of the kept parameter's value in the annotated function's own body,
+  // followed as the old engine follows it (AnnotationVerifier.cpp letGo) on
+  // the IR's def-use alone: through a recognised move or forward, a copy or
+  // move into a temporary of the full expression (a by-copy capture of a
+  // lambda called in place), a derived-to-base step, an address formed for
+  // a reference's binding, a load; consumed by a callee that vouches (C1, the
+  // vouching resolver of §5.4) or by a call awaited in the same full
+  // expression (C2); every other use let go.
+  /// How a value that carries Kept(f) is held: the value itself (a loaded
+  /// callable, a temporary object), the places of a glvalue, or an address
+  /// (what a reference is bound to; given to anything but a reference, the
+  /// address taken).
+  enum class EKept : uint8_t { Value, Places, Address };
+  /// What a use of Kept(f) is.
+  enum class EKeptUse : uint8_t { Ignore, Gives, Consumed, LetGo };
+  struct CKeptState {
+    const ParmVarDecl *Parameter = nullptr;
+    /// Whether what starts from the parameter is a keeper (keeperOriginOf).
+    bool bKeeper = false;
+    /// The places that hold Kept(f): the parameter (its coroutine's copy in
+    /// the frame), the temporaries a looked-through copy makes, the by-copy
+    /// captures of it in closures called in place.
+    llvm::SmallVector<unsigned, 4> Places;
+    /// Of Places, those a looked-through copy constructs.
+    llvm::DenseSet<unsigned> Copies;
+    llvm::DenseMap<unsigned, EKept> Registers;
+  };
+  /// Of each instruction, the operands at which Kept(f) of a parameter is
+  /// let go (CalleeOperand: the callee; TargetOperand: the target).
+  std::optional<llvm::DenseMap<std::pair<unsigned, unsigned>,
+                               llvm::SmallVector<std::pair<unsigned,
+                                                           const ParmVarDecl *>,
+                                                 1>>>
+      KeptLetGo;
+  static constexpr unsigned CalleeOperand = ~2u;
+  /// The closures called in place in the root, by their temporary.
+  llvm::DenseSet<std::pair<const void *, unsigned>> KeptInPlace;
+  /// Decides KeptLetGo once per root (and reports what has no instruction:
+  /// a coroutine taking the parameter by reference, at the parameter; a
+  /// local reference bound to it, where it is bound).
+  void keptUses();
+  /// Whether \p Operand holds Kept(f) of \p State, and how; \p bPart: it
+  /// names a part of such a place (a member, an element), a use let go.
+  std::optional<EKept> keptOperand(const CKeptState &State,
+                                   const COperand &Operand, bool &bPart) const;
+  /// What the use of Kept(f) of \p State at \p Position of \p Made is;
+  /// of one that gives it on, what it gives is added to \p State.
+  EKeptUse keptUse(CKeptState &State, const CInstruction &Made,
+                   unsigned Position, EKept How, bool bCoroutine);
+  /// C1: whether the callee of the call or construction \p Made vouches for
+  /// Kept(f) given as its operand \p k.
+  bool keptVouched(const CKeptState &State, const CInstruction &Made,
+                   unsigned k, EKept How);
+  /// C2: whether \p Made, a call of Kept(f), is awaited in the same full
+  /// expression in a coroutine, what is awaited of one of FutureTypes.
+  bool keptAwaited(const CInstruction &Made, bool bCoroutine) const;
   void report(CRowFinding::EKind Kind, const CInstruction &Instruction,
               unsigned iOperand, const NamedDecl *Declared,
               std::optional<EAnnotation> Rule = std::nullopt);
@@ -5109,6 +5211,407 @@ void CVerification::kept(const CInstruction &Instruction) {
   }
 }
 
+// `DMibKeepsGivenFunction` (CONTRACTS.md §2.6, SOLVER.md §9h).
+
+std::optional<CVerification::EKept>
+CVerification::keptOperand(const CKeptState &State, const COperand &Operand,
+                           bool &bPart) const {
+  bPart = false;
+  switch (Operand.Kind) {
+  case EOperand::Register:
+    if (const auto It = State.Registers.find(Operand.Id);
+        It != State.Registers.end())
+      return It->second;
+    return std::nullopt;
+  case EOperand::Place:
+  case EOperand::Address:
+  case EOperand::Object: {
+    if (Operand.Id >= IR.Places.size())
+      return std::nullopt;
+    const CPlace &Named = IR.Places[Operand.Id];
+    for (const unsigned Kept : State.Places) {
+      const CPlace &Holder = IR.Places[Kept];
+      if (Holder.Root != Named.Root || Holder.Anchor != Named.Anchor ||
+          Holder.Context != Named.Context ||
+          Named.Path.size() < Holder.Path.size() ||
+          !std::equal(Holder.Path.begin(), Holder.Path.end(),
+                      Named.Path.begin()))
+        continue;
+      // Past the holder only bases (a derived-to-base conversion) keep the
+      // whole callable; any other step names a part of it.
+      for (size_t i = Holder.Path.size(); i < Named.Path.size(); ++i)
+        bPart = bPart || Named.Path[i].Kind != EStep::Base;
+      return Operand.Kind == EOperand::Address  ? EKept::Address
+             : Operand.Kind == EOperand::Object ? EKept::Value
+                                                : EKept::Places;
+    }
+    return std::nullopt;
+  }
+  case EOperand::None:
+  case EOperand::Null:
+  case EOperand::Function:
+  case EOperand::Number:
+  case EOperand::Unknown:
+    return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+/// Whether \p Op names a place without using its value: what makes, ends or
+/// marks it.
+static bool keptIgnored(EOp Op) {
+  switch (Op) {
+  case EOp::Param:
+  case EOp::Decl:
+  case EOp::Ends:
+  case EOp::Unwound:
+  case EOp::EndLife:
+  case EOp::Point:
+  case EOp::InitDone:
+  case EOp::Default:
+  case EOp::CatchParam:
+  case EOp::FormFn:
+  // A closure's captures are its constructions and bindings, judged each.
+  case EOp::MkClosure:
+    return true;
+  case EOp::Field:
+  case EOp::Base:
+  case EOp::Element:
+  case EOp::Deref:
+  case EOp::Addr:
+  case EOp::Load:
+  case EOp::Store:
+  case EOp::Call:
+  case EOp::Construct:
+  case EOp::Pointer:
+  case EOp::PtrAdd:
+  case EOp::Compute:
+  case EOp::Move:
+  case EOp::Suspend:
+  case EOp::Ret:
+  case EOp::Coret:
+  case EOp::RampRet:
+  case EOp::Throw:
+  case EOp::Unknown:
+    return false;
+  }
+  return false;
+}
+
+bool CVerification::keptAwaited(const CInstruction &Made,
+                                bool bCoroutine) const {
+  return bCoroutine && !Made.AwaitedOperandType.isNull() && Credits &&
+         Credits->Keeps &&
+         matchesTypeName(Made.AwaitedOperandType, Credits->Keeps->FutureTypes,
+                         Context);
+}
+
+bool CVerification::keptVouched(const CKeptState &State,
+                                const CInstruction &Made, unsigned k,
+                                EKept How) {
+  const llvm::ArrayRef<llvm::StringRef> Safe =
+      Credits && Credits->Keeps ? Credits->Keeps->SafeCallees
+                                : llvm::ArrayRef<llvm::StringRef>();
+  const llvm::ArrayRef<llvm::StringRef> Shared =
+      Credits && Credits->Keeps ? Credits->Keeps->SharedSafeCallees
+                                : llvm::ArrayRef<llvm::StringRef>();
+  const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+  // An address given where no reference is bound: the address taken, never
+  // the callable given on.
+  auto AddressTaken = [&](const ParmVarDecl *Parameter) {
+    return How == EKept::Address && !Parameter->getType()->isReferenceType();
+  };
+  // C1 (b), (c): a constructor, by its class's name, else by its declaration.
+  if (Made.Op == EOp::Construct) {
+    const auto *Constructor = dyn_cast_or_null<CXXConstructorDecl>(Callee);
+    if (!Constructor || k >= Constructor->getNumParams() ||
+        AddressTaken(Constructor->getParamDecl(k)))
+      return false;
+    const llvm::StringRef Name = Constructor->getParent()->getIdentifier()
+                                     ? Constructor->getParent()->getName()
+                                     : llvm::StringRef();
+    if (judgedByName(Name, Shared))
+      return llvm::is_contained(Safe, Name);
+    return keeperVouches(Constructor, k, State.bKeeper, /*ClassForm=*/true);
+  }
+  // C1 (e): an actor call the binder models, by its target's own declaration
+  // only, when the bound call isn't kept by reference beyond its full
+  // expression (or copies its arguments); the listed f_DispatchWithReturn
+  // for the function it runs.
+  if (const std::optional<CBoundCall> Bound = boundCallOf(Made)) {
+    if (k < Bound->FirstOperand)
+      return false;
+    llvm::DenseSet<unsigned> Seen;
+    if (!Bound->bCopies && kept(Made.Target, Seen))
+      return false;
+    const auto *Method = dyn_cast<CXXMethodDecl>(Bound->Target);
+    if (Method && Method->getIdentifier() &&
+        Method->getName() == "f_DispatchWithReturn" &&
+        Method->getParent()->getIdentifier() &&
+        Method->getParent()->getName() == "CActor")
+      return llvm::is_contained(Safe, "f_DispatchWithReturn") &&
+             k == Bound->FirstOperand;
+    const unsigned Skip =
+        Method && Method->isExplicitObjectMemberFunction() ? 1 : 0;
+    return keeperVouches(Bound->Target, k - Bound->FirstOperand + Skip,
+                         State.bKeeper, /*ClassForm=*/false);
+  }
+  // An actor call the binder can't bind vouches for nothing (round 358).
+  const llvm::StringRef Name = Made.JudgedName;
+  const llvm::StringRef Called = Callee && Callee->getIdentifier()
+                                     ? Callee->getName()
+                                     : llvm::StringRef();
+  if ((Name == "TCActor" || Name == "TCWeakActor" ||
+       Name == "TCDistributedActor") &&
+      (!Callee || Callee->getOverloadedOperator() == OO_Call ||
+       Called == "f_Bind" || Called == "f_BindByValue" || Called == "f_Call"))
+    return false;
+  if (!Callee || static_cast<ECall>(Made.Kind) == ECall::Indirect)
+    return false;
+  const ParmVarDecl *Parameter = ownParameterOf(Made, k);
+  if (!Parameter || AddressTaken(Parameter))
+    return false;
+  const unsigned Index = Parameter->getFunctionScopeIndex();
+  // C1 (b): an assignment only by its declaration or its class's.
+  if (Callee->getOverloadedOperator() == OO_Equal)
+    return keeperVouches(Callee, Index, State.bKeeper, /*ClassForm=*/true);
+  // Never the object operand (round 340).
+  if (keeperObjectOperand(Callee, Parameter))
+    return false;
+  // C1 (c), (d): a name judged by its name, listed and in the position the
+  // name rule credits; C1 (a), (b), (d) else by the declaration.
+  if (judgedByName(Name, Shared))
+    return llvm::is_contained(Safe, Name) && k < 32 &&
+           ((Made.NameCredits >> k) & 1);
+  return keeperVouches(Callee, Index, State.bKeeper, /*ClassForm=*/true);
+}
+
+CVerification::EKeptUse CVerification::keptUse(CKeptState &State,
+                                                const CInstruction &Made,
+                                                unsigned Position, EKept How,
+                                                bool bCoroutine) {
+  if (keptIgnored(Made.Op))
+    return EKeptUse::Ignore;
+  auto Gives = [&](unsigned Register, EKept As) {
+    State.Registers.try_emplace(Register, As);
+    return EKeptUse::Gives;
+  };
+  // The coroutine's copy of the parameter into its frame (a construction or,
+  // of a scalar, a store) is the language's.
+  if (Position == TargetOperand &&
+      (Made.Op == EOp::Construct || Made.Op == EOp::Store) &&
+      Made.Context < IR.Contexts.size() &&
+      IR.Contexts[Made.Context].Kind == EContext::CoroutinePart)
+    return EKeptUse::Ignore;
+  switch (Made.Op) {
+  // Its value (a callable held by value: a pointer), an address bound to a
+  // reference, a derived-to-base step.
+  case EOp::Load:
+    return Position == TargetOperand && Made.Result
+               ? Gives(Made.Result, EKept::Value)
+               : EKeptUse::LetGo;
+  case EOp::Addr:
+    return Position == TargetOperand && Made.Result
+               ? Gives(Made.Result, EKept::Address)
+               : EKeptUse::LetGo;
+  case EOp::Base:
+    return Position == TargetOperand && Made.Result ? Gives(Made.Result, How)
+                                                    : EKeptUse::LetGo;
+  case EOp::Construct: {
+    // A looked-through copy makes what it constructs; any other
+    // construction into it changes it.
+    if (Position == TargetOperand)
+      return Made.Target.Kind == EOperand::Place &&
+                     State.Copies.contains(Made.Target.Id)
+                 ? EKeptUse::Ignore
+                 : EKeptUse::LetGo;
+    if (Position >= Made.Operands.size())
+      return EKeptUse::LetGo;
+    // A copy or move looked through (copies of keepers): given nothing
+    // beyond it but default arguments, into a temporary of the full
+    // expression, or into the by-copy capture of the parameter itself of a
+    // closure called in place (judged by its uses in the closure's body);
+    // into anything else, let go there.
+    const auto *Constructor =
+        dyn_cast_or_null<CXXConstructorDecl>(Made.Declaration);
+    if (Position == 0 && Constructor &&
+        llvm::all_of(llvm::drop_begin(Made.Operands),
+                     [&](const COperand &Other) {
+                       return Other.Kind == EOperand::Register &&
+                              Defaults.contains(Other.Id);
+                     }) &&
+        keeperCopyLookedThrough(Constructor, Made.Operands.size(),
+                                State.bKeeper)) {
+      if (Made.Target.Kind != EOperand::Place ||
+          Made.Target.Id >= IR.Places.size())
+        return EKeptUse::LetGo;
+      const CPlace &Into = IR.Places[Made.Target.Id];
+      bool bInto = Into.Root == ERoot::Temporary && Into.Path.empty();
+      if (Into.Root == ERoot::Temporary && Into.Path.size() == 1 &&
+          Into.Path[0].Kind == EStep::Field &&
+          KeptInPlace.contains({Into.Anchor, Into.Context}))
+        if (const auto *Field =
+                dyn_cast_or_null<FieldDecl>(Into.Path[0].Declaration);
+            Field && !Field->getType()->isReferenceType())
+          if (const auto *Closure = dyn_cast<CXXRecordDecl>(Field->getParent());
+              Closure && Closure->isLambda()) {
+            llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
+            FieldDecl *ThisCapture = nullptr;
+            Closure->getCaptureFields(Captures, ThisCapture);
+            for (const auto &[Variable, Captured] : Captures)
+              bInto = bInto || (Captured == Field &&
+                                declaredAs(Variable) == State.Parameter);
+          }
+      if (!bInto)
+        return EKeptUse::LetGo;
+      if (!llvm::is_contained(State.Places, Made.Target.Id))
+        State.Places.push_back(Made.Target.Id);
+      State.Copies.insert(Made.Target.Id);
+      return EKeptUse::Gives;
+    }
+    return keptVouched(State, Made, Position, How) ? EKeptUse::Consumed
+                                                    : EKeptUse::LetGo;
+  }
+  case EOp::Call: {
+    if (Position == TargetOperand)
+      return EKeptUse::LetGo;
+    // C2: called through a pointer or reference to a function.
+    if (Position == CalleeOperand)
+      return keptAwaited(Made, bCoroutine) ? EKeptUse::Consumed
+                                           : EKeptUse::LetGo;
+    if (Position >= Made.Operands.size())
+      return EKeptUse::LetGo;
+    // A recognised move or forward gives it.
+    if (Made.Result)
+      if (const COperand *Moved =
+              movedArgument({EOperand::Register, Made.Result});
+          Moved == &Made.Operands[Position])
+        return Gives(Made.Result, Made.Result < IR.RegisterPlaces.size() &&
+                                          IR.RegisterPlaces[Made.Result]
+                                      ? EKept::Places
+                                      : EKept::Value);
+    // C2: the object of its call operator.
+    if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Made.Declaration);
+        Position == 0 && Method && Method->isImplicitObjectMemberFunction() &&
+        Method->getOverloadedOperator() == OO_Call &&
+        static_cast<ECall>(Made.Kind) != ECall::Indirect)
+      return keptAwaited(Made, bCoroutine) ? EKeptUse::Consumed
+                                           : EKeptUse::LetGo;
+    return keptVouched(State, Made, Position, How) ? EKeptUse::Consumed
+                                                    : EKeptUse::LetGo;
+  }
+  default:
+    return EKeptUse::LetGo;
+  }
+}
+
+void CVerification::keptUses() {
+  KeptLetGo.emplace();
+  if (!hasRow(Rows, EAnnotation::KeepsGivenFunction, ECell::Source,
+              ESite::KeptParameter))
+    return;
+  const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+  if (!Function || IR.Kind != ERootKind::Function ||
+      !carries(Function, EAnnotation::KeepsGivenFunction))
+    return;
+  const bool bCoroutine =
+      llvm::any_of(IR.Contexts, [](const CContextInfo &Each) {
+        return Each.Kind == EContext::CoroutinePart;
+      });
+  for (const CBlock &Made : IR.Blocks)
+    for (const CInstruction &Each : Made.Instructions)
+      if (Each.Op == EOp::MkClosure &&
+          static_cast<EClosure>(Each.Kind) == EClosure::InPlace &&
+          Each.Target.Kind == EOperand::Place &&
+          Each.Target.Id < IR.Places.size())
+        KeptInPlace.insert({IR.Places[Each.Target.Id].Anchor,
+                            IR.Places[Each.Target.Id].Context});
+  // Each operand, the target and the callee of \p Each, with its position.
+  auto EachPosition = [](const CInstruction &Each,
+                         llvm::function_ref<void(const COperand &, unsigned)>
+                             Visit) {
+    for (unsigned k = 0; k < Each.Operands.size(); ++k)
+      Visit(Each.Operands[k], k);
+    if (Each.Target)
+      Visit(Each.Target, TargetOperand);
+    if (Each.Callee)
+      Visit(Each.Callee, CalleeOperand);
+  };
+  for (const ParmVarDecl *Parameter : keptFunctionParameters(Function)) {
+    // (1) Of a coroutine, held by value: a reference can be gone when it
+    // resumes, reported at the parameter (round 329).
+    if (bCoroutine && Parameter->getType()->isReferenceType()) {
+      CRowFinding Finding;
+      Finding.Kind = CRowFinding::EKind::Unfollowed;
+      Finding.Annotation = EAnnotation::KeepsGivenFunction;
+      Finding.Anchor = Parameter->getLocation();
+      Finding.Declared = Parameter;
+      Report(Finding);
+      continue;
+    }
+    CKeptState State;
+    State.Parameter = Parameter;
+    State.bKeeper = keeperOriginOf(Parameter);
+    // The parameter's own place; of a coroutine its copy in the frame, which
+    // the body names.
+    for (unsigned Id = 0; Id < IR.Places.size(); ++Id) {
+      const CPlace &Each = IR.Places[Id];
+      if (!Each.Path.empty() ||
+          (Each.Root != ERoot::Local && Each.Root != ERoot::ParamReferent))
+        continue;
+      const auto *Declared = static_cast<const Decl *>(Each.Anchor);
+      if (bCoroutine ? Declared != Parameter && declaredAs(Declared) == Parameter
+                     : Declared == Parameter)
+        State.Places.push_back(Id);
+    }
+    if (State.Places.empty())
+      continue;
+    // What gives it on, to a fixpoint (block order isn't evaluation order).
+    for (size_t Before = ~size_t(0);
+         Before != State.Places.size() + State.Registers.size();) {
+      Before = State.Places.size() + State.Registers.size();
+      for (const CBlock &Made : IR.Blocks)
+        for (const CInstruction &Each : Made.Instructions)
+          EachPosition(Each, [&](const COperand &Operand, unsigned Position) {
+            bool bPart = false;
+            if (const std::optional<EKept> How =
+                    keptOperand(State, Operand, bPart);
+                How && !bPart)
+              keptUse(State, Each, Position, *How, bCoroutine);
+          });
+    }
+    // Then each use: let go where it is (a part of it named: let go).
+    for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
+      for (unsigned Index = 0; Index < IR.Blocks[Block].Instructions.size();
+           ++Index) {
+        const CInstruction &Each = IR.Blocks[Block].Instructions[Index];
+        EachPosition(Each, [&](const COperand &Operand, unsigned Position) {
+          bool bPart = false;
+          const std::optional<EKept> How = keptOperand(State, Operand, bPart);
+          if (!How || keptIgnored(Each.Op))
+            return;
+          if (bPart ||
+              keptUse(State, Each, Position, *How, bCoroutine) ==
+                  EKeptUse::LetGo)
+            (*KeptLetGo)[{Block, Index}].push_back({Position, Parameter});
+        });
+      }
+    // A local reference bound to it, folded into what it is bound to: let go
+    // where it is bound, as the old engine has it.
+    for (const CDiscard &Binding : IR.Bindings) {
+      bool bPart = false;
+      if (!keptOperand(State, Binding.Value, bPart))
+        continue;
+      CRowFinding Finding;
+      Finding.Kind = CRowFinding::EKind::Unproven;
+      Finding.Annotation = EAnnotation::KeepsGivenFunction;
+      Finding.At = Binding.Source;
+      Finding.Declared = Parameter;
+      Report(Finding);
+    }
+  }
+}
+
 // `DMibActorEntriesOf` (CONTRACTS.md §2.3, §2.0.1).
 
 /// The canonical form of a member step's declaration.
@@ -7459,6 +7962,13 @@ void CVerification::visit(unsigned Block, unsigned Index, CState &S) {
       break;
     }
   }
+  // `DMibKeepsGivenFunction`: where Kept(f) is let go.
+  if (!KeptLetGo)
+    keptUses();
+  if (const auto It = KeptLetGo->find({Block, Index}); It != KeptLetGo->end())
+    for (const auto &[Position, Parameter] : It->second)
+      report(CRowFinding::EKind::Unproven, Instruction, Position, Parameter,
+             EAnnotation::KeepsGivenFunction);
   // `DMibNotGivenBack`: what the caller can read after the call.
   switch (Instruction.Op) {
   case EOp::Store:

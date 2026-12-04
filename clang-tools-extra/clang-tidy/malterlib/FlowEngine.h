@@ -128,6 +128,9 @@ public:
   /// check that runs the engine (castAwayConstOptions); unset: the built-in
   /// lists, the check off.
   const CCastAwayConstOptions *CastAwayConst = nullptr;
+  /// The lists the verification of `DMibKeepsGivenFunction` reads, set by
+  /// malterlib-coroutine-lambda-call (CCaptureCredits::Keeps); unset: none.
+  const CKeepsOptions *Keeps = nullptr;
 
   /// Whether \p Owner's root was refused.
   bool refused(const Decl *Owner) const { return Refusals.count(Owner); }

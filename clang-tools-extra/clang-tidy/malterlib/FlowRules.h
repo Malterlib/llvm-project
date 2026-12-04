@@ -24,6 +24,10 @@
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include <optional>
 
+namespace clang::tidy::malterlib {
+struct CKeepsOptions;
+} // namespace clang::tidy::malterlib
+
 namespace clang::tidy::malterlib::flow {
 
 /// An annotation the contract table has rows of.
@@ -46,6 +50,11 @@ enum class EAnnotation : uint8_t {
   /// parameter, each return gives nothing derived from what it is given, and
   /// nothing derived from it is stored where it can be read after the call.
   NotGivenBack,
+  /// `DMibKeepsGivenFunction` (CONTRACTS.md §2.6): in the annotated body the
+  /// kept parameter's value may only be given on to what vouches for it (C1)
+  /// or, in a coroutine holding it by value, called and awaited in one full
+  /// expression (C2).
+  KeepsGivenFunction,
 };
 
 /// The cell of the table a row is in (CONTRACTS.md §2).
@@ -76,6 +85,11 @@ enum class ESite : uint8_t {
   /// from the reference to its slot it gives), of the intrusive form a
   /// pointer or reference to T; also what its iterator gives so.
   CollectionElement,
+  /// The kept parameter of a function declared `DMibKeepsGivenFunction` (its
+  /// coroutine's copy in the frame), whose value carries Kept(f) in the
+  /// function's own body; of a coroutine, taken by value (CONTRACTS.md §2.6
+  /// (1)).
+  KeptParameter,
   /// What Member itself gives as one of its elements (list B): an accessor's
   /// pointer or reference to an element, its iterator dereferenced, the loop
   /// variable of a range-for over it bound to an element.
@@ -124,6 +138,13 @@ enum class ESite : uint8_t {
   /// value, what unknown code is given), of `DMibNotGivenBack`: of nothing in
   /// G(p).
   Kept,
+  /// Kept(f) given to a call or a construction whose callee vouches for it
+  /// by the vouching resolver (CONTRACTS.md §2.6 C1 (a) to (e), §5.4).
+  Vouched,
+  /// Kept(f) called, in a coroutine holding it by value, with the call
+  /// awaited in the same full expression and what is awaited of one of
+  /// FutureTypes (CONTRACTS.md §2.6 C2).
+  AwaitedCall,
   // Call (3).
   /// A parameter is checked at the call (the Argument sink); a result as a
   /// source; never through `DMibReturnsPart`.
@@ -137,6 +158,10 @@ enum class ESite : uint8_t {
   /// as the callee of a direct call or the target of an actor call the
   /// binder models, or to an annotated data member (§2.0.3).
   PointerFormation,
+  /// Any other flow of Kept(f), at the use: stored, returned, captured by a
+  /// closure that leaves, given to what doesn't vouch, called and let go,
+  /// its address taken, stepped, converted (CONTRACTS.md §2.6 (4)).
+  LetGo,
 };
 
 /// What a sink must prove of the value given.
@@ -163,6 +188,11 @@ enum class EProof : uint8_t {
   /// write into memory judged where it is made; the solver makes nothing of
   /// these rows.
   NotGivenBack,
+  /// Every use of Kept(f) in the annotated body consumed by a vouching callee
+  /// or an awaited call (SOLVER.md §9h): its copies, moves and forwards
+  /// followed as the old engine follows them, on the IR's def-use alone; the
+  /// solver makes nothing of these rows.
+  KeepsGivenFunction,
 };
 
 /// One row of the contract table.
@@ -193,6 +223,10 @@ llvm::ArrayRef<CRow> returnsPartRows();
 /// body at each return and at each write where the caller can read it after
 /// the call (its credit is the entries rule's, not built here).
 llvm::ArrayRef<CRow> notGivenBackRows();
+/// The rows of `DMibKeepsGivenFunction`, as CONTRACTS.md §2.6 states them:
+/// the verification of the function's own body (verified by
+/// malterlib-coroutine-lambda-call; the credit side is the crediting checks').
+llvm::ArrayRef<CRow> keepsGivenFunctionRows();
 /// The text of \p Annotation, as written in the source.
 llvm::StringRef annotationName(EAnnotation Annotation);
 /// The annotations of the rule \p Annotation is verified by (list D's two
@@ -317,6 +351,11 @@ struct CCaptureCredits {
   /// destructor). There the entries rule's refinements credit nothing
   /// (CONTRACTS.md §2.3, after the re-audit of the refinements); unset: never.
   std::function<bool(const Decl *Owner, const FieldDecl *Member)> RemovesFrom;
+  /// The lists the verification of `DMibKeepsGivenFunction` reads (the
+  /// SafeCallees names that vouch, FutureTypes, the shared SafeCallees),
+  /// set by malterlib-coroutine-lambda-call; unset: nothing vouches by name
+  /// and no await waits for a future.
+  const CKeepsOptions *Keeps = nullptr;
   /// Whether malterlib-cast-away-const runs too (its option Enabled, a fact
   /// of the run): it then reports at the site a cast that takes const away
   /// from what its peeling traces to no declaration, and the rules don't

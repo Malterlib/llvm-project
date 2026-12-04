@@ -307,6 +307,18 @@ struct CInstruction {
   /// its operand calls directly (through parentheses, temporaries and
   /// recognised moves), whose result the await is taken to give.
   const FunctionDecl *Awaited = nullptr;
+  /// Of a call that a `co_await` awaits directly (the await's operand is the
+  /// call, past parentheses, implicit conversions, materializations, bound
+  /// temporaries and cleanups): the type of that operand, what the await
+  /// waits for (`DMibKeepsGivenFunction` C2, CONTRACTS.md §2.6). Null else.
+  QualType AwaitedOperandType;
+  /// Of a call: the name the old engine's name rule judges it by
+  /// (`callTargetName`: of an operator call the class of its first operand,
+  /// of a member call the member function, else the callee's name), and
+  /// bit k of NameCredits when that rule credits operand k in the position
+  /// it is given (`namedCalleeCredits`): `DMibKeepsGivenFunction` C1 (c), (d).
+  llvm::StringRef JudgedName;
+  uint32_t NameCredits = 0;
   /// Of a call of a member function, the type of the object it is called on
   /// as written (of `operator()` on an actor handle, the handle, also when
   /// the operator is declared in a base class of it). Of a `ptr unconst`: the
