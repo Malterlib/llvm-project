@@ -1892,6 +1892,10 @@ ThreadLocalStorageCheck::ThreadLocalStorageCheck(StringRef Name,
       Engines(EngineOption, NewEngineRules),
       DebugExclusions(Options.get("DebugExclusions", "")) {
   CastAwayConst = castAwayConstOptions(*this);
+  // The transitional options `Engine`, `NewEngineRules` and `DebugExclusions`
+  // are not documented, on purpose: they go with the old engine. A value
+  // that names nothing is reported.
+  engineOptionsDiag(Engines.BadEngine, Engines.UnknownRules);
   splitOptionList(ThreadLocalFunctions, Lists.Functions);
   splitOptionList(ThreadLocalTypes, Lists.Types);
   splitOptionList(ThreadLocalScopeTypes, Lists.ScopeTypes);

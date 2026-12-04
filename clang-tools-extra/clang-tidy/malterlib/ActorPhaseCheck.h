@@ -89,14 +89,17 @@ private:
   void checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
                                  ASTContext &Context);
 
-  /// Which engine verifies the rules the new core has rows of,
-  /// `DMibStaticStorage` and `DMibActorEntriesOf`, per rule (the `Engine`
-  /// option: `old`, `new` or `both`, when given one value for every rule;
-  /// `both` compares each rule's findings with its own; when not given, the
-  /// rules the `NewEngineRules` option names are the new engine's and the
-  /// others the old engine's, CEngineSelection); every other rule, and the
-  /// declaration rules of these (the misuses, the class rule, a pointer
-  /// declaration given no value), is the old engine's in all three.
+  /// Which engine verifies each rule of this check the new core has rows of
+  /// (`DMibStaticStorage`, `DMibActorEntriesOf`, `DMibReturnsPart`,
+  /// `DMibNotGivenBack` (new engine only), and the members that never change,
+  /// `DMibSetInConstructor` and `const` members): the `Engine` option (`old`,
+  /// `new` or `both`) when given, one value for every rule (`both` compares
+  /// each rule's findings with its own); when not given, the rules the
+  /// `NewEngineRules` option names are the new engine's and the others the
+  /// old engine's (CEngineSelection; its default is
+  /// flow::DefaultNewEngineRules). The declaration rules of these (the
+  /// misuses, the class rule, a pointer declaration given no value) are the
+  /// old engine's in all three.
   const std::string EngineOption;
   const std::string NewEngineRules;
   const flow::CEngineSelection Engines;

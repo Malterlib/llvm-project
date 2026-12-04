@@ -41,6 +41,10 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
       NodeStableContainers(
           listOption("NodeStableContainers", BuiltInNodeStableContainers)) {
   CastAwayConst = castAwayConstOptions(*this);
+  // The transitional options `Engine`, `NewEngineRules` and `DebugExclusions`
+  // are not documented, on purpose: they go with the old engine. A value
+  // that names nothing is reported.
+  engineOptionsDiag(Engines.BadEngine, Engines.UnknownRules);
   splitOptionList(NodeStableContainers, NodeStableContainerList);
   splitOptionList(RemovingMethods, RemovingMethodList);
   splitOptionList(IteratorMethods, IteratorMethodList);

@@ -52,6 +52,12 @@ public:
   /// Whether any of \p Annotations is decided by the new engine (alone or
   /// with the old one).
   bool anyNew(llvm::ArrayRef<EAnnotation> Annotations) const;
+  /// What the options give that names nothing: an `Engine` that isn't `old`,
+  /// `new` or `both` (read as `old`), and each name in `NewEngineRules` that
+  /// isn't an annotation of a rule of the new engine (ignored). The checks
+  /// report them as invalid configuration values.
+  std::string BadEngine;
+  llvm::SmallVector<std::string, 1> UnknownRules;
 
 private:
   std::optional<EEngine> Forced;

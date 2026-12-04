@@ -35,6 +35,10 @@ CoroutineLambdaCallCheck::CoroutineLambdaCallCheck(StringRef Name,
       Engines(EngineOption, NewEngineRules),
       DebugExclusions(Options.get("DebugExclusions", "")) {
   splitOptionList(FutureTypes, FutureTypeList);
+  // The transitional options `Engine`, `NewEngineRules` and `DebugExclusions`
+  // are not documented, on purpose: they go with the old engine. A value
+  // that names nothing is reported.
+  engineOptionsDiag(Engines.BadEngine, Engines.UnknownRules);
 }
 
 void CoroutineLambdaCallCheck::storeCheckOptions(

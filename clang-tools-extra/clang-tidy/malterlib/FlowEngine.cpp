@@ -23,13 +23,29 @@ EEngine engineOf(llvm::StringRef Text) {
 
 CEngineSelection::CEngineSelection(llvm::StringRef EngineOption,
                                    llvm::StringRef NewEngineRules) {
-  if (!EngineOption.trim().empty())
-    Forced = engineOf(EngineOption.trim());
+  if (const llvm::StringRef Engine = EngineOption.trim(); !Engine.empty()) {
+    Forced = engineOf(Engine);
+    if (Engine != "old" && Engine != "new" && Engine != "both")
+      BadEngine = Engine.str();
+  }
+  // The names of the rules: an annotation of any rule of the new engine.
+  static const EAnnotation Every[] = {
+      EAnnotation::StaticStorage,       EAnnotation::ActorEntriesOf,
+      EAnnotation::ReturnsThreadLocal,  EAnnotation::ReturnsGivenThreadLocal,
+      EAnnotation::ReturnsPart,         EAnnotation::NotGivenBack,
+      EAnnotation::KeepsGivenFunction,  EAnnotation::RunsGivenFunctionInPlace,
+      EAnnotation::SetInConstructor,    EAnnotation::ConstMember};
   llvm::SmallVector<llvm::StringRef, 4> Names;
   NewEngineRules.split(Names, ';', -1, false);
-  for (llvm::StringRef Name : Names)
-    if (!Name.trim().empty())
-      NewRules.push_back(Name.trim().str());
+  for (llvm::StringRef Name : Names) {
+    if (Name.trim().empty())
+      continue;
+    NewRules.push_back(Name.trim().str());
+    if (llvm::none_of(Every, [&](EAnnotation Each) {
+          return annotationName(Each) == Name.trim();
+        }))
+      UnknownRules.push_back(Name.trim().str());
+  }
 }
 
 EEngine CEngineSelection::of(EAnnotation Annotation) const {

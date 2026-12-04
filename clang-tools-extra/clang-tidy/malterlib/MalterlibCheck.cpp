@@ -563,6 +563,23 @@ unsigned MalterlibCheck::unsignedOption(StringRef Name,
   return Value;
 }
 
+void MalterlibCheck::engineOptionsDiag(
+    StringRef BadEngine, llvm::ArrayRef<std::string> UnknownRules) {
+  if (!BadEngine.empty())
+    configurationDiag("invalid configuration value '%0' for option '%1'; "
+                      "expected 'old', 'new' or 'both'")
+        << BadEngine << (CheckName + ".Engine");
+  for (const std::string &Rule : UnknownRules)
+    configurationDiag("invalid configuration value '%0' in option '%1'; "
+                      "expected the annotations of the new engine's rules "
+                      "(DMibStaticStorage, DMibActorEntriesOf, "
+                      "DMibReturnsThreadLocal, DMibReturnsGivenThreadLocal, "
+                      "DMibReturnsPart, DMibNotGivenBack, "
+                      "DMibKeepsGivenFunction, DMibRunsGivenFunctionInPlace, "
+                      "DMibSetInConstructor, const) separated by ';'")
+        << Rule << (CheckName + ".NewEngineRules");
+}
+
 void MalterlibCheck::budgetWork(unsigned BuiltInLimit) {
   WorkLimit = unsignedOption("WorkLimit", BuiltInLimit);
   WorkReport = boolOption("malterlib.WorkReport", false);
