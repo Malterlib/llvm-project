@@ -98,7 +98,7 @@ void AsyncDestroyCheck::registerMatchers(MatchFinder *Finder) {
   // })`, also the shared one, `fg_OnScopeExitShared(...)`.
   Finder->addMatcher(
       callExpr(callee(functionDecl(
-                   hasAnyName("fg_OnScopeExit", "fg_OnScopeExitShared"))),
+                   hasIdentifierName({"fg_OnScopeExit", "fg_OnScopeExitShared"}))),
                argumentCountIs(1), unless(isInUnevaluatedContext()))
           .bind("scopeExit"),
       this);
@@ -842,13 +842,13 @@ void AsyncDestroyCheck::checkAsyncDestroy(const CallExpr *Call,
       // refers to are gone.
       // Also forwarded, swapped or exchanged, or cast to an rvalue, like
       // `static_cast<CCleanup &&>(Cleanup)`.
-      const auto MovingFunction = hasAnyName([] {
+      const auto MovingFunction = hasIdentifierName([] {
         const CVocabulary &Names = vocabulary();
-        std::vector<StringRef> Moving;
+        std::vector<std::string> Moving;
         for (const CNameList *List :
              {&Names.MoveOrForwardFunctions, &Names.SwapFunctions,
               &Names.ExchangeFunctions})
-          llvm::append_range(Moving, List->names());
+          llvm::append_range(Moving, namesOf(List->names()));
         return Moving;
       }());
       // Also through local references to it, `auto &Alias = Cleanup`, also

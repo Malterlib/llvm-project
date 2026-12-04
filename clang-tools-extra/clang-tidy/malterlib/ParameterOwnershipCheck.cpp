@@ -4787,7 +4787,7 @@ void ParameterOwnershipCheck::checkFunction(const FunctionDecl *Function,
     if (Parameter->getIdentifier() && Function->doesThisDeclarationHaveABody()) {
       const auto Moves = match(
           findAll(
-              callExpr(callee(functionDecl(hasAnyName(MoveFunctions))),
+              callExpr(callee(functionDecl(hasIdentifierName(namesOf(MoveFunctions)))),
                        hasArgument(0, ignoringParenImpCasts(
                                           declRefExpr(to(equalsNode(Parameter)))
                                               .bind("moved"))))

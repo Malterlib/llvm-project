@@ -64,9 +64,9 @@ void ActorDispatchThisCheck::registerMatchers(MatchFinder *Finder) {
           .bind("divide"),
       this);
   Finder->addMatcher(
-      callExpr(callee(functionDecl(hasAnyName(
+      callExpr(callee(functionDecl(hasIdentifierName({
                    "fg_RegisterTimer", "fg_RegisterExactTimer",
-                   "fg_OneshotTimer", "fg_OneshotTimerAbortable"))),
+                   "fg_OneshotTimer", "fg_OneshotTimerAbortable"}))),
                unless(isInUnevaluatedContext()))
           .bind("timer"),
       this);
@@ -74,10 +74,10 @@ void ActorDispatchThisCheck::registerMatchers(MatchFinder *Finder) {
   // run it on the actor, and `fg_ConcurrentDispatch(Lambda)` on a concurrent
   // one, and so does a functor `fg_ActorFunctor(Actor, Lambda)` makes, also
   // a weak one, `fg_ActorFunctorWeak`, when it is called.
-  Finder->addMatcher(callExpr(callee(functionDecl(hasAnyName(
+  Finder->addMatcher(callExpr(callee(functionDecl(hasIdentifierName({
                                   "fg_Dispatch", "fg_CallSafeDispatchedOn",
                                   "fg_ConcurrentDispatch", "fg_ActorFunctor",
-                                  "fg_ActorFunctorWeak"))),
+                                  "fg_ActorFunctorWeak"}))),
                               unless(isInUnevaluatedContext()))
                          .bind("dispatch"),
                      this);
@@ -86,7 +86,7 @@ void ActorDispatchThisCheck::registerMatchers(MatchFinder *Finder) {
   Finder->addMatcher(
       cxxConstructExpr(
           hasDeclaration(cxxConstructorDecl(ofClass(cxxRecordDecl(
-              hasAnyName("TCActorFunctor", "TCActorFunctorWeak"))))),
+              hasIdentifierName({"TCActorFunctor", "TCActorFunctorWeak"}))))),
           argumentCountAtLeast(2), unless(isInUnevaluatedContext()))
           .bind("functor"),
       this);
@@ -106,8 +106,8 @@ void ActorDispatchThisCheck::registerMatchers(MatchFinder *Finder) {
   // `Actor.f_Bind<&CActor::f_DispatchWithReturn<...>>(Lambda)`, also of
   // `f_Dispatch`, runs it on the actor too.
   Finder->addMatcher(
-      callExpr(isMemberCallExpr(), callee(cxxMethodDecl(hasAnyName("f_Bind",
-                                                        "f_BindByValue"))),
+      callExpr(isMemberCallExpr(), callee(cxxMethodDecl(hasIdentifierName({"f_Bind",
+                                                        "f_BindByValue"}))),
                         unless(isInUnevaluatedContext()))
           .bind("bind"),
       this);
@@ -125,8 +125,8 @@ void ActorDispatchThisCheck::registerMatchers(MatchFinder *Finder) {
                         unless(isInUnevaluatedContext()))
           .bind("actorCall"),
       this);
-  Finder->addMatcher(callExpr(callee(functionDecl(hasAnyName(
-                                  "::std::invoke", "::std::invoke_r"))),
+  Finder->addMatcher(callExpr(callee(functionDecl(hasIdentifierName({
+                                  "::std::invoke", "::std::invoke_r"}))),
                               unless(isInUnevaluatedContext()))
                          .bind("actorCall"),
                      this);
@@ -161,7 +161,7 @@ void ActorDispatchThisCheck::registerMatchers(MatchFinder *Finder) {
           .bind("helperConstruct"),
       this);
   Finder->addMatcher(
-      callExpr(callee(functionDecl(hasName("::NMib::fg_Construct"))),
+      callExpr(callee(functionDecl(hasIdentifierName({"::NMib::fg_Construct"}))),
                unless(isInUnevaluatedContext()))
           .bind("construct"),
       this);

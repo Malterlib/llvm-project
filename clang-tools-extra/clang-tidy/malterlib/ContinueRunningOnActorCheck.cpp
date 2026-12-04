@@ -51,14 +51,14 @@ void ContinueRunningOnActorCheck::storeCheckOptions(
 void ContinueRunningOnActorCheck::registerMatchers(MatchFinder *Finder) {
   registerFunctionBoundary(Finder);
   Finder->addMatcher(
-      callExpr(callee(functionDecl(hasName("fg_ContinueRunningOnActor"))))
+      callExpr(callee(functionDecl(hasIdentifierName({"fg_ContinueRunningOnActor"}))))
           .bind("switch"),
       this);
   // Awaiting a transfer made elsewhere, like one given as a parameter.
   Finder->addMatcher(coawaitExpr().bind("await"), this);
   // A pointer to it, which can switch where it is called.
   Finder->addMatcher(
-      declRefExpr(to(functionDecl(hasName("fg_ContinueRunningOnActor"))),
+      declRefExpr(to(functionDecl(hasIdentifierName({"fg_ContinueRunningOnActor"}))),
                   unless(hasParent(implicitCastExpr(hasParent(callExpr())))))
           .bind("switch"),
       this);

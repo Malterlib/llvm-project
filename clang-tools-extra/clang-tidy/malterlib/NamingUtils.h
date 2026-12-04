@@ -254,6 +254,80 @@ inline bool isTransparentList(const InitListExpr *List) {
   return Semantic && Semantic->isTransparent();
 }
 
+/// Whether \p Declared is named \p Name as `hasName` has it, without printing
+/// a name: its identifier is the last component, each other component (right
+/// to left) the identifier of the next enclosing namespace or class (inline
+/// namespaces and linkage specifications skipped), and a leading `::` puts
+/// the first at the translation unit. A declaration without an identifier (a
+/// constructor, a destructor) never matches; an operator or a conversion
+/// function is compared by its own name, and only with a last component that
+/// names one (`operator()`, `operator unsigned`). (`hasName` prints the
+/// declaration's name, or its whole qualified name where its fast path can't
+/// decide, which spells every template argument of every enclosing
+/// specialization: exponentially long for a nested function type.)
+inline bool isNamedAs(const NamedDecl *Declared, llvm::StringRef Name) {
+  if (!Declared)
+    return false;
+  const bool bAnchored = Name.consume_front("::");
+  llvm::SmallVector<llvm::StringRef, 4> Parts;
+  Name.split(Parts, "::");
+  if (Parts.empty())
+    return false;
+  if (const IdentifierInfo *Identifier = Declared->getIdentifier()) {
+    if (Parts.back() != Identifier->getName())
+      return false;
+  } else {
+    switch (Declared->getDeclName().getNameKind()) {
+    case DeclarationName::CXXOperatorName:
+    case DeclarationName::CXXLiteralOperatorName:
+    case DeclarationName::CXXConversionFunctionName:
+      if (!Parts.back().starts_with("operator") ||
+          Parts.back() != Declared->getDeclName().getAsString())
+        return false;
+      break;
+    default:
+      return false;
+    }
+  }
+  auto Skipped = [](const DeclContext *Context) {
+    if (isa<LinkageSpecDecl, ExternCContextDecl>(Context))
+      return true;
+    const auto *Namespace = dyn_cast<NamespaceDecl>(Context);
+    return Namespace && Namespace->isInline();
+  };
+  const DeclContext *Context = Declared->getDeclContext();
+  for (size_t i = Parts.size() - 1; i-- > 0;) {
+    while (Context && Skipped(Context))
+      Context = Context->getParent();
+    const NamedDecl *Named = nullptr;
+    if (const auto *Namespace = dyn_cast_or_null<NamespaceDecl>(Context))
+      Named = Namespace;
+    else if (const auto *Class = dyn_cast_or_null<RecordDecl>(Context))
+      Named = Class;
+    if (!Named || !Named->getIdentifier() || Named->getName() != Parts[i])
+      return false;
+    Context = Context->getParent();
+  }
+  if (!bAnchored)
+    return true;
+  while (Context && Skipped(Context))
+    Context = Context->getParent();
+  return !Context || isa<TranslationUnitDecl>(Context);
+}
+
+/// The names of \p Names, for hasIdentifierName.
+inline std::vector<std::string> namesOf(llvm::ArrayRef<StringRef> Names) {
+  return std::vector<std::string>(Names.begin(), Names.end());
+}
+
+/// Matches a declaration named one of \p Names as isNamedAs has it: the
+/// module's `hasName` / `hasAnyName`, which never prints a name.
+AST_MATCHER_P(NamedDecl, hasIdentifierName, std::vector<std::string>, Names) {
+  return llvm::any_of(Names, [&](const std::string &Name) {
+    return isNamedAs(&Node, Name);
+  });
+}
+
 /// Matches a `typeid` whose operand is not evaluated: a type, or an
 /// expression that is not a glvalue of a polymorphic class.
 AST_MATCHER(Expr, isUnevaluatedTypeid) {

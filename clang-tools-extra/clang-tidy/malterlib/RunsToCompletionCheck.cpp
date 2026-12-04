@@ -36,7 +36,7 @@ void RunsToCompletionCheck::registerMatchers(MatchFinder *Finder) {
       this);
   Finder->addMatcher(cxxMethodDecl(isOverride()).bind("override"), this);
   Finder->addMatcher(
-      callExpr(callee(functionDecl(hasName("fg_ContinueRunningOnActor"))),
+      callExpr(callee(functionDecl(hasIdentifierName({"fg_ContinueRunningOnActor"}))),
                unless(isInUnevaluatedContext()))
           .bind("switch"),
       this);

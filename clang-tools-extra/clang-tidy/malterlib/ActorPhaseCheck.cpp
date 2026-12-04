@@ -320,7 +320,7 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   Finder->addMatcher(
       callExpr(
           argumentCountIs(2),
-          callee(functionDecl(hasAnyName(vocabulary().SwapFunctions.names()))),
+          callee(functionDecl(hasIdentifierName(namesOf(vocabulary().SwapFunctions.names())))),
           unless(isInUnevaluatedContext()))
           .bind("swap"),
       this);
@@ -329,14 +329,14 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   Finder->addMatcher(
       cxxOperatorCallExpr(hasOverloadedOperatorName("()"), argumentCountIs(3),
                           hasArgument(0, ignoringParenImpCasts(declRefExpr(
-                                             to(varDecl(hasName("swap")))))),
+                                             to(varDecl(hasIdentifierName({"swap"})))))),
                           unless(isInUnevaluatedContext()))
           .bind("swap"),
       this);
   Finder->addMatcher(
       callExpr(argumentCountIs(2),
                callee(functionDecl(
-                   hasAnyName(vocabulary().ExchangeFunctions.names()))),
+                   hasIdentifierName(namesOf(vocabulary().ExchangeFunctions.names())))),
                unless(isInUnevaluatedContext()))
           .bind("exchange"),
       this);
@@ -346,9 +346,9 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   // making a new one in its place, `mp_State.f_CreateNew()` of a
   // `TCOptional<CState>`, which destroys the one it holds first.
   Finder->addMatcher(
-      callExpr(isMemberCallExpr(), callee(cxxMethodDecl(hasAnyName(
+      callExpr(isMemberCallExpr(), callee(cxxMethodDecl(hasIdentifierName({
                             "f_Clear", "clear", "reset", "f_Reset", "f_Detach",
-                            "release", "f_CreateNew", "emplace"))),
+                            "release", "f_CreateNew", "emplace"}))),
                         unless(isInUnevaluatedContext()))
           .bind("clearOwner"),
       this);
@@ -365,12 +365,12 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
                      this);
   // Also writing its bytes, `memset(&mp_State, 0, sizeof(mp_State))` or
   // `fg_MemClear(mp_State)`.
-  Finder->addMatcher(callExpr(callee(functionDecl(hasAnyName(
+  Finder->addMatcher(callExpr(callee(functionDecl(hasIdentifierName({
                                   "::std::construct_at", "::std::destroy_at",
                                   "memset", "memcpy", "memmove", "bzero",
                                   "__builtin_memset", "__builtin_memcpy",
                                   "__builtin_memmove", "fg_MemClear",
-                                  "fg_MemCopy", "fg_MemMove"))),
+                                  "fg_MemCopy", "fg_MemMove"}))),
                               unless(isInUnevaluatedContext()))
                          .bind("placement"),
                      this);
