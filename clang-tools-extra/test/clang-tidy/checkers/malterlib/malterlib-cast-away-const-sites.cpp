@@ -54,6 +54,30 @@ struct CHelperUser
 	CEntry m_Entry;
 };
 
+// A cast helper's result is its parameter's object without its const and
+// nothing else (CONTRACTS.md §2.12): a result that is another object, or
+// that takes a deeper const away too, makes no helper; its own cast is then
+// a site in its body, and its calls are calls.
+struct CIt { CEntry const *m_pEntry; };
+CEntry &fg_DerefIt(DMibReturnsPart() CIt const &_It) { return const_cast<CEntry &>(*_It.m_pEntry); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: const is taken away here from what 'm_pEntry' points to, which it may have been given as const; take the const away where it is given its value, or de{{.*}}
+CEntry *&fg_Deep(DMibReturnsPart() CEntry const *const &_p) { return const_cast<CEntry *&>(_p); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:70: warning: const is taken away here from what '_p' refers to, which its callers may give as const; declare '_p' DMibCastsAwayConst so that they give only what ma{{.*}}
+CEntry const *&fg_Shallow(DMibReturnsPart() CEntry const *const &_p) { return const_cast<CEntry const *&>(_p); } // C
+CEntry *fg_PointerHelper(DMibReturnsPart() CEntry const *_p) { return const_cast<CEntry *>(_p); } // C
+CEntry &&fg_Rvalue(DMibReturnsPart() CEntry const &_r) { return const_cast<CEntry &&>(_r); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:65: warning: const is taken away here from what '_r' refers to, which its callers may give as const; declare '_r' DMibCastsAwayConst so that they give only what ma{{.*}}
+void fg_NarrowUse(CIt const &_It, CEntry const *const &_p, CEntry const *_pc, CEntry const &_r)
+{
+	fg_DerefIt(_It).m_Value = 1; // C
+	fg_Deep(_p) = nullptr; // C
+	fg_Shallow(_p) = nullptr; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: const is taken away here from what '_p' refers to, which its callers may give as const; declare '_p' DMibCastsAwayConst so that they give only what ma{{.*}}
+	fg_PointerHelper(_pc)->m_Value = 1; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: const is taken away here from what '_pc' points to, which its callers may give as const; declare '_pc' DMibCastsAwayConst so that they give only what {{.*}}
+	CEntry &&rMoved = fg_Rvalue(_r); rMoved.m_Value = 1; // C
+}
+
 // Site 3: a pointer made from an integer.
 void fg_Site3(umint _Bits, CEntry const *_pConst, CEntry *_p)
 {

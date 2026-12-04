@@ -4533,11 +4533,11 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
   // A cast helper's call (a DMibReturnsPart() parameter whose type its
   // result is without const, `fg_RemoveQualifiers`): the step that takes the
   // const away from its argument, as a cast is (CONTRACTS.md §2.12 phase 2).
-  // A free or static function only: its arguments are its parameters. Only
-  // where the result is the argument's object itself (the same type without
-  // const): malterlib-cast-away-const takes a wider set as its helpers (any
-  // const its result lacks, `int &f(DMibReturnsPart() CIt const &)`), whose
-  // result is another object, a call as any.
+  // A free or static function only: its arguments are its parameters. The
+  // helper's definition is the check's (castHelperParameter: the result is
+  // the parameter's object without its const); the argument as given is
+  // checked to be that object too, a glvalue for a reference result and a
+  // pointer for a pointer result, before the call is lowered so.
   auto SameObject = [&](QualType From, QualType To) {
     return Context.hasSameUnqualifiedType(From, To);
   };

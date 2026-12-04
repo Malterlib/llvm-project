@@ -706,8 +706,8 @@ public:
                                   unsigned Index) const;
 
   /// Whether \p Function is a cast helper (2.2 item 2): the index of its
-  /// parameter declared DMibReturnsPart() whose type its result is without
-  /// const at some level.
+  /// parameter declared DMibReturnsPart() whose type, without the const of
+  /// what it designates, is its result type.
   std::optional<unsigned> castHelperParameter(const FunctionDecl *Function) const;
   std::optional<unsigned>
   castHelperParameterUncached(const FunctionDecl *Function) const;
@@ -2121,21 +2121,38 @@ CCastAwayConstAnalysis::castHelperParameter(const FunctionDecl *Function) const 
 std::optional<unsigned> CCastAwayConstAnalysis::castHelperParameterUncached(
     const FunctionDecl *Function) const {
   const QualType Result = Function->getReturnType();
+  // The object the parameter designates, read without its const, is the
+  // object the result designates: a reference to `T const` and a reference
+  // of the same kind to `T`, or a pointer to `T const` and a pointer to `T`
+  // (the deeper levels and volatile alike). A result that designates another
+  // object (`int &f(DMibReturnsPart() CIterator const &)`) or keeps the const
+  // makes no helper: the lowering lowers the call of a helper as the step that
+  // takes the const away from its argument (CONTRACTS.md §2.12 phase 2).
+  auto WithoutConstIs = [&](QualType From, QualType To) {
+    From = Context.getCanonicalType(From);
+    if (!From.isLocalConstQualified())
+      return false;
+    From.removeLocalConst();
+    return Context.hasSameType(From, To);
+  };
   for (unsigned Index = 0; Index < Function->getNumParams(); ++Index) {
     if (!returnsPartOfParameter(Function, Index))
       continue;
     const QualType Parameter = Function->getParamDecl(Index)->getType();
     if (Parameter->isDependentType() || Result->isDependentType())
       continue;
-    bool Glvalue;
-    if (Parameter->isReferenceType() && Result->isReferenceType())
-      Glvalue = true;
-    else if (isPointerLike(Parameter, Context) && isPointerLike(Result, Context))
-      Glvalue = false;
-    else
-      continue;
-    if (levelChange(Parameter, Result, Glvalue, Context).Const)
-      return Index;
+    if ((Parameter->isLValueReferenceType() &&
+         Result->isLValueReferenceType()) ||
+        (Parameter->isRValueReferenceType() &&
+         Result->isRValueReferenceType())) {
+      if (WithoutConstIs(Parameter.getNonReferenceType(),
+                         Result.getNonReferenceType()))
+        return Index;
+    } else if (Parameter->isPointerType() && Result->isPointerType()) {
+      if (WithoutConstIs(Parameter->getPointeeType(),
+                         Result->getPointeeType()))
+        return Index;
+    }
   }
   return std::nullopt;
 }

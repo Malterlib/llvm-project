@@ -33,8 +33,9 @@ Where const is taken away (the sites): a ``const_cast``, a C-style or
 functional cast that drops const at any pointer level (the levels
 ``-Wcast-qual`` compares), in C an implicit conversion between pointers that
 drops const (judged like the cast it stands for), a call of a cast helper (a function whose
-parameter declared ``DMibReturnsPart()`` its result is without const, like
-``fg_RemoveQualifiers``), a pointer to non-const made from an integer, a bit
+parameter declared ``DMibReturnsPart()``, without the const of what it
+designates, is its result type, like ``fg_RemoveQualifiers``: ``T &`` from
+``T const &``, ``T *`` from ``T const *``), a pointer to non-const made from an integer, a bit
 cast or a typed ``memcpy`` of a pointer to const into a pointer to non-const
 (compared position by position through records and arrays; an array operand of
 ``memcpy`` is the pointer its decay gives; a member declared

@@ -95,8 +95,8 @@ bool castAwayConstCredited(const Decl *D, CCastAwayConstFacts &Facts,
                            ASTContext &Context);
 
 /// Of a cast helper \p Function (a parameter declared DMibReturnsPart()
-/// whose type its result is without const at some level, like
-/// `fg_RemoveQualifiers`), the index of that parameter.
+/// whose type, without the const of what it designates, is its result type,
+/// like `fg_RemoveQualifiers`), the index of that parameter.
 std::optional<unsigned> castHelperParameter(const FunctionDecl *Function,
                                             CCastAwayConstFacts &Facts,
                                             ASTContext &Context);
