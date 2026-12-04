@@ -3443,3 +3443,75 @@ TCFuture<int> fg_Generic() {
  co_return 0;
 }
 } // namespace NLandingGenericFactory
+
+// A handle the cleanup captures by reference, used after its first suspension
+// through a converting construction, a `TCActor<>` made of a
+// `TCActor<CHandleActor>`, which reads it as Malterlib's does; the twins use
+// it before the first suspension.
+namespace NHandleConversion {
+struct CHandleActor : CActor {};
+TCActor<CHandleActor> fg_MakeHandleActor();
+TCFuture<int> fg_Synchronize(TCActor<> const &_Actor);
+TCFuture<int> fg_Work();
+
+// Given to a `TCActor<> const &` parameter and awaited.
+TCFuture<int> fg_GivenAfterSuspension() {
+  TCActor<CHandleActor> Actor = fg_MakeHandleActor();
+  auto Guard = co_await fg_AsyncDestroy([&Actor]() -> TCFuture<int> { co_await fg_Work(); co_await fg_Synchronize(Actor); co_return 0; }); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:115: warning: the cleanup function of 'fg_AsyncDestroy' uses 'Actor', which it captures by reference, after its first suspension, where the reference is gone; copy or move it into a local before the suspension [malterlib-async-destroy]
+  co_return 0;
+}
+TCFuture<int> fg_GivenBeforeSuspension() {
+  TCActor<CHandleActor> Actor = fg_MakeHandleActor();
+  auto Guard = co_await fg_AsyncDestroy([&Actor]() -> TCFuture<int> { co_await fg_Synchronize(Actor); co_return 0; }); // C
+  co_return 0;
+}
+
+// Converted to a local.
+TCFuture<int> fg_ConvertedAfterSuspension() {
+  TCActor<CHandleActor> Actor = fg_MakeHandleActor();
+  auto Guard = co_await fg_AsyncDestroy([&Actor]() -> TCFuture<int> { co_await fg_Work(); TCActor<> Base = Actor; co_return 0; }); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:108: warning: the cleanup function of 'fg_AsyncDestroy' uses 'Actor', which it captures by reference, after its first suspension, where the reference is gone; copy or move it into a local before the suspension [malterlib-async-destroy]
+  co_return 0;
+}
+TCFuture<int> fg_ConvertedBeforeSuspension() {
+  TCActor<CHandleActor> Actor = fg_MakeHandleActor();
+  auto Guard = co_await fg_AsyncDestroy([&Actor]() -> TCFuture<int> { TCActor<> Base = Actor; co_await fg_Work(); co_await fg_Synchronize(Base); co_return 0; }); // C
+  co_return 0;
+}
+
+// Given to a call that converts it, not awaited.
+TCFuture<int> fg_CalledAfterSuspension() {
+  TCActor<CHandleActor> Actor = fg_MakeHandleActor();
+  auto Guard = co_await fg_AsyncDestroy([&Actor]() -> TCFuture<int> { co_await fg_Work(); (void)fg_Synchronize(Actor); co_return 0; }); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:112: warning: the cleanup function of 'fg_AsyncDestroy' uses 'Actor', which it captures by reference, after its first suspension, where the reference is gone; copy or move it into a local before the suspension [malterlib-async-destroy]
+  co_return 0;
+}
+TCFuture<int> fg_CalledBeforeSuspension() {
+  TCActor<CHandleActor> Actor = fg_MakeHandleActor();
+  auto Guard = co_await fg_AsyncDestroy([&Actor]() -> TCFuture<int> { (void)fg_Synchronize(Actor); co_await fg_Work(); co_return 0; }); // C
+  co_return 0;
+}
+
+// A wrapper whose cleanup reaches its reference parameter through an address
+// it copies, after its first suspension; the twin moves it out first.
+template <typename tf_CActor>
+auto fg_WrongOnExit(TCActor<tf_CActor> &_Actor) {
+  return fg_AsyncDestroyByValue([pActor = &_Actor]() -> TCUnsafeFuture<int> { co_await fg_Work(); co_await fg_Synchronize(*pActor); co_return 0; }); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:124: warning: the cleanup function of 'fg_AsyncDestroyByValue' uses 'pActor', which it captures by reference, after its first suspension, where the reference is gone; copy or move it into a local before the suspension [malterlib-async-destroy]
+}
+TCFuture<int> fg_WrongWrapperUser() {
+  TCActor<CHandleActor> Actor = fg_MakeHandleActor();
+  auto Guard = co_await fg_WrongOnExit(Actor);
+  co_return 0;
+}
+template <typename tf_CActor>
+auto fg_CorrectOnExit(TCActor<tf_CActor> &_Actor) {
+  return fg_AsyncDestroyByValue([pActor = &_Actor]() -> TCUnsafeFuture<int> { auto Moved = fg_Move(*pActor); co_await fg_Work(); co_await fg_Synchronize(Moved); co_return 0; }); // C
+}
+TCFuture<int> fg_CorrectWrapperUser() {
+  TCActor<CHandleActor> Actor = fg_MakeHandleActor();
+  auto Guard = co_await fg_CorrectOnExit(Actor);
+  co_return 0;
+}
+} // namespace NHandleConversion

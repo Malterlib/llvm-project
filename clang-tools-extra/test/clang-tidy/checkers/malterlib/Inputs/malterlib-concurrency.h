@@ -429,8 +429,9 @@ namespace NMib::NConcurrency
 		TCActor() = default;
 		TCWeakActor<t_CActor> f_Weak() const;
 		template <typename t_COther>
-		TCActor(TCActor<t_COther> const &)
+		TCActor(TCActor<t_COther> const &_Other)
 		{
+			(void)_Other.f_Weak();
 		}
 
 		template <typename t_FFunction>
