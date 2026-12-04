@@ -102,3 +102,99 @@ using FLeft39 = FLeft38 (*)(FLeft38, FLeft38);
 using FLeft40 = FLeft39 (*)(FLeft39, FLeft39);
 template <typename F> void fg_Take(F _f) { (void)const_cast<int *>(fg_P()); }
 void fg_UseType() { fg_Take(FLeft40{}); }
+
+// Fix list 9 of Assignment 40: a declaration other than a local variable is judged once in the translation unit. A
+// lambda in a subtree reachable from several parents (a default argument's expression from every call using it, a
+// default member initializer from every constructor, an init capture's initializer in a default) is a class of its
+// own each time it is met: with two such lambdas per level calling the level below, 24 deep, every path used to be
+// walked (2^24). Each cast is reported once.
+namespace NDefaultArguments
+{
+	inline int fg_Level0() { return ++*const_cast<int *>(fg_P()); }
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: const is taken away here from what 'fg_P' returns, which isn't declared to be a part of wh{{.*}}
+	inline int fg_Level1(int _Value = [] { return fg_Level0(); }() + [] { return fg_Level0(); }()) { return _Value; }
+	inline int fg_Level2(int _Value = [] { return fg_Level1(); }() + [] { return fg_Level1(); }()) { return _Value; }
+	inline int fg_Level3(int _Value = [] { return fg_Level2(); }() + [] { return fg_Level2(); }()) { return _Value; }
+	inline int fg_Level4(int _Value = [] { return fg_Level3(); }() + [] { return fg_Level3(); }()) { return _Value; }
+	inline int fg_Level5(int _Value = [] { return fg_Level4(); }() + [] { return fg_Level4(); }()) { return _Value; }
+	inline int fg_Level6(int _Value = [] { return fg_Level5(); }() + [] { return fg_Level5(); }()) { return _Value; }
+	inline int fg_Level7(int _Value = [] { return fg_Level6(); }() + [] { return fg_Level6(); }()) { return _Value; }
+	inline int fg_Level8(int _Value = [] { return fg_Level7(); }() + [] { return fg_Level7(); }()) { return _Value; }
+	inline int fg_Level9(int _Value = [] { return fg_Level8(); }() + [] { return fg_Level8(); }()) { return _Value; }
+	inline int fg_Level10(int _Value = [] { return fg_Level9(); }() + [] { return fg_Level9(); }()) { return _Value; }
+	inline int fg_Level11(int _Value = [] { return fg_Level10(); }() + [] { return fg_Level10(); }()) { return _Value; }
+	inline int fg_Level12(int _Value = [] { return fg_Level11(); }() + [] { return fg_Level11(); }()) { return _Value; }
+	inline int fg_Level13(int _Value = [] { return fg_Level12(); }() + [] { return fg_Level12(); }()) { return _Value; }
+	inline int fg_Level14(int _Value = [] { return fg_Level13(); }() + [] { return fg_Level13(); }()) { return _Value; }
+	inline int fg_Level15(int _Value = [] { return fg_Level14(); }() + [] { return fg_Level14(); }()) { return _Value; }
+	inline int fg_Level16(int _Value = [] { return fg_Level15(); }() + [] { return fg_Level15(); }()) { return _Value; }
+	inline int fg_Level17(int _Value = [] { return fg_Level16(); }() + [] { return fg_Level16(); }()) { return _Value; }
+	inline int fg_Level18(int _Value = [] { return fg_Level17(); }() + [] { return fg_Level17(); }()) { return _Value; }
+	inline int fg_Level19(int _Value = [] { return fg_Level18(); }() + [] { return fg_Level18(); }()) { return _Value; }
+	inline int fg_Level20(int _Value = [] { return fg_Level19(); }() + [] { return fg_Level19(); }()) { return _Value; }
+	inline int fg_Level21(int _Value = [] { return fg_Level20(); }() + [] { return fg_Level20(); }()) { return _Value; }
+	inline int fg_Level22(int _Value = [] { return fg_Level21(); }() + [] { return fg_Level21(); }()) { return _Value; }
+	inline int fg_Level23(int _Value = [] { return fg_Level22(); }() + [] { return fg_Level22(); }()) { return _Value; }
+	inline int fg_Level24(int _Value = [] { return fg_Level23(); }() + [] { return fg_Level23(); }()) { return _Value; }
+	int fg_Use() { return fg_Level24(); }
+}
+namespace NDefaultMemberInitializers
+{
+	struct CLevel0 { int m_V = ++*const_cast<int *>(fg_P()); };
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: const is taken away here from what 'fg_P' returns, which isn't declared to be a part of wh{{.*}}
+	struct CLevel1 { int m_V = [] { return CLevel0{}.m_V; }() + [] { return CLevel0{}.m_V; }(); };
+	struct CLevel2 { int m_V = [] { return CLevel1{}.m_V; }() + [] { return CLevel1{}.m_V; }(); };
+	struct CLevel3 { int m_V = [] { return CLevel2{}.m_V; }() + [] { return CLevel2{}.m_V; }(); };
+	struct CLevel4 { int m_V = [] { return CLevel3{}.m_V; }() + [] { return CLevel3{}.m_V; }(); };
+	struct CLevel5 { int m_V = [] { return CLevel4{}.m_V; }() + [] { return CLevel4{}.m_V; }(); };
+	struct CLevel6 { int m_V = [] { return CLevel5{}.m_V; }() + [] { return CLevel5{}.m_V; }(); };
+	struct CLevel7 { int m_V = [] { return CLevel6{}.m_V; }() + [] { return CLevel6{}.m_V; }(); };
+	struct CLevel8 { int m_V = [] { return CLevel7{}.m_V; }() + [] { return CLevel7{}.m_V; }(); };
+	struct CLevel9 { int m_V = [] { return CLevel8{}.m_V; }() + [] { return CLevel8{}.m_V; }(); };
+	struct CLevel10 { int m_V = [] { return CLevel9{}.m_V; }() + [] { return CLevel9{}.m_V; }(); };
+	struct CLevel11 { int m_V = [] { return CLevel10{}.m_V; }() + [] { return CLevel10{}.m_V; }(); };
+	struct CLevel12 { int m_V = [] { return CLevel11{}.m_V; }() + [] { return CLevel11{}.m_V; }(); };
+	struct CLevel13 { int m_V = [] { return CLevel12{}.m_V; }() + [] { return CLevel12{}.m_V; }(); };
+	struct CLevel14 { int m_V = [] { return CLevel13{}.m_V; }() + [] { return CLevel13{}.m_V; }(); };
+	struct CLevel15 { int m_V = [] { return CLevel14{}.m_V; }() + [] { return CLevel14{}.m_V; }(); };
+	struct CLevel16 { int m_V = [] { return CLevel15{}.m_V; }() + [] { return CLevel15{}.m_V; }(); };
+	struct CLevel17 { int m_V = [] { return CLevel16{}.m_V; }() + [] { return CLevel16{}.m_V; }(); };
+	struct CLevel18 { int m_V = [] { return CLevel17{}.m_V; }() + [] { return CLevel17{}.m_V; }(); };
+	struct CLevel19 { int m_V = [] { return CLevel18{}.m_V; }() + [] { return CLevel18{}.m_V; }(); };
+	struct CLevel20 { int m_V = [] { return CLevel19{}.m_V; }() + [] { return CLevel19{}.m_V; }(); };
+	struct CLevel21 { int m_V = [] { return CLevel20{}.m_V; }() + [] { return CLevel20{}.m_V; }(); };
+	struct CLevel22 { int m_V = [] { return CLevel21{}.m_V; }() + [] { return CLevel21{}.m_V; }(); };
+	struct CLevel23 { int m_V = [] { return CLevel22{}.m_V; }() + [] { return CLevel22{}.m_V; }(); };
+	struct CLevel24 { int m_V = [] { return CLevel23{}.m_V; }() + [] { return CLevel23{}.m_V; }(); };
+	int fg_Use() { return CLevel24{}.m_V; }
+}
+namespace NInitCaptures
+{
+	inline int fg_Level0() { return ++*const_cast<int *>(fg_P()); }
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: const is taken away here from what 'fg_P' returns, which isn't declared to be a part of wh{{.*}}
+	inline int fg_Level1(int _Value = [a = [] { return fg_Level0(); }(), b = [] { return fg_Level0(); }()] { return a + b; }()) { return _Value; }
+	inline int fg_Level2(int _Value = [a = [] { return fg_Level1(); }(), b = [] { return fg_Level1(); }()] { return a + b; }()) { return _Value; }
+	inline int fg_Level3(int _Value = [a = [] { return fg_Level2(); }(), b = [] { return fg_Level2(); }()] { return a + b; }()) { return _Value; }
+	inline int fg_Level4(int _Value = [a = [] { return fg_Level3(); }(), b = [] { return fg_Level3(); }()] { return a + b; }()) { return _Value; }
+	inline int fg_Level5(int _Value = [a = [] { return fg_Level4(); }(), b = [] { return fg_Level4(); }()] { return a + b; }()) { return _Value; }
+	inline int fg_Level6(int _Value = [a = [] { return fg_Level5(); }(), b = [] { return fg_Level5(); }()] { return a + b; }()) { return _Value; }
+	inline int fg_Level7(int _Value = [a = [] { return fg_Level6(); }(), b = [] { return fg_Level6(); }()] { return a + b; }()) { return _Value; }
+	inline int fg_Level8(int _Value = [a = [] { return fg_Level7(); }(), b = [] { return fg_Level7(); }()] { return a + b; }()) { return _Value; }
+	inline int fg_Level9(int _Value = [a = [] { return fg_Level8(); }(), b = [] { return fg_Level8(); }()] { return a + b; }()) { return _Value; }
+	inline int fg_Level10(int _Value = [a = [] { return fg_Level9(); }(), b = [] { return fg_Level9(); }()] { return a + b; }()) { return _Value; }
+	inline int fg_Level11(int _Value = [a = [] { return fg_Level10(); }(), b = [] { return fg_Level10(); }()] { return a + b; }()) { return _Value; }
+	inline int fg_Level12(int _Value = [a = [] { return fg_Level11(); }(), b = [] { return fg_Level11(); }()] { return a + b; }()) { return _Value; }
+	inline int fg_Level13(int _Value = [a = [] { return fg_Level12(); }(), b = [] { return fg_Level12(); }()] { return a + b; }()) { return _Value; }
+	inline int fg_Level14(int _Value = [a = [] { return fg_Level13(); }(), b = [] { return fg_Level13(); }()] { return a + b; }()) { return _Value; }
+	inline int fg_Level15(int _Value = [a = [] { return fg_Level14(); }(), b = [] { return fg_Level14(); }()] { return a + b; }()) { return _Value; }
+	inline int fg_Level16(int _Value = [a = [] { return fg_Level15(); }(), b = [] { return fg_Level15(); }()] { return a + b; }()) { return _Value; }
+	inline int fg_Level17(int _Value = [a = [] { return fg_Level16(); }(), b = [] { return fg_Level16(); }()] { return a + b; }()) { return _Value; }
+	inline int fg_Level18(int _Value = [a = [] { return fg_Level17(); }(), b = [] { return fg_Level17(); }()] { return a + b; }()) { return _Value; }
+	inline int fg_Level19(int _Value = [a = [] { return fg_Level18(); }(), b = [] { return fg_Level18(); }()] { return a + b; }()) { return _Value; }
+	inline int fg_Level20(int _Value = [a = [] { return fg_Level19(); }(), b = [] { return fg_Level19(); }()] { return a + b; }()) { return _Value; }
+	inline int fg_Level21(int _Value = [a = [] { return fg_Level20(); }(), b = [] { return fg_Level20(); }()] { return a + b; }()) { return _Value; }
+	inline int fg_Level22(int _Value = [a = [] { return fg_Level21(); }(), b = [] { return fg_Level21(); }()] { return a + b; }()) { return _Value; }
+	inline int fg_Level23(int _Value = [a = [] { return fg_Level22(); }(), b = [] { return fg_Level22(); }()] { return a + b; }()) { return _Value; }
+	inline int fg_Level24(int _Value = [a = [] { return fg_Level23(); }(), b = [] { return fg_Level23(); }()] { return a + b; }()) { return _Value; }
+	int fg_Use() { return fg_Level24(); }
+}

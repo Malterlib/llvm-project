@@ -1139,6 +1139,9 @@ private:
   llvm::DenseSet<const Stmt *> Entered;
   /// The parameters traversed in the translation unit (TraverseDecl).
   llvm::DenseSet<const Decl *> EnteredParameters;
+  /// The other declarations traversed in the translation unit, by whether in
+  /// a default of a non-type template parameter (TraverseDecl).
+  llvm::DenseSet<std::pair<const Decl *, unsigned>> EnteredDeclarations;
   /// The types without a location entered there, with the state they are
   /// entered in (TraverseType): a type names others as a DAG.
   llvm::DenseSet<std::pair<const void *, unsigned>> EnteredTypes;
@@ -1428,6 +1431,19 @@ bool CCastAwayConstAnalysis::TraverseDecl(Decl *D) {
   // from its type, and with lambdas in default arguments nested in each other
   // a walk of every path is exponential.
   if (isa<ParmVarDecl>(D) && !EnteredParameters.insert(D).second)
+    return true;
+  // Every other declaration that isn't a local variable's (whose initializer
+  // is judged in the body around it) is judged once in the translation unit:
+  // its traversal starts from nothing of what is around it (below). One
+  // subtree is reachable from several parents (a default argument's
+  // expression from every call using it, a default member initializer from
+  // every constructor, an opaque value's source), and a lambda in it makes
+  // its class a declaration of its own each time: with such defaults
+  // calling each other a walk of every path is exponential.
+  if (const auto *Local = dyn_cast<VarDecl>(D);
+      !isa<ParmVarDecl>(D) && !isa<BindingDecl>(D) &&
+      !(Local && Local->isLocalVarDecl()) &&
+      !EnteredDeclarations.insert({D, ParameterDefault != 0 ? 1u : 0u}).second)
     return true;
   // Code the check doesn't analyse: a system header's declarations (§5.7).
   if (!isa<TranslationUnitDecl>(D) && D->getLocation().isValid() &&
