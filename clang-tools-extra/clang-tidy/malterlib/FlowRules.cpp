@@ -3520,7 +3520,16 @@ bool CVerification::inPlaceCaptured(unsigned Place) const {
     if (Each.Root == ERoot::Captured && Each.Anchor == Made.Anchor &&
         !Each.Path.empty())
       return false;
-  return true;
+  // Nor another specialization of a generic closure's call operator: they
+  // share the capture (a store there is one into what this root reads).
+  const auto *Variable =
+      dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Made.Anchor));
+  const auto [Changed, bNew] =
+      Credits->ChangedElsewhere.try_emplace({Operator, Variable}, true);
+  if (bNew)
+    Changed->second =
+        changedByOtherSpecialization(Operator, Variable, Context);
+  return !Changed->second;
 }
 
 bool CVerification::captureCandidate(unsigned Place) const {

@@ -9613,6 +9613,59 @@ std::vector<CDefinitionView> definitionViews(const Decl *Outer,
   return std::move(Walk.Views);
 }
 
+bool changedByOtherSpecialization(const FunctionDecl *Operator,
+                                  const VarDecl *Captured,
+                                  ASTContext &Context) {
+  const FunctionTemplateDecl *Template =
+      Operator ? Operator->getPrimaryTemplate() : nullptr;
+  if (!Template || !Captured)
+    return false;
+  // Each name of it, and whether one is stored into (an assignment, a step):
+  // the old engine's condition takes the left side of an assignment for a
+  // store, not a view.
+  struct CNames : RecursiveASTVisitor<CNames> {
+    const VarDecl *Captured;
+    llvm::SmallVector<const DeclRefExpr *, 4> Found;
+    bool bStored = false;
+    explicit CNames(const VarDecl *Captured) : Captured(Captured) {}
+    bool shouldVisitImplicitCode() const { return true; }
+    bool names(const Expr *E) const {
+      const auto *Named = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts());
+      return Named && Named->getDecl()->getCanonicalDecl() ==
+                          Captured->getCanonicalDecl();
+    }
+    bool VisitDeclRefExpr(DeclRefExpr *E) {
+      if (names(E))
+        Found.push_back(E);
+      return true;
+    }
+    bool VisitBinaryOperator(BinaryOperator *E) {
+      if (E->isAssignmentOp() && names(E->getLHS()))
+        bStored = true;
+      return true;
+    }
+    bool VisitUnaryOperator(UnaryOperator *E) {
+      if (E->isIncrementDecrementOp() && names(E->getSubExpr()))
+        bStored = true;
+      return true;
+    }
+  };
+  for (const FunctionDecl *Each : Template->specializations()) {
+    if (Each->getCanonicalDecl() == Operator->getCanonicalDecl() ||
+        !Each->getBody())
+      continue;
+    CNames Names(Captured);
+    Names.TraverseStmt(const_cast<Stmt *>(Each->getBody()));
+    if (Names.bStored)
+      return true;
+    COldFormation Old(Context, Each);
+    for (const DeclRefExpr *Named : Names.Found)
+      if (!Old.isConst(Named, Captured))
+        return true;
+  }
+  return false;
+}
+
 const CXXMethodDecl *inPlaceOperator(const LambdaExpr *Lambda,
                                      ASTContext &Context) {
   if (!Lambda)

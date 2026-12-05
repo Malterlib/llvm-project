@@ -296,6 +296,16 @@ std::vector<CDefinitionView> definitionViews(const Decl *Outer,
 const CXXMethodDecl *inPlaceOperator(const LambdaExpr *Lambda,
                                      ASTContext &Context);
 
+/// Whether a specialization of the call operator template \p Operator is a
+/// specialization of, other than \p Operator, stores into the variable
+/// \p Captured or forms a view of it that isn't const by the old engine's
+/// condition: the specializations of a generic closure share its captures by
+/// reference, so what one stores into such a capture another reads (fix list
+/// 20).
+bool changedByOtherSpecialization(const FunctionDecl *Operator,
+                                  const VarDecl *Captured,
+                                  ASTContext &Context);
+
 /// The operator whose body is lowered where \p Lambda is called
 /// (inPlaceOperator), or null: not of a lambda whose call operator, result or
 /// a parameter carries one of this work's annotations, which is a root of its
