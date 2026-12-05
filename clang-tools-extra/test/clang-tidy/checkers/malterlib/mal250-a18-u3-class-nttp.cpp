@@ -32,6 +32,7 @@ template void v3<FPM{&CM::f_Need}>(CM &); // B
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: a pointer to 'f_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStora{{.*}}
 // v4: a data member pointer in a class NTTP, written through
 template <FPD V> void v4(S &_s, int const *_pF) { _s.*V.m_pd = _pF; }
+// CHECK-MESSAGES: :[[@LINE-1]]:64: warning: 'm_p' is declared to point to what has static storage durati{{.*}}
 template void v4<FPD{&S::m_p}>(S &, int const *); // B
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: a pointer to 'm_p', a member declared to point to what has static storage duration (DMibStaticStorage), is taken he{{.*}}
 // v5: an array in a class NTTP

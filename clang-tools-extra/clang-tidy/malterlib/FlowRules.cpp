@@ -9905,6 +9905,17 @@ void CVerification::fixedUses() {
                                  : View.Kind));
           break;
         }
+      // An xvalue given to an actor call the binder models: the binder moves
+      // from it, a change as a recognised move there is (r332); a handle is
+      // judged as the handle it still is.
+      if (bActor && Position < 32 && ((Made.BoundMoved >> Position) & 1) &&
+          View.Kind != EFixedView::Handle && !Constructing(View)) {
+        Change(Position < Made.OperandSources.size() &&
+                       Made.OperandSources[Position]
+                   ? static_cast<const void *>(Made.OperandSources[Position])
+                   : At);
+        break;
+      }
       // The object of a member function (A3; a handle's operators, A5).
       const bool bObject =
           Made.Op == EOp::Call && Method && !isa<CXXConstructorDecl>(Method) &&

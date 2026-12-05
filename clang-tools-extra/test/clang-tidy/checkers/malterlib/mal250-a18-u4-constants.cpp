@@ -76,7 +76,8 @@ template <typename T> struct C13 { static constexpr PF sc_f = &fg_Need; };
 void c13u() { int L = 0; C13<int>::sc_f(&L); } // B
 // c14: a constexpr local array of member pointers to annotated data
 void c14(S &_s, int const *_pF) { constexpr int const *S::*a[1] = {&S::m_p}; _s.*a[0] = _pF; } // B
-// CHECK-MESSAGES: :[[@LINE-1]]:69: warning: a pointer to 'm_p', a member declared to point to what has static storage duration (DMibStaticStorage), is taken he{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:69: warning: a pointer to 'm_p', a member declared to point to what has s{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:89: warning: 'm_p' is declared to point to what has static storage durati{{.*}}
 // c15: a pointer to an annotated member of a member, through offsetof-like arithmetic in a constant
 constexpr int const **gc_p15 = &g_p + 0; // B
 // CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}

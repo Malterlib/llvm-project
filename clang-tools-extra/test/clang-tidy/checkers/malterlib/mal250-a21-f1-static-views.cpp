@@ -167,6 +167,7 @@ void w01() { static void (*const &rf)(TV) = fg_Need; char L = 0; rf(&L); }
 // CHECK-MESSAGES: :[[@LINE-1]]:45: warning: a pointer to 'fg_Need', which has a parameter declared to point to what has static storage duration (DMibStaticStor{{.*}}
 void w02() { static TV CS::*const &rpm = &CS::m_p; char L = 0; g_aS[0].*rpm = &L; }
 // CHECK-MESSAGES: :[[@LINE-1]]:43: warning: a pointer to 'm_p', a member declared to point to what has static storage duration (DMibStaticStorage), is taken he{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:79: warning: 'm_p' is declared to point to what has static storage duration (DMibStaticS{{.*}}
 void w03() { static auto const &rl = [] { return &g_p; }; char L = 0; *rl() = &L; }
 // CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'g_p' is declared to point to what has static storage duration (DMibStaticStorage), but is changed or given here wh{{.*}}
 void w04() { static TV *const &r = &*&g_p; char L = 0; *r = &L; }

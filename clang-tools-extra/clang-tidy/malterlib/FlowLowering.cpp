@@ -826,6 +826,25 @@ std::unique_ptr<CFG> CLowering::graphOf(const Decl *Owner, const Stmt *Body,
   return Graph;
 }
 
+/// The data member a constant pointer to data member \p Pointer designates (a
+/// field, or a member of an anonymous struct or union), when it is a member of
+/// the class the pointer is a member pointer of or of a base of it; null when
+/// \p Pointer isn't a constant expression without side effects, is null,
+/// names a member function, or was converted from a derived class's member.
+static const ValueDecl *constantMemberPointerField(const Expr *Pointer,
+                                                   const ASTContext &Context) {
+  if (Pointer->isValueDependent() || Pointer->isTypeDependent())
+    return nullptr;
+  Expr::EvalResult Result;
+  if (!Pointer->EvaluateAsRValue(Result, Context) || Result.HasSideEffects ||
+      !Result.Val.isMemberPointer() ||
+      Result.Val.isMemberPointerToDerivedMember())
+    return nullptr;
+  const ValueDecl *Member = Result.Val.getMemberPointerDecl();
+  return isa_and_nonnull<FieldDecl, IndirectFieldDecl>(Member) ? Member
+                                                               : nullptr;
+}
+
 /// Of \p Parent, an evaluation of operands the language doesn't sequence
 /// (C++17), the operand \p Child is: its index, or -1 when \p Child is
 /// sequenced against the other operands (a callee, an object a member
@@ -4738,6 +4757,11 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
     // operator call the object is its first argument already.
     Made.BoundTarget = Target;
     Made.BoundFirst = isa<CXXOperatorCallExpr>(E) ? iFirst : iFirst + 1;
+    for (unsigned k = Made.BoundFirst; k < Sources.size() && k < 32; ++k)
+      if (const auto *Argument = dyn_cast_or_null<Expr>(Sources[k]);
+          Argument && Argument->isXValue() &&
+          !Argument->getType().isConstQualified())
+        Made.BoundMoved |= 1u << k;
   }
   if (const auto *MemberCall = dyn_cast<CXXMemberCallExpr>(E))
     Made.ObjectType = MemberCall->getObjectType();
@@ -6281,6 +6305,10 @@ COperand CLowering::of(unsigned Ctx, const BinaryOperator *S) {
     // A member function pointer: its call takes the base as its object.
     if (S->getType()->isSpecificPlaceholderType(BuiltinType::BoundMember))
       return {};
+    // A constant pointer to a data member of the base's own class or of a
+    // base of it is that member's field access (`x.*&C::m` is `x.m`).
+    if (const ValueDecl *Field = constantMemberPointerField(Right, Context))
+      return fieldOf(Ctx, S, Base, Field);
     // Some field of the member's type, as the pointer's value tells: always
     // an instruction, the member pointer its operand (LOWERING.md §9).
     // The base as an address: what the solver's `field` reads of a place

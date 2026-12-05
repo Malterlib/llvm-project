@@ -27,6 +27,7 @@ void l4() { int L = 0; static std::initializer_list<PF> const s_IL = {&fg_Need};
 constexpr EM const &gc_rEM = EM{&S::m_p};
 // CHECK-MESSAGES: :[[@LINE-1]]:34: warning: a pointer to 'm_p', a member declared to point to what has static storage duration (DMibStaticStorage), is taken he{{.*}}
 void l5(S &_s, int const *_pF) { _s.*gc_rEM.m_pm = _pF; } // B
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'm_p' is declared to point to what has static storage durati{{.*}}
 std::initializer_list<EM> const gc_ILM = {EM{&S::m_p}};
 // CHECK-MESSAGES: :[[@LINE-1]]:47: warning: a pointer to 'm_p', a member declared to point to what has static storage duration (DMibStaticStorage), is taken he{{.*}}
 void l6(S &_s, int const *_pF) { _s.*(gc_ILM.begin()->m_pm) = _pF; } // B

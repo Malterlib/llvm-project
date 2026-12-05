@@ -332,6 +332,11 @@ struct CInstruction {
   /// operand its first parameter is given.
   const FunctionDecl *BoundTarget = nullptr;
   unsigned BoundFirst = 0;
+  /// Of such a call: bit k (k < 32) when the argument given as operand k is
+  /// an xvalue of a type that isn't const (a cast to an rvalue reference, a
+  /// member of one, a call that gives one): the binder moves from what it
+  /// designates when it keeps the argument (CONTRACTS.md §2.2, Xvalue).
+  uint32_t BoundMoved = 0;
   /// Of an `ends`, the objects whose lifetimes end, by place (no order is
   /// meant).
   llvm::SmallVector<CEnd, 0> Ends;

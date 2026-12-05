@@ -261,6 +261,7 @@ struct CCombined : CPhaseActor
 	{
 		(this->*&CCombined::m_pSlot) = &g_Foreign; // W V21
 // CHECK-MESSAGES: :[[@LINE-1]]:12: warning: a pointer to 'm_pSlot', a member declared to hold entries of{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:34: warning: 'm_pSlot' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
 	}
 	DMibActorEntries(Destroy) NV::TCPool<CEntry> mp_Pool;
 	DMibSetInConstructor DMibActorEntriesOf(mp_Pool) CEntry *m_pSlot = nullptr;
