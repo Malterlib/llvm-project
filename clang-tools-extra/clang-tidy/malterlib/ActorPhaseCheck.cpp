@@ -690,6 +690,22 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
               << Declared << Attribute->getAnnotation();
           break;
         }
+  // A name in a phase annotation that names no phase, which the phases it is
+  // read as leave out: once, at the written declaration.
+  for (const char *Id : {"annotatedParameter", "annotatedVariable",
+                         "annotatedField", "annotatedFunction"})
+    if (const auto *Declared = Result.Nodes.getNodeAs<DeclaratorDecl>(Id);
+        Declared && !instantiatedDeclaration(Declared))
+      for (const auto *Attribute : Declared->specific_attrs<AnnotateAttr>())
+        if (const std::optional<StringRef> Macro =
+                phaseAnnotationMacro(Attribute->getAnnotation());
+            Macro && !Attribute->isInherited())
+          for (const StringRef Name : unknownPhaseNames(Attribute))
+            diag(Declared->getLocation(),
+                 "%0 is declared %1 with '%2', which names no phase and is a "
+                 "misuse: the name is ignored, so nothing it was meant to say "
+                 "is verified or credited; name Destroy, StopApp or Owner")
+                << Declared << *Macro << Name;
   // What a template's own declaration tells, a function with no body of its
   // own to verify (`= delete`, `= default`), reported on the pattern once,
   // whether or not it is instantiated (bodilessMisuse, round 351); every

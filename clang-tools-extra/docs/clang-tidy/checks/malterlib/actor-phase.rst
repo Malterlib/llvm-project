@@ -53,6 +53,11 @@ The annotations:
   // Owner, by the call that added them.
   DMibActorEntries(Destroy, StopApp, Owner) TCMap<CStr, CDownload> mp_Downloads;
 
+The names in the annotations are ``Destroy``, ``StopApp`` and ``Owner`` (in
+any case); any other name, like ``DMibActorEntries(Destory)``, names nothing
+and is a misuse, reported once at the declaration: the name is ignored, so
+what it was meant to say is neither verified nor credited.
+
 Each translation unit verifies what it uses, and the declarations are in the
 headers that each one sees, so together they verify the whole program:
 

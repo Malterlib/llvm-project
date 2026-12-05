@@ -104,6 +104,17 @@ inline constexpr llvm::StringLiteral BuiltInNodeStableContainers =
 /// None when it isn't annotated.
 std::optional<unsigned> annotatedPhases(const Decl *D, llvm::StringRef Kind);
 
+/// Of an annotation whose arguments name phases (DMibActorEntries,
+/// DMibActorPhase, DMibActorPhaseEntry, DMibActorPhaseFlag,
+/// DMibActorPhaseGuard), the macro it is written with, by its \p Kind.
+std::optional<llvm::StringRef> phaseAnnotationMacro(llvm::StringRef Kind);
+
+/// The names in the arguments of \p Attribute that name no phase (not
+/// Destroy, StopApp or Owner, in any case), which the phases it is read as
+/// leave out.
+llvm::SmallVector<llvm::StringRef, 1>
+unknownPhaseNames(const AnnotateAttr *Attribute);
+
 /// Whether \p D, or another declaration of it, has an annotation of \p Kind.
 /// A member of a class annotated with \p Kind is annotated too, and so is a
 /// class derived from one.

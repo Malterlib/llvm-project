@@ -24,10 +24,11 @@
 
 namespace clang::tidy::malterlib {
 
-/// The phases that the arguments of \p Attribute name, like "Destroy,
-/// StopApp".
-static unsigned parsePhases(const AnnotateAttr *Attribute) {
-  unsigned Phases = 0;
+/// Each name that the arguments of \p Attribute list, like "Destroy" and
+/// "StopApp" of "Destroy, StopApp", with the phase it names (0: none).
+static void forEachPhaseName(
+    const AnnotateAttr *Attribute,
+    llvm::function_ref<void(StringRef Name, unsigned Phase)> Each) {
   for (const Expr *Argument : Attribute->args()) {
     // A wide or UTF-16/32 literal names nothing, like an argument that isn't
     // a literal.
@@ -39,14 +40,48 @@ static unsigned parsePhases(const AnnotateAttr *Attribute) {
     for (StringRef Name : Names) {
       Name = Name.trim();
       if (Name.equals_insensitive("Destroy"))
-        Phases |= ActorPhase_Destroy;
+        Each(Name, ActorPhase_Destroy);
       else if (Name.equals_insensitive("StopApp"))
-        Phases |= ActorPhase_StopApp;
+        Each(Name, ActorPhase_StopApp);
       else if (Name.equals_insensitive("Owner"))
-        Phases |= ActorPhase_Owner;
+        Each(Name, ActorPhase_Owner);
+      else
+        Each(Name, 0);
     }
   }
+}
+
+/// The phases that the arguments of \p Attribute name, like "Destroy,
+/// StopApp".
+static unsigned parsePhases(const AnnotateAttr *Attribute) {
+  unsigned Phases = 0;
+  forEachPhaseName(Attribute,
+                   [&](StringRef, unsigned Phase) { Phases |= Phase; });
   return Phases;
+}
+
+std::optional<llvm::StringRef> phaseAnnotationMacro(llvm::StringRef Kind) {
+  if (Kind == AnnotationActorEntries)
+    return llvm::StringRef("DMibActorEntries");
+  if (Kind == AnnotationActorPhase)
+    return llvm::StringRef("DMibActorPhase");
+  if (Kind == AnnotationActorPhaseEntry)
+    return llvm::StringRef("DMibActorPhaseEntry");
+  if (Kind == AnnotationActorPhaseFlag)
+    return llvm::StringRef("DMibActorPhaseFlag");
+  if (Kind == AnnotationActorPhaseGuard)
+    return llvm::StringRef("DMibActorPhaseGuard");
+  return std::nullopt;
+}
+
+llvm::SmallVector<llvm::StringRef, 1>
+unknownPhaseNames(const AnnotateAttr *Attribute) {
+  llvm::SmallVector<StringRef, 1> Unknown;
+  forEachPhaseName(Attribute, [&](StringRef Name, unsigned Phase) {
+    if (!Phase)
+      Unknown.push_back(Name);
+  });
+  return Unknown;
 }
 
 /// The annotation of \p Kind on \p D itself, on any of its declarations.
