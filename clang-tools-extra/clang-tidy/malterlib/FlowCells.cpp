@@ -34,6 +34,17 @@ namespace {
 /// one's.
 class CClassMemo {
 public:
+  // Dropped with what the thread keeps of the AST (releaseAstFacts: clangd
+  // after each build, the plugin before it generates code).
+  CClassMemo() {
+    addAstFactsRelease(
+        +[](void *Kept) {
+          auto *Memo = static_cast<CClassMemo *>(Kept);
+          Memo->Of = 0;
+          Memo->Answers.shrink_and_clear();
+        },
+        this);
+  }
   int *find(const CXXRecordDecl *Class) {
     if (const uint64_t AST = astIdentity(Class->getASTContext()); Of != AST) {
       Answers.clear();
