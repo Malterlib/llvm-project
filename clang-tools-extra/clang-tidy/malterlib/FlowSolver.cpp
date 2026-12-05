@@ -14,6 +14,7 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include <algorithm>
+#include <deque>
 #include <functional>
 #include <set>
 
@@ -209,7 +210,11 @@ public:
   /// The pass's decision: which cell-kind frame objects are OPEN.
   CCellPlan Plan;
 
-  std::vector<CSolverPlace> Places;
+  /// A deque: a place is added only at the end, and what refers to one
+  /// (`place()`, the rules' `const CPlace &`, a transfer's `CSolverPlace &`)
+  /// stays valid while more are interned (code review 1, item 9; review 2,
+  /// items 1 and 2).
+  std::deque<CSolverPlace> Places;
   CPlaceIds PlaceIds;
   std::vector<const FunctionDecl *> Functions;
   llvm::DenseMap<const FunctionDecl *, unsigned> FunctionIds;
