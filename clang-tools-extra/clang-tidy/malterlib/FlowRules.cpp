@@ -2978,7 +2978,10 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
   // shows none: no view is followed through a cell.
   COperand Form = Operand;
   const CInstruction *User = &Instruction;
-  unsigned Slot = iOperand < Instruction.Operands.size() ? iOperand
+  // The lowering's bit of operand k only below DiscardedResultBit: an operand
+  // past it has none (not the target's or the object's bit).
+  unsigned Slot = iOperand < Instruction.Operands.size()
+                      ? (iOperand < DiscardedResultBit ? iOperand : 32)
                   : iOperand == TargetOperand ||
                           (iOperand == ~0u && Instruction.Op != EOp::Call)
                       ? ConstTargetBit
