@@ -1552,6 +1552,10 @@ private:
   std::optional<CEntryOf> entryOrigin(const COperand &Operand);
   /// The locals entryOrigin is following the one store of.
   llvm::DenseSet<unsigned> OriginLocals;
+  /// The locals pointerPath, partHandle and slotPointer are following the
+  /// one store or maker of: a local made from itself (`T *p = p;`, which
+  /// clang accepts with a warning) is followed no further.
+  llvm::DenseSet<unsigned> PathLocals, HandleLocals, SlotLocals;
   /// Whether the pointer \p Pointer is the address of a slot of a collection
   /// annotated alike on the path, which a call of it gives by reference: so
   /// bound, also through a local reference bound once.
@@ -5175,7 +5179,11 @@ bool CVerification::partHandle(const COperand &Operand, CProofs &Seen,
       (isDeclaredOwnerType(Type, Constructor->getASTContext()) ||
        !canReferBack(Type, Constructor->getASTContext())))
     return false;
-  return partHandle(Maker->Operands[0], Seen, Maker);
+  if (!HandleLocals.insert(Operand.Id).second)
+    return false;
+  const bool bHandle = partHandle(Maker->Operands[0], Seen, Maker);
+  HandleLocals.erase(Operand.Id);
+  return bHandle;
 }
 
 bool CVerification::partParameterKept(unsigned Place) {
@@ -6674,8 +6682,12 @@ CVerification::CPath CVerification::pointerPath(const COperand &Value) {
             !isa<ParmVarDecl>(Variable) && Solver.isExact(Made->Target.Id))))
         if (const auto It = StoresInto.find(Made->Target.Id);
             It != StoresInto.end() && It->second.size() == 1 &&
-            Initialized.contains(Made->Target.Id))
-          return pointerPath(It->second.front());
+            Initialized.contains(Made->Target.Id) &&
+            PathLocals.insert(Made->Target.Id).second) {
+          const CPath Path = pointerPath(It->second.front());
+          PathLocals.erase(Made->Target.Id);
+          return Path;
+        }
     }
     return {};
   }
@@ -7233,8 +7245,12 @@ bool CVerification::slotPointer(const COperand &Pointer,
     if (Variable && Variable->getType()->isReferenceType() &&
         !isa<ParmVarDecl>(Variable))
       if (const auto It = StoresInto.find(Made->Target.Id);
-          It != StoresInto.end() && It->second.size() == 1)
-        return slotPointer(It->second.front(), Expected);
+          It != StoresInto.end() && It->second.size() == 1 &&
+          SlotLocals.insert(Made->Target.Id).second) {
+        const bool bSlot = slotPointer(It->second.front(), Expected);
+        SlotLocals.erase(Made->Target.Id);
+        return bSlot;
+      }
   }
   return false;
 }
