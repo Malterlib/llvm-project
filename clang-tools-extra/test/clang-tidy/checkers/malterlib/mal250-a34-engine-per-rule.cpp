@@ -1,21 +1,16 @@
 // RUN: clang-tidy --checks='-*,malterlib-actor-phase' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugExclusions: engine}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --check-prefix=STATIC --implicit-check-not="warning:"
 // RUN: clang-tidy --checks='-*,malterlib-actor-phase' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.NewEngineRules: 'DMibStaticStorage', malterlib-actor-phase.DebugExclusions: engine}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --check-prefix=STATIC --implicit-check-not="warning:"
-// RUN: clang-tidy --checks='-*,malterlib-actor-phase' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.NewEngineRules: 'DMibActorEntriesOf', malterlib-actor-phase.DebugExclusions: engine}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --check-prefix=ENTRIES --implicit-check-not="warning:"
-// RUN: clang-tidy --checks='-*,malterlib-actor-phase' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: old, malterlib-actor-phase.NewEngineRules: 'DMibStaticStorage;DMibActorEntriesOf', malterlib-actor-phase.DebugExclusions: engine}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --allow-empty --check-prefix=DEFAULT --implicit-check-not="warning:"
 // RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --allow-empty --check-prefix=TL-NEW
 // RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.NewEngineRules: 'DMibReturnsGivenThreadLocal'}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --allow-empty --check-prefix=TL-NEW
 
 // Assignment 34, item 0: the engine is selected per RULE. `Engine` (old, new, both), when given, decides every rule of
-// the check alike (the gates use it); when it isn't, the rules named in `NewEngineRules` (annotation names separated by
-// `;`; a rule is named by any of its annotations) are the new engine's and every other rule the old engine's. Its
-// default names the accepted rules: DMibStaticStorage and DMibActorEntriesOf (since Assignment 35, the first engine
-// switch), DMibReturnsPart and list D (since Assignment 39): the first RUN line (no option) behaves as the static-storage
-// one, the thread-local check's line without options as its new engine. `Engine: old` selects the old engine of the rules
-// that have one; a rule without one (DMibNotGivenBack, list D) is the new engine's under any option, so the new engine
-// is asked (and here doesn't run: nothing declares DMibNotGivenBack).
-// DEFAULT: exclusion-engine not run: the translation unit declares nothing this rule verifies
+// the check that has an old engine alike (the gates use it); when it isn't, the rules named in `NewEngineRules`
+// (annotation names separated by `;`; a rule is named by any of its annotations) are the new engine's and every other
+// rule with an old engine the old engine's. Only the members that never change still have one: DMibStaticStorage,
+// DMibActorEntriesOf, list D and the others are the new engine's under any option (their old engines were removed, with
+// the RUN lines that selected them here). The first RUN line (no option) behaves as the static-storage one, the
+// thread-local check's lines as its new engine.
 // STATIC: exclusion-engine ran
-// ENTRIES: exclusion-engine not run: the translation unit declares nothing this rule verifies
 #include "malterlib-actor-phase.h"
 struct CPlain { int m_Value; };
 CPlain g_X;

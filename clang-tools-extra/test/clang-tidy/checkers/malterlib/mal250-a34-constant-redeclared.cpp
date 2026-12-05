@@ -1,5 +1,4 @@
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: new}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=OLD %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: old}}" -- -I %S/Inputs
 
 // Fix list (the new engine crashed on Linux in flow::nonOdrConstant -> VarDecl::evaluateValueImpl, from CLowering::castOf,
 // on programs that include libstdc++'s <memory> or <vector>; reproduced on this Mac): a constant read without an odr-use
@@ -38,16 +37,11 @@ namespace NRedeclared
 	void fg_Forms()
 	{
 		fg_Need(CForms::ms_pInClass); // C defined outside its class without an initializer: folds
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:11: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
 		fg_Need(CForms::ms_pConstexpr); // C a constexpr static member
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:11: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
 		fg_Need(CForms::ms_pInline); // C an inline static member
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:11: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
 		fg_Need(tv_p<int>); // C a variable template
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:11: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
 		fg_Need(CForms::ms_pOutOfClass); // W initialized outside its class: not a constant where it is named, an unannotated variable
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:11: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
 	}
 	int fg_Numbers()
 	{
@@ -61,11 +55,8 @@ namespace NRedeclared
 	{
 		fg_Need(TTraits<int>::ms_p); // W read as a variable (its initializer is outside the class: not a constant where it is named), unannotated
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:11: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
 		fg_Need(CHolder::ms_p); // C a constant, its value (the old engine reports it: a spelling the lowering normalizes)
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:11: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
 		fg_Need(_p); // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:11: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but what is given{{.*}}
 	}
 }

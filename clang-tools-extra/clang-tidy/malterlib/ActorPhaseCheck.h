@@ -163,15 +163,16 @@ private:
 
   /// Which engine verifies each rule of this check the new core has rows of
   /// (`DMibStaticStorage`, `DMibActorEntriesOf`, `DMibReturnsPart`,
-  /// `DMibNotGivenBack` (new engine only), and the members that never change,
-  /// `DMibSetInConstructor` and `const` members): the `Engine` option (`old`,
-  /// `new` or `both`) when given, one value for every rule (`both` compares
-  /// each rule's findings with its own); when not given, the rules the
-  /// `NewEngineRules` option names are the new engine's and the others the
-  /// old engine's (CEngineSelection; its default is
+  /// `DMibNotGivenBack`, and the members that never change,
+  /// `DMibSetInConstructor` and `const` members). Only the members that never
+  /// change have an old engine (list A); every other rule is the new
+  /// engine's whatever the options say. Of the members that never change: the
+  /// `Engine` option (`old`, `new` or `both`, which compares the two engines'
+  /// findings) when given; when not, the new engine's when the
+  /// `NewEngineRules` option names them (CEngineSelection; its default is
   /// flow::DefaultNewEngineRules). The declaration rules of these (the
-  /// misuses, the class rule, a pointer declaration given no value) are the
-  /// old engine's in all three.
+  /// misuses, the class rule, a pointer declaration given no value) are
+  /// checked alike under every option.
   const std::string EngineOption;
   const std::string NewEngineRules;
   const flow::CEngineSelection Engines;
@@ -189,9 +190,9 @@ private:
   /// check's facts of declarations and leaves to it the casts it reports
   /// (CONTRACTS.md §2.12 phase 2).
   CCastAwayConstOptions CastAwayConst;
-  /// Of `both`, the old engine's static-storage findings, compared with the
-  /// new engine's at the end of the translation unit: where each is
-  /// reported, about what, and its text.
+  /// Of `both`, the old engine's findings of the members that never change
+  /// (list A), compared with the new engine's at the end of the translation
+  /// unit: where each is reported, about what, and its text.
   using EStaticKind = CEngineFinding::EKind;
   using CStaticFinding = CEngineFinding;
   static const char *staticKindName(EStaticKind Kind);
@@ -212,11 +213,6 @@ private:
   /// it declares a constructor with a parameter declared so.
   std::vector<const Expr *> OwnActorUnknownConstructs;
   bool bOwnActorConstructors = false;
-  /// Whether \p Finding is one of the rules the new core has rows of
-  /// (`DMibStaticStorage`, `DMibActorEntriesOf`), and of which.
-  static bool isStaticFinding(const CVerifyFinding &Finding);
-  static std::optional<flow::EAnnotation>
-  engineRuleOf(const CVerifyFinding &Finding);
   /// The new engine of the translation unit: the static-storage rows
   /// verified on every root, the refused roots the rule needs reported.
   void runNewEngine(ASTContext &Context);

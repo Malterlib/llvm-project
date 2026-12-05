@@ -5645,10 +5645,6 @@ void CCastAwayConstAnalysis::judgeUnion(const RecordDecl *Union) {
 /// `Actor(&C::f, ...)`, `Actor.f_Call(&C::f, ...)`, and the binder forms
 /// `Actor.f_Bind<&C::f>(...)` and f_BindByValue, the function given as the
 /// member call's template argument (after the second audit).
-/// ActorPhaseCheck's formedOnlyForCall asks the same of a pointer formation,
-/// but takes only a callee that is the name itself: there `(*f)(...)` and
-/// `(&f)(...)` are formations, here calls. Kept apart while the old engine
-/// that formedOnlyForCall also serves is frozen.
 bool CCastAwayConstAnalysis::namedOnlyForCall(const FunctionDecl *Function) {
   // Past a template argument only the binder forms' member call counts.
   bool ThroughArgument = false;

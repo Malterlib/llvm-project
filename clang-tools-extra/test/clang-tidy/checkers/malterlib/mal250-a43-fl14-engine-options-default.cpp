@@ -4,13 +4,14 @@
 
 // Fix list 14 item 7: an invalid `Engine` or `NewEngineRules` value is reported and changes nothing: the check runs
 // its default rules (the new engine for DMibStaticStorage and DMibKeepsGivenFunction here), not the old engine for
-// every rule. A valid `NewEngineRules` list replaces the default list whole (the gates' tool): naming only
-// DMibSetInConstructor leaves DMibStaticStorage to the old engine, and nothing here is the new engine's.
+// every rule. A valid `NewEngineRules` list replaces the default list whole (the gates' tool); it decides only the
+// members that never change, the one rule left with an old engine: DMibStaticStorage is the new engine's under any
+// option, so the engine runs here also when the list names only DMibSetInConstructor.
 // CHECK-ENGINE-DAG: warning: invalid configuration value 'New' for option 'malterlib-actor-phase.Engine'
 // CHECK-ENGINE-DAG: exclusion-engine ran
 // CHECK-RULES-DAG: warning: invalid configuration value 'DMibKeepGivenFunction' in option 'malterlib-coroutine-lambda-call.NewEngineRules'
 // CHECK-RULES-DAG: exclusion-engine ran
-// CHECK-REPLACED: exclusion-engine not run
+// CHECK-REPLACED: exclusion-engine ran
 
 #include "malterlib-actor-phase.h"
 

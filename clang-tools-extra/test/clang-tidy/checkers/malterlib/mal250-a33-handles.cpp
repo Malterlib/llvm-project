@@ -1,5 +1,4 @@
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: new}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=OLD %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: old}}" -- -I %S/Inputs
 
 // Assignment 33, item 2 (CONTRACTS.md §2.3 "Usability on real actors", P2; the new engine only): the insert-or-find
 // handle of the real TCMap (`TCMapResult<CUserData &>`, made only by the map: a private constructor and friends), once
@@ -99,50 +98,38 @@ namespace NA33Handles
 		{
 			auto Mapping = mp_ById(_Id);
 			mp_pCur = &*Mapping; // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
 			auto Created = mp_ById(_Id);
 			if (Created.f_WasCreated())
 				mp_pCur = &*Created; // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
 			CEntry &Entry = mp_ById(_Id); // C
 			mp_pCur = &Entry; // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
 			fp_Use(mp_ById(_Id)); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:11: warning: '_Entry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but{{.*}}
 			mp_pCur = &static_cast<CEntry &>(mp_ById(_Id)); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
 			auto Converted = mp_ById(_Id);
 			CEntry &Again = Converted;
 			fp_Use(Again); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:11: warning: '_Entry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but{{.*}}
 		}
 		void f_HandlesWrong(CApp &_Other, int _Id)
 		{
 			auto Mapping = _Other.mp_ById(_Id);
 			mp_pCur = &*Mapping; // W: another object's Member
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
 			CEntry &Entry = _Other.mp_ById(_Id);
 			fp_Use(Entry); // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: '_Entry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:11: warning: '_Entry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but{{.*}}
 			TCMap<int, CEntry> Local;
 			CEntry &Made = Local(_Id);
 			fp_Use(Made); // W: a local map
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: '_Entry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:11: warning: '_Entry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but{{.*}}
 			CEntry &Unannotated = mp_Unannotated(_Id);
 			fp_Use(Unannotated); // W: a map that isn't Member
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: '_Entry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:11: warning: '_Entry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but{{.*}}
 			CEntry &Undeclared = mp_Undeclared(_Id);
 			mp_pUndeclared = &Undeclared; // W: a handle the map doesn't declare
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:21: warning: 'mp_pUndeclared' is declared to point to an entry of 'mp_Undeclared' (DMibActorE{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:21: warning: 'mp_pUndeclared' is declared to point to an entry of 'mp_Undeclared' (DMibActorE{{.*}}
 			CEntry &Any = mp_ById.f_GetAny();
 			fp_Use(Any); // W: a handle class anyone can make
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: '_Entry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:11: warning: '_Entry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but{{.*}}
 		}
 		void f_HandlesConditional(CApp &_Other, int _Id)
 		{
@@ -150,7 +137,6 @@ namespace NA33Handles
 			CEntry &Entry = Mapping;
 			fp_Use(Entry); // W: maybe another object's
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: '_Entry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:11: warning: '_Entry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but{{.*}}
 		}
 		void f_HandlesSwapped(CApp &_Other, int _Id)
 		{
@@ -160,7 +146,6 @@ namespace NA33Handles
 			CEntry &Entry = Mapping;
 			fp_Use(Entry); // W: given by non-const reference
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: '_Entry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:11: warning: '_Entry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but{{.*}}
 		}
 		void f_HandlesMadeByUser(CEntry *_pForeign)
 		{
@@ -170,7 +155,6 @@ namespace NA33Handles
 			CEntry &Entry = Made;
 			fp_Use(Entry); // W: made by user code
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: '_Entry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:11: warning: '_Entry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but{{.*}}
 		}
 		void f_HandlesAddress(CApp &_Other, int _Id)
 		{
@@ -178,7 +162,6 @@ namespace NA33Handles
 			fg_Keep(&Mapping, _Other);
 			fp_Use(*Mapping); // W: its address taken
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: '_Entry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:11: warning: '_Entry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but{{.*}}
 		}
 
 		// The iterator's conversion to the element (P2's refinement, which P4a needs).
@@ -187,12 +170,9 @@ namespace NA33Handles
 			for (auto Iter = mp_ById.f_GetIterator(); Iter; ++Iter)
 			{
 				fp_Use(*Iter); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:12: warning: '_Entry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but{{.*}}
 				fp_UsePointer(Iter); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:19: warning: '_pEntry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
 				CEntry *pEntry = Iter;
 				mp_pCur = pEntry; // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
 			}
 		}
 		void f_IteratorsWrong(CApp &_Other, CEntry *_pForeign)
@@ -201,34 +181,26 @@ namespace NA33Handles
 			Iter = _Other.mp_ById.f_GetIterator();
 			fp_Use(*Iter); // W: re-pointed
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:11: warning: '_Entry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:11: warning: '_Entry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but{{.*}}
 			auto Other = _Other.mp_ById.f_GetIterator();
 			fp_UsePointer(Other); // W: another object's Member
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
 			auto Unannotated = mp_Unannotated.f_GetIterator();
 			fp_UsePointer(Unannotated); // W: a map that isn't Member
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
 			auto Reset = mp_ById.f_GetIterator();
 			Reset = _Other.mp_ById;
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:4: warning: 'mp_ById' is declared to lose entries only in Destroy, but is changed here in 'f{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:4: warning: 'mp_ById' is declared to lose entries only in Destroy, but is changed here in 'f{{.*}}
 			fp_UsePointer(Reset); // W: re-pointed at another map
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
 			auto Given = mp_ById.f_GetIterator();
 			fg_Repoint(Given);
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:4: warning: 'mp_ById' is declared to lose entries only in Destroy, but is changed here in 'f{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:4: warning: 'mp_ById' is declared to lose entries only in Destroy, but is changed here in 'f{{.*}}
 			fp_UsePointer(Given); // W: given by non-const reference
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
 			auto Captured = mp_ById.f_GetIterator();
 			[&] { Captured = _Other.mp_ById.f_GetIterator(); }();
 			fp_UsePointer(Captured); // W: re-pointed in a lambda
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), bu{{.*}}
 		}
 	};
 }

@@ -27,10 +27,10 @@ bool hasOldEngine(EAnnotation Annotation) {
   switch (Annotation) {
   case EAnnotation::SetInConstructor:
   case EAnnotation::ConstMember:
+    return true;
   case EAnnotation::StaticStorage:
   case EAnnotation::ActorEntriesOf:
   case EAnnotation::ReturnsPart:
-    return true;
   case EAnnotation::KeepsGivenFunction:
   case EAnnotation::ReturnsThreadLocal:
   case EAnnotation::ReturnsGivenThreadLocal:

@@ -26,7 +26,7 @@ int fg_Refused(int _i)
 Done:
 	return _i;
 }
-// NEW-NOT: :25:17: warning:
+// NEW-NOT: :24:17: warning:
 int fg_RefusedSuppressed(int _i)
 {
 	void *pLabel = &&Done; // NOLINT(malterlib-thread-local-storage)

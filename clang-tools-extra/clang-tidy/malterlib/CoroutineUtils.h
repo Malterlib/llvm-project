@@ -1892,22 +1892,6 @@ EStatic staticValueOf(const Expr *E, ASTContext &Context);
 /// parameter; null for any other call.
 const FunctionDecl *actorCallTarget(const CallExpr *Call, unsigned &iFirst);
 
-/// Whether the actor call \p Call copies its arguments at the bind,
-/// `f_BindByValue<&C::f>(...)`; every other form holds references to them
-/// and gives them to the target when it runs (round 356).
-bool actorCallCopiesArguments(const CallExpr *Call);
-
-/// Whether the bound actor call \p Call is KEPT beyond its full expression
-/// (round 357): every context but the allow-list of where it is a
-/// temporary of it, the operand of `co_await` (through parentheses and
-/// recognised moves), the object or an argument of a call, a discarded
-/// value. It follows the bound call into every object whose type holds it
-/// by containment or can refer to it (round 359), `App(&C::f, r) % "msg"`;
-/// a call giving anything else, a future, runs or takes it. Part of what the
-/// argument binder gives for every actor call, read by lists B and C (list
-/// A keeps every actor call's argument already).
-bool boundCallKept(const CallExpr *Call, ASTContext &Context);
-
 /// The member function an actor call of \p Call runs (actorCallTarget), and
 /// in \p Bound the argument of the call for each of its parameters, or null:
 /// the one mapping of the arguments of an actor call to the parameters they

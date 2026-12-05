@@ -39,12 +39,12 @@ inline constexpr llvm::StringLiteral DefaultNewEngineRules =
     "DMibReturnsThreadLocal;DMibKeepsGivenFunction;DMibNotGivenBack;"
     "DMibRunsGivenFunctionInPlace;DMibActorEntryCleared;DMibSetInConstructor";
 
-/// Whether the rule \p Annotation is of has an old engine: the members that
-/// never change (DMibSetInConstructor, const members), DMibStaticStorage,
-/// DMibActorEntriesOf and DMibReturnsPart. Every other rule is the new
-/// engine's alone: the old engines of list D and DMibKeepsGivenFunction (list
-/// C) were removed; DMibNotGivenBack and DMibRunsGivenFunctionInPlace never
-/// had one.
+/// Whether the rule \p Annotation is of has an old engine: only the members
+/// that never change (DMibSetInConstructor, const members; list A). Every
+/// other rule is the new engine's alone: the old engines of
+/// DMibStaticStorage, DMibActorEntriesOf (list B), DMibKeepsGivenFunction
+/// (list C), list D and DMibReturnsPart (list E) were removed;
+/// DMibNotGivenBack and DMibRunsGivenFunctionInPlace never had one.
 bool hasOldEngine(EAnnotation Annotation);
 
 /// Which engine decides each rule of a check. A rule without an old engine

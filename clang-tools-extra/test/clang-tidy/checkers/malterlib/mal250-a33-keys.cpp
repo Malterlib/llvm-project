@@ -1,5 +1,4 @@
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: new}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=OLD %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: old}}" -- -I %S/Inputs
 
 // Assignment 33, item 1 (CONTRACTS.md §2.3 "Usability on real actors", P1a and P1b; the new engine only).
 // P1a: a string is plain data: the type summary reads what a collection holds from the aliases it declares under the
@@ -101,72 +100,49 @@ namespace NA33
 		void f_StringKeys(CStr const &_Name, CStr &_Mutable, CNameKey const &_Key)
 		{
 			mp_ByName.f_RemoveConst(_Name); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_ByName.f_Remove(_Name); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:23: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_ByName.f_RemoveConst(_Key); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_ByName.f_Remove(_Mutable); // C (P1a and P1b)
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:23: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_ByName.f_Remove(CStr("x")); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:23: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_Free.f_RemoveBy(_Name); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:23: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but wha{{.*}}
 		}
 		void f_StringKeysWrong(CHintKey const &_HintKey, NMib::NStorage::TCSharedPointer<CEntry> const &_pShared,
 			NMib::NContainer::TCVector<CEntry *> const &_Pointers, CUntoldStr const &_Untold)
 		{
 			mp_ByName.f_RemoveConst(_HintKey); // W: holds a pointer to the element
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_ByName.f_RemoveConst(_pShared); // W: an owning pointer to the element
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_ByName.f_RemoveConst(_Pointers); // W: an owner of element pointers
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_ByName.f_RemoveConst(_Untold); // W: a string that isn't an owner, its traits hold an element pointer
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_Free.f_RemoveBy(_HintKey); // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:23: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but wha{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:23: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but wha{{.*}}
 		}
 
 		// P1b: plain keys bound to a reference to non-const.
 		void f_PlainKeys(int _i, CPlainKey &_Key)
 		{
 			mp_ByName.f_Remove(_i); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:23: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_ByName.f_Remove(3); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:23: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_ByName.f_Remove(NMib::fg_Move(_i)); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:23: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_ByName.f_Remove(_Key); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:23: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_ByName.f_Remove(CPlainKey{}); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:23: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_ByName.f_Remove(nullptr); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:23: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_ByName.f_Remove(EKind::A); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:23: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_Free.f_RemoveBy(_Key); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:23: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but wha{{.*}}
 		}
 		void f_PlainKeysWrong(CEntry *_pForeign, CHint &_Hint, CEntry &_Foreign)
 		{
 			mp_ByName.f_Remove(_pForeign); // W: a reference to a pointer to the element is judged as an element
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:23: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:23: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_ByName.f_Remove(_Hint); // W: holds a pointer to the element
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:23: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:23: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_ByName.f_Remove(_Foreign); // W: an element
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:23: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:23: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_Free.f_RemoveBy(_pForeign); // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:23: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but wha{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:23: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but wha{{.*}}
 		}
 
 		// The premises. P1b: what a callee can write into a plain key is plain data: a pointer made from it again (an
@@ -177,62 +153,44 @@ namespace NA33
 		{
 			unsigned long Bits = 0;
 			mp_ByName.f_Remove(Bits); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:23: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_pCur = reinterpret_cast<CEntry *>(Bits); // W: a pointer made from an integer
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			char Bytes[sizeof(CEntry *)] = {};
 			mp_ByName.f_Remove(Bytes); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:23: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			CEntry *pFromBytes = nullptr;
 			__builtin_memcpy(&pFromBytes, Bytes, sizeof(pFromBytes));
 			mp_pCur = pFromBytes; // W: a pointer copied from bytes
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_ByName.f_RemoveConst(_Lying); // W-old (the stated trust)
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_Lying); // W-old (the stated trust)
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 		}
 		void f_SpellingsTrust(TCVector<int, 0> const &_StdMember, TCVector<int, 1> const &_MalterlibMember,
 			TCVector<int, 2, CTraitsWithEntry> const &_StdTraits, TCVector<int, 3, CTraitsWithEntry> const &_MalterlibTraits)
 		{
 			mp_ByName.f_RemoveConst(_StdMember); // W-old (the stated trust)
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_ByName.f_RemoveConst(_MalterlibMember); // W-old (the stated trust)
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_ByName.f_RemoveConst(_StdTraits); // W-old (the stated trust)
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_ByName.f_RemoveConst(_MalterlibTraits); // W-old (the stated trust)
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_StdMember); // W-none (the stated trust; the old engine is silent too)
 			mp_pCur = mp_Pool.f_FindEqual(_MalterlibMember); // W-none (the stated trust; the old engine is silent too)
 			mp_pCur = mp_Pool.f_FindEqual(_StdTraits); // W-old (the stated trust)
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_MalterlibTraits); // W-old (the stated trust)
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 		}
 		void f_SpellingsNotOwner(TCNotOwner<int, 0> const &_Std, TCNotOwner<int, 1> const &_Malterlib)
 		{
 			mp_ByName.f_RemoveConst(_Std); // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_ByName.f_RemoveConst(_Malterlib); // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_Std); // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_Malterlib); // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 		}
 		void f_SpellingsPlain(TCVector<int, 4> const &_Std, TCVector<int, 5> const &_Malterlib)
 		{
 			mp_ByName.f_RemoveConst(_Std); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_ByName.f_RemoveConst(_Malterlib); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_Std); // C
 			mp_pCur = mp_Pool.f_FindEqual(_Malterlib); // C
 		}
@@ -241,33 +199,24 @@ namespace NA33
 		void f_Accessors(CStr const &_Name, CStr &_Mutable, int _i)
 		{
 			mp_pCur = mp_Pool.f_FindEqual(_Name); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_Mutable); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_i); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 		}
 		void f_AccessorsWrong(CHint const *_pCookie, CHint const &_Hint, CHint &_HintRef, CUntoldStr const &_Untold,
 			CHintKey const &_HintKey, int _i, CEntry &_Other)
 		{
 			mp_pCur = mp_Pool.f_FindByCookie(_pCookie); // W: a pointer key
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_pCur = mp_Pool.f_FindByHint(_Hint); // W: a key holding an element pointer
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_pCur = mp_Pool.f_FindByHintRef(_HintRef); // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_Untold); // W: a string that isn't an owner, its traits hold an element pointer
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_HintKey); // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_pCur = mp_Pool.f_FindOr(_i, _Other); // W: a second argument related to the element
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 		}
 	};
 }

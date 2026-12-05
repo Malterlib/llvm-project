@@ -1,5 +1,4 @@
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: new}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=OLD %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: old}}" -- -I %S/Inputs
 
 // Assignment 33, after the audit of the refinements (CONTRACTS.md §2.3 "After the audit of the refinements"; the new
 // engine only). Four places where the old engine reports wrong code and the refined new engine was silent:
@@ -105,7 +104,6 @@ namespace NA33AuditFixes
 
 	struct CInner
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:9: warning: 'CInner' declares 'mp_pCur', a member declared to hold entries of 'mp_Map' (DMib{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:9: warning: 'CInner' declares 'mp_pCur', a member declared to hold entries of 'mp_Map' (DMib{{.*}}
 	{
 		DMibActorEntries(Destroy) TCMap<int, CEntry> mp_Map;
 		DMibActorEntriesOf(mp_Map) CEntry *mp_pCur = nullptr;
@@ -135,65 +133,52 @@ namespace NA33AuditFixes
 			Iter.f_Retarget(_Other.mp_Map);
 			fp_UsePointer(Iter); // W: a const member function re-points it
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			auto InLambda = mp_Map.f_GetIterator();
 			[&] { InLambda.f_Retarget(_Other.mp_Map); }();
 			fp_UsePointer(InLambda); // W: the same in a lambda called in place
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			auto Keyed = mp_Map.f_GetIterator();
 			(void)Keyed.f_GetKey();
 			fp_UsePointer(Keyed); // C: an observer of the real iterator
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			auto Measured = mp_Map.f_GetIterator();
 			if (Measured.f_GetLen() > 1)
 				fp_UsePointer(Measured); // C: an observer of the real iterator
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:19: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			auto Observed = mp_Map.f_GetIterator();
 			(void)Observed.f_GetKey();
 			Observed = _Other.mp_Map.f_GetIterator();
 			(void)Observed.f_GetLen();
 			fp_UsePointer(Observed); // W: re-pointed between the observers
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			auto Other = mp_Map.f_GetIterator();
 			(void)Other.f_GetOther();
 			fp_UsePointer(Other); // C, reported by both engines: a const member function that isn't on the list
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:18: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			for (auto Listed = mp_Map.f_GetIterator(); Listed; ++Listed)
 			{
 				auto Copy = Listed.f_GetIterator();
 				if (!(Copy == Listed))
 					continue;
 				fp_UsePointer(Listed.f_GetCurrent()); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:19: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 				fp_UsePointer(Listed.operator ->()); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:19: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 				fp_UsePointer(Copy); // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:19: warning: '_pEntry' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			}
 		}
 		void f_Handles(CApp &_Other)
 		{
 			auto Mapping = mp_Map(1);
 			mp_pCur = &Mapping.f_GetResult(); // C: what `*` gives (the real TCMapResult)
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			auto Foreign = _Other.mp_Map(1);
 			mp_pCur = &Foreign.f_GetResult(); // W: another object's Member
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			auto Created = mp_Map(2);
 			if (Created.f_WasCreated())
 				mp_pCur = &*Created; // C: the handle's test
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			auto Swapped = mp_Map(3);
 			auto Theirs = _Other.mp_Map(3);
 			fg_SwapHandles(Swapped, Theirs);
 			if (Swapped.f_WasCreated())
 				mp_pCur = &*Swapped; // W: swapped with another object's handle
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 		}
 
 		// (2) A removal gives no iterator or handle.
@@ -202,31 +187,24 @@ namespace NA33AuditFixes
 			{
 				auto Node = mp_Map.f_Extract(1);
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:17: warning: 'mp_Map' is declared to lose entries only in Destroy, but is changed here in 'f_{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:17: warning: 'mp_Map' is declared to lose entries only in Destroy, but is changed here in 'f_{{.*}}
 				mp_pCur = &*Node; // W: the node left Member (the new engine had always accepted this form)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			}
 			{
 				auto Node = mp_Map.f_Extract(2);
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:17: warning: 'mp_Map' is declared to lose entries only in Destroy, but is changed here in 'f_{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:17: warning: 'mp_Map' is declared to lose entries only in Destroy, but is changed here in 'f_{{.*}}
 				mp_pCur = Node.operator ->(); // W: the same through ->
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			}
 			{
 				auto Node = mp_Map.f_Extract(4);
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:17: warning: 'mp_Map' is declared to lose entries only in Destroy, but is changed here in 'f_{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:17: warning: 'mp_Map' is declared to lose entries only in Destroy, but is changed here in 'f_{{.*}}
 				if (!Node.f_IsEmpty())
 					mp_pCur = &*Node; // W: observed, still a node that left Member
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:16: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:16: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			}
 			auto Found = mp_Map.f_FindNode(3);
 			mp_pCur = &*Found; // C: not a removal
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 		}
 
 		// (3) Only of Member reached without a pointer member.
@@ -236,65 +214,49 @@ namespace NA33AuditFixes
 			{
 				mp_pOther->mp_pCur = Iter; // W: the path is re-pointed in the loop
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:26: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:26: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 				mp_pOther = mp_pOther->mp_pOther;
 			}
 			auto Mapping = mp_pOther->mp_Map(1);
 			mp_pOther = mp_pOther->mp_pOther;
 			mp_pOther->mp_pCur = &*Mapping; // W: the path re-pointed after the handle was made
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:25: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:25: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			auto Stays = mp_pOther->mp_Map.f_GetIterator();
 			mp_pOther->mp_pCur = Stays; // C, reported by both engines: the credit is of the actor's own Member
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:25: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:25: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 		}
 		void f_OwnPath()
 		{
 			for (auto Iter = mp_Map.f_GetIterator(); Iter; ++Iter)
 				mp_pCur = Iter; // C: the actor's own Member
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			for (auto Iter = mp_Inner.mp_Map.f_GetIterator(); Iter; ++Iter)
 				mp_Inner.mp_pCur = Iter; // C: through a by-value member
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:24: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			for (auto Iter = mp_BaseMap.f_GetIterator(); Iter; ++Iter)
 				mp_pBaseCur = Iter; // C: a base's
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:19: warning: 'mp_pBaseCur' is declared to point to an entry of 'mp_BaseMap' (DMibActorEntries{{.*}}
 			auto Mapping = mp_Inner.mp_Map(1);
 			mp_Inner.mp_pCur = &*Mapping; // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:23: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 		}
 
 		// (4) The twin is otherwise identical.
 		void f_Twins()
 		{
 			mp_Vector.f_Insert(mp_pCur); // C: the real twin
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:4: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			mp_Vector.f_Put(mp_pCur); // W: the twins' result types differ
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:20: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:4: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			mp_Vector.f_Place(mp_pCur); // W: a template beside a non-template
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:22: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:4: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			CEntry *pLocal = mp_Map.f_FindEqual(1);
 			mp_Vector.f_Insert(pLocal);
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:23: warning: 'mp_Vector' is declared to hold entries of 'mp_Map' (DMibActorEntriesOf), but wh{{.*}}
 			mp_pCur = pLocal; // C: a proven local given to the real twin
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			CEntry *pPut = mp_Map.f_FindEqual(2);
 			mp_Vector.f_Put(pPut);
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:20: warning: 'mp_Vector' is declared to hold entries of 'mp_Map' (DMibActorEntriesOf), but wh{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:20: warning: 'mp_Vector' is declared to hold entries of 'mp_Map' (DMibActorEntriesOf), but wh{{.*}}
 			mp_pCur = pPut; // W: given to a non-const form with no twin, which wrote a foreign pointer
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			CEntry *pPlaced = mp_Map.f_FindEqual(3);
 			mp_Vector.f_Place(pPlaced);
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:22: warning: 'mp_Vector' is declared to hold entries of 'mp_Map' (DMibActorEntriesOf), but wh{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:22: warning: 'mp_Vector' is declared to hold entries of 'mp_Map' (DMibActorEntriesOf), but wh{{.*}}
 			mp_pCur = pPlaced; // W: the same with the template
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 		}
 
 		// (5) Where the phase rule allows removals from Member.
@@ -306,35 +268,30 @@ namespace NA33AuditFixes
 				Iter.f_Remove();
 				mp_pCur = Copy; // W: Copy's node was destroyed
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			}
 			{
 				auto Iter = mp_Map.f_GetIterator();
 				mp_Map.f_Clear();
 				mp_pCur = Iter; // W: destroyed
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			}
 			{
 				auto Iter = mp_Map.f_GetIterator();
 				mp_Map = _Other.mp_Map;
 				mp_pCur = Iter; // W: destroyed by the assignment
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			}
 			{
 				auto Iter = mp_Map.f_GetIterator();
 				(void)mp_Map.f_Extract(Iter.f_GetCurrent());
 				mp_pCur = Iter; // W: extracted
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			}
 			{
 				auto Iter = mp_Map.f_GetIterator();
 				mp_Map2.f_ExtractAndInsert(mp_Map, Iter);
 				mp_pCur = Iter; // W: the node is now another member's
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			}
 			{
 				int const Id = 1;
@@ -343,7 +300,6 @@ namespace NA33AuditFixes
 				CEntry &Entry = Mapping;
 				mp_pCur = &Entry; // W: the handle's conversion
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			}
 		}
 		DMibActorPhase(Destroy) void f_RemovalPhaseCorrect()
@@ -351,7 +307,6 @@ namespace NA33AuditFixes
 			for (auto Iter = mp_Map.f_GetIterator(); Iter; ++Iter)
 				mp_pCur = Iter; // C, reported by both engines: no refinement credits where Member may lose entries
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:15: warning: 'mp_pCur' is declared to point to an entry of 'mp_Map' (DMibActorEntriesOf), but{{.*}}
 			int const Id = 2;
 			auto Mapping = mp_Map(Id);
 			mp_pCur = &*Mapping; // C: the handle's `*`, as the old engine has it

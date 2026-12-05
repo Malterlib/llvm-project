@@ -6,10 +6,12 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// The verification of the annotations `DMibSetInConstructor`,
-// `DMibActorEntriesOf`, `DMibStaticStorage` and `DMibKeepsGivenFunction`, one
-// body at a time, by a closed list of what each may do: everything accepted
-// is a line of the list, everything else is reported. Within a body a value is
+// The old engine's verification of the members that never change
+// (`DMibSetInConstructor` and const members, list A), one body at a time, by a
+// closed list of what each may do: everything accepted is a line of the list,
+// everything else is reported; and the body facts and declaration helpers the
+// new engine and the crediting checks share with it (the old engines of the
+// other annotations were removed). Within a body a value is
 // followed through tracked locals (a pointer, iterator or reference local that
 // nothing takes the address of, binds a non-const reference to, or captures
 // by reference in a lambda that isn't called in place), by the values the
@@ -85,26 +87,11 @@ bool isVerifiedRoot(const Decl *Root, const ASTContext &Context);
 /// lambda that leaves (round 342).
 bool lambdaInType(const LambdaExpr *Lambda, ASTContext &Context);
 
-/// The lists of the verification that run: a list whose rules are all
-/// decided by the new engine is left out, since every finding it makes is
-/// one of those rules' (ActorPhaseCheck::engineRuleOf).
-struct CVerifyLists {
-  /// A: `DMibSetInConstructor` and const members.
-  bool bA = true;
-  /// B: `DMibStaticStorage` and `DMibActorEntriesOf`.
-  bool bB = true;
-  /// E: `DMibReturnsPart`.
-  bool bE = true;
-};
-
-/// Verifies what \p Root (isVerifiedRoot) does with the declarations
-/// annotated `DMibSetInConstructor`, `DMibActorEntriesOf` and
-/// `DMibStaticStorage` (VERIFY-GRAMMAR A and B), and what a function
-/// declared `DMibReturnsPart` returns (VERIFY-GRAMMAR E), reporting each
-/// finding once; of these, the lists \p Lists names.
+/// Verifies what \p Root (isVerifiedRoot) does with the members declared
+/// `DMibSetInConstructor` and the const members (VERIFY-GRAMMAR A), reporting
+/// each finding once.
 void verifyAnnotations(const Decl *Root, ASTContext &Context,
-                       llvm::function_ref<void(const CVerifyFinding &)> Report,
-                       CVerifyLists Lists = {});
+                       llvm::function_ref<void(const CVerifyFinding &)> Report);
 
 /// What the verification of `DMibKeepsGivenFunction` is told by the options.
 struct CKeepsOptions {
@@ -228,8 +215,8 @@ bool holdsCallableAnywhere(QualType Type, const ASTContext &Context);
 
 /// Whether \p Call, of \p Method on an object of type \p Owner, is an
 /// accessor of a declared owner that gives one of its elements (round 347),
-/// the ONE test of the credit (entryOfOwner), list B (CProof::access) and
-/// list E (CPartProof::call): \p Owner is a declared owner; the result is a
+/// the ONE test of the credit (entryOfOwner) and of the new engine's rows:
+/// \p Owner is a declared owner; the result is a
 /// pointer or reference to one of its element types or its iterator, of THAT
 /// owner (isEntryOfOwnerType, never a class name); the accessor isn't
 /// C-variadic, nor virtual unless final; its arguments, but the one bound to
@@ -256,14 +243,6 @@ bool beforeItsValue(const Expr *Use, ASTContext &Context);
 /// untracked, by the verifier's own object path (localPath), the one notion
 /// of verification and credit (round 354).
 bool localNamesThis(const VarDecl *Local);
-
-/// Whether \p Parameter carries an annotation whose ARGUMENTS list B
-/// verifies at each call (round 355): the ONE list, `DMibStaticStorage` and
-/// `DMibActorEntriesOf`, read by the call binder (CVerifier::calls) and the
-/// pointer-formation rule alike; verifiedParameterAnnotationName, the one
-/// it carries (DMibActorEntriesOf first), null of none.
-bool verifiedParameterAnnotation(const ParmVarDecl *Parameter);
-const char *verifiedParameterAnnotationName(const ParmVarDecl *Parameter);
 
 /// What the local reference or pointer \p Local is made from where it names
 /// it, by the conditions of the verifier's localPath (made once, never

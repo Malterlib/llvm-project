@@ -1,5 +1,4 @@
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: new}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=OLD %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: old}}" -- -I %S/Inputs
 
 // Assignment 33, item 4 (CONTRACTS.md §2.3 "Usability on real actors", P6; the new engine only): an argument bound to
 // a parameter by reference to non-const of a member function of a declared owner (OwnerTypes TCVector=buffer, the
@@ -55,68 +54,51 @@ namespace NA33Twin
 		void f_Twins(DMibActorEntriesOf(mp_Pool) CEntry *_pEntry)
 		{
 			mp_Ordered.f_Insert(mp_pCur); // W-old
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:4: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_Ordered.f_Insert(_pEntry); // W-old
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:4: warning: '_pEntry' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_Unannotated.f_Insert(mp_pCur); // W-old (an owner that isn't annotated: judged as its twin too)
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:4: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			CEntry *pEntry = mp_pCur;
 			mp_Ordered.f_Insert(pEntry); // W-old (P6 design (b): taken only by this binding)
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:24: warning: 'mp_Ordered' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but {{.*}}
 		}
 		void f_LocalsWrong(CEntry *_pForeign)
 		{
 			CEntry *pAlso = mp_pCur;
 			mp_Ordered.f_Insert(pAlso); // W: also bound to a reference to non-const elsewhere
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:24: warning: 'mp_Ordered' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:24: warning: 'mp_Ordered' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but {{.*}}
 			fg_KeepRef(pAlso);
 			CEntry *pAddress = mp_pCur;
 			fg_KeepPointer(&pAddress);
 			mp_Ordered.f_Insert(pAddress); // W: its address taken elsewhere
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:24: warning: 'mp_Ordered' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:24: warning: 'mp_Ordered' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but {{.*}}
 			CEntry *pOther = mp_pCur;
 			TCNotAnOwner<CEntry *> Other;
 			Other.f_Insert(pOther);
 			mp_Ordered.f_Insert(pOther); // W: given to a non-owner's same-shaped overload pair
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:24: warning: 'mp_Ordered' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:24: warning: 'mp_Ordered' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but {{.*}}
 			CEntry *pAfter = mp_pCur;
 			mp_Ordered.f_Insert(pAfter); // W: stored into from a foreign pointer after the call
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:24: warning: 'mp_Ordered' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:24: warning: 'mp_Ordered' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but {{.*}}
 			pAfter = _pForeign;
 			mp_pCur = pAfter; // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 		}
 		void f_TwinsWrong(CEntry *_pForeign, CApp &_Other)
 		{
 			CEntry *pForeign = _pForeign;
 			mp_Ordered.f_Insert(pForeign); // W: not an entry
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:24: warning: 'mp_Ordered' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:24: warning: 'mp_Ordered' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but {{.*}}
 			mp_Ordered.f_Insert(_Other.mp_pCur); // W: another object's entry
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:24: warning: 'mp_Ordered' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:4: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:24: warning: 'mp_Ordered' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but {{.*}}
 			mp_Other.f_Insert(mp_pCur); // W: not a declared owner (the slot leaves)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:22: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:4: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_Unannotated.f_Exchange(mp_pCur); // W: no const twin (the slot leaves)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:30: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:4: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_Unannotated.f_Exchange(mp_pCur, 1); // W: the overload with `T const &` is const, the object isn't the same
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:30: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:4: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_Ordered.f_Insert(NMib::fg_Move(mp_pCur)); // W: an xvalue (moved from)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:24: warning: 'mp_Ordered' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but {{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:38: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:4: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_Unannotated.f_Put(mp_pCur); // W: the twin is deleted
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:25: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:4: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 		}
 	};
 }
