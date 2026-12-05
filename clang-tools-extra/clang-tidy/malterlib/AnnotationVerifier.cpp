@@ -3567,6 +3567,11 @@ static std::optional<CHolderOperation> holderOperation(const Stmt *S) {
   return Operation;
 }
 
+//===----------------------------------------------------------------------===//
+// Declaration helpers the new engine's rows and the credit ask (the proofs of
+// lists B and E that used them too were removed)
+//===----------------------------------------------------------------------===//
+
 static bool holdsCallable(QualType Type, const ASTContext &Context);
 
 bool ownerAccessorGivesElement(const CallExpr *Call,
@@ -3648,6 +3653,10 @@ bool holdsCallableAnywhere(QualType Of, const ASTContext &Context) {
   return HoldsCallable(Of, 0);
 }
 
+
+//===----------------------------------------------------------------------===//
+// The verification of one body (A), and what the new engine asks of it
+//===----------------------------------------------------------------------===//
 
 namespace {
 /// The verification of one body (A).
@@ -3980,7 +3989,8 @@ void verifyAnnotations(const Decl *Root, ASTContext &Context,
 }
 
 //===----------------------------------------------------------------------===//
-// C. The body of a function declared DMibKeepsGivenFunction
+// C. DMibKeepsGivenFunction: the declaration helpers the new engine's rows of
+// it ask (the verification of the body, list C, was removed)
 //===----------------------------------------------------------------------===//
 
 /// Whether a parameter of type \p Type can hold a callable: of a template
