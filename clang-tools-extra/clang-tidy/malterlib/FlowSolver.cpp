@@ -622,7 +622,7 @@ void CFlowSolver::CImpl::leaves(unsigned Id,
   if (!Type.isNull() && !Type->isReferenceType()) {
     if (const auto *Array = dyn_cast<ConstantArrayType>(Type.getTypePtr())) {
       // The any-element cell only of an array with elements past 8.
-      const uint64_t nAll = Array->getSize().getZExtValue();
+      const uint64_t nAll = Array->getSize().getLimitedValue();
       const uint64_t nElements = std::min<uint64_t>(nAll, 8);
       for (unsigned iElement = 0; iElement < nElements; ++iElement)
         leaves(stepPlace(Id,
@@ -686,7 +686,7 @@ const CCells &CFlowSolver::CImpl::cellsOf(unsigned Id) {
         if (const auto *Array =
                 Type.isNull() ? nullptr
                               : dyn_cast<ConstantArrayType>(Type.getTypePtr()))
-          nAll = Array->getSize().getZExtValue();
+          nAll = Array->getSize().getLimitedValue();
         for (unsigned iElement = 0; iElement < std::min<uint64_t>(nAll, 8);
              ++iElement)
           Next.push_back(stepPlace(
@@ -721,7 +721,7 @@ void CFlowSolver::CImpl::leafPaths(
     const QualType Canonical = Type.getCanonicalType();
     if (const auto *Array =
             dyn_cast<ConstantArrayType>(Canonical.getTypePtr())) {
-      const uint64_t nAll = Array->getSize().getZExtValue();
+      const uint64_t nAll = Array->getSize().getLimitedValue();
       const uint64_t nElements = std::min<uint64_t>(nAll, 8);
       for (int iElement = nAll > 8 ? -1 : 0;
            iElement < static_cast<int>(nElements); ++iElement) {

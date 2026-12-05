@@ -6445,11 +6445,14 @@ COperand CLowering::of(unsigned Ctx, const ArraySubscriptExpr *S) {
   // A vector's element is the vector's place.
   if (Base->getType()->isVectorType())
     return valueOf(Ctx, Base);
+  // A constant index below 8 is that element; any other (negative, wider than
+  // any element the place model names, wider than 64 bits) is an element
+  // that can't be told (-1), as a non-constant one is.
   int Constant = -1;
   if (std::optional<llvm::APSInt> Known =
           Index->getIntegerConstantExpr(Context);
-      Known && Known->isNonNegative() && Known->getExtValue() < 8)
-    Constant = static_cast<int>(Known->getExtValue());
+      Known && Known->isNonNegative() && Known->getActiveBits() <= 3)
+    Constant = static_cast<int>(Known->getZExtValue());
   // Of an array place, its element; else through the pointer stepped.
   if (const auto *Decay = dyn_cast<ImplicitCastExpr>(Base->IgnoreParens());
       Decay && Decay->getCastKind() == CK_ArrayToPointerDecay) {

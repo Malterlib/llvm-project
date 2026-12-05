@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowCells.h"
+#include "CheckedAccess.h"
 #include "FlowLowering.h"
 #include "FlowSolver.h"
 #include "TypeSummary.h"
@@ -328,7 +329,7 @@ bool isDestructiveIterator(const CXXRecordDecl *Class) {
     for (const EnumConstantDecl *Constant : Enum->enumerators())
       if (Constant->getIdentifier() &&
           Constant->getName() == "EMapIteratorFlags_Destructive" &&
-          (Argument.getAsIntegral() & Constant->getInitVal()) != 0)
+          haveBitInCommon(Argument.getAsIntegral(), Constant->getInitVal()))
         return true;
   }
   return false;
