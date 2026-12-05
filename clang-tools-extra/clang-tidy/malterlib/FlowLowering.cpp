@@ -7301,14 +7301,14 @@ bool CLowering::lowerDefault() {
 
 const CDefaultSummary &defaultSummary(const Expr *Use, ASTContext &Context) {
   // Each default's once in a translation unit: its root lowered, what it
-  // hands to its use read off its IR.
-  thread_local const ASTContext *Of = nullptr;
-  thread_local llvm::DenseMap<const Expr *, std::unique_ptr<CDefaultSummary>>
-      Summaries;
-  if (Of != &Context) {
-    Summaries.clear();
-    Of = &Context;
-  }
+  // hands to its use read off its IR. Kept with the AST (astCache), not by
+  // its context's address: the next translation unit's context and defaults
+  // can be at the addresses of this one's, whose summaries name its nodes.
+  struct CSummaries {
+    llvm::DenseMap<const Expr *, std::unique_ptr<CDefaultSummary>> Of;
+  };
+  llvm::DenseMap<const Expr *, std::unique_ptr<CDefaultSummary>> &Summaries =
+      astCache<CSummaries>(Context).Of;
   CRoot Root;
   if (const auto *Argument = dyn_cast<CXXDefaultArgExpr>(Use)) {
     Root.Kind = ERootKind::DefaultArgument;

@@ -10,6 +10,7 @@
 #include "CheckedAccess.h"
 #include "FlowLowering.h"
 #include "FlowSolver.h"
+#include "NamingUtils.h"
 #include "TypeSummary.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/DeclCXX.h"
@@ -27,13 +28,16 @@ namespace {
 /// Of each class of a translation unit, an answer of a question asked
 /// recursively over its members: each class's once, so that a class whose
 /// members repeat a class (a DAG) costs its size, never the tree's
-/// (Assignment 9: an object's class hierarchy took minutes).
+/// (Assignment 9: an object's class hierarchy took minutes). Kept for the
+/// AST it is of (astIdentity), not by its context's address: the next
+/// translation unit's context and classes can be at the addresses of this
+/// one's.
 class CClassMemo {
 public:
   int *find(const CXXRecordDecl *Class) {
-    if (Of != &Class->getASTContext()) {
+    if (const uint64_t AST = astIdentity(Class->getASTContext()); Of != AST) {
       Answers.clear();
-      Of = &Class->getASTContext();
+      Of = AST;
     }
     const auto It = Answers.find(Class);
     return It == Answers.end() ? nullptr : &It->second;
@@ -43,7 +47,7 @@ public:
   }
 
 private:
-  const ASTContext *Of = nullptr;
+  uint64_t Of = 0;
   llvm::DenseMap<const CXXRecordDecl *, int> Answers;
 };
 
