@@ -90,7 +90,8 @@ struct CEngineRun {
 /// finding's declaration carries its row's annotation (every finding is
 /// about one; any other is recorded as an exclusion). \p RemovesFrom is the
 /// phase rule's test the entries rule asks (CFlowEngine::RemovesFrom; unset:
-/// never).
+/// never); \p Removals its removal events the rows of `DMibActorEntryCleared`
+/// verify (CFlowEngine::Removals; unset: none).
 CEngineRun runFlowEngine(
     ASTContext &Context, llvm::ArrayRef<llvm::ArrayRef<flow::CRow>> Rules,
     flow::EEngine Engine, llvm::StringRef DebugExclusions,
@@ -98,7 +99,8 @@ CEngineRun runFlowEngine(
     std::function<bool(const Decl *Owner, const FieldDecl *Member)>
         RemovesFrom = {},
     const CCastAwayConstOptions *CastAwayConst = nullptr,
-    const CKeepsOptions *Keeps = nullptr);
+    const CKeepsOptions *Keeps = nullptr,
+    flow::CRemovals *Removals = nullptr);
 
 /// Of `both`: each difference between \p Old (the old engine's findings,
 /// made unique here) and \p New, given to \p Difference with whether it is

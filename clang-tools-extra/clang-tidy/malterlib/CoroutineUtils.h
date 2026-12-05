@@ -2128,6 +2128,46 @@ const CXXMethodDecl *constSlotMember(const CXXRecordDecl *Class, QualType Of,
 /// every credit of it asks. Null otherwise.
 const FieldDecl *creditedEntriesOf(const Decl *Declared);
 
+/// What makes `DMibActorEntryCleared(Member)` on \p Declared a misuse, which
+/// malterlib-actor-phase reports at the declaration and nothing credits or
+/// verifies: `NotMember`, it isn't a data member; `Static`, a static data
+/// member; `Mutable`, a `mutable` one (const member functions can re-point it
+/// unseen); `NotPointer`, its type isn't a pointer (a reference can't be
+/// cleared; a handle isn't built); `Unresolved`, the class has no one
+/// non-static data member of the name; `NotCollection`, the type doesn't
+/// point to an element of Member (entriesOfShape); `WithEntriesOf`, it is also
+/// declared `DMibActorEntriesOf` or `DMibStaticStorage` (one meaning per
+/// declaration). `None` where it is valid, also where there is no
+/// annotation.
+enum class EEntryClearedMisuse {
+  None,
+  NotMember,
+  Static,
+  Mutable,
+  NotPointer,
+  Unresolved,
+  NotCollection,
+  WithEntriesOf
+};
+EEntryClearedMisuse entryClearedMisuse(const Decl *Declared,
+                                       const ASTContext &Context);
+
+/// The member that `DMibActorEntryCleared(Member)` on \p Declared names, where
+/// it isn't a misuse (entryClearedMisuse). Null otherwise.
+const FieldDecl *creditedEntryCleared(const Decl *Declared);
+
+/// The member \p Declared holds entries of for the new engine's entries rows:
+/// creditedEntriesOf, or creditedEntryCleared (a pointer cleared with its
+/// entry is verified and credited as a pointer declared
+/// `DMibActorEntriesOf(Member)`, without Member's `DMibActorEntries`). Null
+/// otherwise.
+const FieldDecl *verifiedEntriesOf(const Decl *Declared);
+
+/// The pointer members of \p Member's class declared
+/// `DMibActorEntryCleared(Member)` (creditedEntryCleared), in declaration
+/// order: what every removal from \p Member must clear.
+llvm::ArrayRef<const FieldDecl *> entryClearedPointers(const FieldDecl *Member);
+
 /// Whether \p Call, on \p Collection, which is \p Member or declared
 /// `DMibActorEntriesOf(Member)`, gives an entry of \p Member: of \p Member, or
 /// of a collection threaded through its entries, a pointer or a reference to

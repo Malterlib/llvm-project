@@ -88,6 +88,13 @@ private:
   llvm::DenseSet<std::pair<const Decl *, unsigned>> WrittenMisuses;
   void checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
                                  ASTContext &Context);
+  /// Reports `DMibActorEntryCleared(Member)` where it is a misuse
+  /// (entryClearedMisuse), once at the written declaration.
+  void checkEntryClearedDeclaration(const Decl *Declared, ASTContext &Context);
+  /// The removals the phase rule's walk finds (checkChange) of a member a
+  /// pointer of its class is declared `DMibActorEntryCleared` of, which the
+  /// new engine's rows of that annotation verify; of the translation unit.
+  flow::CRemovals ClearedRemovals;
 
   /// Which engine verifies each rule of this check the new core has rows of
   /// (`DMibStaticStorage`, `DMibActorEntriesOf`, `DMibReturnsPart`,

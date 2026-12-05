@@ -1213,6 +1213,43 @@ std::optional<StringRef> entriesOfName(const Decl *D) {
   return StringRef();
 }
 
+std::optional<StringRef> entryClearedName(const Decl *D) {
+  // Of a member, on it or its pattern; on any other declaration, too, which
+  // is a misuse the declaration check reports.
+  const AnnotateAttr *Attribute =
+      D ? ownOrPatternAnnotation(D, AnnotationActorEntryCleared) : nullptr;
+  if (!Attribute)
+    return std::nullopt;
+  for (const Expr *Argument : Attribute->args())
+    if (const std::optional<StringRef> Text = literalTextOf(Argument))
+      return Text->trim();
+  return StringRef();
+}
+
+const FieldDecl *entryClearedDeclaration(const Decl *D) {
+  const auto *Field = dyn_cast_or_null<FieldDecl>(D);
+  const std::optional<StringRef> Name = entryClearedName(Field);
+  if (!Name || Name->empty())
+    return nullptr;
+  const auto *Class = dyn_cast<CXXRecordDecl>(Field->getParent());
+  llvm::SmallVector<const NamedDecl *, 2> Found;
+  if (!Class ||
+      !lookupMember(Class,
+                    DeclarationName(&const_cast<ASTContext &>(
+                                         Field->getASTContext())
+                                         .Idents.get(*Name)),
+                    /*NonStatic=*/true, Found) ||
+      Found.size() != 1)
+    return nullptr;
+  // Of the class itself: what removes from a base's member can't see a
+  // pointer a derived class declares.
+  const auto *Member = dyn_cast<FieldDecl>(Found.front());
+  return Member && Member->getParent()->getCanonicalDecl() ==
+                       Field->getParent()->getCanonicalDecl()
+             ? Member
+             : nullptr;
+}
+
 namespace {
 /// Of each declaration, the member entriesOf resolved it to.
 struct CEntriesOf {

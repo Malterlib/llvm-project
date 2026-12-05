@@ -225,7 +225,8 @@ CEngineRun runFlowEngine(
     llvm::function_ref<bool(const flow::CRowFinding &)> Credited,
     std::function<bool(const Decl *Owner, const FieldDecl *Member)>
         RemovesFrom,
-    const CCastAwayConstOptions *CastAwayConst, const CKeepsOptions *Keeps) {
+    const CCastAwayConstOptions *CastAwayConst, const CKeepsOptions *Keeps,
+    flow::CRemovals *Removals) {
   CEngineRun Run;
   const SourceManager &SM = Context.getSourceManager();
   // The engine runs for a rule only when the translation unit declares
@@ -326,6 +327,7 @@ CEngineRun runFlowEngine(
   NewEngine.Declared = Declared;
   NewEngine.BodyDefinitions = std::move(BodyDefinitions);
   NewEngine.RemovesFrom = std::move(RemovesFrom);
+  NewEngine.Removals = Removals;
   NewEngine.CastAwayConst = CastAwayConst;
   NewEngine.Keeps = Keeps;
   std::vector<CEngineFinding> &Found = Run.Findings;

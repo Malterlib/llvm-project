@@ -37,7 +37,7 @@ EEngine engineOf(llvm::StringRef Text);
 inline constexpr llvm::StringLiteral DefaultNewEngineRules =
     "DMibStaticStorage;DMibActorEntriesOf;DMibReturnsPart;"
     "DMibReturnsThreadLocal;DMibKeepsGivenFunction;DMibNotGivenBack;"
-    "DMibRunsGivenFunctionInPlace";
+    "DMibRunsGivenFunctionInPlace;DMibActorEntryCleared";
 
 /// Which engine decides each rule of a check: `Engine` (`old`, `new`, `both`)
 /// when it is given decides every rule alike (what the gates use); otherwise
@@ -134,6 +134,9 @@ public:
   /// The phase rule's test, set by the check: whether the root of \p Owner
   /// may remove from \p Member (CCaptureCredits::RemovesFrom); unset: never.
   std::function<bool(const Decl *Owner, const FieldDecl *Member)> RemovesFrom;
+  /// The phase rule's removal events, set by the check
+  /// (CCaptureCredits::Removals); unset: none.
+  CRemovals *Removals = nullptr;
   /// The configuration of malterlib-cast-away-const in this run, set by the
   /// check that runs the engine (castAwayConstOptions); unset: the built-in
   /// lists, the check off.

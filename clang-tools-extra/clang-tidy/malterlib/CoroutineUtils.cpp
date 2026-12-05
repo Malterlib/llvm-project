@@ -13160,6 +13160,69 @@ const FieldDecl *creditedEntriesOf(const Decl *Declared) {
              : nullptr;
 }
 
+EEntryClearedMisuse entryClearedMisuse(const Decl *Declared,
+                                       const ASTContext &Context) {
+  if (!Declared || !entryClearedName(Declared))
+    return EEntryClearedMisuse::None;
+  const auto *Field = dyn_cast<FieldDecl>(Declared);
+  if (!Field) {
+    if (const auto *Variable = dyn_cast<VarDecl>(Declared);
+        Variable && Variable->isStaticDataMember())
+      return EEntryClearedMisuse::Static;
+    return EEntryClearedMisuse::NotMember;
+  }
+  if (Field->isMutable())
+    return EEntryClearedMisuse::Mutable;
+  if (!Field->getType()->isPointerType())
+    return EEntryClearedMisuse::NotPointer;
+  const FieldDecl *Of = entryClearedDeclaration(Field);
+  if (!Of)
+    return EEntryClearedMisuse::Unresolved;
+  if (entriesOfShape(Field->getType(), Of, Context) != EEntriesOfShape::Points)
+    return EEntryClearedMisuse::NotCollection;
+  if (entriesOfName(Field) || staticStorageOfDeclaration(Field))
+    return EEntryClearedMisuse::WithEntriesOf;
+  return EEntryClearedMisuse::None;
+}
+
+const FieldDecl *creditedEntryCleared(const Decl *Declared) {
+  if (!Declared)
+    return nullptr;
+  const FieldDecl *Of = entryClearedDeclaration(Declared);
+  return Of && entryClearedMisuse(Declared, Declared->getASTContext()) ==
+                   EEntryClearedMisuse::None
+             ? Of
+             : nullptr;
+}
+
+const FieldDecl *verifiedEntriesOf(const Decl *Declared) {
+  if (const FieldDecl *Of = creditedEntriesOf(Declared))
+    return Of;
+  return creditedEntryCleared(Declared);
+}
+
+namespace {
+/// Of each member, the pointers of its class cleared with its entries.
+struct CEntryClearedPointers {
+  llvm::DenseMap<const FieldDecl *, llvm::SmallVector<const FieldDecl *, 1>>
+      Pointers;
+};
+} // namespace
+
+llvm::ArrayRef<const FieldDecl *> entryClearedPointers(const FieldDecl *Member) {
+  if (!Member)
+    return {};
+  auto [It, bNew] = astCache<CEntryClearedPointers>(Member->getASTContext())
+                        .Pointers.try_emplace(Member);
+  if (bNew)
+    // A pointer names a member of its own class (entryClearedDeclaration).
+    if (const auto *Class = dyn_cast<CXXRecordDecl>(Member->getParent()))
+      for (const FieldDecl *Field : Class->fields())
+        if (creditedEntryCleared(Field) == Member)
+          It->second.push_back(Field);
+  return It->second;
+}
+
 bool givesEntryOfMember(const CallExpr *Call, const FieldDecl *Collection,
                         const FieldDecl *Member, const ASTContext &Context,
                         bool Loaded) {

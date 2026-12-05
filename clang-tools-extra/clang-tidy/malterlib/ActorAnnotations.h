@@ -41,6 +41,11 @@ inline constexpr llvm::StringLiteral AnnotationActorEntries =
     "malterlib-actor-entries";
 inline constexpr llvm::StringLiteral AnnotationActorEntriesOf =
     "malterlib-actor-entries-of";
+/// A pointer member that holds null or an entry of a collection member of the
+/// same class, cleared by every removal from it in the same synchronous step
+/// (the macro's name is flow::annotationName's).
+inline constexpr llvm::StringLiteral AnnotationActorEntryCleared =
+    "malterlib-actor-entry-cleared";
 inline constexpr llvm::StringLiteral AnnotationActorPhase =
     "malterlib-actor-phase";
 inline constexpr llvm::StringLiteral AnnotationActorPhaseEntry =
@@ -474,6 +479,18 @@ std::optional<llvm::StringRef> entriesOfName(const Decl *D);
 /// declaration-level reports and the verification of what is given to it;
 /// the credit at a use asks entriesOfAt (round 334).
 const FieldDecl *entriesOfDeclaration(const Decl *D);
+
+/// The name of the member that \p D is declared `DMibActorEntryCleared(Member)`
+/// of, on it or what it was instantiated from. None when it isn't declared so.
+std::optional<llvm::StringRef> entryClearedName(const Decl *D);
+
+/// The member that \p D, a data member, is declared
+/// `DMibActorEntryCleared(Member)` of: the non-static data member of that name
+/// member lookup finds alone in the class that declares \p D, declared in
+/// that class itself (code that removes from a base's member can't see a
+/// pointer a derived class declares). Null when it isn't declared so, isn't
+/// a data member, or the class declares no one such member.
+const FieldDecl *entryClearedDeclaration(const Decl *D);
 
 /// The names of \p Phases, like "Destroy and StopApp".
 std::string phaseNames(unsigned Phases);

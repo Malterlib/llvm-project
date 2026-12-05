@@ -37,7 +37,8 @@ CEngineSelection::CEngineSelection(llvm::StringRef EngineOption,
       EAnnotation::ReturnsThreadLocal,  EAnnotation::ReturnsGivenThreadLocal,
       EAnnotation::ReturnsPart,         EAnnotation::NotGivenBack,
       EAnnotation::KeepsGivenFunction,  EAnnotation::RunsGivenFunctionInPlace,
-      EAnnotation::SetInConstructor,    EAnnotation::ConstMember};
+      EAnnotation::SetInConstructor,    EAnnotation::ConstMember,
+      EAnnotation::ActorEntryCleared};
   llvm::SmallVector<llvm::StringRef, 4> Names;
   NewEngineRules.split(Names, ';', -1, false);
   for (llvm::StringRef Name : Names) {
@@ -523,6 +524,15 @@ bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
       if (fixedScoped(Root))
         return true;
       continue;
+    // A removal the phase rule's walk found (CCaptureCredits::Removals): a
+    // root with an instruction lowered from one.
+    case ESite::Removal:
+      if (Removals)
+        for (const CBlock &Block : IR.Blocks)
+          for (const CInstruction &Made : Block.Instructions)
+            if (Made.Source && Removals->Sites.count(Made.Source))
+              return true;
+      continue;
     // Judged on the function's own body, which a rule of these has only
     // where the root is in it (rowsOf): every such root.
     case ESite::Kept:
@@ -804,6 +814,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       Scratch.Asked = &Into.Asked;
       Scratch.RemovesFrom = Credits.RemovesFrom;
       Scratch.bInPlaceAssumed = true;
+      // (Its findings are dropped; the removals it meets aren't verified.)
       CFlowSolver Solver(*IR, Context, Contracts, *Defaults);
       verifyRows(Had, Solver, Context, Types, [](const CRowFinding &) {},
                  &Scratch, Defaults.get());
@@ -840,6 +851,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   // the translation unit, when first asked.
   Credits.bListViews = Exclusions && Exclusions->bList;
   Credits.RemovesFrom = RemovesFrom;
+  Credits.Removals = Removals;
   Credits.Keeps = Keeps;
   Credits.bConstCheckEnabled = CastAwayConst && CastAwayConst->bEnabled;
   // Also those the traversal scope leaves out, a precompiled header's (an
@@ -1143,6 +1155,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   Credits.RootAsks = nullptr;
   Credits.EachAnnotated = nullptr;
   Credits.RemovesFrom = nullptr;
+  Credits.Removals = nullptr;
 }
 
 } // namespace clang::tidy::malterlib::flow

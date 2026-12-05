@@ -540,6 +540,26 @@ static QualType ownedType(const CXXRecordDecl *Record);
 /// Whether \p Field is declared `DMibSetInConstructor`, which is verified as
 /// const would be: not `mutable`, nor a reference, whose referent isn't part
 /// of the object. A member that is const itself the compiler verifies.
+/// Of a member the phase rule's walk of what removes from a collection follows
+/// only to record its removals for the pointers declared
+/// `DMibActorEntryCleared` of it (it isn't declared `DMibActorEntries`): no
+/// phase is judged (checkChange).
+static constexpr unsigned ActorPhase_ClearedOnly = 1u << 30;
+
+/// The phases the walk of what removes from \p Declared judges: its
+/// `DMibActorEntries(...)`; of a member a pointer of its class is declared
+/// `DMibActorEntryCleared` of and that isn't declared so,
+/// ActorPhase_ClearedOnly; none otherwise.
+static std::optional<unsigned> walkedPhases(const Decl *Declared) {
+  if (std::optional<unsigned> Phases =
+          annotatedPhases(Declared, AnnotationActorEntries))
+    return Phases;
+  if (const auto *Field = dyn_cast_or_null<FieldDecl>(Declared);
+      Field && !entryClearedPointers(Field).empty())
+    return ActorPhase_ClearedOnly;
+  return std::nullopt;
+}
+
 static bool isFixedField(const FieldDecl *Field) {
   return !Field->isMutable() && !Field->getType()->isReferenceType() &&
          setInConstructorOfDeclaration(Field);
@@ -676,6 +696,14 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   // table (misplacedKind, round 351), of the declarations kinds that no other
   // rule here reports for it: once, at the written declaration, a template's
   // pattern too.
+  // DMibActorEntryCleared where it is a misuse (entryClearedMisuse), on any
+  // kind of declaration.
+  for (const char *Bound :
+       {"annotatedField", "annotatedParameter", "annotatedVariable",
+        "annotatedFunction", "annotatedKind", "annotatedBinding"})
+    if (const auto *Declared = Result.Nodes.getNodeAs<Decl>(Bound);
+        Declared && entryClearedName(Declared))
+      checkEntryClearedDeclaration(Declared, Context);
   for (const char *Id : {"annotatedParameter", "annotatedVariable",
                          "annotatedField", "annotatedFunction"})
     if (const auto *Declared = Result.Nodes.getNodeAs<DeclaratorDecl>(Id);
@@ -1016,19 +1044,25 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     const QualType Type = Declared->getType();
     // Not where the annotation is a misuse, credited nowhere.
     if (Type.isNull() || !Type->isPointerType() ||
-        (!staticStorageStated(Declared) && !entriesOfName(Declared)) ||
+        (!staticStorageStated(Declared) && !entriesOfName(Declared) &&
+         !creditedEntryCleared(Declared)) ||
         (staticStorageStated(Declared) && staticStorageMisuse(Declared)))
       return;
     const unsigned Which = staticStorageStated(Declared) ? 0 : 1;
+    const llvm::StringRef Name =
+        staticStorageStated(Declared) ? "DMibStaticStorage"
+        : entriesOfName(Declared)
+            ? "DMibActorEntriesOf"
+            : flow::annotationName(flow::EAnnotation::ActorEntryCleared);
     if (const auto *Variable = dyn_cast<VarDecl>(Declared)) {
       if (Variable->hasLocalStorage() && !isa<ParmVarDecl>(Variable) &&
           !Variable->getInit() && !Variable->isInitCapture())
         diag(Variable->getLocation(),
              "%0 is declared to point to %select{what has static storage "
-             "duration (DMibStaticStorage)|an entry (DMibActorEntriesOf)}1, "
+             "duration|an entry}1 (%2), "
              "but is given no value, so it holds an indeterminate pointer; "
              "give it a value where it is declared, null is enough")
-            << Variable << Which;
+            << Variable << Which << Name;
       return;
     }
     // Of a member the declaration alone tells (round 332): a default member
@@ -1040,10 +1074,10 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       return;
     diag(Field->getLocation(),
          "%0 is declared to point to %select{what has static storage "
-         "duration (DMibStaticStorage)|an entry (DMibActorEntriesOf)}1, but "
+         "duration|an entry}1 (%2), but "
          "has no default member initializer, so it can hold an indeterminate "
          "pointer; give it one, null is enough")
-        << Field << Which;
+        << Field << Which << Name;
   };
   // An annotation of this work written on a structured binding is a misuse
   // reported at the binding and credited nowhere (round 340).
@@ -1571,7 +1605,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     if (annotatedPhases(Field, AnnotationActorPhaseFlag))
       checkFlagUse(Through, Field, Context);
     else if (std::optional<unsigned> Phases =
-                 annotatedPhases(Field, AnnotationActorEntries))
+                 walkedPhases(Field))
       checkEntriesUse(Through, Field, *Phases, Context, 0,
                       Getter->getImplicitObjectArgument());
     return;
@@ -1746,13 +1780,13 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         Member ? dyn_cast<FieldDecl>(Member->getMemberDecl()) : nullptr;
     if (!Field ||
         (!annotatedPhases(Field, AnnotationActorPhaseFlag) &&
-         !annotatedPhases(Field, AnnotationActorEntries)) ||
+         !walkedPhases(Field)) ||
         Unevaluated(Ref))
       return;
     if (annotatedPhases(Field, AnnotationActorPhaseFlag))
       checkFlagUse(Ref, Field, Context);
     else if (std::optional<unsigned> Phases =
-                 annotatedPhases(Field, AnnotationActorEntries))
+                 walkedPhases(Field))
       checkEntriesUse(Ref, Field, *Phases, Context, 0, Member->getBase());
     return;
   }
@@ -1833,8 +1867,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       const auto *Given = dyn_cast<DeclRefExpr>(Moved);
       const auto *Parameter =
           Given ? dyn_cast<ParmVarDecl>(Given->getDecl()) : nullptr;
-      if (!(Member && !annotatedPhases(Member->getMemberDecl(),
-                                       AnnotationActorEntries)) &&
+      if (!(Member && !walkedPhases(Member->getMemberDecl())) &&
           !(Parameter && Parameter->getType()->isLValueReferenceType() &&
             !Parameter->getType().getNonReferenceType().isConstQualified()))
         return;
@@ -1850,7 +1883,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         return;
       for (const FieldDecl *Collection : Collections)
         checkChange(Move, Source, nullptr, Collection,
-                    *annotatedPhases(Collection, AnnotationActorEntries),
+                    *walkedPhases(Collection),
                     Context);
       if (Flag)
         diag(
@@ -1983,7 +2016,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   if (!(isa<CXXMethodDecl>(Decl) &&
         annotatedPhases(Decl, AnnotationActorPhase)) &&
       !annotatedPhases(Decl, AnnotationActorPhaseFlag) &&
-      !(isa<FieldDecl>(Decl) && annotatedPhases(Decl, AnnotationActorEntries)))
+      !(isa<FieldDecl>(Decl) && walkedPhases(Decl)))
     return;
   if (Unevaluated(Member))
     return;
@@ -2017,7 +2050,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   }
   if (const auto *Field = dyn_cast<FieldDecl>(Decl)) {
     if (std::optional<unsigned> Phases =
-            annotatedPhases(Field, AnnotationActorEntries))
+            walkedPhases(Field))
       checkEntriesUse(Member, Field, *Phases, Context, 0, nullptr);
   }
 }
@@ -2109,6 +2142,25 @@ void ActorPhaseCheck::reportVerificationAt(const CVerifyFinding &Finding,
           << Declared;
     return;
   }
+  // A pointer cleared with its entry (DMibActorEntryCleared), verified as
+  // one declared DMibActorEntriesOf.
+  if (const FieldDecl *Cleared = creditedEntryCleared(Declared)) {
+    if (Unproven)
+      diag(Loc, "%0 is declared to point to an entry of %1 and to be cleared "
+                "with it (%2), but what is given to it here may not be one, "
+                "or was looked up before a suspension, during which %1 can "
+                "have lost it; give it only an entry of %1 looked up since "
+                "the last suspension, or null")
+          << Declared << Cleared
+          << flow::annotationName(flow::EAnnotation::ActorEntryCleared);
+    else
+      diag(Loc, "%0 is declared to point to an entry of %1 and to be cleared "
+                "with it (%2), but is changed or given here where what is put "
+                "in it can't be told; put in it only entries of %1, or null")
+          << Declared << Cleared
+          << flow::annotationName(flow::EAnnotation::ActorEntryCleared);
+    return;
+  }
   const bool Points = Type->isPointerType() ||
                       (Type->isReferenceType() &&
                        entriesOfShape(Type, entriesOfDeclaration(Declared),
@@ -2153,9 +2205,10 @@ ActorPhaseCheck::engineRuleOf(const CVerifyFinding &Finding) {
 
 /// The rules of this check the new engine has rows of.
 static const flow::EAnnotation NewEngineAnnotations[] = {
-    flow::EAnnotation::StaticStorage, flow::EAnnotation::ActorEntriesOf,
-    flow::EAnnotation::ReturnsPart, flow::EAnnotation::NotGivenBack,
-    flow::EAnnotation::SetInConstructor, flow::EAnnotation::ConstMember};
+    flow::EAnnotation::StaticStorage,    flow::EAnnotation::ActorEntriesOf,
+    flow::EAnnotation::ReturnsPart,      flow::EAnnotation::NotGivenBack,
+    flow::EAnnotation::SetInConstructor, flow::EAnnotation::ConstMember,
+    flow::EAnnotation::ActorEntryCleared};
 
 void ActorPhaseCheck::onEndOfTranslationUnit() {
   // Nothing in a translation unit with an error that stops it from compiling
@@ -2168,6 +2221,8 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
   } else if (bNew && Unit)
     runNewEngine(*Unit);
   OldStatic.clear();
+  ClearedRemovals.Sites.clear();
+  ClearedRemovals.Met.clear();
   Unit = nullptr;
 }
 
@@ -2182,7 +2237,7 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
   for (llvm::ArrayRef<flow::CRow> Rule :
        {flow::staticStorageRows(), flow::actorEntriesOfRows(),
         flow::returnsPartRows(), flow::notGivenBackRows(),
-        flow::fixedMemberRows()})
+        flow::fixedMemberRows(), flow::entryClearedRows()})
     if (const flow::EEngine Of = Engines.of(Rule.front().Annotation);
         Of != flow::EEngine::Old) {
       Rules.push_back(Rule);
@@ -2194,7 +2249,9 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
       [](const flow::CRowFinding &Finding) {
         switch (Finding.Annotation) {
         case flow::EAnnotation::ActorEntriesOf:
-          return creditedEntriesOf(Finding.Declared) != nullptr;
+          return verifiedEntriesOf(Finding.Declared) != nullptr;
+        case flow::EAnnotation::ActorEntryCleared:
+          return creditedEntryCleared(Finding.Declared) != nullptr;
         case flow::EAnnotation::ReturnsPart:
         case flow::EAnnotation::NotGivenBack:
         case flow::EAnnotation::SetInConstructor:
@@ -2215,7 +2272,31 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
           It->second = rootRemovesFrom(Owner, Member, Context);
         return It->second;
       },
-      &CastAwayConst);
+      &CastAwayConst, nullptr, &ClearedRemovals);
+  // A removal no verified root has an instruction of (code the engine
+  // refused, or a removal it doesn't lower as a call or a construction, like
+  // a pointer to the member formed): nothing verified that the pointers are
+  // cleared there.
+  if (Engines.of(flow::EAnnotation::ActorEntryCleared) != flow::EEngine::Old &&
+      Run.bRan) {
+    std::vector<std::pair<SourceLocation, const FieldDecl *>> Unmet;
+    for (const auto &[Site, Members] : ClearedRemovals.Sites)
+      if (!ClearedRemovals.Met.contains(Site))
+        for (const FieldDecl *Member : Members)
+          Unmet.push_back({Site->getBeginLoc(), Member});
+    llvm::sort(Unmet, [&](const auto &A, const auto &B) {
+      return Context.getSourceManager().isBeforeInTranslationUnit(A.first,
+                                                                  B.first);
+    });
+    for (const auto &[At, Member] : Unmet)
+      for (const FieldDecl *Pointer : entryClearedPointers(Member))
+        diag(At, "%0 can lose an entry here in a way that isn't followed, so "
+                 "nothing verifies that %1, declared to be cleared with the "
+                 "entry it points to (%2), is cleared in the same synchronous "
+                 "step; remove the entry by a call on %0 itself")
+            << Member << Pointer
+            << flow::annotationName(flow::EAnnotation::ActorEntryCleared);
+  }
   if (Engine == flow::EEngine::New) {
     for (const CStaticFinding &Each : Run.Findings)
       reportStatic(Each, Context);
@@ -2264,6 +2345,20 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
   }
   case EStaticKind::Unproven:
   case EStaticKind::Unfollowed: {
+    // A removal from the member a pointer is declared to be cleared with
+    // (DMibActorEntryCleared), without the clearing in its step.
+    if (Each.Annotation == flow::EAnnotation::ActorEntryCleared) {
+      diag(Each.At, "%0 loses an entry here in %select{|a lambda in |the "
+                    "initializer of }1%2, but %3, declared to be cleared with "
+                    "the entry it points to (%4), isn't cleared in the same "
+                    "synchronous step; before any suspension or call, set it "
+                    "to null, or set it to null where it is the removed "
+                    "entry")
+          << entryClearedDeclaration(Each.Declared) << Each.WhereKind
+          << Each.Where << Each.Declared
+          << flow::annotationName(flow::EAnnotation::ActorEntryCleared);
+      return;
+    }
     // Of the parameter declared so: at a return of its function (Unproven),
     // or at a write the caller can read after the call (Unfollowed: a store,
     // or a call that can store what it is given).
@@ -2317,7 +2412,14 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
           << Each.Declared;
     return;
   case EStaticKind::PointerToMember:
-    if (Each.Annotation == flow::EAnnotation::ActorEntriesOf)
+    if (const FieldDecl *Cleared = creditedEntryCleared(Each.Declared))
+      diag(Each.At, "a pointer to %0, a member declared to point to an entry "
+                    "of %1 and to be cleared with it (%2), is taken here, "
+                    "through which what isn't one can be put in it; use the "
+                    "member directly")
+          << Each.Declared << Cleared
+          << flow::annotationName(flow::EAnnotation::ActorEntryCleared);
+    else if (Each.Annotation == flow::EAnnotation::ActorEntriesOf)
       diag(Each.At, "a pointer to %0, a member declared to hold entries of %1 "
                     "(DMibActorEntriesOf), is taken here, through which what "
                     "isn't one can be put in it or its slots given away; use "
@@ -2694,7 +2796,7 @@ static void heldCollections(QualType Type,
   heldFields(
       Type,
       [](const FieldDecl *Field) {
-        return annotatedPhases(Field, AnnotationActorEntries).has_value();
+        return walkedPhases(Field).has_value();
       },
       Held);
 }
@@ -2713,7 +2815,7 @@ void ActorPhaseCheck::checkEntriesOfClass(const CXXRecordDecl *Record) {
     return;
   const FieldDecl *Annotated = nullptr;
   for (const FieldDecl *Field : Record->fields())
-    if (entriesOfDeclaration(Field)) {
+    if (entriesOfDeclaration(Field) || creditedEntryCleared(Field)) {
       Annotated = Field;
       break;
     }
@@ -2730,11 +2832,17 @@ void ActorPhaseCheck::checkEntriesOfClass(const CXXRecordDecl *Record) {
     if (Loc.isInvalid())
       return;
     diag(Loc, "%0 declares %1, a member declared to hold entries of %2 "
-              "(DMibActorEntriesOf), but its %select{copy constructor|move "
+              "(%4), but its %select{copy constructor|move "
               "constructor|copy assignment|move assignment}3 has no body of "
               "its own, so a copy holds the source's entries; delete it or "
               "write it")
-        << Record << Annotated << entriesOfDeclaration(Annotated) << Kind;
+        << Record << Annotated
+        << (entriesOfDeclaration(Annotated) ? entriesOfDeclaration(Annotated)
+                                            : creditedEntryCleared(Annotated))
+        << Kind
+        << (entriesOfDeclaration(Annotated)
+                ? llvm::StringRef("DMibActorEntriesOf")
+                : flow::annotationName(flow::EAnnotation::ActorEntryCleared));
     // Of the implicit ones, the first, once for the class.
     if (At == Record->getLocation())
       ReportedAtClass = true;
@@ -2883,6 +2991,74 @@ void ActorPhaseCheck::checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
   }
 }
 
+void ActorPhaseCheck::checkEntryClearedDeclaration(const Decl *Declared,
+                                                   ASTContext &Context) {
+  const EEntryClearedMisuse Misuse = entryClearedMisuse(Declared, Context);
+  if (Misuse == EEntryClearedMisuse::None)
+    return;
+  // Once, at the written declaration (of an instantiated member, its
+  // pattern's).
+  const Decl *Written = Declared;
+  if (const auto *Field = dyn_cast<FieldDecl>(Declared))
+    if (const FieldDecl *Pattern =
+            Context.getInstantiatedFromUnnamedFieldDecl(
+                const_cast<FieldDecl *>(Field)))
+      Written = Pattern;
+  if (const auto *Field = dyn_cast<FieldDecl>(Written);
+      Field && isa<CXXRecordDecl>(Field->getParent()))
+    if (const CXXRecordDecl *Pattern =
+            cast<CXXRecordDecl>(Field->getParent())
+                ->getTemplateInstantiationPattern())
+      for (const FieldDecl *Each : Pattern->fields())
+        if (Each->getDeclName() == Field->getDeclName())
+          Written = Each;
+  if (!WrittenMisuses.insert({Written->getCanonicalDecl(), 40}).second)
+    return;
+  const auto *Named = dyn_cast<NamedDecl>(Written);
+  if (!Named)
+    return;
+  const StringRef Member = entryClearedName(Declared).value_or("");
+  auto Report = [&](unsigned Why) {
+    diag(Written->getLocation(),
+             "%0 is declared to be cleared with the entry of '%1' it points to "
+             "(%2), but %select{only a pointer member can be|it is a static "
+             "data member, which no object holds|it is mutable, so a const "
+             "member function can point it elsewhere unseen|it isn't a "
+             "pointer (a reference can't be cleared)|its class declares no "
+             "one non-static data member named so|its type doesn't point to "
+             "an element of that member|it is also declared "
+             "DMibActorEntriesOf or DMibStaticStorage, and a declaration has "
+             "one meaning}3; it credits nothing")
+        << Named << Member
+        << flow::annotationName(flow::EAnnotation::ActorEntryCleared) << Why;
+  };
+  switch (Misuse) {
+  case EEntryClearedMisuse::None:
+    return;
+  case EEntryClearedMisuse::NotMember:
+    Report(0);
+    return;
+  case EEntryClearedMisuse::Static:
+    Report(1);
+    return;
+  case EEntryClearedMisuse::Mutable:
+    Report(2);
+    return;
+  case EEntryClearedMisuse::NotPointer:
+    Report(3);
+    return;
+  case EEntryClearedMisuse::Unresolved:
+    Report(4);
+    return;
+  case EEntryClearedMisuse::NotCollection:
+    Report(5);
+    return;
+  case EEntryClearedMisuse::WithEntriesOf:
+    Report(6);
+    return;
+  }
+}
+
 void ActorPhaseCheck::checkFlagHolderAssignment(const Expr *Assignment,
                                                 const Expr *Target,
                                                 ASTContext &Context) {
@@ -2904,13 +3080,13 @@ void ActorPhaseCheck::checkFlagHolderAssignment(const Expr *Assignment,
   // Assigning an object that holds an annotated collection replaces it, and
   // with it its entries.
   if (const auto *Member = dyn_cast<MemberExpr>(Target->IgnoreParenImpCasts());
-      !Member || !annotatedPhases(Member->getMemberDecl(), AnnotationActorEntries))
+      !Member || !walkedPhases(Member->getMemberDecl()))
   {
     llvm::SmallVector<const FieldDecl *, 4> Collections;
     heldCollections(Type, Collections);
     for (const FieldDecl *Collection : Collections)
       checkChange(Assignment, Target, nullptr, Collection,
-                  *annotatedPhases(Collection, AnnotationActorEntries), Context);
+                  *walkedPhases(Collection), Context);
   }
   llvm::SmallVector<const FieldDecl *, 2> Flags;
   heldPhaseFlags(Type, Flags);
@@ -4911,6 +5087,23 @@ void ActorPhaseCheck::checkChange(const Expr *Site, const Expr *Object,
     if (!FieldClass || isHeldByThis(Object))
       return;
   }
+  // A removal the pointers declared DMibActorEntryCleared of the member must
+  // be cleared in (the new engine's rows of that annotation verify each,
+  // CRemovals): wherever it is but in the constructor or destructor of its
+  // class acting on its own object, also in a function of the member's
+  // phases or by a fresh key; once, of the code that runs (not a template's
+  // pattern, which isn't lowered).
+  if (!entryClearedPointers(Field).empty() &&
+      !(removalsAllowedIn(Enclosing, Deferred, Field, ActorPhase_ClearedOnly) &&
+        isOwnActorObject(Object, &Context)) &&
+      !(Enclosing && Enclosing->isDependentContext())) {
+    llvm::SmallVector<const FieldDecl *, 1> &Members =
+        ClearedRemovals.Sites[Site];
+    if (!llvm::is_contained(Members, Field))
+      Members.push_back(Field);
+  }
+  if (Phases & ActorPhase_ClearedOnly)
+    return;
   // The constructor or destructor of its class, or a function of its phases
   // (removalsAllowedIn).
   const unsigned EntryPhases = Phases & ~ActorPhase_Owner;

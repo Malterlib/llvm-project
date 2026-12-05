@@ -158,6 +158,16 @@ llvm::ArrayRef<CRow> fixedMemberRows() {
   return Rows;
 }
 
+llvm::ArrayRef<CRow> entryClearedRows() {
+  // (2) each removal from the member it names; its stores and loads are the
+  // entries rows' (verifiedEntriesOf).
+  static const CRow Rows[] = {
+      {EAnnotation::ActorEntryCleared, ECell::Sink, ESite::Removal,
+       ESynthetic::Static, EProof::Cleared},
+  };
+  return Rows;
+}
+
 llvm::StringRef annotationName(EAnnotation Annotation) {
   switch (Annotation) {
   case EAnnotation::StaticStorage:
@@ -180,6 +190,10 @@ llvm::StringRef annotationName(EAnnotation Annotation) {
     return "DMibSetInConstructor";
   case EAnnotation::ConstMember:
     return "const";
+  // Provisional (the owner's to confirm); the one place the name is
+  // spelled in this module's code.
+  case EAnnotation::ActorEntryCleared:
+    return "DMibActorEntryCleared";
   }
   return "";
 }
@@ -195,6 +209,7 @@ llvm::ArrayRef<EAnnotation> ruleAnnotations(EAnnotation Annotation) {
   static const EAnnotation InPlace[] = {EAnnotation::RunsGivenFunctionInPlace};
   static const EAnnotation Fixed[] = {EAnnotation::SetInConstructor,
                                       EAnnotation::ConstMember};
+  static const EAnnotation Cleared[] = {EAnnotation::ActorEntryCleared};
   switch (Annotation) {
   case EAnnotation::StaticStorage:
     return Static;
@@ -214,6 +229,8 @@ llvm::ArrayRef<EAnnotation> ruleAnnotations(EAnnotation Annotation) {
   case EAnnotation::SetInConstructor:
   case EAnnotation::ConstMember:
     return Fixed;
+  case EAnnotation::ActorEntryCleared:
+    return Cleared;
   }
   return {};
 }
@@ -239,8 +256,13 @@ bool carries(const Decl *Declared, EAnnotation Annotation) {
     return staticStorageOfDeclaration(Declared) &&
            !staticStorageMisuse(Declared);
   case EAnnotation::ActorEntriesOf:
-    // Declared so, Member resolved, and not a misuse (§4).
-    return creditedEntriesOf(Declared) != nullptr;
+    // Declared so, Member resolved, and not a misuse (§4); also a pointer
+    // declared DMibActorEntryCleared, whose stores and loads these rows
+    // verify and credit as of one declared DMibActorEntriesOf.
+    return verifiedEntriesOf(Declared) != nullptr;
+  // A pointer member declared so, not a misuse (§4).
+  case EAnnotation::ActorEntryCleared:
+    return creditedEntryCleared(Declared) != nullptr;
   // On the first declaration, not a misuse (§4: a lambda, a coroutine, both
   // on one function), not of a function still on ThreadLocalFunctions of the
   // check that runs (§2.8). A defaulted or deleted function has no body.
@@ -323,7 +345,12 @@ bool declaredWith(const Decl *Declared, EAnnotation Annotation) {
   case EAnnotation::StaticStorage:
     return carries(Declared, Annotation);
   case EAnnotation::ActorEntriesOf:
-    return entriesOfName(Declared).has_value();
+    return entriesOfName(Declared).has_value() ||
+           entryClearedName(Declared).has_value();
+  // A member written so (on any other declaration a misuse).
+  case EAnnotation::ActorEntryCleared:
+    return isa_and_nonnull<FieldDecl>(Declared) &&
+           entryClearedName(Declared).has_value();
   // A function written so, a template's pattern too: what is verified is
   // decided on each instantiation.
   case EAnnotation::ReturnsThreadLocal:
@@ -1296,6 +1323,47 @@ private:
   void report(CRowFinding::EKind Kind, const CInstruction &Instruction,
               unsigned iOperand, const NamedDecl *Declared,
               std::optional<EAnnotation> Rule = std::nullopt);
+  /// An object as the IR reaches it, for the rows of DMibActorEntryCleared: a
+  /// static place's root, then its steps and the operations on registers
+  /// that reach it from there (`field`, `base`, constant `elem`, `deref`,
+  /// `load`, `addr`, and the pointer conversions that keep designating the
+  /// object); two operands are the same object when their accesses are
+  /// equal and no slot they load is written between them.
+  struct CAccess {
+    ERoot Root = ERoot::Local;
+    const void *Anchor = nullptr;
+    unsigned Context = 0;
+    /// Kind (an EStep, or Load, Deref, Addr below), declaration, index.
+    llvm::SmallVector<std::tuple<int, const Decl *, int>, 6> Steps;
+    /// The static places loaded on the way (a slot written between two
+    /// uses makes them different objects).
+    llvm::SmallVector<unsigned, 2> Slots;
+    static constexpr int Load = 100, Deref = 101, Addr = 102;
+    bool operator==(const CAccess &Other) const {
+      return Root == Other.Root && Anchor == Other.Anchor &&
+             Context == Other.Context && Steps == Other.Steps;
+    }
+  };
+  /// The access of \p Operand (none where it isn't one of the closed list).
+  std::optional<CAccess> accessOf(const COperand &Operand, int Depth = 0) const;
+  /// Whether every instruction that makes the value \p Value (through the
+  /// conversions and steps that keep it, the conditional move's arms, and
+  /// each store into a local it is loaded from) runs in the synchronous step
+  /// of the instruction at \p iBlock, \p iIndex: no way from it to that
+  /// instruction passes a suspension (without passing it again). Null and
+  /// numbers are made by nothing; what can't be told isn't in the step.
+  bool lookedUpInStep(const COperand &Value, unsigned iBlock, unsigned iIndex);
+  /// The rows of DMibActorEntryCleared (ESite::Removal): at each instruction
+  /// the phase rule's walk found a removal at (CCaptureCredits::Removals),
+  /// each pointer declared so of each member it removes from must be
+  /// cleared in its synchronous step (removalCleared); reported at the
+  /// removal otherwise.
+  void verifyRemovals();
+  /// Whether \p Pointer of the object \p Object whose \p Member the removal
+  /// at \p iBlock, \p iIndex removes from is cleared in the removal's
+  /// synchronous step, by the closed list (CONTRACTS.md §2.3 "D").
+  bool removalCleared(unsigned iBlock, unsigned iIndex, const CAccess &Object,
+                      const FieldDecl *Member, const FieldDecl *Pointer);
   /// The declaration a place of the solver names (declarationNamed).
   const Decl *declarationOf(unsigned Place) const {
     return declarationNamed(Solver.place(Place));
@@ -2300,7 +2368,7 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
       // member function. A collection is replaced whole only by its own
       // operations (collectionCall), or here as a field made by a store.
       const auto *Value = dyn_cast<ValueDecl>(declaredAs(Declared));
-      const FieldDecl *Of = creditedEntriesOf(declaredAs(Declared));
+      const FieldDecl *Of = verifiedEntriesOf(declaredAs(Declared));
       if (!Value || !Of)
         continue;
       const CEntryOf Expected{Of, isa<ParmVarDecl>(declaredAs(Declared))
@@ -2313,10 +2381,16 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
                 dyn_cast<NamedDecl>(Declared));
         continue;
       }
+      // A pointer cleared with its entry (DMibActorEntryCleared): its Member
+      // can lose entries whenever the actor runs other code, so only what
+      // was looked up in the store's synchronous step (lookedUpInStep).
       prove(Annotation,
             entryGiven(Instruction.Operands[0],
                        static_cast<EStore>(Instruction.Kind) == EStore::Bind,
-                       S, Expected),
+                       S, Expected) &&
+                (!creditedEntryCleared(declaredAs(Declared)) ||
+                 lookedUpInStep(Instruction.Operands[0], CurrentBlock,
+                                CurrentIndex)),
             Instruction, 0, dyn_cast<NamedDecl>(Declared));
       continue;
     }
@@ -2622,7 +2696,7 @@ void CVerification::bound(const CInstruction &Instruction,
       // An actor's member function runs on no object path here: only null
       // (what the argument designates, the value its temporary was made
       // with).
-      const CEntryOf Expected{creditedEntriesOf(declaredAs(Parameter)), {}};
+      const CEntryOf Expected{verifiedEntriesOf(declaredAs(Parameter)), {}};
       prove(Annotation,
             !Parameter->getType()->isReferenceType() &&
                 entryLoaded(Instruction.Operands[iOperand], S, Expected, Seen),
@@ -2709,7 +2783,7 @@ void CVerification::call(const CInstruction &Instruction, CState &S) {
     if (Annotation == EAnnotation::ActorEntriesOf) {
       // An entry on the path of the object the member function is called on
       // (not a constructor's: the old engine asks no path there).
-      CEntryOf Expected{creditedEntriesOf(declaredAs(Parameter)), {}};
+      CEntryOf Expected{verifiedEntriesOf(declaredAs(Parameter)), {}};
       if (Offset == 1 && !Instruction.Operands.empty())
         Expected.Path = objectPath(Instruction.Operands[0]);
       prove(Annotation,
@@ -3133,7 +3207,7 @@ const NamedDecl *CVerification::slotOfType(EAnnotation Annotation,
         // elements (a stored pointer, an intrusive link).
         if (Row.Annotation == EAnnotation::ActorEntriesOf &&
             Type.getNonReferenceType()->isRecordType())
-          if (const FieldDecl *Member = creditedEntriesOf(Declared)) {
+          if (const FieldDecl *Member = verifiedEntriesOf(Declared)) {
             llvm::SmallVector<QualType, 2> Elements;
             elementTypesOf(Member->getType(), Context, Elements);
             for (const QualType Element : Elements)
@@ -3398,7 +3472,7 @@ void CVerification::inPlaceCapture(const CInstruction &Instruction,
       if (Object.bValid && Object.Class && Credits->EachAnnotated) {
         llvm::SmallPtrSet<const FieldDecl *, 4> Members;
         Credits->EachAnnotated([&](const Decl *Declared) {
-          if (const FieldDecl *Of = creditedEntriesOf(declaredAs(Declared)))
+          if (const FieldDecl *Of = verifiedEntriesOf(declaredAs(Declared)))
             Members.insert(Of);
         });
         for (const FieldDecl *Of : Members)
@@ -3692,7 +3766,7 @@ void CVerification::ret(const CInstruction &Instruction, CState &S) {
                 // No object is known where a default is written: null.
                 ? entryGiven(Instruction.Operands[0],
                              cast<ValueDecl>(Owner)->getType()->isReferenceType(),
-                             S, {creditedEntriesOf(declaredAs(Owner)), {}})
+                             S, {verifiedEntriesOf(declaredAs(Owner)), {}})
                 : proven(Instruction.Operands[0], S),
             Instruction, 0, Owner);
     return;
@@ -3735,7 +3809,7 @@ void CVerification::ret(const CInstruction &Instruction, CState &S) {
     // An entry of Member on `This` of the member function (form d).
     const auto *Method = dyn_cast<CXXMethodDecl>(Function);
     const CEntryOf Expected{
-        creditedEntriesOf(Function),
+        verifiedEntriesOf(Function),
         IR.Kind == ERootKind::Function && Method &&
                 Method->isImplicitObjectMemberFunction()
             ? thisPath()
@@ -7002,7 +7076,7 @@ CVerification::collectionGives(const CInstruction &Call,
   if (Call.Op != EOp::Call || Call.Operands.empty() || !Expected.Of)
     return EGives::None;
   const CCollection Collection = collectionOf(Call.Operands[0]);
-  if (!Collection || creditedEntriesOf(Collection.Declared) != Expected.Of ||
+  if (!Collection || verifiedEntriesOf(Collection.Declared) != Expected.Of ||
       !samePath(Collection.Holder, Expected.Path, Expected.Of))
     return EGives::None;
   return givesOf(Call, Collection, Expected);
@@ -7299,7 +7373,7 @@ CVerification::entryOrigin(const COperand &Operand) {
     if (Named.size() != 1 || !Named.front())
       return std::nullopt;
     const Decl *Declared = declaredAs(Named.front());
-    if (const FieldDecl *Of = creditedEntriesOf(Declared))
+    if (const FieldDecl *Of = verifiedEntriesOf(Declared))
       return CEntryOf{Of, isa<ParmVarDecl>(Declared)
                               ? parameterPath(Declared)
                               : holderPath(Made->Target)};
@@ -7308,13 +7382,13 @@ CVerification::entryOrigin(const COperand &Operand) {
     if (const auto *Method =
             dyn_cast_or_null<CXXMethodDecl>(Made->Declaration);
         Method && Method->isImplicitObjectMemberFunction() &&
-        creditedEntriesOf(Method))
-      return CEntryOf{creditedEntriesOf(Method),
+        verifiedEntriesOf(Method))
+      return CEntryOf{verifiedEntriesOf(Method),
                       objectPath(Made->Operands[0])};
     // A call on a member (an accessor of it) or on a collection annotated
     // with one: an entry of that member, on its holder's path.
     if (const CCollection Collection = collectionOf(Made->Operands[0]))
-      return CEntryOf{creditedEntriesOf(Collection.Declared),
+      return CEntryOf{verifiedEntriesOf(Collection.Declared),
                       Collection.Holder};
     const CPath Object = objectPath(Made->Operands[0]);
     if (Object.bValid && !Object.Steps.empty() &&
@@ -7448,7 +7522,7 @@ bool CVerification::entryLoaded(const COperand &Designated, CState &S,
   const llvm::SmallVector<const Decl *, 2> Named = namedAll(Designated);
   if (!Named.empty() && llvm::all_of(Named, [&](const Decl *Declared) {
         return Declared && !isa<FunctionDecl>(Declared) &&
-               creditedEntriesOf(declaredAs(Declared)) == Expected.Of;
+               verifiedEntriesOf(declaredAs(Declared)) == Expected.Of;
       })) {
     const bool bOnPath = llvm::all_of(Named, [&](const Decl *Declared) {
       return isa<ParmVarDecl>(declaredAs(Declared))
@@ -7677,7 +7751,7 @@ bool CVerification::entryProven(const COperand &Operand, CState &S,
       if (Method && Method->isImplicitObjectMemberFunction() &&
           !Made.Operands.empty() && hasSite(EAnnotation::ActorEntriesOf,
                                             ECell::Source, ESite::CallResult) &&
-          creditedEntriesOf(Method) == Expected.Of &&
+          verifiedEntriesOf(Method) == Expected.Of &&
           Callee->getReturnType()->isPointerType() &&
           samePath(objectPath(Made.Operands[0]), Expected.Path,
                    Expected.Of)) {
@@ -7713,7 +7787,7 @@ bool CVerification::entryDesignated(const COperand &Operand, CState &S,
     const CPlace &Made = Solver.place(Operand.Id);
     const Decl *Referred = static_cast<const Decl *>(Made.Anchor);
     return Made.Root == ERoot::ParamReferent && Made.Path.empty() &&
-           creditedEntriesOf(declaredAs(Referred)) == Expected.Of &&
+           verifiedEntriesOf(declaredAs(Referred)) == Expected.Of &&
            samePath(parameterPath(Referred), Expected.Path, Expected.Of);
   }
   // A conditional of glvalues: each arm.
@@ -7752,7 +7826,7 @@ bool CVerification::entryDesignated(const COperand &Operand, CState &S,
          !pathMade(Made->Operands[0], S)))
       return false;
     if (Method && Method->isImplicitObjectMemberFunction() &&
-        !Made->Operands.empty() && creditedEntriesOf(Method) == Expected.Of &&
+        !Made->Operands.empty() && verifiedEntriesOf(Method) == Expected.Of &&
         samePath(objectPath(Made->Operands[0]), Expected.Path,
                  Expected.Of)) {
       askedOfCall(*Made);
@@ -7796,7 +7870,7 @@ bool CVerification::entryGiven(const COperand &Operand, bool bReference,
 CVerification::CCollection
 CVerification::collectionOf(const COperand &Operand) {
   auto Shaped = [&](const Decl *Declared) {
-    const FieldDecl *Of = creditedEntriesOf(declaredAs(Declared));
+    const FieldDecl *Of = verifiedEntriesOf(declaredAs(Declared));
     const auto *Value = dyn_cast_or_null<ValueDecl>(declaredAs(Declared));
     if (!Of || !Value)
       return false;
@@ -7884,7 +7958,7 @@ bool CVerification::collectionProven(const COperand &Operand, CState &S,
                                      const CEntryOf &Expected, QualType Own) {
   // One on the same path annotated with the same member.
   if (const CCollection Collection = collectionOf(Operand))
-    return creditedEntriesOf(Collection.Declared) == Expected.Of &&
+    return verifiedEntriesOf(Collection.Declared) == Expected.Of &&
            samePath(Collection.Holder, Expected.Path, Expected.Of) &&
            givenValue(Operand, S);
   if (const COperand *Moved = movedArgument(Operand))
@@ -8187,7 +8261,7 @@ bool CVerification::slotOfCall(const COperand &Operand, CCollection &Collection,
   Collection = collectionOf(Made->Operands[0]);
   if (!Collection)
     return false;
-  Expected = {creditedEntriesOf(Collection.Declared), Collection.Holder};
+  Expected = {verifiedEntriesOf(Collection.Declared), Collection.Holder};
   // A slot by what the call gives, on any object: what is put in it is
   // asked to be an entry on the path the collection is on (none: only null).
   CEntryOf Shape = Expected;
@@ -8347,7 +8421,7 @@ void CVerification::collectionParts(const CInstruction &Instruction,
   if (Places(Instruction.Target))
     if (const std::optional<CPart> Part = partOf(Instruction.Target.Id)) {
       const auto *Declared = dyn_cast<NamedDecl>(Part->Collection.Declared);
-      const CEntryOf Expected{creditedEntriesOf(Part->Collection.Declared),
+      const CEntryOf Expected{verifiedEntriesOf(Part->Collection.Declared),
                               Part->Collection.Holder};
       const QualType Own = cast<ValueDecl>(Part->Collection.Declared)
                                ->getType()
@@ -8480,7 +8554,7 @@ bool CVerification::rangeElement(unsigned Place, const CEntryOf &Expected,
                 objectPath(Ranged) == member(Expected.Path, Expected.Of);
       const CCollection Collection = collectionOf(Call->Operands[0]);
       bCollection = bCollection && Collection &&
-                    creditedEntriesOf(Collection.Declared) == Expected.Of &&
+                    verifiedEntriesOf(Collection.Declared) == Expected.Of &&
                     samePath(Collection.Holder, Expected.Path, Expected.Of);
       if (Collection)
         CollectionType = cast<ValueDecl>(Collection.Declared)
@@ -8573,7 +8647,7 @@ void CVerification::collectionCall(const CInstruction &Instruction,
     if (!hasRow(Rows, EAnnotation::ActorEntriesOf, ECell::Sink,
                 ESite::CollectionConstruct))
       return;
-    const CEntryOf Expected{creditedEntriesOf(Made.Declared), Made.Holder};
+    const CEntryOf Expected{verifiedEntriesOf(Made.Declared), Made.Holder};
     const QualType Own =
         cast<ValueDecl>(Made.Declared)->getType().getNonReferenceType();
     if (Instruction.Op != EOp::Construct ||
@@ -8600,7 +8674,7 @@ void CVerification::collectionCall(const CInstruction &Instruction,
               ESite::CollectionCall))
     return;
   const auto *Declared = dyn_cast<NamedDecl>(Collection.Declared);
-  const CEntryOf Expected{creditedEntriesOf(Collection.Declared),
+  const CEntryOf Expected{verifiedEntriesOf(Collection.Declared),
                           Collection.Holder};
   const QualType Type =
       cast<ValueDecl>(Collection.Declared)->getType().getNonReferenceType();
@@ -8843,6 +8917,7 @@ void CVerification::collectionCall(const CInstruction &Instruction,
 }
 
 void CVerification::outside() {
+  verifyRemovals();
   // The bindings of folded local references: a view formed where each is
   // written, a leaving unless the old engine's condition makes it const
   // (CONTRACTS.md §2.5.0, 2026-12-03); the discards, consumed on the spot.
@@ -8890,6 +8965,635 @@ void CVerification::outside() {
             Report(Finding);
           }
   }
+}
+
+std::optional<CVerification::CAccess>
+CVerification::accessOf(const COperand &Operand, int Depth) const {
+  if (Depth > 32)
+    return std::nullopt;
+  auto FromPlace = [&](unsigned Id, bool bAddress) -> std::optional<CAccess> {
+    if (Id >= IR.Places.size())
+      return std::nullopt;
+    const CPlace &Named = IR.Places[Id];
+    CAccess Made;
+    Made.Root = Named.Root;
+    Made.Anchor = Named.Anchor;
+    Made.Context = Named.Context;
+    for (const CStep &Step : Named.Path) {
+      if (Step.Kind == EStep::Any ||
+          (Step.Kind == EStep::Element && Step.Index < 0))
+        return std::nullopt;
+      Made.Steps.push_back(
+          {static_cast<int>(Step.Kind), Step.Declaration, Step.Index});
+    }
+    if (bAddress)
+      Made.Steps.push_back({CAccess::Addr, nullptr, 0});
+    return Made;
+  };
+  switch (Operand.Kind) {
+  case EOperand::Place:
+  case EOperand::Object:
+    return FromPlace(Operand.Id, false);
+  case EOperand::Address:
+    return FromPlace(Operand.Id, true);
+  case EOperand::Register:
+    break;
+  case EOperand::None:
+  case EOperand::Null:
+  case EOperand::Function:
+  case EOperand::Number:
+  case EOperand::Unknown:
+    return std::nullopt;
+  }
+  const CInstruction *Made = definition(Operand);
+  if (!Made)
+    return std::nullopt;
+  const COperand Base =
+      Made->Target ? Made->Target
+                   : (Made->Operands.empty() ? COperand() : Made->Operands[0]);
+  std::optional<CAccess> Of;
+  switch (Made->Op) {
+  case EOp::Field:
+  case EOp::Base:
+  case EOp::Element:
+    // A constant index only.
+    if (!Made->Operands.empty() ||
+        (Made->Op == EOp::Element && Made->Index < 0))
+      return std::nullopt;
+    if ((Of = accessOf(Base, Depth + 1)))
+      Of->Steps.push_back({static_cast<int>(Made->Op == EOp::Field  ? EStep::Field
+                                           : Made->Op == EOp::Base ? EStep::Base
+                                                                   : EStep::Element),
+                           Made->Declaration, Made->Index});
+    return Of;
+  case EOp::Deref:
+  case EOp::Load:
+  case EOp::Addr:
+    if (!(Of = accessOf(Base, Depth + 1)))
+      return std::nullopt;
+    // `addr` of a `deref` is the pointer it dereferences.
+    if (Made->Op == EOp::Addr && !Of->Steps.empty() &&
+        std::get<0>(Of->Steps.back()) == CAccess::Deref) {
+      Of->Steps.pop_back();
+      return Of;
+    }
+    if (Made->Op == EOp::Load && Base.Kind == EOperand::Place)
+      Of->Slots.push_back(Base.Id);
+    Of->Steps.push_back({Made->Op == EOp::Load    ? CAccess::Load
+                         : Made->Op == EOp::Deref ? CAccess::Deref
+                                                  : CAccess::Addr,
+                         nullptr, 0});
+    return Of;
+  // A conversion that keeps designating the same object.
+  case EOp::Pointer:
+    switch (static_cast<EPointer>(Made->Kind)) {
+    case EPointer::Base:
+    case EPointer::Derived:
+    case EPointer::Const:
+      return accessOf(Base, Depth + 1);
+    case EPointer::Bits:
+    case EPointer::Unconst:
+    case EPointer::FromInt:
+    case EPointer::ToInt:
+    case EPointer::Dynamic:
+    case EPointer::OrNull:
+      return std::nullopt;
+    }
+    return std::nullopt;
+  case EOp::Store:
+  case EOp::Call:
+  case EOp::Construct:
+  case EOp::PtrAdd:
+  case EOp::Compute:
+  case EOp::Move:
+  case EOp::MkClosure:
+  case EOp::Suspend:
+  case EOp::Ret:
+  case EOp::Coret:
+  case EOp::RampRet:
+  case EOp::Throw:
+  case EOp::InitDone:
+  case EOp::Decl:
+  case EOp::Ends:
+  case EOp::Unwound:
+  case EOp::EndLife:
+  case EOp::Param:
+  case EOp::CatchParam:
+  case EOp::FormFn:
+  case EOp::Default:
+  case EOp::Point:
+  case EOp::Unknown:
+    return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+bool CVerification::lookedUpInStep(const COperand &Value, unsigned iBlock,
+                                   unsigned iIndex) {
+  // Where each instruction is.
+  llvm::DenseMap<const CInstruction *, std::pair<unsigned, unsigned>> At;
+  for (unsigned b = 0; b < IR.Blocks.size(); ++b)
+    for (unsigned i = 0; i < IR.Blocks[b].Instructions.size(); ++i)
+      At[&IR.Blocks[b].Instructions[i]] = {b, i};
+  // The instructions that make the value.
+  llvm::SmallVector<const CInstruction *, 4> Makers;
+  llvm::DenseSet<unsigned> SeenRegisters, SeenLocals;
+  llvm::SmallVector<COperand, 4> Work{Value};
+  while (!Work.empty()) {
+    const COperand Each = Work.pop_back_val();
+    switch (Each.Kind) {
+    case EOperand::Null:
+    case EOperand::Number:
+    case EOperand::None:
+      continue;
+    case EOperand::Place:
+    case EOperand::Address:
+    case EOperand::Object:
+    case EOperand::Function:
+    case EOperand::Unknown:
+      return false;
+    case EOperand::Register:
+      break;
+    }
+    if (!SeenRegisters.insert(Each.Id).second)
+      continue;
+    const CInstruction *Made = definition(Each);
+    if (!Made)
+      return false;
+    switch (Made->Op) {
+    // Of a local whose address is never taken, every store into it.
+    case EOp::Load:
+      if (Made->Target.Kind == EOperand::Place &&
+          Made->Target.Id < IR.Places.size() &&
+          IR.Places[Made->Target.Id].Root == ERoot::Local &&
+          IR.Places[Made->Target.Id].Path.empty() &&
+          Solver.isExact(Made->Target.Id)) {
+        if (!SeenLocals.insert(Made->Target.Id).second)
+          continue;
+        for (const CBlock &Block : IR.Blocks)
+          for (const CInstruction &Store : Block.Instructions)
+            if (Store.Op == EOp::Store && Store.Target == Made->Target &&
+                Store.Operands.size() == 1)
+              Work.push_back(Store.Operands[0]);
+        continue;
+      }
+      // A load of memory: made where it is loaded.
+      Makers.push_back(Made);
+      continue;
+    case EOp::Call:
+    case EOp::Construct:
+      Makers.push_back(Made);
+      continue;
+    case EOp::Pointer:
+    case EOp::Addr:
+    case EOp::Deref:
+    case EOp::Field:
+    case EOp::Base:
+    case EOp::Element:
+      if (Made->Target)
+        Work.push_back(Made->Target);
+      else if (!Made->Operands.empty())
+        Work.push_back(Made->Operands[0]);
+      continue;
+    case EOp::Move:
+      for (const COperand &Arm : Made->Operands)
+        Work.push_back(Arm);
+      continue;
+    case EOp::Store:
+    case EOp::PtrAdd:
+    case EOp::Compute:
+    case EOp::MkClosure:
+    case EOp::Suspend:
+    case EOp::Ret:
+    case EOp::Coret:
+    case EOp::RampRet:
+    case EOp::Throw:
+    case EOp::InitDone:
+    case EOp::Decl:
+    case EOp::Ends:
+    case EOp::Unwound:
+    case EOp::EndLife:
+    case EOp::Param:
+    case EOp::CatchParam:
+    case EOp::FormFn:
+    case EOp::Default:
+    case EOp::Point:
+    case EOp::Unknown:
+      return false;
+    }
+  }
+  // From each maker to the instruction: no way that suspends before it.
+  for (const CInstruction *Maker : Makers) {
+    const auto Where = At.find(Maker);
+    if (Where == At.end())
+      return false;
+    const auto [mBlock, mIndex] = Where->second;
+    // (block, index, suspended)
+    llvm::DenseSet<std::tuple<unsigned, unsigned, unsigned>> Seen;
+    llvm::SmallVector<std::tuple<unsigned, unsigned, unsigned>, 16> Walk;
+    auto Push = [&](unsigned b, unsigned i, unsigned bSuspended) {
+      const CBlock &Block = IR.Blocks[b];
+      if (i < Block.Instructions.size()) {
+        Walk.push_back({b, i, bSuspended});
+        return;
+      }
+      for (const CEdge &Edge : Block.Successors)
+        Walk.push_back({Edge.Block, 0, bSuspended});
+    };
+    Push(mBlock, mIndex + 1, 0u);
+    while (!Walk.empty()) {
+      const auto [b, i, bSuspended] = Walk.pop_back_val();
+      if (!Seen.insert({b, i, bSuspended}).second)
+        continue;
+      const CBlock &Block = IR.Blocks[b];
+      if (i >= Block.Instructions.size()) {
+        Push(b, i, bSuspended);
+        continue;
+      }
+      if (b == iBlock && i == iIndex) {
+        if (bSuspended)
+          return false;
+        continue;
+      }
+      // Made again: a later value.
+      if (b == mBlock && i == mIndex)
+        continue;
+      Push(b, i + 1,
+           bSuspended || Block.Instructions[i].Op == EOp::Suspend ? 1u : 0u);
+    }
+  }
+  return true;
+}
+
+void CVerification::verifyRemovals() {
+  if (!Credits || !Credits->Removals ||
+      !hasRow(Rows, EAnnotation::ActorEntryCleared, ECell::Sink,
+              ESite::Removal))
+    return;
+  for (unsigned iBlock = 0; iBlock < IR.Blocks.size(); ++iBlock)
+    for (unsigned iIndex = 0; iIndex < IR.Blocks[iBlock].Instructions.size();
+         ++iIndex) {
+      const CInstruction &Made = IR.Blocks[iBlock].Instructions[iIndex];
+      if (!Made.Source)
+        continue;
+      const auto Found = Credits->Removals->Sites.find(Made.Source);
+      if (Found == Credits->Removals->Sites.end())
+        continue;
+      // The removal is the call or construction lowered from what the walk
+      // found; its other instructions (an argument's, a result's) aren't.
+      if (Made.Op != EOp::Call && Made.Op != EOp::Construct)
+        continue;
+      Credits->Removals->Met.insert(Made.Source);
+      for (const FieldDecl *Member : Found->second) {
+        // The object whose member it removes from: an operand that is that
+        // member (the object of a member function, what a function is
+        // given), or of that member's class (what holds it, replaced or
+        // ended whole).
+        std::optional<CAccess> Object;
+        bool bSeveral = false;
+        auto Take = [&](CAccess Each) {
+          if (Object && !(*Object == Each))
+            bSeveral = true;
+          Object = std::move(Each);
+        };
+        for (const COperand &Operand : Made.Operands) {
+          std::optional<CAccess> Each = accessOf(Operand);
+          if (!Each)
+            continue;
+          if (!Each->Steps.empty() &&
+              std::get<0>(Each->Steps.back()) == CAccess::Addr)
+            Each->Steps.pop_back();
+          if (!Each->Steps.empty() &&
+              std::get<0>(Each->Steps.back()) ==
+                  static_cast<int>(EStep::Field) &&
+              std::get<1>(Each->Steps.back()) == Member) {
+            Each->Steps.pop_back();
+            Take(std::move(*Each));
+          }
+        }
+        CurrentBlock = iBlock;
+        CurrentIndex = iIndex;
+        for (const FieldDecl *Pointer : entryClearedPointers(Member))
+          if (!Object || bSeveral ||
+              !removalCleared(iBlock, iIndex, *Object, Member, Pointer)) {
+            const NamedDecl *Where = nullptr;
+            unsigned WhereKind = 0;
+            fixedWhere(Made, Where, WhereKind);
+            if (!Done.insert({iBlock, iIndex, ~3u, Pointer}).second)
+              continue;
+            CRowFinding Finding;
+            Finding.Kind = CRowFinding::EKind::Unfollowed;
+            Finding.Annotation = EAnnotation::ActorEntryCleared;
+            Finding.At = Made.Source;
+            Finding.Anchor = Made.Anchor;
+            Finding.Declared = Pointer;
+            Finding.Parameter = Member;
+            Finding.Where = Where;
+            Finding.WhereKind = WhereKind;
+            Report(Finding);
+          }
+      }
+    }
+}
+
+bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
+                                   const CAccess &Object,
+                                   const FieldDecl *Member,
+                                   const FieldDecl *Pointer) {
+  const CInstruction &Removal = IR.Blocks[iBlock].Instructions[iIndex];
+  CAccess Slot = Object;
+  Slot.Steps.push_back({static_cast<int>(EStep::Field), Pointer, -1});
+  auto IsSlot = [&](const COperand &Operand) {
+    const std::optional<CAccess> Each = accessOf(Operand);
+    return Each && *Each == Slot;
+  };
+  // The removed entry, for a removal of ONE entry: an argument given to a
+  // parameter declared a pointer or a reference to Member's element type
+  // that is (past the conversions that keep designating it, `&*`) a load of
+  // a local, the entry's pointer or the reference bound to it.
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Removal.Declaration);
+  std::optional<unsigned> Entry;
+  auto LocalLoaded = [&](const COperand &Operand) -> std::optional<unsigned> {
+    std::optional<CAccess> Each = accessOf(Operand);
+    if (!Each)
+      return std::nullopt;
+    if (!Each->Steps.empty() &&
+        std::get<0>(Each->Steps.back()) == CAccess::Addr) {
+      Each->Steps.pop_back();
+      if (Each->Steps.empty() ||
+          std::get<0>(Each->Steps.back()) != CAccess::Deref)
+        return std::nullopt;
+      Each->Steps.pop_back();
+    }
+    if (Each->Root != ERoot::Local || Each->Steps.size() != 1 ||
+        std::get<0>(Each->Steps.back()) != CAccess::Load ||
+        Each->Slots.size() != 1)
+      return std::nullopt;
+    return Each->Slots.front();
+  };
+  if (Method && Removal.Op == EOp::Call && !Method->isStatic() &&
+      Removal.Operands.size() == Method->getNumParams() + 1)
+    for (unsigned i = 0; i < Method->getNumParams(); ++i) {
+      const QualType Parameter = Method->getParamDecl(i)->getType();
+      const QualType Referent =
+          Parameter->isPointerType() ? Parameter->getPointeeType()
+          : Parameter->isReferenceType() ? Parameter.getNonReferenceType()
+                                         : QualType();
+      if (Referent.isNull() ||
+          !isElementTypeOf(Referent.getUnqualifiedType(), Member->getType(),
+                           Context))
+        continue;
+      if (const std::optional<unsigned> Local =
+              LocalLoaded(Removal.Operands[i + 1]))
+        Entry = Local;
+      break;
+    }
+  // What is disturbed between a clearing (or a test) and the removal, or
+  // between the removal and a clearing after it: a suspension; any call,
+  // construction or code the IR doesn't lower (it can run other code of the
+  // actor, which can set the pointer or read it); a store into anything
+  // but a local (it can be the pointer); the end of an object whose
+  // destructor isn't trivial.
+  auto Disturbs = [&](const CInstruction &Each) {
+    switch (Each.Op) {
+    case EOp::Suspend:
+    case EOp::Call:
+    case EOp::Construct:
+    case EOp::Unknown:
+    case EOp::Default:
+    case EOp::Throw:
+    case EOp::Ret:
+    case EOp::Coret:
+    case EOp::RampRet:
+      return true;
+    case EOp::Store: {
+      const std::optional<CAccess> Into = accessOf(Each.Target);
+      return !Into || Into->Root != ERoot::Local ||
+             llvm::any_of(Into->Steps, [](const auto &Step) {
+               return std::get<0>(Step) == CAccess::Deref ||
+                      std::get<0>(Step) == CAccess::Load;
+             });
+    }
+    case EOp::Ends:
+      return llvm::any_of(Each.Ends, [](const CEnd &End) {
+        const auto *Destructor =
+            dyn_cast_or_null<CXXDestructorDecl>(End.Destructor);
+        return End.Destructor && !(Destructor && Destructor->isTrivial());
+      });
+    case EOp::Field:
+    case EOp::Base:
+    case EOp::Element:
+    case EOp::Deref:
+    case EOp::Addr:
+    case EOp::Load:
+    case EOp::Pointer:
+    case EOp::PtrAdd:
+    case EOp::Compute:
+    case EOp::Move:
+    case EOp::MkClosure:
+    case EOp::InitDone:
+    case EOp::Decl:
+    case EOp::Unwound:
+    case EOp::EndLife:
+    case EOp::Param:
+    case EOp::CatchParam:
+    case EOp::FormFn:
+    case EOp::Point:
+      return false;
+    }
+    return true;
+  };
+  // A store of null into the pointer of the same object: the clearing.
+  auto Clears = [&](const CInstruction &Each) {
+    return Each.Op == EOp::Store && Each.Operands.size() == 1 &&
+           Each.Operands[0].Kind == EOperand::Null && IsSlot(Each.Target);
+  };
+  // A write of a slot the object is reached through, or of the removed
+  // entry's local.
+  auto Writes = [&](const CInstruction &Each, unsigned Local) {
+    if (Each.Op != EOp::Store && Each.Op != EOp::Decl)
+      return false;
+    return Each.Target.Kind == EOperand::Place &&
+           (Each.Target.Id == Local ||
+            llvm::is_contained(Object.Slots, Each.Target.Id) ||
+            llvm::is_contained(Slot.Slots, Each.Target.Id));
+  };
+  // (c1, c2) Before the removal, on every way to it: the pointer was set to
+  // null, or a test found it isn't the removed entry, with nothing between
+  // that disturbs (a forward must-analysis; on each way: Cleared, or Tested
+  // (cleared, or found not to be the entry, whose local is unchanged
+  // since), or None; the meet is the least).
+  {
+    const unsigned NoLocal = ~0u;
+    const unsigned Local = Entry ? *Entry : NoLocal;
+    enum class EClear : uint8_t { None, Tested, Cleared };
+    std::vector<EClear> In(IR.Blocks.size(), EClear::Cleared);
+    std::vector<bool> Reached(IR.Blocks.size(), false);
+    In[0] = EClear::None;
+    Reached[0] = true;
+    auto Step = [&](EClear &S, const CInstruction &Each) {
+      if (Clears(Each)) {
+        S = EClear::Cleared;
+        return;
+      }
+      if (Disturbs(Each) || Writes(Each, NoLocal) ||
+          (Each.Op == EOp::Store && IsSlot(Each.Target))) {
+        S = EClear::None;
+        return;
+      }
+      if (Writes(Each, Local) && S == EClear::Tested)
+        S = EClear::None;
+    };
+    // The test on the edge out of a block that ends in a branch: on its
+    // way where the condition says the pointer isn't the removed entry
+    // (`P == E` false, `P != E` true, through `!`), when the comparison
+    // and its loads are in that block with nothing after them that
+    // disturbs or writes either.
+    auto Tested = [&](unsigned iFrom, bool bTrue) {
+      const CBlock &From = IR.Blocks[iFrom];
+      if (!Entry || From.Terminator != ETerminator::Branch)
+        return false;
+      COperand Condition = From.Condition;
+      bool bWay = bTrue;
+      const CInstruction *Compare = nullptr;
+      for (int Depth = 0; Depth < 8; ++Depth) {
+        const CInstruction *Made = definition(Condition);
+        if (!Made || Made->Op != EOp::Compute || Made->Operands.empty())
+          return false;
+        if (static_cast<ECompute>(Made->Kind) == ECompute::Not) {
+          bWay = !bWay;
+          Condition = Made->Operands[0];
+          continue;
+        }
+        Compare = Made;
+        break;
+      }
+      if (!Compare || Compare->Operands.size() != 2)
+        return false;
+      const ECompute Kind = static_cast<ECompute>(Compare->Kind);
+      if (!((Kind == ECompute::Equal && !bWay) ||
+            (Kind == ECompute::NotEqual && bWay)))
+        return false;
+      // One side a load of the pointer, the other the removed entry's.
+      auto LoadsSlot = [&](const COperand &Operand) {
+        std::optional<CAccess> Each = accessOf(Operand);
+        if (!Each || Each->Steps.empty() ||
+            std::get<0>(Each->Steps.back()) != CAccess::Load)
+          return false;
+        Each->Steps.pop_back();
+        return *Each == Slot;
+      };
+      const bool bOrder = LoadsSlot(Compare->Operands[0]) &&
+                          LocalLoaded(Compare->Operands[1]) == Entry;
+      const bool bSwapped = LoadsSlot(Compare->Operands[1]) &&
+                            LocalLoaded(Compare->Operands[0]) == Entry;
+      if (!bOrder && !bSwapped)
+        return false;
+      // Everything after the first instruction of the comparison (its own
+      // and its operands', defined in this block) to the branch.
+      unsigned First = From.Instructions.size();
+      for (unsigned i = 0; i < From.Instructions.size(); ++i)
+        if (&From.Instructions[i] == Compare)
+          First = i;
+      if (First == From.Instructions.size())
+        return false;
+      for (int Back = 0; Back < 16 && First > 0; ++Back) {
+        const CInstruction &Before = From.Instructions[First - 1];
+        if (Before.Op == EOp::Load || Before.Op == EOp::Deref ||
+            Before.Op == EOp::Addr || Before.Op == EOp::Field ||
+            Before.Op == EOp::Base || Before.Op == EOp::Pointer)
+          --First;
+        else
+          break;
+      }
+      for (unsigned i = First; i < From.Instructions.size(); ++i) {
+        const CInstruction &Each = From.Instructions[i];
+        if (Disturbs(Each) || Writes(Each, Local) ||
+            (Each.Op == EOp::Store && IsSlot(Each.Target)))
+          return false;
+      }
+      return true;
+    };
+    // To a fixpoint: a block's state only falls.
+    for (bool bChanged = true; bChanged;) {
+      bChanged = false;
+      for (unsigned iFrom = 0; iFrom < IR.Blocks.size(); ++iFrom) {
+        if (!Reached[iFrom])
+          continue;
+        EClear S = In[iFrom];
+        for (const CInstruction &Each : IR.Blocks[iFrom].Instructions)
+          Step(S, Each);
+        const CBlock &From = IR.Blocks[iFrom];
+        for (unsigned e = 0; e < From.Successors.size(); ++e) {
+          EClear Out = S;
+          if (From.Successors[e].Kind != EEdge::Normal)
+            Out = EClear::None;
+          else if (From.Terminator == ETerminator::Branch && e < 2 &&
+                   Out == EClear::None && Tested(iFrom, e == 0))
+            Out = EClear::Tested;
+          const unsigned To = From.Successors[e].Block;
+          const EClear Now =
+              Reached[To] ? std::min(In[To], Out) : Out;
+          if (!Reached[To] || Now != In[To]) {
+            In[To] = Now;
+            Reached[To] = true;
+            bChanged = true;
+          }
+        }
+      }
+    }
+    EClear S = In[iBlock];
+    for (unsigned i = 0; i < iIndex; ++i)
+      Step(S, IR.Blocks[iBlock].Instructions[i]);
+    if (S == EClear::Cleared || (Entry && S == EClear::Tested))
+      return true;
+  }
+  // (c1 after) From the removal on every way, the pointer set to null
+  // before anything that disturbs, reads it or leaves the function: a walk
+  // of the ways out of the removal (not its own exceptional way: it didn't
+  // remove).
+  llvm::DenseSet<std::pair<unsigned, unsigned>> Seen;
+  llvm::SmallVector<std::pair<unsigned, unsigned>, 8> Work;
+  auto Next = [&](unsigned iFrom, unsigned iAt, bool bOwn) {
+    const CBlock &From = IR.Blocks[iFrom];
+    if (iAt < From.Instructions.size()) {
+      Work.push_back({iFrom, iAt});
+      return true;
+    }
+    // A block that ends returning or leaving: the pointer still points to
+    // what was removed.
+    if (From.Successors.empty())
+      return false;
+    for (const CEdge &Edge : From.Successors) {
+      if (bOwn && Edge.Kind != EEdge::Normal)
+        continue;
+      Work.push_back({Edge.Block, 0});
+    }
+    return true;
+  };
+  if (!Next(iBlock, iIndex + 1, true))
+    return false;
+  while (!Work.empty()) {
+    const auto [iAt, jAt] = Work.pop_back_val();
+    if (!Seen.insert({iAt, jAt}).second)
+      continue;
+    const CBlock &At = IR.Blocks[iAt];
+    if (jAt >= At.Instructions.size()) {
+      if (!Next(iAt, jAt, false))
+        return false;
+      continue;
+    }
+    const CInstruction &Each = At.Instructions[jAt];
+    if (Clears(Each))
+      continue;
+    if (Disturbs(Each) || Writes(Each, ~0u) ||
+        (Each.Op == EOp::Store && IsSlot(Each.Target)) ||
+        (Each.Op == EOp::Load && IsSlot(Each.Target)))
+      return false;
+    if (!Next(iAt, jAt + 1, false))
+      return false;
+  }
+  return true;
 }
 
 bool CVerification::fixedThis(const COperand &Operand,

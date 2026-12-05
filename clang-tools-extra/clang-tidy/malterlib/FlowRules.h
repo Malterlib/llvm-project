@@ -21,6 +21,7 @@
 #include "FlowContracts.h"
 #include "FlowSolver.h"
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include <optional>
 
@@ -67,6 +68,13 @@ enum class EAnnotation : uint8_t {
   /// that takes its const away can attempt. One rule with SetInConstructor:
   /// the members that never change.
   ConstMember,
+  /// `DMibActorEntryCleared(Member)` on a pointer member (CONTRACTS.md §2.3,
+  /// "D: a pointer member cleared with its entry"): every removal from Member
+  /// clears it in the same synchronous step. Its stores and loads are the
+  /// entries rows' (verifiedEntriesOf: a pointer declared
+  /// `DMibActorEntriesOf(Member)`, given only what wasn't looked up before a
+  /// suspension); this rule has the removals.
+  ActorEntryCleared,
 };
 
 /// The cell of the table a row is in (CONTRACTS.md §2).
@@ -175,6 +183,12 @@ enum class ESite : uint8_t {
   /// declared `DMibSetInConstructor` by value, outside the constructors and the
   /// destructor of its class acting on `This` (FixedHolder).
   HolderChanged,
+  /// A removal from a member some pointer of its class is declared
+  /// `DMibActorEntryCleared` of: an instruction lowered from what the phase
+  /// rule's one walk of the removals of a collection (ActorPhaseCheck
+  /// checkChange) found (CCaptureCredits::Removals), outside a constructor
+  /// or the destructor of the member's class acting on its object.
+  Removal,
   // Call (3).
   /// A parameter is checked at the call (the Argument sink); a result as a
   /// source; never through `DMibReturnsPart`.
@@ -238,6 +252,11 @@ enum class EProof : uint8_t {
   /// through the locals the lowering names); the solver makes nothing of
   /// these rows.
   NeverChanges,
+  /// Each pointer declared `DMibActorEntryCleared` of the member a removal
+  /// removes from, on the same object, is cleared in the removal's
+  /// synchronous step by the closed list of CVerification::removalCleared,
+  /// on the IR's blocks alone; the solver makes nothing of these rows.
+  Cleared,
 };
 
 /// One row of the contract table.
@@ -281,6 +300,10 @@ llvm::ArrayRef<CRow> runsInPlaceRows();
 /// malterlib-actor-phase; the credit ("stable") is
 /// malterlib-coroutine-actor-reference's.
 llvm::ArrayRef<CRow> fixedMemberRows();
+/// The rows of `DMibActorEntryCleared`: each removal from the member it names
+/// (verified by malterlib-actor-phase; its stores and loads are the entries
+/// rows').
+llvm::ArrayRef<CRow> entryClearedRows();
 /// The text of \p Annotation, as written in the source.
 llvm::StringRef annotationName(EAnnotation Annotation);
 /// The annotations of the rule \p Annotation is verified by (list D's two
@@ -372,6 +395,20 @@ struct CRowFinding {
   unsigned WhereKind = 0;
 };
 
+/// The phase rule's removal events of the members a pointer of their class is
+/// declared `DMibActorEntryCleared` of (ActorPhaseCheck: its one walk of what
+/// removes from a collection, checkChange, outside a constructor or the
+/// destructor of the member's class acting on its object): by the expression
+/// each is written as, the members it removes from. The rows of that
+/// annotation find each by the call or construction lowered from that
+/// expression (CInstruction::Source), never looked into.
+struct CRemovals {
+  llvm::DenseMap<const Stmt *, llvm::SmallVector<const FieldDecl *, 1>> Sites;
+  /// Those a call or construction of a verified root was lowered from; the
+  /// others are reported where they are written (nothing verified them).
+  llvm::DenseSet<const Stmt *> Met;
+};
+
 /// The credit query of coroutine-reference-capture (CONTRACTS.md §2.11):
 /// of each member of a closure, whether every value stored into it (a
 /// by-copy capture's value, a by-reference capture's address) is static or
@@ -447,6 +484,9 @@ struct CCaptureCredits {
   /// destructor). There the entries rule's refinements credit nothing
   /// (CONTRACTS.md §2.3, after the re-audit of the refinements); unset: never.
   std::function<bool(const Decl *Owner, const FieldDecl *Member)> RemovesFrom;
+  /// The phase rule's removal events of the members a pointer of their class
+  /// is declared `DMibActorEntryCleared` of (CRemovals); unset: none.
+  CRemovals *Removals = nullptr;
   /// The lists the verification of `DMibKeepsGivenFunction` reads (the
   /// SafeCallees names that vouch, FutureTypes, the shared SafeCallees),
   /// set by malterlib-coroutine-lambda-call; unset: nothing vouches by name
