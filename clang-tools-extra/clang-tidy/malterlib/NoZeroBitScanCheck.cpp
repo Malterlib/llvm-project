@@ -8668,24 +8668,63 @@ static const Expr *constCopySource(const Expr *E, const ASTContext &Context) {
       return true;
     }
     // Also bound to a reference member of an aggregate, `CSet Setter{_Bits}`
-    // of `unsigned &m_Bits`, which can write it.
+    // or `CSet Setter(_Bits)` of `unsigned &m_Bits`, which can write it.
+    // The traversal meets a braced list in the form it is written; the
+    // members are paired with their initializers in its semantic form, where
+    // designators and elided braces are resolved and the bases come first.
     bool VisitInitListExpr(InitListExpr *List) {
-      const auto *Record = List->getType()->getAsRecordDecl();
+      if (const InitListExpr *Semantic = semanticFormOf(List))
+        addAggregate(Semantic->getType(), Semantic->inits(),
+                     Semantic->getInitializedFieldInUnion());
+      return true;
+    }
+    bool VisitCXXParenListInitExpr(CXXParenListInitExpr *List) {
+      addAggregate(List->getType(), List->getInitExprs(),
+                   List->getInitializedFieldInUnion());
+      return true;
+    }
+    // \p Inits initialize an object of \p Type in the order of an aggregate's
+    // semantic initializers: its bases, then its named members (of a union,
+    // \p UnionField alone). A list the traversal doesn't meet, one made for
+    // elided braces or a nested designator (`{0, _Bits}`, `{.m_In.m_Bits =
+    // _Bits}`: a semantic list with no written form), is gone through here.
+    void addAggregate(QualType Type, llvm::ArrayRef<Expr *> Inits,
+                      const FieldDecl *UnionField) {
+      if (!spendWork())
+        return;
+      if (stackNearlyExhausted())
+        return withStack([&] { addAggregate(Type, Inits, UnionField); });
+      for (const Expr *Init : Inits)
+        if (const auto *Implicit = dyn_cast_or_null<InitListExpr>(Init);
+            Implicit && Implicit->isSemanticForm() &&
+            !Implicit->getSyntacticForm())
+          addAggregate(Implicit->getType(), Implicit->inits(),
+                       Implicit->getInitializedFieldInUnion());
+      const auto *Record = Type->getAsRecordDecl();
       if (!Record)
-        return true;
-      unsigned iInit = 0;
+        return;
+      auto Bind = [&](const FieldDecl *Field, const Expr *Init) {
+        const QualType FieldType = Field->getType();
+        if (FieldType->isReferenceType() &&
+            !FieldType.getNonReferenceType().isConstQualified())
+          add(Init);
+      };
+      if (Record->isUnion()) {
+        if (UnionField && !Inits.empty())
+          Bind(UnionField, Inits.front());
+        return;
+      }
+      size_t iInit = 0;
+      if (const auto *Class = dyn_cast<CXXRecordDecl>(Record);
+          Class && Class->hasDefinition())
+        iInit = Class->getNumBases();
       for (const FieldDecl *Field : Record->fields()) {
         if (Field->isUnnamedBitField())
           continue;
-        if (iInit >= List->getNumInits())
+        if (iInit >= Inits.size())
           break;
-        const QualType Type = Field->getType();
-        if (Type->isReferenceType() &&
-            !Type.getNonReferenceType().isConstQualified())
-          add(List->getInit(iInit));
-        ++iInit;
+        Bind(Field, Inits[iInit++]);
       }
-      return true;
     }
     // An output of inline assembly, `asm("" : "=r"(_Bits))`.
     bool VisitGCCAsmStmt(GCCAsmStmt *Assembly) {
