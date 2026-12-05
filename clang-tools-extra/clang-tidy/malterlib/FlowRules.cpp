@@ -5075,7 +5075,9 @@ bool CVerification::partCall(const CInstruction &Made, const COperand &Operand,
   const QualType Referent = Result->isPointerType()
                                 ? Result->getPointeeType()
                                 : Result.getNonReferenceType();
-  const unsigned Shift = Method->isExplicitObjectMemberFunction() ? 1 : Offset;
+  // Operand k is parameter k - Offset: of an explicit object, the object is
+  // parameter 0 too (objectShift).
+  const unsigned Shift = Offset;
   for (unsigned iOperand = 1; iOperand < Made.Operands.size(); ++iOperand) {
     if (iOperand - Shift >= Method->getNumParams())
       return false;
