@@ -87,8 +87,10 @@ private:
   /// \p To where there is one, where nothing can follow it.
   void reportGivenAway(const Expr *Site, const FieldDecl *Field,
                        const NamedDecl *To, ASTContext &Context);
+  /// \p Pointee: \p Target points to the object (a destructor called
+  /// through `->`).
   void checkFlagHolderAssignment(const Expr *Assignment, const Expr *Target,
-                                 ASTContext &Context);
+                                 ASTContext &Context, bool Pointee = false);
   /// \p Kept: \p Site keeps a view of the collection where it can outlive
   /// the function, in \p Receiver where that is a member: a constructor,
   /// destructor or default member initializer, which may remove themselves,

@@ -385,6 +385,11 @@ struct CPimpl : CPhaseActor
 	{
 		(void)mp_pInternal->m_Items.f_FindEqual("a");
 	}
+	void f_Q02() // W
+	{
+		mp_pInternal->~CInternal();
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+	}
 	DMibActorPhase(Destroy) void f_DestroyReset() // C
 	{
 		mp_pInternal.f_Clear();

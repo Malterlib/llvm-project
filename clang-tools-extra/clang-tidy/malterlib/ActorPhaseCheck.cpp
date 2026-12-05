@@ -1949,8 +1949,11 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   }
   if (const CMemberCall Destroy =
           memberCallOf(Result.Nodes.getNodeAs<CallExpr>("destroy"))) {
+    // Of what the object designates, also through `->`,
+    // `mp_pInternal->~CInternal()`.
     if (const Expr *Object = Destroy->getImplicitObjectArgument()) {
-      checkFlagHolderAssignment(Destroy, Object, Context);
+      checkFlagHolderAssignment(Destroy, Object, Context,
+                                /*Pointee=*/Destroy->isArrow());
     }
     return;
   }
@@ -3115,7 +3118,8 @@ void ActorPhaseCheck::checkEntryClearedDeclaration(const Decl *Declared,
 
 void ActorPhaseCheck::checkFlagHolderAssignment(const Expr *Assignment,
                                                 const Expr *Target,
-                                                ASTContext &Context) {
+                                                ASTContext &Context,
+                                                bool Pointee) {
   if (unanswerable(Target))
     return;
   // Not what never runs, like in a branch of an `if constexpr` that is
@@ -3130,7 +3134,9 @@ void ActorPhaseCheck::checkFlagHolderAssignment(const Expr *Assignment,
   if (const auto *Member = dyn_cast<MemberExpr>(Target->IgnoreParenImpCasts());
       Member && annotatedPhases(Member->getMemberDecl(), AnnotationActorPhaseFlag))
     return;
-  const QualType Type = Target->getType().getNonReferenceType();
+  const QualType Type = Pointee && Target->getType()->isPointerType()
+                            ? Target->getType()->getPointeeType()
+                            : Target->getType().getNonReferenceType();
   // Assigning an object that holds an annotated collection replaces it, and
   // with it its entries.
   if (const auto *Member = dyn_cast<MemberExpr>(Target->IgnoreParenImpCasts());
