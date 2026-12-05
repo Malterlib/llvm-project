@@ -3953,6 +3953,21 @@ static const FunctionDecl *declaringFunction(const ValueDecl *Variable,
 
 static bool derivesFrom(const CXXRecordDecl *Class, const CXXRecordDecl *Base);
 
+/// The member initializer of a constructor whose initializer is \p Child,
+/// where \p Parent, the parent the AST gives it, is that constructor.
+static const CXXCtorInitializer *memberInitializerOf(const DynTypedNode &Parent,
+                                                     const Expr *Child) {
+  const auto *Constructor = Parent.get<CXXConstructorDecl>();
+  if (!Constructor || !Child)
+    return nullptr;
+  for (const CXXCtorInitializer *Init : Constructor->inits())
+    if (Init->getInit() &&
+        Init->getInit()->IgnoreImplicit()->IgnoreParens() ==
+            Child->IgnoreImplicit()->IgnoreParens())
+      return Init;
+  return nullptr;
+}
+
 /// Whether \p Record is the collection class \p Collection, or a class one of
 /// them derives from, like `TCMap` of a `TCSet`.
 static bool collectionClass(const CXXRecordDecl *Record,
@@ -4719,7 +4734,8 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const FieldDecl *Field,
   // `CAlias(mp_Items)`.
   if (Parent.get<InitListExpr>() || Parent.get<CXXParenListInitExpr>()) {
     if (bindsMutableReferenceMember(Parent.get<Expr>(), Child)) {
-      checkChange(Parent.get<Expr>(), Object, nullptr, Field, Phases, Context);
+      checkChange(Parent.get<Expr>(), Object, nullptr, Field, Phases, Context,
+                  /*Kept=*/true);
       return;
     }
     // A pointer to it that isn't to const put in an element or a member,
@@ -4755,7 +4771,8 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const FieldDecl *Field,
           // element points to anywhere.
           const CStorageUses Uses = storageUsesOf(Name, 1, Context);
           if (Uses.bWritten || Uses.bGiven || Uses.bKept)
-            checkChange(Child, Object, nullptr, Field, Phases, Context);
+            checkChange(Child, Object, nullptr, Field, Phases, Context,
+                        /*Kept=*/true);
           continue;
         }
         // Not another element, by a constant index.
@@ -4777,7 +4794,8 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const FieldDecl *Field,
       if (Value->getSourceRange() == Child->getSourceRange()) {
         const CStorageUses Uses = storageUsesOf(Value, 0, Context);
         if (Uses.bWritten || Uses.bGiven || Uses.bKept)
-          checkChange(Child, Object, nullptr, Field, Phases, Context);
+          checkChange(Child, Object, nullptr, Field, Phases, Context,
+                      /*Kept=*/true);
         break;
       }
     return;
@@ -4792,13 +4810,33 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const FieldDecl *Field,
       const QualType Type = Constructor->getParamDecl(iArgument)->getType();
       // By a non-const reference, or a pointer to it, like an alias `auto
       // *pItems = &mp_Items` given on, like to a function.
+      // Kept by the object it makes, which can outlive where it is made.
       if ((Type->isReferenceType() &&
            !Type.getNonReferenceType().isConstQualified()) ||
           (Type->isPointerType() && !pointsToConst(Type) &&
            Child->getType()->isPointerType()))
-        checkChange(Construct, Object, nullptr, Field, Phases, Context);
+        checkChange(Construct, Object, nullptr, Field, Phases, Context,
+                    /*Kept=*/true);
     }
     return;
+  }
+  // Bound to a non-const reference member, by a constructor's member
+  // initializer, `mr_Items(mp_Items)`, or a default member initializer,
+  // `TCMap<int, int> &mr_Items = mp_Items;`: kept where it outlives the
+  // constructor.
+  {
+    const ValueDecl *Member = nullptr;
+    if (const auto *Init = memberInitializerOf(Parent, Child))
+      Member = Init->getMember();
+    else
+      Member = Parent.get<FieldDecl>();
+    if (Member) {
+      if (Member->getType()->isReferenceType() &&
+          !Member->getType().getNonReferenceType().isConstQualified())
+        checkChange(Use, Object, nullptr, Field, Phases, Context,
+                    /*Kept=*/true, Member);
+      return;
+    }
   }
   // A non-const pointer or reference to the collection is an alias of it,
   // like the range of a loop over it, whose uses are checked the same way,
@@ -4837,7 +4875,11 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const FieldDecl *Field,
     // Kept where it isn't followed, like in a member, it can be used
     // anywhere.
     if (!Alias || !Alias->hasLocalStorage()) {
-      checkChange(Binary, Object, nullptr, Field, Phases, Context);
+      const auto *Receiver =
+          dyn_cast<MemberExpr>(Binary->getLHS()->IgnoreParenImpCasts());
+      checkChange(Binary, Object, nullptr, Field, Phases, Context,
+                  /*Kept=*/true,
+                  Receiver ? Receiver->getMemberDecl() : nullptr);
       return;
     }
   }
@@ -4875,7 +4917,21 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const FieldDecl *Field,
           pointsToConst(AddressChild->getType()))))
       return;
     if (!Alias) {
-      checkChange(Unary, Object, nullptr, Field, Phases, Context);
+      // Given to a function, a change where it is given; anywhere else, a
+      // member, a member's initializer, an object it makes, kept.
+      const ValueDecl *Receiver = nullptr;
+      if (const auto *Init = memberInitializerOf(AddressParent, AddressChild))
+        Receiver = Init->getMember();
+      else if (const auto *Initialized = AddressParent.get<FieldDecl>())
+        Receiver = Initialized;
+      else if (const auto *Assign = AddressParent.get<BinaryOperator>())
+        if (const auto *Target =
+                dyn_cast<MemberExpr>(Assign->getLHS()->IgnoreParenImpCasts()))
+          Receiver = Target->getMemberDecl();
+      const auto *Given = AddressParent.get<CallExpr>();
+      checkChange(Unary, Object, nullptr, Field, Phases, Context,
+                  /*Kept=*/!Given || isa<CXXOperatorCallExpr>(Given),
+                  Receiver);
       return;
     }
   }
@@ -5836,7 +5892,13 @@ static bool rootRemovesFrom(const Decl *Owner, const FieldDecl *Member,
 
 void ActorPhaseCheck::checkChange(const Expr *Site, const Expr *Object,
                                   const Expr *Key, const FieldDecl *Field,
-                                  unsigned Phases, ASTContext &Context) {
+                                  unsigned Phases, ASTContext &Context,
+                                  bool Kept, const ValueDecl *Receiver) {
+  // Kept in a member declared to lose entries in the same phases, whose uses
+  // are checked as its own in every unit.
+  if (Kept && Receiver &&
+      annotatedPhases(Receiver, AnnotationActorEntries) == Phases)
+    return;
   // Of a local object of its own, a copy like `auto Copy = mp_State`, whose
   // collections are its own, also captured by a lambda, `[&Copy] {
   // Copy.m_Items.f_Clear(); }`, or copied into one, `[Copy]`.
@@ -5877,8 +5939,12 @@ void ActorPhaseCheck::checkChange(const Expr *Site, const Expr *Object,
         const auto *Class = dyn_cast<CXXRecordDecl>(Member->getParent());
         if (Class && isOwnActorObject(Object, &Context) && !Deferred &&
             (Class->getCanonicalDecl() == FieldClass->getCanonicalDecl() ||
-             derivesFrom(Class, FieldClass) || isHeldByThis(Object)))
+             derivesFrom(Class, FieldClass) || isHeldByThis(Object))) {
+          // A view kept by a default member initializer outlives it.
+          if (Kept)
+            reportGivenAway(Site, Field, nullptr, Context);
           return;
+        }
         Where = Member;
       } else if (const auto *Variable = Node.get<VarDecl>()) {
         Where = Variable;
@@ -5904,8 +5970,12 @@ void ActorPhaseCheck::checkChange(const Expr *Site, const Expr *Object,
       (isa<CXXConstructorDecl>(Method) || isa<CXXDestructorDecl>(Method)) &&
       isOwnActorObject(Object, &Context) && !Deferred) {
     const auto *FieldClass = dyn_cast<CXXRecordDecl>(Field->getParent());
-    if (!FieldClass || isHeldByThis(Object))
+    if (!FieldClass || isHeldByThis(Object)) {
+      // A view kept where it outlives the constructor or destructor.
+      if (Kept)
+        reportGivenAway(Site, Field, nullptr, Context);
       return;
+    }
   }
   // A removal the pointers declared DMibActorEntryCleared of the member must
   // be cleared in (the new engine's rows of that annotation verify each,
@@ -5928,8 +5998,15 @@ void ActorPhaseCheck::checkChange(const Expr *Site, const Expr *Object,
   // (removalsAllowedIn).
   const unsigned EntryPhases = Phases & ~ActorPhase_Owner;
   if (removalsAllowedIn(Enclosing, Deferred, Field, Phases) &&
-      isOwnActorObject(Object, &Context))
+      isOwnActorObject(Object, &Context)) {
+    // Of a constructor or destructor, a view kept outlives it; in a function
+    // of the phases, the phases only begin, so later uses are in them too.
+    if (Kept && isa_and_nonnull<CXXConstructorDecl, CXXDestructorDecl>(
+                    Enclosing) &&
+        !Deferred)
+      reportGivenAway(Site, Field, nullptr, Context);
     return;
+  }
   // The call that added the entry with a fresh key removes it by that key.
   if ((Phases & ActorPhase_Owner) &&
       isOwnEntryKey(Key, Field, Enclosing, FreshKeyFunctionList, Context,

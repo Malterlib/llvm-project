@@ -1331,6 +1331,21 @@ operator, which holds that instantiation's variable (the outer function holds
 the pattern). A stated limit: a generic lambda that is never called is never
 instantiated, so its body, which never runs, isn't checked.
 
+A non-const pointer or reference to the collection kept where it outlives
+the function, in a member (also a member of a member held by value, an array
+element, a slot reached through a member), a reference member's initializer
+(``mr_Items(mp_Items)``, also a default member initializer
+``TCMap<...> &mr_Items = mp_Items;``), the braces of a class holding a
+reference, or an object made from it, is a change where it is formed. A
+constructor, destructor or default member initializer, which may remove
+themselves, report it as given away: what keeps it can use it after they
+end. A function of the collection's phases may keep one (the phases only
+begin). A member declared ``DMibActorEntries`` with the same phases may keep
+one anywhere: its own uses are checked as that collection's, in every unit.
+A stated limit: a holder of the collection (or the actor) given by a
+non-const reference to a function without a body in the unit is followed in
+the unit that has the body, whose uses name the annotated member.
+
 ``operator[]`` and ``operator()`` stay lookups, and the other operators are
 decided by their kind, as before. A stated limit: an inner collection of a
 nested annotated collection, ``mp_Nested["a"].f_Clear()``, is a value of an

@@ -267,3 +267,78 @@ void CLater::f_StopCaller() // C
 {
 	f_Conflict();
 }
+
+// F6 / N1: a non-const pointer or reference to the collection kept, by a
+// constructor or a default member initializer, where it outlives it is
+// reported where it is formed, as in a normal function; unless what keeps it
+// is a member declared to lose entries in the same phases, whose own uses are
+// checked.
+struct CInner
+{
+	TCMap<CStr, CEntry> *m_pMap = nullptr;
+};
+struct CRefHolder
+{
+	TCMap<CStr, CEntry> &m_Map;
+};
+struct CKeeper
+{
+	CKeeper(TCMap<CStr, CEntry> &_Map);
+};
+struct CAliases : CPhaseActor
+{
+	DMibActorEntries(Destroy) TCMap<CStr, CEntry> mp_Map;
+	TCMap<CStr, CEntry> &mr_Alias = mp_Map; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'mp_Map' is given away here where the check can't follow it,{{.*}}
+	TCMap<CStr, CEntry> *mp_pAlias = &mp_Map; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'mp_Map' is given away here where the check can't follow it,{{.*}}
+	CRefHolder mp_RefHolder{mp_Map}; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'mp_Map' is given away here where the check can't follow it,{{.*}}
+	TCMap<CStr, CEntry> &mr_Init;
+	TCMap<CStr, CEntry> *mp_pInit;
+	TCMap<CStr, CEntry> *mp_pBody = nullptr;
+	CInner mp_Inner;
+	CInner mp_Inners[2];
+	DMibActorEntries(Destroy) TCMap<CStr, CEntry> &mr_Followed = mp_Map; // C
+	DMibActorEntries(Destroy) TCMap<CStr, CEntry> *mp_pFollowed = nullptr;
+	TCMap<CStr, CEntry> const &mr_Const = mp_Map; // C
+
+	CAliases()
+		: mr_Init(mp_Map) // W
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Map' is given away here where the check can't follow it,{{.*}}
+		, mp_pInit(&mp_Map) // W
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Map' is given away here where the check can't follow it,{{.*}}
+	{
+		mp_pBody = &mp_Map; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Map' is given away here where the check can't follow it,{{.*}}
+		mp_Inner.m_pMap = &mp_Map; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'mp_Map' is given away here where the check can't follow it,{{.*}}
+		mp_Inners[0].m_pMap = &mp_Map; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'mp_Map' is given away here where the check can't follow it,{{.*}}
+		CKeeper Keeper(mp_Map); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'mp_Map' is given away here where the check can't follow it,{{.*}}
+		mp_pFollowed = &mp_Map; // C
+		auto *pLocal = &mp_Map; // C
+		pLocal->f_Clear(); // C
+	}
+	void f_H01() // C (the binding is reported)
+	{
+		mr_Alias.f_Clear();
+	}
+	void f_H02() // C (the binding is reported)
+	{
+		(void)mp_pAlias->f_FindEqual("a");
+	}
+	void f_Followed() // W
+	{
+		mr_Followed.f_Clear();
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mr_Followed' is declared to lose entries only in Destroy, b{{.*}}
+		mp_pFollowed->f_Clear();
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_pFollowed' is declared to lose entries only in Destroy, {{.*}}
+	}
+	void f_Normal() // W (as before)
+	{
+		mp_pBody = &mp_Map;
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+	}
+};

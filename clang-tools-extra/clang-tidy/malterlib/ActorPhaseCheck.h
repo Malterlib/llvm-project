@@ -89,9 +89,15 @@ private:
                        const NamedDecl *To, ASTContext &Context);
   void checkFlagHolderAssignment(const Expr *Assignment, const Expr *Target,
                                  ASTContext &Context);
+  /// \p Kept: \p Site keeps a view of the collection where it can outlive
+  /// the function, in \p Receiver where that is a member: a constructor,
+  /// destructor or default member initializer, which may remove themselves,
+  /// report it as given away, and a member declared DMibActorEntries with the
+  /// same phases follows it.
   void checkChange(const Expr *Site, const Expr *Object, const Expr *Key,
                    const FieldDecl *Field, unsigned Phases,
-                   ASTContext &Context);
+                   ASTContext &Context, bool Kept = false,
+                   const ValueDecl *Receiver = nullptr);
   /// Reports what the verification of the annotations finds
   /// (verifyAnnotations).
   void reportVerification(const CVerifyFinding &Finding, ASTContext &Context);
