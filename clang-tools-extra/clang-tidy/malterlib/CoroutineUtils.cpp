@@ -15421,10 +15421,209 @@ const Expr *CAsyncDestroyFunction::cleanupOf(const CallExpr *Call) const {
              : nullptr;
 }
 
+/// What a future of the framework, `TCFuture` or `TCFutureWithFlags` (also
+/// through `TCUnsafeFuture`), \p Type gives when it is awaited; null of
+/// another type.
+static QualType asyncDestroyFutureGives(QualType Type) {
+  if (Type.isNull())
+    return {};
+  const auto *Specialization = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      Type.getNonReferenceType()->getAsCXXRecordDecl());
+  if (!Specialization || !Specialization->getSpecializedTemplate()
+                              ->getIdentifier())
+    return {};
+  const StringRef Name =
+      identifierTextOf(Specialization->getSpecializedTemplate());
+  if (Name != "TCFuture" && Name != "TCFutureWithFlags")
+    return {};
+  return futureValueType(Type.getNonReferenceType());
+}
+
+/// The result type of the member function \p Name of \p Record or of one of
+/// its bases (a function or a function template), the first found; null of
+/// none.
+static QualType memberResultOf(const CXXRecordDecl *Record,
+                               DeclarationName Name, int Depth = 0) {
+  if (!Record || Depth > 8 || !Record->hasDefinition())
+    return {};
+  Record = Record->getDefinition();
+  for (const NamedDecl *Found : Record->lookup(Name)) {
+    const NamedDecl *Each = Found->getUnderlyingDecl();
+    if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each))
+      Each = Template->getTemplatedDecl();
+    if (const auto *Method = dyn_cast<CXXMethodDecl>(Each))
+      return Method->getReturnType();
+  }
+  for (const CXXBaseSpecifier &Base : Record->bases())
+    if (const QualType Result =
+            memberResultOf(Base.getType()->getAsCXXRecordDecl(), Name,
+                           Depth + 1);
+        !Result.isNull())
+      return Result;
+  return {};
+}
+
+/// Whether awaiting a value of \p Type gives a guard: a class whose
+/// `await_resume`, also through its `operator co_await`, gives a class with
+/// a destructor of its own. What isn't complete or is dependent can't be told
+/// here and is taken to: it is decided where it is instantiated.
+static bool awaitsToGuard(QualType Type, const ASTContext &Context,
+                          int Depth = 0) {
+  if (Type.isNull())
+    return false;
+  Type = Type.getNonReferenceType();
+  if (Type->isDependentType() || Type->isUndeducedType())
+    return true;
+  const CXXRecordDecl *Record = Type->getAsCXXRecordDecl();
+  if (!Record)
+    return false;
+  if (!Record->hasDefinition())
+    return true;
+  auto &Names = const_cast<ASTContext &>(Context);
+  QualType Guard = memberResultOf(
+      Record, DeclarationName(&Names.Idents.get("await_resume")));
+  if (Guard.isNull()) {
+    const QualType Awaiter = memberResultOf(
+        Record, Names.DeclarationNames.getCXXOperatorName(OO_Coawait));
+    return !Awaiter.isNull() && Depth < 2 &&
+           awaitsToGuard(Awaiter, Context, Depth + 1);
+  }
+  Guard = Guard.getNonReferenceType();
+  if (Guard->isDependentType() || Guard->isUndeducedType())
+    return true;
+  const CXXRecordDecl *GuardRecord = Guard->getAsCXXRecordDecl();
+  if (!GuardRecord)
+    return false;
+  return !GuardRecord->hasDefinition() ||
+         GuardRecord->getDefinition()->hasNonTrivialDestructor();
+}
+
+EAsyncDestroyMisuse asyncDestroyMisuse(const FunctionDecl *Function) {
+  if (!Function || isLambdaFunction(Function) ||
+      isa<CXXConstructorDecl, CXXDestructorDecl, CXXConversionDecl,
+          CXXDeductionGuideDecl>(Function) ||
+      Function->getOverloadedOperator() != OO_None ||
+      !Function->getIdentifier())
+    return EAsyncDestroyMisuse::Kind;
+  const QualType Result = Function->getReturnType();
+  const QualType Gives = asyncDestroyFutureGives(Result);
+  if (!awaitsToGuard(Gives.isNull() ? Result : Gives,
+                     Function->getASTContext()))
+    return EAsyncDestroyMisuse::Result;
+  unsigned nCleanups = 0;
+  for (unsigned iParameter = 0; iParameter < Function->getNumParams();
+       ++iParameter)
+    if (statedAnnotation(Function, iParameter, AnnotationRunsAtScopeEnd))
+      ++nCleanups;
+  if (nCleanups > 1)
+    return EAsyncDestroyMisuse::SeveralCleanups;
+  return EAsyncDestroyMisuse::None;
+}
+
+EAsyncDestroyParameterMisuse
+asyncDestroyParameterMisuse(const FunctionDecl *Function, unsigned iParameter,
+                            bool Read) {
+  if (!Function || iParameter >= Function->getNumParams())
+    return EAsyncDestroyParameterMisuse::NotDeclared;
+  if (!statedAnnotation(Function, std::nullopt, AnnotationReturnsAsyncDestroy))
+    return EAsyncDestroyParameterMisuse::NotDeclared;
+  // The type as written: of an instantiation, its pattern's parameter at the
+  // same place where the pattern has the same number, so that a forwarding
+  // reference is one.
+  QualType Type = Function->getParamDecl(iParameter)->getType();
+  if (const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern();
+      Pattern && Pattern->getNumParams() == Function->getNumParams())
+    Type = Pattern->getParamDecl(iParameter)->getType();
+  if (Read) {
+    if (Type->isPointerType())
+      return EAsyncDestroyParameterMisuse::Pointer;
+    if (Type->isRValueReferenceType())
+      return EAsyncDestroyParameterMisuse::RValue;
+    if (!Type->isLValueReferenceType())
+      return EAsyncDestroyParameterMisuse::ByValue;
+    return EAsyncDestroyParameterMisuse::None;
+  }
+  const QualType Held = Type.getNonReferenceType();
+  if (!Held->isDependentType() && !Held->isUndeducedType() &&
+      !holdsCallableAnywhere(Held, Function->getASTContext()))
+    return EAsyncDestroyParameterMisuse::NotCallable;
+  return EAsyncDestroyParameterMisuse::None;
+}
+
+namespace {
+/// Of each function, what its declarations make it (declaredAsyncDestroyOf),
+/// told once.
+struct CDeclaredAsyncDestroys {
+  llvm::DenseMap<const FunctionDecl *, CAsyncDestroyFunction> Of;
+};
+} // namespace
+
+/// \p Function as declared `DMibReturnsAsyncDestroy` (by statedAnnotation's
+/// one rule), when that credits: its cleanup the parameter declared
+/// `DMibRunsAtScopeEnd`, what the guard reads its parameters declared
+/// `DMibReadAtScopeEnd`, and its object when it is also declared
+/// `DMibResultEndsBeforeObject`. Empty otherwise.
+static CAsyncDestroyFunction
+declaredAsyncDestroyOf(const FunctionDecl *Function) {
+  auto &Of = astCache<CDeclaredAsyncDestroys>(Function->getASTContext()).Of;
+  if (auto It = Of.find(Function); It != Of.end())
+    return It->second;
+  CAsyncDestroyFunction Destroy;
+  // Only what has an annotation somewhere is asked further: most functions
+  // have none.
+  auto HasAnnotations = [](const FunctionDecl *Each) {
+    if (!Each)
+      return false;
+    for (const FunctionDecl *Redeclaration : Each->redecls())
+      if (Redeclaration->hasAttr<AnnotateAttr>())
+        return true;
+    return false;
+  };
+  bool Annotated = false;
+  for (const FunctionDecl *Each = Function; Each && !Annotated;) {
+    Annotated = HasAnnotations(Each);
+    const FunctionDecl *Next = Each->getTemplateInstantiationPattern();
+    if (!Next)
+      Next = Each->getInstantiatedFromMemberFunction();
+    if (Next == Each)
+      break;
+    Each = Next;
+  }
+  if (Annotated &&
+      statedAnnotation(Function, std::nullopt, AnnotationReturnsAsyncDestroy) &&
+      asyncDestroyMisuse(Function) == EAsyncDestroyMisuse::None) {
+    Destroy.Function = Function;
+    Destroy.Declared = true;
+    Destroy.Name = identifierTextOf(Function);
+    Destroy.Future = !asyncDestroyFutureGives(Function->getReturnType()).isNull();
+    for (unsigned iParameter = 0; iParameter < Function->getNumParams();
+         ++iParameter) {
+      if (statedAnnotation(Function, iParameter, AnnotationRunsAtScopeEnd) &&
+          asyncDestroyParameterMisuse(Function, iParameter, false) ==
+              EAsyncDestroyParameterMisuse::None)
+        Destroy.Cleanup = iParameter;
+      if (statedAnnotation(Function, iParameter, AnnotationReadAtScopeEnd) &&
+          asyncDestroyParameterMisuse(Function, iParameter, true) ==
+              EAsyncDestroyParameterMisuse::None)
+        Destroy.ReadAtScopeEnd.push_back(iParameter);
+    }
+    const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+    Destroy.Object = Method && Method->isInstance() &&
+                     statedAnnotation(Function, std::nullopt,
+                                      AnnotationResultEndsBeforeObject);
+  }
+  Of[Function] = Destroy;
+  return Destroy;
+}
+
 CAsyncDestroyFunction asyncDestroyOf(const FunctionDecl *Function) {
   CAsyncDestroyFunction Destroy;
   if (!Function || !Function->getIdentifier())
     return Destroy;
+  // A function declared so is judged by its declarations; one not declared
+  // so, by the table (AsyncDestroyFunctions).
+  if (CAsyncDestroyFunction Declared = declaredAsyncDestroyOf(Function))
+    return Declared;
   const StringRef Name = identifierTextOf(Function);
   if (!llvm::is_contained(llvm::ArrayRef<StringRef>(AsyncDestroyFunctions),
                           Name))
@@ -15442,8 +15641,17 @@ CAsyncDestroyFunction asyncDestroyCall(const CallExpr *Call) {
 const CallExpr *asAsyncDestroyCall(const Expr *E,
                                    CAsyncDestroyFunction *Destroy) {
   const CallExpr *Call = asFreeFunctionCall(E);
+  // Also a member function declared so, whose awaiter is its result, not
+  // what a future gives, which is awaited first.
+  if (!Call && E)
+    if (const auto *Member = dyn_cast<CXXMemberCallExpr>(
+            E->IgnoreImplicit()->IgnoreParens()->IgnoreImplicit())) {
+      const CAsyncDestroyFunction Declared = asyncDestroyCall(Member);
+      if (Declared.Declared && !Declared.Future)
+        Call = Member;
+    }
   CAsyncDestroyFunction Found = asyncDestroyCall(Call);
-  if (!Found)
+  if (!Found || Found.Future)
     return nullptr;
   if (Destroy)
     *Destroy = std::move(Found);

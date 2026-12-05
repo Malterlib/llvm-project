@@ -9,6 +9,7 @@
 #ifndef LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_ASYNCDESTROYCHECK_H
 #define LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_ASYNCDESTROYCHECK_H
 
+#include "CoroutineUtils.h"
 #include "MalterlibCheck.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -36,6 +37,7 @@ public:
   void onStartOfTranslationUnit() override {
     Repeated.invalidate();
     Indices.clear();
+    ReportedResults.clear();
   }
   std::optional<TraversalKind> getCheckTraversalKind() const override {
     return TK_AsIs;
@@ -47,6 +49,10 @@ private:
   /// body of \p Function, its call operator or what that is instantiated as.
   void checkCleanup(const LambdaExpr *Cleanup, const FunctionDecl *Function,
                     StringRef Name, ASTContext &Context);
+  /// The misuses of the annotations of an async destroy on \p Function and
+  /// its parameters, at the declaration.
+  void judgeAsyncDestroyDeclaration(const FunctionDecl *Function,
+                                    ASTContext &Context);
   void checkScopeExit(const Expr *Divide, const Expr *Left, const Expr *Right,
                       ASTContext &Context);
   /// The nodes checked before in the translation unit.
@@ -61,6 +67,9 @@ private:
   };
   const CFunctionIndex &indexOf(const FunctionDecl *Function);
   llvm::DenseMap<const FunctionDecl *, CFunctionIndex> Indices;
+  /// The written declarations whose result was reported as one that can't be
+  /// awaited for a guard, by one of their instantiations, reported once.
+  llvm::DenseSet<const Decl *> ReportedResults;
 };
 
 } // namespace clang::tidy::malterlib

@@ -86,6 +86,33 @@ inline constexpr llvm::StringLiteral AnnotationDistinct =
 inline constexpr llvm::StringLiteral AnnotationReturnsNew =
     "malterlib-returns-new";
 
+/// The annotations of functions that return an async destroy, read by
+/// malterlib-async-destroy (asyncDestroyOf), each with the name of its macro
+/// as the reports print it. The names are provisional: this table is the one
+/// place they are spelled in the checks.
+/// A function whose result, or what its future gives, is the awaiter of an
+/// async destroy.
+inline constexpr llvm::StringLiteral AnnotationReturnsAsyncDestroy =
+    "malterlib-returns-async-destroy";
+inline constexpr llvm::StringLiteral MacroReturnsAsyncDestroy =
+    "DMibReturnsAsyncDestroy";
+/// A reference parameter of such a function whose argument the guard uses
+/// when the scope ends.
+inline constexpr llvm::StringLiteral AnnotationReadAtScopeEnd =
+    "malterlib-read-at-scope-end";
+inline constexpr llvm::StringLiteral MacroReadAtScopeEnd =
+    "DMibReadAtScopeEnd";
+/// The callable parameter of such a function that is the cleanup.
+inline constexpr llvm::StringLiteral AnnotationRunsAtScopeEnd =
+    "malterlib-runs-at-scope-end";
+inline constexpr llvm::StringLiteral MacroRunsAtScopeEnd =
+    "DMibRunsAtScopeEnd";
+/// The object form: a member function whose result ends before its object
+/// (malterlib-coroutine-unsafe-this verifies it), whose guard uses the
+/// object when the scope ends.
+inline constexpr llvm::StringLiteral AnnotationResultEndsBeforeObject =
+    "malterlib-result-ends-before-object";
+
 /// The member functions of the standard library that give an iterator,
 /// which can remove the entry it is at; the Malterlib options file adds
 /// Malterlib's, IteratorMethods. The ones that remove entries are

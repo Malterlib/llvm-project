@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "AsyncDestroyCheck.h"
+#include "ActorAnnotations.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
 #include "NamingUtils.h"
@@ -23,6 +24,7 @@
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "clang/Analysis/CFG.h"
 #include "clang/Basic/Builtins.h"
+#include "clang/Lex/Lexer.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallPtrSet.h"
@@ -64,6 +66,72 @@ AST_MATCHER(FunctionDecl, returnsAsyncDestroy) {
 }
 } // namespace
 
+/// The annotations of an async destroy (AnnotationReturnsAsyncDestroy), with
+/// the names of their macros.
+static constexpr std::pair<StringRef, StringRef> AsyncDestroyAnnotations[] = {
+    {AnnotationReturnsAsyncDestroy, MacroReturnsAsyncDestroy},
+    {AnnotationReadAtScopeEnd, MacroReadAtScopeEnd},
+    {AnnotationRunsAtScopeEnd, MacroRunsAtScopeEnd}};
+
+/// The annotation of an async destroy written on \p D itself, not inherited
+/// from another declaration of it; null of none.
+static const AnnotateAttr *writtenAsyncDestroyAnnotation(const Decl *D,
+                                                         StringRef Kind) {
+  for (const auto *Attribute : D->specific_attrs<AnnotateAttr>())
+    if (Attribute->getAnnotation() == Kind && !Attribute->isInherited())
+      return Attribute;
+  return nullptr;
+}
+
+/// Whether one of the annotations of an async destroy is written on \p D.
+static bool hasAsyncDestroyAnnotation(const Decl *D) {
+  if (!D->hasAttrs())
+    return false;
+  return llvm::any_of(AsyncDestroyAnnotations, [&](const auto &Annotation) {
+    return writtenAsyncDestroyAnnotation(D, Annotation.first) != nullptr;
+  });
+}
+
+namespace {
+/// Whether one of the annotations of an async destroy is written on \p Node
+/// or one of its parameters, or it is declared so (asyncDestroyOf).
+AST_MATCHER(FunctionDecl, declaresAsyncDestroy) {
+  auto Written = [](const FunctionDecl *Function) {
+    return hasAsyncDestroyAnnotation(Function) ||
+           llvm::any_of(Function->parameters(),
+                        [](const ParmVarDecl *Parameter) {
+                          return hasAsyncDestroyAnnotation(Parameter);
+                        });
+  };
+  if (Written(&Node) || asyncDestroyOf(&Node).Declared)
+    return true;
+  // An override of one declared so, which must be declared the same.
+  if (const auto *Method = dyn_cast<CXXMethodDecl>(&Node);
+      Method && Method->size_overridden_methods() != 0)
+    return llvm::any_of(Method->overridden_methods(),
+                        [&](const CXXMethodDecl *Overridden) {
+                          return Written(Overridden) ||
+                                 asyncDestroyOf(Overridden).Declared;
+                        });
+  return false;
+}
+
+/// Whether one of the annotations of an async destroy is written on \p Node,
+/// which isn't a function or a parameter.
+AST_MATCHER(Decl, otherAsyncDestroyAnnotation) {
+  return !isa<FunctionDecl, ParmVarDecl>(Node) &&
+         hasAsyncDestroyAnnotation(&Node);
+}
+
+/// Whether \p Node's call operator or one of its parameters is annotated as
+/// an async destroy.
+AST_MATCHER(LambdaExpr, lambdaAsyncDestroyAnnotation) {
+  return llvm::any_of(AsyncDestroyAnnotations, [&](const auto &Annotation) {
+    return annotatedLambda(&Node, Annotation.first);
+  });
+}
+} // namespace
+
 void AsyncDestroyCheck::registerMatchers(MatchFinder *Finder) {
   registerFunctionBoundary(Finder);
   Finder->addMatcher(
@@ -102,6 +170,15 @@ void AsyncDestroyCheck::registerMatchers(MatchFinder *Finder) {
                argumentCountIs(1), unless(isInUnevaluatedContext()))
           .bind("scopeExit"),
       this);
+  // The declarations of functions that return an async destroy and their
+  // parameters: their misuses, and the bodies of those declared so. Also
+  // where the annotations are written on what they aren't for.
+  Finder->addMatcher(functionDecl(declaresAsyncDestroy()).bind("declared"),
+                     this);
+  Finder->addMatcher(decl(otherAsyncDestroyAnnotation()).bind("otherDeclared"),
+                     this);
+  Finder->addMatcher(
+      lambdaExpr(lambdaAsyncDestroyAnnotation()).bind("lambdaDeclared"), this);
 }
 
 namespace {
@@ -151,6 +228,35 @@ void AsyncDestroyCheck::check(const MatchFinder::MatchResult &Result) {
     return;
   if (Repeated.repeated(Result))
     return;
+  // The declarations of the annotations, also of a template, at the
+  // declaration as written.
+  if (const auto *Function = Result.Nodes.getNodeAs<FunctionDecl>("declared")) {
+    judgeAsyncDestroyDeclaration(Function, *Result.Context);
+    return;
+  }
+  if (const auto *Lambda = Result.Nodes.getNodeAs<LambdaExpr>("lambdaDeclared")) {
+    for (const auto &[Kind, Macro] : AsyncDestroyAnnotations)
+      if (annotatedLambda(Lambda, Kind))
+        diag(Lambda->getBeginLoc(),
+             "a lambda or one of its parameters is declared %0, which on a "
+             "lambda is a misuse: its body isn't verified as a function's, so "
+             "nothing is credited; declare a named function so instead")
+            << Macro;
+    return;
+  }
+  if (const auto *Other = Result.Nodes.getNodeAs<Decl>("otherDeclared")) {
+    for (const auto &[Kind, Macro] : AsyncDestroyAnnotations)
+      if (writtenAsyncDestroyAnnotation(Other, Kind)) {
+        const SourceLocation Loc = reportLocation(
+            Other->getLocation(), Result.Context->getSourceManager());
+        if (Loc.isValid())
+          diag(Loc, "%0 is written on a declaration it isn't for, which is a "
+                    "misuse: it credits nothing; write it on a function or "
+                    "its parameter as its documentation says")
+              << Macro;
+      }
+    return;
+  }
   // What a template is instantiated as, not the template, whose types and
   // calls its instantiations tell.
   for (const auto &[Id, Node] : Result.Nodes.getMap())
@@ -596,12 +702,18 @@ static void checkRetargets(MalterlibCheck &Check, const Expr *Callable,
 void AsyncDestroyCheck::checkAsyncDestroy(const CallExpr *Call,
                                           ASTContext &Context) {
   const SourceManager &SM = Context.getSourceManager();
-  const DynTypedNode Parent =
-      outerParent(DynTypedNode::create(*Call), Context);
+  DynTypedNode Parent = outerParent(DynTypedNode::create(*Call), Context);
   const auto *Await = Parent.get<CoroutineSuspendExpr>();
   const CAsyncDestroyFunction Destroy = asyncDestroyOf(functionCalledBy(Call));
   if (!Destroy)
     return;
+  // Of one declared to return a future that gives the awaiter, the future is
+  // awaited first, `co_await co_await Launches.f_Init()`: the awaiter is
+  // where that await goes.
+  if (Destroy.Future && Await) {
+    Parent = outerParent(DynTypedNode::create(*Await), Context);
+    Await = Parent.get<CoroutineSuspendExpr>();
+  }
   const StringRef Name = Destroy.Name;
   // The callable the guard runs when the scope ends.
   const Expr *Callable = Destroy.cleanupOf(Call);
@@ -655,8 +767,18 @@ void AsyncDestroyCheck::checkAsyncDestroy(const CallExpr *Call,
   const FunctionDecl *Returning =
       Returned ? enclosingFunction(DynTypedNode::create(*Call), Context)
                : nullptr;
+  // What the awaiter refers to until it is awaited, when its type says it
+  // refers to something: the cleanup, and of one declared so, also what its
+  // guard reads when the scope ends.
+  llvm::SmallVector<const Expr *, 2> HeldUntilAwaited;
+  if (Callable)
+    HeldUntilAwaited.push_back(Callable);
+  if (Destroy.Declared && !Destroy.Future)
+    for (const unsigned iArgument : Destroy.ReadAtScopeEnd)
+      if (iArgument < Call->getNumArgs())
+        HeldUntilAwaited.push_back(Call->getArg(iArgument));
   bool Gone = false;
-  if (Returning && Callable && Awaiter &&
+  if (Returning && Awaiter &&
       Awaiter->getTemplateArgs().size() >= 1 &&
       Awaiter->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
       Awaiter->getTemplateArgs()[0].getAsType()->isReferenceType() &&
@@ -666,7 +788,9 @@ void AsyncDestroyCheck::checkAsyncDestroy(const CallExpr *Call,
        // fg_AsyncDestroy(Cleanup)` of a `TCFuture<CAwaiter>`.
        (!futureValueType(Returning->getReturnType()).isNull() &&
         Context.hasSameUnqualifiedType(
-            futureValueType(Returning->getReturnType()), Call->getType())))) {
+            futureValueType(Returning->getReturnType()), Call->getType()))))
+  for (const Expr *Held : HeldUntilAwaited) {
+    const Expr *Callable = Held;
     const Expr *Value = Callable->IgnoreParenImpCasts();
     // Moved, `fg_Move(Cleanup)`, it is still the local.
     for (int Depth = 0; Depth < 4; ++Depth) {
@@ -2267,6 +2391,162 @@ void AsyncDestroyCheck::checkScopeExit(const Expr *Divide, const Expr *Left,
   diag(Loc, "the teardown of an actor or functor in a coroutine uses "
             "'fg_AsyncDestroy' instead of '%0'")
       << Used;
+}
+
+void AsyncDestroyCheck::judgeAsyncDestroyDeclaration(const FunctionDecl *Function,
+                                                     ASTContext &Context) {
+  // On a lambda or its parameters, reported at the lambda.
+  if (isLambdaFunction(Function))
+    return;
+  const SourceManager &SM = Context.getSourceManager();
+  const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern();
+  const bool Instantiated = Pattern &&
+                            Function->getTemplateSpecializationKind() !=
+                                TSK_ExplicitSpecialization;
+  const bool Stated = statedAnnotation(Function, std::nullopt,
+                                       AnnotationReturnsAsyncDestroy) != nullptr;
+  if (Instantiated) {
+    // The result of a template, `auto` or dependent where it is written, is
+    // told by its instantiation, reported at the written declaration once.
+    const FunctionDecl *Written = Pattern;
+    const QualType WrittenResult = Written->getReturnType();
+    if (Stated &&
+        (WrittenResult->isDependentType() ||
+         WrittenResult->isUndeducedType()) &&
+        asyncDestroyMisuse(Function) == EAsyncDestroyMisuse::Result &&
+        ReportedResults.insert(Written).second) {
+      const SourceLocation Loc = reportLocation(Written->getLocation(), SM);
+      if (Loc.isValid())
+        diag(Loc, "%0 is declared to return an async destroy (%1), but it "
+                  "returns %2, which can't be awaited for a guard; it "
+                  "credits nothing")
+            << Written << MacroReturnsAsyncDestroy
+            << Function->getReturnType();
+    }
+  } else if (!Function->isDependentContext() || Pattern == nullptr) {
+    // The rows of the declaration as written (§3.6), on the function.
+    if (writtenAsyncDestroyAnnotation(Function,
+                                      AnnotationReturnsAsyncDestroy)) {
+      const SourceLocation Loc = reportLocation(Function->getLocation(), SM);
+      if (Loc.isValid()) {
+        if (bodilessMisuse(Function, AnnotationReturnsAsyncDestroy))
+          diag(Loc, "%0 is declared %1, but has no body of its own to "
+                    "verify, being defaulted or deleted, which is a misuse: "
+                    "it credits nothing")
+              << Function << MacroReturnsAsyncDestroy;
+        else if (statedOnlyLater(Function, AnnotationReturnsAsyncDestroy))
+          diag(Loc, "%0 is declared %1 here, but not where it is first "
+                    "declared, so the calls that see only that declaration "
+                    "don't know it; declare it so there")
+              << Function << MacroReturnsAsyncDestroy;
+        else
+          switch (asyncDestroyMisuse(Function)) {
+          case EAsyncDestroyMisuse::None:
+            break;
+          case EAsyncDestroyMisuse::Kind:
+            diag(Loc, "%0 is declared %1, which on a constructor, a "
+                      "destructor, a conversion or an operator is a misuse: "
+                      "it credits nothing; declare a named function so "
+                      "instead")
+                << Function << MacroReturnsAsyncDestroy;
+            break;
+          case EAsyncDestroyMisuse::Result:
+            if (ReportedResults.insert(Function).second)
+              diag(Loc, "%0 is declared to return an async destroy (%1), but "
+                        "it returns %2, which can't be awaited for a guard; "
+                        "it credits nothing")
+                  << Function << MacroReturnsAsyncDestroy
+                  << Function->getReturnType();
+            break;
+          case EAsyncDestroyMisuse::SeveralCleanups:
+            diag(Loc, "%0 declares several parameters %1, which is a misuse: "
+                      "a guard runs one cleanup; it credits nothing")
+                << Function << MacroRunsAtScopeEnd;
+            break;
+          }
+      }
+    }
+    // On each parameter.
+    for (const ParmVarDecl *Parameter : Function->parameters())
+      for (const bool Read : {true, false}) {
+        const StringRef Kind =
+            Read ? AnnotationReadAtScopeEnd : AnnotationRunsAtScopeEnd;
+        const StringRef Macro = Read ? MacroReadAtScopeEnd : MacroRunsAtScopeEnd;
+        if (!writtenAsyncDestroyAnnotation(Parameter, Kind))
+          continue;
+        const SourceLocation Loc =
+            reportLocation(Parameter->getLocation(), SM);
+        if (Loc.isInvalid())
+          continue;
+        const unsigned iParameter = Parameter->getFunctionScopeIndex();
+        if (statedOnlyLater(Function, iParameter, Kind)) {
+          diag(Loc, "%0 is declared %1 here, but not where %2 is first "
+                    "declared, so the calls that see only that declaration "
+                    "don't know it; declare it so there")
+              << Parameter << Macro << Function;
+          continue;
+        }
+        switch (asyncDestroyParameterMisuse(Function, iParameter, Read)) {
+        case EAsyncDestroyParameterMisuse::None:
+          break;
+        case EAsyncDestroyParameterMisuse::NotDeclared:
+          diag(Loc, "%0 is declared %1, but %2 isn't declared to return an "
+                    "async destroy (%3), so nothing %select{runs|reads}4 it "
+                    "when a scope ends; it credits nothing")
+              << Parameter << Macro << Function << MacroReturnsAsyncDestroy
+              << Read;
+          break;
+        case EAsyncDestroyParameterMisuse::Pointer:
+          diag(Loc, "%0 is declared %1, but it is a pointer; take what it "
+                    "points to by reference")
+              << Parameter << Macro;
+          break;
+        case EAsyncDestroyParameterMisuse::ByValue:
+          diag(Loc, "%0 is declared %1, but it is a parameter by value, a "
+                    "copy of its own that the caller can't change; take it "
+                    "by reference, or remove the annotation")
+              << Parameter << Macro;
+          break;
+        case EAsyncDestroyParameterMisuse::RValue:
+          diag(Loc, "%0 is declared %1, but it is a parameter by rvalue "
+                    "reference, which the caller gives away; take it by "
+                    "reference, or remove the annotation")
+              << Parameter << Macro;
+          break;
+        case EAsyncDestroyParameterMisuse::NotCallable:
+          diag(Loc, "%0 is declared %1, but its type can't hold a callable, "
+                    "so it can't be the cleanup; declare the parameter of "
+                    "the cleanup so instead")
+              << Parameter << Macro;
+          break;
+        }
+      }
+    // An override carries what each function it overrides carries, at the
+    // same parameters, and nothing more.
+    if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+        Method && Method == Method->getFirstDecl())
+      for (const CXXMethodDecl *Overridden : Method->overridden_methods()) {
+        auto Differs = [&](std::optional<unsigned> iParameter,
+                           StringRef Kind) {
+          return (statedAnnotation(Method, iParameter, Kind) != nullptr) !=
+                 (statedAnnotation(Overridden, iParameter, Kind) != nullptr);
+        };
+        bool Report = Differs(std::nullopt, AnnotationReturnsAsyncDestroy);
+        for (unsigned iParameter = 0;
+             !Report && iParameter < Method->getNumParams() &&
+             iParameter < Overridden->getNumParams();
+             ++iParameter)
+          Report = Differs(iParameter, AnnotationReadAtScopeEnd) ||
+                   Differs(iParameter, AnnotationRunsAtScopeEnd);
+        const SourceLocation Loc = reportLocation(Method->getLocation(), SM);
+        if (Report && Loc.isValid())
+          diag(Loc, "%0 and %1, which it overrides, aren't declared the same "
+                    "(%2, %3, %4), so the calls through one of them aren't "
+                    "checked as calls of the other; declare them the same")
+              << Method << Overridden << MacroReturnsAsyncDestroy
+              << MacroReadAtScopeEnd << MacroRunsAtScopeEnd;
+      }
+  }
 }
 
 } // namespace clang::tidy::malterlib

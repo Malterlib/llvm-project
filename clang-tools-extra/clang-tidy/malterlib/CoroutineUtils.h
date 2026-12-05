@@ -130,9 +130,12 @@ inline constexpr llvm::StringRef AsyncDestroyFunctions[] = {
 /// A function that returns an async destroy, as every check reads it: an
 /// awaiter whose `co_await` gives a guard, which runs a cleanup when the
 /// awaiting scope ends. The one answer of "is this an async destroy, and
-/// which argument is its cleanup" (asyncDestroyOf). Its only input is the
-/// table AsyncDestroyFunctions, whose functions take the cleanup as their
-/// first argument and say nothing of what the guard reads when the scope ends.
+/// which argument is its cleanup" (asyncDestroyOf). Its inputs are the
+/// declarations, `DMibReturnsAsyncDestroy` with `DMibRunsAtScopeEnd` and
+/// `DMibReadAtScopeEnd` on its parameters (AnnotationReturnsAsyncDestroy),
+/// and, for a function not declared so, the table AsyncDestroyFunctions,
+/// whose functions take the cleanup as their first argument and say nothing
+/// of what the guard reads when the scope ends.
 struct CAsyncDestroyFunction {
   /// The function; null when it isn't one.
   const FunctionDecl *Function = nullptr;
@@ -144,6 +147,15 @@ struct CAsyncDestroyFunction {
   llvm::SmallVector<unsigned, 2> ReadAtScopeEnd;
   /// The name to print for it.
   StringRef Name;
+  /// Whether it is declared so, not known by the table.
+  bool Declared = false;
+  /// Of one declared so, whether its result is a future that gives the
+  /// awaiter, `co_await co_await Launches.f_Init()`.
+  bool Future = false;
+  /// Of a member function declared so, whether it is also declared
+  /// `DMibResultEndsBeforeObject`: its guard uses the object when the scope
+  /// ends.
+  bool Object = false;
 
   explicit operator bool() const { return Function; }
   /// The cleanup argument of \p Call, a call of the function; null when it
@@ -154,6 +166,35 @@ struct CAsyncDestroyFunction {
 /// Whether \p Function returns an async destroy, and how
 /// (CAsyncDestroyFunction).
 CAsyncDestroyFunction asyncDestroyOf(const FunctionDecl *Function);
+
+/// Why `DMibReturnsAsyncDestroy` on \p Function, as the declaration rules
+/// count it, credits nothing: none when it credits. On a lambda, a
+/// constructor, a destructor, a conversion or an operator (Kind); with a
+/// result that can't be awaited for a guard, also of a future, what it gives
+/// (Result); with several parameters declared `DMibRunsAtScopeEnd`
+/// (SeveralCleanups).
+enum class EAsyncDestroyMisuse { None, Kind, Result, SeveralCleanups };
+EAsyncDestroyMisuse asyncDestroyMisuse(const FunctionDecl *Function);
+
+/// Why `DMibReadAtScopeEnd` (\p Read) or `DMibRunsAtScopeEnd` on the
+/// parameter \p iParameter of \p Function credits nothing, beside what
+/// asyncDestroyMisuse tells of the function: none when it credits.
+enum class EAsyncDestroyParameterMisuse {
+  None,
+  /// The function isn't declared `DMibReturnsAsyncDestroy`.
+  NotDeclared,
+  /// Of a read parameter: a pointer.
+  Pointer,
+  /// Of a read parameter: by value.
+  ByValue,
+  /// Of a read parameter: by rvalue reference.
+  RValue,
+  /// Of a cleanup parameter: a type that can't hold a callable.
+  NotCallable,
+};
+EAsyncDestroyParameterMisuse
+asyncDestroyParameterMisuse(const FunctionDecl *Function, unsigned iParameter,
+                            bool Read);
 
 /// asyncDestroyOf the function \p Call names, its direct callee.
 CAsyncDestroyFunction asyncDestroyCall(const CallExpr *Call);

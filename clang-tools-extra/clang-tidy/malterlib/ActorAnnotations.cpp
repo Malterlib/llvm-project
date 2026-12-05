@@ -531,7 +531,9 @@ bool bodilessFunction(const FunctionDecl *Function) {
 }
 
 bool verifiedOnBody(StringRef Kind, bool OnParameter) {
-  if (Kind == AnnotationReturnsPart || Kind == AnnotationKeepsGivenFunction)
+  if (Kind == AnnotationReturnsPart || Kind == AnnotationKeepsGivenFunction ||
+      Kind == AnnotationReturnsAsyncDestroy ||
+      Kind == AnnotationReadAtScopeEnd || Kind == AnnotationRunsAtScopeEnd)
     return true;
   return !OnParameter &&
          (Kind == AnnotationReturnsThreadLocal ||
