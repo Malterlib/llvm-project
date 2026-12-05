@@ -828,3 +828,61 @@ struct CHolder
 	TCActor<CTestActor> mp_Actor;
 };
 }
+
+// The stated limits the documentation names, as they behave.
+namespace NReal::NLimits
+{
+bool fg_Cond() noexcept;
+
+// A change in place by a later scope exit isn't a replacement: the guard then acts on an empty handle, and the actor
+// fg_AsyncDestroy was given is never destroyed. Not reported.
+TCFuture<int> fClearedInPlace()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto Guard = co_await fg_AsyncDestroy(Actor);
+	auto Reset = g_OnScopeExit / [&] { Actor.f_Clear(); };
+	co_return {};
+}
+
+// b10, correct but reported: replaced, then given back what it held, with nothing between that can end the frame.
+TCFuture<int> fRestored()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	TCActor<CTestActor> Other = fg_MakeActor();
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	auto Saved = Actor;
+	Actor = Other;
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'Actor', which the guard of 'fg_SynchronizeOnExit' reads when the scope ends, is assigned here while the guard lives{{.*}}
+	Actor = fg_Move(Saved);
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'Actor', which the guard of 'fg_SynchronizeOnExit' reads when the scope ends, is assigned here while the guard lives{{.*}}
+	co_return {};
+}
+
+// b18, correct but reported: cleared through a pointer to the guard.
+TCFuture<int> fClearedThroughPointer()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	TCActor<CTestActor> Other = fg_MakeActor();
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	auto *pGuard = &Guard;
+	Actor = Other;
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'Actor', which the guard of 'fg_SynchronizeOnExit' reads when the scope ends, is assigned here while the guard lives{{.*}}
+	pGuard->f_Clear();
+	co_return {};
+}
+
+// f01, correct but reported: cleared and replaced under the same condition.
+TCFuture<int> fSameCondition()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	bool bReplace = fg_Cond();
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	if (bReplace)
+		Guard.f_Clear();
+	co_await fg_Work();
+	if (bReplace)
+		Actor = fg_MakeActor();
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'Actor', which the guard of 'fg_SynchronizeOnExit' reads when the scope ends, is assigned here while the guard lives{{.*}}
+	co_return {};
+}
+}

@@ -233,7 +233,21 @@ later local that replaces it where it ends without being a scope exit of the
 framework: a class whose destructor assigns it through a reference it holds,
 ``CResetOnExit Reset{Actor};`` of ``~CResetOnExit() { m_Actor =
 fg_MakeWorker(); }``, or a helper of its own that runs a lambda it holds,
-``auto Reset = fg_MyOnExit([&] { Actor = fg_MakeWorker(); });``.
+``auto Reset = fg_MyOnExit([&] { Actor = fg_MakeWorker(); });``. The change in
+place is the most likely of these to hide a real mistake: a scope exit
+declared after the guard that empties the handle, ``auto Reset =
+g_OnScopeExit / [&] { Actor.f_Clear(); };``, runs before the guard, which then
+acts on an empty handle; with ``fg_AsyncDestroy(Actor)`` the actor it was
+given is then never destroyed, and nothing reports it.
+
+And reported though correct, since what is followed is each way through the
+function, not what its conditions and values say: the local replaced and then
+given back what it held before, with nothing between that can end the frame,
+``auto Saved = Actor; Actor = fg_MakeWorker(); Actor = fg_Move(Saved);``; the
+guard cleared through a pointer to it, ``pGuard->f_Clear()`` (a reference to it
+is followed); and a clear and a replacement under the same condition, ``if
+(bReplace) Guard.f_Clear(); co_await fg_Work(); if (bReplace) Actor =
+fg_MakeWorker();``.
 
 The body of a function declared so is verified: each return gives what a
 function declared so gives, past moves, forwards and conversions into the
