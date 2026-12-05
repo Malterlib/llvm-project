@@ -171,6 +171,17 @@ struct CExclusions {
     if (Declared)
       Accounted.insert(Declared);
   }
+  /// Adds what \p Other recorded, as if it had been recorded here.
+  void merge(const CExclusions &Other) {
+    for (const auto &[Key, Count] : Other.Counts)
+      Counts[Key] += Count;
+    Each.insert(Each.end(), Other.Each.begin(), Other.Each.end());
+    Accounted.insert(Other.Accounted.begin(), Other.Accounted.end());
+    for (const auto &[Class, Lambda] : Other.InPlace)
+      InPlace.try_emplace(Class, Lambda);
+    Made.insert(Other.Made.begin(), Other.Made.end());
+    Inlined.insert(Other.Inlined.begin(), Other.Inlined.end());
+  }
 };
 
 /// What the lowerings of a translation unit counted (LOWERING.md §10).

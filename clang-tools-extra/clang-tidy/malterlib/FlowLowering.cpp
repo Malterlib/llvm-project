@@ -9960,21 +9960,36 @@ std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,
   }
   auto IR = std::make_unique<CFunctionIR>();
   IR->Kind = Root.Kind;
+  // What the debug accounting records is of the IR returned: the first
+  // lowering's is kept aside until it is known to be that one.
+  CExclusions *const Exclusions = Stats.Exclusions;
+  std::optional<CExclusions> FirstExclusions;
+  if (Exclusions) {
+    FirstExclusions.emplace();
+    FirstExclusions->bList = Exclusions->bList;
+    Stats.Exclusions = &*FirstExclusions;
+  }
   CLowering Lowering(Root, Context, *IR, Stats);
   Lowering.Need = Need;
   bool bBuilt = Lowering.run();
+  Stats.Exclusions = Exclusions;
   // A coroutine with resume registrations: lowered again with where their
-  // callbacks run, decided on the first IR (CONTRACTS.md §1.C.5).
+  // callbacks run, decided on the first IR (CONTRACTS.md §1.C.5), with what
+  // the first was given (the facts of the members that never change, which
+  // run() marks on the IR, and the accounting); its counts are the first's.
   if (bBuilt && Lowering.hasRegistrations()) {
     auto Again = std::make_unique<CFunctionIR>();
     Again->Kind = Root.Kind;
     CLoweringStats Unused;
     Unused.ConstFacts = Stats.ConstFacts;
+    Unused.bFixedFacts = Stats.bFixedFacts;
+    Unused.Exclusions = Exclusions;
     CLowering Second(Root, Context, *Again, Unused, &Lowering.Decisions);
     Second.Need = Need;
     bBuilt = Second.run();
     IR = std::move(Again);
-  }
+  } else if (FirstExclusions)
+    Exclusions->merge(*FirstExclusions);
   if (!bBuilt) {
     ++Stats.Failed;
     const SourceLocation At = IR->Owner ? Context.getSourceManager().getExpansionLoc(
