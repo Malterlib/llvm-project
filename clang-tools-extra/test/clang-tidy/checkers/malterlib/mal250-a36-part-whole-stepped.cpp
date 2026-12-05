@@ -86,7 +86,8 @@ namespace NWhole
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:142: warning: 'fWLocalChainZero' is declared to return a part of what it is given (DMibReturnsPart), but what it r{{.*}}
 	CPlain *fCConditionalSameStepped(DMibReturnsPart() CBoxP *_r) { CPlain *pT0 = nullptr; pT0 = fg_B() ? &_r->m_Array[1] : &_r->m_Array[1]; CPlain *pLocal = pT0; ++pLocal; return pLocal; } // C
 	CPlain *fCConditionalSameZero(DMibReturnsPart() CBoxP *_r) { CPlain *pT0 = nullptr; pT0 = fg_B() ? &_r->m_Array[1] : &_r->m_Array[1]; return pT0 + 0; } // C
-	CPlain *fCConditionalNullStepped(DMibReturnsPart() CBoxP *_r) { CPlain *pT0 = nullptr; pT0 = fg_B() ? &_r->m_Array[1] : nullptr; CPlain *pLocal = pT0; ++pLocal; return pLocal; } // C
+	CPlain *fCConditionalNullStepped(DMibReturnsPart() CBoxP *_r) { CPlain *pT0 = nullptr; pT0 = fg_B() ? &_r->m_Array[1] : nullptr; CPlain *pLocal = pT0; ++pLocal; return pLocal; } // W (Assignment 47 item 2, the owner's decision: null is stepped on the way the condition is false; was C)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:170: warning: 'fCConditionalNullStepped' is declared to return a part of what it is given (DMibReturnsPart), but w{{.*}}
 	CPlain *fCConditionalNullZero(DMibReturnsPart() CBoxP *_r) { CPlain *pT0 = nullptr; pT0 = fg_B() ? &_r->m_Array[1] : nullptr; return pT0 + 0; } // C
 	CPlain *fCThrowArmStepped(DMibReturnsPart() CBoxP *_r) { CPlain *pT0 = nullptr; pT0 = fg_B() ? &_r->m_Array[1] : throw 1; CPlain *pLocal = pT0; ++pLocal; return pLocal; } // C
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:163: warning: 'fCThrowArmStepped' is declared to return a part of what it is given (DMibReturnsPart), but what it {{.*}}

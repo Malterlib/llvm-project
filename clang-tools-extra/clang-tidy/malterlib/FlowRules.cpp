@@ -888,10 +888,11 @@ private:
   /// reference), no local reference bound to it. Of a parameter by value
   /// (\p bParameter), the same but for being given its value by a store.
   bool threadLocalTracked(unsigned Place, bool bParameter = false);
-  /// THE reaching-stores pass of this rule's roots (only list D's proof
-  /// asks): the stores of ONE tracked local that reach a read of it, found
-  /// by a search backwards from the read, over the blocks reachable from the
-  /// entry, along each way until a store that replaces the local (a store
+  /// THE reaching-stores pass of this rule's roots (list D's proof asks, and
+  /// list E's step of a pointer that may be null, partNullStepped): the
+  /// stores of ONE tracked local that reach a read of it, found by a search
+  /// backwards from the read, over the blocks reachable from the entry, along
+  /// each way until a store that replaces the local (a store
   /// into it alone; one into it among several places is added and the way
   /// goes on). A store is identified by the instruction; ReachingEntry
   /// stands for a way back to the entry on which nothing was stored,
@@ -947,9 +948,9 @@ private:
   /// stores, of a local reference's binding; a member step (of the member
   /// form, Member of exactly the object, partObject), a base, an element,
   /// `*`, `&`, a pointer stepped by a number that doesn't name a whole object
-  /// (partWhole), a conditional's arms (not a lambda's result), a
-  /// conversion to a base or adding const, a call that gives a part
-  /// (partCall).
+  /// (partWhole) and may not be null there (partNullStepped), a
+  /// conditional's arms (not a lambda's result), a conversion to a base or
+  /// adding const, a call that gives a part (partCall).
   bool partProven(const COperand &Operand, CProofs &Seen);
   bool partPlace(unsigned Place) const;
   bool partLoaded(const COperand &Designated, CProofs &Seen);
@@ -965,6 +966,15 @@ private:
   /// conversion to a base or adding const of one, a local or a temporary a
   /// reference extends holding one or whose values can't be told.
   bool partWhole(const COperand &Operand, llvm::DenseSet<unsigned> &Seen);
+  /// \p Operand, a pointer a step by a number is applied to, may be null
+  /// there: null; any arm of a conditional (a comma, a statement expression,
+  /// a lambda called in place) that may be, of a GNU `?:` both; a pointer
+  /// conversion of one; a step of zero of one; `&*` of one; a
+  /// load of a local or of a temporary a reference extends, by the stores
+  /// that reach the load (the reaching-stores pass; of a local it doesn't
+  /// track, every store), one of which may be. A stepped null is neither
+  /// null nor a part (CONTRACTS.md §2.9 (2)); a step of zero is no step.
+  bool partNullStepped(const COperand &Operand, llvm::DenseSet<unsigned> &Seen);
   /// \p Operand designates exactly the object of the function (`This`, its
   /// bases, the explicit object, a local pointer or reference made only from
   /// those): what Member of the member form is named on.
@@ -4601,6 +4611,20 @@ bool CVerification::partSlotValue(const COperand &Operand) {
   return Held->isPointerType() && Held.isConstQualified();
 }
 
+/// Whether \p Made, a `ptradd`, steps by a constant zero (`p + 0`, `p -= 0`):
+/// no step (a null stays null).
+static bool zeroStep(const CInstruction &Made, const ASTContext &Context) {
+  const auto *Step = dyn_cast_or_null<BinaryOperator>(Made.Source);
+  if (!Step)
+    return false;
+  const Expr *Offset = Step->getLHS()->getType()->isPointerType()
+                           ? Step->getRHS()
+                           : Step->getLHS();
+  Expr::EvalResult Value;
+  return !Offset->isValueDependent() && Offset->EvaluateAsInt(Value, Context) &&
+         Value.Val.getInt().isZero();
+}
+
 bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
   switch (Operand.Kind) {
   case EOperand::Null:
@@ -4653,10 +4677,12 @@ bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
       break;
     case EOp::PtrAdd: {
       // A pointer stepped by a number stays in its array; one to a whole
-      // object names nothing (r353, r356).
-      llvm::DenseSet<unsigned> WholeSeen;
+      // object names nothing (r353, r356), nor does a null one.
+      llvm::DenseSet<unsigned> WholeSeen, NullSeen;
       bProven = !Made.Operands.empty() &&
                 !partWhole(Made.Operands[0], WholeSeen) &&
+                (zeroStep(Made, Context) ||
+                 !partNullStepped(Made.Operands[0], NullSeen)) &&
                 partProven(Made.Operands[0], Seen);
       break;
     }
@@ -4896,6 +4922,108 @@ bool CVerification::partWhole(const COperand &Operand,
         for (const COperand &Stored : Initializers.lookup(Place))
           if (partWhole(Stored, Seen))
             return true;
+      }
+      break;
+    }
+    default:
+      break;
+    }
+  }
+  return false;
+}
+
+bool CVerification::partNullStepped(const COperand &Operand,
+                                    llvm::DenseSet<unsigned> &Seen) {
+  if (Operand.Kind == EOperand::Null)
+    return true;
+  if (Operand.Kind != EOperand::Register || !Seen.insert(Operand.Id).second)
+    return false;
+  const auto It = Definitions.find(Operand.Id);
+  if (It == Definitions.end())
+    return false;
+  storesByPlace();
+  // A GNU `?:` gives its second arm only when the first is null: null when
+  // each arm's move may be.
+  if (Operand.Id < IR.RegisterSources.size() &&
+      isa_and_nonnull<BinaryConditionalOperator>(
+          IR.RegisterSources[Operand.Id]))
+    return llvm::all_of(It->second, [&](const auto &Defined) {
+      const CInstruction &Made =
+          IR.Blocks[Defined.first].Instructions[Defined.second];
+      return Made.Op == EOp::Move && !Made.Operands.empty() &&
+             llvm::all_of(Made.Operands, [&](const COperand &Arm) {
+               return partNullStepped(Arm, Seen);
+             });
+    });
+  for (const auto &[Block, Index] : It->second) {
+    const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+    switch (Made.Op) {
+    case EOp::Move:
+      for (const COperand &Arm : Made.Operands)
+        if (partNullStepped(Arm, Seen))
+          return true;
+      break;
+    case EOp::Pointer:
+      if (partNullStepped(
+              Made.Operands.empty() ? Made.Target : Made.Operands[0], Seen))
+        return true;
+      break;
+    case EOp::PtrAdd:
+      if (!Made.Operands.empty() && zeroStep(Made, Context) &&
+          partNullStepped(Made.Operands[0], Seen))
+        return true;
+      break;
+    case EOp::Addr:
+      // `&*p` (spelled so, `__builtin_addressof(*p)`, through a reference
+      // bound to `*p` or cast to one) is `p`.
+      if (Made.Target.Kind == EOperand::Register)
+        if (const auto Step = Definitions.find(Made.Target.Id);
+            Step != Definitions.end())
+          for (const auto &[StepBlock, StepIndex] : Step->second) {
+            const CInstruction &Stepped =
+                IR.Blocks[StepBlock].Instructions[StepIndex];
+            if (Stepped.Op == EOp::Deref &&
+                partNullStepped(Stepped.Target, Seen))
+              return true;
+          }
+      break;
+    case EOp::Load: {
+      llvm::SmallVector<unsigned, 2> Places;
+      llvm::DenseSet<unsigned> FormSeen;
+      formPlaces(Made.Target, Places, FormSeen);
+      for (const unsigned Place : Places) {
+        const CPlace &Loaded = Solver.place(Place);
+        const auto *Variable =
+            dyn_cast_or_null<VarDecl>(declarationNamed(Loaded));
+        if (!Loaded.Path.empty() ||
+            (Loaded.Root != ERoot::Temporary &&
+             (Loaded.Root != ERoot::Local || !Variable ||
+              isa<ParmVarDecl>(Variable))) ||
+            !localCandidate(Place))
+          continue;
+        auto Stored = [&](const COperand &Value) {
+          return partNullStepped(Value, Seen);
+        };
+        if (!threadLocalTracked(Place)) {
+          if (llvm::any_of(StoresInto.lookup(Place), Stored) ||
+              llvm::any_of(Initializers.lookup(Place), Stored))
+            return true;
+          continue;
+        }
+        llvm::SmallVector<const CInstruction *, 4> Reaching;
+        reachingStores(Place, {Block, Index}, Reaching);
+        for (const CInstruction *Each : Reaching) {
+          if (Each == ReachingEntry)
+            continue;
+          if (Each == ReachingAll) {
+            if (llvm::any_of(StoresInto.lookup(Place), Stored) ||
+                llvm::any_of(Initializers.lookup(Place), Stored))
+              return true;
+            continue;
+          }
+          if (!Each->Operands.empty() && Stored(Each->Operands[0]))
+            return true;
+        }
       }
       break;
     }
