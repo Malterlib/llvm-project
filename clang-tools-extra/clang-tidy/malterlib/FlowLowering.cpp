@@ -7048,10 +7048,16 @@ COperand CLowering::of(unsigned Ctx, const CXXCatchStmt *S) {
   // The handler's parameter, made from the exception.
   if (const VarDecl *Parameter = S->getExceptionDecl()) {
     const COperand Place = rootPlace(ERoot::Local, Parameter);
-    // By value of a class, its copy constructor copies the exception.
+    // By value of a class, its copy constructor copies the exception: the
+    // one Sema chose (the variable's initializer, made when it isn't
+    // trivial), else the first.
     const CXXConstructorDecl *Copy = nullptr;
-    if (const auto *Class = Parameter->getType()->getAsCXXRecordDecl();
-        Class && Class->hasDefinition())
+    if (const auto *Chosen = dyn_cast_or_null<CXXConstructExpr>(
+            Parameter->getInit() ? Parameter->getInit()->IgnoreImplicit()
+                                 : nullptr))
+      Copy = Chosen->getConstructor();
+    else if (const auto *Class = Parameter->getType()->getAsCXXRecordDecl();
+             Class && Class->hasDefinition())
       for (const CXXConstructorDecl *Constructor : Class->ctors())
         if (Constructor->isCopyConstructor() && !Constructor->isDeleted()) {
           Copy = Constructor;
