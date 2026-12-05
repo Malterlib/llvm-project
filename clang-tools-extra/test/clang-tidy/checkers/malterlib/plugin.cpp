@@ -331,10 +331,10 @@ void NoLint(); // NOLINT(malterlib-function-naming)
 // RUN: printf '{"version": 0, "roots": [{"name": "%/t.deps/virtual", "type": "directory", "contents": [{"name": "options.yaml", "type": "file", "external-contents": "%/t.deps/project/options.yaml"}, {"name": "header.h", "type": "file", "external-contents": "%/t.deps/real/header.h"}]}]}' > %t.deps/external.yaml
 // RUN: printf '{"version": 0, "use-external-names": false, "roots": [{"name": "%/t.deps/virtual", "type": "directory", "contents": [{"name": "options.yaml", "type": "file", "external-contents": "%/t.deps/project/options.yaml"}, {"name": "header.h", "type": "file", "external-contents": "%/t.deps/real/header.h"}]}]}' > %t.deps/internal.yaml
 // RUN: %clang -fsyntax-only -MD -MF %t.deps/external.d -ivfsoverlay %t.deps/external.yaml -include %t.deps/virtual/header.h -fplugin-arg-malterlib-options-file=%t.deps/virtual/options.yaml -fplugin-arg-malterlib-checks='-*,malterlib-function-naming' %t.deps/project/child/main.cpp
-// RUN: FileCheck --check-prefix=CHECK-DEPS-EXTERNAL --implicit-check-not='virtual{{[/\\]}}' --input-file=%t.deps/external.d %s
+// RUN: FileCheck --check-prefix=CHECK-DEPS-EXTERNAL --implicit-check-not='virtual{{[/\\]}}' --input-file=%t.deps/external.d %s && not grep -E 'virtual[/\\]' %t.deps/external.d
 // CHECK-DEPS-EXTERNAL-DAG: real{{[/\\]}}header.h
 // CHECK-DEPS-EXTERNAL-DAG: project{{[/\\]}}options.yaml
 // RUN: %clang -fsyntax-only -MD -MF %t.deps/internal.d -ivfsoverlay %t.deps/internal.yaml -include %t.deps/virtual/header.h -fplugin-arg-malterlib-options-file=%t.deps/virtual/options.yaml -fplugin-arg-malterlib-checks='-*,malterlib-function-naming' %t.deps/project/child/main.cpp
-// RUN: FileCheck --check-prefix=CHECK-DEPS-INTERNAL --implicit-check-not='real{{[/\\]}}' --input-file=%t.deps/internal.d %s
+// RUN: FileCheck --check-prefix=CHECK-DEPS-INTERNAL --implicit-check-not='real{{[/\\]}}' --input-file=%t.deps/internal.d %s && not grep -E 'real[/\\]' %t.deps/internal.d
 // CHECK-DEPS-INTERNAL-DAG: virtual{{[/\\]}}header.h
 // CHECK-DEPS-INTERNAL-DAG: virtual{{[/\\]}}options.yaml

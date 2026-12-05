@@ -197,7 +197,7 @@
 // CHECK-UNKNOWN: warning: unknown check option 'MoveFunction'; did you mean 'MoveFunctions' [-verify-config]
 // Also the options of the options file, which it can read.
 // RUN: printf 'MoveFunction: fg_Take\nmalterlib-async-destroy.MoveFunctions: fg_Take\nmalterlib-no-zero-bit-scan.Functions: fg_Scan\n' > %t/unknown.yaml
-// RUN: not clang-tidy --verify-config --config="{Checks: '-*,malterlib-*', CheckOptions: {malterlib.OptionsFile: '%t/unknown.yaml'}}" 2>&1 | FileCheck --check-prefix=CHECK-FILE-UNKNOWN --implicit-check-not=no-zero-bit-scan %s
+// RUN: not clang-tidy --verify-config --config="{Checks: '-*,malterlib-*', CheckOptions: {malterlib.OptionsFile: '%t/unknown.yaml'}}" > %t.implicit1.txt 2>&1 && FileCheck --input-file=%t.implicit1.txt --check-prefix=CHECK-FILE-UNKNOWN --implicit-check-not=no-zero-bit-scan %s && not grep -E 'no-zero-bit-scan' %t.implicit1.txt
 // CHECK-FILE-UNKNOWN-DAG: unknown.yaml: warning: unknown check option 'MoveFunction'; did you mean 'MoveFunctions' [-verify-config]
 // CHECK-FILE-UNKNOWN-DAG: unknown.yaml: warning: unknown check option 'malterlib-async-destroy.MoveFunctions' [-verify-config]
 // RUN: not clang-tidy --verify-config --config="{Checks: '-*,malterlib-*', CheckOptions: {malterlib.OptionsFile: '%t/missing.yaml'}}" 2>&1 | FileCheck --check-prefix=CHECK-FILE-MISSING %s

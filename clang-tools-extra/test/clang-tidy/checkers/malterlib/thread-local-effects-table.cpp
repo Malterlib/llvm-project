@@ -1,4 +1,4 @@
-// RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugEffects: dump}}" %s -- --target=aarch64-unknown-linux-gnu -std=c++2c -I %S/Inputs 2>&1 | FileCheck %s --implicit-check-not='warning: missing' --implicit-check-not='flow-graph none'
+// RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.DebugEffects: dump}}" %s -- --target=aarch64-unknown-linux-gnu -std=c++2c -I %S/Inputs > %t.implicit1.txt 2>&1 && FileCheck --input-file=%t.implicit1.txt %s --implicit-check-not='warning: missing' --implicit-check-not='flow-graph none' && not grep -E 'warning: missing' %t.implicit1.txt && not grep -E 'flow-graph none' %t.implicit1.txt
 
 // What the effect table says of the shapes whose operands it gave wrongly or
 // left out: each is one class of statement, and each snippet checks what the

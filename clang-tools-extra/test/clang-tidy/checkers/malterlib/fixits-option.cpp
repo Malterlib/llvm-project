@@ -24,8 +24,8 @@
 // RUN: rm -rf %t.plugin && mkdir -p %t.plugin
 // RUN: %python %S/Inputs/fixit-inputs.py plugin-config-on %t.plugin/on.yaml
 // RUN: %python %S/Inputs/fixit-inputs.py plugin-config-off %t.plugin/off.yaml
-// RUN: %clang -fplugin-arg-malterlib-options-file=%S/Inputs/ClangTidyOptions.yaml -fsyntax-only -std=c++20 -fdiagnostics-parseable-fixits -fplugin-arg-malterlib-config-file=%t.plugin/off.yaml %t.in.cpp 2>&1 | FileCheck --check-prefix=CHECK-PLUGIN --implicit-check-not=fix-it: %s
-// RUN: %clang -fplugin-arg-malterlib-options-file=%S/Inputs/ClangTidyOptions.yaml -fsyntax-only -std=c++20 -fdiagnostics-parseable-fixits -fplugin-arg-malterlib-config-file=%t.plugin/on.yaml %t.in.cpp 2>&1 | FileCheck --check-prefix=CHECK-PLUGIN --implicit-check-not=fix-it: %s
+// RUN: %clang -fplugin-arg-malterlib-options-file=%S/Inputs/ClangTidyOptions.yaml -fsyntax-only -std=c++20 -fdiagnostics-parseable-fixits -fplugin-arg-malterlib-config-file=%t.plugin/off.yaml %t.in.cpp > %t.implicit1.txt 2>&1 && FileCheck --input-file=%t.implicit1.txt --check-prefix=CHECK-PLUGIN --implicit-check-not=fix-it: %s && not grep -E 'fix-it:' %t.implicit1.txt
+// RUN: %clang -fplugin-arg-malterlib-options-file=%S/Inputs/ClangTidyOptions.yaml -fsyntax-only -std=c++20 -fdiagnostics-parseable-fixits -fplugin-arg-malterlib-config-file=%t.plugin/on.yaml %t.in.cpp > %t.implicit2.txt 2>&1 && FileCheck --input-file=%t.implicit2.txt --check-prefix=CHECK-PLUGIN --implicit-check-not=fix-it: %s && not grep -E 'fix-it:' %t.implicit2.txt
 
 // CHECK-BAD: warning: invalid configuration value 'maybe' for option 'malterlib.FixIts'; expected a bool [clang-tidy-config]
 // CHECK-VERIFY: No config errors detected.

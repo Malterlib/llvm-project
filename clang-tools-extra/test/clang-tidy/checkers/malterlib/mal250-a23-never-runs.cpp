@@ -1,4 +1,4 @@
-// RUN: clang-tidy --checks='-*,malterlib-actor-phase' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: new, malterlib-actor-phase.DebugExclusions: list}}" %s -- -std=c++23 -I %S/Inputs 2>/dev/null | FileCheck %s --implicit-check-not="NOT JUSTIFIED" --implicit-check-not=exclusion-unaccounted
+// RUN: clang-tidy --checks='-*,malterlib-actor-phase' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: new, malterlib-actor-phase.DebugExclusions: list}}" %s -- -std=c++23 -I %S/Inputs 2>/dev/null > %t.implicit1.txt && FileCheck --input-file=%t.implicit1.txt %s --implicit-check-not="NOT JUSTIFIED" --implicit-check-not=exclusion-unaccounted && not grep -E 'NOT JUSTIFIED' %t.implicit1.txt && not grep -E 'exclusion-unaccounted' %t.implicit1.txt
 
 // Assignment 23 items 1, 2 and 4 (CONTRACTS.md §2.5.0 after the tenth audit): code that never runs is recorded with
 // its reason, and every function definition clang has is a root, a refused root or a recorded exclusion.
