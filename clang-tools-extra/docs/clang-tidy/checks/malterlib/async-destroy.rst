@@ -190,8 +190,9 @@ of those names that is declared so is judged by its declaration):
   pointer, a reference or an element, a static or global variable, a
   structured binding or a capture is reported at the argument. And that local
   must not be replaced while the guard lives, on a way that reaches the end of
-  the guard (its destructor, a suspension, what can throw, a ``co_return``)
-  before the guard is run early or cleared: an assignment, also compound,
+  the guard (its destructor, a suspension, what can throw, a ``co_return``, or
+  a run of it early, ``co_await fg_Move(Guard)``, which reads it there) before
+  the guard is cleared, ``Guard.f_Clear()``: an assignment, also compound,
   through a local reference or pointer, or in a lambda run where it is made, a
   swap, an exchange, a placement ``new`` into it or an explicit destructor
   call is reported where it is made, since the cleanup then acts on what it

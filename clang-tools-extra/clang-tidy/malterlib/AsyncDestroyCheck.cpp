@@ -695,12 +695,22 @@ static bool mayEndFrame(const Stmt *S) {
   return false;
 }
 
+namespace {
+/// How the guard of `fg_AsyncDestroy` is finished before its end
+/// (finishingAt): run early, `co_await fg_Move(Cleanup)`, which runs the
+/// cleanup there with what it reads then, as its end would; or cleared,
+/// `Cleanup.f_Clear()`, after which it runs nothing.
+enum class EFinish { Run, Clear };
+} // namespace
+
 /// Where the guard of `fg_AsyncDestroy` is run early or cancelled by the
 /// name \p Named of it or of a reference to it, as it is evaluated: moved,
 /// `co_await fg_Move(Cleanup)`, cast to an rvalue reference, or the object
 /// of a member function called, `Cleanup.f_Clear()`: that move, cast or
-/// call; null where it isn't.
-static const Stmt *finishingAt(const DeclRefExpr *Named, ASTContext &Context) {
+/// call; null where it isn't. \p Kind, when given, is set to how (EFinish):
+/// a move or a cast runs it, a member function clears it.
+static const Stmt *finishingAt(const DeclRefExpr *Named, ASTContext &Context,
+                               EFinish *Kind = nullptr) {
   DynTypedNode Node = DynTypedNode::create(*Named);
   for (int Depth = 0; Depth < 16; ++Depth) {
     const auto Parents = instantiatedParents(Node, Context);
@@ -711,6 +721,8 @@ static const Stmt *finishingAt(const DeclRefExpr *Named, ASTContext &Context) {
       Node = Parent;
       continue;
     }
+    if (Kind)
+      *Kind = EFinish::Run;
     if (const auto *Move = Parent.get<CallExpr>();
         Move && Move->getNumArgs() == 1 && isMoveFunction(calleeName(Move)))
       return Move;
@@ -718,6 +730,8 @@ static const Stmt *finishingAt(const DeclRefExpr *Named, ASTContext &Context) {
         Cast && Cast->getTypeAsWritten()->isRValueReferenceType())
       return Cast;
     if (const auto *Member = Parent.get<MemberExpr>()) {
+      if (Kind)
+        *Kind = EFinish::Clear;
       const auto Outer = instantiatedParents(Parent, Context);
       const auto *Called =
           Outer.empty() ? nullptr : Outer[0].get<CXXMemberCallExpr>();
@@ -729,25 +743,35 @@ static const Stmt *finishingAt(const DeclRefExpr *Named, ASTContext &Context) {
 }
 
 /// Where the guard whose names are \p Aliases is run early or cleared in
-/// \p Function (finishingAt): by a name of it or of a reference to it, and
-/// the calls in it of a local closure that captures it by reference, each way
-/// through each body of which finishes it.
-static llvm::DenseSet<const Stmt *>
+/// \p Function (finishingAt), each with how (EFinish): by a name of it or of
+/// a reference to it, and the calls in it of a local closure that captures
+/// it by reference, each way through each body of which finishes it, which
+/// run it where one of those runs it.
+static llvm::DenseMap<const Stmt *, EFinish>
 guardFinishing(const FunctionDecl *Function,
                llvm::ArrayRef<const VarDecl *> Aliases, ASTContext &Context) {
   CFlowCache &Cache = sharedFlowCache();
   const Stmt *Body = Function->getBody();
+  // A run where one place both runs and clears it.
+  auto Add = [](llvm::DenseMap<const Stmt *, EFinish> &To, const Stmt *At,
+                EFinish Kind) {
+    auto [It, Inserted] = To.try_emplace(At, Kind);
+    if (!Inserted && Kind == EFinish::Run)
+      It->second = EFinish::Run;
+  };
   // Where the guard is finished in \p Owner's body \p In, by a name of it or
   // of a reference to it.
   auto FinishingIn = [&](const Decl *Owner, const Stmt *In) {
-    llvm::DenseSet<const Stmt *> Finishing;
+    llvm::DenseMap<const Stmt *, EFinish> Finishing;
     for (const VarDecl *Alias : Aliases)
-      for (const DeclRefExpr *Named : Cache.namesIn(Owner, In, Alias, Context))
-        if (const Stmt *At = finishingAt(Named, Context))
-          Finishing.insert(At);
+      for (const DeclRefExpr *Named : Cache.namesIn(Owner, In, Alias, Context)) {
+        EFinish Kind = EFinish::Run;
+        if (const Stmt *At = finishingAt(Named, Context, &Kind))
+          Add(Finishing, At, Kind);
+      }
     return Finishing;
   };
-  llvm::DenseSet<const Stmt *> Finishing = FinishingIn(Function, Body);
+  llvm::DenseMap<const Stmt *, EFinish> Finishing = FinishingIn(Function, Body);
   forEachRunning(Function, Body, Body, Context, [&](const Stmt *S) {
     const auto *Closure = dyn_cast<LambdaExpr>(S);
     if (!Closure ||
@@ -759,10 +783,14 @@ guardFinishing(const FunctionDecl *Function,
       return;
     const llvm::SmallVector<const CXXMethodDecl *, 2> Bodies =
         runningOperators(Closure);
+    EFinish Kind = EFinish::Clear;
     if (Bodies.empty() ||
         !llvm::all_of(Bodies, [&](const CXXMethodDecl *Operator) {
-          const llvm::DenseSet<const Stmt *> Inside =
+          const llvm::DenseMap<const Stmt *, EFinish> Inside =
               FinishingIn(Operator, Operator->getBody());
+          for (const auto &[At, Each] : Inside)
+            if (Each == EFinish::Run)
+              Kind = EFinish::Run;
           return !Inside.empty() &&
                  passesOnEachWay(
                      Operator, Operator->getBody(),
@@ -776,7 +804,7 @@ guardFinishing(const FunctionDecl *Function,
     for (const CClosureSite &Site :
          Cache.closureUses(Function, Body, Closure, Context).Calls)
       if (Site.Owner == Function && Site.Use.Parent)
-        Finishing.insert(Site.Use.Parent);
+        Add(Finishing, Site.Use.Parent, Kind);
   });
   return Finishing;
 }
@@ -856,7 +884,9 @@ static void checkRetargets(MalterlibCheck &Check, const Expr *Callable,
   }
   if (Pointers.empty())
     return;
-  const llvm::DenseSet<const Stmt *> Finishing =
+  // Run early or cleared alike: either way the cleanup no longer runs where
+  // the later local is gone.
+  const llvm::DenseMap<const Stmt *, EFinish> Finishing =
       guardFinishing(Function, Aliases, Context);
   const SourceManager &SM = Context.getSourceManager();
   // The local declared after the guard that what \p Definition gives the
@@ -3363,7 +3393,7 @@ void AsyncDestroyCheck::checkReplacements(const CallExpr *Call,
       sharedFlowCache().graphOf(Function, Function->getBody(), Context);
   if (!Graph)
     return;
-  const llvm::DenseSet<const Stmt *> Finishing =
+  const llvm::DenseMap<const Stmt *, EFinish> Finishing =
       guardFinishing(Function, Aliases, Context);
   // Of each element, whether it replaces one of them, told once.
   llvm::DenseMap<const Stmt *,
@@ -3429,8 +3459,11 @@ void AsyncDestroyCheck::checkReplacements(const CallExpr *Call,
         State.Pending.clear();
         continue;
       }
-      // Run early or cleared.
-      if (Finishing.contains(S)) {
+      // Run early, which reads what it holds there, as its end does; or
+      // cleared, after which it reads nothing.
+      if (const auto It = Finishing.find(S); It != Finishing.end()) {
+        if (It->second == EFinish::Run && Ends)
+          Ends->insert(State.Pending.begin(), State.Pending.end());
         State.Live = false;
         State.Pending.clear();
         continue;
