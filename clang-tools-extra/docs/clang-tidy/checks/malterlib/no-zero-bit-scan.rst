@@ -63,7 +63,8 @@ whose condition checks it, ``do { ... } while (_Value)``, also what it assigns,
 ``while ((_Value &= _Value - 1) != 0)``, when the argument reads only what it
 assigns, which a later iteration runs after), through a local reference to it, also a structured
 binding of a reference, ``auto &[Bits] = _Info``, also one bound to it
-through a cast, ``static_cast<umint &>(_Value)``, or as either of a
+through a cast, ``static_cast<umint &>(_Value)``, or through braces of one
+value, ``umint &Alias{_Value}``, or as either of a
 conditional, ``bFirst ? _Value : _Other`` (whose test tells only of the
 argument when both are it), or a local pointer to it, like ``*pValue = 0`` with ``pValue = &_Value``, also a static one, also through a cast to a
 pointer, ``static_cast<umint *>(&_Value)``, also to its bytes, whose elements

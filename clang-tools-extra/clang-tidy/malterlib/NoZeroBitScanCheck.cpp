@@ -8561,6 +8561,10 @@ static const Expr *constCopySource(const Expr *E, const ASTContext &Context) {
           E = Binary->getRHS();
         else if (Binary && Binary->isAssignmentOp())
           E = Binary->getLHS();
+        // Braces of one value of its own type, `unsigned &Alias{_Bits}`.
+        else if (const auto *List = dyn_cast<InitListExpr>(E);
+                 List && isTransparentList(List))
+          E = semanticFormOf(List)->getInit(0);
         else if (const auto *Conditional =
                      dyn_cast<AbstractConditionalOperator>(E)) {
           const llvm::SmallVector<const Expr *, 2> Arms =
