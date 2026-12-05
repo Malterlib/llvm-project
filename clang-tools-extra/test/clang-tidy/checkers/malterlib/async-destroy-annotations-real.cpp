@@ -266,6 +266,8 @@ TCFuture<int> fg_MemberDeclared()
 }
 
 // The misuses at the declaration (§3.6).
+template <typename t_CType>
+struct TCIncompleteFunction;
 struct CMisuses
 {
 	DMibReturnsAsyncDestroy CMisuses(); // W
@@ -285,6 +287,10 @@ struct CMisuses
 	void f_RunsWithout(DMibRunsAtScopeEnd FUnitVoidFutureFunction &&_fCleanup); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:66: warning: '_fCleanup' is declared DMibRunsAtScopeEnd, but 'f_RunsWithout' isn't declared to return an async destroy (DMibReturnsAsyncDestroy), so nothing runs it{{.*}}
 	CAsyncDestroyAwaiter f_Later(TCActor<CTestActor> &_Actor);
+	// A cleanup type that isn't complete in this translation unit can't be
+	// told, as the framework's FUnitVoidFutureFunction where no one
+	// instantiates it.
+	DMibReturnsAsyncDestroy CAsyncDestroyAwaiter f_Incomplete(DMibRunsAtScopeEnd TCIncompleteFunction<int> &&_fCleanup); // C
 };
 DMibReturnsAsyncDestroy CAsyncDestroyAwaiter CMisuses::f_Later(TCActor<CTestActor> &_Actor) // W
 // CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'f_Later' is declared DMibReturnsAsyncDestroy here, but not where it is first declared{{.*}}

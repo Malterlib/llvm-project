@@ -15543,8 +15543,12 @@ asyncDestroyParameterMisuse(const FunctionDecl *Function, unsigned iParameter,
       return EAsyncDestroyParameterMisuse::ByValue;
     return EAsyncDestroyParameterMisuse::None;
   }
+  // A class that isn't complete here, a template never instantiated in this
+  // translation unit, can't be told: decided where it is.
   const QualType Held = Type.getNonReferenceType();
+  const CXXRecordDecl *Record = Held->getAsCXXRecordDecl();
   if (!Held->isDependentType() && !Held->isUndeducedType() &&
+      !(Record && !Record->hasDefinition()) &&
       !holdsCallableAnywhere(Held, Function->getASTContext()))
     return EAsyncDestroyParameterMisuse::NotCallable;
   return EAsyncDestroyParameterMisuse::None;
