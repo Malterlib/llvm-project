@@ -124,6 +124,7 @@ IteratorMethods:
 # The functions that make a key that no other entry of a collection has.
 FreshKeyFunctions:
   - fg_RandomID
+  - fg_FastRandomID
 # The containers whose entries stay where they are when other entries are
 # added or removed.
 NodeStableContainers:

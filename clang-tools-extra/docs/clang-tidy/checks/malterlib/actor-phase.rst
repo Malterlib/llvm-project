@@ -1203,4 +1203,4 @@ Options
 .. option:: FreshKeyFunctions
 
    Semicolon-separated list of functions that make a key that no other entry
-   of a collection has. None are built in; the Malterlib options file (:doc:`/clang-tidy/MalterlibOptionsFile`) adds `fg_RandomID`.
+   of a collection has. None are built in; the Malterlib options file (:doc:`/clang-tidy/MalterlibOptionsFile`) adds `fg_RandomID` and `fg_FastRandomID`.

@@ -124,6 +124,8 @@ namespace NMib::NCryptography
 {
 	template <typename t_CContainer>
 	NStr::CStr fg_RandomID(t_CContainer &_Container);
+	template <typename t_CContainer>
+	NStr::CStr fg_FastRandomID(t_CContainer &_Container);
 }
 
 namespace NMib::NConcurrency

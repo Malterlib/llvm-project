@@ -113,6 +113,21 @@ struct CApp : CDistributedAppActor
 		co_return Sum;
 	}
 
+	// fg_FastRandomID makes a fresh key like fg_RandomID (FreshKeyFunctions):
+	// making one doesn't change the collection, and the call that added the
+	// entry by it may remove it by it; another call's key may not.
+	TCFuture<int> f_FastFreshKey()
+	{
+		auto ID = fg_FastRandomID(mp_Cache);
+		auto DownloadID = fg_FastRandomID(mp_Downloads);
+		mp_Downloads[DownloadID];
+		mp_Downloads.f_Remove(DownloadID);
+		mp_Downloads.f_Remove(ID);
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Downloads' is declared to lose entries only in Destroy, StopApp and Owner, {{.*}}
+		(void)ID;
+		co_return 0;
+	}
+
 	// The phase flags are only ever set.
 	void f_Flags()
 	{
