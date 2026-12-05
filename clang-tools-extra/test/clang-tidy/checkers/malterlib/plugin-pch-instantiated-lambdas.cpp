@@ -13,6 +13,9 @@
 // reports without the header, also with the same instantiations here (USE).
 // The generic lambda's call operator this compile instantiates is checked
 // here, in both.
+// The annotated variable is declared only in the header: with it, the
+// compile has no annotated declaration of its own, and the checks take the
+// header's as facts.
 // REQUIRES: malterlib-plugin
 // RUN: rm -rf %t.dir && mkdir -p %t.dir
 // RUN: %clang -fplugin-arg-malterlib-options-file=%S/Inputs/ClangTidyOptions.yaml -std=c++23 -fpch-instantiate-templates -fplugin-arg-malterlib-checks='-*,malterlib-actor-phase' '-fplugin-arg-malterlib-header-filter=plugin-pch-instantiated-lambdas\.h' -I %S/Inputs -x c++-header %S/Inputs/plugin-pch-instantiated-lambdas.h -o %t.dir/header.pch > %t.dir/header.txt 2>&1
@@ -36,10 +39,6 @@
 // CHECK-NEXT: plugin-pch-instantiated-lambdas.h:73:17: warning: 'g_pStatic' is declared to point to what has static storage duration (DMibStaticStorage){{.*}}[malterlib-actor-phase]
 
 #include "plugin-pch-instantiated-lambdas.h"
-
-// The compile declares the annotated variable too, as a real one has
-// annotated declarations of its own.
-DMibStaticStorage extern char const *g_pStatic;
 
 #ifdef USE
 void fg_Use() {

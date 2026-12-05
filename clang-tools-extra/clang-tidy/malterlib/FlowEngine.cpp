@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowEngine.h"
+#include "CoroutineUtils.h"
 #include "FlowCells.h"
 #include "TypeSummary.h"
 #include "clang/Basic/SourceManager.h"
@@ -832,8 +833,22 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   Credits.RemovesFrom = RemovesFrom;
   Credits.Keeps = Keeps;
   Credits.bConstCheckEnabled = CastAwayConst && CastAwayConst->bEnabled;
+  // Also those the traversal scope leaves out, a precompiled header's (an
+  // annotated declaration is a fact wherever it is declared), read when
+  // first asked.
+  bool bOutsideScopeRead = false;
   Credits.EachAnnotated =
-      [&AnnotatedDecls](llvm::function_ref<void(const Decl *)> Each) {
+      [&](llvm::function_ref<void(const Decl *)> Each) {
+        if (!bOutsideScopeRead) {
+          bOutsideScopeRead = true;
+          llvm::DenseSet<const Decl *> Met(AnnotatedDecls.begin(),
+                                           AnnotatedDecls.end());
+          eachAnnotatedOutsideScope(Context, false, [&](const Decl *Declared) {
+            if (Met.insert(Declared).second)
+              AnnotatedDecls.push_back(Declared);
+            return true;
+          });
+        }
         for (const Decl *Declared : AnnotatedDecls)
           Each(Declared);
       };

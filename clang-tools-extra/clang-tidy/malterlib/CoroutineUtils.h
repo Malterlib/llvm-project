@@ -2240,6 +2240,17 @@ bool awaitsTransferOwnership(const CoroutineSuspendExpr *Await);
 /// The name of the function \p Call calls, or an empty name.
 StringRef calleeName(const CallExpr *Call);
 
+/// In a compile whose traversal takes only some declarations (the plugin's
+/// scope) with an AST file (a precompiled header), gives the declarations
+/// that carry an annotation of this work, and the const data members, which
+/// are facts wherever they are declared: those the precompiled header stores
+/// (read as asked), or, of one that stores none (built without the plugin),
+/// those of the whole translation unit. Gives nothing otherwise: the
+/// traversal of the translation unit meets them all. The const data members
+/// only with \p bConstMembers; \p Each returns false to stop.
+void eachAnnotatedOutsideScope(const ASTContext &Context, bool bConstMembers,
+                               llvm::function_ref<bool(const Decl *)> Each);
+
 } // namespace clang::tidy::malterlib
 
 #endif // LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_COROUTINEUTILS_H

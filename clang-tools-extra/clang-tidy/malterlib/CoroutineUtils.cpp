@@ -17428,7 +17428,66 @@ enum EOverridesRecord : unsigned {
   OverridesRecord_Pairs = serialization::FIRST_EXTENSION_RECORD_ID,
   /// The IDs of the declaration contexts and templates the walk entered.
   OverridesRecord_Contexts,
+  /// The IDs of the declarations that carry an annotation of this work
+  /// (`malterlib-…`).
+  OverridesRecord_Annotated,
+  /// The IDs of the const data members (which carry the language's
+  /// annotation, CONTRACTS.md §2.1).
+  OverridesRecord_ConstMembers,
 };
+
+/// Whether \p D carries an annotation of this work.
+bool annotated(const Decl *D) {
+  for (const auto *Annotation : D->specific_attrs<AnnotateAttr>())
+    if (Annotation->getAnnotation().starts_with("malterlib-"))
+      return true;
+  return false;
+}
+
+/// Whether \p D is a const data member.
+bool constMember(const Decl *D) {
+  const auto *Field = dyn_cast<FieldDecl>(D);
+  return Field && Field->getType().isConstQualified();
+}
+
+/// Gives each declaration of \p Context that is annotated or a const member,
+/// as flow::declaresAnnotated's and the root finder's traversals meet them
+/// (also those in bodies, implicit code and instantiations), of the whole
+/// translation unit whatever the traversal scope; \p Each returns false to
+/// stop.
+void eachAnnotatedOrConst(const ASTContext &Context,
+                          llvm::function_ref<bool(const Decl *)> Each) {
+  struct CVisitor : RecursiveASTVisitor<CVisitor> {
+    llvm::function_ref<bool(const Decl *)> Each;
+    bool shouldVisitImplicitCode() const { return true; }
+    // Also the members of what is instantiated, whose types the credits by
+    // type read (CVerification::slotOfType).
+    bool shouldVisitTemplateInstantiations() const { return true; }
+    bool shouldWalkTypesOfTypeLocs() const { return false; }
+    llvm::DenseSet<const Stmt *> SeenStmts;
+    llvm::DenseSet<const Type *> SeenTypes;
+    bool TraverseStmt(Stmt *S, DataRecursionQueue *Queue = nullptr) {
+      if (S && !SeenStmts.insert(S).second)
+        return true;
+      return RecursiveASTVisitor<CVisitor>::TraverseStmt(S, Queue);
+    }
+    bool TraverseType(QualType Type, bool TraverseQualifier = true) {
+      if (!Type.isNull() && !SeenTypes.insert(Type.getTypePtr()).second)
+        return true;
+      return RecursiveASTVisitor<CVisitor>::TraverseType(Type,
+                                                          TraverseQualifier);
+    }
+    bool VisitDecl(Decl *D) {
+      return !(annotated(D) || constMember(D)) || Each(D);
+    }
+  } Visitor;
+  Visitor.Each = Each;
+  // Each declaration of the translation unit, not the traversal scope a
+  // traversal of the translation unit takes when one is set.
+  for (Decl *D : Context.getTranslationUnitDecl()->decls())
+    if (!Visitor.TraverseDecl(D))
+      return;
+}
 
 class COverridesReader;
 
@@ -17452,6 +17511,8 @@ public:
     llvm::SmallVector<uint64_t, 4> Record;
     bool bPairs = false;
     bool bContexts = false;
+    bool bAnnotatedRead = false;
+    bool bConstMembersRead = false;
     while (true) {
       llvm::Expected<llvm::BitstreamEntry> Entry =
           Stream.advanceSkippingSubblocks();
@@ -17477,9 +17538,16 @@ public:
       } else if (*Code == OverridesRecord_Contexts) {
         Contexts = Blob;
         bContexts = true;
+      } else if (*Code == OverridesRecord_Annotated) {
+        Annotated = Blob;
+        bAnnotatedRead = true;
+      } else if (*Code == OverridesRecord_ConstMembers) {
+        ConstMembers = Blob;
+        bConstMembersRead = true;
       }
     }
     bValid = bPairs && bContexts;
+    bAnnotated = bValid && bAnnotatedRead && bConstMembersRead;
     overridesReaders()[Context] = this;
   }
 
@@ -17515,6 +17583,16 @@ public:
     return id(Pairs, 2 * iPair + 1);
   }
   GlobalDeclID context(size_t iContext) const { return id(Contexts, iContext); }
+  /// Whether it stores its annotated declarations and const members.
+  bool storesAnnotated() const { return bAnnotated; }
+  /// Those of \p Of (Annotated or ConstMembers).
+  StringRef annotatedOf(bool bConstMembers) const {
+    return bConstMembers ? ConstMembers : Annotated;
+  }
+  /// The global ID of the \p iEntry th of \p Blob.
+  GlobalDeclID storedID(StringRef Blob, size_t iEntry) const {
+    return id(Blob, iEntry);
+  }
 
   ASTReader &Reader;
 
@@ -17523,7 +17601,10 @@ private:
   const ASTContext *Context;
   StringRef Pairs;
   StringRef Contexts;
+  StringRef Annotated;
+  StringRef ConstMembers;
   bool bValid = false;
+  bool bAnnotated = false;
 };
 
 /// Writes the overrides of a precompiled header, the walk of what it
@@ -17578,6 +17659,19 @@ public:
         [&](const Decl *Entered) { Append(Contexts, Entered); });
     if (!bWritten)
       return;
+    // Its declarations that carry an annotation (annotatedOrConst), which a
+    // compile that checks only its own declarations needs as facts. Not
+    // written when one of them isn't this file's: the compile then walks the
+    // whole translation unit for them.
+    llvm::SmallString<0> Annotated;
+    llvm::SmallString<0> ConstMembers;
+    eachAnnotatedOrConst(Context, [&](const Decl *D) {
+      if (annotated(D))
+        Append(Annotated, D);
+      if (constMember(D))
+        Append(ConstMembers, D);
+      return bWritten;
+    });
     auto Abbreviation = std::make_shared<llvm::BitCodeAbbrev>();
     Abbreviation->Add(llvm::BitCodeAbbrevOp(llvm::BitCodeAbbrevOp::Fixed, 8));
     Abbreviation->Add(llvm::BitCodeAbbrevOp(llvm::BitCodeAbbrevOp::Blob));
@@ -17586,6 +17680,12 @@ public:
     Stream.EmitRecordWithBlob(Abbrev, PairsRecord, Pairs);
     uint64_t ContextsRecord[] = {OverridesRecord_Contexts};
     Stream.EmitRecordWithBlob(Abbrev, ContextsRecord, Contexts);
+    if (bWritten) {
+      uint64_t AnnotatedRecord[] = {OverridesRecord_Annotated};
+      Stream.EmitRecordWithBlob(Abbrev, AnnotatedRecord, Annotated);
+      uint64_t ConstMembersRecord[] = {OverridesRecord_ConstMembers};
+      Stream.EmitRecordWithBlob(Abbrev, ConstMembersRecord, ConstMembers);
+    }
   }
 
 private:
@@ -17599,7 +17699,7 @@ public:
   static char ID;
 
   ModuleFileExtensionMetadata getExtensionMetadata() const override {
-    return {"malterlib-overrides", 1, 0, ""};
+    return {"malterlib-overrides", 1, 1, ""};
   }
 
   std::unique_ptr<ModuleFileExtensionWriter>
@@ -17613,7 +17713,7 @@ public:
                         const llvm::BitstreamCursor &Stream) override {
     // One of another version is left unread: the compile walks the whole
     // translation unit.
-    if (Metadata.MajorVersion != 1 || Metadata.MinorVersion != 0)
+    if (Metadata.MajorVersion != 1 || Metadata.MinorVersion != 1)
       return nullptr;
     return std::make_unique<COverridesReader>(this, Reader, File, Stream);
   }
@@ -17820,6 +17920,32 @@ orderedOverriders(COverrideFacts &Facts, const CXXMethodDecl *Overridden) {
   return Ordered;
 }
 } // namespace
+
+void eachAnnotatedOutsideScope(const ASTContext &Context, bool bConstMembers,
+                               llvm::function_ref<bool(const Decl *)> Each) {
+  const std::vector<Decl *> Scope = Context.getTraversalScope();
+  if ((Scope.size() == 1 && isa<TranslationUnitDecl>(Scope.front())) ||
+      !Context.getExternalSource())
+    return;
+  const auto Reader = overridesReaders().find(&Context);
+  if (Reader != overridesReaders().end() && Reader->second->covers(Context) &&
+      Reader->second->storesAnnotated()) {
+    const COverridesReader &Stored = *Reader->second;
+    for (const bool bOfConst : {false, true}) {
+      if (bOfConst && !bConstMembers)
+        break;
+      const StringRef Blob = Stored.annotatedOf(bOfConst);
+      for (size_t i = 0; i < Blob.size() / 4; ++i)
+        if (const Decl *D = Stored.Reader.GetDecl(Stored.storedID(Blob, i));
+            D && !Each(D))
+          return;
+    }
+    return;
+  }
+  eachAnnotatedOrConst(Context, [&](const Decl *D) {
+    return !(annotated(D) || (bConstMembers && constMember(D))) || Each(D);
+  });
+}
 
 llvm::SmallVector<const CXXMethodDecl *, 4>
 dispatchedMethods(CMemberCall Call) {

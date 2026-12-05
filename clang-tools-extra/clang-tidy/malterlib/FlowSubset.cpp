@@ -1291,7 +1291,16 @@ bool declaresAnnotated(ASTContext &Context,
                        bool bConstMembers) {
   CAnnotatedVisitor Visitor(Wanted, bConstMembers);
   Visitor.TraverseAST(Context);
-  return Visitor.bFound;
+  if (Visitor.bFound)
+    return true;
+  // Also those the traversal scope leaves out, a precompiled header's: an
+  // annotated declaration is a fact wherever it is declared.
+  bool bFound = false;
+  eachAnnotatedOutsideScope(Context, bConstMembers, [&](const Decl *D) {
+    bFound = Wanted(D);
+    return !bFound;
+  });
+  return bFound;
 }
 
 } // namespace clang::tidy::malterlib::flow
