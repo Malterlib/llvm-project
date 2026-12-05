@@ -67,6 +67,20 @@ struct CApp : CActor
 	CValue mp_Other;
 	CValue *m_pE = nullptr;
 };
+// A constant pointer to the member made elsewhere, applied here: the root names the member through it (the scoping
+// of the members that never change agrees with the lowering).
+constexpr CValue CApp::*gc_pFixed = &CApp::mp_Fixed; // W the formation
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:38: warning: a pointer to 'mp_Fixed', a member declared DMibSetInConstruc{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:38: warning: a pointer to 'mp_Fixed', a member declared DMibSetInConstruc{{.*}}
+void fg_ThroughGlobal(CApp &_App) { (_App.*gc_pFixed).m_Value = 1; } // W (the old engine reports the formation only)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:37: warning: 'mp_Fixed' is declared to change only while its object is ma{{.*}}
+template <CValue CApp::*t_pMember> void fg_ThroughArgument(CApp &_App) { (_App.*t_pMember).f_Clear(); } // W (the old engine reports the formation only)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:74: warning: 'mp_Fixed' is declared to change only while its object is ma{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:81: warning: a pointer to 'mp_Fixed', a member declared DMibSetInConstruc{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:81: warning: a pointer to 'mp_Fixed', a member declared DMibSetInConstruc{{.*}}
+template void fg_ThroughArgument<&CApp::mp_Fixed>(CApp &); // W the formation
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:35: warning: a pointer to 'mp_Fixed', a member declared DMibSetInConstruc{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:35: warning: a pointer to 'mp_Fixed', a member declared DMibSetInConstruc{{.*}}
 // DMibStaticStorage through a constant pointer to the member.
 inline constexpr int gc_X = 1;
 struct CS { DMibStaticStorage int const *m_p = &gc_X; int const *m_q = &gc_X; };

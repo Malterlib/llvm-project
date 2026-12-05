@@ -8688,6 +8688,17 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
       named(E->getDecl());
       return true;
     }
+    // A constant pointer to a data member applied with `.*` or `->*` names
+    // the member, as its lowering does (constantMemberPointerField).
+    bool VisitBinaryOperator(BinaryOperator *E) {
+      if (!E->isPtrMemOp())
+        return true;
+      const ValueDecl *Member = constantMemberPointerField(E->getRHS(), Context);
+      if (const auto *Indirect = dyn_cast_or_null<IndirectFieldDecl>(Member))
+        Member = Indirect->getAnonField();
+      named(Member);
+      return true;
+    }
     // A cast that can remove const, or a cast helper's call.
     bool VisitCXXConstCastExpr(CXXConstCastExpr *) {
       bCast = true;
@@ -8785,6 +8796,17 @@ bool rootNamesFixedPlainly(const CRoot &Root, ASTContext &Context,
     }
     bool VisitDeclRefExpr(DeclRefExpr *E) {
       named(E->getDecl());
+      return true;
+    }
+    // A constant pointer to a data member applied with `.*` or `->*` names
+    // the member, as its lowering does (constantMemberPointerField).
+    bool VisitBinaryOperator(BinaryOperator *E) {
+      if (!E->isPtrMemOp())
+        return true;
+      const ValueDecl *Member = constantMemberPointerField(E->getRHS(), Context);
+      if (const auto *Indirect = dyn_cast_or_null<IndirectFieldDecl>(Member))
+        Member = Indirect->getAnonField();
+      named(Member);
       return true;
     }
     // The casts that can remove const: `const_cast`, and the C-style and
