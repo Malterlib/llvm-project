@@ -1024,6 +1024,7 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
   for (const CBlock &Block : IR.Blocks)
     for (const CInstruction &Made : Block.Instructions)
       if (Made.Op == EOp::Decl && Made.Target.Kind == EOperand::Place &&
+          Made.Target.Id < IR.Places.size() &&
           IR.Places[Made.Target.Id].Root != ERoot::Exception &&
           ObjectOf.try_emplace(Made.Target.Id, Places.size()).second)
         Places.push_back(Made.Target.Id);
@@ -1289,7 +1290,8 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
     std::vector<llvm::SmallVector<unsigned, 2>> Predecessors(nBlocks);
     for (unsigned Block = 0; Block < nBlocks; ++Block)
       for (const CEdge &Edge : IR.Blocks[Block].Successors)
-        Predecessors[Edge.Block].push_back(Block);
+        if (Edge.Block < nBlocks)
+          Predecessors[Edge.Block].push_back(Block);
     std::vector<llvm::SmallVector<unsigned, 2>> DeclaredIn(nBlocks);
     for (unsigned Block = 0; Block < nBlocks; ++Block)
       for (const CInstruction &Made : IR.Blocks[Block].Instructions)
@@ -1310,6 +1312,9 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
         continue;
       }
       const unsigned To = Successors[Next++].Block;
+      // An edge out of range is counted by checkEndPoints.
+      if (To >= nBlocks)
+        continue;
       if (Visit[To] == 1) {
         const unsigned From = Block;
         llvm::BitVector Loop(nObjects);
@@ -1472,7 +1477,8 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
     const CInstruction &Thrower = Block.Instructions.back();
     llvm::DenseSet<unsigned> Listed;
     for (const CEdge &Edge : Block.Successors)
-      if (Edge.Kind == EEdge::Exception && IR.Blocks[Edge.Block].bLanding)
+      if (Edge.Kind == EEdge::Exception && Edge.Block < IR.Blocks.size() &&
+          IR.Blocks[Edge.Block].bLanding)
         for (const CInstruction &Made : IR.Blocks[Edge.Block].Instructions)
           if (Made.Op == EOp::Unwound)
             for (const COperand &Place : Made.Operands)
@@ -1518,6 +1524,8 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
       Apply(Instructions[Index], State, false);
     }
     for (const CEdge &Edge : IR.Blocks[Block].Successors) {
+      if (Edge.Block >= IR.Blocks.size())
+        continue;
       std::vector<uint8_t> Out = State;
       // An exception from the last instruction: before or after what it
       // did.
