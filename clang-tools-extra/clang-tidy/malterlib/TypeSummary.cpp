@@ -208,6 +208,9 @@ public:
   /// The trusted handles of the translation unit, by their canonical types,
   /// collected once (§1.C.6).
   llvm::DenseSet<const clang::Type *> Trusted;
+  /// Of each trusted handle, the element types of the owners that give it.
+  llvm::DenseMap<const clang::Type *, llvm::SmallVector<QualType, 1>>
+      TrustedElements;
   bool bTrustedCollected = false;
   void collectTrusted();
 
@@ -356,6 +359,15 @@ void CTypeSummary::CImpl::collectTrusted() {
     if (!isOwnerOfAnyKind(Type, Context) && !isDeclaredOwnerType(Type, Context))
       return true;
     Trusted.insert(Results.begin(), Results.end());
+    llvm::SmallVector<QualType, 2> Elements;
+    elementTypesOf(Type, Context, Elements, nullptr, elementAliases(),
+                   keyAliases());
+    for (const clang::Type *Result : Results) {
+      auto &Into = TrustedElements[Result];
+      for (const QualType Element : Elements)
+        if (!Element.isNull() && !llvm::is_contained(Into, canonical(Element)))
+          Into.push_back(canonical(Element));
+    }
     return true;
   };
   while (!Work.empty()) {
@@ -1157,6 +1169,18 @@ bool CTypeSummary::isTrustedHandle(QualType Type) {
     Impl->collectTrusted();
   return Impl->Trusted.contains(
       Type.getCanonicalType().getUnqualifiedType().getTypePtr());
+}
+
+void CTypeSummary::trustedHandleElements(
+    QualType Type, llvm::SmallVectorImpl<QualType> &Elements) {
+  if (Type.isNull())
+    return;
+  if (!Impl->bTrustedCollected)
+    Impl->collectTrusted();
+  const auto Found = Impl->TrustedElements.find(
+      Type.getCanonicalType().getUnqualifiedType().getTypePtr());
+  if (Found != Impl->TrustedElements.end())
+    Elements.append(Found->second.begin(), Found->second.end());
 }
 
 bool CTypeSummary::givesTrustedHandle(const CXXMethodDecl *Method) {

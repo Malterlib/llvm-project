@@ -204,6 +204,11 @@ public:
   /// declared owner's own `begin`, `end` or `f_GetIterator…`, but the
   /// destructive iterators.
   bool isTrustedHandle(QualType Type);
+  /// §1.C.6: the element types of the declared owners whose `begin`, `end`
+  /// or `f_GetIterator…` give the trusted handle \p Type (elementTypesOf),
+  /// canonical and unqualified; none of a type that isn't one.
+  void trustedHandleElements(QualType Type,
+                             llvm::SmallVectorImpl<QualType> &Elements);
   /// §1.C.3, C2 (b): whether \p Method is one of a declared owner's own
   /// `begin`, `end` or `f_GetIterator…`, the accessors whose result types
   /// are the trusted handles.

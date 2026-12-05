@@ -1211,8 +1211,8 @@ private:
     /// the handle is not followed.
     Other,
   };
-  static EHandleResult handleResultOf(QualType Result,
-                                      const CXXRecordDecl *Own);
+  EHandleResult handleResultOf(QualType Result, const CXXRecordDecl *Own,
+                               const CInstruction &Made) const;
   /// The use a trusted operation that gives \p Result is (handleUse).
   static EHandleUse handleUseOf(EHandleResult Result);
   /// Of \p Candidates (temporaries, locals of a trusted handle type, hidden
@@ -8858,7 +8858,8 @@ static bool handleInternal(const CXXRecordDecl *Own, const CXXRecordDecl *Part) 
 }
 
 CVerification::EHandleResult
-CVerification::handleResultOf(QualType Result, const CXXRecordDecl *Own) {
+CVerification::handleResultOf(QualType Result, const CXXRecordDecl *Own,
+                              const CInstruction &Made) const {
   const QualType Type = Result.getCanonicalType();
   switch (Type->getTypeClass()) {
   // A pointer or reference: into what the handle designates (the element or
@@ -8868,6 +8869,20 @@ CVerification::handleResultOf(QualType Result, const CXXRecordDecl *Own) {
   case Type::RValueReference:
   case Type::Pointer: {
     const QualType Pointee = Type->getPointeeType().getCanonicalType();
+    // To an element type of the owner that gives the handle, whatever that
+    // type is (a pointer, of a container of pointers): the element. The
+    // handle as written at the call, and the class the operation is of.
+    llvm::SmallVector<QualType, 2> Elements;
+    if (Types) {
+      if (!Made.ObjectType.isNull())
+        Types->trustedHandleElements(Made.ObjectType.getNonReferenceType(),
+                                     Elements);
+      if (Own)
+        Types->trustedHandleElements(Context.getCanonicalTagType(Own),
+                                     Elements);
+    }
+    if (llvm::is_contained(Elements, Pointee.getUnqualifiedType()))
+      return EHandleResult::View;
     if (Pointee->isPointerType() || Pointee->isReferenceType() ||
         Pointee->isMemberPointerType() || Pointee->isObjCObjectPointerType() ||
         Pointee->isBlockPointerType())
@@ -9078,7 +9093,7 @@ CVerification::handleUse(const CInstruction &Made, unsigned Position) const {
     case OO_Star:
     case OO_Subscript:
     case OO_Arrow:
-      return bOperand ? handleUseOf(handleResultOf(Callee->getReturnType(), Own))
+      return bOperand ? handleUseOf(handleResultOf(Callee->getReturnType(), Own, Made))
                       : EHandleUse::Untrusted;
     // A step: a reference to it is it; a handle by value is a copy, at
     // another place in its owner; a number (a difference) is a read.
@@ -9090,7 +9105,7 @@ CVerification::handleUse(const CInstruction &Made, unsigned Position) const {
     case OO_Minus: {
       if (!bOperand)
         return EHandleUse::Untrusted;
-      return handleUseOf(handleResultOf(Callee->getReturnType(), Own));
+      return handleUseOf(handleResultOf(Callee->getReturnType(), Own, Made));
     }
     // A comparison, as either side: read, when it can't change it (a const
     // member function's object; a parameter by value or by reference to
@@ -9121,7 +9136,7 @@ CVerification::handleUse(const CInstruction &Made, unsigned Position) const {
         !isa<CXXDestructorDecl>(Method) &&
         (Method->isConst() || isa<CXXConversionDecl>(Method)) &&
         Method->getRefQualifier() != RQ_RValue)
-      return handleUseOf(handleResultOf(Callee->getReturnType(), Own));
+      return handleUseOf(handleResultOf(Callee->getReturnType(), Own, Made));
     // Any other member function (its assignment, a named member that isn't
     // const, its destructor called by name) or function given it.
     return EHandleUse::Untrusted;
@@ -9964,7 +9979,7 @@ void CVerification::fixedUses() {
             break;
           }
           const QualType Result = Callee->getReturnType();
-          switch (handleResultOf(Result, Method->getParent())) {
+          switch (handleResultOf(Result, Method->getParent(), Made)) {
           case EHandleResult::View:
             if (!Result->getPointeeType().isConstQualified())
               AddRegister(Made.Result,
