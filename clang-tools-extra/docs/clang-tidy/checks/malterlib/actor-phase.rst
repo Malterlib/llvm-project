@@ -1346,6 +1346,12 @@ A stated limit: a holder of the collection (or the actor) given by a
 non-const reference to a function without a body in the unit is followed in
 the unit that has the body, whose uses name the annotated member.
 
+Replacing, clearing, detaching or moving the pointer that owns an object
+holding the collection ends it, also when that object is the actor's pimpl
+struct deriving from ``CActorInternal``: the actor's own state, not another
+actor (only a class derived from ``CActor`` is), so it is a removal outside
+the constructor, the destructor and the collection's phases.
+
 ``operator[]`` and ``operator()`` stay lookups, and the other operators are
 decided by their kind, as before. A stated limit: an inner collection of a
 nested annotated collection, ``mp_Nested["a"].f_Clear()``, is a value of an

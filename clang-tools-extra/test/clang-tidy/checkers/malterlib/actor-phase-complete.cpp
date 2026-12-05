@@ -342,3 +342,55 @@ struct CAliases : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
 	}
 };
+
+// F3: ending the pimpl struct that holds the collection, through the pointer
+// that owns it, is a removal, also when it derives from CActorInternal (it is
+// the actor's own state, not another actor); in the destructor and in a
+// function of the phases it is allowed.
+struct CPimpl : CPhaseActor
+{
+	struct CInternal : NMib::NConcurrency::CActorInternal
+	{
+		DMibActorEntries(Destroy) TCMap<CStr, CEntry> m_Items;
+	};
+	NMib::NStorage::TCSharedPointer<CInternal> mp_pInternal;
+
+	void f_Q04() // W
+	{
+		mp_pInternal.f_Clear();
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+	}
+	void f_Q06() // W
+	{
+		(void)mp_pInternal.f_Detach();
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+	}
+	void f_Q07() // W
+	{
+		mp_pInternal = NMib::NStorage::TCSharedPointer<CInternal>();
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+	}
+	// The model's shared pointer has no move constructor, so this copies; the
+	// real one's move is followed (the audit's Q08 on the real headers).
+	void f_Q08() // C
+	{
+		auto pOld = fg_Move(mp_pInternal);
+	}
+	void f_Q09() // W
+	{
+		mp_pInternal->m_Items.f_Clear();
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+	}
+	void f_Read() // C
+	{
+		(void)mp_pInternal->m_Items.f_FindEqual("a");
+	}
+	DMibActorPhase(Destroy) void f_DestroyReset() // C
+	{
+		mp_pInternal.f_Clear();
+	}
+	~CPimpl() // C
+	{
+		mp_pInternal.f_Clear();
+	}
+};

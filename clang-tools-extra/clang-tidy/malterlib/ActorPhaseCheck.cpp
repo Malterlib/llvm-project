@@ -2786,6 +2786,24 @@ static QualType ownedType(const CXXRecordDecl *Record) {
   return ownedPointee(Type);
 }
 
+/// Whether \p Record is an actor (`CActor` or a class derived from it), not
+/// only an actor's pimpl struct (`CActorInternal`), each class once.
+static bool derivesFromActor(const CXXRecordDecl *Record) {
+  llvm::SmallVector<const CXXRecordDecl *, 8> Work{Record};
+  llvm::SmallPtrSet<const CXXRecordDecl *, 16> Visited;
+  while (!Work.empty()) {
+    const CXXRecordDecl *Current = Work.pop_back_val();
+    if (!Current || !Current->hasDefinition() ||
+        !Visited.insert(Current->getCanonicalDecl()).second)
+      continue;
+    if (Current->getIdentifier() && Current->getName() == "CActor")
+      return true;
+    for (const CXXBaseSpecifier &Base : Current->getDefinition()->bases())
+      Work.push_back(Base.getType()->getAsCXXRecordDecl());
+  }
+  return false;
+}
+
 /// The members that \p Holds is true of that an object of \p Type holds,
 /// also in the objects it holds by value or owns through an owning pointer,
 /// and its bases: what replacing or moving the object as a whole changes.
@@ -2803,10 +2821,12 @@ static void heldFields(QualType Type,
         !Visited.insert(Record->getDefinition()).second)
       continue;
     Record = Record->getDefinition();
-    // But not through a handle to an actor, which is of another object.
+    // But not through a handle to an actor, which is of another object; a
+    // pimpl struct, which derives from CActorInternal, is the actor's own
+    // state, whose collections replacing its owner ends.
     if (const QualType Owned = ownedType(Record); !Owned.isNull()) {
       if (const CXXRecordDecl *OwnedRecord = Owned->getAsCXXRecordDecl();
-          OwnedRecord && !isActorClass(OwnedRecord))
+          OwnedRecord && !derivesFromActor(OwnedRecord))
         Work.push_back(Owned);
       continue;
     }
