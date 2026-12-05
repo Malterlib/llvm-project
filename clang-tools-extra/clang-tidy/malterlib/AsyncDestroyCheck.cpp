@@ -728,6 +728,59 @@ static const Stmt *finishingAt(const DeclRefExpr *Named, ASTContext &Context) {
   return nullptr;
 }
 
+/// Where the guard whose names are \p Aliases is run early or cleared in
+/// \p Function (finishingAt): by a name of it or of a reference to it, and
+/// the calls in it of a local closure that captures it by reference, each way
+/// through each body of which finishes it.
+static llvm::DenseSet<const Stmt *>
+guardFinishing(const FunctionDecl *Function,
+               llvm::ArrayRef<const VarDecl *> Aliases, ASTContext &Context) {
+  CFlowCache &Cache = sharedFlowCache();
+  const Stmt *Body = Function->getBody();
+  // Where the guard is finished in \p Owner's body \p In, by a name of it or
+  // of a reference to it.
+  auto FinishingIn = [&](const Decl *Owner, const Stmt *In) {
+    llvm::DenseSet<const Stmt *> Finishing;
+    for (const VarDecl *Alias : Aliases)
+      for (const DeclRefExpr *Named : Cache.namesIn(Owner, In, Alias, Context))
+        if (const Stmt *At = finishingAt(Named, Context))
+          Finishing.insert(At);
+    return Finishing;
+  };
+  llvm::DenseSet<const Stmt *> Finishing = FinishingIn(Function, Body);
+  forEachRunning(Function, Body, Body, Context, [&](const Stmt *S) {
+    const auto *Closure = dyn_cast<LambdaExpr>(S);
+    if (!Closure ||
+        llvm::none_of(Closure->captures(), [&](const LambdaCapture &Capture) {
+          return Capture.capturesVariable() &&
+                 Capture.getCaptureKind() == LCK_ByRef &&
+                 llvm::is_contained(Aliases, Capture.getCapturedVar());
+        }))
+      return;
+    const llvm::SmallVector<const CXXMethodDecl *, 2> Bodies =
+        runningOperators(Closure);
+    if (Bodies.empty() ||
+        !llvm::all_of(Bodies, [&](const CXXMethodDecl *Operator) {
+          const llvm::DenseSet<const Stmt *> Inside =
+              FinishingIn(Operator, Operator->getBody());
+          return !Inside.empty() &&
+                 passesOnEachWay(
+                     Operator, Operator->getBody(),
+                     [&](const CFlowEvent &Event) {
+                       return Event.Kind == EEvent::Statement &&
+                              Inside.contains(Event.Statement);
+                     },
+                     Context);
+        }))
+      return;
+    for (const CClosureSite &Site :
+         Cache.closureUses(Function, Body, Closure, Context).Calls)
+      if (Site.Owner == Function && Site.Use.Parent)
+        Finishing.insert(Site.Use.Parent);
+  });
+  return Finishing;
+}
+
 /// Reports where a pointer that the cleanup \p Callable of an async destroy
 /// named \p Name captures by reference, and whose pointee the cleanup uses
 /// when it runs, is pointed at a local of \p Function declared after the
@@ -803,49 +856,8 @@ static void checkRetargets(MalterlibCheck &Check, const Expr *Callable,
   }
   if (Pointers.empty())
     return;
-  // Where the guard is finished in \p Owner's body \p In, by a name of it or
-  // of a reference to it.
-  auto FinishingIn = [&](const Decl *Owner, const Stmt *In) {
-    llvm::DenseSet<const Stmt *> Finishing;
-    for (const VarDecl *Alias : Aliases)
-      for (const DeclRefExpr *Named : Cache.namesIn(Owner, In, Alias, Context))
-        if (const Stmt *At = finishingAt(Named, Context))
-          Finishing.insert(At);
-    return Finishing;
-  };
-  llvm::DenseSet<const Stmt *> Finishing = FinishingIn(Function, Body);
-  // And the calls in the function of a local closure that captures the guard
-  // by reference, each way through each body of which finishes it.
-  forEachRunning(Function, Body, Body, Context, [&](const Stmt *S) {
-    const auto *Closure = dyn_cast<LambdaExpr>(S);
-    if (!Closure ||
-        llvm::none_of(Closure->captures(), [&](const LambdaCapture &Capture) {
-          return Capture.capturesVariable() &&
-                 Capture.getCaptureKind() == LCK_ByRef &&
-                 llvm::is_contained(Aliases, Capture.getCapturedVar());
-        }))
-      return;
-    const llvm::SmallVector<const CXXMethodDecl *, 2> Bodies =
-        runningOperators(Closure);
-    if (Bodies.empty() ||
-        !llvm::all_of(Bodies, [&](const CXXMethodDecl *Operator) {
-          const llvm::DenseSet<const Stmt *> Inside =
-              FinishingIn(Operator, Operator->getBody());
-          return !Inside.empty() &&
-                 passesOnEachWay(
-                     Operator, Operator->getBody(),
-                     [&](const CFlowEvent &Event) {
-                       return Event.Kind == EEvent::Statement &&
-                              Inside.contains(Event.Statement);
-                     },
-                     Context);
-        }))
-      return;
-    for (const CClosureSite &Site :
-         Cache.closureUses(Function, Body, Closure, Context).Calls)
-      if (Site.Owner == Function && Site.Use.Parent)
-        Finishing.insert(Site.Use.Parent);
-  });
+  const llvm::DenseSet<const Stmt *> Finishing =
+      guardFinishing(Function, Aliases, Context);
   const SourceManager &SM = Context.getSourceManager();
   // The local declared after the guard that what \p Definition gives the
   // pointer points to (pointedAtRootsOf): a local or a parameter held by
@@ -1453,6 +1465,14 @@ void AsyncDestroyCheck::checkAsyncDestroy(const CallExpr *Call,
                      llvm::SmallVector<const VarDecl *, 4>(Aliases.begin(),
                                                            Aliases.end()),
                      Name, Context);
+      // A local the guard reads when the scope ends, replaced while it lives
+      // (N1).
+      if (Destroy.Declared &&
+          (!Destroy.ReadAtScopeEnd.empty() || Destroy.Object))
+        checkReplacements(Call, Destroy, Function, Variable,
+                          llvm::SmallVector<const VarDecl *, 4>(
+                              Aliases.begin(), Aliases.end()),
+                          Context);
     }
   }
 
@@ -3202,6 +3222,264 @@ void AsyncDestroyCheck::checkHeldArguments(const CallExpr *Call,
         << Destroy.Name << Callee->getParamDecl(iArgument)
         << (Text.empty() ? std::string("the argument") : quoted(Text))
         << *Misuse;
+  }
+}
+
+namespace {
+/// The kinds of replacing a local (N1's closed list), as the report selects.
+enum class EReplacement : unsigned { Assigned, Swapped, Exchanged, Remade };
+} // namespace
+
+/// Which of \p Held \p Target designates as a whole (designatedSlots), also
+/// through local references and pointers; null of none.
+static const VarDecl *designatedHeld(const Expr *Target,
+                                     llvm::ArrayRef<const VarDecl *> Held,
+                                     ASTContext &Context) {
+  if (!Target)
+    return nullptr;
+  for (const CSlot &Slot : designatedSlots(Target, Context))
+    if (Slot.Path.empty() && !Slot.Element && Slot.Place == EPlace::Variable &&
+        llvm::is_contained(Held, Slot.Variable))
+      return Slot.Variable;
+  return nullptr;
+}
+
+/// Whether \p S replaces one of \p Held (N1's closed list): an assignment of
+/// it, built in or an assignment operator, also compound, by an operator or
+/// by name; a swap of it (SwapFunctions, a member `f_Swap`); an exchange of
+/// it, the first argument of ExchangeFunctions; a placement `new` into it or
+/// an explicit destructor call of it. Also a call of a lambda, called where
+/// it is or through `fg_CallSafe`, a function that runs what it is given or
+/// `std::invoke`, in whose body one is. Through what designates it
+/// (designatedHeld). With which and how.
+static std::optional<std::pair<const VarDecl *, EReplacement>>
+replacementOf(const Stmt *S, llvm::ArrayRef<const VarDecl *> Held,
+              ASTContext &Context, int Depth = 0) {
+  using CFound = std::optional<std::pair<const VarDecl *, EReplacement>>;
+  auto Of = [&](const Expr *Target, EReplacement Kind) -> CFound {
+    if (const VarDecl *Local = designatedHeld(Target, Held, Context))
+      return std::make_pair(Local, Kind);
+    return std::nullopt;
+  };
+  if (const auto *Binary = dyn_cast<BinaryOperator>(S))
+    return Binary->isAssignmentOp()
+               ? Of(Binary->getLHS(), EReplacement::Assigned)
+               : CFound();
+  if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(S)) {
+    if (Operator->isAssignmentOp() && Operator->getNumArgs() >= 1)
+      return Of(Operator->getArg(0), EReplacement::Assigned);
+  }
+  if (const auto *New = dyn_cast<CXXNewExpr>(S)) {
+    for (const Expr *Placement : New->placement_arguments())
+      if (const Expr *Addressed = addressedBy(Placement))
+        if (CFound Found = Of(Addressed, EReplacement::Remade))
+          return Found;
+    return std::nullopt;
+  }
+  const auto *Call = dyn_cast<CallExpr>(S);
+  if (!Call)
+    return std::nullopt;
+  if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Call)) {
+    const CXXMethodDecl *Method = Member->getMethodDecl();
+    if (Method && (isa<CXXDestructorDecl>(Method)))
+      return Of(Member->getImplicitObjectArgument(), EReplacement::Remade);
+    if (Method && Method->isOverloadedOperator() &&
+        BinaryOperator::isAssignmentOp(
+            BinaryOperator::getOverloadedOpcode(
+                Method->getOverloadedOperator())))
+      return Of(Member->getImplicitObjectArgument(), EReplacement::Assigned);
+    if (Method && Method->getIdentifier() &&
+        identifierTextOf(Method) == "f_Swap") {
+      if (CFound Found =
+              Of(Member->getImplicitObjectArgument(), EReplacement::Swapped))
+        return Found;
+      for (const Expr *Argument : Call->arguments())
+        if (CFound Found = Of(Argument, EReplacement::Swapped))
+          return Found;
+      return std::nullopt;
+    }
+  }
+  const StringRef Name = calleeName(Call);
+  if (!Name.empty() && vocabulary().SwapFunctions.contains(Name)) {
+    for (const Expr *Argument : Call->arguments())
+      if (CFound Found = Of(Argument, EReplacement::Swapped))
+        return Found;
+    return std::nullopt;
+  }
+  if (!Name.empty() && vocabulary().ExchangeFunctions.contains(Name))
+    return Call->getNumArgs() >= 1
+               ? Of(Call->getArg(0), EReplacement::Exchanged)
+               : CFound();
+  // A lambda that runs here, whose body replaces it.
+  const LambdaExpr *Lambda = calledLambda(Call);
+  if (!Lambda && Call->getNumArgs() >= 1 &&
+      (isStdInvoke(Call) || Name == "fg_CallSafe" ||
+       (Call->getDirectCallee() && runsGivenFunction(Call->getDirectCallee()))))
+    Lambda = asLambda(Call->getArg(0));
+  if (!Lambda || Depth > 4)
+    return std::nullopt;
+  for (const CXXMethodDecl *Operator : runningOperators(Lambda)) {
+    CFound Found;
+    forEachStmtOnce(Operator->getBody(), [&](const Stmt *Inner) {
+      if (Found)
+        return EWalk::Stop;
+      Found = replacementOf(Inner, Held, Context, Depth + 1);
+      return Found ? EWalk::Stop : EWalk::Descend;
+    });
+    if (Found)
+      return Found;
+  }
+  return std::nullopt;
+}
+
+void AsyncDestroyCheck::checkReplacements(const CallExpr *Call,
+                                          const CAsyncDestroyFunction &Destroy,
+                                          const FunctionDecl *Function,
+                                          const VarDecl *Guard,
+                                          llvm::ArrayRef<const VarDecl *> Aliases,
+                                          ASTContext &Context) {
+  // The locals the guard reads when the scope ends: the arguments of what it
+  // reads that are locals of the function (N2 reports the rest), and the
+  // object of the object form.
+  llvm::SmallVector<const VarDecl *, 2> Held;
+  for (const unsigned iArgument : Destroy.ReadAtScopeEnd)
+    if (iArgument < Call->getNumArgs()) {
+      const VarDecl *Local = nullptr;
+      if (!heldArgumentMisuse(Call->getArg(iArgument), Function, &Local) &&
+          Local && !llvm::is_contained(Held, Local))
+        Held.push_back(Local);
+    }
+  if (Destroy.Object)
+    if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Call))
+      if (const Expr *Object = Member->getImplicitObjectArgument()) {
+        const VarDecl *Local = nullptr;
+        if (!heldArgumentMisuse(Object, Function, &Local) && Local &&
+            !llvm::is_contained(Held, Local))
+          Held.push_back(Local);
+      }
+  if (Held.empty() || !Function->getBody())
+    return;
+  const CFG *Graph =
+      sharedFlowCache().graphOf(Function, Function->getBody(), Context);
+  if (!Graph)
+    return;
+  const llvm::DenseSet<const Stmt *> Finishing =
+      guardFinishing(Function, Aliases, Context);
+  // Of each element, whether it replaces one of them, told once.
+  llvm::DenseMap<const Stmt *,
+                 std::optional<std::pair<const VarDecl *, EReplacement>>>
+      Replacements;
+  auto ReplacementAt = [&](const Stmt *S) {
+    if (auto It = Replacements.find(S); It != Replacements.end())
+      return It->second;
+    auto Found = replacementOf(S, Held, Context);
+    Replacements[S] = Found;
+    return Found;
+  };
+  // Along each way: whether the guard lives, and the replacements made while
+  // it lives that no end of it has met yet.
+  struct CState {
+    bool Live = false;
+    llvm::SmallVector<const Stmt *, 2> Pending;
+    void merge(const CState &Other) {
+      Live |= Other.Live;
+      for (const Stmt *Each : Other.Pending)
+        if (!llvm::is_contained(Pending, Each))
+          Pending.push_back(Each);
+    }
+    bool operator!=(const CState &Other) const {
+      if (Live != Other.Live || Pending.size() != Other.Pending.size())
+        return true;
+      return llvm::any_of(Pending, [&](const Stmt *Each) {
+        return !llvm::is_contained(Other.Pending, Each);
+      });
+    }
+  };
+  llvm::SmallPtrSet<const Stmt *, 2> Reported;
+  llvm::DenseMap<const CFGBlock *, CState> AtEnd;
+  auto EntryOf = [&](const CFGBlock *Block) {
+    CState State;
+    for (const CFGBlock::AdjacentBlock &Predecessor : Block->preds())
+      if (const CFGBlock *Pred = Predecessor.getReachableBlock())
+        if (auto It = AtEnd.find(Pred); It != AtEnd.end())
+          State.merge(It->second);
+    return State;
+  };
+  auto Transfer = [&](const CFGBlock *Block, CState State,
+                      llvm::SmallPtrSetImpl<const Stmt *> *Ends) {
+    for (const CFGElement &Element : *Block) {
+      const CFlowEvent Event = eventOf(Element);
+      // The guard's end: its destructor, or the end of its life.
+      if (Event.Variable == Guard &&
+          (Event.Kind == EEvent::AutomaticDestructor ||
+           Event.Kind == EEvent::LifetimeEnds)) {
+        if (Ends)
+          Ends->insert(State.Pending.begin(), State.Pending.end());
+        State.Live = false;
+        State.Pending.clear();
+        continue;
+      }
+      if (Event.Kind != EEvent::Statement || !Event.Statement)
+        continue;
+      const Stmt *S = Event.Statement;
+      // Made: a guard of its own from here.
+      if (const auto *Declaration = dyn_cast<DeclStmt>(S);
+          Declaration && llvm::is_contained(Declaration->decls(), Guard)) {
+        State.Live = true;
+        State.Pending.clear();
+        continue;
+      }
+      // Run early or cleared.
+      if (Finishing.contains(S)) {
+        State.Live = false;
+        State.Pending.clear();
+        continue;
+      }
+      // Where the frame can end, and the guard runs with it.
+      if (State.Live && Ends && mayEndFrame(S))
+        Ends->insert(State.Pending.begin(), State.Pending.end());
+      if (State.Live && ReplacementAt(S) &&
+          !llvm::is_contained(State.Pending, S))
+        State.Pending.push_back(S);
+    }
+    return State;
+  };
+  const llvm::SmallVector<const CFGBlock *, 16> Order = forwardOrder(*Graph);
+  const llvm::BitVector Reachable = reachableBlocks(*Graph);
+  for (bool Changed = true; Changed;) {
+    Changed = false;
+    for (const CFGBlock *Block : Order) {
+      if (!Reachable.test(Block->getBlockID()))
+        continue;
+      CState End = Transfer(Block, EntryOf(Block), nullptr);
+      auto [It, Inserted] = AtEnd.try_emplace(Block);
+      CState Merged = It->second;
+      Merged.merge(End);
+      if (Inserted || Merged != It->second) {
+        // Looked up again: making the state can't add blocks, but keep no
+        // reference across the merge.
+        AtEnd[Block] = std::move(Merged);
+        Changed = true;
+      }
+    }
+  }
+  llvm::SmallPtrSet<const Stmt *, 4> Ends;
+  for (const CFGBlock *Block : Order)
+    if (Reachable.test(Block->getBlockID()))
+      Transfer(Block, EntryOf(Block), &Ends);
+  const SourceManager &SM = Context.getSourceManager();
+  for (const Stmt *Site : Ends) {
+    const auto Found = ReplacementAt(Site);
+    if (!Found)
+      continue;
+    const SourceLocation Loc = reportLocation(Site->getBeginLoc(), SM);
+    if (Loc.isValid())
+      diag(Loc, "%0, which the guard of '%1' reads when the scope ends, is "
+                "%select{assigned|swapped|exchanged|remade}2 here while the "
+                "guard lives, so the cleanup acts on what it holds then, not "
+                "on what it was given; change it only after the guard is run "
+                "or cleared")
+          << Found->first << Destroy.Name << unsigned(Found->second);
   }
 }
 

@@ -91,6 +91,13 @@ private:
   void checkHeldArguments(const CallExpr *Call,
                           const CAsyncDestroyFunction &Destroy,
                           const FunctionDecl *Function, ASTContext &Context);
+  /// The locals the guard \p Guard of \p Call reads when its scope ends,
+  /// replaced while it lives.
+  void checkReplacements(const CallExpr *Call,
+                         const CAsyncDestroyFunction &Destroy,
+                         const FunctionDecl *Function, const VarDecl *Guard,
+                         llvm::ArrayRef<const VarDecl *> Aliases,
+                         ASTContext &Context);
   void checkScopeExit(const Expr *Divide, const Expr *Left, const Expr *Right,
                       ASTContext &Context);
   /// The nodes checked before in the translation unit.
