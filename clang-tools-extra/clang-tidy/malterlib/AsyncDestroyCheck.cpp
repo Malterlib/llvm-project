@@ -49,6 +49,233 @@ static const Expr *addressedBy(const Expr *E) {
   return nullptr;
 }
 
+/// \p E past what only gives it on: parentheses, implicit nodes, a
+/// construction or a conversion from it alone, `FUnitVoidFutureFunction(
+/// [...] { ... })`, and a move or a forward of it.
+static const Expr *peelGivenOn(const Expr *E) {
+  for (int Depth = 0; E && Depth < 32; ++Depth) {
+    E = E->IgnoreParens();
+    if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(E))
+      E = Cleanups->getSubExpr();
+    else if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E))
+      E = Temporary->getSubExpr();
+    else if (const auto *Bind = dyn_cast<CXXBindTemporaryExpr>(E))
+      E = Bind->getSubExpr();
+    else if (const auto *Cast = dyn_cast<ImplicitCastExpr>(E))
+      E = Cast->getSubExpr();
+    else if (const auto *Functional = dyn_cast<CXXFunctionalCastExpr>(E))
+      E = Functional->getSubExpr();
+    else if (const auto *Construct = dyn_cast<CXXConstructExpr>(E);
+             Construct && Construct->getNumArgs() >= 1 &&
+             llvm::all_of(llvm::drop_begin(Construct->arguments()),
+                          [](const Expr *Argument) {
+                            return isa<CXXDefaultArgExpr>(Argument);
+                          }))
+      E = Construct->getArg(0);
+    else if (const auto *Call = dyn_cast<CallExpr>(E);
+             Call && Call->getNumArgs() == 1 &&
+             (isMoveFunction(calleeName(Call)) ||
+              isForwardFunction(calleeName(Call))))
+      E = Call->getArg(0);
+    else
+      return E;
+  }
+  return E;
+}
+
+/// The lambda written in \p E, past what only gives it on (peelGivenOn);
+/// null of anything else.
+static const LambdaExpr *lambdaWrittenIn(const Expr *E) {
+  return dyn_cast_or_null<LambdaExpr>(peelGivenOn(E));
+}
+
+/// What \p E designates of the frame of the function it is in: a parameter
+/// or a local, also through a member of one and a local reference bound to
+/// one; with \p This set and null, the object of a member function, `*this`
+/// or a member of it. Null of anything else.
+static const VarDecl *frameDesignated(const Expr *E, bool &This) {
+  for (int Depth = 0; E && Depth < 32; ++Depth) {
+    E = E->IgnoreParenImpCasts();
+    if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(E)) {
+      E = Cleanups->getSubExpr();
+      continue;
+    }
+    if (const auto *Deref = dyn_cast<UnaryOperator>(E);
+        Deref && Deref->getOpcode() == UO_Deref &&
+        isa<CXXThisExpr>(Deref->getSubExpr()->IgnoreParenImpCasts())) {
+      This = true;
+      return nullptr;
+    }
+    if (const auto *Member = dyn_cast<MemberExpr>(E)) {
+      if (Member->isArrow()) {
+        This = isa<CXXThisExpr>(Member->getBase()->IgnoreParenImpCasts());
+        return nullptr;
+      }
+      E = Member->getBase();
+      continue;
+    }
+    const auto *Ref = dyn_cast<DeclRefExpr>(E);
+    const auto *Variable = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
+    if (!Variable || !Variable->hasLocalStorage())
+      return nullptr;
+    if (Variable->getType()->isReferenceType() &&
+        !isa<ParmVarDecl>(Variable) && Variable->getInit()) {
+      E = Variable->getInit();
+      continue;
+    }
+    return Variable;
+  }
+  return nullptr;
+}
+
+/// \p Variable as frameDesignated tells it: a local reference as what it is
+/// bound to.
+static const VarDecl *frameDesignatedVariable(const VarDecl *Variable,
+                                              bool &This) {
+  if (Variable && Variable->getType()->isReferenceType() &&
+      !isa<ParmVarDecl>(Variable) && Variable->hasLocalStorage() &&
+      Variable->getInit())
+    return frameDesignated(Variable->getInit(), This);
+  return Variable;
+}
+
+/// The parameter of \p Function that \p Variable is; null of another.
+static const ParmVarDecl *parameterOf(const VarDecl *Variable,
+                                      const FunctionDecl *Function) {
+  const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(Variable);
+  return Parameter && Parameter->getDeclContext() == Function ? Parameter
+                                                              : nullptr;
+}
+
+/// \p Text quoted, as the reports print names.
+static std::string quoted(StringRef Text) {
+  return ("'" + Text + "'").str();
+}
+
+/// \p Function as it is written, to name it: of an instantiation, what it
+/// is instantiated from.
+static const FunctionDecl *writtenFunction(const FunctionDecl *Function) {
+  if (const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern())
+    return Pattern;
+  return Function;
+}
+
+namespace {
+/// What a capture of the cleanup lambda written in a return of a function
+/// declared `DMibReturnsAsyncDestroy` is to that function (V2 of the
+/// design): a value of its own; what a parameter declared
+/// `DMibReadAtScopeEnd` refers to, by reference or by a copied address; the
+/// rest of its frame or its object, which the guard can't use when the scope
+/// ends; or a copy of its parameter declared `DMibRunsAtScopeEnd`.
+enum class EWrapperCapture { Value, Read, Frame, CleanupCopy };
+struct CWrapperCapture {
+  const LambdaCapture *Capture = nullptr;
+  /// The variable of the closure: the captured one, or an init capture's.
+  const VarDecl *Captured = nullptr;
+  EWrapperCapture Role = EWrapperCapture::Value;
+  /// Of Read, the parameter.
+  const ParmVarDecl *Parameter = nullptr;
+  /// Of Frame, what it designates, as printed.
+  std::string Designated;
+};
+} // namespace
+
+/// The captures of \p Cleanup, written in a return of \p Function, declared
+/// so (\p Declared), each as CWrapperCapture tells.
+static llvm::SmallVector<CWrapperCapture, 4>
+classifyWrapperCaptures(const LambdaExpr *Cleanup,
+                        const FunctionDecl *Function,
+                        const CAsyncDestroyFunction &Declared) {
+  llvm::SmallVector<CWrapperCapture, 4> Captures;
+  for (const LambdaCapture &Capture : Cleanup->captures()) {
+    CWrapperCapture Each;
+    Each.Capture = &Capture;
+    bool This = false;
+    const VarDecl *Designated = nullptr;
+    if (Capture.capturesThis()) {
+      // `[*this]` is a copy.
+      This = Capture.getCaptureKind() != LCK_StarThis;
+    } else if (Capture.capturesVariable()) {
+      const auto *Variable = dyn_cast<VarDecl>(Capture.getCapturedVar());
+      Each.Captured = Variable;
+      const Expr *Init = Variable && Variable->isInitCapture()
+                             ? Variable->getInit()
+                             : nullptr;
+      if (!Variable) {
+      } else if (Capture.getCaptureKind() == LCK_ByRef) {
+        Designated = Init ? frameDesignated(Init, This)
+                          : frameDesignatedVariable(Variable, This);
+      } else {
+        // An address copied: of the frame, `[pActor = &_Actor]`, also
+        // through an unchanged local pointer made of one, `[pActor]`.
+        const Expr *Source = Init;
+        if (!Source && Variable->getType()->isPointerType() &&
+            Variable->hasLocalStorage() && !isa<ParmVarDecl>(Variable) &&
+            Variable->getInit() && !isChangedVariable(Variable))
+          Source = Variable->getInit();
+        if (Source && Variable->getType()->isPointerType())
+          if (const Expr *Addressed = addressedBy(Source->IgnoreImplicit()))
+            Designated = frameDesignated(Addressed, This);
+        // A copy of the function's cleanup.
+        if (!Designated && !This && Declared.Cleanup) {
+          const Expr *From = Init ? peelGivenOn(Init) : nullptr;
+          const auto *Ref = dyn_cast_or_null<DeclRefExpr>(From);
+          const VarDecl *Copied =
+              Init ? (Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr)
+                   : Variable;
+          if (const ParmVarDecl *Parameter = parameterOf(Copied, Function);
+              Parameter &&
+              Parameter->getFunctionScopeIndex() == *Declared.Cleanup)
+            Each.Role = EWrapperCapture::CleanupCopy;
+        }
+      }
+    }
+    if (This) {
+      if (!Declared.Object) {
+        Each.Role = EWrapperCapture::Frame;
+        Each.Designated = quoted("*this");
+      }
+    } else if (Designated) {
+      if (const ParmVarDecl *Parameter = parameterOf(Designated, Function)) {
+        if (llvm::is_contained(Declared.ReadAtScopeEnd,
+                               Parameter->getFunctionScopeIndex())) {
+          Each.Role = EWrapperCapture::Read;
+          Each.Parameter = Parameter;
+        } else {
+          Each.Role = EWrapperCapture::Frame;
+          Each.Designated = quoted(identifierTextOf(Parameter));
+        }
+      } else if (Designated->getParentFunctionOrMethod() == Function) {
+        Each.Role = EWrapperCapture::Frame;
+        Each.Designated = Designated->getIdentifier()
+                              ? quoted(identifierTextOf(Designated))
+                              : std::string("a local");
+      }
+    }
+    Captures.push_back(std::move(Each));
+  }
+  return Captures;
+}
+
+/// Of \p Cleanup, written in a return of \p Function, declared so, the
+/// captures checkCleanup reads (CWrapperCaptures).
+static AsyncDestroyCheck::CWrapperCaptures
+wrapperCaptures(const LambdaExpr *Cleanup, const FunctionDecl *Function,
+                const CAsyncDestroyFunction &Declared) {
+  AsyncDestroyCheck::CWrapperCaptures Wrapper;
+  Wrapper.Function = Function;
+  for (const CWrapperCapture &Each :
+       classifyWrapperCaptures(Cleanup, Function, Declared)) {
+    if (!Each.Captured)
+      continue;
+    if (Each.Role == EWrapperCapture::Read)
+      Wrapper.Read[Each.Captured] = Each.Parameter;
+    else if (Each.Role == EWrapperCapture::Frame)
+      Wrapper.Frame.insert(Each.Captured);
+  }
+  return Wrapper;
+}
+
 namespace {
 /// Whether \p Node calls one of the functions that register a cleanup through
 /// an unchanged local pointer to it, `auto fDestroy = &fg_AsyncDestroy<
@@ -1226,6 +1453,14 @@ void AsyncDestroyCheck::checkAsyncDestroy(const CallExpr *Call,
   // Also one a factory makes, `fg_AsyncDestroy(fMakeCleanup())`.
   if (Callable) {
     if (const LambdaExpr *Cleanup = cleanupLambdaOf(Callable)) {
+      // Of a cleanup written in a return of a function declared so, what its
+      // captures designate of that function: what it reads at scope end, or
+      // the rest of its frame (wrapperCaptures).
+      std::optional<CWrapperCaptures> Wrapper;
+      if (Returning && lambdaWrittenIn(Callable) == Cleanup)
+        if (const CAsyncDestroyFunction Declared = asyncDestroyOf(Returning);
+            Declared.Declared)
+          Wrapper = wrapperCaptures(Cleanup, Returning, Declared);
       // What its call operator is instantiated as, of a generic one.
       const CXXMethodDecl *Pattern = Cleanup->getCallOperator();
       for (const FunctionDecl *Operator :
@@ -1233,7 +1468,8 @@ void AsyncDestroyCheck::checkAsyncDestroy(const CallExpr *Call,
         std::optional<InstantiationScope> Scope;
         if (Operator != Pattern)
           Scope.emplace(*this, Operator);
-        checkCleanup(Cleanup, Operator, Name, Context);
+        checkCleanup(Cleanup, Operator, Name, Context,
+                     Wrapper ? &*Wrapper : nullptr);
       }
     }
   }
@@ -1332,18 +1568,26 @@ static bool ofThisUncached(const COfThisKey &Key) {
 /// control flow, in a bit per pointer that may.
 class CleanupStorage : public OncePerTypeVisitor<CleanupStorage> {
 public:
-  explicit CleanupStorage(const LambdaExpr *Cleanup) {
+  /// Of \p Wrapper, the captures that designate what its function reads at
+  /// scope end are the storage, whatever their life; those that designate
+  /// the rest of its frame are reported at the capture instead.
+  explicit CleanupStorage(
+      const LambdaExpr *Cleanup,
+      const AsyncDestroyCheck::CWrapperCaptures *Wrapper = nullptr) {
     for (const LambdaCapture &Capture : Cleanup->captures()) {
       if (!Capture.capturesVariable())
         continue;
       const ValueDecl *Captured = Capture.getCapturedVar();
       const bool ByReference = Capture.getCaptureKind() == LCK_ByRef;
+      if (Wrapper && Wrapper->Frame.contains(Captured))
+        continue;
+      const bool Read = Wrapper && Wrapper->Read.count(Captured);
       // What it refers to: by reference, the variable; a copied pointer,
       // what it points to (captureRoots).
       if ((!ByReference && !Captured->getType()->isPointerType()) ||
-          captureAlive(Cleanup, Capture,
-                       Cleanup->getCallOperator()->getASTContext(),
-                       /*EachUse=*/false))
+          (!Read && captureAlive(Cleanup, Capture,
+                                 Cleanup->getCallOperator()->getASTContext(),
+                                 /*EachUse=*/false)))
         continue;
       if (ByReference) {
         Storage.insert(Captured);
@@ -1601,8 +1845,9 @@ public:
 
 void AsyncDestroyCheck::checkCleanup(const LambdaExpr *Cleanup,
                                      const FunctionDecl *Function,
-                                     StringRef Name, ASTContext &Context) {
-  CleanupStorage Storage(Cleanup);
+                                     StringRef Name, ASTContext &Context,
+                                     const CWrapperCaptures *Wrapper) {
+  CleanupStorage Storage(Cleanup, Wrapper);
   if (Storage.empty())
     return;
   // In code that runs to completion, the cleanup ends before the coroutine
@@ -2115,6 +2360,26 @@ void AsyncDestroyCheck::checkCleanup(const LambdaExpr *Cleanup,
                  return;
                CLifetimeUse Of;
                Of.Use = Use;
+               // What a function declared to return an async destroy
+               // declares it reads at scope end, used after the cleanup's
+               // first suspension (B3).
+               if (const ParmVarDecl *Parameter =
+                       Wrapper ? Wrapper->Read.lookup(Used) : nullptr) {
+                 auto Arguments = [&](const MalterlibDiagnostic &Diag) {
+                   Diag << Parameter << MacroReadAtScopeEnd
+                        << writtenFunction(Wrapper->Function);
+                 };
+                 if (reportLifetime(
+                         *this, Of, Context,
+                         {reportLocation(UseLoc, SM),
+                          "%0 is declared %1, but the cleanup of %2 uses it "
+                          "after its first suspension, when what it refers "
+                          "to can be gone; use it before the cleanup first "
+                          "suspends",
+                          Arguments}))
+                   Reported.insert(Used);
+                 return;
+               }
                auto Arguments = [&](const MalterlibDiagnostic &Diag) {
                  Diag << Name << Used;
                };
@@ -2546,6 +2811,276 @@ void AsyncDestroyCheck::judgeAsyncDestroyDeclaration(const FunctionDecl *Functio
               << Method << Overridden << MacroReturnsAsyncDestroy
               << MacroReadAtScopeEnd << MacroRunsAtScopeEnd;
       }
+  }
+  // The body of a definition declared so, as it is instantiated.
+  if (!Function->isDependentContext() &&
+      Function->doesThisDeclarationHaveABody())
+    verifyAsyncDestroyBody(Function, Context);
+}
+
+void AsyncDestroyCheck::verifyAsyncDestroyBody(const FunctionDecl *Function,
+                                               ASTContext &Context) {
+  const CAsyncDestroyFunction Declared = asyncDestroyOf(Function);
+  if (!Declared.Declared)
+    return;
+  const Stmt *Body = Function->getBody();
+  if (const auto *Coroutine = dyn_cast_or_null<CoroutineBodyStmt>(Body))
+    Body = Coroutine->getBody();
+  if (!Body)
+    return;
+  // Its returns, not those of a lambda or a block in it, each with what it
+  // gives.
+  llvm::SmallVector<std::pair<const Stmt *, const Expr *>, 4> Returns;
+  llvm::SmallVector<const Stmt *, 32> Work{Body};
+  while (!Work.empty()) {
+    const Stmt *S = Work.pop_back_val();
+    if (!S || isa<LambdaExpr, BlockExpr>(S))
+      continue;
+    if (const auto *Return = dyn_cast<ReturnStmt>(S))
+      Returns.push_back({Return, Return->getRetValue()});
+    else if (const auto *Return = dyn_cast<CoreturnStmt>(S))
+      Returns.push_back({Return, Return->getOperand()});
+    for (const Stmt *Child : S->children())
+      Work.push_back(Child);
+  }
+  const SourceManager &SM = Context.getSourceManager();
+  for (const auto &[Return, Value] : Returns) {
+    if (Value && verifyReturned(Value, Function, Declared, Context))
+      continue;
+    const SourceLocation Loc = reportLocation(Return->getBeginLoc(), SM);
+    if (Loc.isValid())
+      diag(Loc, "%0 is declared to return an async destroy (%1), but what it "
+                "returns here may not be one; return what a function "
+                "declared so gives")
+          << writtenFunction(Function) << MacroReturnsAsyncDestroy;
+  }
+}
+
+bool AsyncDestroyCheck::verifyReturned(const Expr *Value,
+                                       const FunctionDecl *Function,
+                                       const CAsyncDestroyFunction &Declared,
+                                       ASTContext &Context, int Depth) {
+  if (!Value || Depth > 8)
+    return false;
+  const Expr *E = peelGivenOn(Value);
+  // Each value of a conditional.
+  if (const auto *Conditional = dyn_cast<AbstractConditionalOperator>(E)) {
+    bool Each = true;
+    for (const Expr *Arm : keptArms(Conditional))
+      Each = verifyReturned(Arm, Function, Declared, Context, Depth + 1) &&
+             Each;
+    return Each;
+  }
+  // A local only made and returned, `auto Awaiter = ...; return Awaiter;`.
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
+    const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
+    return Local && Local->hasLocalStorage() && !isa<ParmVarDecl>(Local) &&
+           !Local->getType()->isReferenceType() && Local->getInit() &&
+           !isChangedVariable(Local) &&
+           verifyReturned(Local->getInit(), Function, Declared, Context,
+                          Depth + 1);
+  }
+  // V1: a call of a function that returns an async destroy.
+  const auto *Call = dyn_cast<CallExpr>(E);
+  if (!Call)
+    return false;
+  const CAsyncDestroyFunction Inner = asyncDestroyOf(functionCalledBy(Call));
+  if (!Inner || Inner.Future)
+    return false;
+  // An awaiter that refers to what it is given until it is awaited: a local
+  // or a by-value parameter given there is the report of that
+  // (checkAsyncDestroy).
+  const auto *Awaiter = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      Call->getType()->getAsCXXRecordDecl());
+  const bool HeldUntilAwaited =
+      Awaiter && Awaiter->getTemplateArgs().size() >= 1 &&
+      Awaiter->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
+      Awaiter->getTemplateArgs()[0].getAsType()->isReferenceType();
+  const SourceManager &SM = Context.getSourceManager();
+  // What its guard reads: the function's own parameter declared so, or its
+  // object of the object form.
+  for (const unsigned iArgument : Inner.ReadAtScopeEnd) {
+    if (iArgument >= Call->getNumArgs())
+      continue;
+    const Expr *Argument = Call->getArg(iArgument);
+    bool This = false;
+    const VarDecl *Designated = frameDesignated(Argument, This);
+    const auto *Ref =
+        dyn_cast<DeclRefExpr>(Argument->IgnoreParenImpCasts());
+    if (const ParmVarDecl *Parameter =
+            parameterOf(Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr,
+                        Function);
+        Parameter && llvm::is_contained(Declared.ReadAtScopeEnd,
+                                        Parameter->getFunctionScopeIndex()))
+      continue;
+    if (This && Declared.Object && !Designated)
+      continue;
+    if (HeldUntilAwaited && Designated &&
+        !Designated->getType()->isReferenceType())
+      continue;
+    const SourceLocation Loc = reportLocation(Argument->getBeginLoc(), SM);
+    if (Loc.isInvalid())
+      continue;
+    std::string What = "what is given here";
+    if (This)
+      What = quoted("*this");
+    else if (Designated && Designated->getIdentifier())
+      What = quoted(identifierTextOf(Designated));
+    diag(Loc, "%0 is declared to return an async destroy (%1), but its "
+              "cleanup uses %2 when the scope ends, which isn't declared %3; "
+              "declare it so, or give the cleanup a copy")
+        << writtenFunction(Function) << MacroReturnsAsyncDestroy << What
+        << MacroReadAtScopeEnd;
+  }
+  // Its cleanup: the function's own, passed on, or a lambda written there.
+  if (Inner.Cleanup && *Inner.Cleanup < Call->getNumArgs()) {
+    const Expr *Argument = peelGivenOn(Call->getArg(*Inner.Cleanup));
+    const auto *Ref = dyn_cast_or_null<DeclRefExpr>(Argument);
+    const ParmVarDecl *Parameter = parameterOf(
+        Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr, Function);
+    if (Parameter && Declared.Cleanup &&
+        Parameter->getFunctionScopeIndex() == *Declared.Cleanup)
+      return true;
+    const auto *Lambda = dyn_cast_or_null<LambdaExpr>(Argument);
+    if (!Lambda)
+      return false;
+    verifyCleanupLambda(Lambda, Function, Declared, Context);
+  }
+  return true;
+}
+
+void AsyncDestroyCheck::verifyCleanupLambda(
+    const LambdaExpr *Cleanup, const FunctionDecl *Function,
+    const CAsyncDestroyFunction &Declared, ASTContext &Context) {
+  const SourceManager &SM = Context.getSourceManager();
+  for (const CWrapperCapture &Each :
+       classifyWrapperCaptures(Cleanup, Function, Declared)) {
+    if (Each.Role == EWrapperCapture::Frame) {
+      const SourceLocation Loc =
+          reportLocation(Each.Capture->getLocation(), SM);
+      if (Loc.isValid())
+        diag(Loc, "%0 is declared to return an async destroy (%1), but its "
+                  "cleanup uses %2 when the scope ends, which isn't declared "
+                  "%3; declare it so, or give the cleanup a copy")
+            << writtenFunction(Function) << MacroReturnsAsyncDestroy
+            << Each.Designated << MacroReadAtScopeEnd;
+      continue;
+    }
+    if (Each.Role != EWrapperCapture::CleanupCopy || !Each.Captured)
+      continue;
+    // B4: the copy of the function's cleanup is called before the lambda
+    // first suspends, on each way through each of its bodies.
+    const ParmVarDecl *Parameter =
+        Function->getParamDecl(*Declared.Cleanup);
+    const CXXMethodDecl *Pattern = Cleanup->getCallOperator();
+    for (const FunctionDecl *Operator :
+         sharedInstantiationIndex().bodiesOf(Pattern, Context)) {
+      const Stmt *Body = Operator->getBody();
+      if (const auto *Coroutine = dyn_cast_or_null<CoroutineBodyStmt>(Body))
+        Body = Coroutine->getBody();
+      if (!Body)
+        continue;
+      CFG::BuildOptions Options;
+      Options.setAllAlwaysAdd();
+      const std::unique_ptr<CFG> Graph =
+          buildGraph(Operator, Body, Context, Options);
+      if (!Graph)
+        continue;
+      addExceptionEdges(*Graph, Context);
+      const llvm::BitVector Reachable = reachableBlocks(*Graph);
+      const auto SuspendPoints = suspendPoints(Body);
+      // Whether \p E is the copy, past what only gives it on.
+      auto IsCopy = [&](const Expr *E) {
+        const auto *Ref = dyn_cast_or_null<DeclRefExpr>(peelGivenOn(E));
+        return Ref && Ref->getDecl() == Each.Captured;
+      };
+      // Whether \p S calls the copy: directly, through its call operator by
+      // name, or by what runs what it is given, `fg_CallSafe`,
+      // `std::invoke`.
+      auto Calls = [&](const Stmt *S) {
+        if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(S);
+            Operator && Operator->getOperator() == OO_Call &&
+            Operator->getNumArgs() >= 1)
+          return IsCopy(Operator->getArg(0));
+        if (const auto *Member = dyn_cast<CXXMemberCallExpr>(S))
+          return Member->getMethodDecl() &&
+                 Member->getMethodDecl()->getOverloadedOperator() == OO_Call &&
+                 IsCopy(Member->getImplicitObjectArgument());
+        if (const auto *Call = dyn_cast<CallExpr>(S);
+            Call && Call->getNumArgs() >= 1 &&
+            (isStdInvoke(Call) || calleeName(Call) == "fg_CallSafe" ||
+             (Call->getDirectCallee() &&
+              runsGivenFunction(Call->getDirectCallee()))))
+          return IsCopy(Call->getArg(0));
+        return false;
+      };
+      // The ways, by what they have done: nothing yet, called it first,
+      // suspended first, called it after suspending.
+      enum : unsigned { Before = 1, Called = 2, Late = 4, LateCalled = 8 };
+      llvm::DenseMap<const CFGBlock *, unsigned> AtEnd;
+      llvm::SmallPtrSet<const Stmt *, 2> LateCalls;
+      auto EntryOf = [&](const CFGBlock *Block) {
+        unsigned State = Block == &Graph->getEntry() ? unsigned(Before) : 0u;
+        for (const CFGBlock::AdjacentBlock &Predecessor : Block->preds())
+          if (const CFGBlock *Pred = Predecessor.getReachableBlock())
+            State |= AtEnd.lookup(Pred);
+        return State;
+      };
+      auto Transfer = [&](const CFGBlock *Block, unsigned State) {
+        for (const CFGElement &Element : *Block) {
+          const std::optional<CFGStmt> Statement = Element.getAs<CFGStmt>();
+          if (!Statement)
+            continue;
+          const Stmt *S = Statement->getStmt();
+          if (Calls(S)) {
+            if (State & (Late | LateCalled))
+              LateCalls.insert(S);
+            unsigned Next = 0;
+            if (State & (Before | Called))
+              Next |= Called;
+            if (State & (Late | LateCalled))
+              Next |= LateCalled;
+            State = Next;
+          }
+          if (isSuspension(S) || SuspendPoints.contains(S)) {
+            unsigned Next = State & (Called | LateCalled);
+            if (State & (Before | Late))
+              Next |= Late;
+            State = Next;
+          }
+        }
+        return State;
+      };
+      const llvm::SmallVector<const CFGBlock *, 16> Order =
+          forwardOrder(*Graph);
+      for (bool Changed = true; Changed;) {
+        Changed = false;
+        for (const CFGBlock *Block : Order) {
+          if (!Reachable.test(Block->getBlockID()))
+            continue;
+          const unsigned End = Transfer(Block, EntryOf(Block));
+          unsigned &Slot = AtEnd[Block];
+          if ((Slot | End) != Slot) {
+            Slot |= End;
+            Changed = true;
+          }
+        }
+      }
+      auto Report = [&](SourceLocation At) {
+        const SourceLocation Loc = reportLocation(At, SM);
+        if (Loc.isValid())
+          diag(Loc, "%0 is declared %1, but the cleanup of %2 calls it after "
+                    "its own first suspension, when what it refers to can be "
+                    "gone; call it before the cleanup first suspends")
+              << Parameter << MacroRunsAtScopeEnd
+              << writtenFunction(Function);
+      };
+      for (const Stmt *Late : LateCalls)
+        Report(Late->getBeginLoc());
+      // A way that ends without calling it at all.
+      if (LateCalls.empty() && (EntryOf(&Graph->getExit()) & (Before | Late)))
+        Report(Each.Capture->getLocation());
+    }
   }
 }
 

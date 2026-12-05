@@ -13,6 +13,7 @@
 #include "MalterlibCheck.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "NamingUtils.h"
 
 namespace clang::tidy::malterlib {
@@ -39,6 +40,19 @@ public:
     Indices.clear();
     ReportedResults.clear();
   }
+
+  /// Of the cleanup lambda written in a return of a function declared
+  /// `DMibReturnsAsyncDestroy`, what its captures designate of that
+  /// function's frame (wrapperCaptures).
+  struct CWrapperCaptures {
+    const FunctionDecl *Function = nullptr;
+    /// The captured variables that designate a parameter declared
+    /// `DMibReadAtScopeEnd`, by reference or by a copied address, with it.
+    llvm::DenseMap<const ValueDecl *, const ParmVarDecl *> Read;
+    /// The captured variables that designate the rest of the function's
+    /// frame, reported at the capture.
+    llvm::SmallPtrSet<const ValueDecl *, 2> Frame;
+  };
   std::optional<TraversalKind> getCheckTraversalKind() const override {
     return TK_AsIs;
   }
@@ -47,12 +61,31 @@ private:
   void checkAsyncDestroy(const CallExpr *Call, ASTContext &Context);
   /// Checks the cleanup \p Cleanup given to the function named \p Name by the
   /// body of \p Function, its call operator or what that is instantiated as.
+  /// \p Wrapper, of a cleanup written in a return of a function declared
+  /// `DMibReturnsAsyncDestroy`, what its captures designate of it.
   void checkCleanup(const LambdaExpr *Cleanup, const FunctionDecl *Function,
-                    StringRef Name, ASTContext &Context);
+                    StringRef Name, ASTContext &Context,
+                    const CWrapperCaptures *Wrapper = nullptr);
   /// The misuses of the annotations of an async destroy on \p Function and
-  /// its parameters, at the declaration.
+  /// its parameters, at the declaration; and of a definition declared so,
+  /// what its returns give (verifyAsyncDestroyBody).
   void judgeAsyncDestroyDeclaration(const FunctionDecl *Function,
                                     ASTContext &Context);
+  void verifyAsyncDestroyBody(const FunctionDecl *Function,
+                              ASTContext &Context);
+  /// Whether \p Value, returned by \p Function declared so, is what a
+  /// function declared so gives, reporting what its arguments break.
+  bool verifyReturned(const Expr *Value, const FunctionDecl *Function,
+                      const CAsyncDestroyFunction &Declared,
+                      ASTContext &Context, int Depth = 0);
+  /// The captures of the cleanup lambda \p Cleanup written in a return of
+  /// \p Function, declared so: those that designate the rest of its frame
+  /// reported, and those that copy its cleanup called before the lambda
+  /// first suspends.
+  void verifyCleanupLambda(const LambdaExpr *Cleanup,
+                           const FunctionDecl *Function,
+                           const CAsyncDestroyFunction &Declared,
+                           ASTContext &Context);
   void checkScopeExit(const Expr *Divide, const Expr *Left, const Expr *Right,
                       ASTContext &Context);
   /// The nodes checked before in the translation unit.
