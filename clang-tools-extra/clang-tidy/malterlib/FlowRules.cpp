@@ -3556,12 +3556,31 @@ bool CVerification::captureProven(unsigned Place, CState &S, CProofs &Seen) {
   // its address: there only a naming that lets the address leave the root
   // takes it, and nothing takes a member that is itself const (the copy of
   // a const local), which no defined write changes.
+  const auto *Operator = cast<CXXMethodDecl>(IR.Owner);
   storesByPlace();
-  if (cast<CXXMethodDecl>(IR.Owner)->isConst()
+  if (Operator->isConst()
           ? AddressLeaves.contains(Place) &&
                 !Field->getType().isConstQualified()
           : NamedOtherwise.contains(Place))
     return false;
+  // Of a `mutable` lambda, nor another specialization of a generic
+  // closure's call operator (a closure written in it included), whatever
+  // the order its roots are verified in: they share the capture.
+  llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
+  FieldDecl *ThisCapture = nullptr;
+  Operator->getParent()->getCaptureFields(Captures, ThisCapture);
+  for (const auto &[Captured, Member] : Captures) {
+    if (Member != Field || Operator->isConst())
+      continue;
+    const auto *Variable = dyn_cast<VarDecl>(Captured);
+    const auto [Changed, bNew] =
+        Credits->ChangedElsewhere.try_emplace({Operator, Variable}, true);
+    if (bNew)
+      Changed->second =
+          changedByOtherSpecialization(Operator, Variable, Context);
+    if (Changed->second)
+      return false;
+  }
   for (const COperand &Stored : StoresInto.lookup(Place))
     if (!proven(Stored, S, Seen))
       return false;

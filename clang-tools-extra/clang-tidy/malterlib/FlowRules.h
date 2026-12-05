@@ -400,9 +400,10 @@ struct CCaptureCredits {
   /// Of each outermost definition the in-place credit is asked in, its views
   /// (definitionViews; a memo: the same for every root of it).
   std::map<const Decl *, std::vector<CDefinitionView>> DefinitionViews;
-  /// Of a call operator and a variable it captures by reference: whether
-  /// another specialization of the operator changes it
-  /// (changedByOtherSpecialization; a memo).
+  /// Of a call operator and a variable it captures (by reference: the
+  /// in-place credit; by copy into a member of a `mutable` closure: the
+  /// static credit): whether another specialization of the operator changes
+  /// it (changedByOtherSpecialization; a memo).
   std::map<std::pair<const Decl *, const Decl *>, bool> ChangedElsewhere;
   /// Of the entries rows, the credit of `DMibRunsGivenFunctionInPlace`
   /// (CONTRACTS.md §2.3 "Usability on real actors", P3): by the closure class
