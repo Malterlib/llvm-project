@@ -676,3 +676,64 @@ DMibReturnsAsyncDestroy inline auto fAssignedRead(DMibReadAtScopeEnd TCActor<CTe
 	;
 }
 }
+
+// F4: a placement new into the held local through what the placement argument points to, however it is written.
+inline void *operator new(decltype(sizeof(0)), void *_pWhere) noexcept
+{
+	return _pWhere;
+}
+
+namespace NReal::NF4
+{
+// a13: through a pointer local made of its address.
+TCFuture<int> fPointer()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto *pActor = &Actor;
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	new (pActor) TCActor<CTestActor>(fg_MakeActor());
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'Actor', which the guard of 'fg_SynchronizeOnExit' reads when the scope ends, is remade here while the guard lives{{.*}}
+	co_return {};
+}
+
+// a14: through a cast of its address.
+TCFuture<int> fCast()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	new (static_cast<void *>(&Actor)) TCActor<CTestActor>(fg_MakeActor());
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'Actor', which the guard of 'fg_SynchronizeOnExit' reads when the scope ends, is remade here while the guard lives{{.*}}
+	co_return {};
+}
+
+// a12: its address as it is.
+TCFuture<int> fAddress()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	new (&Actor) TCActor<CTestActor>(fg_MakeActor());
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'Actor', which the guard of 'fg_SynchronizeOnExit' reads when the scope ends, is remade here while the guard lives{{.*}}
+	co_return {};
+}
+
+// Correct: into another local through a pointer, and into the held local after the guard is cleared.
+TCFuture<int> fOther()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	TCActor<CTestActor> Other = fg_MakeActor();
+	auto *pOther = &Other;
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	new (pOther) TCActor<CTestActor>(fg_MakeActor());
+	co_return {};
+}
+
+TCFuture<int> fCleared()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto *pActor = &Actor;
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	Guard.f_Clear();
+	new (pActor) TCActor<CTestActor>(fg_MakeActor());
+	co_return {};
+}
+}

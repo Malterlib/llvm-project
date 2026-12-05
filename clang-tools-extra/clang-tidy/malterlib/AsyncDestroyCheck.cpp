@@ -3309,15 +3309,18 @@ enum class EReplacement : unsigned { Assigned, Swapped, Exchanged, Remade };
 } // namespace
 
 /// Which of \p Held \p Target designates as a whole (designatedSlots), also
-/// through local references and pointers; of a reference parameter among
-/// them, a lambda's bound to one of them (replacementOf), what it refers to
-/// (designatedPlaces). Null of none.
+/// through local references and pointers, or with \p Pointer, \p Target a
+/// pointer, points to (pointedSlots), however that is written; of a
+/// reference parameter among them, a lambda's bound to one of them
+/// (replacementOf), what it refers to (designatedPlaces). Null of none.
 static const VarDecl *designatedHeld(const Expr *Target,
                                      llvm::ArrayRef<const VarDecl *> Held,
-                                     ASTContext &Context) {
+                                     ASTContext &Context,
+                                     bool Pointer = false) {
   if (!Target)
     return nullptr;
-  for (const CSlot &Slot : designatedSlots(Target, Context))
+  for (const CSlot &Slot : Pointer ? pointedSlots(Target, Context)
+                                   : designatedSlots(Target, Context))
     if (Slot.Path.empty() && !Slot.Element && Slot.Place == EPlace::Variable &&
         llvm::is_contained(Held, Slot.Variable))
       return Slot.Variable;
@@ -3409,11 +3412,14 @@ static CReplacement replacementOf(const Stmt *S,
     if (Operator->isAssignmentOp() && Operator->getNumArgs() >= 1)
       return Of(Operator->getArg(0), EReplacement::Assigned);
   }
+  // A placement `new` into what a placement argument points to, `&Actor`, a
+  // pointer local made of it or a cast of it.
   if (const auto *New = dyn_cast<CXXNewExpr>(S)) {
     for (const Expr *Placement : New->placement_arguments())
-      if (const Expr *Addressed = addressedBy(Placement))
-        if (CFound Found = Of(Addressed, EReplacement::Remade))
-          return Found;
+      if (Placement->getType()->isPointerType())
+        if (const VarDecl *Local = designatedHeld(Placement, Held, Context,
+                                                  /*Pointer=*/true))
+          return std::make_pair(Local, EReplacement::Remade);
     return std::nullopt;
   }
   const auto *Call = dyn_cast<CallExpr>(S);

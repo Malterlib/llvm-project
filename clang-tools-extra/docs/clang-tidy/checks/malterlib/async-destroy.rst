@@ -196,8 +196,9 @@ of those names that is declared so is judged by its declaration):
   through a local reference or pointer, or in a lambda run where it is made,
   also through a reference parameter of it that the call gives the local,
   ``fReset(Actor)`` of ``auto fReset = [](TCActor<CWorker> &_Actor) { _Actor =
-  fg_MakeWorker(); };``, a swap, an exchange, a placement ``new`` into it or
-  an explicit destructor call is reported where it is made, since the cleanup
+  fg_MakeWorker(); };``, a swap, an exchange, a placement ``new`` into it,
+  also through a pointer to it or a cast, ``new (pActor) TCActor<CWorker>(...)``,
+  or an explicit destructor call is reported where it is made, since the cleanup
   then acts on what it holds at the end, not on what it was given. So is one
   in a scope exit that runs while the guard lives, reported at its lambda: one
   declared after the guard, ``auto Reset = g_OnScopeExit / [&] { Actor =
