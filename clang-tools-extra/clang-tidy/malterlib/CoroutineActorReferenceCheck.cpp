@@ -9615,11 +9615,18 @@ private:
           Declared && isa<ParmVarDecl>(Declared)
               ? dyn_cast<CXXMethodDecl>(Declared->getDeclContext())
               : nullptr;
-      if (const FieldDecl *Of =
-              Declared ? entriesOfAt(E, const_cast<ASTContext &>(
-                                            Declared->getASTContext()))
-                       : nullptr;
-          Of &&
+      // Also a pointer member declared to be cleared with its entry
+      // (DMibActorEntryCleared(Of)): an entry of Of where it is read, which
+      // nothing keeps across a suspension (its Member loses entries in
+      // normal operation).
+      const FieldDecl *Of =
+          Declared ? entriesOfAt(E, const_cast<ASTContext &>(
+                                        Declared->getASTContext()))
+                   : nullptr;
+      if (!Of && Declared &&
+          !beforeItsValue(E, const_cast<ASTContext &>(Declared->getASTContext())))
+        Of = entryClearedDeclaration(Declared);
+      if (Of &&
           (isActorClass(dyn_cast<CXXRecordDecl>(Of->getParent())) ||
            (Member &&
             reachesOwnActorObject(Member->getBase(),

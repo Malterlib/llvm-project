@@ -1,4 +1,4 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase,malterlib-coroutine-actor-reference %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
 // DMibActorEntryCleared(Member) on a pointer member (CONTRACTS.md §2.3, "D: a
 // pointer member cleared with its entry"): the pointer holds null or an entry
@@ -208,6 +208,7 @@ namespace NCleared
 			co_await fg_Write();
 			mp_pPrimary = pEntry; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_pPrimary' is declared to point to an entry of 'mp_Items'{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:18: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
 			co_return 0;
 		}
 
@@ -220,9 +221,27 @@ namespace NCleared
 // CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' loses an entry here in 'f_W6ClearedByHelper', but{{.*}}
 		}
 
-		// (W7, a copy kept across a suspension, is coroutine-actor-reference's,
-		// as of any pointer the actor holds; on the real headers, not on this
-		// model.)
+		// W7: a copy kept across a suspension: coroutine-actor-reference reads
+		// the pointer as an entry of the member where it is read, which nothing
+		// keeps across a suspension.
+		TCFuture<int> f_W7CopyKept()
+		{
+			auto *pPrimary = mp_pPrimary;
+			co_await fg_Write();
+			if (pPrimary)
+				pPrimary->m_V = 1; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'pPrimary' refers into the data of the actor and is used aft{{.*}}
+			co_return 0;
+		}
+
+		// C10: read again after the suspension.
+		TCFuture<int> f_C10ReadAgain()
+		{
+			co_await fg_Write();
+			if (auto *pPrimary = mp_pPrimary)
+				pPrimary->m_V = 1; // C
+			co_return 0;
+		}
 
 		// W8: a cleanup lambda that forgets.
 		void f_W8CleanupWithoutClearing(CStr _Key)
