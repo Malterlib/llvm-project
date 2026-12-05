@@ -17,8 +17,8 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/Allocator.h"
 #include "llvm/Support/raw_ostream.h"
-#include <deque>
 #include <map>
 #include <memory>
 #include <string>
@@ -472,13 +472,20 @@ struct CEdge {
 };
 
 struct CBlock {
-  llvm::SmallVector<CInstruction, 8> Instructions;
+  llvm::SmallVector<CInstruction, 0> Instructions;
   ETerminator Terminator = ETerminator::Goto;
   COperand Condition;
   const Stmt *TerminatorStmt = nullptr;
   llvm::SmallVector<CEdge, 2> Successors;
   /// The landing of an exceptional or destroying edge (LOWERING.md §5.6).
   bool bLanding = false;
+  // Moved, never copied, when a std::vector of them grows (its members'
+  // moves don't say noexcept).
+  CBlock() = default;
+  CBlock(const CBlock &) = default;
+  CBlock(CBlock &&) noexcept = default;
+  CBlock &operator=(const CBlock &) = default;
+  CBlock &operator=(CBlock &&) noexcept = default;
 };
 
 /// What an evaluation context is (LOWERING.md §2).
@@ -539,14 +546,16 @@ public:
                                    unsigned New) {
     if (const auto It = Ids.find(Key); It != Ids.end())
       return {It->second, false};
-    Keys.emplace_back(Key.begin(), Key.end());
-    Ids.try_emplace(llvm::ArrayRef<uintptr_t>(Keys.back()), New);
+    uintptr_t *Kept = Keys.Allocate<uintptr_t>(Key.size());
+    std::copy(Key.begin(), Key.end(), Kept);
+    Ids.try_emplace(llvm::ArrayRef<uintptr_t>(Kept, Key.size()), New);
     return {New, true};
   }
 
 private:
   llvm::DenseMap<llvm::ArrayRef<uintptr_t>, unsigned> Ids;
-  std::deque<std::vector<uintptr_t>> Keys;
+  /// The keys' storage, which never moves (the map refers to it).
+  llvm::BumpPtrAllocator Keys;
 };
 
 /// The IR of one root.
@@ -606,7 +615,7 @@ struct CFunctionIR {
 
   /// Of each temporary, heap object or exception root, (anchor, context),
   /// its number, by the order the roots were made in, which the dump shows.
-  std::map<std::pair<const void *, unsigned>, unsigned> RootNumbers;
+  llvm::DenseMap<std::pair<const void *, unsigned>, unsigned> RootNumbers;
 
 private:
   CPlaceIds PlaceIds;

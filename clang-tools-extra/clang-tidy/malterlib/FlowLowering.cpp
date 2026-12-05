@@ -35,6 +35,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/Sequence.h"
 #include <numeric>
 
 // Every switch over a kind of clang's lists all of them, no default, so that
@@ -242,6 +243,13 @@ struct CContext {
   /// evaluates, whose parents are its use's (clang shares the expression
   /// among the uses).
   const Stmt *Top = nullptr;
+  // Moved, never copied, when a std::vector of them grows (its members'
+  // moves don't say noexcept).
+  CContext() = default;
+  CContext(const CContext &) = default;
+  CContext(CContext &&) noexcept = default;
+  CContext &operator=(const CContext &) = default;
+  CContext &operator=(CContext &&) noexcept = default;
 };
 
 /// A point where an exception can be thrown, or the coroutine destroyed
@@ -1909,33 +1917,44 @@ SourceLocation CLowering::anchorOf(unsigned Ctx, const Stmt *S) const {
 
 void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
                            unsigned CoreturnTo) {
-  llvm::DenseMap<const CFGBlock *, unsigned> Start;
+  // The IR block each CFG block starts in, by the CFG block's id (0: none).
+  std::vector<unsigned> StartOf(Graph.getNumBlockIDs(), 0);
+  struct CStart {
+    const std::vector<unsigned> &Of;
+    unsigned lookup(const CFGBlock *Block) const {
+      return Of[Block->getBlockID()];
+    }
+  } Start{StartOf};
   // The blocks from the entry in reverse post order, so that what an element
   // uses was lowered before it; then the rest, which only an exception
   // reaches (a `try`'s dispatch and its handlers), the same way from each.
   std::vector<const CFGBlock *> Order;
-  llvm::DenseSet<const CFGBlock *> Ordered;
+  Order.reserve(Graph.size());
+  std::vector<bool> Ordered(Graph.getNumBlockIDs(), false);
   auto Add = [&](const CFGBlock *From) {
     llvm::ReversePostOrderTraversal<const CFGBlock *> Reached(From);
     for (const CFGBlock *Block : Reached)
-      if (Ordered.insert(Block).second)
+      if (!Ordered[Block->getBlockID()]) {
+        Ordered[Block->getBlockID()] = true;
         Order.push_back(Block);
+      }
   };
   Add(&Graph.getEntry());
   for (const CFGBlock *Block : llvm::reverse(Graph))
-    if (Block && !Ordered.contains(Block))
+    if (Block && !Ordered[Block->getBlockID()])
       Add(Block);
+  IR.Blocks.reserve(IR.Blocks.size() + Order.size());
   for (const CFGBlock *Block : Order) {
     if (Block == &Graph.getExit())
-      Start[Block] = ExitTo;
+      StartOf[Block->getBlockID()] = ExitTo;
     else
-      Start[Block] = IR.block();
+      StartOf[Block->getBlockID()] = IR.block();
     for (const CFGElement &Element : *Block)
       if (const auto Statement = Element.getAs<CFGStmt>())
         Elements.insert(Statement->getStmt());
     if (const auto *Try =
             dyn_cast_or_null<CXXTryStmt>(Block->getTerminatorStmt()))
-      Dispatches[Try] = Start[Block];
+      Dispatches[Try] = Start.lookup(Block);
   }
   // The static locals whose initializers run once, as a splice of their own
   // where the declaration is: their elements here are left out.
@@ -1958,11 +1977,11 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
               }
             }
   // From the current block into the entry.
-  jump(Start[&Graph.getEntry()]);
+  jump(Start.lookup(&Graph.getEntry()));
   for (const CFGBlock *Block : Order) {
     if (Block == &Graph.getExit())
       continue;
-    Current = Start[Block];
+    Current = Start.lookup(Block);
     bool EndsInThrow = false;
     bool EndsInCoreturn = false;
     for (const CFGElement &Element : languageOrder(*Block)) {
@@ -8398,12 +8417,12 @@ void CLowering::canonical() {
   for (CBlock &Block : IR.Blocks)
     for (CEdge &Edge : Block.Successors)
       Edge.Block = Through(Edge.Block);
-  std::vector<unsigned> Order;
-  std::vector<bool> Seen(nBlocks, false);
+  llvm::SmallVector<unsigned, 32> Order;
+  llvm::SmallVector<bool, 32> Seen(nBlocks, false);
   // An iterative depth-first walk; its post order, reversed.
-  std::vector<std::pair<unsigned, unsigned>> Stack{{IR.Entry, 0}};
+  llvm::SmallVector<std::pair<unsigned, unsigned>, 32> Stack{{IR.Entry, 0}};
   Seen[IR.Entry] = true;
-  std::vector<unsigned> Post;
+  llvm::SmallVector<unsigned, 32> Post;
   while (!Stack.empty()) {
     auto &[Block, Next] = Stack.back();
     const auto &Successors = IR.Blocks[Block].Successors;
@@ -8424,9 +8443,16 @@ void CLowering::canonical() {
       Order.push_back(Block);
   Order.push_back(IR.Exit);
   Order.push_back(IR.UnwindExit);
-  std::vector<unsigned> NewId(nBlocks, 0);
+  llvm::SmallVector<unsigned, 32> NewId(nBlocks, 0);
   for (unsigned iBlock = 0; iBlock < Order.size(); ++iBlock)
     NewId[Order[iBlock]] = iBlock;
+  // Already in that order, none left out: the edges as they are.
+  if (Order.size() == nBlocks &&
+      llvm::all_of(llvm::seq<unsigned>(0, nBlocks),
+                   [&](unsigned iBlock) { return Order[iBlock] == iBlock; })) {
+    IR.Terminate = IR.Terminate && Seen[IR.Terminate] ? IR.Terminate : 0;
+    return;
+  }
   std::vector<CBlock> Blocks;
   Blocks.reserve(Order.size());
   for (unsigned Block : Order) {
