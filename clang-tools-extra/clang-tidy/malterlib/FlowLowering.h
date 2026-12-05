@@ -14,7 +14,9 @@
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclObjC.h"
 #include "clang/AST/ExprCXX.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include <map>
 #include <optional>
@@ -411,10 +413,25 @@ enum class ECastClass : uint8_t {
 /// refused kind, \p Reason is set.
 ECastClass castClassOf(CastKind Kind, const char **Reason = nullptr);
 
+/// Of a root the engine lowers to solve: whether its solve is needed
+/// (CFlowEngine::solveNeeded), asked of its IR as soon as every fact the
+/// question reads is final (after devirtualize, with the blocks canonical
+/// keeps: \p Kept). When the answer is no and \p bSkipUnneeded, the passes
+/// after that point aren't run: the IR is fit for nothing else.
+struct CNeedQuestion {
+  llvm::function_ref<bool(const CFunctionIR &, const llvm::BitVector &Kept)>
+      Needed;
+  bool bSkipUnneeded = false;
+  /// The answer, when the lowering got that far.
+  std::optional<bool> Answer;
+};
+
 /// The IR of \p Root; null when it is refused (refusalOf, counted in
 /// \p Stats as refused) or no CFG can be built of it (counted as failed).
+/// \p Need: asked of the final lowering (CNeedQuestion).
 std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,
-                                       CLoweringStats &Stats);
+                                       CLoweringStats &Stats,
+                                       CNeedQuestion *Need = nullptr);
 
 } // namespace clang::tidy::malterlib::flow
 

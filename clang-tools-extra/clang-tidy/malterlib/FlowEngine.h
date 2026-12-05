@@ -178,8 +178,11 @@ private:
   /// use). A root without any is verified outside the solve (verifyRows) and
   /// not solved; in the debug mode it is solved, and what its solve gives
   /// fails the accounting (BodyRootsDiffer).
+  /// \p Kept: of an IR whose blocks canonical hasn't ordered yet, the blocks
+  /// it keeps (CNeedQuestion).
   bool solveNeeded(const CRoot &Root, const CFunctionIR &IR,
-                   llvm::ArrayRef<CRow> Had);
+                   llvm::ArrayRef<CRow> Had,
+                   const llvm::BitVector *Kept = nullptr);
   /// Whether an object of \p Type holds, by containment, a member that
   /// carries \p Annotation (what the verification judges of a whole copy of
   /// it: CVerification::annotatedMembers); true when the type can't be told.

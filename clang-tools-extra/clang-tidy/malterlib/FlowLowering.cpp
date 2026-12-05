@@ -332,6 +332,8 @@ public:
         Exceptions(Context.getLangOpts().CXXExceptions), Decided(Decided) {}
 
   bool run();
+  /// The question of the solve's need, asked of the final lowering.
+  CNeedQuestion *Need = nullptr;
   /// Puts on each instruction which views of annotated declarations it forms
   /// are const by the old engine's condition (CInstruction::ConstViews).
   void markConstViews();
@@ -396,6 +398,14 @@ private:
   void foldReferences();
   /// `virtual` decided again after folding (dynamicTypeKnown).
   void devirtualize();
+  /// Puts on each instruction its operands given to a parameter declared to
+  /// cast away const and what they trace to (CastsAwayOperands,
+  /// OperandTraced).
+  void markCastsAway();
+  /// The views discarded by a cast to `void` (CFunctionIR::Discards).
+  void markDiscards();
+  /// The blocks canonical keeps.
+  llvm::BitVector keptBlocks() const;
   /// Marks the calls of functions that return twice (C4).
   void markReturnsTwice();
   void canonical();
@@ -7849,6 +7859,18 @@ bool CLowering::run() {
     decideRegistrations();
   foldReferences();
   devirtualize();
+  markCastsAway();
+  markDiscards();
+  // The question of the solve's need (CNeedQuestion), of the final lowering
+  // (not the first of a coroutine with resume registrations, lowered again):
+  // what it reads is final here; the passes below only order the blocks
+  // (canonical keeps the blocks keptBlocks gives), mark calls and views,
+  // and name locals for the dump.
+  if (Need && (Decided || Registrations.empty())) {
+    Need->Answer = Need->Needed(IR, keptBlocks());
+    if (!*Need->Answer && Need->bSkipUnneeded)
+      return !bGraphFailed;
+  }
   markReturnsTwice();
   canonical();
   IR.markAmbiguousLocals();
@@ -8062,8 +8084,6 @@ void CLowering::markConstViews() {
   };
   for (CBlock &Block : IR.Blocks)
     for (CInstruction &Made : Block.Instructions) {
-      Made.CastsAwayOperands = castsAwayOperands(Made);
-      traceCastsAwayOperands(Made);
       for (unsigned k = 0; k < Made.Operands.size() && k < DiscardedResultBit;
            ++k)
         if (Lent(Made, k))
@@ -8162,9 +8182,30 @@ void CLowering::markConstViews() {
       if (Made.Op == EOp::Call && ((Made.ConstViews >> ConstResultBit) & 1) &&
           Made.Result && GivenToCastsAway(Made.Result))
         Made.ConstViews &= ~(1u << ConstResultBit);
+  // A local reference declared DMibCastsAwayConst: its binding is a view
+  // the const may be taken away from (as a parameter declared so).
+  for (CDiscard &Binding : IR.Bindings)
+    Binding.bConst = !castsAwayLocal(Binding.Declared) &&
+                     Const(Binding.Value, Binding.Source);
+}
+
+void CLowering::markCastsAway() {
+  // Facts of each instruction alone, which the later passes don't change.
+  for (CBlock &Block : IR.Blocks)
+    for (CInstruction &Made : Block.Instructions) {
+      Made.CastsAwayOperands = castsAwayOperands(Made);
+      traceCastsAwayOperands(Made);
+    }
+}
+
+void CLowering::markDiscards() {
   // The views discarded by a cast to `void`, which the lowering leaves out
   // (consumed on the spot, CONTRACTS.md §2.5.0, 2026-12-03): found in the
   // function's own statements.
+  COldFormation Old(Context, Root.Function
+                                 ? static_cast<const Decl *>(Root.Function)
+                             : Root.Block ? Root.Block->getBlockDecl()
+                                          : nullptr);
   if (const auto *Function = dyn_cast_or_null<FunctionDecl>(Root.Function);
       Function && Function->getBody()) {
     llvm::SmallVector<const Stmt *, 32> Work{Function->getBody()};
@@ -8185,11 +8226,26 @@ void CLowering::markConstViews() {
         Work.push_back(Child);
     }
   }
-  // A local reference declared DMibCastsAwayConst: its binding is a view
-  // the const may be taken away from (as a parameter declared so).
-  for (CDiscard &Binding : IR.Bindings)
-    Binding.bConst = !castsAwayLocal(Binding.Declared) &&
-                     Const(Binding.Value, Binding.Source);
+}
+
+llvm::BitVector CLowering::keptBlocks() const {
+  // Those reached from the entry, and the exits. (Canonical first passes
+  // over the blocks that only go on to one other, which leaves out only
+  // blocks without instructions.)
+  llvm::BitVector Kept(IR.Blocks.size());
+  llvm::SmallVector<unsigned, 32> Work{IR.Entry};
+  Kept.set(IR.Entry);
+  while (!Work.empty()) {
+    const unsigned Block = Work.pop_back_val();
+    for (const CEdge &Edge : IR.Blocks[Block].Successors)
+      if (!Kept.test(Edge.Block)) {
+        Kept.set(Edge.Block);
+        Work.push_back(Edge.Block);
+      }
+  }
+  Kept.set(IR.Exit);
+  Kept.set(IR.UnwindExit);
+  return Kept;
 }
 
 void CLowering::devirtualize() {
@@ -9821,7 +9877,8 @@ bool destructorIsNoexcept(const CXXRecordDecl *Class) {
 }
 
 std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,
-                                       CLoweringStats &Stats) {
+                                       CLoweringStats &Stats,
+                                       CNeedQuestion *Need) {
   ++Stats.Roots;
   // Outside the supported subset: refused, with its reason and where
   // (LOWERING.md §0).
@@ -9839,6 +9896,7 @@ std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,
   auto IR = std::make_unique<CFunctionIR>();
   IR->Kind = Root.Kind;
   CLowering Lowering(Root, Context, *IR, Stats);
+  Lowering.Need = Need;
   bool bBuilt = Lowering.run();
   // A coroutine with resume registrations: lowered again with where their
   // callbacks run, decided on the first IR (CONTRACTS.md §1.C.5).
@@ -9848,6 +9906,7 @@ std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,
     CLoweringStats Unused;
     Unused.ConstFacts = Stats.ConstFacts;
     CLowering Second(Root, Context, *Again, Unused, &Lowering.Decisions);
+    Second.Need = Need;
     bBuilt = Second.run();
     IR = std::move(Again);
   }

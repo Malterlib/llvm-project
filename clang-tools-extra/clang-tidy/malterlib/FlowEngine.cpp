@@ -452,7 +452,8 @@ bool CFlowEngine::calleeCarrying(const FunctionDecl *Callee,
 }
 
 bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
-                              llvm::ArrayRef<CRow> Had) {
+                              llvm::ArrayRef<CRow> Had,
+                              const llvm::BitVector *Kept) {
   // Each row by its cell and site (no default: a site added decides here):
   // what the verification judges there, asked of the IR below.
   llvm::SmallVector<EAnnotation, 4> NamedRules, CopiedRules;
@@ -594,8 +595,10 @@ bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
       if (Named(Discard.Declared))
         return true;
   }
-  for (const CBlock &Block : IR.Blocks)
-    for (const CInstruction &Made : Block.Instructions) {
+  for (unsigned iBlock = 0; iBlock < IR.Blocks.size(); ++iBlock) {
+    if (Kept && !Kept->test(iBlock))
+      continue;
+    for (const CInstruction &Made : IR.Blocks[iBlock].Instructions) {
       // A closure made, a default applied.
       if (Made.Op == EOp::MkClosure || Made.Op == EOp::Default)
         return true;
@@ -654,6 +657,7 @@ bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
                 Callee(Argument.getAsDecl()))
               return true;
     }
+  }
   return false;
 }
 
@@ -892,7 +896,37 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       }
       continue;
     }
-    std::unique_ptr<CFunctionIR> IR = lowerRoot(Root, Context, Lowering);
+    // THE ONE PLACE where a root's solve is skipped: one that can give
+    // nothing (solveNeeded, SOLVER.md §9k), neither solved nor verified (its
+    // rows judge nothing outside the solve either: a folded reference's
+    // binding names its place), asked during its lowering once what the
+    // question reads is final (CNeedQuestion): the rest of its lowering
+    // isn't made either. The debug mode lowers, verifies and solves every
+    // root and checks that one whose solve would be skipped gives nothing:
+    // no finding, no capture credit, no default asked; and that the question
+    // asked of the whole IR answers the same. It runs every rule; the check
+    // is of the roots the run without it skips: by the rules the translation
+    // unit declares something of, and of their findings.
+    auto Declares = [&](EAnnotation Annotation) {
+      return Declared &&
+             llvm::is_contained(*Declared,
+                                ruleAnnotations(Annotation).front());
+    };
+    llvm::SmallVector<CRow, 16> Declaring;
+    if (Exclusions)
+      for (const CRow &Row : Had)
+        if (Declares(Row.Annotation))
+          Declaring.push_back(Row);
+    const llvm::ArrayRef<CRow> Asked =
+        Exclusions ? llvm::ArrayRef<CRow>(Declaring) : Had;
+    auto Needed = [&](const CFunctionIR &Early, const llvm::BitVector &Kept) {
+      return solveNeeded(Root, Early, Asked, &Kept);
+    };
+    CNeedQuestion Need;
+    Need.Needed = Needed;
+    Need.bSkipUnneeded = !Exclusions;
+    std::unique_ptr<CFunctionIR> IR =
+        lowerRoot(Root, Context, Lowering, &Need);
     if (!IR) {
       if (Lowering.RefusedAt.size() > nRefused) {
         if (Owner)
@@ -904,26 +938,18 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       }
       continue;
     }
-    // THE ONE PLACE where a root's solve is skipped: one that can give
-    // nothing (solveNeeded, SOLVER.md §9k), neither solved nor verified (its
-    // rows judge nothing outside the solve either: a folded reference's
-    // binding names its place). The debug mode verifies and solves it and
-    // checks that it gives nothing: no finding, no capture credit, no
-    // default asked. It runs every rule; the check is of the roots the run
-    // without it skips: by the rules the translation unit declares
-    // something of, and of their findings.
-    auto Declares = [&](EAnnotation Annotation) {
-      return Declared &&
-             llvm::is_contained(*Declared,
-                                ruleAnnotations(Annotation).front());
-    };
-    llvm::SmallVector<CRow, 16> Declaring;
-    if (Exclusions)
-      for (const CRow &Row : Had)
-        if (Declares(Row.Annotation))
-          Declaring.push_back(Row);
-    const bool bNeeded = solveNeeded(
-        Root, *IR, Exclusions ? llvm::ArrayRef<CRow>(Declaring) : Had);
+    const bool bNeeded =
+        Exclusions || !Need.Answer ? solveNeeded(Root, *IR, Asked)
+                                   : *Need.Answer;
+    if (Exclusions && Need.Answer && *Need.Answer != bNeeded) {
+      const auto *Named = dyn_cast_or_null<NamedDecl>(Owner);
+      BodyRootsDiffer.push_back(
+          (Owner ? SM.getExpansionLoc(Owner->getLocation()).printToString(SM)
+                 : std::string("?")) +
+          " " + (Named ? Named->getQualifiedNameAsString() : "?") +
+          " (a root whose solve's need, asked during its lowering, differs "
+          "from the need of its whole IR)");
+    }
     if (!bNeeded && !Exclusions)
       continue;
     // Its findings are kept until it is known to be analysed: a default it
