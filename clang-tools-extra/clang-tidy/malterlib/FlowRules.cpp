@@ -9352,13 +9352,26 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
   // between the removal and a clearing after it: a suspension; any call,
   // construction or code the IR doesn't lower (it can run other code of the
   // actor, which can set the pointer or read it); a store into anything
-  // but a local (it can be the pointer); the end of an object whose
-  // destructor isn't trivial.
+  // but a local (it can be the pointer), unless into a member of a number or
+  // enumeration type reached by its name, not of a union (which can't be
+  // it); the end of an
+  // object whose destructor isn't trivial. A construction of Member's own
+  // class (a value a removal assigns, `Member = {}`) runs the collection's
+  // own code, trusted as its accessors are.
+  const CXXRecordDecl *MemberClass =
+      Member->getType()->getAsCXXRecordDecl();
   auto Disturbs = [&](const CInstruction &Each) {
     switch (Each.Op) {
+    case EOp::Construct:
+      if (const auto *Constructor =
+              dyn_cast_or_null<CXXConstructorDecl>(Each.Declaration);
+          Constructor && MemberClass &&
+          Constructor->getParent()->getCanonicalDecl() ==
+              MemberClass->getCanonicalDecl())
+        return false;
+      return true;
     case EOp::Suspend:
     case EOp::Call:
-    case EOp::Construct:
     case EOp::Unknown:
     case EOp::Default:
     case EOp::Throw:
@@ -9368,6 +9381,14 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
       return true;
     case EOp::Store: {
       const std::optional<CAccess> Into = accessOf(Each.Target);
+      if (Into && !Into->Steps.empty() &&
+          std::get<0>(Into->Steps.back()) == static_cast<int>(EStep::Field))
+        if (const auto *Field = dyn_cast_or_null<FieldDecl>(
+                std::get<1>(Into->Steps.back()));
+            Field && !Field->getParent()->isUnion() &&
+            (Field->getType()->isArithmeticType() ||
+             Field->getType()->isEnumeralType()))
+          return false;
       return !Into || Into->Root != ERoot::Local ||
              llvm::any_of(Into->Steps, [](const auto &Step) {
                return std::get<0>(Step) == CAccess::Deref ||

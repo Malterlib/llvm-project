@@ -318,6 +318,25 @@ namespace NCleared
 			(void)Moved;
 		}
 
+		// W14: a removal through a pointer to the member, which nothing follows:
+		// reported where the pointer is formed.
+		void f_W14PointerToMember()
+		{
+			auto pItems = &CApp::mp_Items; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_Items' can lose an entry here in a way that isn't follow{{.*}}
+			mp_pPrimary = nullptr;
+			(this->*pItems).f_Clear();
+		}
+
+		// C11: a number member written between the clearing and the removal.
+		void f_C11NumberBetween()
+		{
+			mp_pPrimary = nullptr;
+			m_nRemoved = 1;
+			mp_Items.f_Clear(); // C
+		}
+		int m_nRemoved = 0;
+
 		// C9: in the constructor and the destructor nothing is needed.
 		CApp()
 		{

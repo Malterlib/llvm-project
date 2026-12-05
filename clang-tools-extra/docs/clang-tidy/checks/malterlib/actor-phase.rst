@@ -1187,6 +1187,82 @@ of the collection.
   template <typename tf_CKey>
   CEntry *f_FindEqual(DMibNotGivenBack tf_CKey &&_Key); // fine where its body only compares _Key
 
+``DMibActorEntryCleared(Member)`` on a pointer member says that it holds null
+or an entry of ``Member``, a collection member of the same class that may lose
+entries at any time, because every removal from ``Member`` clears the pointer
+in the same synchronous step when it pointed to the removed entry. ``Member``
+needs no ``DMibActorEntries``; if it has one, its phases still apply to the
+rest. The name is provisional.
+
+Every removal from ``Member`` that the phase rule above finds (a removing
+member function, an iterator's removal, an assignment, a move out, a swap, a
+change of what holds it), on any object and in any function, lambda or
+coroutine but the constructor and destructor of its class acting on their
+object, is checked: the pointer of the same object must be set to null with
+nothing in between that can suspend, call other code, write memory or end an
+object whose destructor isn't trivial, either before the removal on every way
+to it or after it on every way out of it. A removal of one entry, given its
+pointer or a reference to it held in a local that isn't changed in between,
+may instead come after a test that the pointer isn't that entry (``==`` on the
+way where it is false, ``!=`` where it is true). Anything else is reported at
+the removal, also a removal the walk finds but no call or construction of
+analysed code carries (a pointer to the member formed, code that isn't
+analysed). A test kept in a local and checked after the removal, a removal by
+key after a test of what the key finds, and a clearing done by a function the
+removing body calls are not recognized and are reported.
+
+What is put in the pointer is checked as for a pointer declared
+``DMibActorEntriesOf(Member)``, and must also have been looked up in the same
+synchronous step as the store: an entry looked up before a suspension may have
+been removed during it. What is read from the pointer is an entry of
+``Member`` where it is read; kept across a suspension it is reported by
+malterlib-coroutine-actor-reference, as any pointer into the actor's data.
+
+The declaration is reported, and credits nothing, on anything but a non-static,
+non-``mutable`` pointer member, when the class itself declares no one
+non-static data member named so, when the pointer's type doesn't point to an
+element of it, and together with ``DMibActorEntriesOf`` or
+``DMibStaticStorage``.
+
+.. code-block:: c++
+
+  struct CInternal : CActorInternal
+  {
+    TCMap<CAddress, CListenState> m_Listen;
+    DMibActorEntryCleared(m_Listen) CListenState *m_pPrimaryListen = nullptr;
+  };
+
+  TCFuture<void> CTrustManager::f_RemoveListen(CAddress _Address)
+  {
+    auto &Internal = *mp_pInternal;
+    co_await Internal.f_WaitForInit();
+    if (auto *pListen = Internal.m_Listen.f_FindEqual(_Address))
+    {
+      if (pListen == Internal.m_pPrimaryListen)
+        Internal.m_pPrimaryListen = nullptr;
+      Internal.m_Listen.f_Remove(pListen); // fine: cleared in the same step
+    }
+    co_return {};
+  }
+
+  TCFuture<void> CTrustManager::f_AddListen(CAddress _Address)
+  {
+    auto &Internal = *mp_pInternal;
+    Internal.m_Listen[_Address];
+    auto Result = co_await fp_Save(_Address).f_Wrap(); // f_SetPrimaryListen can run here
+    if (!Result)
+      Internal.m_Listen.f_Remove(_Address); // warning: m_pPrimaryListen isn't cleared
+    co_return {};
+  }
+
+  TCFuture<void> CTrustManager::f_SetPrimaryListen(CAddress _Address)
+  {
+    auto &Internal = *mp_pInternal;
+    co_await Internal.f_WaitForInit();
+    Internal.m_pPrimaryListen = Internal.m_Listen.f_FindEqual(_Address); // fine: looked up in the same step
+    co_return {};
+  }
+
 Options
 -------
 

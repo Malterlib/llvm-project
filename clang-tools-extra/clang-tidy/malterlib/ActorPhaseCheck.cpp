@@ -1624,7 +1624,13 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     const bool EntriesOfField =
         !Flag && !Entries && !Field->getType()->isReferenceType() &&
         (entriesOfDeclaration(Field) || staticStorageOfDeclaration(Field));
-    if ((!Flag && !Entries && !Fixed && !EntriesOfField) || Unevaluated(Ref))
+    // Of a member a pointer is declared to be cleared with the entries of
+    // (DMibActorEntryCleared): through a pointer to it that isn't to const,
+    // entries can be removed where nothing sees it; a removal no verified
+    // code carries, reported where it is formed (CRemovals).
+    const bool Cleared = !entryClearedPointers(Field).empty();
+    if ((!Flag && !Entries && !Fixed && !EntriesOfField && !Cleared) ||
+        Unevaluated(Ref))
       return;
     const Expr *Child = nullptr;
     const auto *Address = parentOf(Ref, Context, Child).get<UnaryOperator>();
@@ -1635,6 +1641,17 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     const DynTypedNode Held = parentOf(Address, Context, Converted);
     const auto *Pointer = Converted->getType()->getAs<MemberPointerType>();
     if (!Pointer)
+      return;
+    if (Cleared && !Pointer->getPointeeType().isConstQualified()) {
+      const FunctionDecl *Enclosing = enclosingPhaseFunction(Ref, Context);
+      if (!(Enclosing && Enclosing->isDependentContext())) {
+        llvm::SmallVector<const FieldDecl *, 1> &Members =
+            ClearedRemovals.Sites[Ref];
+        if (!llvm::is_contained(Members, Field))
+          Members.push_back(Field);
+      }
+    }
+    if (!Flag && !Entries && !Fixed && !EntriesOfField)
       return;
     // Also to const: a pointer to an annotated member formed (B).
     if (EntriesOfField) {
