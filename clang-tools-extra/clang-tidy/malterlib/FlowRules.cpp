@@ -1191,6 +1191,30 @@ private:
     Untrusted,
   };
   EHandleUse handleUse(const CInstruction &Made, unsigned Position) const;
+  /// What the result of a trusted operation of a handle (its `*`, `->`,
+  /// `[]`, a step, a const member function or conversion without
+  /// parameters) is, by its type (fix list 18; one case per class of type).
+  enum class EHandleResult : uint8_t {
+    /// A pointer or reference into what the handle designates (the element
+    /// or a part of it): a view of it.
+    View,
+    /// A pointer or reference to the handle itself.
+    Self,
+    /// The handle's own class by value: a copy, followed under the same
+    /// list.
+    Copy,
+    /// A scalar that isn't a pointer (a bool, a number, an enumerator).
+    Read,
+    /// Anything else: another class by value (a proxy, another handle
+    /// class, a struct), a pointer to a pointer, a pointer or reference to
+    /// what the handle is made of (a base of it, what it holds by value):
+    /// the handle is not followed.
+    Other,
+  };
+  static EHandleResult handleResultOf(QualType Result,
+                                      const CXXRecordDecl *Own);
+  /// The use a trusted operation that gives \p Result is (handleUse).
+  static EHandleUse handleUseOf(EHandleResult Result);
   /// Of \p Candidates (temporaries, locals of a trusted handle type, hidden
   /// iterators: whole objects), those every use of which, and of every
   /// value that designates them, is on the closed list (handleUse): the
@@ -8809,6 +8833,145 @@ bool CVerification::fixedTracedThis(const COperand &Operand,
   return bFound && !bOther;
 }
 
+/// Whether \p Part is \p Own, a base of it, or the class of what it holds by
+/// value (a data member, an element of a member array, at any depth): what
+/// the handle is made of, not what it designates.
+static bool handleInternal(const CXXRecordDecl *Own, const CXXRecordDecl *Part) {
+  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Seen;
+  llvm::SmallVector<const CXXRecordDecl *, 8> Work{Own};
+  while (!Work.empty()) {
+    const CXXRecordDecl *Class = Work.pop_back_val();
+    if (!Class || !(Class = Class->getDefinition()) ||
+        !Seen.insert(Class->getCanonicalDecl()).second)
+      continue;
+    if (Class->getCanonicalDecl() == Part->getCanonicalDecl())
+      return true;
+    for (const CXXBaseSpecifier &Base : Class->bases())
+      Work.push_back(Base.getType()->getAsCXXRecordDecl());
+    for (const FieldDecl *Field : Class->fields())
+      Work.push_back(Field->getType()
+                         .getCanonicalType()
+                         ->getBaseElementTypeUnsafe()
+                         ->getAsCXXRecordDecl());
+  }
+  return false;
+}
+
+CVerification::EHandleResult
+CVerification::handleResultOf(QualType Result, const CXXRecordDecl *Own) {
+  const QualType Type = Result.getCanonicalType();
+  switch (Type->getTypeClass()) {
+  // A pointer or reference: into what the handle designates (the element or
+  // a part of it), unless to a pointer, to the handle itself, or to what the
+  // handle is made of (a base of it, what it holds by value).
+  case Type::LValueReference:
+  case Type::RValueReference:
+  case Type::Pointer: {
+    const QualType Pointee = Type->getPointeeType().getCanonicalType();
+    if (Pointee->isPointerType() || Pointee->isReferenceType() ||
+        Pointee->isMemberPointerType() || Pointee->isObjCObjectPointerType() ||
+        Pointee->isBlockPointerType())
+      return EHandleResult::Other;
+    const CXXRecordDecl *Into = Pointee->getAsCXXRecordDecl();
+    if (Into && Own && Into->getCanonicalDecl() == Own->getCanonicalDecl())
+      return EHandleResult::Self;
+    if (Into && Own && handleInternal(Own, Into))
+      return EHandleResult::Other;
+    return EHandleResult::View;
+  }
+  // A class by value: the handle's own class is a copy of it.
+  case Type::Record: {
+    const CXXRecordDecl *Class = Type->getAsCXXRecordDecl();
+    return Class && Own && Class->getCanonicalDecl() == Own->getCanonicalDecl()
+               ? EHandleResult::Copy
+               : EHandleResult::Other;
+  }
+  // A scalar that isn't a pointer.
+  case Type::Builtin:
+    return Type->isIntegralOrEnumerationType() ||
+                   Type->isRealFloatingType() || Type->isVoidType() ||
+                   Type->isNullPtrType()
+               ? EHandleResult::Read
+               : EHandleResult::Other;
+  case Type::Enum:
+  case Type::BitInt:
+    return EHandleResult::Read;
+  // Anything else.
+  case Type::ArrayParameter:
+  case Type::Atomic:
+  case Type::Auto:
+  case Type::BlockPointer:
+  case Type::Complex:
+  case Type::ConstantArray:
+  case Type::ConstantMatrix:
+  case Type::DeducedTemplateSpecialization:
+  case Type::ExtVector:
+  case Type::FunctionNoProto:
+  case Type::FunctionProto:
+  case Type::HLSLAttributedResource:
+  case Type::HLSLInlineSpirv:
+  case Type::IncompleteArray:
+  case Type::MemberPointer:
+  case Type::ObjCInterface:
+  case Type::ObjCObject:
+  case Type::ObjCObjectPointer:
+  case Type::OverflowBehavior:
+  case Type::Pipe:
+  case Type::VariableArray:
+  case Type::Vector:
+  case Type::DependentAddressSpace:
+  case Type::DependentBitInt:
+  case Type::DependentName:
+  case Type::DependentSizedArray:
+  case Type::DependentSizedExtVector:
+  case Type::DependentSizedMatrix:
+  case Type::DependentVector:
+  case Type::InjectedClassName:
+  case Type::PackExpansion:
+  case Type::SubstBuiltinTemplatePack:
+  case Type::SubstTemplateTypeParmPack:
+  case Type::TemplateTypeParm:
+  case Type::UnresolvedUsing:
+  // Sugar, which a canonical type never is.
+  case Type::Adjusted:
+  case Type::Attributed:
+  case Type::BTFTagAttributed:
+  case Type::CountAttributed:
+  case Type::Decayed:
+  case Type::MacroQualified:
+  case Type::ObjCTypeParam:
+  case Type::Paren:
+  case Type::PredefinedSugar:
+  case Type::SubstTemplateTypeParm:
+  case Type::Typedef:
+  case Type::Using:
+  case Type::Decltype:
+  case Type::PackIndexing:
+  case Type::TemplateSpecialization:
+  case Type::TypeOf:
+  case Type::TypeOfExpr:
+  case Type::UnaryTransform:
+    return EHandleResult::Other;
+  }
+  llvm_unreachable("every class of type is classified");
+}
+
+CVerification::EHandleUse
+CVerification::handleUseOf(EHandleResult Result) {
+  switch (Result) {
+  case EHandleResult::View:
+  case EHandleResult::Read:
+    return EHandleUse::Trusted;
+  case EHandleResult::Self:
+    return EHandleUse::Gives;
+  case EHandleResult::Copy:
+    return EHandleUse::Copies;
+  case EHandleResult::Other:
+    return EHandleUse::Untrusted;
+  }
+  llvm_unreachable("every kind of result is classified");
+}
+
 CVerification::EHandleUse
 CVerification::handleUse(const CInstruction &Made, unsigned Position) const {
   const bool bTarget = Position == TargetOperand;
@@ -8915,7 +9078,8 @@ CVerification::handleUse(const CInstruction &Made, unsigned Position) const {
     case OO_Star:
     case OO_Subscript:
     case OO_Arrow:
-      return bOperand ? EHandleUse::Trusted : EHandleUse::Untrusted;
+      return bOperand ? handleUseOf(handleResultOf(Callee->getReturnType(), Own))
+                      : EHandleUse::Untrusted;
     // A step: a reference to it is it; a handle by value is a copy, at
     // another place in its owner; a number (a difference) is a read.
     case OO_PlusPlus:
@@ -8926,17 +9090,7 @@ CVerification::handleUse(const CInstruction &Made, unsigned Position) const {
     case OO_Minus: {
       if (!bOperand)
         return EHandleUse::Untrusted;
-      const QualType Result = Callee->getReturnType();
-      if (Result->isRecordType())
-        return EHandleUse::Copies;
-      if (Result->isReferenceType() || Result->isPointerType()) {
-        const CXXRecordDecl *Into = Result->getPointeeType()->getAsCXXRecordDecl();
-        return Into && Own &&
-                       Into->getCanonicalDecl() == Own->getCanonicalDecl()
-                   ? EHandleUse::Gives
-                   : EHandleUse::Untrusted;
-      }
-      return EHandleUse::Trusted;
+      return handleUseOf(handleResultOf(Callee->getReturnType(), Own));
     }
     // A comparison, as either side: read, when it can't change it (a const
     // member function's object; a parameter by value or by reference to
@@ -8962,26 +9116,12 @@ CVerification::handleUse(const CInstruction &Made, unsigned Position) const {
       break;
     }
     // A const member function or a conversion of it with no parameter, by
-    // what it gives: a number or plain data is read; a reference or pointer
-    // is followed as a view of what the handle is into, one to the handle's
-    // own class is the handle; a class by value is a copy.
+    // what it gives (handleResultOf), as its operators.
     if (bOperand && Method && Offset == 1 && Method->getNumParams() == 0 &&
         !isa<CXXDestructorDecl>(Method) &&
         (Method->isConst() || isa<CXXConversionDecl>(Method)) &&
-        Method->getRefQualifier() != RQ_RValue) {
-      const QualType Result = Callee->getReturnType();
-      if (Result->isReferenceType() || Result->isPointerType()) {
-        const CXXRecordDecl *Into = Result->getPointeeType()->getAsCXXRecordDecl();
-        return Into && Own &&
-                       Into->getCanonicalDecl() == Own->getCanonicalDecl()
-                   ? EHandleUse::Gives
-                   : EHandleUse::Trusted;
-      }
-      if (!canReferBack(Result, Context))
-        return EHandleUse::Trusted;
-      return Result->isRecordType() ? EHandleUse::Copies
-                                    : EHandleUse::Untrusted;
-    }
+        Method->getRefQualifier() != RQ_RValue)
+      return handleUseOf(handleResultOf(Callee->getReturnType(), Own));
     // Any other member function (its assignment, a named member that isn't
     // const, its destructor called by name) or function given it.
     return EHandleUse::Untrusted;
@@ -9794,35 +9934,13 @@ void CVerification::fixedUses() {
           break;
         }
         if (View.Kind == EFixedView::Handle) {
-          // A handle's own operators (A5): `*`, `[]` give what it is into,
-          // `->` a pointer into it; a step keeps it (of a postfix one or `+`,
-          // `-`, the copy it gives); a comparison reads. No other member
-          // function is called on a followed handle (fixedHandles).
+          // A handle's own operators (A5) and its const member functions or
+          // conversions without parameters (fixedHandles: no other member
+          // function is called on a followed handle), by what they give
+          // (handleResultOf): a view of what it is into, the handle itself,
+          // a copy of it (in the object the call makes), or a read; a
+          // comparison reads.
           switch (Method->getOverloadedOperator()) {
-          case OO_Star:
-          case OO_Subscript:
-            Accessor(true);
-            continue;
-          case OO_Arrow:
-            if (!Callee->getReturnType()->isPointerType() ||
-                !Callee->getReturnType()->getPointeeType().isConstQualified())
-              AddRegister(Made.Result, With(EFixedView::Pointer));
-            continue;
-          case OO_PlusPlus:
-          case OO_MinusMinus:
-          case OO_PlusEqual:
-          case OO_MinusEqual:
-          case OO_Plus:
-          case OO_Minus:
-            if (Callee->getReturnType()->isReferenceType())
-              AddRegister(Made.Result, View);
-            else if (Callee->getReturnType()->isRecordType()) {
-              if (HandleInto(Made.Target))
-                AddPlace(Made.Target.Id, View);
-              else
-                Leaves();
-            }
-            continue;
           case OO_EqualEqual:
           case OO_ExclaimEqual:
           case OO_Less:
@@ -9834,23 +9952,31 @@ void CVerification::fixedUses() {
           default:
             break;
           }
-          // A const member function or a conversion (fixedHandles: no
-          // parameter), by what it gives: a reference or pointer to the
-          // handle's own class is the handle.
           const QualType Result = Callee->getReturnType();
-          if ((Result->isReferenceType() || Result->isPointerType()) &&
-              Result->getPointeeType()->getAsCXXRecordDecl() &&
-              Result->getPointeeType()
-                      ->getAsCXXRecordDecl()
-                      ->getCanonicalDecl() ==
-                  Method->getParent()->getCanonicalDecl())
+          switch (handleResultOf(Result, Method->getParent())) {
+          case EHandleResult::View:
+            if (!Result->getPointeeType().isConstQualified())
+              AddRegister(Made.Result,
+                          With(Result->isPointerType() ? EFixedView::Pointer
+                                                       : EFixedView::Object));
+            break;
+          case EHandleResult::Self:
             AddRegister(Made.Result, View);
-          else if (Result->isReferenceType() || Result->isPointerType() ||
-              (Result->isRecordType() && canReferBack(Result, Context)))
-            Accessor(true);
-          else if (canReferBack(Result, Context))
-            Change(At);
-          break;
+            break;
+          case EHandleResult::Copy:
+            if (HandleInto(Made.Target))
+              AddPlace(Made.Target.Id, View);
+            else
+              Leaves();
+            break;
+          case EHandleResult::Read:
+            break;
+          // Not on a followed handle (fixedHandles).
+          case EHandleResult::Other:
+            Leaves();
+            break;
+          }
+          continue;
         }
         if (bConstObject)
           break;
