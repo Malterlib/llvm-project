@@ -9965,9 +9965,61 @@ void CProvenance::step(
             Next(Operand, AtLevel, Part);
           break;
         }
-        if (const Expr *Kept = keptPointerArgument(Call))
+        if (const Expr *Kept = keptPointerArgument(Call)) {
           if (Kept == Operand)
             Next(Operand, AtLevel, Part);
+          break;
+        }
+        // Of a callee whose bodies can't all be seen, of a walk that follows
+        // it (bUnseenArguments): what it gives back, of a type that can refer
+        // (canReferBack), may refer to what it is given by a pointer, a
+        // reference or a class by value that can refer, as a part of that,
+        // `fg_Id(&fg_Hidden())` of `CData *fg_Id(CData *_p)`, as a body
+        // `return _p;` gives it; not where its declaration says it gives
+        // back none of it: a new object (DMibReturnsNew), not that argument
+        // (DMibNotGivenBack), the data of the thread it names
+        // (DMibReturnsGivenThreadLocal, round 328). Of one declared
+        // DMibReturnsPart its parts alone, above, also where they aren't
+        // followed. Only added to what can't be told: what it gives is still
+        // also that, an end.
+        // A result held by value refers at a level above 0 only, where what
+        // its slots point to is at the level of a pointer's 0.
+        if (bUnseenArguments && Called.open() && Called.Bodies.empty()) {
+          const auto *Parameter =
+              dyn_cast_or_null<ParmVarDecl>(Effect.Into.Declaration);
+          const QualType Result = Call->getCallReturnType(Context);
+          if (!Parameter || Result.isNull() ||
+              !canReferBack(Result, Context) || returnsNew(Of.Callee) ||
+              returnsGivenThreadLocal(Of.Callee) ||
+              notGivenBackParameter(Of.Callee, Effect.Into.Index) ||
+              !walkParts(Call, Context).empty())
+            break;
+          const bool Held = !Call->isGLValue() && !Result->isPointerType();
+          if (Held && AtLevel == 0)
+            break;
+          const unsigned Pointed = Held ? AtLevel - 1 : AtLevel;
+          const QualType Type = Parameter->getType();
+          const QualType Given = Type.getNonReferenceType();
+          unsigned Level = Pointed;
+          if (Type->isReferenceType()) {
+            // What a reference to a pointer is bound to holds the pointer.
+            if (Given->isPointerType())
+              Level = Pointed + 1;
+          } else if (Type->isPointerType()) {
+            // What it points to.
+          } else if ((Type->isRecordType() || Type->isArrayType()) &&
+                     canReferBack(Type, Context)) {
+            // What its slots point to.
+            Level = Pointed + 1;
+          } else
+            break;
+          Taking(EProject::Element);
+          Next(Operand, Level, /*Part=*/true);
+          Taking(EProject::None);
+          // What it gives may also be what can't be told, as before: a way
+          // that ends there (no proof through it).
+          Next(nullptr, AtLevel, /*Part=*/true);
+        }
         break;
       // What an assignment gives back, loaded, is what it is given.
       case EDestination::Designated:

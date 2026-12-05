@@ -4,7 +4,9 @@
 // Round 350, thread-local findings 1-3: shortfalls of the declaration-only
 // DMibReturnsPart path against the direct access (the amended property: a
 // goal, not a requirement), each next to its unannotated declaration-only
-// twin (Plain), which is silent too, and the direct access. Fixed in the
+// twin (Plain), which was silent too (some Plain twins are reported since
+// an unseen callee may give back what it is given:
+// mal250-byvalue-unseen-thread-local.cpp), and the direct access. Fixed in the
 // hand-over from the annotation to the existing flow: a place part read as
 // each slot of fitting type anywhere in the record, by its path (a holder
 // copy-constructed from another local, a holder through a pointer local), and
@@ -84,8 +86,9 @@ void fg_StPointerLocal() { CRef L{nullptr, &t_X}; CRef *pL = &L; g_p = fg_SlotP(
 TCFuture<int> fg_CoPointerLocal() { CRef L{nullptr, &t_X}; CRef *pL = &L; CPlain *p = fg_SlotP(pL); co_await fg_Suspend(); co_return p->m_Value; } // W (not reported by bfd9062ece88): 2: a holder through a pointer local
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:53: warning: a pointer to thread-local data is stored in the member 'm_q', which can outlive the expression and be used on {{.*}}
 // CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:134: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutine can resume on anot{{.*}}
-void fg_StPointerLocalPlain() { CRef L{nullptr, &t_X}; CRef *pL = &L; g_p = fg_SlotPPlain(pL); } // C: 2: a holder through a pointer local
+void fg_StPointerLocalPlain() { CRef L{nullptr, &t_X}; CRef *pL = &L; g_p = fg_SlotPPlain(pL); } // W (an unseen callee may give back what it is given): 2: a holder through a pointer local
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:49: warning: a pointer to thread-local data is stored in the member 'm_q', which can outlive the expression and be used on {{.*}}
+// CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:77: warning: a pointer to thread-local data is stored in the variable 'g_p', which can outlive the expression and be used o{{.*}}
 TCFuture<int> fg_CoPointerLocalPlain() { CRef L{nullptr, &t_X}; CRef *pL = &L; CPlain *p = fg_SlotPPlain(pL); co_await fg_Suspend(); co_return p->m_Value; } // C: 2: a holder through a pointer local
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:58: warning: a pointer to thread-local data is stored in the member 'm_q', which can outlive the expression and be used on {{.*}}
 void fg_StPointerLocalDirect() { CRef L{nullptr, &t_X}; CRef *pL = &L; g_p = pL->m_q; } // W: 2: a holder through a pointer local
@@ -100,10 +103,12 @@ void fg_StArrow() { CBig Local{{&t_X, nullptr}, 0}; g_p = fg_PtrP(&Local)->m_p; 
 TCFuture<int> fg_CoArrow() { CBig Local{{&t_X, nullptr}, 0}; CPlain *p = fg_PtrP(&Local)->m_p; co_await fg_Suspend(); co_return p->m_Value; } // W: 3: an arrow read through a pointer to a part of another type
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:42: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expression and be used on {{.*}}
 // CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:129: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutine can resume on anot{{.*}}
-void fg_StArrowPlain() { CBig Local{{&t_X, nullptr}, 0}; g_p = fg_PtrPPlain(&Local)->m_p; } // C: 3: an arrow read through a pointer to a part of another type
+void fg_StArrowPlain() { CBig Local{{&t_X, nullptr}, 0}; g_p = fg_PtrPPlain(&Local)->m_p; } // W (an unseen callee may give back what it is given): 3: an arrow read through a pointer to a part of another type
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:38: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expression and be used on {{.*}}
-TCFuture<int> fg_CoArrowPlain() { CBig Local{{&t_X, nullptr}, 0}; CPlain *p = fg_PtrPPlain(&Local)->m_p; co_await fg_Suspend(); co_return p->m_Value; } // C: 3: an arrow read through a pointer to a part of another type
+// CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:64: warning: a pointer to thread-local data is stored in the variable 'g_p', which can outlive the expression and be used o{{.*}}
+TCFuture<int> fg_CoArrowPlain() { CBig Local{{&t_X, nullptr}, 0}; CPlain *p = fg_PtrPPlain(&Local)->m_p; co_await fg_Suspend(); co_return p->m_Value; } // W (an unseen callee may give back what it is given): 3: an arrow read through a pointer to a part of another type
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:47: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expression and be used on {{.*}}
+// CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:139: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutine can resume on anot{{.*}}
 void fg_StArrowDirect() { CBig Local{{&t_X, nullptr}, 0}; g_p = (&Local.m_A)->m_p; } // W: 3: an arrow read through a pointer to a part of another type
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:39: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expression and be used on {{.*}}
 // CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:65: warning: a pointer to thread-local data is stored in the variable 'g_p', which can outlive the expression and be used o{{.*}}
@@ -116,8 +121,9 @@ void fg_StArrowLocal() { CBig Local{{&t_X, nullptr}, 0}; CPair *pr = fg_PtrP(&Lo
 TCFuture<int> fg_CoArrowLocal() { CBig Local{{&t_X, nullptr}, 0}; CPair *pr = fg_PtrP(&Local); CPair *prPlain = fg_PtrPPlain(&Local); CPair *prDirect = &Local.m_A; CPlain *p = pr->m_p; co_await fg_Suspend(); co_return p->m_Value; } // W: 3: through a pointer local
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:47: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expression and be used on {{.*}}
 // CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:219: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutine can resume on anot{{.*}}
-void fg_StArrowLocalPlain() { CBig Local{{&t_X, nullptr}, 0}; CPair *pr = fg_PtrP(&Local); CPair *prPlain = fg_PtrPPlain(&Local); CPair *prDirect = &Local.m_A; g_p = prPlain->m_p; } // C: 3: through a pointer local
+void fg_StArrowLocalPlain() { CBig Local{{&t_X, nullptr}, 0}; CPair *pr = fg_PtrP(&Local); CPair *prPlain = fg_PtrPPlain(&Local); CPair *prDirect = &Local.m_A; g_p = prPlain->m_p; } // W (an unseen callee may give back what it is given): 3: through a pointer local
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:43: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expression and be used on {{.*}}
+// CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:167: warning: a pointer to thread-local data is stored in the variable 'g_p', which can outlive the expression and be used o{{.*}}
 TCFuture<int> fg_CoArrowLocalPlain() { CBig Local{{&t_X, nullptr}, 0}; CPair *pr = fg_PtrP(&Local); CPair *prPlain = fg_PtrPPlain(&Local); CPair *prDirect = &Local.m_A; CPlain *p = prPlain->m_p; co_await fg_Suspend(); co_return p->m_Value; } // C: 3: through a pointer local
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:52: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expression and be used on {{.*}}
 void fg_StArrowLocalDirect() { CBig Local{{&t_X, nullptr}, 0}; CPair *pr = fg_PtrP(&Local); CPair *prPlain = fg_PtrPPlain(&Local); CPair *prDirect = &Local.m_A; g_p = prDirect->m_p; } // W: 3: through a pointer local
@@ -132,10 +138,12 @@ void fg_StAddressOfReference() { CBig Local{{&t_X, nullptr}, 0}; g_p = (&fg_RefP
 TCFuture<int> fg_CoAddressOfReference() { CBig Local{{&t_X, nullptr}, 0}; CPlain *p = (&fg_RefP(&Local))->m_p; co_await fg_Suspend(); co_return p->m_Value; } // W: 3: the address of a reference result
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:55: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expression and be used on {{.*}}
 // CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:145: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutine can resume on anot{{.*}}
-void fg_StAddressOfReferencePlain() { CBig Local{{&t_X, nullptr}, 0}; g_p = (&fg_RefPPlain(&Local))->m_p; } // C: 3: the address of a reference result
+void fg_StAddressOfReferencePlain() { CBig Local{{&t_X, nullptr}, 0}; g_p = (&fg_RefPPlain(&Local))->m_p; } // W (an unseen callee may give back what it is given): 3: the address of a reference result
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:51: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expression and be used on {{.*}}
-TCFuture<int> fg_CoAddressOfReferencePlain() { CBig Local{{&t_X, nullptr}, 0}; CPlain *p = (&fg_RefPPlain(&Local))->m_p; co_await fg_Suspend(); co_return p->m_Value; } // C: 3: the address of a reference result
+// CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:77: warning: a pointer to thread-local data is stored in the variable 'g_p', which can outlive the expression and be used o{{.*}}
+TCFuture<int> fg_CoAddressOfReferencePlain() { CBig Local{{&t_X, nullptr}, 0}; CPlain *p = (&fg_RefPPlain(&Local))->m_p; co_await fg_Suspend(); co_return p->m_Value; } // W (an unseen callee may give back what it is given): 3: the address of a reference result
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:60: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expression and be used on {{.*}}
+// CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:155: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutine can resume on anot{{.*}}
 void fg_StAddressOfReferenceDirect() { CBig Local{{&t_X, nullptr}, 0}; g_p = (&Local.m_A)->m_p; } // W: 3: the address of a reference result
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:52: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expression and be used on {{.*}}
 // CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:78: warning: a pointer to thread-local data is stored in the variable 'g_p', which can outlive the expression and be used o{{.*}}
@@ -148,10 +156,12 @@ void fg_StReferenceParameter() { CBig Local{{&t_X, nullptr}, 0}; g_p = fg_PtrR(L
 TCFuture<int> fg_CoReferenceParameter() { CBig Local{{&t_X, nullptr}, 0}; CPlain *p = fg_PtrR(Local)->m_p; co_await fg_Suspend(); co_return p->m_Value; } // W: 3: a reference parameter
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:55: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expression and be used on {{.*}}
 // CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:141: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutine can resume on anot{{.*}}
-void fg_StReferenceParameterPlain() { CBig Local{{&t_X, nullptr}, 0}; g_p = fg_PtrRPlain(Local)->m_p; } // C: 3: a reference parameter
+void fg_StReferenceParameterPlain() { CBig Local{{&t_X, nullptr}, 0}; g_p = fg_PtrRPlain(Local)->m_p; } // W (an unseen callee may give back what it is given): 3: a reference parameter
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:51: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expression and be used on {{.*}}
-TCFuture<int> fg_CoReferenceParameterPlain() { CBig Local{{&t_X, nullptr}, 0}; CPlain *p = fg_PtrRPlain(Local)->m_p; co_await fg_Suspend(); co_return p->m_Value; } // C: 3: a reference parameter
+// CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:77: warning: a pointer to thread-local data is stored in the variable 'g_p', which can outlive the expression and be used o{{.*}}
+TCFuture<int> fg_CoReferenceParameterPlain() { CBig Local{{&t_X, nullptr}, 0}; CPlain *p = fg_PtrRPlain(Local)->m_p; co_await fg_Suspend(); co_return p->m_Value; } // W (an unseen callee may give back what it is given): 3: a reference parameter
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:60: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expression and be used on {{.*}}
+// CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:151: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutine can resume on anot{{.*}}
 void fg_StReferenceParameterDirect() { CBig Local{{&t_X, nullptr}, 0}; g_p = (&Local.m_A)->m_p; } // W: 3: a reference parameter
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:52: warning: a pointer to thread-local data is stored in the member 'm_p', which can outlive the expression and be used on {{.*}}
 // CHECK-MESSAGES-STORAGE: :[[@LINE-2]]:78: warning: a pointer to thread-local data is stored in the variable 'g_p', which can outlive the expression and be used o{{.*}}

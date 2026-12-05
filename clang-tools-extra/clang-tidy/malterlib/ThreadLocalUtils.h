@@ -100,6 +100,9 @@ public:
         Provenance(Context) {
     // DMibReturnsPart on top of the walk from before this work, never
     // inside it (round 326), as every walk (round 340).
+    // What a call whose body can't be seen gives may be what it is given
+    // (setUnseenArguments), by value or not.
+    Provenance.setUnseenArguments(true);
   }
 
   /// Whether \p Type, also through a pointer or a reference to it when \p

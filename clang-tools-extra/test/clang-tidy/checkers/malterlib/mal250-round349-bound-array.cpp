@@ -27,20 +27,26 @@ TCFuture<int> fg_CoArrRefRead() { CPlain *a[2] = {&t_X, &t_X}; CPlain *&r = fg_E
 // CHECK-MESSAGES-COROUTINE: :[[@LINE-1]]:139: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutine can resume on anot{{.*}}
 void fg_StArrRefRead() { CPlain *a[2] = {&t_X, &t_X}; CPlain *&r = fg_ElemOf(a); CPlain *p = r; g_p = p; } // W: a read through a reference
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:103: warning: a pointer to thread-local data is stored in the variable 'g_p', which can outlive the expression and be used o{{.*}}
-TCFuture<int> fg_CoArrRefReadPlain() { CPlain *a[2] = {&t_X, &t_X}; CPlain *&r = fg_ElemPlain(a); CPlain *p = r; co_await fg_Suspend(); co_return p->m_Value; } // C: a read through a reference
-void fg_StArrRefReadPlain() { CPlain *a[2] = {&t_X, &t_X}; CPlain *&r = fg_ElemPlain(a); CPlain *p = r; g_p = p; } // C: a read through a reference
+TCFuture<int> fg_CoArrRefReadPlain() { CPlain *a[2] = {&t_X, &t_X}; CPlain *&r = fg_ElemPlain(a); CPlain *p = r; co_await fg_Suspend(); co_return p->m_Value; } // W (an unseen callee may give back what it is given): a read through a reference
+// CHECK-MESSAGES-COROUTINE: :[[@LINE-1]]:147: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutine can resume on anot{{.*}}
+void fg_StArrRefReadPlain() { CPlain *a[2] = {&t_X, &t_X}; CPlain *&r = fg_ElemPlain(a); CPlain *p = r; g_p = p; } // W (an unseen callee may give back what it is given): a read through a reference
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:111: warning: a pointer to thread-local data is stored in the variable 'g_p', which can outlive the expression and be used o{{.*}}
 TCFuture<int> fg_CoArrPtrRead() { CPlain *a[2] = {&t_X, &t_X}; CPlain **pr = &fg_ElemOf(a); CPlain *p = *pr; co_await fg_Suspend(); co_return p->m_Value; } // W: a read through a pointer
 // CHECK-MESSAGES-COROUTINE: :[[@LINE-1]]:143: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutine can resume on anot{{.*}}
 void fg_StArrPtrRead() { CPlain *a[2] = {&t_X, &t_X}; CPlain **pr = &fg_ElemOf(a); CPlain *p = *pr; g_p = p; } // W: a read through a pointer
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:107: warning: a pointer to thread-local data is stored in the variable 'g_p', which can outlive the expression and be used o{{.*}}
-TCFuture<int> fg_CoArrPtrReadPlain() { CPlain *a[2] = {&t_X, &t_X}; CPlain **pr = &fg_ElemPlain(a); CPlain *p = *pr; co_await fg_Suspend(); co_return p->m_Value; } // C: a read through a pointer
-void fg_StArrPtrReadPlain() { CPlain *a[2] = {&t_X, &t_X}; CPlain **pr = &fg_ElemPlain(a); CPlain *p = *pr; g_p = p; } // C: a read through a pointer
+TCFuture<int> fg_CoArrPtrReadPlain() { CPlain *a[2] = {&t_X, &t_X}; CPlain **pr = &fg_ElemPlain(a); CPlain *p = *pr; co_await fg_Suspend(); co_return p->m_Value; } // W (an unseen callee may give back what it is given): a read through a pointer
+// CHECK-MESSAGES-COROUTINE: :[[@LINE-1]]:151: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutine can resume on anot{{.*}}
+void fg_StArrPtrReadPlain() { CPlain *a[2] = {&t_X, &t_X}; CPlain **pr = &fg_ElemPlain(a); CPlain *p = *pr; g_p = p; } // W (an unseen callee may give back what it is given): a read through a pointer
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:115: warning: a pointer to thread-local data is stored in the variable 'g_p', which can outlive the expression and be used o{{.*}}
 TCFuture<int> fg_CoArrInlineRead() { CPlain *a[2] = {&t_X, &t_X}; CPlain *p = fg_ElemOf(a); co_await fg_Suspend(); co_return p->m_Value; } // W: the inline read
 // CHECK-MESSAGES-COROUTINE: :[[@LINE-1]]:126: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutine can resume on anot{{.*}}
 void fg_StArrInlineRead() { CPlain *a[2] = {&t_X, &t_X}; CPlain *p = fg_ElemOf(a); g_p = p; } // W: the inline read
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:90: warning: a pointer to thread-local data is stored in the variable 'g_p', which can outlive the expression and be used o{{.*}}
-TCFuture<int> fg_CoArrInlineReadPlain() { CPlain *a[2] = {&t_X, &t_X}; CPlain *p = fg_ElemPlain(a); co_await fg_Suspend(); co_return p->m_Value; } // C: the inline read
-void fg_StArrInlineReadPlain() { CPlain *a[2] = {&t_X, &t_X}; CPlain *p = fg_ElemPlain(a); g_p = p; } // C: the inline read
+TCFuture<int> fg_CoArrInlineReadPlain() { CPlain *a[2] = {&t_X, &t_X}; CPlain *p = fg_ElemPlain(a); co_await fg_Suspend(); co_return p->m_Value; } // W (an unseen callee may give back what it is given): the inline read
+// CHECK-MESSAGES-COROUTINE: :[[@LINE-1]]:134: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutine can resume on anot{{.*}}
+void fg_StArrInlineReadPlain() { CPlain *a[2] = {&t_X, &t_X}; CPlain *p = fg_ElemPlain(a); g_p = p; } // W (an unseen callee may give back what it is given): the inline read
+// CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:98: warning: a pointer to thread-local data is stored in the variable 'g_p', which can outlive the expression and be used o{{.*}}
 TCFuture<int> fg_CoArrRefWrite() { CPlain *a[2] = {&t_X, nullptr}; CPlain *&r = fg_ElemOf(a); r = &g_Other; CPlain *p = a[0]; co_await fg_Suspend(); co_return p->m_Value; } // W (not reported by 7a287ed2a9e1): a weak update through a reference
 // CHECK-MESSAGES-COROUTINE: :[[@LINE-1]]:160: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutine can resume on anot{{.*}}
 void fg_StArrRefWrite() { CPlain *a[2] = {&t_X, nullptr}; CPlain *&r = fg_ElemOf(a); r = &g_Other; CPlain *p = a[0]; g_p = p; } // W: a weak update through a reference
@@ -71,6 +77,7 @@ void fg_StArrRefAdds() { CPlain *a[2] = {nullptr, nullptr}; CPlain *&r = fg_Elem
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:122: warning: a pointer to thread-local data is stored in the variable 'g_p', which can outlive the expression and be used o{{.*}}
 TCFuture<int> fg_CoArrRefAddsPlain() { CPlain *a[2] = {nullptr, nullptr}; CPlain *&r = fg_ElemPlain(a); r = &t_X; CPlain *p = a[1]; co_await fg_Suspend(); co_return p->m_Value; } // W: what a write through a reference adds
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:109: warning: a pointer to thread-local data is stored in the variable 'r', which can outlive the expression and be used on {{.*}}
+// CHECK-MESSAGES-COROUTINE: :[[@LINE-2]]:166: warning: 'p' refers to thread-local data of the thread that ran before the suspension; the coroutine can resume on anot{{.*}}
 void fg_StArrRefAddsPlain() { CPlain *a[2] = {nullptr, nullptr}; CPlain *&r = fg_ElemPlain(a); r = &t_X; CPlain *p = a[1]; g_p = p; } // W: what a write through a reference adds
 // CHECK-MESSAGES-STORAGE: :[[@LINE-1]]:100: warning: a pointer to thread-local data is stored in the variable 'r', which can outlive the expression and be used on {{.*}}
 TCFuture<int> fg_CoArrBinding() { CTwoArr o{{&t_X, nullptr}}; auto &[x, y] = fg_ArrOf(o); y = &g_Other; CPlain *p = o.m_a[0]; co_await fg_Suspend(); co_return p->m_Value; } // W: a weak update through a structured binding

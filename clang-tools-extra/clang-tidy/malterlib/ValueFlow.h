@@ -1150,6 +1150,13 @@ public:
 
   void setOtherEnds(bool Ends) { bOtherEnds = Ends; }
 
+  // Whether what a call whose bodies can't all be seen gives back, of a type
+  // that can refer (canReferBack), may refer to what it is given by a
+  // pointer or a reference, by value or not, or in a class by value that
+  // can refer, as a part of that (the walk of the thread-local checks);
+  // else only what its declaration tells is followed (the default).
+  void setUnseenArguments(bool Arguments) { bUnseenArguments = Arguments; }
+
   // How a call declared DMibReturnsPart is followed: its parts on top of
   // the walk from before this work, its parts as well as what its bodies
   // give, in every walk (OnTop, rounds 326, 340: no walk follows the parts
@@ -1185,6 +1192,7 @@ private:
   bool bOtherEnds = false;
   bool bStopAtEnd = false;
   bool bUnseenObjectPart = true;
+  bool bUnseenArguments = false;
   EParts Parts = EParts::OnTop;
   // Where the slot step reads next is read, the last read of the way (CReads).
   mutable const Stmt *ReadAt = nullptr;
