@@ -15624,13 +15624,22 @@ CAsyncDestroyFunction asyncDestroyOf(const FunctionDecl *Function) {
   CAsyncDestroyFunction Destroy;
   if (!Function || !Function->getIdentifier())
     return Destroy;
-  // A function declared so is judged by its declarations; one not declared
-  // so, by the table (AsyncDestroyFunctions).
-  if (CAsyncDestroyFunction Declared = declaredAsyncDestroyOf(Function))
-    return Declared;
   const StringRef Name = identifierTextOf(Function);
-  if (!llvm::is_contained(llvm::ArrayRef<StringRef>(AsyncDestroyFunctions),
-                          Name))
+  const bool Listed = llvm::is_contained(
+      llvm::ArrayRef<StringRef>(AsyncDestroyFunctions), Name);
+  // A function declared so is judged by its declarations; one not declared
+  // so, by the table (AsyncDestroyFunctions). Of a listed one declared so,
+  // what its declarations don't credit is the table's: its cleanup, argument
+  // 0, unless that is declared read at scope end.
+  if (CAsyncDestroyFunction Declared = declaredAsyncDestroyOf(Function)) {
+    if (Listed && !Declared.Cleanup &&
+        !llvm::is_contained(Declared.ReadAtScopeEnd, 0u)) {
+      Declared.Cleanup = 0;
+      Declared.TableCleanup = true;
+    }
+    return Declared;
+  }
+  if (!Listed)
     return Destroy;
   Destroy.Function = Function;
   Destroy.Cleanup = 0;

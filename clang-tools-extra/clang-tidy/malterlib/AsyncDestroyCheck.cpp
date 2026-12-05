@@ -216,8 +216,10 @@ classifyWrapperCaptures(const LambdaExpr *Cleanup,
         if (Source && Variable->getType()->isPointerType())
           if (const Expr *Addressed = addressedBy(Source->IgnoreImplicit()))
             Designated = frameDesignated(Addressed, This);
-        // A copy of the function's cleanup.
-        if (!Designated && !This && Declared.Cleanup) {
+        // A copy of the function's cleanup, as its declarations make it,
+        // not the table's (TableCleanup).
+        if (!Designated && !This && Declared.Cleanup &&
+            !Declared.TableCleanup) {
           const Expr *From = Init ? peelGivenOn(Init) : nullptr;
           const auto *Ref = dyn_cast_or_null<DeclRefExpr>(From);
           const VarDecl *Copied =
@@ -2988,7 +2990,9 @@ bool AsyncDestroyCheck::verifyReturned(const Expr *Value,
         << writtenFunction(Function) << MacroReturnsAsyncDestroy << What
         << MacroReadAtScopeEnd;
   }
-  // Its cleanup: the function's own, passed on, or a lambda written there.
+  // Its cleanup: the function's own, passed on, or a lambda written there. Of
+  // the table's cleanup of a listed name (TableCleanup), which its
+  // declarations don't make one, also anything else.
   if (Inner.Cleanup && *Inner.Cleanup < Call->getNumArgs()) {
     const Expr *Argument = peelGivenOn(Call->getArg(*Inner.Cleanup));
     const auto *Ref = dyn_cast_or_null<DeclRefExpr>(Argument);
@@ -2999,7 +3003,7 @@ bool AsyncDestroyCheck::verifyReturned(const Expr *Value,
       return true;
     const auto *Lambda = dyn_cast_or_null<LambdaExpr>(Argument);
     if (!Lambda)
-      return false;
+      return Inner.TableCleanup;
     verifyCleanupLambda(Lambda, Function, Declared, Context);
   }
   return true;

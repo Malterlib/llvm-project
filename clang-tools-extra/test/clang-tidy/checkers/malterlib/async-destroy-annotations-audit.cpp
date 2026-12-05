@@ -115,3 +115,126 @@ TCFuture<int> fClearThenRun()
 	co_return {};
 }
 }
+
+// F7: a listed name declared DMibReturnsAsyncDestroy whose declaration credits no cleanup keeps the table's cleanup,
+// argument 0: the cleanup rule still applies at its calls.
+namespace NReal::NF7
+{
+namespace NListed
+{
+	// m11: DMibRunsAtScopeEnd misused on a parameter that can't hold a callable.
+	template <typename tf_FDestroy>
+	DMibReturnsAsyncDestroy auto fg_AsyncDestroyLogError(tf_FDestroy &&_fDestroy, DMibRunsAtScopeEnd int _Unused = 0)
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: '_Unused' is declared DMibRunsAtScopeEnd, but its type can't hold a callable, so it can't be the cleanup; declare the parameter of the cleanup so instead [malterlib-async-destroy]
+	{
+		return NReal::fg_AsyncDestroyByValue(fg_Forward<tf_FDestroy>(_fDestroy)); // NOLINT(malterlib-async-destroy): makes the awaiter
+	}
+	// m13: declared so without DMibRunsAtScopeEnd.
+	template <typename tf_FDestroy>
+	DMibReturnsAsyncDestroy auto fg_AsyncDestroyGeneric(tf_FDestroy &&_fDestroy)
+	{
+		return NReal::fg_AsyncDestroyByValue(fg_Forward<tf_FDestroy>(_fDestroy)); // NOLINT(malterlib-async-destroy): makes the awaiter
+	}
+	// Declared so with the cleanup credited.
+	template <typename tf_FDestroy>
+	DMibReturnsAsyncDestroy auto fg_AsyncDestroy(DMibRunsAtScopeEnd tf_FDestroy &&_fDestroy)
+	{
+		return NReal::fg_AsyncDestroyByValue(fg_Forward<tf_FDestroy>(_fDestroy)); // NOLINT(malterlib-async-destroy): makes the awaiter
+	}
+}
+
+TCFuture<int> fMisused()
+{
+	int Value = 0;
+	auto Guard = co_await NListed::fg_AsyncDestroyLogError
+		(
+			[&Value]() -> TCFuture<int>
+			{
+				co_await fg_Work();
+				Value = 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: the cleanup function of 'fg_AsyncDestroyLogError' uses 'Value', which it captures by reference, after its first suspension{{.*}}
+// CHECK-MESSAGES-UNANNOTATED: :[[@LINE-2]]:{{[0-9]+}}: warning: the cleanup function of 'fg_AsyncDestroyLogError' uses 'Value', which it captures by reference, after its first suspension{{.*}}
+				co_return {};
+			}
+		)
+	;
+	co_return {};
+}
+
+TCFuture<int> fForgotten()
+{
+	int Value = 0;
+	auto Guard = co_await NListed::fg_AsyncDestroyGeneric
+		(
+			[&Value]() -> TCFuture<int>
+			{
+				co_await fg_Work();
+				Value = 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: the cleanup function of 'fg_AsyncDestroyGeneric' uses 'Value', which it captures by reference, after its first suspension{{.*}}
+// CHECK-MESSAGES-UNANNOTATED: :[[@LINE-2]]:{{[0-9]+}}: warning: the cleanup function of 'fg_AsyncDestroyGeneric' uses 'Value', which it captures by reference, after its first suspension{{.*}}
+				co_return {};
+			}
+		)
+	;
+	co_return {};
+}
+
+TCFuture<int> fCredited()
+{
+	int Value = 0;
+	auto Guard = co_await NListed::fg_AsyncDestroy
+		(
+			[&Value]() -> TCFuture<int>
+			{
+				co_await fg_Work();
+				Value = 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: the cleanup function of 'fg_AsyncDestroy' uses 'Value', which it captures by reference, after its first suspension{{.*}}
+// CHECK-MESSAGES-UNANNOTATED: :[[@LINE-2]]:{{[0-9]+}}: warning: the cleanup function of 'fg_AsyncDestroy' uses 'Value', which it captures by reference, after its first suspension{{.*}}
+				co_return {};
+			}
+		)
+	;
+	co_return {};
+}
+
+// The correct twins: what is captured by reference used before the first suspension.
+TCFuture<int> fMisusedCorrect()
+{
+	int Value = 0;
+	auto Guard = co_await NListed::fg_AsyncDestroyLogError
+		(
+			[&Value]() -> TCFuture<int>
+			{
+				Value = 1;
+				co_await fg_Work();
+				co_return {};
+			}
+		)
+	;
+	co_return {};
+}
+
+TCFuture<int> fForgottenCorrect()
+{
+	int Value = 0;
+	auto Guard = co_await NListed::fg_AsyncDestroyGeneric
+		(
+			[&Value]() -> TCFuture<int>
+			{
+				Value = 1;
+				co_await fg_Work();
+				co_return {};
+			}
+		)
+	;
+	co_return {};
+}
+
+// A listed name whose argument 0 is declared DMibReadAtScopeEnd has no cleanup argument: the handle isn't one.
+TCFuture<int> fReadHandle()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto Guard = co_await fg_AsyncDestroy(Actor);
+	co_return {};
+}
+}

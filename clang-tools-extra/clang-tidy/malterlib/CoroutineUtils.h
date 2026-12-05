@@ -135,7 +135,8 @@ inline constexpr llvm::StringRef AsyncDestroyFunctions[] = {
 /// `DMibReadAtScopeEnd` on its parameters (AnnotationReturnsAsyncDestroy),
 /// and, for a function not declared so, the table AsyncDestroyFunctions,
 /// whose functions take the cleanup as their first argument and say nothing
-/// of what the guard reads when the scope ends.
+/// of what the guard reads when the scope ends; a listed function declared so
+/// whose declarations credit no cleanup keeps the table's (TableCleanup).
 struct CAsyncDestroyFunction {
   /// The function; null when it isn't one.
   const FunctionDecl *Function = nullptr;
@@ -156,6 +157,10 @@ struct CAsyncDestroyFunction {
   /// `DMibResultEndsBeforeObject`: its guard uses the object when the scope
   /// ends.
   bool Object = false;
+  /// Of one declared so, a listed name whose declarations credit no cleanup:
+  /// whether its cleanup is the table's, argument 0, which its declarations
+  /// say nothing of.
+  bool TableCleanup = false;
 
   explicit operator bool() const { return Function; }
   /// The cleanup argument of \p Call, a call of the function; null when it
