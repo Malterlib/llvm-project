@@ -12456,6 +12456,86 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
            (isa_and_nonnull<Expr>(S) &&
             isa<CXXThrowExpr>(cast<Expr>(S)->IgnoreImplicit()));
   };
+  // The entry that holds \p Flagged, the data a removal flag was copied
+  // from, one step: \p Flagged is a local reference, or an unchanged local
+  // pointer, made of an element of a member of it, `auto &Callback =
+  // Timer.m_Callbacks.f_Insert()` or `CCallback *pCallback =
+  // pTimer->m_Callbacks.f_FindEqual(Key)` (one `&` or `*` between), where the
+  // member is held by value, isn't mutable, is a node-stable container
+  // (NodeStableContainers), which owns its elements, not one declared
+  // DMibIntrusiveCollection, and holds the element's own type by value as a
+  // template argument; and the holder, `Timer` or `pTimer`, is a reference
+  // or an unchanged local. Destroying the holder destroys the flagged entry,
+  // which sets its flag (the trust of isRemovalFlagName, by name). Null
+  // otherwise.
+  auto FlagHolderOf = [&](const ValueDecl *Flagged) -> const ValueDecl * {
+    const auto *Local = dyn_cast<VarDecl>(Flagged);
+    if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
+        !Local->getInit() ||
+        !(Local->getType()->isReferenceType() ||
+          (Local->getType()->isPointerType() && !isChangedVariable(Local))))
+      return nullptr;
+    const QualType Element =
+        Local->getType()->isPointerType()
+            ? Local->getType()->getPointeeType()
+            : Local->getType().getNonReferenceType();
+    const Expr *Made = skipWrappers(Local->getInit())->IgnoreParenImpCasts();
+    if (const auto *Unary = dyn_cast<UnaryOperator>(Made);
+        Unary && (Unary->getOpcode() == UO_AddrOf ||
+                  Unary->getOpcode() == UO_Deref))
+      Made = Unary->getSubExpr()->IgnoreParenImpCasts();
+    const Expr *Object = nullptr;
+    if (const CMemberCall Call = memberCallOf(Made))
+      Object = Call->getImplicitObjectArgument();
+    else if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Made);
+             Operator && Operator->getNumArgs() >= 1 &&
+             isa_and_nonnull<CXXMethodDecl>(Operator->getDirectCallee()))
+      Object = Operator->getArg(0);
+    const auto *Container =
+        Object ? dyn_cast<MemberExpr>(Object->IgnoreParenImpCasts()) : nullptr;
+    const auto *Field =
+        Container ? dyn_cast<FieldDecl>(Container->getMemberDecl()) : nullptr;
+    if (!Field || Field->isMutable() || Field->getType()->isReferenceType() ||
+        Field->getType()->isPointerType())
+      return nullptr;
+    const auto *Specialization =
+        dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+            Field->getType()->getAsCXXRecordDecl());
+    if (!Specialization || intrusiveCollection(Specialization) ||
+        !matchesTypeName(Field->getType(), Collector.NodeStableContainers,
+                         Context))
+      return nullptr;
+    // The element itself, by value: of the type the call gives, a pointer or
+    // a reference to it.
+    QualType Given = Made->getType();
+    if (Given->isPointerType())
+      Given = Given->getPointeeType();
+    if (Context.getCanonicalType(Given.getUnqualifiedType()) !=
+        Context.getCanonicalType(Element.getUnqualifiedType()))
+      return nullptr;
+    if (llvm::none_of(Specialization->getTemplateArgs().asArray(),
+                      [&](const TemplateArgument &Argument) {
+                        return Argument.getKind() == TemplateArgument::Type &&
+                               Context.getCanonicalType(
+                                   Argument.getAsType().getUnqualifiedType()) ==
+                                   Context.getCanonicalType(
+                                       Element.getUnqualifiedType());
+                      }))
+      return nullptr;
+    // The holder: a name, also through one `*`, `(*pTimer).m_Callbacks`.
+    const Expr *Base = Container->getBase()->IgnoreParenImpCasts();
+    if (const auto *Deref = dyn_cast<UnaryOperator>(Base);
+        Deref && Deref->getOpcode() == UO_Deref && !Container->isArrow())
+      Base = Deref->getSubExpr()->IgnoreParenImpCasts();
+    const auto *Ref = dyn_cast<DeclRefExpr>(Base);
+    const auto *Holder =
+        Ref ? dyn_cast<VarDecl>(resolveReferenceCapture(Ref->getDecl()))
+            : nullptr;
+    if (!Holder || (!Holder->getType()->isReferenceType() &&
+                    isChangedVariable(Holder)))
+      return nullptr;
+    return Holder;
+  };
   // Each check of flags, what it covers, and whether it is negated, `if
   // (!*pDeleted)`, whose true edge is where they are not set.
   llvm::DenseMap<const Stmt *, std::pair<llvm::BitVector, bool>> FlagChecks;
@@ -12563,19 +12643,28 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
       const ValueDecl *Data = Member ? BaseOf(Member->getBase()) : nullptr;
       if (!Data)
         continue;
-      // The data and what is made from it, or what it is made from.
+      const ValueDecl *Holder = FlagHolderOf(Data);
+      // The data and what is made from it, or what it is made from; also the
+      // entry that holds the data (FlagHolderOf) and what is made from it.
       for (const auto &[Decl, Index] : Tracked) {
         const auto *Tracked = dyn_cast<VarDecl>(Decl);
+        auto MadeFrom = [&](const ValueDecl *Of) {
+          return Tracked == Of ||
+                 (Tracked && Tracked->getInit() &&
+                  BaseOf(Tracked->getInit()) == Of &&
+                  !ThroughMemberPointer(Tracked->getInit()) &&
+                  !isChangedVariable(Tracked));
+        };
+        if (Holder && MadeFrom(Holder)) {
+          Covered.set(Index);
+          continue;
+        }
         // What the flag was copied from must still be that entry.
         const auto *DataVariable = dyn_cast<VarDecl>(Data);
         if (DataVariable && isChangedVariable(DataVariable) &&
             !DataVariable->getType()->isReferenceType())
           continue;
-        if (Tracked == Data ||
-            (Tracked && Tracked->getInit() &&
-             BaseOf(Tracked->getInit()) == Data &&
-             !ThroughMemberPointer(Tracked->getInit()) &&
-             !isChangedVariable(Tracked)))
+        if (MadeFrom(Data))
           Covered.set(Index);
       }
     }
