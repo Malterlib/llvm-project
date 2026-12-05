@@ -243,7 +243,7 @@ const CEffects *CEffectIndex::effectsOf(const Stmt *S) const {
   // walked into, whose effects effectsOf kept when it was made.
   if (!Root || (S != Root && (!Uses.contains(S) || Unindexed.contains(S))))
     return nullptr;
-  return &keptEffectsOf(S);
+  return keptEffectsOf(S);
 }
 
 llvm::SmallVector<const Stmt *, 2>

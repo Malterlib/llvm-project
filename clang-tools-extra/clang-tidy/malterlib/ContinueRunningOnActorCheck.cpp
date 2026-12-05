@@ -28,6 +28,8 @@
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include <deque>
+#include <map>
+#include <set>
 
 using namespace clang::ast_matchers;
 
@@ -1048,11 +1050,11 @@ public:
     // calls itself adds nothing there.
     // Also by what the pointers point into, which the lambdas that call it
     // can change first.
-    using CKey =
-        std::pair<const LambdaExpr *, std::pair<unsigned, unsigned>>;
+    using CKey = std::tuple<const LambdaExpr *, unsigned,
+                            llvm::SmallVector<unsigned, 4>>;
     struct CCache {
-      llvm::DenseMap<CKey, bool> Results;
-      llvm::DenseSet<CKey> InProgress;
+      std::map<CKey, bool> Results;
+      std::set<CKey> InProgress;
     };
     static thread_local CCache *s_pCache = nullptr;
     std::optional<CCache> Owned;
@@ -1067,9 +1069,11 @@ public:
     // looked into for each combination of them.
     llvm::BitVector Relevant = Bits;
     Relevant &= relevantPointers(Invoked);
-    const unsigned BitsHash = unsigned(llvm::hash_combine_range(
-        Relevant.set_bits_begin(), Relevant.set_bits_end()));
-    const CKey Key{Invoked, {Before.getRawEncoding(), BitsHash}};
+    // By the bits themselves, not a hash of them: two sets with one hash
+    // would get each other's answer.
+    const CKey Key{Invoked, Before.getRawEncoding(),
+                   llvm::SmallVector<unsigned, 4>(Relevant.set_bits_begin(),
+                                                  Relevant.set_bits_end())};
     if (auto It = s_pCache->Results.find(Key); It != s_pCache->Results.end())
       return It->second;
     if (!s_pCache->InProgress.insert(Key).second)

@@ -1724,8 +1724,10 @@ struct CEffectsCache {
 thread_local CEffectsCache s_EffectsCache;
 } // namespace
 
-const CEffects &keptEffectsOf(const Stmt *S) {
-  return *s_EffectsCache.Of.find(S)->second;
+const CEffects *keptEffectsOf(const Stmt *S) {
+  const auto It = s_EffectsCache.Of.find(S);
+  assert(It != s_EffectsCache.Of.end() && "effects asked of before");
+  return It != s_EffectsCache.Of.end() ? It->second.get() : nullptr;
 }
 
 const CEffects &effectsOf(const Stmt *S, const ASTContext &Context) {

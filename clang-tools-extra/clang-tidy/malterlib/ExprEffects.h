@@ -204,8 +204,9 @@ struct CEffects {
 const CEffects &effectsOf(const Stmt *S, const ASTContext &Context);
 
 /// The effects of \p S that effectsOf keeps for the translation unit it was
-/// last asked of, which \p S must be of and have been asked of.
-const CEffects &keptEffectsOf(const Stmt *S);
+/// last asked of, which \p S must be of and have been asked of; null when
+/// they aren't kept.
+const CEffects *keptEffectsOf(const Stmt *S);
 
 /// Whether \p Call is a call a coroutine makes of its own promise's
 /// `return_value`, `return_void` or `yield_value`, for `co_return` and

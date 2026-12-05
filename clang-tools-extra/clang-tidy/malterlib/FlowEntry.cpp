@@ -359,10 +359,14 @@ CEngineRun runFlowEngine(
                          << (Presumed.isValid() ? Presumed.getFilename() : "?")
                          << ":" << (Presumed.isValid() ? Presumed.getLine() : 0)
                          << ":" << (Presumed.isValid() ? Presumed.getColumn() : 0)
-                         << " '"
-                         << (Finding.Declared ? Finding.Declared->getName()
-                                              : llvm::StringRef("?"))
-                         << "'\n";
+                         << " '";
+            // By its declaration name: an operator or a conversion has no
+            // identifier (getName asserts).
+            if (Finding.Declared)
+              llvm::outs() << Finding.Declared->getDeclName();
+            else
+              llvm::outs() << "?";
+            llvm::outs() << "'\n";
           }
           return;
         }
