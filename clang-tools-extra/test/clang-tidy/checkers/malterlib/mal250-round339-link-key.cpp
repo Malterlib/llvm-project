@@ -8,6 +8,8 @@
 // can give back (lines marked // W must warn in one of the two checks, // C
 // must stay clean in both).
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 struct CEntry { int m_Value = 0; CIntrusiveTestLink m_TestLink; };
 struct CNotLink { void *m_pNext = nullptr; };
 struct CHasLink { CIntrusiveTestLink m_Link; };
@@ -22,11 +24,11 @@ namespace NB
 		using value_type = T;
 		T &f_InsertLast();
 		T *f_GetFirst();
-		T *f_EntryOf(CIntrusiveTestLink const &_Link);
-		T *f_EntryOfValue(CIntrusiveTestLink _Link);
-		T *f_EntryOfBox(TCBox<CIntrusiveTestLink> const &_Link);
-		T *f_EntryOfNot(CNotLink const &_Link);
-		T *f_EntryOfHas(CHasLink const &_Link);
+		T *f_EntryOf(CIntrusiveTestLink const &_Link) { return fg_ModelResult<T *>(*this); }
+		T *f_EntryOfValue(CIntrusiveTestLink _Link) { return fg_ModelResult<T *>(*this); }
+		T *f_EntryOfBox(TCBox<CIntrusiveTestLink> const &_Link) { return fg_ModelResult<T *>(*this); }
+		T *f_EntryOfNot(CNotLink const &_Link) { return fg_ModelResult<T *>(*this); }
+		T *f_EntryOfHas(CHasLink const &_Link) { return fg_ModelResult<T *>(*this); }
 	};
 	template <typename T> struct DMibIntrusiveCollection TCFree
 	{

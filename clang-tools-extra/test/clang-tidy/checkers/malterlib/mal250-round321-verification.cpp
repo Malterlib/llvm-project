@@ -5,6 +5,8 @@
 // isn't covered by mal250-verify-*.cpp, answered by the line of
 // VERIFY-GRAMMAR.md that settles it (accepted, marked C; reported, marked W).
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 
 struct CEntry { int m_Value = 0; };
 inline CEntry g_Foreign;
@@ -16,7 +18,7 @@ namespace std
 }
 namespace NV
 {
-	template <typename T> struct TCPool { T &f_InsertLast(); T *f_GetFirst(); T &operator [] (int); };
+	template <typename T> struct TCPool { T &f_InsertLast(); T *f_GetFirst() { return fg_ModelResult<T *>(*this); } T &operator [] (int); };
 	template <typename T> struct TCView { T &operator [] (int); };
 	template <typename T> struct TCProxy { TCProxy &operator = (T) const; };
 	template <typename T> struct TCOneSlot { using value_type = T; T m_Slot; };

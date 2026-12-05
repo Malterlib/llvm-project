@@ -1263,6 +1263,67 @@ element of it, and together with ``DMibActorEntriesOf`` or
     co_return {};
   }
 
+Every view followed or reported
+-------------------------------
+
+The phase rule is complete by construction: every way a non-const view of a
+``DMibActorEntries`` collection can come to exist is followed to its end, or
+reported where it is formed ("is given away here ... where the check can't
+follow it, so removals from it can't be checked"). The rule assumes that
+phases only BEGIN: once a phase of a collection has begun, the actor stays in
+it, so a removal accepted there can't be followed by a use that relies on the
+entry. Nothing in the check models a phase that ends.
+
+A member function called on the collection (or on a view of it) that no
+operator kind or name list decides is classified by one closed list:
+
+- removing: a name of ``RemovingMethods``, or a body that calls one on its
+  object, or whose proof (below) reaches one: a change of the collection,
+  allowed only where removals are;
+- iterator-making: a name of ``IteratorMethods``: the iterator is followed;
+- the collection itself: a result that is a non-const reference or pointer to
+  the collection's class (or one it derives from or that derives from it):
+  followed as the collection;
+- a view: a result, by value or by reference, of a class that holds (in
+  itself, its by-value members or bases) a non-const reference or pointer to
+  the collection's class, like ``TCMap::CEntries`` of ``f_Entries() &`` and
+  ``TCMap::CKeys`` of ``f_Keys() &``: each use of the view is classified by
+  this same list, through copies and locals, its iterators by the iterator
+  rule; returned, kept in another object or given to a function, it is a
+  change, as an iterator is;
+- unfollowed, reported: a pointer to a view, or a non-const reference or
+  pointer to a part of the collection (a class it holds by value), which a
+  caller could change it through;
+- given a callable (a lambda, a function object, a function pointer), like
+  the collection's own visitors ``f_ForEach``, which can remove through what
+  they are given between or after the calls, or virtual: reported;
+- proven harmless, from a SEEN body only (a function without a body, defined
+  in another unit or a library, is reported): the walk of ``callsOwnMethod``
+  extended to every use of the object and its parts. The object itself (and a
+  view's reference to the collection) is followed strictly: each use is a
+  read, a write of a value of its own, a const call, a call proven the same,
+  given by reference to const or copied (not a view), given by a non-const
+  reference or pointer to a function whose body is proven the same with that
+  parameter as the object, or a local alias whose uses are its uses; anything
+  else (returned, stored, captured, given to what has no body) is not proven.
+  A part (a member it holds by value) is the collection's own
+  implementation, which keeps pointers among its parts and the nodes it
+  links: it is followed for what removes (a removing name called on it, its
+  assignment, move or destruction, ``delete``, or the same in a function it
+  is given to, which must have a body); its other uses are its own. A
+  static member function called through the object, and what never runs,
+  ``if constexpr (false)``, are not uses. Proven harmless: lookups and
+  insertions of Malterlib's containers (``TCMap::f_FindEqual``,
+  ``TCLinkedList::f_InsertLast``);
+- everything else: reported where it is called.
+
+``operator[]`` and ``operator()`` stay lookups, and the other operators are
+decided by their kind, as before. A stated limit: an inner collection of a
+nested annotated collection, ``mp_Nested["a"].f_Clear()``, is a value of an
+entry, not a view of the outer collection (its type can't refer to the outer
+class), so it isn't followed; nothing credits an entry of the inner
+collection.
+
 Options
 -------
 

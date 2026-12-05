@@ -1,6 +1,9 @@
 // RUN: %check_clang_tidy -std=c++20-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
+template <typename t_CObject> t_CObject const &fg_ModelConst(t_CObject &_Object) { return _Object; }
 
 struct CDownload
 {
@@ -2829,9 +2832,9 @@ namespace NRound115ExtractAndInsert {
 namespace Model {
 struct TCMap {
   struct CNodeHandle {};
-  int *f_FindEqual(int);
+  int *f_FindEqual(int) { return fg_ModelResult<int *>(*this); }
   CNodeHandle f_Extract(int *);
-  void f_Insert(CNodeHandle);
+  void f_Insert(CNodeHandle) {}
   void f_ExtractAndInsert(TCMap &source, int *entry) {
     f_Insert(source.f_Extract(entry));
   }
@@ -3805,7 +3808,7 @@ namespace NRound205 {
 template <class t_CType>
 struct TCVector {
   void f_SetLen(unsigned _Len);
-  t_CType *f_GetArray();
+  t_CType *f_GetArray() { return fg_ModelResult<t_CType *>(*this); }
   t_CType *f_GetArray(unsigned _Len) {
     f_SetLen(_Len);
     return f_GetArray();

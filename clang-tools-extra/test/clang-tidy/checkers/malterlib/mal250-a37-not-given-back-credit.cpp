@@ -9,6 +9,8 @@
 // The new engine only; the old engine has no such credit (it reports C1, C2, C4 as before).
 #include "malterlib-actor-phase.h"
 #include "malterlib-not-given-back.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 namespace NCredit
 {
 	struct CE { int m_V = 0; };
@@ -28,9 +30,9 @@ namespace NCredit
 			return nullptr;
 		}
 		template <typename tf_CKey>
-		t_CValue *f_FindUndeclared(tf_CKey &&_Key);                                   // the same lookup, not declared
-		t_CValue *f_FindNear(DMibNotGivenBack t_CKey const &_Key, CHint const &_Near); // a second argument not declared
-		t_CValue *f_FindTwo(DMibNotGivenBack t_CKey const &_Key, DMibNotGivenBack CHint const &_Near);
+		t_CValue *f_FindUndeclared(tf_CKey &&_Key) { return fg_ModelResult<t_CValue *>(*this); }                                   // the same lookup, not declared
+		t_CValue *f_FindNear(DMibNotGivenBack t_CKey const &_Key, CHint const &_Near) { return fg_ModelResult<t_CValue *>(*this); } // a second argument not declared
+		t_CValue *f_FindTwo(DMibNotGivenBack t_CKey const &_Key, DMibNotGivenBack CHint const &_Near) { return fg_ModelResult<t_CValue *>(*this); }
 		void f_Insert(DMibNotGivenBack t_CKey const &_Key, t_CValue _Value);          // an insert: the element test
 		CNode *mp_pFirst = nullptr;
 	};

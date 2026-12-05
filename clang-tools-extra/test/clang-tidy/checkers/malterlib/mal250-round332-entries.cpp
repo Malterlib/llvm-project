@@ -5,11 +5,13 @@
 // closed list of uses holds for every tracked local, an inline-asm operand
 // makes it prove nothing (lines marked // W must warn, // C must stay clean).
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 struct CEntry { int m_Value = 0; };
 inline CEntry g_Foreign;
 namespace NR332
 {
-	template <typename T> struct TCPool { T *f_GetFirst(); };
+	template <typename T> struct TCPool { T *f_GetFirst() { return fg_ModelResult<T *>(*this); } };
 	template <typename T> struct TCIndex
 	{
 		T &f_Slot(int _iIndex);

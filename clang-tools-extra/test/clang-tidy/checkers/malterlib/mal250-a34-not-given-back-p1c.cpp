@@ -16,6 +16,8 @@
 // ("... may be that argument, a part of it, or what is reached through it ...") and its caller credited.
 #include "malterlib-actor-phase.h"
 #include "malterlib-not-given-back.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 namespace NP1c
 {
 	struct CE { int m_V = 0; };
@@ -36,7 +38,7 @@ namespace NP1c
 		}
 		t_CValue *f_FindHinted(DMibNotGivenBack CHint const &_Hint) { return _Hint.m_pEntry; } // a false declaration: W2
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:72: warning: 'f_FindHinted' is declared not to give back what '_Hint' is given (DMibNotGivenBack), but what it re{{.*}}
-		t_CValue *f_FindByHint(CHint const &_Hint);             // not declared so: judged by the type of the argument
+		t_CValue *f_FindByHint(CHint const &_Hint) { return fg_ModelResult<t_CValue *>(*this); }             // not declared so: judged by the type of the argument
 		CNode *mp_pFirst = nullptr;
 	};
 	struct CApp : NMib::NConcurrency::CPhaseActor

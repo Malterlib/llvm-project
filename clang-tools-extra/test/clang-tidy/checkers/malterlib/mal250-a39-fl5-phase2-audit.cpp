@@ -11,6 +11,8 @@
 // FP-1: a const member function declared DMibCastsAwayConst called on an annotated collection is judged by the
 // collection's sinks as its non-const signature would be (its arguments; its own const form is its twin).
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 
 #define DMibCastsAwayConst [[clang::annotate("malterlib-casts-away-const")]]
 
@@ -66,12 +68,12 @@ void fg_B04() { CObj *const *pc = &g_qPlain; fg_TakeCA(pc); } // C an unannotate
 
 struct CEntry { int m_Value = 0; CIntrusiveTestLink m_TestLink; };
 inline CEntry g_Foreign;
-template <typename T> struct TCPool { T *f_GetFirst(); };
+template <typename T> struct TCPool { T *f_GetFirst() { return fg_ModelResult<T *>(*this); } };
 template <typename T> struct DMibIntrusiveCollection TCFree
 {
 	using value_type = T;
 	void f_InsertLast(T *_p);
-	T *f_GetFirst();
+	T *f_GetFirst() { return fg_ModelResult<T *>(*this); }
 	T const *f_GetFirst() const;
 	DMibCastsAwayConst void f_ClearConst() const;
 	DMibCastsAwayConst void f_InsertLastConst(T *_p) const;

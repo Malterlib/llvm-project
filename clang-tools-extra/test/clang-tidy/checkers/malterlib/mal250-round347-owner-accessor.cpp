@@ -9,6 +9,8 @@
 // anything back (lines marked // W must warn in one of the checks, // C must
 // stay clean in both).
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 TCFuture<int> fg_Suspend();
 namespace NOther { struct CIterator { int const &operator * () const; }; }
 namespace NR347
@@ -38,13 +40,13 @@ namespace NR347
 	{
 		using value_type = T;
 		void f_InsertLast(T *_p);
-		T *f_GetFirst();
+		T *f_GetFirst() { return fg_ModelResult<T *>(*this); }
 		T const *f_GetFirst() const;
 	};
 	template <typename T> struct TCPool
 	{
 		virtual T *f_Virtual();
-		T *f_GetFirst();
+		T *f_GetFirst() { return fg_ModelResult<T *>(*this); }
 		void f_Clear();
 	};
 }
@@ -55,6 +57,7 @@ struct CApp : CDistributedAppActor
 		mp_Free.f_InsertLast(mp_Pool.f_GetFirst()); // C
 		mp_Free.f_InsertLast(mp_Pool.f_Virtual()); // W (not reported by e94503ca1f65): a virtual accessor
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but what is given{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:24: warning: 'mp_Pool' is given away here, to 'f_Virtual', where the chec{{.*}}
 	}
 	DMibActorEntries(Destroy) NR347::TCPool<CEntry> mp_Pool;
 	DMibActorEntriesOf(mp_Pool) NR347::TCFree<CEntry> mp_Free;

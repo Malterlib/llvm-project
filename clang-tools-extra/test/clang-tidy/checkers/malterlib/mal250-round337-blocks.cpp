@@ -9,6 +9,8 @@
 // or by reference for __block), and it is never called in place. Lines
 // marked // W must warn in one of the checks, // C must stay clean in all.
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 TCFuture<int> fg_Suspend();
 void fg_Store(void (^_pBlock)());
 void fg_StoreInt(int (^_pBlock)());
@@ -66,7 +68,7 @@ DMibStaticStorage CDescription const *fg_BlockReturn()
 // B: entries of.
 struct CEntry { int m_Value = 0; };
 inline CEntry g_Foreign;
-namespace NB { template <typename T> struct TCPool { T &f_InsertLast(); T *f_GetFirst(); }; }
+namespace NB { template <typename T> struct TCPool { T &f_InsertLast(); T *f_GetFirst() { return fg_ModelResult<T *>(*this); } }; }
 struct CApp : CPhaseActor
 {
 	void f_Inside()

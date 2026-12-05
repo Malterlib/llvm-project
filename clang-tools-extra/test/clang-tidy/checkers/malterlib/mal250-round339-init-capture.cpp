@@ -5,6 +5,8 @@
 // judged by the slot's values at the use, one to plain data by its
 // initializer (lines marked // W must warn, // C must stay clean).
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 struct CD { int m_Id = 0; };
 inline CD g_D;
 void fg_Need(DMibStaticStorage CD const *_p);
@@ -46,7 +48,7 @@ void fg_Unchanged()
 }
 struct CEntry { int m_Value = 0; };
 inline CEntry g_Foreign;
-namespace NB { template <typename T> struct TCPool { T &f_InsertLast(); T *f_GetFirst(); }; }
+namespace NB { template <typename T> struct TCPool { T &f_InsertLast(); T *f_GetFirst() { return fg_ModelResult<T *>(*this); } }; }
 struct CApp : CPhaseActor
 {
 	void f_Entries()

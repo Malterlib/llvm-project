@@ -85,6 +85,7 @@ struct CPoolDestroy : CPhaseActor
 		CPoolEntry *pEntry = mp_FreeEntries.f_Pop();
 		if (!pEntry)
 			pEntry = &mp_Pool.f_InsertLast();
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:14: warning: 'mp_Pool' is given away here, to 'f_InsertLast', where the c{{.*}}
 		co_await fg_Connect();
 		pEntry->m_bConnected = true;
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
@@ -104,6 +105,7 @@ struct CPoolDestroy : CPhaseActor
 	{
 		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
 		CPoolEntry *pEntry = &mp_Pool.f_InsertLast();
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:25: warning: 'mp_Pool' is given away here, to 'f_InsertLast', where the c{{.*}}
 		co_await fg_Connect();
 		co_return pEntry->m_Client;
 	}
@@ -121,6 +123,7 @@ struct CPoolForever : CPhaseActor
 		CPoolEntry *pEntry = mp_FreeEntries.f_Pop();
 		if (!pEntry)
 			pEntry = &mp_Pool.f_InsertLast();
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:14: warning: 'mp_Pool' is given away here, to 'f_InsertLast', where the c{{.*}}
 		co_await fg_Connect();
 		pEntry->m_bConnected = true;
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
@@ -140,6 +143,7 @@ struct CPoolForever : CPhaseActor
 	{
 		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
 		CPoolEntry *pEntry = &mp_Pool.f_InsertLast();
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:25: warning: 'mp_Pool' is given away here, to 'f_InsertLast', where the c{{.*}}
 		co_await fg_Connect();
 		co_return pEntry->m_Client;
 	}
@@ -192,6 +196,7 @@ struct CBothDestroy : CPhaseActor
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:24: warning: 'mp_FreeEntries' is declared to lose entries only in Destroy{{.*}}
 		if (!pEntry)
 			pEntry = &mp_Pool.f_InsertLast();
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:14: warning: 'mp_Pool' is given away here, to 'f_InsertLast', where the c{{.*}}
 		co_await fg_Connect();
 		pEntry->m_bConnected = true;
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
@@ -215,6 +220,7 @@ struct CRealShape : CPhaseActor
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:13: warning: 'mp_FreeEntries' is declared to lose entries only in Destroy{{.*}}
 			if (!pEntry)
 				pEntry = &mp_Pool.f_InsertLast();
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:15: warning: 'mp_Pool' is given away here, to 'f_InsertLast', where the c{{.*}}
 			break;
 		}
 		co_await fg_Connect();
@@ -228,6 +234,7 @@ struct CRealShape : CPhaseActor
 		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
 		CPoolEntry *pEntry = nullptr;
 		pEntry = &mp_Pool.f_InsertLast();
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:13: warning: 'mp_Pool' is given away here, to 'f_InsertLast', where the c{{.*}}
 		co_await fg_Connect();
 		co_return pEntry->m_Client;
 	}
@@ -353,6 +360,7 @@ struct CRealBackendAnnotated : CPhaseActor
 				}
 
 				pEntry = &mp_ConnectionPool.f_InsertLast();
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:15: warning: 'mp_ConnectionPool' is given away here, to 'f_InsertLast', w{{.*}}
 			}
 
 			if (!pEntry->m_bConnected)
@@ -412,6 +420,7 @@ struct CRealBackendEntriesOf : CPhaseActor
 				}
 
 				pEntry = &mp_ConnectionPool.f_InsertLast();
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:15: warning: 'mp_ConnectionPool' is given away here, to 'f_InsertLast', w{{.*}}
 			}
 
 			if (!pEntry->m_bConnected)
@@ -475,6 +484,7 @@ struct CRealBackendEntriesOf : CPhaseActor
 		CRealPoolEntry *pEntry = mp_FreeConnectionPoolEntries.f_Pop();
 		if (_bNew)
 			pEntry = &mp_ConnectionPool.f_InsertLast();
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:14: warning: 'mp_ConnectionPool' is given away here, to 'f_InsertLast', w{{.*}}
 		(void)fp_MakeRelease(pEntry);
 	}
 
@@ -553,6 +563,7 @@ struct CEntriesOfNeighbours : CPhaseActor
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
 		// Clean: entries of the pool, null, and what the pointer member holds.
 		mp_Free.f_InsertLast(&mp_Pool.f_InsertLast());
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:25: warning: 'mp_Pool' is given away here, to 'f_InsertLast', where the c{{.*}}
 		mp_Free.f_InsertLast(nullptr);
 		mp_Free.f_InsertLast(m_pCurrent);
 	}
@@ -561,6 +572,7 @@ struct CEntriesOfNeighbours : CPhaseActor
 	{
 		CPoolEntry Local;
 		m_pCurrent = &mp_Pool.f_InsertLast();
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:17: warning: 'mp_Pool' is given away here, to 'f_InsertLast', where the c{{.*}}
 		m_pCurrent = nullptr;
 		m_pCurrent = &Local;
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
@@ -584,6 +596,7 @@ struct CEntriesOfNeighbours : CPhaseActor
 		fp_Release(&Local);
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:14: warning: '_pEntry' is declared to point to an entry of 'mp_Pool' (DMi{{.*}}
 		fp_Release(&mp_Pool.f_InsertLast());
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:15: warning: 'mp_Pool' is given away here, to 'f_InsertLast', where the c{{.*}}
 	}
 
 	auto f_CaptureUndeclared(CPoolEntry *_pEntry)
@@ -641,6 +654,7 @@ struct CEntriesOfRebound : CPhaseActor
 	void f_ReferenceRebound()
 	{
 		CPoolEntry *pLocal = &mp_Pool.f_InsertLast();
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:25: warning: 'mp_Pool' is given away here, to 'f_InsertLast', where the c{{.*}}
 		CPoolEntry *&rpLocal = pLocal;
 		pLocal = &mp_Other.f_InsertLast();
 		mp_Free.f_InsertLast(rpLocal);
@@ -653,6 +667,7 @@ struct CEntriesOfRebound : CPhaseActor
 		CPoolEntry *pLocal = &mp_Other.f_InsertLast();
 		CPoolEntry *&rpLocal = pLocal;
 		pLocal = &mp_Pool.f_InsertLast();
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:13: warning: 'mp_Pool' is given away here, to 'f_InsertLast', where the c{{.*}}
 		mp_Free.f_InsertLast(rpLocal);
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:24: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
 	}
@@ -660,6 +675,7 @@ struct CEntriesOfRebound : CPhaseActor
 	void f_CaptureRebound()
 	{
 		[this, pEntry = &mp_Pool.f_InsertLast()]() mutable
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:20: warning: 'mp_Pool' is given away here, to 'f_InsertLast', where the c{{.*}}
 		{
 			pEntry = &mp_Other.f_InsertLast();
 			mp_Free.f_InsertLast(pEntry);

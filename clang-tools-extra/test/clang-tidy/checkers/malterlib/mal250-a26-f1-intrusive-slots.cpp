@@ -6,10 +6,12 @@
 // form's slot result: loaded at once, or the left side of an assignment whose
 // right side is proven; anything else is reported at the call.
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 
 struct CEntry { int m_Value = 0; CIntrusiveTestLink m_TestLink; };
 inline CEntry g_Foreign;
-template <typename T> struct TCPool { T *f_GetFirst(); };
+template <typename T> struct TCPool { T *f_GetFirst() { return fg_ModelResult<T *>(*this); } };
 namespace NQ
 {
 	template <typename T> struct DMibIntrusiveCollection TCList

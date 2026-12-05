@@ -8,19 +8,21 @@
 // pointer or reference to the element type is judged as an element, whatever
 // its class holds (it was refused as a callable).
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 
 struct CEntry { int m_Value = 0; CIntrusiveTestLink m_TestLink; TCActor<CActor> m_Client; };
 
 template <typename T> struct TCPool
 {
-	T &f_InsertLast();
-	T *f_GetFirst();
+	T &f_InsertLast() { return fg_ModelResult<T &>(*this); }
+	T *f_GetFirst() { return fg_ModelResult<T *>(*this); }
 };
 template <typename T> struct TCListAggregate
 {
-	void f_InsertLast(TCListAggregate &_Other);
-	void f_InsertLast(T *_p);
-	void f_InsertLast(T &_r);
+	void f_InsertLast(TCListAggregate &_Other) {}
+	void f_InsertLast(T *_p) {}
+	void f_InsertLast(T &_r) {}
 };
 template <typename T> struct DMibIntrusiveCollection TCList final : TCListAggregate<T>
 {

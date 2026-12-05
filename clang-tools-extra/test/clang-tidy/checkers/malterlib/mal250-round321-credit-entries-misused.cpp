@@ -2,11 +2,13 @@
 
 // Round 321 CREDIT shape C11 of DMibActorEntriesOf: what a collection whose annotation is a misuse gives isn't an entry (lines marked // W must warn, // C must stay clean)
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 struct CEntry { int m_Value = 0; CIntrusiveTestLink m_TestLink; };
 namespace NT
 {
-	template <class E> struct TCLinkedList { using value_type = E; E *f_GetFirst(); E &f_InsertLast(); };
-	template <class E> struct DMibIntrusiveCollection TCFree { E *f_Pop(); void f_InsertLast(E *_p); };
+	template <class E> struct TCLinkedList { using value_type = E; E *f_GetFirst(); E &f_InsertLast() { return fg_ModelResult<E &>(*this); } };
+	template <class E> struct DMibIntrusiveCollection TCFree { E *f_Pop(); void f_InsertLast(E *_p) {} };
 }
 // C11: what a collection misused as one of entries gives isn't an entry.
 struct CMisused : CPhaseActor

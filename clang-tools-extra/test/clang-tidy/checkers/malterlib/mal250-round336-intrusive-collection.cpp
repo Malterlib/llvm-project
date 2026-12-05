@@ -6,16 +6,18 @@
 // copies is a misuse (lines marked // W must warn in one of the two checks,
 // // C must stay clean).
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 struct CEntry { int m_Value = 0; CIntrusiveTestLink m_TestLink; };
 TCFuture<int> fg_Suspend();
 namespace NT
 {
 	// An owning sequence that isn't on the owner lists: it holds copies.
-	template <class E> struct TCDeque { E &f_Insert(E const &_Value); E *f_GetFirst(); E const *f_GetFirst() const; void f_Clear(); };
+	template <class E> struct TCDeque { E &f_Insert(E const &_Value); E *f_GetFirst() { return fg_ModelResult<E *>(*this); } E const *f_GetFirst() const; void f_Clear(); };
 }
 namespace NT
 {
-	template <class E> struct DMibIntrusiveCollection TCLinked { void f_InsertLast(E &_Value); E *f_GetFirst(); E const *f_GetFirst() const; void f_Clear(); };
+	template <class E> struct DMibIntrusiveCollection TCLinked { void f_InsertLast(E &_Value); E *f_GetFirst() { return fg_ModelResult<E *>(*this); } E const *f_GetFirst() const; void f_Clear(); };
 }
 struct CLinked : CDistributedAppActor
 {

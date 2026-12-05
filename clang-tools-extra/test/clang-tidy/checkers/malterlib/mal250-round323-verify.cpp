@@ -3,6 +3,8 @@
 // Round 323: stable-members 2 and 3, static-storage 3, entries-of 1, 2 and 3
 // (lines marked // W must warn, // C must stay clean).
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 TCFuture<int> fg_Suspend();
 
 // Stable 2: DMibReturnsPart(Member) naming a reference, mutable or static
@@ -55,8 +57,8 @@ namespace NR323
 	template <typename T> struct TCPool
 	{
 		struct CIterator { T &operator * () const; CIterator &operator ++ (); bool operator != (CIterator const &) const; };
-		T *f_GetFirst();
-		T *f_Or(T *const &_pOther);
+		T *f_GetFirst() { return fg_ModelResult<T *>(*this); }
+		T *f_Or(T *const &_pOther) { return fg_ModelResult<T *>(*this); }
 		CIterator begin();
 		CIterator end();
 	};

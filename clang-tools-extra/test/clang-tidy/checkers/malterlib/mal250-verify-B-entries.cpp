@@ -4,6 +4,8 @@
 // and of where it is asked (accepted, marked C), and one for each "otherwise"
 // family (reported, marked W).
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 
 struct CEntry { int m_Value = 0; CIntrusiveTestLink m_TestLink; };
 inline CEntry g_Foreign;
@@ -13,19 +15,19 @@ namespace NB
 	template <typename T> struct TCPool
 	{
 		struct CIterator { T &operator * () const; CIterator &operator ++ (); bool operator != (CIterator const &) const; };
-		T &f_InsertLast();
-		T *f_GetFirst();
+		T &f_InsertLast() { return fg_ModelResult<T &>(*this); }
+		T *f_GetFirst() { return fg_ModelResult<T *>(*this); }
 		T &operator [] (int);
 		CIterator begin();
 		CIterator end();
-		T *f_Find(T const &_Like);
+		T *f_Find(T const &_Like) { return fg_ModelResult<T *>(*this); }
 	};
 	template <typename T> struct TCFreeBase { T *f_PopBase(); };
 	template <typename T> struct DMibIntrusiveCollection TCFree : TCFreeBase<T>
 	{
 		using value_type = T;
 		T *f_Pop();
-		void f_InsertLast(T *_p);
+		void f_InsertLast(T *_p) {}
 		bool f_IsEmpty() const;
 		int f_Count();
 		int f_Count() const;

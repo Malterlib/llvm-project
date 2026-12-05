@@ -1,6 +1,8 @@
 #pragma once
 
 #include "malterlib-concurrency.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 
 // The annotations of Mib/Core/TidyAnnotations.
 #define DMibActorEntries(...) [[clang::annotate("malterlib-actor-entries", #__VA_ARGS__)]]
@@ -39,7 +41,7 @@ namespace NMib::NContainer
 		t_CValue &operator [] (t_CKey const &_Key);
 		t_CKey *f_FindSmallestKey();
 		t_CKey const *f_FindSmallestKey() const;
-		t_CValue *f_FindEqual(t_CKey const &_Key);
+		t_CValue *f_FindEqual(t_CKey const &_Key) { return fg_ModelResult<t_CValue *>(*this); }
 		t_CValue const *f_FindEqual(t_CKey const &_Key) const;
 		bool f_Remove(t_CKey const &_Key);
 		// Takes the key by a forwarding reference, like TCMap.
@@ -55,13 +57,42 @@ namespace NMib::NContainer
 		t_CValue *end();
 		t_CValue const *begin() const;
 		t_CValue const *end() const;
+
+		// The views of Malterlib_Container_Map.h: each holds the map by
+		// reference and makes iterators of it, which can remove.
+		struct CEntries
+		{
+			CEntries(TCMap &_Map) : mp_Map(_Map) {}
+			CIterator f_GetIterator() { return mp_Map.f_GetIterator(); }
+
+		protected:
+			TCMap &mp_Map;
+		};
+		struct CKeys
+		{
+			CKeys(TCMap &_Map) : mp_Map(_Map) {}
+			CIterator f_GetIterator() { return mp_Map.f_GetIterator(); }
+
+		protected:
+			TCMap &mp_Map;
+		};
+		struct CEntriesConst
+		{
+			CEntriesConst(TCMap const &_Map) : mp_Map(_Map) {}
+
+		private:
+			TCMap const &mp_Map;
+		};
+		CEntries f_Entries() & { return *this; }
+		CEntriesConst f_Entries() const & { return *this; }
+		CKeys f_Keys() & { return *this; }
 	};
 
 	// A container a loop goes over through free functions, like Malterlib's.
 	template <typename t_CValue>
 	struct TCFreeList
 	{
-		t_CValue *f_GetFirst();
+		t_CValue *f_GetFirst() { return fg_ModelResult<t_CValue *>(*this); }
 		void f_Clear();
 	};
 
@@ -86,7 +117,7 @@ namespace NMib::NContainer
 			void operator ++ ();
 		};
 
-		t_CValue *f_GetFirst();
+		t_CValue *f_GetFirst() { return fg_ModelResult<t_CValue *>(*this); }
 		void f_Clear();
 		CIterator f_GetIterator();
 	};
@@ -95,7 +126,7 @@ namespace NMib::NContainer
 	struct TCVector
 	{
 		t_CValue &operator [] (int _Index);
-		t_CValue &f_Insert(t_CValue const &_Value);
+		t_CValue &f_Insert(t_CValue const &_Value) { return fg_ModelResult<t_CValue &>(*this); }
 		void f_Clear();
 	};
 

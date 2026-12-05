@@ -3,11 +3,13 @@
 // Round 320 review finding R320-52: pointer to a local pointer. (lines marked // W must warn, // C must stay clean)
 #pragma once
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 struct CEntry { int m_Client = 0; CIntrusiveTestLink m_TestLink; };
 namespace NE
 {
-	template <typename T> struct TCPool { T &f_InsertLast(); T *f_GetFirst(); T *f_Get(); T &operator [] (int); };
-	template <typename T> struct DMibIntrusiveCollection TCFree { T *f_Pop(); void f_InsertLast(T *_p); };
+	template <typename T> struct TCPool { T &f_InsertLast() { return fg_ModelResult<T &>(*this); } T *f_GetFirst(); T *f_Get(); T &operator [] (int); };
+	template <typename T> struct DMibIntrusiveCollection TCFree { T *f_Pop(); void f_InsertLast(T *_p) {} };
 	template <typename T> struct TCIndex { T &operator [] (int); T &f_Get(int); void f_Insert(T const &); };
 }
 inline CEntry g_Foreign;

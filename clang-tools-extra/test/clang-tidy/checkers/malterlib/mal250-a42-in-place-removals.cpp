@@ -10,6 +10,8 @@
 // f_HelperBefore) is not seen: the shared gap of the plain twin (f_HelperPlain), as before. // W wrong, // C correct.
 #include "malterlib-actor-phase.h"
 #include "malterlib-runs-in-place.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 namespace NB2
 {
 	struct CE { int m_V = 0; };
@@ -17,7 +19,7 @@ namespace NB2
 	struct TCList
 	{
 		using value_type = t_CValue;
-		t_CValue *f_Find(int _Key);
+		t_CValue *f_Find(int _Key) { return fg_ModelResult<t_CValue *>(*this); }
 		bool f_Remove(int _Key);
 		void f_Clear();
 		void f_Compact();
@@ -37,12 +39,18 @@ namespace NB2
 		void f_HelperBefore(int _Key) { CE *p = mp_List.f_Find(_Key); fp_RemoveAll(); fg_Visit(_Key, [&](int) { mp_pCurrent = p; }); } // W (not seen: a helper of the actor)
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:121: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
 		void f_CompactPlain(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.f_Compact(); mp_pCurrent = p; } // W? (the shared gap, plain form)
+// CHECK-MESSAGES-OLD: :[[@LINE-1]]:65: warning: 'mp_List' is given away here, to 'f_Compact', where the chec{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:65: warning: 'mp_List' is given away here, to 'f_Compact', where the chec{{.*}}
 		void f_CompactClosure(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { mp_List.f_Compact(); mp_pCurrent = p; }); } // W?
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:128: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:128: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-1]]:93: warning: 'mp_List' is given away here, to 'f_Compact', where the chec{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:93: warning: 'mp_List' is given away here, to 'f_Compact', where the chec{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:128: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-4]]:128: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
 		void f_MemberVisitor(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.f_ForEachThenDrop([&](CE &) { mp_pCurrent = p; }); } // W? (the callee is the Member's own)
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:118: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:118: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-1]]:66: warning: 'mp_List' is given away here, to 'f_ForEachThenDrop<{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:66: warning: 'mp_List' is given away here, to 'f_ForEachThenDrop<{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:118: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-4]]:118: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
 		void f_ExtractAllPlain(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.f_ExtractAll([](CE &) {}); mp_pCurrent = p; } // W (and a phase report)
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:68: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_ExtractAl{{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:68: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_ExtractAl{{.*}}

@@ -10,6 +10,8 @@
 // (lines marked // W must warn in one of the two checks, // C must stay
 // clean in both).
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 TCFuture<int> fg_Suspend();
 struct CPlainBase { int m_Base = 0; };
 struct CEntry : CPlainBase { int m_Value = 0; CIntrusiveTestLink m_TestLink; };
@@ -17,13 +19,13 @@ inline CEntry g_Foreign;
 struct CBatch { CBatch() : m_pExtra(&g_Foreign) {} CEntry *m_pExtra; };
 namespace NB
 {
-	template <typename T> struct TCPool { T &f_InsertLast(); T *f_GetFirst(); T const *f_GetFirst() const; };
+	template <typename T> struct TCPool { T &f_InsertLast(); T *f_GetFirst() { return fg_ModelResult<T *>(*this); } T const *f_GetFirst() const; };
 	template <typename T> struct DMibIntrusiveCollection TCFree
 	{
 		TCFree();
 		using value_type = T;
 		T *f_Pop();
-		T *f_GetFirst();
+		T *f_GetFirst() { return fg_ModelResult<T *>(*this); }
 		T const *f_GetFirst() const;
 		void f_InsertLast(T *_p);
 		void f_InsertWith(T *_p, CBatch const &_Batch);

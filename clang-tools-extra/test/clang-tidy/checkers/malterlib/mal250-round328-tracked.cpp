@@ -4,6 +4,8 @@
 // findings 1 and 2 and stable finding 2 (lines marked // W must warn, // C
 // must stay clean).
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 struct CEntry { int m_Value = 0; CIntrusiveTestLink m_Link; };
 inline CEntry g_Foreign;
 inline int g_Static = 0;
@@ -19,7 +21,7 @@ namespace NR328
 			void f_Repoint(TCPool &_Other);
 		};
 		T &f_InsertLast();
-		T *f_GetFirst();
+		T *f_GetFirst() { return fg_ModelResult<T *>(*this); }
 		CIterator f_GetIterator();
 		CIterator f_GetIterator() const;
 	};

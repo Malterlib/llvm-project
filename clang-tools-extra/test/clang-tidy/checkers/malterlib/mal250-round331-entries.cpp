@@ -3,15 +3,17 @@
 // Round 331, entries-of findings 1-4 (lines marked // W must warn, // C must
 // stay clean).
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 TCFuture<int> fg_Suspend();
 struct CEntry { int m_Value = 0; CIntrusiveTestLink m_Link; };
 inline CEntry g_Foreign;
 namespace NR331
 {
-	template <typename T> struct TCPool { T *f_GetFirst(); T *&f_Cursor(); T *f_Get(); };
+	template <typename T> struct TCPool { T *f_GetFirst() { return fg_ModelResult<T *>(*this); } T *&f_Cursor() { return fg_ModelResult<T *&>(*this); } T *f_Get() { return fg_ModelResult<T *>(*this); } };
 	template <typename T> struct DMibIntrusiveCollection TCFree
 	{
-		T *f_GetFirst();
+		T *f_GetFirst() { return fg_ModelResult<T *>(*this); }
 		void f_InsertLast(T *_p);
 		template <typename K> T *f_Find(K const &_Key);
 		template <typename K> T *f_Find(K const &_Key) const;

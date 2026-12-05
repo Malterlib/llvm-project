@@ -2,8 +2,10 @@
 
 // Round 320 review finding R320-84: a doubly annotated parameter or field checks both contracts. (lines marked // W must warn, // C must stay clean)
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 struct CE { int m_N; };
-template <class T> struct TCPoolList { T *f_GetFirst(); T &operator [] (int); };
+template <class T> struct TCPoolList { T *f_GetFirst() { return fg_ModelResult<T *>(*this); } T &operator [] (int); };
 struct CA : CPhaseActor
 {
 	DMibActorEntries(Destroy) TCPoolList<CE> mp_Pool;

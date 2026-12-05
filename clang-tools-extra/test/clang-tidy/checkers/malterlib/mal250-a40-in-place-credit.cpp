@@ -11,6 +11,8 @@
 // in the new engine, W reported by both.
 #include "malterlib-actor-phase.h"
 #include "malterlib-runs-in-place.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 namespace NInPlaceCredit
 {
 	struct CE { int m_V = 0; };
@@ -18,7 +20,7 @@ namespace NInPlaceCredit
 	struct TCList
 	{
 		using value_type = t_CValue;
-		t_CValue *f_Find(int _Key);
+		t_CValue *f_Find(int _Key) { return fg_ModelResult<t_CValue *>(*this); }
 		CE *mp_pFirst = nullptr;
 	};
 	template <typename tf_CFunction>

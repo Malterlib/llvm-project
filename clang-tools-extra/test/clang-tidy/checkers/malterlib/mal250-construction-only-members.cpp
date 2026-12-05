@@ -7,6 +7,8 @@
 // CPostgresDatabaseBackendActor (fg_PostgresFindMigration).
 
 #include "malterlib-concurrency.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 #define DMibActorEntries(...) [[clang::annotate("malterlib-actor-entries", #__VA_ARGS__)]]
 #define DMibActorEntriesOf(d_Member) [[clang::annotate("malterlib-actor-entries-of", #d_Member)]]
 
@@ -17,7 +19,7 @@ namespace NMal250
 	{
 		TCVector();
 		TCVector(TCVector const &_Other);
-		t_CValue &f_Insert(t_CValue const &_Value);
+		t_CValue &f_Insert(t_CValue const &_Value) { return fg_ModelResult<t_CValue &>(*this); }
 		t_CValue *begin();
 		t_CValue *end();
 		t_CValue const *begin() const;

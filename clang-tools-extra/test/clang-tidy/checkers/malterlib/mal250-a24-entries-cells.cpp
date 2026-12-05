@@ -9,6 +9,8 @@
 // bound to a local and not used is no use (the reference is its place);
 // fg_Move of an annotated slot is a view given to a parameter.
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 
 struct CEntry { int m_Value = 0; CIntrusiveTestLink m_TestLink; };
 struct CDerivedEntry : CEntry {};
@@ -21,17 +23,17 @@ namespace NP
 	template <typename T> struct TCPool
 	{
 		struct CIterator { T &operator * () const; CIterator &operator ++ (); bool operator != (CIterator const &) const; };
-		T &f_InsertLast();                 // non-const, no const twin
-		T *f_GetFirst();                   // non-const, no const twin
+		T &f_InsertLast() { return fg_ModelResult<T &>(*this); }                 // non-const, no const twin
+		T *f_GetFirst() { return fg_ModelResult<T *>(*this); }                   // non-const, no const twin
 		T const *f_GetConst() const;
-		T *f_WithTwin();
+		T *f_WithTwin() { return fg_ModelResult<T *>(*this); }
 		T const *f_WithTwin() const;
-		T *f_Find(T const &_Like);
-		T *f_FindKey(int _Key);
-		T *f_FindKeyTwin(int _Key);
+		T *f_Find(T const &_Like) { return fg_ModelResult<T *>(*this); }
+		T *f_FindKey(int _Key) { return fg_ModelResult<T *>(*this); }
+		T *f_FindKeyTwin(int _Key) { return fg_ModelResult<T *>(*this); }
 		T const *f_FindKeyTwin(int _Key) const;
-		T *&f_SlotRef(int);
-		T *f_Variadic(int, ...);
+		T *&f_SlotRef(int) { return fg_ModelResult<T *&>(*this); }
+		T *f_Variadic(int, ...) { return fg_ModelResult<T *>(*this); }
 		virtual T *f_Virtual();
 		CIterator begin();
 		CIterator end();
@@ -40,9 +42,9 @@ namespace NP
 	{
 		using value_type = T;
 		T *f_Pop();
-		T *f_GetFirst();
+		T *f_GetFirst() { return fg_ModelResult<T *>(*this); }
 		T const *f_GetFirst() const;
-		void f_InsertLast(T *_p);
+		void f_InsertLast(T *_p) {}
 		void f_InsertLastRef(T &_r);
 		void f_InsertBase(CEntry *_p);
 		void f_InsertCopy(T _Value);
@@ -338,6 +340,7 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not b{{.*}}
 		m_pCur = mp_Pool.f_Virtual(); // b-virtual-accessor W
 // CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not b{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:12: warning: 'mp_Pool' is given away here, to 'f_Virtual', where the chec{{.*}}
 		m_pCur = &*mp_Pool.begin(); // b-iterator-dereferenced C
 		for (CEntry &e : mp_Pool)
 			m_pCur = &e; // b-range-for-reference C

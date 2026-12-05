@@ -5,10 +5,12 @@
 // returns aren't reported (lines marked // W must warn, // C must stay
 // clean).
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 struct CEntry { int m_Value = 0; CIntrusiveTestLink m_Link; };
 namespace NR335
 {
-	template <typename T> struct TCLinkedList { T *f_GetFirst(); };
+	template <typename T> struct TCLinkedList { T *f_GetFirst() { return fg_ModelResult<T *>(*this); } };
 	template <typename T> struct TCIndex { using value_type = T *; T *&operator [] (int); };
 }
 struct CState : CPhaseActor

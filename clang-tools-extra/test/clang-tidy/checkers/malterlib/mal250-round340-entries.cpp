@@ -9,6 +9,8 @@
 // (lines marked // W must warn in one of the two checks, // C must stay
 // clean in both).
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 TCFuture<int> fg_Suspend();
 struct CEntry { int m_Value = 0; CIntrusiveTestLink m_TestLink; };
 inline CEntry g_Foreign;
@@ -32,19 +34,19 @@ namespace NB
 		};
 		TCPool();
 		T &f_InsertLast();
-		T *f_GetFirst();
+		T *f_GetFirst() { return fg_ModelResult<T *>(*this); }
 		T const *f_GetFirst() const;
-		T *&f_Slot();
+		T *&f_Slot() { return fg_ModelResult<T *&>(*this); }
 		T *const &f_Slot() const;
-		CIterator f_Iterate();
+		CIterator f_Iterate() { return fg_ModelResult<CIterator>(*this); }
 		CIterator f_Iterate() const;
-		CSlotIterator f_IterateSlots();
+		CSlotIterator f_IterateSlots() { return fg_ModelResult<CSlotIterator>(*this); }
 		CSlotIterator f_IterateSlots() const;
 		CSlotIterator begin();
 		CSlotIterator begin() const;
 		CSlotIterator end();
 		CSlotIterator end() const;
-		T *f_Find(CKey const &_Key);
+		T *f_Find(CKey const &_Key) { return fg_ModelResult<T *>(*this); }
 		T const *f_Find(CKey const &_Key) const;
 	};
 	template <typename T> struct DMibIntrusiveCollection TCFree

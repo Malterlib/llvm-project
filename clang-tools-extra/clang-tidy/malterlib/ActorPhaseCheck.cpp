@@ -3920,6 +3920,554 @@ static bool isRepointing(const DeclRefExpr *Ref, ASTContext &Context) {
   return false;
 }
 
+static bool derivesFrom(const CXXRecordDecl *Class, const CXXRecordDecl *Base);
+
+/// Whether \p Record is the collection class \p Collection, or a class one of
+/// them derives from, like `TCMap` of a `TCSet`.
+static bool collectionClass(const CXXRecordDecl *Record,
+                            const CXXRecordDecl *Collection) {
+  if (!Record || !Collection)
+    return false;
+  return Record->getCanonicalDecl() == Collection->getCanonicalDecl() ||
+         derivesFrom(Record, Collection) || derivesFrom(Collection, Record);
+}
+
+/// Whether \p Type is a reference or pointer through which the collection
+/// class \p Collection can be changed.
+static bool changeableCollection(QualType Type,
+                                 const CXXRecordDecl *Collection) {
+  if (!Type->isReferenceType() && !Type->isPointerType())
+    return false;
+  const QualType Pointee = Type->getPointeeType();
+  return !Pointee.isConstQualified() &&
+         collectionClass(Pointee->getAsCXXRecordDecl(), Collection);
+}
+
+/// Whether an object of \p Type is a view of the collection class
+/// \p Collection: it holds, in itself, the members it holds by value or its
+/// bases, a reference or pointer through which the collection can be changed,
+/// like the `TCMap &mp_Map` of `TCMap::CEntries`, or an iterator's pointer.
+static bool viewOf(QualType Type, const CXXRecordDecl *Collection) {
+  llvm::SmallVector<QualType, 8> Work{
+      QualType(Type.getNonReferenceType()->getBaseElementTypeUnsafe(), 0)};
+  llvm::SmallPtrSet<const CXXRecordDecl *, 16> Visited;
+  while (!Work.empty()) {
+    const auto *Record = Work.pop_back_val()->getAsCXXRecordDecl();
+    if (!Record || !Record->hasDefinition() ||
+        !Visited.insert(Record->getDefinition()).second)
+      continue;
+    Record = Record->getDefinition();
+    // The collection itself by value isn't a view of it, but a copy.
+    if (collectionClass(Record, Collection))
+      continue;
+    for (const FieldDecl *Member : Record->fields()) {
+      const QualType Held = Member->getType();
+      if (changeableCollection(Held, Collection))
+        return true;
+      if (!Held->isReferenceType() && !Held->isPointerType())
+        Work.push_back(QualType(Held->getBaseElementTypeUnsafe(), 0));
+    }
+    for (const CXXBaseSpecifier &Base : Record->bases())
+      Work.push_back(Base.getType());
+  }
+  return false;
+}
+
+/// Whether \p Type is a class that the collection class \p Collection holds
+/// by value, in a member, a member of one, or a base: a part of it.
+static bool heldPart(QualType Type, const CXXRecordDecl *Collection) {
+  const auto *Target = Type->getAsCXXRecordDecl();
+  if (!Target)
+    return false;
+  llvm::SmallVector<const CXXRecordDecl *, 8> Work{Collection};
+  llvm::SmallPtrSet<const CXXRecordDecl *, 16> Visited;
+  while (!Work.empty()) {
+    const CXXRecordDecl *Record = Work.pop_back_val();
+    if (!Record || !Record->hasDefinition() ||
+        !Visited.insert(Record->getDefinition()).second)
+      continue;
+    Record = Record->getDefinition();
+    for (const FieldDecl *Member : Record->fields()) {
+      const QualType Held = Member->getType();
+      if (Held->isReferenceType() || Held->isPointerType())
+        continue;
+      const auto *Part = Held->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+      if (!Part)
+        continue;
+      if (Part->getCanonicalDecl() == Target->getCanonicalDecl())
+        return true;
+      Work.push_back(Part);
+    }
+    for (const CXXBaseSpecifier &Base : Record->bases())
+      if (const CXXRecordDecl *Inherited = Base.getType()->getAsCXXRecordDecl())
+        Work.push_back(Inherited);
+  }
+  return false;
+}
+
+namespace {
+/// What the result of a member function of a collection is to it.
+enum class EResultKind {
+  /// The collection itself, by a reference or pointer that can change it.
+  Collection,
+  /// A view of it (viewOf), by value or by reference.
+  View,
+  /// What can refer to it but isn't followed: a pointer to a view.
+  Unfollowed,
+  /// What can't refer to it.
+  Other
+};
+} // namespace
+
+/// What the result of \p Function is to the collection class \p Collection.
+static EResultKind resultKindOf(const FunctionDecl *Function,
+                                const CXXRecordDecl *Collection) {
+  const QualType Result = Function->getReturnType();
+  if (Result->isDependentType() || Result->isUndeducedType())
+    return EResultKind::Unfollowed;
+  if (changeableCollection(Result, Collection))
+    return EResultKind::Collection;
+  // A pointer to a view, or a reference or pointer through which a part of
+  // it can be changed, a member it holds by value (heldPart).
+  if ((Result->isPointerType() &&
+       viewOf(Result->getPointeeType(), Collection)) ||
+      ((Result->isPointerType() || Result->isReferenceType()) &&
+       !Result->getPointeeType().isConstQualified() &&
+       heldPart(Result->getPointeeType(), Collection)))
+    return EResultKind::Unfollowed;
+  if (Result->isPointerType())
+    return EResultKind::Other;
+  return viewOf(Result, Collection) ? EResultKind::View : EResultKind::Other;
+}
+
+namespace {
+/// What provenHarmless proves of a body, from the best to the worst.
+enum class EHarmless {
+  /// Neither removes nor gives away.
+  Harmless,
+  /// Removes (a removing name, an assignment, a move or the destructor of
+  /// self or a part of it), and gives nothing away.
+  Removes,
+  /// Gives self away where nothing follows it, or does what isn't on the
+  /// list.
+  Unproven
+};
+
+EHarmless worse(EHarmless Left, EHarmless Right) {
+  return static_cast<int>(Left) > static_cast<int>(Right) ? Left : Right;
+}
+} // namespace
+
+static EHarmless provenHarmless(const FunctionDecl *Function, int Self,
+                                bool Whole, const CXXRecordDecl *Collection,
+                                llvm::ArrayRef<StringRef> Removing);
+
+namespace {
+/// Of provenHarmless: a function, its self (-1 for `this`, else the index of
+/// a parameter), whether self is the whole collection, the collection class
+/// and the removing names.
+using CHarmlessKey =
+    std::tuple<const Decl *, int, int, const Decl *, const StringRef *>;
+/// Of provenHarmless: what is decided, what is being decided, and what was
+/// proven while something was assumed, which is kept only once what was
+/// assumed is proven too.
+struct CHarmless {
+  llvm::DenseMap<CHarmlessKey, EHarmless> Decided;
+  llvm::DenseSet<CHarmlessKey> Deciding;
+  llvm::SmallVector<std::pair<CHarmlessKey, EHarmless>, 16> Pending;
+};
+} // namespace
+
+/// What the body of \p Function, whose self is `this` (\p Self -1) or its
+/// parameter \p Self, does with the collection \p Collection: self is the
+/// collection itself, or a view of it (\p Whole), or one of its parts, the
+/// members it holds by value (the walk of callsOwnMethod, extended).
+///
+/// The collection itself, or a view, is followed strictly. Each use is one of
+/// the closed list: a read of a value; a write of a value of its own (a count,
+/// a link); a call on it of a member function that is const and not of a
+/// view, or itself proven; a comparison; given by reference to const or
+/// copied (not a view); given by a non-const reference or pointer to a
+/// function whose body is proven the same with that parameter as self; a
+/// local reference or pointer to it, whose uses are its uses; a member it
+/// holds by value, a part; a reference or pointer member to the collection,
+/// which is the collection. Anything else (returned, stored, captured, given
+/// to what has no body, an operand of another kind) is Unproven.
+///
+/// A part is the collection's own implementation, which keeps pointers among
+/// its parts and the nodes it links: it is followed for what removes, a
+/// removing name called on it, an assignment, a move or a destruction of it,
+/// given to `delete`; a call on it of a member function, or given to a
+/// function by a non-const reference or pointer, is the same question of that
+/// function's body, and Unproven where there is none. Its other uses are
+/// harmless.
+///
+/// Through a pointer or reference to the collection reached from a part, the
+/// collection itself again.
+static EHarmless provenHarmlessUncached(const FunctionDecl *Function, int Self,
+                                        bool Whole,
+                                        const CXXRecordDecl *Collection,
+                                        llvm::ArrayRef<StringRef> Removing) {
+  const FunctionDecl *Definition = nullptr;
+  if (!Function->hasBody(Definition) || !Definition ||
+      !Definition->getBody() || Definition->isDependentContext())
+    return EHarmless::Unproven;
+  ASTContext &Context = Definition->getASTContext();
+  const ParmVarDecl *SelfParameter = nullptr;
+  if (Self >= 0) {
+    if (static_cast<unsigned>(Self) >= Definition->getNumParams())
+      return EHarmless::Unproven;
+    SelfParameter = Definition->getParamDecl(Self);
+  }
+  // Where self is named: `this`, or the parameter, and the locals bound to
+  // it, each with what names it.
+  llvm::SmallVector<const Expr *, 32> This;
+  llvm::DenseMap<const ValueDecl *, llvm::SmallVector<const Expr *, 4>> Named;
+  int Steps = 0;
+  TCRecursive<void(const Stmt *)> Collect = [&](const Stmt *S) {
+    if (!S || ++Steps > 65536)
+      return;
+    if (isa<CXXThisExpr>(S))
+      This.push_back(cast<Expr>(S));
+    else if (const auto *Ref = dyn_cast<DeclRefExpr>(S))
+      Named[Ref->getDecl()].push_back(Ref);
+    // Not in what never runs, `if constexpr (false) f_Clear();`.
+    for (const Stmt *Child : evaluatedChildren(S, Context))
+      Collect(Child);
+  };
+  Collect(Definition->getBody());
+  if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Definition))
+    for (const CXXCtorInitializer *Init : Constructor->inits())
+      if (Init->isWritten())
+        Collect(Init->getInit());
+  if (Steps > 65536)
+    return EHarmless::Unproven;
+  // Each root with whether it names the whole collection.
+  llvm::SmallVector<std::pair<const Expr *, bool>, 32> Roots;
+  llvm::SmallPtrSet<const ValueDecl *, 8> SelfVariables;
+  auto AddVariable = [&](const ValueDecl *Variable, bool WholeVariable) {
+    if (!SelfVariables.insert(Variable).second)
+      return;
+    if (const auto It = Named.find(Variable); It != Named.end())
+      for (const Expr *Ref : It->second)
+        Roots.push_back({Ref, WholeVariable});
+  };
+  if (SelfParameter)
+    AddVariable(SelfParameter, Whole);
+  else
+    for (const Expr *Ref : This)
+      Roots.push_back({Ref, Whole});
+
+  auto Proven = [](bool Harmless) {
+    return Harmless ? EHarmless::Harmless : EHarmless::Unproven;
+  };
+  // A call of \p Method on self (\p Object, a pointer to it with \p Pointer).
+  auto HarmlessCall = [&](const CXXMethodDecl *Method, const Expr *Object,
+                          bool Pointer, bool OfWhole) {
+    if (!Method)
+      return EHarmless::Unproven;
+    if (isa<CXXDestructorDecl>(Method) ||
+        Method->getOverloadedOperator() == OO_Equal ||
+        (Method->getIdentifier() &&
+         matchesNamePattern(identifierTextOf(Method), Removing)))
+      return EHarmless::Removes;
+    if (Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
+        !Method->getParent()->hasAttr<FinalAttr>())
+      return EHarmless::Unproven;
+    const QualType ObjectType =
+        Pointer ? Object->getType()->getPointeeType() : Object->getType();
+    if (hasConstObject(Method) && !viewOf(ObjectType, Collection))
+      return EHarmless::Harmless;
+    return provenHarmless(Method, -1, OfWhole, Collection, Removing);
+  };
+  // Self (\p Pointer: a pointer to it) given as the parameter \p iParameter
+  // of \p Callee.
+  auto HarmlessArgument = [&](const FunctionDecl *Callee, unsigned iParameter,
+                              const Expr *Given, bool Pointer, bool OfWhole) {
+    if (!Callee || iParameter >= Callee->getNumParams())
+      return EHarmless::Unproven;
+    const QualType Type = Callee->getParamDecl(iParameter)->getType();
+    if (Type->isLValueReferenceType() &&
+        Type.getNonReferenceType().isConstQualified())
+      return Proven(!viewOf(Given->getType(), Collection));
+    if (Type->isPointerType() && Pointer && pointsToConst(Type))
+      return Proven(!viewOf(Type->getPointeeType(), Collection));
+    if (Type->isReferenceType() || (Type->isPointerType() && Pointer))
+      return provenHarmless(Callee, static_cast<int>(iParameter), OfWhole,
+                            Collection, Removing);
+    return EHarmless::Unproven;
+  };
+
+  // The use \p Root of self: up through what is still self, to what is done
+  // with it.
+  auto Classify = [&](const Expr *Root, bool OfWhole) -> EHarmless {
+    const Expr *Child = Root;
+    // Whether Child's value is a pointer to self.
+    bool Pointer = isa<CXXThisExpr>(Root);
+    const auto *RootVariable =
+        isa<DeclRefExpr>(Root)
+            ? dyn_cast<VarDecl>(cast<DeclRefExpr>(Root)->getDecl())
+            : nullptr;
+    // What a part does that isn't a removal is its own implementation's.
+    const EHarmless Otherwise = EHarmless::Unproven;
+    auto Kept = [&]() { return OfWhole ? Otherwise : EHarmless::Harmless; };
+    for (int Level = 0; Level < 256; ++Level) {
+      const auto Parents =
+          instantiatedParents(DynTypedNode::create(*Child), Context);
+      if (Parents.empty())
+        return Kept();
+      const DynTypedNode &Parent = Parents[0];
+      if (Parent.get<ParenExpr>() || Parent.get<MaterializeTemporaryExpr>() ||
+          Parent.get<CXXBindTemporaryExpr>() || Parent.get<FullExpr>()) {
+        Child = Parent.get<Expr>();
+        continue;
+      }
+      if (const auto *Cast = Parent.get<ImplicitCastExpr>()) {
+        switch (Cast->getCastKind()) {
+        case CK_NoOp:
+        case CK_DerivedToBase:
+        case CK_UncheckedDerivedToBase:
+        case CK_BaseToDerived:
+          Child = Cast;
+          continue;
+        case CK_ArrayToPointerDecay:
+          Child = Cast;
+          Pointer = true;
+          continue;
+        case CK_LValueToRValue:
+          // A pointer to self read: the variable that is one, or a member
+          // pointing to the collection, which is the collection again.
+          if (Child == Root && RootVariable &&
+              RootVariable->getType()->isPointerType()) {
+            Child = Cast;
+            Pointer = true;
+            continue;
+          }
+          if (changeableCollection(Child->getType(), Collection)) {
+            Child = Cast;
+            Pointer = true;
+            OfWhole = true;
+            continue;
+          }
+          // A value read.
+          return EHarmless::Harmless;
+        case CK_ToVoid:
+        case CK_PointerToBoolean:
+          return EHarmless::Harmless;
+        default:
+          return Kept();
+        }
+      }
+      if (const auto *Cast = Parent.get<ExplicitCastExpr>()) {
+        if (Cast->getCastKind() == CK_ToVoid)
+          return EHarmless::Harmless;
+        Child = Cast;
+        Pointer = Cast->getType()->isPointerType();
+        continue;
+      }
+      if (const auto *Member = Parent.get<MemberExpr>()) {
+        const ValueDecl *Named = Member->getMemberDecl();
+        if (const auto *Part = dyn_cast<FieldDecl>(Named)) {
+          // What a reference member refers to is self only when it is the
+          // collection, which is then the whole again.
+          if (Part->getType()->isReferenceType()) {
+            if (!changeableCollection(Part->getType(), Collection))
+              return EHarmless::Harmless;
+            OfWhole = true;
+          } else
+            OfWhole = false;
+          Child = Member;
+          Pointer = false;
+          continue;
+        }
+        if (const auto *Method = dyn_cast<CXXMethodDecl>(Named)) {
+          // A static one, called through it, only evaluates it.
+          if (Method->isStatic())
+            return EHarmless::Harmless;
+          const auto Calls =
+              instantiatedParents(DynTypedNode::create(*Member), Context);
+          const auto *Call = Calls.empty() ? nullptr : Calls[0].get<CallExpr>();
+          if (!Call || Call->getCallee()->IgnoreParens() != Member)
+            return Kept();
+          // What it gives back is its own value, judged by the proof of the
+          // function (a part returned by reference isn't proven).
+          return HarmlessCall(Method, Child, Member->isArrow(), OfWhole);
+        }
+        // A static member or an enumerator, not of the object.
+        return EHarmless::Harmless;
+      }
+      if (const auto *Unary = Parent.get<UnaryOperator>()) {
+        switch (Unary->getOpcode()) {
+        case UO_AddrOf:
+          Child = Unary;
+          Pointer = true;
+          continue;
+        case UO_Deref:
+          if (!Pointer)
+            return EHarmless::Harmless;
+          Child = Unary;
+          Pointer = false;
+          continue;
+        default:
+          // An increment of a value of its own, or an operator on a value.
+          return EHarmless::Harmless;
+        }
+      }
+      if (const auto *Subscript = Parent.get<ArraySubscriptExpr>()) {
+        if (Subscript->getBase()->IgnoreParenImpCasts() !=
+            Child->IgnoreParenImpCasts())
+          return EHarmless::Harmless;
+        Child = Subscript;
+        Pointer = false;
+        continue;
+      }
+      if (const auto *Binary = Parent.get<BinaryOperator>()) {
+        if (Binary->isAssignmentOp())
+          return Binary->getLHS()->IgnoreParenImpCasts() ==
+                         Child->IgnoreParenImpCasts()
+                     ? EHarmless::Harmless
+                     : Kept();
+        if (Binary->isComparisonOp() || Binary->isLogicalOp())
+          return EHarmless::Harmless;
+        if (Binary->getOpcode() == BO_Comma) {
+          if (Binary->getLHS()->IgnoreParenImpCasts() ==
+              Child->IgnoreParenImpCasts())
+            return EHarmless::Harmless;
+          Child = Binary;
+          continue;
+        }
+        if (Binary->isAdditiveOp() && Pointer) {
+          Child = Binary;
+          continue;
+        }
+        return Kept();
+      }
+      if (const auto *Call = Parent.get<CallExpr>()) {
+        const FunctionDecl *Callee = Call->getDirectCallee();
+        // Moved or forwarded, it is given back.
+        if (Call->getNumArgs() == 1 && Callee && Callee->getIdentifier() &&
+            isMoveOrForwardFunction(identifierTextOf(Callee))) {
+          Child = Call;
+          continue;
+        }
+        const unsigned Offset = argumentShift(Call, Callee);
+        for (unsigned iArgument = 0; iArgument < Call->getNumArgs();
+             ++iArgument) {
+          if (Call->getArg(iArgument) != Child)
+            continue;
+          // The object of a member operator, or the explicit object.
+          if (iArgument < Offset)
+            return HarmlessCall(dyn_cast_or_null<CXXMethodDecl>(Callee), Child,
+                                false, OfWhole);
+          return HarmlessArgument(Callee, iArgument - Offset, Child, Pointer,
+                                  OfWhole);
+        }
+        return Kept();
+      }
+      if (const auto *Construct = Parent.get<CXXConstructExpr>()) {
+        const CXXConstructorDecl *Constructor = Construct->getConstructor();
+        for (unsigned iArgument = 0; iArgument < Construct->getNumArgs();
+             ++iArgument) {
+          if (Construct->getArg(iArgument) != Child)
+            continue;
+          // Copied, not a view; moved from, which takes what it holds.
+          if (Constructor->isCopyConstructor())
+            return Proven(!viewOf(Child->getType(), Collection));
+          if (Constructor->isMoveConstructor())
+            return EHarmless::Removes;
+          return HarmlessArgument(Constructor, iArgument, Child, Pointer,
+                                  OfWhole);
+        }
+        return Kept();
+      }
+      if (const auto *Variable = Parent.get<VarDecl>()) {
+        const QualType Type = Variable->getType();
+        if (!Type->isReferenceType() && !Type->isPointerType())
+          return Kept();
+        if (!pointsToConst(Type))
+          AddVariable(Variable, OfWhole);
+        return EHarmless::Harmless;
+      }
+      // Given to `delete`, or made again where it is.
+      if (Parent.get<CXXDeleteExpr>() || Parent.get<CXXNewExpr>())
+        return EHarmless::Removes;
+      if (Parent.get<ReturnStmt>()) {
+        const QualType Result = Definition->getReturnType();
+        return (Result->isReferenceType() || Result->isPointerType()) &&
+                       pointsToConst(Result) &&
+                       !viewOf(Result->getPointeeType(), Collection)
+                   ? EHarmless::Harmless
+                   : Kept();
+      }
+      if (const auto *Init = Parent.get<CXXCtorInitializer>()) {
+        const FieldDecl *Initialized = Init->getMember();
+        return Initialized &&
+                       (Initialized->getType()->isReferenceType() ||
+                        Initialized->getType()->isPointerType()) &&
+                       pointsToConst(Initialized->getType()) &&
+                       !viewOf(Initialized->getType()->getPointeeType(),
+                               Collection)
+                   ? EHarmless::Harmless
+                   : Kept();
+      }
+      // A statement that only evaluates it, like a condition.
+      if (Parent.get<Stmt>() && !Parent.get<Expr>())
+        return EHarmless::Harmless;
+      // Captured, a conditional, a list: kept where nothing follows it.
+      return Kept();
+    }
+    return Kept();
+  };
+  EHarmless Result = EHarmless::Harmless;
+  for (size_t iRoot = 0; iRoot < Roots.size(); ++iRoot) {
+    Result = worse(Result, Classify(Roots[iRoot].first, Roots[iRoot].second));
+    if (Result == EHarmless::Unproven) {
+      break;
+    }
+  }
+  return Result;
+}
+
+static EHarmless provenHarmless(const FunctionDecl *Function, int Self,
+                                bool Whole, const CXXRecordDecl *Collection,
+                                llvm::ArrayRef<StringRef> Removing) {
+  if (!Function || !Collection)
+    return EHarmless::Unproven;
+  if (stackNearlyExhausted())
+    return withStack([&] {
+      return provenHarmless(Function, Self, Whole, Collection, Removing);
+    });
+  CHarmless &State = astCache<CHarmless>(Function->getASTContext());
+  const CHarmlessKey Key{Function->getCanonicalDecl(), Self, Whole ? 1 : 0,
+                         Collection->getCanonicalDecl(), Removing.data()};
+  if (const auto It = State.Decided.find(Key); It != State.Decided.end())
+    return It->second;
+  // A function that reaches itself back adds nothing while it is decided: a
+  // removal or a giving away is somewhere in a body of the cycle, which is
+  // walked.
+  if (State.Deciding.contains(Key))
+    return EHarmless::Harmless;
+  State.Deciding.insert(Key);
+  const size_t PendingBefore = State.Pending.size();
+  const EHarmless Proven =
+      provenHarmlessUncached(Function, Self, Whole, Collection, Removing);
+  State.Deciding.erase(Key);
+  if (Proven == EHarmless::Unproven) {
+    // What was decided assuming this is harmless is not decided.
+    State.Pending.resize(PendingBefore);
+    State.Decided[Key] = Proven;
+    return Proven;
+  }
+  if (State.Deciding.empty()) {
+    for (const auto &[Each, Decided] : State.Pending)
+      State.Decided[Each] = Decided;
+    State.Pending.clear();
+    State.Decided[Key] = Proven;
+  } else
+    State.Pending.push_back({Key, Proven});
+  return Proven;
+}
+
 void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const FieldDecl *Field,
                                       unsigned Phases, ASTContext &Context,
                                       int Depth, const Expr *Object) {
@@ -4022,18 +4570,22 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const FieldDecl *Field,
       checkChange(Change, Object, nullptr, Field, Phases, Context);
       return;
     }
-    if (!Method->getIdentifier())
+    // `operator[]` and `operator()` are lookups.
+    if (Method->getOverloadedOperator() != OO_None)
       return;
     // Also one that calls one of its object that does, `f_GetArray(_Len)` of
     // `f_SetLen(_Len); return f_GetArray();`, also deeper.
-    if (callsOwnMethod(Method, RemovingMethodList)) {
+    if (Method->getIdentifier() &&
+        callsOwnMethod(Method, RemovingMethodList)) {
       checkChange(Change, Object,
                   Call && Call->getNumArgs() > 0 ? Call->getArg(0) : nullptr,
                   Field, Phases, Context);
       return;
     }
-    if (Call && matchesNamePattern(identifierTextOf(Method), IteratorMethodList))
-      checkIterator(Call, Field, Phases, Context, Object, 0);
+    // The rest by the closed list: iterator-making, a view of it, itself,
+    // proven harmless, or reported.
+    classifyCall(Method, Call, Named, /*OnView=*/false, Field, Phases, Context,
+                 Object, Depth);
   };
   if (const CMemberCall Called = receiverCallOf(Parent, Child, Context)) {
     if (const CXXMethodDecl *Method = Called->getMethodDecl())
@@ -4851,6 +5403,226 @@ void ActorPhaseCheck::checkIteratorUses(const VarDecl *Iterator,
     else if (Parent.get<InitListExpr>() || Parent.get<CXXParenListInitExpr>())
       checkChange(Ref, Object, nullptr, Field, Phases, Context);
   }
+}
+
+void ActorPhaseCheck::classifyCall(const CXXMethodDecl *Method,
+                                   CMemberCall Call, const Expr *Named,
+                                   bool OnView, const FieldDecl *Field,
+                                   unsigned Phases, ASTContext &Context,
+                                   const Expr *Object, int Depth) {
+  const Expr *Site = Call ? static_cast<const Expr *>(Call.call()) : Named;
+  const bool Removing =
+      Method->getIdentifier() &&
+      matchesNamePattern(identifierTextOf(Method), RemovingMethodList);
+  if (Removing || (OnView && Method->getIdentifier() &&
+                   callsOwnMethod(Method, RemovingMethodList))) {
+    checkChange(Site, Object, nullptr, Field, Phases, Context);
+    return;
+  }
+  if (Method->getIdentifier() &&
+      matchesNamePattern(identifierTextOf(Method), IteratorMethodList)) {
+    if (Call)
+      checkIterator(Call, Field, Phases, Context, Object, 0);
+    else
+      reportGivenAway(Site, Field, Method, Context);
+    return;
+  }
+  // The class whose object the function is called on (a view's class) or a
+  // class the collection derives from, which the collection is.
+  const CXXRecordDecl *Collection =
+      Field->getType()->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+  if (!Collection)
+    return;
+  // Of a view, ending it doesn't change the collection.
+  if (OnView && isa<CXXDestructorDecl>(Method))
+    return;
+  switch (resultKindOf(Method, Collection)) {
+  case EResultKind::Collection:
+    if (Call)
+      checkEntriesUse(Call, Field, Phases, Context, Depth + 1, Object);
+    else
+      reportGivenAway(Site, Field, Method, Context);
+    return;
+  case EResultKind::View:
+    if (Call)
+      checkView(Call, Field, Phases, Context, Object, Depth + 1);
+    else
+      reportGivenAway(Site, Field, Method, Context);
+    return;
+  case EResultKind::Unfollowed:
+    reportGivenAway(Site, Field, Method, Context);
+    return;
+  case EResultKind::Other:
+    // Given a callable, like its own visitors `f_ForEach`, which can remove
+    // through what it is given, between or after the calls; or virtual,
+    // whose overrider the body doesn't show.
+    if ((Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
+         !Method->getParent()->hasAttr<FinalAttr>()) ||
+        (Call && llvm::any_of(Call->arguments(), [](const Expr *Argument) {
+           const QualType Type = Argument->getType().getNonReferenceType();
+           if (Type->isFunctionPointerType() || Type->isFunctionType() ||
+               Type->isMemberFunctionPointerType())
+             return true;
+           const CXXRecordDecl *Record = Type->getAsCXXRecordDecl();
+           return Record && Record->hasDefinition() &&
+                  (Record->isLambda() ||
+                   llvm::any_of(Record->getDefinition()->methods(),
+                                [](const CXXMethodDecl *Each) {
+                                  return Each->getOverloadedOperator() ==
+                                         OO_Call;
+                                }));
+         }))) {
+      reportGivenAway(Site, Field, Method, Context);
+      return;
+    }
+    switch (provenHarmless(Method, -1, /*Whole=*/true, Collection,
+                           RemovingMethodList)) {
+    case EHarmless::Harmless:
+      return;
+    case EHarmless::Removes:
+      checkChange(Site, Object, nullptr, Field, Phases, Context);
+      return;
+    case EHarmless::Unproven:
+      reportGivenAway(Site, Field, Method, Context);
+      return;
+    }
+    return;
+  }
+}
+
+void ActorPhaseCheck::reportGivenAway(const Expr *Site, const FieldDecl *Field,
+                                      const NamedDecl *To,
+                                      ASTContext &Context) {
+  // Not in a template's pattern, which isn't compiled itself: each of its
+  // instantiations is checked.
+  if (const FunctionDecl *Enclosing = bodyFunctionOf(Site, Context);
+      Enclosing && Enclosing->isDependentContext())
+    return;
+  if (!runsWhereItIs(Site, Context))
+    return;
+  diag(Site->getBeginLoc(),
+       "%0 is given away here%select{|, to %2,}1 where the check can't follow "
+       "it, so removals from it can't be checked (DMibActorEntries); use it "
+       "only through what the check follows")
+      << Field << (To != nullptr) << To;
+}
+
+void ActorPhaseCheck::checkView(const Expr *View, const FieldDecl *Field,
+                                unsigned Phases, ASTContext &Context,
+                                const Expr *Object, int Depth) {
+  if (stackNearlyExhausted())
+    return withStack(
+        [&] { checkView(View, Field, Phases, Context, Object, Depth); });
+  if (!runsWhereItIs(View, Context))
+    return;
+  if (Depth > 256) {
+    reportGivenAway(View, Field, nullptr, Context);
+    return;
+  }
+  // Returned, the caller can remove through it anywhere.
+  if (isReturned(View, Context)) {
+    checkChange(View, Object, nullptr, Field, Phases, Context);
+    return;
+  }
+  const CXXRecordDecl *Collection =
+      Field->getType()->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+  const Expr *Child = nullptr;
+  const DynTypedNode Parent = parentOf(View, Context, Child);
+  // A member function called on it, or named on it; a member of it read.
+  const CMemberCall Call = receiverCallOf(Parent, Child, Context);
+  if (const auto *Member = Parent.get<MemberExpr>(); Call || Member) {
+    const ValueDecl *Named =
+        Call ? Call->getMethodDecl() : Member->getMemberDecl();
+    if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Named)) {
+      classifyCall(Method, Call, Call ? nullptr : Member, /*OnView=*/true,
+                   Field, Phases, Context, Object, Depth);
+      return;
+    }
+    // Its reference or pointer to the collection is the collection.
+    if (const auto *Held = dyn_cast_or_null<FieldDecl>(Named); Held && Member) {
+      if (changeableCollection(Held->getType(), Collection))
+        checkEntriesUse(Member, Field, Phases, Context, Depth + 1, Object);
+      else if (viewOf(Held->getType(), Collection))
+        checkView(Member, Field, Phases, Context, Object, Depth + 1);
+    }
+    return;
+  }
+  // Kept in a local, whose uses are its uses.
+  if (const auto *Variable = Parent.get<VarDecl>()) {
+    const auto Declarations = instantiatedParents(*Variable, Context);
+    const auto *Declaration =
+        Declarations.empty() ? nullptr : Declarations[0].get<DeclStmt>();
+    const FunctionDecl *Enclosing =
+        Declaration ? enclosingPhaseFunction(Declaration, Context) : nullptr;
+    if (!Variable->hasLocalStorage() || !Enclosing || !Enclosing->getBody()) {
+      reportGivenAway(View, Field, nullptr, Context);
+      return;
+    }
+    using CExpanded = llvm::DenseSet<const VarDecl *>;
+    static thread_local CExpanded *s_pExpanded = nullptr;
+    std::optional<CExpanded> Owned;
+    if (!s_pExpanded)
+      s_pExpanded = &Owned.emplace();
+    const llvm::scope_exit Release([&] {
+      if (Owned)
+        s_pExpanded = nullptr;
+    });
+    if (!s_pExpanded->insert(Variable).second)
+      return;
+    for (const DeclRefExpr *Ref : referencesTo(Enclosing, Variable))
+      checkView(Ref, Field, Phases, Context, Object, Depth + 1);
+    return;
+  }
+  // Either value of a conditional.
+  if (const auto *Conditional = Parent.get<AbstractConditionalOperator>()) {
+    if (Conditional->getCond()->IgnoreParenImpCasts() ==
+        Child->IgnoreParenImpCasts())
+      return;
+    checkView(Conditional, Field, Phases, Context, Object, Depth + 1);
+    return;
+  }
+  // Assigned to a local, `Entries = mp_Items.f_Entries()`.
+  if (const auto *Assign = Parent.get<CXXOperatorCallExpr>();
+      Assign && Assign->getOperator() == OO_Equal && Assign->getNumArgs() == 2 &&
+      Assign->getArg(1)->IgnoreParenImpCasts() == Child->IgnoreParenImpCasts()) {
+    const auto *Target =
+        dyn_cast<DeclRefExpr>(Assign->getArg(0)->IgnoreParenImpCasts());
+    const auto *Copy = Target ? dyn_cast<VarDecl>(Target->getDecl()) : nullptr;
+    if (Copy && Copy->hasLocalStorage())
+      if (const FunctionDecl *Enclosing =
+              enclosingPhaseFunction(Assign, Context);
+          Enclosing && Enclosing->getBody()) {
+        for (const DeclRefExpr *Ref : referencesTo(Enclosing, Copy))
+          if (Ref != Target)
+            checkView(Ref, Field, Phases, Context, Object, Depth + 1);
+        return;
+      }
+    reportGivenAway(Assign, Field, nullptr, Context);
+    return;
+  }
+  // Given to a function: moved, it is given back; else the function can
+  // remove through it, as through an iterator.
+  if (const auto *Given = Parent.get<CallExpr>()) {
+    if (isMove(Given))
+      checkView(Given, Field, Phases, Context, Object, Depth + 1);
+    else
+      checkChange(Given, Object, nullptr, Field, Phases, Context);
+    return;
+  }
+  // A copy of it, which is a view too.
+  if (const auto *Construct = Parent.get<CXXConstructExpr>()) {
+    if (Construct->getNumArgs() == 1 &&
+        Construct->getConstructor()->isCopyOrMoveConstructor())
+      checkView(Construct, Field, Phases, Context, Object, Depth + 1);
+    else
+      checkChange(Construct, Object, nullptr, Field, Phases, Context);
+    return;
+  }
+  // Only evaluated, as a statement.
+  if (Parent.get<Stmt>() && !Parent.get<Expr>())
+    return;
+  // Kept in an object, `CHolder{mp_Items.f_Entries()}`, or anything else.
+  reportGivenAway(View, Field, nullptr, Context);
 }
 
 /// Whether \p Site is in a lambda that can run after what makes it ends, like a

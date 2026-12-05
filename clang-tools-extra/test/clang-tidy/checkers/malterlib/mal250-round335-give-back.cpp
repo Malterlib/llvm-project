@@ -37,7 +37,8 @@ struct CA : CDistributedAppActor
 	void f_Set()
 	{
 		mp_pCurrent = mp_Pool.f_FindOr(1, [] { return g_pOther->mp_Items.f_FindEqual("A"); }); // W (not reported by 023bd083b264) foreign
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:17: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:17: warning: 'mp_Pool' is given away here, to 'f_FindOr<{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:17: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what{{.*}}
 		mp_pCurrent = mp_Index.f_GetOr(1, [] { return g_pOther->mp_Items.f_FindEqual("A"); }); // W (not reported by 023bd083b264) foreign
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:17: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what{{.*}}
 		CEntry *pForeign = g_pOther->mp_Items.f_FindEqual("A");

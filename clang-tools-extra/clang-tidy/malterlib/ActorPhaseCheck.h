@@ -66,6 +66,27 @@ private:
                          unsigned Phases, ASTContext &Context,
                          const Expr *Object, int Depth,
                          const Expr *Origin = nullptr);
+  /// A view of the collection \p Field, a class that holds a non-const
+  /// reference or pointer to it, like `mp_Items.f_Entries()`: each use of it
+  /// is classified by the closed list of checkEntriesUse's calls
+  /// (classifyCall), followed through copies and locals, or reported.
+  void checkView(const Expr *View, const FieldDecl *Field, unsigned Phases,
+                 ASTContext &Context, const Expr *Object, int Depth);
+  /// The closed list of a member function \p Method called on the collection
+  /// \p Field (\p OnView: on a view of it) that the operator kinds and the
+  /// destructor don't decide: removing (RemovingMethods, or calling one on
+  /// its object), iterator-making (IteratorMethods), giving the collection
+  /// itself or a view of it, which are followed, proven harmless
+  /// (provenHarmless), or else reported where it is called
+  /// (reportGivenAway). \p Call is null where it is only named, at \p Named.
+  void classifyCall(const CXXMethodDecl *Method, CMemberCall Call,
+                    const Expr *Named, bool OnView, const FieldDecl *Field,
+                    unsigned Phases, ASTContext &Context, const Expr *Object,
+                    int Depth);
+  /// Reports that the collection \p Field is given away at \p Site, to
+  /// \p To where there is one, where nothing can follow it.
+  void reportGivenAway(const Expr *Site, const FieldDecl *Field,
+                       const NamedDecl *To, ASTContext &Context);
   void checkFlagHolderAssignment(const Expr *Assignment, const Expr *Target,
                                  ASTContext &Context);
   void checkChange(const Expr *Site, const Expr *Object, const Expr *Key,

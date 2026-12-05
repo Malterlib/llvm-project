@@ -13,6 +13,8 @@
 // local map, of a map that isn't Member; a handle class the map doesn't declare (any class can designate anything); a
 // handle or iterator re-pointed, its address taken, given by non-const reference, made from another object's map.
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 
 namespace NA33Handles
 {
@@ -65,7 +67,7 @@ namespace NA33Handles
 		template <typename tf_CKey>
 		t_CValue *f_FindEqual(tf_CKey &&_Key);
 		CIterator f_GetIterator();
-		CAnyHandle f_GetAny();
+		CAnyHandle f_GetAny() { return fg_ModelResult<CAnyHandle>(*this); }
 	};
 
 	// The same without the framework edit: the result type at namespace scope.

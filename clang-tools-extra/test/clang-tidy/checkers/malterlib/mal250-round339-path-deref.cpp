@@ -4,10 +4,12 @@
 // looks at the path's first step whatever it is, a member named or one
 // dereferenced (lines marked // W must warn, // C must stay clean).
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 struct CEntry { int m_Value = 0; CIntrusiveTestLink m_TestLink; };
 namespace NB
 {
-	template <typename T> struct TCPool { T &f_InsertLast(); T *f_GetFirst(); };
+	template <typename T> struct TCPool { T &f_InsertLast(); T *f_GetFirst() { return fg_ModelResult<T *>(*this); } };
 	template <typename T> struct DMibIntrusiveCollection TCFree { using value_type = T; T *f_Pop(); void f_InsertLast(T *_p); };
 }
 struct CInternal

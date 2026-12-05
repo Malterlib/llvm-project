@@ -11,6 +11,8 @@
 // (2) An annotated collection made as the result object of a call whose
 // callee has no declaration (a block's, a function pointer's).
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 
 struct CEntry { int m_Value = 0; CIntrusiveTestLink m_TestLink; };
 typedef CEntry *TV;
@@ -19,7 +21,7 @@ namespace NP
 {
 	template <typename T> struct TCPool
 	{
-		T *f_GetFirst();
+		T *f_GetFirst() { return fg_ModelResult<T *>(*this); }
 	};
 	template <typename T> struct DMibIntrusiveCollection TCIntrusive
 	{

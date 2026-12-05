@@ -8,6 +8,8 @@
 #include "malterlib-actor-phase.h"
 #include "malterlib-not-given-back.h"
 #include "malterlib-runs-in-place.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 namespace NDefaultNotGivenBack
 {
 	struct CE { int m_V = 0; };
@@ -28,7 +30,7 @@ namespace NDefaultNotGivenBack
 		}
 		t_CValue *f_FindHinted(DMibNotGivenBack CHint const &_Hint) { return _Hint.m_pEntry; } // a false declaration: W2
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:72: warning: 'f_FindHinted' is declared not to give back what '_Hint' is given (DMibNotGivenBack), but {{.*}}
-		t_CValue *f_FindByHint(CHint const &_Hint);             // not declared so: judged by the type of the argument
+		t_CValue *f_FindByHint(CHint const &_Hint) { return fg_ModelResult<t_CValue *>(*this); }             // not declared so: judged by the type of the argument
 		CNode *mp_pFirst = nullptr;
 	};
 	struct CApp : NMib::NConcurrency::CPhaseActor
@@ -55,7 +57,7 @@ namespace NDefaultInPlace
 	struct TCList
 	{
 		using value_type = t_CValue;
-		t_CValue *f_Find(int _Key);
+		t_CValue *f_Find(int _Key) { return fg_ModelResult<t_CValue *>(*this); }
 		CE *mp_pFirst = nullptr;
 	};
 	template <typename tf_CFunction>

@@ -18,6 +18,8 @@
 //     or handle's making and its use there; lookups and `*` stay as the old engine has them, and so does the gap the
 //     two engines share there (a lookup or `*`, a removal, the use: a stated limit).
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 
 namespace NA33AuditFixes
 {
@@ -75,13 +77,13 @@ namespace NA33AuditFixes
 		template <typename tf_CKey>
 		CMapResult operator () (tf_CKey &&_Key);
 		template <typename tf_CKey>
-		t_CValue *f_FindEqual(tf_CKey &&_Key);
+		t_CValue *f_FindEqual(tf_CKey &&_Key) { return fg_ModelResult<t_CValue *>(*this); }
 		template <typename tf_CKey>
 		CNodeHandle f_Extract(tf_CKey &&_Key); // a removal: the node leaves the map
 		template <typename tf_CKey>
-		CNodeHandle f_FindNode(tf_CKey &&_Key); // not a removal
+		CNodeHandle f_FindNode(tf_CKey &&_Key) { return fg_ModelResult<CNodeHandle>(*this); } // not a removal
 		void f_Clear();
-		void f_ExtractAndInsert(TCMap &_Source, CIterator const &_Iterator);
+		void f_ExtractAndInsert(TCMap &_Source, CIterator const &_Iterator) {}
 	};
 
 	// A declared owner by name (OwnerTypes TCVector=buffer): the real twin, and pairs that only look alike, whose

@@ -7,21 +7,23 @@
 // verification entry points (S5).
 
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 
 namespace NShapes
 {
 	template <typename t_CValue>
 	struct TCLinkedList
 	{
-		t_CValue &f_InsertLast();
-		t_CValue *f_GetFirst();
+		t_CValue &f_InsertLast() { return fg_ModelResult<t_CValue &>(*this); }
+		t_CValue *f_GetFirst() { return fg_ModelResult<t_CValue *>(*this); }
 	};
 
 	// An index of pointers to entries.
 	template <typename t_CValue>
 	struct TCIndex
 	{
-		t_CValue &f_Get(int _iIndex);
+		t_CValue &f_Get(int _iIndex) { return fg_ModelResult<t_CValue &>(*this); }
 		t_CValue const &f_Get(int _iIndex) const;
 		t_CValue f_PopLast();
 		void f_Insert(t_CValue const &_Value);
@@ -45,7 +47,7 @@ namespace NShapes
 	struct DMibIntrusiveCollection TCFreeList
 	{
 		t_CValue *f_Pop();
-		void f_InsertLast(t_CValue *_pValue);
+		void f_InsertLast(t_CValue *_pValue) {}
 	};
 }
 
@@ -353,7 +355,7 @@ namespace NRest
 	};
 	struct CInheritedIndex : CIndexBase
 	{
-		CPoolEntry *&f_Get(int _iIndex);
+		CPoolEntry *&f_Get(int _iIndex) { return fg_ModelResult<CPoolEntry *&>(*this); }
 		CPoolEntry *const &f_Get(int _iIndex) const;
 	};
 
@@ -490,7 +492,7 @@ namespace NR320
 	template <typename t_CValue>
 	struct TCIndex
 	{
-		t_CValue &f_Get(int _iIndex);
+		t_CValue &f_Get(int _iIndex) { return fg_ModelResult<t_CValue &>(*this); }
 		t_CValue const &f_Get(int _iIndex) const;
 		t_CValue const &f_Find(CPoolEntry const &_Entry);
 	};

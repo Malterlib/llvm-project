@@ -6,6 +6,8 @@
 // reference extending a pointer temporary forms an object path (lines
 // marked // W must warn, // C must stay clean).
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 namespace std { template <typename T> T &&move(T &_Value); }
 struct CIter { int &operator * () const; CIter &operator ++ (); bool operator == (CIter const &) const; };
 int const *fg_PtrMove(DMibReturnsPart() int const *_p) { return std::move(_p); } // C (reported by 2548c50cbdb0)
@@ -48,7 +50,7 @@ TCFuture<int> fg_ArrayUser()
 }
 
 struct CEntry { int m_Value = 0; };
-namespace NB { template <typename T> struct TCPool { T &f_InsertLast(); T *f_GetFirst(); }; }
+namespace NB { template <typename T> struct TCPool { T &f_InsertLast(); T *f_GetFirst() { return fg_ModelResult<T *>(*this); } }; }
 struct CState
 {
 	CState() = default;

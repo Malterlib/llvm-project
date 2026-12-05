@@ -8,6 +8,8 @@
 // second lookup keep it. `// W` wrong, `// C` correct.
 #include "malterlib-actor-phase.h"
 #include "malterlib-runs-in-place.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 namespace NV
 {
 	struct CE { int m_V = 0; };
@@ -15,7 +17,7 @@ namespace NV
 	struct TCList
 	{
 		using value_type = t_CValue;
-		t_CValue *f_Find(int _Key);
+		t_CValue *f_Find(int _Key) { return fg_ModelResult<t_CValue *>(*this); }
 		bool f_Remove(int _Key);
 		void f_Compact();
 		int f_Count() const;
@@ -31,11 +33,15 @@ namespace NV
 		DMibActorEntries(Destroy) TCList<CE> mp_List;
 		DMibActorEntriesOf(mp_List) CE *mp_pCurrent = nullptr;
 		void f_ThisArrow(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { this->mp_List.f_Compact(); mp_pCurrent = p; }); } // W
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:129: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:129: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-1]]:88: warning: 'mp_List' is given away here, to 'f_Compact', where the chec{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:88: warning: 'mp_List' is given away here, to 'f_Compact', where the chec{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-3]]:129: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-4]]:129: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void f_ThisPointer(int _Key) { CE *p = mp_List.f_Find(_Key); CApp *pThis = this; fg_Visit(_Key, [&](int) { pThis->mp_List.f_Compact(); mp_pCurrent = p; }); } // W
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:152: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:152: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-1]]:110: warning: 'mp_List' is given away here, to 'f_Compact', where the chec{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-2]]:110: warning: 'mp_List' is given away here, to 'f_Compact', where the chec{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-3]]:152: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-4]]:152: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void f_GivenReference(int _Key) { CE *p = mp_List.f_Find(_Key); fg_VisitL(mp_List, [&](int) { mp_pCurrent = p; }); } // W (and a phase report)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:67: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:111: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}

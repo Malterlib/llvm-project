@@ -6,6 +6,8 @@
 // temporary's type made with its value (lines marked // W must warn in one
 // of the two checks, // C must stay clean in both).
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 TCFuture<int> fg_Suspend();
 struct CDescription { int m_Id = 0; };
 inline constexpr CDescription gc_Description{1};
@@ -53,7 +55,7 @@ void fg_Const()
 }
 struct CEntry { int m_Value = 0; };
 inline CEntry g_Foreign;
-namespace NB { template <typename T> struct TCPool { T &f_InsertLast(); T *f_GetFirst(); }; }
+namespace NB { template <typename T> struct TCPool { T &f_InsertLast(); T *f_GetFirst() { return fg_ModelResult<T *>(*this); } }; }
 namespace NR337 { template <typename T> struct TCVector { T &operator [] (int); T const &operator [] (int) const; }; }
 struct CApp : CPhaseActor
 {

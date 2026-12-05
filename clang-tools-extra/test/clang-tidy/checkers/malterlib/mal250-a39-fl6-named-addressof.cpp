@@ -8,6 +8,8 @@
 // argument, and a local given so is taken (its stores prove nothing). What it gives is a call's result: only clang's
 // address-of (isBuiltinAddressOf, the old engine's value form) is `&`. Every rule.
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 namespace std { template <class T> constexpr T *addressof(T &_t) noexcept { return __builtin_addressof(_t); } }
 namespace NU { template <class T> T *addressof(T &_x) { return __builtin_addressof(_x); } }
 namespace NV { template <class T> T *addressof(T &_x); }
@@ -67,7 +69,7 @@ void fg_S14() { g_pStatic = std::addressof(g_Other); } // C clang's address-of
 // DMibActorEntriesOf.
 struct CE { int m_V; };
 inline CE g_Foreign;
-template <typename T> struct TCPoolA { T *f_GetFirst(); };
+template <typename T> struct TCPoolA { T *f_GetFirst() { return fg_ModelResult<T *>(*this); } };
 struct CApp : CPhaseActor
 {
 	DMibActorEntries(Destroy) TCPoolA<CE> mp_Pool;

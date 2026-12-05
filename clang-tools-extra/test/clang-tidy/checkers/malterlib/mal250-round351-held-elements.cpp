@@ -10,6 +10,8 @@
 // unrelated plain data stays a key (lines marked // W must warn in one of the
 // checks, // C must stay clean in both).
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 TCFuture<int> fg_Suspend();
 struct CEntry { int m_Value = 0; };
 struct CDerivedEntry : CEntry {};
@@ -31,8 +33,8 @@ template <typename T> struct TCPool
 {
 	using value_type = T;
 	T &operator [] (int);
-	T *f_FindAny(TCMap<int, CEntry> const &_Keys);
-	T *f_FindByName(NMib::NStr::CStr const &_Name);
+	T *f_FindAny(TCMap<int, CEntry> const &_Keys) { return fg_ModelResult<T *>(*this); }
+	T *f_FindByName(NMib::NStr::CStr const &_Name) { return fg_ModelResult<T *>(*this); }
 };
 struct CApp : CDistributedAppActor
 {

@@ -9,6 +9,8 @@
 // (no closure), K the closure form. Marks: // W wrong, // C correct code (the audit's).
 #include "malterlib-actor-phase.h"
 #include "malterlib-runs-in-place.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 inline void *operator new(__SIZE_TYPE__, void *_p) noexcept { return _p; }
 namespace NB
 {
@@ -18,7 +20,7 @@ namespace NB
 	struct TCList : TCListBase<t_CValue>
 	{
 		using value_type = t_CValue;
-		t_CValue *f_Find(int _Key);
+		t_CValue *f_Find(int _Key) { return fg_ModelResult<t_CValue *>(*this); }
 		bool f_Remove(int _Key);
 		void f_Clear();
 		void f_Purge() const;

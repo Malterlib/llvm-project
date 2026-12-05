@@ -13,12 +13,14 @@
 // still reports a C (a visible body, a constructor declared to keep it, a result that can refer to it, a
 // conditional), the cell says so.
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 struct CD { int m_Value = 0; };
 inline CD g_D;
 inline CD g_D2;
 void fg_Need(DMibStaticStorage CD *_p);
 struct CEntry { int m_Value = 0; };
-namespace NP { template <typename T> struct TCPool { T *f_GetFirst(); }; }
+namespace NP { template <typename T> struct TCPool { T *f_GetFirst() { return fg_ModelResult<T *>(*this); } }; }
 struct CPlain { int m_Value; int m_Other; };
 thread_local CPlain t_X;
 namespace N_static

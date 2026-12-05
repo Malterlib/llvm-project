@@ -9,6 +9,8 @@
 // judged by the field's declared type (lines marked // W must warn in one of
 // the checks, // C must stay clean in both).
 #include "malterlib-actor-phase.h"
+// A model collection's lookup or insertion: a part of the collection, read by its const view.
+template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibReturnsPart() t_CObject const &_Object);
 TCFuture<int> fg_Suspend();
 struct CPlainBase { int m_X = 0; };
 struct CEntry : CPlainBase { int m_Value = 0; CIntrusiveTestLink m_TestLink; };
@@ -20,7 +22,7 @@ namespace NR345
 	{
 		TCFree();
 		using value_type = T;
-		T *f_GetFirst();
+		T *f_GetFirst() { return fg_ModelResult<T *>(*this); }
 		T const *f_GetFirst() const;
 		void f_InsertAfterRef(T *_pAnchor, CPlainBase &_New);
 		void f_InsertAfterConst(T *_pAnchor, CPlainBase const &_New);
@@ -28,8 +30,8 @@ namespace NR345
 		T *f_Find(CKey const &_Key);
 		T *f_Find(CKey const &_Key) const;
 	};
-	template <typename T> struct DMibIntrusiveCollection TCBaseRef { using value_type = T; CPlainBase &m_rFirst; T *f_GetFirst(); T const *f_GetFirst() const; };
-	template <typename T> struct DMibIntrusiveCollection TCRef { using value_type = T; T &m_rFirst; T *f_GetFirst(); T const *f_GetFirst() const; };
+	template <typename T> struct DMibIntrusiveCollection TCBaseRef { using value_type = T; CPlainBase &m_rFirst; T *f_GetFirst() { return fg_ModelResult<T *>(*this); } T const *f_GetFirst() const; };
+	template <typename T> struct DMibIntrusiveCollection TCRef { using value_type = T; T &m_rFirst; T *f_GetFirst() { return fg_ModelResult<T *>(*this); } T const *f_GetFirst() const; };
 }
 struct CApp : CDistributedAppActor
 {
