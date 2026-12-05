@@ -12536,6 +12536,32 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
       return nullptr;
     return Holder;
   };
+  // Whether a flag \p Flag and the data \p Data it was copied from are this
+  // closure's own copies, made together where the closure is made: the flag
+  // an init capture of it, the tracked \p Copy the data captured by copy, or
+  // an init capture of it, by a closure that isn't mutable, so neither can
+  // change, whatever is later stored to the variables they were copied from.
+  auto OwnCopies = [&](const VarDecl *Flag, const VarDecl *Data,
+                       const VarDecl *Copy) {
+    if (!Lambda || Lambda->isMutable() || !Flag->isInitCapture() || !Copy)
+      return false;
+    bool FlagOwn = false;
+    bool CopyOwn = false;
+    for (const LambdaCapture &Capture : Lambda->captures()) {
+      if (!Capture.capturesVariable())
+        continue;
+      const ValueDecl *Captured = Capture.getCapturedVar();
+      if (Captured == Flag)
+        FlagOwn = true;
+      if (Captured == Copy &&
+          ((Copy == Data && Capture.getCaptureKind() == LCK_ByCopy &&
+            !Copy->getType()->isReferenceType()) ||
+           (Copy != Data && Copy->isInitCapture() &&
+            !Copy->getType()->isReferenceType())))
+        CopyOwn = true;
+    }
+    return FlagOwn && CopyOwn;
+  };
   // Each check of flags, what it covers, and whether it is negated, `if
   // (!*pDeleted)`, whose true edge is where they are not set.
   llvm::DenseMap<const Stmt *, std::pair<llvm::BitVector, bool>> FlagChecks;
@@ -12659,10 +12685,12 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
           Covered.set(Index);
           continue;
         }
-        // What the flag was copied from must still be that entry.
+        // What the flag was copied from must still be that entry, unless
+        // both are this closure's own copies (OwnCopies).
         const auto *DataVariable = dyn_cast<VarDecl>(Data);
         if (DataVariable && isChangedVariable(DataVariable) &&
-            !DataVariable->getType()->isReferenceType())
+            !DataVariable->getType()->isReferenceType() &&
+            !OwnCopies(Variable, DataVariable, Tracked))
           continue;
         if (MadeFrom(Data))
           Covered.set(Index);
