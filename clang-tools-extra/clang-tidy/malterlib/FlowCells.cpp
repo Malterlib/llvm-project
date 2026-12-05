@@ -18,6 +18,7 @@
 #include "clang/Basic/Builtins.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include <set>
 
@@ -139,9 +140,9 @@ static unsigned cellDepth(QualType Type) {
 /// Whether an object of \p Type holds a trusted handle at any depth (then
 /// it is memory: a simple aggregate has no member of handle kind,
 /// CONTRACTS.md §1.C.1).
-static bool holdsTrustedHandle(QualType Type, CTypeSummary *Types) {
-  if (!Types)
-    return false;
+static bool
+holdsTrustedHandle(QualType Type, CTypeSummary *Types,
+                   llvm::SmallPtrSetImpl<const CXXRecordDecl *> &Explored) {
   QualType Element = Type.getCanonicalType();
   while (const auto *Array = dyn_cast<ConstantArrayType>(Element.getTypePtr()))
     Element = Array->getElementType().getCanonicalType();
@@ -150,10 +151,20 @@ static bool holdsTrustedHandle(QualType Type, CTypeSummary *Types) {
     return false;
   if (Types->isTrustedHandle(Element))
     return true;
+  // Each class once: one explored holds none (a handle ends the walk), so a
+  // class its members repeat (a DAG) costs its size, not the tree's.
+  if (!Explored.insert(Class->getDefinition()).second)
+    return false;
   for (const FieldDecl *Field : Class->getDefinition()->fields())
-    if (holdsTrustedHandle(Field->getType(), Types))
+    if (holdsTrustedHandle(Field->getType(), Types, Explored))
       return true;
   return false;
+}
+static bool holdsTrustedHandle(QualType Type, CTypeSummary *Types) {
+  if (!Types)
+    return false;
+  llvm::SmallPtrSet<const CXXRecordDecl *, 8> Explored;
+  return holdsTrustedHandle(Type, Types, Explored);
 }
 
 /// Whether \p Record is an actor handle, or a class derived from one.
