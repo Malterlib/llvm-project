@@ -269,6 +269,20 @@ bool hasThreadStorage(const VarDecl *Variable);
 /// §6). Of a generic lambda, the specialization the call names; a closure
 /// with several parents (a default member initializer's) is called in place
 /// when every one calls it, each naming the same operator.
+/// The outermost definition \p Within is written in: of a lambda's call
+/// operator (one called in place, one that leaves, a specialization of a
+/// generic one), the function, member or variable its closure is made in,
+/// again of a lambda's; else \p Within itself.
+const Decl *outermostDefinition(const Decl *Within);
+
+/// Of the definition \p Outer (outermostDefinition: a function's body and
+/// initializers, a member's or a variable's initializer), every closure written
+/// in it included (a generic lambda's body as each specialization of its call
+/// operator), each formation of a view of a data member of class type and of
+/// the object the function acts on (CDefinitionView).
+std::vector<CDefinitionView> definitionViews(const Decl *Outer,
+                                             ASTContext &Context);
+
 const CXXMethodDecl *inPlaceOperator(const LambdaExpr *Lambda,
                                      ASTContext &Context);
 

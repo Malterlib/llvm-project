@@ -1520,13 +1520,15 @@ private:
   bool captureEntry(unsigned Place, const CEntryOf &Expected) const;
   /// Whether the maker recorded the capture \p Place as \p Expected.
   bool inPlaceEntryOf(unsigned Place, const CEntryOf &Expected) const;
-  /// Whether something in this root can remove from \p Expected's Member,
-  /// which the in-place credit then doesn't take for an entry kept (fix list
-  /// 11): a call of a non-const member function of that Member other than a
-  /// lookup the rule takes for what it gives (memberGives); and, when
-  /// \p Given (the call the closure is given to) is set, that call given the
-  /// Member by a reference or pointer to non-const.
-  bool removesInPlace(const CEntryOf &Expected, const CInstruction *Given);
+  /// Whether something in the whole definition this root is written in (the
+  /// function, every closure written in it) can remove from \p Expected's
+  /// Member, which the in-place credit then doesn't take for an entry kept
+  /// (fix list 14 item 6, design (a); definitionViews): a non-const view of
+  /// the Member formed anywhere but as the object of a const member function
+  /// or of a lookup the rule takes for what it gives (memberGivesBy), or a
+  /// non-const view of the object the function acts on given to anything but
+  /// a member access on it or a closure written there.
+  bool formsRemovingView(const CEntryOf &Expected);
   /// Whether the glvalue \p Operand designates `entryOf(Expected)`: what a
   /// proven pointer points to, a reference an entry source gives.
   bool entryDesignated(const COperand &Operand, CState &S,
@@ -1543,6 +1545,12 @@ private:
   /// item 1, disagreement 1).
   enum class EGives : uint8_t { None, Entry, Slot, OwnerSlot, Iterator };
   EGives memberGives(const CInstruction &Call, const CEntryOf &Expected);
+  /// memberGives by the declarations alone (the core the IR's calls and
+  /// definitionViews share): of a call of \p Method on Member whose operands'
+  /// own types are \p OwnTypes (operand 0 the object, \p NumOperands of them).
+  EGives memberGivesBy(const CXXMethodDecl *Method,
+                       llvm::ArrayRef<llvm::SmallVector<QualType, 1>> OwnTypes,
+                       unsigned NumOperands, const CEntryOf &Expected);
   EGives collectionGives(const CInstruction &Call, const CEntryOf &Expected);
   struct CCollection;
   /// What a call on \p Collection gives, by its declaration and arguments.
@@ -3347,25 +3355,13 @@ void CVerification::inPlaceCapture(const CInstruction &Instruction,
             if (const std::optional<CEntryOf> Origin =
                     entryOrigin({EOperand::Register, Each.Result}))
               Candidates.push_back(*Origin);
-      // The call the closure is given to.
-      const CInstruction *Given = nullptr;
-      for (const CBlock &Block : IR.Blocks)
-        for (const CInstruction &Each : Block.Instructions)
-          if ((Each.Op == EOp::Call || Each.Op == EOp::Construct) &&
-              llvm::any_of(Each.Operands, [&](const COperand &Operand) {
-                return (Operand.Kind == EOperand::Place ||
-                        Operand.Kind == EOperand::Address ||
-                        Operand.Kind == EOperand::Object) &&
-                       Operand.Id == Closure;
-              }))
-            Given = &Each;
       InPlaceTaken = Local;
       for (const CEntryOf &Origin : Candidates) {
         if (!Origin.Of || !Origin.Path.bValid)
           continue;
         // Nothing here may remove from the Member: not a function the phase
         // rule lets remove from it, nor one calling it otherwise.
-        if (removesFromMember(Origin) || removesInPlace(Origin, Given))
+        if (removesFromMember(Origin) || formsRemovingView(Origin))
           continue;
         CCaptureCredits::CEntryCapture Candidate;
         Candidate.Of = Origin.Of;
@@ -3396,80 +3392,49 @@ void CVerification::inPlaceCapture(const CInstruction &Instruction,
   }
 }
 
-bool CVerification::removesInPlace(const CEntryOf &Expected,
-                                   const CInstruction *Given) {
-  if (!Expected.Of || !Expected.Path.bValid)
+bool CVerification::formsRemovingView(const CEntryOf &Expected) {
+  if (!Expected.Of)
     return true;
-  const CPath Member = member(Expected.Path, Expected.Of);
-  // The member a step of \p Operand's object (\p bAddress: of what the
-  // address \p Operand points to) is made by, null of another step.
-  std::function<const Decl *(const COperand &, bool)> StepOf =
-      [&](const COperand &Operand, bool bAddress) -> const Decl * {
-    if (Operand.Kind == (bAddress ? EOperand::Address : EOperand::Place) ||
-        (!bAddress && Operand.Kind == EOperand::Object)) {
-      const CPlace &Named = IR.Places[Operand.Id];
-      return !Named.Path.empty() && Named.Path.back().Kind == EStep::Field
-                 ? Named.Path.back().Declaration
-                 : nullptr;
-    }
-    const CInstruction *Made = definition(Operand);
-    if (!Made)
-      return nullptr;
-    if (bAddress)
-      return Made->Op == EOp::Addr ? StepOf(Made->Target, false) : nullptr;
-    return Made->Op == EOp::Field ? Made->Declaration : nullptr;
-  };
-  // The Member as an object or by its address (a reference parameter is
-  // given the address); where the path to it can't be told (through a
-  // pointer to the actor, `pThis->mp_List`), any object made by a step to
-  // the Member's declaration.
-  auto NamesMember = [&](const COperand &Operand) {
-    for (const bool bAddress : {false, true}) {
-      const CPath Path = bAddress ? pointerPath(Operand) : objectPath(Operand);
-      if (Path.bValid ? Path == Member
-                      : StepOf(Operand, bAddress) == Expected.Of)
+  const Decl *Within = outermostDefinition(IR.Owner);
+  std::vector<CDefinitionView> Local;
+  const std::vector<CDefinitionView> *Views = nullptr;
+  if (Credits) {
+    auto [It, bNew] = Credits->DefinitionViews.try_emplace(Within);
+    if (bNew)
+      It->second = definitionViews(Within, Context);
+    Views = &It->second;
+  } else {
+    Local = definitionViews(Within, Context);
+    Views = &Local;
+  }
+  for (const CDefinitionView &View : *Views) {
+    // The actor object given to anything but the base of a member access, one
+    // of its own member functions or a closure written here: something can
+    // reach the Member through it.
+    if (!View.Member) {
+      if (!View.bConst)
         return true;
-    }
-    return false;
-  };
-  for (const CBlock &Block : IR.Blocks)
-    for (const CInstruction &Each : Block.Instructions) {
-      if (Each.Op != EOp::Call || Each.Operands.empty())
-        continue;
-      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Each.Declaration);
-      if (!onObject(Method) || !NamesMember(Each.Operands[0]))
-        continue;
-      bool bConst = Method->isConst();
-      if (Method->isExplicitObjectMemberFunction()) {
-        const QualType Self = Method->getParamDecl(0)->getType();
-        bConst = !Self->isReferenceType() ||
-                 Self.getNonReferenceType().isConstQualified();
-      }
-      // (A lookup the rule takes for what it gives: an entry, a slot of
-      // one, an iterator at one; never a removal by name.)
-      if (!bConst && memberGives(Each, Expected) == EGives::None)
-        return true;
-    }
-  if (!Given)
-    return false;
-  // The Member given to the call by a reference or pointer to non-const.
-  const auto *Callee = dyn_cast_or_null<FunctionDecl>(Given->Declaration);
-  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
-  const unsigned Offset = Given->Op == EOp::Call && Method && onObject(Method)
-                              ? objectShift(Method)
-                              : 0;
-  for (unsigned k = Offset; k < Given->Operands.size(); ++k) {
-    if (!NamesMember(Given->Operands[k]))
       continue;
-    const ParmVarDecl *Parameter =
-        Callee && k - Offset < Callee->getNumParams()
-            ? Callee->getParamDecl(k - Offset)
-            : nullptr;
-    const QualType Type = Parameter ? Parameter->getType() : QualType();
-    if (Type.isNull() ||
-        (Type->isReferenceType() &&
-         !Type.getNonReferenceType().isConstQualified()) ||
-        (Type->isPointerType() && !Type->getPointeeType().isConstQualified()))
+    }
+    if (View.Member != Expected.Of)
+      continue;
+    if (!View.Called) {
+      if (!View.bConst)
+        return true;
+      continue;
+    }
+    // The object of a member function: a const one reads; a non-const one
+    // only as a lookup the rule takes for what it gives (an entry, a slot, an
+    // iterator; never a removal by name).
+    bool bConstObject = View.Called->isConst();
+    if (View.Called->isExplicitObjectMemberFunction()) {
+      const QualType Self = View.Called->getParamDecl(0)->getType();
+      bConstObject = !Self->isReferenceType() ||
+                     Self.getNonReferenceType().isConstQualified();
+    }
+    if (!bConstObject &&
+        memberGivesBy(View.Called, View.OwnTypes,
+                      static_cast<unsigned>(View.OwnTypes.size()), Expected) == EGives::None)
       return true;
   }
   return false;
@@ -6760,9 +6725,19 @@ CVerification::EGives CVerification::memberGives(const CInstruction &Call,
   if (Call.Op != EOp::Call || !onObject(Method) || Call.Operands.empty() ||
       static_cast<ECall>(Call.Kind) == ECall::Indirect || !Expected.Of)
     return EGives::None;
-  const unsigned Shift = objectShift(Method);
   if (!(objectPath(Call.Operands[0]) == member(Expected.Path, Expected.Of)))
     return EGives::None;
+  return memberGivesBy(Method, Call.OperandOwnTypes, Call.Operands.size(),
+                       Expected);
+}
+
+CVerification::EGives CVerification::memberGivesBy(
+    const CXXMethodDecl *Method,
+    llvm::ArrayRef<llvm::SmallVector<QualType, 1>> OwnTypes,
+    unsigned NumOperands, const CEntryOf &Expected) {
+  if (!onObject(Method) || !Expected.Of)
+    return EGives::None;
+  const unsigned Shift = objectShift(Method);
   // A C-variadic one gives nothing, nor a virtual one that isn't final.
   if (Method->isVariadic() ||
       (Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
@@ -6772,13 +6747,13 @@ CVerification::EGives CVerification::memberGives(const CInstruction &Call,
   const QualType Referent = Result->isPointerType()
                                 ? Result->getPointeeType()
                                 : Result.getNonReferenceType();
-  for (unsigned iOperand = 1; iOperand < Call.Operands.size(); ++iOperand) {
+  for (unsigned iOperand = 1; iOperand < NumOperands; ++iOperand) {
     if (iOperand - Shift >= Method->getNumParams())
       return EGives::None;
     if (lookupArgumentGivesBack(
             Method, iOperand - Shift,
-            iOperand < Call.OperandOwnTypes.size()
-                ? llvm::ArrayRef<QualType>(Call.OperandOwnTypes[iOperand])
+            iOperand < OwnTypes.size()
+                ? llvm::ArrayRef<QualType>(OwnTypes[iOperand])
                 : llvm::ArrayRef<QualType>(),
             Referent))
       return EGives::None;
@@ -7380,7 +7355,7 @@ bool CVerification::localEntryProven(unsigned Place, CState &S,
       // (Nothing in the closure may remove from the Member either.)
       bool bProven = !inPlaceCaptured(Each) ||
                      (inPlaceEntryOf(Each, Expected) &&
-                      !removesInPlace(Expected, nullptr));
+                      !formsRemovingView(Expected));
       for (const COperand &Stored : StoresInto.lookup(Each)) {
         CProofs Seen;
         bProven = bProven && entryProven(Stored, S, Expected, Seen);

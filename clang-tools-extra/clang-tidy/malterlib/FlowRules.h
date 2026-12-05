@@ -397,6 +397,9 @@ struct CCaptureCredits {
     }
   };
   llvm::DenseMap<const Decl *, CEntryCapture> EntryOf;
+  /// Of each outermost definition the in-place credit is asked in, its views
+  /// (definitionViews; a memo: the same for every root of it).
+  std::map<const Decl *, std::vector<CDefinitionView>> DefinitionViews;
   /// Of the entries rows, the credit of `DMibRunsGivenFunctionInPlace`
   /// (CONTRACTS.md §2.3 "Usability on real actors", P3): by the closure class
   /// and the local a by-reference capture of it refers to, the entries that
