@@ -166,14 +166,15 @@ namespace {
 /// design): a value of its own; what a parameter declared
 /// `DMibReadAtScopeEnd` refers to, by reference or by a copied address; the
 /// rest of its frame or its object, which the guard can't use when the scope
-/// ends; or a copy of its parameter declared `DMibRunsAtScopeEnd`.
-enum class EWrapperCapture { Value, Read, Frame, CleanupCopy };
+/// ends; what a pointer parameter points to, which can't be declared so; or
+/// a copy of its parameter declared `DMibRunsAtScopeEnd`.
+enum class EWrapperCapture { Value, Read, Frame, Pointee, CleanupCopy };
 struct CWrapperCapture {
   const LambdaCapture *Capture = nullptr;
   /// The variable of the closure: the captured one, or an init capture's.
   const VarDecl *Captured = nullptr;
   EWrapperCapture Role = EWrapperCapture::Value;
-  /// Of Read, the parameter.
+  /// Of Read and Pointee, the parameter.
   const ParmVarDecl *Parameter = nullptr;
   /// Of Frame, what it designates, as printed.
   std::string Designated;
@@ -192,6 +193,8 @@ classifyWrapperCaptures(const LambdaExpr *Cleanup,
     Each.Capture = &Capture;
     bool This = false;
     const VarDecl *Designated = nullptr;
+    // Whether Designated is a pointer parameter, of what it points to.
+    bool Pointee = false;
     if (Capture.capturesThis()) {
       // `[*this]` is a copy.
       This = Capture.getCaptureKind() != LCK_StarThis;
@@ -216,6 +219,31 @@ classifyWrapperCaptures(const LambdaExpr *Cleanup,
         if (Source && Variable->getType()->isPointerType())
           if (const Expr *Addressed = addressedBy(Source->IgnoreImplicit()))
             Designated = frameDesignated(Addressed, This);
+      }
+      // Else what the slot analysis tells what it is bound to, or a copied
+      // pointer points to, is, however that is written:
+      // `[pActor = fg_AddressOf(Copy)]`, a pointer local assigned after it is
+      // declared, `[&Actor = *_pActor]`; what a pointer parameter points to
+      // is reported as such.
+      if (Variable && !Designated && !This &&
+          (Capture.getCaptureKind() == LCK_ByRef ||
+           Variable->getType()->isPointerType()))
+        if (const Expr *Of = captureInitOf(Cleanup, Capture))
+          for (const CSlot &Place :
+               designatedPlaces(Of, Function->getASTContext())) {
+            if (Place.Place == EPlace::This) {
+              This = true;
+              break;
+            }
+            if (Place.Variable &&
+                Place.Variable->getParentFunctionOrMethod() == Function) {
+              Designated = Place.Variable;
+              Pointee = Place.Place == EPlace::Referent &&
+                        Place.Variable->getType()->isPointerType();
+              break;
+            }
+          }
+      if (Variable && Capture.getCaptureKind() != LCK_ByRef) {
         // A copy of the function's cleanup, as its declarations make it,
         // not the table's (TableCleanup).
         if (!Designated && !This && Declared.Cleanup &&
@@ -239,8 +267,11 @@ classifyWrapperCaptures(const LambdaExpr *Cleanup,
       }
     } else if (Designated) {
       if (const ParmVarDecl *Parameter = parameterOf(Designated, Function)) {
-        if (llvm::is_contained(Declared.ReadAtScopeEnd,
-                               Parameter->getFunctionScopeIndex())) {
+        if (Pointee) {
+          Each.Role = EWrapperCapture::Pointee;
+          Each.Parameter = Parameter;
+        } else if (llvm::is_contained(Declared.ReadAtScopeEnd,
+                                      Parameter->getFunctionScopeIndex())) {
           Each.Role = EWrapperCapture::Read;
           Each.Parameter = Parameter;
         } else {
@@ -272,7 +303,8 @@ wrapperCaptures(const LambdaExpr *Cleanup, const FunctionDecl *Function,
       continue;
     if (Each.Role == EWrapperCapture::Read)
       Wrapper.Read[Each.Captured] = Each.Parameter;
-    else if (Each.Role == EWrapperCapture::Frame)
+    else if (Each.Role == EWrapperCapture::Frame ||
+             Each.Role == EWrapperCapture::Pointee)
       Wrapper.Frame.insert(Each.Captured);
   }
   return Wrapper;
@@ -3024,6 +3056,18 @@ void AsyncDestroyCheck::verifyCleanupLambda(
                   "%3; declare it so, or give the cleanup a copy")
             << writtenFunction(Function) << MacroReturnsAsyncDestroy
             << Each.Designated << MacroReadAtScopeEnd;
+      continue;
+    }
+    if (Each.Role == EWrapperCapture::Pointee) {
+      const SourceLocation Loc =
+          reportLocation(Each.Capture->getLocation(), SM);
+      if (Loc.isValid())
+        diag(Loc, "%0 is declared to return an async destroy (%1), but its "
+                  "cleanup uses what %2 points to when the scope ends, and a "
+                  "pointer parameter can't be declared %3; take what it points "
+                  "to by reference, declared so, or give the cleanup a copy")
+            << writtenFunction(Function) << MacroReturnsAsyncDestroy
+            << Each.Parameter << MacroReadAtScopeEnd;
       continue;
     }
     if (Each.Role != EWrapperCapture::CleanupCopy || !Each.Captured)

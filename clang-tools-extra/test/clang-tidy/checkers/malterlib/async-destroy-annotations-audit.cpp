@@ -517,3 +517,162 @@ TCFuture<int> fHelperLimit()
 	co_return {};
 }
 }
+
+// F6: a wrapper whose cleanup uses what a pointer parameter points to when the scope ends: a pointer parameter can't
+// be declared DMibReadAtScopeEnd, so what callers give it would be checked by nothing.
+namespace NReal::NF6
+{
+// v14: the pointer copied.
+DMibReturnsAsyncDestroy inline auto fCopied(TCActor<CTestActor> *_pActor)
+{
+	return fg_AsyncDestroyByValue
+		(
+			[_pActor]() -> TCFuture<int>
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'fCopied' is declared to return an async destroy (DMibReturnsAsyncDestroy), but its cleanup uses what '_pActor' points to when the scope ends, and a pointer parameter can't be declared DMibReadAtScopeEnd; take what it points to by reference, declared so, or give the cleanup a copy [malterlib-async-destroy]
+			{
+				return NPrivate::fg_SynchronizeWithActor(*_pActor);
+			}
+		)
+	;
+}
+
+// v31: a reference bound to what it points to.
+DMibReturnsAsyncDestroy inline auto fBound(TCActor<CTestActor> *_pActor)
+{
+	return fg_AsyncDestroyByValue
+		(
+			[&Actor = *_pActor]() -> TCFuture<int>
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'fBound' is declared to return an async destroy (DMibReturnsAsyncDestroy), but its cleanup uses what '_pActor' points to when the scope ends{{.*}}
+			{
+				return NPrivate::fg_SynchronizeWithActor(Actor);
+			}
+		)
+	;
+}
+
+// Copied under another name.
+DMibReturnsAsyncDestroy inline auto fRenamed(TCActor<CTestActor> *_pActor)
+{
+	return fg_AsyncDestroyByValue
+		(
+			[pActor = _pActor]() -> TCFuture<int>
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'fRenamed' is declared to return an async destroy (DMibReturnsAsyncDestroy), but its cleanup uses what '_pActor' points to when the scope ends{{.*}}
+			{
+				return NPrivate::fg_SynchronizeWithActor(*pActor);
+			}
+		)
+	;
+}
+
+// Correct: the cleanup is given a copy of what it points to.
+DMibReturnsAsyncDestroy inline auto fCopyOfPointee(TCActor<CTestActor> *_pActor)
+{
+	return fg_AsyncDestroyByValue
+		(
+			[Actor = *_pActor]() -> TCFuture<int>
+			{
+				return NPrivate::fg_SynchronizeWithActor(Actor);
+			}
+		)
+	;
+}
+
+// Correct: taken by reference and declared so.
+DMibReturnsAsyncDestroy inline auto fByReference(DMibReadAtScopeEnd TCActor<CTestActor> &_Actor)
+{
+	return fg_AsyncDestroyByValue
+		(
+			[pActor = &_Actor]() -> TCFuture<int>
+			{
+				return NPrivate::fg_SynchronizeWithActor(*pActor);
+			}
+		)
+	;
+}
+}
+
+// F5: the address of a local of the wrapper given to the cleanup not written as `&Local`: the slot analysis tells
+// what the pointer points to.
+namespace NReal::NF5
+{
+template <typename t_CType>
+t_CType *fg_AddressOf(t_CType &_Value)
+{
+	return &_Value;
+}
+
+// v04: through a helper that gives the address.
+DMibReturnsAsyncDestroy inline auto fHelper(DMibReadAtScopeEnd TCActor<CTestActor> &_Actor)
+{
+	TCActor<CTestActor> Copy = _Actor;
+	return fg_AsyncDestroyByValue
+		(
+			[pActor = fg_AddressOf(Copy)]() -> TCFuture<int>
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'fHelper' is declared to return an async destroy (DMibReturnsAsyncDestroy), but its cleanup uses 'Copy' when the scope ends, which isn't declared DMibReadAtScopeEnd; declare it so, or give the cleanup a copy [malterlib-async-destroy]
+			{
+				return NPrivate::fg_SynchronizeWithActor(*pActor);
+			}
+		)
+	;
+}
+
+// v05: through a pointer local assigned after it is declared.
+DMibReturnsAsyncDestroy inline auto fAssigned(DMibReadAtScopeEnd TCActor<CTestActor> &_Actor)
+{
+	TCActor<CTestActor> Copy = _Actor;
+	TCActor<CTestActor> *pCopy = nullptr;
+	pCopy = &Copy;
+	return fg_AsyncDestroyByValue
+		(
+			[pCopy]() -> TCFuture<int>
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'fAssigned' is declared to return an async destroy (DMibReturnsAsyncDestroy), but its cleanup uses 'Copy' when the scope ends{{.*}}
+			{
+				return NPrivate::fg_SynchronizeWithActor(*pCopy);
+			}
+		)
+	;
+}
+
+// A reference bound to what a local pointer points to.
+DMibReturnsAsyncDestroy inline auto fBoundThroughPointer(DMibReadAtScopeEnd TCActor<CTestActor> &_Actor)
+{
+	TCActor<CTestActor> Copy = _Actor;
+	TCActor<CTestActor> *pCopy = &Copy;
+	return fg_AsyncDestroyByValue
+		(
+			[&Actor = *pCopy]() -> TCFuture<int>
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'fBoundThroughPointer' is declared to return an async destroy (DMibReturnsAsyncDestroy), but its cleanup uses 'Copy' when the scope ends{{.*}}
+			{
+				return NPrivate::fg_SynchronizeWithActor(Actor);
+			}
+		)
+	;
+}
+
+// Correct: the read parameter's address through the helper, and through a pointer local assigned after it is declared.
+DMibReturnsAsyncDestroy inline auto fHelperRead(DMibReadAtScopeEnd TCActor<CTestActor> &_Actor)
+{
+	return fg_AsyncDestroyByValue
+		(
+			[pActor = fg_AddressOf(_Actor)]() -> TCFuture<int>
+			{
+				return NPrivate::fg_SynchronizeWithActor(*pActor);
+			}
+		)
+	;
+}
+
+DMibReturnsAsyncDestroy inline auto fAssignedRead(DMibReadAtScopeEnd TCActor<CTestActor> &_Actor)
+{
+	TCActor<CTestActor> *pActor = nullptr;
+	pActor = &_Actor;
+	return fg_AsyncDestroyByValue
+		(
+			[pActor]() -> TCFuture<int>
+			{
+				return NPrivate::fg_SynchronizeWithActor(*pActor);
+			}
+		)
+	;
+}
+}

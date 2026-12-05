@@ -242,8 +242,12 @@ to the inner function's, and its own ``DMibRunsAtScopeEnd`` parameter, or a
 lambda written there, given as the inner cleanup. Of such a lambda, a capture
 of the function's frame that isn't declared ``DMibReadAtScopeEnd`` (a local,
 a parameter by value or an undeclared reference parameter, by reference or by
-a copied address, or the object of a function not declared
-``DMibResultEndsBeforeObject``) is reported at the capture, a parameter
+a copied address, however the address is made, ``fg_AddressOf(Copy)`` or a
+pointer local assigned before, as the slot analysis tells, or the object of a
+function not declared ``DMibResultEndsBeforeObject``) is reported at the
+capture, and so is what a pointer parameter points to, ``[_pActor]`` or
+``[&Actor = *_pActor]``, since a pointer parameter can't be declared so (take
+what it points to by reference instead), a parameter
 declared so used after the cleanup's first suspension is reported there, and
 a copy of the function's own cleanup must be called before the lambda first
 suspends on each way through it. Anything else returned is reported at the
