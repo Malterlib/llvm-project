@@ -618,7 +618,7 @@ private:
   void afterElement(unsigned Ctx, const Stmt *S);
   COperand resultObjectOf(unsigned Ctx, const Expr *E);
   COperand variablePlace(unsigned Ctx, const ValueDecl *Declared,
-                         const DeclRefExpr *Ref);
+                         const Expr *Ref);
   /// The place that holds \p Variable itself, by its storage: of a
   /// reference, its slot, not what it is bound to.
   COperand slotOf(const VarDecl *Variable) {
@@ -3950,7 +3950,7 @@ COperand CLowering::capturePlace(unsigned Ctx, const LambdaExpr *Lambda,
 }
 
 COperand CLowering::variablePlace(unsigned Ctx, const ValueDecl *Declared,
-                                  const DeclRefExpr *Ref) {
+                                  const Expr *Ref) {
   // The parameters of an inlined lambda, and its captures.
   for (unsigned At = Ctx;; At = Contexts[At].Parent) {
     const CContext &In = Contexts[At];
@@ -5820,8 +5820,11 @@ COperand CLowering::of(unsigned Ctx, const MemberExpr *S) {
   }
   if (isa<EnumConstantDecl>(Member))
     return {EOperand::Number};
+  // A static data member named through an object: the member access is what
+  // names it, the anchor of what its spliced initializer does (a try around
+  // the access).
   if (const auto *Variable = dyn_cast<VarDecl>(Member))
-    return variablePlace(Ctx, Variable, nullptr);
+    return variablePlace(Ctx, Variable, S);
   COperand Base = valueOf(Ctx, S->getBase());
   if (S->isArrow())
     Base = derefOf(Ctx, S, Base);
