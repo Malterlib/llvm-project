@@ -118,6 +118,13 @@ enum class EExclusion : uint8_t {
   /// in the own body of a function carrying its annotation, where all its
   /// sinks are (SOLVER.md §9f), and no other rule runs.
   NoRuleHas,
+  /// The call operator of a lambda written in a definition a compile that
+  /// checks only some declarations (the plugin's traversal scope) leaves out:
+  /// one a precompiled header made, a member of an explicit instantiation
+  /// another file makes. Its lambda expression is reached where that
+  /// definition is checked; here only a type names it or the walk of the
+  /// declaration contexts finds it, and nothing reaches its body.
+  OutsideScope,
   // Never to occur: each would leave something out without a word.
   /// An expression that depends on a template parameter, lowered to
   /// `unknown` in a root (the refusal walk refuses those).

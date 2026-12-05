@@ -8885,7 +8885,10 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
     /// (`malterlib-…`), once, in the order met.
     std::vector<const Decl *> *Annotated = nullptr;
     llvm::DenseSet<const Decl *> SeenAnnotated;
+    /// Every declaration the traversal met.
+    llvm::DenseSet<const Decl *> Reached;
     bool VisitDecl(Decl *D) {
+      Reached.insert(D);
       if (Annotated && D->hasAttrs())
         for (const auto *Annotation : D->specific_attrs<AnnotateAttr>())
           if (Annotation->getAnnotation().starts_with("malterlib-")) {
@@ -9162,12 +9165,35 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
       return Function->getBody() &&
              Context.getParents(*Function->getBody()).empty();
     }
+    /// Whether the traversal takes only some declarations of the translation
+    /// unit (the plugin's scope: those it reports, not a precompiled
+    /// header's, which were checked when the header was built).
+    bool bScoped = false;
     /// \p Function as a root, or why it isn't one.
     bool function(const FunctionDecl *Function) {
       if (const std::optional<EExclusion> Reason = notARoot(Function)) {
         exclude(Function, *Reason);
         return true;
       }
+      // A lambda's call operator that only a type names here or that the walk
+      // of the declaration contexts finds, written in a definition the scoped
+      // traversal leaves out (one a precompiled header made, its template
+      // instantiated there with -fpch-instantiate-templates; a member of an
+      // explicit instantiation another file makes): it belongs to that
+      // definition, checked where it is, which reaches it through its lambda
+      // expression, as a compile without the scope does here. Taken here, the
+      // parent map wouldn't reach its body. One the traversal met itself, a
+      // generic lambda's call operator instantiated here, stays a root.
+      if (const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+          bScoped && Method && Method->getParent()->isLambda() &&
+          Method->getOverloadedOperator() == OO_Call &&
+          !Reached.contains(Function))
+        if (const Decl *Outer = outermostDefinition(Function);
+            isa_and_nonnull<FunctionDecl, VarDecl, FieldDecl>(Outer) &&
+            !Reached.contains(Outer)) {
+          exclude(Function, EExclusion::OutsideScope);
+          return true;
+        }
       if (!Seen.insert(Function).second)
         return true;
       CRoot Root;
@@ -9358,6 +9384,9 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
   Finder.bWrittenDefaults = bWrittenDefaults;
   Finder.Exclusions = Exclusions;
   Finder.Annotated = Annotated;
+  const std::vector<Decl *> Scope = Context.getTraversalScope();
+  Finder.bScoped =
+      Scope.size() != 1 || !isa<TranslationUnitDecl>(Scope.front());
   if (Within.empty())
     Finder.TraverseDecl(Context.getTranslationUnitDecl());
   for (const Decl *Each : Within)
@@ -9507,6 +9536,8 @@ const char *exclusionText(EExclusion Reason) {
     return "the same finding";
   case EExclusion::NoRuleHas:
     return "a root no rule that runs has a sink in";
+  case EExclusion::OutsideScope:
+    return "a lambda in a definition outside the traversal scope";
   case EExclusion::DependentInRoot:
     return "a dependent expression in a root";
   case EExclusion::NoLocation:
@@ -9541,6 +9572,8 @@ bool exclusionJustified(EExclusion Reason) {
   // No sink of any rule that runs is in it (a body-verifying rule's are all
   // in the functions carrying its annotation).
   case EExclusion::NoRuleHas:
+  // Checked where its definition is (the plugin's scope).
+  case EExclusion::OutsideScope:
     return true;
   // Never to occur.
   case EExclusion::DependentInRoot:
