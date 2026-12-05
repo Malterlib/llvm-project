@@ -37,7 +37,6 @@ public:
   void onStartOfTranslationUnit() override {
     Instantiations.invalidate();
     Repeated.invalidate();
-    OldKeeps.clear();
     Unit = nullptr;
   }
   void onEndOfTranslationUnit() override;
@@ -61,11 +60,11 @@ private:
   /// FutureTypes (DMibKeepsGivenFunction, C2).
   const std::string FutureTypes;
   llvm::SmallVector<StringRef, 4> FutureTypeList;
-  /// Which engine verifies the bodies of what is declared
-  /// `DMibKeepsGivenFunction` (the option `Engine`: `old`, `new` or `both`,
-  /// when given; otherwise the new engine's when the option `NewEngineRules`
-  /// names it, CEngineSelection; CONTRACTS.md §2.6). The misuses are reported
-  /// by both alike.
+  /// The options `Engine` and `NewEngineRules`, read only to report a value
+  /// that names nothing: the bodies of what is declared
+  /// `DMibKeepsGivenFunction` (CONTRACTS.md §2.6) or
+  /// `DMibRunsGivenFunctionInPlace` are verified by the new engine alone
+  /// (CEngineSelection).
   const std::string EngineOption;
   const std::string NewEngineRules;
   const flow::CEngineSelection Engines;
@@ -75,11 +74,8 @@ private:
   /// The lists the verification reads: the SafeCallees names that vouch (on
   /// the shared list and this check's own), the shared list, FutureTypes.
   CKeepsOptions keepsOptions(llvm::SmallVectorImpl<StringRef> &Safe);
-  /// Of `both`, the old engine's findings, compared with the new engine's at
-  /// the end of the translation unit.
-  std::vector<CEngineFinding> OldKeeps;
   ASTContext *Unit = nullptr;
-  /// The new engine of the translation unit, under the option.
+  /// The new engine of the translation unit.
   void runNewEngine(ASTContext &Context);
   InstantiationIndex &Instantiations = sharedInstantiationIndex();
   /// The nodes checked before in the translation unit.

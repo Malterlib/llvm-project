@@ -30,8 +30,8 @@ bool hasOldEngine(EAnnotation Annotation) {
   case EAnnotation::StaticStorage:
   case EAnnotation::ActorEntriesOf:
   case EAnnotation::ReturnsPart:
-  case EAnnotation::KeepsGivenFunction:
     return true;
+  case EAnnotation::KeepsGivenFunction:
   case EAnnotation::ReturnsThreadLocal:
   case EAnnotation::ReturnsGivenThreadLocal:
   case EAnnotation::NotGivenBack:

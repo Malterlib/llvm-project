@@ -153,16 +153,8 @@ const ParmVarDecl *keptObjectOperand(const FunctionDecl *Function);
 bool keepsGivenFunctionVerified(const FunctionDecl *Function,
                                 const ASTContext &Context);
 
-/// Verifies the body of \p Function (VERIFY-GRAMMAR C): each use of a
-/// parameter of keptFunctionParameters that isn't one of the list is
-/// reported with the parameter.
-void verifyKeepsGivenFunction(
-    const FunctionDecl *Function, const CKeepsOptions &Options,
-    ASTContext &Context,
-    llvm::function_ref<void(const Stmt *, const ParmVarDecl *)> Report);
-
-/// The declaration-level decisions of verifyKeepsGivenFunction, which the new
-/// engine's rows of DMibKeepsGivenFunction ask (FlowRules.cpp, SOLVER.md §9h):
+/// The declaration-level decisions of DMibKeepsGivenFunction (VERIFY-GRAMMAR
+/// C), which the new engine's rows of it ask (FlowRules.cpp, SOLVER.md §9h):
 /// whether what starts from the kept parameter \p Parameter is a keeper,
 /// decided at its origin (round 353).
 bool keeperOriginOf(const ParmVarDecl *Parameter);
