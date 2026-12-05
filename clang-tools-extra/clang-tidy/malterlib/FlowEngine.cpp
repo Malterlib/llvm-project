@@ -156,7 +156,10 @@ class CFlowEngine::CDefaults : public CDefaultSolutions {
 public:
   CDefaults(CFlowEngine &Engine) : Engine(Engine) {}
 
-  void add(const CRoot &Root) { Roots.try_emplace(Root.Default, Root); }
+  void add(const CRoot &Root) {
+    if (std::unique_ptr<CEntry> &Slot = Roots[Root.Default]; !Slot)
+      Slot = std::make_unique<CEntry>(Root);
+  }
 
   const CFlowSolver *solutionOfDefault(const Decl *Declared,
                                        const void *Key) override {
@@ -172,7 +175,9 @@ public:
     const auto It = Roots.find(Key);
     if (It == Roots.end())
       return nullptr;
-    CEntry &Entry = It->second;
+    // By its pointer: the solve below adds the roots of the defaults it
+    // applies (solutionOfDefault), which can move the map's slots.
+    CEntry &Entry = *It->second;
     if (Entry.bStarted)
       return Entry.Solver.get();
     Entry.bStarted = true;
@@ -206,7 +211,7 @@ private:
     std::unique_ptr<CFlowSolver> Solver;
   };
   CFlowEngine &Engine;
-  llvm::DenseMap<const void *, CEntry> Roots;
+  llvm::DenseMap<const void *, std::unique_ptr<CEntry>> Roots;
 };
 
 CFlowEngine::CFlowEngine(ASTContext &Context, llvm::ArrayRef<CRow> Rows,
@@ -811,20 +816,24 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   Credits.RootAsks =
       [&, OwnAsks](const Decl *Closure) -> const llvm::DenseSet<const Decl *> * {
     std::unique_ptr<llvm::DenseSet<const Decl *>> &Slot = Asks[Closure];
-    if (!Slot) {
-      Slot = std::make_unique<llvm::DenseSet<const Decl *>>();
-      // The closures reachable by making, each once.
-      llvm::DenseSet<const Decl *> Seen{Closure};
-      llvm::SmallVector<const Decl *, 4> Work{Closure};
-      while (!Work.empty()) {
-        const COwn &Each = OwnAsks(Work.pop_back_val());
-        Slot->insert(Each.Asked.begin(), Each.Asked.end());
-        for (const Decl *Made : Each.Made)
-          if (Seen.insert(Made).second)
-            Work.push_back(Made);
-      }
+    if (Slot)
+      return Slot.get();
+    // By its pointer: OwnAsks solves roots, whose defaults, verified for the
+    // first time there, can ask another closure (an insertion here that moves
+    // the map's slots).
+    Slot = std::make_unique<llvm::DenseSet<const Decl *>>();
+    llvm::DenseSet<const Decl *> *Into = Slot.get();
+    // The closures reachable by making, each once.
+    llvm::DenseSet<const Decl *> Seen{Closure};
+    llvm::SmallVector<const Decl *, 4> Work{Closure};
+    while (!Work.empty()) {
+      const COwn &Each = OwnAsks(Work.pop_back_val());
+      Into->insert(Each.Asked.begin(), Each.Asked.end());
+      for (const Decl *Made : Each.Made)
+        if (Seen.insert(Made).second)
+          Work.push_back(Made);
     }
-    return Slot.get();
+    return Into;
   };
   // The slots and collections of each rule by type, for a cast that removes
   // const from what names no declaration (CONTRACTS.md §2.5.0): one walk of
