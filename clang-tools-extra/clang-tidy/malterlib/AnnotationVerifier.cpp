@@ -1686,7 +1686,9 @@ static CReaching reachingAt(const VarDecl *Local, const Stmt *At,
   return Result;
 }
 
-bool isSlotType(QualType Type, const ASTContext &Context) {
+/// Whether \p Type is that of a slot: a pointer, an iterator or a handle, a
+/// class with `*` or `->` (A5, rounds 331, 334).
+static bool isSlotType(QualType Type, const ASTContext &Context) {
   if (Type.isNull())
     return false;
   if (Type->isPointerType() || isIteratorType(Type))

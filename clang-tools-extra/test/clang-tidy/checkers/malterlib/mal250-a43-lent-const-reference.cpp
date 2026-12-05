@@ -1,7 +1,6 @@
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: new}}" -- -I %S/Inputs
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=OLD %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: old}}" -- -I %S/Inputs
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=TLNEW %s malterlib-thread-local-storage %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.Engine: new}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=TLOLD %s malterlib-thread-local-storage %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.Engine: old}}" -- -I %S/Inputs
 
 // Assignment 43 item 3 (side branch constref; SOLVER.md "Side branch: locals given by reference to const"): a
 // proven local given to a callee, then used at the sink of each value rule (DMibStaticStorage, DMibActorEntriesOf,
@@ -326,28 +325,22 @@ DMibReturnsThreadLocal CPlain *fT_none() { CPlain *p = &t_X;  fg_Other(); return
 DMibReturnsThreadLocal CPlain *fT_ucr() { CPlain *p = &t_X; fg_UCR(p); fg_Other(); return p; } // C
 DMibReturnsThreadLocal CPlain *fT_kcr() { CPlain *p = &t_X; fg_KCR(p); fg_Other(); return p; } // W
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:91: warning: 'fT_kcr' is declared to return thread-local data of the thre{{.*}}
-// CHECK-MESSAGES-TLOLD: :[[@LINE-2]]:91: warning: 'fT_kcr' is declared to return thread-local data of the thre{{.*}}
 DMibReturnsThreadLocal CPlain *fT_uccr_conv() { CPlain *p = &t_X; fg_UCCR(p); fg_Other(); return p; } // C
 DMibReturnsThreadLocal CPlain *fT_ucp() { CPlain *p = &t_X; fg_UCP(&p); fg_Other(); return p; } // W
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:92: warning: 'fT_ucp' is declared to return thread-local data of the thre{{.*}}
-// CHECK-MESSAGES-TLOLD: :[[@LINE-2]]:92: warning: 'fT_ucp' is declared to return thread-local data of the thre{{.*}}
 DMibReturnsThreadLocal CPlain *fT_ur() { CPlain *p = &t_X; fg_UR(p); fg_Other(); return p; } // W
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:89: warning: 'fT_ur' is declared to return thread-local data of the threa{{.*}}
-// CHECK-MESSAGES-TLOLD: :[[@LINE-2]]:89: warning: 'fT_ur' is declared to return thread-local data of the threa{{.*}}
 DMibReturnsThreadLocal CPlain *fT_uv() { CPlain *p = &t_X; fg_UV(p); fg_Other(); return p; } // C
 DMibReturnsThreadLocal CPlain *fT_view_aggregate() { CPlain *p = &t_X; fg_UView(CView{p}); fg_Other(); return p; } // W
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:111: warning: 'fT_view_aggregate' is declared to return thread-local data {{.*}}
-// CHECK-MESSAGES-TLOLD: :[[@LINE-2]]:111: warning: 'fT_view_aggregate' is declared to return thread-local data {{.*}}
 DMibReturnsThreadLocal CPlain *fT_view_ctor() { CPlain *p = &t_X; fg_UViewC(CViewC(p)); fg_Other(); return p; } // C (new: taken, the object constructed can hold it)
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:108: warning: 'fT_view_ctor' is declared to return thread-local data of th{{.*}}
 DMibReturnsThreadLocal CPlain *fT_vis_no() { CPlain *p = &t_X; fg_VisNo(p); fg_Other(); return p; } // C (new: taken, a body here)
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:96: warning: 'fT_vis_no' is declared to return thread-local data of the t{{.*}}
 DMibReturnsThreadLocal CPlain *fT_vis_keep() { CPlain *p = &t_X; fg_VisKeep(p); fg_Other(); return p; } // W
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:100: warning: 'fT_vis_keep' is declared to return thread-local data of the{{.*}}
-// CHECK-MESSAGES-TLOLD: :[[@LINE-2]]:100: warning: 'fT_vis_keep' is declared to return thread-local data of the{{.*}}
 DMibReturnsThreadLocal CPlain *fT_vis_passk() { CPlain *p = &t_X; fg_VisPassK(p); fg_Other(); return p; } // W
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:102: warning: 'fT_vis_passk' is declared to return thread-local data of th{{.*}}
-// CHECK-MESSAGES-TLOLD: :[[@LINE-2]]:102: warning: 'fT_vis_passk' is declared to return thread-local data of th{{.*}}
 DMibReturnsThreadLocal CPlain *fT_ctor() { CPlain *p = &t_X; CC c(p); fg_Other(); return p; } // C
 DMibReturnsThreadLocal CPlain *fT_ctor_k() { CPlain *p = &t_X; CC c(p, 0); fg_Other(); return p; } // C (new: taken, declared to keep it; the old engine ignores the declaration on a constructor)
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:95: warning: 'fT_ctor_k' is declared to return thread-local data of the t{{.*}}
@@ -356,16 +349,13 @@ DMibReturnsThreadLocal CPlain *fT_op_free() { CPlain *p = &t_X; CW{} << p; fg_Ot
 DMibReturnsThreadLocal CPlain *fT_var_t() { CPlain *p = &t_X; fg_VarT(p); fg_Other(); return p; } // C
 DMibReturnsThreadLocal CPlain *fT_var_tk() { CPlain *p = &t_X; fg_VarK(p); fg_Other(); return p; } // W
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:95: warning: 'fT_var_tk' is declared to return thread-local data of the t{{.*}}
-// CHECK-MESSAGES-TLOLD: :[[@LINE-2]]:95: warning: 'fT_var_tk' is declared to return thread-local data of the t{{.*}}
 DMibReturnsThreadLocal CPlain *fT_co() { CPlain *p = &t_X; fg_Co(p); fg_Other(); return p; } // C
 DMibReturnsThreadLocal CPlain *fT_co_k() { CPlain *p = &t_X; fg_CoK(p); fg_Other(); return p; } // W
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:92: warning: 'fT_co_k' is declared to return thread-local data of the thr{{.*}}
-// CHECK-MESSAGES-TLOLD: :[[@LINE-2]]:92: warning: 'fT_co_k' is declared to return thread-local data of the thr{{.*}}
 DMibReturnsThreadLocal CPlain *fT_ret_dropped() { CPlain *p = &t_X; fg_Ret(p); fg_Other(); return p; } // C (new: taken, its result can refer to it)
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:99: warning: 'fT_ret_dropped' is declared to return thread-local data of {{.*}}
 DMibReturnsThreadLocal CPlain *fT_ret_bound() { CPlain *p = &t_X; T *const &r = fg_Ret(p); (void)r; fg_Other(); return p; } // W
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:120: warning: 'fT_ret_bound' is declared to return thread-local data of th{{.*}}
-// CHECK-MESSAGES-TLOLD: :[[@LINE-2]]:120: warning: 'fT_ret_bound' is declared to return thread-local data of th{{.*}}
 DMibReturnsThreadLocal CPlain *fT_wrap() { CPlain *p = &t_X; CHolds h = fg_Wrap(p); (void)h; fg_Other(); return p; } // C (new: taken, its result can hold it)
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:113: warning: 'fT_wrap' is declared to return thread-local data of the thr{{.*}}
 DMibReturnsThreadLocal CPlain *fT_reset_good() { CPlain *p = &t_X; fg_UCR(p); p = &t_X; fg_Other(); return p; } // C
@@ -375,30 +365,23 @@ DMibReturnsThreadLocal CPlain *fT_named_ref() { CPlain *p = &t_X; T *const &r = 
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:114: warning: 'fT_named_ref' is declared to return thread-local data of th{{.*}}
 DMibReturnsThreadLocal CPlain *fT_named_ref_k() { CPlain *p = &t_X; T *const &r = p; fg_KCR(r); fg_Other(); return p; } // W
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:116: warning: 'fT_named_ref_k' is declared to return thread-local data of {{.*}}
-// CHECK-MESSAGES-TLOLD: :[[@LINE-2]]:116: warning: 'fT_named_ref_k' is declared to return thread-local data of {{.*}}
 DMibReturnsThreadLocal CPlain *fT_const_helper() { CPlain *p = &t_X; fg_UCR(fg_Const(p)); fg_Other(); return p; } // W
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:110: warning: 'fT_const_helper' is declared to return thread-local data of{{.*}}
-// CHECK-MESSAGES-TLOLD: :[[@LINE-2]]:110: warning: 'fT_const_helper' is declared to return thread-local data of{{.*}}
 DMibReturnsThreadLocal CPlain *fT_lambda_inplace() { CPlain *p = &t_X; [&] { fg_UCR(p); }(); fg_Other(); return p; } // C (new: reported, list D's reaching rule leaves out a local bound to a reference or used in a lambda)
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:113: warning: 'fT_lambda_inplace' is declared to return thread-local data {{.*}}
 DMibReturnsThreadLocal CPlain *fT_lambda_init_inplace() { CPlain *p = &t_X; [&r = fg_Const(p)] { fg_UCR(r); }(); fg_Other(); return p; } // W
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:133: warning: 'fT_lambda_init_inplace' is declared to return thread-local {{.*}}
-// CHECK-MESSAGES-TLOLD: :[[@LINE-2]]:133: warning: 'fT_lambda_init_inplace' is declared to return thread-local {{.*}}
 DMibReturnsThreadLocal CPlain *fT_lambda_leaving() { CPlain *p = &t_X; auto fL = [&] { fg_UCR(p); }; fg_Other(); fL(); fg_Other(); return p; } // W
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:139: warning: 'fT_lambda_leaving' is declared to return thread-local data {{.*}}
-// CHECK-MESSAGES-TLOLD: :[[@LINE-2]]:139: warning: 'fT_lambda_leaving' is declared to return thread-local data {{.*}}
 DMibReturnsThreadLocal CPlain *fT_static_cast_const() { CPlain *p = &t_X; fg_UCR(static_cast<T *const &>(p)); fg_Other(); return p; } // C
 DMibReturnsThreadLocal CPlain *fT_cond() { CPlain *p = &t_X; fg_UCR(true ? p : p); fg_Other(); return p; } // C (new: its address taken by the conditional)
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:103: warning: 'fT_cond' is declared to return thread-local data of the thr{{.*}}
 DMibReturnsThreadLocal CPlain *fT_W_ucr_bad() { CPlain *p = &t_X; fg_UCR(p); p = fg_Unknown(); fg_Other(); return p; } // W
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:115: warning: 'fT_W_ucr_bad' is declared to return thread-local data of th{{.*}}
-// CHECK-MESSAGES-TLOLD: :[[@LINE-2]]:115: warning: 'fT_W_ucr_bad' is declared to return thread-local data of th{{.*}}
 DMibReturnsThreadLocal CPlain *fT_W_loop_bad() { CPlain *p = &t_X; for (int i = 0; i < 3; ++i) { fg_UCR(p); p = fg_Unknown(); } fg_Other(); return p; } // W
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:148: warning: 'fT_W_loop_bad' is declared to return thread-local data of t{{.*}}
-// CHECK-MESSAGES-TLOLD: :[[@LINE-2]]:148: warning: 'fT_W_loop_bad' is declared to return thread-local data of t{{.*}}
 DMibReturnsThreadLocal CPlain *fT_W_named_ref_bad() { CPlain *p = &t_X; T *const &r = p; fg_UCR(r); p = fg_Unknown(); fg_Other(); return p; } // W
 // CHECK-MESSAGES-TLNEW: :[[@LINE-1]]:138: warning: 'fT_W_named_ref_bad' is declared to return thread-local data{{.*}}
-// CHECK-MESSAGES-TLOLD: :[[@LINE-2]]:138: warning: 'fT_W_named_ref_bad' is declared to return thread-local data{{.*}}
 }
 namespace N_entries
 {

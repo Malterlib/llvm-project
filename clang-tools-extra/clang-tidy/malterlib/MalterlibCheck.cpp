@@ -564,11 +564,17 @@ unsigned MalterlibCheck::unsignedOption(StringRef Name,
 }
 
 void MalterlibCheck::engineOptionsDiag(
-    StringRef BadEngine, llvm::ArrayRef<std::string> UnknownRules) {
+    StringRef BadEngine, StringRef NoOldEngine,
+    llvm::ArrayRef<std::string> UnknownRules) {
   if (!BadEngine.empty())
     configurationDiag("invalid configuration value '%0' for option '%1'; "
                       "expected 'old', 'new' or 'both'")
         << BadEngine << (CheckName + ".Engine");
+  if (!NoOldEngine.empty())
+    configurationDiag("invalid configuration value '%0' for option '%1'; "
+                      "the rules of this check have no old engine: expected "
+                      "'new'")
+        << NoOldEngine << (CheckName + ".Engine");
   for (const std::string &Rule : UnknownRules)
     configurationDiag("invalid configuration value '%0' in option '%1'; "
                       "expected the annotations of the new engine's rules "

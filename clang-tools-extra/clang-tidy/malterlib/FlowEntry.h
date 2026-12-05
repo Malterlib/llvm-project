@@ -102,6 +102,12 @@ CEngineRun runFlowEngine(
     const CKeepsOptions *Keeps = nullptr,
     flow::CRemovals *Removals = nullptr);
 
+/// Of `both`: whether \p Each is of a rule both engines decide (\p Engines;
+/// a rule without an old engine is the new engine's alone); of a refused root,
+/// whether one of the rules that need it is.
+bool comparedFinding(const CEngineFinding &Each,
+                     const flow::CEngineSelection &Engines);
+
 /// Of `both`: each difference between \p Old (the old engine's findings,
 /// made unique here) and \p New, given to \p Difference with whether it is
 /// the old engine's.

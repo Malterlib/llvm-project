@@ -44,7 +44,6 @@ public:
     Repeated.invalidate();
     PatternsOf = nullptr;
     CheckedDefaults.clear();
-    OldReturns.clear();
     Unit = nullptr;
   }
   void onEndOfTranslationUnit() override;
@@ -69,10 +68,6 @@ private:
                  const CheckedInit *Initializer = nullptr);
   /// Checks the initializer \p Init of a global, a static member or a
   /// default member initializer.
-  /// Reports each return of \p Function, declared `DMibReturnsThreadLocal`
-  /// or `DMibReturnsGivenThreadLocal`, that doesn't give what it states.
-  void checkDeclaredReturns(const FunctionDecl *Function,
-                            const CThreadLocalData &Data);
   void checkInitializer(const Expr *Init, QualType Type,
                         const std::string &Where, bool Exempt,
                         const CThreadLocalData &Data);
@@ -151,11 +146,10 @@ private:
   /// DebugLowering tells.
   void debugLowering(ASTContext &Context);
   CThreadLocalLists Lists;
-  /// Which engine verifies list D, the returns of a function declared
-  /// `DMibReturnsThreadLocal` or `DMibReturnsGivenThreadLocal` (the option
-  /// `Engine`: `old`, `new` or `both`, when given; otherwise the new engine's
-  /// when the option `NewEngineRules` names it, CEngineSelection; CONTRACTS.md
-  /// §2.8).
+  /// The options `Engine` and `NewEngineRules`, read only to report a value
+  /// that names nothing: list D, the returns of a function declared
+  /// `DMibReturnsThreadLocal` or `DMibReturnsGivenThreadLocal` (CONTRACTS.md
+  /// §2.8), has no old engine (CEngineSelection).
   const std::string EngineOption;
   const std::string NewEngineRules;
   const flow::CEngineSelection Engines;
@@ -167,11 +161,8 @@ private:
   /// check's facts of declarations and leaves to it the casts it reports
   /// (CONTRACTS.md §2.12 phase 2).
   CCastAwayConstOptions CastAwayConst;
-  /// Of `both`, the old engine's findings of list D, compared with the new
-  /// engine's at the end of the translation unit.
-  std::vector<CEngineFinding> OldReturns;
   ASTContext *Unit = nullptr;
-  /// The new engine of the translation unit for list D, under the option.
+  /// The new engine of the translation unit for list D.
   void runNewEngine(ASTContext &Context);
   /// What is thread-local data in the translation unit checked, while it is.
   const CThreadLocalData *Classifier = nullptr;

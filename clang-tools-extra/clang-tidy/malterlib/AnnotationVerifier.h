@@ -222,10 +222,6 @@ struct CTrackedValues {
 /// category and the load around it.
 CTrackedValues trackedValuesAt(const VarDecl *Local, const Stmt *At);
 
-/// Whether \p Type is that of a slot: a pointer, an iterator or a handle, a
-/// class with `*` or `->` (A5, rounds 331, 334).
-bool isSlotType(QualType Type, const ASTContext &Context);
-
 /// Whether \p Local is a reference that extends the lifetime of a temporary:
 /// a local of the temporary's type made with its value, on exactly that
 /// path in every list (round 337).

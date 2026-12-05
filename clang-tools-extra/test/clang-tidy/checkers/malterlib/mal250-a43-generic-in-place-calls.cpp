@@ -1,5 +1,4 @@
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-coroutine-lambda-call %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-coroutine-lambda-call.Engine: new}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=OLD %s malterlib-coroutine-lambda-call %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-coroutine-lambda-call.Engine: old}}" -- -I %S/Inputs
 
 // Assignment 43 item 6 (LOWERING.md "Side branch: generic lambdas in place"): DMibKeepsGivenFunction and
 // DMibRunsGivenFunctionInPlace (which has no old engine) through a generic lambda called where it is written, lowered
@@ -16,24 +15,16 @@ struct CRunK { TCFuture<int> operator () () const; };
 template <typename F> DMibKeepsGivenFunction TCFuture<int> fg_Keeps(F _f);
 template <typename F> TCFuture<int> fg_Drops(F _f);
 DMibKeepsGivenFunction TCFuture<int> k01(CRunK _f) { [&](auto) { (void)fg_Keeps(_f); }(0); return {}; } // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:55: warning: 'k01' is declared to keep the callable it is given (DMibKeep{{.*}}
 DMibKeepsGivenFunction TCFuture<int> k02(CRunK _f) { [&](auto) { (void)fg_Drops(_f); }(0); return {}; } // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:81: warning: 'k02' is declared to keep the callable it is given (DMibKeep{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:55: warning: 'k02' is declared to keep the callable it is given (DMibKeep{{.*}}
 DMibKeepsGivenFunction TCFuture<int> k03(CRunK _f) { [=](auto) { (void)fg_Keeps(_f); }(0); return {}; } // C by copy
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:55: warning: 'k03' is declared to keep the callable it is given (DMibKeep{{.*}}
 DMibKeepsGivenFunction TCFuture<int> k04(CRunK _f) { [&]<class T>(T) { (void)fg_Keeps(_f); }(0); return {}; } // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:55: warning: 'k04' is declared to keep the callable it is given (DMibKeep{{.*}}
 DMibKeepsGivenFunction TCFuture<int> k05(CRunK _f) { [&] { [&](auto) { (void)fg_Keeps(_f); }(0); }(); return {}; } // C nested
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:61: warning: 'k05' is declared to keep the callable it is given (DMibKeep{{.*}}
 DMibKeepsGivenFunction TCFuture<int> k06(CRunK _f) { [&](auto) { (void)_f; }(0); co_await _f(); co_return 0; } // C awaited after
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:55: warning: 'k06' is declared to keep the callable it is given (DMibKeep{{.*}}
 DMibKeepsGivenFunction TCFuture<int> k07(CRunK _f) { [&](auto) { fg_Store(_f); }(0); co_await _f(); co_return 0; } // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:75: warning: 'k07' is declared to keep the callable it is given (DMibKeep{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:55: warning: 'k07' is declared to keep the callable it is given (DMibKeep{{.*}}
 DMibKeepsGivenFunction TCFuture<int> k08(CRunK _f) { [&](this auto const &) { (void)fg_Keeps(_f); }(); return {}; } // LIMIT
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:55: warning: 'k08' is declared to keep the callable it is given (DMibKeep{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:55: warning: 'k08' is declared to keep the callable it is given (DMibKeep{{.*}}
 
 // DMibRunsGivenFunctionInPlace (no old engine).
 struct CRun { int operator () (int) const; };

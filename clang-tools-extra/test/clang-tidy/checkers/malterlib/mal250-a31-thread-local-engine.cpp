@@ -1,7 +1,6 @@
 // RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.Engine: new, malterlib-thread-local-storage.DebugExclusions: engine}}" %s -- -std=c++23 -I %S/Inputs 2>/dev/null | FileCheck %s --check-prefix=RAN
 // RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.Engine: new, malterlib-thread-local-storage.DebugExclusions: engine}}" %s -- -std=c++23 -I %S/Inputs -DNO_ANNOTATION 2>/dev/null | FileCheck %s --check-prefix=SKIPPED
 // RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.Engine: new}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --check-prefix=NEW --implicit-check-not="warning:"
-// RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.Engine: both}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --check-prefix=BOTH
 
 // Assignment 31 (CONTRACTS.md §2.8, SOLVER.md §9d): list D on the new core is verified by malterlib-thread-local-storage
 // under its own option `Engine` (old, new, both). The engine runs only in a translation unit that declares a function
@@ -44,14 +43,12 @@ DMibReturnsThreadLocal CPlain *fg_ThroughLocal()
 	return pFunction();
 }
 #endif
-// BOTH-NOT: :25:17: warning:
 #ifndef NO_ANNOTATION
 // A function carrying the annotation that the lowering refuses: warned, once, naming the rule.
 DMibReturnsThreadLocal CPlain *fg_RefusedAnnotated(int _i)
 {
 	void *pLabel = &&Done;
 // NEW: :[[@LINE-1]]:17: warning: 'fg_RefusedAnnotated' is not analysed by the malterlib checks because it uses the address of a label; nothing in it is verified or credited (DMibReturnsThreadLocal)
-// BOTH: :[[@LINE-2]]:17: warning: engine difference (DMibReturnsThreadLocal): the new engine reports 'fg_RefusedAnnotated' here (not analysed)
 	goto *pLabel;
 Done:
 	return _i ? &t_X : nullptr;

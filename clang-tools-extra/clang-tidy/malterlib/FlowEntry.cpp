@@ -505,6 +505,15 @@ CEngineRun runFlowEngine(
   return Run;
 }
 
+bool comparedFinding(const CEngineFinding &Each,
+                     const flow::CEngineSelection &Engines) {
+  if (Each.Kind == CEngineFinding::EKind::Refused)
+    return llvm::any_of(Each.Rules, [&](flow::EAnnotation Rule) {
+      return Engines.of(Rule) == flow::EEngine::Both;
+    });
+  return Engines.of(Each.Annotation) == flow::EEngine::Both;
+}
+
 void engineDifferences(
     std::vector<CEngineFinding> &Old, const std::vector<CEngineFinding> &New,
     const SourceManager &SM,

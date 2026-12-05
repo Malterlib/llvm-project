@@ -127,15 +127,17 @@ int *p02(DMibReturnsPart() CPart &_Part) { int *v = &g_Shared; int *r = nullptr;
 int *p03(DMibReturnsPart() CPart &_Part) { int *v = &_Part.m_Value; int *r = nullptr; [&](auto... a) { r = v; }(0, 1); return r; } // C
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:127: warning: 'p03' is declared to return a part of what it is given (DMib{{.*}}
 
-// DMibNotGivenBack (no old engine).
+// DMibNotGivenBack (no old engine: the new engine verifies it under `Engine: old` too).
 struct CE { int m_V = 0; };
 inline CE g_E;
 struct CHint { CE *m_pEntry = nullptr; };
 CE *n01(DMibNotGivenBack CHint &_Hint) { return [&](auto) { (void)_Hint; return &g_E; }(0); } // C
 CE *n02(DMibNotGivenBack CHint &_Hint) { return [&](auto) { return _Hint.m_pEntry; }(0); } // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:49: warning: 'n02' is declared not to give back what '_Hint' is given (DM{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:49: warning: 'n02' is declared not to give back what '_Hint' is given (DM{{.*}}
 CE *n03(DMibNotGivenBack CHint &_Hint) { CE *v = _Hint.m_pEntry; CE *r = nullptr; [&](auto v) { r = v; }(v); return r; } // W through the argument
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:117: warning: 'n03' is declared not to give back what '_Hint' is given (DM{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:117: warning: 'n03' is declared not to give back what '_Hint' is given (DM{{.*}}
 
 // DMibSetInConstructor.
 struct CN

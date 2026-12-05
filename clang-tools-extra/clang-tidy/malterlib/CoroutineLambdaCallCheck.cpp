@@ -32,13 +32,16 @@ CoroutineLambdaCallCheck::CoroutineLambdaCallCheck(StringRef Name,
       EngineOption(Options.get("Engine", "")),
       NewEngineRules(Options.get("NewEngineRules",
                                  flow::DefaultNewEngineRules)),
-      Engines(EngineOption, NewEngineRules),
+      Engines(EngineOption, NewEngineRules,
+              {flow::EAnnotation::KeepsGivenFunction,
+               flow::EAnnotation::RunsGivenFunctionInPlace}),
       DebugExclusions(Options.get("DebugExclusions", "")) {
   splitOptionList(FutureTypes, FutureTypeList);
   // The transitional options `Engine`, `NewEngineRules` and `DebugExclusions`
   // are not documented, on purpose: they go with the old engine. A value
   // that names nothing is reported.
-  engineOptionsDiag(Engines.BadEngine, Engines.UnknownRules);
+  engineOptionsDiag(Engines.BadEngine, Engines.NoOldEngine,
+                    Engines.UnknownRules);
 }
 
 void CoroutineLambdaCallCheck::storeCheckOptions(
@@ -730,9 +733,17 @@ void CoroutineLambdaCallCheck::runNewEngine(ASTContext &Context) {
       Report(Each);
     return;
   }
-  // `both`: every difference, as its own report with both verdicts.
+  // `both`: of the rules both engines decide, every difference, as its own
+  // report with both verdicts; a finding of a rule without an old engine is
+  // the new engine's own.
+  std::vector<CEngineFinding> Compared;
+  for (const CEngineFinding &Each : Run.Findings)
+    if (comparedFinding(Each, Engines))
+      Compared.push_back(Each);
+    else
+      Report(Each);
   engineDifferences(
-      OldKeeps, Run.Findings, Context.getSourceManager(),
+      OldKeeps, Compared, Context.getSourceManager(),
       [&](const CEngineFinding &Each, bool bOld) {
         if (bOld)
           diag(Each.At, "engine difference (%2): the old engine reports %0 "

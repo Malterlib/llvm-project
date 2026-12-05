@@ -8,7 +8,6 @@
 
 #include "ThreadLocalStorageCheck.h"
 #include "ActorAnnotations.h"
-#include "AnnotationVerifier.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
 #include "FlowContracts.h"
@@ -1889,13 +1888,16 @@ ThreadLocalStorageCheck::ThreadLocalStorageCheck(StringRef Name,
       EngineOption(Options.get("Engine", "")),
       NewEngineRules(Options.get("NewEngineRules",
                                  flow::DefaultNewEngineRules)),
-      Engines(EngineOption, NewEngineRules),
+      Engines(EngineOption, NewEngineRules,
+              {flow::EAnnotation::ReturnsThreadLocal,
+               flow::EAnnotation::ReturnsGivenThreadLocal}),
       DebugExclusions(Options.get("DebugExclusions", "")) {
   CastAwayConst = castAwayConstOptions(*this);
   // The transitional options `Engine`, `NewEngineRules` and `DebugExclusions`
   // are not documented, on purpose: they go with the old engine. A value
   // that names nothing is reported.
-  engineOptionsDiag(Engines.BadEngine, Engines.UnknownRules);
+  engineOptionsDiag(Engines.BadEngine, Engines.NoOldEngine,
+                    Engines.UnknownRules);
   splitOptionList(ThreadLocalFunctions, Lists.Functions);
   splitOptionList(ThreadLocalTypes, Lists.Types);
   splitOptionList(ThreadLocalScopeTypes, Lists.ScopeTypes);
@@ -3460,390 +3462,18 @@ void ThreadLocalStorageCheck::check(const MatchFinder::MatchResult &Result) {
       Scope.emplace(*this, Body);
     if (!Implementation)
       checkRoot(Body->getBody(), Body, Body, Data);
-    checkDeclaredReturns(Body, Data);
-  }
-}
-
-/// What provenThreadLocal decided of each (local, use, form), for one
-/// function's returns (checkDeclaredReturns clears it).
-static thread_local TCCycleMemo<std::tuple<const VarDecl *, const Stmt *, bool>,
-                                bool>
-    ProvenLocals;
-
-/// Whether \p E, what a function declared `DMibReturnsThreadLocal` (or with
-/// \p Given `DMibReturnsGivenThreadLocal`) returns, is proven to be what it
-/// states, by VERIFY-GRAMMAR.md section D and nothing else: null; a
-/// `thread_local` variable or a part of it by containment (of the calling
-/// thread only); what a call of a function annotated the same way gives, or
-/// of a listed one, of the calling thread called with nothing but its object,
-/// of a thread named called with the thread (isExplicitThread); a local
-/// reference, or a tracked local (isTrackedLocal), each of whose reaching
-/// values is proven; both sides of a conditional, the right one of a comma,
-/// an implicit, const-adding or derived-to-base conversion, an explicit cast
-/// of a proven pointer to another pointer type, a recognised move or forward
-/// (isRecognisedMoveOrForward), and what a callee declared `DMibReturnsPart`
-/// gives when each part it names is proven. Otherwise not.
-static bool provenThreadLocal(const Expr *E, bool Given,
-                              const CThreadLocalData &Data,
-                              ASTContext &Context, int Depth = 0) {
-  if (!E || (Depth > 32 && depthCutOff()) || E->getType().isNull())
-    return false;
-  // The one look-through of every proof (ignoreParenNoOp, round 334).
-  E = ignoreParenNoOp(E);
-  auto Next = [&](const Expr *Sub) {
-    return provenThreadLocal(Sub, Given, Data, Context, Depth + 1);
-  };
-  // Null by the lists' one definition (isNullPointerValue, round 338).
-  if (isNullPointerValue(E, Context))
-    return true;
-  // A braced initializer of one value is that value (bracedValue, round
-  // 361), as in list B.
-  if (const Expr *Value = bracedValue(E))
-    return Next(Value);
-  // A temporary is never thread-local data as a place, a reference to a
-  // temporary pointer slot; only the value loaded from it is judged (round
-  // 331).
-  if (isa<MaterializeTemporaryExpr>(E))
-    return false;
-  if (const auto *Cast = dyn_cast<CastExpr>(E)) {
-    // Written, only one that adds const or converts to a base.
-    if (const auto *Written = dyn_cast<ExplicitCastExpr>(Cast)) {
-      auto Referent = [](QualType Type) {
-        return Type->isPointerType() ? Type->getPointeeType()
-                                     : Type.getNonReferenceType();
-      };
-      const QualType To = Referent(Written->getType());
-      const QualType From = Referent(Written->getSubExpr()->getType());
-      if (Written->getCastKind() == CK_NoOp &&
-          !(Context.hasSameUnqualifiedType(To, From) &&
-            To.isAtLeastAsQualifiedAs(From, Context)))
-        return false;
-      // A proven pointer cast to another pointer type designates the same
-      // storage.
-      if (Written->getType()->isPointerType() &&
-          Written->getSubExpr()->getType()->isPointerType() &&
-          (Written->getCastKind() == CK_BitCast ||
-           Written->getCastKind() == CK_BaseToDerived))
-        return Next(Written->getSubExpr());
-    }
-    switch (Cast->getCastKind()) {
-    case CK_NoOp:
-    case CK_DerivedToBase:
-    case CK_UncheckedDerivedToBase:
-    case CK_ArrayToPointerDecay:
-      return Next(Cast->getSubExpr());
-    // A pointer as one to `void`, implicitly, the same storage (as in B).
-    case CK_BitCast:
-      return isa<ImplicitCastExpr>(Cast) && Cast->getType()->isVoidPointerType()
-                 ? Next(Cast->getSubExpr())
-                 : false;
-    // A conversion function is a call: proven when it is declared so,
-    // `TCThreadLocal::operator t_CData *`, by the call's own rule.
-    case CK_UserDefinedConversion:
-      return Next(Cast->getSubExpr());
-    // A pointer loaded: of a local, what its values are; of anything else,
-    // what is stored there, which isn't a part of it.
-    case CK_LValueToRValue: {
-      // Past the xvalue a return of a local makes of it, also by a
-      // recognised move; of a conditional each arm and of a comma its right
-      // side, loaded alike (round 326).
-      TCRecursive<bool(const Expr *, int)> Loaded = [&](const Expr *G,
-                                                        int Steps) -> bool {
-        if (!G || (Steps > 16 && depthCutOff()))
-          return false;
-        G = ignoreParenNoOp(G);
-        if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(G))
-          return Next(Temporary->getSubExpr());
-        if (const auto *Moved = dyn_cast<CallExpr>(G);
-            Moved && isRecognisedMoveOrForward(Moved))
-          return Loaded(Moved->getArg(0), Steps + 1);
-        if (const auto *Conditional = dyn_cast<ConditionalOperator>(G))
-          return Loaded(Conditional->getTrueExpr(), Steps + 1) &&
-                 Loaded(Conditional->getFalseExpr(), Steps + 1);
-        if (const auto *Comma = dyn_cast<BinaryOperator>(G);
-            Comma && Comma->isCommaOp())
-          return Loaded(Comma->getRHS(), Steps + 1);
-        const auto *Ref = dyn_cast<DeclRefExpr>(G);
-        const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
-        if (!Local || standsFor(Ref, Context) != Local ||
-            !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
-            !Local->getType().getNonReferenceType()->isPointerType())
-          return false;
-        // Its values at the use, by the one routine the lists share
-        // (trackedValuesAt), each whole, a conditional with its load
-        // (round 328); memoized per (local, use), a pair met again while it
-        // is decided contributing nothing (TCCycleMemo, round 330).
-        return ProvenLocals.get(
-            std::make_tuple(Local, static_cast<const Stmt *>(Ref), Given), true,
-            [&] {
-              const CTrackedValues Values = trackedValuesAt(Local, Ref);
-              return Values.Kind == CTrackedValues::EKind::Values &&
-                     !Values.Given && !Values.Values.empty() &&
-                     llvm::all_of(Values.Values, [&](const auto &Value) {
-                       // Its depth anew (TCCycleMemo, round 331).
-                       return !Value.second &&
-                              provenThreadLocal(Value.first, Given, Data,
-                                                Context, 0);
-                     });
-            },
-            [](bool A, bool B) { return A && B; });
-      };
-      return Loaded(Cast->getSubExpr(), 0);
-    }
-    default:
-      return false;
-    }
-  }
-  if (const auto *Conditional = dyn_cast<ConditionalOperator>(E))
-    return Next(Conditional->getTrueExpr()) &&
-           Next(Conditional->getFalseExpr());
-  if (const auto *Comma = dyn_cast<BinaryOperator>(E);
-      Comma && Comma->isCommaOp())
-    return Next(Comma->getRHS());
-  // A part by containment, its address, and what a proven pointer points to.
-  if (const auto *Unary = dyn_cast<UnaryOperator>(E);
-      Unary && (Unary->getOpcode() == UO_AddrOf ||
-                Unary->getOpcode() == UO_Deref))
-    return Next(Unary->getSubExpr());
-  if (const auto *Member = dyn_cast<MemberExpr>(E)) {
-    // A static thread_local data member named through member access is the
-    // variable (round 337).
-    if (const auto *Static = dyn_cast<VarDecl>(Member->getMemberDecl()))
-      return Static->getTLSKind() != VarDecl::TLS_None && !Given &&
-             !Static->getType()->isReferenceType();
-    const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
-    return Field && !Field->getType()->isReferenceType() &&
-           Next(Member->getBase());
-  }
-  if (const auto *Element = dyn_cast<ArraySubscriptExpr>(E))
-    return Element->getBase()->IgnoreParenImpCasts()->getType()->isArrayType() &&
-           Next(Element->getBase());
-  if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
-    // A structured binding of a thread_local decomposition names what it
-    // binds, a part by containment when that is a member or an element held
-    // in it, as the credit side has it (round 338); of a reference
-    // decomposition, `auto &[a, b] = t_Array`, alike a part of what the
-    // reference is bound to (round 339).
-    if (const auto *Binding = dyn_cast<BindingDecl>(Ref->getDecl())) {
-      const auto *Decomposed =
-          dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
-      return Decomposed &&
-             (Decomposed->getTLSKind() != VarDecl::TLS_None ||
-              Decomposed->getType()->isReferenceType()) &&
-             Binding->getBinding() && Next(Binding->getBinding());
-    }
-    const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
-    // What the name stands for first (standsFor, round 330).
-    if (!Variable || standsFor(Ref, Context) != Variable)
-      return false;
-    if (Variable->getTLSKind() != VarDecl::TLS_None)
-      return !Given && !Variable->getType()->isReferenceType();
-    // A local reference is what it is bound to, not of a local slot
-    // (trackedValuesAt).
-    if (Variable->hasLocalStorage() && !isa<ParmVarDecl>(Variable) &&
-        Variable->getType()->isReferenceType() && Variable->getInit())
-      return trackedValuesAt(Variable, Ref).Kind ==
-                 CTrackedValues::EKind::NotSlot &&
-             Next(Variable->getInit());
-    return false;
-  }
-  // A copy or move of an iterator or a handle, `return It;`, of a tracked
-  // local of class type by the one routine of the lists (round 334).
-  if (const auto *Construct = dyn_cast<CXXConstructExpr>(E);
-      Construct && Construct->getNumArgs() == 1 &&
-      Construct->getConstructor() &&
-      Construct->getConstructor()->isCopyOrMoveConstructor() &&
-      isSlotType(Construct->getType(), Context)) {
-    // Of a conditional each arm and of a comma its right side, copied alike,
-    // as the pointer form is loaded (round 337).
-    TCRecursive<bool(const Expr *, int)> Copied = [&](const Expr *Of,
-                                                      int Steps) -> bool {
-      if (!Of || (Steps > 16 && depthCutOff()))
-        return false;
-      Of = ignoreParenNoOp(Of);
-      if (const auto *Moved = dyn_cast<CallExpr>(Of);
-          Moved && isRecognisedMoveOrForward(Moved))
-        return Copied(Moved->getArg(0), Steps + 1);
-      if (const auto *Conditional = dyn_cast<ConditionalOperator>(Of);
-          Conditional && Conditional->isGLValue())
-        return Copied(Conditional->getTrueExpr(), Steps + 1) &&
-               Copied(Conditional->getFalseExpr(), Steps + 1);
-      if (const auto *Comma = dyn_cast<BinaryOperator>(Of);
-          Comma && Comma->isCommaOp() && Comma->isGLValue())
-        return Copied(Comma->getRHS(), Steps + 1);
-      const auto *Ref = dyn_cast<DeclRefExpr>(Of);
-      const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
-      // Out of a prvalue, what it is; out of a place that isn't a tracked
-      // local (a thread_local variable, a member), a load of that place,
-      // judged exactly as a pointer read from it is: not proven (round 335).
-      if (!Local || standsFor(Ref, Context) != Local ||
-          !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
-          (Local->getType()->isReferenceType() &&
-           !isExtendingReference(Local))) {
-        const Expr *Value = Of;
-        if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Value))
-          Value = ignoreParenNoOp(Temporary->getSubExpr());
-        return Value->isPRValue() && Next(Value);
-      }
-      return ProvenLocals.get(
-          std::make_tuple(Local, static_cast<const Stmt *>(Ref), Given), true,
-          [&] {
-            const CTrackedValues Values = trackedValuesAt(Local, Ref);
-            return Values.Kind == CTrackedValues::EKind::Values &&
-                   !Values.Given && !Values.Values.empty() &&
-                   llvm::all_of(Values.Values, [&](const auto &Value) {
-                     return !Value.second &&
-                            provenThreadLocal(Value.first, Given, Data, Context,
-                                              0);
-                   });
-          },
-          [](bool A, bool B) { return A && B; });
-    };
-    return Copied(Construct->getArg(0), 0);
-  }
-  if (isa<CallExpr>(E)) {
-    if (isRecognisedMoveOrForward(cast<CallExpr>(E)))
-      return Next(cast<CallExpr>(E)->getArg(0));
-    // Declared alike itself, also beside DMibReturnsPart (round 325); in the
-    // given-thread form one declared to give the calling thread's data is
-    // never proven, whatever else it carries (round 327).
-    // By the one accessor of a call's result annotation (round 353): one
-    // made on, or given, what is still being initialized proves nothing.
-    if (!resultAnnotationHolds(cast<CallExpr>(E), Context))
-      return false;
-    if (const FunctionDecl *Callee = cast<CallExpr>(E)->getDirectCallee();
-        Callee) {
-      // One still on ThreadLocalFunctions by the listed rule alone,
-      // whatever annotations it carries (rounds 331, 339): its
-      // DMibReturnsPart parts aren't consulted either.
-      if (namedFunction(Callee, Data.functions()))
-        return Given ? Data.isExplicitThread(E)
-                     : isThreadLocalData(Context, E, Data.functions());
-      if (Given ? returnsGivenThreadLocal(Callee) : returnsThreadLocal(Callee))
-        return true;
-      if (Given && returnsThreadLocal(Callee))
-        return false;
-      // Symmetrically, one declared to give the given thread's data is
-      // never the calling thread's, its DMibReturnsPart parts aside (round
-      // 328).
-      if (!Given && returnsGivenThreadLocal(Callee))
-        return false;
-    }
-    // Declared to give a part of what it is given (DMibReturnsPart):
-    // thread-local data when each part named is (VERIFY-GRAMMAR E); by the
-    // one classification (returnsLoadedPart, round 344), a place as the
-    // part is, the value a part holds as a load of it is: of a value, what
-    // it is; of a tracked local, each value it holds there; of any other
-    // place, a thread_local variable or a member, not proven, as a pointer
-    // or a copy read from it (rounds 335, 344).
-    if (const llvm::SmallVector<CReturnedPart, 2> Parts =
-            returnedPartsOf(cast<CallExpr>(E));
-        !Parts.empty())
-      return llvm::all_of(Parts, [&](const CReturnedPart &Part) {
-        if (!Part.Loaded)
-          return Next(Part.Argument);
-        // Of both readings (round 347), proven only when both are.
-        if (Part.Both && !Next(Part.Argument))
-          return false;
-        if (!Part.Slot)
-          return false;
-        const Expr *Slot = ignoreParenNoOp(Part.Slot);
-        if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Slot))
-          Slot = ignoreParenNoOp(Temporary->getSubExpr());
-        if (Slot->isPRValue())
-          return Next(Slot);
-        const auto *Ref = dyn_cast<DeclRefExpr>(Slot);
-        const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
-        if (!Local || standsFor(Ref, Context) != Local ||
-            !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
-            (Local->getType()->isReferenceType() &&
-             !isExtendingReference(Local)))
-          return false;
-        return ProvenLocals.get(
-            std::make_tuple(Local, static_cast<const Stmt *>(Ref), Given), true,
-            [&] {
-              const CTrackedValues Values = trackedValuesAt(Local, Ref);
-              return Values.Kind == CTrackedValues::EKind::Values &&
-                     !Values.Given && !Values.Values.empty() &&
-                     llvm::all_of(Values.Values, [&](const auto &Value) {
-                       return !Value.second &&
-                              provenThreadLocal(Value.first, Given, Data,
-                                                Context, 0);
-                     });
-            },
-            [](bool A, bool B) { return A && B; });
-      });
-    const FunctionDecl *Callee = cast<CallExpr>(E)->getDirectCallee();
-    // A proof: a call through a local pointer only by what the shared
-    // routine tells (provenCallTarget, round 353), never the older answer
-    // recognition adds.
-    if (!Callee && !provenCallTarget(E, Context))
-      return false;
-    if (Given)
-      return Data.isExplicitThread(E);
-    return (Callee && returnsThreadLocal(Callee)) ||
-           isThreadLocalData(Context, E, Data.functions());
-  }
-  return false;
-}
-
-void ThreadLocalStorageCheck::checkDeclaredReturns(
-    const FunctionDecl *Function, const CThreadLocalData &Data) {
-  // Each return of a function declared to return thread-local data, by what
-  // the body and the declarations show (RULES section 0); of a template, as
-  // instantiated, where what it is given is told.
-  const bool Calling = returnsThreadLocal(Function);
-  const bool Given = returnsGivenThreadLocal(Function);
-  // Under `new` the new engine verifies them (runNewEngine).
-  if ((!Calling && !Given) || Function->isDependentContext() ||
-      Engines.of(flow::EAnnotation::ReturnsThreadLocal) == flow::EEngine::New)
-    return;
-  ProvenLocals.clear();
-  ASTContext &Context = Function->getASTContext();
-  // Each `return`, not those of the lambdas in it; a coroutine's result
-  // annotations are a misuse credited nowhere (round 326).
-  llvm::SmallVector<const Expr *, 4> Returned(
-      writtenReturns(Function, Context).begin(),
-      writtenReturns(Function, Context).end());
-  for (const Expr *Value : Returned) {
-    if (!Value || provenThreadLocal(Value, /*Given=*/!Calling, Data, Context))
-      continue;
-    const SourceLocation Loc = findingLocation(Value, Context);
-    if (Loc.isInvalid())
-      continue;
-    if (Engines.of(flow::EAnnotation::ReturnsThreadLocal) ==
-        flow::EEngine::Both)
-      OldReturns.push_back({Loc, Function, CEngineFinding::EKind::Unproven,
-                            Calling ? flow::EAnnotation::ReturnsThreadLocal
-                                    : flow::EAnnotation::ReturnsGivenThreadLocal});
-    if (Calling)
-      diag(Loc, "%0 is declared to return thread-local data of the thread "
-                "that calls it (DMibReturnsThreadLocal), but what it returns "
-                "here may not be; return only a 'thread_local' variable, what "
-                "a function declared so gives, or a part of those")
-          << Function;
-    else
-      diag(Loc, "%0 is declared to return thread-local data of the thread "
-                "its arguments name (DMibReturnsGivenThreadLocal), but what "
-                "it returns here may not be, or is the calling thread's; "
-                "return only what a function declared so, or listed and "
-                "given the thread, gives, or a part of it")
-          << Function;
   }
 }
 
 void ThreadLocalStorageCheck::onEndOfTranslationUnit() {
   // Nothing in a translation unit with an error that stops it from compiling
   // (CONTRACTS.md §5.6).
-  const flow::EEngine Engine = Engines.of(flow::EAnnotation::ReturnsThreadLocal);
-  if (Engine != flow::EEngine::Old && Unit && DebugLowering.empty() &&
-      hasUncompilableErrors(*Unit)) {
+  if (Unit && DebugLowering.empty() && hasUncompilableErrors(*Unit)) {
     if (!DebugExclusions.empty())
       llvm::outs() << "exclusion-engine not run: the translation unit has "
                       "errors\n";
-  } else if (Engine != flow::EEngine::Old && Unit && DebugLowering.empty())
+  } else if (Unit && DebugLowering.empty())
     runNewEngine(*Unit);
-  OldReturns.clear();
   Unit = nullptr;
 }
 
@@ -3855,9 +3485,8 @@ void ThreadLocalStorageCheck::runNewEngine(ASTContext &Context) {
   };
   const CListedThreadLocalScope Listed(IsListed, Lists.Functions);
   const llvm::ArrayRef<flow::CRow> Rules[] = {flow::threadLocalRows()};
-  const flow::EEngine Engine = Engines.of(flow::EAnnotation::ReturnsThreadLocal);
   CEngineRun Run = runFlowEngine(
-      Context, Rules, Engine, DebugExclusions,
+      Context, Rules, flow::EEngine::New, DebugExclusions,
       [](const flow::CRowFinding &Finding) {
         return flow::carries(Finding.Declared, Finding.Annotation);
       },
@@ -3913,28 +3542,8 @@ void ThreadLocalStorageCheck::runNewEngine(ASTContext &Context) {
                     "given the thread, gives, or a part of it")
           << Each.Declared;
   };
-  if (Engine == flow::EEngine::New) {
-    for (const CEngineFinding &Each : Run.Findings)
-      Report(Each);
-    return;
-  }
-  // `both`: every difference, as its own report with both verdicts.
-  engineDifferences(
-      OldReturns, Run.Findings, Context.getSourceManager(),
-      [&](const CEngineFinding &Each, bool bOld) {
-        if (bOld)
-          diag(Each.At, "engine difference (%2): the old engine reports %0 "
-                        "here (%1), the new engine doesn't")
-              << Each.Declared << engineFindingKindName(Each.Kind)
-              << flow::annotationName(Each.Annotation);
-        else
-          diag(Each.At, "engine difference (%2): the new engine reports %0 "
-                        "here (%1), the old engine doesn't")
-              << Each.Declared << engineFindingKindName(Each.Kind)
-              << (Each.Kind == CEngineFinding::EKind::Refused
-                      ? ruleNames(Each.Rules)
-                      : flow::annotationName(Each.Annotation).str());
-      });
+  for (const CEngineFinding &Each : Run.Findings)
+    Report(Each);
 }
 
 // What the default member initializer of \p Field gives, which the default

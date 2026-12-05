@@ -33,7 +33,12 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
       EngineOption(Options.get("Engine", "")),
       NewEngineRules(Options.get("NewEngineRules",
                                  flow::DefaultNewEngineRules)),
-      Engines(EngineOption, NewEngineRules),
+      Engines(EngineOption, NewEngineRules,
+              {flow::EAnnotation::StaticStorage,
+               flow::EAnnotation::ActorEntriesOf,
+               flow::EAnnotation::ReturnsPart, flow::EAnnotation::NotGivenBack,
+               flow::EAnnotation::SetInConstructor,
+               flow::EAnnotation::ConstMember}),
       DebugExclusions(Options.get("DebugExclusions", "")),
       DebugNoNamedOwnObject(Options.get("DebugNoNamedOwnObject", "")),
       RemovingMethods(listOption("RemovingMethods",
@@ -50,7 +55,8 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
   // The transitional options `Engine`, `NewEngineRules` and `DebugExclusions`
   // are not documented, on purpose: they go with the old engine. A value
   // that names nothing is reported.
-  engineOptionsDiag(Engines.BadEngine, Engines.UnknownRules);
+  engineOptionsDiag(Engines.BadEngine, Engines.NoOldEngine,
+                    Engines.UnknownRules);
   splitOptionList(NodeStableContainers, NodeStableContainerList);
   splitOptionList(RemovingMethods, RemovingMethodList);
   splitOptionList(IteratorMethods, IteratorMethodList);
@@ -2827,9 +2833,17 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
       reportStatic(Each, Context);
     return;
   }
-  // `both`: every difference, as its own report with both verdicts.
+  // `both`: of the rules both engines decide, every difference, as its own
+  // report with both verdicts; a finding of a rule without an old engine is
+  // the new engine's own.
+  std::vector<CStaticFinding> Compared;
+  for (const CStaticFinding &Each : Run.Findings)
+    if (comparedFinding(Each, Engines))
+      Compared.push_back(Each);
+    else
+      reportStatic(Each, Context);
   engineDifferences(
-      OldStatic, Run.Findings, Context.getSourceManager(),
+      OldStatic, Compared, Context.getSourceManager(),
       [&](const CStaticFinding &Each, bool bOld) {
         if (bOld)
           diag(Each.At, "engine difference (%2): the old engine reports %0 "

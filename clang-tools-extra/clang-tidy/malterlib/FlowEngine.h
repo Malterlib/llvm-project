@@ -39,27 +39,42 @@ inline constexpr llvm::StringLiteral DefaultNewEngineRules =
     "DMibReturnsThreadLocal;DMibKeepsGivenFunction;DMibNotGivenBack;"
     "DMibRunsGivenFunctionInPlace;DMibActorEntryCleared;DMibSetInConstructor";
 
-/// Which engine decides each rule of a check: `Engine` (`old`, `new`, `both`)
-/// when it is given decides every rule alike (what the gates use); otherwise
-/// each rule named in `NewEngineRules` is the new engine's and every other
-/// the old engine's. A valid `NewEngineRules` list replaces the default one
-/// (DefaultNewEngineRules) whole: the gates name the rules they compare. An
-/// invalid value of either option is reported and changes nothing: the
-/// check runs its default rules.
+/// Whether the rule \p Annotation is of has an old engine: the members that
+/// never change (DMibSetInConstructor, const members), DMibStaticStorage,
+/// DMibActorEntriesOf, DMibReturnsPart and DMibKeepsGivenFunction. Every other
+/// rule is the new engine's alone: list D's old engine was removed;
+/// DMibNotGivenBack and DMibRunsGivenFunctionInPlace never had one.
+bool hasOldEngine(EAnnotation Annotation);
+
+/// Which engine decides each rule of a check. A rule without an old engine
+/// (hasOldEngine) is the new engine's whatever the options say. Of the
+/// others: `Engine` (`old`, `new`, `both`) when it is given decides each
+/// alike (what the gates use); otherwise each rule named in `NewEngineRules`
+/// is the new engine's and every other the old engine's. A valid
+/// `NewEngineRules` list replaces the default one (DefaultNewEngineRules)
+/// whole: the gates name the rules they compare; naming a rule without an old
+/// engine is allowed and changes nothing. An invalid value of either option
+/// is reported and changes nothing: the check runs its default rules. So is
+/// `old` or `both` on a check none of whose rules (\p CheckRules, an
+/// annotation of each) has an old engine.
 class CEngineSelection {
 public:
   CEngineSelection(llvm::StringRef EngineOption,
-                   llvm::StringRef NewEngineRules);
+                   llvm::StringRef NewEngineRules,
+                   llvm::ArrayRef<EAnnotation> CheckRules);
   /// The engine of the rule \p Annotation is of.
   EEngine of(EAnnotation Annotation) const;
   /// Whether any of \p Annotations is decided by the new engine (alone or
   /// with the old one).
   bool anyNew(llvm::ArrayRef<EAnnotation> Annotations) const;
   /// What the options give that names nothing: an `Engine` that isn't `old`,
-  /// `new` or `both`, and each name in `NewEngineRules` that isn't an
-  /// annotation of a rule of the new engine. The checks report them as
-  /// invalid configuration values; the option they are in is then ignored.
+  /// `new` or `both`, an `Engine` of `old` or `both` on a check whose rules
+  /// have no old engine (NoOldEngine), and each name in `NewEngineRules` that
+  /// isn't an annotation of a rule of the new engine. The checks report them
+  /// as invalid configuration values; the option they are in is then
+  /// ignored.
   std::string BadEngine;
+  std::string NoOldEngine;
   llvm::SmallVector<std::string, 1> UnknownRules;
 
 private:

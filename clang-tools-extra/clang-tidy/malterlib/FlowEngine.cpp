@@ -23,11 +23,32 @@ EEngine engineOf(llvm::StringRef Text) {
   return EEngine::Old;
 }
 
+bool hasOldEngine(EAnnotation Annotation) {
+  switch (Annotation) {
+  case EAnnotation::SetInConstructor:
+  case EAnnotation::ConstMember:
+  case EAnnotation::StaticStorage:
+  case EAnnotation::ActorEntriesOf:
+  case EAnnotation::ReturnsPart:
+  case EAnnotation::KeepsGivenFunction:
+    return true;
+  case EAnnotation::ReturnsThreadLocal:
+  case EAnnotation::ReturnsGivenThreadLocal:
+  case EAnnotation::NotGivenBack:
+  case EAnnotation::RunsGivenFunctionInPlace:
+    return false;
+  }
+  return false;
+}
+
 CEngineSelection::CEngineSelection(llvm::StringRef EngineOption,
-                                   llvm::StringRef NewEngineRules) {
+                                   llvm::StringRef NewEngineRules,
+                                   llvm::ArrayRef<EAnnotation> CheckRules) {
   if (const llvm::StringRef Engine = EngineOption.trim(); !Engine.empty()) {
     if (Engine != "old" && Engine != "new" && Engine != "both")
       BadEngine = Engine.str();
+    else if (Engine != "new" && llvm::none_of(CheckRules, hasOldEngine))
+      NoOldEngine = Engine.str();
     else
       Forced = engineOf(Engine);
   }
@@ -62,6 +83,8 @@ CEngineSelection::CEngineSelection(llvm::StringRef EngineOption,
 }
 
 EEngine CEngineSelection::of(EAnnotation Annotation) const {
+  if (!hasOldEngine(Annotation))
+    return EEngine::New;
   if (Forced)
     return *Forced;
   // A rule is named by any of its annotations (list D's two are one rule).

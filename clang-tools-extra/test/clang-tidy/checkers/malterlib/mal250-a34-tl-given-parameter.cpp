@@ -1,5 +1,4 @@
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-thread-local-storage %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.Engine: new}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=OLD %s malterlib-thread-local-storage %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.Engine: old}}" -- -I %S/Inputs
 
 
 // Fix list 1 of Assignment 34, item 3 (CONTRACTS.md §2.8, after the first audit of this rule): the given form is
@@ -18,19 +17,13 @@ bool fg_B();
 DMibReturnsGivenThreadLocal CPlain &fg_GivenRef(int _Thread);
 DMibReturnsGivenThreadLocal CPlain *fg_Wrong1(int _Thread) { return ({ &fg_GivenRef(fg_CurrentThread()); }); }
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:69: warning: 'fg_Wrong1' is declared to return thread-local data of the thread its arguments name (DMibReturnsGiv{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:69: warning: 'fg_Wrong1' is declared to return thread-local data of the thread its arguments name (DMibReturnsGiv{{.*}}
 DMibReturnsGivenThreadLocal CPlain *fg_Right1(int _Thread) { return ({ &fg_GivenRef(_Thread); }); }
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:69: warning: 'fg_Right1' is declared to return thread-local data of the thread its arguments name (DMibReturnsGiv{{.*}}
 DMibReturnsGivenThreadLocal CPlain *fg_Wrong2(int _Thread) { return fg_B() ? &fg_GivenRef(fg_CurrentThread()) : throw 1; }
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:69: warning: 'fg_Wrong2' is declared to return thread-local data of the thread its arguments name (DMibReturnsGiv{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:69: warning: 'fg_Wrong2' is declared to return thread-local data of the thread its arguments name (DMibReturnsGiv{{.*}}
 DMibReturnsGivenThreadLocal CPlain *fg_Right2(int _Thread) { return fg_B() ? &fg_GivenRef(_Thread) : throw 1; }
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:69: warning: 'fg_Right2' is declared to return thread-local data of the thread its arguments name (DMibReturnsGiv{{.*}}
 DMibReturnsGivenThreadLocal CPlain *fg_Wrong3(int _Thread) { return __builtin_addressof(*&fg_GivenRef(fg_CurrentThread())); }
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:69: warning: 'fg_Wrong3' is declared to return thread-local data of the thread its arguments name (DMibReturnsGiv{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:69: warning: 'fg_Wrong3' is declared to return thread-local data of the thread its arguments name (DMibReturnsGiv{{.*}}
 DMibReturnsGivenThreadLocal CPlain *fg_Right3(int _Thread) { return __builtin_addressof(*&fg_GivenRef(_Thread)); }
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:69: warning: 'fg_Right3' is declared to return thread-local data of the thread its arguments name (DMibReturnsGiv{{.*}}
 DMibReturnsGivenThreadLocal CPlain *fg_WrongDirect(int _Thread) { return &fg_GivenRef(fg_CurrentThread()); }
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:74: warning: 'fg_WrongDirect' is declared to return thread-local data of the thread its arguments name (DMibRetur{{.*}}
 DMibReturnsGivenThreadLocal CPlain *fg_WrongConstant(int _Thread) { return &fg_GivenRef(0); }
