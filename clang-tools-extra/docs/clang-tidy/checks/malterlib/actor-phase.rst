@@ -1317,6 +1317,12 @@ operator kind or name list decides is classified by one closed list:
   ``TCLinkedList::f_InsertLast``);
 - everything else: reported where it is called.
 
+A local alias, iterator or view declared in a lambda is followed in the body
+that declares it: of a generic or template lambda, each instantiation's call
+operator, which holds that instantiation's variable (the outer function holds
+the pattern). A stated limit: a generic lambda that is never called is never
+instantiated, so its body, which never runs, isn't checked.
+
 ``operator[]`` and ``operator()`` stay lookups, and the other operators are
 decided by their kind, as before. A stated limit: an inner collection of a
 nested annotated collection, ``mp_Nested["a"].f_Clear()``, is a value of an

@@ -146,3 +146,75 @@ struct CViews : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Body' is given away here, to 'f_Opaque', where the check{{.*}}
 	}
 };
+
+// F2: a local alias declared inside a generic or template lambda is followed
+// in the body it belongs to, the instantiated call operator's.
+TCFuture<int> fg_OtherWork();
+struct CGenericLambdas : CPhaseActor
+{
+	DMibActorEntries(Destroy) TCMap<CStr, CEntry> mp_Map;
+
+	void f_L01() // W
+	{
+		[&](auto) { auto It = mp_Map.f_GetIterator(); It.f_Remove(); }(0);
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+	}
+	void f_L02() // W
+	{
+		[&](auto) { auto &r = mp_Map; r.f_Clear(); }(0);
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+	}
+	void f_L03() // W
+	{
+		[&](auto) { auto *p = &mp_Map; p->f_Clear(); }(0);
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+	}
+	void f_L05() // W
+	{
+		[&](auto) { auto Copy = mp_Map.f_GetIterator(); auto It = Copy; It.f_Remove(); }(0);
+// CHECK-MESSAGES: :[[@LINE-1]]:67: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+	}
+	void f_L06() // W
+	{
+		[&](auto) { for (auto It = mp_Map.f_GetIterator(); It;) It.f_Remove(); }(0);
+// CHECK-MESSAGES: :[[@LINE-1]]:59: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+	}
+	void f_L09() // W
+	{
+		auto fRemove = [this](auto _Key) { auto It = mp_Map.f_GetIterator(_Key); if (It) It.f_Remove(); };
+// CHECK-MESSAGES: :[[@LINE-1]]:84: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+		fRemove(CStr("a"));
+	}
+	TCFuture<int> f_L11() // W
+	{
+		co_await fg_OtherWork();
+		[&](auto) { auto It = mp_Map.f_GetIterator(); It.f_Remove(); }(0);
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+		co_return 0;
+	}
+	void f_L12() // W
+	{
+		[&]<typename t_CType>(t_CType) { auto It = mp_Map.f_GetIterator(); It.f_Remove(); }(0);
+// CHECK-MESSAGES: :[[@LINE-1]]:70: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+	}
+	void f_ViewInGeneric() // W
+	{
+		[&](auto) { auto Entries = mp_Map.f_Entries(); Entries.f_GetIterator().f_Remove(); }(0);
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+	}
+	void f_ReadInGeneric() // C
+	{
+		[&](auto) { auto &r = mp_Map; (void)r.f_FindEqual("a"); for (auto It = r.f_GetIterator(); It; ++It) (void)*It; }(0);
+	}
+	DMibActorPhase(Destroy) void f_GenericInDestroy() // C
+	{
+		[&](auto) { auto &r = mp_Map; r.f_Clear(); auto It = mp_Map.f_GetIterator(); It.f_Remove(); }(0);
+	}
+	// Never called, so never instantiated: its body never runs and isn't
+	// checked (a stated limit), also what doesn't depend on its parameter.
+	void f_NeverCalled() // C
+	{
+		auto fNever = [&](auto &_Map) { _Map.f_Clear(); mp_Map.f_Clear(); };
+		(void)fNever;
+	}
+};

@@ -3920,6 +3920,20 @@ static bool isRepointing(const DeclRefExpr *Ref, ASTContext &Context) {
   return false;
 }
 
+/// The function whose body declares \p Variable, where its uses are: of a
+/// local of a lambda, the lambda's call operator, of a generic lambda the
+/// instantiation's, whose body holds the variable, not the outer function's,
+/// which holds the generic lambda's pattern. \p Fallback where it is none, a
+/// block's.
+static const FunctionDecl *declaringFunction(const ValueDecl *Variable,
+                                             const FunctionDecl *Fallback) {
+  if (const auto *Function = dyn_cast_or_null<FunctionDecl>(
+          Variable ? Variable->getParentFunctionOrMethod() : nullptr);
+      Function && Function->getBody())
+    return Function;
+  return Fallback;
+}
+
 static bool derivesFrom(const CXXRecordDecl *Class, const CXXRecordDecl *Base);
 
 /// Whether \p Record is the collection class \p Collection, or a class one of
@@ -4708,7 +4722,7 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const FieldDecl *Field,
                        ? nullptr
                        : instantiatedParents(*List, Context)[0].get<VarDecl>())
              : nullptr;
-    const FunctionDecl *Enclosing = enclosingPhaseFunction(Use, Context);
+    const FunctionDecl *Enclosing = declaringFunction(Array, enclosingPhaseFunction(Use, Context));
     if (Array && Array->hasLocalStorage() && Array->getType()->isArrayType() &&
         Array->getInit() == List && Enclosing && Enclosing->getBody()) {
       unsigned Index = 0;
@@ -4923,7 +4937,7 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const FieldDecl *Field,
            (Address && Address->getOpcode() == UO_AddrOf) ||
            (Type->isPointerType() && Parent.get<BinaryOperator>());
   };
-  const FunctionDecl *Enclosing = enclosingPhaseFunction(Use, Context);
+  const FunctionDecl *Enclosing = declaringFunction(Alias, enclosingPhaseFunction(Use, Context));
   if (!Enclosing || !Enclosing->getBody())
     return;
   // The uses of each alias are looked at once while a use of the collection
@@ -5222,7 +5236,7 @@ void ActorPhaseCheck::checkIteratorUses(const VarDecl *Iterator,
   const Stmt *Start = Declaration ? static_cast<const Stmt *>(Declaration)
                                   : Iterator->getInit();
   const FunctionDecl *Enclosing =
-      Start ? enclosingPhaseFunction(Start, Context) : nullptr;
+      declaringFunction(Iterator, Start ? enclosingPhaseFunction(Start, Context) : nullptr);
   if (!Enclosing || !Enclosing->getBody())
     return;
   // Not after it is made another iterator on every path, `iEntry =
@@ -5553,7 +5567,7 @@ void ActorPhaseCheck::checkView(const Expr *View, const FieldDecl *Field,
     const auto *Declaration =
         Declarations.empty() ? nullptr : Declarations[0].get<DeclStmt>();
     const FunctionDecl *Enclosing =
-        Declaration ? enclosingPhaseFunction(Declaration, Context) : nullptr;
+        declaringFunction(Variable, Declaration ? enclosingPhaseFunction(Declaration, Context) : nullptr);
     if (!Variable->hasLocalStorage() || !Enclosing || !Enclosing->getBody()) {
       reportGivenAway(View, Field, nullptr, Context);
       return;
