@@ -4549,10 +4549,14 @@ COperand CLowering::inlineLambda(unsigned Ctx, const CallExpr *E,
     In.Operator = Operator;
     In.Closure = First == 0 || Arguments.empty() ? COperand{EOperand::Unknown}
                                                  : Arguments.front();
-    if (initializesObject(E))
-      In.ResultObject = resultObjectOf(Ctx, E);
-    else if (!E->getType()->isVoidType())
+    if (!initializesObject(E) && !E->getType()->isVoidType())
       In.ResultRegister = IR.registerOf(E, E->isGLValue());
+  }
+  // Not through `In`: resultObjectOf can lower (a placement argument), which
+  // can add a context and move the others.
+  if (initializesObject(E)) {
+    const COperand ResultObject = resultObjectOf(Ctx, E);
+    Contexts[Inlined].ResultObject = ResultObject;
   }
   // The parameters, given the arguments: a reference one is the place given,
   // a class one the object made for it, the rest stored.

@@ -1486,7 +1486,6 @@ void CFlowSolver::CImpl::storePlace(CState &S, const CValue &Destination,
   }
   // OPEN: joined into its contents; what loaded it is taken again.
   for (const unsigned Cell : Named.Cells) {
-    CValue &Contents = openContents(Cell);
     CValue Added = Settled;
     Added.bStale = false;
     // Once the cap cut the cell's places, what is stored into it is cut the
@@ -1495,10 +1494,18 @@ void CFlowSolver::CImpl::storePlace(CState &S, const CValue &Destination,
     // when they store it in turn, again without end.
     if (CappedOpen.contains(Cell))
       settle(Added, 0, true);
+    CValue &Contents = openContents(Cell);
     if (!Contents.join(Added))
       continue;
-    if (settle(Contents))
-      CappedOpen.insert(Cell);
+    // A cut is made on a copy: it can visit the rules (capped), which can
+    // load an OPEN cell and so add to Open.
+    if (Contents.Targets.size() > Options.TargetCap) {
+      CValue Cut = Contents;
+      if (settle(Cut)) {
+        Open[Cell] = std::move(Cut);
+        CappedOpen.insert(Cell);
+      }
+    }
     if (bReplaying || !Work)
       continue;
     for (const unsigned Block : OpenLoaders.lookup(Cell))
@@ -1535,8 +1542,9 @@ const std::vector<unsigned> &CFlowSolver::CImpl::openCells() {
     bOpenCellsKnown = true;
     for (const CCellObject &Object : Plan.Objects)
       if (Object.bTaken)
-        for (const unsigned Cell : cellsOf(Object.Place).Cells)
-          OpenCells.push_back(Cell);
+        if (Object.Place != ~0u)
+          for (const unsigned Cell : cellsOf(Object.Place).Cells)
+            OpenCells.push_back(Cell);
   }
   return OpenCells;
 }

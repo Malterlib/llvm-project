@@ -493,8 +493,11 @@ CEngineRun runFlowEngine(
           ("? the shortcut found no definition carrying " +
            flow::annotationName(Rules[i].front().Annotation))
               .str());
+  // In their text's order: the engine finds them in the order of addresses.
+  const size_t nBefore = ShortcutMissed.size();
   ShortcutMissed.append(NewEngine.BodyRootsDiffer.begin(),
                         NewEngine.BodyRootsDiffer.end());
+  llvm::sort(ShortcutMissed.begin() + nBefore, ShortcutMissed.end());
   if (bForced)
     printExclusions(Exclusions, nRefused, Context, ShortcutMissed);
   return Run;

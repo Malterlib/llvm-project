@@ -253,11 +253,13 @@ CTypeRecord &CTypeSummary::CImpl::record(QualType Type) {
     Slot = std::make_unique<CTypeRecord>();
     Slot->Type = canonical(Type);
   }
-  if (!Slot->bKindsDone) {
-    Slot->bKindsDone = true;
-    kinds(*Slot);
+  // By its pointer: kinds() could add a record and move the map's slots.
+  CTypeRecord *Record = Slot.get();
+  if (!Record->bKindsDone) {
+    Record->bKindsDone = true;
+    kinds(*Record);
   }
-  return *Slot;
+  return *Record;
 }
 
 const CXXRecordDecl *CTypeSummary::CImpl::classOf(QualType Type) const {
