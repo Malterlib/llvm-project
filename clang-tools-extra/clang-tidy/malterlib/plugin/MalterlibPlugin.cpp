@@ -624,6 +624,95 @@ class MalterlibPluginAction : public PluginASTAction {
                                                    ->isDependentType();
         return false;
       };
+      // The instantiations of a template written in this compile, which the
+      // traversal visits only with the template's first declaration.
+      auto AddInstances = [&](Decl *D) {
+        // The instantiations of a template are traversed with its first
+        // declaration, which can be in a header that isn't reported, like
+        // a declaration ahead of a definition here: they are what tells
+        // the checks what the definition is used with.
+        if (const auto *Function = dyn_cast<FunctionTemplateDecl>(D);
+            Function && !Function->isCanonicalDecl()) {
+          for (const FunctionDecl *Instance : Function->specializations())
+            Scope.push_back(const_cast<FunctionDecl *>(Instance));
+          // Also of a member template of a class template defined outside
+          // of it, `template <typename tf_CType> void
+          // TCBox<t_CType>::f_Run(...)`, whose instantiations are of the
+          // member templates of the instantiations of the class.
+          if (const auto *Pattern = dyn_cast<CXXRecordDecl>(
+                  Function->getTemplatedDecl()->getDeclContext());
+              Pattern && Pattern->isDependentContext())
+            for (const CXXRecordDecl *Instance : instancesOf(Pattern))
+              for (const Decl *Member : Instance->decls())
+                if (const auto *Instantiated =
+                        dyn_cast<FunctionTemplateDecl>(Member);
+                    Instantiated &&
+                    Instantiated->getInstantiatedFromMemberTemplate() &&
+                    Instantiated->getInstantiatedFromMemberTemplate()
+                            ->getCanonicalDecl() ==
+                        Function->getCanonicalDecl())
+                  for (const FunctionDecl *Specialization :
+                       Instantiated->specializations())
+                    Scope.push_back(
+                        const_cast<FunctionDecl *>(Specialization));
+        } else if (const auto *Class = dyn_cast<ClassTemplateDecl>(D);
+                   Class && !Class->isCanonicalDecl()) {
+          for (const ClassTemplateSpecializationDecl *Instance :
+               Class->specializations())
+            if (!Instance->isExplicitSpecialization())
+              Scope.push_back(
+                  const_cast<ClassTemplateSpecializationDecl *>(Instance));
+        } else if (const auto *Partial =
+                       dyn_cast<ClassTemplatePartialSpecializationDecl>(D);
+                   Partial &&
+                   (Partial->getSpecializedTemplate()
+                        ->getCanonicalDecl()
+                        ->isFromASTFile() ||
+                    !IsReported(SM.getExpansionLoc(
+                        Partial->getSpecializedTemplate()
+                            ->getCanonicalDecl()
+                            ->getLocation())))) {
+          // And of a partial specialization, which are traversed with
+          // the template it specializes, when that is declared in a
+          // header that isn't reported or in a precompiled header.
+          for (const ClassTemplateSpecializationDecl *Instance :
+               Partial->getSpecializedTemplate()->specializations())
+            if (!Instance->isExplicitSpecialization() &&
+                Instance->getSpecializedTemplateOrPartial()
+                        .dyn_cast<
+                            ClassTemplatePartialSpecializationDecl *>() ==
+                    Partial)
+              Scope.push_back(
+                  const_cast<ClassTemplateSpecializationDecl *>(Instance));
+        } else if (const auto *Method = dyn_cast<CXXMethodDecl>(D);
+                   Method && Method->isOutOfLine()) {
+          // And of a member of a class template defined outside of it,
+          // `void TCBox<t_CType>::f_Run(...) {}`, which are in the
+          // instantiations of the class.
+          // Also of a partial specialization, whose instantiations are
+          // of the template it specializes, and of a class in a class
+          // template, `void TCOuter<t_CType>::CInner::f_Run(...) {}`,
+          // whose instantiations are members of the outer ones.
+          llvm::SmallVector<const CXXRecordDecl *, 4> Instances;
+          if (const auto *Partial =
+                  dyn_cast<ClassTemplatePartialSpecializationDecl>(
+                      Method->getDeclContext())) {
+            for (const ClassTemplateSpecializationDecl *Instance :
+                 Partial->getSpecializedTemplate()->specializations())
+              Instances.push_back(Instance);
+          } else if (const auto *Pattern =
+                         dyn_cast<CXXRecordDecl>(Method->getDeclContext()))
+            Instances = instancesOf(Pattern);
+          for (const CXXRecordDecl *Instance : Instances)
+            for (CXXMethodDecl *Member : Instance->methods())
+              if (const CXXMethodDecl *From =
+                      dyn_cast_or_null<CXXMethodDecl>(
+                          Member->getInstantiatedFromMemberFunction());
+                  From &&
+                  From->getCanonicalDecl() == Method->getCanonicalDecl())
+                Scope.push_back(Member);
+        }
+      };
       TCRecursive<void(const DeclContext *)> Collect;
       Collect = [&](const DeclContext *Context) {
         for (Decl *D : Context->noload_decls()) {
@@ -724,87 +813,7 @@ class MalterlibPluginAction : public PluginASTAction {
                llvm::any_of(Function->parameters(), ReportedParameter)) ||
               IncludesIn()) {
             Scope.push_back(D);
-            // The instantiations of a template are traversed with its first
-            // declaration, which can be in a header that isn't reported, like
-            // a declaration ahead of a definition here: they are what tells
-            // the checks what the definition is used with.
-            if (const auto *Function = dyn_cast<FunctionTemplateDecl>(D);
-                Function && !Function->isCanonicalDecl()) {
-              for (const FunctionDecl *Instance : Function->specializations())
-                Scope.push_back(const_cast<FunctionDecl *>(Instance));
-              // Also of a member template of a class template defined outside
-              // of it, `template <typename tf_CType> void
-              // TCBox<t_CType>::f_Run(...)`, whose instantiations are of the
-              // member templates of the instantiations of the class.
-              if (const auto *Pattern = dyn_cast<CXXRecordDecl>(
-                      Function->getTemplatedDecl()->getDeclContext());
-                  Pattern && Pattern->isDependentContext())
-                for (const CXXRecordDecl *Instance : instancesOf(Pattern))
-                  for (const Decl *Member : Instance->decls())
-                    if (const auto *Instantiated =
-                            dyn_cast<FunctionTemplateDecl>(Member);
-                        Instantiated &&
-                        Instantiated->getInstantiatedFromMemberTemplate() &&
-                        Instantiated->getInstantiatedFromMemberTemplate()
-                                ->getCanonicalDecl() ==
-                            Function->getCanonicalDecl())
-                      for (const FunctionDecl *Specialization :
-                           Instantiated->specializations())
-                        Scope.push_back(
-                            const_cast<FunctionDecl *>(Specialization));
-            } else if (const auto *Class = dyn_cast<ClassTemplateDecl>(D);
-                       Class && !Class->isCanonicalDecl()) {
-              for (const ClassTemplateSpecializationDecl *Instance :
-                   Class->specializations())
-                if (!Instance->isExplicitSpecialization())
-                  Scope.push_back(
-                      const_cast<ClassTemplateSpecializationDecl *>(Instance));
-            } else if (const auto *Partial =
-                           dyn_cast<ClassTemplatePartialSpecializationDecl>(D);
-                       Partial && !IsReported(SM.getExpansionLoc(
-                                      Partial->getSpecializedTemplate()
-                                          ->getCanonicalDecl()
-                                          ->getLocation()))) {
-              // And of a partial specialization, which are traversed with
-              // the template it specializes, when that is declared in a
-              // header that isn't reported.
-              for (const ClassTemplateSpecializationDecl *Instance :
-                   Partial->getSpecializedTemplate()->specializations())
-                if (!Instance->isExplicitSpecialization() &&
-                    Instance->getSpecializedTemplateOrPartial()
-                            .dyn_cast<
-                                ClassTemplatePartialSpecializationDecl *>() ==
-                        Partial)
-                  Scope.push_back(
-                      const_cast<ClassTemplateSpecializationDecl *>(Instance));
-            } else if (const auto *Method = dyn_cast<CXXMethodDecl>(D);
-                       Method && Method->isOutOfLine()) {
-              // And of a member of a class template defined outside of it,
-              // `void TCBox<t_CType>::f_Run(...) {}`, which are in the
-              // instantiations of the class.
-              // Also of a partial specialization, whose instantiations are
-              // of the template it specializes, and of a class in a class
-              // template, `void TCOuter<t_CType>::CInner::f_Run(...) {}`,
-              // whose instantiations are members of the outer ones.
-              llvm::SmallVector<const CXXRecordDecl *, 4> Instances;
-              if (const auto *Partial =
-                      dyn_cast<ClassTemplatePartialSpecializationDecl>(
-                          Method->getDeclContext())) {
-                for (const ClassTemplateSpecializationDecl *Instance :
-                     Partial->getSpecializedTemplate()->specializations())
-                  Instances.push_back(Instance);
-              } else if (const auto *Pattern =
-                             dyn_cast<CXXRecordDecl>(Method->getDeclContext()))
-                Instances = instancesOf(Pattern);
-              for (const CXXRecordDecl *Instance : Instances)
-                for (CXXMethodDecl *Member : Instance->methods())
-                  if (const CXXMethodDecl *From =
-                          dyn_cast_or_null<CXXMethodDecl>(
-                              Member->getInstantiatedFromMemberFunction());
-                      From &&
-                      From->getCanonicalDecl() == Method->getCanonicalDecl())
-                    Scope.push_back(Member);
-            }
+            AddInstances(D);
             continue;
           }
           // A namespace, linkage block, class, enum or function of a header
@@ -819,6 +828,72 @@ class MalterlibPluginAction : public PluginASTAction {
         }
       };
       Collect(Ctx.getTranslationUnitDecl());
+      // Also of a template written in a namespace or linkage block that is in
+      // the scope whole, whose first declaration the traversal doesn't reach:
+      // a forward declaration in a precompiled header or in a header that
+      // isn't reported, `template <typename t_CType> struct TCGen;`. What is
+      // written in this compile, and what is instantiated from it, is checked
+      // here, as without the precompiled header.
+      const llvm::DenseSet<const Decl *> InScope(Scope.begin(), Scope.end());
+      // Whether the traversal reaches \p Declared: it is in the scope, or
+      // written in what is.
+      auto Reached = [&](const Decl *Declared) {
+        for (; Declared; Declared = dyn_cast_or_null<Decl>(
+                             Declared->getLexicalDeclContext()))
+          if (InScope.contains(Declared))
+            return true;
+        return false;
+      };
+      // The first declaration of the template whose instantiations the
+      // traversal visits \p D's with, if it isn't \p D: of a member of a
+      // class template, of its outermost class template.
+      auto FirstOfTemplate = [](const Decl *D) -> const Decl * {
+        auto OfClass = [](const DeclContext *Context) -> const Decl * {
+          const Decl *First = nullptr;
+          for (; Context; Context = Context->getParent()) {
+            if (const auto *Partial =
+                    dyn_cast<ClassTemplatePartialSpecializationDecl>(Context))
+              First = Partial->getSpecializedTemplate()->getCanonicalDecl();
+            else if (const auto *Record = dyn_cast<CXXRecordDecl>(Context);
+                     Record && Record->getDescribedClassTemplate())
+              First = Record->getDescribedClassTemplate()->getCanonicalDecl();
+            else if (!isa<CXXRecordDecl>(Context))
+              break;
+          }
+          return First;
+        };
+        if (const auto *Function = dyn_cast<FunctionTemplateDecl>(D)) {
+          if (const Decl *First = OfClass(
+                  Function->getTemplatedDecl()->getDeclContext()))
+            return First;
+          return Function->isCanonicalDecl() ? nullptr
+                                             : Function->getCanonicalDecl();
+        }
+        if (const auto *Class = dyn_cast<ClassTemplateDecl>(D))
+          return Class->isCanonicalDecl() ? nullptr : Class->getCanonicalDecl();
+        if (const auto *Partial =
+                dyn_cast<ClassTemplatePartialSpecializationDecl>(D))
+          return Partial->getSpecializedTemplate()->getCanonicalDecl();
+        if (const auto *Method = dyn_cast<CXXMethodDecl>(D);
+            Method && Method->isOutOfLine())
+          return OfClass(Method->getDeclContext());
+        return nullptr;
+      };
+      TCRecursive<void(const DeclContext *)> Nested;
+      Nested = [&](const DeclContext *Context) {
+        for (Decl *D : Context->noload_decls()) {
+          if (D->isFromASTFile())
+            continue;
+          if (isa<NamespaceDecl, LinkageSpecDecl, ExportDecl>(D))
+            Nested(cast<DeclContext>(D));
+          else if (const Decl *First = FirstOfTemplate(D);
+                   First && !Reached(First))
+            AddInstances(D);
+        }
+      };
+      for (Decl *D : std::vector<Decl *>(Scope))
+        if (isa<NamespaceDecl, LinkageSpecDecl, ExportDecl>(D))
+          Nested(cast<DeclContext>(D));
       // The definitions instantiated here of the templates of a precompiled
       // header, whose declarations were checked when it was built, but not
       // with what this compile instantiates them, like `fg_Run<CMyType>()`,
