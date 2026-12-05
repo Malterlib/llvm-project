@@ -544,12 +544,13 @@ bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
   };
   // A capture written, of a lambda (its field) or a block (named by the
   // variable it copies): the capture credits other roots' solves read
-  // (SOLVER.md §9k), written where a store's destination is one (a place
-  // whose last step is such a member, CVerification::store). A store's
-  // destination is one only where the root uses its place other than by
-  // loading what it holds: as a store's destination, its address, an
-  // operand (a call's result may refer to its object or an argument), a
-  // `field` step to it.
+  // (SOLVER.md §9k), written where a store's destination is one: a place
+  // isCaptureMember holds of, the one predicate CVerification::store asks
+  // (also a lambda's field a lambda that captured it by reference names as
+  // its root). A store's destination is one only where the root uses such a
+  // place other than by loading what it holds: as a store's destination,
+  // its address, an operand (a call's result may refer to its object or an
+  // argument), a `field` step to it.
   auto CaptureMember = [](const Decl *Declared) {
     return isa_and_nonnull<VarDecl>(Declared) ||
            (isa_and_nonnull<FieldDecl>(Declared) &&
@@ -559,10 +560,9 @@ bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
     if ((Operand.Kind != EOperand::Place &&
          Operand.Kind != EOperand::Address &&
          Operand.Kind != EOperand::Object) ||
-        Operand.Id >= IR.Places.size() || IR.Places[Operand.Id].Path.empty())
+        Operand.Id >= IR.Places.size())
       return false;
-    const CStep &Last = IR.Places[Operand.Id].Path.back();
-    return Last.Kind == EStep::Field && CaptureMember(Last.Declaration);
+    return isCaptureMember(IR.Places[Operand.Id]);
   };
   if (Named(IR.Owner))
     return true;

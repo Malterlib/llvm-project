@@ -2191,11 +2191,7 @@ void CVerification::store(const CInstruction &Instruction, CState &S) {
     // A capture: a member of a closure (a lambda's field; a block's member,
     // named by the variable it copies).
     const CPlace &Stored = Solver.place(Target.id());
-    const bool bCapture =
-        (isa_and_nonnull<FieldDecl>(Declared) &&
-         cast<FieldDecl>(Declared)->getParent()->isLambda()) ||
-        (isa_and_nonnull<VarDecl>(Declared) && !Stored.Path.empty() &&
-         Stored.Path.back().Kind == EStep::Field);
+    const bool bCapture = isCaptureMember(Stored);
     if (Credits && bCapture) {
       const bool bStatic =
           isStaticOrNull(Solver, Solver.valueOf(S, Instruction.Operands[0]));

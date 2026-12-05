@@ -626,6 +626,11 @@ std::string dumpName(const Decl *D);
 /// parameter refers to, which isn't the parameter's own storage; a base, an
 /// element, what a pointer points to, somewhere past a limit).
 const Decl *declarationNamed(const CPlace &Place);
+/// Whether \p Place is a member of a closure, which a store into it writes a
+/// capture credit for (CVerification::store; SOLVER.md §9k): a lambda's field
+/// (also named by the root of a lambda that refers to it by reference), or a
+/// block's member, named by the variable it copies.
+bool isCaptureMember(const CPlace &Place);
 /// The declaration \p Declared stands for: of a coroutine's copy of a
 /// by-value parameter (the frame variable clang makes of it, named as it, in
 /// the coroutine), the parameter; of a parameter of an inheriting

@@ -214,6 +214,14 @@ const Decl *declaredAs(const Decl *Declared) {
   return Declared;
 }
 
+bool isCaptureMember(const CPlace &Place) {
+  const Decl *Declared = declarationNamed(Place);
+  return (isa_and_nonnull<FieldDecl>(Declared) &&
+          cast<FieldDecl>(Declared)->getParent()->isLambda()) ||
+         (isa_and_nonnull<VarDecl>(Declared) && !Place.Path.empty() &&
+          Place.Path.back().Kind == EStep::Field);
+}
+
 const Decl *declarationNamed(const CPlace &Place) {
   if (Place.Path.empty()) {
     switch (Place.Root) {
