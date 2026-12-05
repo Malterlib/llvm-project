@@ -737,3 +737,94 @@ TCFuture<int> fCleared()
 	co_return {};
 }
 }
+
+// G1: the copy of the cleanup called first inside a lambda called where it is written: called before the cleanup's
+// first suspension.
+namespace NReal::NG1
+{
+bool fg_Cond() noexcept;
+
+// v21, correct.
+DMibReturnsAsyncDestroy inline auto fInPlace(DMibRunsAtScopeEnd FUnitVoidFutureFunction &&_fDestroy)
+{
+	return fg_AsyncDestroyByValue
+		(
+			[fDestroy = fg_Move(_fDestroy)]() mutable -> TCFuture<int>
+			{
+				auto Future = [&] { return fDestroy(); }();
+				co_await fg_Work();
+				co_await fg_Move(Future);
+				co_return {};
+			}
+		)
+	;
+}
+
+// Wrong: the lambda calls it on one way only.
+DMibReturnsAsyncDestroy inline auto fOneWay(DMibRunsAtScopeEnd FUnitVoidFutureFunction &&_fDestroy)
+{
+	return fg_AsyncDestroyByValue
+		(
+			[fDestroy = fg_Move(_fDestroy)]() mutable -> TCFuture<int>
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: '_fDestroy' is declared DMibRunsAtScopeEnd, but the cleanup of 'fOneWay' calls it after its own first suspension{{.*}}
+			{
+				auto Future = [&]
+					{
+						if (fg_Cond())
+							return fDestroy();
+						return TCFuture<int>();
+					}
+				();
+				co_await fg_Work();
+				co_await fg_Move(Future);
+				co_return {};
+			}
+		)
+	;
+}
+}
+
+// G2: the read parameter passed on through a cast to its own type is the parameter.
+namespace NReal::NG2
+{
+// w03, correct.
+DMibReturnsAsyncDestroy inline auto fCast(DMibReadAtScopeEnd TCActor<CTestActor> &_Actor)
+{
+	return fg_SynchronizeOnExit(static_cast<TCActor<CTestActor> &>(_Actor));
+}
+
+// Wrong: a local of its own, cast the same way.
+DMibReturnsAsyncDestroy inline auto fCastLocal(DMibReadAtScopeEnd TCActor<CTestActor> &_Actor)
+{
+	TCActor<CTestActor> Local = _Actor;
+	return fg_SynchronizeOnExit(static_cast<TCActor<CTestActor> &>(Local));
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'fCastLocal' is declared to return an async destroy (DMibReturnsAsyncDestroy), but its cleanup uses {{.*}} when the scope ends, which isn't declared DMibReadAtScopeEnd{{.*}}
+}
+}
+
+// N2's words for a local reference bound to a member: a member.
+namespace NReal::NN2
+{
+struct CHolder
+{
+	// d01.
+	TCFuture<int> fAlias()
+	{
+		auto &Alias = mp_Actor;
+		auto Guard = co_await fg_SynchronizeOnExit(Alias);
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'fg_SynchronizeOnExit' reads what is given to '_Actor' when the scope of its result ends, but 'Alias' is a member, which can change or end before then where this function can't see it; give a local declared before the result [malterlib-async-destroy]
+		co_return {};
+	}
+
+	// Correct: bound to a local.
+	TCFuture<int> fLocalAlias()
+	{
+		TCActor<CTestActor> Actor = fg_MakeActor();
+		auto &Alias = Actor;
+		auto Guard = co_await fg_SynchronizeOnExit(Alias);
+		co_return {};
+	}
+
+	TCActor<CTestActor> mp_Actor;
+};
+}

@@ -2995,8 +2995,10 @@ bool AsyncDestroyCheck::verifyReturned(const Expr *Value,
     const Expr *Argument = Call->getArg(iArgument);
     bool This = false;
     const VarDecl *Designated = frameDesignated(Argument, This);
+    // The parameter as it is, also through a cast to its own type,
+    // `static_cast<TCActor<CActor> &>(_Actor)`.
     const auto *Ref =
-        dyn_cast<DeclRefExpr>(Argument->IgnoreParenImpCasts());
+        dyn_cast<DeclRefExpr>(Argument->IgnoreParenNoopCasts(Context));
     if (const ParmVarDecl *Parameter =
             parameterOf(Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr,
                         Function);
@@ -3100,24 +3102,50 @@ void AsyncDestroyCheck::verifyCleanupLambda(
       };
       // Whether \p S calls the copy: directly, through its call operator by
       // name, or by what runs what it is given, `fg_CallSafe`,
-      // `std::invoke`.
-      auto Calls = [&](const Stmt *S) {
-        if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(S);
+      // `std::invoke`; or calls a lambda where it is, not a coroutine, each
+      // way through each body of which calls it, `[&] { return fDestroy();
+      // }()`.
+      TCRecursive<bool(const Stmt *, int)> CallsAt =
+          [&](const Stmt *S, int Depth) -> bool {
+        const auto *Call = dyn_cast<CallExpr>(S);
+        if (!Call)
+          return false;
+        if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Call);
             Operator && Operator->getOperator() == OO_Call &&
-            Operator->getNumArgs() >= 1)
-          return IsCopy(Operator->getArg(0));
-        if (const auto *Member = dyn_cast<CXXMemberCallExpr>(S))
-          return Member->getMethodDecl() &&
-                 Member->getMethodDecl()->getOverloadedOperator() == OO_Call &&
-                 IsCopy(Member->getImplicitObjectArgument());
-        if (const auto *Call = dyn_cast<CallExpr>(S);
-            Call && Call->getNumArgs() >= 1 &&
-            (isStdInvoke(Call) || calleeName(Call) == "fg_CallSafe" ||
-             (Call->getDirectCallee() &&
-              runsGivenFunction(Call->getDirectCallee()))))
-          return IsCopy(Call->getArg(0));
-        return false;
+            Operator->getNumArgs() >= 1) {
+          if (IsCopy(Operator->getArg(0)))
+            return true;
+        } else if (const auto *Member = dyn_cast<CXXMemberCallExpr>(Call)) {
+          if (Member->getMethodDecl() &&
+              Member->getMethodDecl()->getOverloadedOperator() == OO_Call &&
+              IsCopy(Member->getImplicitObjectArgument()))
+            return true;
+        } else if (Call->getNumArgs() >= 1 &&
+                   (isStdInvoke(Call) || calleeName(Call) == "fg_CallSafe" ||
+                    (Call->getDirectCallee() &&
+                     runsGivenFunction(Call->getDirectCallee()))) &&
+                   IsCopy(Call->getArg(0))) {
+          return true;
+        }
+        const LambdaExpr *Lambda = calledLambda(Call);
+        if (!Lambda || Depth > 4)
+          return false;
+        const llvm::SmallVector<const CXXMethodDecl *, 2> Bodies =
+            runningOperators(Lambda);
+        return !Bodies.empty() &&
+               llvm::all_of(Bodies, [&](const CXXMethodDecl *Inner) {
+                 return Inner->getBody() && !isCoroutine(Inner) &&
+                        passesOnEachWay(
+                            Inner, Inner->getBody(),
+                            [&](const CFlowEvent &Event) {
+                              return Event.Kind == EEvent::Statement &&
+                                     Event.Statement &&
+                                     CallsAt(Event.Statement, Depth + 1);
+                            },
+                            Context);
+               });
       };
+      auto Calls = [&](const Stmt *S) { return CallsAt(S, 0); };
       // The ways, by what they have done: nothing yet, called it first,
       // suspended first, called it after suspending.
       enum : unsigned { Before = 1, Called = 2, Late = 4, LateCalled = 8 };
@@ -3251,17 +3279,14 @@ static std::optional<unsigned> heldArgumentMisuse(const Expr *Argument,
     }
     if (Variable->getParentFunctionOrMethod() != Function)
       return Capture;
-    // A local reference folded onto what it is bound to.
+    // A local reference folded onto what it is bound to, judged as that:
+    // `auto &Alias = mp_Actor;` as the member.
     if (Variable->getType()->isReferenceType()) {
       if (!Variable->getInit())
         return Through;
       E = Variable->getInit();
       if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(E))
         E = Cleanups->getSubExpr();
-      // Bound to what isn't a local itself.
-      const auto *Bound = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts());
-      if (!Bound)
-        return Through;
       continue;
     }
     *Local = Variable;
