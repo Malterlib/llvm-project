@@ -238,3 +238,97 @@ TCFuture<int> fReadHandle()
 	co_return {};
 }
 }
+
+// F3: the held local given to a reference parameter of a lambda that runs where it is called, whose body replaces it,
+// as one the lambda captures by reference is.
+namespace NReal::NF3
+{
+// a16: called where it is written.
+TCFuture<int> fInPlace()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	[](TCActor<CTestActor> &_Actor) { _Actor = fg_MakeActor(); }(Actor);
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'Actor', which the guard of 'fg_SynchronizeOnExit' reads when the scope ends, is assigned here while the guard lives{{.*}}
+	co_return {};
+}
+
+// a17: a local helper lambda, called with the held local.
+TCFuture<int> fHelper()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto fReset = [](TCActor<CTestActor> &_Actor) { _Actor = fg_MakeActor(); };
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	fReset(Actor);
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'Actor', which the guard of 'fg_SynchronizeOnExit' reads when the scope ends, is assigned here while the guard lives{{.*}}
+	co_return {};
+}
+
+// c12: a generic lambda by forwarding reference.
+TCFuture<int> fGeneric()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	[](auto &&_Actor) { _Actor = fg_MakeActor(); }(Actor);
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'Actor', which the guard of 'fg_SynchronizeOnExit' reads when the scope ends, is assigned here while the guard lives{{.*}}
+	co_return {};
+}
+
+// c13: fg_CallSafe of a coroutine lambda given the held local.
+TCFuture<int> fCallSafe()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	co_await fg_CallSafe([](TCActor<CTestActor> &_Actor) -> TCFuture<int> { _Actor = fg_MakeActor(); co_return {}; }, Actor);
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'Actor', which the guard of 'fg_SynchronizeOnExit' reads when the scope ends, is assigned here while the guard lives{{.*}}
+	co_return {};
+}
+
+// Through a nested lambda that captures the parameter by reference, and swapped.
+TCFuture<int> fNested()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	TCActor<CTestActor> Other = fg_MakeActor();
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	[&Other](TCActor<CTestActor> &_Actor) { [&] { fg_Swap(_Actor, Other); }(); }(Actor);
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'Actor', which the guard of 'fg_SynchronizeOnExit' reads when the scope ends, is swapped here while the guard lives{{.*}}
+	co_return {};
+}
+
+// The correct twins: another local given, a parameter by value, one only read, and the guard cleared first.
+TCFuture<int> fOther()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	TCActor<CTestActor> Other = fg_MakeActor();
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	[](TCActor<CTestActor> &_Actor) { _Actor = fg_MakeActor(); }(Other);
+	co_return {};
+}
+
+TCFuture<int> fByValue()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	[](TCActor<CTestActor> _Actor) { _Actor = fg_MakeActor(); }(Actor);
+	co_return {};
+}
+
+TCFuture<int> fRead()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	TCActor<CTestActor> Other = fg_MakeActor();
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	[&Other](TCActor<CTestActor> &_Actor) { Other = _Actor; }(Actor);
+	co_return {};
+}
+
+TCFuture<int> fCleared()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto fReset = [](TCActor<CTestActor> &_Actor) { _Actor = fg_MakeActor(); };
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	Guard.f_Clear();
+	fReset(Actor);
+	co_return {};
+}
+}

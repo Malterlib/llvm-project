@@ -3265,7 +3265,9 @@ enum class EReplacement : unsigned { Assigned, Swapped, Exchanged, Remade };
 } // namespace
 
 /// Which of \p Held \p Target designates as a whole (designatedSlots), also
-/// through local references and pointers; null of none.
+/// through local references and pointers; of a reference parameter among
+/// them, a lambda's bound to one of them (replacementOf), what it refers to
+/// (designatedPlaces). Null of none.
 static const VarDecl *designatedHeld(const Expr *Target,
                                      llvm::ArrayRef<const VarDecl *> Held,
                                      ASTContext &Context) {
@@ -3275,6 +3277,13 @@ static const VarDecl *designatedHeld(const Expr *Target,
     if (Slot.Path.empty() && !Slot.Element && Slot.Place == EPlace::Variable &&
         llvm::is_contained(Held, Slot.Variable))
       return Slot.Variable;
+  if (llvm::any_of(Held, [](const VarDecl *Each) {
+        return isa<ParmVarDecl>(Each) && Each->getType()->isReferenceType();
+      }))
+    for (const CSlot &Slot : designatedPlaces(Target, Context))
+      if (Slot.Path.empty() && !Slot.Element &&
+          Slot.Place == EPlace::Referent && llvm::is_contained(Held, Slot.Variable))
+        return Slot.Variable;
   return nullptr;
 }
 
@@ -3284,8 +3293,10 @@ static const VarDecl *designatedHeld(const Expr *Target,
 /// it, the first argument of ExchangeFunctions; a placement `new` into it or
 /// an explicit destructor call of it. Also a call of a lambda, called where
 /// it is or through `fg_CallSafe`, a function that runs what it is given or
-/// `std::invoke`, in whose body one is. Through what designates it
-/// (designatedHeld). With which and how.
+/// `std::invoke`, in whose body one is, of what it captures by reference or
+/// of its reference parameter the call gives it, `[](TCActor<> &_Actor) {
+/// _Actor = ...; }(Actor)`. Through what designates it (designatedHeld).
+/// With which and how.
 static std::optional<std::pair<const VarDecl *, EReplacement>>
 replacementOf(const Stmt *S, llvm::ArrayRef<const VarDecl *> Held,
               ASTContext &Context, int Depth = 0) {
@@ -3352,16 +3363,37 @@ replacementOf(const Stmt *S, llvm::ArrayRef<const VarDecl *> Held,
     Lambda = asLambda(Call->getArg(0));
   if (!Lambda || Depth > 4)
     return std::nullopt;
+  // The arguments the call gives its parameters, after the closure: of a
+  // call operator called by name, from the first.
+  const unsigned Shift = isa<CXXMemberCallExpr>(Call) ? 0 : 1;
   for (const CXXMethodDecl *Operator : runningOperators(Lambda)) {
+    // Its body sees them by what it captures by reference and by its
+    // reference parameters given one of them, as what each is given.
+    llvm::SmallVector<const VarDecl *, 4> Seen(Held.begin(), Held.end());
+    llvm::DenseMap<const VarDecl *, const VarDecl *> Given;
+    for (const ParmVarDecl *Parameter : Operator->parameters()) {
+      const unsigned iArgument = Parameter->getFunctionScopeIndex() + Shift;
+      if (!Parameter->getType()->isReferenceType() ||
+          iArgument >= Call->getNumArgs())
+        continue;
+      if (const VarDecl *Local =
+              designatedHeld(Call->getArg(iArgument), Held, Context)) {
+        Seen.push_back(Parameter);
+        Given[Parameter] = Local;
+      }
+    }
     CFound Found;
     forEachStmtOnce(Operator->getBody(), [&](const Stmt *Inner) {
       if (Found)
         return EWalk::Stop;
-      Found = replacementOf(Inner, Held, Context, Depth + 1);
+      Found = replacementOf(Inner, Seen, Context, Depth + 1);
       return Found ? EWalk::Stop : EWalk::Descend;
     });
-    if (Found)
+    if (Found) {
+      if (const VarDecl *Local = Given.lookup(Found->first))
+        Found->first = Local;
       return Found;
+    }
   }
   return std::nullopt;
 }
