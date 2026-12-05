@@ -144,6 +144,16 @@ struct CExclusions {
   /// reason (a lambda's class standing for its call operators): what the
   /// accounting compares clang's own list of definitions with.
   llvm::DenseSet<const Decl *> Accounted;
+  /// The lambdas the root finder took as called in place (CalledInPlace: a
+  /// class, with its lambda); the classes of the lambdas whose expression a
+  /// root's lowering lowered (Made: its maker is analysed and the lambda is
+  /// reached there) and of those it inlined: one of the first that is made
+  /// and not inlined was analysed nowhere, which fails the accounting. (A
+  /// lambda whose maker no rule has, or is refused, or which never runs, is
+  /// not made.)
+  llvm::DenseMap<const Decl *, const LambdaExpr *> InPlace;
+  llvm::DenseSet<const Decl *> Made;
+  llvm::DenseSet<const Decl *> Inlined;
   void add(const char *Layer, EExclusion Reason, SourceLocation At,
            const Decl *Declared = nullptr) {
     ++Counts[{Layer, Reason}];

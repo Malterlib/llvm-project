@@ -4507,15 +4507,20 @@ COperand CLowering::inlineLambda(unsigned Ctx, const CallExpr *E,
                                  const LambdaExpr *Lambda,
                                  const CXXMethodDecl *Operator) {
   OwnDecls.insert(Operator);
+  if (Stats.Exclusions)
+    Stats.Exclusions->Inlined.insert(Lambda->getLambdaClass());
   const CEffects &Of = effectsOf(E, Context);
   const llvm::SmallVector<COperand, 4> Arguments = argumentsOf(Ctx, E, Of);
   const unsigned Inlined = context(EContext::InlinedLambda, E, Ctx);
+  // A static call operator has no object (and its lambda no capture): its
+  // parameters are given the arguments from the first.
+  const unsigned First = Operator->isStatic() ? 0 : 1;
   {
     CContext &In = Contexts[Inlined];
     In.Lambda = Lambda;
     In.Operator = Operator;
-    In.Closure =
-        Arguments.empty() ? COperand{EOperand::Unknown} : Arguments.front();
+    In.Closure = First == 0 || Arguments.empty() ? COperand{EOperand::Unknown}
+                                                 : Arguments.front();
     if (initializesObject(E))
       In.ResultObject = resultObjectOf(Ctx, E);
     else if (!E->getType()->isVoidType())
@@ -4526,8 +4531,8 @@ COperand CLowering::inlineLambda(unsigned Ctx, const CallExpr *E,
   for (unsigned iParameter = 0; iParameter < Operator->getNumParams();
        ++iParameter) {
     const ParmVarDecl *Parameter = Operator->getParamDecl(iParameter);
-    const COperand Given = iParameter + 1 < Arguments.size()
-                               ? Arguments[iParameter + 1]
+    const COperand Given = iParameter + First < Arguments.size()
+                               ? Arguments[iParameter + First]
                                : COperand{EOperand::Unknown};
     if (Parameter->getType()->isReferenceType())
       Contexts[Inlined].Parameters[Parameter] = derefOf(Inlined, E, Given);
@@ -4574,9 +4579,14 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
     emit(EOp::EndLife, Ctx, E).Target = Object;
     return {};
   }
-  // A lambda called where it is written.
+  // A lambda called where it is written: the object of its call operator, or
+  // of a static one the object evaluated and dropped (the same call
+  // inPlaceOperator answers for).
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(E->getDirectCallee());
+  const bool bStatic = Method && Method->isStatic() &&
+                       isa<CXXOperatorCallExpr>(E);
   for (const COperandEffect &Effect : effectsOf(E, Context).Operands)
-    if (Effect.Use == EUse::CallObject)
+    if (Effect.Use == (bStatic ? EUse::Discarded : EUse::CallObject))
       for (const Expr *Object = dyn_cast<Expr>(Effect.Operand); Object;) {
         Object = Object->IgnoreParenImpCasts();
         if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Object))
@@ -6771,6 +6781,8 @@ COperand CLowering::of(unsigned Ctx, const CXXBindTemporaryExpr *S) {
 COperand CLowering::of(unsigned Ctx, const LambdaExpr *S) {
   // The closure at its result object; its captures were stored where they
   // were complete (afterElement). One that isn't inlined is a root.
+  if (Stats.Exclusions)
+    Stats.Exclusions->Made.insert(S->getLambdaClass());
   const COperand Made = resultObjectOf(Ctx, S);
   CInstruction &Closure = emit(EOp::MkClosure, Ctx, S);
   Closure.Target = Made;
@@ -8737,7 +8749,11 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
     /// default constructor (its closure is made only where it is written),
     /// so it is never called either, wherever it is called there.
     unsigned InClosedConstant = 0;
-    bool TraverseVarDecl(VarDecl *Variable) {
+    /// \p Traverse of \p Variable, in its constant initializer if it has
+    /// one: a variable, also a variable template's specialization (which the
+    /// traversal doesn't take through TraverseVarDecl).
+    bool inVariable(const VarDecl *Variable,
+                    llvm::function_ref<bool()> Traverse) {
       const bool bConstant = !Variable->isTemplated() &&
                              constantInitializer(Variable) != nullptr;
       const QualType Held = Context.getBaseElementType(Variable->getType());
@@ -8746,10 +8762,22 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
                                          Held->isNullPtrType());
       InConstant += bConstant;
       InClosedConstant += bClosed;
-      const bool bDone = RecursiveASTVisitor<CFinder>::TraverseVarDecl(Variable);
+      const bool bDone = Traverse();
       InConstant -= bConstant;
       InClosedConstant -= bClosed;
       return bDone;
+    }
+    bool TraverseVarDecl(VarDecl *Variable) {
+      return inVariable(Variable, [&] {
+        return RecursiveASTVisitor<CFinder>::TraverseVarDecl(Variable);
+      });
+    }
+    bool TraverseVarTemplateSpecializationDecl(
+        VarTemplateSpecializationDecl *Variable) {
+      return inVariable(Variable, [&] {
+        return RecursiveASTVisitor<
+            CFinder>::TraverseVarTemplateSpecializationDecl(Variable);
+      });
     }
     /// In an assumption, which nothing evaluates and clang's parent map
     /// doesn't reach: every lambda there.
@@ -8989,6 +9017,8 @@ std::vector<CRoot> rootsOf(ASTContext &Context, CExclusions *Exclusions,
       if (const std::optional<EExclusion> Reason =
               notARoot(Lambda->getLambdaClass(), Lambda)) {
         exclude(Lambda->getLambdaClass(), *Reason);
+        if (Exclusions && *Reason == EExclusion::CalledInPlace)
+          Exclusions->InPlace.try_emplace(Lambda->getLambdaClass(), Lambda);
         return true;
       }
       // Of a generic lambda, each instantiation of its call operator; the

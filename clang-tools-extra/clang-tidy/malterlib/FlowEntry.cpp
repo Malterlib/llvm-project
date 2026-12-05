@@ -195,6 +195,20 @@ static void printExclusions(const flow::CExclusions &Exclusions,
           << SM.getExpansionLoc(Function->getLocation()).printToString(SM)
           << " " << Function->getQualifiedNameAsString() << "\n";
   }
+  // A lambda the root finder took as called in place, so not a root, that a
+  // root's lowering reached and didn't inline: analysed nowhere.
+  std::vector<std::string> NotInlined;
+  for (const auto &[Class, Lambda] : Exclusions.InPlace)
+    if (Exclusions.Made.contains(Class) && !Exclusions.Inlined.contains(Class))
+      NotInlined.push_back(
+          SM.getExpansionLoc(Lambda->getBeginLoc()).printToString(SM) +
+          " (a lambda taken as called in place that a root's lowering "
+          "reached and didn't inline)");
+  llvm::sort(NotInlined);
+  for (const std::string &Each : NotInlined) {
+    ++nUnaccounted;
+    Out << "exclusion-unaccounted " << Each << "\n";
+  }
   // A body rule the shortcut found no definition of (its walk is the one
   // above) whose annotation a root carries: what it would skip.
   for (const std::string &Missed : ShortcutMissed) {
