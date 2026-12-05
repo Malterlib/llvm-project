@@ -216,6 +216,21 @@ std::optional<CBoundCall> boundCallOf(const CInstruction &Instruction) {
   return Bound;
 }
 
+bool boundArgumentRead(const CInstruction &Instruction, unsigned iOperand) {
+  const std::optional<CBoundCall> Bound = boundCallOf(Instruction);
+  if (!Bound || iOperand < Bound->FirstOperand)
+    return false;
+  const auto *Target = dyn_cast<CXXMethodDecl>(Bound->Target);
+  const unsigned iParameter =
+      iOperand - Bound->FirstOperand +
+      (Target && Target->isExplicitObjectMemberFunction() ? 1 : 0);
+  if (iParameter >= Bound->Target->getNumParams())
+    return false;
+  const QualType Type = Bound->Target->getParamDecl(iParameter)->getType();
+  return !Type->isReferenceType() ||
+         Type.getNonReferenceType().isConstQualified();
+}
+
 bool isTrustedHandleType(QualType Type, CTypeSummary *Types) {
   return Types && !Type.isNull() &&
          Type.getCanonicalType()->getAsCXXRecordDecl() &&
@@ -903,21 +918,8 @@ void CCellPass::classify(unsigned Block, unsigned Index) {
                                     (Method->isCopyAssignmentOperator() ||
                                      Method->isMoveAssignmentOperator());
     // An actor call the binder models: its arguments are the member
-    // function's (CONTRACTS.md §2.0.4), judged as a direct call of it.
-    const std::optional<CBoundCall> Bound = boundCallOf(Made);
-    auto ReadByTarget = [&](unsigned iOperand) {
-      if (!Bound || iOperand < Bound->FirstOperand)
-        return false;
-      const auto *Target = dyn_cast<CXXMethodDecl>(Bound->Target);
-      const unsigned iParameter =
-          iOperand - Bound->FirstOperand +
-          (Target && Target->isExplicitObjectMemberFunction() ? 1 : 0);
-      if (iParameter >= Bound->Target->getNumParams())
-        return false;
-      const QualType Type = Bound->Target->getParamDecl(iParameter)->getType();
-      return !Type->isReferenceType() ||
-             Type.getNonReferenceType().isConstQualified();
-    };
+    // function's (CONTRACTS.md §2.0.4), judged as a direct call of it
+    // (boundArgumentRead).
     for (unsigned iOperand = 0; iOperand < Made.Operands.size(); ++iOperand)
       for (const unsigned Object : mentioned(Made.Operands[iOperand])) {
         // (a) a recognised move or forward propagates.
@@ -948,7 +950,7 @@ void CCellPass::classify(unsigned Block, unsigned Index) {
         // (e) an argument of an actor call the binder models, bound to a
         // parameter by value or a reference to const: read, as a direct
         // call of the member function reads it.
-        if (ReadByTarget(iOperand))
+        if (boundArgumentRead(Made, iOperand))
           continue;
         // (c) a cell copy: a trivial assignment, a trusted handle's own.
         if (bTrivialAssignment ||

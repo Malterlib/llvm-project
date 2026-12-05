@@ -83,6 +83,11 @@ struct CBoundCall {
   bool bCopies = false;
 };
 std::optional<CBoundCall> boundCallOf(const CInstruction &Instruction);
+/// Whether operand \p iOperand of \p Instruction, an actor call the binder
+/// models (boundCallOf), is an argument bound to a parameter of its target by
+/// value or by reference to const: read, as a direct call of the target
+/// reads it (CONTRACTS.md §1.C.2 row 8 (e)).
+bool boundArgumentRead(const CInstruction &Instruction, unsigned iOperand);
 /// Whether \p Record is an actor handle, `TCActor`, `TCWeakActor`,
 /// `TCDistributedActor`, or a class derived from one.
 bool isActorHandle(const CXXRecordDecl *Record);

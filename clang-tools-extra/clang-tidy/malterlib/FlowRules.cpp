@@ -507,13 +507,25 @@ public:
              Each.Target.Kind == EOperand::Address ||
              Each.Target.Kind == EOperand::Object) &&
             !((Each.Op == EOp::Load || Each.Op == EOp::Store) &&
-              Each.Target.Kind == EOperand::Place))
+              Each.Target.Kind == EOperand::Place)) {
           NamedOtherwise.insert(Each.Target.Id);
-        for (const COperand &Operand : Each.Operands)
-          if (Operand.Kind == EOperand::Place ||
+          AddressLeaves.insert(Each.Target.Id);
+        }
+        // A comparison or a truth test gives only a truth value, and an
+        // actor call's argument its target reads (by value or by reference to
+        // const) is read: the address goes no further.
+        const bool bTruth = Each.Op == EOp::Compute &&
+                            static_cast<ECompute>(Each.Kind) != ECompute::Other;
+        for (unsigned iOperand = 0; iOperand < Each.Operands.size();
+             ++iOperand)
+          if (const COperand &Operand = Each.Operands[iOperand];
+              Operand.Kind == EOperand::Place ||
               Operand.Kind == EOperand::Address ||
-              Operand.Kind == EOperand::Object)
+              Operand.Kind == EOperand::Object) {
             NamedOtherwise.insert(Operand.Id);
+            if (!bTruth && !boundArgumentRead(Each, iOperand))
+              AddressLeaves.insert(Operand.Id);
+          }
         if (Each.Op == EOp::Default && Each.Result)
           Defaults.insert(Each.Result);
         if (Each.Op == EOp::MkClosure &&
@@ -801,12 +813,18 @@ private:
   /// audit).
   bool captureCandidate(unsigned Place) const;
   /// Proven by all its stores: where the closure was made (in the roots
-  /// solved before: CCaptureCredits::Proven) and, of a `mutable` lambda, in
-  /// this root, when nothing here but a load or a store names it.
+  /// solved before: CCaptureCredits::Proven) and in this root, when nothing
+  /// here but a load or a store names it; of a const call operator, when
+  /// nothing here lets its address leave (AddressLeaves) or the member is
+  /// const.
   bool captureProven(unsigned Place, CState &S, CProofs &Seen);
   /// The places an instruction names other than as a load's or a store's
   /// target (what may take their address).
   llvm::DenseSet<unsigned> NamedOtherwise;
+  /// Of NamedOtherwise, those named other than by a comparison, a truth test
+  /// or as an argument an actor call's target reads (boundArgumentRead):
+  /// where their address may leave the root.
+  llvm::DenseSet<unsigned> AddressLeaves;
   std::optional<llvm::DenseSet<unsigned>> ProvenLocals;
   /// While ProvenLocals is decided: the objects assumed proven.
   const llvm::DenseSet<unsigned> *AssumedLocals = nullptr;
@@ -3524,11 +3542,16 @@ bool CVerification::captureProven(unsigned Place, CState &S, CProofs &Seen) {
   const auto It = Credits->Proven.find(Field);
   if (It == Credits->Proven.end() || !It->second)
     return false;
-  if (cast<CXXMethodDecl>(IR.Owner)->isConst())
-    return true;
-  // A `mutable` lambda: its stores here, and nothing else naming the member.
+  // Its stores here, and nothing else naming the member. A const call
+  // operator stores into it only through a cast that removes const, from
+  // its address: there only a naming that lets the address leave the root
+  // takes it, and nothing takes a member that is itself const (the copy of
+  // a const local), which no defined write changes.
   storesByPlace();
-  if (NamedOtherwise.contains(Place))
+  if (cast<CXXMethodDecl>(IR.Owner)->isConst()
+          ? AddressLeaves.contains(Place) &&
+                !Field->getType().isConstQualified()
+          : NamedOtherwise.contains(Place))
     return false;
   for (const COperand &Stored : StoresInto.lookup(Place))
     if (!proven(Stored, S, Seen))
