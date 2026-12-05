@@ -246,6 +246,9 @@ public:
   /// The contents of the OPEN cells (flow-insensitive, CONTRACTS.md
   /// §1.C.1), and the kept blocks whose runs loaded each.
   llvm::DenseMap<unsigned, CValue> Open;
+  /// The OPEN cells whose places the target cap cut: every place stored into
+  /// one afterwards is cut too (storePlace).
+  llvm::DenseSet<unsigned> CappedOpen;
   llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 2>> OpenLoaders;
   std::set<unsigned> *Work = nullptr;
   /// The pointer locals of a coroutine loaded after a suspension.
@@ -349,7 +352,9 @@ public:
   }
   /// The rules' visitor of the replay (CFlowSolver::setVisitor).
   std::function<void(unsigned, unsigned, CState &)> Visit;
-  void settle(CValue &Value, unsigned Register = 0);
+  /// The target cap; with \p bCapped every place is cut, of a value stored
+  /// into an OPEN cell the cap cut before. Whether it cut any.
+  bool settle(CValue &Value, unsigned Register = 0, bool bCapped = false);
   /// Whether a value made from \p From is Stale.
   bool derivedStale(llvm::ArrayRef<const CValue *> From) const;
   void setRegister(CState &S, unsigned Register, CValue Value);
@@ -1347,7 +1352,8 @@ CValue CFlowSolver::CImpl::load(CState &S, const CValue &From,
   return Result;
 }
 
-void CFlowSolver::CImpl::settle(CValue &Value, unsigned Register) {
+bool CFlowSolver::CImpl::settle(CValue &Value, unsigned Register,
+                                bool bCapped) {
   // The target cap: past it the value is `unknown`, the top (SOLVER.md §4).
   // Never of a place register nor of a register in M(o): they are bounded
   // by the root's places, and a store through one must reach every cell it
@@ -1355,13 +1361,13 @@ void CFlowSolver::CImpl::settle(CValue &Value, unsigned Register) {
   if (Register &&
       ((Register < IR.RegisterPlaces.size() && IR.RegisterPlaces[Register]) ||
        Plan.Mentioning.contains(Register)))
-    return;
+    return false;
   unsigned nPlaces = 0;
   for (const CTarget Target : Value.Targets)
     nPlaces += Target.kind() == ETarget::Place;
-  if (nPlaces <= Options.TargetCap)
-    return;
-  if (!bReplaying) {
+  if (!nPlaces || (nPlaces <= Options.TargetCap && !bCapped))
+    return false;
+  if (!bReplaying && !bCapped) {
     ++Stats.TargetCapHits;
     if (Stats.TargetCapAt.size() < 16)
       Stats.TargetCapAt.push_back(siteLocation(CurrentSite));
@@ -1381,6 +1387,7 @@ void CFlowSolver::CImpl::settle(CValue &Value, unsigned Register) {
   // The places the cap cut: the instruction leaves them.
   capped(Value, Kept);
   Value = std::move(Kept);
+  return true;
 }
 
 bool CFlowSolver::CImpl::derivedStale(
@@ -1477,9 +1484,16 @@ void CFlowSolver::CImpl::storePlace(CState &S, const CValue &Destination,
     CValue &Contents = openContents(Cell);
     CValue Added = Settled;
     Added.bStale = false;
+    // Once the cap cut the cell's places, what is stored into it is cut the
+    // same way, so that its contents only grow: a place it held before the
+    // cut, stored again, would be a change that takes the loaders again, and
+    // when they store it in turn, again without end.
+    if (CappedOpen.contains(Cell))
+      settle(Added, 0, true);
     if (!Contents.join(Added))
       continue;
-    settle(Contents);
+    if (settle(Contents))
+      CappedOpen.insert(Cell);
     if (bReplaying || !Work)
       continue;
     for (const unsigned Block : OpenLoaders.lookup(Cell))
