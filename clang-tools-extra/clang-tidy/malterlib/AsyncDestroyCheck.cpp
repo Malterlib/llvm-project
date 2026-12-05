@@ -1150,6 +1150,12 @@ void AsyncDestroyCheck::checkAsyncDestroy(const CallExpr *Call,
                 "it and keep the result in a named variable")
           << Name;
   } else {
+    // What the guard reads when the scope ends is a local of the function
+    // that awaits it (N2).
+    if (Destroy.Declared && !Destroy.ReadAtScopeEnd.empty())
+      if (const FunctionDecl *Function =
+              enclosingFunction(DynTypedNode::create(*Call), Context))
+        checkHeldArguments(Call, Destroy, Function, Context);
     // The cleanup runs when the result goes out of scope, so a temporary
     // runs it at the end of the statement.
     const DynTypedNode AwaitNode = DynTypedNode::create(*Await);
@@ -3081,6 +3087,121 @@ void AsyncDestroyCheck::verifyCleanupLambda(
       if (LateCalls.empty() && (EntryOf(&Graph->getExit()) & (Before | Late)))
         Report(Each.Capture->getLocation());
     }
+  }
+}
+
+/// Why \p Argument, given where the guard reads it when the scope ends, isn't
+/// a local of the function \p Function the call is in (N2), as the report's
+/// selection: a member, a parameter by reference, a temporary, reached
+/// through a pointer, a reference or an element, a static or global
+/// variable, a structured binding or a capture; none when it is one, with
+/// \p Local set to it.
+static std::optional<unsigned> heldArgumentMisuse(const Expr *Argument,
+                                                  const FunctionDecl *Function,
+                                                  const VarDecl **Local) {
+  enum : unsigned {
+    Member,
+    ReferenceParameter,
+    Temporary,
+    Through,
+    Static,
+    Capture
+  };
+  const Expr *E = Argument;
+  for (int Depth = 0; E && Depth < 32; ++Depth) {
+    E = E->IgnoreParens();
+    if (isa<MaterializeTemporaryExpr, CXXBindTemporaryExpr>(E) ||
+        E->isPRValue())
+      return Temporary;
+    if (const auto *Cast = dyn_cast<ImplicitCastExpr>(E)) {
+      switch (Cast->getCastKind()) {
+      case CK_NoOp:
+      case CK_DerivedToBase:
+      case CK_UncheckedDerivedToBase:
+        E = Cast->getSubExpr();
+        continue;
+      default:
+        return Through;
+      }
+    }
+    if (const auto *MemberAccess = dyn_cast<MemberExpr>(E)) {
+      if (!MemberAccess->isArrow())
+        return Member;
+      return isa<CXXThisExpr>(MemberAccess->getBase()->IgnoreParenImpCasts())
+                 ? Member
+                 : Through;
+    }
+    const auto *Ref = dyn_cast<DeclRefExpr>(E);
+    if (!Ref)
+      return Through;
+    if (isa<BindingDecl>(Ref->getDecl()))
+      return Capture;
+    const auto *Variable = dyn_cast<VarDecl>(Ref->getDecl());
+    if (!Variable)
+      return Through;
+    if (Ref->refersToEnclosingVariableOrCapture() || Variable->isInitCapture())
+      return Capture;
+    if (!Variable->hasLocalStorage())
+      return Static;
+    if (const auto *Parameter = dyn_cast<ParmVarDecl>(Variable)) {
+      if (Parameter->getDeclContext() != Function)
+        return Capture;
+      if (Parameter->getType()->isReferenceType())
+        return ReferenceParameter;
+      *Local = Parameter;
+      return std::nullopt;
+    }
+    if (Variable->getParentFunctionOrMethod() != Function)
+      return Capture;
+    // A local reference folded onto what it is bound to.
+    if (Variable->getType()->isReferenceType()) {
+      if (!Variable->getInit())
+        return Through;
+      E = Variable->getInit();
+      if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(E))
+        E = Cleanups->getSubExpr();
+      // Bound to what isn't a local itself.
+      const auto *Bound = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts());
+      if (!Bound)
+        return Through;
+      continue;
+    }
+    *Local = Variable;
+    return std::nullopt;
+  }
+  return Through;
+}
+
+void AsyncDestroyCheck::checkHeldArguments(const CallExpr *Call,
+                                           const CAsyncDestroyFunction &Destroy,
+                                           const FunctionDecl *Function,
+                                           ASTContext &Context) {
+  const SourceManager &SM = Context.getSourceManager();
+  const FunctionDecl *Callee = Destroy.Function;
+  for (const unsigned iArgument : Destroy.ReadAtScopeEnd) {
+    if (iArgument >= Call->getNumArgs() || iArgument >= Callee->getNumParams())
+      continue;
+    const Expr *Argument = Call->getArg(iArgument);
+    const VarDecl *Local = nullptr;
+    const std::optional<unsigned> Misuse =
+        heldArgumentMisuse(Argument, Function, &Local);
+    if (!Misuse)
+      continue;
+    const SourceLocation Loc = reportLocation(Argument->getBeginLoc(), SM);
+    if (Loc.isInvalid())
+      continue;
+    StringRef Text = Lexer::getSourceText(
+        CharSourceRange::getTokenRange(Argument->getSourceRange()), SM,
+        Context.getLangOpts());
+    diag(Loc, "'%0' reads what is given to %1 when the scope of its result "
+              "ends, but %2 is %select{a member|a parameter by reference|a "
+              "temporary|reached through a pointer, a reference or an "
+              "element|a static or global variable|a structured binding or a "
+              "capture}3, which can change or end before then where this "
+              "function can't see it; give a local declared before the result")
+        << Destroy.Name << Callee->getParamDecl(iArgument)
+        << (Text.empty() ? std::string("the argument") : quoted(Text))
+        << *Misuse;
   }
 }
 

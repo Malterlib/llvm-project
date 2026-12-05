@@ -86,6 +86,11 @@ private:
                            const FunctionDecl *Function,
                            const CAsyncDestroyFunction &Declared,
                            ASTContext &Context);
+  /// The arguments of the parameters declared `DMibReadAtScopeEnd` of \p Call,
+  /// whose guard \p Function makes: each a local of it.
+  void checkHeldArguments(const CallExpr *Call,
+                          const CAsyncDestroyFunction &Destroy,
+                          const FunctionDecl *Function, ASTContext &Context);
   void checkScopeExit(const Expr *Divide, const Expr *Left, const Expr *Right,
                       ASTContext &Context);
   /// The nodes checked before in the translation unit.
