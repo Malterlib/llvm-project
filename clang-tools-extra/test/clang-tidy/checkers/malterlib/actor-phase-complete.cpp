@@ -218,3 +218,52 @@ struct CGenericLambdas : CPhaseActor
 		(void)fNever;
 	}
 };
+
+// F4: a phase annotation is read from the first declaration, which every
+// caller sees, for the body too; one on a later declaration that isn't on the
+// first, or differs from it, is a misuse reported there.
+struct CLater : CPhaseActor
+{
+	DMibActorEntries(Destroy) TCMap<CStr, CEntry> mp_Map;
+
+	void f_Prune();
+	DMibActorPhase(StopApp) void f_Conflict();
+	DMibActorPhase(Destroy) void f_Same();
+	DMibActorPhase(Destroy) void f_FirstOnly();
+	TCFuture<COnResumeScope> f_LaterGuard() const;
+	void f_Caller();
+	DMibActorPhase(StopApp) void f_StopCaller();
+};
+DMibActorPhase(Destroy) void CLater::f_Prune() // W (the annotation, and the removal)
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'f_Prune' is declared DMibActorPhase(Destroy) here, but not {{.*}}
+{
+	mp_Map.f_Clear();
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+}
+DMibActorPhase(Destroy) void CLater::f_Conflict() // W (the annotation, and the removal)
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'f_Conflict' is declared DMibActorPhase(Destroy) here, but D{{.*}}
+{
+	mp_Map.f_Clear();
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+}
+DMibActorPhase(Destroy) void CLater::f_Same() // C
+{
+	mp_Map.f_Clear();
+}
+void CLater::f_FirstOnly() // C
+{
+	mp_Map.f_Clear();
+}
+DMibActorPhaseGuard(Destroy) TCFuture<COnResumeScope> CLater::f_LaterGuard() const // W
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'f_LaterGuard' is declared DMibActorPhaseGuard(Destroy) here{{.*}}
+{
+	return f_CheckDestroyedOnResume();
+}
+void CLater::f_Caller() // C
+{
+	f_Prune();
+}
+void CLater::f_StopCaller() // C
+{
+	f_Conflict();
+}

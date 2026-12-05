@@ -771,7 +771,6 @@ struct CRound33 : CRound33Phased, CRound33Unrestricted
 // CHECK-MESSAGES: :[[@LINE-1]]:7: warning: 'f_Stop' runs only in Destroy, but overrides 'CRound33Unrestricted::f_Stop', {{.*}}
 	// A phase annotated on the definition.
 	void f_Later() override;
-// CHECK-MESSAGES: :[[@LINE-1]]:7: warning: 'f_Later' runs only in Destroy, but overrides 'CRound33Unrestricted::f_Later', {{.*}}
 
 	// Constructing or destroying this object doesn't let another one lose
 	// entries.
@@ -798,8 +797,10 @@ void CRound33::f_Stop()
 }
 
 DMibActorPhase(Destroy) void CRound33::f_Later()
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'f_Later' is declared DMibActorPhase(Destroy) here, but not {{.*}}
 {
 	mp_Items.f_Clear();
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
 }
 
 struct CRound34 : CDistributedAppActor

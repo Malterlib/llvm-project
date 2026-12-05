@@ -84,8 +84,26 @@ unknownPhaseNames(const AnnotateAttr *Attribute) {
   return Unknown;
 }
 
-/// The annotation of \p Kind on \p D itself, on any of its declarations.
+/// Whether \p Kind is a phase annotation of a function, which is read from
+/// the first declaration only, the one every caller sees.
+static bool firstDeclarationKind(StringRef Kind) {
+  return Kind == AnnotationActorPhase || Kind == AnnotationActorPhaseEntry ||
+         Kind == AnnotationActorPhaseGuard;
+}
+
+/// The annotation of \p Kind on \p D itself, on any of its declarations; of
+/// a phase annotation of a function, on its first declaration only, which
+/// every caller sees, so its body runs in the phases its callers know (one on
+/// a later declaration alone, or different there, is a misuse reported there,
+/// laterPhaseMisuse).
 static const AnnotateAttr *ownAnnotation(const Decl *D, StringRef Kind) {
+  if (firstDeclarationKind(Kind) && isa<FunctionDecl>(D)) {
+    for (const auto *Attribute :
+         D->getCanonicalDecl()->specific_attrs<AnnotateAttr>())
+      if (Attribute->getAnnotation() == Kind)
+        return Attribute;
+    return nullptr;
+  }
   for (const Decl *Redeclaration : D->redecls()) {
     for (const auto *Attribute : Redeclaration->specific_attrs<AnnotateAttr>()) {
       if (Attribute->getAnnotation() == Kind)
@@ -1320,6 +1338,25 @@ std::optional<unsigned> annotatedPhases(const Decl *D, StringRef Kind) {
   if (const AnnotateAttr *Attribute = findAnnotation(D, Kind))
     return parsePhases(Attribute);
   return std::nullopt;
+}
+
+std::optional<std::pair<unsigned, std::optional<unsigned>>>
+laterPhaseMisuse(const FunctionDecl *Function, StringRef Kind) {
+  const FunctionDecl *First = Function->getCanonicalDecl();
+  if (First == Function)
+    return std::nullopt;
+  const AnnotateAttr *Written = nullptr;
+  for (const auto *Attribute : Function->specific_attrs<AnnotateAttr>())
+    if (Attribute->getAnnotation() == Kind && !Attribute->isInherited())
+      Written = Attribute;
+  if (!Written)
+    return std::nullopt;
+  const AnnotateAttr *Stated = ownAnnotation(First, Kind);
+  if (Stated && parsePhases(Stated) == parsePhases(Written))
+    return std::nullopt;
+  return std::pair{parsePhases(Written),
+                   Stated ? std::optional<unsigned>(parsePhases(Stated))
+                          : std::nullopt};
 }
 
 bool hasAnnotation(const Decl *D, StringRef Kind) {

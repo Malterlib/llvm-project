@@ -1317,6 +1317,14 @@ operator kind or name list decides is classified by one closed list:
   ``TCLinkedList::f_InsertLast``);
 - everything else: reported where it is called.
 
+``DMibActorPhase``, ``DMibActorPhaseEntry`` and ``DMibActorPhaseGuard`` are
+read from a function's first declaration, which every caller sees, also for
+its body and for the entries rule's question whether a function may remove
+(``removalsAllowedIn``): one answer for both rules. One written on a later
+declaration that isn't on the first, or that differs from it, is a misuse
+reported there ("declare it so there, the same on every declaration"), and
+its body runs in the first declaration's phases.
+
 A local alias, iterator or view declared in a lambda is followed in the body
 that declares it: of a generic or template lambda, each instantiation's call
 operator, which holds that instantiation's variable (the outer function holds

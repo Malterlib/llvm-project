@@ -147,6 +147,13 @@ std::optional<llvm::StringRef> phaseAnnotationMacro(llvm::StringRef Kind);
 llvm::SmallVector<llvm::StringRef, 1>
 unknownPhaseNames(const AnnotateAttr *Attribute);
 
+/// Of a phase annotation \p Kind (DMibActorPhase, DMibActorPhaseEntry,
+/// DMibActorPhaseGuard) written on \p Function, a declaration that isn't the
+/// first: its phases and the first declaration's (none when it has none)
+/// where they differ, a misuse; none where it is the same or not written.
+std::optional<std::pair<unsigned, std::optional<unsigned>>>
+laterPhaseMisuse(const FunctionDecl *Function, llvm::StringRef Kind);
+
 /// Whether \p D, or another declaration of it, has an annotation of \p Kind.
 /// A member of a class annotated with \p Kind is annotated too, and so is a
 /// class derived from one.

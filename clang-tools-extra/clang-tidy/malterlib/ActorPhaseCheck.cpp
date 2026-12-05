@@ -1275,6 +1275,23 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            "non-static member function without an explicit object parameter "
            "can be, of a member of the object it is called on")
           << Written;
+    // A phase annotation is read from the first declaration: one written on
+    // a later one alone, or differently there, is a misuse (not of an
+    // instantiation, whose declarations are its pattern's).
+    if (!isTemplateInstantiation(Function->getTemplateSpecializationKind()))
+      for (const auto &[Kind, Name] :
+           {std::pair{AnnotationActorPhase, "DMibActorPhase"},
+            std::pair{AnnotationActorPhaseEntry, "DMibActorPhaseEntry"},
+            std::pair{AnnotationActorPhaseGuard, "DMibActorPhaseGuard"}})
+        if (const auto Misuse = laterPhaseMisuse(Function, Kind))
+          diag(Function->getLocation(),
+               "%0 is declared %1(%2) here, but %select{not where it is first "
+               "declared|%1(%4) where it is first declared}3, which every "
+               "caller sees and its phases are read from; declare it so "
+               "there, the same on every declaration")
+              << Function << Name << phaseNames(Misuse->first)
+              << Misuse->second.has_value()
+              << phaseNames(Misuse->second.value_or(0));
     if (statedOnlyLater(Function, AnnotationStaticStorage))
       diag(Function->getLocation(),
            "%0 is declared to give what has static storage duration "
