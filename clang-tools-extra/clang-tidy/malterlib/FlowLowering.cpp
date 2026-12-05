@@ -956,14 +956,18 @@ void CLowering::sequencing(unsigned Ctx, const Stmt *Source,
 }
 
 CInstruction &CLowering::emit(EOp Op, unsigned Ctx, const Stmt *Source) {
-  CInstruction Made;
+  // Made in place (an instruction is large); a block's first takes room for
+  // several.
+  auto &Instructions = IR.Blocks[Current].Instructions;
+  if (Instructions.capacity() == 0)
+    Instructions.reserve(8);
+  CInstruction &Made = Instructions.emplace_back();
   Made.Op = Op;
   Made.Source = Source;
   Made.Anchor = anchorOf(Ctx, Source);
   Made.Context = Ctx;
   sequencing(Ctx, Source, Made);
-  IR.Blocks[Current].Instructions.push_back(std::move(Made));
-  return IR.Blocks[Current].Instructions.back();
+  return Made;
 }
 
 unsigned CLowering::emitResult(EOp Op, unsigned Ctx, const Stmt *Source,
