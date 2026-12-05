@@ -6574,9 +6574,12 @@ COperand CLowering::of(unsigned Ctx, const VAArgExpr *S) {
   // A class read: its result object is given what can't be told (the
   // seventh review's #3), as `__builtin_bit_cast` gives it.
   if (initializesObject(S)) {
+    // The list's address before the call that reads it: addressOf can emit
+    // (`addr` of a register), which can move the block's instructions.
+    const COperand Address = addressOf(Ctx, S, List);
     CInstruction &Read = emit(EOp::Call, Ctx, S);
     Read.Kind = static_cast<uint8_t>(ECall::Direct);
-    Read.Operands.push_back(addressOf(Ctx, S, List));
+    Read.Operands.push_back(Address);
     const COperand Made = resultObjectOf(Ctx, S);
     store(Ctx, S, Made, {EOperand::Unknown}, EStore::Init);
     return Made.Kind == EOperand::Place ? COperand{EOperand::Object, Made.Id}
