@@ -10983,6 +10983,49 @@ static bool blockEndsAnalysis(const CompoundStmt *Block) {
   return false;
 }
 
+/// Whether the closure of \p Lambda runs after the call that makes it went
+/// on: not where it is made (isCalledInScope of closureConsumers: called,
+/// directly or through `fg_CallSafe`, or held where that can't be told), nor
+/// written as the argument of a parameter declared to call it only before it
+/// returns (DMibRunsGivenFunctionInPlace). Nor a local scope guard, the
+/// cleanup of `fg_AsyncDestroy` or a scope exit, which runs where the function
+/// that makes it awaits it or ends, whose analysis judges what it captures
+/// there (isDeferredCleanup), nor what `fg_DirectDispatch` is given, which it
+/// runs here until it suspends (as InvokeDispatched). One that nothing uses
+/// never runs.
+static bool runsLater(const LambdaExpr *Lambda, ASTContext &Context) {
+  const auto Consumers = closureConsumers(Lambda, Context, {});
+  if (Consumers.empty() || isCalledInScope(Consumers))
+    return false;
+  return !llvm::all_of(Consumers, [&](const ClosureConsumer &Consumer) {
+    if (Consumer.Use == ClosureUse::DirectCall ||
+        Consumer.Use == ClosureUse::CallSafe ||
+        Consumer.Use == ClosureUse::Untold)
+      return true;
+    if (Consumer.Site && scopeExitOperand(Consumer.Site) == Lambda)
+      return true;
+    const auto *Call = dyn_cast_or_null<CallExpr>(Consumer.Site);
+    if (!Call)
+      return false;
+    if (const CAsyncDestroyFunction Destroy = asyncDestroyCall(Call);
+        Destroy && asLambda(Destroy.cleanupOf(Call)) == Lambda)
+      return true;
+    if (calleeName(Call) == "fg_DirectDispatch")
+      return true;
+    const FunctionDecl *Callee = Call->getDirectCallee();
+    if (!Callee)
+      return false;
+    for (const Expr *Argument : Call->arguments())
+      if (Argument->IgnoreImplicit()->IgnoreParens() == Lambda)
+        if (const ParmVarDecl *Parameter =
+                parameterOfArgument(Call, Callee, Argument);
+            Parameter &&
+            runsInPlaceParameter(Callee, Parameter->getFunctionScopeIndex()))
+          return true;
+    return false;
+  });
+}
+
 /// Whether calling \p Method can free or end the life of what it doesn't
 /// create, also through what it calls, as clang instantiated them: deletes,
 /// ends lives in place, `pEntry->~CEntry()`, or calls what can't be followed,
@@ -12311,6 +12354,36 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
             intoActorAtCapture(Variable, Lambda, Context);
         }
   }
+  // A closure that runs after the call that made it went on (runsLater):
+  // what it captures of the data was looked up before a suspension, as over
+  // one at the start of its body, and is judged at each use there as after
+  // one; captured by copy, by an init capture or by reference, not a copy
+  // that is independent of the data, or one at its own level used only of
+  // its own storage, as for a lambda the body makes (LambdaCopies).
+  llvm::BitVector CapturedLater(Variables.size());
+  if (Lambda && runsLater(Lambda, Context))
+    for (const LambdaCapture &Capture : Lambda->captures()) {
+      if (!Capture.capturesVariable())
+        continue;
+      const ValueDecl *Captured = Capture.getCapturedVar();
+      if (const auto *Binding = dyn_cast<BindingDecl>(Captured))
+        Captured = Binding->getDecomposedDecl();
+      if (!Captured)
+        continue;
+      const ValueDecl *Source = resolveReferenceCapture(Captured);
+      auto It = Tracked.find(Source);
+      if (It == Tracked.end())
+        continue;
+      if (const auto *Variable = dyn_cast<VarDecl>(Captured);
+          Capture.getCaptureKind() == LCK_ByCopy && Variable &&
+          !Variable->isInitCapture())
+        if (const QualType Copied = Source->getType().getNonReferenceType();
+            isIndependentType(Copied, Context) ||
+            (isCopyAtOwnLevel(Copied, Context) &&
+             !usesThroughBorrowedPart(Lambda, Captured, Context)))
+          continue;
+      CapturedLater.set(It->second);
+    }
   // A flag copied from the data before a suspension that its destructor sets,
   // like `auto pDeleted = Entry.m_pDeleted`, tested after it by an `if` that
   // leaves, like `if (*pDeleted) co_return …;`, re-validates the data, and
@@ -14161,6 +14234,17 @@ void CoroutineActorReferenceCheck::checkFunction(const FunctionDecl *Function,
     if (Block == &Graph->getEntry()) {
       State.MaybeDead.set();
       State.Into = EntryInto;
+      // Of a closure that runs later, what it captures, as a suspension
+      // before its body leaves it, with no guard of its own alive yet.
+      if (CapturedLater.any()) {
+        llvm::BitVector Suspended = Unguarded(State);
+        Suspended &= State.Into;
+        Suspended &= CapturedLater;
+        for (unsigned iVariable = 0; iVariable < nVariables; ++iVariable)
+          if (KeptAt(State, iVariable))
+            Suspended.reset(iVariable);
+        State.Stale |= Suspended;
+      }
     }
     const bool Dispatch = isHandlerDispatch(Block);
     for (const CFGBlock::AdjacentBlock &Predecessor : Block->preds()) {

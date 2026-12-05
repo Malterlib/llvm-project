@@ -459,13 +459,13 @@ struct CRealBackendEntriesOf : CPhaseActor
 		return [this, pEntry = _pEntry]() -> TCFuture<int>
 			{
 				if (pEntry->m_bConnected)
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
 				{
 					mp_FreeConnectionPoolEntries.f_InsertFirst(pEntry);
 					co_return 0;
 				}
 				co_await fg_Connect();
 				mp_FreeConnectionPoolEntries.f_InsertLast(pEntry);
-// CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
 				co_return 1;
 			}
 		;
