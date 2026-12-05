@@ -161,6 +161,102 @@ a lambda it runs by ``std::invoke``, and the result through pointers to it,
 ``fg_Move(*pCleanup)``. The result moved through references to it, also
 references to those, is reported like a move of it.
 
+Functions declared to return an async destroy
+---------------------------------------------
+
+The check knows ``fg_AsyncDestroy``, ``fg_AsyncDestroyByValue``,
+``fg_AsyncDestroyGeneric`` and ``fg_AsyncDestroyLogError`` by name, each
+taking its cleanup as its first argument. Any other function, a wrapper like
+``fg_SynchronizeOnExit``, is known by its declaration (the annotations of
+``Mib/Core/TidyAnnotations``, on its first declaration; a declaration of one
+of those names that is declared so is judged by its declaration):
+
+- ``DMibReturnsAsyncDestroy`` on a function: its result, or what its future
+  gives, ``TCUnsafeFuture<CAsyncDestroyAwaiter>``, is the awaiter of an async
+  destroy. Its calls are checked as calls of ``fg_AsyncDestroy`` are, under its
+  own name: the awaiter awaited where it is made, for the future form
+  ``co_await co_await Launches.f_Init()``, the guard kept in a named variable,
+  not moved, not returned.
+- ``DMibRunsAtScopeEnd`` on its callable parameter: that argument is the
+  cleanup, which runs when the scope ends, so what it captures by reference is
+  checked as the cleanup of ``fg_AsyncDestroy`` is.
+- ``DMibReadAtScopeEnd`` on a reference parameter: the guard uses what the
+  argument designates when the scope ends, until its cleanup first suspends,
+  like the handle of ``fg_AsyncDestroy(TCActor &)``. Where the guard is made,
+  the argument must be a local of the function that awaits it, a variable
+  held by value, a parameter by value or a local reference bound to one: a
+  member, which another function of the actor can replace while this one is
+  suspended, a parameter by reference, a temporary, what is reached through a
+  pointer, a reference or an element, a static or global variable, a
+  structured binding or a capture is reported at the argument. And that local
+  must not be replaced while the guard lives, on a way that reaches the end of
+  the guard (its destructor, a suspension, what can throw, a ``co_return``)
+  before the guard is run early or cleared: an assignment, also compound,
+  through a local reference or pointer, or in a lambda run where it is made, a
+  swap, an exchange, a placement ``new`` into it or an explicit destructor
+  call is reported where it is made, since the cleanup then acts on what it
+  holds at the end, not on what it was given. Moving it away, calling its
+  member functions and reading it are fine: the guard of a moved-from handle
+  does nothing.
+- ``DMibResultEndsBeforeObject`` together with ``DMibReturnsAsyncDestroy`` on a
+  member function: the guard uses the object when the scope ends, which is
+  then that local, as for ``DMibReadAtScopeEnd``.
+
+.. code-block:: c++
+
+  template <typename tf_CActor>
+  DMibReturnsAsyncDestroy auto fg_SynchronizeOnExit(DMibReadAtScopeEnd TCActor<tf_CActor> &_Actor);
+
+  TCFuture<void> CRunner::f_Run()
+  {
+    TCActor<CWorker> Actor = fg_MakeWorker();
+    auto Synchronize = co_await fg_SynchronizeOnExit(Actor); // fine
+    auto Other = co_await fg_SynchronizeOnExit(mp_Worker); // warning: a member, not a local
+    Actor = fg_MakeWorker(); // warning: replaced while the guard lives
+    co_return {};
+  }
+
+The body of a function declared so is verified: each return gives what a
+function declared so gives, past moves, forwards and conversions into the
+result type, also through a local only made and returned, with its own
+``DMibReadAtScopeEnd`` parameters (or, of the object form, its object) given
+to the inner function's, and its own ``DMibRunsAtScopeEnd`` parameter, or a
+lambda written there, given as the inner cleanup. Of such a lambda, a capture
+of the function's frame that isn't declared ``DMibReadAtScopeEnd`` (a local,
+a parameter by value or an undeclared reference parameter, by reference or by
+a copied address, or the object of a function not declared
+``DMibResultEndsBeforeObject``) is reported at the capture, a parameter
+declared so used after the cleanup's first suspension is reported there, and
+a copy of the function's own cleanup must be called before the lambda first
+suspends on each way through it. Anything else returned is reported at the
+return: the primitives that make the awaiter themselves keep a ``NOLINT``
+that says so.
+
+.. code-block:: c++
+
+  template <typename tf_CActor>
+  DMibReturnsAsyncDestroy auto fg_SynchronizeOnExit(DMibReadAtScopeEnd TCActor<tf_CActor> &_Actor)
+  {
+    return fg_AsyncDestroyByValue // fine
+      (
+        [pActor = &_Actor]() -> TCFuture<void>
+        {
+          return NPrivate::fg_SynchronizeWithActor(*pActor); // used before any suspension
+        }
+      )
+    ;
+  }
+
+A misuse credits nothing and is reported at the declaration: on a
+constructor, a destructor, a conversion, an operator or a lambda, on a
+defaulted or deleted function, with a result that can't be awaited for a
+guard, with several ``DMibRunsAtScopeEnd`` parameters, ``DMibReadAtScopeEnd``
+on a pointer, a parameter by value or by rvalue reference,
+``DMibRunsAtScopeEnd`` on a parameter that can't hold a callable, either
+parameter annotation on a function not declared ``DMibReturnsAsyncDestroy``,
+an annotation only on a later declaration, an override declared differently
+from what it overrides, and the annotations on anything else.
+
 A template is checked as each of its instantiations makes it, and one that
 isn't instantiated isn't checked; a generic cleanup, like ``[&Value](this auto
 const &_Self) -> TCFuture<void> { ... }``, is checked as each body its call
