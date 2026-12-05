@@ -193,12 +193,19 @@ of those names that is declared so is judged by its declaration):
   the guard (its destructor, a suspension, what can throw, a ``co_return``, or
   a run of it early, ``co_await fg_Move(Guard)``, which reads it there) before
   the guard is cleared, ``Guard.f_Clear()``: an assignment, also compound,
-  through a local reference or pointer, or in a lambda run where it is made, a
-  swap, an exchange, a placement ``new`` into it or an explicit destructor
-  call is reported where it is made, since the cleanup then acts on what it
-  holds at the end, not on what it was given. Moving it away, calling its
-  member functions and reading it are fine: the guard of a moved-from handle
-  does nothing.
+  through a local reference or pointer, or in a lambda run where it is made,
+  also through a reference parameter of it that the call gives the local,
+  ``fReset(Actor)`` of ``auto fReset = [](TCActor<CWorker> &_Actor) { _Actor =
+  fg_MakeWorker(); };``, a swap, an exchange, a placement ``new`` into it or
+  an explicit destructor call is reported where it is made, since the cleanup
+  then acts on what it holds at the end, not on what it was given. So is one
+  in a scope exit that runs while the guard lives, reported at its lambda: one
+  declared after the guard, ``auto Reset = g_OnScopeExit / [&] { Actor =
+  fg_MakeWorker(); };``, runs where its scope or the frame ends, before the
+  guard, unless it is cleared first, and one called early, ``Reset()``, or a
+  discarded temporary runs there. Moving it away, calling its member
+  functions and reading it are fine: the guard of a moved-from handle does
+  nothing.
 - ``DMibResultEndsBeforeObject`` together with ``DMibReturnsAsyncDestroy`` on a
   member function: the guard uses the object when the scope ends, which is
   then that local, as for ``DMibReadAtScopeEnd``.
@@ -216,6 +223,16 @@ of those names that is declared so is judged by its declaration):
     Actor = fg_MakeWorker(); // warning: replaced while the guard lives
     co_return {};
   }
+
+Not seen, by decision or as a limit: a change in place, ``Actor.f_Clear()``
+or a member function of it, also a move away whose new holder never destroys
+it; a replacement inside a function given the local by non-const reference
+whose body isn't a lambda run where it is called, ``fg_Reset(Actor)``; and a
+later local that replaces it where it ends without being a scope exit of the
+framework: a class whose destructor assigns it through a reference it holds,
+``CResetOnExit Reset{Actor};`` of ``~CResetOnExit() { m_Actor =
+fg_MakeWorker(); }``, or a helper of its own that runs a lambda it holds,
+``auto Reset = fg_MyOnExit([&] { Actor = fg_MakeWorker(); });``.
 
 The body of a function declared so is verified: each return gives what a
 function declared so gives, past moves, forwards and conversions into the

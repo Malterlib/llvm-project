@@ -3297,10 +3297,61 @@ static const VarDecl *designatedHeld(const Expr *Target,
 /// of its reference parameter the call gives it, `[](TCActor<> &_Actor) {
 /// _Actor = ...; }(Actor)`. Through what designates it (designatedHeld).
 /// With which and how.
-static std::optional<std::pair<const VarDecl *, EReplacement>>
-replacementOf(const Stmt *S, llvm::ArrayRef<const VarDecl *> Held,
-              ASTContext &Context, int Depth = 0) {
-  using CFound = std::optional<std::pair<const VarDecl *, EReplacement>>;
+using CReplacement = std::optional<std::pair<const VarDecl *, EReplacement>>;
+static CReplacement replacementOf(const Stmt *S,
+                                  llvm::ArrayRef<const VarDecl *> Held,
+                                  ASTContext &Context, int Depth = 0);
+
+/// Whether the body of \p Lambda, run where it is, replaces one of \p Held
+/// (replacementOf): what it captures by reference, and, called by \p Call,
+/// what the call gives its reference parameters, `[](TCActor<> &_Actor) {
+/// _Actor = ...; }(Actor)`. Without \p Call, run by what holds it, a scope
+/// exit where it ends, only what it captures.
+static CReplacement replacementInLambda(const LambdaExpr *Lambda,
+                                        const CallExpr *Call,
+                                        llvm::ArrayRef<const VarDecl *> Held,
+                                        ASTContext &Context, int Depth) {
+  if (!Lambda || Depth > 4)
+    return std::nullopt;
+  // The arguments the call gives its parameters, after the closure: of a
+  // call operator called by name, from the first.
+  const unsigned Shift = Call && isa<CXXMemberCallExpr>(Call) ? 0 : 1;
+  for (const CXXMethodDecl *Operator : runningOperators(Lambda)) {
+    // Its body sees them by what it captures by reference and by its
+    // reference parameters given one of them, as what each is given.
+    llvm::SmallVector<const VarDecl *, 4> Seen(Held.begin(), Held.end());
+    llvm::DenseMap<const VarDecl *, const VarDecl *> Given;
+    for (const ParmVarDecl *Parameter : Operator->parameters()) {
+      const unsigned iArgument = Parameter->getFunctionScopeIndex() + Shift;
+      if (!Call || !Parameter->getType()->isReferenceType() ||
+          iArgument >= Call->getNumArgs())
+        continue;
+      if (const VarDecl *Local =
+              designatedHeld(Call->getArg(iArgument), Held, Context)) {
+        Seen.push_back(Parameter);
+        Given[Parameter] = Local;
+      }
+    }
+    CReplacement Found;
+    forEachStmtOnce(Operator->getBody(), [&](const Stmt *Inner) {
+      if (Found)
+        return EWalk::Stop;
+      Found = replacementOf(Inner, Seen, Context, Depth + 1);
+      return Found ? EWalk::Stop : EWalk::Descend;
+    });
+    if (Found) {
+      if (const VarDecl *Local = Given.lookup(Found->first))
+        Found->first = Local;
+      return Found;
+    }
+  }
+  return std::nullopt;
+}
+
+static CReplacement replacementOf(const Stmt *S,
+                                  llvm::ArrayRef<const VarDecl *> Held,
+                                  ASTContext &Context, int Depth) {
+  using CFound = CReplacement;
   auto Of = [&](const Expr *Target, EReplacement Kind) -> CFound {
     if (const VarDecl *Local = designatedHeld(Target, Held, Context))
       return std::make_pair(Local, Kind);
@@ -3361,41 +3412,7 @@ replacementOf(const Stmt *S, llvm::ArrayRef<const VarDecl *> Held,
       (isStdInvoke(Call) || Name == "fg_CallSafe" ||
        (Call->getDirectCallee() && runsGivenFunction(Call->getDirectCallee()))))
     Lambda = asLambda(Call->getArg(0));
-  if (!Lambda || Depth > 4)
-    return std::nullopt;
-  // The arguments the call gives its parameters, after the closure: of a
-  // call operator called by name, from the first.
-  const unsigned Shift = isa<CXXMemberCallExpr>(Call) ? 0 : 1;
-  for (const CXXMethodDecl *Operator : runningOperators(Lambda)) {
-    // Its body sees them by what it captures by reference and by its
-    // reference parameters given one of them, as what each is given.
-    llvm::SmallVector<const VarDecl *, 4> Seen(Held.begin(), Held.end());
-    llvm::DenseMap<const VarDecl *, const VarDecl *> Given;
-    for (const ParmVarDecl *Parameter : Operator->parameters()) {
-      const unsigned iArgument = Parameter->getFunctionScopeIndex() + Shift;
-      if (!Parameter->getType()->isReferenceType() ||
-          iArgument >= Call->getNumArgs())
-        continue;
-      if (const VarDecl *Local =
-              designatedHeld(Call->getArg(iArgument), Held, Context)) {
-        Seen.push_back(Parameter);
-        Given[Parameter] = Local;
-      }
-    }
-    CFound Found;
-    forEachStmtOnce(Operator->getBody(), [&](const Stmt *Inner) {
-      if (Found)
-        return EWalk::Stop;
-      Found = replacementOf(Inner, Seen, Context, Depth + 1);
-      return Found ? EWalk::Stop : EWalk::Descend;
-    });
-    if (Found) {
-      if (const VarDecl *Local = Given.lookup(Found->first))
-        Found->first = Local;
-      return Found;
-    }
-  }
-  return std::nullopt;
+  return replacementInLambda(Lambda, Call, Held, Context, Depth);
 }
 
 void AsyncDestroyCheck::checkReplacements(const CallExpr *Call,
@@ -3442,25 +3459,54 @@ void AsyncDestroyCheck::checkReplacements(const CallExpr *Call,
     Replacements[S] = Found;
     return Found;
   };
-  // Along each way: whether the guard lives, and the replacements made while
-  // it lives that no end of it has met yet.
+  // Along each way: whether the guard lives, the replacements made while it
+  // lives that no end of it has met yet, and the scope exits that may be
+  // armed (updateArmedCleanups).
   struct CState {
     bool Live = false;
     llvm::SmallVector<const Stmt *, 2> Pending;
+    llvm::SmallPtrSet<const VarDecl *, 2> Armed;
     void merge(const CState &Other) {
       Live |= Other.Live;
       for (const Stmt *Each : Other.Pending)
         if (!llvm::is_contained(Pending, Each))
           Pending.push_back(Each);
+      Armed.insert(Other.Armed.begin(), Other.Armed.end());
     }
     bool operator!=(const CState &Other) const {
-      if (Live != Other.Live || Pending.size() != Other.Pending.size())
+      if (Live != Other.Live || Pending.size() != Other.Pending.size() ||
+          Armed != Other.Armed)
         return true;
       return llvm::any_of(Pending, [&](const Stmt *Each) {
         return !llvm::is_contained(Other.Pending, Each);
       });
     }
   };
+  // A lambda a scope exit runs here, where it ends, is called early or is a
+  // discarded temporary, whose body runs as one called where it is
+  // (replacementInLambda): a replacement in it, by its body, reported at the
+  // lambda.
+  llvm::DenseMap<const Stmt *, const LambdaExpr *> RunBodies;
+  // The body of \p Lambda, run, where it replaces one of them; null else.
+  auto Replacing = [&](const LambdaExpr *Lambda) -> const Stmt * {
+    if (!Lambda)
+      return nullptr;
+    const Stmt *Body = Lambda->getBody();
+    if (!Replacements.count(Body)) {
+      Replacements[Body] =
+          replacementInLambda(Lambda, nullptr, Held, Context, 0);
+      RunBodies[Body] = Lambda;
+    }
+    return Replacements[Body] ? Body : nullptr;
+  };
+  auto RunLambda = [&](const LambdaExpr *Lambda, CState &State) {
+    if (!State.Live)
+      return;
+    if (const Stmt *Body = Replacing(Lambda);
+        Body && !llvm::is_contained(State.Pending, Body))
+      State.Pending.push_back(Body);
+  };
+  const SourceManager &SM = Context.getSourceManager();
   llvm::SmallPtrSet<const Stmt *, 2> Reported;
   llvm::DenseMap<const CFGBlock *, CState> AtEnd;
   auto EntryOf = [&](const CFGBlock *Block) {
@@ -3485,9 +3531,25 @@ void AsyncDestroyCheck::checkReplacements(const CallExpr *Call,
         State.Pending.clear();
         continue;
       }
+      // A later local's end that runs a scope exit armed there, `auto Reset
+      // = g_OnScopeExit / [&] { ... };`, before the guard's own end.
+      if (Event.Kind == EEvent::AutomaticDestructor && Event.Variable) {
+        if (State.Armed.erase(Event.Variable))
+          RunLambda(scopeExitLambda(Event.Variable), State);
+        continue;
+      }
       if (Event.Kind != EEvent::Statement || !Event.Statement)
         continue;
       const Stmt *S = Event.Statement;
+      // The scope exits armed or run early here, `Reset()`, and one that is a
+      // discarded temporary, which runs at once.
+      updateArmedCleanups(S, State.Armed,
+                          [&](const LambdaExpr *Lambda, const VarDecl *) {
+                            RunLambda(Lambda, State);
+                          });
+      if (const auto *Lambda = dyn_cast<LambdaExpr>(S);
+          Lambda && isTemporaryScopeExitLambda(Lambda, Context))
+        RunLambda(Lambda, State);
       // Made: a guard of its own from here.
       if (const auto *Declaration = dyn_cast<DeclStmt>(S);
           Declaration && llvm::is_contained(Declaration->decls(), Guard)) {
@@ -3504,9 +3566,16 @@ void AsyncDestroyCheck::checkReplacements(const CallExpr *Call,
         State.Pending.clear();
         continue;
       }
-      // Where the frame can end, and the guard runs with it.
-      if (State.Live && Ends && mayEndFrame(S))
+      // Where the frame can end, and the guard runs with it, after the scope
+      // exits declared after it that may be armed, which its end runs first.
+      if (State.Live && Ends && mayEndFrame(S)) {
         Ends->insert(State.Pending.begin(), State.Pending.end());
+        for (const VarDecl *Exit : State.Armed)
+          if (SM.isBeforeInTranslationUnit(Guard->getLocation(),
+                                           Exit->getLocation()))
+            if (const Stmt *Body = Replacing(scopeExitLambda(Exit)))
+              Ends->insert(Body);
+      }
       if (State.Live && ReplacementAt(S) &&
           !llvm::is_contained(State.Pending, S))
         State.Pending.push_back(S);
@@ -3536,12 +3605,13 @@ void AsyncDestroyCheck::checkReplacements(const CallExpr *Call,
   for (const CFGBlock *Block : Order)
     if (Reachable.test(Block->getBlockID()))
       Transfer(Block, EntryOf(Block), &Ends);
-  const SourceManager &SM = Context.getSourceManager();
   for (const Stmt *Site : Ends) {
     const auto Found = ReplacementAt(Site);
     if (!Found)
       continue;
-    const SourceLocation Loc = reportLocation(Site->getBeginLoc(), SM);
+    const LambdaExpr *Run = RunBodies.lookup(Site);
+    const SourceLocation Loc =
+        reportLocation(Run ? Run->getBeginLoc() : Site->getBeginLoc(), SM);
     if (Loc.isValid())
       diag(Loc, "%0, which the guard of '%1' reads when the scope ends, is "
                 "%select{assigned|swapped|exchanged|remade}2 here while the "

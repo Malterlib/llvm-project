@@ -332,3 +332,188 @@ TCFuture<int> fCleared()
 	co_return {};
 }
 }
+
+// F2: the held local replaced by a scope exit that runs while the guard lives: one declared after the guard runs at
+// its own end, which comes first; also one called early, and one that is a discarded temporary.
+namespace NReal::NF2
+{
+bool fg_Cond() noexcept;
+
+// e09: declared after the guard.
+TCFuture<int> fAfter()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	auto Reset = g_OnScopeExit / [&]
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'Actor', which the guard of 'fg_SynchronizeOnExit' reads when the scope ends, is assigned here while the guard lives{{.*}}
+		{
+			Actor = fg_MakeActor();
+		}
+	;
+	co_return {};
+}
+
+// The destroy form, swapping.
+TCFuture<int> fDestroyForm()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	TCActor<CTestActor> Other = fg_MakeActor();
+	auto Guard = co_await fg_AsyncDestroy(Actor);
+	auto Reset = g_OnScopeExit / [&] { fg_Swap(Actor, Other); };
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'Actor', which the guard of 'fg_AsyncDestroy' reads when the scope ends, is swapped here while the guard lives{{.*}}
+	co_return {};
+}
+
+// Declared after the guard in an inner block: ends while the guard lives.
+TCFuture<int> fInnerBlock()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	{
+		auto Reset = g_OnScopeExit / [&] { Actor = fg_MakeActor(); };
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'Actor', which the guard of 'fg_SynchronizeOnExit' reads when the scope ends, is assigned here while the guard lives{{.*}}
+	}
+	co_return {};
+}
+
+// Declared before the guard, but run early while it lives.
+TCFuture<int> fRunEarly()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto Reset = g_OnScopeExit / [&] { Actor = fg_MakeActor(); };
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'Actor', which the guard of 'fg_SynchronizeOnExit' reads when the scope ends, is assigned here while the guard lives{{.*}}
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	Reset();
+	co_return {};
+}
+
+// A discarded temporary, which runs at the end of its statement.
+TCFuture<int> fTemporary()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	(void)(g_OnScopeExit / [&] { Actor = fg_MakeActor(); });
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'Actor', which the guard of 'fg_SynchronizeOnExit' reads when the scope ends, is assigned here while the guard lives{{.*}}
+	co_return {};
+}
+
+// Cleared on one way only: on the other it runs.
+TCFuture<int> fClearedOnOneWay()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	auto Reset = g_OnScopeExit / [&] { Actor = fg_MakeActor(); };
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'Actor', which the guard of 'fg_SynchronizeOnExit' reads when the scope ends, is assigned here while the guard lives{{.*}}
+	if (fg_Cond())
+		Reset.f_Clear();
+	co_return {};
+}
+
+// Cleared at the end, but a suspension before, where the frame can end, runs it before the guard.
+TCFuture<int> fSuspendedBeforeClear()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	auto Reset = g_OnScopeExit / [&] { Actor = fg_MakeActor(); };
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'Actor', which the guard of 'fg_SynchronizeOnExit' reads when the scope ends, is assigned here while the guard lives{{.*}}
+	co_await fg_Work();
+	Reset.f_Clear();
+	co_return {};
+}
+
+// Correct: cleared before the suspension.
+TCFuture<int> fClearedBeforeSuspension()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	auto Reset = g_OnScopeExit / [&] { Actor = fg_MakeActor(); };
+	Reset.f_Clear();
+	co_await fg_Work();
+	co_return {};
+}
+
+// e10, correct: declared before the guard: runs after it.
+TCFuture<int> fBefore()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto Reset = g_OnScopeExit / [&]
+		{
+			Actor = fg_MakeActor();
+		}
+	;
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	co_return {};
+}
+
+// Correct: the scope exit cleared before it ends.
+TCFuture<int> fScopeExitCleared()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	auto Reset = g_OnScopeExit / [&] { Actor = fg_MakeActor(); };
+	Reset.f_Clear();
+	co_return {};
+}
+
+// Correct: the guard cleared before the scope exit runs.
+TCFuture<int> fGuardCleared()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	auto Reset = g_OnScopeExit / [&] { Actor = fg_MakeActor(); };
+	Guard.f_Clear();
+	co_return {};
+}
+
+// Correct: a scope exit that only reads the handle, and one that replaces another local.
+TCFuture<int> fReadOnly()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	TCActor<CTestActor> Other = fg_MakeActor();
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	auto Read = g_OnScopeExit / [&] { fg_UseConst(Actor); };
+	auto Reset = g_OnScopeExit / [&] { Other = fg_MakeActor(); };
+	co_return {};
+}
+
+// A stated limit, not reported: a later local whose own destructor replaces the handle through a reference it holds
+// (e11), and a hand-written helper that runs a lambda it holds (e12).
+struct CResetOnExit
+{
+	TCActor<CTestActor> &m_Actor;
+	~CResetOnExit()
+	{
+		m_Actor = fg_MakeActor();
+	}
+};
+template <typename tf_F>
+struct TCOnExit
+{
+	tf_F m_f;
+	~TCOnExit()
+	{
+		m_f();
+	}
+};
+template <typename tf_F>
+TCOnExit<tf_F> fg_MyOnExit(tf_F _f)
+{
+	return {_f};
+}
+
+TCFuture<int> fDestructorLimit()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	CResetOnExit Reset{Actor};
+	co_return {};
+}
+
+TCFuture<int> fHelperLimit()
+{
+	TCActor<CTestActor> Actor = fg_MakeActor();
+	auto Guard = co_await fg_SynchronizeOnExit(Actor);
+	auto Reset = fg_MyOnExit([&] { Actor = fg_MakeActor(); });
+	co_return {};
+}
+}
