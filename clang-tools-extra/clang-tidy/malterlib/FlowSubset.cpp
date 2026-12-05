@@ -451,7 +451,7 @@ public:
   /// code that runs.
   std::optional<EExclusion> notWalked(const Stmt *S) const {
     if (const auto *Lambda = dyn_cast<LambdaExpr>(S)) {
-      if (isCalledInPlace(Lambda, Context))
+      if (isCalledInPlace(Lambda, Context) || Callbacks.contains(Lambda))
         return std::nullopt;
       // A generic lambda never called: its pattern, which nothing executes.
       if (const FunctionTemplateDecl *Template =
@@ -508,6 +508,9 @@ private:
   llvm::DenseSet<const Stmt *> Seen;
   /// The size expressions of variably modified types met, walked next.
   llvm::SmallVector<const Stmt *, 2> Pending;
+  /// The callbacks of the resume registrations met (registrationCallback),
+  /// whose bodies the lowering splices into the coroutine.
+  llvm::SmallPtrSet<const LambdaExpr *, 2> Callbacks;
 
   const Stmt *innermostExpression() const {
     for (auto It = Scopes.rbegin(); It != Scopes.rend(); ++It) {
@@ -625,6 +628,33 @@ void CSubsetWalk::walk(const Stmt *Top) {
                  "member initializer",
                  S);
       }
+    // A namespace-scope or class-static `thread_local` with a dynamic
+    // initializer, named here: an access runs the initializer, which the
+    // lowering splices where it is named (variablePlace), so it is walked
+    // here too, as code of this root (each once).
+    {
+      const ValueDecl *Named = nullptr;
+      if (const auto *Ref = dyn_cast<DeclRefExpr>(S))
+        Named = Ref->getDecl();
+      else if (const auto *Member = dyn_cast<MemberExpr>(S))
+        Named = Member->getMemberDecl();
+      if (const Expr *Init =
+              splicedThreadLocalInitializer(dyn_cast_or_null<VarDecl>(Named))) {
+        Scopes.push_back({EScope::Function, S});
+        Work.push_back({S, true});
+        Work.push_back({Init, false});
+      }
+      // A binding of a decomposition of static or thread storage: the
+      // lowering splices its binding expression where it is named, which
+      // names the decomposition or a holding variable (whose initializer is
+      // spliced as above when it is a dynamic `thread_local`'s).
+      if (const auto *Binding = dyn_cast_or_null<BindingDecl>(Named))
+        if (const auto *Decomposed =
+                dyn_cast_or_null<VarDecl>(Binding->getDecomposedDecl());
+            Decomposed && !Decomposed->hasLocalStorage())
+          if (const Expr *Bound = Binding->getBinding())
+            Work.push_back({Bound, false});
+    }
     // A block that captures `this` while the object is made: the hand-out of
     // a closure under initialization is decided for lambdas only.
     if (const auto *Block = dyn_cast<BlockExpr>(S);
@@ -642,6 +672,11 @@ void CSubsetWalk::walk(const Stmt *Top) {
             suspends(Variable->getInit()))
           refuse("a suspension in a static local's initializer", S);
       }
+    // A resume registration: the lowering splices its callback's body into
+    // the coroutine (spliceCallback), so it is walked as code of this root.
+    if (const LambdaExpr *Callback =
+            registrationCallback(dyn_cast<DeclStmt>(S)))
+      Callbacks.insert(Callback);
     // A designated initializer of an array element (braces of a class can
     // hold one in a member's).
     if (const auto *List = dyn_cast<InitListExpr>(S))
@@ -677,7 +712,10 @@ void CSubsetWalk::walk(const Stmt *Top) {
         Work.push_back({Init, false});
       // The body of the operator the call names (of a generic lambda the
       // specialization, not the pattern the lambda expression holds).
-      if (const CXXMethodDecl *Operator = inlinedOperator(Lambda, Context)) {
+      const CXXMethodDecl *Operator = inlinedOperator(Lambda, Context);
+      if (!Operator && Callbacks.contains(Lambda))
+        Operator = Lambda->getCallOperator();
+      if (Operator) {
         Scopes.push_back({EScope::Function, S});
         Work.push_back({S, true});
         Work.push_back({Operator->getBody(), false});

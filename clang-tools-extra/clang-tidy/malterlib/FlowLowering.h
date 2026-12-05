@@ -292,6 +292,24 @@ bool rootNamesFixedPlainly(const CRoot &Root, ASTContext &Context,
 /// the ninth audit). The one place that tells thread storage from static.
 bool hasThreadStorage(const VarDecl *Variable);
 
+/// The initializer an access of \p Variable runs, which the lowering splices
+/// where it is named (LOWERING.md §5.9): of a namespace-scope or class-static
+/// variable of thread storage with a dynamic initializer; else null. The
+/// subset walk (refusalOf) walks it there too.
+const Expr *splicedThreadLocalInitializer(const VarDecl *Variable);
+
+/// The callback of a resume registration (CONTRACTS.md §1.C.5) by its shape,
+/// `auto G = co_await fg_OnResume([&] { ... });`: of \p Declaration, a
+/// single local of automatic storage made by `co_await` of a resume
+/// function's call whose one argument is a lambda written there, neither
+/// generic nor a coroutine, with its guard and its `co_await`; else null.
+/// The lowering splices its body at the coroutine's suspensions where the
+/// coroutine's promise is a resume promise and the guard has no other use;
+/// the subset walk (refusalOf) walks the body of every one.
+const LambdaExpr *registrationCallback(const DeclStmt *Declaration,
+                                       const VarDecl **Guard = nullptr,
+                                       const CoawaitExpr **Await = nullptr);
+
 /// THE predicate of a lambda called where it is written: the call operator
 /// its call names, or null. Not a coroutine, not one with an explicit object
 /// parameter (whose body can call the closure again through it), and its

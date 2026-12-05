@@ -2090,6 +2090,10 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
       case CFGElement::NewAllocator: {
         const CXXNewExpr *New =
             Element.castAs<CFGNewAllocator>().getAllocatorExpr();
+        // Not in what isn't evaluated (a discarded branch of `if constexpr`,
+        // the compile-time branch of `if consteval`), as a statement element.
+        if (!evaluatedIn(Ctx, New))
+          break;
         llvm::SmallVector<COperand, 4> Arguments{{EOperand::Number}};
         if (New->passAlignment())
           Arguments.push_back({EOperand::Number});
@@ -2178,7 +2182,7 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
       case CFGElement::DeleteDtor: {
         const auto Destructor = Element.castAs<CFGDeleteDtor>();
         const CXXDeleteExpr *Delete = Destructor.getDeleteExpr();
-        if (skipped(Ctx, Delete))
+        if (skipped(Ctx, Delete) || !evaluatedIn(Ctx, Delete))
           break;
         COperand Pointer = valueOf(Ctx, Delete->getArgument());
         // Of `delete[]`, every element (D16).
@@ -3313,45 +3317,20 @@ void CLowering::findRegistrations(const CoroutineBodyStmt *Body) {
         ++Uses[Variable];
     if (const auto *Call = dyn_cast<CallExpr>(At))
       bReturnsTwice |= returnsTwice(Call->getDirectCallee());
-    if (const auto *Declaration = dyn_cast<DeclStmt>(At);
-        Declaration && Declaration->isSingleDecl())
-      if (const auto *Guard = dyn_cast<VarDecl>(Declaration->getSingleDecl());
-          Guard && Guard->hasLocalStorage() && !Guard->isStaticLocal() &&
-          !Guard->getType()->isReferenceType() && Guard->getInit()) {
-        const auto *Await = dyn_cast<CoawaitExpr>(
-            Guard->getInit()->IgnoreImplicit()->IgnoreParens());
-        const auto *Call =
-            Await ? dyn_cast<CallExpr>(
-                        Await->getOperand()->IgnoreImplicit()->IgnoreParens())
-                  : nullptr;
-        const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
-        const bool bResume = hasQualifiedName(Callee, ResumeFunctions);
-        const LambdaExpr *Callback = nullptr;
-        if (bResume && Call->getNumArgs() == 1) {
-          const Expr *Argument = Call->getArg(0)->IgnoreImplicit();
-          for (;;) {
-            Argument = Argument->IgnoreParens()->IgnoreImplicit();
-            if (const auto *Materialized =
-                    dyn_cast<MaterializeTemporaryExpr>(Argument)) {
-              Argument = Materialized->getSubExpr();
-              continue;
-            }
-            break;
-          }
-          Callback = dyn_cast<LambdaExpr>(Argument);
-        }
-        if (Callback && !Callback->isGenericLambda() &&
-            !isa_and_nonnull<CoroutineBodyStmt>(
-                Callback->getCallOperator()->getBody())) {
-          CRegistration Made;
-          Made.Guard = Guard;
-          Made.Callback = Callback;
-          Made.Await = Await;
-          Made.Declaration = Declaration;
-          if (!Decided || !Decided->Refused.contains(Guard))
-            Found.push_back(Made);
-        }
+    if (const auto *Declaration = dyn_cast<DeclStmt>(At)) {
+      const VarDecl *Guard = nullptr;
+      const CoawaitExpr *Await = nullptr;
+      if (const LambdaExpr *Callback =
+              registrationCallback(Declaration, &Guard, &Await)) {
+        CRegistration Made;
+        Made.Guard = Guard;
+        Made.Callback = Callback;
+        Made.Await = Await;
+        Made.Declaration = Declaration;
+        if (!Decided || !Decided->Refused.contains(Guard))
+          Found.push_back(Made);
       }
+    }
     for (const Stmt *Child : At->children())
       Work.push_back(Child);
   }
@@ -4071,11 +4050,8 @@ COperand CLowering::variablePlace(unsigned Ctx, const ValueDecl *Declared,
     // static local's runs once (the same `once` splice, with its exceptional
     // way; the seventh review's #7). Not in its own initializer's root, nor
     // in its own initializer.
-    const VarDecl *Defined = nullptr;
-    const Expr *Init = Variable->getAnyInitializer(Defined);
-    if (Storage == ERoot::ThreadLocal && Init && Defined &&
-        Defined->getTLSKind() == VarDecl::TLS_Dynamic &&
-        !Defined->hasConstantInitialization() && !Variable->isStaticLocal() &&
+    const Expr *Init = splicedThreadLocalInitializer(Variable);
+    if (Storage == ERoot::ThreadLocal && Init &&
         !(Root.Kind == ERootKind::VariableInitializer &&
           Root.Variable &&
           Root.Variable->getCanonicalDecl() == Variable->getCanonicalDecl()) &&
@@ -9599,6 +9575,61 @@ bool hasThreadStorage(const VarDecl *Variable) {
         Each->hasAttr<OMPThreadPrivateDeclAttr>())
       return true;
   return false;
+}
+
+const Expr *splicedThreadLocalInitializer(const VarDecl *Variable) {
+  // Not a static local's, whose declaration runs it (LOWERING.md §5.9).
+  if (!Variable || Variable->isStaticLocal() ||
+      (Variable->getStorageDuration() != SD_Thread &&
+       Variable->getStorageDuration() != SD_Static) ||
+      !hasThreadStorage(Variable))
+    return nullptr;
+  const VarDecl *Defined = nullptr;
+  const Expr *Init = Variable->getAnyInitializer(Defined);
+  if (!Init || !Defined || Defined->getTLSKind() != VarDecl::TLS_Dynamic ||
+      Defined->hasConstantInitialization())
+    return nullptr;
+  return Init;
+}
+
+const LambdaExpr *registrationCallback(const DeclStmt *Declaration,
+                                       const VarDecl **Guard,
+                                       const CoawaitExpr **Await) {
+  if (!Declaration || !Declaration->isSingleDecl())
+    return nullptr;
+  const auto *Made = dyn_cast<VarDecl>(Declaration->getSingleDecl());
+  if (!Made || !Made->hasLocalStorage() || Made->isStaticLocal() ||
+      Made->getType()->isReferenceType() || !Made->getInit())
+    return nullptr;
+  const auto *Awaited =
+      dyn_cast<CoawaitExpr>(Made->getInit()->IgnoreImplicit()->IgnoreParens());
+  const auto *Call =
+      Awaited ? dyn_cast<CallExpr>(
+                    Awaited->getOperand()->IgnoreImplicit()->IgnoreParens())
+              : nullptr;
+  const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
+  if (!hasQualifiedName(Callee, ResumeFunctions) || Call->getNumArgs() != 1)
+    return nullptr;
+  const Expr *Argument = Call->getArg(0)->IgnoreImplicit();
+  for (;;) {
+    Argument = Argument->IgnoreParens()->IgnoreImplicit();
+    if (const auto *Materialized =
+            dyn_cast<MaterializeTemporaryExpr>(Argument)) {
+      Argument = Materialized->getSubExpr();
+      continue;
+    }
+    break;
+  }
+  const auto *Callback = dyn_cast<LambdaExpr>(Argument);
+  if (!Callback || Callback->isGenericLambda() ||
+      isa_and_nonnull<CoroutineBodyStmt>(
+          Callback->getCallOperator()->getBody()))
+    return nullptr;
+  if (Guard)
+    *Guard = Made;
+  if (Await)
+    *Await = Awaited;
+  return Callback;
 }
 
 const Decl *outermostDefinition(const Decl *Within) {
