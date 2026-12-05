@@ -1164,6 +1164,16 @@ static DynTypedNode formationParent(const DynTypedNode &Node,
 
 /// Whether \p S is in a statement that discards its value (the old engine's
 /// `discards`).
+/// Whether the number \p Number is a constant zero (a `ptradd` by it is no
+/// step).
+static bool constantZero(const Expr *Number, const ASTContext &Context) {
+  if (Number->isValueDependent())
+    return false;
+  const std::optional<llvm::APSInt> Known =
+      Number->getIntegerConstantExpr(Context);
+  return Known && Known->isZero();
+}
+
 static bool discardsChild(const Stmt *S, const Stmt *Child) {
   if (!S || !Child)
     return false;
@@ -3621,6 +3631,7 @@ void CLowering::afterElement(unsigned Ctx, const Stmt *S) {
       CInstruction &Made = emit(EOp::Move, Ctx, Given);
       Made.Result = conditionalRegister(Ctx, Conditional);
       Made.Operands.push_back(Value);
+      Made.bBinaryConditionalArm = Binary != nullptr;
     }
     return;
   }
@@ -6288,10 +6299,12 @@ COperand CLowering::of(unsigned Ctx, const BinaryOperator *S) {
     const COperand Old = load(Ctx, S, Place);
     COperand New;
     if (Left->getType()->isPointerType() &&
-        (S->getOpcode() == BO_AddAssign || S->getOpcode() == BO_SubAssign))
+        (S->getOpcode() == BO_AddAssign || S->getOpcode() == BO_SubAssign)) {
       New = {EOperand::Register,
              emitResult(EOp::PtrAdd, Ctx, S, false, {}, {Old, Value})};
-    else
+      IR.Blocks[Current].Instructions.back().bZeroStep =
+          constantZero(Right, Context);
+    } else
       New = compute(Ctx, S, {Old, Value});
     store(Ctx, S, Place, New, EStore::Assign);
     return Place;
@@ -6303,10 +6316,14 @@ COperand CLowering::of(unsigned Ctx, const BinaryOperator *S) {
     if (S->getType()->isPointerType()) {
       // The pointer, either side, stepped by the number.
       const bool LeftPointer = Left->getType()->isPointerType();
-      return {EOperand::Register,
-              emitResult(EOp::PtrAdd, Ctx, S, false, {},
-                         {LeftPointer ? LeftValue : RightValue,
-                          LeftPointer ? RightValue : LeftValue})};
+      const COperand Stepped = {
+          EOperand::Register,
+          emitResult(EOp::PtrAdd, Ctx, S, false, {},
+                     {LeftPointer ? LeftValue : RightValue,
+                      LeftPointer ? RightValue : LeftValue})};
+      IR.Blocks[Current].Instructions.back().bZeroStep =
+          constantZero(LeftPointer ? Right : Left, Context);
+      return Stepped;
     }
     return compute(Ctx, S, {LeftValue, RightValue});
   }

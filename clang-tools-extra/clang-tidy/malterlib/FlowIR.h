@@ -243,6 +243,12 @@ struct CInstruction {
   bool bIntegerConversion = false;
   /// Of a call: its callee returns twice (`setjmp` and the like, C4).
   bool bReturnsTwice = false;
+  /// Of a `ptradd`: the number is a constant zero (`p + 0`, `p -= 0`), no
+  /// step.
+  bool bZeroStep = false;
+  /// Of a `move`: an arm of a GNU `?:` (`a ?: b`), whose register is the
+  /// second arm's value only when the first's is null.
+  bool bBinaryConditionalArm = false;
   /// Of a call: it has no call expression of its own in the source (an
   /// allocation or deallocation of `new` or `delete`, the destructor `delete`
   /// runs, a cleanup function, `va_arg`). For diagnostics only: no rule

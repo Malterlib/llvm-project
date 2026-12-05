@@ -4611,20 +4611,6 @@ bool CVerification::partSlotValue(const COperand &Operand) {
   return Held->isPointerType() && Held.isConstQualified();
 }
 
-/// Whether \p Made, a `ptradd`, steps by a constant zero (`p + 0`, `p -= 0`):
-/// no step (a null stays null).
-static bool zeroStep(const CInstruction &Made, const ASTContext &Context) {
-  const auto *Step = dyn_cast_or_null<BinaryOperator>(Made.Source);
-  if (!Step)
-    return false;
-  const Expr *Offset = Step->getLHS()->getType()->isPointerType()
-                           ? Step->getRHS()
-                           : Step->getLHS();
-  Expr::EvalResult Value;
-  return !Offset->isValueDependent() && Offset->EvaluateAsInt(Value, Context) &&
-         Value.Val.getInt().isZero();
-}
-
 bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
   switch (Operand.Kind) {
   case EOperand::Null:
@@ -4679,11 +4665,10 @@ bool CVerification::partProven(const COperand &Operand, CProofs &Seen) {
       // A pointer stepped by a number stays in its array; one to a whole
       // object names nothing (r353, r356), nor does a null one.
       llvm::DenseSet<unsigned> WholeSeen, NullSeen;
-      bProven = !Made.Operands.empty() &&
-                !partWhole(Made.Operands[0], WholeSeen) &&
-                (zeroStep(Made, Context) ||
-                 !partNullStepped(Made.Operands[0], NullSeen)) &&
-                partProven(Made.Operands[0], Seen);
+      bProven =
+          !Made.Operands.empty() && !partWhole(Made.Operands[0], WholeSeen) &&
+          (Made.bZeroStep || !partNullStepped(Made.Operands[0], NullSeen)) &&
+          partProven(Made.Operands[0], Seen);
       break;
     }
     case EOp::Move:
@@ -4944,9 +4929,11 @@ bool CVerification::partNullStepped(const COperand &Operand,
   storesByPlace();
   // A GNU `?:` gives its second arm only when the first is null: null when
   // each arm's move may be.
-  if (Operand.Id < IR.RegisterSources.size() &&
-      isa_and_nonnull<BinaryConditionalOperator>(
-          IR.RegisterSources[Operand.Id]))
+  if (llvm::any_of(It->second, [&](const auto &Defined) {
+        return IR.Blocks[Defined.first]
+            .Instructions[Defined.second]
+            .bBinaryConditionalArm;
+      }))
     return llvm::all_of(It->second, [&](const auto &Defined) {
       const CInstruction &Made =
           IR.Blocks[Defined.first].Instructions[Defined.second];
@@ -4969,7 +4956,7 @@ bool CVerification::partNullStepped(const COperand &Operand,
         return true;
       break;
     case EOp::PtrAdd:
-      if (!Made.Operands.empty() && zeroStep(Made, Context) &&
+      if (!Made.Operands.empty() && Made.bZeroStep &&
           partNullStepped(Made.Operands[0], Seen))
         return true;
       break;
