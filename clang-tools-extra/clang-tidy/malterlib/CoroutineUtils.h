@@ -1422,6 +1422,12 @@ bool onlyConstructsOrDestroys(const FunctionDecl *Function,
 /// object of the actor the function runs on, used like `this`.
 bool isActorObjectParameter(const ValueDecl *Declaration);
 
+/// Whether \p E, a member or a variable, names the own object of the actor,
+/// like `m_pThis` or `pThis`: its name ends in `This`. The one place that
+/// tells the own object by what names it; relationToOwnActor, isOwnRoot and
+/// namesOwnObject ask it.
+bool namedAsOwnObject(const Expr *E);
+
 /// Whether \p E refers to the object of the actor the code it is in runs on:
 /// what refersToOwnObject accepts, or such a parameter, `_pThis`, also
 /// through unchanged local aliases.

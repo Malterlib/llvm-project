@@ -9667,6 +9667,16 @@ static bool namesThis(const Expr *E) {
   return isa<CXXThisExpr>(E) || namesExplicitObject(E);
 }
 
+bool namedAsOwnObject(const Expr *E) {
+  const ValueDecl *Decl = nullptr;
+  if (const auto *Member = dyn_cast_or_null<MemberExpr>(E))
+    Decl = Member->getMemberDecl();
+  else if (const auto *Ref = dyn_cast_or_null<DeclRefExpr>(E))
+    Decl = Ref->getDecl();
+  return Decl && Decl->getIdentifier() &&
+         identifierTextOf(Decl).ends_with("This");
+}
+
 /// Whether \p E is what names the own object: `this`, also an explicit
 /// object, or a member of it that refers to its owner, which Malterlib names
 /// after `this`, like `m_pThis`, and with \p Parameters, a parameter given
@@ -9679,7 +9689,7 @@ static bool namesOwnObject(const Expr *E, bool Parameters,
   if (const auto *Member = dyn_cast<MemberExpr>(E)) {
     const ValueDecl *Decl = Member->getMemberDecl();
     return namesThis(Member->getBase()->IgnoreParenImpCasts()) &&
-           Decl->getIdentifier() && identifierTextOf(Decl).ends_with("This") &&
+           namedAsOwnObject(Member) &&
            (Decl->getType()->isReferenceType() ||
             Decl->getType()->isPointerType());
   }

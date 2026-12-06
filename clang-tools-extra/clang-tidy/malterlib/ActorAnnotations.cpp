@@ -1527,7 +1527,7 @@ static CObjectRelation relationToOwnActor(
     if (!Decl || !Decl->getIdentifier())
       return false;
     const auto *Ref = dyn_cast<DeclRefExpr>(E);
-    if (identifierTextOf(Decl).ends_with("This"))
+    if (namedAsOwnObject(E))
       return !Ref || !isa<VarDecl>(Decl) || isUnchangedAt(Ref);
     return Ref && isActorObjectParameter(Decl) && isUnchangedAt(Ref);
   };
@@ -2778,9 +2778,7 @@ static bool isOwnRoot(const Expr *E, int Depth = 0) {
     return false;
   // Named for it, and not changed, also a parameter given it, `_pActor` of a
   // static or free function.
-  if ((Ref->getDecl()->getIdentifier() &&
-       identifierTextOf(Ref->getDecl()).ends_with("This")) ||
-      isActorObjectParameter(Ref->getDecl()))
+  if (namedAsOwnObject(Ref) || isActorObjectParameter(Ref->getDecl()))
     return !isa<VarDecl>(Ref->getDecl()) || isUnchangedAt(Ref);
   const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
   return Local && Local->hasLocalStorage() && !isa<ParmVarDecl>(Local) &&
