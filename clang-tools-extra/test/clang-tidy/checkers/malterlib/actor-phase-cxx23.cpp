@@ -103,7 +103,8 @@ struct CApp : CActor {
   TCFuture<int> f_Run() {
     mp_Values.f_GetArray(0);
 // CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Values' is declared to lose entries only in Destroy, but{{.*}}
-    mp_Values.f_View();
+    mp_Values.f_View(); // a non-const member function of a buffer owner (TCVector) that isn't element access: N2
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Values' is declared to lose entries only in Destroy, but{{.*}}
     co_return 0;
   }
 };

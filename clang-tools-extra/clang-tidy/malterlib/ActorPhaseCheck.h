@@ -83,6 +83,18 @@ private:
                     const Expr *Named, bool OnView, const FieldDecl *Field,
                     unsigned Phases, ASTContext &Context, const Expr *Object,
                     int Depth);
+  /// Whether \p Method, called on the collection \p Field (or a view of
+  /// it), can move its elements, so that a pointer to one dangles: of a
+  /// collection that isn't node-stable, a declared owner of the buffer kinds
+  /// of OwnerTypes (isBufferOwningType: `TCVector`, not of
+  /// NodeStableContainers), every non-const member function but element
+  /// access and
+  /// iteration (`operator[]`, `operator()`, a value operator,
+  /// IteratorMethods, BuiltInElementAccessMethods), which grows, shrinks,
+  /// reorders or reserves it: a change, decided by the name and the kind,
+  /// whatever its body shows.
+  bool movesElements(const CXXMethodDecl *Method, const FieldDecl *Field,
+                     ASTContext &Context) const;
   /// Verifies DMibRemovesNoEntries on \p Function, a definition: its body
   /// is proven harmless by the proof a call that sees it uses
   /// (provenHarmless), else reported once at the written declaration.
@@ -179,6 +191,9 @@ private:
   llvm::SmallVector<llvm::StringRef, 8> NodeStableContainerList;
   llvm::SmallVector<StringRef, 16> RemovingMethodList;
   llvm::SmallVector<StringRef, 8> IteratorMethodList;
+  /// BuiltInElementAccessMethods: the member functions of a collection that
+  /// isn't node-stable that only give access to its elements (movesElements).
+  llvm::SmallVector<StringRef, 8> ElementAccessMethodList;
   llvm::SmallVector<StringRef, 4> FreshKeyFunctionList;
   /// The references to \p Variable in the body of \p Function.
   llvm::ArrayRef<const DeclRefExpr *> referencesTo(const FunctionDecl *Function,

@@ -133,6 +133,12 @@ inline constexpr llvm::StringLiteral AnnotationResultEndsBeforeObject =
 /// CVocabulary::RemovingMethods.
 inline constexpr llvm::StringLiteral BuiltInIteratorMethods =
     "begin;end;rbegin;rend";
+/// The member functions of a collection that isn't node-stable (a vector)
+/// that only give access to its elements, neither moving nor reallocating
+/// them, beside `operator[]` and the iterator-making ones: of Malterlib's
+/// TCVector and the standard library's vector.
+inline constexpr llvm::StringLiteral BuiltInElementAccessMethods =
+    "f_GetFirst;f_GetLast;f_GetArray;front;back;data;at";
 /// The containers of the standard library whose entries stay where they are
 /// when other entries are added or removed; the Malterlib options file adds
 /// Malterlib's, NodeStableContainers.

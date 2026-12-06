@@ -48,6 +48,7 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
   splitOptionList(NodeStableContainers, NodeStableContainerList);
   splitOptionList(RemovingMethods, RemovingMethodList);
   splitOptionList(IteratorMethods, IteratorMethodList);
+  splitOptionList(BuiltInElementAccessMethods, ElementAccessMethodList);
   splitOptionList(FreshKeyFunctions, FreshKeyFunctionList);
 }
 
@@ -4738,6 +4739,11 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const FieldDecl *Field,
     if (hasConstObject(Method))
       return;
     const Expr *Change = Call ? static_cast<const Expr *>(Call) : Named;
+    // Of a collection that can move its elements (movesElements).
+    if (movesElements(Method, Field, Context)) {
+      checkChange(Change, Object, nullptr, Field, Phases, Context);
+      return;
+    }
     // Assigning by name, like `mp_Items.operator=({})`, replaces its entries,
     // and so can another operator that isn't const, `operator-=`, like when
     // it is used as an operator, but `operator[]` and `operator()` are
@@ -4816,7 +4822,9 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const FieldDecl *Field,
          !isAddingOperator(Call->getOperator()) &&
          !(isValueOperator(Call->getOperator()) && Call->getNumArgs() == 2 &&
            !Consumes) &&
-         !hasConstObject(Method)))
+         !hasConstObject(Method)) ||
+        // Adding to one that can move its elements (movesElements).
+        movesElements(Method, Field, Context))
       checkChange(Call, Object, nullptr, Field, Phases, Context);
     return;
   }
@@ -5722,6 +5730,43 @@ void ActorPhaseCheck::classifyCall(const CXXMethodDecl *Method,
   }
 }
 
+bool ActorPhaseCheck::movesElements(const CXXMethodDecl *Method,
+                                    const FieldDecl *Field,
+                                    ASTContext &Context) const {
+  if (hasConstObject(Method) || Method->isStatic() ||
+      isa<CXXDestructorDecl>(Method))
+    return false;
+  // A declared owner of its elements in a buffer on the heap (the buffer
+  // kinds of OwnerTypes, isBufferOwningType), whose entries the entries rule
+  // credits: not of NodeStableContainers. A class of neither list has no
+  // entries credited, so only its removals matter.
+  const QualType Collection(Field->getType()->getBaseElementTypeUnsafe(), 0);
+  if (!Collection->getAsCXXRecordDecl() ||
+      !isBufferOwningType(Collection, Context) ||
+      matchesTypeName(Collection, NodeStableContainerList, Context))
+    return false;
+  // Element access: `operator[]`, `operator()`, a value made of it.
+  switch (const OverloadedOperatorKind Operator =
+              Method->getOverloadedOperator()) {
+  case OO_None:
+    break;
+  case OO_Subscript:
+  case OO_Call:
+    return false;
+  default:
+    return !(isValueOperator(Operator) &&
+             Method->getNumParams() ==
+                 (Method->isExplicitObjectMemberFunction() ? 2u : 1u));
+  }
+  // Element access and iteration by name; the iterators are followed.
+  if (Method->getIdentifier() &&
+      (matchesNamePattern(identifierTextOf(Method), IteratorMethodList) ||
+       matchesNamePattern(identifierTextOf(Method),
+                          ElementAccessMethodList)))
+    return false;
+  return true;
+}
+
 void ActorPhaseCheck::reportGivenAway(const Expr *Site, const FieldDecl *Field,
                                       const NamedDecl *To,
                                       ASTContext &Context) {
@@ -5766,6 +5811,11 @@ void ActorPhaseCheck::checkView(const Expr *View, const FieldDecl *Field,
     const ValueDecl *Named =
         Call ? Call->getMethodDecl() : Member->getMemberDecl();
     if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Named)) {
+      if (movesElements(Method, Field, Context)) {
+        checkChange(Call ? static_cast<const Expr *>(Call.call()) : Member,
+                    Object, nullptr, Field, Phases, Context);
+        return;
+      }
       classifyCall(Method, Call, Call ? nullptr : Member, /*OnView=*/true,
                    Field, Phases, Context, Object, Depth);
       return;

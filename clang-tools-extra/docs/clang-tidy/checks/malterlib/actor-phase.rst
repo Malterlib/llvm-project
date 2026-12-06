@@ -1335,6 +1335,19 @@ operator kind or name list decides is classified by one closed list:
   is reported before the declaration is asked;
 - everything else: reported where it is called.
 
+Before that list, a collection that can move its elements: a declared owner
+of the buffer kinds of ``OwnerTypes`` (``TCVector``) that isn't of
+``NodeStableContainers``. Growing, shrinking, reordering or reserving it
+moves its elements, so a pointer to one dangles as after a removal: every
+non-const member function of it (or of a view of it), also an adding
+operator (``<<``, ``+=``), is a change, decided by its name and kind whatever
+its body or ``DMibRemovesNoEntries`` shows, except element access and
+iteration: ``operator[]``, ``operator()``, a value operator, the names of
+``IteratorMethods`` and the built-in element access names ``f_GetFirst``,
+``f_GetLast``, ``f_GetArray``, ``front``, ``back``, ``data``, ``at``, which go
+on to the list above. A collection of neither list (a user's own class) has
+no entries credited by the entries rule, so only its removals matter.
+
 ``DMibActorPhase``, ``DMibActorPhaseEntry`` and ``DMibActorPhaseGuard`` are
 read from a function's first declaration, which every caller sees, also for
 its body and for the entries rule's question whether a function may remove
