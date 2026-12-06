@@ -12,6 +12,7 @@ struct THolder {
   THolder(THolder &&) = delete;
   THolder &operator = (THolder &&) = delete;
   DMibActorEntriesOf(mp_Entries) CEntry *mp_pEntry = nullptr;
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'mp_pEntry' is declared to hold entries of 'mp_Entries' (DMibActorEntriesOf), but 'mp_Entries' loses entries in normal operation{{.*}}
   DMibActorEntries(Owner) NMib::NContainer::TCMap<int, CEntry> mp_Entries;
 };
 template <typename T>
@@ -24,6 +25,7 @@ struct CHolder2 {
   CHolder2(CHolder2 &&) = delete;
   CHolder2 &operator = (CHolder2 &&) = delete;
   DMibActorEntriesOf(mp_Entries) CEntry *mp_pEntry = nullptr;
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'mp_pEntry' is declared to hold entries of 'mp_Entries' (DMibActorEntriesOf), but 'mp_Entries' loses entries in normal operation{{.*}}
   DMibActorEntries(Owner) NMib::NContainer::TCMap<int, CEntry> mp_Entries;
 };
 CHolder2 &CHolder2::operator = (CHolder2 const &) = default; // W

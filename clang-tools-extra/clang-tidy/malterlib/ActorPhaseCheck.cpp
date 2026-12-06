@@ -2386,6 +2386,7 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
   OldStatic.clear();
   ClearedRemovals.Sites.clear();
   ClearedRemovals.Met.clear();
+  OwnerRemovals.clear();
   Unit = nullptr;
 }
 
@@ -2425,14 +2426,20 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         }
       },
       // The phase rule's own test, asked by the entries rule (CONTRACTS.md
-      // §2.3, after the re-audit of the refinements): once per root and
-      // member.
-      [&Context, Cache = std::make_shared<llvm::DenseMap<
-                     std::pair<const Decl *, const FieldDecl *>, bool>>()](
+      // §2.3 (a)): once per root and member. Also a function that removes
+      // from the member by its own fresh key (OwnerRemovals).
+      [&Context, this,
+       Cache = std::make_shared<llvm::DenseMap<
+           std::pair<const Decl *, const FieldDecl *>, bool>>()](
           const Decl *Owner, const FieldDecl *Member) {
         const auto [It, bNew] = Cache->try_emplace({Owner, Member}, false);
-        if (bNew)
-          It->second = rootRemovesFrom(Owner, Member, Context);
+        if (bNew) {
+          const Stmt *Body = Owner ? Owner->getBody() : nullptr;
+          It->second =
+              rootRemovesFrom(Owner, Member, Context) ||
+              (Body && OwnerRemovals.contains(
+                           {enclosingPhaseFunction(Body, Context), Member}));
+        }
         return It->second;
       },
       &CastAwayConst, nullptr, &ClearedRemovals);
@@ -3163,6 +3170,15 @@ void ActorPhaseCheck::checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
         << Declared << Of << Slot;
     return;
   }
+  // A pointer form of a member that loses entries in normal operation.
+  case EEntriesOfMisuse::OwnerLoses:
+    diag(Loc, "%0 is declared to hold entries of %1 (DMibActorEntriesOf), "
+              "but %1 loses entries in normal operation, by the calls that "
+              "added them (Owner), which leaves a pointer to one dangling, "
+              "so it credits nothing; only an intrusive collection whose "
+              "links unlink themselves can hold such entries")
+        << Declared << Of;
+    return;
   // The intrusive form only of a collection declared so (round 336).
   case EEntriesOfMisuse::NoLink:
     diag(Loc, "%0 is declared to hold entries of %1 (DMibActorEntriesOf) as "
@@ -6374,8 +6390,10 @@ void ActorPhaseCheck::checkChange(const Expr *Site, const Expr *Object,
   // The call that added the entry with a fresh key removes it by that key.
   if ((Phases & ActorPhase_Owner) &&
       isOwnEntryKey(Key, Field, Enclosing, FreshKeyFunctionList, Context,
-                    Object))
+                    Object)) {
+    OwnerRemovals.insert({Enclosing, Field});
     return;
+  }
   if (!Phases) {
     diag(Site->getBeginLoc(),
          "%0 is declared to never lose entries, but is changed here in %1; "

@@ -2126,7 +2126,13 @@ enum class EEntriesOfMisuse {
   // The pointer form on a collection whose class has a const member
   // function or operator that gives a non-const slot, `T *&` or `T **` of
   // the element type T (round 361): refused, nothing followed.
-  ConstSlot
+  ConstSlot,
+  // A data member of a pointer form (a pointer or reference, a collection of
+  // pointers) of a Member that loses entries in normal operation:
+  // its DMibActorEntries names Owner, so the call that added an entry removes
+  // it whenever it ends, and a pointer to it dangles (CONTRACTS.md §2.3).
+  // The intrusive form, whose links unlink themselves, stays allowed.
+  OwnerLoses
 };
 EEntriesOfMisuse entriesOfMisuse(const Decl *Declared,
                                  const ASTContext &Context);

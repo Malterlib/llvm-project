@@ -326,10 +326,9 @@ const Decl *outermostDefinition(const Decl *Within);
 /// Of the definition \p Outer (outermostDefinition: a function's body and
 /// initializers, a member's or a variable's initializer), every closure written
 /// in it included (a generic lambda's body as each specialization of its call
-/// operator), each formation of a view of a data member of class type and of
-/// the object the function acts on (CDefinitionView).
-std::vector<CDefinitionView> definitionViews(const Decl *Outer,
-                                             ASTContext &Context);
+/// operator), each non-const view of the object the function acts on, or of a
+/// data member reached from it, given to foreign code (CForeignView).
+std::vector<CForeignView> foreignViews(const Decl *Outer, ASTContext &Context);
 
 const CXXMethodDecl *inPlaceOperator(const LambdaExpr *Lambda,
                                      ASTContext &Context);

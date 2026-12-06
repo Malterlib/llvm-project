@@ -13219,6 +13219,13 @@ EEntriesOfMisuse entriesOfMisuse(const Decl *Declared,
   const EEntriesOfShape Shape = entriesOfShape(Type, Of, Context);
   if (Shape == EEntriesOfShape::Invalid)
     return EEntriesOfMisuse::Invalid;
+  // A data member of a pointer form of a Member that loses entries by Owner
+  // (no phase ends: phases only begin, so that is the one way to lose entries
+  // in normal operation). A parameter or a result of such a form is a STOPPED
+  // question (REDESIGN-STATE.md Assignment 48 item 3): kept as before.
+  if (isa<FieldDecl>(Declared) && Shape != EEntriesOfShape::Intrusive &&
+      (*annotatedPhases(Of, AnnotationActorEntries) & ActorPhase_Owner))
+    return EEntriesOfMisuse::OwnerLoses;
   // Of a function's result, only a pointer or a reference to an entry.
   if (isa<FunctionDecl>(Declared) && Shape != EEntriesOfShape::Points)
     return EEntriesOfMisuse::CollectionResult;

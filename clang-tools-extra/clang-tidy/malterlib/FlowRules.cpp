@@ -1644,15 +1644,12 @@ private:
   bool captureEntry(unsigned Place, const CEntryOf &Expected) const;
   /// Whether the maker recorded the capture \p Place as \p Expected.
   bool inPlaceEntryOf(unsigned Place, const CEntryOf &Expected) const;
-  /// Whether something in the whole definition this root is written in (the
-  /// function, every closure written in it) can remove from \p Expected's
-  /// Member, which the in-place credit then doesn't take for an entry kept
-  /// (fix list 14 item 6, design (a); definitionViews): a non-const view of
-  /// the Member formed anywhere but as the object of a const member function
-  /// or of a lookup the rule takes for what it gives (memberGivesBy), or a
-  /// non-const view of the object the function acts on given to anything but
-  /// a member access on it or a closure written there.
-  bool formsRemovingView(const CEntryOf &Expected);
+  /// Whether the whole definition this root is written in (the function,
+  /// every closure written in it) gives a non-const view of the object it
+  /// acts on, of a holder of \p Expected's Member on its path or of the
+  /// Member to foreign code (foreignViews): what can remove from the Member
+  /// where no check sees it (CONTRACTS.md §2.3, the narrow condition).
+  bool givenToForeignCode(const CEntryOf &Expected) const;
   /// Whether the glvalue \p Operand designates `entryOf(Expected)`: what a
   /// proven pointer points to, a reference an entry source gives.
   bool entryDesignated(const COperand &Operand, CState &S,
@@ -1669,8 +1666,8 @@ private:
   /// item 1, disagreement 1).
   enum class EGives : uint8_t { None, Entry, Slot, OwnerSlot, Iterator };
   EGives memberGives(const CInstruction &Call, const CEntryOf &Expected);
-  /// memberGives by the declarations alone (the core the IR's calls and
-  /// definitionViews share): of a call of \p Method on Member whose operands'
+  /// memberGives by the declarations alone: of a call of \p Method on
+  /// Member whose operands'
   /// own types are \p OwnTypes (operand 0 the object, \p NumOperands of them).
   EGives memberGivesBy(const CXXMethodDecl *Method,
                        llvm::ArrayRef<llvm::SmallVector<QualType, 1>> OwnTypes,
@@ -1692,12 +1689,12 @@ private:
   /// "Usability on real actors", P2 and P4a), and the root may not remove
   /// from it (removesFromMember).
   bool ownedMember(const CEntryOf &Expected) const;
-  /// Whether the root may remove from Member by the phase rule's own test
-  /// (CCaptureCredits::RemovesFrom: a function of Member's removal phases,
-  /// the constructor or destructor of its class): there a removal between
-  /// the making of an iterator or handle and its use is reported by nothing,
-  /// so the refinements credit none (CONTRACTS.md §2.3, after the re-audit
-  /// of the refinements).
+  /// Whether the root may remove from Member where nothing reports it: by the
+  /// phase rule's own test (CCaptureCredits::RemovesFrom: a function of
+  /// Member's removal phases, the constructor or destructor of its class, a
+  /// function that removes from it by its own fresh key), or through foreign
+  /// code (givenToForeignCode). There the entry credits credit none
+  /// (CONTRACTS.md §2.3).
   bool removesFromMember(const CEntryOf &Expected) const;
   /// Whether \p Method, a member function of an iterator or handle of Member
   /// (a declared owner), gives what it is at: a conversion function to a
@@ -3488,9 +3485,9 @@ void CVerification::inPlaceCapture(const CInstruction &Instruction,
       for (const CEntryOf &Origin : Candidates) {
         if (!Origin.Of || !Origin.Path.bValid)
           continue;
-        // Nothing here may remove from the Member: not a function the phase
-        // rule lets remove from it, nor one calling it otherwise.
-        if (removesFromMember(Origin) || formsRemovingView(Origin))
+        // Nothing here may remove from the Member unseen: not a function the
+        // phase rule lets remove from it, nor one giving it to foreign code.
+        if (removesFromMember(Origin))
           continue;
         CCaptureCredits::CEntryCapture Candidate;
         Candidate.Of = Origin.Of;
@@ -3521,52 +3518,36 @@ void CVerification::inPlaceCapture(const CInstruction &Instruction,
   }
 }
 
-bool CVerification::formsRemovingView(const CEntryOf &Expected) {
-  if (!Expected.Of)
-    return true;
+bool CVerification::givenToForeignCode(const CEntryOf &Expected) const {
+  if (!Expected.Of || !IR.Owner)
+    return false;
   const Decl *Within = outermostDefinition(IR.Owner);
-  std::vector<CDefinitionView> Local;
-  const std::vector<CDefinitionView> *Views = nullptr;
+  std::vector<CForeignView> Local;
+  const std::vector<CForeignView> *Views = nullptr;
   if (Credits) {
-    auto [It, bNew] = Credits->DefinitionViews.try_emplace(Within);
+    auto [It, bNew] = Credits->ForeignViews.try_emplace(Within);
     if (bNew)
-      It->second = definitionViews(Within, Context);
+      It->second = foreignViews(Within, Context);
     Views = &It->second;
   } else {
-    Local = definitionViews(Within, Context);
+    Local = foreignViews(Within, Context);
     Views = &Local;
   }
-  for (const CDefinitionView &View : *Views) {
-    // The actor object given to anything but the base of a member access, one
-    // of its own member functions or a closure written here: something can
-    // reach the Member through it.
-    if (!View.Member) {
-      if (!View.bConst)
-        return true;
-      continue;
-    }
-    if (View.Member != Expected.Of)
-      continue;
-    if (!View.Called) {
-      if (!View.bConst)
-        return true;
-      continue;
-    }
-    // The object of a member function: a const one reads; a non-const one
-    // only as a lookup the rule takes for what it gives (an entry, a slot, an
-    // iterator; never a removal by name).
-    bool bConstObject = View.Called->isConst();
-    if (View.Called->isExplicitObjectMemberFunction()) {
-      const QualType Self = View.Called->getParamDecl(0)->getType();
-      bConstObject = !Self->isReferenceType() ||
-                     Self.getNonReferenceType().isConstQualified();
-    }
-    if (!bConstObject &&
-        memberGivesBy(View.Called, View.OwnTypes,
-                      static_cast<unsigned>(View.OwnTypes.size()), Expected) == EGives::None)
-      return true;
-  }
-  return false;
+  // The data members from the object to the Member on its path.
+  llvm::SmallVector<const Decl *, 4> Path;
+  for (const CStep &Step : Expected.Path.Steps)
+    if (Step.Kind == EStep::Field)
+      Path.push_back(Step.Declaration);
+  Path.push_back(Expected.Of);
+  // The object itself, a holder of the Member on its path, the Member, or a
+  // part of it: one sequence of members starts the other.
+  return llvm::any_of(*Views, [&](const CForeignView &View) {
+    const size_t Common = std::min(View.Fields.size(), Path.size());
+    for (size_t i = 0; i < Common; ++i)
+      if (View.Fields[i] != Path[i])
+        return false;
+    return true;
+  });
 }
 
 bool CVerification::inPlaceEntryOf(unsigned Place,
@@ -7267,8 +7248,10 @@ bool CVerification::ownedMember(const CEntryOf &Expected) const {
 }
 
 bool CVerification::removesFromMember(const CEntryOf &Expected) const {
-  return Expected.Of && Credits && Credits->RemovesFrom && IR.Owner &&
-         Credits->RemovesFrom(IR.Owner, Expected.Of);
+  return Expected.Of &&
+         ((Credits && Credits->RemovesFrom && IR.Owner &&
+           Credits->RemovesFrom(IR.Owner, Expected.Of)) ||
+          givenToForeignCode(Expected));
 }
 
 bool CVerification::memberDereference(const CXXMethodDecl *Method,
@@ -7636,7 +7619,7 @@ bool CVerification::localEntryProven(unsigned Place, CState &S,
       // (Nothing in the closure may remove from the Member either.)
       bool bProven = !inPlaceCaptured(Each) ||
                      (inPlaceEntryOf(Each, Expected) &&
-                      !formsRemovingView(Expected));
+                      !removesFromMember(Expected));
       for (const COperand &Stored : StoresInto.lookup(Each)) {
         CProofs Seen;
         bProven = bProven && entryProven(Stored, S, Expected, Seen);

@@ -45,12 +45,10 @@ namespace NB2
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:93: warning: 'mp_List' is given away here, to 'f_Compact', where the chec{{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:93: warning: 'mp_List' is given away here, to 'f_Compact', where the chec{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-3]]:128: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-4]]:128: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
 		void f_MemberVisitor(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.f_ForEachThenDrop([&](CE &) { mp_pCurrent = p; }); } // W? (the callee is the Member's own)
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:66: warning: 'mp_List' is given away here, to 'f_ForEachThenDrop<{{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:66: warning: 'mp_List' is given away here, to 'f_ForEachThenDrop<{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-3]]:118: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-4]]:118: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
 		void f_ExtractAllPlain(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.f_ExtractAll([](CE &) {}); mp_pCurrent = p; } // W (and a phase report)
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:68: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_ExtractAl{{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:68: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_ExtractAl{{.*}}
@@ -58,7 +56,6 @@ namespace NB2
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:70: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_ExtractAl{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:117: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-3]]:70: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_ExtractAl{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-4]]:117: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
 		DMibActorPhase(Destroy) void f_ExtractAllDestroy(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.f_ExtractAll([&](CE &) { mp_pCurrent = p; }); } // W (the shared gap)
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:141: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:141: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
@@ -71,7 +68,6 @@ namespace NB2
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:95: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_RemovedIn{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:133: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-3]]:95: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_RemovedIn{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-4]]:133: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
 		DMibActorPhase(Destroy) void f_RemovedInClosureDestroy(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { mp_List.f_Remove(_Key); mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:164: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:164: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' (DMibActorEntriesOf), but what{{.*}}

@@ -412,30 +412,25 @@ inline constexpr unsigned ConstResultBit = 29;
 inline constexpr unsigned ConstTargetBit = 30;
 inline constexpr unsigned ConstSelfBit = 31;
 
+/// A non-const view given to FOREIGN code anywhere in a function's whole
+/// definition, every closure written in it included (foreignViews): to a
+/// callee without a visible body declared in a system header, code the
+/// checks never verify (the SystemHeaderCode exclusion), which can remove
+/// from a collection member the entry credits rely on without any check
+/// seeing it (CONTRACTS.md §2.3, the narrow condition of the entry credits).
+/// A callee the checks own is compiled with them where its body is, which
+/// reports its removals there.
+struct CForeignView {
+  /// The data members named from the object the function acts on, outermost
+  /// first, `mp_State.mp_List`; none: that object itself, `*this`.
+  llvm::SmallVector<const FieldDecl *, 2> Fields;
+  SourceLocation Location;
+};
+
 /// A view formed outside any instruction: discarded by a cast to `void`
 /// (Declared; the rules list it as consumed), or a local reference's folded
 /// binding (Value, bound where Source is: a leaving unless const), CONTRACTS.md
 /// §2.5.0, 2026-12-03.
-/// A formation of a view of a data member of class type, or of the object a
-/// member function acts on (`this`), anywhere in a function's whole
-/// definition, every closure written in it included (definitionViews): what
-/// can remove from a collection member the in-place credit relies on
-/// (CONTRACTS.md §2.3; fix list 14 item 6, design (a)).
-struct CDefinitionView {
-  /// The member named; null: the object the definition acts on (`this`).
-  const FieldDecl *Member = nullptr;
-  /// Of a member: the view is const by the old engine's condition at the
-  /// expression naming it (LOWERING.md §15). Of `this`: const by its type, or
-  /// the base of a member access (a data member, one of its own member
-  /// functions), or a closure's capture of it.
-  bool bConst = false;
-  /// Of a member that is the object of a member function call: that function
-  /// and the own types of the call's operands (operand 0 the object), as
-  /// CInstruction::OperandOwnTypes has them.
-  const CXXMethodDecl *Called = nullptr;
-  llvm::SmallVector<llvm::SmallVector<QualType, 1>, 2> OwnTypes;
-  SourceLocation Location;
-};
 
 struct CDiscard {
   COperand Value;

@@ -35,28 +35,23 @@ namespace NV
 		void f_ThisArrow(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { this->mp_List.f_Compact(); mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:88: warning: 'mp_List' is given away here, to 'f_Compact', where the chec{{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:88: warning: 'mp_List' is given away here, to 'f_Compact', where the chec{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-3]]:129: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:129: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:129: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void f_ThisPointer(int _Key) { CE *p = mp_List.f_Find(_Key); CApp *pThis = this; fg_Visit(_Key, [&](int) { pThis->mp_List.f_Compact(); mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:110: warning: 'mp_List' is given away here, to 'f_Compact', where the chec{{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:110: warning: 'mp_List' is given away here, to 'f_Compact', where the chec{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-3]]:152: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:152: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:152: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void f_GivenReference(int _Key) { CE *p = mp_List.f_Find(_Key); fg_VisitL(mp_List, [&](int) { mp_pCurrent = p; }); } // W (and a phase report)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:67: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:111: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:67: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:111: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:67: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:111: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void f_GivenPointer(int _Key) { CE *p = mp_List.f_Find(_Key); fg_VisitP(&mp_List, [&](int) { mp_pCurrent = p; }); } // W (and a phase report)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:75: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:110: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:75: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:110: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:75: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:110: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void f_GivenTemplate(int _Key) { CE *p = mp_List.f_Find(_Key); fg_VisitList(mp_List, [&](int) { mp_pCurrent = p; }); } // W (and a phase report)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:66: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:113: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:66: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:113: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:66: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:113: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void f_GivenConst(int _Key) { CE *p = mp_List.f_Find(_Key); fg_VisitLC(mp_List, [&](int) { mp_pCurrent = p; }); } // C
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:108: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void f_ConstCall(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { (void)mp_List.f_Count(); mp_pCurrent = p; }); } // C

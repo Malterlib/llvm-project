@@ -7,6 +7,8 @@
 // as the object of a const member function or of a lookup the rule takes for what it gives, or a non-const view of the
 // actor object is given to anything but a member access on it or a closure written there. Each pair: P the plain twin
 // (no closure), K the closure form. Marks: // W wrong, // C correct code (the audit's).
+// Assignment 48 item 3 (design-entries-3 §3): that condition is deleted; the new engine's entries reports of these lines
+// are gone (DEF), each removal is the phase rule's report on its line (fK05: the owned callee's body, in its own unit).
 #include "malterlib-actor-phase.h"
 #include "malterlib-runs-in-place.h"
 // A model collection's lookup or insertion: a part of the collection, read by its const view.
@@ -44,126 +46,106 @@ namespace NB
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:74: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fK01(int _Key) { CE *p = mp_List.f_Find(_Key); auto &L = mp_List; fg_Visit(_Key, [&](int) { L.f_Remove(_Key); mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:100: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-2]]:132: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:100: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:132: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:100: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:132: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fP02(int _Key) { CE *p = mp_List.f_Find(_Key); auto *pL = &mp_List; pL->f_Clear(); mp_pCurrent = p; } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:76: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:76: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fK02(int _Key) { CE *p = mp_List.f_Find(_Key); auto *pL = &mp_List; fg_Visit(_Key, [&](int) { pL->f_Clear(); mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:102: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-2]]:131: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:102: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:131: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:102: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:131: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fK02b(int _Key) { CE *p = mp_List.f_Find(_Key); auto *pL = &mp_List; pL->f_Clear(); fg_Visit(_Key, [&](int) { mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:77: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-2]]:132: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:77: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:132: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:77: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:132: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fP03(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.f_ClearBase(); mp_pCurrent = p; } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:55: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:55: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fK03(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { mp_List.f_ClearBase(); mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-2]]:118: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:118: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:118: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fP05(int _Key) { CE *p = mp_List.f_Find(_Key); fg_ClearApp(*this); mp_pCurrent = p; } // W
 		void fK05(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { fg_ClearApp(*this); mp_pCurrent = p; }); } // W
-// CHECK-MESSAGES-DEF: :[[@LINE-1]]:115: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:115: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-1]]:115: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fK06(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit2(_Key, [&](int) { mp_List.f_Remove(_Key); }, [&](int) { mp_pCurrent = p; }); } // W other closure at the same call
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:82: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-2]]:134: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:82: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:134: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:82: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:134: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fK06b(int _Key) { CE *p = mp_List.f_Find(_Key); auto Rem = [&] { mp_List.f_Remove(_Key); }; fg_Visit(_Key, [&](int) { Rem(); mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:73: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-2]]:147: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:73: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:147: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:73: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:147: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fK06c(int _Key) { CE *p = mp_List.f_Find(_Key); auto Rem = [&] { mp_List.f_Remove(_Key); }; Rem(); fg_Visit(_Key, [&](int) { mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:73: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-2]]:147: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:73: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:147: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:73: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:147: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fP08(int _Key) { CE *p = mp_List.f_Find(_Key); fg_ClearList(mp_List); mp_pCurrent = p; } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:55: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:55: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fK08(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { fg_ClearList(mp_List); mp_pCurrent = p; }); } // W given to another function
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-2]]:118: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:118: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:118: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fK08b(int _Key) { CE *p = mp_List.f_Find(_Key); fg_ClearList(mp_List); fg_Visit(_Key, [&](int) { mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:56: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-2]]:119: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:56: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:119: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:56: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:119: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fK08c(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(CRemover{mp_List, _Key}.f_Key(), [&](int) { mp_pCurrent = p; }); } // W destructor of a temporary (runs after the call: correct?)
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:73: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-2]]:123: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:73: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:123: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:73: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:123: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fK08d(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { CRemover{mp_List, _Key}; mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:90: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-2]]:121: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:90: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:121: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:90: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:121: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fP11(int _Key) { CE *p = mp_List.f_Find(_Key); TCList<CE> Taken = fg_Move(mp_List); mp_pCurrent = p; } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:74: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:74: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fK11(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { TCList<CE> Taken = fg_Move(mp_List); mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:100: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-2]]:132: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:100: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:132: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:100: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:132: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fP12(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Swap(mp_List, mp_Other); mp_pCurrent = p; } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:55: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:55: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fK12(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { fg_Swap(mp_List, mp_Other); mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-2]]:123: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:123: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:123: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fK13(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { mp_List = {}; mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-2]]:109: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:109: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:109: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fK14(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List = fg_Move(mp_Other); fg_Visit(_Key, [&](int) { mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:55: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-2]]:124: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:55: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:124: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:55: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:124: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fK15(int _Key) { CE *p = mp_List.f_Find(_Key); CApp &rThis = *this; fg_Visit(_Key, [&](int) { rThis.mp_List.f_Remove(_Key); mp_pCurrent = p; }); } // W (known? through a reference to the actor)
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:102: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-2]]:146: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:102: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:146: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:102: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:146: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fP17(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.mp_pFirst = nullptr; mp_pCurrent = p; } // W internals (N3: a data member of the collection written from outside it)
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:55: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:55: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fK17(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { mp_List.mp_pFirst = nullptr; mp_pCurrent = p; }); } // W (N3)
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-3]]:124: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:124: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:124: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fK18(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { [](TCList<CE> &L) { L.f_Clear(); }(mp_List); mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-2]]:140: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:140: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:140: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fP18(int _Key) { CE *p = mp_List.f_Find(_Key); [](TCList<CE> &L) { L.f_Clear(); }(mp_List); mp_pCurrent = p; } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:55: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:55: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fK19(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { mp_List.~TCList(); new (&mp_List) TCList<CE>(); mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 // CHECK-MESSAGES-DEF: :[[@LINE-2]]:105: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-3]]:143: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-5]]:105: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-6]]:143: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-4]]:105: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-5]]:143: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fP19(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.~TCList(); new (&mp_List) TCList<CE>(); mp_pCurrent = p; } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:55: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 // CHECK-MESSAGES-DEF: :[[@LINE-2]]:79: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
@@ -173,24 +155,20 @@ namespace NB
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:114: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fK21(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { fg_Visit(_Key, [&](int) { mp_List.f_Remove(_Key); }); mp_pCurrent = p; }); } // W nested closure removes
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:107: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-2]]:149: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:107: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:149: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:107: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:149: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fK22(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { mp_pCurrent = p; mp_List.f_Remove(_Key); }); } // C? removal after the use
-// CHECK-MESSAGES-DEF: :[[@LINE-1]]:95: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-2]]:98: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:95: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:98: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-DEF: :[[@LINE-1]]:98: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:95: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:98: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fK23(int _Key) { CE *p = mp_List.f_Find(_Key); for (int i = 0; i < 2; ++i) fg_Visit(_Key, [&](int) { mp_pCurrent = p; mp_List.f_Remove(_Key); }); } // W second iteration
-// CHECK-MESSAGES-DEF: :[[@LINE-1]]:123: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-2]]:126: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:123: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:126: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-DEF: :[[@LINE-1]]:126: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:123: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:126: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fK24(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { mp_pCurrent = p; }); fg_Visit(_Key, [&](int) { mp_List.f_Remove(_Key); }); } // C
-// CHECK-MESSAGES-DEF: :[[@LINE-1]]:95: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-2]]:128: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:95: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:128: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-DEF: :[[@LINE-1]]:128: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:95: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-3]]:128: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fK25(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { fg_ClearList(mp_Other); mp_pCurrent = p; }); } // C other list
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:119: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_List' {{.*}}
 		void fK26(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { g_I = p->m_V; mp_pCurrent = p; }); } // C

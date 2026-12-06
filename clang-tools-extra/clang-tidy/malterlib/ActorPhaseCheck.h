@@ -148,6 +148,12 @@ private:
   /// pointer of its class is declared `DMibActorEntryCleared` of, which the
   /// new engine's rows of that annotation verify; of the translation unit.
   flow::CRemovals ClearedRemovals;
+  /// The functions (enclosingPhaseFunction) whose removal of a member the
+  /// phase rule accepts by the call's own fresh key (Owner), which the entry
+  /// credits then don't credit in (CONTRACTS.md §2.3 (a)); of the
+  /// translation unit.
+  llvm::DenseSet<std::pair<const FunctionDecl *, const FieldDecl *>>
+      OwnerRemovals;
 
   /// Which engine verifies each rule of this check the new core has rows of
   /// (`DMibStaticStorage`, `DMibActorEntriesOf`, `DMibReturnsPart`,

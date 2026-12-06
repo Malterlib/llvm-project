@@ -434,9 +434,10 @@ struct CCaptureCredits {
     }
   };
   llvm::DenseMap<const Decl *, CEntryCapture> EntryOf;
-  /// Of each outermost definition the in-place credit is asked in, its views
-  /// (definitionViews; a memo: the same for every root of it).
-  std::map<const Decl *, std::vector<CDefinitionView>> DefinitionViews;
+  /// Of each outermost definition an entry credit is asked in, the views it
+  /// gives to foreign code (foreignViews; a memo: the same for every root of
+  /// it).
+  std::map<const Decl *, std::vector<CForeignView>> ForeignViews;
   /// Of a call operator and a variable it captures (by reference: the
   /// in-place credit; by copy into a member of a `mutable` closure: the
   /// static credit): whether another specialization of the operator changes

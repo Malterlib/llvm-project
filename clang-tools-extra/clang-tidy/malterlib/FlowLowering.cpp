@@ -9679,19 +9679,19 @@ const Decl *outermostDefinition(const Decl *Within) {
   return Outer;
 }
 
-std::vector<CDefinitionView> definitionViews(const Decl *Outer,
-                                             ASTContext &Context) {
+std::vector<CForeignView> foreignViews(const Decl *Outer, ASTContext &Context) {
   const CXXRecordDecl *Actor = nullptr;
   if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Outer))
     Actor = Method->getParent()->getCanonicalDecl();
+  else if (const auto *Field = dyn_cast_or_null<FieldDecl>(Outer))
+    Actor = cast<CXXRecordDecl>(Field->getParent())->getCanonicalDecl();
   struct CViews : RecursiveASTVisitor<CViews> {
     ASTContext &Context;
-    const Decl *Outer;
     const CXXRecordDecl *Actor;
-    std::vector<CDefinitionView> Views;
+    std::vector<CForeignView> Views;
     llvm::DenseSet<const Stmt *> Seen;
-    CViews(ASTContext &Context, const Decl *Outer, const CXXRecordDecl *Actor)
-        : Context(Context), Outer(Outer), Actor(Actor) {}
+    CViews(ASTContext &Context, const CXXRecordDecl *Actor)
+        : Context(Context), Actor(Actor) {}
     bool shouldVisitImplicitCode() const { return true; }
     bool TraverseStmt(Stmt *S, DataRecursionQueue * = nullptr) {
       if (!S || !Seen.insert(S).second)
@@ -9699,9 +9699,7 @@ std::vector<CDefinitionView> definitionViews(const Decl *Outer,
       return RecursiveASTVisitor<CViews>::TraverseStmt(S);
     }
     // Every closure written in it is part of it: a generic lambda's body as
-    // each specialization of its call operator (one called in place is
-    // lowered as the one its call names, one that leaves is a root per
-    // specialization).
+    // each specialization of its call operator.
     bool VisitLambdaExpr(LambdaExpr *E) {
       if (const CXXRecordDecl *Closure = E->getLambdaClass())
         if (const FunctionTemplateDecl *Template =
@@ -9711,104 +9709,104 @@ std::vector<CDefinitionView> definitionViews(const Decl *Outer,
             TraverseStmt(const_cast<Stmt *>(Specialization->getBody()));
       return true;
     }
-    const Stmt *up(const Stmt *At) {
-      const DynTypedNodeList Parents = Context.getParents(*At);
-      return Parents.empty() ? nullptr : Parents[0].get<Stmt>();
+    // Foreign: no body to be seen, also not its template's, and declared in
+    // a system header, which the checks never verify (SystemHeaderCode).
+    bool foreign(const FunctionDecl *Callee) const {
+      if (!Callee || Callee->hasBody())
+        return false;
+      if (const FunctionDecl *Pattern =
+              Callee->getTemplateInstantiationPattern();
+          Pattern && Pattern->hasBody())
+        return false;
+      return Context.getSourceManager().isInSystemHeader(
+          Callee->getCanonicalDecl()->getLocation());
     }
-    // Past parentheses and the conversions that keep designating the
-    // object (a no-op, to a base).
-    const Stmt *past(const Stmt *&At) {
-      for (const Stmt *P = up(At);; P = up(At)) {
-        if (isa_and_nonnull<ParenExpr>(P)) {
-          At = P;
-          continue;
-        }
-        if (const auto *Cast = dyn_cast_or_null<ImplicitCastExpr>(P);
-            Cast && (Cast->getCastKind() == CK_NoOp ||
-                     Cast->getCastKind() == CK_DerivedToBase ||
-                     Cast->getCastKind() == CK_UncheckedDerivedToBase)) {
-          At = P;
-          continue;
-        }
-        return P;
-      }
-    }
-    // The member function \p At is the object of, with the call.
-    const CXXMethodDecl *objectOf(const Stmt *At, const Stmt *P,
-                                  const CallExpr *&Call) {
-      if (const auto *Member = dyn_cast_or_null<MemberExpr>(P);
-          Member && Member->getBase()->IgnoreParenImpCasts() ==
-                        cast<Expr>(At)->IgnoreParenImpCasts()) {
-        const auto *Method = dyn_cast<CXXMethodDecl>(Member->getMemberDecl());
-        const Stmt *Above = Member;
-        const Stmt *Q = past(Above);
-        Call = dyn_cast_or_null<CallExpr>(Q);
-        return Method && Call && Call->getCallee()->IgnoreParens() == Above
-                   ? Method
-                   : nullptr;
-      }
-      if (const auto *Called = dyn_cast_or_null<CallExpr>(P)) {
-        const auto *Method =
-            dyn_cast_or_null<CXXMethodDecl>(Called->getDirectCallee());
-        if (Method && receiverOf(Called, Method).Object == At) {
-          Call = Called;
-          return Method;
-        }
-      }
-      return nullptr;
-    }
-    bool VisitMemberExpr(MemberExpr *E) {
-      const auto *Field = dyn_cast<FieldDecl>(E->getMemberDecl());
-      if (!Field || !Field->getType()->isRecordType())
+    // What a parameter of \p Type is given is a non-const view: a pointer or
+    // reference to non-const, or what the callee doesn't type (variadic).
+    static bool nonConstView(QualType Type) {
+      if (Type.isNull())
         return true;
-      CDefinitionView View;
-      View.Member = Field;
-      View.Location = E->getExprLoc();
-      const Stmt *At = E;
-      const Stmt *P = past(At);
-      const CallExpr *Call = nullptr;
-      if (const CXXMethodDecl *Method = objectOf(At, P, Call)) {
-        View.Called = Method;
-        View.OwnTypes.push_back(ownTypesOf(At));
-        const CReceiver Receiver = receiverOf(Call, Method);
-        for (unsigned k = Receiver.Argument ? 1 : 0; k < Call->getNumArgs();
-             ++k)
-          View.OwnTypes.push_back(ownTypesOf(Call->getArg(k)));
-      } else
-        View.bConst = COldFormation(Context, Outer).isConst(E, Field);
-      Views.push_back(std::move(View));
-      return true;
+      if (Type->isPointerType())
+        return !Type->getPointeeType().isConstQualified();
+      if (Type->isReferenceType())
+        return !Type.getNonReferenceType().isConstQualified();
+      return false;
     }
-    bool VisitCXXThisExpr(CXXThisExpr *E) {
-      const CXXRecordDecl *Of = E->getType()->getPointeeCXXRecordDecl();
+    // \p Argument, given as a non-const view: of the object the function
+    // acts on or of a data member reached from it, through casts, `*` and
+    // `&`.
+    void given(const Expr *Argument) {
+      llvm::SmallVector<const FieldDecl *, 2> Fields;
+      const Expr *E = Argument;
+      for (int Depth = 0; E && Depth < 32; ++Depth) {
+        E = E->IgnoreParenImpCasts();
+        if (const auto *Cast = dyn_cast<ExplicitCastExpr>(E)) {
+          E = Cast->getSubExpr();
+          continue;
+        }
+        if (const auto *Unary = dyn_cast<UnaryOperator>(E);
+            Unary && (Unary->getOpcode() == UO_Deref ||
+                      Unary->getOpcode() == UO_AddrOf)) {
+          E = Unary->getSubExpr();
+          continue;
+        }
+        if (const auto *Member = dyn_cast<MemberExpr>(E)) {
+          const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
+          if (!Field)
+            return;
+          Fields.insert(Fields.begin(), Field);
+          E = Member->getBase();
+          continue;
+        }
+        break;
+      }
+      const auto *This = dyn_cast_or_null<CXXThisExpr>(E);
+      const CXXRecordDecl *Of =
+          This ? This->getType()->getPointeeCXXRecordDecl() : nullptr;
       if (!Actor || !Of || Of->getCanonicalDecl() != Actor)
-        return true;
-      CDefinitionView View;
-      View.Location = E->getExprLoc();
-      // Const by its type; the base of a member access (a data member, its
-      // own member function); `*this` the object of its own member
-      // function; a capture of a closure written here.
-      const Stmt *At = E;
-      const Stmt *P = past(At);
-      if (const auto *Deref = dyn_cast_or_null<UnaryOperator>(P);
-          Deref && Deref->getOpcode() == UO_Deref) {
-        At = Deref;
-        P = past(At);
-      }
-      const CallExpr *Call = nullptr;
-      const auto *Type = cast<Expr>(At)->getType().getTypePtrOrNull();
-      const QualType Object =
-          Type && Type->isPointerType() ? Type->getPointeeType()
-                                        : cast<Expr>(At)->getType();
-      View.bConst = Object.isConstQualified() ||
-                    (isa_and_nonnull<MemberExpr>(P) &&
-                     cast<MemberExpr>(P)->getBase()->IgnoreParenImpCasts() ==
-                         cast<Expr>(At)->IgnoreParenImpCasts()) ||
-                    objectOf(At, P, Call) || isa_and_nonnull<LambdaExpr>(P);
+        return;
+      CForeignView View;
+      View.Fields = std::move(Fields);
+      View.Location = Argument->getExprLoc();
       Views.push_back(std::move(View));
+    }
+    void arguments(const FunctionDecl *Callee, llvm::ArrayRef<const Expr *> Arguments) {
+      for (unsigned k = 0; k < Arguments.size(); ++k)
+        if (nonConstView(k < Callee->getNumParams()
+                             ? Callee->getParamDecl(k)->getType()
+                             : QualType()))
+          given(Arguments[k]);
+    }
+    bool VisitCallExpr(CallExpr *Call) {
+      const FunctionDecl *Callee = Call->getDirectCallee();
+      if (!foreign(Callee))
+        return true;
+      llvm::ArrayRef<const Expr *> Arguments(Call->getArgs(),
+                                             Call->getNumArgs());
+      // The object of a non-const member function.
+      if (const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+          Method && Method->isImplicitObjectMemberFunction()) {
+        const Expr *Object = nullptr;
+        if (const auto *MemberCall = dyn_cast<CXXMemberCallExpr>(Call))
+          Object = MemberCall->getImplicitObjectArgument();
+        else if (isa<CXXOperatorCallExpr>(Call) && !Arguments.empty()) {
+          Object = Arguments.front();
+          Arguments = Arguments.drop_front();
+        }
+        if (Object && !Method->isConst())
+          given(Object);
+      }
+      arguments(Callee, Arguments);
       return true;
     }
-  } Walk(Context, Outer, Actor);
+    bool VisitCXXConstructExpr(CXXConstructExpr *Construct) {
+      const CXXConstructorDecl *Constructor = Construct->getConstructor();
+      if (foreign(Constructor))
+        arguments(Constructor, llvm::ArrayRef<const Expr *>(
+                                   Construct->getArgs(), Construct->getNumArgs()));
+      return true;
+    }
+  } Walk(Context, Actor);
   if (const auto *Function = dyn_cast_or_null<FunctionDecl>(Outer)) {
     Walk.TraverseStmt(const_cast<Stmt *>(Function->getBody()));
     if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Function))
