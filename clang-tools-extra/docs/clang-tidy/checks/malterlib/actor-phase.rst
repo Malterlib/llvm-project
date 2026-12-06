@@ -1485,3 +1485,18 @@ Options
 
    Semicolon-separated list of functions that make a key that no other entry
    of a collection has. None are built in; the Malterlib options file (:doc:`/clang-tidy/MalterlibOptionsFile`) adds `fg_RandomID` and `fg_FastRandomID`.
+
+.. option:: Engine
+
+   Which engine verifies every rule of the check: `old`, `new` or `both`.
+   When it isn't given, each rule named in `NewEngineRules` is verified by the
+   new engine and every other rule by the old one. `Engine: old` selects the
+   old engine for every rule, the members that never change included.
+
+.. option:: NewEngineRules
+
+   Semicolon-separated annotation names of the rules the new engine verifies
+   when `Engine` isn't given; a valid list replaces the default whole. The
+   default is `DMibStaticStorage;DMibActorEntriesOf;DMibReturnsPart;DMibReturnsThreadLocal;DMibKeepsGivenFunction;DMibNotGivenBack;DMibRunsGivenFunctionInPlace;DMibActorEntryCleared;DMibSetInConstructor`:
+   the members that never change (``const`` members and
+   ``DMibSetInConstructor``) are verified by the new engine by default.

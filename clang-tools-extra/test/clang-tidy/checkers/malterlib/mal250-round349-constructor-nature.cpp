@@ -36,10 +36,10 @@ struct CApp : CActor
 		m_Wrap = CWrap(m_Fixed); // W (not reported by 7a287ed2a9e1)
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:12: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in '{{.*}}
 		CWrap Local(m_Fixed);
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:9: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed{{.*}}
 		m_Wrap = Local; // W (not reported by 7a287ed2a9e1)
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in '{{.*}}
 		m_pWrap = new CWrap(m_Fixed); // W (not reported by 7a287ed2a9e1)
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in '{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:17: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed{{.*}}
 		// 2: the result of a built-in write.
 		m_pInt = &(m_Int = 1); // W (not reported by 7a287ed2a9e1)
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'm_Int' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'CA{{.*}}
@@ -69,9 +69,9 @@ struct CApp : CActor
 	{
 		// 4: an actor call to a keeping parameter.
 		_Target(&CTarget::f_Keep, &m_Fixed); // W (not reported by 7a287ed2a9e1)
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in '{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:29: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed{{.*}}
 		_Target(&CTarget::f_Use, &m_Fixed); // W (round 352): an actor call runs after the call returns, keeping what it is given
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:28: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed{{.*}}
 		// 5: a pointer to the member applied to this.
 		m_pE = &(this->*&CApp::m_Fixed); // W (not reported by 7a287ed2a9e1)
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in '{{.*}}
@@ -81,18 +81,20 @@ struct CApp : CActor
 	{
 		// 6: views that stay in its locals, through references to them.
 		CVector *p = &m_Fixed;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed{{.*}}
 		auto &rp = p; // C (reported by 7a287ed2a9e1)
 		rp->f_Clear(); // C
 		CVector *q = nullptr;
 		auto &rq = q;
 		q = &m_Fixed;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed{{.*}}
 		rq->f_Clear(); // C
 		CVector *r = &m_Fixed;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed{{.*}}
 		auto &rr1 = r; // C (reported by 7a287ed2a9e1)
 		auto &rr2 = r;
 		rr1->f_Clear(); // C
 		m_pA = rr2; // W (reported at the first reference, rr1, by 7a287ed2a9e1): leaves through a second reference
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in '{{.*}}
 	}
 	DMibSetInConstructor CVector m_Fixed;
 	DMibSetInConstructor int m_Int = 0;

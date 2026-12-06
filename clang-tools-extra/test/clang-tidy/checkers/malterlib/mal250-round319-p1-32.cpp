@@ -42,29 +42,31 @@ struct CA : CActor
 	void f_Arrow()
 	{
 		auto i = mp_Range.f_Arrow();
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'mp_Range' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		i->m_N = 5; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Range' is declared to change only while its object is ma{{.*}}
 	}
 	void f_Sub()
 	{
 		auto i = mp_Range.f_Sub();
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'mp_Range' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		i[0] = 42; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Range' is declared to change only while its object is ma{{.*}}
 	}
 	void f_Rem()
 	{
 		auto i = mp_Range.f_Rem();
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'mp_Range' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		i.f_Remove(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Range' is declared to change only while its object is ma{{.*}}
 	}
 	int f_ReadRem()
 	{
 		auto i = mp_Range.f_Rem();
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'mp_Range' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		return *i; // C
 	}
 	int f_ReadArrow()
 	{
 		auto i = mp_Range.f_Arrow();
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'mp_Range' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		return i->m_N; // C
 	}
 	DMibSetInConstructor CRange mp_Range;

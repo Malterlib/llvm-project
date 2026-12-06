@@ -25,12 +25,13 @@ namespace NAuditH
 struct CApp : CActor
 {
 	void f_WriteThroughConversion() { auto i = mp_Fixed.f_GetIterator(); *i = 3; } // W (not reported by f9e5b751093e): written through the conversion of a handle local
-// CHECK-MESSAGES: :[[@LINE-1]]:71: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 	void f_WriteThroughConversionPtr() { int *p = mp_Fixed.f_GetIterator(); *p = 3; } // W (not reported by f9e5b751093e): the conversion's pointer in a local
 // CHECK-MESSAGES: :[[@LINE-1]]:74: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but{{.*}}
 	void f_WriteDirect() { *mp_Fixed.f_GetIterator() = 3; } // W (not reported by f9e5b751093e): written through the conversion of the accessor's result
 // CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but{{.*}}
 	int f_Read() { auto i = mp_Fixed.f_GetIterator(); return *i; } // C: read through the conversion
+// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 	int f_ReadConstView() { int const *p = mp_Fixed.f_GetIterator(); return *p; } // C: converted to a pointer to const
 	DMibSetInConstructor NAuditH::TCVector<int> mp_Fixed;
 };

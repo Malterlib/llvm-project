@@ -37,7 +37,7 @@ EEngine engineOf(llvm::StringRef Text);
 inline constexpr llvm::StringLiteral DefaultNewEngineRules =
     "DMibStaticStorage;DMibActorEntriesOf;DMibReturnsPart;"
     "DMibReturnsThreadLocal;DMibKeepsGivenFunction;DMibNotGivenBack;"
-    "DMibRunsGivenFunctionInPlace;DMibActorEntryCleared";
+    "DMibRunsGivenFunctionInPlace;DMibActorEntryCleared;DMibSetInConstructor";
 
 /// Which engine decides each rule of a check: `Engine` (`old`, `new`, `both`)
 /// when it is given decides every rule alike (what the gates use); otherwise

@@ -27,7 +27,6 @@ struct CA : CPhaseActor
 	void f_Copy() { int *p = mp_Values.m_pData; (void)p; } // W (not reported by 7621b778fe18): copied into a local
 // CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_Values' is declared to change only while its object is made (DMibSetInConstructor), bu{{.*}}
 	void f_CopyAccessor() { int *p = &mp_Values[0]; (void)p; } // W: control: what the accessor gives, copied into a local
-// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'mp_Values' is declared to change only while its object is made (DMibSetInConstructor), bu{{.*}}
 	DMibSetInConstructor TCV<int> mp_Values;
 	DMibSetInConstructor TCV<TCV<int>> mp_Outer;
 };

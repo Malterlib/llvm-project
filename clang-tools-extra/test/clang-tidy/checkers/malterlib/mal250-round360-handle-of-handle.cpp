@@ -69,8 +69,8 @@ struct CList : CPhaseActor
 	CList()
 	{
 		auto It = mp_List.f_GetIterator();
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_List' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
 		mp_SavedB = It.f_GetIterator(); // W (not reported by c394e821a4bb): in a constructor another handle from a const member function leaves into a member
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_List' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
 	}
 	TCFuture<int> f_Use()
 	{
@@ -79,11 +79,11 @@ struct CList : CPhaseActor
 		co_return *p; // C: credited, every change of mp_List is reported
 	}
 	void f_Control() { auto It = mp_List.f_GetIterator(); It.f_Remove(); } // W control
-// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'mp_List' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'mp_List' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
 	void f_Copy() { auto It = mp_List.f_GetIterator(); auto It2 = It.f_GetIterator(); It2.f_Remove(); } // W (not reported by c394e821a4bb): removed through another handle from a const member function
-// CHECK-MESSAGES: :[[@LINE-1]]:84: warning: 'mp_List' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'mp_List' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
 	void f_CopyCtor() { auto It = mp_List.f_GetIterator(); auto It2 = It; It2.f_Remove(); } // W control: a copy
-// CHECK-MESSAGES: :[[@LINE-1]]:72: warning: 'mp_List' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'mp_List' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
 	void f_Chain() { mp_List.f_GetIterator().f_GetIterator().f_Remove(); } // W (not reported by c394e821a4bb): the same, chained
 // CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_List' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
 	bool f_Read() { auto It = mp_List.f_GetIterator(); return bool(It.f_GetIterator()); } // C: another handle only tested

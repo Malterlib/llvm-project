@@ -33,13 +33,13 @@ struct CApp : CActor
 		CVector *pOther = nullptr;
 		auto &rpOther = pOther;
 		rpOther = &m_Fixed; // C stays in the constructor's locals, through a local reference
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed{{.*}}
 		g_pVector = rpOther; // W (not reported by 5714b1ede0bb): leaves through the local reference
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
 		fg_Keep(&m_Fixed); // W (not reported by 5714b1ede0bb): given to a callee that keeps it
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
 		fg_Use(&m_Fixed); // C given to a callee that doesn't keep it
 		m_fChange = [pFixed = &m_Fixed] { pFixed->f_Clear(); }; // W (not reported by 5714b1ede0bb): captured by a closure that leaves
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:15: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:25: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed{{.*}}
 		[&] { m_Fixed.f_Clear(); }(); // C a lambda called there
 	}
 	void f_Change() { m_pAlias->f_Clear(); m_pInit->f_Clear(); m_pDefault->f_Clear(); }

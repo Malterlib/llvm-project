@@ -11,12 +11,15 @@ struct CApp
 {
 	CApp()
 		: mp_fInit(^{ (this->*&CApp::m_X) = 3; }) // W in a block of a member initializer
-// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: a pointer to 'm_X', a member declared DMibSetInConstructor, is taken here, through which it can be changed any{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'CApp' is not analysed by the malterlib checks because it uses a block capturing this while the obje{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:17: warning: 'm_X' is declared to change only while its object is made (DMibSetInConstructor), but is changed her{{.*}}
+// CHECK-MESSAGES: :[[@LINE-3]]:26: warning: a pointer to 'm_X', a member declared DMibSetInConstructor, is taken here, through which it can be changed any{{.*}}
 	{
 		mp_fLater = ^{ (this->*&CApp::m_X) = 5; }; // W (not reported by bfd9062ece88): in a block of the body
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: a pointer to 'm_X', a member declared DMibSetInConstructor, is taken here, through which it can be changed any{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_X' is declared to change only while its object is made (DMibSetInConstructor), but is changed her{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:27: warning: a pointer to 'm_X', a member declared DMibSetInConstructor, is taken here, through which it can be changed any{{.*}}
 		mp_fLater2 = ^{ m_X = 6; }; // W the direct write
-// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'm_X' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in a lam{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'm_X' is declared to change only while its object is made (DMibSetInConstructor), but is changed her{{.*}}
 		(this->*&CApp::m_X) = 7; // C applied right away to this where it is made
 	}
 	int m_X DMibSetInConstructor = 0;

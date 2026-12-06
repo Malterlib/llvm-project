@@ -138,7 +138,6 @@ struct CFixed : CActor
 // CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'CFixed' is not analysed by the malterlib checks because it uses a function-try-block of a construct{{.*}}
 	{
 		g_pKept = &m_Value; // W (round 348) V27 a function-try-block constructor is the constructor, and a non-const view that leaves it is reported
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Value' is declared to change only while its object is made (DMibSetInConstructor), but is changed{{.*}}
 		m_Value = 1; // C
 	}
 	catch (...)
@@ -150,8 +149,8 @@ struct CFixed : CActor
 	void f_Reset()
 	{
 		auto p = &m_Value;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Value' is declared to change only while its object is made (DMibSetInConstructor), but is changed{{.*}}
 		fg_Reset(p); // W V24 a view made untracked
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Value' is declared to change only while its object is mad{{.*}}
 		g_pKept = p;
 	}
 	struct CTwins { int f() const = delete; int f() const volatile; int f(); int g() const; int g() const volatile; int g(); };
@@ -218,7 +217,7 @@ struct CReturns : CActor
 		};
 	};
 	CResult f() { co_return static_cast<int &&>(m_Value); } // W V46 co_return as non-const
-// CHECK-MESSAGES: :[[@LINE-1]]:26: warning: 'm_Value' is declared to change only while its object is mad{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Value' is declared to change only while its object is made (DMibSetInConstructor), but is changed{{.*}}
 	DMibSetInConstructor int m_Value = 0;
 };
 

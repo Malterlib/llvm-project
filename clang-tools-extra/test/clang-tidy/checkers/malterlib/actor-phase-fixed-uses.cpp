@@ -287,27 +287,33 @@ struct CFixedActor : CActor
 	{
 		auto const &rValue = mp_Const;
 		const_cast<int &>(rValue) = 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Const' is const, which coroutines rely on to keep what they look up in it across suspensions, bu{{.*}}
 		auto const &rAnnotated = mp_Annotated;
 		++const_cast<int &>(rAnnotated);
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Annotated' is declared to change only while its object is made (DMibSetInConstructor), but is ch{{.*}}
 	}
 
 	void f_PointerAlias()
 	{
 		auto pValue = &mp_Const;
 		*const_cast<int *>(pValue) = 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Const' is const, which coroutines rely on to keep what they look up in it across suspensions, bu{{.*}}
 	}
 
 	// Clean, not followed: a cast that adds const on the way.
 	void f_ConstOnTheWay()
 	{
 		const_cast<int &>(static_cast<int const &>(mp_Const)) = 1;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Const' is const, which coroutines rely on to keep what they look up in it across suspensions, bu{{.*}}
 		const_cast<int &>(static_cast<int const &>(mp_Annotated)) = 2;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Annotated' is declared to change only while its object is made (DMibSetInConstructor), but is ch{{.*}}
 	}
 
 	// Clean, not followed: a const array's element cast.
 	void f_ArrayStep()
 	{
 		*const_cast<int *>(mp_ConstArray + 1) = 3;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_ConstArray' is const, which coroutines rely on to keep what they look up in it across suspension{{.*}}
 	}
 
 	// Through a pointer to the member that isn't const; one of a const member
@@ -315,7 +321,8 @@ struct CFixedActor : CActor
 	void f_MemberPointer()
 	{
 		(this->*&CFixedActor::mp_Annotated) = 1;
-// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: a pointer to 'mp_Annotated', a member declared DMibSetInCons{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Annotated' is declared to change only while its object is made (DMibSetInConstructor), but is ch{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:12: warning: a pointer to 'mp_Annotated', a member declared DMibSetInCons{{.*}}
 		auto pMember = &CFixedActor::mp_Annotated;
 // CHECK-MESSAGES: :[[@LINE-1]]:19: warning: a pointer to 'mp_Annotated', a member declared DMibSetInCons{{.*}}
 		this->*pMember = 2;
@@ -342,6 +349,7 @@ struct CFixedActor : CActor
 	{
 		int Local = 0;
 		int *pValue = const_cast<int *>(&mp_Const);
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Const' is const, which coroutines rely on to keep what they look up in it across suspensions, bu{{.*}}
 		pValue = &Local;
 		*pValue = 1;
 	}
@@ -379,7 +387,9 @@ struct CFixedActor : CActor
 	void f_PointerSlot(int *_pOther, int const *_pOtherConst)
 	{
 		const_cast<int *&>(mp_pConst) = _pOther;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_pConst' is const, which coroutines rely on to keep what they look up in it across suspensions, b{{.*}}
 		const_cast<int const *&>(mp_pConstToConst) = _pOtherConst;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_pConstToConst' is const, which coroutines rely on to keep what they look up in it across suspens{{.*}}
 	}
 
 	// Clean: what the pointer points to, which isn't part of it.
@@ -608,7 +618,8 @@ struct CRound318 : CActor
 		_Other.mp_Value = 1;
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 		_Other.*(&CRound318::mp_Value) = 2;
-// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: a pointer to 'mp_Value', a member declared DMibSetInConstruc{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:13: warning: a pointer to 'mp_Value', a member declared DMibSetInConstruc{{.*}}
 	}
 
 	~CRound318()
@@ -626,36 +637,35 @@ struct CRound318 : CActor
 		(void)mp_List.f_Get();
 // CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'mp_List' is declared to change only while its object is mad{{.*}}
 		(void)static_cast<NRound318::CList &&>(mp_List).f_Get(); // W (not reported by e07b8e655b6f): M as an xvalue is a change wherever it is (round 332)
-// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'mp_List' is declared to change only while its object is mad{{.*}}
 	}
 
 	// What a step gives is what it is in in turn.
 	void f_PostIncrement()
 	{
 		auto pValue = mp_Array + 0;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Array' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		*pValue++ = 1;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Array' is declared to change only while its object is ma{{.*}}
 	}
 
 	void f_AddAssign()
 	{
 		auto pValue = mp_Array + 0;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Array' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		*(pValue += 1) = 1;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Array' is declared to change only while its object is ma{{.*}}
 	}
 
 	void f_PreIncrement()
 	{
 		auto pValue = mp_Array + 0;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Array' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		*++pValue = 1;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Array' is declared to change only while its object is ma{{.*}}
 	}
 
 	void f_AssignResult()
 	{
 		auto pAssigned = static_cast<int *>(nullptr);
 		*(pAssigned = mp_Array) = 1;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Array' is declared to change only while its object is ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'mp_Array' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 	}
 
 	void f_AddressOf()
@@ -670,20 +680,20 @@ struct CRound318 : CActor
 	void f_Iterators()
 	{
 		fg_Edit(mp_Range.begin());
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Range' is declared to change only while its object is ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'mp_Range' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		mp_Range.begin().f_Remove();
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Range' is declared to change only while its object is ma{{.*}}
 		auto iValue = mp_Range.begin();
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Range' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		++iValue;
 		*iValue = 1;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Range' is declared to change only while its object is ma{{.*}}
 	}
 
 	// Returned by a coroutine, thrown, or kept by a closure given away.
 	TCFuture<int *> f_CoReturned()
 	{
 		co_return &mp_Value;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 	}
 
 	void f_Thrown()
@@ -695,14 +705,14 @@ struct CRound318 : CActor
 	auto f_Closure()
 	{
 		return [pValue = &mp_Value] { return pValue; };
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 	}
 
 	auto f_NamedCapture()
 	{
 		auto pValue = &mp_Value;
 		return [pValue] { return pValue; };
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 	}
 
 	// Clean: a closure called where it is made, and one held in a local only
@@ -712,8 +722,8 @@ struct CRound318 : CActor
 	{
 		int Other = 0;
 		auto pValue = &mp_Value;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		auto fRead = [pValue] { return *pValue; };
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 		pValue = &Other;
 		*pValue = 2;
 		return [&] { return mp_Value; }() + fRead();
@@ -788,7 +798,7 @@ struct CRound318 : CActor
 	DMibSetInConstructor NRound318::CRange mp_Range;
 	DMibSetInConstructor NRound318::CBits mp_Bits;
 	DMibSetInConstructor NRound318::CMixed mp_Mixed{0, mp_Value};
-// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 	NRound318::COuterQuiet mp_Outer;
 	CDefaultState mp_State;
 };
@@ -878,8 +888,9 @@ struct CRound319Fixed : CActor
 		auto pEdit = &NRound319::CEditable::f_Edit;
 		auto pRead = &NRound319::CEditable::f_Read;
 		(mp_Editable.*pEdit)();
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Editable' is declared to change only while its object is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Editable' is declared to change only while its object is made (DMibSetInConstructor), but is cha{{.*}}
 		(void)(mp_Editable.*pRead)();
+// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'mp_Editable' is declared to change only while its object is made (DMibSetInConstructor), but is cha{{.*}}
 	}
 
 	// A move by co_return or return; clean of what is trivially copyable,
@@ -964,6 +975,7 @@ struct CAudit : CActor
 		int *pLocal = nullptr;
 		auto &rpLocal = pLocal;
 		rpLocal = &mp_Value;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		*rpLocal = 1;
 		auto Jumped = [&]() -> TCFuture<int>
 			{
@@ -1092,14 +1104,14 @@ struct CAuditStores : CActor
 	void f_Out(NRound318::CIterator &o_iValue)
 	{
 		o_iValue = mp_Values.begin();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Values' is declared to change only while its object is m{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Values' is declared to change only while its object is made (DMibSetInConstructor), but is chang{{.*}}
 	}
 
 	void f_Alias()
 	{
 		auto &riSaved = mp_iSaved;
 		riSaved = mp_Values.begin();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Values' is declared to change only while its object is m{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Values' is declared to change only while its object is made (DMibSetInConstructor), but is chang{{.*}}
 	}
 
 	void f_Labeled()

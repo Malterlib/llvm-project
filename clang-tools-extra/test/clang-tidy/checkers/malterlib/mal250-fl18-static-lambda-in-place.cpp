@@ -50,10 +50,8 @@ struct CActorS : CActor
 	{
 		[](CActorS &x) static { x.m_Set = 1; }(*this); // C a change while constructing (the old engine: another object)
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:27: warning: 'm_Set' is declared to change only while its object is made (DMibSetInConstructor), but is{{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-2]]:27: warning: 'm_Set' is declared to change only while its object is made (DMibSetInConstructor), but is{{.*}}
 		[](auto &x) static { x.m_Set = 2; }(*this); // C
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:24: warning: 'm_Set' is declared to change only while its object is made (DMibSetInConstructor), but is{{.*}}
-// CHECK-MESSAGES-DEF: :[[@LINE-2]]:24: warning: 'm_Set' is declared to change only while its object is made (DMibSetInConstructor), but is{{.*}}
 	}
 };
 void fg_Free(CActorS &a) { [](auto &x) static { x.m_Set = 1; }(a); } // W

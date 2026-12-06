@@ -17,34 +17,34 @@ struct CApp : CActor
 		CVector *pLocal = nullptr;
 		auto const &crpLocal = pLocal;
 		pLocal = &mp_Fixed;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		g_pVector = crpLocal; // W (not reported by 81043598c645): the view leaves through a reference to const
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in {{.*}}
 		CVector *pOther = &mp_Fixed;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		CVector *const &crpOther = pOther; // C (reported here by 81043598c645): another name, followed
 		crpOther->f_Clear(); // C a change while it is made
 		g_pVector = crpOther; // W (not reported by 81043598c645): leaves
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in {{.*}}
 	}
 	void f_Change()
 	{
 		CVector *pLocal = nullptr;
 		auto const &crpLocal = pLocal;
 		pLocal = &mp_Fixed;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		crpLocal->f_Clear(); // W (not reported by 81043598c645): changed through a reference to const pointer
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in {{.*}}
 		CVector *pOther = &mp_Fixed;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		CVector *const &crpOther = pOther; // C (reported here by 81043598c645): another name, followed
 		crpOther->f_Size(); // C a const call
 		crpOther->f_Clear(); // W (not reported by 81043598c645)
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in {{.*}}
 		CVector const *pConst = &mp_Fixed;
 		auto const &crpConst = pConst;
 		crpConst->f_Size(); // C the pointee is const
 		CVector *pPlain = nullptr;
 		CVector *&rpPlain = pPlain;
 		pPlain = &mp_Fixed;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		rpPlain->f_Clear(); // W the non-const alias
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in {{.*}}
 	}
 	DMibSetInConstructor CVector mp_Fixed;
 };

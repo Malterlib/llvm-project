@@ -39,6 +39,7 @@ struct CHolder
 auto fg_Trailing() -> decltype([](CApp &_App) { _App.m_Fixed.f_Clear(); }); // W (not reported by b1c229ce66eb)
 // CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'm_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but {{.*}}
 template <typename F = decltype([](CApp &_App) { _App.m_Fixed.f_Clear(); })> void fg_Default(CApp &_App) { F{}(_App); } // limit: in a template's parameter list the lambda is a pattern, which no instantiation makes again
+// CHECK-MESSAGES: :[[@LINE-1]]:33: warning: 'operator()' is not analysed by the malterlib checks because it uses a lambda whose closure type onl{{.*}}
 inline void fg_UseDefault(CApp &_App) { fg_Default(_App); }
 inline void CApp::f_Local()
 {

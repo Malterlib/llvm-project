@@ -27,7 +27,7 @@ void fg_Read(NT::TCVector<int>::CConstIterator _It = static_cast<NT::TCVector<in
 void fg_Call()
 {
 	fg_Control(g_A.m_Vec.begin()); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'm_Vec' is declared to change only while its object is made (DMibSetInConstructor), but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'm_Vec' is declared to change only while its object is made (DMibSetInConstructor), but is changed h{{.*}}
 }
 void fg_Ptr(int *_p = &g_A.m_Vec[0]); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_Vec' is declared to change only while its object is made (DMibSetInConstructor), but is{{.*}}

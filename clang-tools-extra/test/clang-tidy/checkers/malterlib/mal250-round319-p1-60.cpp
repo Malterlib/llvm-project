@@ -35,15 +35,15 @@ struct CA : CActor
 	int f_Advance()
 	{
 		auto i = mp_Range.begin();
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'mp_Range' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		std::advance(i, 1); // W (round 321 rewrite: A5: a handle given to a parameter is not a listed use)
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Range' is declared to change only while its object is ma{{.*}}
 		return *i;
 	}
 	int f_Next()
 	{
 		auto i = mp_Range.begin();
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'mp_Range' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		return *std::next(i); // W (round 321 rewrite: A5: a handle given to a parameter is not a listed use)
-// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'mp_Range' is declared to change only while its object is ma{{.*}}
 	}
 	void f_WritePlus()
 	{

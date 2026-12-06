@@ -177,6 +177,7 @@ struct CApp : CActor
 		for (auto iEntry = mp_Entries.f_GetIterator(); iEntry; ++iEntry)
 			Sum += iEntry->m_Value + (*iEntry).f_Get();
 		for (auto *pEntry = mp_Entries.begin(); pEntry != mp_Entries.end(); ++pEntry)
+// CHECK-MESSAGES: :[[@LINE-1]]:8: warning: 'mp_Entries' is declared to change only while its object is made (DMibSetInConstructor), but is chan{{.*}}
 			Sum += pEntry->m_Value;
 		for (auto &Entry : mp_Entries)
 			Sum += Entry.m_Value;
@@ -193,6 +194,7 @@ struct CApp : CActor
 	void f_IteratorRemove()
 	{
 		auto iEntry = mp_Entries.f_GetIterator();
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Entries' is declared to change only while its object is made (DMibSetInConstructor), but is chan{{.*}}
 		mp_Entries.f_Remove(iEntry);
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Entries' is declared to change only while its object is {{.*}}
 	}

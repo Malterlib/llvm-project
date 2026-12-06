@@ -22,7 +22,7 @@ struct CApp : CActor
 	CApp(TCActor<COther> const &_Other)
 	{
 		_Other(&COther::f_Write, &mp_Fixed); // W (not reported by d30e1c652e01): an actor call runs after the constructor
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		fg_ClearLater(&mp_Fixed); // W (not reported by d30e1c652e01): a coroutine, its future discarded
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in {{.*}}
 		_Other(&COther::f_Read, static_cast<CVector const *>(&mp_Fixed)); // C a const view
@@ -32,7 +32,7 @@ struct CApp : CActor
 	void f_Later(TCActor<COther> const &_Other)
 	{
 		_Other(&COther::f_Write, &mp_Fixed); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		fg_ClearLater(&mp_Fixed); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in {{.*}}
 	}

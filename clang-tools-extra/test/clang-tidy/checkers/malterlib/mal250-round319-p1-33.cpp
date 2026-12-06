@@ -22,24 +22,24 @@ struct CA : CActor
 	void f_WR()
 	{
 		auto it = mp_Range.f_WR();
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Range' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		it.CWriteBase::operator*() = 2; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Range' is declared to change only while its object is ma{{.*}}
 	}
 	void f_RW()
 	{
 		auto it = mp_Range.f_RW();
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Range' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		it.CWriteBase::operator*() = 2; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Range' is declared to change only while its object is ma{{.*}}
 	}
 	void f_PassWR()
 	{
 		fg_Mutate(mp_Range.f_WR()); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Range' is declared to change only while its object is ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Range' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 	}
 	void f_PassRW()
 	{
 		fg_Mutate(mp_Range.f_RW()); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Range' is declared to change only while its object is ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Range' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 	}
 	DMibSetInConstructor CRange mp_Range;
 };

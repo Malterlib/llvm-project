@@ -36,8 +36,8 @@ struct CApp : CPhaseActor
 	CApp()
 	{
 		auto It = mp_Fixed.f_GetIterator();
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		[this, J = It] { mp_Leak = J; }(); // W (not reported by 26f5f16ff3ef): a handle copied into an init capture leaves into a member in the constructor
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in {{.*}}
 		[this, J = It] { int Read = *J; (void)Read; }(); // C: read in the constructor
 	}
 	void f_Control()
@@ -49,23 +49,24 @@ struct CApp : CPhaseActor
 	void f_CopyCapture()
 	{
 		auto It = mp_Fixed.f_GetIterator();
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		[It] { *It = 6; }(); // W: control: a plain capture by copy
-// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in {{.*}}
 	}
 	void f_InitCapture()
 	{
 		auto It = mp_Fixed.f_GetIterator();
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		[J = It] { *J = 7; }(); // W (not reported by 26f5f16ff3ef): an init capture by copy of a handle
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in {{.*}}
 	}
 	void f_InitCaptureDirect()
 	{
 		[J = mp_Fixed.f_GetIterator()] { *J = 8; }(); // W (not reported by 26f5f16ff3ef): an init capture of what a call gives
-// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:8: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 	}
 	void f_InitCaptureRead()
 	{
 		auto It = mp_Fixed.f_GetIterator();
+// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'mp_Fixed' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		[J = It] { int Read = *J; (void)Read; }(); // C: read through an init capture
 	}
 	void f_Collection()

@@ -8,17 +8,17 @@ struct CA : CActor
 	{
 		auto p = &mp_Value;
 		[p] { *p = 2; }(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 	}
 	void f_Mutable()
 	{
 		[p = &mp_Value]() mutable { *p = 2; }(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:31: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:8: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 	}
 	void f_Typed()
 	{
 		[p = static_cast<int *>(&mp_Value)] { *p = 2; }(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:8: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 	}
 	void f_RefPtr()
 	{

@@ -143,10 +143,10 @@ struct CA : CActor
 		r = Read;              // W A5 written through the view
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 		int *p = &mp_Array[0]; // C
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Array' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		p = p + 1;             // C A5 arithmetic
 		(void)(p == nullptr);  // C A5 comparison
 		*p = 2;                // W A5 *p gives it
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Array' is declared to change only while its object is ma{{.*}}
 		auto i = mp_Range.begin(); // C A5 a handle
 		++i;                   // C
 		(void)i.f_Peek();      // C A5 const member function
@@ -158,8 +158,8 @@ struct CA : CActor
 	void f_HandleStep()
 	{
 		auto i = mp_Range.begin();
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'mp_Range' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		i.f_Step();            // W A5 another member function of the handle
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Range' is declared to change only while its object is ma{{.*}}
 	}
 
 	void f_Loops()
@@ -188,7 +188,7 @@ struct CA : CActor
 		fg_WritePtr(&mp_Value);  // W a pointer to what isn't const
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 		auto f = [&r = mp_Value] { return r; }; // W a closure that leaves
-// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		(void)f;
 		int CA::*pMember = &CA::mp_Value; // W a pointer to member
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: a pointer to 'mp_Value', a member declared DMibSetInConstruc{{.*}}
@@ -219,15 +219,15 @@ struct CA : CActor
 	void f_HandleGiven()
 	{
 		auto i = mp_Range.begin();
+// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'mp_Range' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		fg_ReadHandle(i);          // W a handle given by value to a parameter that could write through it
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Range' is declared to change only while its object is ma{{.*}}
 	}
 
 	void f_Untracked()
 	{
 		int *p = &mp_Value;
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		int **pp = &p; // W the place that makes the local untracked
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
 		(void)pp;
 	}
 
@@ -247,7 +247,8 @@ struct CA : CActor
 	DMibSetInConstructor int mp_Value = 0;
 	DMibSetInConstructor int mp_Array[4] = {};
 	DMibSetInConstructor CBox mp_Box{0, 0, mp_Value};
-// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:35: warning: 'mp_Box' is declared to change only while its object is made (DMibSetInConstructor), but is changed {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:41: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 	DMibSetInConstructor CRange mp_Range;
 	CHeld mp_Held;
 	int *mp_pAlias = nullptr;

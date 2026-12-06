@@ -26,7 +26,7 @@ struct CApp : CActor
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Own' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'C{{.*}}
 		auto pm = &CVector::f_Async;
 		(mp_Own.*pm)(); // W (not reported by 8fe8fa338d25): a coroutine member function through a pointer to member
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Own' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'C{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Own' is declared to change only while its object is made (DMibSetInConstructor), but is changed {{.*}}
 		auto pKeep = fg_Keep;
 		pKeep(mp_Own); // W (not reported by 8fe8fa338d25): a keeping callee through a function pointer
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Own' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'C{{.*}}
@@ -37,7 +37,7 @@ struct CApp : CActor
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Own' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'C{{.*}}
 		auto pClear = &CVector::f_Clear;
 		(mp_Own.*pClear)(); // W (not reported by 8fe8fa338d25): an ordinary member function through a pointer to member
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Own' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'C{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Own' is declared to change only while its object is made (DMibSetInConstructor), but is changed {{.*}}
 		fg_Clear(mp_Own); // W: control: a coroutine called directly
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Own' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'C{{.*}}
 		fg_Keep(mp_Own); // W: control: a keeping callee called directly

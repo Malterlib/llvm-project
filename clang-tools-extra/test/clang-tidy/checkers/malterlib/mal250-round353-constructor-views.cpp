@@ -21,19 +21,20 @@ struct CApp : CActor
 	{
 		NR353V::TCVector<int> &(CBox::*pValues)() = &CBox::f_Values;
 		mp_pLeak = &(mp_Box.*pValues)(); // W (not reported by 3fa7def7828b): through a pointer to member, the view leaves
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Box' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'C{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'mp_Box' is declared to change only while its object is made (DMibSetInConstructor), but is changed {{.*}}
 		mp_pLeak = &mp_Box.f_Values(); // W: the direct call
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Box' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'C{{.*}}
 		NR353V::TCVector<int> const &(CBox::*pConst)() const = &CBox::f_ValuesConst;
 		mp_pConstLeak = &(mp_Box.*pConst)(); // C: a const one
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_Box' is declared to change only while its object is made (DMibSetInConstructor), but is changed {{.*}}
 		(mp_Box.*pValues)(); // W (round 355): through a pointer to member, off the allow-list of changes while made
-// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Box' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'C{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Box' is declared to change only while its object is made (DMibSetInConstructor), but is changed {{.*}}
 	}
 	void f_Later()
 	{
 		NR353V::TCVector<int> &(CBox::*pValues)() = &CBox::f_Values;
 		mp_pLeak = &(mp_Box.*pValues)(); // W: outside the constructor
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Box' is declared to change only while its object is made (DMibSetInConstructor), but is changed here in 'f{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'mp_Box' is declared to change only while its object is made (DMibSetInConstructor), but is changed {{.*}}
 	}
 	DMibSetInConstructor CBox mp_Box;
 	NR353V::TCVector<int> *mp_pLeak = nullptr;

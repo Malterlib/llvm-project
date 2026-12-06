@@ -8,19 +8,19 @@ struct CA : CActor
 	{
 		auto p = &mp_Value;
 		auto const f = [p] { return *p + 1; };
-// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:19: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		return f.operator()(); // C
 	}
 	int f_NamedRef()
 	{
 		auto f = [&r = mp_Value] { return r; };
-// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		return f.operator()(); // C
 	}
 	int f_NamedControl()
 	{
 		auto f = [&r = mp_Value] { return r; };
-// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'mp_Value' is declared to change only while its object is ma{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Value' is declared to change only while its object is made (DMibSetInConstructor), but is change{{.*}}
 		return f(); // C control
 	}
 	DMibSetInConstructor int mp_Value = 0;
