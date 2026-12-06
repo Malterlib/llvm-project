@@ -3886,35 +3886,6 @@ const FieldDecl *CLowering::captureField(const LambdaExpr *Lambda,
   return Fields.lookup(Captured);
 }
 
-/// What a by-reference capture of \p Captured by \p Closure refers to: an
-/// enclosing lambda's copy of it when one captured it by copy (named by that
-/// closure's member), else the variable.
-static const ValueDecl *referredByCapture(const CXXRecordDecl *Closure,
-                                          const ValueDecl *Captured) {
-  for (const DeclContext *At = Closure->getDeclContext(); At;) {
-    const auto *Operator = dyn_cast<CXXMethodDecl>(At);
-    if (!Operator || !Operator->getParent()->isLambda())
-      break;
-    const CXXRecordDecl *Enclosing = Operator->getParent();
-    const LambdaCapture *Found = nullptr;
-    for (const LambdaCapture &Capture : Enclosing->captures())
-      if (Capture.capturesVariable() && Capture.getCapturedVar() == Captured)
-        Found = &Capture;
-    if (!Found)
-      break;
-    if (Found->getCaptureKind() == LCK_ByCopy) {
-      llvm::DenseMap<const ValueDecl *, FieldDecl *> Fields;
-      FieldDecl *ThisField = nullptr;
-      Enclosing->getCaptureFields(Fields, ThisField);
-      if (const FieldDecl *Copy = Fields.lookup(Captured))
-        return Copy;
-      break;
-    }
-    At = Enclosing->getDeclContext();
-  }
-  return Captured;
-}
-
 COperand CLowering::capturePlace(unsigned Ctx, const LambdaExpr *Lambda,
                                  const ValueDecl *Captured, bool bRoot) {
   for (const LambdaCapture &Capture : Lambda->captures()) {
@@ -8540,6 +8511,32 @@ void CLowering::canonical() {
 }
 
 } // namespace
+
+const ValueDecl *referredByCapture(const CXXRecordDecl *Closure,
+                                   const ValueDecl *Captured) {
+  for (const DeclContext *At = Closure->getDeclContext(); At;) {
+    const auto *Operator = dyn_cast<CXXMethodDecl>(At);
+    if (!Operator || !Operator->getParent()->isLambda())
+      break;
+    const CXXRecordDecl *Enclosing = Operator->getParent();
+    const LambdaCapture *Found = nullptr;
+    for (const LambdaCapture &Capture : Enclosing->captures())
+      if (Capture.capturesVariable() && Capture.getCapturedVar() == Captured)
+        Found = &Capture;
+    if (!Found)
+      break;
+    if (Found->getCaptureKind() == LCK_ByCopy) {
+      llvm::DenseMap<const ValueDecl *, FieldDecl *> Fields;
+      FieldDecl *ThisField = nullptr;
+      Enclosing->getCaptureFields(Fields, ThisField);
+      if (const FieldDecl *Copy = Fields.lookup(Captured))
+        return Copy;
+      break;
+    }
+    At = Enclosing->getDeclContext();
+  }
+  return Captured;
+}
 
 /// Whether the written type \p TL can hold code of the function it is written
 /// in: an expression of its own (an array's size, `decltype`, `typeof`,

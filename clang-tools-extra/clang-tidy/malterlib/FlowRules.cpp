@@ -6296,12 +6296,14 @@ CVerification::EKeptUse CVerification::keptUse(CKeptState &State,
     if (Position == 0 && How == EKept::Value &&
         static_cast<EStore>(Made.Kind) == EStore::Init)
       return keptCopy(State, Made);
-    // Of DMibRunsGivenFunctionInPlace, a by-reference capture: of a closure
-    // written at an argument bound to a parameter declared so
-    // (inPlaceClosure), consumed here, its uses followed in the closure's own
-    // root (keptUses); a reference init capture of a closure called in place
-    // (`[&r = _f]`): what each load of that member gives is its address (the
-    // member can't be re-bound).
+    // Of DMibRunsGivenFunctionInPlace, a by-reference capture (of any
+    // variable: the parameter, a parameter of a lambda called in place bound
+    // to it, a copy of it) of a closure written at an argument bound to a
+    // parameter declared so (inPlaceClosure): consumed here, recorded for the
+    // closure's own root, which follows the capture as the parameter
+    // (CCaptureCredits::InPlaceCallableOf, keptUses); a reference init capture
+    // of a closure called in place (`[&r = _f]`): what each load of that
+    // member gives is its address (the member can't be re-bound).
     if (Position == 0 && How == EKept::Address &&
         State.Rule == EAnnotation::RunsGivenFunctionInPlace &&
         static_cast<EStore>(Made.Kind) == EStore::Bind &&
@@ -6320,18 +6322,22 @@ CVerification::EKeptUse CVerification::keptUse(CKeptState &State,
         FieldDecl *ThisCapture = nullptr;
         Closure->getCaptureFields(Captures, ThisCapture);
         for (const LambdaCapture &Capture : Closure->captures())
-          bByReference =
-              bByReference ||
-              (Capture.capturesVariable() &&
-               Capture.getCaptureKind() == LCK_ByRef &&
-               Captures.lookup(Capture.getCapturedVar()) == Field &&
-               declaredAs(Capture.getCapturedVar()) == State.Parameter);
+          bByReference = bByReference ||
+                         (Capture.capturesVariable() &&
+                          Capture.getCaptureKind() == LCK_ByRef &&
+                          Captures.lookup(Capture.getCapturedVar()) == Field);
       }
-      if (Into.Root == ERoot::Temporary && Field && bByReference &&
+      if (Into.Root == ERoot::Temporary && Field && bByReference && Credits &&
+          !Credits->InPlaceClosuresFollowed.contains(Closure) &&
           Solver.parentOf(Made.Target.Id) >= 0 &&
           inPlaceClosure(
-              static_cast<unsigned>(Solver.parentOf(Made.Target.Id))))
+              static_cast<unsigned>(Solver.parentOf(Made.Target.Id)))) {
+        llvm::SmallVector<const Decl *, 1> &Recorded =
+            Credits->InPlaceCallableOf[Field];
+        if (!llvm::is_contained(Recorded, State.Parameter))
+          Recorded.push_back(State.Parameter);
         return EKeptUse::Consumed;
+      }
       if (Into.Root == ERoot::Temporary && Field &&
           Field->getType()->isReferenceType() && Closure &&
           Closure->isLambda() &&
@@ -6458,6 +6464,56 @@ void CVerification::keptUses() {
   // here, by the same rule (CONTRACTS.md §2.3 "Usability on real actors",
   // P3).
   const bool bClosure = IR.Kind == ERootKind::Lambda;
+  // Of a closure's root, its by-reference captures a making gave the callable
+  // of a parameter declared so (CCaptureCredits::InPlaceCallableOf), by that
+  // parameter: the `Captured` place of each (what it refers to, as the
+  // lowering names it: referredByCapture), and each load of its member (a
+  // reference member: an init capture by reference, a capture of an init
+  // capture), which gives the address.
+  llvm::SmallVector<std::pair<const Decl *, unsigned>, 2> RecordedPlaces;
+  llvm::SmallVector<std::pair<const Decl *, unsigned>, 2> RecordedLoads;
+  const auto *Lambda = bClosure && isa<CXXMethodDecl>(Function)
+                           ? cast<CXXMethodDecl>(Function)->getParent()
+                           : nullptr;
+  if (bClosure && Credits && Lambda && Lambda->isLambda() &&
+      hasRow(Rows, EAnnotation::RunsGivenFunctionInPlace, ECell::Source,
+             ESite::KeptParameter)) {
+    Credits->InPlaceClosuresFollowed.insert(Lambda);
+    llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
+    FieldDecl *ThisCapture = nullptr;
+    Lambda->getCaptureFields(Captures, ThisCapture);
+    for (const LambdaCapture &Capture : Lambda->captures()) {
+      if (!Capture.capturesVariable() || Capture.getCaptureKind() != LCK_ByRef)
+        continue;
+      const FieldDecl *Field = Captures.lookup(Capture.getCapturedVar());
+      const auto Recorded = Credits->InPlaceCallableOf.find(Field);
+      if (!Field || Recorded == Credits->InPlaceCallableOf.end())
+        continue;
+      const ValueDecl *Referred =
+          referredByCapture(Lambda, Capture.getCapturedVar());
+      for (const Decl *Parameter : Recorded->second) {
+        for (unsigned Id = 0; Id < IR.Places.size(); ++Id) {
+          const CPlace &Each = IR.Places[Id];
+          if (Each.Root == ERoot::Captured && Each.Path.empty() &&
+              Each.Anchor == Referred)
+            RecordedPlaces.push_back({Parameter, Id});
+          if (Each.Root == ERoot::This && Each.Path.size() == 1 &&
+              Each.Path[0].Kind == EStep::Field &&
+              Each.Path[0].Declaration == Field)
+            for (const CBlock &Block : IR.Blocks)
+              for (const CInstruction &Load : Block.Instructions)
+                if (Load.Op == EOp::Load && Load.Result &&
+                    Load.Target.Kind == EOperand::Place && Load.Target.Id == Id)
+                  RecordedLoads.push_back({Parameter, Load.Result});
+        }
+        const auto *Of = dyn_cast<ParmVarDecl>(Parameter);
+        if (Of && !llvm::is_contained(
+                      Followed,
+                      std::make_pair(Of, EAnnotation::RunsGivenFunctionInPlace)))
+          Followed.push_back({Of, EAnnotation::RunsGivenFunctionInPlace});
+      }
+    }
+  }
   if (bClosure) {
     if (hasRow(Rows, EAnnotation::RunsGivenFunctionInPlace, ECell::Source,
                ESite::KeptParameter))
@@ -6542,8 +6598,13 @@ void CVerification::keptUses() {
     for (unsigned Id = 0; Id < IR.Places.size(); ++Id) {
       const CPlace &Each = IR.Places[Id];
       if (bClosure) {
-        if (Each.Root == ERoot::Captured && Each.Path.empty() &&
-            Each.Anchor == Parameter)
+        if ((Each.Root == ERoot::Captured && Each.Path.empty() &&
+             Each.Anchor == Parameter) ||
+            (Rule == EAnnotation::RunsGivenFunctionInPlace &&
+             llvm::is_contained(RecordedPlaces,
+                                std::make_pair(static_cast<const Decl *>(
+                                                   Parameter),
+                                               Id))))
           State.Places.push_back(Id);
         continue;
       }
@@ -6555,7 +6616,11 @@ void CVerification::keptUses() {
                      : Declared == Parameter)
         State.Places.push_back(Id);
     }
-    if (State.Places.empty())
+    if (Rule == EAnnotation::RunsGivenFunctionInPlace)
+      for (const auto &[Recorded, Register] : RecordedLoads)
+        if (Recorded == Parameter)
+          State.Registers.try_emplace(Register, EKept::Address);
+    if (State.Places.empty() && State.Registers.empty())
       continue;
     // What gives it on, to a fixpoint (block order isn't evaluation order).
     for (size_t Before = ~size_t(0);

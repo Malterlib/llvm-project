@@ -9,9 +9,9 @@
 // callable go: reported by both.
 // Second part: a closure written at an argument of a DMibRunsGivenFunctionInPlace parameter, capturing by reference a
 // name that holds the callable other than the parameter itself (the parameter of a static lambda called in place, an
-// init capture of a lambda called in place): correct code that is reported, the stated limit "a capture of a capture"
-// of SOLVER.md §9i (continued); the same closure capturing the parameter itself is credited.
-// W: wrong code; C: correct code; FP: correct code the default reports.
+// init capture of a lambda called in place): correct code, reported until Assignment 50 item 2 (the stated limit "a
+// capture of a capture" of SOLVER.md §9i (continued)); now the closure's root follows the capture as the parameter.
+// W: wrong code; C: correct code.
 #include "malterlib-concurrency.h"
 #include "malterlib-runs-in-place.h"
 void fg_Nop();
@@ -38,12 +38,9 @@ void fK5(CRun _f) { static int Once = [&] { [](auto &g) static { fg_Store(g); }(
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:75: warning: 'fK5' is declared to keep the callable it is given (DMibKeep{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:81: warning: 'fK5' is declared to keep the callable it is given (DMibKeep{{.*}}
 
-int fI1(DMibRunsGivenFunctionInPlace CRun const &_f) { [](CRun const &g) static { (void)fg_InPlace([&](int i) { return g(i); }); }(_f); return 0; } // FP: the stated limit
-// CHECK-MESSAGES-DEF: :[[@LINE-1]]:101: warning: 'fI1' is declared to call the callable it is given only befo{{.*}}
-int fI2(DMibRunsGivenFunctionInPlace CRun const &_f) { [](auto &g) static { (void)fg_InPlace([&](int i) { return g(i); }); }(_f); return 0; } // FP: the stated limit
-// CHECK-MESSAGES-DEF: :[[@LINE-1]]:95: warning: 'fI2' is declared to call the callable it is given only befo{{.*}}
-int fI3(DMibRunsGivenFunctionInPlace CRun const &_f) { [g = _f] { (void)fg_InPlace([&](int i) { return g(i); }); }(); return 0; } // FP: the stated limit
-// CHECK-MESSAGES-DEF: :[[@LINE-1]]:85: warning: 'fI3' is declared to call the callable it is given only befo{{.*}}
+int fI1(DMibRunsGivenFunctionInPlace CRun const &_f) { [](CRun const &g) static { (void)fg_InPlace([&](int i) { return g(i); }); }(_f); return 0; } // C: the capture followed in the closure (Assignment 50 item 2)
+int fI2(DMibRunsGivenFunctionInPlace CRun const &_f) { [](auto &g) static { (void)fg_InPlace([&](int i) { return g(i); }); }(_f); return 0; } // C: the capture followed in the closure (Assignment 50 item 2)
+int fI3(DMibRunsGivenFunctionInPlace CRun const &_f) { [g = _f] { (void)fg_InPlace([&](int i) { return g(i); }); }(); return 0; } // C: the capture followed in the closure (Assignment 50 item 2)
 int fI4(DMibRunsGivenFunctionInPlace CRun const &_f) { [&] { (void)fg_InPlace([&](int i) { return _f(i); }); }(); return 0; } // C: the parameter itself
 int fI5(DMibRunsGivenFunctionInPlace CRun const &_f) { [](CRun const &g) static { g(1); }(_f); return 0; } // C: called
 int fI6(DMibRunsGivenFunctionInPlace CRun const &_f) { [](CRun const &g) static { fg_Store([&] { return g(1); }); }(_f); return 0; } // W: a closure that leaves

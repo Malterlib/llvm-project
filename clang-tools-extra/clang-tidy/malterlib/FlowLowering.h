@@ -333,6 +333,13 @@ std::vector<CForeignView> foreignViews(const Decl *Outer, ASTContext &Context);
 const CXXMethodDecl *inPlaceOperator(const LambdaExpr *Lambda,
                                      ASTContext &Context);
 
+/// What a by-reference capture of \p Captured by \p Closure refers to in the
+/// root of a lambda that leaves (the anchor of its `Captured` place): an
+/// enclosing lambda's copy of it when one captured it by copy (named by that
+/// closure's member), else the variable.
+const ValueDecl *referredByCapture(const CXXRecordDecl *Closure,
+                                   const ValueDecl *Captured);
+
 /// Whether a specialization of the call operator template \p Operator is a
 /// specialization of, other than \p Operator, stores into the variable
 /// \p Captured or forms a view of it that isn't const by the old engine's

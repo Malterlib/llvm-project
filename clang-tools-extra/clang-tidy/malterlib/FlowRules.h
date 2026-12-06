@@ -459,6 +459,18 @@ struct CCaptureCredits {
   };
   llvm::DenseMap<std::pair<const Decl *, const Decl *>, CInPlaceCapture>
       InPlaceEntryOf;
+  /// Of `DMibRunsGivenFunctionInPlace` (SOLVER.md §9i, continued): by the
+  /// member of a by-reference capture of a closure written at an argument
+  /// bound to a parameter declared so, the parameters whose callable a making
+  /// gave that capture (whatever variable it captures: the parameter, a
+  /// parameter of a lambda called in place bound to it, a copy of it), each
+  /// consumed there; the closure's root follows the capture as each of them.
+  llvm::DenseMap<const Decl *, llvm::SmallVector<const Decl *, 1>>
+      InPlaceCallableOf;
+  /// The closure classes whose root has followed its captures for
+  /// `DMibRunsGivenFunctionInPlace`: a making after that records nothing and
+  /// lets the capture go.
+  llvm::DenseSet<const Decl *> InPlaceClosuresFollowed;
   /// Set where a closure's root is verified for its record of "has its
   /// value" questions (RootAsks): every such capture counts as recorded, so
   /// that the record holds what the credited run may ask whatever the maker
