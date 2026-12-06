@@ -1382,6 +1382,22 @@ declaration that isn't on the first, or that differs from it, is a misuse
 reported there ("declare it so there, the same on every declaration"), and
 its body runs in the first declaration's phases.
 
+``DMibActorPhaseEntry`` is the framework's: only a non-static member function
+of the class that holds the flag of each phase it names (``DMibActorPhaseFlag``
+declared in that class, on a member function or a data member, or in what it
+holds by value, not inherited from a base), like ``CActor::fp_DestroyInternal``
+(``f_IsDestroyed``) and ``CDistributedAppActor::f_StopApp``
+(``mp_State.m_bStoppingApp``), begins a phase. On any other function, a user's
+function of a class derived from an actor among them, it is a misuse reported
+at the written declaration and credits nothing: the function runs in no phase
+(its removals are reported), and the coroutine rule treats a call of it as a
+normal one. ``DMibActorEntries`` on a static data member, a variable or a
+local is a misuse (the kind table): only a non-static data member is the
+actor's. A phase annotation (``DMibActorEntries``, ``DMibActorPhase``,
+``DMibActorPhaseEntry``, ``DMibActorPhaseFlag``, ``DMibActorPhaseGuard``)
+written twice on one declaration with different phases is a misuse: only the
+first is read.
+
 A local alias, iterator or view declared in a lambda is followed in the body
 that declares it: of a generic or template lambda, each instantiation's call
 operator, which holds that instantiation's variable (the outer function holds

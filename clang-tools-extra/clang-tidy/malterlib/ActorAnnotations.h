@@ -162,6 +162,19 @@ std::optional<llvm::StringRef> phaseAnnotationMacro(llvm::StringRef Kind);
 llvm::SmallVector<llvm::StringRef, 1>
 unknownPhaseNames(const AnnotateAttr *Attribute);
 
+/// Of a phase annotation \p Kind written twice on \p D itself with
+/// different phases, a misuse: the first's phases and the other's.
+std::optional<std::pair<unsigned, unsigned>>
+twicePhaseMisuse(const Decl *D, llvm::StringRef Kind);
+
+/// Whether \p Function's DMibActorPhaseEntry is a misuse, credited nowhere:
+/// only the framework's entry function of a phase begins it, a non-static
+/// member function of the class that holds the flag of each phase it names
+/// (DMibActorPhaseFlag, declared in the class or in what it holds by value,
+/// like CActor's `f_IsDestroyed` and CDistributedAppActor's
+/// `mp_State.m_bStoppingApp`), not of a class that only inherits it.
+bool phaseEntryMisuse(const FunctionDecl *Function);
+
 /// Of a phase annotation \p Kind (DMibActorPhase, DMibActorPhaseEntry,
 /// DMibActorPhaseGuard) written on \p Function, a declaration that isn't the
 /// first: its phases and the first declaration's (none when it has none)

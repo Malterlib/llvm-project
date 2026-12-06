@@ -1322,7 +1322,72 @@ const FieldDecl *entriesOfDeclaration(const Decl *D) {
   return It->second;
 }
 
+std::optional<std::pair<unsigned, unsigned>>
+twicePhaseMisuse(const Decl *D, StringRef Kind) {
+  const AnnotateAttr *First = nullptr;
+  for (const auto *Attribute : D->specific_attrs<AnnotateAttr>()) {
+    if (Attribute->getAnnotation() != Kind || Attribute->isInherited())
+      continue;
+    if (!First)
+      First = Attribute;
+    else if (parsePhases(Attribute) != parsePhases(First))
+      return std::pair{parsePhases(First), parsePhases(Attribute)};
+  }
+  return std::nullopt;
+}
+
+bool phaseEntryMisuse(const FunctionDecl *Function) {
+  const AnnotateAttr *Entry =
+      Function ? ownAnnotation(Function, AnnotationActorPhaseEntry) : nullptr;
+  if (!Entry)
+    return false;
+  const auto *Method = dyn_cast<CXXMethodDecl>(Function->getCanonicalDecl());
+  if (!Method || Method->isStatic())
+    return true;
+  // The phases whose flag the class holds: declared in it, on a member
+  // function or a data member, or in what it holds by value (also their
+  // bases), not in its own bases, which every actor shares.
+  unsigned Flags = 0;
+  llvm::SmallVector<std::pair<const CXXRecordDecl *, bool>, 8> Work{
+      {Method->getParent(), false}};
+  llvm::SmallPtrSet<const CXXRecordDecl *, 16> Visited;
+  while (!Work.empty()) {
+    auto [Record, Bases] = Work.pop_back_val();
+    if (!Record || !Record->hasDefinition() ||
+        !Visited.insert(Record->getDefinition()).second)
+      continue;
+    Record = Record->getDefinition();
+    for (const Decl *Member : Record->decls()) {
+      const Decl *Declared = Member;
+      if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Member))
+        Declared = Template->getTemplatedDecl();
+      if (!isa<CXXMethodDecl, FieldDecl>(Declared))
+        continue;
+      if (const AnnotateAttr *Flag =
+              ownAnnotation(Declared, AnnotationActorPhaseFlag))
+        Flags |= parsePhases(Flag);
+      if (const auto *Field = dyn_cast<FieldDecl>(Declared);
+          Field && !Field->getType()->isReferenceType() &&
+          !Field->getType()->isPointerType())
+        Work.push_back(
+            {Field->getType()->getBaseElementTypeUnsafe()->getAsCXXRecordDecl(),
+             true});
+    }
+    if (Bases)
+      for (const CXXBaseSpecifier &Base : Record->bases())
+        Work.push_back({Base.getType()->getAsCXXRecordDecl(), true});
+  }
+  const unsigned Begun = parsePhases(Entry) & ~ActorPhase_Owner;
+  return !Begun || (Begun & ~Flags) != 0;
+}
+
 std::optional<unsigned> annotatedPhases(const Decl *D, StringRef Kind) {
+  // A DMibActorPhaseEntry where it is a misuse credits nothing
+  // (phaseEntryMisuse).
+  if (Kind == AnnotationActorPhaseEntry)
+    if (const auto *Function = dyn_cast<FunctionDecl>(D);
+        Function && phaseEntryMisuse(Function))
+      return std::nullopt;
   // An override runs in the phases of each of the functions it overrides,
   // which virtual calls can reach it through, and in those of its own.
   if (const auto *Method = dyn_cast<CXXMethodDecl>(D);

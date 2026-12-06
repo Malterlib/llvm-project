@@ -31,6 +31,7 @@ struct CApp : CActor
 	DMibActorPhase(StopApp) void fp_Stop(); // C
 	DMibActorPhaseEntry(Started) void f_Start(); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'f_Start' is declared DMibActorPhaseEntry with 'Started', which names no {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:36: warning: 'f_Start' is declared DMibActorPhaseEntry, which only the framework's {{.*}}
 	DMibActorPhaseGuard(Destroy, Stoping) int f_Guard(); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'f_Guard' is declared DMibActorPhaseGuard with 'Stoping', which names no {{.*}}
 };

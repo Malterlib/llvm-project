@@ -171,6 +171,10 @@ static bool misplacedKind(const Decl *D, StringRef Kind) {
     return Parameter || Variable || Field || Function;
   if (Kind == AnnotationRemovesNoEntries)
     return Parameter || Variable || Field;
+  // A collection of the actor, a non-static data member: not a static
+  // member, a variable or a local, which aren't the actor's.
+  if (Kind == AnnotationActorEntries)
+    return Parameter || Variable || Function;
   return false;
 }
 
@@ -770,6 +774,24 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
               << Declared << Attribute->getAnnotation();
           break;
         }
+  // A phase annotation written twice on one declaration with different
+  // phases: only the first is read.
+  for (const char *Id : {"annotatedField", "annotatedFunction"})
+    if (const auto *Declared = Result.Nodes.getNodeAs<DeclaratorDecl>(Id);
+        Declared && !instantiatedDeclaration(Declared))
+      for (const StringRef Kind :
+           {AnnotationActorEntries, AnnotationActorPhase,
+            AnnotationActorPhaseEntry, AnnotationActorPhaseFlag,
+            AnnotationActorPhaseGuard}) {
+        if (const auto Twice = twicePhaseMisuse(Declared, Kind)) {
+          diag(Declared->getLocation(),
+               "%0 is declared %1 twice with different phases (%2 and %3), "
+               "which is a misuse: only the first is read; declare it once")
+              << Declared << *phaseAnnotationMacro(Kind)
+              << phaseNames(Twice->first) << phaseNames(Twice->second);
+          break;
+        }
+      }
   // A name in a phase annotation that names no phase, which the phases it is
   // read as leave out: once, at the written declaration.
   for (const char *Id : {"annotatedParameter", "annotatedVariable",
@@ -1365,6 +1387,17 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
              "which is a misuse: it credits nothing")
             << Written << RemovesNoEntriesMacro
             << static_cast<unsigned>(Misuse);
+    // DMibActorPhaseEntry outside the framework's entry functions
+    // (phaseEntryMisuse), credited nowhere.
+    if (writtenAnnotation(Written, AnnotationActorPhaseEntry) &&
+        phaseEntryMisuse(Function) && Once(Written, 40))
+      diag(Written->getLocation(),
+           "%0 is declared DMibActorPhaseEntry, which only the framework's "
+           "function that begins a phase is: a member function of the class "
+           "that holds the phase's flag (DMibActorPhaseFlag); here it is a "
+           "misuse: it credits nothing; declare it DMibActorPhase to run in "
+           "the phase")
+          << Written;
     if (statedOnlyLater(Function, AnnotationRemovesNoEntries))
       diag(Function->getLocation(),
            "%0 is declared to remove no entry of its object (%1) here, but "

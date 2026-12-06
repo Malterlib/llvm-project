@@ -3042,6 +3042,7 @@ struct CApp : CDistributedAppActor {
   DMibActorEntries(Destroy) TCMap<int, int> mp_Items;
 
   DMibActorPhaseEntry(StopApp) bool f_Begin() {
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'f_Begin' is declared DMibActorPhaseEntry, which only the framework's {{.*}}
     mp_State.m_bStoppingApp = true;
     return false;
   }

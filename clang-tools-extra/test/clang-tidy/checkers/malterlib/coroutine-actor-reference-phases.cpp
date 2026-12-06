@@ -1499,7 +1499,7 @@ struct CStartsOwnPhase : CDistributedAppActor
 		co_await fg_Suspend();
 		co_await f_StopNow();
 		co_return Entry;
-// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'Entry' refers into the data of the actor and is used after a suspension; 'mp_Items' loses entries only in StopApp, so a guard of that phase that is alive at the use, like fp_CheckStoppedOrDestroyedOnResume, makes it safe [malterlib-coroutine-actor-reference]
+// (F8: the DMibActorPhaseEntry of a user class is a misuse that credits nothing, so the call above is a normal one; the phase rule reports the removal in its body)
 	}
 
 	TCFuture<int> f_PointerToState()
@@ -1653,7 +1653,7 @@ struct CStopInLambda : CDistributedAppActor
 		;
 		co_await fStop();
 		co_return *pValue;
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after a suspension; {{.*}}
+// (F8: the DMibActorPhaseEntry of a user class is a misuse that credits nothing, so the call above is a normal one; the phase rule reports the removal in its body)
 	}
 };
 
@@ -1682,7 +1682,7 @@ struct CStartingGuard : CDistributedAppActor
 		auto *pValue = mp_Items.f_FindEqual("Key");
 		co_await fg_Suspend();
 		co_return *pValue;
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after a suspension; {{.*}}
+// (F8: the DMibActorPhaseEntry of a user class is a misuse that credits nothing, so the call above is a normal one; the phase rule reports the removal in its body)
 	}
 };
 
@@ -1777,7 +1777,7 @@ struct CRound52 : CDistributedAppActor
 		auto *pValue = mp_Items.f_FindEqual("Key");
 		co_await fg_Suspend();
 		co_return *pValue;
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pValue' refers into the data of the actor and is used after a suspension; 'mp_Items' loses entries only in StopApp, so a guard of that phase that is alive at the use, like fp_CheckStoppedOrDestroyedOnResume, makes it safe [malterlib-coroutine-actor-reference]
+// (F8: the DMibActorPhaseEntry of a user class is a misuse that credits nothing, so the call above is a normal one; the phase rule reports the removal in its body)
 	}
 
 	TCFuture<int> f_AssignedSaved()
@@ -1851,7 +1851,7 @@ struct CRound53 : CDistributedAppActor
 		;
 		co_await fOuter();
 		co_return Value;
-// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'Value' refers into the data of the actor and is used after a suspension; 'mp_Items' loses entries only in StopApp, so a guard of that phase that is alive at the use, like fp_CheckStoppedOrDestroyedOnResume, makes it safe [malterlib-coroutine-actor-reference]
+// (F8: the DMibActorPhaseEntry of a user class is a misuse that credits nothing, so the call above is a normal one; the phase rule reports the removal in its body)
 	}
 
 	TCFuture<int> f_Array()
@@ -2957,7 +2957,7 @@ struct CRound69Actor : CDistributedAppActor
 		co_await fg_Suspend();
 		fg_Round69Stop(this);
 		co_return Entry;
-// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'Entry' refers into the data of the actor and is used after a suspension; 'mp_Items' loses entries only in StopApp, so a guard of that phase that is alive at the use, like fp_CheckStoppedOrDestroyedOnResume, makes it safe [malterlib-coroutine-actor-reference]
+// (F8: the DMibActorPhaseEntry of a user class is a misuse that credits nothing, so the call above is a normal one; the phase rule reports the removal in its body)
 	}
 
 	TCFuture<int> f_Begin()
@@ -3800,7 +3800,7 @@ struct CRound80App : CDistributedAppActor
 		co_await fg_Suspend();
 		CStop Stop(this);
 		co_return Entry;
-// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'Entry' refers into the data of the actor and is used after a suspension; 'mp_Items' loses entries only in StopApp, so a guard of that phase that is alive at the use, like fp_CheckStoppedOrDestroyedOnResume, makes it safe [malterlib-coroutine-actor-reference]
+// (F8: the DMibActorPhaseEntry of a user class is a misuse that credits nothing, so the call above is a normal one; the phase rule reports the removal in its body)
 	}
 
 	TCFuture<int> f_ReadInCallback()
@@ -4902,7 +4902,7 @@ struct CRound94Base : CDistributedAppActor
 		auto *pEntry = m_Items.f_FindEqual(1);
 		f_Tick();
 		co_return *pEntry;
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pEntry' refers into the data of the actor and is used after a suspension; 'm_Items' loses entries only in StopApp, so a guard of that phase that is alive at the use, like fp_CheckStoppedOrDestroyedOnResume, makes it safe [malterlib-coroutine-actor-reference]
+// (F8: the DMibActorPhaseEntry of a user class is a misuse that credits nothing, so the call above is a normal one; the phase rule reports the removal in its body)
 	}
 };
 
@@ -4951,7 +4951,7 @@ struct CRound94Unresolved : CDistributedAppActor
 		auto *pEntry = m_Items.f_FindEqual(1);
 		f_Change<300>();
 		co_return *pEntry;
-// CHECK-MESSAGES: :[[@LINE-1]]:14: warning: 'pEntry' refers into the data of the actor and is used after a suspension; 'm_Items' loses entries only in StopApp, so a guard of that phase that is alive at the use, like fp_CheckStoppedOrDestroyedOnResume, makes it safe [malterlib-coroutine-actor-reference]
+// (F8: the DMibActorPhaseEntry of a user class is a misuse that credits nothing, so the call above is a normal one; the phase rule reports the removal in its body)
 	}
 };
 
@@ -6396,7 +6396,7 @@ struct CApp : CDistributedAppActor {
     int *pEntry = mp_Items.f_FindEqual(1);
     f_Helper();
     co_return *pEntry;
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'pEntry' refers into the data of the actor and is used after a suspension; 'mp_Items' loses entries only in StopApp, so a guard of that phase that is alive at the use, like fp_CheckStoppedOrDestroyedOnResume, makes it safe [malterlib-coroutine-actor-reference]
+// (F8: the DMibActorPhaseEntry of a user class is a misuse that credits nothing, so the call above is a normal one; the phase rule reports the removal in its body)
   }
 };
 }
@@ -7038,7 +7038,7 @@ struct CApp : CDistributedAppActor {
     f_StopNow();
     auto Unrelated = co_await fg_OnResume([]() -> CExceptionPointer { return {}; });
     co_return Value;
-// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'Value' refers into the data of the actor and is used after a suspension; 'mp_Items' loses entries only in StopApp, so a guard of that phase that is alive at the use, like fp_CheckStoppedOrDestroyedOnResume, makes it safe [malterlib-coroutine-actor-reference]
+// (F8: the DMibActorPhaseEntry of a user class is a misuse that credits nothing, so the call above is a normal one; the phase rule reports the removal in its body)
   }
 
   TCFuture<int> f_Rechecked() {
