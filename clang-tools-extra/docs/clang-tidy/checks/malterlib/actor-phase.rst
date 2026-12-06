@@ -1429,6 +1429,25 @@ struct deriving from ``CActorInternal``: the actor's own state, not another
 actor (only a class derived from ``CActor`` is), so it is a removal outside
 the constructor, the destructor and the collection's phases.
 
+A data member of the collection named from outside its member functions,
+``mp_List.mp_pFirst = nullptr``, is its implementation: a change where it is
+named, unless it is only read (its value loaded, also through the members it
+holds by value, bound to a reference to const, a const member function called
+on it, or of a const type).
+
+A view of the representation of an object that holds the collection by value
+(a holder, or the actor through ``this``) is a change of each collection it
+holds where it is formed: a cast of its address to an unrelated object
+pointer that isn't to const (``void *``, ``unsigned char *``, ``char *``,
+``std::byte *``, another class) or to an integer, implicit or explicit. The
+cast to a class it derives from or that derives from it is the same object,
+followed as before. Where the address is given to what writes its bytes or
+makes an object there (``memset``, ``memcpy``, ``memmove``, ``bzero``,
+``std::construct_at``, ``std::destroy_at``, placement ``new``,
+``fg_MemClear``, ``fg_MemCopy``, ``fg_MemMove``), the call is reported, as
+before, not the cast. The collection's own address in such a cast was already
+a change.
+
 ``operator[]`` and ``operator()`` stay lookups, and the other operators are
 decided by their kind, as before. A stated limit: an inner collection of a
 nested annotated collection, ``mp_Nested["a"].f_Clear()``, is a value of an

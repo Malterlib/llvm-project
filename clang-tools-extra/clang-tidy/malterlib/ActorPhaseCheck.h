@@ -95,6 +95,14 @@ private:
   /// whatever its body shows.
   bool movesElements(const CXXMethodDecl *Method, const FieldDecl *Field,
                      ASTContext &Context) const;
+  /// A cast \p Cast of the address of an object that holds a collection by
+  /// value (a holder, the actor's `this`) to an unrelated object pointer
+  /// that isn't to const (`void *`, `unsigned char *`, `char *`, another
+  /// class) or to an integer: a view of its representation, through which
+  /// the collection can be overwritten unseen: a change of each collection it
+  /// holds, where it is formed (not where given to memset or placement new,
+  /// which is reported there).
+  void checkRepresentationCast(const CastExpr *Cast, ASTContext &Context);
   /// Verifies DMibRemovesNoEntries on \p Function, a definition: its body
   /// is proven harmless by the proof a call that sees it uses
   /// (provenHarmless), else reported once at the written declaration.

@@ -430,6 +430,13 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
                               unless(isInUnevaluatedContext()))
                          .bind("placement"),
                      this);
+  // A view of the representation of an object that holds a collection,
+  // `reinterpret_cast<unsigned char *>(&mp_State)`, `(uintptr_t)this`.
+  Finder->addMatcher(castExpr(anyOf(hasCastKind(CK_BitCast),
+                                    hasCastKind(CK_PointerToIntegral)),
+                              unless(isInUnevaluatedContext()))
+                         .bind("representation"),
+                     this);
   // An override restricted to phases, which callers of what it overrides
   // don't know about.
   Finder->addMatcher(cxxMethodDecl(isOverride()).bind("override"), this);
@@ -2070,6 +2077,10 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
       checkFlagHolderAssignment(Destroy, Object, Context,
                                 /*Pointee=*/Destroy->isArrow());
     }
+    return;
+  }
+  if (const auto *Cast = Result.Nodes.getNodeAs<CastExpr>("representation")) {
+    checkRepresentationCast(Cast, Context);
     return;
   }
   if (const auto *Placement = Result.Nodes.getNodeAs<Expr>("placement")) {
@@ -4689,6 +4700,45 @@ void ActorPhaseCheck::verifyRemovesNoEntries(const FunctionDecl *Function) {
       << (Proven == EHarmless::Removes ? 0 : 1);
 }
 
+/// Whether \p Member, a data member of a collection named from outside it,
+/// is only read: through the members it holds by value and parentheses, its
+/// value loaded, bound to a reference to const, a const member function
+/// called on it, or of a const type. Anything else (assigned, incremented,
+/// its address taken, given by a non-const reference) can change it.
+static bool readOnlyUse(const MemberExpr *Member, ASTContext &Context) {
+  const Expr *Child = Member;
+  for (int Level = 0; Level < 64; ++Level) {
+    if (Child->getType().isConstQualified())
+      return true;
+    const auto Parents = instantiatedParents(DynTypedNode::create(*Child), Context);
+    if (Parents.empty())
+      return false;
+    const DynTypedNode &Parent = Parents[0];
+    if (const auto *Paren = Parent.get<ParenExpr>()) {
+      Child = Paren;
+      continue;
+    }
+    if (const auto *Inner = Parent.get<MemberExpr>()) {
+      if (!Inner->isArrow() && isa<FieldDecl>(Inner->getMemberDecl())) {
+        Child = Inner;
+        continue;
+      }
+      // A const member function called on it.
+      const auto *Method = dyn_cast<CXXMethodDecl>(Inner->getMemberDecl());
+      return Method && !Inner->isArrow() && hasConstObject(Method);
+    }
+    if (const auto *Cast = Parent.get<ImplicitCastExpr>())
+      return Cast->getCastKind() == CK_LValueToRValue ||
+             (Cast->getCastKind() == CK_NoOp &&
+              Cast->getType().isConstQualified());
+    if (const auto *Variable = Parent.get<VarDecl>())
+      return Variable->getType()->isReferenceType() &&
+             Variable->getType().getNonReferenceType().isConstQualified();
+    return false;
+  }
+  return false;
+}
+
 void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const FieldDecl *Field,
                                       unsigned Phases, ASTContext &Context,
                                       int Depth, const Expr *Object) {
@@ -4823,6 +4873,12 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const FieldDecl *Field,
     // pointer, also of one that removes.
     if (const auto *Method = dyn_cast<CXXMethodDecl>(Member->getMemberDecl()))
       CheckMethod(Method, CMemberCall(), Member);
+    // One of its own data members, named from outside its member functions,
+    // `mp_List.mp_pFirst = nullptr`: its implementation, changed where it
+    // isn't only read (readOnlyUse).
+    else if (const auto *Data = dyn_cast<FieldDecl>(Member->getMemberDecl());
+             Data && !readOnlyUse(Member, Context))
+      checkChange(Member, Object, nullptr, Field, Phases, Context);
     return;
   }
   // Returning a non-const reference or pointer to it lets the caller change
@@ -5761,6 +5817,86 @@ void ActorPhaseCheck::classifyCall(const CXXMethodDecl *Method,
     }
     return;
   }
+}
+
+/// Whether \p Cast is given, through parentheses and casts, as the address
+/// of a call that writes the bytes of what it is given or makes an object
+/// there (the "placement" matcher's list), which reports it where it is
+/// called.
+static bool givenToPlacement(const Expr *Cast, ASTContext &Context) {
+  const Expr *Child = Cast;
+  for (int Level = 0; Level < 16; ++Level) {
+    const auto Parents = instantiatedParents(DynTypedNode::create(*Child), Context);
+    if (Parents.empty())
+      return false;
+    if (const auto *Outer = Parents[0].get<Expr>();
+        Outer && isa<ParenExpr, CastExpr>(Outer)) {
+      Child = Outer;
+      continue;
+    }
+    if (const auto *New = Parents[0].get<CXXNewExpr>())
+      return New->getNumPlacementArgs() >= 1 && New->getPlacementArg(0) == Child;
+    const auto *Call = Parents[0].get<CallExpr>();
+    const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
+    if (!Callee || Call->getNumArgs() == 0 || Call->getArg(0) != Child)
+      return false;
+    const std::string Name = Callee->getQualifiedNameAsString();
+    return llvm::is_contained(
+        {StringRef("std::construct_at"), StringRef("std::destroy_at"),
+         StringRef("memset"), StringRef("memcpy"), StringRef("memmove"),
+         StringRef("bzero"), StringRef("__builtin_memset"),
+         StringRef("__builtin_memcpy"), StringRef("__builtin_memmove")},
+        StringRef(Name)) ||
+        (Callee->getIdentifier() &&
+         llvm::is_contained({StringRef("fg_MemClear"), StringRef("fg_MemCopy"),
+                             StringRef("fg_MemMove")},
+                            Callee->getName()));
+  }
+  return false;
+}
+
+void ActorPhaseCheck::checkRepresentationCast(const CastExpr *Cast,
+                                              ASTContext &Context) {
+  if (!runsWhereItIs(Cast, Context))
+    return;
+  const QualType To = Cast->getType();
+  // Through a pointer to const it can't write.
+  if (To->isPointerType() && To->getPointeeType().isConstQualified())
+    return;
+  // Of the address of an object, `&mp_State`, or the actor's, `this`; the
+  // innermost cast of a chain, `static_cast<char *>(static_cast<void *>(
+  // &mp_State))`, is the one formed here.
+  const Expr *Operand = Cast->getSubExpr()->IgnoreParens();
+  const Expr *Object = nullptr;
+  QualType Held;
+  if (const auto *Address = dyn_cast<UnaryOperator>(Operand);
+      Address && Address->getOpcode() == UO_AddrOf) {
+    Object = Address->getSubExpr();
+    Held = Object->getType();
+  } else if (isa<CXXThisExpr>(Operand)) {
+    Object = Operand;
+    Held = Operand->getType()->getPointeeType();
+  } else
+    return;
+  const CXXRecordDecl *From = Held->getAsCXXRecordDecl();
+  if (!From || !From->hasDefinition())
+    return;
+  // The same object seen as a class it derives from or that derives from it,
+  // which the walk follows.
+  if (To->isPointerType())
+    if (const CXXRecordDecl *Into = To->getPointeeType()->getAsCXXRecordDecl();
+        Into && (Into->getCanonicalDecl() == From->getCanonicalDecl() ||
+                 derivesFrom(Into, From) || derivesFrom(From, Into)))
+      return;
+  // Given to what writes its bytes or makes an object there, reported where
+  // it is called.
+  if (givenToPlacement(Cast, Context))
+    return;
+  llvm::SmallVector<const FieldDecl *, 4> Collections;
+  heldCollections(Held, Collections);
+  for (const FieldDecl *Collection : Collections)
+    if (const std::optional<unsigned> Phases = walkedPhases(Collection))
+      checkChange(Cast, Object, nullptr, Collection, *Phases, Context);
 }
 
 bool ActorPhaseCheck::movesElements(const CXXMethodDecl *Method,
