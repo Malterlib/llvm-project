@@ -71,7 +71,20 @@ headers that each one sees, so together they verify the whole program:
 - A ``DMibActorPhase`` function is only used in a function whose phases are
   all among its own, a ``DMibActorPhaseEntry`` of them, or a lambda made in
   one, and only on the object of the actor whose phase it is: ``this``, what
-  is named for it, like ``pThis`` or ``m_pThis``, a parameter of a static or
+  is proven to be it by what it is made from, not by its name: the member
+  ``m_pThis`` that the framework macro ``DMibDelegatedActorImplementation``
+  declares (told by the macro its declaration is written in), read on such an
+  object, and a local or a lambda's capture initialized from one of them and
+  never given another value, ``auto pThis = m_pThis``, ``[pThis]``; a local
+  named ``pThis`` given another object, a parameter ``_pThis`` of a member
+  function or a member ``mp_pThis`` of an actor that points to another actor
+  is another object. (Three kinds keep their status by name until a decision,
+  as the own object by a convention the rule doesn't state yet: a parameter
+  named for it, ``_pThis``, of a static or free function of a phase, whose
+  calls are checked as below, or of a constructor of a helper class that
+  doesn't derive from ``CActor``, and a pointer member named for it written by
+  hand in such a helper, like a ``CActorInternal``'s ``m_pThis`` or a guard
+  made with ``this``.) Also a parameter of a static or
   free function given the object of the actor it runs on, ``CApp *_pApp``
   (see :doc:`malterlib-actor-dispatch-this <actor-dispatch-this>`), also cast
   to another class of it, and either value of a conditional when both are,
