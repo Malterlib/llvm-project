@@ -1272,7 +1272,33 @@ reported where it is formed ("is given away here ... where the check can't
 follow it, so removals from it can't be checked"). The rule assumes that
 phases only BEGIN: once a phase of a collection has begun, the actor stays in
 it, so a removal accepted there can't be followed by a use that relies on the
-entry. Nothing in the check models a phase that ends.
+entry. Nothing in the check models a phase that ends:
+
+- the annotations name phases (``Destroy``, ``StopApp``; ``Owner`` is not a
+  phase) and nothing names an end;
+- where a removal is allowed (``removalsAllowedIn``) is decided by the
+  function alone: the constructor or destructor of the collection's class, or
+  a function whose ``DMibActorPhase`` / ``DMibActorPhaseEntry`` (on its first
+  declaration) names only phases of the collection. No flag, guard or
+  control flow allows or forbids a removal; a removal under
+  ``if (f_IsDestroyed())`` in a normal function is still reported;
+- a phase flag (``DMibActorPhaseFlag``) only ever becomes true: whatever can
+  clear it is reported, and only a ``DMibActorPhaseEntry`` function begins a
+  phase;
+- a guard (``DMibActorPhaseGuard``, ``f_CheckDestroyedOnResume``) is not read
+  by the phase rule. Its end, when it goes out of scope, ends only the
+  protection malterlib-coroutine-actor-reference takes from it: an entry used
+  after a later suspension is reported again there. It never ends a phase.
+
+What would break if a phase could end (a phase such as ``Init`` that ends
+when construction completes, or a flag that can be cleared): a callback kept
+by a function of the phase, which may remove, could run after the phase ended
+and remove an entry that a pointer is credited for; a removal accepted in a
+function of the phase would no longer mean the actor stays in that phase; and
+the entries rule, which promises nothing inside the collection's phases,
+would credit a use after the end. Such a phase needs its own rule first: the
+pointer forms (``DMibActorEntriesOf``) of a collection that loses entries in
+it a misuse.
 
 A member function called on the collection (or on a view of it) that no
 operator kind or name list decides is classified by one closed list:
