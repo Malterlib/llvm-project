@@ -886,3 +886,25 @@ TCFuture<int> fSameCondition()
 	co_return {};
 }
 }
+
+// A stated limit, reported though correct (the second audit's interim note; Assignment 47 item 3a): a pointer parameter
+// copied into the cleanup is judged by what it designates, not by how the cleanup uses it, so a cleanup that only
+// compares the pointer is reported as one that uses what it points to. Telling the two apart needs the uses of the
+// capture in the cleanup's body, which the classification of the captures doesn't read.
+namespace NReal::NComparedOnly
+{
+DMibReturnsAsyncDestroy inline auto fComparedOnly(TCActor<CTestActor> *_pActor, TCActor<CTestActor> _Actor)
+{
+	return fg_AsyncDestroyByValue
+		(
+			[_pActor, Actor = _Actor]() -> TCFuture<int>
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'fComparedOnly' is declared to return an async destroy (DMibReturnsAsyncDestroy), but its cleanup uses what '_pActor' points to when the scope ends{{.*}}
+			{
+				if (_pActor == nullptr)
+					return NPrivate::fg_SynchronizeWithActor(Actor);
+				return NPrivate::fg_SynchronizeWithActor(Actor);
+			}
+		)
+	;
+}
+}

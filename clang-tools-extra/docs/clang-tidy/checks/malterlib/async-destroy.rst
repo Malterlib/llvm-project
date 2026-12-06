@@ -262,7 +262,8 @@ pointer local assigned before, as the slot analysis tells, or the object of a
 function not declared ``DMibResultEndsBeforeObject``) is reported at the
 capture, and so is what a pointer parameter points to, ``[_pActor]`` or
 ``[&Actor = *_pActor]``, since a pointer parameter can't be declared so (take
-what it points to by reference instead), a parameter
+what it points to by reference instead; a copied pointer is reported whatever
+the cleanup does with it, also when it only compares it), a parameter
 declared so used after the cleanup's first suspension is reported there, and
 a copy of the function's own cleanup must be called before the lambda first
 suspends on each way through it. Anything else returned is reported at the
