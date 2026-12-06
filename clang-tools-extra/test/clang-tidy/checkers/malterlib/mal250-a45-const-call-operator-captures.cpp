@@ -56,3 +56,19 @@ void f3a() { TV p = &gc_X; auto a = [p]() mutable { fg_StashC(&p); fg_WriteStash
 void f3b() { TV p = &gc_X; fg_StashC(&p); fg_WriteStashed(fg_Unknown()); fg_Need(p); } // W: a local (control)
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:82: warning: '_p' is declared to point to what has static storage duratio{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:82: warning: '_p' is declared to point to what has static storage duratio{{.*}}
+
+// Assignment 49 item 1: a glvalue conditional of the capture moves its place into a register; the address leaves only
+// where that register goes other than to a load (AddressLeaves).
+bool fg_B();
+void f4a() { TV p = &gc_X; auto a = [p] { fg_Need(fg_B() ? p : p); }; a(); } // C: a conditional of the capture, read
+void f4b() { TV p = &gc_X; auto a = [p] { fg_Need(p ? p : p); }; a(); } // C: its condition the capture too
+void f4c() { TV p = &gc_X; auto a = [p] { TV d = fg_B() ? p : p; fg_Need(d); }; a(); } // C: through a local
+void f4d() { TV p = &gc_X; int l = 0; auto a = [p, &l] { fg_Need(fg_B() ? p : &l); }; a(); } // W: a local's address in one arm
+// CHECK-MESSAGES-DEF: :[[@LINE-1]]:66: warning: '_p' is declared to point to what has static storage duratio{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:66: warning: '_p' is declared to point to what has static storage duratio{{.*}}
+void f4e() { TV p = &gc_X; auto a = [p] { fg_StashC(&(fg_B() ? p : p)); fg_WriteStashed(fg_Unknown()); fg_Need(p); }; a(); } // W: the conditional's address leaves
+// CHECK-MESSAGES-DEF: :[[@LINE-1]]:112: warning: '_p' is declared to point to what has static storage duratio{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:112: warning: '_p' is declared to point to what has static storage duratio{{.*}}
+void f4f() { TV p = &gc_X; auto a = [p] { const_cast<TV &>(fg_B() ? p : p) = fg_Unknown(); fg_Need(p); }; a(); } // W: written through a cast of the conditional
+// CHECK-MESSAGES-DEF: :[[@LINE-1]]:100: warning: '_p' is declared to point to what has static storage duratio{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:100: warning: '_p' is declared to point to what has static storage duratio{{.*}}

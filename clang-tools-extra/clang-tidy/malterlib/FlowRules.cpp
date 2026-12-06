@@ -550,7 +550,10 @@ public:
               Operand.Kind == EOperand::Address ||
               Operand.Kind == EOperand::Object) {
             NamedOtherwise.insert(Operand.Id);
-            if (!bTruth && !boundArgumentRead(Each, iOperand))
+            if (Each.Op == EOp::Move && Each.Result &&
+                Operand.Kind == EOperand::Place)
+              MovedPlaces[Each.Result].push_back(Operand.Id);
+            else if (!bTruth && !boundArgumentRead(Each, iOperand))
               AddressLeaves.insert(Operand.Id);
           }
         if (Each.Op == EOp::Default && Each.Result)
@@ -587,6 +590,32 @@ public:
              Each.Operands[0].Kind == EOperand::Place))
           Writes[Each.Operands[0].Id].push_back(&Each);
       }
+    // A place moved into a register (a glvalue conditional's arm): its
+    // address leaves where the register goes other than to a load, followed
+    // through further moves (a store through it, an argument, a field of it
+    // included).
+    for (const auto &[Register, Places] : MovedPlaces) {
+      llvm::SmallVector<unsigned, 4> Work{Register};
+      llvm::DenseSet<unsigned> Followed{Register};
+      bool bLeaves = false;
+      while (!Work.empty() && !bLeaves)
+        for (const CUse &Use : RegisterUses.lookup(Work.pop_back_val())) {
+          const CInstruction &User =
+              IR.Blocks[Use.Block].Instructions[Use.Index];
+          if (User.Op == EOp::Load && Use.Operand == TargetOperand)
+            continue;
+          if (User.Op == EOp::Move && User.Result &&
+              Use.Operand != TargetOperand) {
+            if (Followed.insert(User.Result).second)
+              Work.push_back(User.Result);
+            continue;
+          }
+          bLeaves = true;
+          break;
+        }
+      if (bLeaves)
+        AddressLeaves.insert(Places.begin(), Places.end());
+    }
     // Of each temporary, how often the IR writes it (a store, a construction
     // or a call's result object into it), and whether its address goes
     // anywhere but a call (a reference bound to it, a capture).
@@ -850,8 +879,12 @@ private:
   llvm::DenseSet<unsigned> NamedOtherwise;
   /// Of NamedOtherwise, those named other than by a comparison, a truth test
   /// or as an argument an actor call's target reads (boundArgumentRead):
-  /// where their address may leave the root.
+  /// where their address may leave the root. A place moved into a register
+  /// (a glvalue conditional's arm) leaves only where that register, followed
+  /// through further moves, is used other than as what a load reads.
   llvm::DenseSet<unsigned> AddressLeaves;
+  /// The places moved into each register (for AddressLeaves).
+  llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 2>> MovedPlaces;
   std::optional<llvm::DenseSet<unsigned>> ProvenLocals;
   /// While ProvenLocals is decided: the objects assumed proven.
   const llvm::DenseSet<unsigned> *AssumedLocals = nullptr;
