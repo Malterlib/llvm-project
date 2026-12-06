@@ -23,7 +23,7 @@ namespace NP
 	{
 		struct CIterator { T &operator * () const; T *operator -> () const; CIterator &operator ++ (); bool operator != (CIterator const &) const; explicit operator bool () const; };
 		T &f_InsertLast();
-		T *f_GetFirst();
+		T *f_GetFirst() { return fg_ModelResult<T *>(*this); }
 		T const *f_GetFirst() const;
 		T *f_FindKey(int _Key);
 		T const *f_FindKey(int _Key) const;

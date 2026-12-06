@@ -18,7 +18,7 @@ namespace NCleared
 		using CKey = t_CKey;
 		using CValue = t_CValue;
 		t_CValue &operator [] (t_CKey const &_Key);
-		t_CValue *f_FindEqual(t_CKey const &_Key);
+		t_CValue *f_FindEqual(t_CKey const &_Key) { return fg_ModelResult<t_CValue *>(*this); }
 		t_CValue const *f_FindEqual(t_CKey const &_Key) const;
 		bool f_Remove(t_CKey const &_Key);
 		void f_Remove(t_CValue *_pValue);
@@ -29,8 +29,8 @@ namespace NCleared
 	struct TCLinkedList
 	{
 		using CValue = t_CValue;
-		t_CValue &f_GetFirst();
-		t_CValue &f_Insert();
+		t_CValue &f_GetFirst() { return *fg_ModelResult<t_CValue *>(*this); }
+		t_CValue &f_Insert() { return *fg_ModelResult<t_CValue *>(*this); }
 		void f_Remove(t_CValue &_Member);
 		void f_Clear();
 	};

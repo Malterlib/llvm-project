@@ -13,7 +13,7 @@ namespace NA45GenericCaptures
 {
 	struct CE { int m_V = 0; };
 	extern CE g_Foreign;
-	template <typename t_CValue> struct TCList { using value_type = t_CValue; t_CValue *f_Find(int _Key); };
+	template <typename t_CValue> struct TCList { using value_type = t_CValue; t_CValue *f_Find(int _Key) { return fg_ModelResult<t_CValue *>(*this); } };
 	template <typename F> void fg_Visit(DMibRunsGivenFunctionInPlace F &&_f) { _f(1); }
 	template <typename F> void fg_VisitTwo(DMibRunsGivenFunctionInPlace F &&_f) { _f(1); _f(1.0); }
 	template <typename F> void fg_LaterRun(F &&_f) { _f(1); _f(1.0); }
