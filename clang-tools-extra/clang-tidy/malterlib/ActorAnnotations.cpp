@@ -555,6 +555,7 @@ bool verifiedOnBody(StringRef Kind, bool OnParameter) {
     return true;
   return !OnParameter &&
          (Kind == AnnotationReturnsThreadLocal ||
+          Kind == AnnotationRemovesNoEntries ||
           Kind == AnnotationReturnsGivenThreadLocal ||
           Kind == AnnotationStaticStorage || Kind == AnnotationActorEntriesOf);
 }

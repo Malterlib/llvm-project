@@ -168,7 +168,58 @@ static bool misplacedKind(const Decl *D, StringRef Kind) {
     return Parameter || Variable || Field;
   if (Kind == AnnotationIntrusiveLink || Kind == AnnotationIntrusiveCollection)
     return Parameter || Variable || Field || Function;
+  if (Kind == AnnotationRemovesNoEntries)
+    return Parameter || Variable || Field;
   return false;
+}
+
+namespace {
+/// Where DMibRemovesNoEntries on a function is a misuse, credited nowhere,
+/// the closed list (removesNoEntriesMisuse).
+enum class ERemovesNoEntriesMisuse {
+  None,
+  /// A free or static function, called on no object.
+  NoObject,
+  /// A const member function, which changes no object anyway.
+  Const,
+  /// A virtual function that isn't final: a call runs an override whose body
+  /// isn't the one verified.
+  Virtual,
+  /// A name of RemovingMethods, which makes every call a removal.
+  Removing
+};
+} // namespace
+
+/// Of DMibRemovesNoEntries written on \p Function: the misuse it is (the
+/// closed list, ERemovesNoEntriesMisuse), or None.
+static ERemovesNoEntriesMisuse
+removesNoEntriesMisuse(const FunctionDecl *Function,
+                       llvm::ArrayRef<StringRef> Removing) {
+  const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+  if (!Method || Method->isStatic() || !Method->isImplicitObjectMemberFunction())
+    return ERemovesNoEntriesMisuse::NoObject;
+  if (Method->isConst())
+    return ERemovesNoEntriesMisuse::Const;
+  if (Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
+      !Method->getParent()->hasAttr<FinalAttr>())
+    return ERemovesNoEntriesMisuse::Virtual;
+  if (Method->getIdentifier() &&
+      matchesNamePattern(identifierTextOf(Method), Removing))
+    return ERemovesNoEntriesMisuse::Removing;
+  return ERemovesNoEntriesMisuse::None;
+}
+
+/// Whether a call of \p Method is declared harmless: DMibRemovesNoEntries as
+/// the declaration rules count it (statedAnnotation: on its first
+/// declaration; not of a defaulted or deleted one) and not a misuse there
+/// (removesNoEntriesMisuse). Its body is verified where it is seen
+/// (verifyRemovesNoEntries).
+static bool declaredRemovesNoEntries(const FunctionDecl *Method,
+                                     llvm::ArrayRef<StringRef> Removing) {
+  return Method &&
+         statedAnnotation(Method, std::nullopt, AnnotationRemovesNoEntries) &&
+         removesNoEntriesMisuse(Method, Removing) ==
+             ERemovesNoEntriesMisuse::None;
 }
 
 /// Whether \p Ref, naming \p Function, is only where a call of it is made
@@ -744,7 +795,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     for (const auto &[Kind, Name] :
          {std::pair{AnnotationReturnsPart, "DMibReturnsPart"},
           std::pair{AnnotationStaticStorage, "DMibStaticStorage"},
-          std::pair{AnnotationActorEntriesOf, "DMibActorEntriesOf"}})
+          std::pair{AnnotationActorEntriesOf, "DMibActorEntriesOf"},
+          std::pair{AnnotationRemovesNoEntries, RemovesNoEntriesMacro.data()}})
       if (bodilessMisuse(Function, Kind))
         diag(Function->getLocation(),
              "%0 is declared %1, but has no body of its own to verify, being "
@@ -991,7 +1043,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     for (const auto &[Kind, Name] :
          {std::pair{AnnotationReturnsPart, "DMibReturnsPart"},
           std::pair{AnnotationStaticStorage, "DMibStaticStorage"},
-          std::pair{AnnotationActorEntriesOf, "DMibActorEntriesOf"}})
+          std::pair{AnnotationActorEntriesOf, "DMibActorEntriesOf"},
+          std::pair{AnnotationRemovesNoEntries, RemovesNoEntriesMacro.data()}})
       if (bodilessMisuse(Function, Kind))
         diag(Function->getLocation(),
              "%0 is declared %1, but has no body of its own to verify, being "
@@ -1102,7 +1155,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            AnnotationStaticStorage, AnnotationReturnsPart,
            AnnotationReturnsThreadLocal, AnnotationReturnsGivenThreadLocal,
            AnnotationKeepsGivenFunction, AnnotationIntrusiveLink,
-           AnnotationIntrusiveCollection},
+           AnnotationIntrusiveCollection, AnnotationRemovesNoEntries},
           Name);
       const bool ClassForm = llvm::is_contained({AnnotationKeepsGivenFunction,
                                                  AnnotationIntrusiveLink,
@@ -1292,6 +1345,34 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
               << Function << Name << phaseNames(Misuse->first)
               << Misuse->second.has_value()
               << phaseNames(Misuse->second.value_or(0));
+    // DMibRemovesNoEntries: where it is a misuse, once at the written
+    // declaration; stated on a later declaration alone; and its body
+    // verified where it is seen (verifyRemovesNoEntries).
+    if (!isLambdaFunction(Function) &&
+        writtenAnnotation(Written, AnnotationRemovesNoEntries))
+      if (const ERemovesNoEntriesMisuse Misuse =
+              removesNoEntriesMisuse(Function, RemovingMethodList);
+          Misuse != ERemovesNoEntriesMisuse::None &&
+          Once(Written, 30 + static_cast<unsigned>(Misuse)))
+        diag(Written->getLocation(),
+             "%0 is declared to remove no entry of its object and to give no "
+             "non-const view of it away (%1), but %select{|it is called on no "
+             "object|it is a const member function, which can't change its "
+             "object anyway|it is virtual, and a call of it can run an "
+             "override whose body isn't the one verified|its name is one of "
+             "RemovingMethods, which makes every call of it a removal}2, "
+             "which is a misuse: it credits nothing")
+            << Written << RemovesNoEntriesMacro
+            << static_cast<unsigned>(Misuse);
+    if (statedOnlyLater(Function, AnnotationRemovesNoEntries))
+      diag(Function->getLocation(),
+           "%0 is declared to remove no entry of its object (%1) here, but "
+           "not where it is first declared, so the calls that see only that "
+           "declaration don't know it and it credits nothing; declare it so "
+           "there")
+          << Function << RemovesNoEntriesMacro;
+    if (Function->doesThisDeclarationHaveABody())
+      verifyRemovesNoEntries(Function);
     if (statedOnlyLater(Function, AnnotationStaticStorage))
       diag(Function->getLocation(),
            "%0 is declared to give what has static storage duration "
@@ -4246,6 +4327,9 @@ static EHarmless provenHarmlessUncached(const FunctionDecl *Function, int Self,
     if (Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
         !Method->getParent()->hasAttr<FinalAttr>())
       return EHarmless::Unproven;
+    // Declared harmless, verified where its body is seen.
+    if (declaredRemovesNoEntries(Method, Removing))
+      return EHarmless::Harmless;
     const QualType ObjectType =
         Pointer ? Object->getType()->getPointeeType() : Object->getType();
     if (hasConstObject(Method) && !viewOf(ObjectType, Collection))
@@ -4538,6 +4622,37 @@ static EHarmless provenHarmless(const FunctionDecl *Function, int Self,
   } else
     State.Pending.push_back({Key, Proven});
   return Proven;
+}
+
+void ActorPhaseCheck::verifyRemovesNoEntries(const FunctionDecl *Function) {
+  if (!statedAnnotation(Function, std::nullopt, AnnotationRemovesNoEntries) ||
+      removesNoEntriesMisuse(Function, RemovingMethodList) !=
+          ERemovesNoEntriesMisuse::None ||
+      Function->isDependentContext())
+    return;
+  const auto *Method = cast<CXXMethodDecl>(Function);
+  // The same proof as of a call that sees the body (provenHarmless), of its
+  // object as the whole collection of its class.
+  const EHarmless Proven = provenHarmless(Method, -1, /*Whole=*/true,
+                                          Method->getParent(),
+                                          RemovingMethodList);
+  if (Proven == EHarmless::Harmless)
+    return;
+  const FunctionDecl *Written = Function->getTemplateInstantiationPattern()
+                                    ? Function->getTemplateInstantiationPattern()
+                                    : Function;
+  if (!WrittenMisuses.insert({Written->getCanonicalDecl(), 35}).second)
+    return;
+  diag(Written->getLocation(),
+       "%0 is declared to remove no entry of its object and to give no "
+       "non-const view of it away (%1), but its body %select{removes from it "
+       "(a removing member function called on it or on a part of it, an "
+       "assignment, a move or a destruction of it or of a part)|can't be "
+       "proven not to: it gives the object, a part of it or a view of it "
+       "away where the check can't follow it, or uses it in a way the closed "
+       "list doesn't decide}2; change the body, or remove the annotation")
+      << Written << RemovesNoEntriesMacro
+      << (Proven == EHarmless::Removes ? 0 : 1);
 }
 
 void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const FieldDecl *Field,
@@ -5588,6 +5703,10 @@ void ActorPhaseCheck::classifyCall(const CXXMethodDecl *Method,
       reportGivenAway(Site, Field, Method, Context);
       return;
     }
+    // Declared harmless (DMibRemovesNoEntries), also where no body is seen:
+    // its body is verified where it is (verifyRemovesNoEntries).
+    if (declaredRemovesNoEntries(Method, RemovingMethodList))
+      return;
     switch (provenHarmless(Method, -1, /*Whole=*/true, Collection,
                            RemovingMethodList)) {
     case EHarmless::Harmless:

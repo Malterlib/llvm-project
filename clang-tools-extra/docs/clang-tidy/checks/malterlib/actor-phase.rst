@@ -1315,6 +1315,24 @@ operator kind or name list decides is classified by one closed list:
   ``if constexpr (false)``, are not uses. Proven harmless: lookups and
   insertions of Malterlib's containers (``TCMap::f_FindEqual``,
   ``TCLinkedList::f_InsertLast``);
+- declared harmless: a non-const member function declared
+  ``DMibRemovesNoEntries`` ("removes no entry of its object and gives no
+  non-const view of it away"; a provisional name) on its first declaration,
+  for a collection class whose member functions are defined in another unit:
+  credited at every call, also where no body is seen (the proof above trusts
+  it the same at a call it walks). Where its body is seen it is verified by
+  the same proof, with its object as the whole collection of its class; a
+  body that can't be proven is reported at the definition ("is declared to
+  remove no entry of its object ... but its body removes from it" / "can't be
+  proven not to"). A body that calls a removing member function on its object
+  is still a removal at the call (``callsOwnMethod`` comes first). Misuses,
+  reported once at the written declaration and credited nowhere: on a free or
+  static function (no object), on a const member function, on a virtual
+  function that isn't final (a call runs an override whose body isn't the
+  one verified), on a name of ``RemovingMethods``, on a later declaration
+  only, on a defaulted or deleted function, and on a parameter, variable or
+  member (the kind table). A call given a callable, or of a virtual function,
+  is reported before the declaration is asked;
 - everything else: reported where it is called.
 
 ``DMibActorPhase``, ``DMibActorPhaseEntry`` and ``DMibActorPhaseGuard`` are

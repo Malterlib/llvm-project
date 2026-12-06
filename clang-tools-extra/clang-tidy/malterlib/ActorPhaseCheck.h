@@ -83,6 +83,10 @@ private:
                     const Expr *Named, bool OnView, const FieldDecl *Field,
                     unsigned Phases, ASTContext &Context, const Expr *Object,
                     int Depth);
+  /// Verifies DMibRemovesNoEntries on \p Function, a definition: its body
+  /// is proven harmless by the proof a call that sees it uses
+  /// (provenHarmless), else reported once at the written declaration.
+  void verifyRemovesNoEntries(const FunctionDecl *Function);
   /// Reports that the collection \p Field is given away at \p Site, to
   /// \p To where there is one, where nothing can follow it.
   void reportGivenAway(const Expr *Site, const FieldDecl *Field,

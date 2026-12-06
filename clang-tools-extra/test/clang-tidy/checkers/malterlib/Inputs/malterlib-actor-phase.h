@@ -16,6 +16,9 @@ template <typename t_CResult, typename t_CObject> t_CResult fg_ModelResult(DMibR
 #define DMibActorPhaseEntry(...) [[clang::annotate("malterlib-actor-phase-entry", #__VA_ARGS__)]]
 #define DMibActorPhaseFlag(...) [[clang::annotate("malterlib-actor-phase-flag", #__VA_ARGS__)]]
 #define DMibActorPhaseGuard(...) [[clang::annotate("malterlib-actor-phase-guard", #__VA_ARGS__)]]
+// A non-const member function of a collection that removes no entry of its object and gives no non-const view of it
+// away (a provisional name).
+#define DMibRemovesNoEntries [[clang::annotate("malterlib-removes-no-entries")]]
 
 namespace NMib::NContainer
 {

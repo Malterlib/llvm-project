@@ -63,16 +63,17 @@ namespace NA33
 	enum class EKind { A, B };
 	struct CPlainKey { int m_A; EKind m_K; };
 
-	// Member: a pool whose accessors take keys (the real TCMap's by forwarding reference).
+	// Member: a pool whose accessors take keys (the real TCMap's by forwarding reference). Bodiless: its accessors are
+	// declared to remove no entry (the phase rule's closed list credits them by the declaration).
 	template <typename T>
 	struct TCPool
 	{
 		using value_type = T;
-		template <typename K> T *f_FindEqual(K &&_Key);
-		T *f_FindByCookie(CHint const *_pCookie);
-		T *f_FindByHint(CHint const &_Hint);
-		T *f_FindByHintRef(CHint &_Hint);
-		T *f_FindOr(int &_Key, T &_Default);
+		template <typename K> DMibRemovesNoEntries T *f_FindEqual(K &&_Key);
+		DMibRemovesNoEntries T *f_FindByCookie(CHint const *_pCookie);
+		DMibRemovesNoEntries T *f_FindByHint(CHint const &_Hint);
+		DMibRemovesNoEntries T *f_FindByHintRef(CHint &_Hint);
+		DMibRemovesNoEntries T *f_FindOr(int &_Key, T &_Default);
 	};
 	// A pointer-form collection keyed like a map, and an intrusive-form one.
 	template <typename K, typename T>
@@ -191,9 +192,7 @@ namespace NA33
 			mp_ByName.f_RemoveConst(_Lying); // W-old (the stated trust)
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_Lying); // W-old (the stated trust)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::TC{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::TC{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 		}
 		void f_SpellingsTrust(TCVector<int, 0> const &_StdMember, TCVector<int, 1> const &_MalterlibMember,
 			TCVector<int, 2, CTraitsWithEntry> const &_StdTraits, TCVector<int, 3, CTraitsWithEntry> const &_MalterlibTraits)
@@ -207,19 +206,11 @@ namespace NA33
 			mp_ByName.f_RemoveConst(_MalterlibTraits); // W-old (the stated trust)
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_StdMember); // W-none (the stated trust; the old engine is silent too)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::TC{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::TC{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_MalterlibMember); // W-none (the stated trust; the old engine is silent too)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::TC{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::TC{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_StdTraits); // W-old (the stated trust)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::TC{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::TC{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_MalterlibTraits); // W-old (the stated trust)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::TC{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::TC{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 		}
 		void f_SpellingsNotOwner(TCNotOwner<int, 0> const &_Std, TCNotOwner<int, 1> const &_Malterlib)
 		{
@@ -230,15 +221,11 @@ namespace NA33
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-2]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_Std); // W
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::TC{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::TC{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-3]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_Malterlib); // W
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::TC{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::TC{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-3]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 		}
 		void f_SpellingsPlain(TCVector<int, 4> const &_Std, TCVector<int, 5> const &_Malterlib)
 		{
@@ -247,62 +234,40 @@ namespace NA33
 			mp_ByName.f_RemoveConst(_Malterlib); // C
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:28: warning: 'mp_ByName' is declared to hold entries of 'mp_Pool' (DMibActorEntriesOf), but w{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_Std); // C
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::TC{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::TC{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_Malterlib); // C
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::TC{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::TC{{.*}}
 		}
 
 		// The accessor credit (Member's accessors): the wrong programs it refuses stay reported.
 		void f_Accessors(CStr const &_Name, CStr &_Mutable, int _i)
 		{
 			mp_pCur = mp_Pool.f_FindEqual(_Name); // C
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::TC{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::TC{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_Mutable); // C
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<NA33::TCStr<NA{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<NA33::TCStr<NA{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_i); // C
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<int &>', where{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<int &>', where{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-3]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 		}
 		void f_AccessorsWrong(CHint const *_pCookie, CHint const &_Hint, CHint &_HintRef, CUntoldStr const &_Untold,
 			CHintKey const &_HintKey, int _i, CEntry &_Other)
 		{
 			mp_pCur = mp_Pool.f_FindByCookie(_pCookie); // W: a pointer key
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_Pool' is given away here, to 'f_FindByCookie', where the{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_Pool' is given away here, to 'f_FindByCookie', where the{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-3]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_pCur = mp_Pool.f_FindByHint(_Hint); // W: a key holding an element pointer
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_Pool' is given away here, to 'f_FindByHint', where the c{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_Pool' is given away here, to 'f_FindByHint', where the c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-3]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_pCur = mp_Pool.f_FindByHintRef(_HintRef); // W
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_Pool' is given away here, to 'f_FindByHintRef', where th{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_Pool' is given away here, to 'f_FindByHintRef', where th{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-3]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_Untold); // W: a string that isn't an owner, its traits hold an element pointer
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::TC{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::TC{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-3]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_HintKey); // W
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::CH{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_Pool' is given away here, to 'f_FindEqual<const NA33::CH{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-3]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_pCur = mp_Pool.f_FindOr(_i, _Other); // W: a second argument related to the element
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_Pool' is given away here, to 'f_FindOr', where the check{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_Pool' is given away here, to 'f_FindOr', where the check{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-3]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-4]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-2]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 		}
 	};
 }
