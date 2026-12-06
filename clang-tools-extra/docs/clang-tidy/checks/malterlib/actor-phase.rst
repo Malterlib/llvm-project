@@ -1374,8 +1374,12 @@ end. A function of the collection's phases may keep one (the phases only
 begin). A member declared ``DMibActorEntries`` with the same phases may keep
 one anywhere: its own uses are checked as that collection's, in every unit.
 A stated limit: a holder of the collection (or the actor) given by a
-non-const reference to a function without a body in the unit is followed in
-the unit that has the body, whose uses name the annotated member.
+non-const reference to a free function without a body in the unit is not
+followed there; the removal is reported in the unit that defines the callee,
+whose uses of its parameter name the annotated member (a removal through a
+holder parameter is a removal of that member, whatever object the holder is
+part of). A non-const member function of a holder without a body is a change
+at the call.
 
 Replacing, clearing, detaching or moving the pointer that owns an object
 holding the collection ends it, also when that object is the actor's pimpl
