@@ -1504,11 +1504,9 @@ unsigned contextPhases(const FunctionDecl *Function) {
 
 /// What \p Object, or what it points to when it is a pointer
 /// (pointeeRelation), is relative to the own object of the actor: what names
-/// it is
-/// `this`, or what is named for it, also a variable that isn't changed, also
-/// the copy a mutable lambda captured, or a parameter given the object of the
-/// current actor, `_pActor` of a static or free function, which its callers
-/// are checked to give it.
+/// it is `this`, or what is proven to be it (provenOwnObject), or a parameter
+/// given the object of the current actor, `_pActor` of a static or free
+/// function, which its callers are checked to give it.
 static CObjectRelation relationToOwnActor(
     const Expr *Object, ASTContext *Context, bool ThisIsOwn = true,
     const llvm::SmallPtrSetImpl<const ParmVarDecl *> *Foreign = nullptr) {
@@ -1519,17 +1517,12 @@ static CObjectRelation relationToOwnActor(
         Ref && Foreign && isa<ParmVarDecl>(Ref->getDecl()) &&
         Foreign->contains(cast<ParmVarDecl>(Ref->getDecl())))
       return false;
-    const ValueDecl *Decl = nullptr;
-    if (const auto *Member = dyn_cast<MemberExpr>(E))
-      Decl = Member->getMemberDecl();
-    else if (const auto *Ref = dyn_cast<DeclRefExpr>(E))
-      Decl = Ref->getDecl();
-    if (!Decl || !Decl->getIdentifier())
-      return false;
+    // The object of `this` itself only where `this` is the own object; the
+    // actor a member holds, wherever.
+    if (bool bOfThis = false; provenOwnObject(E, &bOfThis))
+      return !bOfThis || ThisIsOwn;
     const auto *Ref = dyn_cast<DeclRefExpr>(E);
-    if (namedAsOwnObject(E))
-      return !Ref || !isa<VarDecl>(Decl) || isUnchangedAt(Ref);
-    return Ref && isActorObjectParameter(Decl) && isUnchangedAt(Ref);
+    return Ref && isActorObjectParameter(Ref->getDecl()) && isUnchangedAt(Ref);
   };
   return pointeeRelation(Object, NamesOwnObject, Context);
 }
@@ -2755,8 +2748,9 @@ static const Expr *collectionObject(const Expr *E, int Depth = 0) {
   return nullptr;
 }
 
-/// Whether \p E is the root of the own object: `this`, what is named for it,
-/// like `pThis`, or an unchanged local copy of one, like `auto *pSelf = this`.
+/// Whether \p E is the root of the own object: `this`, what is proven to be
+/// it (provenOwnObject), like `pThis` of `auto pThis = m_pThis`, a parameter
+/// given it, or an unchanged local copy of one, like `auto *pSelf = _pActor`.
 static bool isOwnRoot(const Expr *E, int Depth = 0) {
   if (stackNearlyExhausted())
     return withStack([&] { return isOwnRoot(E, Depth); });
@@ -2771,15 +2765,15 @@ static bool isOwnRoot(const Expr *E, int Depth = 0) {
       break;
     E = Cast->getSubExpr()->IgnoreParenImpCasts();
   }
-  if (isa<CXXThisExpr>(E))
+  if (isa<CXXThisExpr>(E) || provenOwnObject(E))
     return true;
   const auto *Ref = dyn_cast<DeclRefExpr>(E);
   if (!Ref)
     return false;
-  // Named for it, and not changed, also a parameter given it, `_pActor` of a
-  // static or free function.
-  if (namedAsOwnObject(Ref) || isActorObjectParameter(Ref->getDecl()))
-    return !isa<VarDecl>(Ref->getDecl()) || isUnchangedAt(Ref);
+  // A parameter given it, `_pActor` of a static or free function, not
+  // changed.
+  if (isActorObjectParameter(Ref->getDecl()))
+    return isUnchangedAt(Ref);
   const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
   return Local && Local->hasLocalStorage() && !isa<ParmVarDecl>(Local) &&
          Local->getInit() && Local->getType()->isPointerType() &&

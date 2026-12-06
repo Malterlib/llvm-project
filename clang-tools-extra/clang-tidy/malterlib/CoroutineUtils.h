@@ -1422,11 +1422,19 @@ bool onlyConstructsOrDestroys(const FunctionDecl *Function,
 /// object of the actor the function runs on, used like `this`.
 bool isActorObjectParameter(const ValueDecl *Declaration);
 
-/// Whether \p E, a member or a variable, names the own object of the actor,
-/// like `m_pThis` or `pThis`: its name ends in `This`. The one place that
-/// tells the own object by what names it; relationToOwnActor, isOwnRoot and
-/// namesOwnObject ask it.
-bool namedAsOwnObject(const Expr *E);
+/// Whether \p E is the own object of the actor by what it is made from, not
+/// by its name: `this` (or the explicit object); the member the framework
+/// macro DelegatedActorImplementationMacro declares (told by the macro
+/// expansion its declaration is written in), `m_pThis`, read on such an
+/// object; or a local, also a lambda's init capture, initialized from one of
+/// them and never given another value, `auto pThis = m_pThis`, also as a
+/// lambda captures it, `[pThis]`. Through casts to a base, `*` and `&`. Never
+/// a parameter (isActorObjectParameter tells `_pActor` of a static or free
+/// function). The one place that tells the own object other than `this`;
+/// relationToOwnActor, isOwnRoot and namesOwnObject ask it. \p bOfThis is
+/// set when what is proven is the object of `this` itself (not the actor a
+/// member holds), which is the own object only where `this` is.
+bool provenOwnObject(const Expr *E, bool *bOfThis = nullptr);
 
 /// Whether \p E refers to the object of the actor the code it is in runs on:
 /// what refersToOwnObject accepts, or such a parameter, `_pThis`, also

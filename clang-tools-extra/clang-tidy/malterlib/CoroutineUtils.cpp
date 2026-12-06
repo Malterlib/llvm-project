@@ -32,6 +32,7 @@
 #include "clang/Analysis/CFG.h"
 #include "clang/Basic/Builtins.h"
 #include "clang/Basic/SourceManager.h"
+#include "clang/Lex/Lexer.h"
 #include "clang/Sema/Sema.h"
 #include "clang/Serialization/ASTReader.h"
 #include "clang/Serialization/ASTWriter.h"
@@ -9667,32 +9668,123 @@ static bool namesThis(const Expr *E) {
   return isa<CXXThisExpr>(E) || namesExplicitObject(E);
 }
 
-bool namedAsOwnObject(const Expr *E) {
-  const ValueDecl *Decl = nullptr;
-  if (const auto *Member = dyn_cast_or_null<MemberExpr>(E))
-    Decl = Member->getMemberDecl();
-  else if (const auto *Ref = dyn_cast_or_null<DeclRefExpr>(E))
-    Decl = Ref->getDecl();
-  return Decl && Decl->getIdentifier() &&
-         identifierTextOf(Decl).ends_with("This");
+/// Whether \p Declaration is written by an expansion of the framework macro
+/// DelegatedActorImplementationMacro, also one another macro expands to.
+static bool declaredByDelegatedActorMacro(const Decl *Declaration) {
+  const ASTContext &Context = Declaration->getASTContext();
+  const SourceManager &SM = Context.getSourceManager();
+  for (SourceLocation Loc = Declaration->getLocation(); Loc.isMacroID();
+       Loc = SM.getImmediateMacroCallerLoc(Loc))
+    if (Lexer::getImmediateMacroName(Loc, SM, Context.getLangOpts()) ==
+        DelegatedActorImplementationMacro)
+      return true;
+  return false;
+}
+
+/// The kinds a name still tells, STOPPED for the coordinator's decision
+/// (REDESIGN-STATE.md Assignment 48 item 2): each is the own object by a
+/// convention of the checks that the rule doesn't state yet, so it keeps what
+/// it had. A parameter named for it, `_pThis`, of a static or free function
+/// of a phase, whose every call is checked to give no part of another actor
+/// (ActorPhaseCheck's checkPhaseUse), or of a constructor of a class that
+/// doesn't derive from CActor, a helper made with the actor (the constructions
+/// malterlib-actor-dispatch-this checks), `CStop(CApp *_pThis)`. A pointer
+/// member named for it, `m_pThis`, written by hand in a class that doesn't
+/// derive from CActor, read on its own object: a helper that holds the actor
+/// it is made with, like a CActorInternal or a guard `CStopper{this}`.
+static bool namedOwnObjectStopped(const Expr *E) {
+  auto NamedForIt = [](const ValueDecl *Decl) {
+    return Decl->getIdentifier() && identifierTextOf(Decl).ends_with("This");
+  };
+  auto Helper = [](const DeclContext *Class) {
+    return !derivesFrom(dyn_cast_or_null<CXXRecordDecl>(Class), {"CActor"});
+  };
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
+    const auto *Parameter = dyn_cast<ParmVarDecl>(Ref->getDecl());
+    const auto *Function =
+        Parameter ? dyn_cast<FunctionDecl>(Parameter->getDeclContext())
+                  : nullptr;
+    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
+    return Function && NamedForIt(Parameter) &&
+           (((!Method || Method->isStatic()) && contextPhases(Function)) ||
+            (isa_and_nonnull<CXXConstructorDecl>(Method) &&
+             Helper(Method->getParent()))) &&
+           isUnchangedAt(Ref);
+  }
+  const auto *Member = dyn_cast<MemberExpr>(E);
+  const auto *Field =
+      Member ? dyn_cast<FieldDecl>(Member->getMemberDecl()) : nullptr;
+  return Field && NamedForIt(Field) && Field->getType()->isPointerType() &&
+         Helper(Field->getParent()) &&
+         namesThis(Member->getBase()->IgnoreParenImpCasts());
+}
+
+namespace {
+/// What provenOwnObject proved: `This`, the object of `this` itself (also
+/// through a local copy of it); `Held`, the actor a member or a parameter
+/// holds, which is the own one whatever object `this` is.
+enum class EProvenOwn { No, This, Held };
+} // namespace
+
+static EProvenOwn provenOwnObjectImpl(const Expr *E, int Depth) {
+  if (stackNearlyExhausted())
+    return withStack([&] { return provenOwnObjectImpl(E, Depth); });
+  if (!E || Depth > 8)
+    return EProvenOwn::No;
+  E = E->IgnoreParenImpCasts();
+  // The same object: cast to a base or to const, dereferenced or its address
+  // taken, `auto &App = *this`.
+  for (;;) {
+    if (const auto *Cast = dyn_cast<ExplicitCastExpr>(E);
+        Cast && (Cast->getCastKind() == CK_DerivedToBase ||
+                 Cast->getCastKind() == CK_UncheckedDerivedToBase ||
+                 Cast->getCastKind() == CK_NoOp)) {
+      E = Cast->getSubExpr()->IgnoreParenImpCasts();
+      continue;
+    }
+    if (const auto *Unary = dyn_cast<UnaryOperator>(E);
+        Unary && (Unary->getOpcode() == UO_Deref ||
+                  Unary->getOpcode() == UO_AddrOf)) {
+      E = Unary->getSubExpr()->IgnoreParenImpCasts();
+      continue;
+    }
+    break;
+  }
+  if (namesThis(E))
+    return EProvenOwn::This;
+  if (namedOwnObjectStopped(E))
+    return EProvenOwn::Held;
+  if (const auto *Member = dyn_cast<MemberExpr>(E))
+    return isa<FieldDecl>(Member->getMemberDecl()) &&
+                   declaredByDelegatedActorMacro(Member->getMemberDecl()) &&
+                   provenOwnObjectImpl(Member->getBase(), Depth + 1) !=
+                       EProvenOwn::No
+               ? EProvenOwn::Held
+               : EProvenOwn::No;
+  const auto *Ref = dyn_cast<DeclRefExpr>(E);
+  const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
+  if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
+      !Local->getInit() || isChangedVariable(Local) || !isUnchangedAt(Ref))
+    return EProvenOwn::No;
+  return provenOwnObjectImpl(Local->getInit(), Depth + 1);
+}
+
+bool provenOwnObject(const Expr *E, bool *bOfThis) {
+  const EProvenOwn Proven = provenOwnObjectImpl(E, 0);
+  if (bOfThis)
+    *bOfThis = Proven == EProvenOwn::This;
+  return Proven != EProvenOwn::No;
 }
 
 /// Whether \p E is what names the own object: `this`, also an explicit
-/// object, or a member of it that refers to its owner, which Malterlib names
-/// after `this`, like `m_pThis`, and with \p Parameters, a parameter given
-/// the object of the current actor, `_pThis`, whose copy no lambda the use is
-/// in changes.
+/// object, or what is proven to be it (provenOwnObject), like the `m_pThis`
+/// of a delegated implementation, and with \p Parameters, a parameter given
+/// the object of the current actor, `_pActor`, whose copy no lambda the use
+/// is in changes.
 static bool namesOwnObject(const Expr *E, bool Parameters,
                            ASTContext *Context) {
-  if (namesThis(E))
+  if (namesThis(E) || provenOwnObject(E))
     return true;
-  if (const auto *Member = dyn_cast<MemberExpr>(E)) {
-    const ValueDecl *Decl = Member->getMemberDecl();
-    return namesThis(Member->getBase()->IgnoreParenImpCasts()) &&
-           namedAsOwnObject(Member) &&
-           (Decl->getType()->isReferenceType() ||
-            Decl->getType()->isPointerType());
-  }
   const auto *Ref = dyn_cast<DeclRefExpr>(E);
   const auto *Variable = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
   return Parameters && Variable && isActorObjectParameter(Variable) &&

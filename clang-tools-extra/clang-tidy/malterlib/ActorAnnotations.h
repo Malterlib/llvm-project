@@ -99,6 +99,11 @@ inline constexpr llvm::StringLiteral AnnotationRemovesNoEntries =
 /// (a provisional name: the one place it is spelled).
 inline constexpr llvm::StringLiteral RemovesNoEntriesMacro =
     "DMibRemovesNoEntries";
+/// The framework macro that declares, in a delegated implementation of an
+/// actor, the member that points to the actor, `d_ThisType *m_pThis`
+/// (provenOwnObject).
+inline constexpr llvm::StringLiteral DelegatedActorImplementationMacro =
+    "DMibDelegatedActorImplementation";
 
 /// The annotations of functions that return an async destroy, read by
 /// malterlib-async-destroy (asyncDestroyOf), each with the name of its macro
@@ -540,8 +545,9 @@ const FunctionDecl *enclosingPhaseFunction(const Stmt *S, ASTContext &Context);
 unsigned contextPhases(const FunctionDecl *Function);
 
 /// Whether \p Object is the object of the actor whose phase the context is:
-/// `this`, or what is named for it, like the `pThis` of a static function or
-/// the `m_pThis` of a protocol, also through unchanged local copies, and what
+/// `this`, or what is proven to be it (provenOwnObject), like the `m_pThis`
+/// of a delegated implementation and unchanged local copies, or a parameter
+/// given it, like the `_pActor` of a static function, and what
 /// it holds by value or owns (objectRelation, isHeldByValue). Not what a
 /// pointer or reference member points to, which can be another actor, like a
 /// member `m_pApp`, nor an actor an owning pointer points to. Null is the own
