@@ -439,9 +439,9 @@ private:
               const Decl *Owner = nullptr);
   unsigned context(EContext Kind, const Stmt *Anchor, unsigned Parent);
   void index(unsigned Ctx, const Stmt *Subtree);
-  /// The `thread_local`s whose initializer is being spliced at an access
-  /// (variablePlace): not again inside it.
-  llvm::DenseSet<const VarDecl *> SplicingThreadLocals;
+  /// The `thread_local`s whose initializer the root splices (variablePlace):
+  /// once, at the access lowered first; not again, also not inside it.
+  llvm::DenseSet<const VarDecl *> SplicedThreadLocals;
 
   // Blocks and instructions.
   CInstruction &emit(EOp Op, unsigned Ctx, const Stmt *Source);
@@ -4120,14 +4120,18 @@ COperand CLowering::variablePlace(unsigned Ctx, const ValueDecl *Declared,
     // A namespace-scope or class-static `thread_local` with a dynamic
     // initializer: an access runs it the first time in each thread, as a
     // static local's runs once (the same `once` splice, with its exceptional
-    // way; the seventh review's #7). Not in its own initializer's root, nor
-    // in its own initializer.
+    // way; the seventh review's #7). ONCE IN A ROOT, at the access lowered
+    // first: a later access is one after which it may have run, which an
+    // access through the `once` join already is (the third lowering review's
+    // D: spliced at every access, a chain of them each using the one before
+    // twice was exponential). Not in its own initializer's root, nor in its
+    // own initializer.
     const Expr *Init = splicedThreadLocalInitializer(Variable);
     if (Storage == ERoot::ThreadLocal && Init &&
         !(Root.Kind == ERootKind::VariableInitializer &&
           Root.Variable &&
           Root.Variable->getCanonicalDecl() == Variable->getCanonicalDecl()) &&
-        SplicingThreadLocals.insert(Variable->getCanonicalDecl()).second) {
+        SplicedThreadLocals.insert(Variable->getCanonicalDecl()).second) {
       const unsigned Once = context(EContext::StaticInitializer, Ref, Ctx);
       Contexts[Once].ResultObject = Slot;
       const unsigned First = IR.block();
@@ -4139,7 +4143,6 @@ COperand CLowering::variablePlace(unsigned Ctx, const ValueDecl *Declared,
       storeInto(Ctx, Ref, Slot, Init, valueOf(Once, Init));
       endFullExpression(Once, Ref, true);
       jump(After);
-      SplicingThreadLocals.erase(Variable->getCanonicalDecl());
     }
     if (Variable->getType()->isReferenceType())
       return Variable->getType()->getPointeeType()->isFunctionType()
