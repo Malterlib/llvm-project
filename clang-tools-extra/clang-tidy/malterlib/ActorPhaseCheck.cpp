@@ -6384,6 +6384,37 @@ void ActorPhaseCheck::checkView(const Expr *View, const FieldDecl *Field,
     });
     if (!s_pExpanded->insert(Variable).second)
       return;
+    // The range of a range-based `for`: the loop only makes its begin
+    // iterator, whose uses are the loop's and what its variable is bound to
+    // (checkIteratorUses), and its end, which it compares with.
+    if (Declaration)
+      for (const DynTypedNode &Up : instantiatedParents(*Declaration, Context))
+        if (const auto *Loop = Up.get<CXXForRangeStmt>();
+            Loop && Loop->getRangeStmt() == Declaration) {
+          if (const auto *Begin =
+                  Loop->getBeginStmt() && Loop->getBeginStmt()->isSingleDecl()
+                      ? dyn_cast<VarDecl>(Loop->getBeginStmt()->getSingleDecl())
+                      : nullptr) {
+            checkIteratorUses(Begin, Field, Phases, Context, Object, Depth + 1,
+                              View);
+            // A loop variable that is the iterator itself (what `*` of it
+            // gives is of its class): its uses too.
+            const auto *IteratorClass =
+                Begin->getType().getNonReferenceType()->getAsCXXRecordDecl();
+            const VarDecl *Element = Loop->getLoopVariable();
+            const auto *ElementClass =
+                Element ? Element->getType().getNonReferenceType()
+                              ->getAsCXXRecordDecl()
+                        : nullptr;
+            if (IteratorClass && ElementClass &&
+                IteratorClass->getCanonicalDecl() ==
+                    ElementClass->getCanonicalDecl())
+              checkIteratorUses(Element, Field, Phases, Context, Object,
+                                Depth + 1, View);
+          } else
+            reportGivenAway(View, Field, nullptr, Context);
+          return;
+        }
     for (const DeclRefExpr *Ref : referencesTo(Enclosing, Variable))
       checkView(Ref, Field, Phases, Context, Object, Depth + 1);
     return;
