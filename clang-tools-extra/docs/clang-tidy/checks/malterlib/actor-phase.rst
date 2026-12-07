@@ -88,8 +88,10 @@ headers that each one sees, so together they verify the whole program:
   aggregate's initialization, an assignment, a copy of the object) must be the
   own object of the code that gives it or what that object holds by value, as
   a call of a static or free function of a phase is verified, or null; a use
-  that changes the member otherwise, and a pointer formed to a function with
-  such a parameter, are reported. A copy of an object with such a member is
+  that changes a pointer member otherwise, and a pointer formed to a function
+  with such a parameter, are reported (a reference member can't be bound
+  again: what a use changes through it is the actor, and its initializer is
+  its one store). A copy of an object with such a member is
   reported at its class's copy constructor or assignment (once, at the class
   where they are implicit): the object copied may be another actor's. It is a
   misuse, crediting nothing, on what isn't a pointer or a reference, on a

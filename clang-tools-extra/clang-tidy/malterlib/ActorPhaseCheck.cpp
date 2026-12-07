@@ -920,10 +920,13 @@ bool ActorPhaseCheck::checkOwnActor(const MatchFinder::MatchResult &Result) {
     return true;
   }
   // Any use of a member declared so that changes it: an assignment is a
-  // store, anything else can't be told.
+  // store, anything else can't be told. Of a pointer only: a reference can't
+  // be bound again, so what a use changes through it is the actor it refers
+  // to, and its one store is its initializer (told above).
   if (const auto *Member = Nodes.getNodeAs<MemberExpr>("member")) {
     const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
-    if (Field && declaredOwnActor(Field) && !unanswerable(Member)) {
+    if (Field && declaredOwnActor(Field) &&
+        !Field->getType()->isReferenceType() && !unanswerable(Member)) {
       CUseClassifier Classifier(Context);
       CUseClassifier::CUse Use{Context};
       if (const Stmt *Change = Classifier.changeOf(Member, false, Use)) {
