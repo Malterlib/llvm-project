@@ -1107,8 +1107,16 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
   // A `decl kept` object: a static variable's, one it extends, a default's
   // temporary (N12): never listed, never required to end.
   std::vector<bool> bKept(nObjects);
-  // Where each object is made: the statement and context of its `decl`.
+  // Where each object is made: the statement and context of its first
+  // `decl`; and of its `decl` in each splice instance (a local's place is
+  // its declaration's in every copy of its code, CContextInfo::Instance).
   std::vector<std::pair<const Stmt *, unsigned>> MadeAt(nObjects);
+  llvm::DenseMap<std::pair<unsigned, unsigned>,
+                 std::pair<const Stmt *, unsigned>>
+      MadeIn;
+  auto InstanceOf = [&](unsigned Ctx) {
+    return Ctx < IR.Contexts.size() ? IR.Contexts[Ctx].Instance : 0;
+  };
   for (const CBlock &Block : IR.Blocks)
     for (const CInstruction &Made : Block.Instructions)
       if (Made.Op == EOp::Decl && Made.Target.Kind == EOperand::Place)
@@ -1118,7 +1126,22 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
             (Made.Kind == 2 ? bFrame : bKept)[It->second] = true;
           if (!MadeAt[It->second].first)
             MadeAt[It->second] = {Made.Source, Made.Context};
+          MadeIn.try_emplace({InstanceOf(Made.Context), It->second},
+                             Made.Source, Made.Context);
         }
+  // Where \p Object was made in the copy of the code \p Ctx is evaluated in:
+  // of the innermost context from \p Ctx out whose instance made it.
+  auto MadeFor = [&](unsigned Object, unsigned Ctx) {
+    for (unsigned At = Ctx; At < IR.Contexts.size();
+         At = IR.Contexts[At].Parent) {
+      if (const auto It = MadeIn.find({IR.Contexts[At].Instance, Object});
+          It != MadeIn.end())
+        return It->second;
+      if (At == 0)
+        break;
+    }
+    return MadeAt[Object];
+  };
   const bool bDefault = IR.Kind == ERootKind::DefaultArgument ||
                         IR.Kind == ERootKind::DefaultInitializer;
   for (unsigned iObject = 0; iObject < nObjects; ++iObject) {
@@ -1488,10 +1511,11 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
       if (!bFramePlace[Object] || bFrame[Object] || bParameter[Object])
         continue;
       bool bLeaves = !bKept[Object] && (Before[Object] & Alive);
-      if (bLeaves && Target->second)
-        bLeaves =
-            isWithin(IR, Context, MadeAt[Object].first, MadeAt[Object].second,
-                     Target->second->getTryBlock());
+      if (bLeaves && Target->second) {
+        const auto [Source, Ctx] = MadeFor(Object, Thrower.Context);
+        bLeaves = isWithin(IR, Context, Source, Ctx,
+                           Target->second->getTryBlock());
+      }
       if (bLeaves && !Listed.contains(Object))
         Stats.add("a landing that doesn't unwind a place it leaves",
                   Thrower.Anchor, placeIn(IR, Places[Object]));

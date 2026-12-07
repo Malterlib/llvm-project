@@ -509,6 +509,9 @@ struct CContextInfo {
   unsigned Parent = 0;
   /// Of a default member initializer's use, the member it initializes.
   const Decl *Declaration = nullptr;
+  /// Its splice instance, the copy of code it lowers (the lowering's
+  /// CContext::Instance; LOWERING.md §5.13).
+  unsigned Instance = 0;
 };
 
 /// What a root is (LOWERING.md §8).
