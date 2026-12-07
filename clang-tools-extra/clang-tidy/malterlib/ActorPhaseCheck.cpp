@@ -2414,7 +2414,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     // `mp_pInternal->~CInternal()`.
     if (const Expr *Object = Destroy->getImplicitObjectArgument()) {
       checkFlagHolderAssignment(Destroy, Object, Context,
-                                /*Pointee=*/Destroy->isArrow());
+                                /*Pointee=*/Destroy->isArrow(),
+                                /*Destroys=*/true);
     }
     return;
   }
@@ -2450,8 +2451,14 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     const auto *Unary =
         Address ? dyn_cast<UnaryOperator>(Address->IgnoreParenImpCasts())
                 : nullptr;
+    // `std::destroy_at` destroys the object; the others make it again or
+    // write its bytes.
+    const auto *Call = dyn_cast<CallExpr>(Placement);
+    const bool Destroys = Call && Call->getDirectCallee() &&
+                          isNamedAs(Call->getDirectCallee(), "::std::destroy_at");
     if (Unary && Unary->getOpcode() == UO_AddrOf)
-      checkFlagHolderAssignment(Placement, Unary->getSubExpr(), Context);
+      checkFlagHolderAssignment(Placement, Unary->getSubExpr(), Context,
+                                /*Pointee=*/false, Destroys);
     // Given by reference, `fg_MemClear(mp_State)`.
     else if (Address && Address->IgnoreParenImpCasts()->isGLValue() &&
              Address->IgnoreParenImpCasts()->getType()->isRecordType())
@@ -3609,7 +3616,7 @@ void ActorPhaseCheck::checkEntryClearedDeclaration(const Decl *Declared,
 void ActorPhaseCheck::checkFlagHolderAssignment(const Expr *Assignment,
                                                 const Expr *Target,
                                                 ASTContext &Context,
-                                                bool Pointee) {
+                                                bool Pointee, bool Destroys) {
   if (unanswerable(Target))
     return;
   // Not what never runs, like in a branch of an `if constexpr` that is
@@ -3634,9 +3641,18 @@ void ActorPhaseCheck::checkFlagHolderAssignment(const Expr *Assignment,
   {
     llvm::SmallVector<const FieldDecl *, 4> Collections;
     heldCollections(Type, Collections);
+    // What ends as a whole with everything it holds: the object destroyed;
+    // what an owning pointer owns, which whatever is done with the pointer
+    // (cleared, reset, assigned, swapped, given up) ends, keeps or hands over
+    // whole.
+    const auto *Record = Type->getAsCXXRecordDecl();
+    const bool Owner = Record && Record->hasDefinition() &&
+                       !ownedType(Record->getDefinition()).isNull();
+    const QualType Whole = Destroys || Owner ? Type : QualType();
     for (const FieldDecl *Collection : Collections)
       checkChange(Assignment, Target, nullptr, Collection,
-                  *walkedPhases(Collection), Context);
+                  *walkedPhases(Collection), Context, /*Kept=*/false,
+                  /*Receiver=*/nullptr, Whole);
   }
   llvm::SmallVector<const FieldDecl *, 2> Flags;
   heldPhaseFlags(Type, Flags);
@@ -6652,7 +6668,8 @@ static bool rootRemovesFrom(const Decl *Owner, const FieldDecl *Member,
 void ActorPhaseCheck::checkChange(const Expr *Site, const Expr *Object,
                                   const Expr *Key, const FieldDecl *Field,
                                   unsigned Phases, ASTContext &Context,
-                                  bool Kept, const ValueDecl *Receiver) {
+                                  bool Kept, const ValueDecl *Receiver,
+                                  QualType Whole) {
   // Kept in a member declared to lose entries in the same phases, whose uses
   // are checked as its own in every unit.
   if (Kept && Receiver &&
@@ -6741,8 +6758,20 @@ void ActorPhaseCheck::checkChange(const Expr *Site, const Expr *Object,
   // CRemovals): wherever it is but in the constructor or destructor of its
   // class acting on its own object, also in a function of the member's
   // phases or by a fresh key; once, of the code that runs (not a template's
-  // pattern, which isn't lowered).
-  if (!entryClearedPointers(Field).empty() &&
+  // pattern, which isn't lowered). Not where the object that holds both the
+  // member and its pointers ends as a whole (Whole), which ends the pointers
+  // with the entries; where it holds the member but not a pointer, which
+  // outlives the entries, it is one.
+  const llvm::ArrayRef<const FieldDecl *> Pointers = entryClearedPointers(Field);
+  const bool EndsWithPointers =
+      !Whole.isNull() && llvm::all_of(Pointers, [&](const FieldDecl *Pointer) {
+        llvm::SmallVector<const FieldDecl *, 1> Held;
+        heldFields(
+            Whole, [&](const FieldDecl *Each) { return Each == Pointer; },
+            Held);
+        return !Held.empty();
+      });
+  if (!Pointers.empty() && !EndsWithPointers &&
       !(removalsAllowedIn(Enclosing, Deferred, Field, ActorPhase_ClearedOnly) &&
         isOwnActorObject(Object, &Context)) &&
       !(Enclosing && Enclosing->isDependentContext())) {

@@ -112,18 +112,24 @@ private:
   void reportGivenAway(const Expr *Site, const FieldDecl *Field,
                        const NamedDecl *To, ASTContext &Context);
   /// \p Pointee: \p Target points to the object (a destructor called
-  /// through `->`).
+  /// through `->`). \p Destroys: \p Assignment destroys the object (a
+  /// destructor call, `std::destroy_at`).
   void checkFlagHolderAssignment(const Expr *Assignment, const Expr *Target,
-                                 ASTContext &Context, bool Pointee = false);
+                                 ASTContext &Context, bool Pointee = false,
+                                 bool Destroys = false);
   /// \p Kept: \p Site keeps a view of the collection where it can outlive
   /// the function, in \p Receiver where that is a member: a constructor,
   /// destructor or default member initializer, which may remove themselves,
   /// report it as given away, and a member declared DMibActorEntries with the
-  /// same phases follows it.
+  /// same phases follows it. \p Whole: the type of the object \p Site ends,
+  /// keeps or hands over as a whole, with everything it holds (a destructor
+  /// call, `std::destroy_at`, what an owning pointer does with what it owns);
+  /// null otherwise.
   void checkChange(const Expr *Site, const Expr *Object, const Expr *Key,
                    const FieldDecl *Field, unsigned Phases,
                    ASTContext &Context, bool Kept = false,
-                   const ValueDecl *Receiver = nullptr);
+                   const ValueDecl *Receiver = nullptr,
+                   QualType Whole = QualType());
   /// Reports what the verification of the annotations finds
   /// (verifyAnnotations).
   void reportVerification(const CVerifyFinding &Finding, ASTContext &Context);
