@@ -1011,8 +1011,8 @@ private:
 
   // `DMibReturnsPart` (CONTRACTS.md §2.9 (2), SOLVER.md §9e): what a `return`
   // gives, proven `partOf` the root the function declares, on value forms
-  // alone, as the old engine accepts them (its CPartProof, replicated form by
-  // form: REDESIGN-STATE.md Assignment 34 item 1).
+  // alone, form by form as the old engine accepted them (REDESIGN-STATE.md
+  // Assignment 34 item 1).
   /// The function whose returns are judged.
   const FunctionDecl *PartFunction = nullptr;
   /// What a `return` gives: the value a root slot parameter of the VALUE
@@ -1038,13 +1038,12 @@ private:
   bool partLocal(unsigned Place);
   std::optional<llvm::DenseSet<unsigned>> PartLocals;
   const llvm::DenseSet<unsigned> *AssumedPartLocals = nullptr;
-  /// \p Operand may point to a whole object, not into an array (the old
-  /// engine's namesWholeObject and wholeObjectPointer, through every spelling
-  /// the lowering normalizes): `this`, the address of a variable or of a
-  /// member that isn't an array, `&*` of one, any arm of a conditional (a
-  /// comma, a statement expression, a lambda called in place) that is one, a
-  /// conversion to a base or adding const of one, a local or a temporary a
-  /// reference extends holding one or whose values can't be told.
+  /// \p Operand may point to a whole object, not into an array (through
+  /// every spelling the lowering normalizes): `this`, the address of a
+  /// variable or of a member that isn't an array, `&*` of one, any arm of a
+  /// conditional (a comma, a statement expression, a lambda called in place)
+  /// that is one, a conversion to a base or adding const of one, a local or a
+  /// temporary a reference extends holding one or whose values can't be told.
   bool partWhole(const COperand &Operand, llvm::DenseSet<unsigned> &Seen);
   /// \p Operand, a pointer a step by a number is applied to, may be null
   /// there: null; any arm of a conditional (a comma, a statement expression,
@@ -1077,7 +1076,7 @@ private:
   /// The value a root slot parameter of the VALUE reading holds, `return
   /// _Slot;`, `return *_Slot;`, `return *_pSlot;`: a reference or a pointer
   /// to a pointer to const, that the body doesn't change; only as the whole
-  /// operand of the return (the old engine's slotValue).
+  /// operand of the return.
   bool partSlotValue(const COperand &Operand);
   /// \p Declared is a parameter of the function declared `DMibReturnsPart`.
   bool partRootParameter(const Decl *Declared) const;
@@ -1176,8 +1175,7 @@ private:
 
   // `DMibKeepsGivenFunction` (CONTRACTS.md §2.6, SOLVER.md §9h): every use
   // of the kept parameter's value in the annotated function's own body,
-  // followed as the old engine follows it (AnnotationVerifier.cpp letGo) on
-  // the IR's def-use alone: through a recognised move or forward, a copy or
+  // followed on the IR's def-use alone: through a recognised move or forward, a copy or
   // move into a temporary of the full expression (a by-copy capture of a
   // lambda called in place), a derived-to-base step, an address formed for
   // a reference's binding, a load; consumed by a callee that vouches (C1, the
@@ -7066,7 +7064,7 @@ CVerification::CPath
 CVerification::parameterPath(const Decl *Parameter) const {
   const auto *Given = dyn_cast_or_null<ParmVarDecl>(declaredAs(Parameter));
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
-  // A constructor's parameter too (the old engine's annotatedAlike); what a
+  // A constructor's parameter too; what a
   // constructor is given is judged at the call against null alone.
   // In a lambda that leaves, a parameter of the member function it was made
   // in, captured by reference: on the object its `this` capture points to.

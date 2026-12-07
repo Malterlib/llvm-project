@@ -44,7 +44,8 @@ inline constexpr llvm::StringLiteral DefaultNewEngineRules =
 /// other rule is the new engine's alone: the old engines of
 /// DMibStaticStorage, DMibActorEntriesOf (list B), DMibKeepsGivenFunction
 /// (list C), list D and DMibReturnsPart (list E) were removed;
-/// DMibNotGivenBack and DMibRunsGivenFunctionInPlace never had one.
+/// DMibNotGivenBack, DMibRunsGivenFunctionInPlace and DMibActorEntryCleared
+/// never had one.
 bool hasOldEngine(EAnnotation Annotation);
 
 /// Which engine decides each rule of a check. A rule without an old engine

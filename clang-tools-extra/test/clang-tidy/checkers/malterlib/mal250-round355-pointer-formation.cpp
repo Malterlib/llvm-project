@@ -1,8 +1,8 @@
 // RUN: %check_clang_tidy -check-suffix=PHASE -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
 // Round 355, static-storage finding 1: the pointer-formation rule holds for
-// EVERY parameter annotation whose arguments list B verifies, by one list
-// (verifiedParameterAnnotation: DMibStaticStorage, DMibActorEntriesOf):
+// EVERY parameter annotation whose arguments are verified at each call
+// (DMibStaticStorage, DMibActorEntriesOf):
 // naming a function, a member function, or a capture-less lambda converted
 // to a function pointer, that has such a parameter, is reported where it is
 // written, but as the callee of a direct call and in a call form the binder

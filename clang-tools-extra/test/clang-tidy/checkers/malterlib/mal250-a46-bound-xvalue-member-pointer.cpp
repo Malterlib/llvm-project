@@ -86,10 +86,11 @@ inline constexpr int gc_X = 1;
 struct CS { DMibStaticStorage int const *m_p = &gc_X; int const *m_q = &gc_X; };
 void fg_Store(CS &_s, int const *_pF)
 {
-	_s.*&CS::m_p = _pF; // W (the old engine reports the formation only)
+	_s.*&CS::m_p = _pF; // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:7: warning: a pointer to 'm_p', a member declared to point to what has s{{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:17: warning: 'm_p' is declared to point to what has static storage durati{{.*}}
 // CHECK-MESSAGES-OLD: :[[@LINE-3]]:7: warning: a pointer to 'm_p', a member declared to point to what has s{{.*}}
+// CHECK-MESSAGES-OLD: :[[@LINE-4]]:17: warning: 'm_p' is declared to point to what has static storage durati{{.*}}
 	_s.*&CS::m_q = _pF; // C not annotated
 	_s.*&CS::m_p = &gc_X; // C (the formation is reported, by both engines)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:7: warning: a pointer to 'm_p', a member declared to point to what has s{{.*}}

@@ -1283,8 +1283,8 @@ static bool discardsChild(const Stmt *S, const Stmt *Child) {
 namespace {
 
 /// THE condition of a const view (CONTRACTS.md §2.5.0, 2026-12-03; SOLVER.md
-/// §9, Assignment 29 item 1): the old engine's, taken from its code
-/// (AnnotationVerifier: `slotUse`, `collectionUse`, `formsView`). A view of
+/// §9, Assignment 29 item 1): the old engine's, taken from its code (its
+/// walks of a slot's and a collection's uses). A view of
 /// the declaration an expression names is const only where the walk from that
 /// expression through its parents meets one of the old engine's exemptions;
 /// nothing else makes a view const.
@@ -1304,8 +1304,8 @@ public:
   }
 
   /// Whether the view of a slot that the call \p Call gives (a reference to
-  /// it) forms where the call is, is const: the old engine walks from the
-  /// call as from a name of an annotated pointer (`slotResult`).
+  /// it) forms where the call is, is const: walked from the call as from a
+  /// name of an annotated pointer.
   bool isConstSlotResult(const Expr *Call) {
     return walk(Call, nullptr, false, false);
   }
@@ -1323,8 +1323,8 @@ public:
   const Stmt *DecidedFrom = nullptr;
 
 private:
-  /// The walk from \p E up through its parents (`slotUse`, or of a collection
-  /// `collectionUse`); \p bStatic: of a DMibStaticStorage declaration.
+  /// The walk from \p E up through its parents, of a slot or of a
+  /// collection; \p bStatic: of a DMibStaticStorage declaration.
   bool walk(const Expr *E, const ValueDecl *Declared, bool bCollection,
             bool bStatic) {
     const Stmt *At = E;
@@ -1702,11 +1702,6 @@ bool annotatedDeclaration(const Decl *Declared) {
 }
 
 } // namespace
-
-bool oldConstView(const Expr *E, const ValueDecl *Declared,
-                  ASTContext &Context) {
-  return COldFormation(Context).isConst(E, Declared);
-}
 
 /// The `try`s whose blocks \p S is in, innermost first, also through the
 /// statements the contexts it is in are evaluated for.
@@ -4531,9 +4526,8 @@ void CLowering::suspensionRoles(const Stmt *Subtree) {
         if (const FunctionDecl *Awaited =
                 awaitedFunction(Suspension->getOperand()))
           AwaitedOf[pastFullExpression(Resume)] = Awaited;
-      // The call a `co_await` awaits directly, as the old engine's
-      // verification of a kept callable reads it (AnnotationVerifier.cpp
-      // letGo, C2): its operand past these nodes only.
+      // The call a `co_await` awaits directly, as the verification of a kept
+      // callable reads it (C2): its operand past these nodes only.
       if (const auto *Await = dyn_cast<CoawaitExpr>(Suspension);
           Await && Await->getOperand() &&
           !Await->getOperand()->isInstantiationDependent()) {

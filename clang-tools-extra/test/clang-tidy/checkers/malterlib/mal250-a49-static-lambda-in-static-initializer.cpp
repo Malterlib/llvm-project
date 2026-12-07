@@ -1,12 +1,10 @@
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=DEF %s malterlib-coroutine-lambda-call %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=OLD %s malterlib-coroutine-lambda-call %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-coroutine-lambda-call.Engine: old}}" -- -I %S/Inputs
 
 // Assignment 49 item 2 (the full remote tier of af5e8807bc90, F5). A lambda with a static call operator called in place
 // inside the initializer of a static local, given the callable and only copying it: the initializer calls nothing that
 // isn't constexpr, so clang constant-evaluates it (it is accepted with `constinit`); it never runs and nothing is
-// copied: correct code (fix list 8, A-2's kind, as the same initializer without the static lambda). The old engine
-// reports it; the default engine is silent. The same initializer with a call that isn't constexpr runs, and lets the
-// callable go: reported by both.
+// copied: correct code (fix list 8, A-2's kind, as the same initializer without the static lambda): not reported. The
+// same initializer with a call that isn't constexpr runs, and lets the callable go: reported.
 // Second part: a closure written at an argument of a DMibRunsGivenFunctionInPlace parameter, capturing by reference a
 // name that holds the callable other than the parameter itself (the parameter of a static lambda called in place, an
 // init capture of a lambda called in place): correct code, reported until Assignment 50 item 2 (the stated limit "a
@@ -21,22 +19,17 @@ template <typename F> int fg_InPlace(DMibRunsGivenFunctionInPlace F &&_f) { retu
 
 DMibKeepsGivenFunction void fK1(CRun _f);
 void fK1(CRun _f) { static int Once = [&] { [](auto &g) static { CRun l = g; (void)l; }(_f); return 0; }(); (void)Once; } // C: constant
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:89: warning: 'fK1' is declared to keep the callable it is given (DMibKeep{{.*}}
 DMibKeepsGivenFunction void fK2(CRun _f);
 void fK2(CRun _f) { static int Once = [&] { [](CRun &g) static { CRun l = g; (void)l; }(_f); return 0; }(); (void)Once; } // C: constant
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:89: warning: 'fK2' is declared to keep the callable it is given (DMibKeep{{.*}}
 DMibKeepsGivenFunction void fK3(CRun _f);
 void fK3(CRun _f) { static int Once = [&] { [](auto &g) static { CRun l = g; (void)l; }(_f); fg_Nop(); return 0; }(); (void)Once; } // W: it runs
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:75: warning: 'fK3' is declared to keep the callable it is given (DMibKeep{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:89: warning: 'fK3' is declared to keep the callable it is given (DMibKeep{{.*}}
 DMibKeepsGivenFunction void fK4(CRun _f);
 void fK4(CRun _f) { static int Once = [&] { [](CRun &g) static { CRun l = g; (void)l; fg_Nop(); }(_f); return 0; }(); (void)Once; } // W: it runs
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:75: warning: 'fK4' is declared to keep the callable it is given (DMibKeep{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:99: warning: 'fK4' is declared to keep the callable it is given (DMibKeep{{.*}}
 DMibKeepsGivenFunction void fK5(CRun _f);
 void fK5(CRun _f) { static int Once = [&] { [](auto &g) static { fg_Store(g); }(_f); return 0; }(); (void)Once; } // W: it runs
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:75: warning: 'fK5' is declared to keep the callable it is given (DMibKeep{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:81: warning: 'fK5' is declared to keep the callable it is given (DMibKeep{{.*}}
 
 int fI1(DMibRunsGivenFunctionInPlace CRun const &_f) { [](CRun const &g) static { (void)fg_InPlace([&](int i) { return g(i); }); }(_f); return 0; } // C: the capture followed in the closure (Assignment 50 item 2)
 int fI2(DMibRunsGivenFunctionInPlace CRun const &_f) { [](auto &g) static { (void)fg_InPlace([&](int i) { return g(i); }); }(_f); return 0; } // C: the capture followed in the closure (Assignment 50 item 2)

@@ -36,6 +36,7 @@ bool hasOldEngine(EAnnotation Annotation) {
   case EAnnotation::ReturnsGivenThreadLocal:
   case EAnnotation::NotGivenBack:
   case EAnnotation::RunsGivenFunctionInPlace:
+  case EAnnotation::ActorEntryCleared:
     return false;
   }
   return false;

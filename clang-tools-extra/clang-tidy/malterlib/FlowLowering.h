@@ -419,10 +419,6 @@ void namedReferences(ASTContext &Context, llvm::ArrayRef<CRoot> Roots,
 bool declaresAnnotated(ASTContext &Context,
                        llvm::function_ref<bool(const Decl *)> Wanted,
                        bool bConstMembers = false);
-/// Whether the view of \p Declared formed where \p E names it is const by
-/// the old engine's condition (CONTRACTS.md §2.5.0, 2026-12-03).
-bool oldConstView(const Expr *E, const ValueDecl *Declared,
-                  ASTContext &Context);
 /// The root of the default \p Key (its expression, a `default`
 /// instruction's Key) of \p Declared, a member or a parameter.
 std::optional<CRoot> defaultRootOf(const Decl *Declared, const void *Key);

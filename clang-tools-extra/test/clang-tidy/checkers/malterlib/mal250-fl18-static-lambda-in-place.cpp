@@ -70,10 +70,8 @@ void f3() { [](CD *p) static { fg_Need(p); }(fg_Unknown()); } // W
 // CHECK-MESSAGES-OLD: :[[@LINE-1]]:40: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but wha{{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:40: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but wha{{.*}}
 // CHECK-MESSAGES-DEF: :[[@LINE-3]]:40: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but wha{{.*}}
-void f4() { [](CD *p) static { fg_Need(p); }(&g_D); } // C (a parameter given only static data; the old engine: a parameter)
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:40: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but wha{{.*}}
+void f4() { [](CD *p) static { fg_Need(p); }(&g_D); } // C (a parameter given only static data)
 void f5() { []() static { fg_Need(&g_D); }(); } // C
 void f6() { [](auto *p) static { fg_Need(p); }(&g_D); } // C
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:42: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage), but wha{{.*}}
 template <class T> int t_Constant = []() { [[assume(true)]]; return 0; }(); // C
 inline int g_UseConstant = t_Constant<int>;

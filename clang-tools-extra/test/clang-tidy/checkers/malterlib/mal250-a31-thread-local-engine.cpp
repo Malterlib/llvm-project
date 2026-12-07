@@ -3,9 +3,9 @@
 // RUN: clang-tidy --checks='-*,malterlib-thread-local-storage' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-thread-local-storage.Engine: new}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --check-prefix=NEW --implicit-check-not="warning:"
 
 // Assignment 31 (CONTRACTS.md §2.8, SOLVER.md §9d): list D on the new core is verified by malterlib-thread-local-storage
-// under its own option `Engine` (old, new, both). The engine runs only in a translation unit that declares a function
-// with one of this rule's annotations (the shortcut, keyed by this rule's annotations); a function it can't analyse is
-// warned once by this check, which a NOLINT suppresses; under `both` each difference between the engines is a report.
+// (its old engine was removed). The engine runs only in a translation unit that declares a function with one of this
+// rule's annotations (the shortcut, keyed by this rule's annotations); a function it can't analyse is warned once by
+// this check, which a NOLINT suppresses.
 // RAN: exclusion-engine ran
 // SKIPPED: exclusion-engine not run: the translation unit declares nothing this rule verifies
 #include "malterlib-actor-phase.h"

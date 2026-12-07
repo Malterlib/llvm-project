@@ -2065,8 +2065,8 @@ const ParmVarDecl *parameterOfArgument(const CallExpr *Call,
 /// Whether \p Of and \p To, references and qualifiers aside, are the same
 /// type or classes related by inheritance in either direction (round 345):
 /// what an object of the one type may be of the other. The one test, for
-/// the verification of what is given to a collection (CProof::argument) and
-/// the credit's canGiveBack alike.
+/// the verification of what is given to a collection and the credit's
+/// canGiveBack alike.
 bool relatedByInheritance(QualType Of, QualType To);
 
 bool canGiveBack(QualType Parameter, QualType Referent,

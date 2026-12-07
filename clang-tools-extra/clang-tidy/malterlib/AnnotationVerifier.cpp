@@ -1020,9 +1020,6 @@ struct CPath {
   bool Valid = false;
   llvm::SmallVector<std::pair<const Decl *, unsigned>, 4> Steps;
 
-  bool operator==(const CPath &Other) const {
-    return Valid && Other.Valid && Steps == Other.Steps;
-  }
   /// Of `this` itself, or a base of it.
   bool isThis() const {
     return Valid && llvm::all_of(Steps, [](const auto &Step) {

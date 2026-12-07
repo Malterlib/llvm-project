@@ -3478,8 +3478,8 @@ void ThreadLocalStorageCheck::onEndOfTranslationUnit() {
 }
 
 void ThreadLocalStorageCheck::runNewEngine(ASTContext &Context) {
-  // A function still listed has no thread annotations (round 332), in the
-  // engine's rows as in the old engine's.
+  // A function still listed has no thread annotations (round 332) in the
+  // engine's rows.
   const auto IsListed = [&](const FunctionDecl *Function) {
     return namedFunction(Function, Lists.Functions);
   };
