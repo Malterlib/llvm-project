@@ -216,44 +216,6 @@ static bool isGivenOn(const Expr *Argument) {
   return false;
 }
 
-/// The class that what \p Call to `fg_Construct` returns constructs: the
-/// object of the holder it converts to, like the `CInternal` of
-/// `TCUniquePointer<CInternal>`.
-static const CXXRecordDecl *constructedBy(const CallExpr *Call,
-                                          ASTContext &Context) {
-  DynTypedNode Node = DynTypedNode::create(*Call);
-  for (int Depth = 0; Depth < 16; ++Depth) {
-    const auto Parents = instantiatedParents(Node, Context);
-    if (Parents.empty())
-      return nullptr;
-    Node = Parents[0];
-    if (Node.get<ImplicitCastExpr>() || Node.get<MaterializeTemporaryExpr>() ||
-        Node.get<CXXBindTemporaryExpr>() || Node.get<ExprWithCleanups>() ||
-        Node.get<ParenExpr>())
-      continue;
-    const CXXRecordDecl *Holder = nullptr;
-    if (const auto *Construct = Node.get<CXXConstructExpr>())
-      Holder = Construct->getConstructor()->getParent();
-    else if (const CMemberCall Member = memberCallOf(Node.get<CallExpr>()))
-      Holder = Member->getMethodDecl() ? Member->getMethodDecl()->getParent()
-                                       : nullptr;
-    else if (const auto *Operator = Node.get<CXXOperatorCallExpr>())
-      if (const auto *Method =
-              dyn_cast_or_null<CXXMethodDecl>(Operator->getDirectCallee()))
-        Holder = Method->getParent();
-    const auto *Specialization =
-        dyn_cast_or_null<ClassTemplateSpecializationDecl>(Holder);
-    if (!Specialization || Specialization->getTemplateArgs().size() == 0 ||
-        Specialization->getTemplateArgs()[0].getKind() !=
-            TemplateArgument::Type)
-      return nullptr;
-    return Specialization->getTemplateArgs()[0]
-        .getAsType()
-        ->getAsCXXRecordDecl();
-  }
-  return nullptr;
-}
-
 void ActorDispatchThisCheck::reportHelperConstruction(
     const CXXRecordDecl *Helper, llvm::ArrayRef<const Expr *> Arguments,
     const SourceManager &SM, ASTContext &Context) {
@@ -643,7 +605,8 @@ void ActorDispatchThisCheck::check(const MatchFinder::MatchResult &Result) {
     return;
   }
   if (const auto *Call = Result.Nodes.getNodeAs<CallExpr>("construct")) {
-    const CXXRecordDecl *Helper = constructedBy(Call, *Result.Context);
+    const CXXRecordDecl *Helper =
+        constructedByConstruct(Call, *Result.Context);
     if (!isActorHelper(Helper))
       return;
     llvm::SmallVector<const Expr *, 4> Arguments(Call->arguments());

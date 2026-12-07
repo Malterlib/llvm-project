@@ -90,6 +90,8 @@ public:
   /// The futures, `TCFuture`, whose await gives what their coroutine's
   /// `co_return` gives.
   const std::string FutureTypes;
+  /// The debug option DebugNoNamedOwnObject (as malterlib-actor-phase's).
+  const std::string DebugNoNamedOwnObject;
   llvm::SmallVector<StringRef, 4> FutureTypeList;
   llvm::SmallVector<StringRef, 4> FreshKeyFunctionList;
   llvm::SmallVector<StringRef, 16> NodeStableContainerList;

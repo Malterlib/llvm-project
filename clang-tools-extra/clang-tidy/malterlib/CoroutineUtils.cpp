@@ -9692,9 +9692,94 @@ static bool declaredByDelegatedActorMacro(const Decl *Declaration) {
 /// member named for it, `m_pThis`, written by hand in a class that doesn't
 /// derive from CActor, read on its own object: a helper that holds the actor
 /// it is made with, like a CActorInternal or a guard `CStopper{this}`.
+static bool NamedOwnObject = true;
+static bool ListNamedOwnObject = false;
+
+void setNamedOwnObject(bool bEnabled, bool bList) {
+  NamedOwnObject = bEnabled;
+  ListNamedOwnObject = bList;
+}
+
+/// Under the debug option's `list`, each declaration a name rule credits,
+/// once: where it is declared, its kind and its name.
+static bool listedNamedOwnObject(const ValueDecl *Declared, const char *Kind) {
+  static llvm::DenseSet<const Decl *> Listed;
+  if (ListNamedOwnObject && Listed.insert(Declared).second) {
+    const SourceManager &SM = Declared->getASTContext().getSourceManager();
+    llvm::outs() << "named-own-object " << Kind << " "
+                 << SM.getExpansionLoc(Declared->getLocation()).printToString(SM)
+                 << " " << Declared->getQualifiedNameAsString() << "\n";
+  }
+  return true;
+}
+
+/// The function \p Parameter is a parameter of, and its index; null of
+/// anything else.
+static const FunctionDecl *functionOfParameter(const ParmVarDecl *Parameter,
+                                               unsigned &Index) {
+  const auto *Function =
+      Parameter ? dyn_cast<FunctionDecl>(Parameter->getDeclContext()) : nullptr;
+  if (Function)
+    Index = Parameter->getFunctionScopeIndex();
+  return Function;
+}
+
+std::optional<EOwnActorMisuse> ownActorMisuse(const ValueDecl *Declared) {
+  if (!Declared)
+    return std::nullopt;
+  unsigned Index = 0;
+  const FunctionDecl *Function =
+      functionOfParameter(dyn_cast<ParmVarDecl>(Declared), Index);
+  // Of a parameter: written on any declaration of its function.
+  bool bWritten = false;
+  if (Function) {
+    for (const FunctionDecl *Each : Function->redecls())
+      bWritten = bWritten || (Index < Each->getNumParams() &&
+                              hasAnnotation(Each->getParamDecl(Index),
+                                            AnnotationOwnActor));
+    if (const FunctionDecl *Pattern =
+            Function->getTemplateInstantiationPattern())
+      bWritten = bWritten || (Index < Pattern->getNumParams() &&
+                              hasAnnotation(Pattern->getParamDecl(Index),
+                                            AnnotationOwnActor));
+  } else
+    bWritten = hasAnnotation(Declared, AnnotationOwnActor);
+  if (!bWritten)
+    return std::nullopt;
+  const QualType Type = Declared->getType();
+  if (!Type->isPointerType() && !Type->isReferenceType())
+    return EOwnActorMisuse::NotPointer;
+  if (const auto *Variable = dyn_cast<VarDecl>(Declared);
+      Variable && !Function && Variable->isStaticDataMember())
+    return EOwnActorMisuse::Static;
+  if (!Function)
+    return isa<FieldDecl>(Declared)
+               ? EOwnActorMisuse::None
+               : std::optional<EOwnActorMisuse>(std::nullopt);
+  if (isLambdaFunction(Function))
+    return EOwnActorMisuse::Lambda;
+  if (!statedAnnotation(Function, Index, AnnotationOwnActor))
+    return EOwnActorMisuse::LaterDeclaration;
+  if (const auto *Method = dyn_cast<CXXMethodDecl>(Function))
+    for (const CXXMethodDecl *Overridden : Method->overridden_methods())
+      if (Index >= Overridden->getNumParams() ||
+          !statedAnnotation(Overridden, Index, AnnotationOwnActor))
+        return EOwnActorMisuse::Override;
+  return EOwnActorMisuse::None;
+}
+
+bool declaredOwnActor(const ValueDecl *Declared) {
+  return ownActorMisuse(Declared) == EOwnActorMisuse::None;
+}
+
 static bool namedOwnObjectStopped(const Expr *E) {
+  // The declaration decides where it is written (also a misuse, which credits
+  // nothing); the names, where they are used, only elsewhere.
+  if (!NamedOwnObject)
+    return false;
   auto NamedForIt = [](const ValueDecl *Decl) {
-    return Decl->getIdentifier() && identifierTextOf(Decl).ends_with("This");
+    return Decl->getIdentifier() && identifierTextOf(Decl).ends_with("This") &&
+           !ownActorMisuse(Decl);
   };
   auto Helper = [](const DeclContext *Class) {
     return !derivesFrom(dyn_cast_or_null<CXXRecordDecl>(Class), {"CActor"});
@@ -9705,18 +9790,21 @@ static bool namedOwnObjectStopped(const Expr *E) {
         Parameter ? dyn_cast<FunctionDecl>(Parameter->getDeclContext())
                   : nullptr;
     const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
-    return Function && NamedForIt(Parameter) &&
-           (((!Method || Method->isStatic()) && contextPhases(Function)) ||
-            (isa_and_nonnull<CXXConstructorDecl>(Method) &&
-             Helper(Method->getParent()))) &&
-           isUnchangedAt(Ref);
+    if (!Function || !NamedForIt(Parameter) || !isUnchangedAt(Ref))
+      return false;
+    if ((!Method || Method->isStatic()) && contextPhases(Function))
+      return listedNamedOwnObject(Parameter, "K1");
+    return isa_and_nonnull<CXXConstructorDecl>(Method) &&
+           Helper(Method->getParent()) &&
+           listedNamedOwnObject(Parameter, "K2");
   }
   const auto *Member = dyn_cast<MemberExpr>(E);
   const auto *Field =
       Member ? dyn_cast<FieldDecl>(Member->getMemberDecl()) : nullptr;
   return Field && NamedForIt(Field) && Field->getType()->isPointerType() &&
          Helper(Field->getParent()) &&
-         namesThis(Member->getBase()->IgnoreParenImpCasts());
+         namesThis(Member->getBase()->IgnoreParenImpCasts()) &&
+         listedNamedOwnObject(Field, "K3");
 }
 
 namespace {
@@ -9754,19 +9842,64 @@ static EProvenOwn provenOwnObjectImpl(const Expr *E, int Depth) {
     return EProvenOwn::This;
   if (namedOwnObjectStopped(E))
     return EProvenOwn::Held;
+  // The member the framework macro declares, or one declared `DMibOwnActor`,
+  // read on a proven object.
   if (const auto *Member = dyn_cast<MemberExpr>(E))
     return isa<FieldDecl>(Member->getMemberDecl()) &&
-                   declaredByDelegatedActorMacro(Member->getMemberDecl()) &&
+                   (declaredByDelegatedActorMacro(Member->getMemberDecl()) ||
+                    declaredOwnActor(Member->getMemberDecl())) &&
                    provenOwnObjectImpl(Member->getBase(), Depth + 1) !=
                        EProvenOwn::No
                ? EProvenOwn::Held
                : EProvenOwn::No;
   const auto *Ref = dyn_cast<DeclRefExpr>(E);
+  // A parameter declared `DMibOwnActor`, given another value nowhere before.
+  if (Ref && isa<ParmVarDecl>(Ref->getDecl()) &&
+      declaredOwnActor(Ref->getDecl()) && isUnchangedAt(Ref))
+    return EProvenOwn::Held;
   const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
   if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
       !Local->getInit() || isChangedVariable(Local) || !isUnchangedAt(Ref))
     return EProvenOwn::No;
   return provenOwnObjectImpl(Local->getInit(), Depth + 1);
+}
+
+/// The class that what \p Call to `fg_Construct` returns constructs: the
+/// object of the holder it converts to, like the `CInternal` of
+/// `TCUniquePointer<CInternal>`.
+const CXXRecordDecl *constructedByConstruct(const CallExpr *Call,
+                                           ASTContext &Context) {
+  DynTypedNode Node = DynTypedNode::create(*Call);
+  for (int Depth = 0; Depth < 16; ++Depth) {
+    const auto Parents = instantiatedParents(Node, Context);
+    if (Parents.empty())
+      return nullptr;
+    Node = Parents[0];
+    if (Node.get<ImplicitCastExpr>() || Node.get<MaterializeTemporaryExpr>() ||
+        Node.get<CXXBindTemporaryExpr>() || Node.get<ExprWithCleanups>() ||
+        Node.get<ParenExpr>())
+      continue;
+    const CXXRecordDecl *Holder = nullptr;
+    if (const auto *Construct = Node.get<CXXConstructExpr>())
+      Holder = Construct->getConstructor()->getParent();
+    else if (const CMemberCall Member = memberCallOf(Node.get<CallExpr>()))
+      Holder = Member->getMethodDecl() ? Member->getMethodDecl()->getParent()
+                                       : nullptr;
+    else if (const auto *Operator = Node.get<CXXOperatorCallExpr>())
+      if (const auto *Method =
+              dyn_cast_or_null<CXXMethodDecl>(Operator->getDirectCallee()))
+        Holder = Method->getParent();
+    const auto *Specialization =
+        dyn_cast_or_null<ClassTemplateSpecializationDecl>(Holder);
+    if (!Specialization || Specialization->getTemplateArgs().size() == 0 ||
+        Specialization->getTemplateArgs()[0].getKind() !=
+            TemplateArgument::Type)
+      return nullptr;
+    return Specialization->getTemplateArgs()[0]
+        .getAsType()
+        ->getAsCXXRecordDecl();
+  }
+  return nullptr;
 }
 
 bool provenOwnObject(const Expr *E, bool *bOfThis) {

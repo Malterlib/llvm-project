@@ -99,6 +99,18 @@ inline constexpr llvm::StringLiteral AnnotationRemovesNoEntries =
 /// (a provisional name: the one place it is spelled).
 inline constexpr llvm::StringLiteral RemovesNoEntriesMacro =
     "DMibRemovesNoEntries";
+/// On a pointer or reference parameter, or a pointer or reference data
+/// member: it is the actor that owns the function's or the object's work,
+/// the one it works for, `CStopper(DMibOwnActor CApp *_pThis)`,
+/// `DMibOwnActor CApp *m_pThis`. Verified where it is given (each argument
+/// of a call or construction, each store into the member: the own object of
+/// the code that gives it or what it holds by value, isOwnActorObject, as a
+/// call of a static or free function of a phase is verified, or null) and
+/// credited by provenOwnObject.
+inline constexpr llvm::StringLiteral AnnotationOwnActor = "malterlib-own-actor";
+/// The macro that writes AnnotationOwnActor, as the messages name it (a
+/// provisional name: the one place it is spelled).
+inline constexpr llvm::StringLiteral OwnActorMacro = "DMibOwnActor";
 /// The framework macro that declares, in a delegated implementation of an
 /// actor, the member that points to the actor, `d_ThisType *m_pThis`
 /// (provenOwnObject).

@@ -1436,6 +1436,48 @@ bool isActorObjectParameter(const ValueDecl *Declaration);
 /// member holds), which is the own object only where `this` is.
 bool provenOwnObject(const Expr *E, bool *bOfThis = nullptr);
 
+/// The class that what \p Call to `fg_Construct` returns constructs: the
+/// object of the holder it converts to, like the `CInternal` of
+/// `TCUniquePointer<CInternal>`; null where that can't be told.
+const CXXRecordDecl *constructedByConstruct(const CallExpr *Call,
+                                           ASTContext &Context);
+
+/// What makes `DMibOwnActor` (AnnotationOwnActor) on a declaration a misuse,
+/// which credits nothing (the closed list).
+enum class EOwnActorMisuse {
+  None,
+  /// Not a pointer or a reference.
+  NotPointer,
+  /// A static data member, which no object owns.
+  Static,
+  /// Stated only on a later declaration of the function, which the calls
+  /// that see the first don't verify.
+  LaterDeclaration,
+  /// A parameter of a lambda, whose calls through what holds it aren't
+  /// verified.
+  Lambda,
+  /// A parameter of a function that overrides one whose parameter isn't
+  /// declared alike: a call through that one isn't verified.
+  Override,
+};
+
+/// Of `DMibOwnActor` on \p Declared (a parameter: on any of its function's
+/// declarations): the misuse it is, or None; nullopt where it isn't written.
+std::optional<EOwnActorMisuse> ownActorMisuse(const ValueDecl *Declared);
+
+/// Whether \p Declared, a parameter or a data member, is declared
+/// `DMibOwnActor` and that isn't a misuse (ownActorMisuse): it is the own
+/// object of the code of its function or its object (provenOwnObject).
+bool declaredOwnActor(const ValueDecl *Declared);
+
+/// Whether the names the checks still trust for the own object, the stopped
+/// kinds of provenOwnObject (a `_pThis` parameter of a static or free phase
+/// function or of a helper's constructor, a hand-written `m_pThis` of a
+/// helper), are used: on, except under the debug option DebugNoNamedOwnObject
+/// of malterlib-actor-phase or malterlib-coroutine-actor-reference (`true`);
+/// with \p bList (its value `list`) each declaration they credit is printed.
+void setNamedOwnObject(bool bEnabled, bool bList = false);
+
 /// Whether \p E refers to the object of the actor the code it is in runs on:
 /// what refersToOwnObject accepts, or such a parameter, `_pThis`, also
 /// through unchanged local aliases.

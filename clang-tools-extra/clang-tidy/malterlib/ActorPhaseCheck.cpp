@@ -13,6 +13,7 @@
 #include "ActorAnnotations.h"
 #include "CoroutineUtils.h"
 #include "FlowEntry.h"
+#include "UseClassifier.h"
 #include "ValueFlow.h"
 #include <set>
 #include "clang/AST/ASTContext.h"
@@ -34,6 +35,7 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
                                  flow::DefaultNewEngineRules)),
       Engines(EngineOption, NewEngineRules),
       DebugExclusions(Options.get("DebugExclusions", "")),
+      DebugNoNamedOwnObject(Options.get("DebugNoNamedOwnObject", "")),
       RemovingMethods(listOption("RemovingMethods",
                                  CVocabulary::builtIn("RemovingMethods"))),
       IteratorMethods(listOption("IteratorMethods", BuiltInIteratorMethods)),
@@ -41,6 +43,10 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
       NodeStableContainers(
           listOption("NodeStableContainers", BuiltInNodeStableContainers)) {
   CastAwayConst = castAwayConstOptions(*this);
+  if (DebugNoNamedOwnObject == "list")
+    setNamedOwnObject(true, true);
+  else if (!DebugNoNamedOwnObject.empty() && DebugNoNamedOwnObject != "false")
+    setNamedOwnObject(false);
   // The transitional options `Engine`, `NewEngineRules` and `DebugExclusions`
   // are not documented, on purpose: they go with the old engine. A value
   // that names nothing is reported.
@@ -115,6 +121,7 @@ void ActorPhaseCheck::storeCheckOptions(ClangTidyOptions::OptionMap &Opts) {
   Options.store(Opts, "Engine", EngineOption);
   Options.store(Opts, "NewEngineRules", NewEngineRules);
   Options.store(Opts, "DebugExclusions", DebugExclusions);
+  Options.store(Opts, "DebugNoNamedOwnObject", DebugNoNamedOwnObject);
   Options.store(Opts, "RemovingMethods", RemovingMethods);
   Options.store(Opts, "IteratorMethods", IteratorMethods);
   Options.store(Opts, "FreshKeyFunctions", FreshKeyFunctions);
@@ -175,6 +182,11 @@ static bool misplacedKind(const Decl *D, StringRef Kind) {
   // member, a variable or a local, which aren't the actor's.
   if (Kind == AnnotationActorEntries)
     return Parameter || Variable || Function;
+  // A parameter or a data member (a static one is its own misuse,
+  // ownActorMisuse).
+  if (Kind == AnnotationOwnActor)
+    return Function ||
+           (Variable && !cast<VarDecl>(D)->isStaticDataMember());
   return false;
 }
 
@@ -440,6 +452,37 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   // An override restricted to phases, which callers of what it overrides
   // don't know about.
   Finder->addMatcher(cxxMethodDecl(isOverride()).bind("override"), this);
+  // `DMibOwnActor` (checkOwnActor): what is given to a parameter declared so,
+  // at a call, a construction (also one reached through `using Base::Base`)
+  // or through `fg_Construct` and `fg_ConstructObject`, by the class they
+  // construct; what is stored into a member declared so, by a constructor's
+  // initializer, an aggregate's initialization or any use that changes it
+  // (the `member` matcher above).
+  const auto Declared = parmVarDecl(hasAttr(attr::Annotate));
+  Finder->addMatcher(callExpr(callee(functionDecl(hasAnyParameter(Declared))),
+                              unless(isInUnevaluatedContext()))
+                         .bind("ownActorCall"),
+                     this);
+  Finder->addMatcher(
+      cxxConstructExpr(hasDeclaration(cxxConstructorDecl(
+                           anyOf(hasAnyParameter(Declared),
+                                 isInheritingConstructor()))),
+                       unless(isInUnevaluatedContext()))
+          .bind("ownActorCall"),
+      this);
+  Finder->addMatcher(
+      callExpr(callee(functionDecl(hasIdentifierName(
+                   {"::NMib::fg_Construct", "::NMib::fg_ConstructObject"}))),
+               unless(isInUnevaluatedContext()))
+          .bind("ownActorConstruct"),
+      this);
+  Finder->addMatcher(
+      cxxCtorInitializer(forField(fieldDecl(hasAttr(attr::Annotate))))
+          .bind("ownActorInit"),
+      this);
+  Finder->addMatcher(
+      initListExpr(unless(isInUnevaluatedContext())).bind("ownActorList"),
+      this);
 }
 
 /// Where a pointer that the call \p Call gives back, the address of what it
@@ -683,6 +726,297 @@ static bool ownerResult(const FunctionDecl *Function) {
          isDeclaredOwnerType(Future->getTemplateArgs()[0].getAsType(), Context);
 }
 
+/// `DMibOwnActor`: whether \p Given, what is given to a parameter or stored
+/// into a member declared so, is the own object of the code it is in, or
+/// what that object holds by value (isOwnActorObject), or null; a default
+/// argument or member initializer by
+/// what it is. What can't be answered (a template's pattern) is told in its
+/// instantiations.
+static bool givenOwnActor(const Expr *Given, ASTContext &Context) {
+  if (const auto *Default = dyn_cast_or_null<CXXDefaultArgExpr>(Given))
+    Given = Default->getExpr();
+  else if (const auto *Init = dyn_cast_or_null<CXXDefaultInitExpr>(Given))
+    Given = Init->getExpr();
+  if (unanswerable(Given))
+    return true;
+  // One value in braces, `m_pThis{_pThis}`.
+  if (const auto *List = dyn_cast<InitListExpr>(Given->IgnoreImplicit());
+      List && List->getNumInits() == 1)
+    Given = List->getInit(0);
+  // The predicate the calls of a static or free function of a phase are
+  // verified by (isOwnActorObject), which asks provenOwnObject.
+  return isOwnActorObject(Given, &Context) ||
+         nullPointerConstantOf(Given, Context,
+                               Expr::NPC_ValueDependentIsNotNull);
+}
+
+/// Whether \p E is in the framework's own construction of what
+/// `fg_Construct` or `fg_ConstructObject` constructs (NMib::fg_ConstructObject,
+/// a member of NMib::TCConstruct): its arguments are what those calls were
+/// given, verified there (checkOwnActor).
+static bool inConstructMachinery(const Expr *E, ASTContext &Context) {
+  DynTypedNode Node = DynTypedNode::create(*E);
+  for (int Depth = 0; Depth < 256; ++Depth) {
+    const auto Parents = instantiatedParents(Node, Context);
+    if (Parents.empty())
+      return false;
+    Node = Parents[0];
+    if (Node.get<LambdaExpr>())
+      return false;
+    if (const auto *Function = Node.get<FunctionDecl>()) {
+      const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+      return Function->getQualifiedNameAsString() == "NMib::fg_ConstructObject" ||
+             (Method && Method->getParent()->getQualifiedNameAsString() ==
+                            "NMib::TCConstruct");
+    }
+  }
+  return false;
+}
+
+void ActorPhaseCheck::checkOwnActorArguments(
+    const FunctionDecl *Callee, llvm::ArrayRef<const Expr *> Arguments,
+    unsigned Offset, ASTContext &Context) {
+  // A constructor reached through `using Base::Base` by the base's.
+  Callee = functionThatRuns(Callee);
+  if (!Callee)
+    return;
+  for (const ParmVarDecl *Parameter : Callee->parameters()) {
+    const unsigned k = Parameter->getFunctionScopeIndex() + Offset;
+    if (k >= Arguments.size() || !declaredOwnActor(Parameter) ||
+        givenOwnActor(Arguments[k], Context))
+      continue;
+    const auto *Default = dyn_cast<CXXDefaultArgExpr>(Arguments[k]);
+    diag(Default ? Default->getUsedLocation() : Arguments[k]->getExprLoc(),
+         "%0 is declared to be the actor its function works for (%1), but what "
+         "is given to it here may not be the own object of the code that gives "
+         "it; give it only `this`, what is proven to be it, or null")
+        << Parameter << OwnActorMacro;
+  }
+}
+
+void ActorPhaseCheck::checkOwnActorStored(const Expr *Stored,
+                                          const FieldDecl *Field,
+                                          ASTContext &Context) {
+  if (!Stored || !Field || !declaredOwnActor(Field) ||
+      givenOwnActor(Stored, Context))
+    return;
+  diag(Stored->getExprLoc(),
+       "%0 is declared to point to the actor its object works for (%1), but "
+       "what is stored into it here may not be the own object of the code "
+       "that stores it; store only `this`, what is proven to be it, or null")
+      << Field << OwnActorMacro;
+}
+
+bool ActorPhaseCheck::checkOwnActor(const MatchFinder::MatchResult &Result) {
+  ASTContext &Context = *Result.Context;
+  const auto &Nodes = Result.Nodes;
+  // At a call or a construction: each argument of a parameter declared so.
+  if (const auto *Call = Nodes.getNodeAs<CallExpr>("ownActorCall")) {
+    const auto *Callee = Call->getDirectCallee();
+    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+    const unsigned Offset = isa<CXXOperatorCallExpr>(Call) && Method &&
+                                    Method->isImplicitObjectMemberFunction()
+                                ? 1
+                                : 0;
+    if (Callee && !inConstructMachinery(Call, Context))
+      checkOwnActorArguments(
+          Callee, llvm::ArrayRef(Call->getArgs(), Call->getNumArgs()), Offset,
+          Context);
+    return true;
+  }
+  if (const auto *Construct =
+          Nodes.getNodeAs<CXXConstructExpr>("ownActorCall")) {
+    if (!inConstructMachinery(Construct, Context))
+      checkOwnActorArguments(
+          Construct->getConstructor(),
+          llvm::ArrayRef(Construct->getArgs(), Construct->getNumArgs()), 0,
+          Context);
+    return true;
+  }
+  // `fg_Construct(...)` of the class what it gives converts to, and
+  // `fg_ConstructObject<T>(Allocator, ...)` of T: each constructor of the
+  // class the arguments fit, by its parameters declared so.
+  if (const auto *Call = Nodes.getNodeAs<CallExpr>("ownActorConstruct")) {
+    const auto *Callee = Call->getDirectCallee();
+    if (!Callee || inConstructMachinery(Call, Context))
+      return true;
+    const bool bObject = Callee->getName() == "fg_ConstructObject";
+    const CXXRecordDecl *Class = nullptr;
+    // `fg_Construct<T>(...)`: the class is the first argument of the
+    // `TCConstruct<T, ...>` it gives (void without one).
+    const auto *Made = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+        Call->getType()->getAsCXXRecordDecl());
+    if (!bObject && Made && Made->getTemplateArgs().size() >= 1 &&
+        Made->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
+        !Made->getTemplateArgs()[0].getAsType()->isVoidType())
+      Class = Made->getTemplateArgs()[0].getAsType()->getAsCXXRecordDecl();
+    else if (!bObject)
+      Class = constructedByConstruct(Call, Context);
+    else if (const TemplateArgumentList *Arguments =
+                 Callee->getTemplateSpecializationArgs();
+             Arguments && Arguments->size() >= 1 &&
+             Arguments->get(0).getKind() == TemplateArgument::Type)
+      Class = Arguments->get(0).getAsType()->getAsCXXRecordDecl();
+    const unsigned Offset = bObject ? 1 : 0;
+    const llvm::ArrayRef<const Expr *> Given(Call->getArgs(),
+                                             Call->getNumArgs());
+    if (Given.size() < Offset)
+      return true;
+    const unsigned nGiven = Given.size() - Offset;
+    if (!Class || !Class->hasDefinition()) {
+      // Which constructor runs can't be told: what points to an actor and
+      // isn't proven to be the own one, reported if the translation unit
+      // declares a constructor with a parameter declared so.
+      for (const Expr *Each : Given.drop_front(Offset))
+        if (!unanswerable(Each) &&
+            Each->getType()->isPointerType() &&
+            isActorClass(Each->getType()->getPointeeType()->getAsCXXRecordDecl()) &&
+            !givenOwnActor(Each, Context))
+          OwnActorUnknownConstructs.push_back(Each);
+      return true;
+    }
+    for (const CXXConstructorDecl *Constructor :
+         Class->getDefinition()->ctors())
+      if (nGiven <= Constructor->getNumParams() &&
+          nGiven >= Constructor->getMinRequiredArguments())
+        checkOwnActorArguments(Constructor, Given.drop_front(Offset), 0,
+                               Context);
+    return true;
+  }
+  // A constructor's initializer of a member declared so (one made from its
+  // default initializer is told at the member).
+  if (const auto *Init = Nodes.getNodeAs<CXXCtorInitializer>("ownActorInit")) {
+    if (Init->getInit() && !isa<CXXDefaultInitExpr>(Init->getInit()))
+      checkOwnActorStored(Init->getInit(), Init->getMember(), Context);
+    return true;
+  }
+  // An aggregate's initialization, by its semantic form: each member declared
+  // so, after the bases.
+  if (const auto *List = Nodes.getNodeAs<InitListExpr>("ownActorList")) {
+    const InitListExpr *Semantic =
+        List->isSemanticForm() ? List : List->getSemanticForm();
+    const auto *Record =
+        Semantic && !unanswerable(Semantic)
+            ? Semantic->getType()->getAsCXXRecordDecl()
+            : nullptr;
+    if (!Record || !Record->hasDefinition() || Semantic != List)
+      return true;
+    if (Record->isUnion()) {
+      if (const FieldDecl *Field = Semantic->getInitializedFieldInUnion();
+          Field && Semantic->getNumInits() == 1)
+        checkOwnActorStored(Semantic->getInit(0), Field, Context);
+      return true;
+    }
+    unsigned Index = Record->getNumBases();
+    for (const FieldDecl *Field : Record->fields()) {
+      if (Field->isUnnamedBitField())
+        continue;
+      if (Index >= Semantic->getNumInits())
+        break;
+      const Expr *Init = Semantic->getInit(Index++);
+      if (!isa<ImplicitValueInitExpr, CXXDefaultInitExpr>(Init))
+        checkOwnActorStored(Init, Field, Context);
+    }
+    return true;
+  }
+  // Any use of a member declared so that changes it: an assignment is a
+  // store, anything else can't be told.
+  if (const auto *Member = Nodes.getNodeAs<MemberExpr>("member")) {
+    const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl());
+    if (Field && declaredOwnActor(Field) && !unanswerable(Member)) {
+      CUseClassifier Classifier(Context);
+      CUseClassifier::CUse Use{Context};
+      if (const Stmt *Change = Classifier.changeOf(Member, false, Use)) {
+        const auto *Assign = dyn_cast<BinaryOperator>(Change);
+        if (Assign && Assign->getOpcode() == BO_Assign &&
+            Assign->getLHS()->IgnoreParenImpCasts() == Member)
+          checkOwnActorStored(Assign->getRHS(), Field, Context);
+        else if (const auto *Call = dyn_cast<CXXOperatorCallExpr>(Change);
+                 Call && Call->getOperator() == OO_Equal &&
+                 Call->getNumArgs() == 2 &&
+                 Call->getArg(0)->IgnoreParenImpCasts() == Member)
+          checkOwnActorStored(Call->getArg(1), Field, Context);
+        else
+          diag(Member->getExprLoc(),
+               "%0 is declared to point to the actor its object works for "
+               "(%1), but is changed here where what it is set to can't be "
+               "told")
+              << Field << OwnActorMacro;
+      }
+    }
+    return false;
+  }
+  // A pointer formed to a function with a parameter declared so: a call
+  // through it isn't verified.
+  if (const auto *Ref = Nodes.getNodeAs<DeclRefExpr>("functionRef")) {
+    const auto *Function = cast<FunctionDecl>(Ref->getDecl());
+    const ParmVarDecl *Declared = nullptr;
+    for (const ParmVarDecl *Parameter : Function->parameters())
+      if (!Declared && declaredOwnActor(Parameter))
+        Declared = Parameter;
+    if (!Declared || Ref->isInstantiationDependent())
+      return false;
+    const DynTypedNode Self = DynTypedNode::create(*Ref);
+    DynTypedNode Node = Self;
+    bool bCalled = false;
+    for (int Depth = 0; Depth < 8; ++Depth) {
+      const auto Parents = instantiatedParents(Node, Context);
+      if (Parents.empty())
+        break;
+      if (const auto *Call = Parents[0].get<CallExpr>()) {
+        bCalled = Call->getCallee()->IgnoreParenImpCasts() == Ref;
+        break;
+      }
+      if (!Parents[0].get<ImplicitCastExpr>() && !Parents[0].get<ParenExpr>())
+        break;
+      Node = Parents[0];
+    }
+    if (!bCalled)
+      diag(Ref->getBeginLoc(),
+           "a pointer to %0 is formed, whose parameter %1 is declared to be "
+           "the actor its function works for (%2): a call through it isn't "
+           "verified; call it by its name")
+          << Function << Declared << OwnActorMacro;
+    return false;
+  }
+  // Its misuses, at each declaration it is written on (not of an
+  // instantiation): the closed list (ownActorMisuse).
+  for (const char *Id : {"annotatedField", "annotatedParameter",
+                         "annotatedVariable"})
+    if (const auto *Declared = Nodes.getNodeAs<DeclaratorDecl>(Id);
+        Declared && !instantiatedDeclaration(Declared) &&
+        writtenAnnotation(Declared, AnnotationOwnActor)) {
+      const std::optional<EOwnActorMisuse> Misuse = ownActorMisuse(Declared);
+      if (!Misuse)
+        continue;
+      const auto *Parameter = dyn_cast<ParmVarDecl>(Declared);
+      if (*Misuse == EOwnActorMisuse::None) {
+        if (Parameter && isa<CXXConstructorDecl>(Parameter->getDeclContext()))
+          bOwnActorConstructors = true;
+        // A member's default initializer is a store where it is used.
+        if (const auto *Field = dyn_cast<FieldDecl>(Declared);
+            Field && Field->hasInClassInitializer())
+          checkOwnActorStored(Field->getInClassInitializer(), Field, Context);
+        continue;
+      }
+      static constexpr const char *Why[] = {
+          "",
+          "what isn't a pointer or a reference",
+          "a static data member, which no object owns,",
+          "only a later declaration of its function, which the calls that see "
+          "the first don't verify,",
+          "a parameter of a lambda, whose calls through what holds it aren't "
+          "verified,",
+          "a parameter of a function that overrides one whose parameter isn't "
+          "declared alike, which the calls through that one don't verify,"};
+      diag(Declared->getLocation(),
+           "%0 is declared to be the actor its function or object works for "
+           "(%1), which on %2 is a misuse: it credits nothing")
+          << Declared << OwnActorMacro << Why[static_cast<unsigned>(*Misuse)];
+    }
+  return false;
+}
+
 void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   // The translation unit, for the new engine at its end.
   if (Result.Nodes.getNodeAs<TranslationUnitDecl>("unit")) {
@@ -697,6 +1031,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   if (Repeated.repeated(Result))
     return;
   ASTContext &Context = *Result.Context;
+  if (checkOwnActor(Result))
+    return;
   if (const auto *Lambda = Result.Nodes.getNodeAs<LambdaExpr>("annotatedLambda")) {
     if (annotatedLambda(Lambda, AnnotationReturnsPart))
       diag(Lambda->getBeginLoc(),
@@ -2387,6 +2723,15 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
   ClearedRemovals.Sites.clear();
   ClearedRemovals.Met.clear();
   OwnerRemovals.clear();
+  if (bOwnActorConstructors)
+    for (const Expr *Given : OwnActorUnknownConstructs)
+      diag(Given->getExprLoc(),
+           "what is given here to a construction may be given to a parameter "
+           "declared to be the actor its function works for (%0), but the "
+           "class it constructs can't be told; construct it as its class")
+          << OwnActorMacro;
+  OwnActorUnknownConstructs.clear();
+  bOwnActorConstructors = false;
   Unit = nullptr;
 }
 

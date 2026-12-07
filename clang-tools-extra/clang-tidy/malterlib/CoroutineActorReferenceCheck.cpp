@@ -244,7 +244,12 @@ CoroutineActorReferenceCheck::CoroutineActorReferenceCheck(
           listOption("NodeStableContainers", BuiltInNodeStableContainers)),
       CallbackLookupFunctions(listOption("CallbackLookupFunctions",
                                          BuiltInCallbackLookupFunctions)),
-      FutureTypes(listOption("FutureTypes", "")) {
+      FutureTypes(listOption("FutureTypes", "")),
+      DebugNoNamedOwnObject(Options.get("DebugNoNamedOwnObject", "")) {
+  if (DebugNoNamedOwnObject == "list")
+    setNamedOwnObject(true, true);
+  else if (!DebugNoNamedOwnObject.empty() && DebugNoNamedOwnObject != "false")
+    setNamedOwnObject(false);
   splitOptionList(FutureTypes, FutureTypeList);
   splitOptionList(FreshKeyFunctions, FreshKeyFunctionList);
   splitOptionList(NodeStableContainers, NodeStableContainerList);
@@ -257,6 +262,7 @@ void CoroutineActorReferenceCheck::storeCheckOptions(
   Options.store(Opts, "NodeStableContainers", NodeStableContainers);
   Options.store(Opts, "CallbackLookupFunctions", CallbackLookupFunctions);
   Options.store(Opts, "FutureTypes", FutureTypes);
+  Options.store(Opts, "DebugNoNamedOwnObject", DebugNoNamedOwnObject);
 }
 
 llvm::SmallVector<const Expr *, 4>

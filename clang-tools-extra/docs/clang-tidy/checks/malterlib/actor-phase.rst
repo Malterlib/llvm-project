@@ -78,13 +78,30 @@ headers that each one sees, so together they verify the whole program:
   never given another value, ``auto pThis = m_pThis``, ``[pThis]``; a local
   named ``pThis`` given another object, a parameter ``_pThis`` of a member
   function or a member ``mp_pThis`` of an actor that points to another actor
-  is another object. (Three kinds keep their status by name until a decision,
-  as the own object by a convention the rule doesn't state yet: a parameter
-  named for it, ``_pThis``, of a static or free function of a phase, whose
-  calls are checked as below, or of a constructor of a helper class that
-  doesn't derive from ``CActor``, and a pointer member named for it written by
-  hand in such a helper, like a ``CActorInternal``'s ``m_pThis`` or a guard
-  made with ``this``.) Also a parameter of a static or
+  is another object. A pointer or reference parameter, or a pointer or
+  reference data member, declared ``DMibOwnActor`` is the actor its function
+  or object works for, ``CInternal(DMibOwnActor CApp *_pThis)``,
+  ``DMibOwnActor CApp *m_pThis``, read on such an object: what is given to it
+  is verified where it is given, each argument of a call or a construction
+  (also through ``fg_Construct``, by the class it constructs) and each store
+  into the member (a constructor's initializer, its default initializer, an
+  aggregate's initialization, an assignment, a copy of the object) must be the
+  own object of the code that gives it or what that object holds by value, as
+  a call of a static or free function of a phase is verified, or null; a use
+  that changes the member otherwise, and a pointer formed to a function with
+  such a parameter, are reported. A copy of an object with such a member is
+  reported at its class's copy constructor or assignment (once, at the class
+  where they are implicit): the object copied may be another actor's. It is a
+  misuse, crediting nothing, on what isn't a pointer or a reference, on a
+  static data member, on a later declaration of a function only, on a
+  lambda's parameter and on an override of a function whose parameter isn't
+  declared alike. (Until the code carries the declaration, three kinds keep
+  their status by name where it isn't written: a parameter named for it,
+  ``_pThis``, of a static or free function of a phase, whose calls are checked
+  as below, or of a constructor of a helper class that doesn't derive from
+  ``CActor``, and a pointer member named for it written by hand in such a
+  helper, like a ``CActorInternal``'s ``m_pThis`` or a guard made with
+  ``this``.) Also a parameter of a static or
   free function given the object of the actor it runs on, ``CApp *_pApp``
   (see :doc:`malterlib-actor-dispatch-this <actor-dispatch-this>`), also cast
   to another class of it, and either value of a conditional when both are,

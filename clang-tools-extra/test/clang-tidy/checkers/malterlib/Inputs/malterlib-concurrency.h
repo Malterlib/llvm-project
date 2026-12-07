@@ -13,6 +13,9 @@
 // The framework's delegated implementation of an actor (Malterlib_Concurrency_DistributedActor.h): the member that
 // points to the actor, which the checks know by this macro.
 #define DMibDelegatedActorImplementation(d_ThisType) d_ThisType *m_pThis;
+// A pointer or reference parameter or data member that is the actor its function or object works for (a provisional
+// name, Assignment 50 item 3).
+#define DMibOwnActor [[clang::annotate("malterlib-own-actor")]]
 // The annotations of MAL-250, none of them with -DMAL250_ANNOTATIONS_OFF: the
 // differential against the build before that work, which runs the same
 // inputs unannotated (round 358).

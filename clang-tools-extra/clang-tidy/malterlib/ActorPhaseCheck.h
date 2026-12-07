@@ -173,6 +173,11 @@ private:
   /// `list`): what it leaves out, by layer and reason, printed at the end of
   /// each translation unit (LOWERING.md §14).
   const std::string DebugExclusions;
+  /// The debug option DebugNoNamedOwnObject: `true`, the names the checks
+  /// still trust for the own object aren't used (setNamedOwnObject), for the
+  /// gate that the declarations replace them; `list`, each declaration they
+  /// credit is printed.
+  const std::string DebugNoNamedOwnObject;
   /// The configuration of malterlib-cast-away-const (whether it runs, its
   /// lists), read once whether or not it runs: the new engine asks that
   /// check's facts of declarations and leaves to it the casts it reports
@@ -187,6 +192,20 @@ private:
   void reportStatic(const CStaticFinding &Each, ASTContext &Context);
   std::vector<CStaticFinding> OldStatic;
   ASTContext *Unit = nullptr;
+  /// `DMibOwnActor` (AnnotationOwnActor): what is given to a parameter or
+  /// stored into a member declared so is the own object of the code that
+  /// gives it, or null (checkOwnActor); its misuses (ownActorMisuse).
+  bool checkOwnActor(const ast_matchers::MatchFinder::MatchResult &Result);
+  void checkOwnActorArguments(const FunctionDecl *Callee,
+                              llvm::ArrayRef<const Expr *> Arguments,
+                              unsigned Offset, ASTContext &Context);
+  void checkOwnActorStored(const Expr *Stored, const FieldDecl *Field,
+                          ASTContext &Context);
+  /// The arguments pointing to an actor of the calls of `fg_Construct` whose
+  /// class can't be told, reported at the end of the translation unit where
+  /// it declares a constructor with a parameter declared so.
+  std::vector<const Expr *> OwnActorUnknownConstructs;
+  bool bOwnActorConstructors = false;
   /// Whether \p Finding is one of the rules the new core has rows of
   /// (`DMibStaticStorage`, `DMibActorEntriesOf`), and of which.
   static bool isStaticFinding(const CVerifyFinding &Finding);
