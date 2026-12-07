@@ -771,9 +771,17 @@ private:
     llvm::DenseSet<unsigned> Seen;
     formPlaces(Operand, Places, Seen);
     return llvm::all_of(Places, [&](unsigned Place) {
-      return Solver.hasItsValue(S, Place);
+      return itsValue(S, Place);
     });
   }
+  /// THE state a proof reads (hasItsValue), recorded while localProven
+  /// decides its set: the places asked, whose answers are its cache key.
+  bool itsValue(const CState &S, unsigned Place) {
+    if (ItsValueAsked && !llvm::is_contained(*ItsValueAsked, Place))
+      ItsValueAsked->push_back(Place);
+    return Solver.hasItsValue(S, Place);
+  }
+  llvm::SmallVector<unsigned, 4> *ItsValueAsked = nullptr;
   /// The instructions defining each register.
   llvm::DenseMap<unsigned, llvm::SmallVector<std::pair<unsigned, unsigned>, 1>>
       Definitions;
@@ -885,8 +893,17 @@ private:
   llvm::DenseSet<unsigned> AddressLeaves;
   /// The places moved into each register (for AddressLeaves).
   llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 2>> MovedPlaces;
-  std::optional<llvm::DenseSet<unsigned>> ProvenLocals;
-  /// While ProvenLocals is decided: the objects assumed proven.
+  /// localProven's sets, each with what it was decided under: the places
+  /// whose "has its value" the proofs asked, and the answers (the part of
+  /// the asker's state they read; another state with the same answers gets
+  /// the same set).
+  struct CProvenLocals {
+    llvm::SmallVector<unsigned, 4> Asked;
+    llvm::SmallVector<bool, 4> Answers;
+    llvm::DenseSet<unsigned> Proven;
+  };
+  std::vector<CProvenLocals> ProvenLocals;
+  /// While a set of ProvenLocals is decided: the objects assumed proven.
   const llvm::DenseSet<unsigned> *AssumedLocals = nullptr;
 
   // `DMibReturnsThreadLocal`, `DMibReturnsGivenThreadLocal` (CONTRACTS.md
@@ -2274,7 +2291,7 @@ bool CVerification::loadProven(const COperand &Designated, CState &S,
           Declared && !isa<FunctionDecl>(Declared) &&
           sourceOf(Declared, ESite::Load)) {
         asked(Declared);
-        return Solver.hasItsValue(S, Place);
+        return itsValue(S, Place);
       }
       if (captureCandidate(Place))
         return captureProven(Place, S, Seen);
@@ -3695,7 +3712,20 @@ bool CVerification::captureProven(unsigned Place, CState &S, CProofs &Seen) {
 bool CVerification::localProven(unsigned Place, CState &S) {
   if (AssumedLocals)
     return Place != InitializedNow && AssumedLocals->contains(Place);
-  if (!ProvenLocals) {
+  // Decided once per what the proofs read of the state: a set decided
+  // under another asker's state (in a constructor before a member has its
+  // value, before a declared local's declaration) isn't this one's.
+  for (const CProvenLocals &Each : ProvenLocals) {
+    bool bSame = true;
+    for (size_t i = 0; bSame && i < Each.Asked.size(); ++i)
+      bSame = Solver.hasItsValue(S, Each.Asked[i]) == Each.Answers[i];
+    if (bSame)
+      return Each.Proven.contains(Place);
+  }
+  CProvenLocals Decided;
+  llvm::SmallVector<unsigned, 4> *const OuterAsked = ItsValueAsked;
+  ItsValueAsked = &Decided.Asked;
+  {
     // The greatest set: every candidate assumed, those with a store not
     // proven under the assumption dropped, until nothing changes.
     llvm::DenseSet<unsigned> Assumed;
@@ -3726,9 +3756,18 @@ bool CVerification::localProven(unsigned Place, CState &S) {
       for (const unsigned Each : Dropped)
         bChanged |= Assumed.erase(Each);
     }
-    ProvenLocals = std::move(Assumed);
+    Decided.Proven = std::move(Assumed);
   }
-  return ProvenLocals->contains(Place);
+  ItsValueAsked = OuterAsked;
+  if (OuterAsked)
+    for (const unsigned Each : Decided.Asked)
+      if (!llvm::is_contained(*OuterAsked, Each))
+        OuterAsked->push_back(Each);
+  for (const unsigned Each : Decided.Asked)
+    Decided.Answers.push_back(Solver.hasItsValue(S, Each));
+  const bool bProven = Decided.Proven.contains(Place);
+  ProvenLocals.push_back(std::move(Decided));
+  return bProven;
 }
 
 bool CVerification::coreturnsReference() const {
