@@ -28,6 +28,11 @@ class CTypeSummary;
 /// memory (CONTRACTS.md §1.C.1), so no place has two names; the solver's
 /// path limit.
 constexpr unsigned CellDepthLimit = 6;
+/// An aggregate or array with more cells than this is no cell kind but
+/// memory, as one nested deeper than K (CONTRACTS.md §1.C.1): its cells are
+/// a product over its array levels. More than four times the largest object
+/// of the Malterlib7 gate corpus and of lit (45 cells, `struct utsname`).
+constexpr unsigned CellCountLimit = 256;
 
 /// What cells a frame object of a type has (CONTRACTS.md §1.C.1).
 enum class ECellKind : uint8_t {
@@ -47,9 +52,10 @@ enum class ECellKind : uint8_t {
 
 /// The cell kind of a frame object whose declared type is \p Type (the
 /// root object's, never a subplace's); \p bTooDeep, when given, is set when
-/// it is none only because it is nested deeper than K.
+/// it is none only because it is nested deeper than K, \p bTooLarge when
+/// only because it has more cells than CellCountLimit.
 ECellKind cellKindOf(QualType Type, CTypeSummary *Types,
-                     bool *bTooDeep = nullptr);
+                     bool *bTooDeep = nullptr, bool *bTooLarge = nullptr);
 /// Whether \p Type is a trusted handle (CONTRACTS.md §1.C.6): one cell.
 bool isTrustedHandleType(QualType Type, CTypeSummary *Types);
 /// Whether \p Type is a simple aggregate: trivially copyable, no base, no
@@ -131,6 +137,14 @@ struct CCellPlan {
   /// The frame objects that would be of a cell kind but are nested deeper
   /// than K (memory).
   unsigned DeepObjects = 0;
+  /// The frame objects that would be of a cell kind but have more cells than
+  /// CellCountLimit (memory).
+  unsigned LargeObjects = 0;
+  /// Of the objects of a cell kind or too large: how many have at most each
+  /// power of two of cells; the most cells one has, and its declaration.
+  std::map<unsigned, unsigned> CellsUpTo;
+  unsigned MaxObjectCells = 0;
+  SourceLocation MaxObjectCellsAt;
   /// The cell-kind objects given to a `co_return`'s promise call, and of
   /// them those row 8 (d) exempts.
   unsigned CoreturnArguments = 0;

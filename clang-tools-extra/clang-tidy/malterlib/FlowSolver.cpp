@@ -110,6 +110,13 @@ void CSolverStats::merge(const CSolverStats &Other) {
   CellObjects += Other.CellObjects;
   OpenObjects += Other.OpenObjects;
   DeepObjects += Other.DeepObjects;
+  LargeObjects += Other.LargeObjects;
+  for (const auto &[UpTo, Count] : Other.CellsUpTo)
+    CellsUpTo[UpTo] += Count;
+  if (Other.MaxObjectCells > MaxObjectCells) {
+    MaxObjectCells = Other.MaxObjectCells;
+    MaxObjectCellsAt = Other.MaxObjectCellsAt;
+  }
   CoreturnArguments += Other.CoreturnArguments;
   CoreturnExempt += Other.CoreturnExempt;
   RangeForObjects += Other.RangeForObjects;
@@ -2519,6 +2526,13 @@ void CFlowSolver::CImpl::prepare() {
   Plan = planCells(IR, Context, Contracts, Types);
   Stats.CellObjects += Plan.Objects.size();
   Stats.DeepObjects += Plan.DeepObjects;
+  Stats.LargeObjects += Plan.LargeObjects;
+  for (const auto &[UpTo, Count] : Plan.CellsUpTo)
+    Stats.CellsUpTo[UpTo] += Count;
+  if (Plan.MaxObjectCells > Stats.MaxObjectCells) {
+    Stats.MaxObjectCells = Plan.MaxObjectCells;
+    Stats.MaxObjectCellsAt = Plan.MaxObjectCellsAt;
+  }
   for (const CCellObject &Object : Plan.Objects)
     Stats.OnlyByC3 += Object.bTaken && !Object.bAtInstruction &&
                       !Object.bAlsoByInstruction &&

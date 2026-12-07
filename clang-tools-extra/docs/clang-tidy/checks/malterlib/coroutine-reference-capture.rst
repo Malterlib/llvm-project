@@ -163,7 +163,13 @@ type:
   a pointer or reference parameter of a helper that each call in the
   translation unit gives the object of the actor the caller runs on,
   ``fs_Read(this)``, and the object of a class of ``CAllowUnsafeThis``, also
-  through a reference or pointer parameter.
+  through a reference or pointer parameter. The calls seen are those of one
+  translation unit (with a precompiled header, also those it holds): a call
+  in another unit that gives such a parameter another actor's object, or a
+  unit's call of a function that a precompiled header's compile already
+  credited, isn't seen by the credit;
+  :doc:`malterlib-actor-dispatch-this <actor-dispatch-this>` reports
+  that call where it is made, and the credit rests on that report.
 - A local or a temporary is not, whatever else is captured, ``CJob Job;
   [&Job, pOther]``, nor is what is ``thread_local``, which is there on its
   thread only.

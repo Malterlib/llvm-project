@@ -127,6 +127,14 @@ struct CSolverStats {
   /// The frame objects that would be of a cell kind but are nested deeper
   /// than K (memory, CONTRACTS.md §1.C.1).
   unsigned DeepObjects = 0;
+  /// The frame objects that would be of a cell kind but have more cells than
+  /// CellCountLimit (memory); of the objects of a cell kind or too large, how
+  /// many have at most each power of two of cells, the most cells one has
+  /// and its declaration (CCellPlan).
+  unsigned LargeObjects = 0;
+  std::map<unsigned, unsigned> CellsUpTo;
+  unsigned MaxObjectCells = 0;
+  SourceLocation MaxObjectCellsAt;
   /// The objects only C3 takes (no instruction of the table does), and of
   /// them the coroutine pointer locals loaded after a suspension.
   unsigned OnlyByC3 = 0;

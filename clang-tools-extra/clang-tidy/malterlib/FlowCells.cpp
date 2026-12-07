@@ -20,6 +20,8 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/MathExtras.h"
+#include <climits>
 #include <set>
 
 namespace clang::tidy::malterlib::flow {
@@ -135,6 +137,34 @@ static unsigned cellDepth(QualType Type) {
   for (const FieldDecl *Field : Class->fields())
     Deepest = std::max(Deepest, 1 + cellDepth(Field->getType()));
   return Memo.set(Class, Deepest);
+}
+
+/// The cells of an object of \p Type (CONTRACTS.md §1.C.1).
+static unsigned cellCount(QualType Type) {
+  // As the solver's leaves: a scalar or a reference's slot is one cell; an
+  // array has its element's cells for each element below 8 and for the
+  // any-element one; a class the sum of its members'. Saturates at INT_MAX
+  // (the memo's type).
+  const QualType Canonical = Type.getCanonicalType();
+  if (Canonical->isReferenceType() || Canonical->isScalarType())
+    return 1;
+  if (const auto *Array = dyn_cast<ConstantArrayType>(Canonical.getTypePtr())) {
+    const uint64_t nAll = Array->getSize().getLimitedValue();
+    const uint64_t nElements = std::min<uint64_t>(nAll, 8) + (nAll > 8 ? 1 : 0);
+    return static_cast<unsigned>(std::min<uint64_t>(
+        nElements * cellCount(Array->getElementType()), INT_MAX));
+  }
+  const auto *Class = Canonical->getAsCXXRecordDecl();
+  if (!Class || !Class->hasDefinition())
+    return 1;
+  Class = Class->getDefinition();
+  thread_local CClassMemo Memo;
+  if (const int *Known = Memo.find(Class))
+    return static_cast<unsigned>(*Known);
+  uint64_t nCells = 0;
+  for (const FieldDecl *Field : Class->fields())
+    nCells = std::min<uint64_t>(nCells + cellCount(Field->getType()), INT_MAX);
+  return static_cast<unsigned>(Memo.set(Class, static_cast<int>(nCells)));
 }
 
 /// Whether an object of \p Type holds a trusted handle at any depth (then
@@ -265,9 +295,21 @@ bool isTrustedHandleType(QualType Type, CTypeSummary *Types) {
          Types->isTrustedHandle(Type.getCanonicalType());
 }
 
-ECellKind cellKindOf(QualType Type, CTypeSummary *Types, bool *bTooDeep) {
+ECellKind cellKindOf(QualType Type, CTypeSummary *Types, bool *bTooDeep,
+                     bool *bTooLarge) {
   if (bTooDeep)
     *bTooDeep = false;
+  if (bTooLarge)
+    *bTooLarge = false;
+  // More cells than the cap: memory, as an object nested deeper than K (the
+  // cells of one object are a product over its array levels).
+  auto Sized = [&](ECellKind Kind) {
+    if (cellCount(Type) <= CellCountLimit)
+      return Kind;
+    if (bTooLarge)
+      *bTooLarge = true;
+    return ECellKind::None;
+  };
   if (Type.isNull())
     return ECellKind::None;
   // A reference's slot holds an address.
@@ -291,7 +333,7 @@ ECellKind cellKindOf(QualType Type, CTypeSummary *Types, bool *bTooDeep) {
         *bTooDeep = true;
       return ECellKind::None;
     }
-    return ECellKind::Array;
+    return Sized(ECellKind::Array);
   }
   const auto *Class = Canonical->getAsCXXRecordDecl();
   if (!Class || !Class->hasDefinition())
@@ -308,7 +350,7 @@ ECellKind cellKindOf(QualType Type, CTypeSummary *Types, bool *bTooDeep) {
       *bTooDeep = true;
     return ECellKind::None;
   }
-  return ECellKind::Aggregate;
+  return Sized(ECellKind::Aggregate);
 }
 
 // THE DECLARED NAMES of the flow core, by qualified name through
@@ -564,7 +606,7 @@ void CCellPass::objects() {
       for (const CEnd &End : Made.Ends)
         Name(End.Object);
     }
-  std::set<std::tuple<uint8_t, const void *, unsigned>> Deep;
+  std::set<std::tuple<uint8_t, const void *, unsigned>> Deep, Large;
   for (unsigned Id = 0; Id < IR.Places.size(); ++Id) {
     if (!Named.contains(Id))
       continue;
@@ -590,9 +632,26 @@ void CCellPass::objects() {
     } else
       Type = Place.Type;
     bool bTooDeep = false;
-    const ECellKind Kind = cellKindOf(Type, Types, &bTooDeep);
+    bool bTooLarge = false;
+    const ECellKind Kind = cellKindOf(Type, Types, &bTooDeep, &bTooLarge);
     if (bTooDeep && Deep.insert(Key).second)
       ++Plan.DeepObjects;
+    if (Kind != ECellKind::None || (bTooLarge && Large.insert(Key).second)) {
+      // The debug counts of cells per object (DebugLowering `solve`).
+      const unsigned nCells =
+          Kind == ECellKind::Scalar || Kind == ECellKind::Handle
+              ? 1
+              : cellCount(Type);
+      Plan.LargeObjects += bTooLarge;
+      ++Plan.CellsUpTo[llvm::PowerOf2Ceil(nCells)];
+      if (nCells > Plan.MaxObjectCells) {
+        Plan.MaxObjectCells = nCells;
+        Plan.MaxObjectCellsAt =
+            Place.Root == ERoot::Local
+                ? static_cast<const Decl *>(Place.Anchor)->getLocation()
+                : SourceLocation();
+      }
+    }
     if (Kind == ECellKind::None)
       continue;
     CCellObject Object;
