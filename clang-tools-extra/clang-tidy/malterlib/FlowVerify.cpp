@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowVerify.h"
+#include "CoroutineUtils.h"
 #include "FlowCells.h"
 #include "FlowLowering.h"
 #include "clang/AST/ASTContext.h"
@@ -495,12 +496,14 @@ static void checkEndPoints(const CFunctionIR &IR, const CScopes &Scopes,
     for (const CEdge &Edge : IR.Blocks[iBlock].Successors)
       if (Edge.Kind == EEdge::Normal && Edge.Block < nBlocks)
         Predecessors[Edge.Block].push_back(iBlock);
-  // The order the walks below rely on: a normal edge to a block not after
-  // its source is a loop's back edge, to a block that dominates it (over
-  // every edge, from the entry); a landing's edge on to its handlers or the
-  // exit, which the walks don't take back, aside. Asserted, not assumed.
+  // The edges the walks below don't take: a loop's back edges, a normal
+  // edge to a block not after its source that dominates it (over every edge,
+  // from the entry). An edge to an earlier block that doesn't dominate its
+  // source enters a loop of irreducible flow (a `goto` into it, valid code):
+  // a way like any other, taken. A landing's edge on to its handlers or the
+  // exit isn't taken back, as before.
+  std::vector<llvm::BitVector> Dominators(nBlocks, llvm::BitVector(nBlocks, true));
   {
-    std::vector<llvm::BitVector> Dominators(nBlocks, llvm::BitVector(nBlocks, true));
     if (IR.Entry < nBlocks) {
       Dominators[IR.Entry].reset();
       Dominators[IR.Entry].set(IR.Entry);
@@ -530,18 +533,11 @@ static void checkEndPoints(const CFunctionIR &IR, const CScopes &Scopes,
         }
       }
     }
-    for (unsigned iBlock = 0; iBlock < nBlocks; ++iBlock) {
-      if (IR.Blocks[iBlock].bLanding)
-        continue;
-      for (const CEdge &Edge : IR.Blocks[iBlock].Successors)
-        if (Edge.Kind == EEdge::Normal && Edge.Block <= iBlock &&
-            Edge.Block < nBlocks && !Dominators[iBlock].test(Edge.Block))
-          Stats.add("a normal edge back to a block that doesn't dominate it "
-                    "(the end-point walks' order)",
-                    SourceLocation(), "B" + std::to_string(iBlock) + " -> B" +
-                                          std::to_string(Edge.Block));
-    }
   }
+  auto Taken = [&](unsigned From, unsigned To) {
+    return To > From ||
+           (!IR.Blocks[From].bLanding && !Dominators[From].test(To));
+  };
   for (unsigned iBlock = 0; iBlock < nBlocks; ++iBlock) {
     const CBlock &Block = IR.Blocks[iBlock];
     for (unsigned Index = 0; Index < Block.Instructions.size(); ++Index) {
@@ -576,7 +572,7 @@ static void checkEndPoints(const CFunctionIR &IR, const CScopes &Scopes,
                 Instructions[iMade].Target == Object)
               return true;
           for (const unsigned Previous : Predecessors[At])
-            if (Previous < At && !Seen[Previous]) {
+            if (Taken(Previous, At) && !Seen[Previous]) {
               Seen[Previous] = true;
               Work.push_back(
                   {Previous,
@@ -652,7 +648,7 @@ static void checkEndPoints(const CFunctionIR &IR, const CScopes &Scopes,
             if (bFound)
               continue;
             for (const unsigned Previous : Predecessors[At])
-              if (Previous < At && !Seen[Previous]) {
+              if (Taken(Previous, At) && !Seen[Previous]) {
                 Seen[Previous] = true;
                 Work.push_back(
                     {Previous,
@@ -687,7 +683,7 @@ static void checkEndPoints(const CFunctionIR &IR, const CScopes &Scopes,
               continue;
             for (const CEdge &Edge : IR.Blocks[At].Successors)
               if (Edge.Kind == EEdge::Normal && Edge.Block < nBlocks &&
-                  Edge.Block > At && !Seen[Edge.Block]) {
+                  Taken(At, Edge.Block) && !Seen[Edge.Block]) {
                 Seen[Edge.Block] = true;
                 Work.push_back({Edge.Block, 0});
               }
@@ -759,9 +755,32 @@ static void checkFormations(const CFunctionIR &IR, CVerifyStats &Stats) {
   }
 }
 
+/// Whether control can flow off the end of \p Function's body (valid code,
+/// undefined only where it runs): its graph's exit has a way in that isn't a
+/// `return`, a `throw` or a call that doesn't return.
+static bool mayFallOffEnd(const FunctionDecl *Function, ASTContext &Context) {
+  const std::unique_ptr<CFG> Graph =
+      buildGraph(Function, Function->getBody(), Context, CFG::BuildOptions());
+  if (!Graph)
+    return false;
+  for (const CFGBlock::AdjacentBlock &In : Graph->getExit().preds()) {
+    const CFGBlock *From = In.getReachableBlock();
+    if (!From || From->hasNoReturnElement() ||
+        isa_and_nonnull<CXXThrowExpr>(From->getTerminatorStmt()))
+      continue;
+    const std::optional<CFGStmt> Last =
+        From->empty() ? std::nullopt : From->back().getAs<CFGStmt>();
+    if (!Last || !isa<ReturnStmt, CXXThrowExpr>(Last->getStmt()))
+      return true;
+  }
+  return false;
+}
+
 /// Every normal exit of a root that returns a value passed a `ret` on every
-/// way (a coroutine returns by `rampret`; `main` may end without one).
-static void checkReturns(const CFunctionIR &IR, CVerifyStats &Stats) {
+/// way (a coroutine returns by `rampret`; `main` may end without one; a body
+/// control can flow off the end of isn't asked: mayFallOffEnd).
+static void checkReturns(const CFunctionIR &IR, ASTContext &Context,
+                         CVerifyStats &Stats) {
   const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
   if (!Function || Function->getReturnType()->isVoidType() ||
       Function->hasImplicitReturnZero() ||
@@ -804,14 +823,15 @@ static void checkReturns(const CFunctionIR &IR, CVerifyStats &Stats) {
       }
     }
   }
-  if (IR.Exit < nBlocks && In[IR.Exit] == 0)
+  if (IR.Exit < nBlocks && In[IR.Exit] == 0 &&
+      !mayFallOffEnd(Function, Context))
     Stats.add("a normal exit of a root returning a value without a ret",
               SourceLocation(), dumpName(Function));
 }
 
 void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
               CVerifyStats &Stats) {
-  checkReturns(IR, Stats);
+  checkReturns(IR, Context, Stats);
   ++Stats.Roots;
   {
     const CScopes Scopes(IR.Owner, Context);
