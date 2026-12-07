@@ -7951,7 +7951,15 @@ bool COwnActorParameters::givenOwnActorUncached(const ParmVarDecl *Parameter) {
   COwnActorParameters &Facts = astCache<COwnActorParameters>(Context);
   if (!Facts.Indexed) {
     Facts.Indexed = true;
-    Facts.Index.TraverseAST(Context);
+    // Every call of the translation unit, also in what a precompiled header
+    // holds, which a limited traversal scope (the plugin's) leaves out: the
+    // index decides "each call", so it can't be of the scope alone.
+    const std::vector<Decl *> Scope = Context.getTraversalScope();
+    if (Scope.size() == 1 && isa<TranslationUnitDecl>(Scope.front()))
+      Facts.Index.TraverseAST(Context);
+    else
+      for (Decl *Each : Context.getTranslationUnitDecl()->decls())
+        Facts.Index.TraverseDecl(Each);
     Facts.Index.Traversed.clear();
   }
   const FunctionDecl *Canonical = Function->getCanonicalDecl();
