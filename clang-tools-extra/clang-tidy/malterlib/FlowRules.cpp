@@ -942,8 +942,11 @@ private:
   /// \p Operand is one of the root function's own parameters passed on: the
   /// parameter (never stored into) as it is, or through a conditional's
   /// arms, a conversion, a recognised move, a local whose every store is.
+  /// \p Seen: of each local asked, false while it is being decided (met
+  /// again, a cycle, which proves nothing), then its answer (met again on
+  /// another way to it, a diamond: that answer).
   bool threadParameterPassed(const COperand &Operand,
-                             llvm::DenseSet<unsigned> &Seen);
+                             llvm::DenseMap<unsigned, bool> &Seen);
   /// The one function the callee \p Callee of an indirect call can be: every
   /// store into the locals it is loaded from (each proven by all its stores)
   /// names it; null when there are several, or what it is can't be told.
@@ -2090,14 +2093,11 @@ void CVerification::report(CRowFinding::EKind Kind,
 void CVerification::prove(EAnnotation Annotation, bool bProven,
                           const CInstruction &Instruction, unsigned iOperand,
                           const NamedDecl *Declared) {
-  // A function's result may carry another rule's annotation too: the
-  // finding is of the row that asks.
+  // A declaration may carry another rule's annotation too: the finding is
+  // of the row that asks.
   if (!bProven)
     report(CRowFinding::EKind::Unproven, Instruction, iOperand, Declared,
-           Annotation == EAnnotation::ReturnsPart ||
-                   Annotation == EAnnotation::NotGivenBack
-               ? std::optional<EAnnotation>(Annotation)
-               : std::nullopt);
+           Annotation);
 }
 
 bool CVerification::proven(const COperand &Operand, CState &S,
@@ -4153,7 +4153,7 @@ bool CVerification::threadLocalCall(const CInstruction &Made,
   // one of its arguments is one of the function's own parameters passed on.
   auto PassesOwnParameter = [&] {
     for (unsigned i = nObject; i < Made.Operands.size(); ++i) {
-      llvm::DenseSet<unsigned> ParameterSeen;
+      llvm::DenseMap<unsigned, bool> ParameterSeen;
       if (threadParameterPassed(Made.Operands[i], ParameterSeen))
         return true;
     }
@@ -4285,7 +4285,7 @@ const FunctionDecl *CVerification::calledFunction(const COperand &Callee) {
 }
 
 bool CVerification::threadParameterPassed(const COperand &Operand,
-                                          llvm::DenseSet<unsigned> &Seen) {
+                                          llvm::DenseMap<unsigned, bool> &Seen) {
   storesByPlace();
   const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
   // A place that is the parameter (of a reference parameter what it refers
@@ -4307,9 +4307,12 @@ bool CVerification::threadParameterPassed(const COperand &Operand,
         (Made.Root == ERoot::ParamReferent || Made.Root == ERoot::Local))
       return Made.Root == ERoot::Local && !StoresInto.contains(Id) &&
              threadLocalTracked(Id, true);
-    if (Made.Root != ERoot::Local || !localCandidate(Id) ||
-        !Seen.insert(Id).second)
+    if (Made.Root != ERoot::Local || !localCandidate(Id))
       return false;
+    // Asked before: on the way being followed (a cycle) or decided.
+    if (const auto It = Seen.find(Id); It != Seen.end())
+      return It->second;
+    Seen[Id] = false;
     bool bAny = false;
     for (const COperand &Stored : StoresInto.lookup(Id)) {
       bAny = true;
@@ -4321,6 +4324,7 @@ bool CVerification::threadParameterPassed(const COperand &Operand,
       if (!threadParameterPassed(Stored, Seen))
         return false;
     }
+    Seen[Id] = bAny;
     return bAny;
   };
   switch (Operand.Kind) {

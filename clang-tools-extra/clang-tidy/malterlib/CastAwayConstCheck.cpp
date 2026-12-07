@@ -10,6 +10,7 @@
 #include "../utils/OptionsUtils.h"
 #include "ActorAnnotations.h"
 #include "AnnotationVerifier.h"
+#include "CheckedAccess.h"
 #include "CoroutineUtils.h"
 #include "NamingUtils.h"
 #include "clang/AST/ASTContext.h"
@@ -1945,16 +1946,17 @@ std::string CCastAwayConstAnalysis::misuse(const Decl *D) const {
       if (constLevels(Type, /*Glvalue=*/false, Context))
         return "";
       // A forwarding reference whose instantiation has no const has nothing
-      // to take away, and is no misuse.
-      if (Function && Function->getTemplateInstantiationPattern()) {
-        const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern();
-        const unsigned Index = Parameter->getFunctionScopeIndex();
-        if (Index < Pattern->getNumParams())
-          if (const auto *Written =
-                  Pattern->getParamDecl(Index)->getType()->getAs<RValueReferenceType>();
-              Written && Written->getPointeeType()->getAs<TemplateTypeParmType>() &&
-              !Written->getPointeeType().hasQualifiers())
-            return "";
+      // to take away, and is no misuse; also one of a pack, `T &&..._Args`,
+      // whose instantiated parameters follow the pattern's by the pack's size.
+      if (const ParmVarDecl *Patterned = patternParameterOf(
+              Function, Parameter->getFunctionScopeIndex())) {
+        QualType WrittenType = Patterned->getType();
+        if (const auto *Expansion = WrittenType->getAs<PackExpansionType>())
+          WrittenType = Expansion->getPattern();
+        if (const auto *Written = WrittenType->getAs<RValueReferenceType>();
+            Written && Written->getPointeeType()->getAs<TemplateTypeParmType>() &&
+            !Written->getPointeeType().hasQualifiers())
+          return "";
       }
       if (integerReference(Type))
         return integerReferenceMisuse(Is);

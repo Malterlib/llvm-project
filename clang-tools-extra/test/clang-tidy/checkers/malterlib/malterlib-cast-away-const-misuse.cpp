@@ -40,6 +40,35 @@ void fg_Instantiate()
 	fg_Forwarding(Value); // C
 	fg_Forwarding(static_cast<int const &>(Value)); // C
 }
+// Also of a pack (the second rules review's G, item 7): each instantiated
+// parameter is the pattern's pack.
+template <typename... tfp_CType>
+void fg_ForwardingPack(DMibCastsAwayConst tfp_CType &&..._Values) // C
+{
+	((void)_Values, ...);
+}
+template <typename... tfp_CType>
+void fg_ForwardingPackAfter(int _i, DMibCastsAwayConst tfp_CType &&..._Values) // C
+{
+	(void)_i;
+	((void)_Values, ...);
+}
+template <typename... tfp_CType>
+void fg_PointerPack(DMibCastsAwayConst tfp_CType *..._pValues) // W: an instantiation without const
+// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: '_pValues' is declared DMibCastsAwayConst, but its type has no const to take away; remove the annotation{{.*}}
+{
+	((void)_pValues, ...);
+}
+void fg_InstantiatePack()
+{
+	int Value = 0;
+	CEntryLike Entry;
+	fg_ForwardingPack(Value); // C
+	fg_ForwardingPack(Value, Entry); // C
+	fg_ForwardingPack(static_cast<int const &>(Value), Entry); // C
+	fg_ForwardingPackAfter(1, Entry, Value); // C
+	fg_PointerPack(&Entry);
+}
 
 // Var, Static: a pointer, reference or integer; an object.
 DMibCastsAwayConst inline int const *g_pVariable = nullptr; // C
