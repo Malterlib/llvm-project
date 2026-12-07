@@ -1,4 +1,4 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: new}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
 // Assignment 18b item 1 (CONTRACTS.md §2.5.0, the correction after the fifth audit): a local, a lifetime-extended
 // temporary or a by-copy capture of a lambda called in place whose address is never taken is proven where it is read

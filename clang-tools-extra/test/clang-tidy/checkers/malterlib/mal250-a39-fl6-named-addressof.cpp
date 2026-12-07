@@ -1,4 +1,4 @@
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-actor-phase,malterlib-thread-local-storage %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: new, malterlib-thread-local-storage.Engine: new}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-actor-phase,malterlib-thread-local-storage %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
 // After the audit of the three rules before acceptance (reviews/audit-three-rules-1 F-A1): a function NAMED like an
 // address-of helper (`addressof`, `__addressof`, `fg_AddressOf`, in any namespace, a member function too, with one

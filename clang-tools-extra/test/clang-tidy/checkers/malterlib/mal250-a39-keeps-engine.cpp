@@ -1,10 +1,8 @@
 // RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=DEFAULT %s malterlib-coroutine-lambda-call %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
-// RUN: clang-tidy --checks='-*,malterlib-coroutine-lambda-call' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-coroutine-lambda-call.Engine: new, malterlib-coroutine-lambda-call.DebugExclusions: engine}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --check-prefix=SHORTCUT
+// RUN: clang-tidy --checks='-*,malterlib-coroutine-lambda-call' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-coroutine-lambda-call.DebugExclusions: engine}}" %s -- -std=c++23 -I %S/Inputs 2>&1 | FileCheck %s --check-prefix=SHORTCUT
 
-// Assignment 39 (CONTRACTS.md §2.6): the engine of DMibKeepsGivenFunction is chosen per rule on
-// malterlib-coroutine-lambda-call: by default the new engine (since Assignment 42, fix list 11: the default of
-// NewEngineRules names it); its old engine (list C) was removed, so the new engine verifies it under any option, and
-// `Engine: old` or `both` on this check is an invalid configuration value. The shortcut runs the new
+// Assignment 39 (CONTRACTS.md §2.6): DMibKeepsGivenFunction is verified by the new engine on
+// malterlib-coroutine-lambda-call (its old engine, list C, was removed). The shortcut runs the
 // engine when the translation unit defines a function whose body it verifies. A function it can't analyse gets the
 // "not analysed" warning, which NOLINT suppresses.
 // SHORTCUT: exclusion-engine ran

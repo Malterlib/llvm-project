@@ -1,6 +1,6 @@
 // UNSUPPORTED: system-windows
 // RUN: %python %S/Inputs/solver-register-map.py set 160 64 10 > %t.set.cpp
-// RUN: sh -c "ulimit -t 120 && clang-tidy %t.set.cpp '-checks=-*,malterlib-actor-phase' -config=\"{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.NewEngineRules: 'DMibSetInConstructor'}}\" -- -std=c++23 -I %S/Inputs" 2>&1 | FileCheck %s --check-prefix=SET --implicit-check-not="{{warning|error}}:"
+// RUN: sh -c "ulimit -t 120 && clang-tidy %t.set.cpp '-checks=-*,malterlib-actor-phase' -config=\"{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}\" -- -std=c++23 -I %S/Inputs" 2>&1 | FileCheck %s --check-prefix=SET --implicit-check-not="{{warning|error}}:"
 // RUN: %python %S/Inputs/solver-register-map.py static 160 64 10 > %t.static.cpp
 // RUN: sh -c "ulimit -t 120 && clang-tidy %t.static.cpp '-checks=-*,malterlib-actor-phase' -config=\"{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}\" -- -std=c++23 -I %S/Inputs" 2>&1 | FileCheck %s --check-prefix=STATIC --implicit-check-not="{{warning|error}}:"
 // RUN: %python %S/Inputs/solver-register-map.py entries 160 64 10 > %t.entries.cpp

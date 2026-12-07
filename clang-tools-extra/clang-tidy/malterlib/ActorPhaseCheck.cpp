@@ -30,15 +30,6 @@ namespace clang::tidy::malterlib {
 
 ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
     : MalterlibCheck(Name, Context),
-      EngineOption(Options.get("Engine", "")),
-      NewEngineRules(Options.get("NewEngineRules",
-                                 flow::DefaultNewEngineRules)),
-      Engines(EngineOption, NewEngineRules,
-              {flow::EAnnotation::StaticStorage,
-               flow::EAnnotation::ActorEntriesOf,
-               flow::EAnnotation::ReturnsPart, flow::EAnnotation::NotGivenBack,
-               flow::EAnnotation::SetInConstructor,
-               flow::EAnnotation::ConstMember}),
       DebugExclusions(Options.get("DebugExclusions", "")),
       DebugNoNamedOwnObject(Options.get("DebugNoNamedOwnObject", "")),
       RemovingMethods(listOption("RemovingMethods",
@@ -52,11 +43,6 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
     setNamedOwnObject(true, true);
   else if (!DebugNoNamedOwnObject.empty() && DebugNoNamedOwnObject != "false")
     setNamedOwnObject(false);
-  // The transitional options `Engine`, `NewEngineRules` and `DebugExclusions`
-  // are not documented, on purpose: they go with the old engine. A value
-  // that names nothing is reported.
-  engineOptionsDiag(Engines.BadEngine, Engines.NoOldEngine,
-                    Engines.UnknownRules);
   splitOptionList(NodeStableContainers, NodeStableContainerList);
   splitOptionList(RemovingMethods, RemovingMethodList);
   splitOptionList(IteratorMethods, IteratorMethodList);
@@ -124,8 +110,6 @@ static bool castToChangeable(const Expr *Address, ASTContext &Context) {
 }
 
 void ActorPhaseCheck::storeCheckOptions(ClangTidyOptions::OptionMap &Opts) {
-  Options.store(Opts, "Engine", EngineOption);
-  Options.store(Opts, "NewEngineRules", NewEngineRules);
   Options.store(Opts, "DebugExclusions", DebugExclusions);
   Options.store(Opts, "DebugNoNamedOwnObject", DebugNoNamedOwnObject);
   Options.store(Opts, "RemovingMethods", RemovingMethods);
@@ -323,19 +307,6 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
       this);
   // DMibReturnsPart on a lambda or its parameter: a misuse.
   Finder->addMatcher(lambdaExpr().bind("annotatedLambda"), this);
-  // The bodies the verification of the annotations reads (verifyAnnotations):
-  // each function with a body, member with a default initializer and
-  // variable outside a function with an initializer, once, as written.
-  Finder->addMatcher(functionDecl(isDefinition()).bind("verifyRoot"), this);
-  Finder->addMatcher(fieldDecl(hasInClassInitializer(expr())).bind("verifyRoot"),
-                     this);
-  Finder->addMatcher(
-      varDecl(hasGlobalStorage(), hasInitializer(expr())).bind("verifyRoot"),
-      this);
-  Finder->addMatcher(parmVarDecl(hasDefaultArgument()).bind("verifyRoot"),
-                     this);
-  // An Objective-C method definition, a root like a function (round 341).
-  Finder->addMatcher(objcMethodDecl(isDefinition()).bind("verifyRoot"), this);
   // Moving a whole object out, like `CState Old = fg_Move(mp_State)`, which
   // takes the entries of the collections it holds.
   Finder->addMatcher(cxxConstructExpr(hasDeclaration(cxxConstructorDecl(
@@ -1009,32 +980,6 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            "(DMibNotGivenBack), which on a lambda is a misuse: its body isn't "
            "verified as a function's, so nothing is credited; declare a named "
            "function so instead");
-    return;
-  }
-  // The verification of the annotations, one body at a time: of a template
-  // each instantiation, never its pattern (isVerifiedRoot).
-  if (const auto *Root = Result.Nodes.getNodeAs<Decl>("verifyRoot")) {
-    Unit = &Context;
-    // The members that never change (list A), when the old engine decides
-    // them or, under `both`, compares them; no other rule has an old engine.
-    if (Engines.of(flow::EAnnotation::SetInConstructor) == flow::EEngine::New)
-      return;
-    verifyAnnotations(Root, Context, [&](const CVerifyFinding &Finding) {
-      const flow::EAnnotation Rule = Finding.Kind == EVerifyFinding::ConstCast
-                                         ? flow::EAnnotation::ConstMember
-                                         : flow::EAnnotation::SetInConstructor;
-      if (Engines.of(Rule) == flow::EEngine::Both) {
-        OldStatic.push_back({findingLocation(Finding.At, Context),
-                             Finding.Declared,
-                             Finding.Kind == EVerifyFinding::FixedHolder
-                                 ? EStaticKind::HolderChanged
-                                 : EStaticKind::Changed,
-                             Rule});
-        OldStatic.back().Where = Finding.Where;
-        OldStatic.back().WhereKind = Finding.WhereKind;
-      }
-      reportVerification(Finding, Context);
-    });
     return;
   }
   // An annotation of this work on a declaration kind it isn't for, by the one
@@ -2406,12 +2351,6 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
   }
 }
 
-void ActorPhaseCheck::reportVerification(const CVerifyFinding &Finding,
-                                          ASTContext &Context) {
-  // Never dropped for lack of a location (findingLocation, round 340).
-  reportVerificationAt(Finding, findingLocation(Finding.At, Context), Context);
-}
-
 void ActorPhaseCheck::reportVerificationAt(const CVerifyFinding &Finding,
                                             SourceLocation Loc,
                                             ASTContext &Context) {
@@ -2530,24 +2469,15 @@ void ActorPhaseCheck::reportVerificationAt(const CVerifyFinding &Finding,
         << Declared << Points << entriesOfDeclaration(Declared);
 }
 
-/// The rules of this check the new engine has rows of.
-static const flow::EAnnotation NewEngineAnnotations[] = {
-    flow::EAnnotation::StaticStorage,    flow::EAnnotation::ActorEntriesOf,
-    flow::EAnnotation::ReturnsPart,      flow::EAnnotation::NotGivenBack,
-    flow::EAnnotation::SetInConstructor, flow::EAnnotation::ConstMember,
-    flow::EAnnotation::ActorEntryCleared};
-
 void ActorPhaseCheck::onEndOfTranslationUnit() {
   // Nothing in a translation unit with an error that stops it from compiling
   // (CONTRACTS.md §5.6).
-  const bool bNew = Engines.anyNew(NewEngineAnnotations);
-  if (bNew && Unit && hasUncompilableErrors(*Unit)) {
+  if (Unit && hasUncompilableErrors(*Unit)) {
     if (!DebugExclusions.empty())
       llvm::outs() << "exclusion-engine not run: the translation unit has "
                       "errors\n";
-  } else if (bNew && Unit)
+  } else if (Unit)
     runNewEngine(*Unit);
-  OldStatic.clear();
   ClearedRemovals.Sites.clear();
   ClearedRemovals.Met.clear();
   OwnerRemovals.clear();
@@ -2567,22 +2497,12 @@ static bool rootRemovesFrom(const Decl *Owner, const FieldDecl *Member,
                             ASTContext &Context);
 
 void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
-  // The rules the new engine decides (CEngineSelection): with `Engine` given
-  // all alike; otherwise each by `NewEngineRules`, which names no rule `both`.
-  llvm::SmallVector<llvm::ArrayRef<flow::CRow>, 4> Rules;
-  flow::EEngine Engine = flow::EEngine::New;
-  for (llvm::ArrayRef<flow::CRow> Rule :
-       {flow::staticStorageRows(), flow::actorEntriesOfRows(),
-        flow::returnsPartRows(), flow::notGivenBackRows(),
-        flow::fixedMemberRows(), flow::entryClearedRows()})
-    if (const flow::EEngine Of = Engines.of(Rule.front().Annotation);
-        Of != flow::EEngine::Old) {
-      Rules.push_back(Rule);
-      if (Of == flow::EEngine::Both)
-        Engine = flow::EEngine::Both;
-    }
+  const llvm::ArrayRef<flow::CRow> Rules[] = {
+      flow::staticStorageRows(), flow::actorEntriesOfRows(),
+      flow::returnsPartRows(),   flow::notGivenBackRows(),
+      flow::fixedMemberRows(),   flow::entryClearedRows()};
   CEngineRun Run = runFlowEngine(
-      Context, Rules, Engine, DebugExclusions,
+      Context, Rules, DebugExclusions,
       [](const flow::CRowFinding &Finding) {
         switch (Finding.Annotation) {
         case flow::EAnnotation::ActorEntriesOf:
@@ -2602,8 +2522,8 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
       // §2.3 (a)): once per root and member. Also a function that removes
       // from the member by its own fresh key (OwnerRemovals).
       [&Context, this,
-       Cache = std::make_shared<llvm::DenseMap<
-           std::pair<const Decl *, const FieldDecl *>, bool>>()](
+       Cache = std::make_shared<
+           llvm::DenseMap<std::pair<const Decl *, const FieldDecl *>, bool>>()](
           const Decl *Owner, const FieldDecl *Member) {
         const auto [It, bNew] = Cache->try_emplace({Owner, Member}, false);
         if (bNew) {
@@ -2620,8 +2540,7 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
   // refused, or a removal it doesn't lower as a call or a construction, like
   // a pointer to the member formed): nothing verified that the pointers are
   // cleared there.
-  if (Engines.of(flow::EAnnotation::ActorEntryCleared) != flow::EEngine::Old &&
-      Run.bRan) {
+  if (Run.bRan) {
     std::vector<std::pair<SourceLocation, const FieldDecl *>> Unmet;
     for (const auto &[Site, Members] : ClearedRemovals.Sites)
       if (!ClearedRemovals.Met.contains(Site))
@@ -2640,40 +2559,8 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
             << Member << Pointer
             << flow::annotationName(flow::EAnnotation::ActorEntryCleared);
   }
-  if (Engine == flow::EEngine::New) {
-    for (const CStaticFinding &Each : Run.Findings)
-      reportStatic(Each, Context);
-    return;
-  }
-  // `both`: of the rules both engines decide, every difference, as its own
-  // report with both verdicts; a finding of a rule without an old engine is
-  // the new engine's own.
-  std::vector<CStaticFinding> Compared;
   for (const CStaticFinding &Each : Run.Findings)
-    if (comparedFinding(Each, Engines))
-      Compared.push_back(Each);
-    else
-      reportStatic(Each, Context);
-  engineDifferences(
-      OldStatic, Compared, Context.getSourceManager(),
-      [&](const CStaticFinding &Each, bool bOld) {
-        if (bOld)
-          diag(Each.At, "engine difference (%2): the old engine reports %0 "
-                        "here (%1), the new engine doesn't")
-              << Each.Declared << staticKindName(Each.Kind)
-              << flow::annotationName(Each.Annotation);
-        else
-          diag(Each.At, "engine difference (%2): the new engine reports %0 "
-                        "here (%1), the old engine doesn't")
-              << Each.Declared << staticKindName(Each.Kind)
-              << (Each.Kind == EStaticKind::Refused
-                      ? ruleNames(Each.Rules)
-                      : flow::annotationName(Each.Annotation).str());
-      });
-}
-
-const char *ActorPhaseCheck::staticKindName(EStaticKind Kind) {
-  return engineFindingKindName(Kind);
+    reportStatic(Each, Context);
 }
 
 void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,

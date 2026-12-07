@@ -29,19 +29,8 @@ CoroutineLambdaCallCheck::CoroutineLambdaCallCheck(StringRef Name,
       SafeCallees(utils::options::parseStringList(
           listOption("SafeCallees", CVocabulary::builtIn("SafeCallees")))),
       FutureTypes(listOption("FutureTypes", "")),
-      EngineOption(Options.get("Engine", "")),
-      NewEngineRules(Options.get("NewEngineRules",
-                                 flow::DefaultNewEngineRules)),
-      Engines(EngineOption, NewEngineRules,
-              {flow::EAnnotation::KeepsGivenFunction,
-               flow::EAnnotation::RunsGivenFunctionInPlace}),
       DebugExclusions(Options.get("DebugExclusions", "")) {
   splitOptionList(FutureTypes, FutureTypeList);
-  // The transitional options `Engine`, `NewEngineRules` and `DebugExclusions`
-  // are not documented, on purpose: they go with the old engine. A value
-  // that names nothing is reported.
-  engineOptionsDiag(Engines.BadEngine, Engines.NoOldEngine,
-                    Engines.UnknownRules);
 }
 
 void CoroutineLambdaCallCheck::storeCheckOptions(
@@ -49,8 +38,6 @@ void CoroutineLambdaCallCheck::storeCheckOptions(
   Options.store(Opts, "SafeCallees",
                 utils::options::serializeStringList(SafeCallees));
   Options.store(Opts, "FutureTypes", FutureTypes);
-  Options.store(Opts, "Engine", EngineOption);
-  Options.store(Opts, "NewEngineRules", NewEngineRules);
   Options.store(Opts, "DebugExclusions", DebugExclusions);
 }
 
@@ -596,11 +583,10 @@ void CoroutineLambdaCallCheck::onEndOfTranslationUnit() {
 void CoroutineLambdaCallCheck::runNewEngine(ASTContext &Context) {
   llvm::SmallVector<StringRef, 16> Safe;
   const CKeepsOptions Keeps = keepsOptions(Safe);
-  // Both rules are the new engine's alone (CEngineSelection).
   const llvm::ArrayRef<flow::CRow> Rules[] = {flow::keepsGivenFunctionRows(),
                                               flow::runsInPlaceRows()};
   CEngineRun Run = runFlowEngine(
-      Context, Rules, flow::EEngine::New, DebugExclusions,
+      Context, Rules, DebugExclusions,
       [](const flow::CRowFinding &Finding) {
         return flow::carries(Finding.Declared, Finding.Annotation);
       },

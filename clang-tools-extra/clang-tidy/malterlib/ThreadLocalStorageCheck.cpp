@@ -1885,19 +1885,8 @@ ThreadLocalStorageCheck::ThreadLocalStorageCheck(StringRef Name,
       ScopeExitHelpers(listOption("ScopeExitHelpers", "")),
       DebugEffects(Options.get("DebugEffects", "")),
       DebugLowering(Options.get("DebugLowering", "")),
-      EngineOption(Options.get("Engine", "")),
-      NewEngineRules(Options.get("NewEngineRules",
-                                 flow::DefaultNewEngineRules)),
-      Engines(EngineOption, NewEngineRules,
-              {flow::EAnnotation::ReturnsThreadLocal,
-               flow::EAnnotation::ReturnsGivenThreadLocal}),
       DebugExclusions(Options.get("DebugExclusions", "")) {
   CastAwayConst = castAwayConstOptions(*this);
-  // The transitional options `Engine`, `NewEngineRules` and `DebugExclusions`
-  // are not documented, on purpose: they go with the old engine. A value
-  // that names nothing is reported.
-  engineOptionsDiag(Engines.BadEngine, Engines.NoOldEngine,
-                    Engines.UnknownRules);
   splitOptionList(ThreadLocalFunctions, Lists.Functions);
   splitOptionList(ThreadLocalTypes, Lists.Types);
   splitOptionList(ThreadLocalScopeTypes, Lists.ScopeTypes);
@@ -1914,8 +1903,6 @@ void ThreadLocalStorageCheck::storeCheckOptions(
   Options.store(Opts, "ThreadLocalTemplates", ThreadLocalTemplates);
   Options.store(Opts, "ThreadLocalHandlerTypes", ThreadLocalHandlerTypes);
   Options.store(Opts, "ScopeExitHelpers", ScopeExitHelpers);
-  Options.store(Opts, "Engine", EngineOption);
-  Options.store(Opts, "NewEngineRules", NewEngineRules);
   Options.store(Opts, "DebugExclusions", DebugExclusions);
 }
 
@@ -3486,7 +3473,7 @@ void ThreadLocalStorageCheck::runNewEngine(ASTContext &Context) {
   const CListedThreadLocalScope Listed(IsListed, Lists.Functions);
   const llvm::ArrayRef<flow::CRow> Rules[] = {flow::threadLocalRows()};
   CEngineRun Run = runFlowEngine(
-      Context, Rules, flow::EEngine::New, DebugExclusions,
+      Context, Rules, DebugExclusions,
       [](const flow::CRowFinding &Finding) {
         return flow::carries(Finding.Declared, Finding.Annotation);
       },

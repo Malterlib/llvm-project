@@ -25,65 +25,6 @@
 
 namespace clang::tidy::malterlib::flow {
 
-/// Which engine decides a rule (the checks' `Engine` option).
-enum class EEngine : uint8_t { Old, New, Both };
-
-/// Reads the option's text: `old`, `new` or `both`; anything else is `old`.
-EEngine engineOf(llvm::StringRef Text);
-
-/// The rules the new engine verifies when a check's `Engine` option isn't
-/// given (the default of the checks' `NewEngineRules` option): annotation
-/// names separated by `;`. A rule is named by any of its annotations.
-inline constexpr llvm::StringLiteral DefaultNewEngineRules =
-    "DMibStaticStorage;DMibActorEntriesOf;DMibReturnsPart;"
-    "DMibReturnsThreadLocal;DMibKeepsGivenFunction;DMibNotGivenBack;"
-    "DMibRunsGivenFunctionInPlace;DMibActorEntryCleared;DMibSetInConstructor";
-
-/// Whether the rule \p Annotation is of has an old engine: only the members
-/// that never change (DMibSetInConstructor, const members; list A). Every
-/// other rule is the new engine's alone: the old engines of
-/// DMibStaticStorage, DMibActorEntriesOf (list B), DMibKeepsGivenFunction
-/// (list C), list D and DMibReturnsPart (list E) were removed;
-/// DMibNotGivenBack, DMibRunsGivenFunctionInPlace and DMibActorEntryCleared
-/// never had one.
-bool hasOldEngine(EAnnotation Annotation);
-
-/// Which engine decides each rule of a check. A rule without an old engine
-/// (hasOldEngine) is the new engine's whatever the options say. Of the
-/// others: `Engine` (`old`, `new`, `both`) when it is given decides each
-/// alike (what the gates use); otherwise each rule named in `NewEngineRules`
-/// is the new engine's and every other the old engine's. A valid
-/// `NewEngineRules` list replaces the default one (DefaultNewEngineRules)
-/// whole: the gates name the rules they compare; naming a rule without an old
-/// engine is allowed and changes nothing. An invalid value of either option
-/// is reported and changes nothing: the check runs its default rules. So is
-/// `old` or `both` on a check none of whose rules (\p CheckRules, an
-/// annotation of each) has an old engine.
-class CEngineSelection {
-public:
-  CEngineSelection(llvm::StringRef EngineOption,
-                   llvm::StringRef NewEngineRules,
-                   llvm::ArrayRef<EAnnotation> CheckRules);
-  /// The engine of the rule \p Annotation is of.
-  EEngine of(EAnnotation Annotation) const;
-  /// Whether any of \p Annotations is decided by the new engine (alone or
-  /// with the old one).
-  bool anyNew(llvm::ArrayRef<EAnnotation> Annotations) const;
-  /// What the options give that names nothing: an `Engine` that isn't `old`,
-  /// `new` or `both`, an `Engine` of `old` or `both` on a check whose rules
-  /// have no old engine (NoOldEngine), and each name in `NewEngineRules` that
-  /// isn't an annotation of a rule of the new engine. The checks report them
-  /// as invalid configuration values; the option they are in is then
-  /// ignored.
-  std::string BadEngine;
-  std::string NoOldEngine;
-  llvm::SmallVector<std::string, 1> UnknownRules;
-
-private:
-  std::optional<EEngine> Forced;
-  llvm::SmallVector<std::string, 4> NewRules;
-};
-
 /// Whether every sink of the rule whose rows are \p Rule is in the own body
 /// of a function carrying its annotation: no sink but a `return` and a write
 /// the caller can read after the call (ESite::Kept), nothing
@@ -248,7 +189,7 @@ private:
 const Decl *ownerOf(const CRoot &Root);
 /// THE ONE PLACE that says why a root isn't verified by a rule (LOWERING.md
 /// §14): code written in a system header (CONTRACTS.md §5.7), an invalid
-/// declaration, a template's pattern; the roots the old engine verifies.
+/// declaration, a template's pattern; the roots isVerifiedRoot takes.
 std::optional<EExclusion> notVerified(const CRoot &Root,
                                       const SourceManager &SM);
 

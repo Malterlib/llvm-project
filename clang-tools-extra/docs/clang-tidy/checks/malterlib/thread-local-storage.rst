@@ -503,3 +503,9 @@ Options
 
 Each is also an option of all checks in the options file
 (:doc:`../../MalterlibOptionsFile`).
+
+The options `Engine` and `NewEngineRules`, which chose between the
+annotation rules' old and new engines, were removed with the old engine: every
+rule is verified by one engine. A configuration that still sets either is
+reported as a configuration error naming the option, and the check runs as it
+does without it; remove the option from the configuration.

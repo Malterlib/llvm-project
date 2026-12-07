@@ -1,4 +1,4 @@
-// RUN: clang-tidy --checks='-*,malterlib-actor-phase' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: new, malterlib-actor-phase.DebugExclusions: list}}" %s -- -std=c++23 -I %S/Inputs -isystem %S/Inputs/mal250-system 2>/dev/null > %t.implicit1.txt && FileCheck --input-file=%t.implicit1.txt %s --implicit-check-not="NOT JUSTIFIED" && not grep -E 'NOT JUSTIFIED' %t.implicit1.txt
+// RUN: clang-tidy --checks='-*,malterlib-actor-phase' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugExclusions: list}}" %s -- -std=c++23 -I %S/Inputs -isystem %S/Inputs/mal250-system 2>/dev/null > %t.implicit1.txt && FileCheck --input-file=%t.implicit1.txt %s --implicit-check-not="NOT JUSTIFIED" && not grep -E 'NOT JUSTIFIED' %t.implicit1.txt
 
 // Assignment 22 item 5 (CONTRACTS.md §2.5.0 after the ninth audit, NO SILENT EXCLUSION; LOWERING.md §14): the new
 // engine's debug mode lists what it leaves out, by layer and reason, each reason on the closed list the language

@@ -1,5 +1,4 @@
-// RUN: %check_clang_tidy -check-suffix=NEW -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: new}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -check-suffix=OLD -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: old}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -check-suffix=NEW -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
 // Fix list 23 (reviews/audit-sixth-5): what a trusted handle's operation gives is compared with the ELEMENT type of
 // the owner that gives the handle first: on a container of pointers every `*It` is a reference to the element (a
@@ -51,16 +50,12 @@ struct CApp : CActor
 	void f_RangeWriteThrough() { for (CVal *p : mp_Pointers) p->m_X = 1; } // C
 	void f_WriteElement() { auto It = mp_Pointers.f_GetIterator(); *It = nullptr; } // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:65: warning: 'mp_Pointers' is declared to change only while its object is{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:65: warning: 'mp_Pointers' is declared to change only while its object is{{.*}}
 	void f_LoopWriteElement() { for (auto It = mp_Pointers.f_GetIterator(); It; ++It) *It = nullptr; } // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:84: warning: 'mp_Pointers' is declared to change only while its object is{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:84: warning: 'mp_Pointers' is declared to change only while its object is{{.*}}
 	void f_RangeWriteElement() { for (auto &p : mp_Pointers) p = nullptr; } // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:59: warning: 'mp_Pointers' is declared to change only while its object is{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:59: warning: 'mp_Pointers' is declared to change only while its object is{{.*}}
 	void f_ElementAddressKept() { auto It = mp_Pointers.f_GetIterator(); g_ppVal = &*It; } // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:71: warning: 'mp_Pointers' is declared to change only while its object is{{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:71: warning: 'mp_Pointers' is declared to change only while its object is{{.*}}
 	// The stated limits (reviews/audit-sixth-5): both engines silent.
 	// 1: a reference to an array of the handle's own pointers is taken for a view of the element.
 	void f_PtrArray() { auto It = mp_Values.f_GetIterator(); It.f_PtrArr()[0]->m_X = 1; } // limit

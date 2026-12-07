@@ -6,19 +6,17 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// The old engine's verification of the members that never change
-// (`DMibSetInConstructor` and const members, list A), one body at a time, by a
-// closed list of what each may do: everything accepted is a line of the list,
-// everything else is reported; and the body facts and declaration helpers the
-// new engine and the crediting checks share with it (the old engines of the
-// other annotations were removed). Within a body a value is
-// followed through tracked locals (a pointer, iterator or reference local that
-// nothing takes the address of, binds a non-const reference to, or captures
-// by reference in a lambda that isn't called in place), by the values the
-// flow says reach a use; at every boundary only the declaration on the other
-// side decides. "The same object" is an object path: `this`, a by-value
-// member of a path, a pointer or owner member of a path dereferenced, and a
-// local reference or pointer made once from a path and never assigned.
+// The body facts and declaration helpers the new engine and the crediting
+// checks share, left from the old engine (its verification of every
+// annotation was removed), and the kinds of finding whose texts
+// malterlib-actor-phase reports the new engine's findings by. Within a body a
+// value is followed through tracked locals (a pointer, iterator or reference
+// local that nothing takes the address of, binds a non-const reference to,
+// or captures by reference in a lambda that isn't called in place), by the
+// values the flow says reach a use. "The same object" is an object path:
+// `this`, a by-value member of a path, a pointer or owner member of a path
+// dereferenced, and a local reference or pointer made once from a path and
+// never assigned.
 //
 //===----------------------------------------------------------------------===//
 
@@ -34,7 +32,8 @@
 
 namespace clang::tidy::malterlib {
 
-/// What the verification reports.
+/// The kinds of finding malterlib-actor-phase has a text of
+/// (reportVerificationAt): the new engine's findings are told by them.
 enum class EVerifyFinding {
   /// A member declared `DMibSetInConstructor` changed, or given where it can
   /// be, outside the construction of its object.
@@ -57,11 +56,9 @@ enum class EVerifyFinding {
   NotPart,
 };
 
-/// One report of the verification.
+/// One finding, as reportVerificationAt reports it.
 struct CVerifyFinding {
   EVerifyFinding Kind = EVerifyFinding::Fixed;
-  /// Where it is reported.
-  const Stmt *At = nullptr;
   /// The annotated declaration: a member, a parameter, a variable, or a
   /// function for its result.
   const NamedDecl *Declared = nullptr;
@@ -86,12 +83,6 @@ bool isVerifiedRoot(const Decl *Root, const ASTContext &Context);
 /// elsewhere, so its call operator is a verification root of its own, a
 /// lambda that leaves (round 342).
 bool lambdaInType(const LambdaExpr *Lambda, ASTContext &Context);
-
-/// Verifies what \p Root (isVerifiedRoot) does with the members declared
-/// `DMibSetInConstructor` and the const members (VERIFY-GRAMMAR A), reporting
-/// each finding once.
-void verifyAnnotations(const Decl *Root, ASTContext &Context,
-                       llvm::function_ref<void(const CVerifyFinding &)> Report);
 
 /// What the verification of `DMibKeepsGivenFunction` is told by the options.
 struct CKeepsOptions {

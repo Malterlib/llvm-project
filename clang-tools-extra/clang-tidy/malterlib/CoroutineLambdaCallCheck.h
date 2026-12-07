@@ -60,14 +60,6 @@ private:
   /// FutureTypes (DMibKeepsGivenFunction, C2).
   const std::string FutureTypes;
   llvm::SmallVector<StringRef, 4> FutureTypeList;
-  /// The options `Engine` and `NewEngineRules`, read only to report a value
-  /// that names nothing: the bodies of what is declared
-  /// `DMibKeepsGivenFunction` (CONTRACTS.md §2.6) or
-  /// `DMibRunsGivenFunctionInPlace` are verified by the new engine alone
-  /// (CEngineSelection).
-  const std::string EngineOption;
-  const std::string NewEngineRules;
-  const flow::CEngineSelection Engines;
   /// The new engine's debug mode (the option `DebugExclusions`: `engine`,
   /// `count` or `list`), as malterlib-actor-phase's (LOWERING.md §14).
   const std::string DebugExclusions;

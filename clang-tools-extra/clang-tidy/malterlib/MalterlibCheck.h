@@ -173,12 +173,6 @@ protected:
   /// A value option that is a number, \p BuiltIn when it isn't, which is
   /// reported.
   unsigned unsignedOption(StringRef Name, unsigned BuiltIn) const;
-  /// Reports what the transitional options of the checks the new engine
-  /// verifies for (`Engine`, `NewEngineRules`) give that names nothing (\p
-  /// BadEngine, \p NoOldEngine, \p UnknownRules: flow::CEngineSelection), as
-  /// clang-tidy reports an invalid value of its own options.
-  void engineOptionsDiag(StringRef BadEngine, StringRef NoOldEngine,
-                         llvm::ArrayRef<std::string> UnknownRules);
   /// A value option that is a boolean, `true`, `False`, `1`..., \p BuiltIn
   /// when it isn't, which is reported.
   bool boolOption(StringRef Name, bool BuiltIn) const;

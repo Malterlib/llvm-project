@@ -43,7 +43,6 @@ public:
     EntriesOfClassesChecked.clear();
     WrittenMisuses.clear();
     References.clear();
-    OldStatic.clear();
     Unit = nullptr;
   }
   void onEndOfTranslationUnit() override;
@@ -130,9 +129,9 @@ private:
                    ASTContext &Context, bool Kept = false,
                    const ValueDecl *Receiver = nullptr,
                    QualType Whole = QualType());
-  /// Reports what the verification of the annotations finds
-  /// (verifyAnnotations).
-  void reportVerification(const CVerifyFinding &Finding, ASTContext &Context);
+  /// Reports a finding of the members that never change, of
+  /// DMibStaticStorage, DMibActorEntriesOf or DMibReturnsPart at \p Loc, by
+  /// its kind (reportStatic gives it the new engine's findings).
   void reportVerificationAt(const CVerifyFinding &Finding, SourceLocation Loc,
                             ASTContext &Context);
   /// Reports a declaration made `DMibActorEntriesOf(Member)` that can't hold
@@ -161,21 +160,6 @@ private:
   llvm::DenseSet<std::pair<const FunctionDecl *, const FieldDecl *>>
       OwnerRemovals;
 
-  /// Which engine verifies each rule of this check the new core has rows of
-  /// (`DMibStaticStorage`, `DMibActorEntriesOf`, `DMibReturnsPart`,
-  /// `DMibNotGivenBack`, and the members that never change,
-  /// `DMibSetInConstructor` and `const` members). Only the members that never
-  /// change have an old engine (list A); every other rule is the new
-  /// engine's whatever the options say. Of the members that never change: the
-  /// `Engine` option (`old`, `new` or `both`, which compares the two engines'
-  /// findings) when given; when not, the new engine's when the
-  /// `NewEngineRules` option names them (CEngineSelection; its default is
-  /// flow::DefaultNewEngineRules). The declaration rules of these (the
-  /// misuses, the class rule, a pointer declaration given no value) are
-  /// checked alike under every option.
-  const std::string EngineOption;
-  const std::string NewEngineRules;
-  const flow::CEngineSelection Engines;
   /// The new engine's debug mode (the `DebugExclusions` option: `count` or
   /// `list`): what it leaves out, by layer and reason, printed at the end of
   /// each translation unit (LOWERING.md §14).
@@ -190,14 +174,11 @@ private:
   /// check's facts of declarations and leaves to it the casts it reports
   /// (CONTRACTS.md §2.12 phase 2).
   CCastAwayConstOptions CastAwayConst;
-  /// Of `both`, the old engine's findings of the members that never change
-  /// (list A), compared with the new engine's at the end of the translation
-  /// unit: where each is reported, about what, and its text.
+  /// The new engine's findings, each reported at the end of the translation
+  /// unit (reportStatic).
   using EStaticKind = CEngineFinding::EKind;
   using CStaticFinding = CEngineFinding;
-  static const char *staticKindName(EStaticKind Kind);
   void reportStatic(const CStaticFinding &Each, ASTContext &Context);
-  std::vector<CStaticFinding> OldStatic;
   ASTContext *Unit = nullptr;
   /// `DMibOwnActor` (AnnotationOwnActor): what is given to a parameter or
   /// stored into a member declared so is the own object of the code that

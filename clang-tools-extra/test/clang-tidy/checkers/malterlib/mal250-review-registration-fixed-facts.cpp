@@ -1,5 +1,4 @@
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=OLD %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: old}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.NewEngineRules: 'DMibStaticStorage;DMibActorEntriesOf;DMibReturnsPart;DMibReturnsThreadLocal;DMibSetInConstructor'}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
 // A coroutine with a resume registration (`fg_OnResume`, a promise of CFutureCoroutineContext) is lowered twice, the
 // second time with where the callbacks run (lowerRoot). The second lowering wasn't given the first's facts of the
@@ -37,22 +36,17 @@ struct CActorR : CActor
 {
 	CHold m_Hold;
 	CResumeFuture f_reg_swap(CHold &_Other) { auto OnResume = co_await fg_OnResume([&]() -> CExceptionPointer { return {}; }); fg_Swap(m_Hold, _Other); co_return; } // W
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:125: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:125: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:125: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 	CResumeFuture f_plain_swap(CHold &_Other) { co_await fg_Wait(); fg_Swap(m_Hold, _Other); co_return; } // W
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:66: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:66: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:66: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 	CResumeFuture f_reg_assign() { auto OnResume = co_await fg_OnResume([&]() -> CExceptionPointer { return {}; }); m_Hold = CHold{}; co_return; } // W
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:114: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:114: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:114: warning: 'm_S' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 	CResumeFuture f_reg_other() { auto OnResume = co_await fg_OnResume([&]() -> CExceptionPointer { return {}; }); m_Hold.m_Other = 1; co_return; } // C
 	DMibSetInConstructor TCMap<int, int> m_M;
 	CResumeFuture f_reg_write() { auto OnResume = co_await fg_OnResume([&]() -> CExceptionPointer { return {}; }); auto It = m_M.f_GetIterator(); *It = 1; co_return; } // W
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:123: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:123: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:123: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 	CResumeFuture f_reg_read() { auto OnResume = co_await fg_OnResume([&]() -> CExceptionPointer { return {}; }); auto It = m_M.begin(); g_I = *It; co_return; } // C
 	CResumeFuture f_plain_write() { co_await fg_Wait(); auto It = m_M.f_GetIterator(); *It = 1; co_return; } // W
-// CHECK-MESSAGES-OLD: :[[@LINE-1]]:64: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:64: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:64: warning: 'm_M' is declared to change only while its object is made (DMibSetInConstructor), but is c{{.*}}
 	CResumeFuture f_plain_read() { co_await fg_Wait(); auto It = m_M.begin(); g_I = *It; co_return; } // C
 };

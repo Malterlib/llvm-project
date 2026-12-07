@@ -1,4 +1,4 @@
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-coroutine-lambda-call %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', SafeCallees: 'CListed', malterlib-coroutine-lambda-call.Engine: new}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-coroutine-lambda-call %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', SafeCallees: 'CListed'}}" -- -I %S/Inputs
 
 // Assignment 39 (CONTRACTS.md §2.6, DMibKeepsGivenFunction on the new core): each cell of §2.6 by both engines
 // (REDESIGN-STATE.md "Assignment 39" item 1: tools/a39-cells). `// W` = §2.6's text says reported, `// C` = clean.

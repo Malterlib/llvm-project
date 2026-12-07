@@ -1,5 +1,4 @@
 // RUN: %check_clang_tidy -std=c++20-or-later -check-suffixes=DEF %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -std=c++20-or-later -check-suffixes=OLD %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: old}}" -- -I %S/Inputs
 
 // Assignment 51 item 2 (Assignment 50 item 1, decided: reading R1). A local holding what has static storage duration,
 // captured BY REFERENCE by a lambda that is called LATER (not where it is written), and only read there: reported by
@@ -18,12 +17,9 @@ bool fg_B();
 
 void fPlain() { TV c = &gc_C; auto l = [&c] { fg_Need(c); }; l(); } // FP: the plain form
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:55: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage){{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:55: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage){{.*}}
 void fDefault() { TV c = &gc_C; auto l = [&] { fg_Need(c); }; l(); } // FP: a default by-reference capture
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:56: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage){{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:56: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage){{.*}}
 void fCopied() { TV c = &gc_C; auto l = [&c] { TV d = c; fg_Need(d); }; l(); } // FP: through a local of the closure
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:66: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage){{.*}}
-// CHECK-MESSAGES-OLD: :[[@LINE-2]]:66: warning: '_p' is declared to point to what has static storage duration (DMibStaticStorage){{.*}}
 void fInPlace() { TV c = &gc_C; [&c] { fg_Need(c); }(); } // C: called in place, followed
 void fInPlaceConditional() { TV c = &gc_C; [&c] { fg_Need(fg_B() ? c : c); }(); } // C

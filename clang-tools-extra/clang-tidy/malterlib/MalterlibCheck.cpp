@@ -402,6 +402,20 @@ MalterlibCheck::MalterlibCheck(StringRef Name, ClangTidyContext *Context)
                                          const std::string &Message) {
     ReportOnce(Key, Message, DiagnosticIDs::Warning);
   });
+  // The options that chose between the flow rules' two engines, removed with
+  // the old engine: a configuration that still sets one is told so, once.
+  for (const char *Removed :
+       {"malterlib-actor-phase.Engine", "malterlib-actor-phase.NewEngineRules",
+        "malterlib-thread-local-storage.Engine",
+        "malterlib-thread-local-storage.NewEngineRules",
+        "malterlib-coroutine-lambda-call.Engine",
+        "malterlib-coroutine-lambda-call.NewEngineRules"})
+    if (CheckOptions.count(Removed))
+      ReportOnce(Removed, (llvm::Twine("the option '") + Removed +
+                           "' was removed: the annotation rules have one "
+                           "engine, which verifies every rule; remove the "
+                           "option from the configuration")
+                              .str());
   if (auto It = CheckOptions.find(OptionsFileOption);
       It == CheckOptions.end() || It->second.Value.empty())
     ReportOnce(
@@ -561,29 +575,6 @@ unsigned MalterlibCheck::unsignedOption(StringRef Name,
     return BuiltIn;
   }
   return Value;
-}
-
-void MalterlibCheck::engineOptionsDiag(
-    StringRef BadEngine, StringRef NoOldEngine,
-    llvm::ArrayRef<std::string> UnknownRules) {
-  if (!BadEngine.empty())
-    configurationDiag("invalid configuration value '%0' for option '%1'; "
-                      "expected 'old', 'new' or 'both'")
-        << BadEngine << (CheckName + ".Engine");
-  if (!NoOldEngine.empty())
-    configurationDiag("invalid configuration value '%0' for option '%1'; "
-                      "the rules of this check have no old engine: expected "
-                      "'new'")
-        << NoOldEngine << (CheckName + ".Engine");
-  for (const std::string &Rule : UnknownRules)
-    configurationDiag("invalid configuration value '%0' in option '%1'; "
-                      "expected the annotations of the new engine's rules "
-                      "(DMibStaticStorage, DMibActorEntriesOf, "
-                      "DMibReturnsThreadLocal, DMibReturnsGivenThreadLocal, "
-                      "DMibReturnsPart, DMibNotGivenBack, "
-                      "DMibKeepsGivenFunction, DMibRunsGivenFunctionInPlace, "
-                      "DMibSetInConstructor, const) separated by ';'")
-        << Rule << (CheckName + ".NewEngineRules");
 }
 
 void MalterlibCheck::budgetWork(unsigned BuiltInLimit) {

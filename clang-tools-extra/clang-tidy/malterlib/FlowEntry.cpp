@@ -18,30 +18,6 @@
 
 namespace clang::tidy::malterlib {
 
-const char *engineFindingKindName(CEngineFinding::EKind Kind) {
-  switch (Kind) {
-  case CEngineFinding::EKind::Unproven:
-    return "unproven";
-  case CEngineFinding::EKind::Unfollowed:
-    return "unfollowed";
-  case CEngineFinding::EKind::PointerToFunction:
-    return "a pointer to a function with an annotated parameter";
-  case CEngineFinding::EKind::PointerToMember:
-    return "a pointer to an annotated member";
-  case CEngineFinding::EKind::PointerToLambda:
-    return "a pointer to a lambda's call operator with an annotated parameter";
-  case CEngineFinding::EKind::NoValue:
-    return "read before it has its value";
-  case CEngineFinding::EKind::Refused:
-    return "not analysed";
-  case CEngineFinding::EKind::Changed:
-    return "changed";
-  case CEngineFinding::EKind::HolderChanged:
-    return "what holds it changed";
-  }
-  return "";
-}
-
 std::string ruleNames(llvm::ArrayRef<flow::EAnnotation> Rules) {
   std::string Names;
   for (const flow::EAnnotation Rule : Rules)
@@ -221,10 +197,9 @@ static void printExclusions(const flow::CExclusions &Exclusions,
 
 CEngineRun runFlowEngine(
     ASTContext &Context, llvm::ArrayRef<llvm::ArrayRef<flow::CRow>> Rules,
-    flow::EEngine Engine, llvm::StringRef DebugExclusions,
+    llvm::StringRef DebugExclusions,
     llvm::function_ref<bool(const flow::CRowFinding &)> Credited,
-    std::function<bool(const Decl *Owner, const FieldDecl *Member)>
-        RemovesFrom,
+    std::function<bool(const Decl *Owner, const FieldDecl *Member)> RemovesFrom,
     const CCastAwayConstOptions *CastAwayConst, const CKeepsOptions *Keeps,
     flow::CRemovals *Removals) {
   CEngineRun Run;
@@ -233,8 +208,8 @@ CEngineRun runFlowEngine(
   // something its rows verify (SOLVER.md §9, decided after Assignment 22):
   // every finding of a row is about such a declaration, a pointer formation
   // needs such a parameter or member, a refusal is warned only then, and the
-  // capture credits have no consumer outside the engine. `both` and the debug
-  // mode run it on every translation unit, so that the gates exercise it.
+  // capture credits have no consumer outside the engine. The debug mode runs
+  // it on every translation unit, so that the gates exercise it.
   // The debug mode `engine` prints whether it ran and doesn't force it;
   // `count` and `list` force it (they are what the gates read).
   // Per rule (the shortcut is keyed by each rule's own annotations): the
@@ -244,7 +219,7 @@ CEngineRun runFlowEngine(
   // whether it is a misuse is decided on each instantiation, which the
   // traversal doesn't visit.
   const bool bForced = !DebugExclusions.empty() && DebugExclusions != "engine";
-  const bool bEvery = Engine == flow::EEngine::Both || bForced;
+  const bool bEvery = bForced;
   // Of each rule, the annotations it verifies.
   auto Declares = [&](llvm::ArrayRef<flow::CRow> Rule, const Decl *Declared) {
     for (const flow::CRow &Row : Rule)
@@ -503,34 +478,6 @@ CEngineRun runFlowEngine(
   if (bForced)
     printExclusions(Exclusions, nRefused, Context, ShortcutMissed);
   return Run;
-}
-
-bool comparedFinding(const CEngineFinding &Each,
-                     const flow::CEngineSelection &Engines) {
-  if (Each.Kind == CEngineFinding::EKind::Refused)
-    return llvm::any_of(Each.Rules, [&](flow::EAnnotation Rule) {
-      return Engines.of(Rule) == flow::EEngine::Both;
-    });
-  return Engines.of(Each.Annotation) == flow::EEngine::Both;
-}
-
-void engineDifferences(
-    std::vector<CEngineFinding> &Old, const std::vector<CEngineFinding> &New,
-    const SourceManager &SM,
-    llvm::function_ref<void(const CEngineFinding &, bool bOld)> Difference) {
-  uniqueFindings(Old, SM, [](const CEngineFinding &) {});
-  std::set<CFindingKey> OldKeys, NewKeys;
-  for (const CEngineFinding &Each : Old)
-    OldKeys.insert(findingKey(Each, SM));
-  for (const CEngineFinding &Each : New)
-    NewKeys.insert(findingKey(Each, SM));
-  // Each rule's findings against its own (a refusal is of the engine).
-  for (const CEngineFinding &Each : Old)
-    if (!NewKeys.count(findingKey(Each, SM)))
-      Difference(Each, true);
-  for (const CEngineFinding &Each : New)
-    if (!OldKeys.count(findingKey(Each, SM)))
-      Difference(Each, false);
 }
 
 } // namespace clang::tidy::malterlib

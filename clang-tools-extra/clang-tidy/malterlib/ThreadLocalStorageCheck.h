@@ -146,13 +146,6 @@ private:
   /// DebugLowering tells.
   void debugLowering(ASTContext &Context);
   CThreadLocalLists Lists;
-  /// The options `Engine` and `NewEngineRules`, read only to report a value
-  /// that names nothing: list D, the returns of a function declared
-  /// `DMibReturnsThreadLocal` or `DMibReturnsGivenThreadLocal` (CONTRACTS.md
-  /// §2.8), has no old engine (CEngineSelection).
-  const std::string EngineOption;
-  const std::string NewEngineRules;
-  const flow::CEngineSelection Engines;
   /// The new engine's debug mode (the option `DebugExclusions`: `engine`,
   /// `count` or `list`), as malterlib-actor-phase's (LOWERING.md §14).
   const std::string DebugExclusions;

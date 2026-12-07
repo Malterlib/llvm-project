@@ -1,5 +1,5 @@
-// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: new}}" -- -I %S/Inputs
-// RUN: clang-tidy --checks='-*,malterlib-actor-phase' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.Engine: new, malterlib-actor-phase.DebugExclusions: list}}" %s -- -std=c++23 -nostdinc++ -isystem %S/../Inputs/Headers/std -I %S/Inputs 2>/dev/null | not grep 'view-consumed discarded'
+// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=NEW %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+// RUN: clang-tidy --checks='-*,malterlib-actor-phase' --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugExclusions: list}}" %s -- -std=c++23 -nostdinc++ -isystem %S/../Inputs/Headers/std -I %S/Inputs 2>/dev/null | not grep 'view-consumed discarded'
 
 // Assignment 30 (the fourth audit of the views, F1; reviews/audit-views-4/var/p2z.cpp): a slot or collection bound to a
 // call's non-const reference parameter (a function, a member, an overloaded operator, a lambda called in place,
