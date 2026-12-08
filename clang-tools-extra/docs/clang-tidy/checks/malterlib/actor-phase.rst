@@ -1416,42 +1416,71 @@ iterator of it, in some body that is compiled somewhere, which the walk
 follows where that body is compiled; a call of a holder's member function is
 not a use of its members.
 
-A member function called on the collection (or on a view of it) is decided
-by its constness and its operator kind first (a const one only reads; the
-operators by their kind), then, of a buffer owner, by whether it moves the
-elements (below), then by one closed list, in this order:
+What the walk does with a call on (or given) a ``DMibActorEntries``
+collection, a view or an iterator of it is decided by one closed list,
+``listEffectOf`` (ListEffects.cpp), from the configuration's lists and the
+callee's declaration alone, never from the walk's state: the definition of what
+a listed container's function does. Each effect is the first that applies, in
+this order, for a member function called (or only named) on the collection
+itself:
 
-- removing: a name of ``RemovingMethods``, or a function whose body calls
-  one on its object (``f_GetArray(_Len)`` of ``f_SetLen(_Len); return
-  f_GetArray();``): a change of the collection, allowed only where removals
-  are;
-- iterator-making: a name of ``IteratorMethods``: the iterator is followed;
-- a view's destructor: nothing;
-- the collection itself: a result that is a non-const reference or pointer to
-  the collection's class (or one it derives from or that derives from it):
-  followed as the collection;
-- a view: a result, by value or by reference, of a class that holds (in
-  itself, its by-value members or bases) a non-const reference or pointer to
-  the collection's class, like ``TCMap::CEntries`` of ``f_Entries() &`` and
-  ``TCMap::CKeys`` of ``f_Keys() &``: each use of the view is classified by
-  this same list, through copies and locals, its iterators by the iterator
-  rule; returned, kept in another object or given to a function, it is a
-  change, as an iterator is;
-- unfollowed, reported: a pointer to a view, or a non-const reference or
-  pointer to a part of the collection (a class it holds by value), which a
-  caller could change it through;
-- given a callable (a lambda, a function object, a function pointer), like
-  the collection's own visitors ``f_ForEach``, which can remove through what
-  they are given between or after the calls, or virtual: reported;
-- of what a pointer or reference data member of it refers to that isn't the
-  collection (a node it links, another object; below): reported, a change
-  through it can't be followed;
-- everything else: harmless. What a function of a listed container does is
-  decided by the lists and its name, never by a proof of its body: lookups,
-  insertions and the container's other functions that no list names neither
-  remove nor are followed into.
+========================  =============================================  ==================================================
+Effect                    Decided by                                     Examples (Malterlib's containers)
+========================  =============================================  ==================================================
+Consumes                  the explicit object parameter of rvalue-       ``fg_Move(mp_Map).f_Xor(Other)``,
+                          reference type, or a ``&&`` qualifier, given   ``static_cast<CMap &&>(mp_Set).f_Difference(O)``,
+                          an rvalue (consumesObject)                     ``fg_Move(mp_Set).f_GetIteratorDestructive()``
+ConstObject               a const object (hasConstObject)                ``f_GetLen()``, ``f_FindEqual(Key) const``,
+                                                                         ``operator&(this CSet const &, ...)``
+MovesElements             a buffer owner of OwnerTypes not of            ``TCVector::f_Insert``, ``f_SetLen``, ``+=``,
+                          NodeStableContainers: a non-const function     ``f_Remove(Index)``
+                          but element access and iteration
+Removes                   an operator that isn't a lookup, addition or   ``mp_Map = {}``, ``mp_Map -= Other``,
+                          value operator; the destructor; a function     ``mp_Map.~TCMap()``, ``f_Remove(Key)``,
+                          RemovingMethods names or whose body calls one  ``f_Clear()``, ``TCLinkedList::f_Pop*``
+                          on its object (given its key)
+Lookup                    ``operator[]``, ``operator()``                 ``mp_Map[Key]``, ``mp_Map(Key)``
+Adds                      ``+=``, ``|=``                                  ``mp_Map += Other``
+MakesValue                a binary value operator                        ``mp_Map - Other``, ``mp_Set == Other``
+MakesIterator             IteratorMethods                                ``f_GetIterator()``, ``begin()``
+IsCollection              a result that is a non-const reference or      a function returning ``TCMap &``
+                          pointer to the collection's class
+MakesView                 a result of a class that holds a non-const     ``f_Entries() &``, ``f_Keys() &``
+                          reference or pointer to the collection's
+                          class
+GivesUnfollowed           a result that is a pointer to a view, or a     a function returning ``CEntries *`` or a
+                          non-const reference or pointer to a part it    reference to a member it holds by value
+                          holds by value; an undeduced result
+Virtual                   virtual and not final                          (none of Malterlib's containers)
+GivenCallable             an argument that is a callable                 ``f_ForEach(Lambda)``
+NotListed                 called on what a pointer or reference data     ``mp_Coll.m_pFirst->f_Clear()``
+                          member of the collection refers to that
+                          isn't the collection
+ElementAccess             of a buffer owner, an element access name      ``TCVector::f_GetFirst``, ``f_GetArray``
+Harmless                  anything else: the lists' trust                ``f_FindEqual(Key)``, ``f_Insert(...)`` of a
+                                                                         ``TCMap``
+========================  =============================================  ==================================================
 
-Before that list, a collection that can move its elements: a buffer owner of
+A view's member function (``mp_Map.f_Entries().f_GetIterator()``) is decided
+by MovesElements first, then by the rows from Removes on of a named function
+(a removing name, or a body that calls one on its object), a view's
+destructor being Harmless; an iterator's (``It.f_Remove()``) by Removes (a
+removing name), MakesIterator (a result of its own class by value) or
+Harmless. A function given the collection as an argument: UnlinksEntry (the
+parameter EntryUnlinkingMethods names), Lookup (a function of
+FreshKeyFunctions, which only reads it to make a key), MakesIterator (a free
+``begin(Container)``), Copies (a listed container's constructor or assignment
+given it as an lvalue for an lvalue reference, ``auto Copy = mp_Map``), or
+NotListed (decided by the parameter's declaration: by a non-const reference,
+a change where it is given).
+
+The walk then does one thing per effect: Consumes, MovesElements and Removes
+are a change where called (allowed only where removals are); MakesIterator,
+IsCollection and MakesView follow what the call gives (only named, not
+called, it is given away); GivesUnfollowed, Virtual, GivenCallable and
+NotListed report it given away; the rest do nothing.
+
+Of a collection that can move its elements (MovesElements): a buffer owner of
 ``OwnerTypes`` (``TCVector``) that isn't of ``NodeStableContainers``.
 Growing, shrinking, reordering or reserving it moves its elements, so a
 pointer to one dangles as after a removal: every non-const member function of
@@ -1460,7 +1489,10 @@ change, decided by its name and kind whatever its body shows, except element
 access and iteration: ``operator[]``, ``operator()``, a value operator, the
 names of ``IteratorMethods`` and the built-in element access names
 ``f_GetFirst``, ``f_GetLast``, ``f_GetArray``, ``front``, ``back``, ``data``,
-``at``, which go on to the list above.
+``at``. What a function of a listed container does is decided by the lists
+and its name, never by a proof of its body, except a body that calls a
+removing name on its object: lookups, insertions and the container's other
+functions that no list names neither remove nor are followed into.
 
 ``DMibActorPhase``, ``DMibActorPhaseEntry`` and ``DMibActorPhaseGuard`` are
 read from a function's first declaration, which every caller sees, also for

@@ -53,41 +53,6 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
 
 /// Whether the address \p Address, through parentheses and casts, is cast
 /// to a pointer that can change what it points to, also after a cast that
-/// Whether \p Operator is one that Malterlib's collections use to add
-/// entries, `+=` and `|=`, like `TCMap::operator+=`, which keeps those it has.
-static bool isAddingOperator(OverloadedOperatorKind Operator) {
-  return Operator == OO_PlusEqual || Operator == OO_PipeEqual;
-}
-
-/// Whether \p Operator is a binary one that makes a new value of its
-/// operands, `mp_Items - _Other` or `mp_Items == _Other`, rather than changing
-/// the left one, like `-=` does, also when its object isn't const, `operator-
-/// (this Self &&_Self, ...)` of a `TCSet`.
-static bool isValueOperator(OverloadedOperatorKind Operator) {
-  switch (Operator) {
-  case OO_Plus:
-  case OO_Minus:
-  case OO_Star:
-  case OO_Slash:
-  case OO_Percent:
-  case OO_Caret:
-  case OO_Amp:
-  case OO_Pipe:
-  case OO_EqualEqual:
-  case OO_ExclaimEqual:
-  case OO_Less:
-  case OO_Greater:
-  case OO_LessEqual:
-  case OO_GreaterEqual:
-  case OO_Spaceship:
-  case OO_AmpAmp:
-  case OO_PipePipe:
-    return true;
-  default:
-    return false;
-  }
-}
-
 /// adds const, `const_cast<bool *>(static_cast<bool const *>(&bFlag))`.
 static bool castToChangeable(const Expr *Address, ASTContext &Context) {
   DynTypedNode Node = DynTypedNode::create(*Address);
@@ -4352,143 +4317,6 @@ static const CXXCtorInitializer *memberInitializerOf(const DynTypedNode &Parent,
   return nullptr;
 }
 
-/// Whether \p Record is the collection class \p Collection, or a class one of
-/// them derives from, like `TCMap` of a `TCSet`.
-static bool collectionClass(const CXXRecordDecl *Record,
-                            const CXXRecordDecl *Collection) {
-  if (!Record || !Collection)
-    return false;
-  return Record->getCanonicalDecl() == Collection->getCanonicalDecl() ||
-         derivesFrom(Record, Collection) || derivesFrom(Collection, Record);
-}
-
-/// Whether \p Type is a reference or pointer through which the collection
-/// class \p Collection can be changed.
-static bool changeableCollection(QualType Type,
-                                 const CXXRecordDecl *Collection) {
-  if (!Type->isReferenceType() && !Type->isPointerType())
-    return false;
-  const QualType Pointee = Type->getPointeeType();
-  return !Pointee.isConstQualified() &&
-         collectionClass(Pointee->getAsCXXRecordDecl(), Collection);
-}
-
-/// Whether an object of \p Type is a view of the collection class
-/// \p Collection: it holds, in itself, the members it holds by value or its
-/// bases, a reference or pointer through which the collection can be changed,
-/// like the `TCMap &mp_Map` of `TCMap::CEntries`, or an iterator's pointer.
-static bool viewOf(QualType Type, const CXXRecordDecl *Collection) {
-  llvm::SmallVector<QualType, 8> Work{
-      QualType(Type.getNonReferenceType()->getBaseElementTypeUnsafe(), 0)};
-  llvm::SmallPtrSet<const CXXRecordDecl *, 16> Visited;
-  while (!Work.empty()) {
-    const auto *Record = Work.pop_back_val()->getAsCXXRecordDecl();
-    if (!Record || !Record->hasDefinition() ||
-        !Visited.insert(Record->getDefinition()).second)
-      continue;
-    Record = Record->getDefinition();
-    // The collection itself by value isn't a view of it, but a copy.
-    if (collectionClass(Record, Collection))
-      continue;
-    for (const FieldDecl *Member : Record->fields()) {
-      const QualType Held = Member->getType();
-      if (changeableCollection(Held, Collection))
-        return true;
-      if (!Held->isReferenceType() && !Held->isPointerType())
-        Work.push_back(QualType(Held->getBaseElementTypeUnsafe(), 0));
-    }
-    for (const CXXBaseSpecifier &Base : Record->bases())
-      Work.push_back(Base.getType());
-  }
-  return false;
-}
-
-/// Whether \p Type is a class that the collection class \p Collection holds
-/// by value, in a member, a member of one, or a base: a part of it.
-static bool heldPart(QualType Type, const CXXRecordDecl *Collection) {
-  const auto *Target = Type->getAsCXXRecordDecl();
-  if (!Target)
-    return false;
-  llvm::SmallVector<const CXXRecordDecl *, 8> Work{Collection};
-  llvm::SmallPtrSet<const CXXRecordDecl *, 16> Visited;
-  while (!Work.empty()) {
-    const CXXRecordDecl *Record = Work.pop_back_val();
-    if (!Record || !Record->hasDefinition() ||
-        !Visited.insert(Record->getDefinition()).second)
-      continue;
-    Record = Record->getDefinition();
-    for (const FieldDecl *Member : Record->fields()) {
-      const QualType Held = Member->getType();
-      if (Held->isReferenceType() || Held->isPointerType())
-        continue;
-      const auto *Part = Held->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
-      if (!Part)
-        continue;
-      if (Part->getCanonicalDecl() == Target->getCanonicalDecl())
-        return true;
-      Work.push_back(Part);
-    }
-    for (const CXXBaseSpecifier &Base : Record->bases())
-      if (const CXXRecordDecl *Inherited = Base.getType()->getAsCXXRecordDecl())
-        Work.push_back(Inherited);
-  }
-  return false;
-}
-
-namespace {
-/// What the result of a member function of a collection is to it.
-enum class EResultKind {
-  /// The collection itself, by a reference or pointer that can change it.
-  Collection,
-  /// A view of it (viewOf), by value or by reference.
-  View,
-  /// What can refer to it but isn't followed: a pointer to a view.
-  Unfollowed,
-  /// What can't refer to it.
-  Other
-};
-} // namespace
-
-/// What the result of \p Function is to the collection class \p Collection.
-static EResultKind resultKindOf(const FunctionDecl *Function,
-                                const CXXRecordDecl *Collection) {
-  const QualType Result = Function->getReturnType();
-  if (Result->isDependentType() || Result->isUndeducedType())
-    return EResultKind::Unfollowed;
-  if (changeableCollection(Result, Collection))
-    return EResultKind::Collection;
-  // A pointer to a view, or a reference or pointer through which a part of
-  // it can be changed, a member it holds by value (heldPart).
-  if ((Result->isPointerType() &&
-       viewOf(Result->getPointeeType(), Collection)) ||
-      ((Result->isPointerType() || Result->isReferenceType()) &&
-       !Result->getPointeeType().isConstQualified() &&
-       heldPart(Result->getPointeeType(), Collection)))
-    return EResultKind::Unfollowed;
-  if (Result->isPointerType())
-    return EResultKind::Other;
-  return viewOf(Result, Collection) ? EResultKind::View : EResultKind::Other;
-}
-
-/// Whether \p Callee, given \p Given for a parameter of type \p Type, copies
-/// it: a constructor or an assignment operator of a listed container
-/// (isListedContainer), of the same template or another, given it as an
-/// lvalue for an lvalue reference, `auto Copy = mp_Items;`, `Out = mp_Items;`,
-/// a parameter by value (overload resolution picks the template taking a
-/// non-const reference, `TCMap(TCMap<...> &)`, for a non-const lvalue). The
-/// lists' trust: a listed container's copy doesn't change its source. As an
-/// rvalue it is moved from, which isn't a copy.
-static bool copiesListed(const FunctionDecl *Callee, QualType Type,
-                         const Expr *Given, const ASTContext &Context) {
-  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
-  return Method && !Type.isNull() && Type->isLValueReferenceType() &&
-         Given->isLValue() &&
-         (isa<CXXConstructorDecl>(Method) ||
-          Method->getOverloadedOperator() == OO_Equal) &&
-         isListedContainer(Context.getCanonicalTagType(Method->getParent()),
-                           Context);
-}
-
 /// Whether \p Member, a data member of a collection named from outside it,
 /// is only read: through the members it holds by value and parentheses, its
 /// value loaded or discarded, bound to a reference to const, a const member
@@ -4652,65 +4480,15 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const CWalked &Walked,
     return;
   }
 
-  // A member function: one that removes entries changes the collection, and
-  // an iterator can remove the entry it is at. \p Call is null where it is
-  // only named, and its arguments other than the object begin at
-  // \p FirstArgument.
-  // Of a member function called on it, implicit or explicit object alike,
-  // its arguments past the object (CMemberCall).
+  // A member function called on it, implicit or explicit object alike
+  // (CMemberCall), or only named: what the lists say it does
+  // (listEffectOf), done (followEffect).
   auto CheckMethod = [&](const CXXMethodDecl *Method, CMemberCall Call,
                          const Expr *Named) {
-    const Expr *Change = Call ? static_cast<const Expr *>(Call) : Named;
-    // Given to consume it, by the function's declaration and the object's
-    // value category (consumesObject), `static_cast<CMap &&>(mp_Items)
-    // .f_Xor(Other)` or a destructive iterator, `fg_Move(mp_State).m_Items
-    // .f_GetIteratorDestructive()`.
-    if (consumesObject(Call)) {
-      checkChange(Change, Object, nullptr, Walked, Phases, Context);
-      return;
-    }
-    if (hasConstObject(Method))
-      return;
-    // Of a collection that can move its elements (movesElements).
-    if (movesElements(Method, Walked, Context)) {
-      checkChange(Change, Object, nullptr, Walked, Phases, Context);
-      return;
-    }
-    // Assigning by name, like `mp_Items.operator=({})`, replaces its entries,
-    // and so can another operator that isn't const, `operator-=`, like when
-    // it is used as an operator, but `operator[]` and `operator()` are
-    // lookups.
-    if (const OverloadedOperatorKind Operator = Method->getOverloadedOperator();
-        Operator == OO_Equal ||
-        (Operator != OO_None && Operator != OO_Subscript &&
-         Operator != OO_Call && !isAddingOperator(Operator) &&
-         !(isValueOperator(Operator) &&
-           Method->getNumParams() ==
-               (Method->isExplicitObjectMemberFunction() ? 2u : 1u)))) {
-      checkChange(Change, Object, nullptr, Walked, Phases, Context);
-      return;
-    }
-    // Destroying it, `mp_Items.~TCMap()`, removes its entries.
-    if (isa<CXXDestructorDecl>(Method)) {
-      checkChange(Change, Object, nullptr, Walked, Phases, Context);
-      return;
-    }
-    // `operator[]` and `operator()` are lookups.
-    if (Method->getOverloadedOperator() != OO_None)
-      return;
-    // Also one that calls one of its object that does, `f_GetArray(_Len)` of
-    // `f_SetLen(_Len); return f_GetArray();`, also deeper.
-    if (Method->getIdentifier() &&
-        callsOwnMethod(Method, RemovingMethodList)) {
-      checkChange(Change, Object,
-                  Call && Call->getNumArgs() > 0 ? Call->getArg(0) : nullptr,
-                  Walked, Phases, Context);
-      return;
-    }
-    // The rest by the closed list: iterator-making, a view of it, itself,
-    // proven harmless, or reported.
-    classifyCall(Method, Call, Named, /*OnView=*/false, Walked, Phases, Context,
-                 Object, Depth);
+    followEffect(listEffectOf(listUse(Method, Call, EListReceiver::Collection,
+                                      Walked),
+                              lists(), Context),
+                 Call, Named, Method, Walked, Phases, Context, Object, Depth);
   };
   // Of a holder, only an owning pointer's accessor of what it owns,
   // `mp_pState.f_Get()`, `*mp_pState` or `mp_pState->`, gives it on (what
@@ -4760,24 +4538,12 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const CWalked &Walked,
   if (const auto *Call = Parent.get<CXXOperatorCallExpr>();
       Call && Call->getNumArgs() >= 1 && Call->getArg(0) == Child &&
       isa_and_nonnull<CXXMethodDecl>(Call->getDirectCallee())) {
-    // A member operator of the collection: assigning replaces its entries,
-    // lookups like `mp_Items[Key]`, adding, `mp_Items += Other`, making a new
-    // value, `mp_Items - Other`, and const operators don't remove any, and
-    // other ones can.
-    // Any that is given it to consume (consumesObject), `fg_Move(mp_Items) &
-    // _Other` of `operator&(this Self &&_Self, ...)`, which can take its
-    // entries.
-    const auto *Method = cast<CXXMethodDecl>(Call->getDirectCallee());
-    if (consumesObject(CMemberCall::of(Call, /*Operators=*/true)) ||
-        Call->getOperator() == OO_Equal ||
-        (Call->getOperator() != OO_Subscript &&
-         Call->getOperator() != OO_Call &&
-         !isAddingOperator(Call->getOperator()) &&
-         !(isValueOperator(Call->getOperator()) && Call->getNumArgs() == 2) &&
-         !hasConstObject(Method)) ||
-        // Adding to one that can move its elements (movesElements).
-        movesElements(Method, Walked, Context))
-      checkChange(Call, Object, nullptr, Walked, Phases, Context);
+    // A member operator of the collection: what the lists say it does
+    // (listEffectOf: assigning, consuming, moving the elements of a buffer
+    // owner and the operators that aren't lookups, additions or value
+    // operators change it).
+    CheckMethod(cast<CXXMethodDecl>(Call->getDirectCallee()),
+                CMemberCall::of(Call, /*Operators=*/true), nullptr);
     return;
   }
   // The address of it, `std::addressof(mp_Items)`, is like `&mp_Items`.
@@ -4802,16 +4568,6 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const CWalked &Walked,
         checkEntriesUse(Call, Walked, Phases, Context, Depth + 1, Object);
       return;
     }
-    if (Callee && Callee->getIdentifier() &&
-        matchesNamePattern(identifierTextOf(Callee), FreshKeyFunctionList))
-      return;
-    // A free `begin(Container)`, like a loop over the collection uses, gives an
-    // iterator.
-    if (Callee && Callee->getIdentifier() &&
-        matchesNamePattern(identifierTextOf(Callee), IteratorMethodList)) {
-      checkIterator(Call, Walked, Phases, Context, Object, 0);
-      return;
-    }
     // The object of a member operator, like a lambda's call operator, is its
     // first argument.
     const unsigned Offset = argumentShift(Call, Callee);
@@ -4823,9 +4579,41 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const CWalked &Walked,
           Callee && iArgument - Offset < Callee->getNumParams()
               ? Callee->getParamDecl(iArgument - Offset)->getType()
               : QualType();
-      // Copied by a listed container's assignment, `Out = mp_Items`.
-      if (copiesListed(Callee, Type, Child, Context))
+      // What the lists say of a function given it (listEffectOf): a fresh
+      // key made of it, which only reads it; a free `begin(Container)`, like
+      // a loop over the collection uses, which gives an iterator; a listed
+      // container's copy, `Out = mp_Items`; else what the parameter's
+      // declaration says, below.
+      CListUse Use = listUse(Callee, CMemberCall(), EListReceiver::Collection,
+                             Walked);
+      Use.Operand = EListOperand::Argument;
+      Use.iParameter = iArgument - Offset;
+      Use.Given = Child;
+      switch (listEffectOf(Use, lists(), Context).Effect) {
+      case EListEffect::Lookup:
+        return;
+      case EListEffect::MakesIterator:
+        checkIterator(Call, Walked, Phases, Context, Object, 0);
+        return;
+      case EListEffect::Copies:
         continue;
+      case EListEffect::UnlinksEntry:
+      case EListEffect::NotListed:
+      case EListEffect::Consumes:
+      case EListEffect::ConstObject:
+      case EListEffect::MovesElements:
+      case EListEffect::Removes:
+      case EListEffect::Adds:
+      case EListEffect::MakesValue:
+      case EListEffect::IsCollection:
+      case EListEffect::MakesView:
+      case EListEffect::GivesUnfollowed:
+      case EListEffect::Virtual:
+      case EListEffect::GivenCallable:
+      case EListEffect::ElementAccess:
+      case EListEffect::Harmless:
+        break;
+      }
       // By a non-const reference, or a pointer to it, like an alias
       // `auto *pItems = &mp_Items` given on.
       if (Type.isNull() ||
@@ -4929,8 +4717,14 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const CWalked &Walked,
           iArgument >= Constructor->getNumParams())
         continue;
       const QualType Type = Constructor->getParamDecl(iArgument)->getType();
-      // Copied by a listed container's constructor, `auto Copy = mp_Items`.
-      if (copiesListed(Constructor, Type, Child, Context))
+      // Copied by a listed container's constructor, `auto Copy = mp_Items`
+      // (listEffectOf).
+      CListUse Use = listUse(Constructor, CMemberCall(),
+                             EListReceiver::Collection, Walked);
+      Use.Operand = EListOperand::Argument;
+      Use.iParameter = iArgument;
+      Use.Given = Child;
+      if (listEffectOf(Use, lists(), Context).Effect == EListEffect::Copies)
         continue;
       // By a non-const reference, or a pointer to it, like an alias `auto
       // *pItems = &mp_Items` given on, like to a function.
@@ -5290,24 +5084,14 @@ void ActorPhaseCheck::checkIterator(const Expr *Iterator,
     const CXXMethodDecl *Method =
         Call ? Call->getMethodDecl()
              : dyn_cast<CXXMethodDecl>(Member->getMemberDecl());
-    if (Method && Method->getIdentifier() &&
-        matchesNamePattern(identifierTextOf(Method), RemovingMethodList)) {
-      checkChange(Member ? static_cast<const Expr *>(Member) : Call.call(),
-                  Object, nullptr, Walked, Phases, Context);
-      return;
-    }
-    // Another iterator of the same collection that it makes, like
-    // `iEntry.f_GetIterator()`, which can remove entries too.
-    const CXXRecordDecl *IteratorClass =
-        Iterator->getType().getNonReferenceType()->getAsCXXRecordDecl();
-    if (Method && Call && IteratorClass &&
-        !Method->getReturnType()->isReferenceType()) {
-      const CXXRecordDecl *Result =
-          Method->getReturnType()->getAsCXXRecordDecl();
-      if (Result &&
-          Result->getCanonicalDecl() == IteratorClass->getCanonicalDecl())
-        checkIterator(Call, Walked, Phases, Context, Object, Depth + 1);
-    }
+    if (Method)
+      followIteratorEffect(Method, Call,
+                           Member ? static_cast<const Expr *>(Member)
+                                  : Call.call(),
+                           Iterator->getType()
+                               .getNonReferenceType()
+                               ->getAsCXXRecordDecl(),
+                           Walked, Phases, Context, Object, Depth);
     return;
   }
   if (const auto *Variable = Parent.get<VarDecl>()) {
@@ -5497,24 +5281,11 @@ void ActorPhaseCheck::checkIteratorUses(const VarDecl *Iterator,
     const CXXMethodDecl *Method = Call->getMethodDecl();
     if (!runsWhereItIs(Call, Context) || IsElsewhere(Call))
       continue;
-    if (Method && Method->getIdentifier() &&
-        matchesNamePattern(identifierTextOf(Method), RemovingMethodList))
-      checkChange(Call, Object, nullptr, Walked, Phases, Context);
-    // Another iterator made from it, `iEntry.f_GetIterator()`, is of the
-    // same collection.
-    else if (const CXXRecordDecl *Result =
-                 Method && !Method->getReturnType()->isReferenceType()
-                     ? Method->getReturnType()->getAsCXXRecordDecl()
-                     : nullptr;
-             Result && Iterator->getType()
-                               .getNonReferenceType()
-                               ->getAsCXXRecordDecl() &&
-             Result->getCanonicalDecl() ==
-                 Iterator->getType()
-                     .getNonReferenceType()
-                     ->getAsCXXRecordDecl()
-                     ->getCanonicalDecl())
-      checkIterator(Call, Walked, Phases, Context, Object, Depth + 1);
+    if (Method)
+      followIteratorEffect(
+          Method, Call, Call.call(),
+          Iterator->getType().getNonReferenceType()->getAsCXXRecordDecl(),
+          Walked, Phases, Context, Object, Depth);
   }
   // A copy of the iterator, like `auto iCopy = iEntry`, can remove too.
   for (const DeclRefExpr *Ref : referencesTo(Enclosing, Iterator)) {
@@ -5622,42 +5393,6 @@ void ActorPhaseCheck::checkIteratorUses(const VarDecl *Iterator,
   }
 }
 
-/// The parameter of \p Method that EntryUnlinkingMethods says is given the
-/// entry it unlinks from whatever list holds it (`Class::Name=Index,kind`),
-/// of the entry's kind: a pointer, or a non-const lvalue reference; none of a
-/// function of none, or of an overload whose parameter is of another kind,
-/// `f_InsertAfter(t_CData const &, ...)`, which copies.
-static const ParmVarDecl *unlinkedParameterOf(const CXXMethodDecl *Method) {
-  if (!Method || !Method->getIdentifier())
-    return nullptr;
-  // A member of a class template's specialization by its template's name.
-  const FunctionDecl *Named = Method;
-  if (const FunctionDecl *Pattern = Method->getTemplateInstantiationPattern())
-    Named = Pattern;
-  for (StringRef Entry : vocabulary().EntryUnlinkingMethods.names()) {
-    const auto [Name, Rest] = Entry.split('=');
-    const auto [IndexText, Kind] = Rest.split(',');
-    const StringRef Trimmed = Name.trim();
-    unsigned Index = 0;
-    if (IndexText.trim().getAsInteger(10, Index) ||
-        Index >= Method->getNumParams() ||
-        !(Trimmed.rsplit("::").second.empty()
-              ? identifierTextOf(Named) == Trimmed
-              : (identifierTextOf(Named) == Trimmed.rsplit("::").second &&
-                 hasQualifiedName(Named, Trimmed))))
-      continue;
-    const ParmVarDecl *Parameter = Method->getParamDecl(Index);
-    const QualType Type = Parameter->getType();
-    if (Kind.trim() == "pointer" ? Type->isPointerType()
-        : Kind.trim() == "reference"
-            ? Type->isLValueReferenceType() &&
-                  !Type.getNonReferenceType().isConstQualified()
-            : false)
-      return Parameter;
-  }
-  return nullptr;
-}
-
 /// The list an entry given as \p Entry is obtained from, in the same
 /// expression or through unchanged locals made from it: the object of the
 /// member call that gives it, `mp_List.f_GetFirst()`, `&mp_List.f_GetLast()`,
@@ -5711,7 +5446,43 @@ void ActorPhaseCheck::checkEntryUnlinking(const CallExpr *Call,
                                           ASTContext &Context) {
   const CMemberCall Member = memberCallOf(Call);
   const CXXMethodDecl *Method = Member ? Member->getMethodDecl() : nullptr;
-  const ParmVarDecl *Parameter = unlinkedParameterOf(Method);
+  if (!Method)
+    return;
+  // The parameter the lists say is given the entry it unlinks from whatever
+  // list holds it (listEffectOf: EntryUnlinkingMethods).
+  const ParmVarDecl *Parameter = nullptr;
+  for (unsigned iParameter = 0; !Parameter && iParameter < Method->getNumParams();
+       ++iParameter) {
+    CListUse Use;
+    Use.Callee = Method;
+    Use.Call = Member;
+    Use.Operand = EListOperand::Argument;
+    Use.iParameter = iParameter;
+    const CListEffect Effect = listEffectOf(Use, lists(), Context);
+    switch (Effect.Effect) {
+    case EListEffect::UnlinksEntry:
+      Parameter = Effect.Parameter;
+      break;
+    case EListEffect::Consumes:
+    case EListEffect::ConstObject:
+    case EListEffect::MovesElements:
+    case EListEffect::Removes:
+    case EListEffect::Lookup:
+    case EListEffect::Adds:
+    case EListEffect::MakesValue:
+    case EListEffect::MakesIterator:
+    case EListEffect::IsCollection:
+    case EListEffect::MakesView:
+    case EListEffect::GivesUnfollowed:
+    case EListEffect::Virtual:
+    case EListEffect::GivenCallable:
+    case EListEffect::NotListed:
+    case EListEffect::ElementAccess:
+    case EListEffect::Harmless:
+    case EListEffect::Copies:
+      break;
+    }
+  }
   if (!Parameter || !runsWhereItIs(Call, Context))
     return;
   if (const FunctionDecl *Enclosing = bodyFunctionOf(Call, Context);
@@ -5753,84 +5524,110 @@ void ActorPhaseCheck::checkEntryUnlinking(const CallExpr *Call,
   }
 }
 
-void ActorPhaseCheck::classifyCall(const CXXMethodDecl *Method,
-                                   CMemberCall Call, const Expr *Named,
-                                   bool OnView, const CWalked &Walked,
-                                   unsigned Phases, ASTContext &Context,
-                                   const Expr *Object, int Depth) {
+void ActorPhaseCheck::followEffect(const CListEffect &Effect, CMemberCall Call,
+                                   const Expr *Named, const NamedDecl *Method,
+                                   const CWalked &Walked, unsigned Phases,
+                                   ASTContext &Context, const Expr *Object,
+                                   int Depth) {
   const Expr *Site = Call ? static_cast<const Expr *>(Call.call()) : Named;
-  const bool Removing =
-      Method->getIdentifier() &&
-      matchesNamePattern(identifierTextOf(Method), RemovingMethodList);
-  if (Removing || (OnView && Method->getIdentifier() &&
-                   callsOwnMethod(Method, RemovingMethodList))) {
-    checkChange(Site, Object, nullptr, Walked, Phases, Context);
+  switch (Effect.Effect) {
+  // A change of it where it is called.
+  case EListEffect::Consumes:
+  case EListEffect::MovesElements:
+  case EListEffect::Removes:
+    checkChange(Site, Object, Effect.Key, Walked, Phases, Context);
     return;
-  }
-  if (Method->getIdentifier() &&
-      matchesNamePattern(identifierTextOf(Method), IteratorMethodList)) {
+  // What it gives followed; only named, what it would give is given away.
+  case EListEffect::MakesIterator:
     if (Call)
       checkIterator(Call, Walked, Phases, Context, Object, 0);
     else
       reportGivenAway(Site, Walked, Method, Context);
     return;
-  }
-  // The class whose object the function is called on (a view's class) or a
-  // class the collection derives from, which the collection is.
-  const CXXRecordDecl *Collection = Walked.record();
-  if (!Collection)
-    return;
-  // Of a view, ending it doesn't change the collection.
-  if (OnView && isa<CXXDestructorDecl>(Method))
-    return;
-  switch (resultKindOf(Method, Collection)) {
-  case EResultKind::Collection:
+  case EListEffect::IsCollection:
     if (Call)
       checkEntriesUse(Call, Walked, Phases, Context, Depth + 1, Object);
     else
       reportGivenAway(Site, Walked, Method, Context);
     return;
-  case EResultKind::View:
+  case EListEffect::MakesView:
     if (Call)
       checkView(Call, Walked, Phases, Context, Object, Depth + 1);
     else
       reportGivenAway(Site, Walked, Method, Context);
     return;
-  case EResultKind::Unfollowed:
+  // What isn't followed: given away where it is called.
+  case EListEffect::GivesUnfollowed:
+  case EListEffect::Virtual:
+  case EListEffect::GivenCallable:
+  case EListEffect::NotListed:
     reportGivenAway(Site, Walked, Method, Context);
     return;
-  case EResultKind::Other:
-    // Given a callable, like its own visitors `f_ForEach`, which can remove
-    // through what it is given, between or after the calls; or virtual,
-    // whose overrider the body doesn't show.
-    if ((Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
-         !Method->getParent()->hasAttr<FinalAttr>()) ||
-        (Call && llvm::any_of(Call->arguments(), [](const Expr *Argument) {
-           const QualType Type = Argument->getType().getNonReferenceType();
-           if (Type->isFunctionPointerType() || Type->isFunctionType() ||
-               Type->isMemberFunctionPointerType())
-             return true;
-           const CXXRecordDecl *Record = Type->getAsCXXRecordDecl();
-           return Record && Record->hasDefinition() &&
-                  (Record->isLambda() ||
-                   llvm::any_of(Record->getDefinition()->methods(),
-                                [](const CXXMethodDecl *Each) {
-                                  return Each->getOverloadedOperator() ==
-                                         OO_Call;
-                                }));
-         }))) {
-      reportGivenAway(Site, Walked, Method, Context);
-      return;
-    }
-    // Of a listed container (unlistedCollection: the only classes a
-    // collection is declared of) or a view of one, what no list names is
-    // decided by the lists: harmless. Of what a pointer or reference member
-    // refers to that isn't the collection (a node it links, another object),
-    // a non-const call can change it where nothing follows.
-    if (Walked.bUnfollowable)
-      reportGivenAway(Site, Walked, Method, Context);
+  // Nothing: it reads, looks up, adds or makes a value; the lists' trust.
+  case EListEffect::ConstObject:
+  case EListEffect::Lookup:
+  case EListEffect::Adds:
+  case EListEffect::MakesValue:
+  case EListEffect::ElementAccess:
+  case EListEffect::Harmless:
+  // Of an argument only (the walk's argument paths ask for them).
+  case EListEffect::UnlinksEntry:
+  case EListEffect::Copies:
     return;
   }
+}
+
+void ActorPhaseCheck::followIteratorEffect(
+    const CXXMethodDecl *Method, CMemberCall Call, const Expr *Site,
+    const CXXRecordDecl *IteratorClass, const CWalked &Walked,
+    unsigned Phases, ASTContext &Context, const Expr *Object, int Depth) {
+  CListUse Use = listUse(Method, Call, EListReceiver::Iterator, Walked);
+  Use.IteratorClass = IteratorClass;
+  switch (listEffectOf(Use, lists(), Context).Effect) {
+  // A removal through it, `iEntry.f_Remove()`.
+  case EListEffect::Removes:
+    checkChange(Site, Object, nullptr, Walked, Phases, Context);
+    return;
+  // Another iterator of the same collection that it makes, like
+  // `iEntry.f_GetIterator()`, which can remove entries too.
+  case EListEffect::MakesIterator:
+    checkIterator(Call, Walked, Phases, Context, Object, Depth + 1);
+    return;
+  case EListEffect::Consumes:
+  case EListEffect::ConstObject:
+  case EListEffect::MovesElements:
+  case EListEffect::Lookup:
+  case EListEffect::Adds:
+  case EListEffect::MakesValue:
+  case EListEffect::IsCollection:
+  case EListEffect::MakesView:
+  case EListEffect::GivesUnfollowed:
+  case EListEffect::Virtual:
+  case EListEffect::GivenCallable:
+  case EListEffect::NotListed:
+  case EListEffect::ElementAccess:
+  case EListEffect::Harmless:
+  case EListEffect::UnlinksEntry:
+  case EListEffect::Copies:
+    return;
+  }
+}
+
+CListUse ActorPhaseCheck::listUse(const FunctionDecl *Callee, CMemberCall Call,
+                                  EListReceiver Receiver,
+                                  const CWalked &Walked) const {
+  CListUse Use;
+  Use.Callee = Callee;
+  Use.Call = Call;
+  Use.Receiver = Receiver;
+  Use.Collection = Walked.Collection;
+  Use.bUnfollowable = Walked.bUnfollowable;
+  return Use;
+}
+
+CListLists ActorPhaseCheck::lists() const {
+  return {RemovingMethodList, IteratorMethodList, ElementAccessMethodList,
+          NodeStableContainerList, FreshKeyFunctionList};
 }
 
 namespace {
@@ -6059,43 +5856,6 @@ bool ActorPhaseCheck::checkRepresentationCast(const Expr *Site, QualType To,
   return true;
 }
 
-bool ActorPhaseCheck::movesElements(const CXXMethodDecl *Method,
-                                    const CWalked &Walked,
-                                    ASTContext &Context) const {
-  if (hasConstObject(Method) || Method->isStatic() ||
-      isa<CXXDestructorDecl>(Method))
-    return false;
-  // A declared owner of its elements in a buffer on the heap (the buffer
-  // kinds of OwnerTypes, isBufferOwningType), whose entries the entries rule
-  // credits: not of NodeStableContainers. A class of neither list has no
-  // entries credited, so only its removals matter.
-  const QualType Collection = Walked.Collection;
-  if (!Collection->getAsCXXRecordDecl() ||
-      !isBufferOwningType(Collection, Context) ||
-      matchesTypeName(Collection, NodeStableContainerList, Context))
-    return false;
-  // Element access: `operator[]`, `operator()`, a value made of it.
-  switch (const OverloadedOperatorKind Operator =
-              Method->getOverloadedOperator()) {
-  case OO_None:
-    break;
-  case OO_Subscript:
-  case OO_Call:
-    return false;
-  default:
-    return !(isValueOperator(Operator) &&
-             Method->getNumParams() ==
-                 (Method->isExplicitObjectMemberFunction() ? 2u : 1u));
-  }
-  // Element access and iteration by name; the iterators are followed.
-  if (Method->getIdentifier() &&
-      (matchesNamePattern(identifierTextOf(Method), IteratorMethodList) ||
-       matchesNamePattern(identifierTextOf(Method),
-                          ElementAccessMethodList)))
-    return false;
-  return true;
-}
-
 void ActorPhaseCheck::reportGivenAway(const Expr *Site, const CWalked &Walked,
                                       const NamedDecl *To,
                                       ASTContext &Context) {
@@ -6138,14 +5898,13 @@ void ActorPhaseCheck::checkView(const Expr *View, const CWalked &Walked,
   if (const auto *Member = Parent.get<MemberExpr>(); Call || Member) {
     const ValueDecl *Named =
         Call ? Call->getMethodDecl() : Member->getMemberDecl();
+    // What the lists say it does on a view (listEffectOf).
     if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Named)) {
-      if (movesElements(Method, Walked, Context)) {
-        checkChange(Call ? static_cast<const Expr *>(Call.call()) : Member,
-                    Object, nullptr, Walked, Phases, Context);
-        return;
-      }
-      classifyCall(Method, Call, Call ? nullptr : Member, /*OnView=*/true,
-                   Walked, Phases, Context, Object, Depth);
+      followEffect(listEffectOf(listUse(Method, Call, EListReceiver::View,
+                                        Walked),
+                                lists(), Context),
+                   Call, Call ? nullptr : Member, Method, Walked, Phases,
+                   Context, Object, Depth);
       return;
     }
     // Its reference or pointer to the collection is the collection.

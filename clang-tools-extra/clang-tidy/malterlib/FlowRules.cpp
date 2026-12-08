@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowRules.h"
+#include "ListEffects.h"
 #include "ActorAnnotations.h"
 #include "AnnotationVerifier.h"
 #include "CheckedAccess.h"
@@ -9588,15 +9589,14 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
       return true;
     // By name, what RemovingMethods doesn't name; of the operators, the
     // lookups and insertions `operator[]` and `operator()`, as the walk takes
-    // them, `X.Member[Key]`.
+    // them, `X.Member[Key]` (the list knowledge's own facts, ListEffects:
+    // isRemovingName, isLookupOperator).
     const auto *Method = dyn_cast<CXXMethodDecl>(Function);
     if (!Method || Method->isStatic() || Each.Operands.empty() ||
         !OfMemberClass(Method->getParent()) ||
         (Method->getIdentifier()
-             ? matchesNamePattern(identifierTextOf(Method),
-                                  vocabulary().RemovingMethods.names())
-             : Method->getOverloadedOperator() != OO_Subscript &&
-                   Method->getOverloadedOperator() != OO_Call))
+             ? isRemovingName(Method, vocabulary().RemovingMethods.names())
+             : !isLookupOperator(Method->getOverloadedOperator())))
       return false;
     for (const ParmVarDecl *Parameter : Method->parameters()) {
       const QualType Type = Parameter->getType().getNonReferenceType();

@@ -1,0 +1,453 @@
+//===----------------------------------------------------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "ListEffects.h"
+#include "ActorAnnotations.h"
+#include "CheckedAccess.h"
+#include "CoroutineUtils.h"
+#include "clang/AST/ASTContext.h"
+#include "llvm/ADT/SmallPtrSet.h"
+
+namespace clang::tidy::malterlib {
+
+/// Whether \p Class derives from \p Base, at any depth.
+static bool derivesFromClass(const CXXRecordDecl *Class,
+                             const CXXRecordDecl *Base) {
+  if (!Class || !Class->hasDefinition())
+    return false;
+  const CXXRecordDecl *Target = Base->getCanonicalDecl();
+  llvm::SmallPtrSet<const CXXRecordDecl *, 16> Visited;
+  llvm::SmallVector<const CXXRecordDecl *, 16> Worklist{Class};
+  while (!Worklist.empty()) {
+    const CXXRecordDecl *Current = Worklist.pop_back_val();
+    if (!Current || !Current->hasDefinition())
+      continue;
+    for (const CXXBaseSpecifier &Specifier : Current->bases()) {
+      const CXXRecordDecl *Next = Specifier.getType()->getAsCXXRecordDecl();
+      if (!Next)
+        continue;
+      if (Next->getCanonicalDecl() == Target)
+        return true;
+      if (Visited.insert(Next->getCanonicalDecl()).second)
+        Worklist.push_back(Next);
+    }
+  }
+  return false;
+}
+
+/// Whether \p Record is the collection class \p Collection, a class derived
+/// from it, or one it derives from.
+static bool collectionClass(const CXXRecordDecl *Record,
+                            const CXXRecordDecl *Collection) {
+  if (!Record || !Collection)
+    return false;
+  return Record->getCanonicalDecl() == Collection->getCanonicalDecl() ||
+         derivesFromClass(Record, Collection) ||
+         derivesFromClass(Collection, Record);
+}
+
+bool changeableCollection(QualType Type, const CXXRecordDecl *Collection) {
+  if (!Type->isReferenceType() && !Type->isPointerType())
+    return false;
+  const QualType Pointee = Type->getPointeeType();
+  return !Pointee.isConstQualified() &&
+         collectionClass(Pointee->getAsCXXRecordDecl(), Collection);
+}
+
+bool viewOf(QualType Type, const CXXRecordDecl *Collection) {
+  llvm::SmallVector<QualType, 8> Work{
+      QualType(Type.getNonReferenceType()->getBaseElementTypeUnsafe(), 0)};
+  llvm::SmallPtrSet<const CXXRecordDecl *, 16> Visited;
+  while (!Work.empty()) {
+    const auto *Record = Work.pop_back_val()->getAsCXXRecordDecl();
+    if (!Record || !Record->hasDefinition() ||
+        !Visited.insert(Record->getDefinition()).second)
+      continue;
+    Record = Record->getDefinition();
+    // The collection itself by value isn't a view of it, but a copy.
+    if (collectionClass(Record, Collection))
+      continue;
+    for (const FieldDecl *Member : Record->fields()) {
+      const QualType Held = Member->getType();
+      if (changeableCollection(Held, Collection))
+        return true;
+      if (!Held->isReferenceType() && !Held->isPointerType())
+        Work.push_back(QualType(Held->getBaseElementTypeUnsafe(), 0));
+    }
+    for (const CXXBaseSpecifier &Base : Record->bases())
+      Work.push_back(Base.getType());
+  }
+  return false;
+}
+
+/// Whether \p Type is a class that the collection class \p Collection holds
+/// by value, in a member, a member of one, or a base: a part of it.
+static bool heldPart(QualType Type, const CXXRecordDecl *Collection) {
+  const auto *Target = Type->getAsCXXRecordDecl();
+  if (!Target)
+    return false;
+  llvm::SmallVector<const CXXRecordDecl *, 8> Work{Collection};
+  llvm::SmallPtrSet<const CXXRecordDecl *, 16> Visited;
+  while (!Work.empty()) {
+    const CXXRecordDecl *Record = Work.pop_back_val();
+    if (!Record || !Record->hasDefinition() ||
+        !Visited.insert(Record->getDefinition()).second)
+      continue;
+    Record = Record->getDefinition();
+    for (const FieldDecl *Member : Record->fields()) {
+      const QualType Held = Member->getType();
+      if (Held->isReferenceType() || Held->isPointerType())
+        continue;
+      const auto *Part = Held->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+      if (!Part)
+        continue;
+      if (Part->getCanonicalDecl() == Target->getCanonicalDecl())
+        return true;
+      Work.push_back(Part);
+    }
+    for (const CXXBaseSpecifier &Base : Record->bases())
+      if (const CXXRecordDecl *Inherited = Base.getType()->getAsCXXRecordDecl())
+        Work.push_back(Inherited);
+  }
+  return false;
+}
+
+bool isRemovingName(const CXXMethodDecl *Method,
+                    llvm::ArrayRef<StringRef> RemovingMethods) {
+  return Method && Method->getIdentifier() &&
+         matchesNamePattern(identifierTextOf(Method), RemovingMethods);
+}
+
+bool isLookupOperator(OverloadedOperatorKind Operator) {
+  return Operator == OO_Subscript || Operator == OO_Call;
+}
+
+/// Whether \p Operator adds to the left operand: `+=`, `|=`.
+static bool isAddingOperator(OverloadedOperatorKind Operator) {
+  return Operator == OO_PlusEqual || Operator == OO_PipeEqual;
+}
+
+/// Whether \p Operator is a binary one that makes a new value of its
+/// operands, `mp_Items - _Other` or `mp_Items == _Other`, rather than changing
+/// the left one, like `-=` does, also when its object isn't const, `operator-
+/// (this Self &&_Self, ...)` of a `TCSet`.
+static bool isValueOperator(OverloadedOperatorKind Operator) {
+  switch (Operator) {
+  case OO_Plus:
+  case OO_Minus:
+  case OO_Star:
+  case OO_Slash:
+  case OO_Percent:
+  case OO_Caret:
+  case OO_Amp:
+  case OO_Pipe:
+  case OO_EqualEqual:
+  case OO_ExclaimEqual:
+  case OO_Less:
+  case OO_Greater:
+  case OO_LessEqual:
+  case OO_GreaterEqual:
+  case OO_Spaceship:
+  case OO_AmpAmp:
+  case OO_PipePipe:
+    return true;
+  default:
+    return false;
+  }
+}
+
+/// Whether \p Method is a binary value operator (isValueOperator) by its
+/// parameters, one besides its object.
+static bool isBinaryValueOperator(const CXXMethodDecl *Method) {
+  return isValueOperator(Method->getOverloadedOperator()) &&
+         Method->getNumParams() ==
+             (Method->isExplicitObjectMemberFunction() ? 2u : 1u);
+}
+
+/// Of a buffer owner that isn't node-stable (the buffer kinds of OwnerTypes,
+/// isBufferOwningType, not of NodeStableContainers): whether \p Method, a
+/// member function of it or of a view of it, can move its elements, so that a
+/// pointer to one dangles: every non-const one but element access and
+/// iteration (`operator[]`, `operator()`, a binary value operator,
+/// IteratorMethods, ElementAccessMethods), which grows, shrinks, reorders or
+/// reserves it, decided by the name and the kind, whatever its body shows.
+static bool movesElements(const CXXMethodDecl *Method, QualType Collection,
+                          const CListLists &Lists, const ASTContext &Context) {
+  if (hasConstObject(Method) || Method->isStatic() ||
+      isa<CXXDestructorDecl>(Method))
+    return false;
+  if (Collection.isNull() || !Collection->getAsCXXRecordDecl() ||
+      !isBufferOwningType(Collection, Context) ||
+      matchesTypeName(Collection, Lists.NodeStableContainers, Context))
+    return false;
+  if (const OverloadedOperatorKind Operator = Method->getOverloadedOperator();
+      Operator != OO_None)
+    return !isLookupOperator(Operator) && !isBinaryValueOperator(Method);
+  return !(Method->getIdentifier() &&
+           (matchesNamePattern(identifierTextOf(Method),
+                               Lists.IteratorMethods) ||
+            matchesNamePattern(identifierTextOf(Method),
+                               Lists.ElementAccessMethods)));
+}
+
+/// Of a buffer owner, whether \p Method gives access to its elements by
+/// name (ElementAccessMethods).
+static bool isElementAccess(const CXXMethodDecl *Method, QualType Collection,
+                            const CListLists &Lists,
+                            const ASTContext &Context) {
+  return !Collection.isNull() && Method->getIdentifier() &&
+         isBufferOwningType(Collection, Context) &&
+         matchesNamePattern(identifierTextOf(Method),
+                            Lists.ElementAccessMethods);
+}
+
+/// Whether \p Call is given a callable by an argument: a function, a pointer
+/// to one or to a member function, a lambda, a class with a call operator.
+static bool givenCallable(const CMemberCall &Call) {
+  return Call && llvm::any_of(Call->arguments(), [](const Expr *Argument) {
+           const QualType Type = Argument->getType().getNonReferenceType();
+           if (Type->isFunctionPointerType() || Type->isFunctionType() ||
+               Type->isMemberFunctionPointerType())
+             return true;
+           const CXXRecordDecl *Record = Type->getAsCXXRecordDecl();
+           return Record && Record->hasDefinition() &&
+                  (Record->isLambda() ||
+                   llvm::any_of(Record->getDefinition()->methods(),
+                                [](const CXXMethodDecl *Each) {
+                                  return Each->getOverloadedOperator() ==
+                                         OO_Call;
+                                }));
+         });
+}
+
+/// The parameter of \p Method that EntryUnlinkingMethods says is given the
+/// entry it unlinks from whatever list holds it (`Class::Name=Index,kind`),
+/// of the entry's kind: a pointer, or a non-const lvalue reference; none of a
+/// function of none, or of an overload whose parameter is of another kind,
+/// `f_InsertAfter(t_CData const &, ...)`, which copies.
+static const ParmVarDecl *unlinkedParameterOf(const CXXMethodDecl *Method) {
+  if (!Method || !Method->getIdentifier())
+    return nullptr;
+  // A member of a class template's specialization by its template's name.
+  const FunctionDecl *Named = Method;
+  if (const FunctionDecl *Pattern = Method->getTemplateInstantiationPattern())
+    Named = Pattern;
+  for (StringRef Entry : vocabulary().EntryUnlinkingMethods.names()) {
+    const auto [Name, Rest] = Entry.split('=');
+    const auto [IndexText, Kind] = Rest.split(',');
+    const StringRef Trimmed = Name.trim();
+    unsigned Index = 0;
+    if (IndexText.trim().getAsInteger(10, Index) ||
+        Index >= Method->getNumParams() ||
+        !(Trimmed.rsplit("::").second.empty()
+              ? identifierTextOf(Named) == Trimmed
+              : (identifierTextOf(Named) == Trimmed.rsplit("::").second &&
+                 hasQualifiedName(Named, Trimmed))))
+      continue;
+    const ParmVarDecl *Parameter = Method->getParamDecl(Index);
+    const QualType Type = Parameter->getType();
+    if (Kind.trim() == "pointer" ? Type->isPointerType()
+        : Kind.trim() == "reference"
+            ? Type->isLValueReferenceType() &&
+                  !Type.getNonReferenceType().isConstQualified()
+            : false)
+      return Parameter;
+  }
+  return nullptr;
+}
+
+/// What the result of \p Method gives of the collection class
+/// \p Collection: itself, a view of it, what isn't followed, or none
+/// (Harmless, decided by the rows after it).
+static std::optional<EListEffect>
+resultEffectOf(const FunctionDecl *Method, const CXXRecordDecl *Collection) {
+  const QualType Result = Method->getReturnType();
+  if (Result->isDependentType() || Result->isUndeducedType())
+    return EListEffect::GivesUnfollowed;
+  if (changeableCollection(Result, Collection))
+    return EListEffect::IsCollection;
+  // A pointer to a view, or a reference or pointer through which a part of
+  // it can be changed, a member it holds by value (heldPart).
+  if ((Result->isPointerType() &&
+       viewOf(Result->getPointeeType(), Collection)) ||
+      ((Result->isPointerType() || Result->isReferenceType()) &&
+       !Result->getPointeeType().isConstQualified() &&
+       heldPart(Result->getPointeeType(), Collection)))
+    return EListEffect::GivesUnfollowed;
+  if (Result->isPointerType())
+    return std::nullopt;
+  if (viewOf(Result, Collection))
+    return EListEffect::MakesView;
+  return std::nullopt;
+}
+
+/// The rows of a member function of the collection or of a view of it that
+/// the operator kinds and the destructor don't decide: removing by name
+/// (also, of a view, by its body), iterator-making, by its result, virtual,
+/// given a callable, of what isn't listed, element access, or harmless.
+static CListEffect namedEffectOf(const CXXMethodDecl *Method,
+                                 const CListUse &Use, const CListLists &Lists,
+                                 const ASTContext &Context) {
+  const bool OnView = Use.Receiver == EListReceiver::View;
+  if (isRemovingName(Method, Lists.RemovingMethods) ||
+      (OnView && Method->getIdentifier() &&
+       callsOwnMethod(Method, Lists.RemovingMethods)))
+    return {EListEffect::Removes};
+  if (Method->getIdentifier() &&
+      matchesNamePattern(identifierTextOf(Method), Lists.IteratorMethods))
+    return {EListEffect::MakesIterator};
+  // The class whose object the function is called on (a view's class) or a
+  // class the collection derives from, which the collection is.
+  const CXXRecordDecl *Collection =
+      Use.Collection.isNull() ? nullptr : Use.Collection->getAsCXXRecordDecl();
+  if (!Collection)
+    return {EListEffect::Harmless};
+  // Of a view, ending it doesn't change the collection.
+  if (OnView && isa<CXXDestructorDecl>(Method))
+    return {EListEffect::Harmless};
+  if (const std::optional<EListEffect> Result =
+          resultEffectOf(Method, Collection))
+    return {*Result};
+  if (Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
+      !Method->getParent()->hasAttr<FinalAttr>())
+    return {EListEffect::Virtual};
+  if (givenCallable(Use.Call))
+    return {EListEffect::GivenCallable};
+  if (Use.bUnfollowable)
+    return {EListEffect::NotListed};
+  if (isElementAccess(Method, Use.Collection, Lists, Context))
+    return {EListEffect::ElementAccess};
+  return {EListEffect::Harmless};
+}
+
+/// Of the object of a call on the collection itself.
+static CListEffect objectEffectOf(const CXXMethodDecl *Method,
+                                  const CListUse &Use, const CListLists &Lists,
+                                  const ASTContext &Context) {
+  if (consumesObject(Use.Call))
+    return {EListEffect::Consumes};
+  if (hasConstObject(Method))
+    return {EListEffect::ConstObject};
+  if (movesElements(Method, Use.Collection, Lists, Context))
+    return {EListEffect::MovesElements};
+  // Assigning, like `mp_Items = {}` or `mp_Items.operator=({})`, replaces its
+  // entries, and so can another operator that isn't const, `operator-=`, but
+  // the lookups, the additions and the value operators don't.
+  if (const OverloadedOperatorKind Operator = Method->getOverloadedOperator();
+      Operator != OO_None) {
+    if (isLookupOperator(Operator))
+      return {EListEffect::Lookup};
+    if (isAddingOperator(Operator))
+      return {EListEffect::Adds};
+    if (isBinaryValueOperator(Method))
+      return {EListEffect::MakesValue};
+    return {EListEffect::Removes};
+  }
+  // Destroying it, `mp_Items.~TCMap()`, removes its entries.
+  if (isa<CXXDestructorDecl>(Method))
+    return {EListEffect::Removes};
+  // Also one whose body calls one of its object that removes, `f_GetArray(
+  // _Len)` of `f_SetLen(_Len); return f_GetArray();`, also deeper, and one
+  // RemovingMethods names: given the key it removes by.
+  if (Method->getIdentifier() &&
+      callsOwnMethod(Method, Lists.RemovingMethods)) {
+    CListEffect Effect{EListEffect::Removes};
+    if (Use.Call && Use.Call->getNumArgs() > 0)
+      Effect.Key = Use.Call->getArg(0);
+    return Effect;
+  }
+  return namedEffectOf(Method, Use, Lists, Context);
+}
+
+/// Of the object of a call on a view of the collection.
+static CListEffect viewEffectOf(const CXXMethodDecl *Method,
+                                const CListUse &Use, const CListLists &Lists,
+                                const ASTContext &Context) {
+  if (movesElements(Method, Use.Collection, Lists, Context))
+    return {EListEffect::MovesElements};
+  return namedEffectOf(Method, Use, Lists, Context);
+}
+
+/// Of the object of a call on an iterator of the collection: removing by
+/// name, another iterator of the same class (by value), else harmless.
+static CListEffect iteratorEffectOf(const CXXMethodDecl *Method,
+                                    const CListUse &Use,
+                                    const CListLists &Lists) {
+  if (isRemovingName(Method, Lists.RemovingMethods))
+    return {EListEffect::Removes};
+  if (Use.Call && Use.IteratorClass &&
+      !Method->getReturnType()->isReferenceType())
+    if (const CXXRecordDecl *Result =
+            Method->getReturnType()->getAsCXXRecordDecl();
+        Result && Result->getCanonicalDecl() ==
+                      Use.IteratorClass->getCanonicalDecl())
+      return {EListEffect::MakesIterator};
+  return {EListEffect::Harmless};
+}
+
+/// Of an argument: an entry unlinked, a fresh key made of it (FreshKeyFunctions,
+/// which only reads it), an iterator made of it by a free `begin(Container)`,
+/// a listed container's copy, else of no list (decided by the parameter's
+/// declaration where it is given).
+static CListEffect argumentEffectOf(const CListUse &Use,
+                                    const CListLists &Lists,
+                                    const ASTContext &Context) {
+  const FunctionDecl *Callee = Use.Callee;
+  if (const ParmVarDecl *Parameter =
+          unlinkedParameterOf(dyn_cast_or_null<CXXMethodDecl>(Callee));
+      Parameter && Parameter->getFunctionScopeIndex() == Use.iParameter)
+    return {EListEffect::UnlinksEntry, Parameter};
+  if (Callee && Callee->getIdentifier() &&
+      matchesNamePattern(identifierTextOf(Callee), Lists.FreshKeyFunctions))
+    return {EListEffect::Lookup};
+  if (Callee && Callee->getIdentifier() &&
+      matchesNamePattern(identifierTextOf(Callee), Lists.IteratorMethods))
+    return {EListEffect::MakesIterator};
+  // A constructor or an assignment of a listed container (isListedContainer),
+  // of the same template or another, given it as an lvalue for an lvalue
+  // reference, `auto Copy = mp_Items;`, `Out = mp_Items;`, a parameter by
+  // value (overload resolution picks the template taking a non-const
+  // reference, `TCMap(TCMap<...> &)`, for a non-const lvalue): a copy, which
+  // doesn't change its source. As an rvalue it is moved from.
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+  const QualType Type = Callee && Use.iParameter < Callee->getNumParams()
+                            ? Callee->getParamDecl(Use.iParameter)->getType()
+                            : QualType();
+  if (Method && !Type.isNull() && Type->isLValueReferenceType() && Use.Given &&
+      Use.Given->isLValue() &&
+      (isa<CXXConstructorDecl>(Method) ||
+       Method->getOverloadedOperator() == OO_Equal) &&
+      isListedContainer(Context.getCanonicalTagType(Method->getParent()),
+                        Context))
+    return {EListEffect::Copies};
+  return {EListEffect::NotListed};
+}
+
+CListEffect listEffectOf(const CListUse &Use, const CListLists &Lists,
+                         const ASTContext &Context) {
+  switch (Use.Operand) {
+  case EListOperand::Argument:
+    return argumentEffectOf(Use, Lists, Context);
+  case EListOperand::Object:
+    break;
+  }
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Use.Callee);
+  if (!Method)
+    return {EListEffect::NotListed};
+  switch (Use.Receiver) {
+  case EListReceiver::Collection:
+    return objectEffectOf(Method, Use, Lists, Context);
+  case EListReceiver::View:
+    return viewEffectOf(Method, Use, Lists, Context);
+  case EListReceiver::Iterator:
+    return iteratorEffectOf(Method, Use, Lists);
+  }
+  llvm_unreachable("every receiver is decided above");
+}
+
+} // namespace clang::tidy::malterlib

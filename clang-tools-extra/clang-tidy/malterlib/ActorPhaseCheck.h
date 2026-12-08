@@ -9,6 +9,7 @@
 #ifndef LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_ACTORPHASECHECK_H
 #define LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_ACTORPHASECHECK_H
 
+#include "ListEffects.h"
 #include "MalterlibCheck.h"
 #include "NamingUtils.h"
 #include "AnnotationVerifier.h"
@@ -53,7 +54,7 @@ public:
 
 private:
   /// The collection the phase rule's walk follows (checkEntriesUse,
-  /// checkIterator, checkIteratorUses, checkView, classifyCall, checkChange,
+  /// checkIterator, checkIteratorUses, checkView, followEffect, checkChange,
   /// reportGivenAway): a member declared DMibActorEntries, or a Member a
   /// pointer is declared DMibActorEntryCleared of, whose changes are
   /// reported.
@@ -120,35 +121,37 @@ private:
                          const Expr *Origin = nullptr);
   /// A view of the collection \p Field, a class that holds a non-const
   /// reference or pointer to it, like `mp_Items.f_Entries()`: each use of it
-  /// is classified by the closed list of checkEntriesUse's calls
-  /// (classifyCall), followed through copies and locals, or reported.
+  /// is classified by the list knowledge (listEffectOf, followEffect),
+  /// followed through copies and locals, or reported.
   void checkView(const Expr *View, const CWalked &Walked, unsigned Phases,
                  ASTContext &Context, const Expr *Object, int Depth);
-  /// The closed list of a member function \p Method called on the collection
-  /// \p Field (\p OnView: on a view of it) that the operator kinds and the
-  /// destructor don't decide, by the configuration's lists, of a listed
-  /// container (unlistedCollection): removing (RemovingMethods, or of a view
-  /// calling one on its object), iterator-making (IteratorMethods), giving
-  /// the collection itself or a view of it, which are followed, giving what
-  /// isn't followed, given a callable or virtual, which are reported where
-  /// it is called (reportGivenAway), or else harmless. \p Call is null where
-  /// it is only named, at \p Named.
-  void classifyCall(const CXXMethodDecl *Method, CMemberCall Call,
-                    const Expr *Named, bool OnView, const CWalked &Walked,
-                    unsigned Phases, ASTContext &Context, const Expr *Object,
-                    int Depth);
-  /// Whether \p Method, called on the collection \p Field (or a view of
-  /// it), can move its elements, so that a pointer to one dangles: of a
-  /// collection that isn't node-stable, a declared owner of the buffer kinds
-  /// of OwnerTypes (isBufferOwningType: `TCVector`, not of
-  /// NodeStableContainers), every non-const member function but element
-  /// access and
-  /// iteration (`operator[]`, `operator()`, a value operator,
-  /// IteratorMethods, BuiltInElementAccessMethods), which grows, shrinks,
-  /// reorders or reserves it: a change, decided by the name and the kind,
-  /// whatever its body shows.
-  bool movesElements(const CXXMethodDecl *Method, const CWalked &Walked,
-                     ASTContext &Context) const;
+  /// What the walk does with \p Effect, what the lists say a member function
+  /// \p Method called on the collection or a view of it does (listEffectOf):
+  /// a change reported where it is called (checkChange), what it gives
+  /// followed (the collection itself, a view, an iterator), what isn't
+  /// followed reported where it is called (reportGivenAway), or nothing.
+  /// \p Call is null where it is only named, at \p Named. One switch over the
+  /// closed list, without a default.
+  void followEffect(const CListEffect &Effect, CMemberCall Call,
+                    const Expr *Named, const NamedDecl *Method,
+                    const CWalked &Walked, unsigned Phases,
+                    ASTContext &Context, const Expr *Object, int Depth);
+  /// What the walk does with what the lists say a member function \p Method
+  /// called (\p Call) or named on an iterator of the collection does
+  /// (listEffectOf): a removal reported at \p Site, another iterator of it
+  /// followed, or nothing.
+  void followIteratorEffect(const CXXMethodDecl *Method, CMemberCall Call,
+                            const Expr *Site,
+                            const CXXRecordDecl *IteratorClass,
+                            const CWalked &Walked, unsigned Phases,
+                            ASTContext &Context, const Expr *Object,
+                            int Depth);
+  /// A use of a call on (or given) the walked collection, a view or an
+  /// iterator of it: the walk's own lists and its class (listEffectOf).
+  CListUse listUse(const FunctionDecl *Callee, CMemberCall Call,
+                   EListReceiver Receiver, const CWalked &Walked) const;
+  /// The walk's lists (CListLists).
+  CListLists lists() const;
   /// In a walk of a holder (CWalked::Holder): whether what \p Given gives,
   /// past parentheses and the casts that keep it (representationOf: Same),
   /// reaches what writes its bytes, makes an object there or ends it
@@ -301,7 +304,8 @@ private:
   llvm::SmallVector<StringRef, 16> RemovingMethodList;
   llvm::SmallVector<StringRef, 8> IteratorMethodList;
   /// BuiltInElementAccessMethods: the member functions of a collection that
-  /// isn't node-stable that only give access to its elements (movesElements).
+  /// isn't node-stable that only give access to its elements (listEffectOf:
+  /// ElementAccess, not MovesElements).
   llvm::SmallVector<StringRef, 8> ElementAccessMethodList;
   llvm::SmallVector<StringRef, 4> FreshKeyFunctionList;
   /// The references to \p Variable in the body of \p Function.

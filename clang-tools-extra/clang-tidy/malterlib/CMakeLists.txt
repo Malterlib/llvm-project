@@ -40,6 +40,7 @@ add_clang_library(clangTidyMalterlibModule STATIC
   HeaderDeclarationsOnlyCheck.cpp
   HeldData.cpp
   LibraryFunctions.cpp
+  ListEffects.cpp
   MacroNamingCheck.cpp
   MalterlibCheck.cpp
   MalterlibOptions.cpp
