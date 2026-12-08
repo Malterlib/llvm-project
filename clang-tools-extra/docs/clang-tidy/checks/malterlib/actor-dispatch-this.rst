@@ -112,7 +112,7 @@ operator()(CApp *_pApp)``
 (but not a function of a system header, nor one that only gives back what it
 is given, like ``fg_Forward`` and ``fg_Move``, whose result is checked where it
 is used, nor one that only constructs or destroys with it, like
-``fg_DeleteObject`` and ``fg_ConstructObject``: deletes it, calls its
+``fg_DeleteObject``: deletes it, calls its
 destructor, frees its memory through a function whose body can't be seen,
 gives it to a constructor that only keeps it or does the same with it, or
 compares it, with null or another pointer, ``_pFirst == _pSecond``, or
@@ -121,7 +121,13 @@ through a local copy of it, ``auto const *pFirst = _pFirst;``, or in a
 lambda that captures it and only does that with it, which stays where it is
 made and is only called there or by what only calls it, a predicate,
 ``_Connections.f_ContainsIf([_pConnection](auto *_pEntry) { return _pEntry
-== _pConnection; })``, which manages or tells the object without using it; a function whose body can be seen is
+== _pConnection; })``, which manages or tells the object without using it; not
+one where it reaches a parameter or member declared ``DMibOwnActor``
+(malterlib-actor-phase), which holds the actor its object works for: a
+static function constructing a helper with it, ``return new CHelper(_pApp);``,
+is checked at its calls like one that uses the actor's data, and the
+framework's own construction (``fg_ConstructObject`` and ``TCConstruct``,
+given on what ``fg_Construct`` was given) where ``fg_Construct`` is called; a function whose body can be seen is
 looked into, only what can run: not where it isn't evaluated,
 ``static_assert(sizeof(*_pObject) > 0)``, nor in a branch a constant
 condition leaves out, ``if (t_bLog)`` where it is false, or ``if (false)``), also ``fg_ThisActor(pOther)``. So

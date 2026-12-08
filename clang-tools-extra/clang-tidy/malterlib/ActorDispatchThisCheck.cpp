@@ -1603,6 +1603,10 @@ void ActorDispatchThisCheck::reportGivenActorObjects(const CallExpr *Call,
   if (!Callee ||
       Context.getSourceManager().isInSystemHeader(Callee->getLocation()))
     return;
+  // Nor a call in the framework's own construction, which gives on what
+  // `fg_Construct` was given, verified where that is called.
+  if (inConstructMachinery(Call, Context))
+    return;
   // Nor one that only gives back what it is given, like `fg_Forward` and
   // `fg_Move`: what is done with the result matters, which is checked where
   // it is used.

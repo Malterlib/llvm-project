@@ -83,9 +83,13 @@ headers that each one sees, so together they verify the whole program:
   or object works for, ``CInternal(DMibOwnActor CApp *_pThis)``,
   ``DMibOwnActor CApp *m_pThis``, read on such an object: what is given to it
   is verified where it is given, each argument of a call or a construction
-  (also through ``fg_Construct``, by the class it constructs) and each store
-  into the member (a constructor's initializer, its default initializer, an
-  aggregate's initialization, an assignment, a copy of the object) must be the
+  (also through ``fg_Construct``, ``fg_ConstructObject`` and
+  ``std::construct_at``, by the class they construct) and each store into the
+  member (a constructor's initializer, its default initializer, an
+  aggregate's initialization in every form clang has for it: braces,
+  parentheses ``CAgg Agg(p)``, ``CAgg(p)``, ``new CAgg(p)``, and the
+  construction functions above deducing or naming an aggregate, by its
+  members after its bases; an assignment, a copy of the object) must be the
   own object of the code that gives it or what that object holds by value, as
   a call of a static or free function of a phase is verified, or null; a use
   that changes a pointer member otherwise, and a pointer formed to a function

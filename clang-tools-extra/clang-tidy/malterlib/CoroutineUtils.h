@@ -1470,6 +1470,13 @@ std::optional<EOwnActorMisuse> ownActorMisuse(const ValueDecl *Declared);
 /// object of the code of its function or its object (provenOwnObject).
 bool declaredOwnActor(const ValueDecl *Declared);
 
+/// Whether \p E is in the construction a construction function makes with
+/// what it is given (NMib::fg_ConstructObject, a member of NMib::TCConstruct,
+/// which `fg_Construct` gives on to, `std::construct_at`): its arguments are
+/// what those calls were given, verified there (malterlib-actor-phase's DMibOwnActor rule, and
+/// malterlib-actor-dispatch-this at the call).
+bool inConstructMachinery(const Expr *E, ASTContext &Context);
+
 /// Whether the names the checks still trust for the own object, the stopped
 /// kinds of provenOwnObject (a `_pThis` parameter of a static or free phase
 /// function or of a helper's constructor, a hand-written `m_pThis` of a

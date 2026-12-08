@@ -10090,7 +10090,13 @@ bool managesObject(
         Manages = true;
         break;
       }
+      // Not a member declared DMibOwnActor, which is verified to hold the
+      // own object of the code that stores it: this function's callers must
+      // give it.
       case EDestination::Field:
+        Manages = !declaredOwnActor(
+            dyn_cast_or_null<FieldDecl>(Effect.Into.Declaration));
+        break;
       case EDestination::Heap:
       case EDestination::Element:
         Manages = true;
@@ -10123,6 +10129,14 @@ bool managesObject(
         // can is looked into, which can cast it back.
         const unsigned iParameter = Effect.Into.Index;
         if (iParameter >= Callee->getNumParams())
+          break;
+        // Not a parameter declared DMibOwnActor (also of the constructor
+        // `using Base::Base` reaches), which is verified to be given the own
+        // object of the code that gives it: this function's callers must
+        // give it.
+        if (const FunctionDecl *Runs = functionThatRuns(Callee);
+            Runs && iParameter < Runs->getNumParams() &&
+            declaredOwnActor(Runs->getParamDecl(iParameter)))
           break;
         if (!Callee->hasBody() &&
             (Construction ||
@@ -10297,6 +10311,27 @@ bool onlyConstructsOrDestroysUncached(
 bool onlyConstructsOrDestroys(const FunctionDecl *Function,
                               unsigned iParameter) {
   return onlyConstructsOrDestroysImpl(Function, iParameter);
+}
+
+bool inConstructMachinery(const Expr *E, ASTContext &Context) {
+  DynTypedNode Node = DynTypedNode::create(*E);
+  for (int Depth = 0; Depth < 256; ++Depth) {
+    const auto Parents = instantiatedParents(Node, Context);
+    if (Parents.empty())
+      return false;
+    Node = Parents[0];
+    if (Node.get<LambdaExpr>())
+      return false;
+    if (const auto *Function = Node.get<FunctionDecl>()) {
+      const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+      const std::string Name = Function->getQualifiedNameAsString();
+      return Name == "NMib::fg_ConstructObject" ||
+             Name == "std::construct_at" ||
+             (Method && Method->getParent()->getQualifiedNameAsString() ==
+                            "NMib::TCConstruct");
+    }
+  }
+  return false;
 }
 
 bool takesActorObject(const ParmVarDecl *Parameter) {

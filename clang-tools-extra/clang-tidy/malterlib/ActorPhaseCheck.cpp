@@ -217,8 +217,10 @@ AST_MATCHER(CXXConstructExpr, constructsOwnActorParameter) {
          hasOwnActorParameter(Constructor);
 }
 
-/// Matches a call of `NMib::fg_Construct` or `NMib::fg_ConstructObject`, by
-/// the name of what is called before its qualification (isNamedAs).
+/// Matches a call of `NMib::fg_Construct`, `NMib::fg_ConstructObject` or
+/// `std::construct_at`, which construct with what they are given in code of
+/// their own, by the name of what is called before its qualification
+/// (isNamedAs).
 AST_MATCHER(CallExpr, callsConstruct) {
   const FunctionDecl *Callee = Node.getDirectCallee();
   if (!Callee || !Callee->getIdentifier())
@@ -227,7 +229,8 @@ AST_MATCHER(CallExpr, callsConstruct) {
   return (Name == "fg_Construct" &&
           isNamedAs(Callee, "::NMib::fg_Construct")) ||
          (Name == "fg_ConstructObject" &&
-          isNamedAs(Callee, "::NMib::fg_ConstructObject"));
+          isNamedAs(Callee, "::NMib::fg_ConstructObject")) ||
+         (Name == "construct_at" && isNamedAs(Callee, "::std::construct_at"));
 }
 
 /// What a cast of a kind makes of what it is given, for the representation
@@ -408,17 +411,25 @@ AST_MATCHER(CallExpr, callsBitCastOfAddress) {
   return isStandardBitCast(&Node) && mayBeAddress(Node.getArg(0));
 }
 
-/// Matches the semantic form of an initializer list of a class with a member
-/// declared `DMibOwnActor` (declaredOwnActor): the only ones checkOwnActor
-/// verifies.
-AST_MATCHER(InitListExpr, initializesOwnActorMember) {
-  if (!Node.isSemanticForm() || Node.getType().isNull())
-    return false;
-  const auto *Record = Node.getType()->getAsCXXRecordDecl();
+/// Whether \p Type is a class with a member declared `DMibOwnActor`
+/// (declaredOwnActor).
+bool hasOwnActorMember(QualType Type) {
+  const auto *Record = Type.isNull() ? nullptr : Type->getAsCXXRecordDecl();
   return Record && Record->hasDefinition() &&
-         llvm::any_of(Record->fields(), [](const FieldDecl *Field) {
-           return declaredOwnActor(Field);
-         });
+         llvm::any_of(Record->getDefinition()->fields(),
+                      [](const FieldDecl *Field) {
+                        return declaredOwnActor(Field);
+                      });
+}
+
+/// Matches the semantic form of an initializer list of a class with a member
+/// declared `DMibOwnActor`, or a parenthesized aggregate initialization of
+/// one (C++20): the aggregate initializations checkOwnActor verifies.
+AST_MATCHER(InitListExpr, initializesOwnActorMember) {
+  return Node.isSemanticForm() && hasOwnActorMember(Node.getType());
+}
+AST_MATCHER(Expr, parenInitializesOwnActorMember) {
+  return isa<CXXParenListInitExpr>(Node) && hasOwnActorMember(Node.getType());
 }
 } // namespace
 
@@ -663,6 +674,10 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   Finder->addMatcher(initListExpr(initializesOwnActorMember(),
                                   unless(isInUnevaluatedContext()))
                          .bind("ownActorList"),
+                     this);
+  Finder->addMatcher(expr(parenInitializesOwnActorMember(),
+                          unless(isInUnevaluatedContext()))
+                         .bind("ownActorParenList"),
                      this);
 }
 
@@ -931,29 +946,6 @@ static bool givenOwnActor(const Expr *Given, ASTContext &Context) {
                                Expr::NPC_ValueDependentIsNotNull);
 }
 
-/// Whether \p E is in the framework's own construction of what
-/// `fg_Construct` or `fg_ConstructObject` constructs (NMib::fg_ConstructObject,
-/// a member of NMib::TCConstruct): its arguments are what those calls were
-/// given, verified there (checkOwnActor).
-static bool inConstructMachinery(const Expr *E, ASTContext &Context) {
-  DynTypedNode Node = DynTypedNode::create(*E);
-  for (int Depth = 0; Depth < 256; ++Depth) {
-    const auto Parents = instantiatedParents(Node, Context);
-    if (Parents.empty())
-      return false;
-    Node = Parents[0];
-    if (Node.get<LambdaExpr>())
-      return false;
-    if (const auto *Function = Node.get<FunctionDecl>()) {
-      const auto *Method = dyn_cast<CXXMethodDecl>(Function);
-      return Function->getQualifiedNameAsString() == "NMib::fg_ConstructObject" ||
-             (Method && Method->getParent()->getQualifiedNameAsString() ==
-                            "NMib::TCConstruct");
-    }
-  }
-  return false;
-}
-
 void ActorPhaseCheck::checkOwnActorArguments(
     const FunctionDecl *Callee, llvm::ArrayRef<const Expr *> Arguments,
     unsigned Offset, ASTContext &Context) {
@@ -986,6 +978,29 @@ void ActorPhaseCheck::checkOwnActorStored(const Expr *Stored,
        "what is stored into it here may not be the own object of the code "
        "that stores it; store only `this`, what is proven to be it, or null")
       << Field << OwnActorMacro;
+}
+
+void ActorPhaseCheck::checkOwnActorAggregate(
+    const CXXRecordDecl *Record, llvm::ArrayRef<const Expr *> Inits,
+    const FieldDecl *UnionField, ASTContext &Context) {
+  if (!Record || !Record->hasDefinition())
+    return;
+  Record = Record->getDefinition();
+  if (Record->isUnion()) {
+    if (UnionField && Inits.size() == 1)
+      checkOwnActorStored(Inits[0], UnionField, Context);
+    return;
+  }
+  unsigned Index = Record->getNumBases();
+  for (const FieldDecl *Field : Record->fields()) {
+    if (Field->isUnnamedBitField())
+      continue;
+    if (Index >= Inits.size())
+      break;
+    const Expr *Init = Inits[Index++];
+    if (!isa<ImplicitValueInitExpr, CXXDefaultInitExpr>(Init))
+      checkOwnActorStored(Init, Field, Context);
+  }
 }
 
 bool ActorPhaseCheck::checkOwnActor(const MatchFinder::MatchResult &Result) {
@@ -1030,12 +1045,18 @@ bool ActorPhaseCheck::checkOwnActor(const MatchFinder::MatchResult &Result) {
       return *bMachinery;
     };
     const bool bObject = Callee->getName() == "fg_ConstructObject";
+    const bool bAt = Callee->getName() == "construct_at";
     const CXXRecordDecl *Class = nullptr;
     // `fg_Construct<T>(...)`: the class is the first argument of the
     // `TCConstruct<T, ...>` it gives (void without one).
     const auto *Made = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
         Call->getType()->getAsCXXRecordDecl());
-    if (!bObject && Made && Made->getTemplateArgs().size() >= 1 &&
+    // `std::construct_at(pObject, ...)`: the class it points to.
+    if (bAt)
+      Class = Call->getNumArgs() >= 1 && Call->getArg(0)->getType()->isPointerType()
+                  ? Call->getArg(0)->getType()->getPointeeType()->getAsCXXRecordDecl()
+                  : nullptr;
+    else if (!bObject && Made && Made->getTemplateArgs().size() >= 1 &&
         Made->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
         !Made->getTemplateArgs()[0].getAsType()->isVoidType())
       Class = Made->getTemplateArgs()[0].getAsType()->getAsCXXRecordDecl();
@@ -1046,7 +1067,7 @@ bool ActorPhaseCheck::checkOwnActor(const MatchFinder::MatchResult &Result) {
              Arguments && Arguments->size() >= 1 &&
              Arguments->get(0).getKind() == TemplateArgument::Type)
       Class = Arguments->get(0).getAsType()->getAsCXXRecordDecl();
-    const unsigned Offset = bObject ? 1 : 0;
+    const unsigned Offset = bObject || bAt ? 1 : 0;
     const llvm::ArrayRef<const Expr *> Given(Call->getArgs(),
                                              Call->getNumArgs());
     if (Given.size() < Offset)
@@ -1062,6 +1083,14 @@ bool ActorPhaseCheck::checkOwnActor(const MatchFinder::MatchResult &Result) {
             isActorClass(Each->getType()->getPointeeType()->getAsCXXRecordDecl()) &&
             !InMachinery() && !givenOwnActor(Each, Context))
           OwnActorUnknownConstructs.push_back(Each);
+      return true;
+    }
+    // An aggregate, initialized by what is given in parentheses (C++20), by
+    // its members declared so.
+    if (Class->getDefinition()->isAggregate()) {
+      if (hasOwnActorMember(Context.getCanonicalTagType(Class)) && !InMachinery())
+        checkOwnActorAggregate(Class, Given.drop_front(Offset), nullptr,
+                               Context);
       return true;
     }
     auto Fits = [&](const CXXConstructorDecl *Constructor) {
@@ -1091,33 +1120,31 @@ bool ActorPhaseCheck::checkOwnActor(const MatchFinder::MatchResult &Result) {
       checkOwnActorStored(Init->getInit(), Init->getMember(), Context);
     return true;
   }
-  // An aggregate's initialization, by its semantic form: each member declared
-  // so, after the bases.
+  // An aggregate's initialization (checkOwnActorAggregate): by braces, its
+  // semantic form, or by parentheses (C++20), `CAgg Agg(p)`, `CAgg(p)`,
+  // `new CAgg(p)`, each member declared so, after the bases. Not in the
+  // framework's own construction, which is verified where it is given.
   if (const auto *List = Nodes.getNodeAs<InitListExpr>("ownActorList")) {
     const InitListExpr *Semantic =
         List->isSemanticForm() ? List : List->getSemanticForm();
-    const auto *Record =
-        Semantic && !unanswerable(Semantic)
-            ? Semantic->getType()->getAsCXXRecordDecl()
-            : nullptr;
-    if (!Record || !Record->hasDefinition() || Semantic != List)
+    if (!Semantic || Semantic != List || unanswerable(Semantic))
       return true;
-    if (Record->isUnion()) {
-      if (const FieldDecl *Field = Semantic->getInitializedFieldInUnion();
-          Field && Semantic->getNumInits() == 1)
-        checkOwnActorStored(Semantic->getInit(0), Field, Context);
+    checkOwnActorAggregate(
+        Semantic->getType()->getAsCXXRecordDecl(),
+        llvm::ArrayRef<const Expr *>(Semantic->getInits(),
+                                     Semantic->getNumInits()),
+        Semantic->getInitializedFieldInUnion(), Context);
+    return true;
+  }
+  if (const auto *List =
+          Nodes.getNodeAs<CXXParenListInitExpr>("ownActorParenList")) {
+    if (unanswerable(List) || inConstructMachinery(List, Context))
       return true;
-    }
-    unsigned Index = Record->getNumBases();
-    for (const FieldDecl *Field : Record->fields()) {
-      if (Field->isUnnamedBitField())
-        continue;
-      if (Index >= Semantic->getNumInits())
-        break;
-      const Expr *Init = Semantic->getInit(Index++);
-      if (!isa<ImplicitValueInitExpr, CXXDefaultInitExpr>(Init))
-        checkOwnActorStored(Init, Field, Context);
-    }
+    const llvm::ArrayRef<Expr *> Inits = List->getInitExprs();
+    checkOwnActorAggregate(
+        List->getType()->getAsCXXRecordDecl(),
+        llvm::ArrayRef<const Expr *>(Inits.data(), Inits.size()),
+        List->getInitializedFieldInUnion(), Context);
     return true;
   }
   // Any use of a member declared so that changes it: an assignment is a

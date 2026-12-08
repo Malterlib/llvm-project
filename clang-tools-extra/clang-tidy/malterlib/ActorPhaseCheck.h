@@ -278,6 +278,13 @@ private:
                               unsigned Offset, ASTContext &Context);
   void checkOwnActorStored(const Expr *Stored, const FieldDecl *Field,
                           ASTContext &Context);
+  /// The initialization of an aggregate \p Record by \p Inits, its bases'
+  /// then its members', or of a union's \p UnionField: each member declared
+  /// so (checkOwnActorStored).
+  void checkOwnActorAggregate(const CXXRecordDecl *Record,
+                              llvm::ArrayRef<const Expr *> Inits,
+                              const FieldDecl *UnionField,
+                              ASTContext &Context);
   /// The arguments pointing to an actor of the calls of `fg_Construct` whose
   /// class can't be told, reported at the end of the translation unit where
   /// it declares a constructor with a parameter declared so.
