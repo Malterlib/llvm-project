@@ -428,9 +428,16 @@ MalterlibCheck::MalterlibCheck(StringRef Name, ClangTidyContext *Context)
                 .str());
   else {
     std::string Error;
-    File = loadOptionsFile(It->second.Value, Error, Context->getFileSystem());
+    std::vector<std::string> Problems;
+    File = loadOptionsFile(It->second.Value, Error, Context->getFileSystem(),
+                           &Problems);
     if (!File)
       ReportOnce(It->second.Value, Error);
+    // What the file has that the checks would ignore without a word: an
+    // option no check reads, a malformed entry (each ignored, the checks run
+    // on).
+    for (const std::string &Problem : Problems)
+      ReportOnce(Problem, Problem);
   }
   Vocabulary = std::make_shared<const CVocabulary>(
       [&](StringRef Option, StringRef BuiltIn) {

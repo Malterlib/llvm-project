@@ -11,11 +11,98 @@
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/YAMLParser.h"
+#include <cstring>
 #include <mutex>
+#include <tuple>
 
 namespace clang::tidy::malterlib {
 
 namespace {
+
+/// Every option the options file may set, the one closed list of them
+/// (MalterlibOptionsFile.rst names each): its plain name, and the checks
+/// that read it as their own option (`malterlib-<check>.Name`, without the
+/// `malterlib-` prefix; `*` every check); a shared list of the vocabulary
+/// with no check takes only its plain name.
+struct COptionsFileKey {
+  llvm::StringLiteral Name;
+  llvm::StringLiteral Checks;
+};
+constexpr COptionsFileKey OptionsFileKeys[] = {
+    // The shared lists of the vocabulary (CVocabulary).
+    {"MoveFunctions", "parameter-ownership"},
+    {"ForwardFunctions", ""},
+    {"ExchangeFunctions", ""},
+    {"SwapFunctions", ""},
+    {"CopyFunctions", ""},
+    {"SafeCallees", "coroutine-lambda-call"},
+    {"BlockingCallees", ""},
+    {"ViewTypes", "coroutine-reference-parameter"},
+    {"RemovingMethods", "actor-phase"},
+    {"FixedArrayTypes", ""},
+    {"NodeStableContainers", "actor-phase;coroutine-actor-reference"},
+    {"OwnerTypes", ""},
+    {"BuiltinTypes", ""},
+    {"SynchronousFunctionTypes", ""},
+    {"ElementTypeAliases", ""},
+    {"KeyTypeAliases", ""},
+    {"ConstructionFunctions", ""},
+    {"EntryUnlinkingMethods", ""},
+    // The options of the checks.
+    {"IteratorMethods", "actor-phase"},
+    {"FreshKeyFunctions", "actor-phase;coroutine-actor-reference"},
+    {"OtherActorDispatchers", "actor-dispatch-this"},
+    {"FutureTypes",
+     "coroutine-lambda-call;coroutine-unsafe-this;coroutine-actor-reference"},
+    {"CallbackLookupFunctions", "coroutine-actor-reference"},
+    {"AllowedMemberTypes", "continue-running-on-actor"},
+    {"AllowedTypes", "parameter-ownership"},
+    {"CheckPointers", "coroutine-reference-parameter"},
+    {"BitCastFunctions", "cast-away-const"},
+    {"CastsAwayConstFunctions", "cast-away-const"},
+    {"MemoryCopyFunctions", "cast-away-const"},
+    {"ReadOnlyDeclarations", "cast-away-const"},
+    {"Enabled", "cast-away-const"},
+    {"ThreadLocalFunctions",
+     "thread-local-storage;coroutine-thread-local-reference"},
+    {"ThreadLocalTypes",
+     "thread-local-storage;coroutine-thread-local-reference"},
+    {"ThreadLocalTemplates",
+     "thread-local-storage;coroutine-thread-local-reference"},
+    {"ThreadLocalScopeTypes",
+     "thread-local-storage;coroutine-thread-local-reference"},
+    {"ThreadLocalHandlerTypes",
+     "thread-local-storage;coroutine-thread-local-reference"},
+    {"ScopeExitHelpers",
+     "thread-local-storage;coroutine-thread-local-reference"},
+    {"SmartPointerTypes", "conceptual-prefix"},
+    {"SmartPointerHandleTypes", "conceptual-prefix"},
+    {"FunctionObjectTypes", "conceptual-prefix"},
+    {"IteratorTypes", "conceptual-prefix"},
+    {"ValueWrapperTypes", "conceptual-prefix"},
+    {"FlagTypes", "conceptual-prefix"},
+    {"IgnoredNames", "conceptual-prefix"},
+    {"NotFunctionTypes", "conceptual-prefix"},
+    {"NotFunctionObjectTypes", "conceptual-prefix"},
+    {"OpaqueHandleTypes", "conceptual-prefix"},
+    {"Functions", "no-zero-bit-scan"},
+    {"CheckMacros", "no-zero-bit-scan"},
+    {"AssumeMacros", "no-zero-bit-scan"},
+    {"LowerCaseFunctions", "function-naming"},
+    {"LowerCaseFreeFunctions", "function-naming"},
+    {"LowerCaseTypes", "type-naming"},
+    {"MinimumNameLength", "function-naming;type-naming"},
+    {"DeclarationFileExtensions", "header-declarations-only"},
+    {"OutOfClassFileExtensions", "header-declarations-only"},
+    {"WorkLimit", "*"},
+    // The debugging options of the flow checks.
+    {"DebugExclusions",
+     "actor-phase;coroutine-lambda-call;thread-local-storage"},
+    {"DebugNoNamedOwnObject",
+     "actor-phase;coroutine-actor-reference;actor-dispatch-this"},
+    {"DebugEffects", "thread-local-storage"},
+    {"DebugLowering", "thread-local-storage"},
+};
 
 /// The scalar of \p Node, or none.
 std::optional<std::string> scalarOf(llvm::yaml::Node *Node) {
@@ -32,7 +119,8 @@ std::optional<std::string> scalarOf(llvm::yaml::Node *Node) {
 /// Reads the options of \p Text, a mapping of names to strings, `Name: 'A;B'`,
 /// or to sequences of strings, `Name: [A, B]`, which are joined by `;`.
 std::shared_ptr<COptionsFile> parseOptionsFile(StringRef Text, StringRef Path,
-                                               std::string &Error) {
+                                               std::string &Error,
+                                               std::vector<std::string> &Problems) {
   llvm::SourceMgr Manager;
   std::string Message;
   Manager.setDiagHandler(
@@ -75,9 +163,44 @@ std::shared_ptr<COptionsFile> parseOptionsFile(StringRef Text, StringRef Path,
         Error = "an option name in '" + Path.str() + "' is not a string";
         return nullptr;
       }
+      // What the checks would ignore without a word (validateOptionsFile):
+      // an option no check reads, an entry of a `Name=...` list that isn't
+      // one, each with its line.
+      auto LineOf = [&](llvm::yaml::Node *Node) {
+        return Node ? Manager.getLineAndColumn(Node->getSourceRange().Start)
+                          .first
+                    : 0u;
+      };
+      const unsigned KeyLine = LineOf(Entry.getKey());
+      if (!isOptionsFileKey(*Name))
+        Problems.push_back("the option '" + *Name + "' in '" + Path.str() +
+                           "' (line " + std::to_string(KeyLine) +
+                           ") is unknown: no check reads it, so it changes "
+                           "nothing; correct its name (MalterlibOptionsFile."
+                           "rst names every option) or remove it");
+      const StringRef Plain =
+          StringRef(*Name).contains('.') ? StringRef(*Name).rsplit('.').second
+                                         : StringRef(*Name);
+      auto CheckEntries = [&](StringRef Joined, unsigned Line) {
+        llvm::SmallVector<StringRef, 8> Entries;
+        Joined.split(Entries, ';', -1, /*KeepEmpty=*/false);
+        for (StringRef Each : Entries) {
+          Each = Each.trim();
+          if (Each.empty() || Each.starts_with("-"))
+            continue;
+          if (const std::string Wrong = entryFormatError(Plain, Each);
+              !Wrong.empty())
+            Problems.push_back("the entry '" + Each.str() + "' of '" + *Name +
+                               "' in '" + Path.str() + "' (line " +
+                               std::to_string(Line) + ") is malformed: " +
+                               Wrong + "; it is ignored");
+        }
+      };
       std::string Value;
-      if (std::optional<std::string> Scalar = scalarOf(Entry.getValue()))
+      if (std::optional<std::string> Scalar = scalarOf(Entry.getValue())) {
+        CheckEntries(*Scalar, KeyLine);
         Value = std::move(*Scalar);
+      }
       else if (auto *Sequence = dyn_cast_or_null<llvm::yaml::SequenceNode>(
                    Entry.getValue())) {
         for (llvm::yaml::Node &Item : *Sequence) {
@@ -89,6 +212,7 @@ std::shared_ptr<COptionsFile> parseOptionsFile(StringRef Text, StringRef Path,
                     "' has an element that is not a string";
             return nullptr;
           }
+          CheckEntries(*Element, LineOf(&Item));
           if (!Value.empty())
             Value += ';';
           Value += *Element;
@@ -127,7 +251,8 @@ thread_local std::shared_ptr<const CVocabulary> CurrentVocabulary;
 } // namespace
 
 std::shared_ptr<const COptionsFile>
-loadOptionsFile(StringRef Path, std::string &Error, llvm::vfs::FileSystem *FS) {
+loadOptionsFile(StringRef Path, std::string &Error, llvm::vfs::FileSystem *FS,
+                std::vector<std::string> *Problems) {
   llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> Real;
   if (!FS) {
     Real = llvm::vfs::getRealFileSystem();
@@ -142,6 +267,7 @@ loadOptionsFile(StringRef Path, std::string &Error, llvm::vfs::FileSystem *FS) {
     uint64_t Size = 0;
     std::shared_ptr<const COptionsFile> Options;
     std::string Error;
+    std::vector<std::string> Problems;
   };
   static std::mutex Mutex;
   static llvm::StringMap<CLoaded> Loaded;
@@ -162,19 +288,103 @@ loadOptionsFile(StringRef Path, std::string &Error, llvm::vfs::FileSystem *FS) {
     File.Size = Status->getSize();
     File.Options = nullptr;
     File.Error.clear();
+    File.Problems.clear();
     llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> Text =
         FS->getBufferForFile(Path);
     if (!Text)
       File.Error = "can't read the Malterlib options file '" + Path.str() +
                    "': " + Text.getError().message();
     else
-      File.Options = parseOptionsFile((*Text)->getBuffer(), Path, File.Error);
+      File.Options = parseOptionsFile((*Text)->getBuffer(), Path, File.Error,
+                                      File.Problems);
     // A read that failed is tried again next time.
     if (!Text)
       File.Size = ~uint64_t(0);
   }
   Error = File.Error;
+  if (Problems && File.Options)
+    *Problems = File.Problems;
   return File.Options;
+}
+
+bool isOptionsFileKey(StringRef Key) {
+  StringRef Check;
+  StringRef Name = Key;
+  if (Key.starts_with("malterlib-") && Key.contains('.'))
+    std::tie(Check, Name) = Key.drop_front(strlen("malterlib-")).split('.');
+  for (const COptionsFileKey &Known : OptionsFileKeys) {
+    if (Known.Name != Name)
+      continue;
+    if (Check.empty())
+      return true;
+    llvm::SmallVector<StringRef, 4> Checks;
+    Known.Checks.split(Checks, ';', -1, /*KeepEmpty=*/false);
+    return llvm::is_contained(Checks, Check) ||
+           llvm::is_contained(Checks, "*");
+  }
+  return false;
+}
+
+std::string entryFormatError(StringRef List, StringRef Entry) {
+  const auto [Name, Rest] = Entry.split('=');
+  const bool HasValue = Entry.contains('=');
+  if (List == "OwnerTypes") {
+    if (!HasValue || Name.trim().empty())
+      return "an owner is 'Type=kind'";
+    if (!llvm::is_contained({StringRef("shared"), StringRef("weak"),
+                             StringRef("unique"), StringRef("buffer"),
+                             StringRef("sharedbuffer")},
+                            Rest.trim()))
+      return "the kind '" + Rest.trim().str() +
+             "' is none of shared, weak, unique, buffer, sharedbuffer";
+    return {};
+  }
+  if (List == "ConstructionFunctions") {
+    if (!HasValue || Name.trim().empty())
+      return "a construction function is 'Name=kind[,skip]'";
+    const auto [Kind, Skip] = Rest.split(',');
+    const StringRef Trimmed = Kind.trim();
+    if (!llvm::is_contained({StringRef("class"), StringRef("template"),
+                             StringRef("pointee")},
+                            Trimmed) &&
+        !(Trimmed.starts_with("alias:") &&
+          !Trimmed.drop_front(strlen("alias:")).trim().empty()))
+      return "the kind '" + Trimmed.str() +
+             "' is none of class, template, pointee, alias:Name";
+    unsigned Number = 0;
+    if (Rest.contains(',') && Skip.trim().getAsInteger(10, Number))
+      return "the skip '" + Skip.trim().str() + "' is not a number";
+    return {};
+  }
+  if (List == "EntryUnlinkingMethods") {
+    if (!HasValue || !Name.trim().contains("::"))
+      return "an unlinking function is 'Class::Name=Index,kind'";
+    const auto [Index, Kind] = Rest.split(',');
+    unsigned Number = 0;
+    if (Index.trim().getAsInteger(10, Number))
+      return "the index '" + Index.trim().str() + "' is not a number";
+    if (Kind.trim() != "pointer" && Kind.trim() != "reference")
+      return "the kind '" + Kind.trim().str() +
+             "' is neither pointer nor reference";
+    return {};
+  }
+  return {};
+}
+
+/// \p Joined, a list of \p List, without its malformed entries
+/// (entryFormatError).
+static std::string wellFormed(StringRef List, std::string Joined) {
+  llvm::SmallVector<StringRef, 16> Entries;
+  StringRef(Joined).split(Entries, ';', -1, /*KeepEmpty=*/false);
+  std::string Kept;
+  for (StringRef Each : Entries) {
+    if (!entryFormatError(List, Each.trim()).empty())
+      continue;
+    if (!Kept.empty())
+      Kept += ';';
+    Kept += Each.str();
+  }
+  return Kept;
 }
 
 std::string editList(StringRef Base, StringRef Edit) {
@@ -299,7 +509,7 @@ CVocabulary::CVocabulary(
       FixedArrayTypes(Resolve("FixedArrayTypes", builtIn("FixedArrayTypes"))),
       NodeStableContainers(
           Resolve("NodeStableContainers", builtIn("NodeStableContainers"))),
-      OwnerTypes(Resolve("OwnerTypes", builtIn("OwnerTypes"))),
+      OwnerTypes(wellFormed("OwnerTypes", Resolve("OwnerTypes", builtIn("OwnerTypes")))),
       SharedOwnerTypes(ownersOfKind(OwnerTypes, "shared")),
       WeakOwnerTypes(ownersOfKind(OwnerTypes, "weak")),
       UniqueOwnerTypes(ownersOfKind(OwnerTypes, "unique")),
@@ -311,10 +521,10 @@ CVocabulary::CVocabulary(
       ElementTypeAliases(
           Resolve("ElementTypeAliases", builtIn("ElementTypeAliases"))),
       KeyTypeAliases(Resolve("KeyTypeAliases", builtIn("KeyTypeAliases"))),
-      ConstructionFunctions(Resolve("ConstructionFunctions",
-                                    builtIn("ConstructionFunctions"))),
-      EntryUnlinkingMethods(Resolve("EntryUnlinkingMethods",
-                                    builtIn("EntryUnlinkingMethods"))) {}
+      ConstructionFunctions(wellFormed("ConstructionFunctions", Resolve("ConstructionFunctions",
+                                    builtIn("ConstructionFunctions")))),
+      EntryUnlinkingMethods(wellFormed("EntryUnlinkingMethods", Resolve("EntryUnlinkingMethods",
+                                    builtIn("EntryUnlinkingMethods")))) {}
 
 void CVocabulary::forEachList(
     llvm::function_ref<void(StringRef Name, const CNameList &List)> Each)

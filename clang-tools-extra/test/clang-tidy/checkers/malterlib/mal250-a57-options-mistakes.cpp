@@ -1,0 +1,23 @@
+// RUN: not clang-tidy --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/mal250-a57-options-mistakes/ClangTidyOptions.yaml'}}" --checks='-*,malterlib-actor-phase' %s -- -std=c++23 2>&1 | FileCheck %s
+// RUN: clang-tidy --config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" --checks='-*,malterlib-actor-phase,malterlib-no-zero-bit-scan,malterlib-conceptual-prefix' %s -- -std=c++23 2>&1 | FileCheck --allow-empty --check-prefix=CHECK-NONE %s
+
+// Assignment 57 item 6: the options file must not fail silently. An option no check reads (a misspelled name, an
+// option of a check that has none of that name) and a malformed entry of a `Name=...` list (OwnerTypes,
+// ConstructionFunctions, EntryUnlinkingMethods) are each a configuration error naming the file, its line and the option
+// or entry, reported once; the check runs on with the entry ignored. The lit options file gives none.
+// CHECK-DAG: error: the option 'NodeStableContainer' in '{{.*}}ClangTidyOptions.yaml' (line 6) is unknown: no check reads it, so it changes nothing; correct its name (MalterlibOptionsFile.rst names every option) or remove it [clang-tidy-config]
+// CHECK-DAG: error: the option 'malterlib-actor-phase.IteratorMethod' in '{{.*}}' (line 8) is unknown: {{.*}} [clang-tidy-config]
+// CHECK-DAG: error: the option 'malterlib-actor-phase.Functions' in '{{.*}}' (line 11) is unknown: {{.*}} [clang-tidy-config]
+// CHECK-DAG: error: the entry 'NMib::fg_Construct=bogus' of 'ConstructionFunctions' in '{{.*}}' (line 14) is malformed: the kind 'bogus' is none of class, template, pointee, alias:Name; it is ignored [clang-tidy-config]
+// CHECK-DAG: error: the entry 'NMib::fg_ConstructObject=template,x' of 'ConstructionFunctions' in '{{.*}}' (line 15) is malformed: the skip 'x' is not a number; it is ignored [clang-tidy-config]
+// CHECK-DAG: error: the entry 'fg_Make' of 'ConstructionFunctions' in '{{.*}}' (line 16) is malformed: a construction function is 'Name=kind[,skip]'; it is ignored [clang-tidy-config]
+// CHECK-DAG: error: the entry 'TCOdd=strange' of 'OwnerTypes' in '{{.*}}' (line 19) is malformed: the kind 'strange' is none of shared, weak, unique, buffer, sharedbuffer; it is ignored [clang-tidy-config]
+// CHECK-DAG: error: the entry 'TCPlain' of 'OwnerTypes' in '{{.*}}' (line 20) is malformed: an owner is 'Type=kind'; it is ignored [clang-tidy-config]
+// CHECK-DAG: error: the entry 'NMib::NContainer::TCLinkedList::f_Remove=a,reference' of 'EntryUnlinkingMethods' in '{{.*}}' (line 21) is malformed: the index 'a' is not a number; it is ignored [clang-tidy-config]
+// CHECK-DAG: error: the entry 'f_Unlink=0,pointer' of 'EntryUnlinkingMethods' in '{{.*}}' (line 21) is malformed: an unlinking function is 'Class::Name=Index,kind'; it is ignored [clang-tidy-config]
+// CHECK-DAG: error: the entry 'NMib::NContainer::TCLinkedList::f_InsertAfter=0,value' of 'EntryUnlinkingMethods' in '{{.*}}' (line 21) is malformed: the kind 'value' is neither pointer nor reference; it is ignored [clang-tidy-config]
+// CHECK-NOT: 'MoveFunctions'
+// CHECK-NOT: 'malterlib-no-zero-bit-scan.Functions'
+// CHECK-NOT: 'TCShared=shared'
+// CHECK-NONE-NOT: error:
+int g_I;

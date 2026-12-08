@@ -104,6 +104,13 @@ check:
 - ``FixedArrayTypes``: the classes that hold their elements in them, fixed in
   number, like a built-in array, whose elements are parts of what holds them,
   not entries that can be removed. Built in is ``std::array``.
+- ``NodeStableContainers``: the containers whose entries stay where they
+  are when other entries are added or removed, also of
+  ``malterlib-actor-phase`` and ``malterlib-coroutine-actor-reference``: the
+  classes ``DMibActorEntries`` may be written on (with the buffer owners of
+  ``OwnerTypes``), whose functions the lists' trust decides. None is built
+  in; Malterlib's options file adds ``TCMap``, ``TCSet``, ``TCMapWithPool``,
+  ``TCSetWithPool`` and ``TCLinkedList``.
 - ``OwnerTypes``: the owners, each ``Type=kind``, also hand-written ones
   whose bodies can't tell that they own what they hold, by what keeps what
   they own alive, a property of the type and the operation, never of how the type is
@@ -145,6 +152,10 @@ check:
   the closure until it is assigned another callable or cleared, by a member
   function that can change it, has no parameters and gives nothing,
   ``f_Clear()``.
+  Built in are ``std::function``, ``std::move_only_function``,
+  ``std::copyable_function`` and ``std::function_ref``; Malterlib's options
+  file adds ``TCFunction`` and its variants, not the actor functors, which
+  run on an actor.
 - ``ElementTypeAliases`` and ``KeyTypeAliases``: the names of the type
   aliases a collection declares what it holds by, and its key by, which the
   annotation checks' flow engine reads to tell what an owner
@@ -173,10 +184,6 @@ check:
   ``std::vector::emplace=alias:value_type,1``,
   ``std::optional::emplace=alias:value_type`` and the ``try_emplace`` of
   ``std::map`` and ``std::unordered_map`` (``alias:mapped_type,1``).
-  Built in are ``std::function``, ``std::move_only_function``,
-  ``std::copyable_function`` and ``std::function_ref``; Malterlib's options
-  file adds ``TCFunction`` and its variants, not the actor functors, which
-  run on an actor.
 - ``BuiltinTypes``: the types that the naming checks take as types of the
   language, like Malterlib's ``uint32``. Built in are those of the language.
 
@@ -184,6 +191,44 @@ The options of the checks are in the file too, by a plain name for all
 checks that have one, or with the name of a check for that check only. None
 of their built-in lists names Malterlib; Malterlib's options file has its
 names:
+
+- ``IteratorMethods`` and ``FreshKeyFunctions``, of
+  ``malterlib-actor-phase`` (``FreshKeyFunctions`` also of
+  ``malterlib-coroutine-actor-reference``): the member functions that give
+  an iterator, which can remove the entry it is at, ``f_GetIterator*``, and
+  the functions that make a key no other entry of a collection has,
+  ``fg_RandomID``.
+- ``OtherActorDispatchers``, of ``malterlib-actor-dispatch-this``: the
+  classes whose ``operator /`` dispatches a closure to another actor.
+- ``FutureTypes``, of ``malterlib-coroutine-lambda-call``,
+  ``malterlib-coroutine-unsafe-this`` and
+  ``malterlib-coroutine-actor-reference``: the futures, whose destruction
+  doesn't end what makes their results.
+- ``AllowedMemberTypes``, of ``malterlib-continue-running-on-actor``;
+  ``AllowedTypes``, of ``malterlib-parameter-ownership``; ``CheckPointers``,
+  of ``malterlib-coroutine-reference-parameter``; ``BitCastFunctions``,
+  ``CastsAwayConstFunctions``, ``MemoryCopyFunctions``,
+  ``ReadOnlyDeclarations`` and ``Enabled``, of ``malterlib-cast-away-const``;
+  ``SmartPointerTypes``, ``SmartPointerHandleTypes``,
+  ``FunctionObjectTypes``, ``IteratorTypes``, ``ValueWrapperTypes``,
+  ``FlagTypes``, ``IgnoredNames``, ``NotFunctionTypes``,
+  ``NotFunctionObjectTypes`` and ``OpaqueHandleTypes``, of
+  ``malterlib-conceptual-prefix``; ``Functions``, ``CheckMacros`` and
+  ``AssumeMacros``, of ``malterlib-no-zero-bit-scan``;
+  ``LowerCaseFunctions``, ``LowerCaseFreeFunctions`` and
+  ``MinimumNameLength``, of ``malterlib-function-naming``, and
+  ``LowerCaseTypes`` and ``MinimumNameLength``, of
+  ``malterlib-type-naming``; ``DeclarationFileExtensions`` and
+  ``OutOfClassFileExtensions``, of ``malterlib-header-declarations-only``;
+  ``WorkLimit``, of every check: each check's documentation tells what they
+  are.
+- ``DebugExclusions`` (``malterlib-actor-phase``,
+  ``malterlib-coroutine-lambda-call``, ``malterlib-thread-local-storage``),
+  ``DebugNoNamedOwnObject`` (``malterlib-actor-phase``,
+  ``malterlib-coroutine-actor-reference``, ``malterlib-actor-dispatch-this``),
+  ``DebugEffects`` and ``DebugLowering``
+  (``malterlib-thread-local-storage``): debugging output of the analyses,
+  for their tests, not for an options file.
 
 - ``CallbackLookupFunctions``, of ``malterlib-coroutine-actor-reference``:
   the member functions whose calls look up again, ``f_FindEqual``. Built in
@@ -201,6 +246,17 @@ names:
 - ``ScopeExitHelpers``, of ``malterlib-thread-local-storage``: the helpers
   that make a local guard of a closure, ``g_OnScopeExit`` and
   ``fg_OnScopeExit``. None is built in.
+
+These are all the options the file may have, one closed list
+(``OptionsFileKeys`` in ``MalterlibOptions.cpp``): a shared list by its plain
+name, an option of checks by its plain name or with the name of a check
+that has it. An option of no list, also a misspelled one, or one with the
+name of a check that has none of that name, is a configuration error, as is a
+malformed entry of a ``Name=...`` list (``OwnerTypes`` ``Type=kind``,
+``ConstructionFunctions`` ``Name=kind[,skip]``, ``EntryUnlinkingMethods``
+``Class::Name=Index,kind``): each is reported once, naming the file, its
+line and the option or entry (``error: ... [clang-tidy-config]``, and
+clang-tidy exits with an error), and the checks run on without it.
 
 ``--dump-config`` gives each list as it is, ``-*;Name;...``, which takes the
 place of the one built in and of the options file when the configuration is

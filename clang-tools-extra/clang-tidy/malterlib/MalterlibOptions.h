@@ -59,9 +59,27 @@ using COptionsFile = llvm::StringMap<std::string>;
 /// the real one, read again when it changes. Null, with \p Error set, when it
 /// can't be read or isn't a mapping of names to strings or sequences of
 /// strings.
+/// With \p Problems, also what is wrong with what the file has that the
+/// checks ignore (validateOptionsFile): each a message naming the file, its
+/// line, and the option or entry.
 std::shared_ptr<const COptionsFile>
 loadOptionsFile(StringRef Path, std::string &Error,
-                llvm::vfs::FileSystem *FS = nullptr);
+                llvm::vfs::FileSystem *FS = nullptr,
+                std::vector<std::string> *Problems = nullptr);
+
+/// Whether \p Key is an option the options file may set, by the one closed
+/// list of them (OptionsFileKeys, MalterlibOptionsFile.rst names each): a
+/// shared list of the vocabulary by its plain name, or an option of checks
+/// by its plain name or with the name of a check that has it,
+/// `malterlib-no-zero-bit-scan.Functions`.
+bool isOptionsFileKey(StringRef Key);
+
+/// What is wrong with \p Entry of the list option \p List (its plain name),
+/// of a list whose entries are `Name=...`: OwnerTypes `Type=kind`,
+/// ConstructionFunctions `Name=kind[,skip]`, EntryUnlinkingMethods
+/// `Class::Name=Index,kind`; empty when it is well formed or the list has no
+/// such form. A malformed entry is ignored where the list is read.
+std::string entryFormatError(StringRef List, StringRef Entry);
 
 /// The list \p Base, `;`-separated, edited by \p Edit: each entry of \p Edit
 /// is added unless the list has it, `-Name` removes Name, and `-*` removes all

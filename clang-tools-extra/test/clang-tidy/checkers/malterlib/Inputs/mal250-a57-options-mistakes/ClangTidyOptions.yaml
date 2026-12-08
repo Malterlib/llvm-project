@@ -1,0 +1,21 @@
+# An options file with each kind of mistake the checks would otherwise ignore
+# without a word (Assignment 57 item 6).
+MoveFunctions:
+  - fg_Move
+# A misspelled list name: no check reads it.
+NodeStableContainer:
+  - TCMap
+malterlib-actor-phase.IteratorMethod: 'f_GetIterator*'
+malterlib-no-zero-bit-scan.Functions:
+  - fg_Scan
+malterlib-actor-phase.Functions:
+  - fg_Scan
+ConstructionFunctions:
+  - 'NMib::fg_Construct=bogus'
+  - 'NMib::fg_ConstructObject=template,x'
+  - 'fg_Make'
+OwnerTypes:
+  - TCShared=shared
+  - TCOdd=strange
+  - TCPlain
+EntryUnlinkingMethods: 'NMib::NContainer::TCLinkedList::f_Remove=a,reference;f_Unlink=0,pointer;NMib::NContainer::TCLinkedList::f_InsertAfter=0,value'
