@@ -95,6 +95,10 @@ public:
   /// The phase rule's removal events, set by the check
   /// (CCaptureCredits::Removals); unset: none.
   CRemovals *Removals = nullptr;
+  /// The phase rule's lists, set by the check when the phase rows run (its
+  /// debug option DebugPhaseRows): the lowering records what each call does
+  /// to a listed container (CLoweringStats::Lists); unset: nothing.
+  const CListLists *Lists = nullptr;
   /// The configuration of malterlib-cast-away-const in this run, set by the
   /// check that runs the engine (castAwayConstOptions); unset: the built-in
   /// lists, the check off.

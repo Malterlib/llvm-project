@@ -625,6 +625,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   ConstFacts = std::make_unique<CCastAwayConstFacts>(
       CastAwayConst ? *CastAwayConst : castAwayConstBuiltInOptions());
   Lowering.ConstFacts = ConstFacts.get();
+  Lowering.Lists = Lists;
   Lowering.bFixedFacts = llvm::any_of(Rows, [](const CRow &Row) {
     return Row.Annotation == EAnnotation::SetInConstructor ||
            Row.Annotation == EAnnotation::ConstMember;
@@ -733,6 +734,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       CLoweringStats Unused;
       Unused.ConstFacts = Lowering.ConstFacts;
       Unused.bFixedFacts = Lowering.bFixedFacts;
+      Unused.Lists = Lowering.Lists;
       std::unique_ptr<CFunctionIR> IR = lowerRoot(*Root, Context, Unused);
       // A root that isn't analysed asks everything (CVerification::askedOf):
       // what it reads can't be told.

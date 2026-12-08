@@ -734,6 +734,14 @@ void dumpIR(const CFunctionIR &IR, llvm::raw_ostream &Out,
       }
       if (Instruction.Target && Instruction.Op == EOp::Call)
         Out << " -> " << operandText(IR, Instruction.Target);
+      for (const CInstruction::CListFact &Fact : Instruction.ListEffects)
+        Out << " list(" << Fact.Operand << ": " << listEffectName(Fact.Effect)
+            << (Fact.Parameter ? " " + nameOf(Fact.Parameter) : std::string())
+            << (Fact.Key ? " key" : "") << ")";
+      if (Instruction.RvalueBound)
+        for (unsigned k = 0; k < 32; ++k)
+          if ((Instruction.RvalueBound >> k) & 1)
+            Out << " rvalue(" << k << ")";
       if (Instruction.bReturnsTwice)
         Out << " returns_twice";
       if (Instruction.bCoreturn)

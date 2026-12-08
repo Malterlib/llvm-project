@@ -24,6 +24,10 @@
 #include <string>
 #include <vector>
 
+namespace clang::tidy::malterlib {
+struct CListLists;
+} // namespace clang::tidy::malterlib
+
 namespace clang::tidy::malterlib::flow {
 
 /// One root of the lowering (LOWERING.md §8): a function definition, the
@@ -234,6 +238,11 @@ struct CLoweringStats {
   /// (CFunctionIR::PeeledLocals, CInstruction::ConstTwins and
   /// HolderChanged).
   bool bFixedFacts = false;
+  /// The phase rule's lists, when a rule that reads what a call does to a
+  /// listed container runs (the phase rows): the lowering then records it
+  /// (CInstruction::ListEffects and RvalueBound, by listEffectOf); unset:
+  /// nothing is recorded.
+  const CListLists *Lists = nullptr;
   unsigned SuspensionsInParts = 0;
   unsigned SuspensionsInPartsWithDestructor = 0;
   std::vector<SourceLocation> SuspensionsInPartsAt;

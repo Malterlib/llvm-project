@@ -9,6 +9,7 @@
 #ifndef LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_FLOWIR_H
 #define LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_FLOWIR_H
 
+#include "ListEffectKind.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/Stmt.h"
@@ -398,6 +399,26 @@ struct CInstruction {
   /// `DMibSetInConstructor` its memberwise operations change (the old engine's
   /// `holderChangedMembers`).
   llvm::SmallVector<std::pair<unsigned, const FieldDecl *>, 0> HolderChanged;
+  /// Of a call and a construct, when the engine runs a rule that reads them
+  /// (the phase rows, CLoweringStats::Lists): of each operand that is a
+  /// listed container (NodeStableContainers, or a buffer owner of
+  /// OwnerTypes), the object a member function is called on or an argument
+  /// given one, what the call does to it by the configuration's lists and the
+  /// callee's declaration (listEffectOf, ListEffects.h), with the parameter
+  /// an UnlinksEntry is given and the key a Removes removes by.
+  struct CListFact {
+    unsigned Operand = 0;
+    EListEffect Effect = EListEffect::Harmless;
+    const ParmVarDecl *Parameter = nullptr;
+    const Expr *Key = nullptr;
+  };
+  llvm::SmallVector<CListFact, 0> ListEffects;
+  /// Of a call and a construct, with ListEffects: bit k (k < 32) when, by the
+  /// callee's declaration, operand k is bound to an rvalue-reference
+  /// parameter, or is the object of a member function that consumes its
+  /// object (an explicit object parameter of rvalue-reference type, a `&&`
+  /// qualifier): what it designates may be moved from or consumed there.
+  uint32_t RvalueBound = 0;
   /// Of an instruction a constructor runs for a member's default member
   /// initializer (its expression, or the member's initialization from it):
   /// that member. A finding of the members that never change there is the

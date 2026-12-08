@@ -12,6 +12,7 @@
 #include "CoroutineUtils.h"
 #include "ExprEffects.h"
 #include "FlowCells.h"
+#include "ListEffects.h"
 #include "NamingUtils.h"
 #include "StackSegments.h"
 #include "ValueFlow.h"
@@ -356,6 +357,7 @@ public:
   /// each call (ConstTwins), the members a holder operation changes
   /// (HolderChanged).
   void markFixedFacts();
+  void markListEffects();
   /// Of a first lowering that found resume registrations: where their
   /// callbacks run, which a second lowering splices.
   bool hasRegistrations() const { return !Registrations.empty(); }
@@ -7959,7 +7961,81 @@ bool CLowering::run() {
   markConstViews();
   if (Stats.bFixedFacts)
     markFixedFacts();
+  if (Stats.Lists)
+    markListEffects();
   return !bGraphFailed;
+}
+
+void CLowering::markListEffects() {
+  // Of each call and construct lowered from an expression: by the callee's
+  // declaration, the operands it consumes or binds to an rvalue reference,
+  // and what it does to each operand that is a listed container
+  // (listEffectOf, the one closed list of the configuration's lists).
+  for (CBlock &Block : IR.Blocks)
+    for (CInstruction &Made : Block.Instructions) {
+      if ((Made.Op != EOp::Call && Made.Op != EOp::Construct) ||
+          !isa_and_nonnull<Expr>(Made.Source))
+        continue;
+      const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+      if (!Callee)
+        continue;
+      const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+      // The operand the first parameter is given: past the implicit object.
+      const unsigned Shift = Made.Op == EOp::Call && Method &&
+                                     Method->isImplicitObjectMemberFunction()
+                                 ? 1
+                                 : 0;
+      if (Shift && !Made.Operands.empty() &&
+          Method->getRefQualifier() == RQ_RValue)
+        Made.RvalueBound |= 1u;
+      for (unsigned k = Shift; k < Made.Operands.size() && k < 32; ++k)
+        if (k - Shift < Callee->getNumParams() &&
+            Callee->getParamDecl(k - Shift)->getType()->isRValueReferenceType())
+          Made.RvalueBound |= 1u << k;
+      const CMemberCall Call = memberCallOf(Made.Source, true);
+      // The object a member function is called on, as written.
+      if (Shift && !Made.Operands.empty()) {
+        const QualType Object = !Made.ObjectType.isNull()
+                                    ? Made.ObjectType.getNonReferenceType()
+                                    : Context.getCanonicalTagType(
+                                          Method->getParent());
+        if (isListedContainer(Object, Context)) {
+          CListUse Use;
+          Use.Callee = Callee;
+          Use.Call = Call;
+          Use.Operand = EListOperand::Object;
+          Use.Receiver = EListReceiver::Collection;
+          Use.Collection = Object;
+          const CListEffect Effect = listEffectOf(Use, *Stats.Lists, Context);
+          Made.ListEffects.push_back(
+              {0, Effect.Effect, Effect.Parameter, Effect.Key});
+        }
+      }
+      // Each argument that is one (of an explicit object member function,
+      // its object too: its first parameter).
+      for (unsigned k = Shift; k < Made.Operands.size(); ++k) {
+        const auto *Given = dyn_cast_or_null<Expr>(
+            k < Made.OperandSources.size() ? Made.OperandSources[k] : nullptr);
+        if (!Given || !isListedContainer(Given->getType().getNonReferenceType(),
+                                         Context))
+          continue;
+        CListUse Use;
+        Use.Callee = Callee;
+        Use.Call = Call;
+        Use.Given = Given;
+        Use.Receiver = EListReceiver::Collection;
+        Use.Collection = Given->getType().getNonReferenceType();
+        if (Method && Method->isExplicitObjectMemberFunction() && k == 0)
+          Use.Operand = EListOperand::Object;
+        else {
+          Use.Operand = EListOperand::Argument;
+          Use.iParameter = k - Shift;
+        }
+        const CListEffect Effect = listEffectOf(Use, *Stats.Lists, Context);
+        Made.ListEffects.push_back(
+            {k, Effect.Effect, Effect.Parameter, Effect.Key});
+      }
+    }
 }
 
 void CLowering::markFixedFacts() {
@@ -10134,6 +10210,7 @@ std::unique_ptr<CFunctionIR> lowerRoot(const CRoot &Root, ASTContext &Context,
     CLoweringStats Unused;
     Unused.ConstFacts = Stats.ConstFacts;
     Unused.bFixedFacts = Stats.bFixedFacts;
+    Unused.Lists = Stats.Lists;
     Unused.Exclusions = Exclusions;
     CLowering Second(Root, Context, *Again, Unused, &Lowering.Decisions);
     Second.Need = Need;

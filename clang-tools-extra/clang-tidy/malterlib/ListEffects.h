@@ -9,6 +9,7 @@
 #ifndef LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_LISTEFFECTS_H
 #define LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_LISTEFFECTS_H
 
+#include "ListEffectKind.h"
 #include "NamingUtils.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/Expr.h"
@@ -16,68 +17,6 @@
 #include "llvm/ADT/StringRef.h"
 
 namespace clang::tidy::malterlib {
-
-/// What a call does to a listed container (NodeStableContainers, or a buffer
-/// owner of OwnerTypes) it is called on or given, or to a view or an iterator
-/// of one, by the configuration's lists and the callee's declaration
-/// (actor-phase.rst, "What a listed container's function does"): the one
-/// closed list the phase rule's walk asks (listEffectOf). Each value is the
-/// first that applies, in this order of precedence for the object of a call
-/// on the collection; a view and an iterator have their own orders.
-enum class EListEffect {
-  /// Its object given to be consumed, by the declaration and the object's own
-  /// value category (consumesObject): `fg_Move(Map).f_Xor(Other)`,
-  /// `f_GetIteratorDestructive() &&`.
-  Consumes,
-  /// A function that can't change its object (hasConstObject).
-  ConstObject,
-  /// Of a buffer owner that isn't node-stable, a non-const function but
-  /// element access and iteration: it can move its elements.
-  MovesElements,
-  /// Removes entries: an assignment or another operator that isn't a lookup,
-  /// an addition or a value operator; the destructor; a function whose body
-  /// calls one of RemovingMethods on its object, or one RemovingMethods
-  /// names (CListEffect::Key the key it is given, of a call on the
-  /// collection itself).
-  Removes,
-  /// `operator[]` and `operator()`: lookups (and insertions) by key.
-  Lookup,
-  /// `+=` and `|=`: additions.
-  Adds,
-  /// A binary operator that makes a new value of its operands, `Map - Other`.
-  MakesValue,
-  /// Gives an iterator of it (IteratorMethods, a free `begin(Container)`), or
-  /// on an iterator another of the same class.
-  MakesIterator,
-  /// Gives the collection itself, by a reference or pointer that can change
-  /// it.
-  IsCollection,
-  /// Gives a view of it: an object that holds a reference or pointer through
-  /// which it can be changed (`f_Entries()`).
-  MakesView,
-  /// Gives what can refer to it but isn't followed: a pointer to a view, or
-  /// a reference or pointer to a part it holds by value that can change it.
-  GivesUnfollowed,
-  /// Virtual and not final: its overrider isn't seen.
-  Virtual,
-  /// Given a callable, which can do anything between or after its calls.
-  GivenCallable,
-  /// Called on what a pointer or reference data member of the collection
-  /// refers to that isn't the collection (a node, another object): no list
-  /// speaks of it.
-  NotListed,
-  /// Of a buffer owner, an element access function (`f_GetFirst`, `data`).
-  ElementAccess,
-  /// Anything else of a listed container or a view or iterator of one: the
-  /// lists' trust.
-  Harmless,
-  /// Given, for the parameter EntryUnlinkingMethods names (CListEffect::
-  /// Parameter), an entry it unlinks from whatever list holds it.
-  UnlinksEntry,
-  /// A constructor or assignment of a listed container given it as an lvalue
-  /// for an lvalue reference: a copy.
-  Copies,
-};
 
 /// What \p Use's operand is to the collection.
 enum class EListReceiver {

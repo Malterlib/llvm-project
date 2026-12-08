@@ -241,6 +241,7 @@ names:
   ``malterlib-coroutine-lambda-call``, ``malterlib-thread-local-storage``),
   ``DebugNoNamedOwnObject`` (``malterlib-actor-phase``,
   ``malterlib-coroutine-actor-reference``, ``malterlib-actor-dispatch-this``),
+  ``DebugPhaseRows`` (``malterlib-actor-phase``),
   ``DebugEffects`` and ``DebugLowering``
   (``malterlib-thread-local-storage``): debugging output of the analyses,
   for their tests, not for an options file.

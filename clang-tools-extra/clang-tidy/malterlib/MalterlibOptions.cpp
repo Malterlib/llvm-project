@@ -100,6 +100,7 @@ constexpr COptionsFileKey OptionsFileKeys[] = {
      "actor-phase;coroutine-lambda-call;thread-local-storage"},
     {"DebugNoNamedOwnObject",
      "actor-phase;coroutine-actor-reference;actor-dispatch-this"},
+    {"DebugPhaseRows", "actor-phase"},
     {"DebugEffects", "thread-local-storage"},
     {"DebugLowering", "thread-local-storage"},
 };

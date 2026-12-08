@@ -24,6 +24,8 @@
 
 namespace clang::tidy::malterlib {
 
+struct CListLists;
+
 /// A finding of a rule on the new core, where it is reported and about
 /// what.
 struct CEngineFinding {
@@ -86,7 +88,9 @@ struct CEngineRun {
 /// finding is about one; any other is recorded as an exclusion). \p RemovesFrom
 /// is the phase rule's test the entries rule asks (CFlowEngine::RemovesFrom;
 /// unset: never); \p Removals its removal events the rows of
-/// `DMibActorEntryCleared` verify (CFlowEngine::Removals; unset: none).
+/// `DMibActorEntryCleared` verify (CFlowEngine::Removals; unset: none);
+/// \p Lists the phase rule's lists for the phase rows (CFlowEngine::Lists;
+/// unset: none).
 CEngineRun runFlowEngine(
     ASTContext &Context, llvm::ArrayRef<llvm::ArrayRef<flow::CRow>> Rules,
     llvm::StringRef DebugExclusions,
@@ -94,7 +98,8 @@ CEngineRun runFlowEngine(
     std::function<bool(const Decl *Owner, const FieldDecl *Member)>
         RemovesFrom = {},
     const CCastAwayConstOptions *CastAwayConst = nullptr,
-    const CKeepsOptions *Keeps = nullptr, flow::CRemovals *Removals = nullptr);
+    const CKeepsOptions *Keeps = nullptr, flow::CRemovals *Removals = nullptr,
+    const CListLists *Lists = nullptr);
 
 } // namespace clang::tidy::malterlib
 

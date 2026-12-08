@@ -245,6 +245,18 @@ private:
   /// gate that the declarations replace them; `list`, each declaration they
   /// credit is printed.
   const std::string DebugNoNamedOwnObject;
+  /// The debug option DebugPhaseRows (Assignment 59, step 2b of the phase
+  /// rule's move onto the core): `off` (the default), the walk reports;
+  /// `on`, the phase rows report and the walk's following reports (a change
+  /// or a hand-out of a collection, a view, an iterator or a holder) are
+  /// left out, its declaration, misuse and phase call reports stay; `both`,
+  /// both report, the rows' with the prefix "phase rows: " (the parity
+  /// runs); `dump`, the lowering of each root of the main file is printed
+  /// with what each call does to a listed container (CInstruction::
+  /// ListEffects), and the walk reports.
+  const std::string DebugPhaseRows;
+  /// The walk's lists (lists()), for the lowering of the phase rows.
+  CListLists PhaseLists;
   /// The configuration of malterlib-cast-away-const (whether it runs, its
   /// lists), read once whether or not it runs: the new engine asks that
   /// check's facts of declarations and leaves to it the casts it reports

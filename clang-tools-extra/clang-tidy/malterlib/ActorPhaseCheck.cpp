@@ -32,6 +32,7 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
     : MalterlibCheck(Name, Context),
       DebugExclusions(Options.get("DebugExclusions", "")),
       DebugNoNamedOwnObject(Options.get("DebugNoNamedOwnObject", "")),
+      DebugPhaseRows(Options.get("DebugPhaseRows", "off")),
       RemovingMethods(listOption("RemovingMethods",
                                  CVocabulary::builtIn("RemovingMethods"))),
       IteratorMethods(listOption("IteratorMethods", BuiltInIteratorMethods)),
@@ -49,6 +50,7 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
   splitOptionList(IteratorMethods, IteratorMethodList);
   splitOptionList(BuiltInElementAccessMethods, ElementAccessMethodList);
   splitOptionList(FreshKeyFunctions, FreshKeyFunctionList);
+  PhaseLists = lists();
 }
 
 /// Whether the address \p Address, through parentheses and casts, is cast
@@ -78,6 +80,7 @@ static bool castToChangeable(const Expr *Address, ASTContext &Context) {
 void ActorPhaseCheck::storeCheckOptions(ClangTidyOptions::OptionMap &Opts) {
   Options.store(Opts, "DebugExclusions", DebugExclusions);
   Options.store(Opts, "DebugNoNamedOwnObject", DebugNoNamedOwnObject);
+  Options.store(Opts, "DebugPhaseRows", DebugPhaseRows);
   Options.store(Opts, "RemovingMethods", RemovingMethods);
   Options.store(Opts, "IteratorMethods", IteratorMethods);
   Options.store(Opts, "FreshKeyFunctions", FreshKeyFunctions);
@@ -2521,6 +2524,24 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
                       "errors\n";
   } else if (Unit)
     runNewEngine(*Unit);
+  // The lowering of each root of the main file, with what each call does to
+  // a listed container (DebugPhaseRows: dump).
+  if (Unit && DebugPhaseRows == "dump") {
+    const SourceManager &SM = Unit->getSourceManager();
+    flow::CLoweringStats Stats;
+    Stats.Lists = &PhaseLists;
+    for (const flow::CRoot &Root : flow::rootsOf(*Unit)) {
+      const Decl *Owner = Root.Function
+                              ? static_cast<const Decl *>(Root.Function)
+                              : static_cast<const Decl *>(Root.Variable);
+      if (Root.Default || !Owner ||
+          !SM.isInMainFile(SM.getExpansionLoc(Owner->getLocation())))
+        continue;
+      if (const std::unique_ptr<flow::CFunctionIR> IR =
+              flow::lowerRoot(Root, *Unit, Stats))
+        flow::dumpIR(*IR, llvm::outs(), SM);
+    }
+  }
   ClearedRemovals.Sites.clear();
   ClearedRemovals.Met.clear();
   OwnerRemovals.clear();
@@ -2578,7 +2599,9 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         }
         return It->second;
       },
-      &CastAwayConst, nullptr, &ClearedRemovals);
+      &CastAwayConst, nullptr, &ClearedRemovals,
+      DebugPhaseRows == "on" || DebugPhaseRows == "both" ? &PhaseLists
+                                                         : nullptr);
   // A removal no verified root has an instruction of (code the engine
   // refused, or a removal it doesn't lower as a call or a construction, like
   // a pointer to the member formed): nothing verified that the pointers are
