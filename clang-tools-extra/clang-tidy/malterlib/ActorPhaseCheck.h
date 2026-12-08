@@ -43,7 +43,6 @@ public:
     Repeated.invalidate();
     EntriesOfClassesChecked.clear();
     WrittenMisuses.clear();
-    Holders.clear();
     References.clear();
     Unit = nullptr;
   }
@@ -168,10 +167,6 @@ private:
   bool checkRepresentationCast(const Expr *Site, QualType To,
                                const Expr *Operand, bool ObjectView,
                                const CWalked &Walked, ASTContext &Context);
-  /// Whether an object of \p Type holds annotated collections or phase flags
-  /// (heldCollections, heldPhaseFlag), of the translation unit.
-  bool holdsWalked(QualType Type);
-  llvm::DenseMap<const Type *, bool> Holders;
   /// Reports that the collection \p Field is given away at \p Site, to
   /// \p To where there is one, where nothing can follow it.
   void reportGivenAway(const Expr *Site, const CWalked &Walked,

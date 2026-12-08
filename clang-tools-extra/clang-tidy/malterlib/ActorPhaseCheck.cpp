@@ -189,6 +189,8 @@ static bool hasOwnActorParameter(const FunctionDecl *Function) {
                                   });
 }
 
+static bool holdsWalkedType(QualType Type, const ASTContext &Context);
+
 namespace {
 /// Whether \p Function has a parameter with an annotation of any kind.
 bool hasAnnotatedParameter(const FunctionDecl *Function) {
@@ -340,7 +342,7 @@ bool isStandardBitCast(const CallExpr *Call) {
 }
 
 /// Matches what may designate an object that holds annotated collections or
-/// phase flags (holdsWalked decides): a glvalue of class type, `mp_State`,
+/// phase flags (holdsWalkedType): a glvalue of class type, `mp_State`,
 /// `mp_States[1]`, `*pState`, `this->*pm`, a call giving one by reference;
 /// not one that only passes another on (parentheses, a cast, a temporary),
 /// nor a local reference, an alias whose initializer's walk follows it; or
@@ -349,11 +351,10 @@ bool isStandardBitCast(const CallExpr *Call) {
 AST_MATCHER(Expr, mayDesignateHolder) {
   if (Node.getType().isNull())
     return false;
-  if (const auto *This = dyn_cast<CXXThisExpr>(&Node)) {
-    if (This->isImplicit())
-      return false;
-    return This->getType()->getPointeeType()->isRecordType();
-  }
+  const ASTContext &Context = Finder->getASTContext();
+  if (const auto *This = dyn_cast<CXXThisExpr>(&Node))
+    return !This->isImplicit() &&
+           holdsWalkedType(This->getType()->getPointeeType(), Context);
   if (!Node.isGLValue() ||
       !Node.getType()->getBaseElementTypeUnsafe()->isRecordType() ||
       isa<ParenExpr, CastExpr, MaterializeTemporaryExpr, CXXBindTemporaryExpr,
@@ -364,7 +365,7 @@ AST_MATCHER(Expr, mayDesignateHolder) {
         Local && Local->hasLocalStorage() && !isa<ParmVarDecl>(Local) &&
         Local->getType()->isReferenceType())
       return false;
-  return true;
+  return holdsWalkedType(Node.getType(), Context);
 }
 
 /// Whether \p Type is a class with a member declared `DMibOwnActor`
@@ -520,9 +521,20 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   // actor through `this`), where it is named: its address is walked as the
   // collection's own aliases are, to what writes its bytes, makes an object
   // there or ends it, and to a view of its representation (holderSink).
-  Finder->addMatcher(expr(mayDesignateHolder(), unless(isInUnevaluatedContext()))
-                         .bind("holderOrigin"),
+  // By the kinds of expression that can (not every expression, whose count
+  // the matcher would cost on).
+  const auto Origin = allOf(mayDesignateHolder(),
+                            unless(isInUnevaluatedContext()));
+  Finder->addMatcher(declRefExpr(Origin).bind("holderOrigin"), this);
+  Finder->addMatcher(memberExpr(Origin).bind("holderOrigin"), this);
+  Finder->addMatcher(arraySubscriptExpr(Origin).bind("holderOrigin"), this);
+  Finder->addMatcher(unaryOperator(Origin).bind("holderOrigin"), this);
+  Finder->addMatcher(binaryOperator(Origin).bind("holderOrigin"), this);
+  Finder->addMatcher(conditionalOperator(Origin).bind("holderOrigin"), this);
+  Finder->addMatcher(binaryConditionalOperator(Origin).bind("holderOrigin"),
                      this);
+  Finder->addMatcher(callExpr(Origin).bind("holderOrigin"), this);
+  Finder->addMatcher(cxxThisExpr(Origin).bind("holderOrigin"), this);
   // An override restricted to phases, which callers of what it overrides
   // don't know about.
   Finder->addMatcher(cxxMethodDecl(isOverride()).bind("override"), this);
@@ -2378,9 +2390,8 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     QualType Type = Origin->getType();
     if (isa<CXXThisExpr>(Origin))
       Type = Type->getPointeeType();
-    if (holdsWalked(Type))
-      checkEntriesUse(Origin, CWalked::holder(Origin, Type), 0, Context, 0,
-                      nullptr);
+    checkEntriesUse(Origin, CWalked::holder(Origin, Type), 0, Context, 0,
+                    nullptr);
     return;
   }
   if (const auto *Swap = Result.Nodes.getNodeAs<CallExpr>("swap")) {
@@ -3190,12 +3201,24 @@ static void heldCollections(QualType Type,
 }
 
 
-bool ActorPhaseCheck::holdsWalked(QualType Type) {
+namespace {
+/// Of each type, whether an object of it holds annotated collections or
+/// phase flags (holdsWalkedType), of the translation unit.
+struct CHolderTypes {
+  llvm::DenseMap<const Type *, bool> Holds;
+};
+} // namespace
+
+/// Whether an object of \p Type holds annotated collections or phase flags
+/// (heldCollections, heldPhaseFlag), once per type of the translation unit.
+static bool holdsWalkedType(QualType Type, const ASTContext &Context) {
   Type = Type.getCanonicalType().getUnqualifiedType();
   if (Type->isDependentType() ||
       !Type->getBaseElementTypeUnsafe()->isRecordType())
     return false;
-  auto [It, bNew] = Holders.try_emplace(Type.getTypePtr(), false);
+  auto [It, bNew] =
+      astCache<CHolderTypes>(Context).Holds.try_emplace(Type.getTypePtr(),
+                                                        false);
   if (bNew) {
     llvm::SmallVector<const FieldDecl *, 4> Collections;
     heldCollections(Type, Collections);

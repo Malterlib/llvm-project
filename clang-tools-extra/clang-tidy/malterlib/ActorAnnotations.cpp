@@ -1387,12 +1387,6 @@ std::optional<unsigned> annotatedPhases(const Decl *D, StringRef Kind) {
     if (const auto *Function = dyn_cast<FunctionDecl>(D);
         Function && phaseEntryMisuse(Function))
       return std::nullopt;
-  // A DMibActorEntries on a member of a class that isn't a listed container
-  // credits nothing (unlistedCollection).
-  if (Kind == AnnotationActorEntries)
-    if (const auto *Field = dyn_cast<FieldDecl>(D);
-        Field && unlistedCollection(Field))
-      return std::nullopt;
   // An override runs in the phases of each of the functions it overrides,
   // which virtual calls can reach it through, and in those of its own.
   if (const auto *Method = dyn_cast<CXXMethodDecl>(D);
@@ -1406,8 +1400,15 @@ std::optional<unsigned> annotatedPhases(const Decl *D, StringRef Kind) {
     if (Phases)
       return Phases;
   }
-  if (const AnnotateAttr *Attribute = findAnnotation(D, Kind))
+  if (const AnnotateAttr *Attribute = findAnnotation(D, Kind)) {
+    // A DMibActorEntries on a member of a class that isn't a listed
+    // container credits nothing (unlistedCollection).
+    if (Kind == AnnotationActorEntries)
+      if (const auto *Field = dyn_cast<FieldDecl>(D);
+          Field && unlistedCollection(Field))
+        return std::nullopt;
     return parsePhases(Attribute);
+  }
   return std::nullopt;
 }
 
