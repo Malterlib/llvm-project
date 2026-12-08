@@ -1572,7 +1572,14 @@ is):
   namespace, ``NMib::NContainer::TCMap``, only the class of that qualified
   name; one without, ``TCMap``, a class of that name in any namespace, so a
   user's ``NMine::TCMap`` would be trusted as the framework's. Qualify the
-  entries to rule that out.
+  entries to rule that out. A function of ``EntryUnlinkingMethods``, which
+  unlinks the entry it is given from whatever list holds it
+  (``mp_Other.f_InsertAfter(pEntry, ...)``, ``mp_Other.f_Remove(Entry)``),
+  removes from the walked member the entry is obtained from in the same
+  expression or through unchanged locals; where that can't be told (a
+  parameter, a member), it is taken by type as a removal from every walked
+  member of the receiving list's class, also when the entry is in fact of an
+  unannotated list of that class.
 - A removal in a body the checks never compile (another unit's function
   without a visible body is given away where it is called); a generic lambda
   that is never instantiated; a generic lambda given to a template without a

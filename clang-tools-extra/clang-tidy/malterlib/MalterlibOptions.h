@@ -180,6 +180,14 @@ struct CVocabulary {
   /// the constructor's. Verified at the call, as a construction of that class
   /// with those arguments; inside, the construction is theirs.
   CNameList ConstructionFunctions;
+  /// The member functions of a list that unlink an entry from whatever list
+  /// holds it, EntryUnlinkingMethods, each `Class::Name=Index,kind`: the
+  /// parameter \p Index is given the entry, by `pointer` (`t_CData *`, `t_CData
+  /// const *`) or by non-const `reference` (`t_CData &`); overloads whose
+  /// parameter is of the other kind (a copy) aren't. Of TCLinkedList,
+  /// `f_InsertAfter` / `f_InsertBefore` given an entry pointer (which unlink
+  /// it first), `f_Remove` / `f_Extract` given an entry of another list.
+  CNameList EntryUnlinkingMethods;
 };
 
 /// The vocabulary of the configuration of the checks that run on this thread,

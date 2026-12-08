@@ -499,6 +499,24 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
                unless(isInUnevaluatedContext()))
           .bind("exchange"),
       this);
+  // A call of a function that unlinks an entry it is given from whatever list
+  // holds it (EntryUnlinkingMethods), by the function's name; its entry and
+  // class are told at the end of the unit (checkEntryUnlinking).
+  {
+    std::vector<std::string> Unlinking;
+    for (StringRef Entry : vocabulary().EntryUnlinkingMethods.names())
+      Unlinking.push_back(
+          Entry.split('=').first.trim().rsplit("::").second.empty()
+              ? Entry.split('=').first.trim().str()
+              : Entry.split('=').first.trim().rsplit("::").second.str());
+    if (!Unlinking.empty())
+      Finder->addMatcher(
+          callExpr(isMemberCallExpr(),
+                   callee(cxxMethodDecl(hasIdentifierName(Unlinking))),
+                   unless(isInUnevaluatedContext()))
+              .bind("unlinking"),
+          this);
+  }
   // Clearing a pointer that owns an object holding annotated collections,
   // like `mp_pState.f_Clear()` of a `TCUniquePointer<CState>`, destroys them,
   // and detaching it, `mp_pState.f_Detach()`, gives them to what can. So does
@@ -1199,6 +1217,14 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         WrittenMisuses.insert({Written->getCanonicalDecl(), 41}).second)
       reportUnlisted(cast<NamedDecl>(Written), "DMibActorEntries", nullptr,
                      Field->getType());
+  // The members whose removals are judged or recorded (walkedPhases): an
+  // annotated one, or the member a pointer is declared to be cleared with.
+  if (const auto *Field = Result.Nodes.getNodeAs<FieldDecl>("annotatedField");
+      Field && !Field->getType()->isDependentType())
+    for (const FieldDecl *Walked : {Field, creditedEntryCleared(Field)})
+      if (Walked && !Walked->getType()->isDependentType() &&
+          walkedPhases(Walked) && !llvm::is_contained(WalkedMembers, Walked))
+        WalkedMembers.push_back(Walked);
   // The class rule (checkEntriesOfClass) of a class that declares a pointer
   // member of either kind that holds entries of a member: DMibActorEntriesOf
   // or DMibActorEntryCleared, not a misuse.
@@ -2293,6 +2319,10 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
                     nullptr);
     return;
   }
+  if (const auto *Unlinking = Result.Nodes.getNodeAs<CallExpr>("unlinking")) {
+    UnlinkingCalls.push_back(Unlinking);
+    return;
+  }
   if (const auto *Swap = Result.Nodes.getNodeAs<CallExpr>("swap")) {
     if (const auto [Left, Right] = swappedArguments(Swap); Left) {
       checkFlagHolderAssignment(Swap, Left, Context);
@@ -2512,6 +2542,13 @@ void ActorPhaseCheck::reportVerificationAt(const CVerifyFinding &Finding,
 void ActorPhaseCheck::onEndOfTranslationUnit() {
   // Nothing in a translation unit with an error that stops it from compiling
   // (CONTRACTS.md §5.6).
+  // Before the new engine, which verifies the cleared pointers of the
+  // removals they record.
+  if (Unit)
+    for (const CallExpr *Call : UnlinkingCalls)
+      checkEntryUnlinking(Call, *Unit);
+  UnlinkingCalls.clear();
+  WalkedMembers.clear();
   if (Unit && hasUncompilableErrors(*Unit)) {
     if (!DebugExclusions.empty())
       llvm::outs() << "exclusion-engine not run: the translation unit has "
@@ -5581,6 +5618,137 @@ void ActorPhaseCheck::checkIteratorUses(const VarDecl *Iterator,
     // Kept in an object, like `CHolder{iEntry}` or `CHolder(iEntry)`.
     else if (Parent.get<InitListExpr>() || Parent.get<CXXParenListInitExpr>())
       checkChange(Ref, Object, nullptr, Walked, Phases, Context);
+  }
+}
+
+/// The parameter of \p Method that EntryUnlinkingMethods says is given the
+/// entry it unlinks from whatever list holds it (`Class::Name=Index,kind`),
+/// of the entry's kind: a pointer, or a non-const lvalue reference; none of a
+/// function of none, or of an overload whose parameter is of another kind,
+/// `f_InsertAfter(t_CData const &, ...)`, which copies.
+static const ParmVarDecl *unlinkedParameterOf(const CXXMethodDecl *Method) {
+  if (!Method || !Method->getIdentifier())
+    return nullptr;
+  // A member of a class template's specialization by its template's name.
+  const FunctionDecl *Named = Method;
+  if (const FunctionDecl *Pattern = Method->getTemplateInstantiationPattern())
+    Named = Pattern;
+  for (StringRef Entry : vocabulary().EntryUnlinkingMethods.names()) {
+    const auto [Name, Rest] = Entry.split('=');
+    const auto [IndexText, Kind] = Rest.split(',');
+    const StringRef Trimmed = Name.trim();
+    unsigned Index = 0;
+    if (IndexText.trim().getAsInteger(10, Index) ||
+        Index >= Method->getNumParams() ||
+        !(Trimmed.rsplit("::").second.empty()
+              ? identifierTextOf(Named) == Trimmed
+              : (identifierTextOf(Named) == Trimmed.rsplit("::").second &&
+                 hasQualifiedName(Named, Trimmed))))
+      continue;
+    const ParmVarDecl *Parameter = Method->getParamDecl(Index);
+    const QualType Type = Parameter->getType();
+    if (Kind.trim() == "pointer" ? Type->isPointerType()
+        : Kind.trim() == "reference"
+            ? Type->isLValueReferenceType() &&
+                  !Type.getNonReferenceType().isConstQualified()
+            : false)
+      return Parameter;
+  }
+  return nullptr;
+}
+
+/// The list an entry given as \p Entry is obtained from, in the same
+/// expression or through unchanged locals made from it: the object of the
+/// member call that gives it, `mp_List.f_GetFirst()`, `&mp_List.f_GetLast()`,
+/// also through an iterator of it, `*It` of `auto It =
+/// mp_List.f_GetIterator()`; past `&`, `*`, parentheses and casts. Null where
+/// that can't be told, a parameter, a member.
+static const Expr *entrySourceOf(const Expr *Entry, ASTContext &Context) {
+  const Expr *E = Entry;
+  for (int Depth = 0; E && Depth < 32; ++Depth) {
+    E = E->IgnoreParenImpCasts();
+    if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(E)) {
+      E = Cleanups->getSubExpr();
+      continue;
+    }
+    if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(E)) {
+      E = Temporary->getSubExpr();
+      continue;
+    }
+    if (const auto *Unary = dyn_cast<UnaryOperator>(E);
+        Unary && (Unary->getOpcode() == UO_AddrOf ||
+                  Unary->getOpcode() == UO_Deref)) {
+      E = Unary->getSubExpr();
+      continue;
+    }
+    if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
+      const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
+      if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local))
+        return nullptr;
+      E = Local->getType()->isReferenceType() ? Local->getInit()
+                                              : assignedValueAt(Local, Ref);
+      continue;
+    }
+    // A member call or an operator of an iterator, `It.f_GetCurrent()`,
+    // `*It`: of what its object is from; of the list, the list.
+    const auto *Call = dyn_cast<CallExpr>(E);
+    const CMemberCall Member = memberCallOf(Call, /*Operators=*/true);
+    if (!Member || !Member->getImplicitObjectArgument())
+      return nullptr;
+    const Expr *Object = Member->getImplicitObjectArgument();
+    QualType Type = Object->getType().getNonReferenceType();
+    if (Member->isArrow() && Type->isPointerType())
+      Type = Type->getPointeeType();
+    if (isListedContainer(Type, Context))
+      return Object;
+    E = Object;
+  }
+  return nullptr;
+}
+
+void ActorPhaseCheck::checkEntryUnlinking(const CallExpr *Call,
+                                          ASTContext &Context) {
+  const CMemberCall Member = memberCallOf(Call);
+  const CXXMethodDecl *Method = Member ? Member->getMethodDecl() : nullptr;
+  const ParmVarDecl *Parameter = unlinkedParameterOf(Method);
+  if (!Parameter || !runsWhereItIs(Call, Context))
+    return;
+  if (const FunctionDecl *Enclosing = bodyFunctionOf(Call, Context);
+      Enclosing && Enclosing->isDependentContext())
+    return;
+  const Expr *Entry = Member.parameterArgument(Parameter);
+  const Expr *Receiver = Member->getImplicitObjectArgument();
+  if (!Entry || !Receiver)
+    return;
+  // Obtained from the receiving list itself: moved within it, which removes
+  // nothing, `mp_List.f_InsertAfter(&mp_List.f_GetFirst(), ...)`.
+  const Expr *Source = entrySourceOf(Entry, Context);
+  if (Source && utils::areStatementsIdentical(Source->IgnoreParenImpCasts(),
+                                               Receiver->IgnoreParenImpCasts(),
+                                               Context))
+    return;
+  // Of a known list: a removal from it if it is a walked member; else from a
+  // list whose entries aren't judged.
+  if (Source) {
+    const auto *Named = dyn_cast<MemberExpr>(Source->IgnoreParenImpCasts());
+    const auto *Field =
+        Named ? dyn_cast<FieldDecl>(Named->getMemberDecl()) : nullptr;
+    if (Field && llvm::is_contained(WalkedMembers, Field))
+      checkChange(Call, Named->getBase(), nullptr, Field,
+                  *walkedPhases(Field), Context);
+    return;
+  }
+  // Else by type, as the entry can come from anywhere (a parameter, a
+  // member): every walked member of the receiving list's class, which can
+  // hold an entry of its element type, on an object that can't be told (the
+  // own one in a function of its phases).
+  const CXXRecordDecl *Class = Method->getParent()->getCanonicalDecl();
+  for (const FieldDecl *Field : WalkedMembers) {
+    const auto *Of = Field->getType()->getBaseElementTypeUnsafe()
+                         ->getAsCXXRecordDecl();
+    if (Of && Of->getCanonicalDecl() == Class)
+      checkChange(Call, nullptr, nullptr, Field, *walkedPhases(Field),
+                  Context);
   }
 }
 

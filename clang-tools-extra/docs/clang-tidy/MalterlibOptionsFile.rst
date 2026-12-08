@@ -86,6 +86,21 @@ check:
   collection, also of ``malterlib-actor-phase``; one given only the constant
   0, ``f_SetLen(0)``, is taken to remove every entry. Built in are those of
   the standard library's containers.
+- ``EntryUnlinkingMethods``: the member functions of a list that unlink an
+  entry they are given from whatever list holds it, each
+  ``Class::Name=Index,kind``: the parameter ``Index`` is given the entry, by
+  ``pointer`` or by non-const ``reference``; an overload whose parameter is of
+  another kind (a copy, ``t_CData const &``) isn't one. Of
+  ``malterlib-actor-phase``: such a call removes the entry from the member
+  declared ``DMibActorEntries`` (or cleared with a ``DMibActorEntryCleared``
+  pointer) it is obtained from, in the same expression or through unchanged
+  locals, ``mp_Other.f_Remove(mp_Items.f_GetFirst())``; not from the
+  receiving list itself, a move within it; where that can't be told (a
+  parameter), from every such member of the receiving list's class. Built in
+  are ``NMib::NContainer::TCLinkedList::f_InsertAfter=0,pointer``,
+  ``NMib::NContainer::TCLinkedList::f_InsertBefore=0,pointer``,
+  ``NMib::NContainer::TCLinkedList::f_Remove=0,reference`` and
+  ``NMib::NContainer::TCLinkedList::f_Extract=0,reference``.
 - ``FixedArrayTypes``: the classes that hold their elements in them, fixed in
   number, like a built-in array, whose elements are parts of what holds them,
   not entries that can be removed. Built in is ``std::array``.

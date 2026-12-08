@@ -273,6 +273,17 @@ private:
   /// class can't be told, reported at the end of the translation unit where
   /// it declares a constructor with a parameter declared so.
   std::vector<const Expr *> OwnActorUnknownConstructs;
+  /// The members whose removals the walk judges or records (walkedPhases) of
+  /// the translation unit, and the calls of a function of
+  /// EntryUnlinkingMethods, judged at its end (checkEntryUnlinking), when
+  /// every member is known.
+  llvm::SmallVector<const FieldDecl *, 8> WalkedMembers;
+  std::vector<const CallExpr *> UnlinkingCalls;
+  /// A call of a function of EntryUnlinkingMethods, which unlinks the entry
+  /// it is given from whatever list holds it: a removal from a member of
+  /// WalkedMembers that can hold it (checkChange), unless the entry is
+  /// obtained from the receiving list itself.
+  void checkEntryUnlinking(const CallExpr *Call, ASTContext &Context);
   bool bOwnActorConstructors = false;
   /// The new engine of the translation unit: the static-storage rows
   /// verified on every root, the refused roots the rule needs reported.

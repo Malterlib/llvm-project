@@ -250,6 +250,11 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> BuiltInLists[] = {
      "std::optional::emplace=alias:value_type;"
      "std::map::try_emplace=alias:mapped_type,1;"
      "std::unordered_map::try_emplace=alias:mapped_type,1"},
+    {"EntryUnlinkingMethods",
+     "NMib::NContainer::TCLinkedList::f_InsertAfter=0,pointer;"
+     "NMib::NContainer::TCLinkedList::f_InsertBefore=0,pointer;"
+     "NMib::NContainer::TCLinkedList::f_Remove=0,reference;"
+     "NMib::NContainer::TCLinkedList::f_Extract=0,reference"},
 };
 
 } // namespace
@@ -307,7 +312,9 @@ CVocabulary::CVocabulary(
           Resolve("ElementTypeAliases", builtIn("ElementTypeAliases"))),
       KeyTypeAliases(Resolve("KeyTypeAliases", builtIn("KeyTypeAliases"))),
       ConstructionFunctions(Resolve("ConstructionFunctions",
-                                    builtIn("ConstructionFunctions"))) {}
+                                    builtIn("ConstructionFunctions"))),
+      EntryUnlinkingMethods(Resolve("EntryUnlinkingMethods",
+                                    builtIn("EntryUnlinkingMethods"))) {}
 
 void CVocabulary::forEachList(
     llvm::function_ref<void(StringRef Name, const CNameList &List)> Each)
@@ -329,6 +336,7 @@ void CVocabulary::forEachList(
   Each("ElementTypeAliases", ElementTypeAliases);
   Each("KeyTypeAliases", KeyTypeAliases);
   Each("ConstructionFunctions", ConstructionFunctions);
+  Each("EntryUnlinkingMethods", EntryUnlinkingMethods);
 }
 
 const CVocabulary &vocabulary() {

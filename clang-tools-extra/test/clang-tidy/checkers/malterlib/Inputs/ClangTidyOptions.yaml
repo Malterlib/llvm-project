@@ -121,6 +121,15 @@ RemovingMethods:
 # at.
 IteratorMethods:
   - 'f_GetIterator*'
+# The member functions of a list that unlink an entry they are given from
+# whatever list holds it, `Class::Name=Index,kind` (the parameter given the
+# entry, by `pointer` or by non-const `reference`); TCLinkedList's are built
+# in. The model list of the unlinking test.
+EntryUnlinkingMethods:
+  - 'NUnlinking::TCLinkedList::f_InsertAfter=0,pointer'
+  - 'NUnlinking::TCLinkedList::f_InsertBefore=0,pointer'
+  - 'NUnlinking::TCLinkedList::f_Remove=0,reference'
+  - 'NUnlinking::TCLinkedList::f_Extract=0,reference'
 # The functions that make a key that no other entry of a collection has.
 FreshKeyFunctions:
   - fg_RandomID
