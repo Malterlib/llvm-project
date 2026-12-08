@@ -139,8 +139,7 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:23: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
 		m_pCurrent = _b ? fp_First() : _pUnknown;  // W an arm not proven
 // CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
-		m_pCurrent = mp_Pool.f_Find(*_pGiven);     // W an accessor given an element
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' ({{.*}}
+		m_pCurrent = mp_Pool.f_Find(*_pGiven);     // C since Assignment 57 item 5 (Q3): a listed container's lookup given its element gives its own entry (the lists' trust)
 		m_pCurrent = [this] { return mp_Pool.f_GetFirst(); }(); // W what an in-place lambda gives is a boundary
 		CEntry *pLocal = mp_Pool.f_GetFirst();
 		CEntry *&rpLocal = pLocal;

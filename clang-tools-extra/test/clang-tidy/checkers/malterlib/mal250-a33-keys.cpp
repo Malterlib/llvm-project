@@ -215,8 +215,7 @@ namespace NA33
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
 			mp_pCur = mp_Pool.f_FindEqual(_HintKey); // W
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
-			mp_pCur = mp_Pool.f_FindOr(_i, _Other); // W: a second argument related to the element
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:14: warning: 'mp_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), bu{{.*}}
+			mp_pCur = mp_Pool.f_FindOr(_i, _Other); // C since Assignment 57 item 5 (Q3): a listed container's lookup given a value of its element type gives its own entry (the lists' trust)
 		}
 	};
 }

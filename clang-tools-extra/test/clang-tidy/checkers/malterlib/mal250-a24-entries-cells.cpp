@@ -330,8 +330,7 @@ struct CApp : CPhaseActor
 		m_pCur = mp_Pool.f_WithTwin(); // b-accessor-twin C
 		m_pCur = const_cast<CEntry *>(mp_Pool.f_GetConst()); // b-accessor-const-cast W?
 // CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not b{{.*}}
-		m_pCur = mp_Pool.f_Find(g_Foreign); // b-accessor-argument-gives-back W
-// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not b{{.*}}
+		m_pCur = mp_Pool.f_Find(g_Foreign); // b-accessor-argument-gives-back C since Assignment 57 item 5 (Q3): a listed container's lookup given a value of its element type gives its own entry (the lists' trust)
 		m_pCur = mp_Pool.f_FindKey(_Key); // b-accessor-key-no-twin C?
 		m_pCur = mp_Pool.f_FindKeyTwin(_Key); // b-accessor-key-twin C
 		m_pCur = mp_Pool.f_SlotRef(0); // b-member-slot-not-entry W

@@ -7112,6 +7112,16 @@ bool CVerification::lookupArgumentGivesBack(const CXXMethodDecl *Method,
                                             QualType Referent) {
   if (notGivenBackParameter(Method, iParameter))
     return false;
+  // Of a listed container (the lists' trust), what is given of the element's
+  // own type is a key compared with its entries, not one it gives back: a
+  // set's element is its key, `m_Set.f_FindEqual(Key)` gives the set's own
+  // entry equal to `Key`, also by a forwarding reference.
+  if (isListedContainer(Context.getCanonicalTagType(Method->getParent()),
+                        Context) &&
+      Context.hasSameUnqualifiedType(
+          Method->getParamDecl(iParameter)->getType().getNonReferenceType(),
+          Referent))
+    return false;
   return canGiveBack(Method->getParamDecl(iParameter)->getType(), Own,
                      Referent);
 }
@@ -9535,16 +9545,23 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
   // own code, trusted as its accessors are (the lists' trust).
   auto RunsNoCode = [&](const CInstruction &Each) {
     const auto *Function = dyn_cast_or_null<FunctionDecl>(Each.Declaration);
-    if (!Function || !Function->getIdentifier())
+    if (!Function)
       return false;
-    if (isMoveOrForwardFunction(Function->getName()) &&
+    if (Function->getIdentifier() &&
+        isMoveOrForwardFunction(Function->getName()) &&
         Each.Operands.size() == 1)
       return true;
+    // By name, what RemovingMethods doesn't name; of the operators, the
+    // lookups and insertions `operator[]` and `operator()`, as the walk takes
+    // them, `X.Member[Key]`.
     const auto *Method = dyn_cast<CXXMethodDecl>(Function);
     if (!Method || Method->isStatic() || Each.Operands.empty() ||
         !OfMemberClass(Method->getParent()) ||
-        matchesNamePattern(identifierTextOf(Method),
-                           vocabulary().RemovingMethods.names()))
+        (Method->getIdentifier()
+             ? matchesNamePattern(identifierTextOf(Method),
+                                  vocabulary().RemovingMethods.names())
+             : Method->getOverloadedOperator() != OO_Subscript &&
+                   Method->getOverloadedOperator() != OO_Call))
       return false;
     for (const ParmVarDecl *Parameter : Method->parameters()) {
       const QualType Type = Parameter->getType().getNonReferenceType();
@@ -9622,14 +9639,23 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
       if (ClearsAnother(Each))
         return false;
       const std::optional<CAccess> Into = accessOf(Each.Target);
+      // The member stored into, also of an object reached through what the
+      // access can't name, an element a lookup gives, `X.Member[Key].m_Value
+      // = 1`.
+      const FieldDecl *Stored = nullptr;
       if (Into && !Into->Steps.empty() &&
           std::get<0>(Into->Steps.back()) == static_cast<int>(EStep::Field))
-        if (const auto *Field = dyn_cast_or_null<FieldDecl>(
-                std::get<1>(Into->Steps.back()));
-            Field && !Field->getParent()->isUnion() &&
-            (Field->getType()->isArithmeticType() ||
-             Field->getType()->isEnumeralType()))
-          return false;
+        Stored = dyn_cast_or_null<FieldDecl>(std::get<1>(Into->Steps.back()));
+      else if (const CInstruction *Made = !Into && Each.Target.Kind ==
+                                                       EOperand::Register
+                                              ? definition(Each.Target)
+                                              : nullptr;
+               Made && Made->Op == EOp::Field)
+        Stored = dyn_cast_or_null<FieldDecl>(Made->Declaration);
+      if (Stored && !Stored->getParent()->isUnion() &&
+          (Stored->getType()->isArithmeticType() ||
+           Stored->getType()->isEnumeralType()))
+        return false;
       // A local or a temporary (an element made for an insertion,
       // `f_Insert(CState{})`), which can't be the pointer, unless reached
       // through what is stored in it.

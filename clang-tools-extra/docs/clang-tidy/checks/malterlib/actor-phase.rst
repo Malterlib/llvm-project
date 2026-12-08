@@ -641,7 +641,10 @@ and implicit no-op conversions are looked through on the way into a proof:
   by inheritance either way or a pointer to it, an owner of unrelated plain
   data such as a string staying a key, by the one argument test the
   verification of a call on an annotated collection uses too
-  (argumentCanGiveBack), whose only definition of a key is plain data; what
+  (argumentCanGiveBack), whose only definition of a key is plain data, but
+  of a listed container a value of the element type itself is a key compared,
+  not given back (the lists' trust: a set's element is its key,
+  ``m_Set.f_FindEqual(Key)`` gives the set's own entry); what
   never gives an entry, iterating (``begin``, ``end`` and their forms, an
   iterator result), is told before the collection's form; one giving a
   reference to a pointer to the element type gives a slot ``Member`` keeps,
@@ -1267,8 +1270,12 @@ collection's own code and is no disturbance, nor is a move or forward
 function (``fg_Move(Local)``), nor a function of ``Member``'s class called on
 the same object's ``Member`` that no list names as removing and that is
 given no callable, a lookup (``if (auto *p = I.m_Listen.f_FindEqual(Key))
-I.m_Listen.f_Remove(p);`` after the clearing), whose code is the
-collection's, trusted by the lists; and setting another pointer
+I.m_Listen.f_Remove(p);`` after the clearing), also its ``operator[]`` and
+``operator()``, a lookup or an insertion (``I.m_Listen[Key]``), whose code is
+the collection's, trusted by the lists; nor a store into a member of a number
+or enumeration type, also of an element a lookup gives
+(``I.m_Listen[Key].m_Value = 1``), which can't be the pointer; and setting
+another pointer
 declared of the same ``Member`` on the same object to null is that pointer's
 own clearing: two pointers cleared one after the other around one removal are
 each cleared. Where the object that holds both ends as a whole (destroyed,
