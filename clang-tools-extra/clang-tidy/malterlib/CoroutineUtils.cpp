@@ -9422,20 +9422,11 @@ static bool callsOwnMethodUncached(const COwnCallsKey &Key) {
   if (!Definition || !Definition->getBody())
     return false;
   // Its object, `this`, or the explicit object parameter, `this TCVector
-  // &_Self`.
-  const ParmVarDecl *Self = Method->isExplicitObjectMemberFunction() &&
-                                    Definition->getNumParams() >= 1
-                                ? Definition->getParamDecl(0)
-                                : nullptr;
+  // &_Self` (bodyObjectOf).
+  const CBodyObject Self = bodyObjectOf(Definition);
   auto IsSelf = [&](const Expr *Object) {
     return objectRelation(
-               Object,
-               [&](const Expr *E) {
-                 if (isa<CXXThisExpr>(E))
-                   return true;
-                 const auto *Ref = dyn_cast<DeclRefExpr>(E);
-                 return Self && Ref && Ref->getDecl() == Self;
-               },
+               Object, [&](const Expr *E) { return Self.isNamedBy(E); },
                &Definition->getASTContext())
                .Kind == EObjectRelation::SameObject;
   };

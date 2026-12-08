@@ -1455,6 +1455,38 @@ inline bool hasConstObject(const CXXMethodDecl *Method) {
          Type.getNonReferenceType().isConstQualified();
 }
 
+/// The object a body of \p Function works on, the one notion of it for what
+/// asks what a body does with its object (callsOwnMethod, the phase rule's
+/// proof and DMibRemovesNoEntries): of a member function that isn't static,
+/// `this`, or of one with an explicit object, that parameter, `this CColl
+/// &_Self`, of \p Function's own declaration (give the definition for its
+/// body's). \p bExists: whether there is one, not of a static or free
+/// function; \p Parameter: the explicit object, null for `this`.
+struct CBodyObject {
+  bool bExists = false;
+  const ParmVarDecl *Parameter = nullptr;
+
+  /// Whether \p E, past nothing, names it: `this`, or the parameter.
+  bool isNamedBy(const Expr *E) const {
+    if (Parameter) {
+      const auto *Ref = dyn_cast<DeclRefExpr>(E);
+      return Ref && Ref->getDecl() == Parameter;
+    }
+    return bExists && isa<CXXThisExpr>(E);
+  }
+};
+
+inline CBodyObject bodyObjectOf(const FunctionDecl *Function) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
+  if (!Method || Method->isStatic())
+    return {};
+  if (Method->isExplicitObjectMemberFunction())
+    return {Method->getNumParams() >= 1, Method->getNumParams() >= 1
+                                              ? Method->getParamDecl(0)
+                                              : nullptr};
+  return {true, nullptr};
+}
+
 /// The class whose constructor or destructor \p Call, a call of the member
 /// function \p Method on the object it runs for, `f_Clear()` or
 /// `(*this).f_Clear()`, is in, in its body or a member initializer, also a

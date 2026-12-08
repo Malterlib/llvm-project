@@ -1358,7 +1358,9 @@ operator kind or name list decides is classified by one closed list:
 - proven harmless, from a SEEN body only (a function without a body, defined
   in another unit or a library, is reported): the proof is this rule's own
   walk, not a second classification. Every use of the body's object
-  (``this``, also in the lambdas it makes and its member initializers) is
+  (``this``, or of a function with an explicit object parameter that
+  parameter, ``this CColl &_Self``; also in the lambdas it makes and its
+  member initializers) is
   walked as a use of the collection is in an ordinary function, by this list,
   the iterator and view rules and the aliases; through it, each part the
   object holds by value (a member, a member of one, a base, an array element)
@@ -1395,7 +1397,9 @@ operator kind or name list decides is classified by one closed list:
   proven not to"). A body that calls a removing member function on its object
   is still a removal at the call (``callsOwnMethod`` comes first). Misuses,
   reported once at the written declaration and credited nowhere: on a free or
-  static function (no object), on a const member function, on a virtual
+  static function (no object; an explicit object parameter is its object, so
+  such a function is verified like any other), on a const member function
+  (also one whose explicit object is to const or a copy), on a virtual
   function that isn't final (a call runs an override whose body isn't the
   one verified), on a name of ``RemovingMethods``, on a later declaration
   only, on a defaulted or deleted function, and on a parameter, variable or

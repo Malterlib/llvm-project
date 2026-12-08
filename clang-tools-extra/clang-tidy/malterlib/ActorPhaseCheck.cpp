@@ -278,10 +278,11 @@ enum class ERemovesNoEntriesMisuse {
 static ERemovesNoEntriesMisuse
 removesNoEntriesMisuse(const FunctionDecl *Function,
                        llvm::ArrayRef<StringRef> Removing) {
+  // Of its object, `this` or its explicit object (bodyObjectOf).
   const auto *Method = dyn_cast<CXXMethodDecl>(Function);
-  if (!Method || Method->isStatic() || !Method->isImplicitObjectMemberFunction())
+  if (!Method || !bodyObjectOf(Method).bExists)
     return ERemovesNoEntriesMisuse::NoObject;
-  if (Method->isConst())
+  if (hasConstObject(Method))
     return ERemovesNoEntriesMisuse::Const;
   if (Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
       !Method->getParent()->hasAttr<FinalAttr>())
@@ -4463,15 +4464,17 @@ ActorPhaseCheck::provenHarmless(const FunctionDecl *Function,
         !Definition->getBody() || Definition->isDependentContext())
       return EHarmless::Unproven;
     ASTContext &Context = Definition->getASTContext();
-    // Each use of its object in what runs of the body, also in the lambdas
-    // it makes and in its member initializers.
+    // Each use of its object (bodyObjectOf: `this`, or its explicit object
+    // parameter) in what runs of the body, also in the lambdas it makes and
+    // in its member initializers.
+    const CBodyObject Object = bodyObjectOf(Definition);
     llvm::SmallVector<const Expr *, 32> Roots;
     int Steps = 0;
     TCRecursive<void(const Stmt *)> Collect = [&](const Stmt *S) {
       if (!S || ++Steps > 65536)
         return;
-      if (isa<CXXThisExpr>(S))
-        Roots.push_back(cast<Expr>(S));
+      if (const auto *E = dyn_cast<Expr>(S); E && Object.isNamedBy(E))
+        Roots.push_back(E);
       // Not in what never runs, `if constexpr (false) f_Clear();`.
       for (const Stmt *Child : evaluatedChildren(S, Context))
         Collect(Child);
