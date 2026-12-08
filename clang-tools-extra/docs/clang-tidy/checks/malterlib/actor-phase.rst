@@ -218,12 +218,19 @@ headers that each one sees, so together they verify the whole program:
   unchanged copies of the key and in a lambda it made, like a cleanup.
   Assigning an object that holds annotated collections or a phase flag
   replaces each of them, and is checked the same way, and so is moving it
-  out, like ``CState Old = fg_Move(mp_State)``, also either of a conditional,
+  out, like ``CState Old = fg_Move(mp_State)``: an rvalue of it bound to a
+  parameter of rvalue-reference type by the callee's declaration (a move
+  constructor, a move assignment or any function's ``&&`` parameter), found
+  by the holder's own walk with its addresses, also either of a conditional,
   ``fg_Move(bChoose ? mp_First : mp_Second)``, or through any number of local
-  references to it, also through an owning
-  pointer, ``fg_Move(*mp_pState)``, or a local pointer to it,
-  ``fg_Move(*pState)`` of ``auto *pState = &mp_State``, which takes the phase flags
-  it holds, also through an owning pointer; a local copy of it, ``auto Copy =
+  references to it, an rvalue-reference local, ``auto &&rState =
+  fg_Move(mp_State)``, an accessor, ``fg_Move(fp_State())``, also through an
+  owning pointer, ``fg_Move(*mp_pState)`` or ``fg_Move(*mp_pState.f_Get())``,
+  or a local pointer to it, ``fg_Move(*pState)`` of ``auto *pState =
+  &mp_State`` or of ``auto *pState = mp_pState.f_Get()``, which takes the
+  phase flags it holds, also through an owning pointer (not what an
+  rvalue-reference parameter refers to, which its caller gave to be moved
+  from, judged at the caller); a local copy of it, ``auto Copy =
   mp_State``, has collections of its own; so is replacing or moving out
   an owning pointer, like ``mp_pState = nullptr`` of a
   ``TCSharedPointer<CState>`` (an owner of ``OwnerTypes`` of the ``shared`` or

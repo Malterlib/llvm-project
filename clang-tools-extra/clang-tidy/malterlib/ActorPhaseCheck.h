@@ -154,8 +154,15 @@ private:
   /// reaches what writes its bytes, makes an object there or ends it
   /// (placementOf, `delete`), reported as the holder's assignment
   /// (checkFlagHolderAssignment), or a view of its representation
-  /// (checkRepresentationCast): one walk of the holder's address and its
-  /// aliases, the collection's own (checkEntriesUse).
+  /// (checkRepresentationCast), or a parameter of rvalue-reference type it is
+  /// bound to as an rvalue, which moves it out (checkMovedOut): one walk of
+  /// the holder, its address and its aliases, the collection's own
+  /// (checkEntriesUse).
+  /// \p Moved, an object holding annotated collections or phase flags as it
+  /// is bound by \p Site to a parameter of rvalue-reference type: each
+  /// collection it holds changed, each flag taken.
+  void checkMovedOut(const Expr *Site, const Expr *Moved, const CWalked &Walked,
+                     ASTContext &Context);
   bool holderSink(const Expr *Given, const CWalked &Walked,
                   ASTContext &Context);
   /// A view of the representation of the holder \p Walked walks, formed at

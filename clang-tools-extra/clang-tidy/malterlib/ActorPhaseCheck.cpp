@@ -365,6 +365,12 @@ AST_MATCHER(Expr, mayDesignateHolder) {
         Local && Local->hasLocalStorage() && !isa<ParmVarDecl>(Local) &&
         Local->getType()->isReferenceType())
       return false;
+  // A move or forward function passes on what it is given, which the walk of
+  // that follows through it, `fg_Move(mp_State)`.
+  if (const auto *Call = dyn_cast<CallExpr>(&Node);
+      Call && Call->getNumArgs() == 1 &&
+      isMoveOrForwardFunction(calleeName(Call)))
+    return false;
   return holdsWalkedType(Node.getType(), Context);
 }
 
@@ -468,13 +474,6 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
       this);
   // DMibReturnsPart on a lambda or its parameter: a misuse.
   Finder->addMatcher(lambdaExpr().bind("annotatedLambda"), this);
-  // Moving a whole object out, like `CState Old = fg_Move(mp_State)`, which
-  // takes the entries of the collections it holds.
-  Finder->addMatcher(cxxConstructExpr(hasDeclaration(cxxConstructorDecl(
-                                          isMoveConstructor())),
-                                      unless(isInUnevaluatedContext()))
-                         .bind("moveFrom"),
-                     this);
   // Swapping objects, `std::swap(mp_State, Other)`, assigns each of them, and
   // exchanging one, `std::exchange(mp_State, CState{})`, assigns the first.
   Finder->addMatcher(
@@ -2256,106 +2255,6 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     if (annotatedPhases(Ref->getDecl(), AnnotationActorPhaseFlag) &&
         !Unevaluated(Ref))
       checkFlagUse(Ref, Ref->getDecl(), Context);
-    return;
-  }
-  if (const auto *Move = Result.Nodes.getNodeAs<CXXConstructExpr>("moveFrom")) {
-    if (Move->getNumArgs() < 1)
-      return;
-    // What is moved: given to `fg_Move`, `std::move` or cast to an rvalue.
-    const Expr *Source = Move->getArg(0)->IgnoreParenImpCasts();
-    if (const auto *Call = dyn_cast<CallExpr>(Source);
-        Call && Call->getNumArgs() == 1 && (isMoveFunction(calleeName(Call))))
-      Source = Call->getArg(0)->IgnoreParenImpCasts();
-    else if (const auto *Cast = dyn_cast<CXXStaticCastExpr>(Source))
-      Source = Cast->getSubExpr()->IgnoreParenImpCasts();
-    // Each once, which a chain of conditionals of the same aliases, `auto
-    // &rNext = bChoose ? rPrevious : rPrevious`, meets a number of times that
-    // doubles with each.
-    llvm::SmallPtrSet<const Expr *, 16> Checked;
-    TCRecursive<void(const Expr *, int)> CheckSource = [&](const Expr *Source,
-                                                             int Depth) {
-      Source = Source->IgnoreParenImpCasts();
-      if (!Checked.insert(Source).second)
-        return;
-      // Also through local references to it, `auto &State = mp_State`, each
-      // bound to one declared before it, and either of a conditional,
-      // `fg_Move(bChoose ? mp_First : mp_Second)`.
-      for (int iAlias = 0; iAlias < 64; ++iAlias) {
-        const auto *Ref = dyn_cast<DeclRefExpr>(Source);
-        const auto *Alias = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
-        if (!Alias || !Alias->hasLocalStorage() ||
-            !Alias->getType()->isReferenceType() || !Alias->getInit())
-          break;
-        Source = Alias->getInit()->IgnoreParenImpCasts();
-      }
-      if (const auto *Conditional = dyn_cast<ConditionalOperator>(Source);
-          Conditional && Conditional->isGLValue() && Depth < 256) {
-        for (const Expr *Arm : keptArms(Conditional))
-          CheckSource(Arm, Depth + 1);
-        return;
-      }
-      // A whole object, not a collection itself, whose moves are its uses,
-      // also through an owning pointer, `fg_Move(*mp_pState)`.
-      const Expr *Moved = Source;
-      if (const auto *Deref = dyn_cast<UnaryOperator>(Moved);
-          Deref && Deref->getOpcode() == UO_Deref)
-        Moved = Deref->getSubExpr()->IgnoreParenImpCasts();
-      else if (const auto *Star = dyn_cast<CXXOperatorCallExpr>(Moved);
-               Star && Star->getOperator() == OO_Star &&
-               Star->getNumArgs() == 1)
-        Moved = Star->getArg(0)->IgnoreParenImpCasts();
-      // Also through a local pointer to the member, `auto *pState = &mp_State;
-      // fg_Move(*pState)`, what it points to where it is used.
-      for (int iPointer = 0; iPointer < 4; ++iPointer) {
-        const auto *Ref = dyn_cast<DeclRefExpr>(Moved);
-        const auto *Pointer = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
-        if (!Pointer || !Pointer->hasLocalStorage() ||
-            !Pointer->getType()->isPointerType() || isa<ParmVarDecl>(Pointer))
-          break;
-        const Expr *Value = assignedValueAt(Pointer, Ref);
-        if (!Value)
-          break;
-        Value = Value->IgnoreParenImpCasts();
-        if (const auto *Address = dyn_cast<UnaryOperator>(Value);
-            Address && Address->getOpcode() == UO_AddrOf)
-          Moved = Address->getSubExpr()->IgnoreParenImpCasts();
-        else
-          Moved = Value;
-      }
-      // A member of the object, or what a helper is given by reference that
-      // can be it, `State stolen(fg_Move(_State))` of `void fg_Steal(State
-      // &_State)`.
-      const auto *Member = dyn_cast<MemberExpr>(Moved);
-      const auto *Given = dyn_cast<DeclRefExpr>(Moved);
-      const auto *Parameter =
-          Given ? dyn_cast<ParmVarDecl>(Given->getDecl()) : nullptr;
-      if (!(Member && !walkedPhases(Member->getMemberDecl())) &&
-          !(Parameter && Parameter->getType()->isLValueReferenceType() &&
-            !Parameter->getType().getNonReferenceType().isConstQualified()))
-        return;
-      llvm::SmallVector<const FieldDecl *, 4> Collections;
-      heldCollections(Source->getType().getNonReferenceType(), Collections);
-      // Also the flag of a phase it holds, also through an owning pointer.
-      const FieldDecl *Flag =
-          heldPhaseFlag(Source->getType().getNonReferenceType());
-      if (Collections.empty() && !Flag)
-        return;
-      if (const FunctionDecl *Enclosing = enclosingPhaseFunction(Move, Context);
-          Enclosing && Enclosing->isDefaulted())
-        return;
-      for (const FieldDecl *Collection : Collections)
-        checkChange(Move, Source, nullptr, Collection,
-                    *walkedPhases(Collection),
-                    Context);
-      if (Flag)
-        diag(
-            Move->getBeginLoc(),
-            "moving the object out takes %0, the flag of a phase, which is "
-            "only ever set to true, so that what runs in the phase can rely on "
-            "it staying set")
-            << Flag;
-    };
-    CheckSource(Source, 0);
     return;
   }
   if (const CMemberCall Clear =
@@ -4853,6 +4752,12 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const CWalked &Walked,
     // `std::launder(pState)`: followed; what else a function does with it is
     // its own body's.
     if (Walked.Holder) {
+      // A move or forward function gives it back, `fg_Move(mp_State)`, as
+      // what is moved out where it is bound (holderSink).
+      if (Call->getNumArgs() == 1 && isMoveOrForwardFunction(calleeName(Call))) {
+        checkEntriesUse(Call, Walked, Phases, Context, Depth + 1, Object);
+        return;
+      }
       if (Child->getType()->isPointerType() && Call->getType()->isPointerType() &&
           Context.hasSameUnqualifiedType(Call->getType()->getPointeeType(),
                                          Child->getType()->getPointeeType()))
@@ -5804,6 +5709,74 @@ static EPlacement placementOf(const DynTypedNode &Parent, const Expr *Child) {
   return EPlacement::None;
 }
 
+/// The type, as declared for the call, of the parameter \p Parent (a call or a
+/// construction) binds \p Child to, its argument; none of another node, and of
+/// a move or forward function, which gives it back (followed).
+static QualType boundParameterType(const DynTypedNode &Parent,
+                                   const Expr *Child) {
+  if (const auto *Construct = Parent.get<CXXConstructExpr>()) {
+    const CXXConstructorDecl *Constructor = Construct->getConstructor();
+    for (unsigned iArgument = 0; iArgument < Construct->getNumArgs() &&
+                                 iArgument < Constructor->getNumParams();
+         ++iArgument)
+      if (Construct->getArg(iArgument) == Child)
+        return Constructor->getParamDecl(iArgument)->getType();
+    return {};
+  }
+  const auto *Call = Parent.get<CallExpr>();
+  const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
+  if (!Callee || (Call->getNumArgs() == 1 &&
+                  isMoveOrForwardFunction(calleeName(Call))))
+    return {};
+  const unsigned Offset = argumentShift(Call, Callee);
+  for (unsigned iArgument = Offset; iArgument < Call->getNumArgs();
+       ++iArgument)
+    if (Call->getArg(iArgument) == Child &&
+        iArgument - Offset < Callee->getNumParams())
+      return Callee->getParamDecl(iArgument - Offset)->getType();
+  return {};
+}
+
+void ActorPhaseCheck::checkMovedOut(const Expr *Site, const Expr *Moved,
+                                    const CWalked &Walked,
+                                    ASTContext &Context) {
+  if (!runsWhereItIs(Site, Context))
+    return;
+  // What a defaulted move does is the move that calls it.
+  if (const FunctionDecl *Enclosing = enclosingPhaseFunction(Site, Context);
+      Enclosing && Enclosing->isDefaulted())
+    return;
+  // Not what an rvalue-reference parameter refers to, or a part of it held by
+  // value: given to be moved from, `void return_value(CState &&_Value)`,
+  // where the caller's binding of it is the move, judged there.
+  for (const Expr *Root = Walked.Holder; Root;) {
+    Root = Root->IgnoreParenImpCasts();
+    if (const auto *Member = dyn_cast<MemberExpr>(Root);
+        Member && !Member->isArrow()) {
+      Root = Member->getBase();
+      continue;
+    }
+    if (const auto *Ref = dyn_cast<DeclRefExpr>(Root);
+        Ref && isa<ParmVarDecl>(Ref->getDecl()) &&
+        Ref->getDecl()->getType()->isRValueReferenceType())
+      return;
+    break;
+  }
+  // Of the object moved, as it is bound: its collections, also those it owns.
+  const QualType Type = Moved->getType().getNonReferenceType();
+  llvm::SmallVector<const FieldDecl *, 4> Collections;
+  heldCollections(Type, Collections);
+  for (const FieldDecl *Collection : Collections)
+    if (const std::optional<unsigned> Phases = walkedPhases(Collection))
+      checkChange(Site, Walked.Holder, nullptr, Collection, *Phases, Context);
+  if (const FieldDecl *Flag = heldPhaseFlag(Type))
+    diag(Site->getBeginLoc(),
+         "moving the object out takes %0, the flag of a phase, which is only "
+         "ever set to true, so that what runs in the phase can rely on it "
+         "staying set")
+        << Flag;
+}
+
 bool ActorPhaseCheck::holderSink(const Expr *Given, const CWalked &Walked,
                                  ASTContext &Context) {
   const Expr *Child = Given;
@@ -5864,6 +5837,15 @@ bool ActorPhaseCheck::holderSink(const Expr *Given, const CWalked &Walked,
     if (const auto *Delete = Parent.get<CXXDeleteExpr>()) {
       checkFlagHolderAssignment(Delete, Walked.Holder, Context,
                                 /*Pointee=*/Pointer, /*Destroys=*/true);
+      return true;
+    }
+    // Moved out: an rvalue of it bound to a parameter of rvalue-reference
+    // type, by the callee's declaration (consumesGiven), of a move
+    // constructor, a move assignment or any function, `CState Moved =
+    // fg_Move(mp_State)`, `fg_Take(static_cast<CState &&>(*pState))`.
+    if (!Child->getType()->isPointerType() &&
+        consumesGiven(boundParameterType(Parent, Child), Child)) {
+      checkMovedOut(Parent.get<Expr>(), Child, Walked, Context);
       return true;
     }
     return false;
