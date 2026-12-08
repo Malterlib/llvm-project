@@ -2688,6 +2688,17 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
   }
   case EStaticKind::Unproven:
   case EStaticKind::Unfollowed: {
+    // The phase rows' hand-out to what isn't followed (DebugPhaseRows): the
+    // walk's text (reportGivenAway).
+    if (Each.Annotation == flow::EAnnotation::ActorEntries) {
+      diag(Each.At, "%0%1 is given away here where the check can't follow "
+                    "it, so removals from it can't be checked "
+                    "(DMibActorEntries); use it only through what the check "
+                    "follows")
+          << StringRef(DebugPhaseRows == "both" ? "phase rows: " : "")
+          << Each.Declared;
+      return;
+    }
     // A removal from the member a pointer is declared to be cleared with
     // (DMibActorEntryCleared), without the clearing in its step.
     if (Each.Annotation == flow::EAnnotation::ActorEntryCleared) {

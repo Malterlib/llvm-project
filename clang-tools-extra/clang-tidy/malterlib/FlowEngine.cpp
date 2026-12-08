@@ -484,6 +484,7 @@ bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
       continue;
     // The phase rows: the roots rowsOf scopes them to.
     case ESite::EntriesLost:
+    case ESite::EntriesHandedOut:
       if (phaseScoped(Root))
         return true;
       continue;

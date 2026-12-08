@@ -170,9 +170,12 @@ llvm::ArrayRef<CRow> entryClearedRows() {
 }
 
 llvm::ArrayRef<CRow> actorEntriesRows() {
-  // (2) each removal from the member, by the sinks of EntriesLost.
+  // (2) each removal from the member, by the sinks of EntriesLost; (4) each
+  // changeable view of it that leaves what the solver follows.
   static const CRow Rows[] = {
       {EAnnotation::ActorEntries, ECell::Sink, ESite::EntriesLost,
+       ESynthetic::Static, EProof::Phases},
+      {EAnnotation::ActorEntries, ECell::Leaving, ESite::EntriesHandedOut,
        ESynthetic::Static, EProof::Phases},
   };
   return Rows;
@@ -1443,8 +1446,10 @@ private:
   /// dereference, no step through what an owner owns).
   const FieldDecl *entriesPlace(unsigned Place, bool &bOwn,
                                 bool &bByValue) const;
-  /// Whether the phase rows run: a row of EntriesLost (asked once).
+  /// Whether the phase rows run: a row of EntriesLost (asked once), and
+  /// their hand-outs: a row of EntriesHandedOut.
   std::optional<bool> bEntriesRows;
+  std::optional<bool> bEntriesHandOuts;
   /// Whether \p Pointer of the object \p Object whose \p Member the removal
   /// at \p iBlock, \p iIndex removes from is cleared in the removal's
   /// synchronous step, by the closed list (CONTRACTS.md §2.3 "D").
@@ -9548,28 +9553,104 @@ const FieldDecl *CVerification::entriesPlace(unsigned Place, bool &bOwn,
 }
 
 void CVerification::entriesLost(const CInstruction &Made, CState &S) {
-  if (!bEntriesRows)
+  if (!bEntriesRows) {
     bEntriesRows = hasRow(Rows, EAnnotation::ActorEntries, ECell::Sink,
                           ESite::EntriesLost);
+    bEntriesHandOuts = hasRow(Rows, EAnnotation::ActorEntries, ECell::Leaving,
+                              ESite::EntriesHandedOut);
+  }
   if (!*bEntriesRows)
     return;
-  // The operands each sink judges, by the instruction (no default).
-  llvm::SmallVector<COperand, 4> Judged;
-  auto Judge = [&](const COperand &Operand) {
-    if (Operand && !llvm::is_contained(Judged, Operand))
-      Judged.push_back(Operand);
+  // A defaulted or implicit copy or move constructor or assignment has no
+  // body of its own: what it does is the operation that calls it, judged
+  // there (as the members that never change have it, fixedUses).
+  if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
+      Method && !Method->getParent()->isLambda() &&
+      (Method->isDefaulted() || Method->isImplicit()) &&
+      (Method->isCopyAssignmentOperator() || Method->isMoveAssignmentOperator() ||
+       (isa<CXXConstructorDecl>(Method) &&
+        cast<CXXConstructorDecl>(Method)->isCopyOrMoveConstructor())))
+    return;
+  // What an operand that may designate the collection is to it here: a
+  // removal (sinks 1 to 3), a changeable view given to a parameter (a
+  // change where given), kept where it isn't followed (stored, returned,
+  // converted to an integer or to other bytes: a change where formed; given
+  // away in a constructor or destructor, which may remove themselves), or
+  // given away (to what no list follows: a callable, a virtual function, a
+  // part it doesn't follow; in any function).
+  enum class EHow { Removed, Given, Kept, Away };
+  // Each with the class the instruction takes it as (the object's class as
+  // written, what its parameter refers or points to): a place of the
+  // solver's value is the member only when the member's class is that class
+  // or derives from it (none: any; the solver joins a visible callee's
+  // arguments into its result, `mp_Vec[0]` is also `mp_Vec`).
+  struct CJudged {
+    COperand Operand;
+    EHow How;
+    const CXXRecordDecl *Of;
+  };
+  llvm::SmallVector<CJudged, 4> Judged;
+  auto Judge = [&](const COperand &Operand, EHow How,
+                   const CXXRecordDecl *Of = nullptr) {
+    if (!Operand)
+      return;
+    for (const CJudged &Each : Judged)
+      if (Each.Operand == Operand && Each.How == How)
+        return;
+    Judged.push_back({Operand, How, Of});
+  };
+  const auto *Called = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+  const auto *CalledMethod = dyn_cast_or_null<CXXMethodDecl>(Called);
+  const unsigned CalledShift = Made.Op == EOp::Call && CalledMethod &&
+                                       CalledMethod->isImplicitObjectMemberFunction()
+                                   ? 1
+                                   : 0;
+  // The class operand k is taken as.
+  auto ClassOf = [&](unsigned k) -> const CXXRecordDecl * {
+    if (k < CalledShift)
+      return classOf(Made.ObjectType);
+    if (!Called || k - CalledShift >= Called->getNumParams())
+      return nullptr;
+    QualType Type = Called->getParamDecl(k - CalledShift)->getType();
+    if (Type->isPointerType())
+      Type = Type->getPointeeType();
+    return classOf(Type);
+  };
+  const bool bHandOuts = bEntriesHandOuts && *bEntriesHandOuts;
+  // A changeable reference or pointer type (a view of what it refers to).
+  auto Changeable = [](QualType Type) {
+    if (Type.isNull())
+      return true;
+    if (Type->isReferenceType() || Type->isPointerType())
+      return !Type->getPointeeType().isConstQualified();
+    return false;
   };
   switch (Made.Op) {
   case EOp::Call:
-  case EOp::Construct:
-    // (1) what the lists say removes, moves its elements or consumes.
+  case EOp::Construct: {
+    // (1) what the lists say removes, moves its elements or consumes; what
+    // they say isn't followed is given away.
+    llvm::SmallVector<unsigned, 4> Listed;
     for (const CInstruction::CListFact &Fact : Made.ListEffects) {
+      if (Fact.Operand >= Made.Operands.size())
+        continue;
+      Listed.push_back(Fact.Operand);
+      const COperand &Operand = Made.Operands[Fact.Operand];
       switch (Fact.Effect) {
       case EListEffect::Consumes:
       case EListEffect::MovesElements:
       case EListEffect::Removes:
-        if (Fact.Operand < Made.Operands.size())
-          Judge(Made.Operands[Fact.Operand]);
+        Judge(Operand, EHow::Removed, ClassOf(Fact.Operand));
+        break;
+      case EListEffect::GivesUnfollowed:
+      case EListEffect::Virtual:
+      case EListEffect::GivenCallable:
+        if (bHandOuts)
+          Judge(Operand, EHow::Away, ClassOf(Fact.Operand));
+        break;
+      // Of an argument: decided by its parameter (below).
+      case EListEffect::NotListed:
+        Listed.pop_back();
         break;
       case EListEffect::ConstObject:
       case EListEffect::Lookup:
@@ -9578,10 +9659,6 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
       case EListEffect::MakesIterator:
       case EListEffect::IsCollection:
       case EListEffect::MakesView:
-      case EListEffect::GivesUnfollowed:
-      case EListEffect::Virtual:
-      case EListEffect::GivenCallable:
-      case EListEffect::NotListed:
       case EListEffect::ElementAccess:
       case EListEffect::Harmless:
       case EListEffect::UnlinksEntry:
@@ -9592,18 +9669,116 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     // (2) bound to an rvalue reference, or consumed, by the declaration.
     for (unsigned k = 0; k < Made.Operands.size() && k < 32; ++k)
       if ((Made.RvalueBound >> k) & 1)
-        Judge(Made.Operands[k]);
+        Judge(Made.Operands[k], EHow::Removed, ClassOf(k));
     // (3) an object made where a pointer points (placement).
     if (Made.Op == EOp::Construct && Made.Target.Kind == EOperand::Register)
-      Judge(Made.Target);
+      Judge(Made.Target, EHow::Removed,
+            CalledMethod ? CalledMethod->getParent() : nullptr);
+    if (!bHandOuts)
+      break;
+    // Given to a parameter by a changeable reference or pointer (of a
+    // callee with or without a body: its body sees a parameter, not the
+    // member), or to what has no declaration; not the object of a member
+    // function (its body is the root that judges its object), not what the
+    // lists decide, not a function that gives back what it is given (a move
+    // or a forward, whose result is followed).
+    const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+    if (Callee && Callee->getIdentifier() &&
+        isMoveOrForwardFunction(identifierTextOf(Callee)))
+      break;
+    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+    const unsigned Shift = Made.Op == EOp::Call && Method &&
+                                   Method->isImplicitObjectMemberFunction()
+                               ? 1
+                               : 0;
+    for (unsigned k = Shift; k < Made.Operands.size(); ++k) {
+      if (llvm::is_contained(Listed, k) ||
+          (k < 32 && ((Made.RvalueBound >> k) & 1)))
+        continue;
+      if (!Callee || k - Shift >= Callee->getNumParams() ||
+          Changeable(Callee->getParamDecl(k - Shift)->getType()))
+        Judge(Made.Operands[k], EHow::Given, ClassOf(k));
+    }
     break;
+  }
   // (3) an end of its lifetime.
   case EOp::EndLife:
-    Judge(Made.Target);
+    Judge(Made.Target, EHow::Removed);
     break;
   case EOp::Ends:
     for (const CEnd &End : Made.Ends)
-      Judge(End.Object);
+      Judge(End.Object, EHow::Removed);
+    break;
+  // Kept where the solver doesn't follow it: stored into memory (anything
+  // but a local the solver keeps exact: a variable, an element of a local
+  // array, a closure's capture), a changeable view.
+  case EOp::Store: {
+    if (!bHandOuts || Made.Operands.empty())
+      break;
+    // By the destination's type (of a place, its own; else as written).
+    const QualType Into = Made.Target.Kind == EOperand::Place
+                              ? Solver.placeType(Made.Target.Id)
+                              : Made.Type;
+    if (!Into.isNull() && !Changeable(Into) && !Into->isRecordType())
+      break;
+    bool bFollowed = false;
+    if (Made.Target.Kind == EOperand::Place && Solver.isExact(Made.Target.Id)) {
+      const CPlace &Into = Solver.place(Made.Target.Id);
+      const bool bClosure =
+          Into.Root == ERoot::Temporary && !Into.Path.empty() &&
+          isa_and_nonnull<CXXRecordDecl>(
+              classOf(Into.Type.isNull() ? QualType() : Into.Type)) &&
+          classOf(Into.Type)->isLambda();
+      bFollowed = (Into.Root == ERoot::Local || Into.Root == ERoot::Temporary) &&
+                  (bClosure || llvm::all_of(Into.Path, [](const CStep &Step) {
+                     return Step.Kind == EStep::Element;
+                   }));
+    }
+    // A temporary the solver doesn't keep exact (its address given to a
+    // call, a reference parameter bound to it) lives for the full
+    // expression: what it holds is given to what the call does with it.
+    const bool bArgument =
+        Made.Target.Kind == EOperand::Place &&
+        Solver.place(Made.Target.Id).Root == ERoot::Temporary &&
+        Solver.place(Made.Target.Id).Path.empty();
+    if (!bFollowed)
+      Judge(Made.Operands[0], bArgument ? EHow::Given : EHow::Kept);
+    break;
+  }
+  // Returned by a changeable reference or pointer.
+  case EOp::Ret: {
+    const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+    if (bHandOuts && Function && !Made.Operands.empty() &&
+        (Function->getReturnType()->isReferenceType() ||
+         Function->getReturnType()->isPointerType()) &&
+        Changeable(Function->getReturnType()))
+      Judge(Made.Operands[0], EHow::Kept);
+    break;
+  }
+  // Its address as an integer, or as other bytes (a view of its
+  // representation).
+  case EOp::Pointer:
+    switch (static_cast<EPointer>(Made.Kind)) {
+    case EPointer::Bits:
+    case EPointer::ToInt:
+      if (bHandOuts && !Made.Operands.empty())
+        Judge(Made.Operands[0], EHow::Kept);
+      break;
+    case EPointer::Base:
+    case EPointer::Derived:
+    case EPointer::Const:
+    case EPointer::Unconst:
+    case EPointer::FromInt:
+    case EPointer::Dynamic:
+    case EPointer::OrNull:
+      break;
+    }
+    break;
+  // What the lowering can't tell.
+  case EOp::Unknown:
+    if (bHandOuts)
+      for (const COperand &Operand : Made.Operands)
+        Judge(Operand, EHow::Away);
     break;
   case EOp::Field:
   case EOp::Base:
@@ -9611,14 +9786,11 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
   case EOp::Deref:
   case EOp::Addr:
   case EOp::Load:
-  case EOp::Store:
-  case EOp::Pointer:
   case EOp::PtrAdd:
   case EOp::Compute:
   case EOp::Move:
   case EOp::MkClosure:
   case EOp::Suspend:
-  case EOp::Ret:
   case EOp::Coret:
   case EOp::RampRet:
   case EOp::Throw:
@@ -9630,7 +9802,6 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
   case EOp::FormFn:
   case EOp::Default:
   case EOp::Point:
-  case EOp::Unknown:
     break;
   }
   if (Judged.empty())
@@ -9640,7 +9811,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
   const bool bMakes =
       IR.Kind == ERootKind::Function &&
       isa_and_nonnull<CXXConstructorDecl, CXXDestructorDecl>(IR.Owner);
-  for (const COperand &Operand : Judged) {
+  for (const auto &[Operand, How, Of] : Judged) {
     const CValue Value = Solver.valueOf(S, Operand);
     for (const CTarget &Target : Value.Targets) {
       if (Target.kind() != ETarget::Place)
@@ -9649,14 +9820,40 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
       const FieldDecl *Member = entriesPlace(Target.id(), bOwn, bByValue);
       if (!Member)
         continue;
-      const bool bAllowed =
-          bOwn && (bMakes ? bByValue
-                          : Credits && Credits->RemovesFrom &&
-                                Credits->RemovesFrom(IR.Owner, Member));
-      if (bAllowed)
-        continue;
+      if (Of) {
+        QualType Type = Member->getType().getNonReferenceType();
+        if (const ArrayType *Array = Context.getAsArrayType(Type))
+          Type = Context.getBaseElementType(Array);
+        const CXXRecordDecl *Class = classOf(Type);
+        if (!Class || !(Class->getCanonicalDecl() == Of->getCanonicalDecl() ||
+                        Class->isDerivedFrom(Of)))
+          continue;
+      }
       CRowFinding Finding;
       Finding.Kind = CRowFinding::EKind::Changed;
+      switch (How) {
+      case EHow::Removed:
+      case EHow::Given:
+        if (bOwn && (bMakes ? bByValue
+                            : Credits && Credits->RemovesFrom &&
+                                  Credits->RemovesFrom(IR.Owner, Member)))
+          continue;
+        break;
+      // A function of its phases may keep one (they only begin); a
+      // constructor or destructor gives it away.
+      case EHow::Kept:
+        if (bOwn && bMakes && bByValue) {
+          Finding.Kind = CRowFinding::EKind::Unfollowed;
+          break;
+        }
+        if (bOwn && !bMakes && Credits && Credits->RemovesFrom &&
+            Credits->RemovesFrom(IR.Owner, Member))
+          continue;
+        break;
+      case EHow::Away:
+        Finding.Kind = CRowFinding::EKind::Unfollowed;
+        break;
+      }
       Finding.Annotation = EAnnotation::ActorEntries;
       Finding.At = Made.Source;
       Finding.Anchor = Made.Anchor;

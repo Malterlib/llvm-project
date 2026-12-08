@@ -225,6 +225,12 @@ enum class ESite : uint8_t {
   /// parameter or a callee that runs after the call returns; reported in
   /// constructors too (CONTRACTS.md §2.2 (4)).
   FixedViewLeaves,
+  /// The phase rows' hand-outs: a changeable view of a collection declared
+  /// `DMibActorEntries` that leaves what the solver follows (stored into
+  /// memory, returned, given to a parameter by a changeable reference or
+  /// pointer, converted to an integer or to other bytes, given to what no
+  /// list follows, to what the lowering can't tell).
+  EntriesHandedOut,
 };
 
 /// What a sink must prove of the value given.
