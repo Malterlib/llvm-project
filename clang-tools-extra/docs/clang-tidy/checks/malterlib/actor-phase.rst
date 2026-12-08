@@ -642,8 +642,9 @@ and implicit no-op conversions are looked through on the way into a proof:
   data such as a string staying a key, by the one argument test the
   verification of a call on an annotated collection uses too
   (argumentCanGiveBack), whose only definition of a key is plain data, but
-  of a listed container a value of the element type itself is a key compared,
-  not given back (the lists' trust: a set's element is its key,
+  of a listed container whose element is its key (its ``KeyTypeAliases``
+  alias, or a template parameter named as a key), a key of that type is
+  compared, not given back (the lists' trust: a set's element is its key,
   ``m_Set.f_FindEqual(Key)`` gives the set's own entry); what
   never gives an entry, iterating (``begin``, ``end`` and their forms, an
   iterator result), is told before the collection's form; one giving a

@@ -7112,15 +7112,50 @@ bool CVerification::lookupArgumentGivesBack(const CXXMethodDecl *Method,
                                             QualType Referent) {
   if (notGivenBackParameter(Method, iParameter))
     return false;
-  // Of a listed container (the lists' trust), what is given of the element's
-  // own type is a key compared with its entries, not one it gives back: a
-  // set's element is its key, `m_Set.f_FindEqual(Key)` gives the set's own
-  // entry equal to `Key`, also by a forwarding reference.
-  if (isListedContainer(Context.getCanonicalTagType(Method->getParent()),
-                        Context) &&
+  // Of a listed container whose element is its key (a set: the lists'
+  // trust), a key given is compared with its entries, not given back:
+  // `m_Set.f_FindEqual(Key)` gives the set's own entry equal to `Key`, also
+  // by a forwarding reference. Its key: a type alias of KeyTypeAliases, or a
+  // template argument whose parameter is named as a key (as elementTypesOf
+  // tells keys).
+  const CXXRecordDecl *Class = Method->getParent();
+  auto IsKey = [&](QualType Type) {
+    for (StringRef Alias : vocabulary().KeyTypeAliases.names()) {
+      llvm::SmallVector<const NamedDecl *, 2> Found;
+      if (lookupMember(Class,
+                       DeclarationName(
+                           &const_cast<ASTContext &>(Context).Idents.get(Alias)),
+                       /*NonStatic=*/false, Found) &&
+          Found.size() == 1)
+        if (const auto *Named = dyn_cast<TypedefNameDecl>(Found.front());
+            Named &&
+            Context.hasSameUnqualifiedType(Named->getUnderlyingType(), Type))
+          return true;
+    }
+    const auto *Specialization = dyn_cast<ClassTemplateSpecializationDecl>(Class);
+    if (!Specialization)
+      return false;
+    const TemplateParameterList *Parameters =
+        Specialization->getSpecializedTemplate()->getTemplateParameters();
+    const llvm::ArrayRef<TemplateArgument> Arguments =
+        Specialization->getTemplateArgs().asArray();
+    for (unsigned iArgument = 0;
+         iArgument < Arguments.size() && iArgument < Parameters->size();
+         ++iArgument)
+      if (Arguments[iArgument].getKind() == TemplateArgument::Type &&
+          Parameters->getParam(iArgument)->getIdentifier() &&
+          StringRef(Parameters->getParam(iArgument)->getName().lower())
+              .contains("key") &&
+          Context.hasSameUnqualifiedType(Arguments[iArgument].getAsType(),
+                                         Type))
+        return true;
+    return false;
+  };
+  if (isListedContainer(Context.getCanonicalTagType(Class), Context) &&
       Context.hasSameUnqualifiedType(
           Method->getParamDecl(iParameter)->getType().getNonReferenceType(),
-          Referent))
+          Referent) &&
+      IsKey(Referent))
     return false;
   return canGiveBack(Method->getParamDecl(iParameter)->getType(), Own,
                      Referent);
