@@ -181,6 +181,20 @@ static bool misplacedKind(const Decl *D, StringRef Kind) {
 }
 
 namespace {
+/// Matches a bit cast or a cast to an integer of an address, `&E`, or of
+/// `this`, in one test of the cast: of every cast of a translation unit.
+AST_MATCHER(CastExpr, castsAddressRepresentation) {
+  if (Node.getCastKind() != CK_BitCast &&
+      Node.getCastKind() != CK_PointerToIntegral)
+    return false;
+  const Expr *Operand = Node.getSubExpr()->IgnoreParens();
+  if (const auto *Address = dyn_cast<UnaryOperator>(Operand))
+    return Address->getOpcode() == UO_AddrOf;
+  return isa<CXXThisExpr>(Operand);
+}
+} // namespace
+
+namespace {
 /// Where DMibRemovesNoEntries on a function is a misuse, credited nowhere,
 /// the closed list (removesNoEntriesMisuse).
 enum class ERemovesNoEntriesMisuse {
@@ -374,12 +388,15 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
                          .bind("placement"),
                      this);
   // A view of the representation of an object that holds a collection,
-  // `reinterpret_cast<unsigned char *>(&mp_State)`, `(uintptr_t)this`.
-  Finder->addMatcher(castExpr(anyOf(hasCastKind(CK_BitCast),
-                                    hasCastKind(CK_PointerToIntegral)),
-                              unless(isInUnevaluatedContext()))
-                         .bind("representation"),
-                     this);
+  // `reinterpret_cast<unsigned char *>(&mp_State)`, `(uintptr_t)this`: only a
+  // cast of an address, `&E`, or of `this`, the ones checkRepresentationCast
+  // looks at (castsAddressRepresentation, one test of each cast), so that the
+  // other casts of a translation unit don't walk their parents to tell
+  // whether they are evaluated.
+  Finder->addMatcher(
+      castExpr(castsAddressRepresentation(), unless(isInUnevaluatedContext()))
+          .bind("representation"),
+      this);
   // An override restricted to phases, which callers of what it overrides
   // don't know about.
   Finder->addMatcher(cxxMethodDecl(isOverride()).bind("override"), this);
@@ -5950,8 +5967,6 @@ static bool givenToPlacement(const Expr *Cast, ASTContext &Context) {
 
 void ActorPhaseCheck::checkRepresentationCast(const CastExpr *Cast,
                                               ASTContext &Context) {
-  if (!runsWhereItIs(Cast, Context))
-    return;
   const QualType To = Cast->getType();
   // Through a pointer to const it can't write.
   if (To->isPointerType() && To->getPointeeType().isConstQualified())
@@ -5981,12 +5996,15 @@ void ActorPhaseCheck::checkRepresentationCast(const CastExpr *Cast,
         Into && (Into->getCanonicalDecl() == From->getCanonicalDecl() ||
                  derivesFrom(Into, From) || derivesFrom(From, Into)))
       return;
-  // Given to what writes its bytes or makes an object there, reported where
-  // it is called.
-  if (givenToPlacement(Cast, Context))
-    return;
   llvm::SmallVector<const FieldDecl *, 4> Collections;
   heldCollections(Held, Collections);
+  // What walks the parents only of an object that holds annotated
+  // collections: whether the cast runs where it is, and whether it is given
+  // to what writes its bytes or makes an object there, reported where that
+  // is called.
+  if (Collections.empty() || !runsWhereItIs(Cast, Context) ||
+      givenToPlacement(Cast, Context))
+    return;
   for (const FieldDecl *Collection : Collections)
     if (const std::optional<unsigned> Phases = walkedPhases(Collection))
       checkChange(Cast, Object, nullptr, Collection, *Phases, Context);
