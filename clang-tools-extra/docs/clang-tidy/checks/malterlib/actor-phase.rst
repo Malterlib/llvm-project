@@ -1535,6 +1535,15 @@ themselves, report it as given away: what keeps it can use it after they
 end. A function of the collection's phases may keep one (the phases only
 begin). A member declared ``DMibActorEntries`` with the same phases may keep
 one anywhere: its own uses are checked as that collection's, in every unit.
+Three hand-outs are changes where they are made, whatever is done with them
+after: returning a non-const reference or pointer to the collection, an
+accessor ``TCMap<...> &fp_Items() { return mp_Items; }``, is a change at its
+``return`` (its caller can remove anywhere); a pointer or reference to it
+stored into a member of a struct, also of a local struct
+(``struct { CMap *m_p; } Kept{&mp_Items};``), is a change where it is stored;
+its address converted to ``void *``, to another unrelated pointer or to an
+integer is a view of its representation, a change where the conversion is
+formed, also when the result is only kept in a local and cast back.
 A stated limit: a holder of the collection (or the actor) given by a
 non-const reference to a free function without a body in the unit is not
 followed there; the removal is reported in the unit that defines the callee,
