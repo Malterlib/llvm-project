@@ -148,14 +148,21 @@ private:
   /// whatever its body shows.
   bool movesElements(const CXXMethodDecl *Method, const CWalked &Walked,
                      ASTContext &Context) const;
-  /// A cast \p Cast of the address of an object that holds a collection by
-  /// value (a holder, the actor's `this`) to an unrelated object pointer
-  /// that isn't to const (`void *`, `unsigned char *`, `char *`, another
-  /// class) or to an integer: a view of its representation, through which
-  /// the collection can be overwritten unseen: a change of each collection it
-  /// holds, where it is formed (not where given to memset or placement new,
-  /// which is reported there).
-  void checkRepresentationCast(const CastExpr *Cast, ASTContext &Context);
+  /// A view of the representation of an object that holds a collection by
+  /// value (a holder, the actor's `this`), formed at \p Site as \p To from
+  /// \p Operand: a cast of a kind that makes one (the closed list of cast
+  /// kinds, representationOf) or `std::bit_cast`, of the object's address
+  /// (addressedObject: `&E`, `this`, `std::addressof`, laundered, an
+  /// unchanged local holding one) to an unrelated object pointer that isn't
+  /// to const (`void *`, `unsigned char *`, another class) or to an integer,
+  /// or of the object itself (\p ObjectView, `reinterpret_cast<T &>`) to an
+  /// unrelated type that isn't const: through it the collection can be
+  /// overwritten unseen: a change of each collection it holds, where it is
+  /// formed (not where given to memset or placement new, which is reported
+  /// there).
+  void checkRepresentationCast(const Expr *Site, QualType To,
+                               const Expr *Operand, bool ObjectView,
+                               ASTContext &Context);
   /// Verifies DMibRemovesNoEntries on \p Function, a definition: its body
   /// is proven harmless by the proof a call that sees it uses
   /// (provenHarmless), else reported once at the written declaration.

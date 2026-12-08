@@ -1491,9 +1491,24 @@ A view of the representation of an object that holds the collection by value
 (a holder, or the actor through ``this``) is a change of each collection it
 holds where it is formed: a cast of its address to an unrelated object
 pointer that isn't to const (``void *``, ``unsigned char *``, ``char *``,
-``std::byte *``, another class) or to an integer, implicit or explicit. The
-cast to a class it derives from or that derives from it is the same object,
-followed as before. Where the address is given to what writes its bytes or
+``std::byte *``, another class) or to an integer, or of the object itself to
+an unrelated type that isn't const (``reinterpret_cast<CBytes &>(mp_State)``).
+The casts are clang's cast kinds by one closed list, whatever the class of the
+cast expression (implicit, C-style, functional, ``static_cast``,
+``reinterpret_cast``, ``const_cast``, ``dynamic_cast``, an address space
+cast, ``__builtin_bit_cast``): a bit cast of a pointer, of an object's value
+or of a glvalue, a pointer to an integer, an address space conversion, to a
+union, to an Objective-C or block pointer make a view; the conversions that
+keep the address (no-op, to a base or derived class, ``dynamic_cast``, a load,
+an array's decay, atomic, ARC) are looked through; the others (numbers,
+nulls, member pointers, tests, ``void``, conversions by a function) give
+none. ``std::bit_cast`` is the builtin's form at its call. The address is
+``&E``, ``this``, ``std::addressof(E)``, through the conversions that keep
+it and ``std::launder``, or an unchanged local pointer that holds one where
+it is read, as the walk follows aliases. The cast to a class it derives from
+or that derives from it is the same object, followed as before. A stated
+limit: the bytes of a pointer copied, ``memcpy(&Kept, &pSelf, sizeof
+pSelf)``, are no cast and aren't followed. Where the address is given to what writes its bytes or
 makes an object there (``memset``, ``memcpy``, ``memmove``, ``bzero``,
 ``std::construct_at``, ``std::destroy_at``, placement ``new``,
 ``fg_MemClear``, ``fg_MemCopy``, ``fg_MemMove``), the call is reported, as
