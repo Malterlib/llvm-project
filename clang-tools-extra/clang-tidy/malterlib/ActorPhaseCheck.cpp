@@ -4533,6 +4533,25 @@ static EResultKind resultKindOf(const FunctionDecl *Function,
   return viewOf(Result, Collection) ? EResultKind::View : EResultKind::Other;
 }
 
+/// Whether \p Callee, given \p Given for a parameter of type \p Type, copies
+/// it: a constructor or an assignment operator of a listed container
+/// (isListedContainer), of the same template or another, given it as an
+/// lvalue for an lvalue reference, `auto Copy = mp_Items;`, `Out = mp_Items;`,
+/// a parameter by value (overload resolution picks the template taking a
+/// non-const reference, `TCMap(TCMap<...> &)`, for a non-const lvalue). The
+/// lists' trust: a listed container's copy doesn't change its source. As an
+/// rvalue it is moved from, which isn't a copy.
+static bool copiesListed(const FunctionDecl *Callee, QualType Type,
+                         const Expr *Given, const ASTContext &Context) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+  return Method && !Type.isNull() && Type->isLValueReferenceType() &&
+         Given->isLValue() &&
+         (isa<CXXConstructorDecl>(Method) ||
+          Method->getOverloadedOperator() == OO_Equal) &&
+         isListedContainer(Context.getCanonicalTagType(Method->getParent()),
+                           Context);
+}
+
 /// Whether \p Member, a data member of a collection named from outside it,
 /// is only read: through the members it holds by value and parentheses, its
 /// value loaded or discarded, bound to a reference to const, a const member
@@ -4857,6 +4876,9 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const CWalked &Walked,
           Callee && iArgument - Offset < Callee->getNumParams()
               ? Callee->getParamDecl(iArgument - Offset)->getType()
               : QualType();
+      // Copied by a listed container's assignment, `Out = mp_Items`.
+      if (copiesListed(Callee, Type, Child, Context))
+        continue;
       // By a non-const reference, or a pointer to it, like an alias
       // `auto *pItems = &mp_Items` given on.
       if (Type.isNull() ||
@@ -4960,6 +4982,9 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const CWalked &Walked,
           iArgument >= Constructor->getNumParams())
         continue;
       const QualType Type = Constructor->getParamDecl(iArgument)->getType();
+      // Copied by a listed container's constructor, `auto Copy = mp_Items`.
+      if (copiesListed(Constructor, Type, Child, Context))
+        continue;
       // By a non-const reference, or a pointer to it, like an alias `auto
       // *pItems = &mp_Items` given on, like to a function.
       // Kept by the object it makes, which can outlive where it is made.

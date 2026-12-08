@@ -178,7 +178,10 @@ headers that each one sees, so together they verify the whole program:
   calling a member
   function of it through a pointer to it, passing it on by
   a non-const reference, like to
-  ``fg_Move``, or a non-const pointer or reference to it that does so (also
+  ``fg_Move`` (not as an lvalue to a constructor or an assignment operator of
+  a listed container, ``auto Copy = mp_Items``, ``Out = mp_Items`` or a
+  parameter by value, whose overload taking a non-const reference copies it:
+  the lists' trust), or a non-const pointer or reference to it that does so (also
   what a function given it by a const reference gives back of it,
   ``const_cast<TCMap<int, int> &>(fg_Const(mp_Items)).f_Clear()``), also a
   const one that is cast to a non-const one, ``const_cast<TCMap<int, int>
