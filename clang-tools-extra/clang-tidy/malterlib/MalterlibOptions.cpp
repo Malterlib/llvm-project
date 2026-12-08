@@ -237,6 +237,19 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> BuiltInLists[] = {
     {"ElementTypeAliases",
      "value_type;mapped_type;element_type;CData;CValue;CChar"},
     {"KeyTypeAliases", "key_type;CKey"},
+    {"ConstructionFunctions",
+     "NMib::fg_Construct=class;NMib::fg_ConstructObject=template,1;"
+     "std::construct_at=pointee,1;std::make_unique=template;"
+     "std::make_shared=template;std::allocate_shared=template,1;"
+     "std::vector::emplace_back=alias:value_type;"
+     "std::vector::emplace=alias:value_type,1;"
+     "std::deque::emplace_back=alias:value_type;"
+     "std::deque::emplace_front=alias:value_type;"
+     "std::list::emplace_back=alias:value_type;"
+     "std::list::emplace_front=alias:value_type;"
+     "std::optional::emplace=alias:value_type;"
+     "std::map::try_emplace=alias:mapped_type,1;"
+     "std::unordered_map::try_emplace=alias:mapped_type,1"},
 };
 
 } // namespace
@@ -292,7 +305,9 @@ CVocabulary::CVocabulary(
                                        builtIn("SynchronousFunctionTypes"))),
       ElementTypeAliases(
           Resolve("ElementTypeAliases", builtIn("ElementTypeAliases"))),
-      KeyTypeAliases(Resolve("KeyTypeAliases", builtIn("KeyTypeAliases"))) {}
+      KeyTypeAliases(Resolve("KeyTypeAliases", builtIn("KeyTypeAliases"))),
+      ConstructionFunctions(Resolve("ConstructionFunctions",
+                                    builtIn("ConstructionFunctions"))) {}
 
 void CVocabulary::forEachList(
     llvm::function_ref<void(StringRef Name, const CNameList &List)> Each)
@@ -313,6 +328,7 @@ void CVocabulary::forEachList(
   Each("SynchronousFunctionTypes", SynchronousFunctionTypes);
   Each("ElementTypeAliases", ElementTypeAliases);
   Each("KeyTypeAliases", KeyTypeAliases);
+  Each("ConstructionFunctions", ConstructionFunctions);
 }
 
 const CVocabulary &vocabulary() {

@@ -168,6 +168,18 @@ struct CVocabulary {
   /// new engine of the annotation checks (CONTRACTS.md §3.3).
   CNameList ElementTypeAliases;
   CNameList KeyTypeAliases;
+  /// The functions that construct an object of a class with the arguments
+  /// they are given, in code of their own, ConstructionFunctions, each
+  /// `Name=kind[,skip]`: the class is, by the kind, `class` what the result
+  /// converts to (or the first template argument of the class of the result,
+  /// `fg_Construct`), `template` the function's first template argument
+  /// (`std::make_unique<T>`), `pointee` what its first argument points to
+  /// (`std::construct_at`), `alias:Name` the member type `Name` of the class
+  /// of the object a member function is called on (`value_type` of
+  /// `std::vector::emplace_back`); the arguments past the first `skip` are
+  /// the constructor's. Verified at the call, as a construction of that class
+  /// with those arguments; inside, the construction is theirs.
+  CNameList ConstructionFunctions;
 };
 
 /// The vocabulary of the configuration of the checks that run on this thread,

@@ -138,6 +138,26 @@ check:
   ``element_type``, ``CData``, ``CValue`` and ``CChar``, and ``key_type`` and
   ``CKey``: the standard library's spellings and Malterlib's (``TCStr``'s
   ``CChar`` makes a string plain data).
+- ``ConstructionFunctions``: the functions that construct an object of a
+  class with the arguments they are given, in code of their own, each
+  ``Name=kind[,skip]``. The class is, by the kind: ``class``, what the result
+  converts to, or the first template argument of the class of the result
+  (``NMib::fg_Construct``); ``template``, the function's first template
+  argument (``std::make_unique<T>``); ``pointee``, what its first argument
+  points to (``std::construct_at``); ``alias:Name``, the member type ``Name``
+  of the class the member function is called on
+  (``std::vector::emplace_back=alias:value_type``). The arguments past the
+  first ``skip`` are the constructor's. malterlib-actor-phase
+  (``DMibOwnActor``) and malterlib-actor-dispatch-this verify such a call as
+  that construction, at the call; the construction inside it is its own.
+  Built in are ``NMib::fg_Construct=class``,
+  ``NMib::fg_ConstructObject=template,1``, ``std::construct_at=pointee,1``,
+  ``std::make_unique=template``, ``std::make_shared=template``,
+  ``std::allocate_shared=template,1``, the ``emplace_back`` and
+  ``emplace_front`` of ``std::vector``, ``std::deque`` and ``std::list``,
+  ``std::vector::emplace=alias:value_type,1``,
+  ``std::optional::emplace=alias:value_type`` and the ``try_emplace`` of
+  ``std::map`` and ``std::unordered_map`` (``alias:mapped_type,1``).
   Built in are ``std::function``, ``std::move_only_function``,
   ``std::copyable_function`` and ``std::function_ref``; Malterlib's options
   file adds ``TCFunction`` and its variants, not the actor functors, which

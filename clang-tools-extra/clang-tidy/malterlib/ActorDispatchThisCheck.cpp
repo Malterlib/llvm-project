@@ -25,6 +25,13 @@ using namespace clang::ast_matchers;
 
 namespace clang::tidy::malterlib {
 
+namespace {
+/// Matches a function of ConstructionFunctions (isConstructionFunction).
+AST_MATCHER(FunctionDecl, isConstructionFunctionDecl) {
+  return isConstructionFunction(&Node);
+}
+} // namespace
+
 // The types that `X / Lambda` runs the lambda on another actor than the
 // current one for: `g_Dispatch(Actor)`, `g_ConcurrentDispatch`, and actors
 // whose results run lambdas.
@@ -160,8 +167,11 @@ void ActorDispatchThisCheck::registerMatchers(MatchFinder *Finder) {
                        unless(isInUnevaluatedContext()))
           .bind("helperConstruct"),
       this);
+  // Also through another construction function of ConstructionFunctions,
+  // `std::make_unique<CInternal>(this)` or `Helpers.emplace_back(this)`,
+  // verified at its call, as the construction inside is its own.
   Finder->addMatcher(
-      callExpr(callee(functionDecl(hasIdentifierName({"::NMib::fg_Construct"}))),
+      callExpr(callee(functionDecl(isConstructionFunctionDecl())),
                unless(isInUnevaluatedContext()))
           .bind("construct"),
       this);
@@ -605,11 +615,17 @@ void ActorDispatchThisCheck::check(const MatchFinder::MatchResult &Result) {
     return;
   }
   if (const auto *Call = Result.Nodes.getNodeAs<CallExpr>("construct")) {
-    const CXXRecordDecl *Helper =
-        constructedByConstruct(Call, *Result.Context);
-    if (!isActorHelper(Helper))
+    const std::optional<CConstruction> Construction =
+        constructionOf(Call, *Result.Context);
+    // Not one inside another's construction (`TCConstruct` giving on what
+    // `fg_Construct` was given), verified where that is called.
+    if (!Construction || !isActorHelper(Construction->Class) ||
+        Construction->Offset > Call->getNumArgs() ||
+        inConstructMachinery(Call, *Result.Context))
       return;
-    llvm::SmallVector<const Expr *, 4> Arguments(Call->arguments());
+    const CXXRecordDecl *Helper = Construction->Class;
+    llvm::SmallVector<const Expr *, 4> Arguments(
+        llvm::drop_begin(Call->arguments(), Construction->Offset));
     reportHelperConstruction(Helper, Arguments, *Result.SourceManager,
                              *Result.Context);
     return;

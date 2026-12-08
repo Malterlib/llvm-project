@@ -143,7 +143,10 @@ A helper of an actor, a class that derives from ``CActorInternal`` or
 constructed with like ``this``, so it must be constructed with the object of
 the current actor: a pointer or reference to the object of an actor given to
 its constructor, ``CInternal(this)``, or to ``fg_Construct`` whose result
-constructs it, ``mp_pInternal(fg_Construct(this))``, also by a default
+constructs it, ``mp_pInternal(fg_Construct(this))``, or to another
+construction function of ``ConstructionFunctions`` (the Malterlib options
+file), ``std::make_unique<CInternal>(this)``, ``Helpers.emplace_back(this)``,
+verified at its call, also by a default
 argument, ``CInternal(CApp *_pApp = g_pOther)``, reported where it is used, is
 reported when it may be of another actor, like ``fg_Construct(m_pOther)``. Generic code that gives on
 what it is given, like the constructor call of ``fg_ConstructObject``, is

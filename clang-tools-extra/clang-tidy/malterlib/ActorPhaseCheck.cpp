@@ -215,20 +215,12 @@ AST_MATCHER(CXXConstructExpr, constructsOwnActorParameter) {
          hasOwnActorParameter(Constructor);
 }
 
-/// Matches a call of `NMib::fg_Construct`, `NMib::fg_ConstructObject` or
-/// `std::construct_at`, which construct with what they are given in code of
-/// their own, by the name of what is called before its qualification
-/// (isNamedAs).
+/// Matches a call of a function of ConstructionFunctions
+/// (isConstructionFunction: `NMib::fg_Construct`, `std::construct_at`,
+/// `std::make_unique`, ...), which construct with what they are given in code
+/// of their own.
 AST_MATCHER(CallExpr, callsConstruct) {
-  const FunctionDecl *Callee = Node.getDirectCallee();
-  if (!Callee || !Callee->getIdentifier())
-    return false;
-  const StringRef Name = Callee->getName();
-  return (Name == "fg_Construct" &&
-          isNamedAs(Callee, "::NMib::fg_Construct")) ||
-         (Name == "fg_ConstructObject" &&
-          isNamedAs(Callee, "::NMib::fg_ConstructObject")) ||
-         (Name == "construct_at" && isNamedAs(Callee, "::std::construct_at"));
+  return isConstructionFunction(Node.getDirectCallee());
 }
 
 /// What a cast of a kind makes of what it is given, for the representation
@@ -955,30 +947,14 @@ bool ActorPhaseCheck::checkOwnActor(const MatchFinder::MatchResult &Result) {
         bMachinery = inConstructMachinery(Call, Context);
       return *bMachinery;
     };
-    const bool bObject = Callee->getName() == "fg_ConstructObject";
-    const bool bAt = Callee->getName() == "construct_at";
-    const CXXRecordDecl *Class = nullptr;
-    // `fg_Construct<T>(...)`: the class is the first argument of the
-    // `TCConstruct<T, ...>` it gives (void without one).
-    const auto *Made = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
-        Call->getType()->getAsCXXRecordDecl());
-    // `std::construct_at(pObject, ...)`: the class it points to.
-    if (bAt)
-      Class = Call->getNumArgs() >= 1 && Call->getArg(0)->getType()->isPointerType()
-                  ? Call->getArg(0)->getType()->getPointeeType()->getAsCXXRecordDecl()
-                  : nullptr;
-    else if (!bObject && Made && Made->getTemplateArgs().size() >= 1 &&
-        Made->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
-        !Made->getTemplateArgs()[0].getAsType()->isVoidType())
-      Class = Made->getTemplateArgs()[0].getAsType()->getAsCXXRecordDecl();
-    else if (!bObject)
-      Class = constructedByConstruct(Call, Context);
-    else if (const TemplateArgumentList *Arguments =
-                 Callee->getTemplateSpecializationArgs();
-             Arguments && Arguments->size() >= 1 &&
-             Arguments->get(0).getKind() == TemplateArgument::Type)
-      Class = Arguments->get(0).getAsType()->getAsCXXRecordDecl();
-    const unsigned Offset = bObject || bAt ? 1 : 0;
+    // The class it constructs and the arguments it gives the constructor,
+    // by its entry of ConstructionFunctions.
+    const std::optional<CConstruction> Construction =
+        constructionOf(Call, Context);
+    if (!Construction)
+      return true;
+    const CXXRecordDecl *Class = Construction->Class;
+    const unsigned Offset = Construction->Offset;
     const llvm::ArrayRef<const Expr *> Given(Call->getArgs(),
                                              Call->getNumArgs());
     if (Given.size() < Offset)

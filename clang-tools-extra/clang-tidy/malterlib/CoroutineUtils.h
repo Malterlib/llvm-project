@@ -1460,6 +1460,22 @@ bool provenOwnObject(const Expr *E, bool *bOfThis = nullptr);
 const CXXRecordDecl *constructedByConstruct(const CallExpr *Call,
                                            ASTContext &Context);
 
+/// A call of a function of ConstructionFunctions (constructionOf): the class
+/// it constructs (null where that can't be told) and the first argument of
+/// the constructor's.
+struct CConstruction {
+  const CXXRecordDecl *Class = nullptr;
+  unsigned Offset = 0;
+};
+/// Of a call of a function of ConstructionFunctions, by its entry's kind:
+/// `class` (constructedByConstruct, or the first template argument of the
+/// class of its result), `template`, `pointee`, `alias:Name`; nothing of
+/// another call.
+std::optional<CConstruction> constructionOf(const CallExpr *Call,
+                                            ASTContext &Context);
+/// Whether \p Function is one of ConstructionFunctions.
+bool isConstructionFunction(const FunctionDecl *Function);
+
 /// What makes `DMibOwnActor` (AnnotationOwnActor) on a declaration a misuse,
 /// which credits nothing (the closed list).
 enum class EOwnActorMisuse {

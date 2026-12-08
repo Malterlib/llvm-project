@@ -83,8 +83,12 @@ headers that each one sees, so together they verify the whole program:
   or object works for, ``CInternal(DMibOwnActor CApp *_pThis)``,
   ``DMibOwnActor CApp *m_pThis``, read on such an object: what is given to it
   is verified where it is given, each argument of a call or a construction
-  (also through ``fg_Construct``, ``fg_ConstructObject`` and
-  ``std::construct_at``, by the class they construct) and each store into the
+  (also through a construction function of ``ConstructionFunctions``,
+  ``fg_Construct``, ``fg_ConstructObject``, ``std::construct_at``,
+  ``std::make_unique``, ``std::make_shared``, a container's
+  ``emplace_back``, by the class it constructs and the arguments it gives
+  its constructor, verified at the call; the construction inside it is its
+  own) and each store into the
   member (a constructor's initializer, its default initializer, an
   aggregate's initialization in every form clang has for it: braces,
   parentheses ``CAgg Agg(p)``, ``CAgg(p)``, ``new CAgg(p)``, and the
@@ -1565,7 +1569,11 @@ is):
   through ``fg_Construct``'s forwarding reference, or as ``&_App`` of a
   reference parameter, is reported at that construction inside the function,
   not at the function's callers; a forwarding template that constructs with
-  what it is given is reported inside the template.
+  what it is given and isn't of ``ConstructionFunctions`` is reported inside
+  the template, so in a library's header, where the report isn't shown, not
+  at all: list such a function (Malterlib's ``TCMap::operator[](Key,
+  Params...)`` constructs in ``TCMapNode``'s constructor, which isn't the
+  listed function's own body, and stays reported there).
 
 Options
 -------

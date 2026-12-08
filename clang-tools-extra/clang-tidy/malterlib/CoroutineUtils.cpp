@@ -10336,6 +10336,87 @@ bool onlyConstructsOrDestroys(const FunctionDecl *Function,
   return onlyConstructsOrDestroysImpl(Function, iParameter);
 }
 
+/// The entry of ConstructionFunctions that \p Function is, its kind and
+/// skip after the `=`; empty of a function of none.
+static StringRef constructionEntryOf(const FunctionDecl *Function) {
+  if (!Function || !Function->getIdentifier())
+    return {};
+  // A specialization or an instantiated member by its template's name.
+  const FunctionDecl *Named = Function;
+  if (const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern())
+    Named = Pattern;
+  for (StringRef Entry : vocabulary().ConstructionFunctions.names()) {
+    const auto [Name, Kind] = Entry.split('=');
+    const StringRef Trimmed = Name.trim();
+    if (Trimmed.rsplit("::").second.empty()
+            ? identifierTextOf(Named) == Trimmed
+            : (identifierTextOf(Named) == Trimmed.rsplit("::").second &&
+               hasQualifiedName(Named, Trimmed)))
+      return Kind.trim();
+  }
+  return {};
+}
+
+bool isConstructionFunction(const FunctionDecl *Function) {
+  return !constructionEntryOf(Function).empty();
+}
+
+std::optional<CConstruction> constructionOf(const CallExpr *Call,
+                                            ASTContext &Context) {
+  const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
+  const StringRef Entry = constructionEntryOf(Callee);
+  if (Entry.empty())
+    return std::nullopt;
+  auto [Kind, Skip] = Entry.split(',');
+  CConstruction Result;
+  if (!Skip.trim().empty())
+    Skip.trim().getAsInteger(10, Result.Offset);
+  // The arguments of a member function past its object.
+  const CMemberCall Member = memberCallOf(Call);
+  auto TypeArgument = [&](const TemplateArgumentList *Arguments) {
+    return Arguments && Arguments->size() >= 1 &&
+                   Arguments->get(0).getKind() == TemplateArgument::Type
+               ? Arguments->get(0).getAsType()->getAsCXXRecordDecl()
+               : nullptr;
+  };
+  if (Kind == "class") {
+    // `fg_Construct<T>(...)`: the class is the first argument of the
+    // `TCConstruct<T, ...>` it gives (void without one); else what it
+    // converts to.
+    const auto *Made = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+        Call->getType()->getAsCXXRecordDecl());
+    if (Made && Made->getTemplateArgs().size() >= 1 &&
+        Made->getTemplateArgs()[0].getKind() == TemplateArgument::Type)
+      Result.Class = Made->getTemplateArgs()[0].getAsType()->getAsCXXRecordDecl();
+    if (!Result.Class)
+      Result.Class = constructedByConstruct(Call, Context);
+  } else if (Kind == "template") {
+    Result.Class = TypeArgument(Callee->getTemplateSpecializationArgs());
+  } else if (Kind == "pointee") {
+    Result.Class = Call->getNumArgs() >= 1 &&
+                           Call->getArg(0)->getType()->isPointerType()
+                       ? Call->getArg(0)
+                             ->getType()
+                             ->getPointeeType()
+                             ->getAsCXXRecordDecl()
+                       : nullptr;
+  } else if (Kind.consume_front("alias:")) {
+    const CXXRecordDecl *Object =
+        Member && Member->getMethodDecl()
+            ? Member->getMethodDecl()->getParent()
+            : nullptr;
+    if (Object && Object->hasDefinition())
+      for (const Decl *Each : Object->getDefinition()->decls())
+        if (const auto *Alias = dyn_cast<TypedefNameDecl>(Each);
+            Alias && Alias->getIdentifier() && Alias->getName() == Kind)
+          Result.Class = Alias->getUnderlyingType()->getAsCXXRecordDecl();
+  }
+  // Of a member function called on an object, past its object.
+  if (Member && !isa<CXXMemberCallExpr>(Call))
+    ++Result.Offset;
+  return Result;
+}
+
 bool inConstructMachinery(const Expr *E, ASTContext &Context) {
   DynTypedNode Node = DynTypedNode::create(*E);
   for (int Depth = 0; Depth < 256; ++Depth) {
@@ -10346,10 +10427,10 @@ bool inConstructMachinery(const Expr *E, ASTContext &Context) {
     if (Node.get<LambdaExpr>())
       return false;
     if (const auto *Function = Node.get<FunctionDecl>()) {
+      // A function of ConstructionFunctions, and the members of
+      // `NMib::TCConstruct`, which `fg_Construct` gives on to.
       const auto *Method = dyn_cast<CXXMethodDecl>(Function);
-      const std::string Name = Function->getQualifiedNameAsString();
-      return Name == "NMib::fg_ConstructObject" ||
-             Name == "std::construct_at" ||
+      return !constructionEntryOf(Function).empty() ||
              (Method && Method->getParent()->getQualifiedNameAsString() ==
                             "NMib::TCConstruct");
     }
