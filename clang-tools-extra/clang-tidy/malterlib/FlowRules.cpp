@@ -9477,19 +9477,39 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
   // but a local (it can be the pointer), unless into a member of a number or
   // enumeration type reached by its name, not of a union (which can't be
   // it); the end of an
-  // object whose destructor isn't trivial. A construction of Member's own
-  // class (a value a removal assigns, `Member = {}`) runs the collection's
-  // own code, trusted as its accessors are.
+  // object whose destructor isn't trivial. A construction or the end of an
+  // object of Member's own class (a value a removal assigns, `Member = {}`,
+  // and its temporary's end) runs the collection's own code, trusted as its
+  // accessors are. The clearing of another pointer declared so of Member on
+  // the same object, `X.m_pSecond = nullptr`, is the same condition, of
+  // that pointer.
   const CXXRecordDecl *MemberClass =
       Member->getType()->getAsCXXRecordDecl();
+  auto OfMemberClass = [&](const CXXRecordDecl *Class) {
+    return Class && MemberClass &&
+           Class->getCanonicalDecl() == MemberClass->getCanonicalDecl();
+  };
+  auto ClearsAnother = [&](const CInstruction &Each) {
+    if (Each.Op != EOp::Store || Each.Operands.size() != 1 ||
+        Each.Operands[0].Kind != EOperand::Null)
+      return false;
+    const std::optional<CAccess> Into = accessOf(Each.Target);
+    if (!Into)
+      return false;
+    return llvm::any_of(entryClearedPointers(Member),
+                        [&](const FieldDecl *Other) {
+                          CAccess OtherSlot = Object;
+                          OtherSlot.Steps.push_back(
+                              {static_cast<int>(EStep::Field), Other, -1});
+                          return Other != Pointer && *Into == OtherSlot;
+                        });
+  };
   auto Disturbs = [&](const CInstruction &Each) {
     switch (Each.Op) {
     case EOp::Construct:
       if (const auto *Constructor =
               dyn_cast_or_null<CXXConstructorDecl>(Each.Declaration);
-          Constructor && MemberClass &&
-          Constructor->getParent()->getCanonicalDecl() ==
-              MemberClass->getCanonicalDecl())
+          Constructor && OfMemberClass(Constructor->getParent()))
         return false;
       return true;
     case EOp::Suspend:
@@ -9502,6 +9522,8 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
     case EOp::RampRet:
       return true;
     case EOp::Store: {
+      if (ClearsAnother(Each))
+        return false;
       const std::optional<CAccess> Into = accessOf(Each.Target);
       if (Into && !Into->Steps.empty() &&
           std::get<0>(Into->Steps.back()) == static_cast<int>(EStep::Field))
@@ -9518,10 +9540,12 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
              });
     }
     case EOp::Ends:
-      return llvm::any_of(Each.Ends, [](const CEnd &End) {
+      return llvm::any_of(Each.Ends, [&](const CEnd &End) {
         const auto *Destructor =
             dyn_cast_or_null<CXXDestructorDecl>(End.Destructor);
-        return End.Destructor && !(Destructor && Destructor->isTrivial());
+        return End.Destructor &&
+               !(Destructor && (Destructor->isTrivial() ||
+                                OfMemberClass(Destructor->getParent())));
       });
     case EOp::Field:
     case EOp::Base:

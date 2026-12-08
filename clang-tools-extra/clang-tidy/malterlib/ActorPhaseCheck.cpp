@@ -1264,6 +1264,12 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     if (const auto *Declared = Result.Nodes.getNodeAs<Decl>(Bound);
         Declared && entryClearedName(Declared))
       checkEntryClearedDeclaration(Declared, Context);
+  // The class rule (checkEntriesOfClass) of a class that declares a pointer
+  // member of either kind that holds entries of a member: DMibActorEntriesOf
+  // or DMibActorEntryCleared, not a misuse.
+  if (const auto *Field = Result.Nodes.getNodeAs<FieldDecl>("annotatedField");
+      Field && (entriesOfDeclaration(Field) || creditedEntryCleared(Field)))
+    checkEntriesOfClass(dyn_cast<CXXRecordDecl>(Field->getParent()));
   for (const char *Id : {"annotatedParameter", "annotatedVariable",
                          "annotatedField", "annotatedFunction"})
     if (const auto *Declared = Result.Nodes.getNodeAs<DeclaratorDecl>(Id);
@@ -2064,8 +2070,6 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
         return;
       }
       checkEntriesOfDeclaration(Declared, Context);
-      if (const auto *Field = dyn_cast<FieldDecl>(Declared))
-        checkEntriesOfClass(dyn_cast<CXXRecordDecl>(Field->getParent()));
       return;
     }
   if (const auto *Cast = Result.Nodes.getNodeAs<ExplicitCastExpr>("constCast")) {
@@ -2516,11 +2520,16 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     const auto *Unary =
         Address ? dyn_cast<UnaryOperator>(Address->IgnoreParenImpCasts())
                 : nullptr;
-    // `std::destroy_at` destroys the object; the others make it again or
+    // `std::destroy_at` destroys the object, and making it again where it
+    // is, `new (&mp_State) CState{}` or `std::construct_at(&mp_State)`, ends
+    // the old one: each ends it whole, with everything it holds; the others
     // write its bytes.
     const auto *Call = dyn_cast<CallExpr>(Placement);
-    const bool Destroys = Call && Call->getDirectCallee() &&
-                          isNamedAs(Call->getDirectCallee(), "::std::destroy_at");
+    const bool Destroys =
+        isa<CXXNewExpr>(Placement) ||
+        (Call && Call->getDirectCallee() &&
+         (isNamedAs(Call->getDirectCallee(), "::std::destroy_at") ||
+          isNamedAs(Call->getDirectCallee(), "::std::construct_at")));
     if (Unary && Unary->getOpcode() == UO_AddrOf)
       checkFlagHolderAssignment(Placement, Unary->getSubExpr(), Context,
                                 /*Pointee=*/false, Destroys);

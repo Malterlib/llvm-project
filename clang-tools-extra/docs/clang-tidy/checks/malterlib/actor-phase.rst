@@ -1233,7 +1233,15 @@ coroutine but the constructor and destructor of its class acting on their
 object, is checked: the pointer of the same object must be set to null with
 nothing in between that can suspend, call other code, write memory or end an
 object whose destructor isn't trivial, either before the removal on every way
-to it or after it on every way out of it. A removal of one entry, given its
+to it or after it on every way out of it. Constructing or ending an object of
+``Member``'s own class (the temporary of ``Member = {}``) runs the
+collection's own code and is no disturbance, and setting another pointer
+declared of the same ``Member`` on the same object to null is that pointer's
+own clearing: two pointers cleared one after the other around one removal are
+each cleared. Where the object that holds both ends as a whole (destroyed,
+``std::destroy_at``, made again where it is by ``std::construct_at`` or
+placement ``new``, or by what an owning pointer of it does), there is no
+removal. A removal of one entry, given its
 pointer or a reference to it held in a local that isn't changed in between,
 may instead come after a test that the pointer isn't that entry (``==`` on the
 way where it is false, ``!=`` where it is true). Anything else is reported at
@@ -1249,6 +1257,11 @@ synchronous step as the store: an entry looked up before a suspension may have
 been removed during it. What is read from the pointer is an entry of
 ``Member`` where it is read; kept across a suspension it is reported by
 malterlib-coroutine-actor-reference, as any pointer into the actor's data.
+
+A class that declares such a pointer has each copy and move constructor and
+assignment deleted or written, as for ``DMibActorEntriesOf``: a defaulted or
+implicit one is reported (at it, or at the class), since a copy's pointer
+would point into the source's member, cleared with the source's entries only.
 
 The declaration is reported, and credits nothing, on anything but a non-static,
 non-``mutable`` pointer member, when the class itself declares no one

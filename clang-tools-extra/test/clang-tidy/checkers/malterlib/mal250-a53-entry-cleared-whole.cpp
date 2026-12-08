@@ -68,7 +68,10 @@ namespace NHolder
 
 	struct CTrust : CActor
 	{
+		// Copyable and movable here (the model CActorInternal is, the real one isn't), which the cases below use: the
+		// class rule reports it (Assignment 55 item 4).
 		struct CInternal : NMib::NConcurrency::CActorInternal
+// CHECK-MESSAGES: :[[@LINE-1]]:10: warning: 'CInternal' declares 'm_pPrimaryListen', a member declared to hold entries of 'm_Listen' (DMibActorEntryCleared), but its copy constructor has no body of its own{{.*}}
 		{
 			TCMap<CStr, CEntry> m_Listen;
 			DMibActorEntryCleared(m_Listen) CEntry *m_pPrimaryListen = nullptr;
