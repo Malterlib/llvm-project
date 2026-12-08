@@ -1539,6 +1539,48 @@ entry, not a view of the outer collection (its type can't refer to the outer
 class), so it isn't followed; nothing credits an entry of the inner
 collection.
 
+Stated limits
+-------------
+
+What the rules above leave, in one place (each is also said where its rule
+is):
+
+- The phase rule trusts the configuration's lists for the containers they
+  name: a function of a ``NodeStableContainers`` class removes only by the
+  names of ``RemovingMethods``, and one of a buffer owner moves its elements
+  unless it is element access or iteration; a function of theirs that
+  removes by another name isn't seen.
+- A user's collection or an intrusive list (``DMibListLinkDS_List``, of
+  neither list) whose functions link, unlink or hand out its nodes through
+  pointers is reported at each call of them, also an insertion or a lookup
+  that returns a pointer into a node, a reorder (``f_Reverse``) or a
+  transfer into it; a function its proof reaches again (recursion) is
+  reported too. An entry removed from it through another list of the same
+  kind, which the list's own API forbids, isn't seen.
+- A removal in a body the checks never compile (another unit's function
+  without a visible body is given away where it is called, unless declared
+  ``DMibRemovesNoEntries``, whose body is verified where it is compiled);
+  a generic lambda that is never instantiated; a generic lambda given to a
+  template without a body.
+- The bytes of a pointer copied, ``memcpy(&Kept, &pSelf, sizeof pSelf)``,
+  are no cast of an address and aren't followed; a write of an object's
+  representation outside the views and placement functions above.
+- An inner collection of a nested annotated collection (above).
+- ``DMibActorEntryCleared``: a test kept in a local and checked after the
+  removal, a test after the removal, a removal by key after a test of what
+  the key finds, a clearing done by a function the removing body calls, an
+  iterator's ``f_Remove()``, a removal through a local reference or pointer
+  alias of the holder whose clearing names the holder another way, a store
+  from an iterator or a range-for element: reported though correct. The
+  constructor and destructor of the member's class acting on their object
+  aren't checked: a pointer the constructor sets and a removal after it in
+  the same constructor leave it dangling unseen.
+- ``DMibOwnActor``: an actor parameter of a static or free function given on
+  through ``fg_Construct``'s forwarding reference, or as ``&_App`` of a
+  reference parameter, is reported at that construction inside the function,
+  not at the function's callers; a forwarding template that constructs with
+  what it is given is reported inside the template.
+
 Options
 -------
 
