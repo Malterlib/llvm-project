@@ -2600,11 +2600,11 @@ struct CRound105Map : TCMap<int, int>
 struct CRound105NamedOperator : CPhaseActor
 {
 	DMibActorEntries(Destroy) CRound105Map mp_Items;
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_Items' is declared DMibActorEntries, but its type, 'CRound{{.*}}
 
 	void f_Remove(CRound105Map const &_Other)
 	{
 		mp_Items.operator-=(_Other);
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Remove'; change it in a function of that phase (DMibActorPhase) [malterlib-actor-phase]
 	}
 };
 
@@ -3629,6 +3629,7 @@ struct CAddOnly : TCMap<int, int> {
 };
 struct CApp : CActor {
   DMibActorEntries(Destroy) CAddOnly m_Items;
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'm_Items' is declared DMibActorEntries, but its type, 'CAddOnl{{.*}}
   void f_Add(CAddOnly const &_Other) { m_Items += _Other; }
 };
 }
@@ -4046,6 +4047,7 @@ namespace NRound236
 	struct CApp : CActor
 	{
 		DMibActorEntries(Destroy) CItems mp_Items;
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'mp_Items' is declared DMibActorEntries, but its type, 'CItems{{.*}}
 		DMibActorEntries(Destroy) TCMap<int, int> mp_Values;
 		CApp *m_pOther;
 
@@ -4085,6 +4087,7 @@ struct CRound339Entries
 struct CRound339App : CPhaseActor
 {
 	DMibActorEntries(Destroy) CRound339Entries mp_Items;
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'mp_Items' is declared DMibActorEntries, but its type, 'CRound{{.*}}
 	void f_Test() { mp_Items.f_Level4(); }
 };
 

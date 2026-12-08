@@ -13,9 +13,9 @@
 // spelled here because neither the engine nor the framework has it yet (today the engine ignores it: C1-C3 are reported now).
 // After P1c: C1-C3 clean; W1, W3 reported at the call as today; W2 reported at the return in f_FindHinted's body
 // ("... may be that argument, a part of it, or what is reached through it ...") and its caller credited.
-// Assignment 55 item 1: the model collection's f_FindEqual returns a pointer into a node it reaches through its pointer
-// member, which the phase rule's proof (its own walk) can't follow: each call of it on an annotated collection is reported
-// as given away (the lines pinned the old proof, which read a node pointer as a value).
+// Assignment 56 item 2: the model collection TCKeyed stands for the framework's TCMap and is listed in the options file
+// (NodeStableContainers), so what its functions do is decided by the lists: its f_FindEqual is a lookup (Assignment 55's
+// lines, "given away" by the proof, are gone with the proof).
 #include "malterlib-actor-phase.h"
 #include "malterlib-not-given-back.h"
 // A model collection's lookup or insertion: a part of the collection, read by its const view.
@@ -50,16 +50,12 @@ namespace NP1c
 		DMibActorEntriesOf(mp_ByDesc) CE *mp_pDesc = nullptr;
 		DMibActorEntriesOf(mp_ById) CE *mp_pId = nullptr;
 		void f_C1(CDesc const *_pDesc) { mp_pDesc = mp_ByDesc.f_FindEqual(_pDesc); }       // C: a pointer key (the SQLite backend's shape)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:47: warning: 'mp_ByDesc' is given away here, to 'f_FindEqual{{.*}}
 		void f_C2(CDesc const *_pDesc) { if (auto *p = mp_ByDesc.f_FindEqual(_pDesc)) mp_pDesc = p; }
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:50: warning: 'mp_ByDesc' is given away here, to 'f_FindEqual{{.*}}
 		void f_C3(CHint const &_Hint) { mp_pId = mp_ById.f_FindEqual(_Hint.m_pEntry->m_V); } // C: a key computed from what holds an element pointer
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:44: warning: 'mp_ById' is given away here, to 'f_FindEqual{{.*}}
 		void f_W1(CHint const &_Hint) { mp_pId = mp_ById.f_FindByHint(_Hint); }            // W: an undeclared parameter given what can give back
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:44: warning: 'mp_pId' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but what is given to it{{.*}}
 		void f_W2(CHint const &_Hint) { mp_pId = mp_ById.f_FindHinted(_Hint); }            // W: reported in f_FindHinted at its return
 		void f_W3(CApp &_Other, CDesc const *_pDesc) { mp_pDesc = _Other.mp_ByDesc.f_FindEqual(_pDesc); } // W: another object's map
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:61: warning: 'mp_ByDesc' is given away here, to 'f_FindEqual{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:61: warning: 'mp_pDesc' is declared to point to an entry of 'mp_ByDesc' (DMibActorEntriesOf), but what is given t{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:61: warning: 'mp_pDesc' is declared to point to an entry of 'mp_ByDesc' (DMibActorEntriesOf), but what is given t{{.*}}
 	};
 }

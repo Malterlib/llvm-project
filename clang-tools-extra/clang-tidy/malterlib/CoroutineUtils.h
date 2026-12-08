@@ -717,6 +717,24 @@ bool isSharedPointerType(QualType Type, const ASTContext &Context);
 /// held by value), like a `TCVector` with an inline or static allocator.
 bool isBufferOwningType(QualType Type, const ASTContext &Context);
 
+/// Whether \p Type (past arrays) is a container the configuration lists: a
+/// class of NodeStableContainers or a buffer owner (isBufferOwningType), by
+/// its canonical class itself: a specialization of a listed template, not a
+/// class derived from one or an alias that only names one. The only classes
+/// whose member functions the phase rule decides (by RemovingMethods,
+/// IteratorMethods and movesElements) and so the only ones a member declared
+/// `DMibActorEntries`, or the Member `DMibActorEntryCleared(Member)` and
+/// `DMibActorEntriesOf(Member)` name, may be of.
+bool isListedContainer(QualType Type, const ASTContext &Context);
+
+/// Whether the data member \p Field is of a class (or a reference or pointer
+/// to one) that isn't a listed container (isListedContainer), where its type
+/// is known (not dependent):
+/// `DMibActorEntries` on it is a misuse that credits nothing, and so is a
+/// Member of that class named by `DMibActorEntryCleared` or
+/// `DMibActorEntriesOf`.
+bool unlistedCollection(const FieldDecl *Field);
+
 /// Whether \p Type, also what a pointer or reference to it is of, is a
 /// declared owner, whose accessors give entries of its own (RULES section
 /// 1): of the buffer kind of OwnerTypes alone (not `sharedbuffer`), laid out
@@ -2145,6 +2163,8 @@ EEntriesOfShape entriesOfShape(QualType Declared, const FieldDecl *Of,
 enum class EEntriesOfMisuse {
   None,
   Unresolved,
+  // Member's class isn't a listed container (unlistedCollection).
+  Unlisted,
   NotOwner,
   NoImplicitObject,
   ByValue,
@@ -2199,6 +2219,8 @@ enum class EEntryClearedMisuse {
   Mutable,
   NotPointer,
   Unresolved,
+  // Member's class isn't a listed container (unlistedCollection).
+  Unlisted,
   NotCollection,
   WithEntriesOf
 };

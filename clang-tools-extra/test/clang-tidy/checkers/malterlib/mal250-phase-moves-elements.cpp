@@ -5,7 +5,7 @@
 // growing, shrinking, reordering or reserving moves its elements, so a pointer to one dangles as after a removal. Every
 // non-const member function but element access and iteration (`operator[]`, `operator()`, a value operator,
 // IteratorMethods, BuiltInElementAccessMethods: f_GetFirst, f_GetLast, f_GetArray, front, back, data, at) is a change,
-// by its name and kind, whatever its body or declaration shows (DMibRemovesNoEntries credits element access only).
+// by its name and kind, whatever its body shows.
 
 #include "malterlib-actor-phase.h"
 
@@ -23,12 +23,12 @@ namespace NMovesElements
 
 		t_CData &operator [] (int _i) { return mp_pData[_i]; }
 		t_CData *f_GetArray() { return mp_pData; }
-		DMibRemovesNoEntries t_CData &f_GetFirst();
+		t_CData &f_GetFirst();
 		t_CData *begin() { return mp_pData; }
 		t_CData *end() { return mp_pData + mp_Len; }
 		int f_GetLen() const { return mp_Len; }
 		void f_Reserve(int _Capacity) { mp_Capacity = _Capacity; }
-		DMibRemovesNoEntries int f_Grow(int _MinLen);
+		int f_Grow(int _MinLen);
 		void f_Sort() {}
 		void f_Reverse() {}
 		t_CData &f_InsertLast(t_CData const &_Data) { ++mp_Len; return mp_pData[mp_Len - 1] = _Data; }
@@ -51,7 +51,7 @@ namespace NMovesElements
 			(void)mp_Vec.f_GetLen(); // C: const
 			mp_Vec.f_Reserve(8); // W: reallocates
 // CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Vec' is declared to lose entries only in Destroy{{.*}}
-			mp_Vec.f_Grow(8); // W: declared to remove no entry, but it reallocates
+			mp_Vec.f_Grow(8); // W: it reallocates
 // CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Vec' is declared to lose entries only in Destroy{{.*}}
 			mp_Vec.f_Sort(); // W: moves elements between slots
 // CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Vec' is declared to lose entries only in Destroy{{.*}}
@@ -68,13 +68,15 @@ namespace NMovesElements
 // CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Vec' is declared to lose entries only in Destroy{{.*}}
 		}
 
-		// A collection of neither list (a user's own class) has no entries credited: only its removals matter.
+		// A collection of neither list (a user's own class) can't be declared DMibActorEntries: a misuse at the declaration,
+		// crediting nothing (Assignment 56).
 		struct CBag { CEntry *f_Add() { return nullptr; } void f_Reserve(int) {} };
 		DMibActorEntries(Destroy) CBag mp_Bag;
+// CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'mp_Bag' is declared DMibActorEntries, but its type, 'CBag', i{{.*}}
 		void f_Bag()
 		{
 			mp_pCur = mp_Bag.f_Add(); // C
-			mp_Bag.f_Reserve(4); // C: proven harmless
+			mp_Bag.f_Reserve(4); // C: not judged (the misuse)
 		}
 
 		DMibActorPhase(Destroy) void f_Destroy(CEntry const &_Entry)

@@ -104,16 +104,19 @@ namespace NA33Iteration
 	{
 		DMibActorEntries(Destroy) TCMap<int, CEntry> mp_Map;
 		DMibActorEntries(Destroy) TCIntrusiveList<CEntry> mp_Linked;
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:53: warning: 'mp_Linked' is declared DMibActorEntries, but its type, 'TCInt{{.*}}
 		DMibActorEntriesOf(mp_Map) TCMap<int, CEntry *> mp_ByOrder;
 		DMibActorEntriesOf(mp_Map) TCOdd<CEntry *> mp_Odd;
 		DMibActorEntriesOf(mp_Map) TCIntrusiveList<CEntry> mp_Queue;
 		DMibActorEntriesOf(mp_Map) CEntry *mp_pCur = nullptr;
 		DMibActorEntriesOf(mp_Linked) CEntry *mp_pLinked = nullptr;
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:41: warning: 'mp_pLinked' is declared DMibActorEntriesOf(mp_Linked), but th{{.*}}
 		TCMap<int, CEntry> mp_Unannotated;
 
 		void fp_Use(DMibActorEntriesOf(mp_Map) CEntry &_Entry);
 		void fp_UsePointer(DMibActorEntriesOf(mp_Map) CEntry *_pEntry);
 		void fp_UseLinked(DMibActorEntriesOf(mp_Linked) CEntry &_Entry);
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:59: warning: '_Entry' is declared DMibActorEntriesOf(mp_Linked), but the ty{{.*}}
 
 		// P4a: Member's own iterators.
 		void f_Iterators()
@@ -243,8 +246,7 @@ namespace NA33Iteration
 			Local.f_Insert(_Foreign);
 			for (auto Iter = mp_Linked.f_GetIterator(); Iter; ++Iter)
 			{
-				fp_UseLinked(*Iter); // W: an intrusive Member (the relink below)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:18: warning: '_Entry' is declared to point to an entry of 'mp_Linked' (DMibActorEntriesOf), b{{.*}}
+				fp_UseLinked(*Iter); // C (Assignment 56: an intrusive Member is no listed container: mp_Linked's annotation is a misuse, and so is _Entry's)
 				Local.f_InsertFirst(*Iter);
 			}
 			for (auto Iter = mp_Queue.f_GetIterator(); Iter; ++Iter)

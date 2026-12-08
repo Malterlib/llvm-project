@@ -133,6 +133,38 @@ NodeStableContainers:
   - TCMapWithPool
   - TCSetWithPool
   - TCLinkedList
+  # The tests' models of the framework's node-stable containers (a pool of
+  # entries, a keyed map, a list), which DMibActorEntries may only be written
+  # on as listed containers.
+  - TCPool
+  - TCPool27
+  - TCPoolA
+  - TCPoolList
+  - TCKeyed
+  # Lists of the in-place tests, by their namespaces: a TCList of other tests
+  # is an intrusive collection or a DMibSetInConstructor member.
+  - NInPlaceCredit::TCList
+  - NDefaultInPlace::TCList
+  - NV::TCList
+  - NB2::TCList
+  - NB::TCList
+  - NA45GenericCaptures::TCList
+  # The prelude's list iterated by free functions; the owners recognised by
+  # their iterators' structure; maps with a handle at namespace scope, a view
+  # of their own and an iterator with a destructor.
+  - NMib::NContainer::TCFreeList
+  - NR355I::TCList
+  - NR355I::TCOutside
+  - NR355I::TCValList
+  - TCUndeclaredMap
+  - TCSelfMap
+  - CDestructedMap
+  # Sets with explicit-object functions and operators, as TCSet has; a list
+  # whose implementation members are named from outside.
+  - NRound175::CSet
+  - NRound200::CSet
+  - NRound213::CSet
+  - ::CList
 # The futures, whose destruction doesn't end what makes their results.
 FutureTypes:
   - TCFuture
@@ -379,6 +411,9 @@ OwnerTypes:
   - TCWeakPointer=weak
   - TCUniquePointer=unique
   - TCVector=buffer
+  # The tests' models of TCVector, iterated by free functions.
+  - NR322::TCFreeIterated=buffer
+  - NR322::TCAnnotatedIterated=buffer
   - 'TCStr<CStrTraits_CStr*>=sharedbuffer'
   # The hand-written owners of the actor-phase tests.
   - TCRound57Unique=unique

@@ -59,11 +59,15 @@ struct TCBodyMap
 };
 
 // F1: the non-const member functions of the collection that no name list
-// classifies: a view of it, itself, a function proven harmless, or reported.
+// classifies: a view of it, itself, or harmless by the lists. A user's
+// collection class (TCBodyMap, which no list names) can't be declared
+// DMibActorEntries: a misuse at the declaration, crediting nothing
+// (Assignment 56), so its calls below are no longer judged.
 struct CViews : CPhaseActor
 {
 	DMibActorEntries(Destroy) TCMap<CStr, CEntry> mp_Map;
 	DMibActorEntries(Destroy) TCBodyMap<CStr, CEntry> mp_Body;
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'mp_Body' is declared DMibActorEntries, but its type, 'TCBodyM{{.*}}
 
 	void f_A14() // W
 	{
@@ -101,38 +105,33 @@ struct CViews : CPhaseActor
 	{
 		mp_Body.f_Touch();
 	}
-	void f_ViewDrop() // W
+	void f_ViewDrop() // C (mp_Body is a misuse, Assignment 56)
 	{
 		mp_Body.f_View().f_Drop();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Body' is declared to lose entries only in Destroy, but i{{.*}}
 	}
 	void f_ViewCount() // C
 	{
 		(void)mp_Body.f_View().f_Count();
 	}
-	void f_Self() // W
+	void f_Self() // C (mp_Body is a misuse, Assignment 56)
 	{
 		mp_Body.f_Self().f_Clear();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Body' is declared to lose entries only in Destroy, but i{{.*}}
 	}
 	void f_SelfRead() // C
 	{
 		(void)mp_Body.f_Self().f_GetLen();
 	}
-	void f_ClearByView() // W
+	void f_ClearByView() // C (mp_Body is a misuse, Assignment 56)
 	{
 		mp_Body.f_ClearByView();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Body' is declared to lose entries only in Destroy, but i{{.*}}
 	}
-	void f_GiveAway() // W
+	void f_GiveAway() // C (mp_Body is a misuse, Assignment 56)
 	{
 		mp_Body.f_GiveAway();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Body' is declared to lose entries only in Destroy, but i{{.*}}
 	}
-	void f_Opaque() // W
+	void f_Opaque() // C (mp_Body is a misuse, Assignment 56)
 	{
 		mp_Body.f_Opaque();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Body' is given away here, to 'f_Opaque', where the check{{.*}}
 	}
 	DMibActorPhase(Destroy) void f_DestroyView() // C
 	{
@@ -140,10 +139,9 @@ struct CViews : CPhaseActor
 		It.f_Remove();
 		mp_Body.f_View().f_Drop();
 	}
-	DMibActorPhase(Destroy) void f_DestroyOpaque() // W
+	DMibActorPhase(Destroy) void f_DestroyOpaque() // C (as above)
 	{
 		mp_Body.f_Opaque();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Body' is given away here, to 'f_Opaque', where the check{{.*}}
 	}
 };
 

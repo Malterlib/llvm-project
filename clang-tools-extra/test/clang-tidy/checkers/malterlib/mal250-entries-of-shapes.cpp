@@ -600,6 +600,7 @@ struct CEntries320 : CDistributedAppActor
 	NShapes::TCLinkedList<CPoolEntry> mp_Other;
 	DMibActorEntriesOf(mp_Pool) NR320::TCIndex<CPoolEntry *> mp_Index;
 	DMibActorEntries(Destroy) DMibActorEntriesOf(mp_Stopping) NR320::TCIndex<CPoolEntry *> mp_Double;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:89: warning: 'mp_Double' is declared DMibActorEntries, but its type, 'NR320{{.*}}
 	DMibActorEntriesOf(mp_Pool) CPoolEntry &m_rCurrent;
 };
 

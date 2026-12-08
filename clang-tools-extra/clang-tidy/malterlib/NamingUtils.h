@@ -1456,8 +1456,8 @@ inline bool hasConstObject(const CXXMethodDecl *Method) {
 }
 
 /// The object a body of \p Function works on, the one notion of it for what
-/// asks what a body does with its object (callsOwnMethod, the phase rule's
-/// proof and DMibRemovesNoEntries): of a member function that isn't static,
+/// asks what a body does with its object (callsOwnMethod): of a member
+/// function that isn't static,
 /// `this`, or of one with an explicit object, that parameter, `this CColl
 /// &_Self`, of \p Function's own declaration (give the definition for its
 /// body's). \p bExists: whether there is one, not of a static or free

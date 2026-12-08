@@ -44,8 +44,6 @@ public:
     EntriesOfClassesChecked.clear();
     WrittenMisuses.clear();
     References.clear();
-    HarmlessDecided.clear();
-    HarmlessDeciding.clear();
     Unit = nullptr;
   }
   void onEndOfTranslationUnit() override;
@@ -54,27 +52,17 @@ public:
   }
 
 private:
-  /// What a proof (provenHarmless) found in the body it walks: a change of
-  /// the object or of a part of it (checkChange), or what the rule would
-  /// report as given away or not followed (reportGivenAway).
-  struct CProof {
-    bool bChanges = false;
-    bool bUnfollowed = false;
-  };
   /// The collection the phase rule's walk follows (checkEntriesUse,
   /// checkIterator, checkIteratorUses, checkView, classifyCall, checkChange,
-  /// reportGivenAway): a member declared DMibActorEntries or
-  /// DMibActorEntryCleared, whose changes are reported; or in a proof
-  /// (provenHarmless) the object of a body or a part of it, whose changes the
-  /// proof records instead.
+  /// reportGivenAway): a member declared DMibActorEntries, or a Member a
+  /// pointer is declared DMibActorEntryCleared of, whose changes are
+  /// reported.
   struct CWalked {
-    /// The member, null in a proof.
+    /// The member.
     const FieldDecl *Field = nullptr;
-    /// The collection's class: the member's type past arrays, or the class of
-    /// what the proof walks.
+    /// The collection's class: the member's type past arrays, or what a
+    /// pointer or reference data member of it refers to.
     QualType Collection;
-    /// In a proof, what it found.
-    CProof *Proof = nullptr;
     /// Reached through a pointer or reference data member that isn't to the
     /// collection itself (a node it links, another object): what changes
     /// through it can't be followed, a change is reported as given away
@@ -84,10 +72,8 @@ private:
     CWalked(const FieldDecl *Field)
         : Field(Field),
           Collection(Field->getType()->getBaseElementTypeUnsafe(), 0) {}
-    CWalked(QualType Collection, CProof *Proof)
-        : Collection(Collection), Proof(Proof) {}
-    /// The same walk of another collection: a part held by value
-    /// (\p Unfollowable false) or what a pointer or reference member refers to.
+    /// The same walk of what a pointer or reference data member refers to
+    /// that isn't the collection itself.
     CWalked of(QualType Other, bool Unfollowable) const {
       CWalked Result = *this;
       Result.Collection = QualType(Other->getBaseElementTypeUnsafe(), 0);
@@ -107,8 +93,7 @@ private:
                        const Expr *Object);
   /// A data member \p Data of the collection named at \p Member: its
   /// implementation, changed where it isn't only read; a pointer or
-  /// reference member followed to what it refers to; in a proof, a part held
-  /// by value walked as a collection of its own class (provenHarmless).
+  /// reference member followed to what it refers to.
   void checkDataMember(const MemberExpr *Member, const FieldDecl *Data,
                        const CWalked &Walked, unsigned Phases,
                        ASTContext &Context, int Depth, const Expr *Object);
@@ -127,11 +112,13 @@ private:
                  ASTContext &Context, const Expr *Object, int Depth);
   /// The closed list of a member function \p Method called on the collection
   /// \p Field (\p OnView: on a view of it) that the operator kinds and the
-  /// destructor don't decide: removing (RemovingMethods, or calling one on
-  /// its object), iterator-making (IteratorMethods), giving the collection
-  /// itself or a view of it, which are followed, proven harmless
-  /// (provenHarmless), or else reported where it is called
-  /// (reportGivenAway). \p Call is null where it is only named, at \p Named.
+  /// destructor don't decide, by the configuration's lists, of a listed
+  /// container (unlistedCollection): removing (RemovingMethods, or of a view
+  /// calling one on its object), iterator-making (IteratorMethods), giving
+  /// the collection itself or a view of it, which are followed, giving what
+  /// isn't followed, given a callable or virtual, which are reported where
+  /// it is called (reportGivenAway), or else harmless. \p Call is null where
+  /// it is only named, at \p Named.
   void classifyCall(const CXXMethodDecl *Method, CMemberCall Call,
                     const Expr *Named, bool OnView, const CWalked &Walked,
                     unsigned Phases, ASTContext &Context, const Expr *Object,
@@ -163,38 +150,6 @@ private:
   void checkRepresentationCast(const Expr *Site, QualType To,
                                const Expr *Operand, bool ObjectView,
                                ASTContext &Context);
-  /// Verifies DMibRemovesNoEntries on \p Function, a definition: its body
-  /// is proven harmless by the proof a call that sees it uses
-  /// (provenHarmless), else reported once at the written declaration.
-  void verifyRemovesNoEntries(const FunctionDecl *Function);
-  /// What provenHarmless proves of a body, from the best to the worst.
-  enum class EHarmless {
-    /// Neither changes its object nor gives it away.
-    Harmless,
-    /// Changes its object or a part of it, and gives nothing away.
-    Removes,
-    /// Gives its object, a part of it or a view of it away where nothing
-    /// follows it, or has no body to walk.
-    Unproven
-  };
-  /// Whether a call of \p Function on an object of the collection class
-  /// \p Collection (\p OnView: on a view of it) can remove from it: the
-  /// phase rule's own walk (checkEntriesUse, or checkView of a view) of every
-  /// use in its seen body of its object (`this`, or its explicit object
-  /// parameter) and, through the walk, of each part the object holds by
-  /// value, as the collection; a change it finds is Removes, what the walk
-  /// would report as given away is Unproven. A function of a class of
-  /// NodeStableContainers is decided by the configuration's lists, which
-  /// name what of it removes (RemovingMethods) and makes iterators
-  /// (IteratorMethods): Harmless. Memoized per function, class and kind of
-  /// object; a function that its own proof reaches again is Unproven.
-  EHarmless provenHarmless(const FunctionDecl *Function,
-                           const CXXRecordDecl *Collection, bool OnView);
-  /// Of provenHarmless, of the translation unit: what is decided, and what
-  /// is being decided.
-  llvm::DenseMap<std::tuple<const Decl *, const Decl *, int>, EHarmless>
-      HarmlessDecided;
-  llvm::DenseSet<std::tuple<const Decl *, const Decl *, int>> HarmlessDeciding;
   /// Reports that the collection \p Field is given away at \p Site, to
   /// \p To where there is one, where nothing can follow it.
   void reportGivenAway(const Expr *Site, const CWalked &Walked,
@@ -238,6 +193,11 @@ private:
   /// Reports `DMibActorEntryCleared(Member)` where it is a misuse
   /// (entryClearedMisuse), once at the written declaration.
   void checkEntryClearedDeclaration(const Decl *Declared, ASTContext &Context);
+  /// Reports \p Written, declared \p Annotation, where its type (or that of
+  /// the \p Member it names), \p Type as instantiated, isn't a container the
+  /// configuration lists (unlistedCollection): a misuse that credits nothing.
+  void reportUnlisted(const NamedDecl *Written, StringRef Annotation,
+                      const FieldDecl *Member, QualType Type);
   /// The removals the phase rule's walk finds (checkChange) of a member a
   /// pointer of its class is declared `DMibActorEntryCleared` of, which the
   /// new engine's rows of that annotation verify; of the translation unit.

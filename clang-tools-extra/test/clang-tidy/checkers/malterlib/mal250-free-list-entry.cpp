@@ -9,14 +9,14 @@
 
 namespace NMal250
 {
-	// Owns the entries; they stay where they are. Bodiless: its insertion and access are declared to remove no entry
-	// (the phase rule's closed list credits them by the declaration).
+	// Owns the entries; they stay where they are (a TCLinkedList, which the options file lists: its insertion and access
+	// are decided by the lists).
 	template <typename t_CValue>
 	struct TCLinkedList
 	{
-		DMibRemovesNoEntries t_CValue &f_InsertLast();
+		t_CValue &f_InsertLast();
 		unsigned f_GetLen() const;
-		DMibRemovesNoEntries t_CValue *f_GetFirst();
+		t_CValue *f_GetFirst();
 		void f_Clear();
 	};
 
@@ -149,14 +149,14 @@ struct CPoolForever : CPhaseActor
 	NMal250::TCIntrusiveList<CPoolEntry> mp_FreeEntries;
 };
 
-// DMibActorEntries(Destroy) on the free list.
+// DMibActorEntries(Destroy) on the free list: an intrusive list, which no list of the options file names, so the
+// annotation is a misuse there that credits nothing (Assignment 56; the pops below were changes before).
 struct CFreeDestroy : CPhaseActor
 {
 	TCFuture<int> f_CheckoutPopOnly()
 	{
 		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
 		CPoolEntry *pEntry = mp_FreeEntries.f_Pop();
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:24: warning: 'mp_FreeEntries' is declared to lose entries only in Destroy{{.*}}
 		co_await fg_Connect();
 		co_return pEntry->m_Client;
 // CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
@@ -164,6 +164,7 @@ struct CFreeDestroy : CPhaseActor
 
 	NMal250::TCLinkedList<CPoolEntry> mp_Pool;
 	DMibActorEntries(Destroy) NMal250::TCIntrusiveList<CPoolEntry> mp_FreeEntries;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:65: warning: 'mp_FreeEntries' is declared DMibActorEntries, but its type, '{{.*}}
 };
 
 // DMibActorEntries() on the free list.
@@ -173,7 +174,6 @@ struct CFreeForever : CPhaseActor
 	{
 		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
 		CPoolEntry *pEntry = mp_FreeEntries.f_Pop();
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:24: warning: 'mp_FreeEntries' is declared to never lose entries, but is c{{.*}}
 		co_await fg_Connect();
 		co_return pEntry->m_Client;
 // CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'pEntry' refers into the data of the actor and is used after{{.*}}
@@ -181,6 +181,7 @@ struct CFreeForever : CPhaseActor
 
 	NMal250::TCLinkedList<CPoolEntry> mp_Pool;
 	DMibActorEntries() NMal250::TCIntrusiveList<CPoolEntry> mp_FreeEntries;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:58: warning: 'mp_FreeEntries' is declared DMibActorEntries, but its type, '{{.*}}
 };
 
 // Both annotated (Destroy).
@@ -190,7 +191,6 @@ struct CBothDestroy : CPhaseActor
 	{
 		auto CheckDestroy = co_await f_CheckDestroyedOnResume();
 		CPoolEntry *pEntry = mp_FreeEntries.f_Pop();
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:24: warning: 'mp_FreeEntries' is declared to lose entries only in Destroy{{.*}}
 		if (!pEntry)
 			pEntry = &mp_Pool.f_InsertLast();
 		co_await fg_Connect();
@@ -201,6 +201,7 @@ struct CBothDestroy : CPhaseActor
 
 	DMibActorEntries(Destroy) NMal250::TCLinkedList<CPoolEntry> mp_Pool;
 	DMibActorEntries(Destroy) NMal250::TCIntrusiveList<CPoolEntry> mp_FreeEntries;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:65: warning: 'mp_FreeEntries' is declared DMibActorEntries, but its type, '{{.*}}
 };
 
 // The shape of the real code: declared null, assigned in a loop.
@@ -213,7 +214,6 @@ struct CRealShape : CPhaseActor
 		for (;;)
 		{
 			pEntry = mp_FreeEntries.f_Pop();
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:13: warning: 'mp_FreeEntries' is declared to lose entries only in Destroy{{.*}}
 			if (!pEntry)
 				pEntry = &mp_Pool.f_InsertLast();
 			break;
@@ -235,6 +235,7 @@ struct CRealShape : CPhaseActor
 
 	DMibActorEntries(Destroy) NMal250::TCLinkedList<CPoolEntry> mp_Pool;
 	DMibActorEntries(Destroy) NMal250::TCIntrusiveList<CPoolEntry> mp_FreeEntries;
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:65: warning: 'mp_FreeEntries' is declared DMibActorEntries, but its type, '{{.*}}
 };
 
 // The real code exactly (CPostgresDatabaseBackendActor::fp_CheckoutConnection

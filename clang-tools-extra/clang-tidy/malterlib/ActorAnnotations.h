@@ -90,15 +90,6 @@ inline constexpr llvm::StringLiteral AnnotationDistinct =
     "malterlib-distinct";
 inline constexpr llvm::StringLiteral AnnotationReturnsNew =
     "malterlib-returns-new";
-/// On a non-const member function of a collection class: it removes no entry
-/// of its object and gives no non-const view of it away. Verified where its
-/// body is seen, credited at the calls (the phase rule's closed list).
-inline constexpr llvm::StringLiteral AnnotationRemovesNoEntries =
-    "malterlib-removes-no-entries";
-/// The macro that writes AnnotationRemovesNoEntries, as the messages name it
-/// (a provisional name: the one place it is spelled).
-inline constexpr llvm::StringLiteral RemovesNoEntriesMacro =
-    "DMibRemovesNoEntries";
 /// On a pointer or reference parameter, or a pointer or reference data
 /// member: it is the actor that owns the function's or the object's work,
 /// the one it works for, `CStopper(DMibOwnActor CApp *_pThis)`,
@@ -280,8 +271,7 @@ bool bodilessFunction(const FunctionDecl *Function);
 /// bodiless function (bodilessFunction) it is a misuse credited nowhere
 /// (round 334): DMibReturnsPart, the thread-local result annotations,
 /// DMibStaticStorage and DMibActorEntriesOf on a result,
-/// DMibKeepsGivenFunction in the function and parameter form,
-/// AnnotationRemovesNoEntries.
+/// DMibKeepsGivenFunction in the function and parameter form.
 bool verifiedOnBody(StringRef Kind, bool OnParameter);
 
 /// The annotation of \p Kind written on \p Function or one of its

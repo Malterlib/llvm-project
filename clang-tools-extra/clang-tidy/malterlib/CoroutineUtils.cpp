@@ -2114,6 +2114,29 @@ bool isBufferOwningType(QualType Type, const ASTContext &Context) {
   return !Record || !hasRoomInside(Record, Context);
 }
 
+bool isListedContainer(QualType Type, const ASTContext &Context) {
+  // The canonical type alone: an alias's name is no class of the list.
+  Type = QualType(Type.getCanonicalType()->getBaseElementTypeUnsafe(), 0)
+             .getCanonicalType()
+             .getUnqualifiedType();
+  return Type->isRecordType() &&
+         (matchesTypeName(Type, vocabulary().NodeStableContainers.names(),
+                          Context) ||
+          isBufferOwningType(Type, Context));
+}
+
+bool unlistedCollection(const FieldDecl *Field) {
+  if (!Field || Field->getType()->isDependentType())
+    return false;
+  // A reference or pointer member declared so is an alias of the collection
+  // it refers to (followed as that collection): of that collection's class.
+  QualType Type = Field->getType().getNonReferenceType();
+  if (Type->isPointerType())
+    Type = Type->getPointeeType();
+  return Type->getBaseElementTypeUnsafe()->isRecordType() &&
+         !isListedContainer(Type, Field->getASTContext());
+}
+
 // Whether \p Type is a function object of SynchronousFunctionTypes, which
 // calls what it is made of where it is called: a local of one made of a
 // closure is that closure.
@@ -13349,6 +13372,8 @@ EEntriesOfMisuse entriesOfMisuse(const Decl *Declared,
   const FieldDecl *Of = entriesOfDeclaration(Declared);
   if (!Of)
     return EEntriesOfMisuse::Unresolved;
+  if (unlistedCollection(Of))
+    return EEntriesOfMisuse::Unlisted;
   if (!annotatedPhases(Of, AnnotationActorEntries))
     return EEntriesOfMisuse::NotOwner;
   // A parameter or a result names a member of the object its function is
@@ -13446,6 +13471,8 @@ EEntryClearedMisuse entryClearedMisuse(const Decl *Declared,
   const FieldDecl *Of = entryClearedDeclaration(Field);
   if (!Of)
     return EEntryClearedMisuse::Unresolved;
+  if (unlistedCollection(Of))
+    return EEntryClearedMisuse::Unlisted;
   if (entriesOfShape(Field->getType(), Of, Context) != EEntriesOfShape::Points)
     return EEntryClearedMisuse::NotCollection;
   if (entriesOfName(Field) || staticStorageOfDeclaration(Field))

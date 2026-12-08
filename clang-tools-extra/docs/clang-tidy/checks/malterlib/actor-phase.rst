@@ -1349,13 +1349,39 @@ would credit a use after the end. Such a phase needs its own rule first: the
 pointer forms (``DMibActorEntriesOf``) of a collection that loses entries in
 it a misuse.
 
-A member function called on the collection (or on a view of it) that no
-operator kind or name list decides is classified by one closed list:
+``DMibActorEntries`` is only for a member whose class is a container the
+options file lists: a class of ``NodeStableContainers`` (``TCMap``,
+``TCSet``, ``TCMapWithPool``, ``TCSetWithPool``, ``TCLinkedList``) or a
+buffer owner of ``OwnerTypes`` (``TCVector``), the class itself, a
+specialization of a listed template, also through an alias that names it, as
+an array of them, or as a reference or pointer member that refers to one (an
+alias of the collection, above). A class derived from a listed container, a
+user's collection class (a struct with maps and member functions of its own)
+and an intrusive list (``DMibListLinkDS_List``) are not: there the annotation
+is a misuse reported at the declaration, and it credits nothing ("is declared
+DMibActorEntries, but its type, 'CColl', is not a container the options file
+lists, which is a misuse: it credits nothing; annotate the container members
+inside it, or list the class (NodeStableContainers / OwnerTypes) if its
+functions keep the lists' promises"). The same message is given at a
+``DMibActorEntryCleared(Member)`` or ``DMibActorEntriesOf(Member)`` whose
+``Member`` is of such a class. Listing a class is the owner's trust that its
+functions keep the lists' promises (below). A holder, a struct or pimpl that
+contains annotated members (``CInternal`` with ``m_Listen``), stays what it is:
+each removal is a named use of an annotated member, or of a view, alias or
+iterator of it, in some body that is compiled somewhere, which the walk
+follows where that body is compiled; a call of a holder's member function is
+not a use of its members.
 
-- removing: a name of ``RemovingMethods``, or a body that calls one on its
-  object, or whose proof (below) reaches one: a change of the collection,
-  allowed only where removals are;
+A member function called on the collection (or on a view of it) is decided
+by its constness and its operator kind first (a const one only reads; the
+operators by their kind), then, of a buffer owner, by whether it moves the
+elements (below), then by one closed list, in this order:
+
+- removing: a name of ``RemovingMethods`` (on a view, also a function whose
+  body calls one on its object): a change of the collection, allowed only
+  where removals are;
 - iterator-making: a name of ``IteratorMethods``: the iterator is followed;
+- a view's destructor: nothing;
 - the collection itself: a result that is a non-const reference or pointer to
   the collection's class (or one it derives from or that derives from it):
   followed as the collection;
@@ -1372,70 +1398,24 @@ operator kind or name list decides is classified by one closed list:
 - given a callable (a lambda, a function object, a function pointer), like
   the collection's own visitors ``f_ForEach``, which can remove through what
   they are given between or after the calls, or virtual: reported;
-- proven harmless, from a SEEN body only (a function without a body, defined
-  in another unit or a library, is reported): the proof is this rule's own
-  walk, not a second classification. Every use of the body's object
-  (``this``, or of a function with an explicit object parameter that
-  parameter, ``this CColl &_Self``; also in the lambdas it makes and its
-  member initializers) is
-  walked as a use of the collection is in an ordinary function, by this list,
-  the iterator and view rules and the aliases; through it, each part the
-  object holds by value (a member, a member of one, a base, an array element)
-  is walked the same, as a collection of its own class, so what a part gives
-  (an iterator, a view, a pointer to it, its address) is followed as the rule
-  follows it. A pointer or reference member that isn't to the collection
-  itself (a node it links, another object) is no part: loaded, compared or
-  pointed elsewhere it changes nothing, and any change through it (a
-  removing or non-const call, a write, ``delete``, kept or given on) can't be
-  followed. The body is harmless when the walk finds no change and nothing
-  it would report as given away or not followed; a change makes the call a
-  change, what it can't follow is reported where the call is ("is given
-  away here, to ..."). A function the proof reaches again while it proves it
-  isn't proven. A function of a container the configuration decides is not
-  proven but decided by the lists asked before the proof: of a
-  ``NodeStableContainers`` class (``TCMap``, ``TCLinkedList``), whose
-  removing functions ``RemovingMethods`` names and iterators
-  ``IteratorMethods``, and of a buffer owner (below), whose functions but
-  element access and iteration move its elements: harmless. So lookups and
-  insertions of Malterlib's containers are harmless by the lists, and a
-  user's collection or an intrusive list (``DMibListLinkDS_List``, of neither
-  list) is proven from its bodies: one whose functions link, unlink or hand
-  out its nodes through pointers is reported at each call of them (a stated
-  limit: also an insertion or a lookup that returns a pointer into a node);
-- declared harmless: a non-const member function declared
-  ``DMibRemovesNoEntries`` ("removes no entry of its object and gives no
-  non-const view of it away"; a provisional name) on its first declaration,
-  for a collection class whose member functions are defined in another unit:
-  credited at every call, also where no body is seen (the proof above trusts
-  it the same at a call it walks). Where its body is seen it is verified by
-  the same proof, with its object as the whole collection of its class; a
-  body that can't be proven is reported at the definition ("is declared to
-  remove no entry of its object ... but its body removes from it" / "can't be
-  proven not to"). A body that calls a removing member function on its object
-  is still a removal at the call (``callsOwnMethod`` comes first). Misuses,
-  reported once at the written declaration and credited nowhere: on a free or
-  static function (no object; an explicit object parameter is its object, so
-  such a function is verified like any other), on a const member function
-  (also one whose explicit object is to const or a copy), on a virtual
-  function that isn't final (a call runs an override whose body isn't the
-  one verified), on a name of ``RemovingMethods``, on a later declaration
-  only, on a defaulted or deleted function, and on a parameter, variable or
-  member (the kind table). A call given a callable, or of a virtual function,
-  is reported before the declaration is asked;
-- everything else: reported where it is called.
+- of what a pointer or reference data member of it refers to that isn't the
+  collection (a node it links, another object; below): reported, a change
+  through it can't be followed;
+- everything else: harmless. What a function of a listed container does is
+  decided by the lists alone, never by its body: lookups, insertions and the
+  container's other functions that no list names neither remove nor are
+  followed into.
 
-Before that list, a collection that can move its elements: a declared owner
-of the buffer kinds of ``OwnerTypes`` (``TCVector``) that isn't of
-``NodeStableContainers``. Growing, shrinking, reordering or reserving it
-moves its elements, so a pointer to one dangles as after a removal: every
-non-const member function of it (or of a view of it), also an adding
-operator (``<<``, ``+=``), is a change, decided by its name and kind whatever
-its body or ``DMibRemovesNoEntries`` shows, except element access and
-iteration: ``operator[]``, ``operator()``, a value operator, the names of
-``IteratorMethods`` and the built-in element access names ``f_GetFirst``,
-``f_GetLast``, ``f_GetArray``, ``front``, ``back``, ``data``, ``at``, which go
-on to the list above. A collection of neither list (a user's own class) has
-no entries credited by the entries rule, so only its removals matter.
+Before that list, a collection that can move its elements: a buffer owner of
+``OwnerTypes`` (``TCVector``) that isn't of ``NodeStableContainers``.
+Growing, shrinking, reordering or reserving it moves its elements, so a
+pointer to one dangles as after a removal: every non-const member function of
+it (or of a view of it), also an adding operator (``<<``, ``+=``), is a
+change, decided by its name and kind whatever its body shows, except element
+access and iteration: ``operator[]``, ``operator()``, a value operator, the
+names of ``IteratorMethods`` and the built-in element access names
+``f_GetFirst``, ``f_GetLast``, ``f_GetArray``, ``front``, ``back``, ``data``,
+``at``, which go on to the list above.
 
 ``DMibActorPhase``, ``DMibActorPhaseEntry`` and ``DMibActorPhaseGuard`` are
 read from a function's first declaration, which every caller sees, also for
@@ -1549,19 +1529,16 @@ is):
   name: a function of a ``NodeStableContainers`` class removes only by the
   names of ``RemovingMethods``, and one of a buffer owner moves its elements
   unless it is element access or iteration; a function of theirs that
-  removes by another name isn't seen.
-- A user's collection or an intrusive list (``DMibListLinkDS_List``, of
-  neither list) whose functions link, unlink or hand out its nodes through
-  pointers is reported at each call of them, also an insertion or a lookup
-  that returns a pointer into a node, a reorder (``f_Reverse``) or a
-  transfer into it; a function its proof reaches again (recursion) is
-  reported too. An entry removed from it through another list of the same
-  kind, which the list's own API forbids, isn't seen.
+  removes by another name isn't seen. A list entry is matched by the name of
+  the class template or class (``matchesTypeName``): an entry with a
+  namespace, ``NMib::NContainer::TCMap``, only the class of that qualified
+  name; one without, ``TCMap``, a class of that name in any namespace, so a
+  user's ``NMine::TCMap`` would be trusted as the framework's. Qualify the
+  entries to rule that out.
 - A removal in a body the checks never compile (another unit's function
-  without a visible body is given away where it is called, unless declared
-  ``DMibRemovesNoEntries``, whose body is verified where it is compiled);
-  a generic lambda that is never instantiated; a generic lambda given to a
-  template without a body.
+  without a visible body is given away where it is called); a generic lambda
+  that is never instantiated; a generic lambda given to a template without a
+  body.
 - The bytes of a pointer copied, ``memcpy(&Kept, &pSelf, sizeof pSelf)``,
   are no cast of an address and aren't followed; a write of an object's
   representation outside the views and placement functions above.

@@ -6,9 +6,9 @@
 // it, and it isn't kept. The wrong neighbours stay refused: the same lookup not declared (W1), another argument of the
 // same call that can give back (W2), another object's map (W3), and an insert, whose element test is unchanged (W4).
 // The new engine only; the old engine has no such credit (it reports C1, C2, C4 as before).
-// Assignment 55 item 1: the model collection's f_FindEqual returns a pointer into a node it reaches through its pointer
-// member, which the phase rule's proof (its own walk) can't follow: each call of it on an annotated collection is reported
-// as given away (the lines pinned the old proof, which read a node pointer as a value).
+// Assignment 56 item 2: the model collection TCKeyed stands for the framework's TCMap and is listed in the options file
+// (NodeStableContainers), so what its functions do is decided by the lists: its f_FindEqual is a lookup (Assignment 55's
+// lines, "given away" by the proof, are gone with the proof).
 #include "malterlib-actor-phase.h"
 #include "malterlib-not-given-back.h"
 // A model collection's lookup or insertion: a part of the collection, read by its const view.
@@ -46,11 +46,8 @@ namespace NCredit
 		CE m_Foreign;
 		// The credit: a key bound to a parameter declared so can't be given back.
 		void f_C1(CDesc const *_pDesc) { mp_pDesc = mp_ByDesc.f_FindEqual(_pDesc); }                   // C
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:47: warning: 'mp_ByDesc' is given away here, to 'f_FindEqual{{.*}}
 		void f_C2(CDesc const *_pDesc) { if (auto *p = mp_ByDesc.f_FindEqual(_pDesc)) mp_pDesc = p; }  // C
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:50: warning: 'mp_ByDesc' is given away here, to 'f_FindEqual{{.*}}
 		CE &f_C3(CDesc const *_pDesc) { return *mp_ByDesc.f_FindEqual(_pDesc); }                       // C (not annotated: nothing judged)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:43: warning: 'mp_ByDesc' is given away here, to 'f_FindEqual{{.*}}
 		void f_C4(CDesc const *_pDesc, CHint const &_Hint) { mp_pDesc = mp_ByDesc.f_FindTwo(_pDesc, _Hint); } // C: both declared
 		// Wrong neighbours: still refused.
 		void f_W1(CDesc const *_pDesc) { mp_pDesc = mp_ByDesc.f_FindUndeclared(_pDesc); }               // W: the callee's parameter not declared
@@ -58,8 +55,7 @@ namespace NCredit
 		void f_W2(CDesc const *_pDesc, CHint const &_Hint) { mp_pDesc = mp_ByDesc.f_FindNear(_pDesc, _Hint); } // W: another argument can give back
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:67: warning: 'mp_pDesc' is declared to point to an entry of 'mp_ByDesc' (DMibActorEntriesOf), but what is given t{{.*}}
 		void f_W3(CApp &_Other, CDesc const *_pDesc) { mp_pDesc = _Other.mp_ByDesc.f_FindEqual(_pDesc); } // W: another object's map
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:61: warning: 'mp_ByDesc' is given away here, to 'f_FindEqual{{.*}}
-// CHECK-MESSAGES-NEW: :[[@LINE-2]]:61: warning: 'mp_pDesc' is declared to point to an entry of 'mp_ByDesc' (DMibActorEntriesOf), but what is given t{{.*}}
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:61: warning: 'mp_pDesc' is declared to point to an entry of 'mp_ByDesc' (DMibActorEntriesOf), but what is given t{{.*}}
 		void f_W4(CDesc const *_pDesc) { mp_Index.f_Insert(_pDesc, &m_Foreign); }                       // W: an insert of a foreign element
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:54: warning: 'mp_Index' is declared to hold entries of 'mp_ByDesc' (DMibActorEntriesOf), but what is given to it {{.*}}
 // CHECK-MESSAGES-NEW: :[[@LINE-2]]:62: warning: 'mp_Index' is declared to hold entries of 'mp_ByDesc' (DMibActorEntriesOf), but what is given to it {{.*}}

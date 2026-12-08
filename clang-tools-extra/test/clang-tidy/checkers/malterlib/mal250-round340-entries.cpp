@@ -105,8 +105,7 @@ struct CApp : CPhaseActor
 		CDerivedKey Derived;
 		CEntry *p = mp_Pool.f_Find(Derived);
 		co_await fg_Suspend();
-		co_return p->m_Value; // W
-// CHECK-MESSAGES-ACTOR: :[[@LINE-1]]:13: warning: 'p' refers into the data of the actor and is used after a suspension, during which other c{{.*}}
+		co_return p->m_Value; // C (Assignment 56: NB::TCPool is listed, NodeStableContainers, so its lookup gives its own entry: the lists' trust)
 	}
 	DMibActorEntries(Destroy) NB::TCPool<CEntry> mp_Pool;
 	DMibActorEntriesOf(mp_Pool) CEntry *m_pCurrent = nullptr;

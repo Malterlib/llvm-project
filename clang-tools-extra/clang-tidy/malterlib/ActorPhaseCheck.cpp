@@ -166,8 +166,6 @@ static bool misplacedKind(const Decl *D, StringRef Kind) {
     return Parameter || Variable || Field;
   if (Kind == AnnotationIntrusiveLink || Kind == AnnotationIntrusiveCollection)
     return Parameter || Variable || Field || Function;
-  if (Kind == AnnotationRemovesNoEntries)
-    return Parameter || Variable || Field;
   // A collection of the actor, a non-static data member: not a static
   // member, a variable or a local, which aren't the actor's.
   if (Kind == AnnotationActorEntries)
@@ -432,56 +430,6 @@ AST_MATCHER(Expr, parenInitializesOwnActorMember) {
   return isa<CXXParenListInitExpr>(Node) && hasOwnActorMember(Node.getType());
 }
 } // namespace
-
-namespace {
-/// Where DMibRemovesNoEntries on a function is a misuse, credited nowhere,
-/// the closed list (removesNoEntriesMisuse).
-enum class ERemovesNoEntriesMisuse {
-  None,
-  /// A free or static function, called on no object.
-  NoObject,
-  /// A const member function, which changes no object anyway.
-  Const,
-  /// A virtual function that isn't final: a call runs an override whose body
-  /// isn't the one verified.
-  Virtual,
-  /// A name of RemovingMethods, which makes every call a removal.
-  Removing
-};
-} // namespace
-
-/// Of DMibRemovesNoEntries written on \p Function: the misuse it is (the
-/// closed list, ERemovesNoEntriesMisuse), or None.
-static ERemovesNoEntriesMisuse
-removesNoEntriesMisuse(const FunctionDecl *Function,
-                       llvm::ArrayRef<StringRef> Removing) {
-  // Of its object, `this` or its explicit object (bodyObjectOf).
-  const auto *Method = dyn_cast<CXXMethodDecl>(Function);
-  if (!Method || !bodyObjectOf(Method).bExists)
-    return ERemovesNoEntriesMisuse::NoObject;
-  if (hasConstObject(Method))
-    return ERemovesNoEntriesMisuse::Const;
-  if (Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
-      !Method->getParent()->hasAttr<FinalAttr>())
-    return ERemovesNoEntriesMisuse::Virtual;
-  if (Method->getIdentifier() &&
-      matchesNamePattern(identifierTextOf(Method), Removing))
-    return ERemovesNoEntriesMisuse::Removing;
-  return ERemovesNoEntriesMisuse::None;
-}
-
-/// Whether a call of \p Method is declared harmless: DMibRemovesNoEntries as
-/// the declaration rules count it (statedAnnotation: on its first
-/// declaration; not of a defaulted or deleted one) and not a misuse there
-/// (removesNoEntriesMisuse). Its body is verified where it is seen
-/// (verifyRemovesNoEntries).
-static bool declaredRemovesNoEntries(const FunctionDecl *Method,
-                                     llvm::ArrayRef<StringRef> Removing) {
-  return Method &&
-         statedAnnotation(Method, std::nullopt, AnnotationRemovesNoEntries) &&
-         removesNoEntriesMisuse(Method, Removing) ==
-             ERemovesNoEntriesMisuse::None;
-}
 
 void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   registerFunctionBoundary(Finder);
@@ -872,6 +820,27 @@ static bool isFixedField(const FieldDecl *Field) {
 /// annotated, nor a prover it asks, looks at it.
 static bool unanswerable(const Expr *E) {
   return !E || E->isInstantiationDependent() || E->getType().isNull();
+}
+
+/// The declaration \p Declared is written as: of a member of an instantiated
+/// class, the member of its pattern; else itself.
+static const Decl *writtenDeclaration(const Decl *Declared,
+                                      ASTContext &Context) {
+  const Decl *Written = Declared;
+  if (const auto *Field = dyn_cast<FieldDecl>(Declared))
+    if (const FieldDecl *Pattern =
+            Context.getInstantiatedFromUnnamedFieldDecl(
+                const_cast<FieldDecl *>(Field)))
+      Written = Pattern;
+  if (const auto *Field = dyn_cast<FieldDecl>(Written);
+      Field && isa<CXXRecordDecl>(Field->getParent()))
+    if (const CXXRecordDecl *Pattern =
+            cast<CXXRecordDecl>(Field->getParent())
+                ->getTemplateInstantiationPattern())
+      for (const FieldDecl *Each : Pattern->fields())
+        if (Each->getDeclName() == Field->getDeclName())
+          Written = Each;
+  return Written;
 }
 
 /// Whether \p D is declared \p Kind on one of its own declarations, written
@@ -1291,6 +1260,16 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     if (const auto *Declared = Result.Nodes.getNodeAs<Decl>(Bound);
         Declared && entryClearedName(Declared))
       checkEntryClearedDeclaration(Declared, Context);
+  // DMibActorEntries on a member of a class that isn't a listed container
+  // (unlistedCollection): decided on each instantiation, once at the written
+  // declaration.
+  if (const auto *Field = Result.Nodes.getNodeAs<FieldDecl>("annotatedField");
+      Field && writtenAnnotation(Field, AnnotationActorEntries) &&
+      unlistedCollection(Field))
+    if (const Decl *Written = writtenDeclaration(Field, Context);
+        WrittenMisuses.insert({Written->getCanonicalDecl(), 41}).second)
+      reportUnlisted(cast<NamedDecl>(Written), "DMibActorEntries", nullptr,
+                     Field->getType());
   // The class rule (checkEntriesOfClass) of a class that declares a pointer
   // member of either kind that holds entries of a member: DMibActorEntriesOf
   // or DMibActorEntryCleared, not a misuse.
@@ -1355,8 +1334,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     for (const auto &[Kind, Name] :
          {std::pair{AnnotationReturnsPart, "DMibReturnsPart"},
           std::pair{AnnotationStaticStorage, "DMibStaticStorage"},
-          std::pair{AnnotationActorEntriesOf, "DMibActorEntriesOf"},
-          std::pair{AnnotationRemovesNoEntries, RemovesNoEntriesMacro.data()}})
+          std::pair{AnnotationActorEntriesOf, "DMibActorEntriesOf"}})
       if (bodilessMisuse(Function, Kind))
         diag(Function->getLocation(),
              "%0 is declared %1, but has no body of its own to verify, being "
@@ -1526,8 +1504,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     for (const auto &[Kind, Name] :
          {std::pair{AnnotationReturnsPart, "DMibReturnsPart"},
           std::pair{AnnotationStaticStorage, "DMibStaticStorage"},
-          std::pair{AnnotationActorEntriesOf, "DMibActorEntriesOf"},
-          std::pair{AnnotationRemovesNoEntries, RemovesNoEntriesMacro.data()}})
+          std::pair{AnnotationActorEntriesOf, "DMibActorEntriesOf"}})
       if (bodilessMisuse(Function, Kind))
         diag(Function->getLocation(),
              "%0 is declared %1, but has no body of its own to verify, being "
@@ -1638,7 +1615,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            AnnotationStaticStorage, AnnotationReturnsPart,
            AnnotationReturnsThreadLocal, AnnotationReturnsGivenThreadLocal,
            AnnotationKeepsGivenFunction, AnnotationIntrusiveLink,
-           AnnotationIntrusiveCollection, AnnotationRemovesNoEntries},
+           AnnotationIntrusiveCollection},
           Name);
       const bool ClassForm = llvm::is_contained({AnnotationKeepsGivenFunction,
                                                  AnnotationIntrusiveLink,
@@ -1828,25 +1805,6 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
               << Function << Name << phaseNames(Misuse->first)
               << Misuse->second.has_value()
               << phaseNames(Misuse->second.value_or(0));
-    // DMibRemovesNoEntries: where it is a misuse, once at the written
-    // declaration; stated on a later declaration alone; and its body
-    // verified where it is seen (verifyRemovesNoEntries).
-    if (!isLambdaFunction(Function) &&
-        writtenAnnotation(Written, AnnotationRemovesNoEntries))
-      if (const ERemovesNoEntriesMisuse Misuse =
-              removesNoEntriesMisuse(Function, RemovingMethodList);
-          Misuse != ERemovesNoEntriesMisuse::None &&
-          Once(Written, 30 + static_cast<unsigned>(Misuse)))
-        diag(Written->getLocation(),
-             "%0 is declared to remove no entry of its object and to give no "
-             "non-const view of it away (%1), but %select{|it is called on no "
-             "object|it is a const member function, which can't change its "
-             "object anyway|it is virtual, and a call of it can run an "
-             "override whose body isn't the one verified|its name is one of "
-             "RemovingMethods, which makes every call of it a removal}2, "
-             "which is a misuse: it credits nothing")
-            << Written << RemovesNoEntriesMacro
-            << static_cast<unsigned>(Misuse);
     // DMibActorPhaseEntry outside the framework's entry functions
     // (phaseEntryMisuse), credited nowhere.
     if (writtenAnnotation(Written, AnnotationActorPhaseEntry) &&
@@ -1858,15 +1816,6 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
            "misuse: it credits nothing; declare it DMibActorPhase to run in "
            "the phase")
           << Written;
-    if (statedOnlyLater(Function, AnnotationRemovesNoEntries))
-      diag(Function->getLocation(),
-           "%0 is declared to remove no entry of its object (%1) here, but "
-           "not where it is first declared, so the calls that see only that "
-           "declaration don't know it and it credits nothing; declare it so "
-           "there")
-          << Function << RemovesNoEntriesMacro;
-    if (Function->doesThisDeclarationHaveABody())
-      verifyRemovesNoEntries(Function);
     if (statedOnlyLater(Function, AnnotationStaticStorage))
       diag(Function->getLocation(),
            "%0 is declared to give what has static storage duration "
@@ -3491,6 +3440,14 @@ void ActorPhaseCheck::checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
   case EEntriesOfMisuse::None:
   case EEntriesOfMisuse::Unresolved:
     return;
+  // A Member of a class that isn't a listed container.
+  case EEntriesOfMisuse::Unlisted:
+    if (const Decl *Written = writtenDeclaration(Declared, Context);
+        WrittenMisuses.insert({Written->getCanonicalDecl(), 42}).second)
+      reportUnlisted(cast<NamedDecl>(Written),
+                     ("DMibActorEntriesOf(" + Of->getName() + ")").str(), Of,
+                     Of->getType());
+    return;
   // What credits nothing: a member that isn't declared to own its entries.
   case EEntriesOfMisuse::NotOwner:
     diag(Loc, "%0 is declared to hold entries of %1 (DMibActorEntriesOf), "
@@ -3572,6 +3529,20 @@ void ActorPhaseCheck::checkEntriesOfDeclaration(const DeclaratorDecl *Declared,
   }
 }
 
+void ActorPhaseCheck::reportUnlisted(const NamedDecl *Written,
+                                     StringRef Annotation,
+                                     const FieldDecl *Member, QualType Type) {
+  diag(Written->getLocation(),
+       "%0 is declared %1, but %select{its type|the type of %3}2, %4, is not "
+       "a container the options file lists, which is a misuse: it credits "
+       "nothing; annotate the container members inside it, or list the class "
+       "(NodeStableContainers / OwnerTypes) if its functions keep the lists' "
+       "promises")
+      << Written << Annotation << (Member != nullptr)
+      << (Member ? static_cast<const NamedDecl *>(Member) : Written)
+      << Type;
+}
+
 void ActorPhaseCheck::checkEntryClearedDeclaration(const Decl *Declared,
                                                    ASTContext &Context) {
   const EEntryClearedMisuse Misuse = entryClearedMisuse(Declared, Context);
@@ -3579,26 +3550,22 @@ void ActorPhaseCheck::checkEntryClearedDeclaration(const Decl *Declared,
     return;
   // Once, at the written declaration (of an instantiated member, its
   // pattern's).
-  const Decl *Written = Declared;
-  if (const auto *Field = dyn_cast<FieldDecl>(Declared))
-    if (const FieldDecl *Pattern =
-            Context.getInstantiatedFromUnnamedFieldDecl(
-                const_cast<FieldDecl *>(Field)))
-      Written = Pattern;
-  if (const auto *Field = dyn_cast<FieldDecl>(Written);
-      Field && isa<CXXRecordDecl>(Field->getParent()))
-    if (const CXXRecordDecl *Pattern =
-            cast<CXXRecordDecl>(Field->getParent())
-                ->getTemplateInstantiationPattern())
-      for (const FieldDecl *Each : Pattern->fields())
-        if (Each->getDeclName() == Field->getDeclName())
-          Written = Each;
+  const Decl *Written = writtenDeclaration(Declared, Context);
   if (!WrittenMisuses.insert({Written->getCanonicalDecl(), 40}).second)
     return;
   const auto *Named = dyn_cast<NamedDecl>(Written);
   if (!Named)
     return;
   const StringRef Member = entryClearedName(Declared).value_or("");
+  if (Misuse == EEntryClearedMisuse::Unlisted) {
+    reportUnlisted(Named,
+                   (flow::annotationName(flow::EAnnotation::ActorEntryCleared) +
+                    "(" + Member + ")")
+                       .str(),
+                   entryClearedDeclaration(Declared),
+                   entryClearedDeclaration(Declared)->getType());
+    return;
+  }
   auto Report = [&](unsigned Why) {
     diag(Written->getLocation(),
              "%0 is declared to be cleared with the entry of '%1' it points to "
@@ -3630,6 +3597,8 @@ void ActorPhaseCheck::checkEntryClearedDeclaration(const Decl *Declared,
     return;
   case EEntryClearedMisuse::Unresolved:
     Report(4);
+    return;
+  case EEntryClearedMisuse::Unlisted:
     return;
   case EEntryClearedMisuse::NotCollection:
     Report(5);
@@ -4645,109 +4614,6 @@ static EResultKind resultKindOf(const FunctionDecl *Function,
   return viewOf(Result, Collection) ? EResultKind::View : EResultKind::Other;
 }
 
-ActorPhaseCheck::EHarmless
-ActorPhaseCheck::provenHarmless(const FunctionDecl *Function,
-                                const CXXRecordDecl *Collection, bool OnView) {
-  if (!Function || !Collection)
-    return EHarmless::Unproven;
-  if (stackNearlyExhausted())
-    return withStack(
-        [&] { return provenHarmless(Function, Collection, OnView); });
-  // A function of a container the configuration decides, by the lists the
-  // walk asks before the proof: of a node-stable one (NodeStableContainers),
-  // RemovingMethods names what removes and IteratorMethods what makes
-  // iterators; of a buffer owner (OwnerTypes), every function but element
-  // access and iteration moves its elements (movesElements).
-  if (const auto *Method = dyn_cast<CXXMethodDecl>(Function)) {
-    ASTContext &Context = Function->getASTContext();
-    const QualType Class = Context.getCanonicalTagType(Method->getParent());
-    if (matchesTypeName(Class, NodeStableContainerList, Context) ||
-        isBufferOwningType(Class, Context))
-      return EHarmless::Harmless;
-  }
-  const std::tuple<const Decl *, const Decl *, int> Key{
-      Function->getCanonicalDecl(), Collection->getCanonicalDecl(), OnView};
-  if (const auto It = HarmlessDecided.find(Key); It != HarmlessDecided.end())
-    return It->second;
-  // A function its own proof reaches again isn't proven.
-  if (!HarmlessDeciding.insert(Key).second)
-    return EHarmless::Unproven;
-  const EHarmless Proven = [&] {
-    const FunctionDecl *Definition = nullptr;
-    if (!Function->hasBody(Definition) || !Definition ||
-        !Definition->getBody() || Definition->isDependentContext())
-      return EHarmless::Unproven;
-    ASTContext &Context = Definition->getASTContext();
-    // Each use of its object (bodyObjectOf: `this`, or its explicit object
-    // parameter) in what runs of the body, also in the lambdas it makes and
-    // in its member initializers.
-    const CBodyObject Object = bodyObjectOf(Definition);
-    llvm::SmallVector<const Expr *, 32> Roots;
-    int Steps = 0;
-    TCRecursive<void(const Stmt *)> Collect = [&](const Stmt *S) {
-      if (!S || ++Steps > 65536)
-        return;
-      if (const auto *E = dyn_cast<Expr>(S); E && Object.isNamedBy(E))
-        Roots.push_back(E);
-      // Not in what never runs, `if constexpr (false) f_Clear();`.
-      for (const Stmt *Child : evaluatedChildren(S, Context))
-        Collect(Child);
-    };
-    Collect(Definition->getBody());
-    if (const auto *Constructor = dyn_cast<CXXConstructorDecl>(Definition))
-      for (const CXXCtorInitializer *Init : Constructor->inits())
-        if (Init->isWritten())
-          Collect(Init->getInit());
-    if (Steps > 65536)
-      return EHarmless::Unproven;
-    // The walk of the rule, which records in the proof what it would report.
-    CProof Proof;
-    const CWalked Walked(Context.getCanonicalTagType(Collection), &Proof);
-    for (const Expr *Root : Roots) {
-      if (OnView)
-        checkView(Root, Walked, 0, Context, nullptr, 0);
-      else
-        checkEntriesUse(Root, Walked, 0, Context, 0, nullptr);
-      if (Proof.bUnfollowed)
-        return EHarmless::Unproven;
-    }
-    return Proof.bChanges ? EHarmless::Removes : EHarmless::Harmless;
-  }();
-  HarmlessDeciding.erase(Key);
-  HarmlessDecided[Key] = Proven;
-  return Proven;
-}
-
-void ActorPhaseCheck::verifyRemovesNoEntries(const FunctionDecl *Function) {
-  if (!statedAnnotation(Function, std::nullopt, AnnotationRemovesNoEntries) ||
-      removesNoEntriesMisuse(Function, RemovingMethodList) !=
-          ERemovesNoEntriesMisuse::None ||
-      Function->isDependentContext())
-    return;
-  const auto *Method = cast<CXXMethodDecl>(Function);
-  // The same proof as of a call that sees the body (provenHarmless), of its
-  // object as the whole collection of its class.
-  const EHarmless Proven =
-      provenHarmless(Method, Method->getParent(), /*OnView=*/false);
-  if (Proven == EHarmless::Harmless)
-    return;
-  const FunctionDecl *Written = Function->getTemplateInstantiationPattern()
-                                    ? Function->getTemplateInstantiationPattern()
-                                    : Function;
-  if (!WrittenMisuses.insert({Written->getCanonicalDecl(), 35}).second)
-    return;
-  diag(Written->getLocation(),
-       "%0 is declared to remove no entry of its object and to give no "
-       "non-const view of it away (%1), but its body %select{removes from it "
-       "(a removing member function called on it or on a part of it, an "
-       "assignment, a move or a destruction of it or of a part)|can't be "
-       "proven not to: it gives the object, a part of it or a view of it "
-       "away where the check can't follow it, or uses it in a way the closed "
-       "list doesn't decide}2; change the body, or remove the annotation")
-      << Written << RemovesNoEntriesMacro
-      << (Proven == EHarmless::Removes ? 0 : 1);
-}
-
 /// Whether \p Member, a data member of a collection named from outside it,
 /// is only read: through the members it holds by value and parentheses, its
 /// value loaded or discarded, bound to a reference to const, a const member
@@ -4795,42 +4661,25 @@ void ActorPhaseCheck::checkDataMember(const MemberExpr *Member,
                                       const CWalked &Walked, unsigned Phases,
                                       ASTContext &Context, int Depth,
                                       const Expr *Object) {
-  const QualType Type = Data->getType();
-  // A pointer or reference member to what isn't const (not a function): to
-  // the collection itself, the collection again; to anything else, a node
-  // it links or another object, what is changed through it can't be
+  // Named from outside its member functions, `mp_List.mp_pFirst = nullptr`:
+  // its implementation, changed where it isn't only read (readOnlyUse).
+  if (!readOnlyUse(Member, Context)) {
+    checkChange(Member, Object, nullptr, Walked, Phases, Context);
+    return;
+  }
+  // A pointer or reference member to what isn't const (not a function), only
+  // read: to the collection itself, the collection again; to anything else, a
+  // node it links or another object, what is changed through it can't be
   // followed. Loaded, compared or pointed elsewhere, it changes nothing.
-  const bool Through =
-      (Type->isReferenceType() || Type->isPointerType()) &&
-      !Type->getPointeeType()->isFunctionType() && !pointsToConst(Type);
-  auto WalkThrough = [&] {
+  const QualType Type = Data->getType();
+  if ((Type->isReferenceType() || Type->isPointerType()) &&
+      !Type->getPointeeType()->isFunctionType() && !pointsToConst(Type))
     checkEntriesUse(Member,
                     changeableCollection(Type, Walked.record())
                         ? Walked
                         : Walked.of(Type->getPointeeType(),
                                     /*Unfollowable=*/true),
                     Phases, Context, Depth + 1, Object);
-  };
-  // In a proof, of the object of the body or a part of it: its pointers as
-  // above, a part held by value a collection of its own class, walked the
-  // same way, and its other values its own (a count), unless reached through
-  // a pointer, where a change can't be followed.
-  if (Walked.Proof && !Walked.bUnfollowable) {
-    if (Through)
-      WalkThrough();
-    else if (!Type->isReferenceType() && !Type->isPointerType() &&
-             Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl())
-      checkEntriesUse(Member, Walked.of(Type, /*Unfollowable=*/false), Phases,
-                      Context, Depth + 1, Object);
-    return;
-  }
-  // Named from outside its member functions, `mp_List.mp_pFirst = nullptr`:
-  // its implementation, changed where it isn't only read (readOnlyUse); a
-  // pointer or reference member only read, what it points to as above.
-  if (!readOnlyUse(Member, Context))
-    checkChange(Member, Object, nullptr, Walked, Phases, Context);
-  else if (Through)
-    WalkThrough();
 }
 
 void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const CWalked &Walked,
@@ -5904,20 +5753,13 @@ void ActorPhaseCheck::classifyCall(const CXXMethodDecl *Method,
       reportGivenAway(Site, Walked, Method, Context);
       return;
     }
-    // Declared harmless (DMibRemovesNoEntries), also where no body is seen:
-    // its body is verified where it is (verifyRemovesNoEntries).
-    if (declaredRemovesNoEntries(Method, RemovingMethodList))
-      return;
-    switch (provenHarmless(Method, Collection, OnView)) {
-    case EHarmless::Harmless:
-      return;
-    case EHarmless::Removes:
-      checkChange(Site, Object, nullptr, Walked, Phases, Context);
-      return;
-    case EHarmless::Unproven:
+    // Of a listed container (unlistedCollection: the only classes a
+    // collection is declared of) or a view of one, what no list names is
+    // decided by the lists: harmless. Of what a pointer or reference member
+    // refers to that isn't the collection (a node it links, another object),
+    // a non-const call can change it where nothing follows.
+    if (Walked.bUnfollowable)
       reportGivenAway(Site, Walked, Method, Context);
-      return;
-    }
     return;
   }
 }
@@ -6091,10 +5933,6 @@ void ActorPhaseCheck::reportGivenAway(const Expr *Site, const CWalked &Walked,
     return;
   if (!runsWhereItIs(Site, Context))
     return;
-  if (Walked.Proof) {
-    Walked.Proof->bUnfollowed = true;
-    return;
-  }
   diag(Site->getBeginLoc(),
        "%0 is given away here%select{|, to %2,}1 where the check can't follow "
        "it, so removals from it can't be checked (DMibActorEntries); use it "
@@ -6442,12 +6280,6 @@ void ActorPhaseCheck::checkChange(const Expr *Site, const Expr *Object,
   // itself: what is changed through it can't be followed.
   if (Walked.bUnfollowable) {
     reportGivenAway(Site, Walked, nullptr, Context);
-    return;
-  }
-  // In a proof, a change of its object; one kept where it outlives the body
-  // gives it away.
-  if (Walked.Proof) {
-    (Kept ? Walked.Proof->bUnfollowed : Walked.Proof->bChanges) = true;
     return;
   }
   const FieldDecl *Field = Walked.Field;

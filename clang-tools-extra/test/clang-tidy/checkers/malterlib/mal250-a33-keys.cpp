@@ -62,17 +62,17 @@ namespace NA33
 	enum class EKind { A, B };
 	struct CPlainKey { int m_A; EKind m_K; };
 
-	// Member: a pool whose accessors take keys (the real TCMap's by forwarding reference). Bodiless: its accessors are
-	// declared to remove no entry (the phase rule's closed list credits them by the declaration).
+	// Member: a pool whose accessors take keys (the real TCMap's by forwarding reference). Bodiless: a TCPool, which the
+	// options file lists, so its accessors are decided by the lists.
 	template <typename T>
 	struct TCPool
 	{
 		using value_type = T;
-		template <typename K> DMibRemovesNoEntries T *f_FindEqual(K &&_Key);
-		DMibRemovesNoEntries T *f_FindByCookie(CHint const *_pCookie);
-		DMibRemovesNoEntries T *f_FindByHint(CHint const &_Hint);
-		DMibRemovesNoEntries T *f_FindByHintRef(CHint &_Hint);
-		DMibRemovesNoEntries T *f_FindOr(int &_Key, T &_Default);
+		template <typename K> T *f_FindEqual(K &&_Key);
+		T *f_FindByCookie(CHint const *_pCookie);
+		T *f_FindByHint(CHint const &_Hint);
+		T *f_FindByHintRef(CHint &_Hint);
+		T *f_FindOr(int &_Key, T &_Default);
 	};
 	// A pointer-form collection keyed like a map, and an intrusive-form one.
 	template <typename K, typename T>
