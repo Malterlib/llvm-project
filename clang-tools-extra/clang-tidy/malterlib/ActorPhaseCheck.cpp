@@ -180,7 +180,56 @@ static bool misplacedKind(const Decl *D, StringRef Kind) {
   return false;
 }
 
+/// Whether the code that runs for a call of \p Function (functionThatRuns)
+/// has a parameter declared `DMibOwnActor` (declaredOwnActor): the only calls
+/// and constructions whose arguments checkOwnActorArguments verifies.
+static bool hasOwnActorParameter(const FunctionDecl *Function) {
+  Function = functionThatRuns(Function);
+  return Function && llvm::any_of(Function->parameters(),
+                                  [](const ParmVarDecl *Parameter) {
+                                    return declaredOwnActor(Parameter);
+                                  });
+}
+
 namespace {
+/// Whether \p Function has a parameter with an annotation of any kind.
+bool hasAnnotatedParameter(const FunctionDecl *Function) {
+  return llvm::any_of(Function->parameters(), [](const ParmVarDecl *Parameter) {
+    return Parameter->hasAttr<AnnotateAttr>();
+  });
+}
+
+/// Matches a call of a function with a parameter declared `DMibOwnActor`
+/// (hasOwnActorParameter), in one test of the call: of every call of a
+/// translation unit.
+AST_MATCHER(CallExpr, callsOwnActorParameter) {
+  const FunctionDecl *Callee = Node.getDirectCallee();
+  return Callee && hasAnnotatedParameter(Callee) &&
+         hasOwnActorParameter(Callee);
+}
+
+/// The same of a construction, also through `using Base::Base`.
+AST_MATCHER(CXXConstructExpr, constructsOwnActorParameter) {
+  const CXXConstructorDecl *Constructor = Node.getConstructor();
+  return Constructor &&
+         (hasAnnotatedParameter(Constructor) ||
+          Constructor->isInheritingConstructor()) &&
+         hasOwnActorParameter(Constructor);
+}
+
+/// Matches a call of `NMib::fg_Construct` or `NMib::fg_ConstructObject`, by
+/// the name of what is called before its qualification (isNamedAs).
+AST_MATCHER(CallExpr, callsConstruct) {
+  const FunctionDecl *Callee = Node.getDirectCallee();
+  if (!Callee || !Callee->getIdentifier())
+    return false;
+  const StringRef Name = Callee->getName();
+  return (Name == "fg_Construct" &&
+          isNamedAs(Callee, "::NMib::fg_Construct")) ||
+         (Name == "fg_ConstructObject" &&
+          isNamedAs(Callee, "::NMib::fg_ConstructObject"));
+}
+
 /// Matches a bit cast or a cast to an integer of an address, `&E`, or of
 /// `this`, in one test of the cast: of every cast of a translation unit.
 AST_MATCHER(CastExpr, castsAddressRepresentation) {
@@ -191,6 +240,19 @@ AST_MATCHER(CastExpr, castsAddressRepresentation) {
   if (const auto *Address = dyn_cast<UnaryOperator>(Operand))
     return Address->getOpcode() == UO_AddrOf;
   return isa<CXXThisExpr>(Operand);
+}
+
+/// Matches the semantic form of an initializer list of a class with a member
+/// declared `DMibOwnActor` (declaredOwnActor): the only ones checkOwnActor
+/// verifies.
+AST_MATCHER(InitListExpr, initializesOwnActorMember) {
+  if (!Node.isSemanticForm() || Node.getType().isNull())
+    return false;
+  const auto *Record = Node.getType()->getAsCXXRecordDecl();
+  return Record && Record->hasDefinition() &&
+         llvm::any_of(Record->fields(), [](const FieldDecl *Field) {
+           return declaredOwnActor(Field);
+         });
 }
 } // namespace
 
@@ -405,32 +467,32 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   // or through `fg_Construct` and `fg_ConstructObject`, by the class they
   // construct; what is stored into a member declared so, by a constructor's
   // initializer, an aggregate's initialization or any use that changes it
-  // (the `member` matcher above).
-  const auto Declared = parmVarDecl(hasAttr(attr::Annotate));
-  Finder->addMatcher(callExpr(callee(functionDecl(hasAnyParameter(Declared))),
-                              unless(isInUnevaluatedContext()))
+  // (the `member` matcher above). Only of a function or a class that has a
+  // parameter or a member declared so (callsOwnActorParameter,
+  // constructsOwnActorParameter, initializesOwnActorMember), and of the two
+  // construction functions (callsConstruct), each one test of the call,
+  // construction or list, which every one of a translation unit is asked,
+  // before whether it is evaluated, which walks the parents.
+  Finder->addMatcher(
+      callExpr(callsOwnActorParameter(), unless(isInUnevaluatedContext()))
+          .bind("ownActorCall"),
+      this);
+  Finder->addMatcher(cxxConstructExpr(constructsOwnActorParameter(),
+                                      unless(isInUnevaluatedContext()))
                          .bind("ownActorCall"),
                      this);
   Finder->addMatcher(
-      cxxConstructExpr(hasDeclaration(cxxConstructorDecl(
-                           anyOf(hasAnyParameter(Declared),
-                                 isInheritingConstructor()))),
-                       unless(isInUnevaluatedContext()))
-          .bind("ownActorCall"),
-      this);
-  Finder->addMatcher(
-      callExpr(callee(functionDecl(hasIdentifierName(
-                   {"::NMib::fg_Construct", "::NMib::fg_ConstructObject"}))),
-               unless(isInUnevaluatedContext()))
+      callExpr(callsConstruct(), unless(isInUnevaluatedContext()))
           .bind("ownActorConstruct"),
       this);
   Finder->addMatcher(
       cxxCtorInitializer(forField(fieldDecl(hasAttr(attr::Annotate))))
           .bind("ownActorInit"),
       this);
-  Finder->addMatcher(
-      initListExpr(unless(isInUnevaluatedContext())).bind("ownActorList"),
-      this);
+  Finder->addMatcher(initListExpr(initializesOwnActorMember(),
+                                  unless(isInUnevaluatedContext()))
+                         .bind("ownActorList"),
+                     this);
 }
 
 /// Where a pointer that the call \p Call gives back, the address of what it
@@ -786,8 +848,16 @@ bool ActorPhaseCheck::checkOwnActor(const MatchFinder::MatchResult &Result) {
   // class the arguments fit, by its parameters declared so.
   if (const auto *Call = Nodes.getNodeAs<CallExpr>("ownActorConstruct")) {
     const auto *Callee = Call->getDirectCallee();
-    if (!Callee || inConstructMachinery(Call, Context))
+    if (!Callee)
       return true;
+    // Whether it is the framework's own construction, which walks the
+    // parents: asked only where something would be verified.
+    std::optional<bool> bMachinery;
+    auto InMachinery = [&] {
+      if (!bMachinery)
+        bMachinery = inConstructMachinery(Call, Context);
+      return *bMachinery;
+    };
     const bool bObject = Callee->getName() == "fg_ConstructObject";
     const CXXRecordDecl *Class = nullptr;
     // `fg_Construct<T>(...)`: the class is the first argument of the
@@ -819,14 +889,26 @@ bool ActorPhaseCheck::checkOwnActor(const MatchFinder::MatchResult &Result) {
         if (!unanswerable(Each) &&
             Each->getType()->isPointerType() &&
             isActorClass(Each->getType()->getPointeeType()->getAsCXXRecordDecl()) &&
-            !givenOwnActor(Each, Context))
+            !InMachinery() && !givenOwnActor(Each, Context))
           OwnActorUnknownConstructs.push_back(Each);
       return true;
     }
+    auto Fits = [&](const CXXConstructorDecl *Constructor) {
+      return nGiven <= Constructor->getNumParams() &&
+             nGiven >= Constructor->getMinRequiredArguments();
+    };
+    // Only a class with a constructor the arguments fit that has a parameter
+    // declared so.
+    if (llvm::none_of(Class->getDefinition()->ctors(),
+                      [&](const CXXConstructorDecl *Constructor) {
+                        return Fits(Constructor) &&
+                               hasOwnActorParameter(Constructor);
+                      }) ||
+        InMachinery())
+      return true;
     for (const CXXConstructorDecl *Constructor :
          Class->getDefinition()->ctors())
-      if (nGiven <= Constructor->getNumParams() &&
-          nGiven >= Constructor->getMinRequiredArguments())
+      if (Fits(Constructor))
         checkOwnActorArguments(Constructor, Given.drop_front(Offset), 0,
                                Context);
     return true;
