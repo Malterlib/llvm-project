@@ -1402,7 +1402,14 @@ inside it, or list the class (NodeStableContainers / OwnerTypes) if its
 functions keep the lists' promises"). The same message is given at a
 ``DMibActorEntryCleared(Member)`` or ``DMibActorEntriesOf(Member)`` whose
 ``Member`` is of such a class. Listing a class is the owner's trust that its
-functions keep the lists' promises (below). A holder, a struct or pimpl that
+functions keep the lists' promises (below). What such a pointer must point to
+is the container's element, which its entry's kind says
+(``NodeStableContainers``, ``Name=kind[,index]``: a map's mapped value, a
+set's key, a list's data; MalterlibOptionsFile.rst): a
+``DMibActorEntryCleared(m_Set) CStr const *`` of a
+``TCSetWithPool<CStr>``. Of an entry without a kind the element is inferred
+from the class's aliases or its template parameters' names, and of a buffer
+owner it is its first template argument. A holder, a struct or pimpl that
 contains annotated members (``CInternal`` with ``m_Listen``), stays what it is:
 each removal is a named use of an annotated member, or of a view, alias or
 iterator of it, in some body that is compiled somewhere, which the walk

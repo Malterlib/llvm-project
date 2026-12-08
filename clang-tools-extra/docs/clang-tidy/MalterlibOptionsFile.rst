@@ -108,9 +108,24 @@ check:
   are when other entries are added or removed, also of
   ``malterlib-actor-phase`` and ``malterlib-coroutine-actor-reference``: the
   classes ``DMibActorEntries`` may be written on (with the buffer owners of
-  ``OwnerTypes``), whose functions the lists' trust decides. None is built
-  in; Malterlib's options file adds ``TCMap``, ``TCSet``, ``TCMapWithPool``,
-  ``TCSetWithPool`` and ``TCLinkedList``.
+  ``OwnerTypes``), whose functions the lists' trust decides. An entry is
+  ``Name`` or ``Name=kind[,index]``: the kind says which template argument
+  of the class is its element, what ``DMibActorEntryCleared`` and
+  ``DMibActorEntriesOf`` must point to: ``map`` the mapped value (the second
+  argument), ``set`` the key (the first), ``list`` the data (the first);
+  ``index`` names another argument, counted from 0 (``TCPoolMap=map,2``). An
+  entry without a kind has its element inferred, from the aliases the class
+  declares (``value_type``, ``mapped_type``, ``element_type``) or else the
+  names of its template parameters; a buffer owner's element is its first
+  argument. A kind that is none of the three, or an index that isn't a
+  number, is a configuration error, and the entry is ignored. Built in are
+  the standard library's ``std::map``, ``std::set``, ``std::multimap``,
+  ``std::multiset``, ``std::list`` and ``std::forward_list`` (without kinds)
+  and the framework's ``NMib::NContainer::TCMap=map``,
+  ``NMib::NContainer::TCSet=set``, ``NMib::NContainer::TCMapWithPool=map``,
+  ``NMib::NContainer::TCSetWithPool=set`` and
+  ``NMib::NContainer::TCLinkedList=list``; Malterlib's options file lists
+  the five too.
 - ``OwnerTypes``: the owners, each ``Type=kind``, also hand-written ones
   whose bodies can't tell that they own what they hold, by what keeps what
   they own alive, a property of the type and the operation, never of how the type is

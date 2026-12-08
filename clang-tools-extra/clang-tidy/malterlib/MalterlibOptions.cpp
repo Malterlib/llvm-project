@@ -356,6 +356,21 @@ std::string entryFormatError(StringRef List, StringRef Entry) {
       return "the skip '" + Skip.trim().str() + "' is not a number";
     return {};
   }
+  if (List == "NodeStableContainers") {
+    if (!HasValue)
+      return {};
+    if (Name.trim().empty())
+      return "a container is 'Name' or 'Name=kind[,index]'";
+    const auto [Kind, Index] = Rest.split(',');
+    if (!llvm::is_contained({StringRef("map"), StringRef("set"),
+                             StringRef("list")},
+                            Kind.trim()))
+      return "the kind '" + Kind.trim().str() + "' is none of map, set, list";
+    unsigned Number = 0;
+    if (Rest.contains(',') && Index.trim().getAsInteger(10, Number))
+      return "the index '" + Index.trim().str() + "' is not a number";
+    return {};
+  }
   if (List == "EntryUnlinkingMethods") {
     if (!HasValue || !Name.trim().contains("::"))
       return "an unlinking function is 'Class::Name=Index,kind'";
@@ -385,6 +400,40 @@ static std::string wellFormed(StringRef List, std::string Joined) {
     Kept += Each.str();
   }
   return Kept;
+}
+
+std::optional<std::pair<ENodeStableKind, unsigned>>
+nodeStableKindOf(StringRef Entry) {
+  if (!Entry.contains('=') ||
+      !entryFormatError("NodeStableContainers", Entry.trim()).empty())
+    return std::nullopt;
+  const auto [Kind, Index] = Entry.split('=').second.split(',');
+  std::pair<ENodeStableKind, unsigned> Of;
+  if (Kind.trim() == "map")
+    Of = {ENodeStableKind::Map, 1};
+  else if (Kind.trim() == "set")
+    Of = {ENodeStableKind::Set, 0};
+  else
+    Of = {ENodeStableKind::List, 0};
+  if (!Index.trim().empty())
+    Index.trim().getAsInteger(10, Of.second);
+  return Of;
+}
+
+std::string nodeStableNames(StringRef Joined) {
+  llvm::SmallVector<StringRef, 16> Entries;
+  Joined.split(Entries, ';', -1, /*KeepEmpty=*/false);
+  std::string Names;
+  for (StringRef Each : Entries) {
+    Each = Each.trim();
+    if (Each.empty() ||
+        !entryFormatError("NodeStableContainers", Each).empty())
+      continue;
+    if (!Names.empty())
+      Names += ';';
+    Names += Each.split('=').first.trim().str();
+  }
+  return Names;
 }
 
 std::string editList(StringRef Base, StringRef Edit) {
@@ -434,8 +483,11 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> BuiltInLists[] = {
      "erase;clear;pop_back;pop_front;swap;extract;resize;erase_after;remove;"
      "remove_if;unique;assign;splice;splice_after"},
     {"FixedArrayTypes", "std::array"},
-    {"NodeStableContainers", "std::map;std::set;std::multimap;std::multiset;"
-                             "std::list;std::forward_list"},
+    {"NodeStableContainers",
+     "std::map;std::set;std::multimap;std::multiset;std::list;"
+     "std::forward_list;NMib::NContainer::TCMap=map;"
+     "NMib::NContainer::TCSet=set;NMib::NContainer::TCMapWithPool=map;"
+     "NMib::NContainer::TCSetWithPool=set;NMib::NContainer::TCLinkedList=list"},
     {"OwnerTypes", "std::shared_ptr=shared;std::weak_ptr=weak;"
                    "std::unique_ptr=unique;std::vector=buffer;"
                    "std::basic_string=buffer"},
@@ -507,8 +559,10 @@ CVocabulary::CVocabulary(
       ViewTypes(Resolve("ViewTypes", builtIn("ViewTypes"))),
       RemovingMethods(Resolve("RemovingMethods", builtIn("RemovingMethods"))),
       FixedArrayTypes(Resolve("FixedArrayTypes", builtIn("FixedArrayTypes"))),
-      NodeStableContainers(
-          Resolve("NodeStableContainers", builtIn("NodeStableContainers"))),
+      NodeStableContainerEntries(wellFormed(
+          "NodeStableContainers",
+          Resolve("NodeStableContainers", builtIn("NodeStableContainers")))),
+      NodeStableContainers(nodeStableNames(NodeStableContainerEntries.joined())),
       OwnerTypes(wellFormed("OwnerTypes", Resolve("OwnerTypes", builtIn("OwnerTypes")))),
       SharedOwnerTypes(ownersOfKind(OwnerTypes, "shared")),
       WeakOwnerTypes(ownersOfKind(OwnerTypes, "weak")),
@@ -539,7 +593,7 @@ void CVocabulary::forEachList(
   Each("ViewTypes", ViewTypes);
   Each("RemovingMethods", RemovingMethods);
   Each("FixedArrayTypes", FixedArrayTypes);
-  Each("NodeStableContainers", NodeStableContainers);
+  Each("NodeStableContainers", NodeStableContainerEntries);
   Each("OwnerTypes", OwnerTypes);
   Each("BuiltinTypes", BuiltinTypes);
   Each("SynchronousFunctionTypes", SynchronousFunctionTypes);

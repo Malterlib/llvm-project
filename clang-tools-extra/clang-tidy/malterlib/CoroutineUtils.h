@@ -727,6 +727,15 @@ bool isBufferOwningType(QualType Type, const ASTContext &Context);
 /// `DMibActorEntriesOf(Member)` name, may be of.
 bool isListedContainer(QualType Type, const ASTContext &Context);
 
+/// Of a listed container \p Type (its canonical class), the index of the
+/// template argument that is its element, by the configuration alone: the
+/// kind of its NodeStableContainers entry (`Name=map` the second, `=set` and
+/// `=list` the first, `=kind,index` the one given), or a buffer owner's
+/// (the `buffer` kind of OwnerTypes) first; none where no entry gives a kind
+/// (elementTypesOf then infers it).
+std::optional<unsigned> listedElementArgument(QualType Type,
+                                              const ASTContext &Context);
+
 /// Whether the data member \p Field is of a class (or a reference or pointer
 /// to one) that isn't a listed container (isListedContainer), where its type
 /// is known (not dependent):
@@ -1966,7 +1975,9 @@ bool lookupMember(const CXXRecordDecl *Record, DeclarationName Name,
                   llvm::SmallVectorImpl<const NamedDecl *> &Found);
 
 /// The element types of a collection of type \p Collection, each canonical
-/// and without qualifiers: those it declares as `value_type`, `mapped_type`
+/// and without qualifiers: of a listed container whose kind the
+/// configuration gives, the template argument it names
+/// (listedElementArgument); else those it declares as `value_type`, `mapped_type`
 /// and `element_type`, else the types its template is given but policies (a
 /// comparator, an allocator, a hash, traits), and the keys of one also given
 /// values; never its keys (`key_type`).

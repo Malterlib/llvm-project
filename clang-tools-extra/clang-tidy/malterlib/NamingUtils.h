@@ -1400,9 +1400,12 @@ inline CMemberCall receiverCallOf(DynTypedNode Parent, const Expr *Object,
                : CMemberCall();
   }
   for (int Depth = 0; Depth < 8; ++Depth) {
+    // Its object as written, or, of an explicit object, the argument it is
+    // given, also the `*pObject` of `pObject->f_Get()`, which isn't written.
     if (const CMemberCall Call = memberCallOf(Parent.get<Stmt>(), Operators);
         Call && (Call->isExplicitObject() || Call->isOperator()) &&
-        Strip(Call->getImplicitObjectArgument()) == Bare)
+        (Strip(Call->getImplicitObjectArgument()) == Bare ||
+         (Call->isExplicitObject() && Strip(Call.call()->getArg(0)) == Bare)))
       return Call;
     const auto *Implicit = Parent.get<Expr>();
     const auto *Deref = dyn_cast_or_null<UnaryOperator>(Implicit);

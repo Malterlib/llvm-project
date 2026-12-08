@@ -83,6 +83,8 @@ public:
   InstantiationIndex &Instantiations = sharedInstantiationIndex();
   const std::string FreshKeyFunctions;
   const std::string NodeStableContainers;
+  /// Their names without the kinds (nodeStableNames).
+  const std::string NodeStableContainerNames;
   /// The member functions whose calls on a member of the object an
   /// fg_OnResume callback's local is made by to be looked up again each time
   /// the callback runs.

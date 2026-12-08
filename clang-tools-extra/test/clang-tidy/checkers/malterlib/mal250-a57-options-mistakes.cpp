@@ -3,7 +3,7 @@
 
 // Assignment 57 item 6: the options file must not fail silently. An option no check reads (a misspelled name, an
 // option of a check that has none of that name) and a malformed entry of a `Name=...` list (OwnerTypes,
-// ConstructionFunctions, EntryUnlinkingMethods) are each a configuration error naming the file, its line and the option
+// ConstructionFunctions, EntryUnlinkingMethods, NodeStableContainers) are each a configuration error naming the file, its line and the option
 // or entry, reported once; the check runs on with the entry ignored. The lit options file gives none.
 // CHECK-DAG: error: the option 'NodeStableContainer' in '{{.*}}ClangTidyOptions.yaml' (line 6) is unknown: no check reads it, so it changes nothing; correct its name (MalterlibOptionsFile.rst names every option) or remove it [clang-tidy-config]
 // CHECK-DAG: error: the option 'malterlib-actor-phase.IteratorMethod' in '{{.*}}' (line 8) is unknown: {{.*}} [clang-tidy-config]
@@ -16,6 +16,11 @@
 // CHECK-DAG: error: the entry 'NMib::NContainer::TCLinkedList::f_Remove=a,reference' of 'EntryUnlinkingMethods' in '{{.*}}' (line 21) is malformed: the index 'a' is not a number; it is ignored [clang-tidy-config]
 // CHECK-DAG: error: the entry 'f_Unlink=0,pointer' of 'EntryUnlinkingMethods' in '{{.*}}' (line 21) is malformed: an unlinking function is 'Class::Name=Index,kind'; it is ignored [clang-tidy-config]
 // CHECK-DAG: error: the entry 'NMib::NContainer::TCLinkedList::f_InsertAfter=0,value' of 'EntryUnlinkingMethods' in '{{.*}}' (line 21) is malformed: the kind 'value' is neither pointer nor reference; it is ignored [clang-tidy-config]
+// Assignment 58 item 1: NodeStableContainers `Name[=kind[,index]]`.
+// CHECK-DAG: error: the entry 'TCBag=bag' of 'NodeStableContainers' in '{{.*}}' (line 26) is malformed: the kind 'bag' is none of map, set, list; it is ignored [clang-tidy-config]
+// CHECK-DAG: error: the entry 'TCIndexed=set,first' of 'NodeStableContainers' in '{{.*}}' (line 27) is malformed: the index 'first' is not a number; it is ignored [clang-tidy-config]
+// CHECK-DAG: error: the entry '=list' of 'NodeStableContainers' in '{{.*}}' (line 28) is malformed: a container is 'Name' or 'Name=kind[,index]'; it is ignored [clang-tidy-config]
+// CHECK-NOT: 'TCGood=map,2'
 // CHECK-NOT: 'MoveFunctions'
 // CHECK-NOT: 'malterlib-no-zero-bit-scan.Functions'
 // CHECK-NOT: 'TCShared=shared'

@@ -19,3 +19,10 @@ OwnerTypes:
   - TCOdd=strange
   - TCPlain
 EntryUnlinkingMethods: 'NMib::NContainer::TCLinkedList::f_Remove=a,reference;f_Unlink=0,pointer;NMib::NContainer::TCLinkedList::f_InsertAfter=0,value'
+# Assignment 58 item 1: a container's kind is map, set or list, with an
+# optional template argument index.
+NodeStableContainers:
+  - TCGood=map,2
+  - TCBag=bag
+  - TCIndexed=set,first
+  - '=list'

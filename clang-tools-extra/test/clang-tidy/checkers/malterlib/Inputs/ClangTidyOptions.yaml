@@ -174,6 +174,9 @@ NodeStableContainers:
   - NRound200::CSet
   - NRound213::CSet
   - ::CList
+  # A container whose kind is given with the index of its element's template
+  # argument (Name=kind[,index]: map, set, list; Assignment 58 item 1).
+  - NKinds::TCPoolMap=map,2
 # The functions that construct an object of a class with what they are given,
 # in code of their own (Name=kind[,skip]): Malterlib's; the standard
 # library's (std::construct_at, std::make_unique, emplace_back, ...) are built

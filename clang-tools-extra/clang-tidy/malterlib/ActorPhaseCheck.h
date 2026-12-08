@@ -295,6 +295,8 @@ private:
   /// The node-stable owners, NodeStableContainers, which hold their entries
   /// by value: never a collection of entries of another member.
   const std::string NodeStableContainers;
+  /// Their names without the kinds (nodeStableNames).
+  const std::string NodeStableContainerNames;
   llvm::SmallVector<llvm::StringRef, 8> NodeStableContainerList;
   llvm::SmallVector<StringRef, 16> RemovingMethodList;
   llvm::SmallVector<StringRef, 8> IteratorMethodList;

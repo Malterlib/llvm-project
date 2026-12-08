@@ -2125,6 +2125,27 @@ bool isListedContainer(QualType Type, const ASTContext &Context) {
           isBufferOwningType(Type, Context));
 }
 
+std::optional<unsigned> listedElementArgument(QualType Type,
+                                              const ASTContext &Context) {
+  Type = Type.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+  if (!Type->isRecordType())
+    return std::nullopt;
+  // An entry of NodeStableContainers with its kind, by the class itself.
+  for (StringRef Entry : vocabulary().NodeStableContainerEntries.names()) {
+    const std::optional<std::pair<ENodeStableKind, unsigned>> Kind =
+        nodeStableKindOf(Entry);
+    const StringRef Name = Entry.split('=').first.trim();
+    if (Kind && matchesTypeName(Type, llvm::ArrayRef<StringRef>(Name), Context))
+      return Kind->second;
+  }
+  // A buffer owner (the `buffer` kind of OwnerTypes, not `sharedbuffer`):
+  // its first argument.
+  if (matchesTypeName(Type, vocabulary().BufferOwnerTypes.names(), Context) &&
+      isBufferOwningType(Type, Context))
+    return 0u;
+  return std::nullopt;
+}
+
 bool unlistedCollection(const FieldDecl *Field) {
   if (!Field || Field->getType()->isDependentType())
     return false;
@@ -12143,6 +12164,21 @@ void elementTypesOf(QualType Collection, const ASTContext &Context,
   auto Canonical = [](QualType Type) {
     return Type.getCanonicalType().getUnqualifiedType();
   };
+  // A listed container whose kind the configuration gives: the template
+  // argument its kind names (listedElementArgument), what nothing else
+  // decides.
+  if (const auto *Specialization =
+          dyn_cast<ClassTemplateSpecializationDecl>(Record))
+    if (const std::optional<unsigned> Index =
+            listedElementArgument(Collection, Context)) {
+      const llvm::ArrayRef<TemplateArgument> Arguments =
+          Specialization->getTemplateArgs().asArray();
+      if (*Index < Arguments.size() &&
+          Arguments[*Index].getKind() == TemplateArgument::Type) {
+        Elements.push_back(Canonical(Arguments[*Index].getAsType()));
+        return;
+      }
+    }
   // The type alias that member lookup of \p Name finds, one alone: none
   // where it is ambiguous, of bases that declare it differently.
   auto AliasOf = [&](const CXXRecordDecl *Class,

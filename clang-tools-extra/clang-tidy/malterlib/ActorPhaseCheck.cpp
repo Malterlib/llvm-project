@@ -37,13 +37,14 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
       IteratorMethods(listOption("IteratorMethods", BuiltInIteratorMethods)),
       FreshKeyFunctions(listOption("FreshKeyFunctions", "")),
       NodeStableContainers(
-          listOption("NodeStableContainers", BuiltInNodeStableContainers)) {
+          listOption("NodeStableContainers", BuiltInNodeStableContainers)),
+      NodeStableContainerNames(nodeStableNames(NodeStableContainers)) {
   CastAwayConst = castAwayConstOptions(*this);
   if (DebugNoNamedOwnObject == "list")
     setNamedOwnObject(true, true);
   else if (!DebugNoNamedOwnObject.empty() && DebugNoNamedOwnObject != "false")
     setNamedOwnObject(false);
-  splitOptionList(NodeStableContainers, NodeStableContainerList);
+  splitOptionList(NodeStableContainerNames, NodeStableContainerList);
   splitOptionList(RemovingMethods, RemovingMethodList);
   splitOptionList(IteratorMethods, IteratorMethodList);
   splitOptionList(BuiltInElementAccessMethods, ElementAccessMethodList);

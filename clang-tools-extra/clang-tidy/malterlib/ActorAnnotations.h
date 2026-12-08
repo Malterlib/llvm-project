@@ -147,12 +147,14 @@ inline constexpr llvm::StringLiteral BuiltInIteratorMethods =
 /// TCVector and the standard library's vector.
 inline constexpr llvm::StringLiteral BuiltInElementAccessMethods =
     "f_GetFirst;f_GetLast;f_GetArray;front;back;data;at";
-/// The containers of the standard library whose entries stay where they are
-/// when other entries are added or removed; the Malterlib options file adds
-/// Malterlib's, NodeStableContainers.
+/// The containers whose entries stay where they are when other entries are
+/// added or removed, NodeStableContainers: the standard library's, and
+/// Malterlib's with their kinds (CVocabulary::builtIn's list, the same).
 inline constexpr llvm::StringLiteral BuiltInNodeStableContainers =
     "std::map;std::set;std::multimap;std::multiset;std::list;"
-    "std::forward_list";
+    "std::forward_list;NMib::NContainer::TCMap=map;"
+    "NMib::NContainer::TCSet=set;NMib::NContainer::TCMapWithPool=map;"
+    "NMib::NContainer::TCSetWithPool=set;NMib::NContainer::TCLinkedList=list";
 
 /// The phases that an annotation of \p Kind on \p D names, also on another
 /// declaration of it, and for a member function on a function it overrides.

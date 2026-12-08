@@ -242,6 +242,7 @@ CoroutineActorReferenceCheck::CoroutineActorReferenceCheck(
       FreshKeyFunctions(listOption("FreshKeyFunctions", "")),
       NodeStableContainers(
           listOption("NodeStableContainers", BuiltInNodeStableContainers)),
+      NodeStableContainerNames(nodeStableNames(NodeStableContainers)),
       CallbackLookupFunctions(listOption("CallbackLookupFunctions",
                                          BuiltInCallbackLookupFunctions)),
       FutureTypes(listOption("FutureTypes", "")),
@@ -252,7 +253,7 @@ CoroutineActorReferenceCheck::CoroutineActorReferenceCheck(
     setNamedOwnObject(false);
   splitOptionList(FutureTypes, FutureTypeList);
   splitOptionList(FreshKeyFunctions, FreshKeyFunctionList);
-  splitOptionList(NodeStableContainers, NodeStableContainerList);
+  splitOptionList(NodeStableContainerNames, NodeStableContainerList);
   splitOptionList(CallbackLookupFunctions, CallbackLookupFunctionList);
 }
 

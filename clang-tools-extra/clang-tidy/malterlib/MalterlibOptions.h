@@ -19,7 +19,9 @@
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/VirtualFileSystem.h"
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace clang::tidy::malterlib {
@@ -77,9 +79,32 @@ bool isOptionsFileKey(StringRef Key);
 /// What is wrong with \p Entry of the list option \p List (its plain name),
 /// of a list whose entries are `Name=...`: OwnerTypes `Type=kind`,
 /// ConstructionFunctions `Name=kind[,skip]`, EntryUnlinkingMethods
-/// `Class::Name=Index,kind`; empty when it is well formed or the list has no
-/// such form. A malformed entry is ignored where the list is read.
+/// `Class::Name=Index,kind`, NodeStableContainers `Name[=kind[,index]]`;
+/// empty when it is well formed or the list has no such form. A malformed
+/// entry is ignored where the list is read.
 std::string entryFormatError(StringRef List, StringRef Entry);
+
+/// The kind of a container of NodeStableContainers, which tells which of its
+/// template arguments is its element.
+enum class ENodeStableKind {
+  /// `map`: the mapped value, the second argument by default.
+  Map,
+  /// `set`: the key, the first argument by default.
+  Set,
+  /// `list`: the data, the first argument by default.
+  List,
+};
+
+/// Of an entry of NodeStableContainers, `Name=kind[,index]`, its kind and the
+/// index of the template argument that is its element (the kind's default
+/// unless written); none of an entry without a kind or a malformed one.
+std::optional<std::pair<ENodeStableKind, unsigned>>
+nodeStableKindOf(StringRef Entry);
+
+/// \p Joined, entries of NodeStableContainers, as the names alone: the well
+/// formed entries without their kinds, `;`-separated (what every reader that
+/// matches a class against the list reads).
+std::string nodeStableNames(StringRef Joined);
 
 /// The list \p Base, `;`-separated, edited by \p Edit: each entry of \p Edit
 /// is added unless the list has it, `-Name` removes Name, and `-*` removes all
@@ -151,9 +176,12 @@ struct CVocabulary {
   /// The classes whose elements are held in them, fixed in number, like
   /// those of a built-in array, FixedArrayTypes.
   CNameList FixedArrayTypes;
+  /// The entries of NodeStableContainers as written, well formed, each
+  /// `Name` or `Name=kind[,index]` (nodeStableKindOf reads the kinds).
+  CNameList NodeStableContainerEntries;
   /// The containers whose entries stay where they are when other entries are
-  /// added or removed, NodeStableContainers, the base of the option of that
-  /// name of the checks that have one.
+  /// added or removed, NodeStableContainers, their names without the kinds:
+  /// the base of the option of that name of the checks that have one.
   CNameList NodeStableContainers;
   /// The owners, each `Type=kind`, OwnerTypes: what keeps what it owns alive
   /// is a property of its type and the operation, never of how the type is
