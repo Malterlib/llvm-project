@@ -1377,9 +1377,10 @@ by its constness and its operator kind first (a const one only reads; the
 operators by their kind), then, of a buffer owner, by whether it moves the
 elements (below), then by one closed list, in this order:
 
-- removing: a name of ``RemovingMethods`` (on a view, also a function whose
-  body calls one on its object): a change of the collection, allowed only
-  where removals are;
+- removing: a name of ``RemovingMethods``, or a function whose body calls
+  one on its object (``f_GetArray(_Len)`` of ``f_SetLen(_Len); return
+  f_GetArray();``): a change of the collection, allowed only where removals
+  are;
 - iterator-making: a name of ``IteratorMethods``: the iterator is followed;
 - a view's destructor: nothing;
 - the collection itself: a result that is a non-const reference or pointer to
@@ -1402,9 +1403,9 @@ elements (below), then by one closed list, in this order:
   collection (a node it links, another object; below): reported, a change
   through it can't be followed;
 - everything else: harmless. What a function of a listed container does is
-  decided by the lists alone, never by its body: lookups, insertions and the
-  container's other functions that no list names neither remove nor are
-  followed into.
+  decided by the lists and its name, never by a proof of its body: lookups,
+  insertions and the container's other functions that no list names neither
+  remove nor are followed into.
 
 Before that list, a collection that can move its elements: a buffer owner of
 ``OwnerTypes`` (``TCVector``) that isn't of ``NodeStableContainers``.
@@ -1495,21 +1496,29 @@ cast expression (implicit, C-style, functional, ``static_cast``,
 ``reinterpret_cast``, ``const_cast``, ``dynamic_cast``, an address space
 cast, ``__builtin_bit_cast``): a bit cast of a pointer, of an object's value
 or of a glvalue, a pointer to an integer, an address space conversion, to a
-union, to an Objective-C or block pointer make a view; the conversions that
-keep the address (no-op, to a base or derived class, ``dynamic_cast``, a load,
-an array's decay, atomic, ARC) are looked through; the others (numbers,
+union, to an Objective-C or block pointer, ``dynamic_cast<void *>`` (the
+address of the most derived object, untyped) make a view; the conversions
+that keep the address (no-op, to a base or derived class, ``dynamic_cast`` to
+a class, a load, an array's decay, atomic, ARC) are looked through; the others (numbers,
 nulls, member pointers, tests, ``void``, conversions by a function) give
-none. ``std::bit_cast`` is the builtin's form at its call. The address is
-``&E``, ``this``, ``std::addressof(E)``, through the conversions that keep
-it and ``std::launder``, or an unchanged local pointer that holds one where
-it is read, as the walk follows aliases. The cast to a class it derives from
-or that derives from it is the same object, followed as before. A stated
-limit: the bytes of a pointer copied, ``memcpy(&Kept, &pSelf, sizeof
-pSelf)``, are no cast and aren't followed. Where the address is given to what writes its bytes or
-makes an object there (``memset``, ``memcpy``, ``memmove``, ``bzero``,
-``std::construct_at``, ``std::destroy_at``, placement ``new``,
-``fg_MemClear``, ``fg_MemCopy``, ``fg_MemMove``), the call is reported, as
-before, not the cast. The collection's own address in such a cast was already
+none. ``std::bit_cast`` is the builtin's form at its call. The holder's
+address, ``&E``, ``std::addressof(E)``, ``this``, or what an owning pointer
+gives of what it owns (``f_Get()``, ``*p``, ``p->``), is followed by the walk
+that follows the collection's own aliases, one walk: through the conversions
+that keep it, a conditional, an offset (``p + 0``), a local, also one pointed
+elsewhere on some paths only (it may still be the holder), a pointer to that
+local, a local array's element, and a function given it that gives back a
+pointer of its class (``std::to_address``, ``std::launder``). Where an address
+that may be the holder's (not only a local holder's own) reaches a view, or
+what writes its bytes, makes an object there or ends it (``memset``,
+``memcpy``, ``memmove``, ``bzero``, ``std::construct_at``,
+``std::destroy_at``, placement ``new``, ``delete``, ``fg_MemClear``,
+``fg_MemCopy``, ``fg_MemMove``), that is a change of each collection it holds,
+reported there (the call, not a cast given to it); the holder's other uses are
+its members' own walks. The cast to a class it derives from or that derives
+from it is the same object, followed as before. A stated limit: the bytes of a
+pointer copied, ``memcpy(&Kept, &pSelf, sizeof pSelf)``, are no cast and
+aren't followed. The collection's own address in such a cast was already
 a change.
 
 ``operator[]`` and ``operator()`` stay lookups, and the other operators are

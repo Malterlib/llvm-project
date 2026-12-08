@@ -43,6 +43,7 @@ public:
     Repeated.invalidate();
     EntriesOfClassesChecked.clear();
     WrittenMisuses.clear();
+    Holders.clear();
     References.clear();
     Unit = nullptr;
   }
@@ -63,6 +64,13 @@ private:
     /// The collection's class: the member's type past arrays, or what a
     /// pointer or reference data member of it refers to.
     QualType Collection;
+    /// The walk of a holder (holderSink), not of a collection: the expression
+    /// it began at, an object that holds annotated collections or phase flags
+    /// (`mp_State`, `Local`) or `this` of one; Collection is its class. Only
+    /// what writes its bytes, makes an object there or ends it, and a view of
+    /// its representation, is reported; the rest of the walk follows its
+    /// aliases as a collection's.
+    const Expr *Holder = nullptr;
     /// Reached through a pointer or reference data member that isn't to the
     /// collection itself (a node it links, another object): what changes
     /// through it can't be followed, a change is reported as given away
@@ -72,6 +80,13 @@ private:
     CWalked(const FieldDecl *Field)
         : Field(Field),
           Collection(Field->getType()->getBaseElementTypeUnsafe(), 0) {}
+    static CWalked holder(const Expr *Origin, QualType Type) {
+      CWalked Result(Type);
+      Result.Holder = Origin;
+      return Result;
+    }
+    explicit CWalked(QualType Type)
+        : Collection(Type->getBaseElementTypeUnsafe(), 0) {}
     /// The same walk of what a pointer or reference data member refers to
     /// that isn't the collection itself.
     CWalked of(QualType Other, bool Unfollowable) const {
@@ -135,21 +150,28 @@ private:
   /// whatever its body shows.
   bool movesElements(const CXXMethodDecl *Method, const CWalked &Walked,
                      ASTContext &Context) const;
-  /// A view of the representation of an object that holds a collection by
-  /// value (a holder, the actor's `this`), formed at \p Site as \p To from
-  /// \p Operand: a cast of a kind that makes one (the closed list of cast
-  /// kinds, representationOf) or `std::bit_cast`, of the object's address
-  /// (addressedObject: `&E`, `this`, `std::addressof`, laundered, an
-  /// unchanged local holding one) to an unrelated object pointer that isn't
-  /// to const (`void *`, `unsigned char *`, another class) or to an integer,
-  /// or of the object itself (\p ObjectView, `reinterpret_cast<T &>`) to an
-  /// unrelated type that isn't const: through it the collection can be
-  /// overwritten unseen: a change of each collection it holds, where it is
-  /// formed (not where given to memset or placement new, which is reported
-  /// there).
-  void checkRepresentationCast(const Expr *Site, QualType To,
+  /// In a walk of a holder (CWalked::Holder): whether what \p Given gives,
+  /// past parentheses and the casts that keep it (representationOf: Same),
+  /// reaches what writes its bytes, makes an object there or ends it
+  /// (placementOf, `delete`), reported as the holder's assignment
+  /// (checkFlagHolderAssignment), or a view of its representation
+  /// (checkRepresentationCast): one walk of the holder's address and its
+  /// aliases, the collection's own (checkEntriesUse).
+  bool holderSink(const Expr *Given, const CWalked &Walked,
+                  ASTContext &Context);
+  /// A view of the representation of the holder \p Walked walks, formed at
+  /// \p Site as \p To from \p Operand (its address, or with \p ObjectView
+  /// the object itself, `reinterpret_cast<T &>`): to an unrelated object
+  /// pointer or type that isn't const, or to an integer, the collections it
+  /// holds can be overwritten unseen: a change of each, where it is formed.
+  /// False where it is no view (to const, or to a related class).
+  bool checkRepresentationCast(const Expr *Site, QualType To,
                                const Expr *Operand, bool ObjectView,
-                               ASTContext &Context);
+                               const CWalked &Walked, ASTContext &Context);
+  /// Whether an object of \p Type holds annotated collections or phase flags
+  /// (heldCollections, heldPhaseFlag), of the translation unit.
+  bool holdsWalked(QualType Type);
+  llvm::DenseMap<const Type *, bool> Holders;
   /// Reports that the collection \p Field is given away at \p Site, to
   /// \p To where there is one, where nothing can follow it.
   void reportGivenAway(const Expr *Site, const CWalked &Walked,

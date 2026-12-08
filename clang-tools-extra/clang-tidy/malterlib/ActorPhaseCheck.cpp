@@ -252,9 +252,16 @@ enum class ERepresentation {
 /// The closed list of clang's cast kinds (OperationKinds.def), whatever the
 /// class of the cast expression: implicit, C-style, functional, named
 /// (static, dynamic, reinterpret, const, address space), Objective-C bridged,
-/// or `__builtin_bit_cast` (BuiltinBitCastExpr).
-ERepresentation representationOf(CastKind Kind) {
+/// or `__builtin_bit_cast` (BuiltinBitCastExpr). A `dynamic_cast` is decided
+/// by what it casts to, \p To: to `void *` it gives the untyped address of the
+/// most derived object, a view; to a class, the same object.
+ERepresentation representationOf(CastKind Kind, QualType To) {
   switch (Kind) {
+  case CK_Dynamic:
+    return !To.isNull() && To->isPointerType() &&
+                   To->getPointeeType()->isVoidType()
+               ? ERepresentation::View
+               : ERepresentation::Same;
   case CK_BitCast:
   case CK_LValueToRValueBitCast:
   case CK_PointerToIntegral:
@@ -272,7 +279,6 @@ ERepresentation representationOf(CastKind Kind) {
   case CK_DerivedToBase:
   case CK_UncheckedDerivedToBase:
   case CK_BaseToDerived:
-  case CK_Dynamic:
   case CK_ArrayToPointerDecay:
   case CK_AtomicToNonAtomic:
   case CK_NonAtomicToAtomic:
@@ -333,36 +339,6 @@ ERepresentation representationOf(CastKind Kind) {
   return ERepresentation::None;
 }
 
-/// \p E past parentheses, temporaries and the casts that keep what it is
-/// (ERepresentation::Same).
-const Expr *pastSameCasts(const Expr *E) {
-  for (int Depth = 0; E && Depth < 64; ++Depth) {
-    const Expr *Inner = E->IgnoreParens();
-    if (const auto *Materialize = dyn_cast<MaterializeTemporaryExpr>(Inner))
-      Inner = Materialize->getSubExpr();
-    else if (const auto *Cast = dyn_cast<CastExpr>(Inner);
-             Cast && representationOf(Cast->getCastKind()) ==
-                         ERepresentation::Same)
-      Inner = Cast->getSubExpr();
-    if (Inner == E)
-      return E;
-    E = Inner;
-  }
-  return E;
-}
-
-/// Whether \p Call gives back the address it is given: `std::launder`,
-/// `__builtin_launder`.
-bool launders(const CallExpr *Call) {
-  if (!Call || Call->getNumArgs() != 1)
-    return false;
-  if (Call->getBuiltinCallee() == Builtin::BI__builtin_launder)
-    return true;
-  const FunctionDecl *Callee = Call->getDirectCallee();
-  return Callee && Callee->isInStdNamespace() && Callee->getIdentifier() &&
-         Callee->getName() == "launder";
-}
-
 /// Whether \p Call is the standard library's bit cast, `std::bit_cast`,
 /// the builtin's form at its call.
 bool isStandardBitCast(const CallExpr *Call) {
@@ -371,42 +347,32 @@ bool isStandardBitCast(const CallExpr *Call) {
          Callee->getIdentifier() && Callee->getName() == "bit_cast";
 }
 
-/// Whether \p Operand, past what keeps it (pastSameCasts), may be an address
-/// the representation rule follows (addressedObject): `&E`, `this`, a call
-/// giving one, a local pointer: one test, of every cast of a translation
-/// unit.
-bool mayBeAddress(const Expr *Operand) {
-  Operand = pastSameCasts(Operand);
-  if (const auto *Address = dyn_cast<UnaryOperator>(Operand))
-    return Address->getOpcode() == UO_AddrOf;
-  if (const auto *Ref = dyn_cast<DeclRefExpr>(Operand)) {
-    const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
-    return Local && Local->hasLocalStorage() && !isa<ParmVarDecl>(Local) &&
-           Local->getType()->isPointerType();
-  }
-  return isa<CXXThisExpr, CallExpr>(Operand);
-}
-
-/// Matches a cast that makes a view of a representation (representationOf)
-/// of what may be an address (mayBeAddress), or of an object, in one test of
-/// the cast: of every cast of a translation unit.
-AST_MATCHER(CastExpr, castsAddressRepresentation) {
-  switch (representationOf(Node.getCastKind())) {
-  case ERepresentation::View:
-    return mayBeAddress(Node.getSubExpr());
-  case ERepresentation::ObjectView:
-    return Node.getSubExpr()->getType()->isRecordType();
-  case ERepresentation::Same:
-  case ERepresentation::None:
+/// Matches what may designate an object that holds annotated collections or
+/// phase flags (holdsWalked decides): a glvalue of class type, `mp_State`,
+/// `mp_States[1]`, `*pState`, `this->*pm`, a call giving one by reference;
+/// not one that only passes another on (parentheses, a cast, a temporary),
+/// nor a local reference, an alias whose initializer's walk follows it; or
+/// `this`, but not as the object of a member it names. One test, of every
+/// such expression of a translation unit.
+AST_MATCHER(Expr, mayDesignateHolder) {
+  if (Node.getType().isNull())
     return false;
+  if (const auto *This = dyn_cast<CXXThisExpr>(&Node)) {
+    if (This->isImplicit())
+      return false;
+    return This->getType()->getPointeeType()->isRecordType();
   }
-  return false;
-}
-
-/// Matches a call of `std::bit_cast` (isStandardBitCast) of what may be an
-/// address.
-AST_MATCHER(CallExpr, callsBitCastOfAddress) {
-  return isStandardBitCast(&Node) && mayBeAddress(Node.getArg(0));
+  if (!Node.isGLValue() ||
+      !Node.getType()->getBaseElementTypeUnsafe()->isRecordType() ||
+      isa<ParenExpr, CastExpr, MaterializeTemporaryExpr, CXXBindTemporaryExpr,
+          ExprWithCleanups, OpaqueValueExpr>(Node))
+    return false;
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(&Node))
+    if (const auto *Local = dyn_cast<VarDecl>(Ref->getDecl());
+        Local && Local->hasLocalStorage() && !isa<ParmVarDecl>(Local) &&
+        Local->getType()->isReferenceType())
+      return false;
+  return true;
 }
 
 /// Whether \p Type is a class with a member declared `DMibOwnActor`
@@ -558,37 +524,13 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
                                        unless(isInUnevaluatedContext()))
                          .bind("destroy"),
                      this);
-  // Making one again where it is, `new (&mp_State) CState{}` or
-  // `std::construct_at(&mp_State)`, or destroying it, `std::destroy_at(
-  // &mp_State)`.
-  Finder->addMatcher(cxxNewExpr(unless(isInUnevaluatedContext()))
-                         .bind("placement"),
+  // An object that holds annotated collections or phase flags (a holder, the
+  // actor through `this`), where it is named: its address is walked as the
+  // collection's own aliases are, to what writes its bytes, makes an object
+  // there or ends it, and to a view of its representation (holderSink).
+  Finder->addMatcher(expr(mayDesignateHolder(), unless(isInUnevaluatedContext()))
+                         .bind("holderOrigin"),
                      this);
-  // Also writing its bytes, `memset(&mp_State, 0, sizeof(mp_State))` or
-  // `fg_MemClear(mp_State)`.
-  Finder->addMatcher(callExpr(callee(functionDecl(hasIdentifierName({
-                                  "::std::construct_at", "::std::destroy_at",
-                                  "memset", "memcpy", "memmove", "bzero",
-                                  "__builtin_memset", "__builtin_memcpy",
-                                  "__builtin_memmove", "fg_MemClear",
-                                  "fg_MemCopy", "fg_MemMove"}))),
-                              unless(isInUnevaluatedContext()))
-                         .bind("placement"),
-                     this);
-  // A view of the representation of an object that holds a collection,
-  // `reinterpret_cast<unsigned char *>(&mp_State)`, `(uintptr_t)this`: only a
-  // cast of an address, `&E`, or of `this`, the ones checkRepresentationCast
-  // looks at (castsAddressRepresentation, one test of each cast), so that the
-  // other casts of a translation unit don't walk their parents to tell
-  // whether they are evaluated.
-  Finder->addMatcher(
-      castExpr(castsAddressRepresentation(), unless(isInUnevaluatedContext()))
-          .bind("representation"),
-      this);
-  Finder->addMatcher(
-      callExpr(callsBitCastOfAddress(), unless(isInUnevaluatedContext()))
-          .bind("representation"),
-      this);
   // An override restricted to phases, which callers of what it overrides
   // don't know about.
   Finder->addMatcher(cxxMethodDecl(isOverride()).bind("override"), this);
@@ -2456,64 +2398,13 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     }
     return;
   }
-  if (const auto *Cast = Result.Nodes.getNodeAs<CastExpr>("representation")) {
-    checkRepresentationCast(Cast, Cast->getType(), Cast->getSubExpr(),
-                            representationOf(Cast->getCastKind()) ==
-                                ERepresentation::ObjectView,
-                            Context);
-    return;
-  }
-  if (const auto *Call = Result.Nodes.getNodeAs<CallExpr>("representation")) {
-    checkRepresentationCast(Call, Call->getType(), Call->getArg(0),
-                            /*Object=*/false, Context);
-    return;
-  }
-  if (const auto *Placement = Result.Nodes.getNodeAs<Expr>("placement")) {
-    const Expr *Address = nullptr;
-    if (const auto *New = dyn_cast<CXXNewExpr>(Placement))
-      Address = New->getNumPlacementArgs() >= 1 ? New->getPlacementArg(0)
-                                                : nullptr;
-    else if (const auto *Call = dyn_cast<CallExpr>(Placement))
-      Address = Call->getNumArgs() >= 1 ? Call->getArg(0) : nullptr;
-    // Also through a cast or a local pointer to it, `auto *pState = &m_State;
-    // memset(pState, ...)`, where it is given.
-    for (int Depth = 0; Address && Depth < 16; ++Depth) {
-      const Expr *Inner = Address->IgnoreParenImpCasts();
-      if (const auto *Cast = dyn_cast<ExplicitCastExpr>(Inner)) {
-        Address = Cast->getSubExpr();
-        continue;
-      }
-      const auto *Ref = dyn_cast<DeclRefExpr>(Inner);
-      const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
-      if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
-          !Local->getType()->isPointerType())
-        break;
-      const Expr *Value = assignedValueAt(Local, Ref);
-      if (!Value)
-        break;
-      Address = Value;
-    }
-    const auto *Unary =
-        Address ? dyn_cast<UnaryOperator>(Address->IgnoreParenImpCasts())
-                : nullptr;
-    // `std::destroy_at` destroys the object, and making it again where it
-    // is, `new (&mp_State) CState{}` or `std::construct_at(&mp_State)`, ends
-    // the old one: each ends it whole, with everything it holds; the others
-    // write its bytes.
-    const auto *Call = dyn_cast<CallExpr>(Placement);
-    const bool Destroys =
-        isa<CXXNewExpr>(Placement) ||
-        (Call && Call->getDirectCallee() &&
-         (isNamedAs(Call->getDirectCallee(), "::std::destroy_at") ||
-          isNamedAs(Call->getDirectCallee(), "::std::construct_at")));
-    if (Unary && Unary->getOpcode() == UO_AddrOf)
-      checkFlagHolderAssignment(Placement, Unary->getSubExpr(), Context,
-                                /*Pointee=*/false, Destroys);
-    // Given by reference, `fg_MemClear(mp_State)`.
-    else if (Address && Address->IgnoreParenImpCasts()->isGLValue() &&
-             Address->IgnoreParenImpCasts()->getType()->isRecordType())
-      checkFlagHolderAssignment(Placement, Address->IgnoreParenImpCasts(),
-                                Context);
+  if (const auto *Origin = Result.Nodes.getNodeAs<Expr>("holderOrigin")) {
+    QualType Type = Origin->getType();
+    if (isa<CXXThisExpr>(Origin))
+      Type = Type->getPointeeType();
+    if (holdsWalked(Type))
+      checkEntriesUse(Origin, CWalked::holder(Origin, Type), 0, Context, 0,
+                      nullptr);
     return;
   }
   if (const auto *Swap = Result.Nodes.getNodeAs<CallExpr>("swap")) {
@@ -3322,6 +3213,35 @@ static void heldCollections(QualType Type,
       Held);
 }
 
+
+bool ActorPhaseCheck::holdsWalked(QualType Type) {
+  Type = Type.getCanonicalType().getUnqualifiedType();
+  if (Type->isDependentType() ||
+      !Type->getBaseElementTypeUnsafe()->isRecordType())
+    return false;
+  auto [It, bNew] = Holders.try_emplace(Type.getTypePtr(), false);
+  if (bNew) {
+    llvm::SmallVector<const FieldDecl *, 4> Collections;
+    heldCollections(Type, Collections);
+    It->second = !Collections.empty() || heldPhaseFlag(Type);
+  }
+  return It->second;
+}
+
+/// Whether \p Method, a const member function of an owning pointer of
+/// OwnerTypes (ownedType), gives what it owns by pointer or reference:
+/// `f_Get`, `operator->`, `operator*`.
+static bool givesOwned(const CXXMethodDecl *Method) {
+  const QualType Owned = ownedType(Method->getParent());
+  // One that gives it up, `f_Detach()`, is itself what ends or hands it over.
+  if (Owned.isNull() || !Method->isConst())
+    return false;
+  const QualType Result = Method->getReturnType();
+  if (!Result->isPointerType() && !Result->isReferenceType())
+    return false;
+  return Result->getPointeeType().getCanonicalType().getUnqualifiedType() ==
+         Owned.getCanonicalType().getUnqualifiedType();
+}
 
 static bool isConstantTrue(const Expr *Value, const ASTContext &Context);
 static bool setsFlag(const Expr *Made, const FieldDecl *Flag,
@@ -4697,6 +4617,10 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const CWalked &Walked,
     checkChange(Use, Object, nullptr, Walked, Phases, Context);
     return;
   }
+  // Of a holder (CWalked::Holder): what it reaches that writes its bytes,
+  // makes an object there or ends it, or views its representation.
+  if (Walked.Holder && holderSink(Use, Walked, Context))
+    return;
   const Expr *Child = nullptr;
   DynTypedNode Parent = parentOf(Use, Context, Child);
   // The object whose collection it is; an alias of the collection keeps the
@@ -4716,6 +4640,8 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const CWalked &Walked,
     if (const auto *Conditional = Parent.get<ConditionalOperator>();
         Conditional && Conditional->getType()->isPointerType() &&
         Child != Conditional->getCond()) {
+      if (Walked.Holder && holderSink(Conditional, Walked, Context))
+        return;
       Parent = parentOf(Conditional, Context, Child);
       continue;
     }
@@ -4729,6 +4655,8 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const CWalked &Walked,
     if (const auto *Offset = Parent.get<BinaryOperator>();
         Offset && Offset->isAdditiveOp() &&
         Offset->getType()->isPointerType() && Child->getType()->isPointerType()) {
+      if (Walked.Holder && holderSink(Offset, Walked, Context))
+        return;
       Parent = parentOf(Offset, Context, Child);
       continue;
     }
@@ -4821,6 +4749,28 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const CWalked &Walked,
     classifyCall(Method, Call, Named, /*OnView=*/false, Walked, Phases, Context,
                  Object, Depth);
   };
+  // Of a holder, only an owning pointer's accessor of what it owns,
+  // `mp_pState.f_Get()`, `*mp_pState` or `mp_pState->`, gives it on (what
+  // its members do is their own walk's).
+  if (Walked.Holder) {
+    const CMemberCall Called = receiverCallOf(Parent, Child, Context);
+    const auto *Operator = Parent.get<CXXOperatorCallExpr>();
+    const CallExpr *Accessor =
+        Called ? Called.call()
+               : (Operator && Operator->getNumArgs() >= 1 &&
+                          Operator->getArg(0) == Child
+                      ? Operator
+                      : nullptr);
+    const auto *Method =
+        Accessor ? dyn_cast_or_null<CXXMethodDecl>(Accessor->getDirectCallee())
+                 : nullptr;
+    if (Method && givesOwned(Method)) {
+      checkEntriesUse(Accessor, Walked, Phases, Context, Depth + 1, Object);
+      return;
+    }
+    if (Accessor || Parent.get<MemberExpr>())
+      return;
+  }
   if (const CMemberCall Called = receiverCallOf(Parent, Child, Context)) {
     if (const CXXMethodDecl *Method = Called->getMethodDecl())
       CheckMethod(Method, Called, Called.call());
@@ -4876,6 +4826,17 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const CWalked &Walked,
   // fg_Swap, but not to what only makes a fresh key of it, like fg_RandomID.
   if (const auto *Call = Parent.get<CallExpr>(); Call && !isAddressOfCall(Call)) {
     const FunctionDecl *Callee = Call->getDirectCallee();
+    // Of a holder, a function given its address that gives back a pointer to
+    // its class may give back the address, `std::to_address(pState)`,
+    // `std::launder(pState)`: followed; what else a function does with it is
+    // its own body's.
+    if (Walked.Holder) {
+      if (Child->getType()->isPointerType() && Call->getType()->isPointerType() &&
+          Context.hasSameUnqualifiedType(Call->getType()->getPointeeType(),
+                                         Child->getType()->getPointeeType()))
+        checkEntriesUse(Call, Walked, Phases, Context, Depth + 1, Object);
+      return;
+    }
     if (Callee && Callee->getIdentifier() &&
         matchesNamePattern(identifierTextOf(Callee), FreshKeyFunctionList))
       return;
@@ -5081,6 +5042,12 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const CWalked &Walked,
     Unary = AddressOf;
   else if (const auto *Call = Parent.get<CallExpr>(); isAddressOfCall(Call))
     Unary = Call;
+  // Of a holder, its address is followed as a value of its own, like an alias
+  // of it.
+  if (Unary && Walked.Holder) {
+    checkEntriesUse(Unary, Walked, Phases, Context, Depth + 1, Object);
+    return;
+  }
   if (Unary) {
     const Expr *AddressChild = nullptr;
     const DynTypedNode AddressParent = parentOf(Unary, Context, AddressChild);
@@ -5764,126 +5731,153 @@ void ActorPhaseCheck::classifyCall(const CXXMethodDecl *Method,
   }
 }
 
-/// Whether \p Cast is given, through parentheses and casts, as the address
-/// of a call that writes the bytes of what it is given or makes an object
-/// there (the "placement" matcher's list), which reports it where it is
-/// called.
-static bool givenToPlacement(const Expr *Cast, ASTContext &Context) {
-  const Expr *Child = Cast;
-  for (int Level = 0; Level < 16; ++Level) {
-    const auto Parents = instantiatedParents(DynTypedNode::create(*Child), Context);
+namespace {
+/// What a call or `new` does with the object whose address (or the object,
+/// by reference) it is given first: the closed list of what writes its bytes
+/// or makes an object there.
+enum class EPlacement {
+  /// Not one of them.
+  None,
+  /// Writes its bytes: `memset`, `memcpy`, `memmove`, `bzero`, their
+  /// builtins, `fg_MemClear`, `fg_MemCopy`, `fg_MemMove`.
+  Writes,
+  /// Ends it whole: `std::destroy_at`, and making it again where it is,
+  /// `std::construct_at` and placement `new`.
+  Ends
+};
+} // namespace
+
+/// What \p Parent does with \p Child, given as its first argument or its
+/// placement address (EPlacement).
+static EPlacement placementOf(const DynTypedNode &Parent, const Expr *Child) {
+  if (const auto *New = Parent.get<CXXNewExpr>())
+    return New->getNumPlacementArgs() >= 1 && New->getPlacementArg(0) == Child
+               ? EPlacement::Ends
+               : EPlacement::None;
+  const auto *Call = Parent.get<CallExpr>();
+  const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
+  if (!Callee || Call->getNumArgs() == 0 || Call->getArg(0) != Child ||
+      !Callee->getIdentifier())
+    return EPlacement::None;
+  if (isNamedAs(Callee, "::std::destroy_at") ||
+      isNamedAs(Callee, "::std::construct_at"))
+    return EPlacement::Ends;
+  const std::string Name = Callee->getQualifiedNameAsString();
+  if (llvm::is_contained({StringRef("memset"), StringRef("memcpy"),
+                          StringRef("memmove"), StringRef("bzero"),
+                          StringRef("__builtin_memset"),
+                          StringRef("__builtin_memcpy"),
+                          StringRef("__builtin_memmove")},
+                         StringRef(Name)) ||
+      llvm::is_contained({StringRef("fg_MemClear"), StringRef("fg_MemCopy"),
+                          StringRef("fg_MemMove")},
+                         Callee->getName()))
+    return EPlacement::Writes;
+  return EPlacement::None;
+}
+
+bool ActorPhaseCheck::holderSink(const Expr *Given, const CWalked &Walked,
+                                 ASTContext &Context) {
+  const Expr *Child = Given;
+  for (int Level = 0; Level < 64; ++Level) {
+    const auto Parents =
+        instantiatedParents(DynTypedNode::create(*Child), Context);
     if (Parents.empty())
       return false;
-    if (const auto *Outer = Parents[0].get<Expr>();
-        Outer && isa<ParenExpr, CastExpr>(Outer)) {
-      Child = Outer;
+    const DynTypedNode &Parent = Parents[0];
+    // Also a temporary holding the address, bound to a reference parameter,
+    // `std::bit_cast<uintptr>(&mp_State)`.
+    if (Parent.get<ParenExpr>() || Parent.get<MaterializeTemporaryExpr>()) {
+      Child = Parent.get<Expr>();
       continue;
     }
-    if (const auto *New = Parents[0].get<CXXNewExpr>())
-      return New->getNumPlacementArgs() >= 1 && New->getPlacementArg(0) == Child;
-    const auto *Call = Parents[0].get<CallExpr>();
-    const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
-    if (!Callee || Call->getNumArgs() == 0 || Call->getArg(0) != Child)
-      return false;
-    const std::string Name = Callee->getQualifiedNameAsString();
-    return llvm::is_contained(
-        {StringRef("std::construct_at"), StringRef("std::destroy_at"),
-         StringRef("memset"), StringRef("memcpy"), StringRef("memmove"),
-         StringRef("bzero"), StringRef("__builtin_memset"),
-         StringRef("__builtin_memcpy"), StringRef("__builtin_memmove")},
-        StringRef(Name)) ||
-        (Callee->getIdentifier() &&
-         llvm::is_contained({StringRef("fg_MemClear"), StringRef("fg_MemCopy"),
-                             StringRef("fg_MemMove")},
-                            Callee->getName()));
+    if (const auto *Cast = Parent.get<CastExpr>()) {
+      const ERepresentation Kind =
+          representationOf(Cast->getCastKind(), Cast->getType());
+      switch (Kind) {
+      case ERepresentation::None:
+        return false;
+      case ERepresentation::Same:
+        Child = Cast;
+        continue;
+      case ERepresentation::View:
+      case ERepresentation::ObjectView:
+        // Given on to what writes its bytes or makes an object there, which
+        // is reported where it is called, not the cast.
+        if (const auto Above =
+                instantiatedParents(DynTypedNode::create(*Cast), Context);
+            !Above.empty() && placementOf(Above[0], Cast) != EPlacement::None) {
+          Child = Cast;
+          continue;
+        }
+        if (checkRepresentationCast(Cast, Cast->getType(), Child,
+                                    Kind == ERepresentation::ObjectView,
+                                    Walked, Context))
+          return true;
+        Child = Cast;
+        continue;
+      }
+    }
+    // `std::bit_cast`, the builtin's form at its call.
+    if (const auto *Call = Parent.get<CallExpr>();
+        Call && isStandardBitCast(Call) && Call->getArg(0) == Child)
+      return checkRepresentationCast(Call, Call->getType(), Child,
+                                     /*ObjectView=*/false, Walked, Context);
+    const bool Pointer = Walked.Holder->getType()->isPointerType() &&
+                         !Walked.Holder->isGLValue();
+    if (const EPlacement Placement = placementOf(Parent, Child);
+        Placement != EPlacement::None) {
+      checkFlagHolderAssignment(Parent.get<Expr>(), Walked.Holder, Context,
+                                /*Pointee=*/Pointer,
+                                /*Destroys=*/Placement == EPlacement::Ends);
+      return true;
+    }
+    // Ended by `delete`.
+    if (const auto *Delete = Parent.get<CXXDeleteExpr>()) {
+      checkFlagHolderAssignment(Delete, Walked.Holder, Context,
+                                /*Pointee=*/Pointer, /*Destroys=*/true);
+      return true;
+    }
+    return false;
   }
   return false;
 }
 
-/// The object whose address \p E is, the representation rule's closed list:
-/// past what keeps the address (pastSameCasts) and what launders it
-/// (launders), `&X` and `std::addressof(X)` give X, `this` itself (with
-/// \p This set), an unchanged local pointer what it holds where it is read
-/// (assignedValueAt, as the walk follows aliases); anything else null.
-static const Expr *addressedObject(const Expr *E, bool &This) {
-  This = false;
-  for (int Depth = 0; E && Depth < 16; ++Depth) {
-    E = pastSameCasts(E);
-    if (const auto *Address = dyn_cast<UnaryOperator>(E))
-      return Address->getOpcode() == UO_AddrOf ? Address->getSubExpr()
-                                               : nullptr;
-    if (isa<CXXThisExpr>(E)) {
-      This = true;
-      return E;
-    }
-    if (const auto *Call = dyn_cast<CallExpr>(E)) {
-      if (isAddressOfCall(Call))
-        return Call->getArg(0);
-      if (!launders(Call))
-        return nullptr;
-      E = Call->getArg(0);
-      continue;
-    }
-    const auto *Ref = dyn_cast<DeclRefExpr>(E);
-    const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
-    if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||
-        !Local->getType()->isPointerType())
-      return nullptr;
-    E = assignedValueAt(Local, Ref);
-  }
-  return nullptr;
-}
-
-void ActorPhaseCheck::checkRepresentationCast(const Expr *Site, QualType To,
+bool ActorPhaseCheck::checkRepresentationCast(const Expr *Site, QualType To,
                                               const Expr *Operand,
                                               bool ObjectView,
+                                              const CWalked &Walked,
                                               ASTContext &Context) {
   // Through a pointer or reference to const it can't write.
   if ((To->isPointerType() && To->getPointeeType().isConstQualified()) ||
       (ObjectView && To.isConstQualified()))
-    return;
-  // Of the address of an object, `&mp_State`, or the actor's, `this`, or of
-  // an object itself reinterpreted; the innermost cast of a chain,
-  // `static_cast<char *>(static_cast<void *>(&mp_State))`, is the one formed
-  // here.
-  const Expr *Object = nullptr;
-  QualType Held;
-  if (ObjectView) {
-    Object = Operand;
-    Held = Operand->getType();
-  } else {
-    bool This = false;
-    Object = addressedObject(Operand, This);
-    if (!Object)
-      return;
-    Held = This ? Object->getType()->getPointeeType() : Object->getType();
-  }
-  const CXXRecordDecl *From = Held->getAsCXXRecordDecl();
-  if (!From || !From->hasDefinition())
-    return;
+    return false;
+  // The object the cast sees: of an address what it points to, or the object
+  // itself reinterpreted; also as the holder the walk began at.
+  const QualType Seen = ObjectView || !Operand->getType()->isPointerType()
+                            ? Operand->getType()
+                            : Operand->getType()->getPointeeType();
   // The same object seen as a class it derives from or that derives from it,
   // which the walk follows.
   const QualType Into = To->isPointerType() ? To->getPointeeType()
                         : ObjectView        ? To
                                             : QualType();
-  if (!Into.isNull())
-    if (const CXXRecordDecl *IntoClass = Into->getAsCXXRecordDecl();
-        IntoClass &&
+  const CXXRecordDecl *IntoClass = Into.isNull() ? nullptr
+                                                 : Into->getAsCXXRecordDecl();
+  for (const QualType Type : {Seen, Walked.Collection})
+    if (const CXXRecordDecl *From = Type->getAsCXXRecordDecl();
+        From && IntoClass &&
         (IntoClass->getCanonicalDecl() == From->getCanonicalDecl() ||
          derivesFrom(IntoClass, From) || derivesFrom(From, IntoClass)))
-      return;
+      return false;
   llvm::SmallVector<const FieldDecl *, 4> Collections;
-  heldCollections(Held, Collections);
-  // What walks the parents only of an object that holds annotated
-  // collections: whether the cast runs where it is, and whether it is given
-  // to what writes its bytes or makes an object there, reported where that
-  // is called.
-  if (Collections.empty() || !runsWhereItIs(Site, Context) ||
-      givenToPlacement(Site, Context))
-    return;
+  heldCollections(Walked.Collection, Collections);
+  if (!runsWhereItIs(Site, Context))
+    return true;
   for (const FieldDecl *Collection : Collections)
     if (const std::optional<unsigned> Phases = walkedPhases(Collection))
-      checkChange(Site, Object, nullptr, Collection, *Phases, Context);
+      checkChange(Site, Walked.Holder, nullptr, Collection, *Phases, Context);
+  return true;
 }
 
 bool ActorPhaseCheck::movesElements(const CXXMethodDecl *Method,
@@ -5931,7 +5925,7 @@ void ActorPhaseCheck::reportGivenAway(const Expr *Site, const CWalked &Walked,
   if (const FunctionDecl *Enclosing = bodyFunctionOf(Site, Context);
       Enclosing && Enclosing->isDependentContext())
     return;
-  if (!runsWhereItIs(Site, Context))
+  if (!runsWhereItIs(Site, Context) || Walked.Holder)
     return;
   diag(Site->getBeginLoc(),
        "%0 is given away here%select{|, to %2,}1 where the check can't follow "
@@ -6276,6 +6270,9 @@ void ActorPhaseCheck::checkChange(const Expr *Site, const Expr *Object,
                                   unsigned Phases, ASTContext &Context,
                                   bool Kept, const ValueDecl *Receiver,
                                   QualType Whole) {
+  // Of a holder, only what holderSink finds is a change.
+  if (Walked.Holder)
+    return;
   // Through a pointer or reference member that isn't to the collection
   // itself: what is changed through it can't be followed.
   if (Walked.bUnfollowable) {
