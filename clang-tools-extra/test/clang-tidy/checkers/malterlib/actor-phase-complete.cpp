@@ -127,7 +127,7 @@ struct CViews : CPhaseActor
 	void f_GiveAway() // W
 	{
 		mp_Body.f_GiveAway();
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Body' is given away here, to 'f_GiveAway', where the che{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Body' is declared to lose entries only in Destroy, but i{{.*}}
 	}
 	void f_Opaque() // W
 	{

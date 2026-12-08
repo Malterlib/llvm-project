@@ -5,6 +5,9 @@
 // (malterlib-coroutine-lambda-call) are verified by default (no engine option), as their credit in the entries rule
 // (a default) is given by default: a false declaration is reported in the annotated body, and the call site of a true
 // one is credited. // W wrong, // C correct code.
+// Assignment 55 item 1: the model collection's f_FindEqual returns a pointer into a node it reaches through its pointer
+// member, which the phase rule's proof (its own walk) can't follow: each call of it on an annotated collection is reported
+// as given away (the lines pinned the old proof, which read a node pointer as a value).
 #include "malterlib-actor-phase.h"
 #include "malterlib-not-given-back.h"
 #include "malterlib-runs-in-place.h"
@@ -40,13 +43,17 @@ namespace NDefaultNotGivenBack
 		DMibActorEntriesOf(mp_ByDesc) CE *mp_pDesc = nullptr;
 		DMibActorEntriesOf(mp_ById) CE *mp_pId = nullptr;
 		void f_C1(CDesc const *_pDesc) { mp_pDesc = mp_ByDesc.f_FindEqual(_pDesc); }       // C: a pointer key (the SQLite backend's shape)
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:47: warning: 'mp_ByDesc' is given away here, to 'f_FindEqual{{.*}}
 		void f_C2(CDesc const *_pDesc) { if (auto *p = mp_ByDesc.f_FindEqual(_pDesc)) mp_pDesc = p; }
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:50: warning: 'mp_ByDesc' is given away here, to 'f_FindEqual{{.*}}
 		void f_C3(CHint const &_Hint) { mp_pId = mp_ById.f_FindEqual(_Hint.m_pEntry->m_V); } // C: a key computed from what holds an element pointer
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:44: warning: 'mp_ById' is given away here, to 'f_FindEqual{{.*}}
 		void f_W1(CHint const &_Hint) { mp_pId = mp_ById.f_FindByHint(_Hint); }            // W: an undeclared parameter given what can give back
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:44: warning: 'mp_pId' is declared to point to an entry of 'mp_ById' (DMibActorEntriesOf), but what is g{{.*}}
 		void f_W2(CHint const &_Hint) { mp_pId = mp_ById.f_FindHinted(_Hint); }            // W: reported in f_FindHinted at its return
 		void f_W3(CApp &_Other, CDesc const *_pDesc) { mp_pDesc = _Other.mp_ByDesc.f_FindEqual(_pDesc); } // W: another object's map
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:61: warning: 'mp_pDesc' is declared to point to an entry of 'mp_ByDesc' (DMibActorEntriesOf), but what {{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:61: warning: 'mp_ByDesc' is given away here, to 'f_FindEqual{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:61: warning: 'mp_pDesc' is declared to point to an entry of 'mp_ByDesc' (DMibActorEntriesOf), but what {{.*}}
 	};
 }
 

@@ -24,13 +24,16 @@ namespace NRemovesNoEntries
 		CEntry *f_Get(int _Key) const;
 	};
 
-	// Bodies seen: verified.
+	// Bodies seen: verified. Assignment 55 item 1: a node reached through a pointer member is no part of the object, and
+	// what is changed or handed out through it can't be followed: linking a node and returning a pointer into one aren't
+	// proven (the old proof read a node pointer as a value).
 	struct CList
 	{
 		CNode *mp_pFirst = nullptr;
 		int mp_nCount = 0;
 
 		DMibRemovesNoEntries CEntry &f_InsertFirst(CNode &_Node)
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'f_InsertFirst' is declared to remove no entry of its object and to give no non-const view of it away (DMibRemovesNoEntries), but its body can't be proven not to{{.*}}
 		{
 			_Node.m_pNext = mp_pFirst;
 			mp_pFirst = &_Node;
@@ -38,6 +41,7 @@ namespace NRemovesNoEntries
 			return _Node.m_Entry;
 		}
 		DMibRemovesNoEntries CEntry *f_FindFirst()
+// CHECK-MESSAGES: :[[@LINE-1]]:32: warning: 'f_FindFirst' is declared to remove no entry of its object and to give no non-const view of it away (DMibRemovesNoEntries), but its body can't be proven not to{{.*}}
 		{
 			return mp_pFirst ? &mp_pFirst->m_Entry : nullptr;
 		}

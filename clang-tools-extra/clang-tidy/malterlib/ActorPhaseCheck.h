@@ -15,6 +15,7 @@
 #include "FlowEngine.h"
 #include "FlowEntry.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include <memory>
 #include <string>
@@ -43,6 +44,8 @@ public:
     EntriesOfClassesChecked.clear();
     WrittenMisuses.clear();
     References.clear();
+    HarmlessDecided.clear();
+    HarmlessDeciding.clear();
     Unit = nullptr;
   }
   void onEndOfTranslationUnit() override;
@@ -51,17 +54,68 @@ public:
   }
 
 private:
+  /// What a proof (provenHarmless) found in the body it walks: a change of
+  /// the object or of a part of it (checkChange), or what the rule would
+  /// report as given away or not followed (reportGivenAway).
+  struct CProof {
+    bool bChanges = false;
+    bool bUnfollowed = false;
+  };
+  /// The collection the phase rule's walk follows (checkEntriesUse,
+  /// checkIterator, checkIteratorUses, checkView, classifyCall, checkChange,
+  /// reportGivenAway): a member declared DMibActorEntries or
+  /// DMibActorEntryCleared, whose changes are reported; or in a proof
+  /// (provenHarmless) the object of a body or a part of it, whose changes the
+  /// proof records instead.
+  struct CWalked {
+    /// The member, null in a proof.
+    const FieldDecl *Field = nullptr;
+    /// The collection's class: the member's type past arrays, or the class of
+    /// what the proof walks.
+    QualType Collection;
+    /// In a proof, what it found.
+    CProof *Proof = nullptr;
+    /// Reached through a pointer or reference data member that isn't to the
+    /// collection itself (a node it links, another object): what changes
+    /// through it can't be followed, a change is reported as given away
+    /// (reportGivenAway).
+    bool bUnfollowable = false;
+
+    CWalked(const FieldDecl *Field)
+        : Field(Field),
+          Collection(Field->getType()->getBaseElementTypeUnsafe(), 0) {}
+    CWalked(QualType Collection, CProof *Proof)
+        : Collection(Collection), Proof(Proof) {}
+    /// The same walk of another collection: a part held by value
+    /// (\p Unfollowable false) or what a pointer or reference member refers to.
+    CWalked of(QualType Other, bool Unfollowable) const {
+      CWalked Result = *this;
+      Result.Collection = QualType(Other->getBaseElementTypeUnsafe(), 0);
+      Result.bUnfollowable |= Unfollowable;
+      return Result;
+    }
+    const CXXRecordDecl *record() const {
+      return Collection.isNull() ? nullptr : Collection->getAsCXXRecordDecl();
+    }
+  };
   void checkPhaseUse(const Expr *Use, const FunctionDecl *Function,
                      unsigned Phases, ASTContext &Context);
   void checkFlagUse(const Expr *Use, const ValueDecl *Flag,
                     ASTContext &Context);
-  void checkEntriesUse(const Expr *Use, const FieldDecl *Field,
+  void checkEntriesUse(const Expr *Use, const CWalked &Walked,
                        unsigned Phases, ASTContext &Context, int Depth,
                        const Expr *Object);
-  void checkIterator(const Expr *Iterator, const FieldDecl *Field,
+  /// A data member \p Data of the collection named at \p Member: its
+  /// implementation, changed where it isn't only read; a pointer or
+  /// reference member followed to what it refers to; in a proof, a part held
+  /// by value walked as a collection of its own class (provenHarmless).
+  void checkDataMember(const MemberExpr *Member, const FieldDecl *Data,
+                       const CWalked &Walked, unsigned Phases,
+                       ASTContext &Context, int Depth, const Expr *Object);
+  void checkIterator(const Expr *Iterator, const CWalked &Walked,
                      unsigned Phases, ASTContext &Context, const Expr *Object,
                      int Depth);
-  void checkIteratorUses(const VarDecl *Iterator, const FieldDecl *Field,
+  void checkIteratorUses(const VarDecl *Iterator, const CWalked &Walked,
                          unsigned Phases, ASTContext &Context,
                          const Expr *Object, int Depth,
                          const Expr *Origin = nullptr);
@@ -69,7 +123,7 @@ private:
   /// reference or pointer to it, like `mp_Items.f_Entries()`: each use of it
   /// is classified by the closed list of checkEntriesUse's calls
   /// (classifyCall), followed through copies and locals, or reported.
-  void checkView(const Expr *View, const FieldDecl *Field, unsigned Phases,
+  void checkView(const Expr *View, const CWalked &Walked, unsigned Phases,
                  ASTContext &Context, const Expr *Object, int Depth);
   /// The closed list of a member function \p Method called on the collection
   /// \p Field (\p OnView: on a view of it) that the operator kinds and the
@@ -79,7 +133,7 @@ private:
   /// (provenHarmless), or else reported where it is called
   /// (reportGivenAway). \p Call is null where it is only named, at \p Named.
   void classifyCall(const CXXMethodDecl *Method, CMemberCall Call,
-                    const Expr *Named, bool OnView, const FieldDecl *Field,
+                    const Expr *Named, bool OnView, const CWalked &Walked,
                     unsigned Phases, ASTContext &Context, const Expr *Object,
                     int Depth);
   /// Whether \p Method, called on the collection \p Field (or a view of
@@ -92,7 +146,7 @@ private:
   /// IteratorMethods, BuiltInElementAccessMethods), which grows, shrinks,
   /// reorders or reserves it: a change, decided by the name and the kind,
   /// whatever its body shows.
-  bool movesElements(const CXXMethodDecl *Method, const FieldDecl *Field,
+  bool movesElements(const CXXMethodDecl *Method, const CWalked &Walked,
                      ASTContext &Context) const;
   /// A cast \p Cast of the address of an object that holds a collection by
   /// value (a holder, the actor's `this`) to an unrelated object pointer
@@ -106,9 +160,37 @@ private:
   /// is proven harmless by the proof a call that sees it uses
   /// (provenHarmless), else reported once at the written declaration.
   void verifyRemovesNoEntries(const FunctionDecl *Function);
+  /// What provenHarmless proves of a body, from the best to the worst.
+  enum class EHarmless {
+    /// Neither changes its object nor gives it away.
+    Harmless,
+    /// Changes its object or a part of it, and gives nothing away.
+    Removes,
+    /// Gives its object, a part of it or a view of it away where nothing
+    /// follows it, or has no body to walk.
+    Unproven
+  };
+  /// Whether a call of \p Function on an object of the collection class
+  /// \p Collection (\p OnView: on a view of it) can remove from it: the
+  /// phase rule's own walk (checkEntriesUse, or checkView of a view) of every
+  /// use in its seen body of its object (`this`, or its explicit object
+  /// parameter) and, through the walk, of each part the object holds by
+  /// value, as the collection; a change it finds is Removes, what the walk
+  /// would report as given away is Unproven. A function of a class of
+  /// NodeStableContainers is decided by the configuration's lists, which
+  /// name what of it removes (RemovingMethods) and makes iterators
+  /// (IteratorMethods): Harmless. Memoized per function, class and kind of
+  /// object; a function that its own proof reaches again is Unproven.
+  EHarmless provenHarmless(const FunctionDecl *Function,
+                           const CXXRecordDecl *Collection, bool OnView);
+  /// Of provenHarmless, of the translation unit: what is decided, and what
+  /// is being decided.
+  llvm::DenseMap<std::tuple<const Decl *, const Decl *, int>, EHarmless>
+      HarmlessDecided;
+  llvm::DenseSet<std::tuple<const Decl *, const Decl *, int>> HarmlessDeciding;
   /// Reports that the collection \p Field is given away at \p Site, to
   /// \p To where there is one, where nothing can follow it.
-  void reportGivenAway(const Expr *Site, const FieldDecl *Field,
+  void reportGivenAway(const Expr *Site, const CWalked &Walked,
                        const NamedDecl *To, ASTContext &Context);
   /// \p Pointee: \p Target points to the object (a destructor called
   /// through `->`). \p Destroys: \p Assignment destroys the object (a
@@ -125,7 +207,7 @@ private:
   /// call, `std::destroy_at`, what an owning pointer does with what it owns);
   /// null otherwise.
   void checkChange(const Expr *Site, const Expr *Object, const Expr *Key,
-                   const FieldDecl *Field, unsigned Phases,
+                   const CWalked &Walked, unsigned Phases,
                    ASTContext &Context, bool Kept = false,
                    const ValueDecl *Receiver = nullptr,
                    QualType Whole = QualType());

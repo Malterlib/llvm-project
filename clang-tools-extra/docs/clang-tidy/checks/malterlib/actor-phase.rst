@@ -1356,23 +1356,33 @@ operator kind or name list decides is classified by one closed list:
   the collection's own visitors ``f_ForEach``, which can remove through what
   they are given between or after the calls, or virtual: reported;
 - proven harmless, from a SEEN body only (a function without a body, defined
-  in another unit or a library, is reported): the walk of ``callsOwnMethod``
-  extended to every use of the object and its parts. The object itself (and a
-  view's reference to the collection) is followed strictly: each use is a
-  read, a write of a value of its own, a const call, a call proven the same,
-  given by reference to const or copied (not a view), given by a non-const
-  reference or pointer to a function whose body is proven the same with that
-  parameter as the object, or a local alias whose uses are its uses; anything
-  else (returned, stored, captured, given to what has no body) is not proven.
-  A part (a member it holds by value) is the collection's own
-  implementation, which keeps pointers among its parts and the nodes it
-  links: it is followed for what removes (a removing name called on it, its
-  assignment, move or destruction, ``delete``, or the same in a function it
-  is given to, which must have a body); its other uses are its own. A
-  static member function called through the object, and what never runs,
-  ``if constexpr (false)``, are not uses. Proven harmless: lookups and
-  insertions of Malterlib's containers (``TCMap::f_FindEqual``,
-  ``TCLinkedList::f_InsertLast``);
+  in another unit or a library, is reported): the proof is this rule's own
+  walk, not a second classification. Every use of the body's object
+  (``this``, also in the lambdas it makes and its member initializers) is
+  walked as a use of the collection is in an ordinary function, by this list,
+  the iterator and view rules and the aliases; through it, each part the
+  object holds by value (a member, a member of one, a base, an array element)
+  is walked the same, as a collection of its own class, so what a part gives
+  (an iterator, a view, a pointer to it, its address) is followed as the rule
+  follows it. A pointer or reference member that isn't to the collection
+  itself (a node it links, another object) is no part: loaded, compared or
+  pointed elsewhere it changes nothing, and any change through it (a
+  removing or non-const call, a write, ``delete``, kept or given on) can't be
+  followed. The body is harmless when the walk finds no change and nothing
+  it would report as given away or not followed; a change makes the call a
+  change, what it can't follow is reported where the call is ("is given
+  away here, to ..."). A function the proof reaches again while it proves it
+  isn't proven. A function of a container the configuration decides is not
+  proven but decided by the lists asked before the proof: of a
+  ``NodeStableContainers`` class (``TCMap``, ``TCLinkedList``), whose
+  removing functions ``RemovingMethods`` names and iterators
+  ``IteratorMethods``, and of a buffer owner (below), whose functions but
+  element access and iteration move its elements: harmless. So lookups and
+  insertions of Malterlib's containers are harmless by the lists, and a
+  user's collection or an intrusive list (``DMibListLinkDS_List``, of neither
+  list) is proven from its bodies: one whose functions link, unlink or hand
+  out its nodes through pointers is reported at each call of them (a stated
+  limit: also an insertion or a lookup that returns a pointer into a node);
 - declared harmless: a non-const member function declared
   ``DMibRemovesNoEntries`` ("removes no entry of its object and gives no
   non-const view of it away"; a provisional name) on its first declaration,
@@ -1463,9 +1473,15 @@ the constructor, the destructor and the collection's phases.
 
 A data member of the collection named from outside its member functions,
 ``mp_List.mp_pFirst = nullptr``, is its implementation: a change where it is
-named, unless it is only read (its value loaded, also through the members it
-holds by value, bound to a reference to const, a const member function called
-on it, or of a const type).
+named, unless it is only read (its value loaded or discarded, also through
+the members it holds by value, bound to a reference to const, a const member
+function called on it, or of a const type). A pointer or reference member
+only read is followed to what it refers to: to the collection itself, as the
+collection; to anything else (a node it links, another object), a change
+through it, ``mp_Coll.m_pSelf->f_Clear()`` or ``delete mp_Coll.m_pFirst``,
+can't be followed and is reported as given away. A pointer to the collection
+given to ``delete`` is a change, and one cast to an integer is kept where it
+can't be followed, a change where it is cast.
 
 A view of the representation of an object that holds the collection by value
 (a holder, or the actor through ``this``) is a change of each collection it
