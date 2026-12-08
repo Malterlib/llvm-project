@@ -4723,9 +4723,17 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const CWalked &Walked,
   // its arguments past the object (CMemberCall).
   auto CheckMethod = [&](const CXXMethodDecl *Method, CMemberCall Call,
                          const Expr *Named) {
+    const Expr *Change = Call ? static_cast<const Expr *>(Call) : Named;
+    // Given to consume it, by the function's declaration and the object's
+    // value category (consumesObject), `static_cast<CMap &&>(mp_Items)
+    // .f_Xor(Other)` or a destructive iterator, `fg_Move(mp_State).m_Items
+    // .f_GetIteratorDestructive()`.
+    if (consumesObject(Call)) {
+      checkChange(Change, Object, nullptr, Walked, Phases, Context);
+      return;
+    }
     if (hasConstObject(Method))
       return;
-    const Expr *Change = Call ? static_cast<const Expr *>(Call) : Named;
     // Of a collection that can move its elements (movesElements).
     if (movesElements(Method, Walked, Context)) {
       checkChange(Change, Object, nullptr, Walked, Phases, Context);
@@ -4819,20 +4827,16 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const CWalked &Walked,
     // lookups like `mp_Items[Key]`, adding, `mp_Items += Other`, making a new
     // value, `mp_Items - Other`, and const operators don't remove any, and
     // other ones can.
-    // Not one that is given it to consume, `fg_Move(mp_Items) & _Other` of
-    // `operator&(this Self &&_Self, ...)`, which can take its entries.
+    // Any that is given it to consume (consumesObject), `fg_Move(mp_Items) &
+    // _Other` of `operator&(this Self &&_Self, ...)`, which can take its
+    // entries.
     const auto *Method = cast<CXXMethodDecl>(Call->getDirectCallee());
-    const bool Consumes =
-        Call->getArg(0)->isXValue() &&
-        (Method->isExplicitObjectMemberFunction()
-             ? !Method->getParamDecl(0)->getType()->isLValueReferenceType()
-             : Method->getRefQualifier() == RQ_RValue);
-    if (Call->getOperator() == OO_Equal ||
+    if (consumesObject(CMemberCall::of(Call, /*Operators=*/true)) ||
+        Call->getOperator() == OO_Equal ||
         (Call->getOperator() != OO_Subscript &&
          Call->getOperator() != OO_Call &&
          !isAddingOperator(Call->getOperator()) &&
-         !(isValueOperator(Call->getOperator()) && Call->getNumArgs() == 2 &&
-           !Consumes) &&
+         !(isValueOperator(Call->getOperator()) && Call->getNumArgs() == 2) &&
          !hasConstObject(Method)) ||
         // Adding to one that can move its elements (movesElements).
         movesElements(Method, Walked, Context))

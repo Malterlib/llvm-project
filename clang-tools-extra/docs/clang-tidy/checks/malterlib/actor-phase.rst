@@ -175,6 +175,12 @@ headers that each one sees, so together they verify the whole program:
   of it that can change it, ``mp_Items -= Other`` (not a const one, nor one
   whose explicit object is a reference to const or a copy, ``operator&(this
   CSet const &_Self, CSet const &_Other)``, nor a lookup or one that adds),
+  any member function or operator that consumes it by its declaration, an
+  explicit object parameter of rvalue-reference type or a ``&&``
+  ref-qualifier, given it as an rvalue however the rvalue is made,
+  ``static_cast<CMap &&>(mp_Items).f_Xor(Other)``, ``((CMap &&)mp_Items)``,
+  ``fg_Move(mp_State).m_Items.f_Difference(Other)``, a destructive iterator
+  or view, ``f_GetIteratorDestructive() &&``, ``f_Entries() &&``,
   calling a member
   function of it through a pointer to it, passing it on by
   a non-const reference, like to

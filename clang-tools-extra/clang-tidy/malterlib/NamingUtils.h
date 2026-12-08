@@ -1455,6 +1455,36 @@ inline bool hasConstObject(const CXXMethodDecl *Method) {
          Type.getNonReferenceType().isConstQualified();
 }
 
+/// Whether a function consumes \p Given, which it is given for a parameter of
+/// type \p Type as declared for the call (an explicit object parameter as
+/// instantiated, `this tf_CThis &&_This`, or any other): \p Type is an rvalue
+/// reference to non-const and \p Given an rvalue by its own value category,
+/// however it is made, `fg_Move(Value)`, `static_cast<T &&>(Value)`,
+/// `(T &&)Value`, a member of an xvalue, `fg_Move(State).m_Items`, or a
+/// prvalue. The one decision of consumption by the callee's declaration.
+inline bool consumesGiven(QualType Type, const Expr *Given) {
+  return !Type.isNull() && Type->isRValueReferenceType() &&
+         !Type.getNonReferenceType().isConstQualified() && Given &&
+         !Given->isLValue();
+}
+
+/// Whether \p Call consumes the object it is called on (consumesGiven): an
+/// explicit object parameter of rvalue-reference type, `f_Xor(this tf_CThis
+/// &&_This, ...)` of `fg_Move(Map).f_Xor(Other)`, or the object of a
+/// `&&`-qualified member function, `f_GetIteratorDestructive() &&`, given an
+/// rvalue; never through `->`, whose object is an lvalue.
+inline bool consumesObject(const CMemberCall &Call) {
+  const CXXMethodDecl *Method = Call ? Call.getMethodDecl() : nullptr;
+  if (!Method || Call.isArrow())
+    return false;
+  if (Method->isExplicitObjectMemberFunction())
+    return Method->getNumParams() > 0 && Call.call()->getNumArgs() > 0 &&
+           consumesGiven(Method->getParamDecl(0)->getType(),
+                         Call.call()->getArg(0));
+  return Method->getRefQualifier() == RQ_RValue && !Method->isConst() &&
+         !Call.getImplicitObjectArgument()->isLValue();
+}
+
 /// The object a body of \p Function works on, the one notion of it for what
 /// asks what a body does with its object (callsOwnMethod): of a member
 /// function that isn't static,
