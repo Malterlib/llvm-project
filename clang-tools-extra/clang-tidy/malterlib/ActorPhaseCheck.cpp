@@ -2561,12 +2561,17 @@ static bool rootRemovesFrom(const Decl *Owner, const FieldDecl *Member,
                             ASTContext &Context);
 
 void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
+  const bool bPhaseRows = DebugPhaseRows == "on" || DebugPhaseRows == "both";
   const llvm::ArrayRef<flow::CRow> Rules[] = {
       flow::staticStorageRows(), flow::actorEntriesOfRows(),
       flow::returnsPartRows(),   flow::notGivenBackRows(),
-      flow::fixedMemberRows(),   flow::entryClearedRows()};
+      flow::fixedMemberRows(),   flow::entryClearedRows(),
+      flow::actorEntriesRows()};
   CEngineRun Run = runFlowEngine(
-      Context, Rules, DebugExclusions,
+      Context,
+      llvm::ArrayRef<llvm::ArrayRef<flow::CRow>>(Rules).drop_back(
+          bPhaseRows ? 0 : 1),
+      DebugExclusions,
       [](const flow::CRowFinding &Finding) {
         switch (Finding.Annotation) {
         case flow::EAnnotation::ActorEntriesOf:
@@ -2577,6 +2582,7 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         case flow::EAnnotation::NotGivenBack:
         case flow::EAnnotation::SetInConstructor:
         case flow::EAnnotation::ConstMember:
+        case flow::EAnnotation::ActorEntries:
           return flow::carries(Finding.Declared, Finding.Annotation);
         default:
           return staticStorageOfDeclaration(Finding.Declared);
@@ -2634,6 +2640,39 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
   switch (Each.Kind) {
   case EStaticKind::Changed:
   case EStaticKind::HolderChanged: {
+    // The phase rows (DebugPhaseRows): the walk's texts of a change
+    // (checkChange), prefixed in the mode that reports both.
+    if (Each.Annotation == flow::EAnnotation::ActorEntries) {
+      const auto *Field = dyn_cast_or_null<FieldDecl>(Each.Declared);
+      const std::optional<unsigned> Phases =
+          Field ? annotatedPhases(Field, AnnotationActorEntries)
+                : std::nullopt;
+      if (!Phases)
+        return;
+      const unsigned EntryPhases = *Phases & ~ActorPhase_Owner;
+      const StringRef Prefix =
+          DebugPhaseRows == "both" ? "phase rows: " : "";
+      if (!*Phases)
+        diag(Each.At, "%0%1 is declared to never lose entries, but is "
+                      "changed here in %2; remove its entries only in its "
+                      "constructor or destructor")
+            << Prefix << Field << Each.Where;
+      else if (!EntryPhases)
+        diag(Each.At, "%0%1 is declared to lose entries only by the calls "
+                      "that added them, but is changed here in %2; remove "
+                      "only the entry this call added, by its fresh key")
+            << Prefix << Field << Each.Where;
+      else
+        diag(Each.At,
+             "%0%1 is declared to lose entries only in %2, but is changed "
+             "here in %3; change it in a function of %select{that "
+             "phase|those phases}4 (DMibActorPhase)%select{|, or remove "
+             "only the entry this call added, by its fresh key}5")
+            << Prefix << Field << phaseNames(*Phases) << Each.Where
+            << (llvm::popcount(EntryPhases) > 1)
+            << ((*Phases & ActorPhase_Owner) != 0);
+      return;
+    }
     // The members that never change: the old engine's texts.
     CVerifyFinding Finding;
     Finding.Kind = Each.Kind == EStaticKind::HolderChanged
@@ -5889,6 +5928,9 @@ void ActorPhaseCheck::reportGivenAway(const Expr *Site, const CWalked &Walked,
     return;
   if (!runsWhereItIs(Site, Context) || Walked.Holder)
     return;
+  // The phase rows report instead (DebugPhaseRows: on).
+  if (DebugPhaseRows == "on")
+    return;
   diag(Site->getBeginLoc(),
        "%0 is given away here%select{|, to %2,}1 where the check can't follow "
        "it, so removals from it can't be checked (DMibActorEntries); use it "
@@ -6353,6 +6395,9 @@ void ActorPhaseCheck::checkChange(const Expr *Site, const Expr *Object,
   }
   if (Phases & ActorPhase_ClearedOnly)
     return;
+  // The phase rows report the changes instead (DebugPhaseRows: on); the
+  // walk keeps its records above (the cleared pointers, the fresh keys).
+  const bool bRowsReport = DebugPhaseRows == "on";
   // The constructor or destructor of its class, or a function of its phases
   // (removalsAllowedIn).
   const unsigned EntryPhases = Phases & ~ActorPhase_Owner;
@@ -6373,6 +6418,8 @@ void ActorPhaseCheck::checkChange(const Expr *Site, const Expr *Object,
     OwnerRemovals.insert({Enclosing, Field});
     return;
   }
+  if (bRowsReport)
+    return;
   if (!Phases) {
     diag(Site->getBeginLoc(),
          "%0 is declared to never lose entries, but is changed here in %1; "

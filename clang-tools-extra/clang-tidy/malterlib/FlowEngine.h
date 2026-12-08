@@ -135,6 +135,12 @@ private:
   /// finding of it in a root outside these fails the accounting
   /// (BodyRootsDiffer).
   bool fixedScoped(const CRoot &Root);
+  /// Of the phase rows (Assignment 59): whether the code of \p Root can hold
+  /// one of their sinks: it names a member declared DMibActorEntries, or
+  /// makes a holder operation that changes one (rootMayChangeFixed's walk
+  /// with that member predicate). Their sinks are at places whose path
+  /// names such a member, which only such a root's code forms.
+  bool phaseScoped(const CRoot &Root);
   /// Whether the solve of \p Root, lowered to \p IR, with the rows \p Had,
   /// can give anything (SOLVER.md §9k): a site of one of the rows, as each
   /// row's cell and site say what the verification judges there; a closure
@@ -161,6 +167,7 @@ private:
   llvm::DenseMap<std::pair<const Decl *, unsigned>, bool> CalleeCarrying;
   llvm::DenseMap<std::pair<const Decl *, unsigned>, bool> HoldsCarrying;
   std::map<std::pair<const void *, unsigned>, bool> FixedScoped;
+  std::map<std::pair<const void *, unsigned>, bool> PhaseScoped;
   /// What \p Report gets of \p Root's findings: in the debug mode, of a root
   /// fixedScoped doesn't take, a finding of the members that never change is
   /// a failure, not a report.

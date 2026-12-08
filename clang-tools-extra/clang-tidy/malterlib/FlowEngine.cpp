@@ -193,6 +193,9 @@ CFlowEngine::rowsOf(const CRoot &Root,
         Set |= 1u << i;
       continue;
     }
+    // The phase rows: only a root whose code can hold one of their sinks.
+    if (Keys[i] == EAnnotation::ActorEntries && !phaseScoped(Root))
+      continue;
     Set |= 1u << i;
     if (Bodies && bBody)
       Bodies->push_back(Keys[i]);
@@ -253,6 +256,23 @@ bool CFlowEngine::fixedScoped(const CRoot &Root) {
         "outside the scope)");
   }
   FixedScoped[Key] = bScoped;
+  return bScoped;
+}
+
+bool CFlowEngine::phaseScoped(const CRoot &Root) {
+  const auto Key = std::make_pair(
+      Root.Default ? static_cast<const void *>(Root.Default)
+                   : static_cast<const void *>(ownerOf(Root)),
+      static_cast<unsigned>(Root.Kind));
+  if (const auto It = PhaseScoped.find(Key); It != PhaseScoped.end())
+    return It->second;
+  const bool bScoped = rootMayChangeFixed(
+      Root, Context, *ConstFacts,
+      [](const FieldDecl *Field) {
+        return carries(Field, EAnnotation::ActorEntries);
+      },
+      [](const FieldDecl *) { return false; });
+  PhaseScoped[Key] = bScoped;
   return bScoped;
 }
 
@@ -460,6 +480,11 @@ bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
     case ESite::HolderChanged:
     case ESite::FixedViewLeaves:
       if (fixedScoped(Root))
+        return true;
+      continue;
+    // The phase rows: the roots rowsOf scopes them to.
+    case ESite::EntriesLost:
+      if (phaseScoped(Root))
         return true;
       continue;
     // A removal the phase rule's walk found (CCaptureCredits::Removals): a

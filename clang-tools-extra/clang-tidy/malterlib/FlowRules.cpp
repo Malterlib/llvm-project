@@ -169,6 +169,15 @@ llvm::ArrayRef<CRow> entryClearedRows() {
   return Rows;
 }
 
+llvm::ArrayRef<CRow> actorEntriesRows() {
+  // (2) each removal from the member, by the sinks of EntriesLost.
+  static const CRow Rows[] = {
+      {EAnnotation::ActorEntries, ECell::Sink, ESite::EntriesLost,
+       ESynthetic::Static, EProof::Phases},
+  };
+  return Rows;
+}
+
 llvm::StringRef annotationName(EAnnotation Annotation) {
   switch (Annotation) {
   case EAnnotation::StaticStorage:
@@ -195,6 +204,8 @@ llvm::StringRef annotationName(EAnnotation Annotation) {
   // spelled in this module's code.
   case EAnnotation::ActorEntryCleared:
     return "DMibActorEntryCleared";
+  case EAnnotation::ActorEntries:
+    return "DMibActorEntries";
   }
   return "";
 }
@@ -211,6 +222,7 @@ llvm::ArrayRef<EAnnotation> ruleAnnotations(EAnnotation Annotation) {
   static const EAnnotation Fixed[] = {EAnnotation::SetInConstructor,
                                       EAnnotation::ConstMember};
   static const EAnnotation Cleared[] = {EAnnotation::ActorEntryCleared};
+  static const EAnnotation PhaseRule[] = {EAnnotation::ActorEntries};
   switch (Annotation) {
   case EAnnotation::StaticStorage:
     return Static;
@@ -232,6 +244,8 @@ llvm::ArrayRef<EAnnotation> ruleAnnotations(EAnnotation Annotation) {
     return Fixed;
   case EAnnotation::ActorEntryCleared:
     return Cleared;
+  case EAnnotation::ActorEntries:
+    return PhaseRule;
   }
   return {};
 }
@@ -327,6 +341,12 @@ bool carries(const Decl *Declared, EAnnotation Annotation) {
   case EAnnotation::ConstMember:
     return isa<FieldDecl>(Declared) &&
            isVerifiedConstField(cast<FieldDecl>(Declared));
+  // A member declared so whose class is a listed container (not a misuse).
+  case EAnnotation::ActorEntries:
+    return isa<FieldDecl>(Declared) &&
+           !cast<FieldDecl>(Declared)->getType()->isDependentType() &&
+           annotatedPhases(Declared, AnnotationActorEntries).has_value() &&
+           !unlistedCollection(cast<FieldDecl>(Declared));
   }
   return false;
 }
@@ -379,6 +399,7 @@ bool declaredWith(const Decl *Declared, EAnnotation Annotation) {
            writtenWith(Declared, AnnotationRunsGivenFunctionInPlace);
   case EAnnotation::SetInConstructor:
   case EAnnotation::ConstMember:
+  case EAnnotation::ActorEntries:
     return carries(Declared, Annotation);
   }
   return false;
@@ -1411,6 +1432,19 @@ private:
   /// cleared in its synchronous step (removalCleared); reported at the
   /// removal otherwise.
   void verifyRemovals();
+  /// The phase rows (EntriesLost): the removals \p Made makes, judged in
+  /// \p S, the state before it.
+  void entriesLost(const CInstruction &Made, CState &S);
+  /// Of the solver's place \p Place: the member declared DMibActorEntries it
+  /// is (its last such member, followed only by base, element or `Any`
+  /// steps), whether it is on the root's own object (rooted at `This` of a
+  /// member function, at a closure's `this` capture, at an explicit object
+  /// parameter) and whether only through what it holds by value (no
+  /// dereference, no step through what an owner owns).
+  const FieldDecl *entriesPlace(unsigned Place, bool &bOwn,
+                                bool &bByValue) const;
+  /// Whether the phase rows run: a row of EntriesLost (asked once).
+  std::optional<bool> bEntriesRows;
   /// Whether \p Pointer of the object \p Object whose \p Member the removal
   /// at \p iBlock, \p iIndex removes from is cleared in the removal's
   /// synchronous step, by the closed list (CONTRACTS.md §2.3 "D").
@@ -9393,6 +9427,246 @@ bool CVerification::lookedUpInStep(const COperand &Value, unsigned iBlock,
   return true;
 }
 
+const FieldDecl *CVerification::entriesPlace(unsigned Place, bool &bOwn,
+                                             bool &bByValue) const {
+  const CPlace &Made = Solver.place(Place);
+  // The member: the last step naming one, past what doesn't leave it.
+  int iMember = -1;
+  for (int i = static_cast<int>(Made.Path.size()) - 1; i >= 0; --i) {
+    const CStep &Step = Made.Path[i];
+    bool bInside = false;
+    switch (Step.Kind) {
+    case EStep::Base:
+    case EStep::Element:
+    case EStep::Any:
+      bInside = true;
+      break;
+    case EStep::Field:
+      if (carries(Step.Declaration, EAnnotation::ActorEntries))
+        iMember = i;
+      break;
+    case EStep::Deref:
+      break;
+    }
+    if (iMember >= 0 || !bInside)
+      break;
+  }
+  if (iMember < 0)
+    return nullptr;
+  const auto *Member = cast<FieldDecl>(Made.Path[iMember].Declaration);
+  // The own object, and where its path to the member starts.
+  bOwn = false;
+  bByValue = false;
+  size_t First = 0;
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
+  switch (Made.Root) {
+  case ERoot::This:
+    if (IR.Kind == ERootKind::Lambda) {
+      // A closure's own object: what its `this` capture points to.
+      if (!Method || !Method->getParent()->isLambda() ||
+          Made.Path.size() < 2 || Made.Path[0].Kind != EStep::Field ||
+          Made.Path[1].Kind != EStep::Deref)
+        return Member;
+      llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
+      FieldDecl *ThisCapture = nullptr;
+      Method->getParent()->getCaptureFields(Captures, ThisCapture);
+      if (!ThisCapture || Made.Path[0].Declaration != ThisCapture)
+        return Member;
+      First = 2;
+    } else if (IR.Kind != ERootKind::Function &&
+               IR.Kind != ERootKind::DefaultInitializer)
+      return Member;
+    break;
+  case ERoot::ParamReferent:
+    // The explicit object of its body.
+    if (!Method || !Method->isExplicitObjectMemberFunction() ||
+        Made.Anchor != Method->getParamDecl(0))
+      return Member;
+    break;
+  case ERoot::Local:
+  case ERoot::Global:
+  case ERoot::ThreadLocal:
+  case ERoot::StaticLiteral:
+  case ERoot::Temporary:
+  case ERoot::Heap:
+  case ERoot::Captured:
+  case ERoot::ReturnSlot:
+  case ERoot::Exception:
+  case ERoot::Synthetic:
+    return Member;
+  }
+  bOwn = true;
+  bByValue = true;
+  // Each step to the member: by value while each member named is one of the
+  // class reached (or of a base of it); a member of another class is what
+  // an owner reached owns (the solver steps through an owner to what it
+  // owns without a dereference).
+  const CXXRecordDecl *Class = nullptr;
+  if (First == 0 && Made.Root == ERoot::This && Method)
+    Class = Method->getParent();
+  else if (First == 2)
+    Class = classOf(cast<FieldDecl>(Made.Path[0].Declaration)
+                        ->getType()
+                        ->getPointeeType());
+  else if (Made.Root == ERoot::ParamReferent && Method)
+    Class = classOf(Method->getParamDecl(0)->getType());
+  for (size_t i = First; i < static_cast<size_t>(iMember) + 1; ++i) {
+    const CStep &Step = Made.Path[i];
+    switch (Step.Kind) {
+    case EStep::Field: {
+      const auto *Field = dyn_cast_or_null<FieldDecl>(Step.Declaration);
+      const auto *Declaring =
+          Field ? dyn_cast<CXXRecordDecl>(Field->getParent()) : nullptr;
+      if (!Field || Field->getType()->isReferenceType() || !Class ||
+          !Declaring ||
+          !(Class->getCanonicalDecl() == Declaring->getCanonicalDecl() ||
+            Class->isDerivedFrom(Declaring)))
+        bByValue = false;
+      Class = Field ? classOf(Field->getType()) : nullptr;
+      break;
+    }
+    case EStep::Base:
+      Class = dyn_cast_or_null<CXXRecordDecl>(Step.Declaration);
+      break;
+    case EStep::Element:
+      if (i > 0 && Made.Path[i - 1].Kind == EStep::Field)
+        if (const auto *Field =
+                dyn_cast_or_null<FieldDecl>(Made.Path[i - 1].Declaration))
+          if (const ArrayType *Array =
+                  Context.getAsArrayType(Field->getType()))
+            Class = classOf(Array->getElementType());
+      break;
+    // What a pointer points to: another object, which may be any.
+    case EStep::Deref:
+    case EStep::Any:
+      bOwn = false;
+      bByValue = false;
+      return Member;
+    }
+  }
+  return Member;
+}
+
+void CVerification::entriesLost(const CInstruction &Made, CState &S) {
+  if (!bEntriesRows)
+    bEntriesRows = hasRow(Rows, EAnnotation::ActorEntries, ECell::Sink,
+                          ESite::EntriesLost);
+  if (!*bEntriesRows)
+    return;
+  // The operands each sink judges, by the instruction (no default).
+  llvm::SmallVector<COperand, 4> Judged;
+  auto Judge = [&](const COperand &Operand) {
+    if (Operand && !llvm::is_contained(Judged, Operand))
+      Judged.push_back(Operand);
+  };
+  switch (Made.Op) {
+  case EOp::Call:
+  case EOp::Construct:
+    // (1) what the lists say removes, moves its elements or consumes.
+    for (const CInstruction::CListFact &Fact : Made.ListEffects) {
+      switch (Fact.Effect) {
+      case EListEffect::Consumes:
+      case EListEffect::MovesElements:
+      case EListEffect::Removes:
+        if (Fact.Operand < Made.Operands.size())
+          Judge(Made.Operands[Fact.Operand]);
+        break;
+      case EListEffect::ConstObject:
+      case EListEffect::Lookup:
+      case EListEffect::Adds:
+      case EListEffect::MakesValue:
+      case EListEffect::MakesIterator:
+      case EListEffect::IsCollection:
+      case EListEffect::MakesView:
+      case EListEffect::GivesUnfollowed:
+      case EListEffect::Virtual:
+      case EListEffect::GivenCallable:
+      case EListEffect::NotListed:
+      case EListEffect::ElementAccess:
+      case EListEffect::Harmless:
+      case EListEffect::UnlinksEntry:
+      case EListEffect::Copies:
+        break;
+      }
+    }
+    // (2) bound to an rvalue reference, or consumed, by the declaration.
+    for (unsigned k = 0; k < Made.Operands.size() && k < 32; ++k)
+      if ((Made.RvalueBound >> k) & 1)
+        Judge(Made.Operands[k]);
+    // (3) an object made where a pointer points (placement).
+    if (Made.Op == EOp::Construct && Made.Target.Kind == EOperand::Register)
+      Judge(Made.Target);
+    break;
+  // (3) an end of its lifetime.
+  case EOp::EndLife:
+    Judge(Made.Target);
+    break;
+  case EOp::Ends:
+    for (const CEnd &End : Made.Ends)
+      Judge(End.Object);
+    break;
+  case EOp::Field:
+  case EOp::Base:
+  case EOp::Element:
+  case EOp::Deref:
+  case EOp::Addr:
+  case EOp::Load:
+  case EOp::Store:
+  case EOp::Pointer:
+  case EOp::PtrAdd:
+  case EOp::Compute:
+  case EOp::Move:
+  case EOp::MkClosure:
+  case EOp::Suspend:
+  case EOp::Ret:
+  case EOp::Coret:
+  case EOp::RampRet:
+  case EOp::Throw:
+  case EOp::InitDone:
+  case EOp::Decl:
+  case EOp::Unwound:
+  case EOp::Param:
+  case EOp::CatchParam:
+  case EOp::FormFn:
+  case EOp::Default:
+  case EOp::Point:
+  case EOp::Unknown:
+    break;
+  }
+  if (Judged.empty())
+    return;
+  // Of a constructor or the destructor (not a closure, which may run later):
+  // its object and what it holds by value.
+  const bool bMakes =
+      IR.Kind == ERootKind::Function &&
+      isa_and_nonnull<CXXConstructorDecl, CXXDestructorDecl>(IR.Owner);
+  for (const COperand &Operand : Judged) {
+    const CValue Value = Solver.valueOf(S, Operand);
+    for (const CTarget &Target : Value.Targets) {
+      if (Target.kind() != ETarget::Place)
+        continue;
+      bool bOwn = false, bByValue = false;
+      const FieldDecl *Member = entriesPlace(Target.id(), bOwn, bByValue);
+      if (!Member)
+        continue;
+      const bool bAllowed =
+          bOwn && (bMakes ? bByValue
+                          : Credits && Credits->RemovesFrom &&
+                                Credits->RemovesFrom(IR.Owner, Member));
+      if (bAllowed)
+        continue;
+      CRowFinding Finding;
+      Finding.Kind = CRowFinding::EKind::Changed;
+      Finding.Annotation = EAnnotation::ActorEntries;
+      Finding.At = Made.Source;
+      Finding.Anchor = Made.Anchor;
+      Finding.Declared = Member;
+      fixedWhere(Made, Finding.Where, Finding.WhereKind);
+      Report(Finding);
+    }
+  }
+}
+
 void CVerification::verifyRemovals() {
   if (!Credits || !Credits->Removals ||
       !hasRow(Rows, EAnnotation::ActorEntryCleared, ECell::Sink,
@@ -11486,6 +11760,7 @@ void CVerification::visit(unsigned Block, unsigned Index, CState &S) {
   CurrentIndex = Index;
   const CInstruction &Instruction = IR.Blocks[Block].Instructions[Index];
   collectionParts(Instruction, S);
+  entriesLost(Instruction, S);
   if (Credits && Credits->bListViews) {
     switch (Instruction.Op) {
     case EOp::Load:

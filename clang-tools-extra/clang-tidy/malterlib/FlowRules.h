@@ -75,6 +75,11 @@ enum class EAnnotation : uint8_t {
   /// `DMibActorEntriesOf(Member)`, given only what wasn't looked up before a
   /// suspension); this rule has the removals.
   ActorEntryCleared,
+  /// `DMibActorEntries(Phases)` on a member of a listed container: the phase
+  /// rows (Assignment 59, behind malterlib-actor-phase's debug option
+  /// DebugPhaseRows), a removal from it, by the closed list of sinks,
+  /// judged by the function's phases on the own object.
+  ActorEntries,
 };
 
 /// The cell of the table a row is in (CONTRACTS.md §2).
@@ -189,6 +194,14 @@ enum class ESite : uint8_t {
   /// checkChange) found (CCaptureCredits::Removals), outside a constructor
   /// or the destructor of the member's class acting on its object.
   Removal,
+  /// What a collection declared `DMibActorEntries` loses entries by (the
+  /// phase rows' sinks 1 to 3): a call whose list effect on an operand
+  /// designating it removes, moves its elements or consumes it
+  /// (CInstruction::ListEffects); an operand designating it bound to an
+  /// rvalue reference or consumed by the callee's declaration (RvalueBound);
+  /// an end of its lifetime or an object made where it is (`endlife`,
+  /// `ends`, a construct at a pointer's target).
+  EntriesLost,
   // Call (3).
   /// A parameter is checked at the call (the Argument sink); a result as a
   /// source; never through `DMibReturnsPart`.
@@ -257,6 +270,10 @@ enum class EProof : uint8_t {
   /// synchronous step by the closed list of CVerification::removalCleared,
   /// on the IR's blocks alone; the solver makes nothing of these rows.
   Cleared,
+  /// The phase rule: a removal from the own object's member allowed only
+  /// where its root may remove (CCaptureCredits::RemovesFrom), or in a
+  /// constructor or destructor on what it holds by value.
+  Phases,
 };
 
 /// One row of the contract table.
@@ -304,6 +321,10 @@ llvm::ArrayRef<CRow> fixedMemberRows();
 /// (verified by malterlib-actor-phase; its stores and loads are the entries
 /// rows').
 llvm::ArrayRef<CRow> entryClearedRows();
+/// The phase rows of `DMibActorEntries` (Assignment 59; run only with
+/// malterlib-actor-phase's debug option DebugPhaseRows): each removal from an
+/// annotated collection outside the functions its phases allow.
+llvm::ArrayRef<CRow> actorEntriesRows();
 /// The text of \p Annotation, as written in the source.
 llvm::StringRef annotationName(EAnnotation Annotation);
 /// The annotations of the rule \p Annotation is verified by (list D's two
