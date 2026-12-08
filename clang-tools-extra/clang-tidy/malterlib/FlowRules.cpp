@@ -9385,6 +9385,12 @@ void CVerification::verifyRemovals() {
           if (!Each->Steps.empty() &&
               std::get<0>(Each->Steps.back()) == CAccess::Addr)
             Each->Steps.pop_back();
+          // The member seen as a class it derives from, the object of a
+          // removing function it inherits, `TCSet`'s `f_Remove` of `TCMap`.
+          while (!Each->Steps.empty() &&
+                 std::get<0>(Each->Steps.back()) ==
+                     static_cast<int>(EStep::Base))
+            Each->Steps.pop_back();
           if (!Each->Steps.empty() &&
               std::get<0>(Each->Steps.back()) ==
                   static_cast<int>(EStep::Field) &&
@@ -9485,9 +9491,85 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
   // that pointer.
   const CXXRecordDecl *MemberClass =
       Member->getType()->getAsCXXRecordDecl();
+  // Of Member's class (or a class it derives from), or of its element type,
+  // which the collection's own functions construct and end: an element given
+  // to an insertion, `m_Items.f_Insert(CState{})`, and its temporary's end.
   auto OfMemberClass = [&](const CXXRecordDecl *Class) {
-    return Class && MemberClass &&
-           Class->getCanonicalDecl() == MemberClass->getCanonicalDecl();
+    if (!Class || !MemberClass)
+      return false;
+    Class = Class->getCanonicalDecl();
+    if (Class == MemberClass->getCanonicalDecl() ||
+        (MemberClass->hasDefinition() &&
+         MemberClass->getDefinition()->isDerivedFrom(Class)))
+      return true;
+    return isElementTypeOf(Context.getCanonicalTagType(Class),
+                           Member->getType(), Context);
+  };
+  // The element the removal (an insertion) is given, `f_Insert(CState{...})`:
+  // what makes it, its members' constructions and default initializers
+  // included, is the element's own making, which the collection does as part
+  // of the insertion.
+  llvm::SmallVector<SourceRange, 2> ElementArguments;
+  if (const auto *Call = dyn_cast_or_null<CallExpr>(Removal.Source))
+    for (const Expr *Argument : Call->arguments())
+      if (isElementTypeOf(
+              Argument->getType().getNonReferenceType().getUnqualifiedType(),
+              Member->getType(), Context))
+        ElementArguments.push_back(Argument->getSourceRange());
+  auto MakesElement = [&](const CInstruction &Each) {
+    if (!Each.Source)
+      return false;
+    // An implicit construction, a member's in braces, `CState{}`, by where
+    // it is.
+    SourceRange Made = Each.Source->getSourceRange();
+    if (Made.isInvalid())
+      Made = SourceRange(Each.Source->getBeginLoc());
+    return Made.isValid() &&
+           llvm::any_of(ElementArguments, [&](const SourceRange &Range) {
+             return Range.fullyContains(Made);
+           });
+  };
+  // A call that runs no code of the actor's: a move or forward function, a
+  // cast by its name; or a function of Member's own class called on X's
+  // Member that no list names as removing (RemovingMethods), given no
+  // callable: a lookup, `X.Member.f_FindEqual(Key)`, runs the collection's
+  // own code, trusted as its accessors are (the lists' trust).
+  auto RunsNoCode = [&](const CInstruction &Each) {
+    const auto *Function = dyn_cast_or_null<FunctionDecl>(Each.Declaration);
+    if (!Function || !Function->getIdentifier())
+      return false;
+    if (isMoveOrForwardFunction(Function->getName()) &&
+        Each.Operands.size() == 1)
+      return true;
+    const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+    if (!Method || Method->isStatic() || Each.Operands.empty() ||
+        !OfMemberClass(Method->getParent()) ||
+        matchesNamePattern(identifierTextOf(Method),
+                           vocabulary().RemovingMethods.names()))
+      return false;
+    for (const ParmVarDecl *Parameter : Method->parameters()) {
+      const QualType Type = Parameter->getType().getNonReferenceType();
+      const CXXRecordDecl *Record = Type->getAsCXXRecordDecl();
+      if (Type->isFunctionPointerType() || Type->isTemplateTypeParmType() ||
+          (Record && Record->hasDefinition() &&
+           (Record->isLambda() ||
+            llvm::any_of(Record->getDefinition()->methods(),
+                         [](const CXXMethodDecl *Each) {
+                           return Each->getOverloadedOperator() == OO_Call;
+                         }))))
+        return false;
+    }
+    std::optional<CAccess> On = accessOf(Each.Operands[0]);
+    if (!On)
+      return false;
+    if (!On->Steps.empty() && std::get<0>(On->Steps.back()) == CAccess::Addr)
+      On->Steps.pop_back();
+    while (!On->Steps.empty() &&
+           std::get<0>(On->Steps.back()) == static_cast<int>(EStep::Base))
+      On->Steps.pop_back();
+    CAccess Named = Object;
+    Named.Steps.push_back({static_cast<int>(EStep::Field), Member, -1});
+    return *On == Named;
   };
   auto ClearsAnother = [&](const CInstruction &Each) {
     if (Each.Op != EOp::Store || Each.Operands.size() != 1 ||
@@ -9505,6 +9587,9 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
                         });
   };
   auto Disturbs = [&](const CInstruction &Each) {
+    if ((Each.Op == EOp::Construct || Each.Op == EOp::Default) &&
+        MakesElement(Each))
+      return false;
     switch (Each.Op) {
     case EOp::Construct:
       if (const auto *Constructor =
@@ -9512,10 +9597,23 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
           Constructor && OfMemberClass(Constructor->getParent()))
         return false;
       return true;
-    case EOp::Suspend:
     case EOp::Call:
-    case EOp::Unknown:
+      return !RunsNoCode(Each);
+    // A default member initializer of such a class, or a default argument of
+    // its function, is that class's own code.
     case EOp::Default:
+      if (const auto *Field = dyn_cast_or_null<FieldDecl>(Each.Declaration);
+          Field && OfMemberClass(dyn_cast<CXXRecordDecl>(Field->getParent())))
+        return false;
+      if (const auto *Parameter =
+              dyn_cast_or_null<ParmVarDecl>(Each.Declaration))
+        if (const auto *Method =
+                dyn_cast<CXXMethodDecl>(Parameter->getDeclContext());
+            Method && OfMemberClass(Method->getParent()))
+          return false;
+      return true;
+    case EOp::Suspend:
+    case EOp::Unknown:
     case EOp::Throw:
     case EOp::Ret:
     case EOp::Coret:
@@ -9533,7 +9631,11 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
             (Field->getType()->isArithmeticType() ||
              Field->getType()->isEnumeralType()))
           return false;
-      return !Into || Into->Root != ERoot::Local ||
+      // A local or a temporary (an element made for an insertion,
+      // `f_Insert(CState{})`), which can't be the pointer, unless reached
+      // through what is stored in it.
+      return !Into ||
+             (Into->Root != ERoot::Local && Into->Root != ERoot::Temporary) ||
              llvm::any_of(Into->Steps, [](const auto &Step) {
                return std::get<0>(Step) == CAccess::Deref ||
                       std::get<0>(Step) == CAccess::Load;

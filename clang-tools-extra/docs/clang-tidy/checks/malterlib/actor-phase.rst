@@ -1241,9 +1241,18 @@ coroutine but the constructor and destructor of its class acting on their
 object, is checked: the pointer of the same object must be set to null with
 nothing in between that can suspend, call other code, write memory or end an
 object whose destructor isn't trivial, either before the removal on every way
-to it or after it on every way out of it. Constructing or ending an object of
-``Member``'s own class (the temporary of ``Member = {}``) runs the
-collection's own code and is no disturbance, and setting another pointer
+to it or after it on every way out of it. The removal is of the object's
+``Member`` also where the removing function is one ``Member``'s class
+inherits (``TCSet`` and ``TCMapWithPool`` remove by ``TCMap``'s functions).
+Constructing or ending an object of ``Member``'s own class, a class it
+derives from, or its element type (the temporary of ``Member = {}``, an
+element given to an insertion, ``m_Items.f_Insert(CEntry{})``) runs the
+collection's own code and is no disturbance, nor is a move or forward
+function (``fg_Move(Local)``), nor a function of ``Member``'s class called on
+the same object's ``Member`` that no list names as removing and that is
+given no callable, a lookup (``if (auto *p = I.m_Listen.f_FindEqual(Key))
+I.m_Listen.f_Remove(p);`` after the clearing), whose code is the
+collection's, trusted by the lists; and setting another pointer
 declared of the same ``Member`` on the same object to null is that pointer's
 own clearing: two pointers cleared one after the other around one removal are
 each cleared. Where the object that holds both ends as a whole (destroyed,
@@ -1564,7 +1573,12 @@ is):
   from an iterator or a range-for element: reported though correct. The
   constructor and destructor of the member's class acting on their object
   aren't checked: a pointer the constructor sets and a removal after it in
-  the same constructor leave it dangling unseen.
+  the same constructor leave it dangling unseen. A written copy constructor
+  or assignment that looks the entry up again through the source's pointer,
+  ``m_pCur(_Other.m_pCur ? m_Items.f_FindEqual(_Other.m_pCur->m_Key) :
+  nullptr)``, is reported as a store of what may not be an entry looked up in
+  its step; copy the key into a local first (``auto Key = _Other.m_pCur ?
+  _Other.m_pCur->m_Key : ...;`` then look it up), which is accepted.
 - ``DMibOwnActor``: an actor parameter of a static or free function given on
   through ``fg_Construct``'s forwarding reference, or as ``&_App`` of a
   reference parameter, is reported at that construction inside the function,
