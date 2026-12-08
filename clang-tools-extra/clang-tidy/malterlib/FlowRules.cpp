@@ -9505,28 +9505,27 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
     return isElementTypeOf(Context.getCanonicalTagType(Class),
                            Member->getType(), Context);
   };
-  // The element the removal (an insertion) is given, `f_Insert(CState{...})`:
-  // what makes it, its members' constructions and default initializers
-  // included, is the element's own making, which the collection does as part
-  // of the insertion.
-  llvm::SmallVector<SourceRange, 2> ElementArguments;
-  if (const auto *Call = dyn_cast_or_null<CallExpr>(Removal.Source))
-    for (const Expr *Argument : Call->arguments())
-      if (isElementTypeOf(
-              Argument->getType().getNonReferenceType().getUnqualifiedType(),
-              Member->getType(), Context))
-        ElementArguments.push_back(Argument->getSourceRange());
+  // The element the removal (an insertion) is given in a temporary,
+  // `f_Insert(CState{...})`: what is constructed or default-initialized in a
+  // member of that temporary (a member of the element's class) is the
+  // element's making, which the collection does as part of the insertion.
+  llvm::SmallVector<CAccess, 2> GivenTemporaries;
+  for (unsigned i = 1; i < Removal.Operands.size(); ++i)
+    if (std::optional<CAccess> Each = accessOf(Removal.Operands[i]);
+        Each && Each->Root == ERoot::Temporary)
+      GivenTemporaries.push_back(std::move(*Each));
   auto MakesElement = [&](const CInstruction &Each) {
-    if (!Each.Source)
+    const std::optional<CAccess> Into = accessOf(Each.Target);
+    if (!Into || Into->Root != ERoot::Temporary || Into->Steps.empty() ||
+        std::get<0>(Into->Steps.front()) != static_cast<int>(EStep::Field))
       return false;
-    // An implicit construction, a member's in braces, `CState{}`, by where
-    // it is.
-    SourceRange Made = Each.Source->getSourceRange();
-    if (Made.isInvalid())
-      Made = SourceRange(Each.Source->getBeginLoc());
-    return Made.isValid() &&
-           llvm::any_of(ElementArguments, [&](const SourceRange &Range) {
-             return Range.fullyContains(Made);
+    const auto *Field =
+        dyn_cast_or_null<FieldDecl>(std::get<1>(Into->Steps.front()));
+    return Field &&
+           OfMemberClass(dyn_cast<CXXRecordDecl>(Field->getParent())) &&
+           llvm::any_of(GivenTemporaries, [&](const CAccess &Given) {
+             return Given.Anchor == Into->Anchor &&
+                    Given.Context == Into->Context;
            });
   };
   // A call that runs no code of the actor's: a move or forward function, a
