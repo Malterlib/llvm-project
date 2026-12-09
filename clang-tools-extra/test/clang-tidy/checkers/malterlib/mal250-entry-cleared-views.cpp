@@ -1,4 +1,6 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
+// (Assignment 61 item 3: with the phase rows, their removals are the events the pointers are verified against: the same lines.)
 
 // Assignment 52 item 1b: DMibActorEntryCleared(m_Listen) and a VIEW of the member (`f_Entries()`). A range-based `for`
 // over the view (the real DistributedTrust_Server.cpp f_EnumListens and DistributedTrust_Init.cpp f_Init, which only

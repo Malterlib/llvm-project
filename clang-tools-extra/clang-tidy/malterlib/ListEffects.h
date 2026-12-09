@@ -14,6 +14,8 @@
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/Expr.h"
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 
 namespace clang::tidy::malterlib {
@@ -102,6 +104,44 @@ bool viewOf(QualType Type, const CXXRecordDecl *Collection);
 /// of, as viewOf tells: the first one it holds a reference or pointer to
 /// through which it can be changed; null of a type that holds none.
 const CXXRecordDecl *viewedCollection(QualType Type, const ASTContext &Context);
+
+/// What a call or `new` does with the object whose address (or the object,
+/// by reference) it is given first: the closed list of what writes its bytes
+/// or makes an object there.
+enum class EPlacement {
+  /// Not one of them.
+  None,
+  /// Writes its bytes: `memset`, `memcpy`, `memmove`, `bzero`, their
+  /// builtins, `fg_MemClear`, `fg_MemCopy`, `fg_MemMove`.
+  Writes,
+  /// Ends it whole: `std::destroy_at`, and making it again where it is,
+  /// `std::construct_at` and placement `new`.
+  Ends
+};
+
+/// What a call of \p Callee does with what its first argument designates
+/// (EPlacement, by the callee's name), for the walk and the phase rows.
+EPlacement placementOfCallee(const FunctionDecl *Callee);
+
+/// What an owner of OwnerTypes, of \p Record's type, owns, like `CState` of
+/// `TCSharedPointer<CState>`: replacing or releasing it destroys that. Of a
+/// `shared` or `unique` owner, what it points to (ownedPointee). Null of any
+/// other class: what an object holds is its by-value members, whatever its
+/// destructor does, so `TCAutoClearPtr<CState>` owns no `CState`.
+QualType ownedType(const CXXRecordDecl *Record);
+
+/// The members that \p Holds is true of that an object of \p Type holds,
+/// also in the objects it holds by value or owns through an owning pointer
+/// (ownedType) that isn't to an actor, and its bases: what replacing or
+/// moving the object as a whole changes. The holders of the phase rule, one
+/// definition for its walk and its rows.
+void heldFields(QualType Type,
+                llvm::function_ref<bool(const FieldDecl *)> Holds,
+                llvm::SmallVectorImpl<const FieldDecl *> &Held);
+
+/// Whether \p Record is an actor (`CActor` or a class derived from it), not
+/// only an actor's pimpl struct (`CActorInternal`), each class once.
+bool derivesFromActorClass(const CXXRecordDecl *Record);
 
 } // namespace clang::tidy::malterlib
 

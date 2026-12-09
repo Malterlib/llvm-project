@@ -8027,6 +8027,17 @@ void CLowering::markListEffects() {
         if (k - Shift < Callee->getNumParams() &&
             Callee->getParamDecl(k - Shift)->getType()->isRValueReferenceType())
           Made.RvalueBound |= 1u << k;
+      // The objects a swap or an exchange replaces whole, each as the operand
+      // it was lowered from (as HolderChanged's).
+      for (const Expr *Object : replacedObjects(cast<Expr>(Made.Source)))
+        for (unsigned k = 0; k < Made.OperandSources.size() && k < 32; ++k)
+          if (const auto *Source =
+                  dyn_cast_or_null<Expr>(Made.OperandSources[k]);
+              Source && Source->IgnoreParenImpCasts() ==
+                            Object->IgnoreParenImpCasts()) {
+            Made.Replaced |= 1u << k;
+            break;
+          }
       const CMemberCall Call = memberCallOf(Made.Source, true);
       // The object a member function is called on, as written.
       if (Shift && !Made.Operands.empty()) {
@@ -8044,7 +8055,9 @@ void CLowering::markListEffects() {
           const CListEffect Effect = listEffectOf(Use, *Stats.Lists, Context);
           Made.ListEffects.push_back(
               {0, Effect.Effect, EListReceiver::Collection, Effect.Parameter,
-               Effect.Key});
+               Effect.Key,
+               Effect.Effect == EListEffect::MovesElements &&
+                   isRemovingName(Method, Stats.Lists->RemovingMethods)});
           // The argument it unlinks an entry it is given from whatever list
           // holds it (EntryUnlinkingMethods): an entry, not a listed
           // container, so not among the arguments below.
@@ -8890,7 +8903,8 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
                         CCastAwayConstFacts &Facts,
                         llvm::function_ref<bool(const FieldDecl *)> Set,
                         llvm::function_ref<bool(const FieldDecl *)> Const,
-                        llvm::function_ref<bool(const FunctionDecl *)> Calls) {
+                        llvm::function_ref<bool(const FunctionDecl *)> Calls,
+                        llvm::function_ref<bool(QualType)> Holds) {
   // The code of the root: what lowerRoot lowers, and the default member
   // initializers a constructor runs (each a node of every constructor's).
   llvm::SmallVector<const Stmt *, 4> Code;
@@ -8927,13 +8941,29 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
     CCastAwayConstFacts &Facts;
     llvm::function_ref<bool(const FieldDecl *)> Set, Const;
     llvm::function_ref<bool(const FunctionDecl *)> Calls;
+    llvm::function_ref<bool(QualType)> Holds;
     bool bSet = false, bConst = false, bCast = false, bHolder = false;
     CScan(ASTContext &Context, CCastAwayConstFacts &Facts,
           llvm::function_ref<bool(const FieldDecl *)> Set,
           llvm::function_ref<bool(const FieldDecl *)> Const,
-          llvm::function_ref<bool(const FunctionDecl *)> Calls)
+          llvm::function_ref<bool(const FunctionDecl *)> Calls,
+          llvm::function_ref<bool(QualType)> Holds)
         : Context(Context), Facts(Facts), Set(Set), Const(Const),
-          Calls(Calls) {}
+          Calls(Calls), Holds(Holds) {}
+    // Of \p Type, or what it refers or points to: what Holds accepts.
+    void holds(QualType Type) {
+      if (!Holds || bSet || Type.isNull())
+        return;
+      Type = Type.getNonReferenceType();
+      if (Type->isPointerType())
+        Type = Type->getPointeeType();
+      bSet = !Type->isDependentType() && Holds(Type);
+    }
+    bool VisitCXXThisExpr(CXXThisExpr *E) {
+      if (!E->isImplicit())
+        holds(E->getType());
+      return true;
+    }
     bool shouldVisitImplicitCode() const { return true; }
     // Each node once: an awaited operand is a child of its `co_await` and
     // of the awaiter's calls (a walk of every path is exponential).
@@ -8962,6 +8992,8 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
         bSet = bSet || Set(Field);
         bConst = bConst || Const(Field);
       }
+      if (Declared && !isa<FunctionDecl>(Declared))
+        holds(Declared->getType());
     }
     bool VisitMemberExpr(MemberExpr *E) {
       named(E->getMemberDecl());
@@ -9010,6 +9042,7 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
         if (const FunctionDecl *Callee = E->getDirectCallee();
             Callee && Calls(Callee))
           bSet = true;
+      holds(E->getType());
       holder(E);
       return true;
     }
@@ -9026,7 +9059,7 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
         TraverseStmt(Operator->getBody());
       return true;
     }
-  } Scan(Context, Facts, Set, Const, Calls);
+  } Scan(Context, Facts, Set, Const, Calls, Holds);
   for (const Stmt *Each : Code)
     if (Each)
       Scan.TraverseStmt(const_cast<Stmt *>(Each));

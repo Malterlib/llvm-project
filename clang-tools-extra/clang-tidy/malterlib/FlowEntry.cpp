@@ -223,7 +223,12 @@ CEngineRun runFlowEngine(
   // Of each rule, the annotations it verifies.
   auto Declares = [&](llvm::ArrayRef<flow::CRow> Rule, const Decl *Declared) {
     for (const flow::CRow &Row : Rule)
-      if (flow::declaredWith(Declared, Row.Annotation))
+      if (flow::declaredWith(Declared, Row.Annotation) ||
+          // The phase rows also follow the members the pointers declared
+          // DMibActorEntryCleared name: their removals are those pointers'
+          // events (entriesFollowed).
+          (Row.Annotation == flow::EAnnotation::ActorEntries &&
+           flow::declaredWith(Declared, flow::EAnnotation::ActorEntryCleared)))
         return true;
     return false;
   };

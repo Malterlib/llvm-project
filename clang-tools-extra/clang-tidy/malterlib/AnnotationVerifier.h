@@ -294,6 +294,13 @@ llvm::SmallVector<std::pair<const Expr *, llvm::SmallVector<const FieldDecl *, 4
                   2>
 holderChangedMembers(const Stmt *S, const ASTContext &Context);
 
+/// The objects a swap or an exchange through the recognised helpers
+/// (SwapFunctions, ExchangeFunctions; a `std::ranges::swap` that doesn't call
+/// the class's own swap) replaces whole: both of a swap, the first of an
+/// exchange; none of another statement. The holder operations' helpers, for
+/// holderChangedMembers and the phase rows.
+llvm::SmallVector<const Expr *, 2> replacedObjects(const Stmt *S);
+
 } // namespace clang::tidy::malterlib
 
 #endif // LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MALTERLIB_ANNOTATIONVERIFIER_H

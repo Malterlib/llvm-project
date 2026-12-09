@@ -10,6 +10,7 @@
 #include "ActorAnnotations.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
+#include "StorageModel.h"
 #include "clang/AST/ASTContext.h"
 #include "llvm/ADT/SmallPtrSet.h"
 
@@ -479,6 +480,91 @@ CListEffect listEffectOf(const CListUse &Use, const CListLists &Lists,
     return iteratorEffectOf(Method, Use, Lists);
   }
   llvm_unreachable("every receiver is decided above");
+}
+
+EPlacement placementOfCallee(const FunctionDecl *Callee) {
+  if (!Callee || !Callee->getIdentifier())
+    return EPlacement::None;
+  if (isNamedAs(Callee, "::std::destroy_at") ||
+      isNamedAs(Callee, "::std::construct_at"))
+    return EPlacement::Ends;
+  const std::string Name = Callee->getQualifiedNameAsString();
+  if (llvm::is_contained({StringRef("memset"), StringRef("memcpy"),
+                          StringRef("memmove"), StringRef("bzero"),
+                          StringRef("__builtin_memset"),
+                          StringRef("__builtin_memcpy"),
+                          StringRef("__builtin_memmove")},
+                         StringRef(Name)) ||
+      llvm::is_contained({StringRef("fg_MemClear"), StringRef("fg_MemCopy"),
+                          StringRef("fg_MemMove")},
+                         Callee->getName()))
+    return EPlacement::Writes;
+  return EPlacement::None;
+}
+
+QualType ownedType(const CXXRecordDecl *Record) {
+  const ASTContext &Context = Record->getASTContext();
+  const QualType Type = Context.getCanonicalTagType(Record);
+  const EOwnerKind Kind = ownerKindOf(Type, Context);
+  if (Kind != EOwnerKind::Shared && Kind != EOwnerKind::Unique)
+    return {};
+  return ownedPointee(Type);
+}
+
+bool derivesFromActorClass(const CXXRecordDecl *Record) {
+  llvm::SmallVector<const CXXRecordDecl *, 8> Work{Record};
+  llvm::SmallPtrSet<const CXXRecordDecl *, 16> Visited;
+  while (!Work.empty()) {
+    const CXXRecordDecl *Current = Work.pop_back_val();
+    if (!Current || !Current->hasDefinition() ||
+        !Visited.insert(Current->getCanonicalDecl()).second)
+      continue;
+    if (Current->getIdentifier() && Current->getName() == "CActor")
+      return true;
+    for (const CXXBaseSpecifier &Base : Current->getDefinition()->bases())
+      Work.push_back(Base.getType()->getAsCXXRecordDecl());
+  }
+  return false;
+}
+
+void heldFields(QualType Type,
+                llvm::function_ref<bool(const FieldDecl *)> Holds,
+                llvm::SmallVectorImpl<const FieldDecl *> &Held) {
+  // The type of what a member of a type holds by value: itself, or the
+  // elements of an array.
+  auto HeldType = [](QualType Of) {
+    return QualType(Of->getBaseElementTypeUnsafe(), 0);
+  };
+  // Each class once, also of a deep hierarchy, or one that holds itself
+  // through an owning pointer, also the elements of an array that is
+  // replaced as a whole, `fg_Swap(mp_States, Empty)`.
+  llvm::SmallVector<QualType, 8> Work{HeldType(Type)};
+  llvm::SmallPtrSet<const CXXRecordDecl *, 16> Visited;
+  while (!Work.empty()) {
+    const auto *Record = Work.pop_back_val()->getAsCXXRecordDecl();
+    if (!Record || !Record->hasDefinition() ||
+        !Visited.insert(Record->getDefinition()).second)
+      continue;
+    Record = Record->getDefinition();
+    // But not through a handle to an actor, which is of another object; a
+    // pimpl struct, which derives from CActorInternal, is the actor's own
+    // state, whose collections replacing its owner ends.
+    if (const QualType Owned = ownedType(Record); !Owned.isNull()) {
+      if (const CXXRecordDecl *OwnedRecord = Owned->getAsCXXRecordDecl();
+          OwnedRecord && !derivesFromActorClass(OwnedRecord))
+        Work.push_back(Owned);
+      continue;
+    }
+    for (const FieldDecl *Field : Record->fields()) {
+      if (Holds(Field))
+        Held.push_back(Field);
+      else if (const QualType Element = HeldType(Field->getType());
+               !Element->isReferenceType() && !Element->isPointerType())
+        Work.push_back(Element);
+    }
+    for (const CXXBaseSpecifier &Base : Record->bases())
+      Work.push_back(Base.getType());
+  }
 }
 
 } // namespace clang::tidy::malterlib

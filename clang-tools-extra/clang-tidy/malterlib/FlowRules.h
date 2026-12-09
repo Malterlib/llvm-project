@@ -331,6 +331,22 @@ llvm::ArrayRef<CRow> entryClearedRows();
 /// malterlib-actor-phase's debug option DebugPhaseRows): each removal from an
 /// annotated collection outside the functions its phases allow.
 llvm::ArrayRef<CRow> actorEntriesRows();
+/// Whether the phase rows follow \p Declared: a member declared
+/// DMibActorEntries, or one a pointer declared DMibActorEntryCleared of
+/// names (followed for its removals only, the events that pointer is
+/// verified against: Assignment 61 item 3).
+bool entriesFollowed(const Decl *Declared);
+/// The members the phase rows follow (entriesFollowed) an object of \p Type
+/// holds, for their holders (sinks 3 to 6): \p Held those it holds as a holder
+/// (heldFields: by value at any depth, or owned through an owning pointer of
+/// OwnerTypes that isn't to an actor); \p Elements, of a class template's
+/// specialization that isn't a weak pointer of OwnerTypes, those its template
+/// type arguments hold that way (a container of holders by its elements, an
+/// actor among them excluded).
+void phaseHeldEntries(QualType Type,
+                      llvm::SmallVectorImpl<const FieldDecl *> &Held,
+                      llvm::SmallVectorImpl<const FieldDecl *> &Elements,
+                      const ASTContext &Context);
 /// The text of \p Annotation, as written in the source.
 llvm::StringRef annotationName(EAnnotation Annotation);
 /// The annotations of the rule \p Annotation is verified by (list D's two

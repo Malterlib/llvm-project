@@ -418,6 +418,10 @@ struct CInstruction {
     EListReceiver Receiver = EListReceiver::Collection;
     const ParmVarDecl *Parameter = nullptr;
     const Expr *Key = nullptr;
+    /// Of MovesElements on a collection: the function also removes elements
+    /// by its name (RemovingMethods), which ends the holders a container of
+    /// holders holds (moving elements only relocates them).
+    bool bRemovesElements = false;
   };
   llvm::SmallVector<CListFact, 0> ListEffects;
   /// Of a call and a construct, with ListEffects: bit k (k < 32) when, by the
@@ -426,6 +430,10 @@ struct CInstruction {
   /// object (an explicit object parameter of rvalue-reference type, a `&&`
   /// qualifier): what it designates may be moved from or consumed there.
   uint32_t RvalueBound = 0;
+  /// Of a call, with ListEffects: bit k (k < 32) when operand k is an object
+  /// a swap or an exchange through the recognised helpers replaces whole
+  /// (replacedObjects, the holder operations' helpers).
+  uint32_t Replaced = 0;
   /// Of an instruction a constructor runs for a member's default member
   /// initializer (its expression, or the member's initialization from it):
   /// that member. A finding of the members that never change there is the

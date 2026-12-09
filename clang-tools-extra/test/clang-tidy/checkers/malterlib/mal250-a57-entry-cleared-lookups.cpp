@@ -1,4 +1,6 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
+// (Assignment 61 item 3: with the phase rows, their removals are the events the pointers are verified against: the same lines.)
 
 // Assignment 57 item 5 (the fourth audit, Q2 and Q3): DMibActorEntryCleared(Member). Q2: the Member's own `operator[]`
 // and `operator()` (a lookup or an insertion of a listed container) between the clearing and the removal run only the

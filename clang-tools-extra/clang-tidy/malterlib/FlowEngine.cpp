@@ -269,14 +269,24 @@ bool CFlowEngine::phaseScoped(const CRoot &Root) {
     return It->second;
   const bool bScoped = rootMayChangeFixed(
       Root, Context, *ConstFacts,
-      [](const FieldDecl *Field) {
-        return carries(Field, EAnnotation::ActorEntries);
-      },
+      [](const FieldDecl *Field) { return entriesFollowed(Field); },
       [](const FieldDecl *) { return false; },
       // An entry unlinked by another list (sink 7), of a list that can't be
       // told: judged by type, wherever it is called.
       [](const FunctionDecl *Callee) {
         return unlinkedParameterOf(dyn_cast<CXXMethodDecl>(Callee)) != nullptr;
+      },
+      // A holder of such members, or a container of holders (sinks 3 to 6):
+      // its replacement, end or move removes from them wherever it is.
+      [this](QualType Type) {
+        const auto [It, bNew] = HoldsActorEntries.try_emplace(
+            Type.getCanonicalType().getUnqualifiedType().getTypePtr(), false);
+        if (bNew) {
+          llvm::SmallVector<const FieldDecl *, 4> Held, Elements;
+          phaseHeldEntries(Type, Held, Elements, Context);
+          It->second = !Held.empty() || !Elements.empty();
+        }
+        return It->second;
       });
   PhaseScoped[Key] = bScoped;
   return bScoped;

@@ -716,7 +716,6 @@ static void heldCollections(QualType Type,
 /// holds by value or owns through an owning pointer.
 static const FieldDecl *heldPhaseFlag(QualType Type);
 
-static QualType ownedType(const CXXRecordDecl *Record);
 
 
 /// Whether \p Field is declared `DMibSetInConstructor`, which is verified as
@@ -2605,14 +2604,16 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         }
         return It->second;
       },
-      &CastAwayConst, nullptr, &ClearedRemovals,
-      DebugPhaseRows == "on" || DebugPhaseRows == "both" ? &PhaseLists
-                                                         : nullptr);
+      // With the phase rows, their removals are the events the cleared
+      // pointers are verified against (Assignment 61 item 3): the walk's
+      // record isn't used.
+      &CastAwayConst, nullptr, bPhaseRows ? nullptr : &ClearedRemovals,
+      bPhaseRows ? &PhaseLists : nullptr);
   // A removal no verified root has an instruction of (code the engine
   // refused, or a removal it doesn't lower as a call or a construction, like
   // a pointer to the member formed): nothing verified that the pointers are
   // cleared there.
-  if (Run.bRan) {
+  if (Run.bRan && !bPhaseRows) {
     std::vector<std::pair<SourceLocation, const FieldDecl *>> Unmet;
     for (const auto &[Site, Members] : ClearedRemovals.Sites)
       if (!ClearedRemovals.Met.contains(Site))
@@ -2701,6 +2702,19 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
     }
     // A removal from the member a pointer is declared to be cleared with
     // (DMibActorEntryCleared), without the clearing in its step.
+    if (Each.Annotation == flow::EAnnotation::ActorEntryCleared &&
+        Each.Kind == CEngineFinding::EKind::Unproven) {
+      // (The phase rows: a pointer to the member formed, through which a
+      // removal isn't followed.)
+      const FieldDecl *Member = entryClearedDeclaration(Each.Declared);
+      diag(Each.At, "%0 can lose an entry here in a way that isn't followed, "
+                    "so nothing verifies that %1, declared to be cleared with "
+                    "the entry it points to (%2), is cleared in the same "
+                    "synchronous step; remove the entry by a call on %0 itself")
+          << Member << Each.Declared
+          << flow::annotationName(flow::EAnnotation::ActorEntryCleared);
+      return;
+    }
     if (Each.Annotation == flow::EAnnotation::ActorEntryCleared) {
       diag(Each.At, "%0 loses an entry here in %select{|a lambda in |the "
                     "initializer of }1%2, but %3, declared to be cleared with "
@@ -3092,75 +3106,6 @@ static const FieldDecl *heldPhaseFlag(QualType Type) {
   return Flags.empty() ? nullptr : Flags.front();
 }
 
-/// What an owner of OwnerTypes, of \p Record's type, owns, like `CState` of
-/// `TCSharedPointer<CState>`: replacing or releasing it destroys that. Of a
-/// `shared` or `unique` owner, what it points to (ownedPointee). Null of any
-/// other class: what an object holds is its by-value members, whatever its
-/// destructor does, so `TCAutoClearPtr<CState>` owns no `CState`.
-static QualType ownedType(const CXXRecordDecl *Record) {
-  const ASTContext &Context = Record->getASTContext();
-  const QualType Type = Context.getCanonicalTagType(Record);
-  const EOwnerKind Kind = ownerKindOf(Type, Context);
-  if (Kind != EOwnerKind::Shared && Kind != EOwnerKind::Unique)
-    return {};
-  return ownedPointee(Type);
-}
-
-/// Whether \p Record is an actor (`CActor` or a class derived from it), not
-/// only an actor's pimpl struct (`CActorInternal`), each class once.
-static bool derivesFromActor(const CXXRecordDecl *Record) {
-  llvm::SmallVector<const CXXRecordDecl *, 8> Work{Record};
-  llvm::SmallPtrSet<const CXXRecordDecl *, 16> Visited;
-  while (!Work.empty()) {
-    const CXXRecordDecl *Current = Work.pop_back_val();
-    if (!Current || !Current->hasDefinition() ||
-        !Visited.insert(Current->getCanonicalDecl()).second)
-      continue;
-    if (Current->getIdentifier() && Current->getName() == "CActor")
-      return true;
-    for (const CXXBaseSpecifier &Base : Current->getDefinition()->bases())
-      Work.push_back(Base.getType()->getAsCXXRecordDecl());
-  }
-  return false;
-}
-
-/// The members that \p Holds is true of that an object of \p Type holds,
-/// also in the objects it holds by value or owns through an owning pointer,
-/// and its bases: what replacing or moving the object as a whole changes.
-static void heldFields(QualType Type,
-                       llvm::function_ref<bool(const FieldDecl *)> Holds,
-                       llvm::SmallVectorImpl<const FieldDecl *> &Held) {
-  // Each class once, also of a deep hierarchy, or one that holds itself
-  // through an owning pointer, also the elements of an array that is
-  // replaced as a whole, `fg_Swap(mp_States, Empty)`.
-  llvm::SmallVector<QualType, 8> Work{heldType(Type)};
-  llvm::SmallPtrSet<const CXXRecordDecl *, 16> Visited;
-  while (!Work.empty()) {
-    const auto *Record = Work.pop_back_val()->getAsCXXRecordDecl();
-    if (!Record || !Record->hasDefinition() ||
-        !Visited.insert(Record->getDefinition()).second)
-      continue;
-    Record = Record->getDefinition();
-    // But not through a handle to an actor, which is of another object; a
-    // pimpl struct, which derives from CActorInternal, is the actor's own
-    // state, whose collections replacing its owner ends.
-    if (const QualType Owned = ownedType(Record); !Owned.isNull()) {
-      if (const CXXRecordDecl *OwnedRecord = Owned->getAsCXXRecordDecl();
-          OwnedRecord && !derivesFromActor(OwnedRecord))
-        Work.push_back(Owned);
-      continue;
-    }
-    for (const FieldDecl *Field : Record->fields()) {
-      if (Holds(Field))
-        Held.push_back(Field);
-      else if (const QualType Element = heldType(Field->getType());
-               !Element->isReferenceType() && !Element->isPointerType())
-        Work.push_back(Element);
-    }
-    for (const CXXBaseSpecifier &Base : Record->bases())
-      Work.push_back(Base.getType());
-  }
-}
 
 /// The annotated collections that an object of \p Type holds, also in the
 /// objects it holds by value or owns through an owning pointer, and its
@@ -5703,22 +5648,6 @@ CListLists ActorPhaseCheck::lists() const {
           NodeStableContainerList, FreshKeyFunctionList};
 }
 
-namespace {
-/// What a call or `new` does with the object whose address (or the object,
-/// by reference) it is given first: the closed list of what writes its bytes
-/// or makes an object there.
-enum class EPlacement {
-  /// Not one of them.
-  None,
-  /// Writes its bytes: `memset`, `memcpy`, `memmove`, `bzero`, their
-  /// builtins, `fg_MemClear`, `fg_MemCopy`, `fg_MemMove`.
-  Writes,
-  /// Ends it whole: `std::destroy_at`, and making it again where it is,
-  /// `std::construct_at` and placement `new`.
-  Ends
-};
-} // namespace
-
 /// What \p Parent does with \p Child, given as its first argument or its
 /// placement address (EPlacement).
 static EPlacement placementOf(const DynTypedNode &Parent, const Expr *Child) {
@@ -5728,24 +5657,9 @@ static EPlacement placementOf(const DynTypedNode &Parent, const Expr *Child) {
                : EPlacement::None;
   const auto *Call = Parent.get<CallExpr>();
   const FunctionDecl *Callee = Call ? Call->getDirectCallee() : nullptr;
-  if (!Callee || Call->getNumArgs() == 0 || Call->getArg(0) != Child ||
-      !Callee->getIdentifier())
+  if (!Callee || Call->getNumArgs() == 0 || Call->getArg(0) != Child)
     return EPlacement::None;
-  if (isNamedAs(Callee, "::std::destroy_at") ||
-      isNamedAs(Callee, "::std::construct_at"))
-    return EPlacement::Ends;
-  const std::string Name = Callee->getQualifiedNameAsString();
-  if (llvm::is_contained({StringRef("memset"), StringRef("memcpy"),
-                          StringRef("memmove"), StringRef("bzero"),
-                          StringRef("__builtin_memset"),
-                          StringRef("__builtin_memcpy"),
-                          StringRef("__builtin_memmove")},
-                         StringRef(Name)) ||
-      llvm::is_contained({StringRef("fg_MemClear"), StringRef("fg_MemCopy"),
-                          StringRef("fg_MemMove")},
-                         Callee->getName()))
-    return EPlacement::Writes;
-  return EPlacement::None;
+  return placementOfCallee(Callee);
 }
 
 /// The type, as declared for the call, of the parameter \p Parent (a call or a

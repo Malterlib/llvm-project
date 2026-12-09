@@ -2217,6 +2217,23 @@ static std::optional<CHolderOperation> holderOperation(const Stmt *S) {
   }
   // A swap or an exchange through the recognised helpers, not one written
   // for the class.
+  const llvm::SmallVector<const Expr *, 2> Replaced = replacedObjects(Call);
+  if (Replaced.empty())
+    return std::nullopt;
+  Operation.At = Call;
+  Operation.Helper = true;
+  const llvm::SmallVector<EMemberwise, 2> Both{EMemberwise::MoveConstructSource,
+                                               EMemberwise::MoveTarget};
+  for (const Expr *Object : Replaced)
+    Operation.Changed.push_back({Object, Both});
+  return Operation;
+}
+
+llvm::SmallVector<const Expr *, 2> replacedObjects(const Stmt *S) {
+  llvm::SmallVector<const Expr *, 2> Replaced;
+  const auto *Call = dyn_cast_or_null<CallExpr>(S);
+  if (!Call)
+    return Replaced;
   const FunctionDecl *Callee = Call->getDirectCallee();
   const bool RangesSwap =
       isa<CXXOperatorCallExpr>(Call) && Call->getNumArgs() == 3 &&
@@ -2227,33 +2244,29 @@ static std::optional<CHolderOperation> holderOperation(const Stmt *S) {
                Object->getDecl()->getName() == "swap";
       }();
   if (!Callee || (isa<CXXMethodDecl>(Callee) && !RangesSwap))
-    return std::nullopt;
+    return Replaced;
   const StringRef Name =
       Callee->getIdentifier() ? identifierTextOf(Callee) : StringRef();
   const bool Swap =
       RangesSwap || (Call->getNumArgs() == 2 && isSwapFunction(Name));
   const bool Exchange = Call->getNumArgs() == 2 && isExchangeFunction(Name);
   if (!Swap && !Exchange)
-    return std::nullopt;
+    return Replaced;
   if (!RangesSwap && !Callee->isInStdNamespace() &&
       !Callee->isTemplateInstantiation() && Name != "fg_Swap" &&
       Name != "fg_Exchange")
-    return std::nullopt;
+    return Replaced;
   const unsigned First = RangesSwap ? 1 : 0;
   // `std::ranges::swap` calls the class's own swap when it has one.
   if (RangesSwap) {
     QualType Type = Call->getArg(First)->getType().getNonReferenceType();
     if (ownSwap(Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl()))
-      return std::nullopt;
+      return Replaced;
   }
-  Operation.At = Call;
-  Operation.Helper = true;
-  const llvm::SmallVector<EMemberwise, 2> Both{EMemberwise::MoveConstructSource,
-                                               EMemberwise::MoveTarget};
-  Operation.Changed.push_back({Call->getArg(First), Both});
+  Replaced.push_back(Call->getArg(First));
   if (Swap)
-    Operation.Changed.push_back({Call->getArg(First + 1), Both});
-  return Operation;
+    Replaced.push_back(Call->getArg(First + 1));
+  return Replaced;
 }
 
 //===----------------------------------------------------------------------===//

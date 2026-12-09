@@ -141,6 +141,9 @@ private:
   /// with that member predicate). Their sinks are at places whose path
   /// names such a member, which only such a root's code forms.
   bool phaseScoped(const CRoot &Root);
+  /// Of each type, whether it holds a member declared DMibActorEntries as a
+  /// holder or a container of holders (phaseHeldEntries), for phaseScoped.
+  llvm::DenseMap<const clang::Type *, bool> HoldsActorEntries;
   /// Whether the solve of \p Root, lowered to \p IR, with the rows \p Had,
   /// can give anything (SOLVER.md §9k): a site of one of the rows, as each
   /// row's cell and site say what the verification judges there; a closure
