@@ -9741,8 +9741,14 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
         Made.Target.Kind == EOperand::Place &&
         Solver.place(Made.Target.Id).Root == ERoot::Temporary &&
         Solver.place(Made.Target.Id).Path.empty();
+    // Of the class the destination refers or points to (an entry's pointer
+    // isn't a view of its collection, whatever the solver joins into it).
+    QualType Pointee = Into.isNull() ? QualType() : Into.getNonReferenceType();
+    if (!Pointee.isNull() && Pointee->isPointerType())
+      Pointee = Pointee->getPointeeType();
     if (!bFollowed)
-      Judge(Made.Operands[0], bArgument ? EHow::Given : EHow::Kept);
+      Judge(Made.Operands[0], bArgument ? EHow::Given : EHow::Kept,
+            classOf(Pointee));
     break;
   }
   // Returned by a changeable reference or pointer.
@@ -9752,7 +9758,10 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
         (Function->getReturnType()->isReferenceType() ||
          Function->getReturnType()->isPointerType()) &&
         Changeable(Function->getReturnType()))
-      Judge(Made.Operands[0], EHow::Kept);
+      Judge(Made.Operands[0], EHow::Kept,
+            classOf(Function->getReturnType()->isPointerType()
+                        ? Function->getReturnType()->getPointeeType()
+                        : Function->getReturnType()));
     break;
   }
   // Its address as an integer, or as other bytes (a view of its
