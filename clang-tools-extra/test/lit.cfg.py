@@ -65,6 +65,12 @@ config.substitutions.append(("%python", python_exec))
 check_clang_tidy = os.path.join(
     config.test_source_root, "clang-tidy", "check_clang_tidy.py"
 )
+# `--param clang_tidy_check_options='key: value, ...'` adds check options to the
+# --config of every %check_clang_tidy RUN line (a key the line names keeps its
+# value): to run the suite with another value of an option.
+check_clang_tidy_options = lit_config.params.get("clang_tidy_check_options", "")
+if check_clang_tidy_options:
+    check_clang_tidy += " -extra-check-options=" + shlex.quote(check_clang_tidy_options)
 config.substitutions.append(
     ("%check_clang_tidy", "%s %s" % (python_exec, check_clang_tidy))
 )

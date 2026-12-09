@@ -40,6 +40,11 @@ Notes
   -std=c++(98|11|14|17|20)-or-later:
     This flag will cause multiple runs within the same check_clang_tidy
     execution. Make sure you don't have shared state across these runs.
+
+  -extra-check-options='key: value, key: value':
+    Check options added to the test's --config (lit passes them from
+    `--param clang_tidy_check_options=...`); a key the test's own --config
+    already names keeps the test's value.
 """
 
 import argparse
@@ -85,6 +90,46 @@ class MessagePrefix:
         if self.has_message:
             self.prefixes.append(self.prefix)
         return self.has_message
+
+
+def merge_check_options(config: str, extra: str) -> str:
+    """
+    Add the `key: value` entries of extra (separated by commas) to the
+    CheckOptions of a --config string, `{CheckOptions: {...}}` or `{}`. An entry
+    whose key the config already names is left out: the test's value stays.
+    """
+    entries = [
+        entry.strip()
+        for entry in extra.split(",")
+        if entry.strip() and entry.split(":", 1)[0].strip() not in config
+    ]
+    if not entries:
+        return config
+    added = ", ".join(entries)
+    options = re.search(r"CheckOptions:\s*\{\s*", config)
+    if options:
+        separator = "" if config[options.end()] == "}" else ", "
+        return config[: options.end()] + added + separator + config[options.end() :]
+    inner = config.strip()[1:-1].strip()
+    return "{CheckOptions: {%s}%s}" % (added, (", " + inner) if inner else "")
+
+
+def add_check_options(clang_tidy_args: List[str], extra: str) -> List[str]:
+    """
+    The clang-tidy arguments with extra (see merge_check_options) merged into
+    their --config (one added when there is none).
+    """
+    result = []
+    merged = False
+    for arg in clang_tidy_args:
+        config = re.match("^(-?-config=)(.*)$", arg, re.DOTALL)
+        if config and not merged:
+            arg = config.group(1) + merge_check_options(config.group(2), extra)
+            merged = True
+        result.append(arg)
+    if not merged:
+        result.append("--config=" + merge_check_options("{}", extra))
+    return result
 
 
 class CheckRunner:
@@ -142,6 +187,11 @@ class CheckRunner:
             [re.match("^-?-config(-file)?=", arg) for arg in self.clang_tidy_extra_args]
         ):
             self.clang_tidy_extra_args.append("--config={}")
+
+        if args.extra_check_options:
+            self.clang_tidy_extra_args = add_check_options(
+                self.clang_tidy_extra_args, args.extra_check_options
+            )
 
         if extension in [".m", ".mm"]:
             self.clang_extra_args = [
@@ -527,6 +577,11 @@ def parse_arguments() -> Tuple[argparse.Namespace, List[str]]:
         type=csv,
         default=None,
         help="Passed to clang. Special -or-later values are expanded.",
+    )
+    parser.add_argument(
+        "-extra-check-options",
+        default="",
+        help="check options added to the test's --config (key: value, ...)",
     )
     parser.add_argument(
         "--match-partial-fixes",
