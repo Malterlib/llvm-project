@@ -31,8 +31,10 @@ namespace NV
 	{
 		DMibActorEntries(Destroy) TCList<CE> mp_List;
 		DMibActorEntriesOf(mp_List) CE *mp_pCurrent = nullptr;
-		void f_ThisArrow(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { this->mp_List.f_Compact(); mp_pCurrent = p; }); } // C (Assignment 56: f_Compact of a listed container, which no list names: the lists' trust)
-		void f_ThisPointer(int _Key) { CE *p = mp_List.f_Find(_Key); CApp *pThis = this; fg_Visit(_Key, [&](int) { pThis->mp_List.f_Compact(); mp_pCurrent = p; }); } // C (as above)
+		void f_ThisArrow(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { this->mp_List.f_Compact(); mp_pCurrent = p; }); } // W (Assignment 60 item 4b: f_Compact is on RemovingMethods)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:88: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_ThisArrow{{.*}}
+		void f_ThisPointer(int _Key) { CE *p = mp_List.f_Find(_Key); CApp *pThis = this; fg_Visit(_Key, [&](int) { pThis->mp_List.f_Compact(); mp_pCurrent = p; }); } // W (as above)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:110: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_ThisPointer{{.*}}
 		void f_GivenReference(int _Key) { CE *p = mp_List.f_Find(_Key); fg_VisitL(mp_List, [&](int) { mp_pCurrent = p; }); } // W (and a phase report)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:67: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void f_GivenPointer(int _Key) { CE *p = mp_List.f_Find(_Key); fg_VisitP(&mp_List, [&](int) { mp_pCurrent = p; }); } // W (and a phase report)

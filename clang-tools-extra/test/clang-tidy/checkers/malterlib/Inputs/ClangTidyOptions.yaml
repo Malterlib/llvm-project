@@ -117,6 +117,11 @@ RemovingMethods:
   - f_Resize
   - 'f_Take*'
   - 'f_Replace*'
+  # The tests' models' maintenance functions, which move or free entries
+  # (Assignment 60 item 4b): a node-stable container's function that
+  # invalidates entries is a removal.
+  - f_Compact
+  - f_ForEachThenDrop
 # The member functions that give an iterator, which can remove the entry it is
 # at.
 IteratorMethods:

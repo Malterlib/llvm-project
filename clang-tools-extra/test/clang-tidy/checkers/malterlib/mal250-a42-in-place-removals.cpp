@@ -35,10 +35,12 @@ namespace NB2
 		void f_HelperPlain(int _Key) { CE *p = mp_List.f_Find(_Key); fp_RemoveAll(); mp_pCurrent = p; } // W (the shared gap, plain form)
 		void f_HelperClosure(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { fp_RemoveAll(); mp_pCurrent = p; }); } // W (not seen: a helper of the actor)
 		void f_HelperBefore(int _Key) { CE *p = mp_List.f_Find(_Key); fp_RemoveAll(); fg_Visit(_Key, [&](int) { mp_pCurrent = p; }); } // W (not seen: a helper of the actor)
-		void f_CompactPlain(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.f_Compact(); mp_pCurrent = p; } // C (Assignment 56: a function of a listed container no list names: the lists' trust)
-		void f_CompactClosure(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { mp_List.f_Compact(); mp_pCurrent = p; }); } // C (as above)
-		void f_MemberVisitor(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.f_ForEachThenDrop([&](CE &) { mp_pCurrent = p; }); } // W? (the callee is the Member's own)
-// CHECK-MESSAGES-NEW: :[[@LINE-1]]:66: warning: 'mp_List' is given away here, to 'f_ForEachThenDrop<{{.*}}
+		void f_CompactPlain(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.f_Compact(); mp_pCurrent = p; } // W (Assignment 60 item 4b: f_Compact, which moves or frees entries, is on RemovingMethods)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:65: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_CompactPlain{{.*}}
+		void f_CompactClosure(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { mp_List.f_Compact(); mp_pCurrent = p; }); } // W (as above)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:93: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_CompactClosure{{.*}}
+		void f_MemberVisitor(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.f_ForEachThenDrop([&](CE &) { mp_pCurrent = p; }); } // W (f_ForEachThenDrop, which drops the entries, is on RemovingMethods: a removal)
+// CHECK-MESSAGES-NEW: :[[@LINE-1]]:66: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_MemberVisitor{{.*}}
 		void f_ExtractAllPlain(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.f_ExtractAll([](CE &) {}); mp_pCurrent = p; } // W (and a phase report)
 // CHECK-MESSAGES-NEW: :[[@LINE-1]]:68: warning: 'mp_List' is declared to lose entries only in Destroy, but is changed here in 'f_ExtractAl{{.*}}
 		void f_ExtractAllClosure(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.f_ExtractAll([&](CE &) { mp_pCurrent = p; }); } // W (and a phase report)
