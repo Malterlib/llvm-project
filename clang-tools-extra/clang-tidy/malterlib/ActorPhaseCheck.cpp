@@ -2512,7 +2512,8 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
   // (CONTRACTS.md §5.6).
   // Before the new engine, which verifies the cleared pointers of the
   // removals they record.
-  if (Unit)
+  // (Not with the phase rows reporting, DebugPhaseRows: on: their sink 7.)
+  if (Unit && DebugPhaseRows != "on")
     for (const CallExpr *Call : UnlinkingCalls)
       checkEntryUnlinking(Call, *Unit);
   UnlinkingCalls.clear();
@@ -4412,6 +4413,15 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const CWalked &Walked,
                                       int Depth, const Expr *Object) {
   if (stackNearlyExhausted())
     return withStack([&] { checkEntriesUse(Use, Walked, Phases, Context, Depth, Object); });
+  // The phase rows follow the collections instead (DebugPhaseRows: on): a
+  // collection's walk runs only for a member declared to lose entries by
+  // the calls that added them (Owner), whose removals by their own fresh
+  // keys it records for the rows' credit (OwnerRemovals); it reports
+  // nothing there. A holder's walk still runs: it also finds what moves or
+  // ends a phase flag.
+  if (Depth == 0 && DebugPhaseRows == "on" && !Walked.Holder &&
+      !(Phases & ActorPhase_Owner))
+    return;
   // Also an alias of it that isn't run, `if constexpr (false)
   // Items.f_Clear()`.
   if (!runsWhereItIs(Use, Context))
