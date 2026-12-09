@@ -406,10 +406,16 @@ struct CInstruction {
   /// OwnerTypes), the object a member function is called on or an argument
   /// given one, what the call does to it by the configuration's lists and the
   /// callee's declaration (listEffectOf, ListEffects.h), with the parameter
-  /// an UnlinksEntry is given and the key a Removes removes by.
+  /// an UnlinksEntry is given and the key a Removes removes by. Also, of the
+  /// object of a member function of a class that may be a view or an
+  /// iterator of a listed container (Receiver View: of a class that holds a
+  /// changeable reference or pointer to one; Receiver Iterator: of any
+  /// class), what the call does to the container if the object is one: the
+  /// rule takes the one its provenance says (CVerification::entriesHandleUse).
   struct CListFact {
     unsigned Operand = 0;
     EListEffect Effect = EListEffect::Harmless;
+    EListReceiver Receiver = EListReceiver::Collection;
     const ParmVarDecl *Parameter = nullptr;
     const Expr *Key = nullptr;
   };

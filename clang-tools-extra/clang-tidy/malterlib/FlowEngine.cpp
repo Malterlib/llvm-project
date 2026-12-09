@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "FlowEngine.h"
+#include "ListEffects.h"
 #include "CoroutineUtils.h"
 #include "FlowCells.h"
 #include "TypeSummary.h"
@@ -271,7 +272,12 @@ bool CFlowEngine::phaseScoped(const CRoot &Root) {
       [](const FieldDecl *Field) {
         return carries(Field, EAnnotation::ActorEntries);
       },
-      [](const FieldDecl *) { return false; });
+      [](const FieldDecl *) { return false; },
+      // An entry unlinked by another list (sink 7), of a list that can't be
+      // told: judged by type, wherever it is called.
+      [](const FunctionDecl *Callee) {
+        return unlinkedParameterOf(dyn_cast<CXXMethodDecl>(Callee)) != nullptr;
+      });
   PhaseScoped[Key] = bScoped;
   return bScoped;
 }

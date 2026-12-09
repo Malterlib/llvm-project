@@ -275,12 +275,16 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
 /// `DMibSetInConstructor`), or makes a holder operation that changes one (the
 /// lowering's HolderChanged fact), or names a member \p Const accepts (a
 /// const member) and has a cast that can remove const or a cast helper's
-/// call. Every sink of the rule is an instruction lowered from such a name,
-/// holder operation or cast in the root's own code.
+/// call; or (\p Calls, the phase rows' entries unlinked by another list)
+/// calls a function \p Calls accepts. Every sink of the rule is an
+/// instruction lowered from such a name, holder operation, cast or call in
+/// the root's own code.
 bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
                         CCastAwayConstFacts &Facts,
                         llvm::function_ref<bool(const FieldDecl *)> Set,
-                        llvm::function_ref<bool(const FieldDecl *)> Const);
+                        llvm::function_ref<bool(const FieldDecl *)> Const,
+                        llvm::function_ref<bool(const FunctionDecl *)> Calls =
+                            nullptr);
 
 /// The debug mode's second, independent answer to rootMayChangeFixed's
 /// question (the gate of the scoping): a plain walk of

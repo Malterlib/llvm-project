@@ -358,6 +358,13 @@ public:
   /// (HolderChanged).
   void markFixedFacts();
   void markListEffects();
+  /// Of \p Made, a call of \p Callee on an object of class type \p Object
+  /// that isn't a listed container: what it does to a listed container if
+  /// the object is a view of one (it holds a changeable reference or pointer
+  /// to one) and if it is an iterator of one, each a fact of its receiver
+  /// (CInstruction::ListEffects).
+  void markHandleEffects(CInstruction &Made, const FunctionDecl *Callee,
+                         const CMemberCall &Call, QualType Object);
   /// Of a first lowering that found resume registrations: where their
   /// callbacks run, which a second lowering splices.
   bool hasRegistrations() const { return !Registrations.empty(); }
@@ -8030,9 +8037,37 @@ void CLowering::markListEffects() {
           Use.Collection = Object;
           const CListEffect Effect = listEffectOf(Use, *Stats.Lists, Context);
           Made.ListEffects.push_back(
-              {0, Effect.Effect, Effect.Parameter, Effect.Key});
-        }
+              {0, Effect.Effect, EListReceiver::Collection, Effect.Parameter,
+               Effect.Key});
+          // The argument it unlinks an entry it is given from whatever list
+          // holds it (EntryUnlinkingMethods): an entry, not a listed
+          // container, so not among the arguments below.
+          for (unsigned k = 1; k < Made.Operands.size(); ++k) {
+            CListUse Given;
+            Given.Callee = Callee;
+            Given.Call = Call;
+            Given.Operand = EListOperand::Argument;
+            Given.iParameter = k - 1;
+            Given.Collection = Object;
+            const CListEffect Unlinks =
+                listEffectOf(Given, *Stats.Lists, Context);
+            if (Unlinks.Effect == EListEffect::UnlinksEntry)
+              Made.ListEffects.push_back({k, Unlinks.Effect,
+                                          EListReceiver::Collection,
+                                          Unlinks.Parameter, nullptr});
+          }
+        } else
+          markHandleEffects(Made, Callee, Call, Object);
       }
+      if (Method && Method->isExplicitObjectMemberFunction() &&
+          !Made.Operands.empty())
+        if (const auto *Given = dyn_cast_or_null<Expr>(
+                Made.OperandSources.empty() ? nullptr
+                                            : Made.OperandSources[0]);
+            Given &&
+            !isListedContainer(Given->getType().getNonReferenceType(), Context))
+          markHandleEffects(Made, Callee, Call,
+                            Given->getType().getNonReferenceType());
       // Each argument that is one (of an explicit object member function,
       // its object too: its first parameter).
       for (unsigned k = Shift; k < Made.Operands.size(); ++k) {
@@ -8054,10 +8089,40 @@ void CLowering::markListEffects() {
           Use.iParameter = k - Shift;
         }
         const CListEffect Effect = listEffectOf(Use, *Stats.Lists, Context);
-        Made.ListEffects.push_back(
-            {k, Effect.Effect, Effect.Parameter, Effect.Key});
+        Made.ListEffects.push_back({k, Effect.Effect,
+                                    EListReceiver::Collection,
+                                    Effect.Parameter, Effect.Key});
       }
     }
+}
+
+void CLowering::markHandleEffects(CInstruction &Made,
+                                  const FunctionDecl *Callee,
+                                  const CMemberCall &Call, QualType Object) {
+  const auto *Class = Object->getAsCXXRecordDecl();
+  if (!Class || !Class->hasDefinition())
+    return;
+  CListUse Use;
+  Use.Callee = Callee;
+  Use.Call = Call;
+  Use.Operand = EListOperand::Object;
+  // A view: it holds a changeable reference or pointer to a listed
+  // container (viewOf).
+  if (const CXXRecordDecl *Viewed = viewedCollection(Object, Context)) {
+    Use.Receiver = EListReceiver::View;
+    Use.Collection = Context.getCanonicalTagType(Viewed);
+    const CListEffect Effect = listEffectOf(Use, *Stats.Lists, Context);
+    Made.ListEffects.push_back(
+        {0, Effect.Effect, EListReceiver::View, nullptr, nullptr});
+  }
+  // An iterator: what it does as one (removing by name, another of its
+  // class), whatever the class is.
+  Use.Receiver = EListReceiver::Iterator;
+  Use.Collection = QualType();
+  Use.IteratorClass = Class->getDefinition();
+  const CListEffect Effect = listEffectOf(Use, *Stats.Lists, Context);
+  Made.ListEffects.push_back(
+      {0, Effect.Effect, EListReceiver::Iterator, nullptr, nullptr});
 }
 
 void CLowering::markFixedFacts() {
@@ -8812,7 +8877,8 @@ static bool typeLocMayHoldCode(TypeLoc TL) {
 bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
                         CCastAwayConstFacts &Facts,
                         llvm::function_ref<bool(const FieldDecl *)> Set,
-                        llvm::function_ref<bool(const FieldDecl *)> Const) {
+                        llvm::function_ref<bool(const FieldDecl *)> Const,
+                        llvm::function_ref<bool(const FunctionDecl *)> Calls) {
   // The code of the root: what lowerRoot lowers, and the default member
   // initializers a constructor runs (each a node of every constructor's).
   llvm::SmallVector<const Stmt *, 4> Code;
@@ -8848,11 +8914,14 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
     ASTContext &Context;
     CCastAwayConstFacts &Facts;
     llvm::function_ref<bool(const FieldDecl *)> Set, Const;
+    llvm::function_ref<bool(const FunctionDecl *)> Calls;
     bool bSet = false, bConst = false, bCast = false, bHolder = false;
     CScan(ASTContext &Context, CCastAwayConstFacts &Facts,
           llvm::function_ref<bool(const FieldDecl *)> Set,
-          llvm::function_ref<bool(const FieldDecl *)> Const)
-        : Context(Context), Facts(Facts), Set(Set), Const(Const) {}
+          llvm::function_ref<bool(const FieldDecl *)> Const,
+          llvm::function_ref<bool(const FunctionDecl *)> Calls)
+        : Context(Context), Facts(Facts), Set(Set), Const(Const),
+          Calls(Calls) {}
     bool shouldVisitImplicitCode() const { return true; }
     // Each node once: an awaited operand is a child of its `co_await` and
     // of the awaiter's calls (a walk of every path is exponential).
@@ -8925,6 +8994,10 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
       if (const FunctionDecl *Callee = E->getDirectCallee();
           !bCast && Callee && castHelperParameter(Callee, Facts, Context))
         bCast = true;
+      if (Calls && !bSet)
+        if (const FunctionDecl *Callee = E->getDirectCallee();
+            Callee && Calls(Callee))
+          bSet = true;
       holder(E);
       return true;
     }
@@ -8941,7 +9014,7 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
         TraverseStmt(Operator->getBody());
       return true;
     }
-  } Scan(Context, Facts, Set, Const);
+  } Scan(Context, Facts, Set, Const, Calls);
   for (const Stmt *Each : Code)
     if (Each)
       Scan.TraverseStmt(const_cast<Stmt *>(Each));

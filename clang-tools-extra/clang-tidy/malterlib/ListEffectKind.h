@@ -25,6 +25,16 @@ namespace clang::tidy::malterlib {
 /// closed list the phase rule's walk asks (listEffectOf). Each value is the
 /// first that applies, in this order of precedence for the object of a call
 /// on the collection; a view and an iterator have their own orders.
+/// What \p Use's operand is to the collection.
+enum class EListReceiver {
+  /// The collection itself (also through an alias of it).
+  Collection,
+  /// A view of it (an object made by a view-making function).
+  View,
+  /// An iterator of it.
+  Iterator,
+};
+
 enum class EListEffect {
   /// Its object given to be consumed, by the declaration and the object's own
   /// value category (consumesObject): `fg_Move(Map).f_Xor(Other)`,

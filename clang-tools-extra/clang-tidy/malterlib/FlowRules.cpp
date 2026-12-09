@@ -1450,6 +1450,78 @@ private:
   /// their hand-outs: a row of EntriesHandedOut.
   std::optional<bool> bEntriesRows;
   std::optional<bool> bEntriesHandOuts;
+  /// What an operand is to a collection declared DMibActorEntries at an
+  /// instruction of the phase rows: a removal (sinks 1 to 3, 8), a
+  /// changeable view given to a parameter (a change where given), kept where
+  /// it isn't followed (stored, returned, converted to an integer or to other
+  /// bytes: a change where formed; given away in a constructor or
+  /// destructor), or given away (to what no list follows; in any function).
+  enum class EEntriesHow { Removed, Given, Kept, Away };
+  /// The finding of \p How at \p Made on the solver's place \p Place, if it
+  /// is a member declared DMibActorEntries (entriesPlace) of a class that is
+  /// \p Of or derives from it (none: any), and the root may not do that to
+  /// it there.
+  void entriesFinding(const CInstruction &Made, EEntriesHow How,
+                      unsigned Place, const CXXRecordDecl *Of);
+  /// The finding \p Kind at \p Made of \p Member.
+  void entriesReport(const CInstruction &Made, CRowFinding::EKind Kind,
+                     const FieldDecl *Member);
+  /// Sink 7: \p Entry, an entry \p Made (a call on another list) unlinks
+  /// from the list that holds it (CListFact UnlinksEntry): a removal from a
+  /// member declared DMibActorEntries whose entry it is by the solver's
+  /// places, but a move within the receiving list itself; of a list that
+  /// can't be told, by type (every such member of the receiving list's
+  /// class, on the own object), as the walk has it.
+  void entriesUnlinked(const CInstruction &Made, CState &S,
+                       const COperand &Entry);
+  /// THE HANDLES OF THE PHASE ROWS (sink 8; Assignment 60 item 2): the
+  /// objects that are a view or an iterator of a member declared
+  /// DMibActorEntries, by provenance: the result object of a call whose
+  /// list fact on the collection is MakesView / MakesIterator (with the
+  /// solver's places of the collection operand), of a call on a handle
+  /// whose fact as its receiver kind is one of those, a copy or move of a
+  /// handle made into an object; each is the place of the object made
+  /// (CInstruction::Target), the solver's identity of the object, which
+  /// every use of it designates (through references, pointers, moves the
+  /// solver follows). Order free: a use the replay visits before the
+  /// handle's making is kept and judged when the making is visited.
+  struct CHandleOf {
+    /// The solver's place of the collection (a member's place).
+    unsigned Place;
+    EListReceiver Kind;
+    bool operator==(const CHandleOf &Other) const {
+      return Place == Other.Place && Kind == Other.Kind;
+    }
+  };
+  llvm::DenseMap<unsigned, llvm::SmallVector<CHandleOf, 1>> HandleSources;
+  /// The uses of the objects of class type the operands of the visited
+  /// instructions designated (instruction, operand position), by place.
+  llvm::DenseMap<unsigned, llvm::SmallVector<std::pair<const CInstruction *,
+                                                       unsigned>, 2>>
+      HandleUses;
+  /// The objects of class type a copy or move assignment assigns from, with
+  /// the object assigned and the assignment.
+  llvm::DenseMap<unsigned, llvm::SmallVector<std::pair<unsigned,
+                                                       const CInstruction *>,
+                                             1>>
+      HandleAssigned;
+  /// The uses of a part of an object, by the object.
+  llvm::DenseMap<unsigned, llvm::SmallVector<std::pair<const CInstruction *,
+                                                       unsigned>, 2>>
+      HandlePartUses;
+  /// Of each object that holds a handle object (a struct, a wrapper, a
+  /// closure: its parents), the handles it holds.
+  llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 1>> HandleHolders;
+  /// Whether the root makes a view or an iterator of a listed container at
+  /// all (any list fact MakesView / MakesIterator), asked once.
+  std::optional<bool> bHandleRoot;
+  /// The handle uses of \p Made (visited with \p S).
+  void entriesHandles(const CInstruction &Made, CState &S);
+  /// \p Source of the handle object \p Place, made or copied at \p Made.
+  void addHandle(unsigned Place, CHandleOf Source, const CInstruction &Made);
+  /// The use at \p Position of \p Made of a handle of \p Source.
+  void entriesHandleUse(const CInstruction &Made, unsigned Position,
+                        CHandleOf Source, unsigned Place);
   /// Whether \p Pointer of the object \p Object whose \p Member the removal
   /// at \p iBlock, \p iIndex removes from is cleared in the removal's
   /// synchronous step, by the closed list (CONTRACTS.md §2.3 "D").
@@ -9665,14 +9737,9 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
        (isa<CXXConstructorDecl>(Method) &&
         cast<CXXConstructorDecl>(Method)->isCopyOrMoveConstructor())))
     return;
-  // What an operand that may designate the collection is to it here: a
-  // removal (sinks 1 to 3), a changeable view given to a parameter (a
-  // change where given), kept where it isn't followed (stored, returned,
-  // converted to an integer or to other bytes: a change where formed; given
-  // away in a constructor or destructor, which may remove themselves), or
-  // given away (to what no list follows: a callable, a virtual function, a
-  // part it doesn't follow; in any function).
-  enum class EHow { Removed, Given, Kept, Away };
+  // What an operand that may designate the collection is to it here
+  // (EEntriesHow).
+  using EHow = EEntriesHow;
   // Each with the class the instruction takes it as (the object's class as
   // written, what its parameter refers or points to): a place of the
   // solver's value is the member only when the member's class is that class
@@ -9726,7 +9793,9 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     // they say isn't followed is given away.
     llvm::SmallVector<unsigned, 4> Listed;
     for (const CInstruction::CListFact &Fact : Made.ListEffects) {
-      if (Fact.Operand >= Made.Operands.size())
+      // (Of a view or an iterator: by its provenance, entriesHandles.)
+      if (Fact.Operand >= Made.Operands.size() ||
+          Fact.Receiver != EListReceiver::Collection)
         continue;
       Listed.push_back(Fact.Operand);
       const COperand &Operand = Made.Operands[Fact.Operand];
@@ -9746,6 +9815,10 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
       case EListEffect::NotListed:
         Listed.pop_back();
         break;
+      // An entry it unlinks from the list that holds it (sink 7).
+      case EListEffect::UnlinksEntry:
+        entriesUnlinked(Made, S, Operand);
+        break;
       case EListEffect::ConstObject:
       case EListEffect::Lookup:
       case EListEffect::Adds:
@@ -9755,7 +9828,6 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
       case EListEffect::MakesView:
       case EListEffect::ElementAccess:
       case EListEffect::Harmless:
-      case EListEffect::UnlinksEntry:
       case EListEffect::Copies:
         break;
       }
@@ -9907,63 +9979,577 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
   case EOp::Point:
     break;
   }
-  if (Judged.empty())
-    return;
+  entriesHandles(Made, S);
+  for (const auto &[Operand, How, Of] : Judged) {
+    const CValue Value = Solver.valueOf(S, Operand);
+    for (const CTarget &Target : Value.Targets)
+      if (Target.kind() == ETarget::Place)
+        entriesFinding(Made, How, Target.id(), Of);
+  }
+}
+
+void CVerification::entriesFinding(const CInstruction &Made, EEntriesHow How,
+                                   unsigned Place, const CXXRecordDecl *Of) {
+  using EHow = EEntriesHow;
   // Of a constructor or the destructor (not a closure, which may run later):
   // its object and what it holds by value.
   const bool bMakes =
       IR.Kind == ERootKind::Function &&
       isa_and_nonnull<CXXConstructorDecl, CXXDestructorDecl>(IR.Owner);
-  for (const auto &[Operand, How, Of] : Judged) {
-    const CValue Value = Solver.valueOf(S, Operand);
-    for (const CTarget &Target : Value.Targets) {
-      if (Target.kind() != ETarget::Place)
-        continue;
-      bool bOwn = false, bByValue = false;
-      const FieldDecl *Member = entriesPlace(Target.id(), bOwn, bByValue);
-      if (!Member)
-        continue;
-      if (Of) {
-        QualType Type = Member->getType().getNonReferenceType();
-        if (const ArrayType *Array = Context.getAsArrayType(Type))
-          Type = Context.getBaseElementType(Array);
-        const CXXRecordDecl *Class = classOf(Type);
-        if (!Class || !(Class->getCanonicalDecl() == Of->getCanonicalDecl() ||
-                        Class->isDerivedFrom(Of)))
-          continue;
-      }
-      CRowFinding Finding;
-      Finding.Kind = CRowFinding::EKind::Changed;
-      switch (How) {
-      case EHow::Removed:
-      case EHow::Given:
-        if (bOwn && (bMakes ? bByValue
-                            : Credits && Credits->RemovesFrom &&
-                                  Credits->RemovesFrom(IR.Owner, Member)))
-          continue;
-        break;
-      // A function of its phases may keep one (they only begin); a
-      // constructor or destructor gives it away.
-      case EHow::Kept:
-        if (bOwn && bMakes && bByValue) {
-          Finding.Kind = CRowFinding::EKind::Unfollowed;
-          break;
-        }
-        if (bOwn && !bMakes && Credits && Credits->RemovesFrom &&
-            Credits->RemovesFrom(IR.Owner, Member))
-          continue;
-        break;
-      case EHow::Away:
-        Finding.Kind = CRowFinding::EKind::Unfollowed;
-        break;
-      }
-      Finding.Annotation = EAnnotation::ActorEntries;
-      Finding.At = Made.Source;
-      Finding.Anchor = Made.Anchor;
-      Finding.Declared = Member;
-      fixedWhere(Made, Finding.Where, Finding.WhereKind);
-      Report(Finding);
+  bool bOwn = false, bByValue = false;
+  const FieldDecl *Member = entriesPlace(Place, bOwn, bByValue);
+  if (!Member)
+    return;
+  if (Of) {
+    QualType Type = Member->getType().getNonReferenceType();
+    if (const ArrayType *Array = Context.getAsArrayType(Type))
+      Type = Context.getBaseElementType(Array);
+    const CXXRecordDecl *Class = classOf(Type);
+    if (!Class || !(Class->getCanonicalDecl() == Of->getCanonicalDecl() ||
+                    Class->isDerivedFrom(Of)))
+      return;
+  }
+  CRowFinding Finding;
+  Finding.Kind = CRowFinding::EKind::Changed;
+  switch (How) {
+  case EHow::Removed:
+  case EHow::Given:
+    if (bOwn && (bMakes ? bByValue
+                        : Credits && Credits->RemovesFrom &&
+                              Credits->RemovesFrom(IR.Owner, Member)))
+      return;
+    break;
+  // A function of its phases may keep one (they only begin); a
+  // constructor or destructor gives it away.
+  case EHow::Kept:
+    if (bOwn && bMakes && bByValue) {
+      Finding.Kind = CRowFinding::EKind::Unfollowed;
+      break;
     }
+    if (bOwn && !bMakes && Credits && Credits->RemovesFrom &&
+        Credits->RemovesFrom(IR.Owner, Member))
+      return;
+    break;
+  case EHow::Away:
+    Finding.Kind = CRowFinding::EKind::Unfollowed;
+    break;
+  }
+  entriesReport(Made, Finding.Kind, Member);
+}
+
+void CVerification::entriesReport(const CInstruction &Made,
+                                  CRowFinding::EKind Kind,
+                                  const FieldDecl *Member) {
+  CRowFinding Finding;
+  Finding.Kind = Kind;
+  Finding.Annotation = EAnnotation::ActorEntries;
+  Finding.At = Made.Source;
+  Finding.Anchor = Made.Anchor;
+  Finding.Declared = Member;
+  fixedWhere(Made, Finding.Where, Finding.WhereKind);
+  Report(Finding);
+}
+
+void CVerification::entriesUnlinked(const CInstruction &Made, CState &S,
+                                    const COperand &Entry) {
+  if (Made.Operands.empty())
+    return;
+  // The places of the receiving list (the object of the call).
+  llvm::SmallVector<unsigned, 2> Receiving;
+  if (Made.Operands[0].Kind == EOperand::Register) {
+    for (const CTarget &Target : Solver.valueOf(S, Made.Operands[0]).Targets)
+      if (Target.kind() == ETarget::Place)
+        Receiving.push_back(Target.id());
+  } else if (Made.Operands[0].Kind == EOperand::Place ||
+             Made.Operands[0].Kind == EOperand::Address)
+    Receiving.push_back(Made.Operands[0].Id);
+  // Whether \p Place is in the object \p Of names (its root and a prefix of
+  // its path).
+  auto In = [&](unsigned Place, unsigned Of) {
+    const CPlace &Entered = Solver.place(Place);
+    const CPlace &List = Solver.place(Of);
+    return Entered.Root == List.Root && Entered.Anchor == List.Anchor &&
+           Entered.Context == List.Context &&
+           List.Path.size() <= Entered.Path.size() &&
+           std::equal(List.Path.begin(), List.Path.end(),
+                      Entered.Path.begin(),
+                      [](const CStep &A, const CStep &B) {
+                        return A.Kind == B.Kind &&
+                               A.Declaration == B.Declaration &&
+                               A.Index == B.Index;
+                      });
+  };
+  // The entry of a list the solver knows (a place in a member of a listed
+  // container's type): of a member declared DMibActorEntries, a removal
+  // from it unless the receiving list is that member itself (a move within
+  // it); of another list, nothing.
+  bool bKnown = false;
+  auto Removed = [&](unsigned Place) {
+    if (llvm::any_of(Receiving, [&](unsigned List) { return In(Place, List); }))
+      return;
+    entriesFinding(Made, EEntriesHow::Removed, Place, nullptr);
+  };
+  for (const CTarget &Target : Solver.valueOf(S, Entry).Targets) {
+    if (Target.kind() != ETarget::Place)
+      continue;
+    // What an iterator or a view of a member gives (its handle's sources).
+    if (const auto Found = HandleSources.find(Target.id());
+        Found != HandleSources.end()) {
+      bKnown = true;
+      for (const CHandleOf &Source : Found->second)
+        Removed(Source.Place);
+      continue;
+    }
+    const CPlace &Place = Solver.place(Target.id());
+    const QualType Type = Solver.placeType(Target.id());
+    const bool bInList =
+        (!Type.isNull() &&
+         isListedContainer(Type.getNonReferenceType().getUnqualifiedType(),
+                           Context)) ||
+        llvm::any_of(Place.Path, [&](const CStep &Step) {
+      const auto *Field = dyn_cast_or_null<FieldDecl>(Step.Declaration);
+      return Step.Kind == EStep::Field && Field &&
+             isListedContainer(
+                 QualType(Field->getType()
+                              .getNonReferenceType()
+                              ->getBaseElementTypeUnsafe(),
+                          0),
+                 Context);
+    });
+    if (!bInList)
+      continue;
+    bKnown = true;
+    Removed(Target.id());
+  }
+  if (bKnown || !Credits || !Credits->EachAnnotated)
+    return;
+  // Of an entry whose list can't be told (a parameter, what a call gave): by
+  // type, as the walk has it, a removal from every member declared
+  // DMibActorEntries of the receiving list's class, on the own object.
+  const CXXRecordDecl *Class = classOf(Made.ObjectType);
+  if (!Class)
+    return;
+  Credits->EachAnnotated([&](const Decl *Declared) {
+    const auto *Field = dyn_cast<FieldDecl>(Declared);
+    if (!Field || !carries(Field, EAnnotation::ActorEntries))
+      return;
+    const CXXRecordDecl *Of = Field->getType()
+                                  ->getBaseElementTypeUnsafe()
+                                  ->getAsCXXRecordDecl();
+    if (!Of || Of->getCanonicalDecl() != Class->getCanonicalDecl())
+      return;
+    if (Credits->RemovesFrom && Credits->RemovesFrom(IR.Owner, Field))
+      return;
+    entriesReport(Made, CRowFinding::EKind::Changed, Field);
+  });
+}
+
+/// The handle a call makes by \p Effect, of a collection or of a handle of
+/// one: an iterator, a view, or none.
+static std::optional<EListReceiver> handleMadeBy(EListEffect Effect) {
+  switch (Effect) {
+  case EListEffect::MakesIterator:
+    return EListReceiver::Iterator;
+  case EListEffect::MakesView:
+    return EListReceiver::View;
+  case EListEffect::Consumes:
+  case EListEffect::ConstObject:
+  case EListEffect::MovesElements:
+  case EListEffect::Removes:
+  case EListEffect::Lookup:
+  case EListEffect::Adds:
+  case EListEffect::MakesValue:
+  case EListEffect::IsCollection:
+  case EListEffect::GivesUnfollowed:
+  case EListEffect::Virtual:
+  case EListEffect::GivenCallable:
+  case EListEffect::NotListed:
+  case EListEffect::ElementAccess:
+  case EListEffect::Harmless:
+  case EListEffect::UnlinksEntry:
+  case EListEffect::Copies:
+    return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+void CVerification::entriesHandles(const CInstruction &Made, CState &S) {
+  if (!bHandleRoot) {
+    bHandleRoot = false;
+    for (const CBlock &Block : IR.Blocks)
+      for (const CInstruction &Each : Block.Instructions)
+        for (const CInstruction::CListFact &Fact : Each.ListEffects)
+          if (Fact.Receiver == EListReceiver::Collection &&
+              handleMadeBy(Fact.Effect))
+            bHandleRoot = true;
+  }
+  if (!*bHandleRoot)
+    return;
+  // The places an operand designates: the place itself (a glvalue, its
+  // address, a whole object copied), or the places of a register's value.
+  auto PlacesOf = [&](const COperand &Operand,
+                      llvm::SmallVectorImpl<unsigned> &Out) {
+    switch (Operand.Kind) {
+    case EOperand::Place:
+    case EOperand::Address:
+    case EOperand::Object:
+      Out.push_back(Operand.Id);
+      return;
+    case EOperand::Register:
+      for (const CTarget &Target : Solver.valueOf(S, Operand).Targets)
+        if (Target.kind() == ETarget::Place)
+          Out.push_back(Target.id());
+      return;
+    case EOperand::None:
+    case EOperand::Null:
+    case EOperand::Function:
+    case EOperand::Number:
+    case EOperand::Unknown:
+      return;
+    }
+  };
+  // A handle made of a collection declared DMibActorEntries: of the places
+  // of the collection operand of a call whose list fact makes one.
+  if (Made.Op == EOp::Call)
+    for (const CInstruction::CListFact &Fact : Made.ListEffects) {
+      const std::optional<EListReceiver> Kind = handleMadeBy(Fact.Effect);
+      if (Fact.Receiver != EListReceiver::Collection || !Kind ||
+          Fact.Operand >= Made.Operands.size())
+        continue;
+      llvm::SmallVector<unsigned, 2> Places;
+      PlacesOf(Made.Operands[Fact.Operand], Places);
+      for (const unsigned Place : Places) {
+        bool bOwn = false, bByValue = false;
+        if (entriesPlace(Place, bOwn, bByValue))
+          addHandle(~0u, {Place, *Kind}, Made);
+      }
+    }
+  // The uses of objects of class type, each judged now for the handles its
+  // object is known to be, and later for those it becomes (addHandle).
+  auto Use = [&](unsigned Position, const COperand &Operand) {
+    llvm::SmallVector<unsigned, 2> Places;
+    PlacesOf(Operand, Places);
+    for (const unsigned Place : Places) {
+      const QualType Type = Solver.placeType(Place);
+      if (Type.isNull() || !Type->isRecordType())
+        continue;
+      HandleUses[Place].push_back({&Made, Position});
+      // Of the handles it is or holds (a struct or a wrapper with one as a
+      // member, which what a visible function gives of it may designate).
+      llvm::SmallVector<unsigned, 2> Held{Place};
+      if (const auto Found = HandleHolders.find(Place);
+          Found != HandleHolders.end())
+        Held.append(Found->second.begin(), Found->second.end());
+      // Or a part of one: a member of a copy of what holds one.
+      for (int Up = Solver.parentOf(Place); Up >= 0;
+           Up = Solver.parentOf(static_cast<unsigned>(Up))) {
+        HandlePartUses[static_cast<unsigned>(Up)].push_back({&Made, Position});
+        Held.push_back(static_cast<unsigned>(Up));
+      }
+      for (const unsigned Handle : Held)
+        if (const auto Found = HandleSources.find(Handle);
+            Found != HandleSources.end()) {
+          const llvm::SmallVector<CHandleOf, 1> Sources = Found->second;
+          for (const CHandleOf &Source : Sources)
+            entriesHandleUse(Made, Position, Source, Place);
+        }
+    }
+  };
+  // A copy or move assignment of an object of class type: what it is
+  // assigned from is a handle of what it becomes one of.
+  if (const auto *Assigning = dyn_cast_or_null<CXXMethodDecl>(Made.Declaration);
+      Made.Op == EOp::Call && Assigning && Made.Operands.size() == 2 &&
+      Assigning->isImplicitObjectMemberFunction() &&
+      (Assigning->isCopyAssignmentOperator() ||
+       Assigning->isMoveAssignmentOperator())) {
+    llvm::SmallVector<unsigned, 2> From, Into;
+    PlacesOf(Made.Operands[1], From);
+    PlacesOf(Made.Operands[0], Into);
+    for (const unsigned Source : From)
+      for (const unsigned Assigned : Into) {
+        HandleAssigned[Source].push_back({Assigned, &Made});
+        if (const auto Found = HandleSources.find(Source);
+            Found != HandleSources.end()) {
+          const llvm::SmallVector<CHandleOf, 1> Sources = Found->second;
+          for (const CHandleOf &Each : Sources)
+            addHandle(Assigned, Each, Made);
+        }
+      }
+  }
+  switch (Made.Op) {
+  case EOp::Call:
+  case EOp::Construct:
+  case EOp::Ret:
+  case EOp::Unknown:
+    for (unsigned k = 0; k < Made.Operands.size(); ++k)
+      Use(k, Made.Operands[k]);
+    break;
+  case EOp::Store:
+    if (!Made.Operands.empty())
+      Use(0, Made.Operands[0]);
+    break;
+  case EOp::Pointer:
+    switch (static_cast<EPointer>(Made.Kind)) {
+    case EPointer::Bits:
+    case EPointer::ToInt:
+      if (!Made.Operands.empty())
+        Use(0, Made.Operands[0]);
+      break;
+    case EPointer::Base:
+    case EPointer::Derived:
+    case EPointer::Const:
+    case EPointer::Unconst:
+    case EPointer::FromInt:
+    case EPointer::Dynamic:
+    case EPointer::OrNull:
+      break;
+    }
+    break;
+  // The rest gives a value the solver follows (a part, a dereference, an
+  // address, a load, a step) or acts on no handle.
+  case EOp::Field:
+  case EOp::Base:
+  case EOp::Element:
+  case EOp::Deref:
+  case EOp::Addr:
+  case EOp::Load:
+  case EOp::PtrAdd:
+  case EOp::Compute:
+  case EOp::Move:
+  case EOp::MkClosure:
+  case EOp::Suspend:
+  case EOp::Coret:
+  case EOp::RampRet:
+  case EOp::Throw:
+  case EOp::InitDone:
+  case EOp::Decl:
+  case EOp::Ends:
+  case EOp::EndLife:
+  case EOp::Unwound:
+  case EOp::Param:
+  case EOp::CatchParam:
+  case EOp::FormFn:
+  case EOp::Default:
+  case EOp::Point:
+    break;
+  }
+}
+
+void CVerification::addHandle(unsigned Place, CHandleOf Source,
+                              const CInstruction &Made) {
+  // The object made (~0u: \p Made's target): a handle followed where it is a
+  // local's or a temporary's (not a closure's that leaves); made anywhere
+  // else it is kept where it isn't followed (stored, returned).
+  if (Place == ~0u) {
+    if (Made.Target.Kind != EOperand::Place &&
+        Made.Target.Kind != EOperand::Object &&
+        Made.Target.Kind != EOperand::Address)
+      return;
+    Place = Made.Target.Id;
+  }
+  const CPlace &Object = Solver.place(Place);
+  bool bFollowed = Object.Root == ERoot::Local || Object.Root == ERoot::Temporary;
+  if (bFollowed && Object.Root == ERoot::Temporary && !Object.Path.empty())
+    if (const CXXRecordDecl *Closure =
+            classOf(Object.Type.isNull() ? QualType() : Object.Type);
+        Closure && Closure->isLambda())
+      for (const LambdaExpr *Leaving : IR.Leaving)
+        if (Leaving->getLambdaClass() &&
+            Leaving->getLambdaClass()->getCanonicalDecl() ==
+                Closure->getCanonicalDecl())
+          bFollowed = false;
+  if (!bFollowed) {
+    entriesFinding(Made, EEntriesHow::Kept, Source.Place, nullptr);
+    return;
+  }
+  auto &Sources = HandleSources[Place];
+  if (llvm::is_contained(Sources, Source))
+    return;
+  Sources.push_back(Source);
+  // The objects that hold it (its parents): a use of one is a use of it.
+  llvm::SmallVector<unsigned, 2> Holders;
+  for (int Up = Solver.parentOf(Place); Up >= 0;
+       Up = Solver.parentOf(static_cast<unsigned>(Up))) {
+    auto &Held = HandleHolders[static_cast<unsigned>(Up)];
+    if (!llvm::is_contained(Held, Place))
+      Held.push_back(Place);
+    Holders.push_back(static_cast<unsigned>(Up));
+  }
+  for (const unsigned Holder : Holders)
+    if (const auto Found = HandleUses.find(Holder);
+        Found != HandleUses.end()) {
+      const auto Uses = Found->second;
+      for (const auto &[User, Position] : Uses)
+        entriesHandleUse(*User, Position, Source, Holder);
+    }
+  if (const auto Found = HandleAssigned.find(Place);
+      Found != HandleAssigned.end()) {
+    const auto Assigned = Found->second;
+    for (const auto &[Into, Assigning] : Assigned)
+      addHandle(Into, Source, *Assigning);
+  }
+  for (const auto *Map : {&HandleUses, &HandlePartUses})
+    if (const auto Found = Map->find(Place); Found != Map->end()) {
+      const auto Uses = Found->second;
+      for (const auto &[User, Position] : Uses)
+        entriesHandleUse(*User, Position, Source, Place);
+    }
+}
+
+void CVerification::entriesHandleUse(const CInstruction &Made,
+                                     unsigned Position, CHandleOf Source,
+                                     unsigned Place) {
+  const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+  // The hidden `__begin` and `__end` of a range-based `for` (as the members
+  // that never change take them, A6: stepped, compared and dereferenced by
+  // the language only).
+  auto RangeIterator = [&](const COperand &Operand) {
+    if (Operand.Kind != EOperand::Place && Operand.Kind != EOperand::Object &&
+        Operand.Kind != EOperand::Address)
+      return false;
+    const CPlace &Hidden = Solver.place(Operand.Id);
+    return Hidden.Root == ERoot::Local && Hidden.Path.empty() &&
+           IR.RangeLoopVariables.contains(
+               static_cast<const Decl *>(Hidden.Anchor));
+  };
+  switch (Made.Op) {
+  case EOp::Call:
+  case EOp::Construct: {
+    // What a range-based `for` makes its hidden iterators with, given the
+    // range (a free or member `begin` or `end`): iterators of the same.
+    if (RangeIterator(Made.Target)) {
+      addHandle(~0u, {Source.Place, EListReceiver::Iterator}, Made);
+      return;
+    }
+    // Given, as one of them, to what the language calls (a comparison).
+    if (RangeIterator({EOperand::Place, Place}))
+      return;
+    // A copy or a move of it: another handle of the collection.
+    if (Made.Op == EOp::Construct && Position == 0 &&
+        isa_and_nonnull<CXXConstructorDecl>(Callee) &&
+        cast<CXXConstructorDecl>(Callee)->isCopyOrMoveConstructor()) {
+      addHandle(~0u, Source, Made);
+      return;
+    }
+    // Its object: what the call does as the handle it is (its fact as a
+    // view or as an iterator).
+    if (Made.Op == EOp::Call && Position == 0 && Method &&
+        !isa<CXXConstructorDecl>(Method) &&
+        (Method->isImplicitObjectMemberFunction() ||
+         Method->isExplicitObjectMemberFunction())) {
+      for (const CInstruction::CListFact &Fact : Made.ListEffects) {
+        if (Fact.Operand != 0 || Fact.Receiver != Source.Kind)
+          continue;
+        switch (Fact.Effect) {
+        case EListEffect::Consumes:
+        case EListEffect::MovesElements:
+        case EListEffect::Removes:
+          entriesFinding(Made, EEntriesHow::Removed, Source.Place, nullptr);
+          return;
+        case EListEffect::MakesIterator:
+          addHandle(~0u, {Source.Place, EListReceiver::Iterator}, Made);
+          return;
+        case EListEffect::MakesView:
+          addHandle(~0u, {Source.Place, EListReceiver::View}, Made);
+          return;
+        // What gives the collection or what isn't followed: given away.
+        case EListEffect::IsCollection:
+        case EListEffect::GivesUnfollowed:
+        case EListEffect::Virtual:
+        case EListEffect::GivenCallable:
+        case EListEffect::NotListed:
+          entriesFinding(Made, EEntriesHow::Away, Source.Place, nullptr);
+          return;
+        case EListEffect::ConstObject:
+        case EListEffect::Lookup:
+        case EListEffect::Adds:
+        case EListEffect::MakesValue:
+        case EListEffect::ElementAccess:
+        case EListEffect::Harmless:
+        case EListEffect::UnlinksEntry:
+        case EListEffect::Copies:
+          return;
+        }
+      }
+      // (No fact: a call the lowering didn't classify, given away.)
+      entriesFinding(Made, EEntriesHow::Away, Source.Place, nullptr);
+      return;
+    }
+    // Given to a recognised move or forward: its result is the handle.
+    if (Callee && Callee->getIdentifier() &&
+        isMoveOrForwardFunction(identifierTextOf(Callee)))
+      return;
+    // Given to a parameter: a hand-out, but by a const reference or pointer
+    // (a copy made of it there is made in the call, here).
+    const unsigned Shift = Made.Op == EOp::Call && Method &&
+                                   Method->isImplicitObjectMemberFunction()
+                               ? 1
+                               : 0;
+    if (Callee && Position >= Shift &&
+        Position - Shift < Callee->getNumParams()) {
+      const QualType Type = Callee->getParamDecl(Position - Shift)->getType();
+      if ((Type->isReferenceType() || Type->isPointerType()) &&
+          Type->getPointeeType().isConstQualified())
+        return;
+    }
+    entriesFinding(Made, EEntriesHow::Given, Source.Place, nullptr);
+    return;
+  }
+  case EOp::Store: {
+    // Copied whole into an object: another handle there.
+    if (Made.Operands[0].Kind == EOperand::Object) {
+      addHandle(~0u, Source, Made);
+      return;
+    }
+    // Its address kept in a local the solver keeps exact (a variable, a
+    // local array's element): followed through it; anywhere else, kept.
+    if (Made.Target.Kind == EOperand::Place &&
+        Solver.isExact(Made.Target.Id)) {
+      const CPlace &Into = Solver.place(Made.Target.Id);
+      if ((Into.Root == ERoot::Local || Into.Root == ERoot::Temporary) &&
+          llvm::all_of(Into.Path, [](const CStep &Step) {
+            return Step.Kind == EStep::Element;
+          }))
+        return;
+    }
+    entriesFinding(Made, EEntriesHow::Kept, Source.Place, nullptr);
+    return;
+  }
+  // Returned, converted to an integer or other bytes: kept; what can't be
+  // told: given away.
+  case EOp::Ret:
+  case EOp::Pointer:
+    entriesFinding(Made, EEntriesHow::Kept, Source.Place, nullptr);
+    return;
+  case EOp::Unknown:
+    entriesFinding(Made, EEntriesHow::Away, Source.Place, nullptr);
+    return;
+  case EOp::Field:
+  case EOp::Base:
+  case EOp::Element:
+  case EOp::Deref:
+  case EOp::Addr:
+  case EOp::Load:
+  case EOp::PtrAdd:
+  case EOp::Compute:
+  case EOp::Move:
+  case EOp::MkClosure:
+  case EOp::Suspend:
+  case EOp::Coret:
+  case EOp::RampRet:
+  case EOp::Throw:
+  case EOp::InitDone:
+  case EOp::Decl:
+  case EOp::Ends:
+  case EOp::EndLife:
+  case EOp::Unwound:
+  case EOp::Param:
+  case EOp::CatchParam:
+  case EOp::FormFn:
+  case EOp::Default:
+  case EOp::Point:
+    return;
   }
 }
 

@@ -85,6 +85,37 @@ bool viewOf(QualType Type, const CXXRecordDecl *Collection) {
   return false;
 }
 
+const CXXRecordDecl *viewedCollection(QualType Type,
+                                      const ASTContext &Context) {
+  llvm::SmallVector<QualType, 8> Work{
+      QualType(Type.getNonReferenceType()->getBaseElementTypeUnsafe(), 0)};
+  llvm::SmallPtrSet<const CXXRecordDecl *, 16> Visited;
+  while (!Work.empty()) {
+    const auto *Record = Work.pop_back_val()->getAsCXXRecordDecl();
+    if (!Record || !Record->hasDefinition() ||
+        !Visited.insert(Record->getDefinition()).second)
+      continue;
+    Record = Record->getDefinition();
+    // A listed container by value isn't a view, but a copy.
+    if (isListedContainer(Context.getCanonicalTagType(Record), Context))
+      continue;
+    for (const FieldDecl *Member : Record->fields()) {
+      const QualType Held = Member->getType();
+      if (Held->isReferenceType() || Held->isPointerType()) {
+        const QualType Pointee = Held->getPointeeType();
+        if (!Pointee.isConstQualified() && Pointee->getAsCXXRecordDecl() &&
+            isListedContainer(Pointee.getUnqualifiedType(), Context))
+          return Pointee->getAsCXXRecordDecl();
+        continue;
+      }
+      Work.push_back(QualType(Held->getBaseElementTypeUnsafe(), 0));
+    }
+    for (const CXXBaseSpecifier &Base : Record->bases())
+      Work.push_back(Base.getType());
+  }
+  return nullptr;
+}
+
 /// Whether \p Type is a class that the collection class \p Collection holds
 /// by value, in a member, a member of one, or a base: a part of it.
 static bool heldPart(QualType Type, const CXXRecordDecl *Collection) {
@@ -230,7 +261,7 @@ static bool givenCallable(const CMemberCall &Call) {
 /// of the entry's kind: a pointer, or a non-const lvalue reference; none of a
 /// function of none, or of an overload whose parameter is of another kind,
 /// `f_InsertAfter(t_CData const &, ...)`, which copies.
-static const ParmVarDecl *unlinkedParameterOf(const CXXMethodDecl *Method) {
+const ParmVarDecl *unlinkedParameterOf(const CXXMethodDecl *Method) {
   if (!Method || !Method->getIdentifier())
     return nullptr;
   // A member of a class template's specialization by its template's name.

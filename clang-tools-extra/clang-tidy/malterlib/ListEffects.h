@@ -18,16 +18,6 @@
 
 namespace clang::tidy::malterlib {
 
-/// What \p Use's operand is to the collection.
-enum class EListReceiver {
-  /// The collection itself (also through an alias of it).
-  Collection,
-  /// A view of it (an object made by a view-making function).
-  View,
-  /// An iterator of it.
-  Iterator,
-};
-
 /// Which operand of the call the collection, view or iterator is.
 enum class EListOperand {
   /// The object it is called on, also an explicit object, or the left
@@ -87,6 +77,9 @@ struct CListEffect {
 CListEffect listEffectOf(const CListUse &Use, const CListLists &Lists,
                          const ASTContext &Context);
 
+/// The parameter of \p Method that EntryUnlinkingMethods says is given an
+/// entry it unlinks from whatever list holds it; null of any other function.
+const ParmVarDecl *unlinkedParameterOf(const CXXMethodDecl *Method);
 /// Whether \p Method's name is one of \p RemovingMethods.
 bool isRemovingName(const CXXMethodDecl *Method,
                     llvm::ArrayRef<StringRef> RemovingMethods);
@@ -105,6 +98,10 @@ bool changeableCollection(QualType Type, const CXXRecordDecl *Collection);
 /// bases, a reference or pointer through which the collection can be changed,
 /// like the `TCMap &mp_Map` of `TCMap::CEntries`, or an iterator's pointer.
 bool viewOf(QualType Type, const CXXRecordDecl *Collection);
+/// The listed container (isListedContainer) an object of \p Type is a view
+/// of, as viewOf tells: the first one it holds a reference or pointer to
+/// through which it can be changed; null of a type that holds none.
+const CXXRecordDecl *viewedCollection(QualType Type, const ASTContext &Context);
 
 } // namespace clang::tidy::malterlib
 

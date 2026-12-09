@@ -735,7 +735,19 @@ void dumpIR(const CFunctionIR &IR, llvm::raw_ostream &Out,
       if (Instruction.Target && Instruction.Op == EOp::Call)
         Out << " -> " << operandText(IR, Instruction.Target);
       for (const CInstruction::CListFact &Fact : Instruction.ListEffects)
-        Out << " list(" << Fact.Operand << ": " << listEffectName(Fact.Effect)
+        Out << " list(" << Fact.Operand << ": "
+            << [&] {
+                 switch (Fact.Receiver) {
+                 case EListReceiver::Collection:
+                   return "";
+                 case EListReceiver::View:
+                   return "as view ";
+                 case EListReceiver::Iterator:
+                   return "as iterator ";
+                 }
+                 return "";
+               }()
+            << listEffectName(Fact.Effect)
             << (Fact.Parameter ? " " + nameOf(Fact.Parameter) : std::string())
             << (Fact.Key ? " key" : "") << ")";
       if (Instruction.RvalueBound)
