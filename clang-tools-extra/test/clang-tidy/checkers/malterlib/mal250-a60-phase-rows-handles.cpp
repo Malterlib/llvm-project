@@ -218,12 +218,12 @@ struct CA : NMib::NConcurrency::CActor
 		{ auto It = mp_M.f_GetIterator(); [It]() mutable { It.f_Remove(); }(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
 		mp_It = mp_M.f_GetIterator(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given away here where the check can't follow it, s{{.*}}
 		mp_Other.f_GetIterator().f_Remove(); // C
 		mp_pOther->mp_M.f_GetIterator().f_Remove(); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
 		{ auto It = mp_M.f_GetIterator(); mp_fKept = [It]() mutable { It.f_Remove(); }; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_M' is given away here where the check can't follow it, s{{.*}}
 		{ auto It = mp_Other.f_GetIterator(); It.f_Remove(); } // C
 	}
 	DMibActorPhase(Destroy) void f_Phase()

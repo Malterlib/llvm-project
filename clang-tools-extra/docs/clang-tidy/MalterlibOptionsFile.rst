@@ -244,7 +244,9 @@ names:
   ``DebugPhaseRows`` (``malterlib-actor-phase``),
   ``DebugEffects`` and ``DebugLowering``
   (``malterlib-thread-local-storage``): debugging output of the analyses,
-  for their tests, not for an options file.
+  for their tests, not for an options file. ``DebugNoNamedOwnObject`` acts
+  for the whole process: set for one of its checks, it turns the names off
+  for the others that run in the same clang-tidy too.
 
 - ``CallbackLookupFunctions``, of ``malterlib-coroutine-actor-reference``:
   the member functions whose calls look up again, ``f_FindEqual``. Built in

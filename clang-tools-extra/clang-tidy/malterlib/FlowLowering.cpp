@@ -357,6 +357,10 @@ public:
   /// each call (ConstTwins), the members a holder operation changes
   /// (HolderChanged).
   void markFixedFacts();
+  /// Of each instruction a constructor runs for a member's default member
+  /// initializer: that member (CInstruction::DefaultMember), for the members
+  /// that never change and the phase rows.
+  void markDefaultMembers();
   void markListEffects();
   /// Of \p Made, a call of \p Callee on an object of class type \p Object
   /// that isn't a listed container: what it does to a listed container if
@@ -7966,6 +7970,8 @@ bool CLowering::run() {
   canonical();
   IR.markAmbiguousLocals();
   markConstViews();
+  if (Stats.bFixedFacts || Stats.Lists)
+    markDefaultMembers();
   if (Stats.bFixedFacts)
     markFixedFacts();
   if (Stats.Lists)
@@ -8141,6 +8147,30 @@ void CLowering::markFixedFacts() {
         castAwayConstPeelsLocal(Local, constFacts(), Context))
       IR.PeeledLocals.insert(Id);
   }
+  for (CBlock &Block : IR.Blocks)
+    for (CInstruction &Made : Block.Instructions) {
+      if ((Made.Op != EOp::Call && Made.Op != EOp::Construct) ||
+          !isa_and_nonnull<Expr>(Made.Source))
+        continue;
+      const auto *Written = cast<Expr>(Made.Source);
+      if (Made.Op == EOp::Call)
+        Made.ConstTwins = fixedConstTwins(Written, Context);
+      // Each changed object as the operand it was lowered from.
+      for (const auto &[Object, Fields] :
+           holderChangedMembers(Written, Context))
+        for (unsigned k = 0; k < Made.OperandSources.size(); ++k)
+          if (const auto *Source =
+                  dyn_cast_or_null<Expr>(Made.OperandSources[k]);
+              Source && Source->IgnoreParenImpCasts() ==
+                            Object->IgnoreParenImpCasts()) {
+            for (const FieldDecl *Field : Fields)
+              Made.HolderChanged.push_back({k, Field});
+            break;
+          }
+    }
+}
+
+void CLowering::markDefaultMembers() {
   // The default member initializers a constructor runs: each expression of
   // one, and the initialization from it, by the member.
   llvm::DenseMap<const Stmt *, const FieldDecl *> DefaultOf;
@@ -8161,32 +8191,14 @@ void CLowering::markFixedFacts() {
           Work.push_back(Child);
       }
     }
+  if (DefaultOf.empty())
+    return;
   for (CBlock &Block : IR.Blocks)
-    for (CInstruction &Made : Block.Instructions) {
-      if (!DefaultOf.empty())
-        if (const auto Found =
-                DefaultOf.find(static_cast<const Stmt *>(Made.Source));
-            Found != DefaultOf.end())
-          Made.DefaultMember = Found->second;
-      if ((Made.Op != EOp::Call && Made.Op != EOp::Construct) ||
-          !isa_and_nonnull<Expr>(Made.Source))
-        continue;
-      const auto *Written = cast<Expr>(Made.Source);
-      if (Made.Op == EOp::Call)
-        Made.ConstTwins = fixedConstTwins(Written, Context);
-      // Each changed object as the operand it was lowered from.
-      for (const auto &[Object, Fields] :
-           holderChangedMembers(Written, Context))
-        for (unsigned k = 0; k < Made.OperandSources.size(); ++k)
-          if (const auto *Source =
-                  dyn_cast_or_null<Expr>(Made.OperandSources[k]);
-              Source && Source->IgnoreParenImpCasts() ==
-                            Object->IgnoreParenImpCasts()) {
-            for (const FieldDecl *Field : Fields)
-              Made.HolderChanged.push_back({k, Field});
-            break;
-          }
-    }
+    for (CInstruction &Made : Block.Instructions)
+      if (const auto Found =
+              DefaultOf.find(static_cast<const Stmt *>(Made.Source));
+          Found != DefaultOf.end())
+        Made.DefaultMember = Found->second;
 }
 
 void CLowering::markConstViews() {

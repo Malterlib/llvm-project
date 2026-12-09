@@ -1368,9 +1368,12 @@ private:
                             const FieldDecl *>>
       FixedDone;
   /// Where a finding of the rule is: the function, member or variable, and
-  /// whether in a lambda in it (1) or in an initializer (2).
+  /// whether in a lambda in it (1) or in an initializer (2). The call
+  /// operator of a generic lambda is a body named so (the old engine's
+  /// name), or with \p bGenericInEnclosing the function it is written in
+  /// (the phase rule's walk's name).
   void fixedWhere(const CInstruction &Made, const NamedDecl *&Where,
-                  unsigned &WhereKind) const;
+                  unsigned &WhereKind, bool bGenericInEnclosing = false) const;
   /// Whether \p Operand holds Kept(f) of \p State, and how; \p bPart: it
   /// names a part of such a place (a member, an element), a use let go.
   std::optional<EKept> keptOperand(const CKeptState &State,
@@ -1455,17 +1458,27 @@ private:
   /// changeable view given to a parameter (a change where given), kept where
   /// it isn't followed (stored, returned, converted to an integer or to other
   /// bytes: a change where formed; given away in a constructor or
-  /// destructor), or given away (to what no list follows; in any function).
-  enum class EEntriesHow { Removed, Given, Kept, Away };
+  /// destructor), a view or an iterator of it stored into memory (kept as
+  /// Kept is, reported as given away: every view is followed or given away
+  /// where it is formed), or given away (to what no list follows; in any
+  /// function).
+  enum class EEntriesHow { Removed, Given, Kept, KeptView, Away };
   /// The finding of \p How at \p Made on the solver's place \p Place, if it
   /// is a member declared DMibActorEntries (entriesPlace) of a class that is
   /// \p Of or derives from it (none: any), and the root may not do that to
-  /// it there.
+  /// it there; reported at \p At (none: the instruction's source).
   void entriesFinding(const CInstruction &Made, EEntriesHow How,
-                      unsigned Place, const CXXRecordDecl *Of);
-  /// The finding \p Kind at \p Made of \p Member.
+                      unsigned Place, const CXXRecordDecl *Of,
+                      const void *At = nullptr);
+  /// The finding \p Kind at \p Made of \p Member, at \p At (none: the
+  /// instruction's source).
   void entriesReport(const CInstruction &Made, CRowFinding::EKind Kind,
-                     const FieldDecl *Member);
+                     const FieldDecl *Member, const void *At = nullptr);
+  /// Where a finding of operand \p Position of \p Made is reported: of a
+  /// default member initializer (one a constructor runs, or its own root),
+  /// at the operand's expression in it, where it is written, once for every
+  /// constructor that runs it; else at the instruction's source.
+  const void *entriesAt(const CInstruction &Made, unsigned Position) const;
   /// Sink 7: \p Entry, an entry \p Made (a call on another list) unlinks
   /// from the list that holds it (CListFact UnlinksEntry): a removal from a
   /// member declared DMibActorEntries whose entry it is by the solver's
@@ -9749,6 +9762,8 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     COperand Operand;
     EHow How;
     const CXXRecordDecl *Of;
+    /// The operand's position (~0u: the target).
+    unsigned Position;
   };
   llvm::SmallVector<CJudged, 4> Judged;
   auto Judge = [&](const COperand &Operand, EHow How,
@@ -9758,7 +9773,13 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     for (const CJudged &Each : Judged)
       if (Each.Operand == Operand && Each.How == How)
         return;
-    Judged.push_back({Operand, How, Of});
+    unsigned Position = ~0u;
+    for (unsigned k = 0; k < Made.Operands.size(); ++k)
+      if (Made.Operands[k] == Operand) {
+        Position = k;
+        break;
+      }
+    Judged.push_back({Operand, How, Of, Position});
   };
   const auto *Called = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
   const auto *CalledMethod = dyn_cast_or_null<CXXMethodDecl>(Called);
@@ -9980,16 +10001,35 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     break;
   }
   entriesHandles(Made, S);
-  for (const auto &[Operand, How, Of] : Judged) {
+  for (const auto &[Operand, How, Of, Position] : Judged) {
     const CValue Value = Solver.valueOf(S, Operand);
     for (const CTarget &Target : Value.Targets)
       if (Target.kind() == ETarget::Place)
-        entriesFinding(Made, How, Target.id(), Of);
+        entriesFinding(Made, How, Target.id(), Of, entriesAt(Made, Position));
   }
 }
 
+const void *CVerification::entriesAt(const CInstruction &Made,
+                                     unsigned Position) const {
+  bool bDefault = Made.DefaultMember != nullptr;
+  for (unsigned C = Made.Context; !bDefault && C < IR.Contexts.size() && C;
+       C = IR.Contexts[C].Parent)
+    bDefault = IR.Contexts[C].Kind == EContext::DefaultInitializer;
+  if (!bDefault)
+    return Made.Source;
+  if (Position < Made.OperandSources.size() && Made.OperandSources[Position])
+    return Made.OperandSources[Position];
+  if (Position < Made.Operands.size() &&
+      Made.Operands[Position].Kind == EOperand::Register &&
+      Made.Operands[Position].Id < IR.RegisterSources.size() &&
+      IR.RegisterSources[Made.Operands[Position].Id])
+    return IR.RegisterSources[Made.Operands[Position].Id];
+  return Made.Source;
+}
+
 void CVerification::entriesFinding(const CInstruction &Made, EEntriesHow How,
-                                   unsigned Place, const CXXRecordDecl *Of) {
+                                   unsigned Place, const CXXRecordDecl *Of,
+                                   const void *At) {
   using EHow = EEntriesHow;
   // Of a constructor or the destructor (not a closure, which may run later):
   // its object and what it holds by value.
@@ -10020,12 +10060,11 @@ void CVerification::entriesFinding(const CInstruction &Made, EEntriesHow How,
       return;
     break;
   // A function of its phases may keep one (they only begin); a
-  // constructor or destructor gives it away.
+  // constructor or destructor gives it away. A view kept is given away.
   case EHow::Kept:
-    if (bOwn && bMakes && bByValue) {
+  case EHow::KeptView:
+    if ((bOwn && bMakes && bByValue) || How == EHow::KeptView)
       Finding.Kind = CRowFinding::EKind::Unfollowed;
-      break;
-    }
     if (bOwn && !bMakes && Credits && Credits->RemovesFrom &&
         Credits->RemovesFrom(IR.Owner, Member))
       return;
@@ -10034,19 +10073,20 @@ void CVerification::entriesFinding(const CInstruction &Made, EEntriesHow How,
     Finding.Kind = CRowFinding::EKind::Unfollowed;
     break;
   }
-  entriesReport(Made, Finding.Kind, Member);
+  entriesReport(Made, Finding.Kind, Member, At);
 }
 
 void CVerification::entriesReport(const CInstruction &Made,
                                   CRowFinding::EKind Kind,
-                                  const FieldDecl *Member) {
+                                  const FieldDecl *Member, const void *At) {
   CRowFinding Finding;
   Finding.Kind = Kind;
   Finding.Annotation = EAnnotation::ActorEntries;
-  Finding.At = Made.Source;
+  Finding.At = At ? At : Made.Source;
   Finding.Anchor = Made.Anchor;
   Finding.Declared = Member;
-  fixedWhere(Made, Finding.Where, Finding.WhereKind);
+  fixedWhere(Made, Finding.Where, Finding.WhereKind,
+             /*bGenericInEnclosing=*/true);
   Report(Finding);
 }
 
@@ -10358,8 +10398,13 @@ void CVerification::addHandle(unsigned Place, CHandleOf Source,
             Leaving->getLambdaClass()->getCanonicalDecl() ==
                 Closure->getCanonicalDecl())
           bFollowed = false;
+  // (Made where a function's result is: returned, Kept; anywhere else:
+  // stored into memory, a view kept.)
   if (!bFollowed) {
-    entriesFinding(Made, EEntriesHow::Kept, Source.Place, nullptr);
+    entriesFinding(Made,
+                   Object.Root == ERoot::ReturnSlot ? EEntriesHow::Kept
+                                                    : EEntriesHow::KeptView,
+                   Source.Place, nullptr, entriesAt(Made, ~0u));
     return;
   }
   auto &Sources = HandleSources[Place];
@@ -10432,6 +10477,13 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
       addHandle(~0u, Source, Made);
       return;
     }
+    // Assigned from by a copy or move assignment: the object assigned
+    // becomes a handle (HandleAssigned, judged where it is), not a hand-out.
+    if (Made.Op == EOp::Call && Position == 1 && Method &&
+        Method->isImplicitObjectMemberFunction() &&
+        (Method->isCopyAssignmentOperator() ||
+         Method->isMoveAssignmentOperator()))
+      return;
     // Its object: what the call does as the handle it is (its fact as a
     // view or as an iterator).
     if (Made.Op == EOp::Call && Position == 0 && Method &&
@@ -10445,7 +10497,8 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
         case EListEffect::Consumes:
         case EListEffect::MovesElements:
         case EListEffect::Removes:
-          entriesFinding(Made, EEntriesHow::Removed, Source.Place, nullptr);
+          entriesFinding(Made, EEntriesHow::Removed, Source.Place, nullptr,
+                         entriesAt(Made, Position));
           return;
         case EListEffect::MakesIterator:
           addHandle(~0u, {Source.Place, EListReceiver::Iterator}, Made);
@@ -10459,7 +10512,8 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
         case EListEffect::Virtual:
         case EListEffect::GivenCallable:
         case EListEffect::NotListed:
-          entriesFinding(Made, EEntriesHow::Away, Source.Place, nullptr);
+          entriesFinding(Made, EEntriesHow::Away, Source.Place, nullptr,
+                         entriesAt(Made, Position));
           return;
         case EListEffect::ConstObject:
         case EListEffect::Lookup:
@@ -10473,7 +10527,8 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
         }
       }
       // (No fact: a call the lowering didn't classify, given away.)
-      entriesFinding(Made, EEntriesHow::Away, Source.Place, nullptr);
+      entriesFinding(Made, EEntriesHow::Away, Source.Place, nullptr,
+                     entriesAt(Made, Position));
       return;
     }
     // Given to a recognised move or forward: its result is the handle.
@@ -10493,7 +10548,8 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
           Type->getPointeeType().isConstQualified())
         return;
     }
-    entriesFinding(Made, EEntriesHow::Given, Source.Place, nullptr);
+    entriesFinding(Made, EEntriesHow::Given, Source.Place, nullptr,
+                   entriesAt(Made, Position));
     return;
   }
   case EOp::Store: {
@@ -10513,17 +10569,20 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
           }))
         return;
     }
-    entriesFinding(Made, EEntriesHow::Kept, Source.Place, nullptr);
+    entriesFinding(Made, EEntriesHow::KeptView, Source.Place, nullptr,
+                   entriesAt(Made, Position));
     return;
   }
   // Returned, converted to an integer or other bytes: kept; what can't be
   // told: given away.
   case EOp::Ret:
   case EOp::Pointer:
-    entriesFinding(Made, EEntriesHow::Kept, Source.Place, nullptr);
+    entriesFinding(Made, EEntriesHow::Kept, Source.Place, nullptr,
+                   entriesAt(Made, Position));
     return;
   case EOp::Unknown:
-    entriesFinding(Made, EEntriesHow::Away, Source.Place, nullptr);
+    entriesFinding(Made, EEntriesHow::Away, Source.Place, nullptr,
+                   entriesAt(Made, Position));
     return;
   case EOp::Field:
   case EOp::Base:
@@ -11676,8 +11735,8 @@ CVerification::fixedHandles(const llvm::DenseSet<unsigned> &Candidates) const {
 }
 
 void CVerification::fixedWhere(const CInstruction &Made,
-                               const NamedDecl *&Where,
-                               unsigned &WhereKind) const {
+                               const NamedDecl *&Where, unsigned &WhereKind,
+                               bool bGenericInEnclosing) const {
   bool bLambda = false;
   const Decl *Initializer = nullptr;
   for (unsigned At = Made.Context; At < IR.Contexts.size();
@@ -11695,9 +11754,9 @@ void CVerification::fixedWhere(const CInstruction &Made,
   for (int Depth = 0; Depth < 64; ++Depth) {
     const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Owner);
     // (The call operator of a generic lambda is a body of its own, named so,
-    // as the old engine names it.)
+    // as the old engine names it; the phase rule names what it is in.)
     if (!Method || !Method->getParent()->isLambda() ||
-        Method->getParent()->isGenericLambda())
+        (Method->getParent()->isGenericLambda() && !bGenericInEnclosing))
       break;
     bLambda = true;
     const CXXRecordDecl *Closure = Method->getParent();
