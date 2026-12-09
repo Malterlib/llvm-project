@@ -123,6 +123,14 @@ enum class EPlacement {
 /// (EPlacement, by the callee's name), for the walk and the phase rows.
 EPlacement placementOfCallee(const FunctionDecl *Callee);
 
+/// Whether a call of \p Callee gives back what it is given, only looking at
+/// it (its result is its argument, followed through the call): a move or a
+/// forward (MoveOrForwardFunctions), a library function clang knows to give
+/// back its first argument unread (`__builtin_launder`,
+/// `__builtin_assume_aligned`), `std::launder`, `std::to_address`,
+/// `std::assume_aligned`. For the phase rows: no hand-out to its parameter.
+bool givesBackGiven(const FunctionDecl *Callee);
+
 /// What an owner of OwnerTypes, of \p Record's type, owns, like `CState` of
 /// `TCSharedPointer<CState>`: replacing or releasing it destroys that. Of a
 /// `shared` or `unique` owner, what it points to (ownedPointee). Null of any

@@ -2581,8 +2581,12 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         case flow::EAnnotation::NotGivenBack:
         case flow::EAnnotation::SetInConstructor:
         case flow::EAnnotation::ConstMember:
-        case flow::EAnnotation::ActorEntries:
           return flow::carries(Finding.Declared, Finding.Annotation);
+        // The phase rows' members: declared DMibActorEntries, or named only
+        // by a pointer declared DMibActorEntryCleared (of which only its
+        // being given away is reported).
+        case flow::EAnnotation::ActorEntries:
+          return flow::entriesFollowed(Finding.Declared);
         default:
           return staticStorageOfDeclaration(Finding.Declared);
         }

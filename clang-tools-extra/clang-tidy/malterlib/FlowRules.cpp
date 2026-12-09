@@ -1514,6 +1514,11 @@ private:
   /// the maker proves it, the explicit object, a parameter the shared
   /// predicate's declaration part accepts), with the step its path to the
   /// object's members starts at, whether it is `this` itself and its class.
+  /// The class whose object the root makes or ends on `This`: of a
+  /// constructor or the destructor, its class; of a default member
+  /// initializer's root, the member's (it runs in a constructor). Null
+  /// otherwise.
+  const CXXRecordDecl *madeClass() const;
   bool entriesOwnRoot(const CPlace &Made, size_t &First, bool &bThisItself,
                       const CXXRecordDecl *&Class) const;
   void entriesOwnPath(const CPlace &Made, size_t First, size_t End,
@@ -9583,6 +9588,16 @@ static const CXXRecordDecl *referredClass(const ValueDecl *Declared) {
                                        : Type.getNonReferenceType());
 }
 
+const CXXRecordDecl *CVerification::madeClass() const {
+  if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
+      Method && isa<CXXConstructorDecl, CXXDestructorDecl>(Method))
+    return Method->getParent()->getCanonicalDecl();
+  if (const auto *Field = dyn_cast_or_null<FieldDecl>(IR.Owner);
+      Field && IR.Kind == ERootKind::DefaultInitializer)
+    return madeClassOf(Field);
+  return nullptr;
+}
+
 bool CVerification::entriesOwnRoot(const CPlace &Made, size_t &First,
                                    bool &bThisItself,
                                    const CXXRecordDecl *&Class) const {
@@ -9632,7 +9647,8 @@ bool CVerification::entriesOwnRoot(const CPlace &Made, size_t &First,
       return false;
     else {
       bThisItself = true;
-      Class = Method ? Method->getParent() : nullptr;
+      // (Of a default member initializer's root, the member's class.)
+      Class = Method ? Method->getParent() : madeClass();
     }
     break;
   case ERoot::ParamReferent:
@@ -9838,12 +9854,17 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
   // through an owning pointer, a container of holders by its elements), or
   // only the elements of a container of holders.
   // (JudgeEnds: an end of the holder's lifetime, which ends the pointers it
-  // holds with the entries: the cleared pointers' Whole.)
+  // holds with the entries: the cleared pointers' Whole. JudgeReferent: what
+  // the operand's places hold, a pointer given by a reference to it.
+  // JudgeChangeable: only the places it designates changeably, a pointer's
+  // and not an integer's made from one.)
   enum : unsigned {
     JudgeMember = 1,
     JudgeHolder = 2,
     JudgeElements = 4,
-    JudgeEnds = 8
+    JudgeEnds = 8,
+    JudgeReferent = 16,
+    JudgeChangeable = 32
   };
   struct CJudged {
     COperand Operand;
@@ -9980,13 +10001,29 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
             JudgeHolder |
                 (Placement == EPlacement::Ends ? JudgeEnds : 0u));
     // `std::bit_cast` given an address: a view of the representation of what
-    // it points to (the builtin's form at its call), as `ptr bits` is.
+    // it points to (the builtin's form at its call), as `ptr bits` is; to a
+    // pointer to const, a read. The address is what its parameter, a
+    // reference to the pointer, refers to; of a member given in an argument's
+    // temporary, `std::bit_cast<T>(&mp_M)`, the store into the temporary
+    // gave it already (a change where given), but where that is allowed on
+    // the own object, in a constructor or destructor, the view it keeps is
+    // given away.
     if (Called && isNamedAs(Called, "::std::bit_cast") &&
         Made.Operands.size() == 1 && Called->getNumParams() == 1 &&
-        Called->getParamDecl(0)->getType().getNonReferenceType()->isPointerType()) {
-      if (bHandOuts)
-        Judge(Made.Operands[0], EHow::Kept);
-      Judge(Made.Operands[0], EHow::Removed, nullptr, JudgeHolder);
+        Called->getParamDecl(0)->getType().getNonReferenceType()->isPointerType() &&
+        !(Called->getReturnType()->isPointerType() &&
+          Called->getReturnType()->getPointeeType().isConstQualified())) {
+      const unsigned Through =
+          Called->getParamDecl(0)->getType()->isReferenceType() ? JudgeReferent
+                                                               : 0u;
+      const COperand &Given = Made.Operands[0];
+      const bool bTemporary =
+          Through && Given.Kind == EOperand::Address &&
+          Solver.place(Given.Id).Root == ERoot::Temporary &&
+          Solver.place(Given.Id).Path.empty();
+      if (bHandOuts && (!bTemporary || madeClass()))
+        Judge(Given, EHow::Kept, nullptr, JudgeMember | Through);
+      Judge(Given, EHow::Removed, nullptr, JudgeHolder | Through);
     }
     // (An explicit destructor's call ends it.)
     if (Made.Op == EOp::Call && CalledShift && !Made.Operands.empty() &&
@@ -10031,10 +10068,9 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     // member), or to what has no declaration; not the object of a member
     // function (its body is the root that judges its object), not what the
     // lists decide, not a function that gives back what it is given (a move
-    // or a forward, whose result is followed).
+    // or a forward, `std::launder`: givesBackGiven; its result is followed).
     const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
-    if (Callee && Callee->getIdentifier() &&
-        isMoveOrForwardFunction(identifierTextOf(Callee)))
+    if (givesBackGiven(Callee))
       break;
     const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
     const unsigned Shift = Made.Op == EOp::Call && Method &&
@@ -10117,27 +10153,46 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     break;
   }
   // Its address as an integer, or as other bytes (a view of its
-  // representation).
-  case EOp::Pointer:
+  // representation): to an integer; to a pointer of another type that isn't
+  // to const (`ptr bits`, Type: what it points to; a pointer to const only
+  // reads the bytes, `memcpy`'s source); `dynamic_cast` to `void *` (a
+  // `ptr dynamic` to a class designates the object, followed); a pointer made
+  // from a pointer's bits, `__builtin_bit_cast(T *, p)` (`ptr fromint` of
+  // what designates changeably, not of an integer made from one).
+  case EOp::Pointer: {
+    unsigned Of = 0;
     switch (static_cast<EPointer>(Made.Kind)) {
-    case EPointer::Bits:
     case EPointer::ToInt:
-      if (bHandOuts && !Made.Operands.empty())
-        Judge(Made.Operands[0], EHow::Kept);
-      // Of a holder, a view of its representation, which can write it whole.
-      if (!Made.Operands.empty())
-        Judge(Made.Operands[0], EHow::Removed, nullptr, JudgeHolder);
+      Of = JudgeMember;
+      break;
+    case EPointer::Bits:
+      if (Made.Type.isNull() || !Made.Type.isConstQualified())
+        Of = JudgeMember;
+      break;
+    case EPointer::Dynamic:
+      if (!Made.Type.isNull() && Made.Type->isVoidType() &&
+          !Made.Type.isConstQualified())
+        Of = JudgeMember;
+      break;
+    case EPointer::FromInt:
+      Of = JudgeMember | JudgeChangeable;
       break;
     case EPointer::Base:
     case EPointer::Derived:
     case EPointer::Const:
     case EPointer::Unconst:
-    case EPointer::FromInt:
-    case EPointer::Dynamic:
     case EPointer::OrNull:
       break;
     }
+    if (!Of || Made.Operands.empty())
+      break;
+    const unsigned Changeable = Of & JudgeChangeable;
+    if (bHandOuts)
+      Judge(Made.Operands[0], EHow::Kept, nullptr, JudgeMember | Changeable);
+    // Of a holder, a view of its representation, which can write it whole.
+    Judge(Made.Operands[0], EHow::Removed, nullptr, JudgeHolder | Changeable);
     break;
+  }
   // What the lowering can't tell.
   case EOp::Unknown:
     if (bHandOuts)
@@ -10201,9 +10256,12 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
   }
   entriesHandles(Made, S);
   for (const auto &[Operand, How, Of, Position, Applies] : Judged) {
-    const CValue Value = Solver.valueOf(S, Operand);
+    CValue Value = Solver.valueOf(S, Operand);
+    if (Applies & JudgeReferent)
+      Value = Solver.load(S, Value);
     for (const CTarget &Target : Value.Targets) {
-      if (Target.kind() != ETarget::Place)
+      if (Target.kind() != ETarget::Place ||
+          ((Applies & JudgeChangeable) && !Target.mut()))
         continue;
       if (Applies & JudgeMember)
         entriesFinding(Made, How, Target.id(), Of, entriesAt(Made, Position));
@@ -10435,11 +10493,10 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
                 !ownedType(Class).isNull())
           ? Type
           : QualType();
-  // Of a constructor or the destructor (not a closure, which may run later):
-  // its object and what it holds by value.
-  const bool bMakes =
-      IR.Kind == ERootKind::Function &&
-      isa_and_nonnull<CXXConstructorDecl, CXXDestructorDecl>(IR.Owner);
+  // Of a constructor or the destructor, or a default member initializer's
+  // root (not a closure, which may run later): its object and what it holds
+  // by value.
+  const bool bMakes = madeClass() != nullptr;
   for (const FieldDecl *Member : Held) {
     // (An element of a container of holders ends or moves whole, with the
     // pointers its class holds.)
@@ -10493,11 +10550,10 @@ void CVerification::entriesFinding(const CInstruction &Made, EEntriesHow How,
                                    unsigned Place, const CXXRecordDecl *Of,
                                    const void *At) {
   using EHow = EEntriesHow;
-  // Of a constructor or the destructor (not a closure, which may run later):
-  // its object and what it holds by value.
-  const bool bMakes =
-      IR.Kind == ERootKind::Function &&
-      isa_and_nonnull<CXXConstructorDecl, CXXDestructorDecl>(IR.Owner);
+  // Of a constructor or the destructor, or a default member initializer's
+  // root (not a closure, which may run later): its object and what it holds
+  // by value.
+  const bool bMakes = madeClass() != nullptr;
   bool bOwn = false, bByValue = false;
   const FieldDecl *Member = entriesPlace(Place, bOwn, bByValue);
   if (!Member)
@@ -10578,15 +10634,13 @@ void CVerification::entriesCleared(const CInstruction &Made,
       !hasRow(Rows, EAnnotation::ActorEntryCleared, ECell::Sink,
               ESite::Removal))
     return;
-  // In the constructor or destructor of its class (or one derived from it)
-  // on its own object: none.
-  if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
-      bOwn && IR.Kind == ERootKind::Function && Method &&
-      isa<CXXConstructorDecl, CXXDestructorDecl>(Method))
+  // In the constructor or destructor of its class (or one derived from it),
+  // or a default member initializer's root, on its own object: none.
+  if (const CXXRecordDecl *Makes = madeClass(); bOwn && Makes)
     if (const auto *Class = dyn_cast<CXXRecordDecl>(Member->getParent());
-        Class && (Method->getParent()->getCanonicalDecl() ==
-                      Class->getCanonicalDecl() ||
-                  Method->getParent()->isDerivedFrom(Class)))
+        Class && (Makes == Class->getCanonicalDecl() ||
+                  (Makes->hasDefinition() &&
+                   Makes->getDefinition()->isDerivedFrom(Class))))
       return;
   // An object ended or replaced as a whole that holds the pointers too.
   if (!Whole.isNull() && llvm::all_of(Pointers, [&](const FieldDecl *Pointer) {
@@ -11047,6 +11101,31 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
         !isa<CXXConstructorDecl>(Method) &&
         (Method->isImplicitObjectMemberFunction() ||
          Method->isExplicitObjectMemberFunction())) {
+      // Of an object of another class than the handle's own (neither it, a
+      // base or a derived class, nor a class it holds by value, the handle a
+      // wrapper holds): not the handle, but what the solver joins the
+      // handle's place into, an object a function of the handle gave (a node
+      // of an iterator's `operator CNode *`), judged where it was given.
+      const CXXRecordDecl *Written = classOf(Made.ObjectType);
+      const CXXRecordDecl *Own = classOf(Solver.placeType(Place));
+      std::function<bool(const CXXRecordDecl *, int)> Related =
+          [&](const CXXRecordDecl *Of, int Depth) {
+            if (!Of || !Of->hasDefinition() || Depth > 8)
+              return true;
+            Of = Of->getDefinition();
+            if (Of->getCanonicalDecl() == Written->getCanonicalDecl() ||
+                Of->isDerivedFrom(Written) || Written->isDerivedFrom(Of))
+              return true;
+            for (const FieldDecl *Field : Of->fields())
+              if (!Field->getType()->isReferenceType() &&
+                  !Field->getType()->isPointerType())
+                if (const CXXRecordDecl *Held = classOf(Field->getType());
+                    Held && Related(Held, Depth + 1))
+                  return true;
+            return false;
+          };
+      if (Written && Written->hasDefinition() && Own && !Related(Own, 0))
+        return;
       for (const CInstruction::CListFact &Fact : Made.ListEffects) {
         if (Fact.Operand != 0 || Fact.Receiver != Source.Kind)
           continue;
@@ -12419,16 +12498,10 @@ void CVerification::fixedUses() {
                ? Field
                : nullptr;
   };
-  // The class whose object the root makes or ends on `This`: of a
-  // constructor or the destructor, its class; of a default member
-  // initializer's root, the member's (a lambda called in place there is
-  // inlined; one that leaves, or a coroutine, is a root of its own).
-  const CXXRecordDecl *Makes = nullptr;
-  if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
-      Method && isa<CXXConstructorDecl, CXXDestructorDecl>(Method))
-    Makes = Method->getParent()->getCanonicalDecl();
-  else if (const auto *Field = dyn_cast_or_null<FieldDecl>(IR.Owner))
-    Makes = madeClassOf(Field);
+  // The class whose object the root makes or ends on `This` (a lambda
+  // called in place there is inlined; one that leaves, or a coroutine, is a
+  // root of its own).
+  const CXXRecordDecl *Makes = madeClass();
   auto Constructing = [&](const CFixedView &View) {
     return Makes && View.bThis && Makes == madeClassOf(View.Member);
   };

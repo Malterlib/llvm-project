@@ -1544,6 +1544,9 @@ stored into a member of a struct, also of a local struct
 its address converted to ``void *``, to another unrelated pointer or to an
 integer is a view of its representation, a change where the conversion is
 formed, also when the result is only kept in a local and cast back.
+Converted to a pointer to const (``const void *`` included, as ``memcpy``'s
+source), the address of the collection, of a holder or of the actor is only
+read; a stated limit: the copy of its bytes that makes is outside this rule.
 A stated limit: a holder of the collection (or the actor) given by a
 non-const reference to a free function without a body in the unit is not
 followed there; the removal is reported in the unit that defines the callee,

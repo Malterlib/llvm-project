@@ -10,6 +10,8 @@
 #include "ActorAnnotations.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
+#include "LibraryFunctions.h"
+#include "MalterlibOptions.h"
 #include "StorageModel.h"
 #include "clang/AST/ASTContext.h"
 #include "llvm/ADT/SmallPtrSet.h"
@@ -500,6 +502,21 @@ EPlacement placementOfCallee(const FunctionDecl *Callee) {
                          Callee->getName()))
     return EPlacement::Writes;
   return EPlacement::None;
+}
+
+bool givesBackGiven(const FunctionDecl *Callee) {
+  if (!Callee)
+    return false;
+  if (Callee->getIdentifier() &&
+      isMoveOrForwardFunction(identifierTextOf(Callee)))
+    return true;
+  if (const CLibraryFunction *Library = libraryFunction(Callee);
+      Library && Library->Returns == 0 && !Library->New &&
+      Library->Arguments[0] == EArgumentUse::None)
+    return true;
+  return isNamedAs(Callee, "::std::launder") ||
+         isNamedAs(Callee, "::std::to_address") ||
+         isNamedAs(Callee, "::std::assume_aligned");
 }
 
 QualType ownedType(const CXXRecordDecl *Record) {

@@ -5329,21 +5329,32 @@ const Decl *CLowering::bodyOf(unsigned Ctx) const {
 COperand CLowering::castOf(unsigned Ctx, const CastExpr *E) {
   const Expr *Operand = E->getSubExpr();
   const COperand Value = valueOf(Ctx, Operand);
+  // (Of `ptr bits` and `ptr dynamic`: the type the result points or refers
+  // to, as written, in Type; the phase rows read its const.)
   auto Pointer = [&](EPointer Kind, const Decl *Class = nullptr) {
     if (Value.Kind == EOperand::Null)
       return Value;
-    return COperand{EOperand::Register,
-                    emitResult(EOp::Pointer, Ctx, E, false, {}, {Value}, Class,
-                               static_cast<uint8_t>(Kind))};
+    const COperand Made = {
+        EOperand::Register,
+        emitResult(EOp::Pointer, Ctx, E, false, {}, {Value}, Class,
+                   static_cast<uint8_t>(Kind))};
+    if ((Kind == EPointer::Bits || Kind == EPointer::Dynamic) &&
+        E->getType()->isPointerType())
+      IR.Blocks[Current].Instructions.back().Type =
+          E->getType()->getPointeeType();
+    return Made;
   };
   // A place seen through another type (CONTRACTS.md §1.C.1): `ptr bits` of
   // its address, so the pass takes the object (row 10).
   auto Reinterpreted = [&]() -> COperand {
     const COperand Address = addressOf(Ctx, E, Value);
-    return derefOf(Ctx, E,
-                   {EOperand::Register,
-                    emitResult(EOp::Pointer, Ctx, E, false, {}, {Address},
-                               nullptr, static_cast<uint8_t>(EPointer::Bits))});
+    const COperand Bits = {
+        EOperand::Register,
+        emitResult(EOp::Pointer, Ctx, E, false, {}, {Address}, nullptr,
+                   static_cast<uint8_t>(EPointer::Bits))};
+    IR.Blocks[Current].Instructions.back().Type =
+        E->getType().getNonReferenceType();
+    return derefOf(Ctx, E, Bits);
   };
   // A cast that removes const: `ptr unconst`, with the types its operand and
   // its result point or refer to (CONTRACTS.md §2.5.0, "A cast that removes
@@ -6613,6 +6624,14 @@ COperand CLowering::of(unsigned Ctx, const BuiltinBitCastExpr *S) {
     return Made.Kind == EOperand::Place ? COperand{EOperand::Object, Made.Id}
                                         : Made;
   }
+  // A pointer's bits as an integer: its conversion to one, as
+  // `reinterpret_cast` makes it (the cast it is, CK_PointerToIntegral).
+  if (!S->getType()->isPointerType() &&
+      S->getSubExpr()->getType()->isPointerType() &&
+      S->getType()->isIntegerType())
+    return {EOperand::Register,
+            emitResult(EOp::Pointer, Ctx, S, false, {}, {Source}, nullptr,
+                       static_cast<uint8_t>(EPointer::ToInt))};
   if (!S->getType()->isPointerType())
     return compute(Ctx, S, {Source});
   return {EOperand::Register,
