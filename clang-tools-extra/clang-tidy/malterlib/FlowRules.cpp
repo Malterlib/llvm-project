@@ -1588,8 +1588,12 @@ private:
   /// Whether \p Pointer of the object \p Object whose \p Member the removal
   /// at \p iBlock, \p iIndex removes from is cleared in the removal's
   /// synchronous step, by the closed list (CONTRACTS.md §2.3 "D").
+  /// \p Binds: of a removal through a recognised move (the move's call at
+  /// \p iBlock, \p iIndex), the instruction that binds what the move gives,
+  /// the removal itself: its exceptional way didn't remove either.
   bool removalCleared(unsigned iBlock, unsigned iIndex, const CAccess &Object,
-                      const FieldDecl *Member, const FieldDecl *Pointer);
+                      const FieldDecl *Member, const FieldDecl *Pointer,
+                      const CInstruction *Binds = nullptr);
   /// The declaration a place of the solver names (declarationNamed).
   const Decl *declarationOf(unsigned Place) const {
     return declarationNamed(Solver.place(Place));
@@ -7058,6 +7062,13 @@ bool CVerification::moveArms(const COperand &Operand,
   return true;
 }
 
+/// The operand a step or a conversion is of (`field`, `addr`, `deref`, `load`,
+/// `ptr`: their Target when they have one, else their first operand).
+static COperand stepBase(const CInstruction &Made) {
+  return Made.Target ? Made.Target
+                     : (Made.Operands.empty() ? COperand() : Made.Operands[0]);
+}
+
 const CInstruction *CVerification::definition(const COperand &Operand) const {
   if (Operand.Kind != EOperand::Register)
     return nullptr;
@@ -9350,9 +9361,7 @@ CVerification::accessOf(const COperand &Operand, int Depth) const {
   const CInstruction *Made = definition(Operand);
   if (!Made)
     return std::nullopt;
-  const COperand Base =
-      Made->Target ? Made->Target
-                   : (Made->Operands.empty() ? COperand() : Made->Operands[0]);
+  const COperand Base = stepBase(*Made);
   std::optional<CAccess> Of;
   switch (Made->Op) {
   case EOp::Field:
@@ -11195,16 +11204,17 @@ void CVerification::verifyRemoval(unsigned iBlock, unsigned iIndex,
   // runs between it and the instruction that binds what it gives is the
   // move's own.
   const CInstruction *Moved = nullptr;
+  const CInstruction *Binds = &IR.Blocks[iBlock].Instructions[iIndex];
   if (bThroughMoves)
     for (const COperand &Operand :
          IR.Blocks[iBlock].Instructions[iIndex].Operands) {
-      // (Past the address or the dereference of the call's result.)
+      // (Past the address or the dereference of the call's result: what
+      // they are of is their Target, as accessOf reads it.)
       const CInstruction *Value = definition(Operand);
       for (int Depth = 0; Value && Depth < 4 &&
-                          (Value->Op == EOp::Addr || Value->Op == EOp::Deref) &&
-                          !Value->Operands.empty();
+                          (Value->Op == EOp::Addr || Value->Op == EOp::Deref);
            ++Depth)
-        Value = definition(Value->Operands[0]);
+        Value = definition(stepBase(*Value));
       if (const auto *Callee =
               Value ? dyn_cast_or_null<FunctionDecl>(Value->Declaration)
                     : nullptr;
@@ -11262,7 +11272,8 @@ void CVerification::verifyRemoval(unsigned iBlock, unsigned iIndex,
   CurrentIndex = iIndex;
   for (const FieldDecl *Pointer : entryClearedPointers(Member))
     if (!Object || bSeveral ||
-        !removalCleared(iBlock, iIndex, *Object, Member, Pointer)) {
+        !removalCleared(iBlock, iIndex, *Object, Member, Pointer,
+                        Moved ? Binds : nullptr)) {
       const NamedDecl *Where = nullptr;
       unsigned WhereKind = 0;
       fixedWhere(Made, Where, WhereKind);
@@ -11284,7 +11295,8 @@ void CVerification::verifyRemoval(unsigned iBlock, unsigned iIndex,
 bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
                                    const CAccess &Object,
                                    const FieldDecl *Member,
-                                   const FieldDecl *Pointer) {
+                                   const FieldDecl *Pointer,
+                                   const CInstruction *Binds) {
   const CInstruction &Removal = IR.Blocks[iBlock].Instructions[iIndex];
   CAccess Slot = Object;
   Slot.Steps.push_back({static_cast<int>(EStep::Field), Pointer, -1});
@@ -11691,7 +11703,8 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
   // (c1 after) From the removal on every way, the pointer set to null
   // before anything that disturbs, reads it or leaves the function: a walk
   // of the ways out of the removal (not its own exceptional way: it didn't
-  // remove).
+  // remove; of a removal through a move, nor that of the instruction that
+  // binds what the move gives, \p Binds).
   llvm::DenseSet<std::pair<unsigned, unsigned>> Seen;
   llvm::SmallVector<std::pair<unsigned, unsigned>, 8> Work;
   auto Next = [&](unsigned iFrom, unsigned iAt, bool bOwn) {
@@ -11730,7 +11743,7 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
         (Each.Op == EOp::Store && IsSlot(Each.Target)) ||
         (Each.Op == EOp::Load && IsSlot(Each.Target)))
       return false;
-    if (!Next(iAt, jAt + 1, false))
+    if (!Next(iAt, jAt + 1, &Each == Binds))
       return false;
   }
   return true;
