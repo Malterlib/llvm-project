@@ -11198,11 +11198,34 @@ void CVerification::verifyRemovals() {
 void CVerification::verifyRemoval(unsigned iBlock, unsigned iIndex,
                                   const FieldDecl *Member,
                                   bool bThroughMoves) {
+  // The object whose member \p Operand names: an operand that is that
+  // member (the object of a member function, what a function is given).
+  auto ObjectOf = [&](const COperand &Operand) -> std::optional<CAccess> {
+    std::optional<CAccess> Each = accessOf(Operand);
+    if (!Each)
+      return std::nullopt;
+    if (!Each->Steps.empty() &&
+        std::get<0>(Each->Steps.back()) == CAccess::Addr)
+      Each->Steps.pop_back();
+    // The member seen as a class it derives from, the object of a
+    // removing function it inherits, `TCSet`'s `f_Remove` of `TCMap`.
+    while (!Each->Steps.empty() &&
+           std::get<0>(Each->Steps.back()) ==
+               static_cast<int>(EStep::Base))
+      Each->Steps.pop_back();
+    if (Each->Steps.empty() ||
+        std::get<0>(Each->Steps.back()) != static_cast<int>(EStep::Field) ||
+        std::get<1>(Each->Steps.back()) != Member)
+      return std::nullopt;
+    Each->Steps.pop_back();
+    return Each;
+  };
   // (Of the phase rows' events, \p bThroughMoves: an operand a recognised
   // move or forward gave is what that call was given, `fg_Move(X.m_Set)`.)
   // The removal is then the move's call, where the member is given: what
   // runs between it and the instruction that binds what it gives is the
-  // move's own.
+  // move's own. (Only a move of the member itself: an element moved into
+  // an insertion, `X.m_Vector.f_Insert(fg_Move(Local))`, isn't.)
   const CInstruction *Moved = nullptr;
   const CInstruction *Binds = &IR.Blocks[iBlock].Instructions[iIndex];
   if (bThroughMoves)
@@ -11220,7 +11243,10 @@ void CVerification::verifyRemoval(unsigned iBlock, unsigned iIndex,
                     : nullptr;
           Value && Value->Op == EOp::Call && Callee &&
           Callee->getIdentifier() &&
-          isMoveOrForwardFunction(identifierTextOf(Callee))) {
+          isMoveOrForwardFunction(identifierTextOf(Callee)) &&
+          llvm::any_of(Value->Operands, [&](const COperand &Given) {
+            return ObjectOf(Given).has_value();
+          })) {
         Moved = Value;
         break;
       }
@@ -11235,39 +11261,16 @@ void CVerification::verifyRemoval(unsigned iBlock, unsigned iIndex,
         break;
       }
   const CInstruction &Made = IR.Blocks[iBlock].Instructions[iIndex];
-  const llvm::ArrayRef<COperand> Operands = Made.Operands;
-  // The object whose member it removes from: an operand that is that
-  // member (the object of a member function, what a function is
-  // given), or of that member's class (what holds it, replaced or
-  // ended whole).
+  // The object whose member it removes from (of the operands that name
+  // that member; several different ones: not one).
   std::optional<CAccess> Object;
   bool bSeveral = false;
-  auto Take = [&](CAccess Each) {
-    if (Object && !(*Object == Each))
-      bSeveral = true;
-    Object = std::move(Each);
-  };
-  for (const COperand &Operand : Operands) {
-    std::optional<CAccess> Each = accessOf(Operand);
-    if (!Each)
-      continue;
-    if (!Each->Steps.empty() &&
-        std::get<0>(Each->Steps.back()) == CAccess::Addr)
-      Each->Steps.pop_back();
-    // The member seen as a class it derives from, the object of a
-    // removing function it inherits, `TCSet`'s `f_Remove` of `TCMap`.
-    while (!Each->Steps.empty() &&
-           std::get<0>(Each->Steps.back()) ==
-               static_cast<int>(EStep::Base))
-      Each->Steps.pop_back();
-    if (!Each->Steps.empty() &&
-        std::get<0>(Each->Steps.back()) ==
-            static_cast<int>(EStep::Field) &&
-        std::get<1>(Each->Steps.back()) == Member) {
-      Each->Steps.pop_back();
-      Take(std::move(*Each));
+  for (const COperand &Operand : Made.Operands)
+    if (std::optional<CAccess> Each = ObjectOf(Operand)) {
+      if (Object && !(*Object == *Each))
+        bSeveral = true;
+      Object = std::move(*Each);
     }
-  }
   CurrentBlock = iBlock;
   CurrentIndex = iIndex;
   for (const FieldDecl *Pointer : entryClearedPointers(Member))
