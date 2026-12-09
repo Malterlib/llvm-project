@@ -6547,10 +6547,21 @@ COperand CLowering::of(unsigned Ctx, const ArraySubscriptExpr *S) {
   const COperand Pointer = valueOf(Ctx, Base);
   if (Constant == 0)
     return derefOf(Ctx, S, Pointer);
-  return derefOf(Ctx, S,
-                 {EOperand::Register,
-                  emitResult(EOp::PtrAdd, Ctx, S, false, {},
-                             {Pointer, IndexValue})});
+  const COperand Stepped = {EOperand::Register,
+                            emitResult(EOp::PtrAdd, Ctx, S, false, {},
+                                       {Pointer, IndexValue})};
+  // (Its constant offset, whatever its width, for the phase rows.)
+  if (Stats.Lists)
+    if (std::optional<llvm::APSInt> Known =
+            Index->getIntegerConstantExpr(Context);
+        Known && Known->getSignificantBits() <= 64) {
+      CInstruction &Made = IR.Blocks[Current].Instructions.back();
+      Made.Offset = Known->isSigned()
+                        ? Known->getSExtValue()
+                        : static_cast<int64_t>(Known->getZExtValue());
+      Made.bOffsetKnown = Known->isSigned() || Known->getActiveBits() <= 63;
+    }
+  return derefOf(Ctx, S, Stepped);
 }
 
 COperand CLowering::of(unsigned Ctx, const MatrixSubscriptExpr *S) {
@@ -8074,7 +8085,10 @@ void CLowering::markListEffects() {
           }
       if (const auto *Called = dyn_cast<CallExpr>(cast<Expr>(Made.Source)))
         Made.bStandardInert = standardCallsNothing(Called);
-      if (Callee->getBody()) {
+      // (Of a free function: a member function of a class template made with
+      // the type, a container's insertion of a copy, is the container's own
+      // operation, which the lists decide.)
+      if (Callee->getBody() && !Method) {
         llvm::SmallPtrSet<const clang::Type *, 4> Types;
         instantiationTypes(Callee, Types);
         for (unsigned k = Shift; !Types.empty() && k < Made.Operands.size() &&

@@ -1,4 +1,5 @@
 // RUN: %check_clang_tidy -std=c++20-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs -fms-extensions -fsigned-char
+// RUN: %check_clang_tidy -std=c++20-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs -fms-extensions -fsigned-char
 
 // Microsoft's sized literals as constant indices: `0i128` is 128 bits wide
 // and `0` 32, and `0xFFi8` is a signed char, -1. Two indices name the same

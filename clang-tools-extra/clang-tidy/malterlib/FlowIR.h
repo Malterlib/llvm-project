@@ -453,6 +453,12 @@ struct CInstruction {
   /// judged there (generic code), so the phase rows judge a holder given at
   /// the call.
   uint32_t GivenToGeneric = 0;
+  /// Of a `ptradd` a subscript of a pointer makes, with ListEffects: its
+  /// constant offset (bOffsetKnown), what the solver's place doesn't keep
+  /// (an offset other than 0 is `Any`): two forms of one element compare
+  /// by it (the phase rows' fresh-key credit).
+  int64_t Offset = 0;
+  bool bOffsetKnown = false;
   /// Of an instruction a constructor runs for a member's default member
   /// initializer (its expression, or the member's initialization from it):
   /// that member. A finding of the members that never change there is the

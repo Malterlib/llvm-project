@@ -1055,9 +1055,27 @@ private:
   /// it was made with (CCaptureCredits::FreshKeyOf).
   bool freshKeyOrigin(unsigned Place, std::pair<unsigned, unsigned> At,
                       int &Collection, unsigned Depth);
+  /// The member \p Place is on the root's own object (entriesPlace: `this`,
+  /// a closure's `this` capture or a capture the maker proves the own
+  /// object, an own-object parameter, through the own actor's members), the
+  /// member itself (no element of it), else null.
+  const FieldDecl *freshKeyOwnMember(unsigned Place) const;
   /// One write of freshKeyOrigin.
   bool freshKeyWrite(const CReachingStore &Write, unsigned Place,
                      int &Collection, unsigned Depth);
+  /// Whether \p Left and \p Right are written alike: registers each made by
+  /// one instruction of the same operation and declaration or index (a
+  /// `ptradd` of the same constant offset, bOffsetKnown) of operands alike,
+  /// down to the same places.
+  bool sameForm(const COperand &Left, const COperand &Right, unsigned Depth);
+  /// Whether the local \p Place, not EXACT, has its address used only as a
+  /// store's value into an EXACT local whose loads are used only to load
+  /// from, store into or dereference (a pointer to it, `auto **ppItems =
+  /// &pItems; *ppItems = nullptr;`): every read and write of it is one the
+  /// solver follows, so what is stored into it is followed too.
+  bool entriesLocalFollowed(unsigned Place);
+  /// The collection operand of the removal freshKeyOrigin is asked for.
+  const COperand *FreshRemovalOperand = nullptr;
   /// The writes of each place for freshKeyOrigin, built once per root: what
   /// makes it (a call or a construction into it, a store), ends it, or may
   /// change it (the object of a function that isn't const, an argument for
@@ -1553,7 +1571,7 @@ private:
   /// follow, not by value.
   void entriesInside(const CInstruction &Made, EEntriesHow How,
                      unsigned Place, const CXXRecordDecl *Of, const void *At,
-                     bool bUnconst);
+                     bool bUnconst, const COperand *Key, CState *S);
   /// A data member of a collection the rows follow, written at \p Place
   /// (a place of its representation: the member, then a field of its class
   /// or a base's) from outside that class: a removal of the member.
@@ -10327,7 +10345,12 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     if (!Into.isNull() && !Changeable(Into) && !Into->isRecordType())
       break;
     bool bFollowed = false;
-    if (Made.Target.Kind == EOperand::Place && Solver.isExact(Made.Target.Id)) {
+    // (A local whose address is kept only in another local that is only
+    // read, written through or loaded from, `auto **ppItems = &pItems`, is
+    // followed: entriesLocalFollowed.)
+    if (Made.Target.Kind == EOperand::Place &&
+        (Solver.isExact(Made.Target.Id) ||
+         entriesLocalFollowed(Made.Target.Id))) {
       const CPlace &Into = Solver.place(Made.Target.Id);
       const bool bClosure =
           Into.Root == ERoot::Temporary && !Into.Path.empty() &&
@@ -10488,6 +10511,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
           Field && entriesReferring(Field))
         KeptInto = Field;
   for (const auto &[Operand, How, Of, Position, Applies, Key] : Judged) {
+    FreshRemovalOperand = &Operand;
     CValue Value = Solver.valueOf(S, Operand);
     if (Applies & JudgeReferent)
       Value = Solver.load(S, Value);
@@ -10516,6 +10540,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
                       Applies & JudgeByValue);
     }
   }
+  FreshRemovalOperand = nullptr;
 }
 
 bool entriesReferring(const FieldDecl *Field) {
@@ -10560,10 +10585,34 @@ void phaseHeldEntries(QualType Type,
       });
     };
     const CXXRecordDecl *Definition = Class->getDefinition();
-    if (Points(Definition) ||
+    // (and holds a pointer to what it is made of: not a TCOptional, whose
+    // storage holds it.)
+    auto HoldsPointer = [&](const CXXRecordDecl *Each) {
+      return llvm::any_of(Each->fields(), [&](const FieldDecl *Field) {
+        if (!Field->getType()->isPointerType())
+          return false;
+        const QualType Pointee =
+            Field->getType()->getPointeeType().getCanonicalType();
+        return llvm::any_of(
+            Class->getTemplateArgs().asArray(), [&](const TemplateArgument &A) {
+              return A.getKind() == TemplateArgument::Type &&
+                     A.getAsType().getCanonicalType().getUnqualifiedType() ==
+                         Pointee.getUnqualifiedType();
+            });
+      });
+    };
+    const bool bPoints =
+        Points(Definition) ||
         !Definition->forallBases([&](const CXXRecordDecl *Base) {
           return !Base->hasDefinition() || !Points(Base->getDefinition());
-        }))
+        });
+    const bool bHoldsPointer =
+        HoldsPointer(Definition) ||
+        !Definition->forallBases([&](const CXXRecordDecl *Base) {
+          return !Base->hasDefinition() ||
+                 !HoldsPointer(Base->getDefinition());
+        });
+    if (bPoints && bHoldsPointer)
       return;
   }
   llvm::SmallVector<TemplateArgument, 4> Work(Class->getTemplateArgs().asArray());
@@ -10769,7 +10818,7 @@ void CVerification::entriesFinding(const CInstruction &Made, EEntriesHow How,
   bool bOwn = false, bByValue = false;
   const FieldDecl *Member = entriesPlace(Place, bOwn, bByValue);
   if (!Member) {
-    entriesInside(Made, How, Place, Of, At, bUnconst);
+    entriesInside(Made, How, Place, Of, At, bUnconst, Key, S);
     return;
   }
   entriesJudge(Made, How, Member, bOwn, bByValue, Place, Of, At, Key, S);
@@ -10777,9 +10826,11 @@ void CVerification::entriesFinding(const CInstruction &Made, EEntriesHow How,
 
 void CVerification::entriesInside(const CInstruction &Made, EEntriesHow How,
                                   unsigned Place, const CXXRecordDecl *Of,
-                                  const void *At, bool bUnconst) {
+                                  const void *At, bool bUnconst,
+                                  const COperand *Key, CState *S) {
   if (!Of)
     return;
+  const unsigned Inside = Place;
   // The whole object (past a trailing `Any`).
   bool bAny = false;
   while (!Solver.place(Place).Path.empty() &&
@@ -10818,9 +10869,10 @@ void CVerification::entriesInside(const CInstruction &Made, EEntriesHow How,
   if (entriesOwnRoot(Object, First, bThisItself, Start))
     entriesOwnPath(Object, First, Object.Path.size(), bThisItself, Start, bOwn,
                    bByValue);
+  // (The place somewhere in the object, for the fresh-key credit.)
   for (const FieldDecl *Member : Members)
-    entriesJudge(Made, How, Member, bOwn, /*bByValue=*/false, -1, Of, At,
-                 nullptr, nullptr);
+    entriesJudge(Made, How, Member, bOwn, /*bByValue=*/false,
+                 bAny ? static_cast<int>(Inside) : -1, Of, At, Key, S);
 }
 
 void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
@@ -11139,9 +11191,18 @@ void CVerification::freshKeyIndex() {
                                        Method->isImplicitObjectMemberFunction()
                                    ? 1
                                    : 0;
+        // (A listed container's own function doesn't change a key it is
+        // given, a forwarding reference included: the lists' trust.)
+        const bool bListed = llvm::any_of(
+            Made.ListEffects, [](const CInstruction::CListFact &Fact) {
+              return Fact.Operand == 0 &&
+                     Fact.Receiver == EListReceiver::Collection;
+            });
         for (unsigned k = 0; k < Made.Operands.size(); ++k) {
           bool bChanges = false;
-          if (k < Shift)
+          if (bListed && k >= Shift)
+            bChanges = false;
+          else if (k < Shift)
             bChanges = !Method->isConst();
           else if (!Called || k - Shift >= Called->getNumParams())
             bChanges = true;
@@ -11261,13 +11322,7 @@ bool CVerification::freshKeyOrigin(unsigned Place,
       const auto It = Credits->FreshKeyOf.find(Capture);
       if (It == Credits->FreshKeyOf.end() || !It->second)
         return false;
-      const CPlace &Of = Solver.place(static_cast<unsigned>(Collection));
-      size_t First = 0;
-      bool bThisItself = false;
-      const CXXRecordDecl *Class = nullptr;
-      if (!entriesOwnRoot(Of, First, bThisItself, Class) || !bThisItself ||
-          Of.Path.size() != First + 1 || Of.Path[First].Kind != EStep::Field ||
-          Of.Path[First].Declaration != It->second)
+      if (freshKeyOwnMember(static_cast<unsigned>(Collection)) != It->second)
         return false;
       continue;
     }
@@ -11302,7 +11357,15 @@ bool CVerification::freshKeyWrite(const CReachingStore &Write, unsigned Place,
       const int Of = Met != FreshCollections.end()
                          ? Met->second
                          : Single(Call.Operands[Fact.Operand]);
-      if (Of < 0 || !freshKeyExact(Solver.place(static_cast<unsigned>(Of))))
+      if (Of < 0)
+        return false;
+      // A place that names no one object (an offset other than 0 into what
+      // a pointer points to, `p[1].m_Items`: `Any`) is the removal's when
+      // both are written alike (sameForm: the same steps, the same constant
+      // offsets, from the same places).
+      if (!freshKeyExact(Solver.place(static_cast<unsigned>(Of))) &&
+          !(FreshRemovalOperand &&
+            sameForm(Call.Operands[Fact.Operand], *FreshRemovalOperand, 0)))
         return false;
       if (Collection < 0)
         Collection = Of;
@@ -11346,6 +11409,107 @@ bool CVerification::freshKeyWrite(const CReachingStore &Write, unsigned Place,
   }
 }
 
+bool CVerification::sameForm(const COperand &Left, const COperand &Right,
+                            unsigned Depth) {
+  if (Depth > 16 || Left.Kind != Right.Kind)
+    return false;
+  switch (Left.Kind) {
+  case EOperand::Place:
+  case EOperand::Address:
+  case EOperand::Object:
+    return Left.Id == Right.Id;
+  case EOperand::Register:
+    break;
+  case EOperand::None:
+  case EOperand::Null:
+  case EOperand::Function:
+  case EOperand::Number:
+  case EOperand::Unknown:
+    return false;
+  }
+  const auto LeftDefinitions = Definitions.find(Left.Id);
+  const auto RightDefinitions = Definitions.find(Right.Id);
+  if (LeftDefinitions == Definitions.end() ||
+      RightDefinitions == Definitions.end() ||
+      LeftDefinitions->second.size() != 1 ||
+      RightDefinitions->second.size() != 1)
+    return false;
+  const auto [LeftBlock, LeftIndex] = LeftDefinitions->second.front();
+  const auto [RightBlock, RightIndex] = RightDefinitions->second.front();
+  const CInstruction &A = IR.Blocks[LeftBlock].Instructions[LeftIndex];
+  const CInstruction &B = IR.Blocks[RightBlock].Instructions[RightIndex];
+  // (An object and its address designate one object: `fg_RandomID(p[1].m_M)`
+  // gives the address, `p[1].m_M.f_Remove(K)` the object.)
+  if (A.Op != B.Op && A.Op == EOp::Addr)
+    return sameForm(A.Target, Right, Depth + 1);
+  if (A.Op != B.Op && B.Op == EOp::Addr)
+    return sameForm(Left, B.Target, Depth + 1);
+  if (A.Op != B.Op || A.Declaration != B.Declaration)
+    return false;
+  switch (A.Op) {
+  case EOp::Field:
+  case EOp::Base:
+  case EOp::Element:
+    return A.Index == B.Index && sameForm(A.Target, B.Target, Depth + 1);
+  case EOp::Deref:
+  case EOp::Addr:
+  case EOp::Load:
+    return sameForm(A.Target, B.Target, Depth + 1);
+  case EOp::PtrAdd:
+    return A.bOffsetKnown && B.bOffsetKnown && A.Offset == B.Offset &&
+           !A.Operands.empty() && !B.Operands.empty() &&
+           sameForm(A.Operands[0], B.Operands[0], Depth + 1);
+  default:
+    return false;
+  }
+}
+
+bool CVerification::entriesLocalFollowed(unsigned Place) {
+  const CPlace &Local = Solver.place(Place);
+  if (Local.Root != ERoot::Local || !Local.Path.empty())
+    return false;
+  bool bUsed = false;
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Made : Block.Instructions)
+      for (unsigned k = 0; k < Made.Operands.size(); ++k) {
+        if (Made.Operands[k].Kind != EOperand::Address ||
+            Made.Operands[k].Id != Place)
+          continue;
+        bUsed = true;
+        if (Made.Op != EOp::Store || k != 0 ||
+            Made.Target.Kind != EOperand::Place ||
+            !Solver.isExact(Made.Target.Id) ||
+            Solver.place(Made.Target.Id).Root != ERoot::Local ||
+            !Solver.place(Made.Target.Id).Path.empty())
+          return false;
+        // Each load of that pointer local: only loaded from, stored into or
+        // dereferenced (usedOnlyAs follows addresses and dereferences).
+        const unsigned Pointer = Made.Target.Id;
+        for (const CBlock &Each : IR.Blocks)
+          for (const CInstruction &Load : Each.Instructions)
+            if (Load.Op == EOp::Load && Load.Target.Kind == EOperand::Place &&
+                Load.Target.Id == Pointer &&
+                !usedOnlyAs(Load, [](const CInstruction &User,
+                                     unsigned iOperand) {
+                  return (User.Op == EOp::Load || User.Op == EOp::Store) &&
+                         iOperand == TargetOperand;
+                }))
+              return false;
+      }
+  return bUsed;
+}
+
+const FieldDecl *CVerification::freshKeyOwnMember(unsigned Place) const {
+  const CPlace &Of = Solver.place(Place);
+  bool bOwn = false, bByValue = false;
+  const FieldDecl *Member = entriesPlace(Place, bOwn, bByValue);
+  if (!Member || !bOwn || Of.Path.empty() ||
+      Of.Path.back().Kind != EStep::Field ||
+      Of.Path.back().Declaration != Member)
+    return nullptr;
+  return Member;
+}
+
 void CVerification::freshKeyCapture(const CInstruction &Made, CState &S) {
   (void)S;
   if (!Credits || Made.Target.Kind != EOperand::Place)
@@ -11358,7 +11522,7 @@ void CVerification::freshKeyCapture(const CInstruction &Made, CState &S) {
     return;
   freshKeyIndex();
   const FieldDecl *Member = nullptr;
-  if (*bFreshKeys && IR.Kind == ERootKind::Function) {
+  if (*bFreshKeys) {
     int Collection = -1;
     const CReachingStore Self{CurrentBlock, CurrentIndex, &Made, true};
     // Of a capture by reference, the variable it refers to: a key made
@@ -11386,10 +11550,7 @@ void CVerification::freshKeyCapture(const CInstruction &Made, CState &S) {
     } else
       bFresh = freshKeyWrite(Self, Made.Target.Id, Collection, 0);
     if (bFresh && Collection >= 0)
-      if (const CPlace &Of = Solver.place(static_cast<unsigned>(Collection));
-          Of.Root == ERoot::This && Of.Path.size() == 1 &&
-          Of.Path[0].Kind == EStep::Field)
-        Member = dyn_cast_or_null<FieldDecl>(Of.Path[0].Declaration);
+      Member = freshKeyOwnMember(static_cast<unsigned>(Collection));
   }
   const auto [It, bNew] = Credits->FreshKeyOf.try_emplace(Field, Member);
   if (!bNew && It->second != Member)
