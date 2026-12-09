@@ -1513,6 +1513,33 @@ std::optional<EOwnActorMisuse> ownActorMisuse(const ValueDecl *Declared);
 /// object of the code of its function or its object (provenOwnObject).
 bool declaredOwnActor(const ValueDecl *Declared);
 
+/// What a declaration is to the own object of the actor by itself: the
+/// declaration part of provenOwnObject and isOwnActorObject, which the phase
+/// rows ask of the steps of a place (CVerification::entriesPlace).
+enum class EOwnActorDeclaration {
+  None,
+  /// A data member that, read on the own object, is the own actor: the member
+  /// DelegatedActorImplementationMacro declares, `m_pThis`, or one declared
+  /// `DMibOwnActor`.
+  Member,
+  /// A data member that is the own actor read on `this` itself (or the
+  /// explicit object): a hand-written `m_pThis` of a helper, a name the
+  /// checks still trust (setNamedOwnObject).
+  NamedMember,
+  /// A parameter declared `DMibOwnActor`: the own actor while it isn't given
+  /// another value.
+  DeclaredParameter,
+  /// A parameter named for it, `_pThis` of a static or free function of a
+  /// phase or of a helper's constructor (setNamedOwnObject).
+  NamedParameter,
+  /// The actor parameter of a static or free function
+  /// (isActorObjectParameter).
+  ActorParameter,
+};
+/// Of \p Declared: what it is to the own object (the first kind above that
+/// applies).
+EOwnActorDeclaration ownActorDeclaration(const ValueDecl *Declared);
+
 /// Whether \p E is in the construction a construction function makes with
 /// what it is given (NMib::fg_ConstructObject, a member of NMib::TCConstruct,
 /// which `fg_Construct` gives on to, `std::construct_at`): its arguments are

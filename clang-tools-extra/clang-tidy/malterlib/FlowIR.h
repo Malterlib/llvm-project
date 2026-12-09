@@ -17,6 +17,7 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Allocator.h"
 #include "llvm/Support/raw_ostream.h"
@@ -625,6 +626,12 @@ struct CFunctionIR {
   /// held in one is followed through it (CONTRACTS.md §2.2 A5, design (b);
   /// LOWERING.md §19).
   llvm::DenseSet<unsigned> PeeledLocals;
+  /// Of a closure's root, with the lists (CLoweringStats::Lists): its
+  /// captures of the own object of the actor other than `this`, a pointer or
+  /// a reference the maker proves it (isOwnActorObject at the capture,
+  /// `[pThis]` of `auto pThis = m_pThis`): what each points to is the
+  /// closure's own object, as what its `this` capture points to is.
+  llvm::SmallPtrSet<const FieldDecl *, 2> OwnObjectCaptures;
 
   /// The place of \p Place, interned.
   unsigned place(const CPlace &Place);

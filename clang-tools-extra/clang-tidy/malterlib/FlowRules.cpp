@@ -9464,10 +9464,39 @@ const FieldDecl *CVerification::entriesPlace(unsigned Place, bool &bOwn,
   bByValue = false;
   size_t First = 0;
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
+  // The class of what a pointer or reference declared \p Declared refers to.
+  auto ReferredClass = [](const ValueDecl *Declared) {
+    const QualType Type = Declared->getType();
+    return classOf(Type->isPointerType() ? Type->getPointeeType()
+                                         : Type.getNonReferenceType());
+  };
+  // A parameter that is the own object while it isn't given another value
+  // (the shared predicate's declaration part, ownActorDeclaration): what it
+  // was given is its referent as the root starts.
+  auto OwnParameter = [](const Decl *Declared) {
+    const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(declaredAs(Declared));
+    switch (ownActorDeclaration(Parameter)) {
+    case EOwnActorDeclaration::DeclaredParameter:
+    case EOwnActorDeclaration::NamedParameter:
+    case EOwnActorDeclaration::ActorParameter:
+      return Parameter;
+    case EOwnActorDeclaration::None:
+    case EOwnActorDeclaration::Member:
+    case EOwnActorDeclaration::NamedMember:
+      return static_cast<const ParmVarDecl *>(nullptr);
+    }
+    return static_cast<const ParmVarDecl *>(nullptr);
+  };
+  // The object is `this` itself (or the explicit object), where a
+  // hand-written `m_pThis` names the own actor (NamedMember); else the actor
+  // a member or a parameter holds.
+  bool bThisItself = false;
+  const CXXRecordDecl *Class = nullptr;
   switch (Made.Root) {
   case ERoot::This:
     if (IR.Kind == ERootKind::Lambda) {
-      // A closure's own object: what its `this` capture points to.
+      // A closure's own object: what its `this` capture points to, or a
+      // capture the maker proves the own object (OwnObjectCaptures).
       if (!Method || !Method->getParent()->isLambda() ||
           Made.Path.size() < 2 || Made.Path[0].Kind != EStep::Field ||
           Made.Path[1].Kind != EStep::Deref)
@@ -9475,26 +9504,70 @@ const FieldDecl *CVerification::entriesPlace(unsigned Place, bool &bOwn,
       llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
       FieldDecl *ThisCapture = nullptr;
       Method->getParent()->getCaptureFields(Captures, ThisCapture);
-      if (!ThisCapture || Made.Path[0].Declaration != ThisCapture)
+      const auto *Captured =
+          dyn_cast_or_null<FieldDecl>(Made.Path[0].Declaration);
+      if (!Captured || (Captured != ThisCapture &&
+                        !IR.OwnObjectCaptures.contains(Captured)))
         return Member;
+      bThisItself = Captured == ThisCapture;
+      Class = ReferredClass(Captured);
       First = 2;
     } else if (IR.Kind != ERootKind::Function &&
                IR.Kind != ERootKind::DefaultInitializer)
       return Member;
+    else {
+      bThisItself = true;
+      Class = Method ? Method->getParent() : nullptr;
+    }
     break;
   case ERoot::ParamReferent:
-    // The explicit object of its body.
-    if (!Method || !Method->isExplicitObjectMemberFunction() ||
-        Made.Anchor != Method->getParamDecl(0))
+    // The explicit object of its body, or a reference parameter that is the
+    // own object.
+    if (Method && Method->isExplicitObjectMemberFunction() &&
+        Made.Anchor == Method->getParamDecl(0)) {
+      bThisItself = true;
+      Class = classOf(Method->getParamDecl(0)->getType());
+    } else if (const ParmVarDecl *Parameter =
+                   OwnParameter(static_cast<const Decl *>(Made.Anchor)))
+      Class = ReferredClass(Parameter);
+    else
       return Member;
     break;
   case ERoot::Local:
+    // What a pointer parameter that is the own object points to as the root
+    // starts, `_pApp->`.
+    if (const ParmVarDecl *Parameter =
+            OwnParameter(static_cast<const Decl *>(Made.Anchor));
+        Parameter && !Made.Path.empty() &&
+        Made.Path[0].Kind == EStep::Deref &&
+        Parameter->getType()->isPointerType()) {
+      Class = ReferredClass(Parameter);
+      First = 1;
+      break;
+    }
+    return Member;
+  case ERoot::Captured: {
+    // What a closure's capture by reference of a reference the maker proves
+    // the own object refers to, `[&App]` of `auto &App = *m_pThis`.
+    const auto *Variable =
+        dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Made.Anchor));
+    if (IR.Kind != ERootKind::Lambda || !Method ||
+        !Method->getParent()->isLambda() || !Variable ||
+        !Variable->getType()->isReferenceType())
+      return Member;
+    llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
+    FieldDecl *ThisCapture = nullptr;
+    Method->getParent()->getCaptureFields(Captures, ThisCapture);
+    if (!IR.OwnObjectCaptures.contains(Captures.lookup(Variable)))
+      return Member;
+    Class = ReferredClass(Variable);
+    break;
+  }
   case ERoot::Global:
   case ERoot::ThreadLocal:
   case ERoot::StaticLiteral:
   case ERoot::Temporary:
   case ERoot::Heap:
-  case ERoot::Captured:
   case ERoot::ReturnSlot:
   case ERoot::Exception:
   case ERoot::Synthetic:
@@ -9505,21 +9578,42 @@ const FieldDecl *CVerification::entriesPlace(unsigned Place, bool &bOwn,
   // Each step to the member: by value while each member named is one of the
   // class reached (or of a base of it); a member of another class is what
   // an owner reached owns (the solver steps through an owner to what it
-  // owns without a dereference).
-  const CXXRecordDecl *Class = nullptr;
-  if (First == 0 && Made.Root == ERoot::This && Method)
-    Class = Method->getParent();
-  else if (First == 2)
-    Class = classOf(cast<FieldDecl>(Made.Path[0].Declaration)
-                        ->getType()
-                        ->getPointeeType());
-  else if (Made.Root == ERoot::ParamReferent && Method)
-    Class = classOf(Method->getParamDecl(0)->getType());
+  // owns without a dereference). A member that is the own actor, read on the
+  // own object (ownActorDeclaration: the delegated `m_pThis`, `DMibOwnActor`;
+  // a hand-written `m_pThis` only on `this` itself), points to the own object
+  // again, not by value.
+  // A parameter or a capture that is the own object holds it, not by value.
+  if (!bThisItself)
+    bByValue = false;
   for (size_t i = First; i < static_cast<size_t>(iMember) + 1; ++i) {
     const CStep &Step = Made.Path[i];
     switch (Step.Kind) {
     case EStep::Field: {
       const auto *Field = dyn_cast_or_null<FieldDecl>(Step.Declaration);
+      if (Field && i + 1 < static_cast<size_t>(iMember) &&
+          Made.Path[i + 1].Kind == EStep::Deref) {
+        bool bHolds = false;
+        switch (ownActorDeclaration(Field)) {
+        case EOwnActorDeclaration::Member:
+          bHolds = true;
+          break;
+        case EOwnActorDeclaration::NamedMember:
+          bHolds = bThisItself && i == First;
+          break;
+        case EOwnActorDeclaration::None:
+        case EOwnActorDeclaration::DeclaredParameter:
+        case EOwnActorDeclaration::NamedParameter:
+        case EOwnActorDeclaration::ActorParameter:
+          break;
+        }
+        if (bHolds) {
+          bThisItself = false;
+          bByValue = false;
+          Class = ReferredClass(Field);
+          ++i;
+          break;
+        }
+      }
       const auto *Declaring =
           Field ? dyn_cast<CXXRecordDecl>(Field->getParent()) : nullptr;
       if (!Field || Field->getType()->isReferenceType() || !Class ||

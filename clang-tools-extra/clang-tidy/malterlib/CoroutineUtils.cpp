@@ -9807,37 +9807,66 @@ bool declaredOwnActor(const ValueDecl *Declared) {
   return ownActorMisuse(Declared) == EOwnActorMisuse::None;
 }
 
-static bool namedOwnObjectStopped(const Expr *E) {
+/// The kind of a name rule \p Declared is credited by, K1 to K3 (above), by
+/// its declaration; null where none is (or the names aren't used).
+static const char *namedOwnObjectKind(const ValueDecl *Declared) {
   // The declaration decides where it is written (also a misuse, which credits
   // nothing); the names, where they are used, only elsewhere.
-  if (!NamedOwnObject)
-    return false;
-  auto NamedForIt = [](const ValueDecl *Decl) {
-    return Decl->getIdentifier() && identifierTextOf(Decl).ends_with("This") &&
-           !ownActorMisuse(Decl);
-  };
+  if (!NamedOwnObject || !Declared || !Declared->getIdentifier() ||
+      !identifierTextOf(Declared).ends_with("This") || ownActorMisuse(Declared))
+    return nullptr;
   auto Helper = [](const DeclContext *Class) {
     return !derivesFrom(dyn_cast_or_null<CXXRecordDecl>(Class), {"CActor"});
   };
+  if (const auto *Parameter = dyn_cast<ParmVarDecl>(Declared)) {
+    const auto *Function = dyn_cast<FunctionDecl>(Parameter->getDeclContext());
+    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
+    if (!Function)
+      return nullptr;
+    if ((!Method || Method->isStatic()) && contextPhases(Function))
+      return "K1";
+    return isa_and_nonnull<CXXConstructorDecl>(Method) &&
+                   Helper(Method->getParent())
+               ? "K2"
+               : nullptr;
+  }
+  const auto *Field = dyn_cast<FieldDecl>(Declared);
+  return Field && Field->getType()->isPointerType() &&
+                 Helper(Field->getParent())
+             ? "K3"
+             : nullptr;
+}
+
+EOwnActorDeclaration ownActorDeclaration(const ValueDecl *Declared) {
+  if (!Declared)
+    return EOwnActorDeclaration::None;
+  if (const auto *Field = dyn_cast<FieldDecl>(Declared)) {
+    if (declaredByDelegatedActorMacro(Field) || declaredOwnActor(Field))
+      return EOwnActorDeclaration::Member;
+    return namedOwnObjectKind(Field) ? EOwnActorDeclaration::NamedMember
+                                     : EOwnActorDeclaration::None;
+  }
+  if (!isa<ParmVarDecl>(Declared))
+    return EOwnActorDeclaration::None;
+  if (declaredOwnActor(Declared))
+    return EOwnActorDeclaration::DeclaredParameter;
+  if (namedOwnObjectKind(Declared))
+    return EOwnActorDeclaration::NamedParameter;
+  return isActorObjectParameter(Declared) ? EOwnActorDeclaration::ActorParameter
+                                          : EOwnActorDeclaration::None;
+}
+
+static bool namedOwnObjectStopped(const Expr *E) {
   if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
     const auto *Parameter = dyn_cast<ParmVarDecl>(Ref->getDecl());
-    const auto *Function =
-        Parameter ? dyn_cast<FunctionDecl>(Parameter->getDeclContext())
-                  : nullptr;
-    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
-    if (!Function || !NamedForIt(Parameter) || !isUnchangedAt(Ref))
-      return false;
-    if ((!Method || Method->isStatic()) && contextPhases(Function))
-      return listedNamedOwnObject(Parameter, "K1");
-    return isa_and_nonnull<CXXConstructorDecl>(Method) &&
-           Helper(Method->getParent()) &&
-           listedNamedOwnObject(Parameter, "K2");
+    const char *Kind = namedOwnObjectKind(Parameter);
+    return Kind && isUnchangedAt(Ref) &&
+           listedNamedOwnObject(Parameter, Kind);
   }
   const auto *Member = dyn_cast<MemberExpr>(E);
   const auto *Field =
       Member ? dyn_cast<FieldDecl>(Member->getMemberDecl()) : nullptr;
-  return Field && NamedForIt(Field) && Field->getType()->isPointerType() &&
-         Helper(Field->getParent()) &&
+  return Field && namedOwnObjectKind(Field) &&
          namesThis(Member->getBase()->IgnoreParenImpCasts()) &&
          listedNamedOwnObject(Field, "K3");
 }
@@ -9881,8 +9910,8 @@ static EProvenOwn provenOwnObjectImpl(const Expr *E, int Depth) {
   // read on a proven object.
   if (const auto *Member = dyn_cast<MemberExpr>(E))
     return isa<FieldDecl>(Member->getMemberDecl()) &&
-                   (declaredByDelegatedActorMacro(Member->getMemberDecl()) ||
-                    declaredOwnActor(Member->getMemberDecl())) &&
+                   ownActorDeclaration(Member->getMemberDecl()) ==
+                       EOwnActorDeclaration::Member &&
                    provenOwnObjectImpl(Member->getBase(), Depth + 1) !=
                        EProvenOwn::No
                ? EProvenOwn::Held
@@ -9890,7 +9919,9 @@ static EProvenOwn provenOwnObjectImpl(const Expr *E, int Depth) {
   const auto *Ref = dyn_cast<DeclRefExpr>(E);
   // A parameter declared `DMibOwnActor`, given another value nowhere before.
   if (Ref && isa<ParmVarDecl>(Ref->getDecl()) &&
-      declaredOwnActor(Ref->getDecl()) && isUnchangedAt(Ref))
+      ownActorDeclaration(Ref->getDecl()) ==
+          EOwnActorDeclaration::DeclaredParameter &&
+      isUnchangedAt(Ref))
     return EProvenOwn::Held;
   const auto *Local = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr;
   if (!Local || !Local->hasLocalStorage() || isa<ParmVarDecl>(Local) ||

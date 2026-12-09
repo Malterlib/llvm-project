@@ -7967,6 +7967,28 @@ bool CLowering::run() {
 }
 
 void CLowering::markListEffects() {
+  // Of a closure: its captures of the own object other than `this`, a
+  // pointer to it or a reference to it the maker proves by what it is made
+  // from (isOwnActorObject, the walk's predicate, at the capture's
+  // initializer in the maker's code): `[pThis]` of `auto pThis = m_pThis`.
+  if (Root.Kind == ERootKind::Lambda && Root.Lambda)
+    for (const auto &[Capture, Init] :
+         llvm::zip(Root.Lambda->captures(), Root.Lambda->capture_inits())) {
+      if (!Capture.capturesVariable() || !Init)
+        continue;
+      const FieldDecl *Field = captureField(Root.Lambda, Capture.getCapturedVar());
+      if (!Field)
+        continue;
+      const QualType Type = Field->getType();
+      const QualType Referent =
+          Type->isPointerType()     ? Type->getPointeeType()
+          : Type->isReferenceType() ? Type.getNonReferenceType()
+                                    : QualType();
+      if (Referent.isNull() || !Referent->getAsCXXRecordDecl() ||
+          !isOwnActorObject(Init, &Context))
+        continue;
+      IR.OwnObjectCaptures.insert(Field);
+    }
   // Of each call and construct lowered from an expression: by the callee's
   // declaration, the operands it consumes or binds to an rvalue reference,
   // and what it does to each operand that is a listed container
