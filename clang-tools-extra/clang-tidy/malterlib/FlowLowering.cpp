@@ -8021,6 +8021,17 @@ void CLowering::markListEffects() {
         continue;
       IR.OwnObjectCaptures.insert(Field);
     }
+  if (Root.Kind == ERootKind::Lambda && Root.Lambda &&
+      !runsWhereItIs(Root.Lambda, Context))
+    IR.bNeverMade = true;
+  // Of a closure: the constructor or destructor that makes it and runs it
+  // before it ends (the walk's definitions).
+  if (Root.Kind == ERootKind::Lambda && Root.Lambda && Root.Lambda->getBody() &&
+      !inDeferredLambda(Root.Lambda->getBody(), Context))
+    if (const auto *Making = dyn_cast_or_null<CXXMethodDecl>(
+            enclosingPhaseFunction(Root.Lambda->getBody(), Context));
+        Making && isa<CXXConstructorDecl, CXXDestructorDecl>(Making))
+      IR.MadeIn = Making->getParent();
   // Of each call and construct lowered from an expression: by the callee's
   // declaration, the operands it consumes or binds to an rvalue reference,
   // and what it does to each operand that is a listed container
@@ -8039,13 +8050,17 @@ void CLowering::markListEffects() {
                                      Method->isImplicitObjectMemberFunction()
                                  ? 1
                                  : 0;
+      // (Not of a const rvalue, which can't be moved from: a `const &&`
+      // qualifier, an rvalue reference to const.)
       if (Shift && !Made.Operands.empty() &&
-          Method->getRefQualifier() == RQ_RValue)
+          Method->getRefQualifier() == RQ_RValue && !Method->isConst())
         Made.RvalueBound |= 1u;
       for (unsigned k = Shift; k < Made.Operands.size() && k < 32; ++k)
-        if (k - Shift < Callee->getNumParams() &&
-            Callee->getParamDecl(k - Shift)->getType()->isRValueReferenceType())
-          Made.RvalueBound |= 1u << k;
+        if (k - Shift < Callee->getNumParams())
+          if (const QualType Type = Callee->getParamDecl(k - Shift)->getType();
+              Type->isRValueReferenceType() &&
+              !Type.getNonReferenceType().isConstQualified())
+            Made.RvalueBound |= 1u << k;
       // The objects a swap or an exchange replaces whole, each as the operand
       // it was lowered from (as HolderChanged's).
       for (const Expr *Object : replacedObjects(cast<Expr>(Made.Source)))
@@ -8057,13 +8072,42 @@ void CLowering::markListEffects() {
             Made.Replaced |= 1u << k;
             break;
           }
+      if (const auto *Called = dyn_cast<CallExpr>(cast<Expr>(Made.Source)))
+        Made.bStandardInert = standardCallsNothing(Called);
+      if (Callee->getBody()) {
+        llvm::SmallPtrSet<const clang::Type *, 4> Types;
+        instantiationTypes(Callee, Types);
+        for (unsigned k = Shift; !Types.empty() && k < Made.Operands.size() &&
+                                 k < 32 && k - Shift < Callee->getNumParams();
+             ++k) {
+          const QualType Given =
+              Callee->getParamDecl(k - Shift)->getType()->getPointeeType();
+          const CXXRecordDecl *Holder =
+              Given.isNull() ? nullptr : Given->getAsCXXRecordDecl();
+          if (!Given.isNull() && madeWith(Given, Types, Context) &&
+              !(Holder && Holder->hasDefinition() &&
+                derivesFromActorClass(Holder)))
+            Made.GivenToGeneric |= 1u << k;
+        }
+      }
       const CMemberCall Call = memberCallOf(Made.Source, true);
       // The object a member function is called on, as written.
       if (Shift && !Made.Operands.empty()) {
-        const QualType Object = !Made.ObjectType.isNull()
-                                    ? Made.ObjectType.getNonReferenceType()
-                                    : Context.getCanonicalTagType(
-                                          Method->getParent());
+        QualType Object = !Made.ObjectType.isNull()
+                              ? Made.ObjectType.getNonReferenceType()
+                              : Context.getCanonicalTagType(
+                                    Method->getParent());
+        // A function of a base of a listed container called on it,
+        // `mp_List.f_ClearBase()`: the listed container, as written (the
+        // lists name the functions of its bases too).
+        if (!isListedContainer(Object, Context) && Call)
+          if (const Expr *Written = Call->getImplicitObjectArgument()) {
+            QualType Type = Written->IgnoreParenImpCasts()->getType();
+            if (Call->isArrow() && Type->isPointerType())
+              Type = Type->getPointeeType();
+            if (isListedContainer(Type.getNonReferenceType(), Context))
+              Object = Type.getNonReferenceType();
+          }
         if (isListedContainer(Object, Context)) {
           CListUse Use;
           Use.Callee = Callee;
@@ -8077,6 +8121,18 @@ void CLowering::markListEffects() {
                Effect.Key,
                Effect.Effect == EListEffect::MovesElements &&
                    isRemovingName(Method, Stats.Lists->RemovingMethods)});
+          // (The operand its key is given as.)
+          if (Effect.Key)
+            for (unsigned k = 1; k < Made.OperandSources.size() &&
+                                 k < Made.Operands.size();
+                 ++k)
+              if (const auto *Given =
+                      dyn_cast_or_null<Expr>(Made.OperandSources[k]);
+                  Given && Given->IgnoreParenImpCasts() ==
+                               Effect.Key->IgnoreParenImpCasts()) {
+                Made.ListEffects.back().KeyOperand = static_cast<int>(k);
+                break;
+              }
           // The argument it unlinks an entry it is given from whatever list
           // holds it (EntryUnlinkingMethods): an entry, not a listed
           // container, so not among the arguments below.
@@ -8127,9 +8183,12 @@ void CLowering::markListEffects() {
           Use.iParameter = k - Shift;
         }
         const CListEffect Effect = listEffectOf(Use, *Stats.Lists, Context);
-        Made.ListEffects.push_back({k, Effect.Effect,
-                                    EListReceiver::Collection,
-                                    Effect.Parameter, Effect.Key});
+        Made.ListEffects.push_back(
+            {k, Effect.Effect, EListReceiver::Collection, Effect.Parameter,
+             Effect.Key, false,
+             // (An argument's Lookup: a function of FreshKeyFunctions.)
+             Use.Operand == EListOperand::Argument &&
+                 Effect.Effect == EListEffect::Lookup});
       }
     }
 }
@@ -8923,7 +8982,8 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
                         llvm::function_ref<bool(const FieldDecl *)> Set,
                         llvm::function_ref<bool(const FieldDecl *)> Const,
                         llvm::function_ref<bool(const FunctionDecl *)> Calls,
-                        llvm::function_ref<bool(QualType)> Holds) {
+                        llvm::function_ref<bool(QualType)> Holds,
+                        llvm::function_ref<bool(QualType)> CastTo) {
   // The code of the root: what lowerRoot lowers, and the default member
   // initializers a constructor runs (each a node of every constructor's).
   llvm::SmallVector<const Stmt *, 4> Code;
@@ -8960,15 +9020,25 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
     CCastAwayConstFacts &Facts;
     llvm::function_ref<bool(const FieldDecl *)> Set, Const;
     llvm::function_ref<bool(const FunctionDecl *)> Calls;
-    llvm::function_ref<bool(QualType)> Holds;
+    llvm::function_ref<bool(QualType)> Holds, CastTo;
     bool bSet = false, bConst = false, bCast = false, bHolder = false;
     CScan(ASTContext &Context, CCastAwayConstFacts &Facts,
           llvm::function_ref<bool(const FieldDecl *)> Set,
           llvm::function_ref<bool(const FieldDecl *)> Const,
           llvm::function_ref<bool(const FunctionDecl *)> Calls,
-          llvm::function_ref<bool(QualType)> Holds)
+          llvm::function_ref<bool(QualType)> Holds,
+          llvm::function_ref<bool(QualType)> CastTo)
         : Context(Context), Facts(Facts), Set(Set), Const(Const),
-          Calls(Calls), Holds(Holds) {}
+          Calls(Calls), Holds(Holds), CastTo(CastTo) {}
+    // A cast that can remove const to a type (or what it refers or points
+    // to) CastTo accepts.
+    void castTo(QualType Type) {
+      if (!CastTo || bSet || Type.isNull() || Type->isDependentType())
+        return;
+      if (Type->isReferenceType() || Type->isPointerType())
+        Type = Type->getPointeeType();
+      bSet = CastTo(Type);
+    }
     // Of \p Type, or what it refers or points to: what Holds accepts.
     void holds(QualType Type) {
       if (!Holds || bSet || Type.isNull())
@@ -9034,16 +9104,19 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
       return true;
     }
     // A cast that can remove const, or a cast helper's call.
-    bool VisitCXXConstCastExpr(CXXConstCastExpr *) {
+    bool VisitCXXConstCastExpr(CXXConstCastExpr *E) {
       bCast = true;
+      castTo(E->getType());
       return true;
     }
-    bool VisitCStyleCastExpr(CStyleCastExpr *) {
+    bool VisitCStyleCastExpr(CStyleCastExpr *E) {
       bCast = true;
+      castTo(E->getType());
       return true;
     }
-    bool VisitCXXFunctionalCastExpr(CXXFunctionalCastExpr *) {
+    bool VisitCXXFunctionalCastExpr(CXXFunctionalCastExpr *E) {
       bCast = true;
+      castTo(E->getType());
       return true;
     }
     void holder(const Stmt *S) {
@@ -9078,7 +9151,7 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
         TraverseStmt(Operator->getBody());
       return true;
     }
-  } Scan(Context, Facts, Set, Const, Calls, Holds);
+  } Scan(Context, Facts, Set, Const, Calls, Holds, CastTo);
   for (const Stmt *Each : Code)
     if (Each)
       Scan.TraverseStmt(const_cast<Stmt *>(Each));

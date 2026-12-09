@@ -287,6 +287,16 @@ bool CFlowEngine::phaseScoped(const CRoot &Root) {
           It->second = !Held.empty() || !Elements.empty();
         }
         return It->second;
+      },
+      // What a cast that takes const away gives of a listed container or a
+      // holder (a getter's `const_cast<TCMap<...> &>(f_Items())`, which names
+      // no member): the rows judge the members it may be (entriesInside).
+      [this](QualType Type) {
+        if (isListedContainer(Type.getNonReferenceType(), Context))
+          return true;
+        llvm::SmallVector<const FieldDecl *, 4> Held, Elements;
+        phaseHeldEntries(Type, Held, Elements, Context);
+        return !Held.empty() || !Elements.empty();
       });
   PhaseScoped[Key] = bScoped;
   return bScoped;

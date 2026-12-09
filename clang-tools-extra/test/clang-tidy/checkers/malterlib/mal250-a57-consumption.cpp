@@ -1,4 +1,5 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
 
 // Assignment 57 item 2 (the fourth audit, P2): consumption is decided by the callee's declaration and the object's own
 // value category (consumesObject), whatever made the rvalue: a cast, a C-style cast, a member of a moved holder, as

@@ -147,6 +147,40 @@ void heldFields(QualType Type,
                 llvm::function_ref<bool(const FieldDecl *)> Holds,
                 llvm::SmallVectorImpl<const FieldDecl *> &Held);
 
+/// Whether \p Call is of a function of the standard library that calls
+/// nothing it is given (not `std::invoke`, `std::apply`, `std::bind`,
+/// `std::visit`, `std::async` and the like, nor one given a function, a
+/// function pointer or a class with a call operator): an iterator given to
+/// it, `std::distance`, can't remove there. The walk's and the lowering's
+/// one definition.
+bool standardCallsNothing(const CallExpr *Call);
+
+/// The types the template instantiations \p Owner's code is in are made
+/// with (its function's and enclosing classes' template type arguments), and
+/// what they are made from (their pointees, elements, own arguments).
+void instantiationTypes(const Decl *Owner,
+                        llvm::SmallPtrSetImpl<const clang::Type *> &Out);
+
+/// Whether \p Type, or what it is made from, is one of \p Types
+/// (instantiationTypes).
+bool madeWith(QualType Type,
+              const llvm::SmallPtrSetImpl<const clang::Type *> &Types,
+              const ASTContext &Context);
+
+/// The names of the member functions that replace or end what a holder
+/// holds (`mp_pState.f_Clear()`, `f_Detach()` of an owning pointer,
+/// `mp_State.f_CreateNew()` of a `TCOptional<CState>`): the walk's matcher
+/// and replacesHeld read them.
+llvm::ArrayRef<llvm::StringRef> holderReplacingNames();
+
+/// Whether \p Method, called on an object of \p Record, replaces or ends what
+/// the object holds (actor-phase.rst: "A non-const member function of a
+/// holder without a body is a change at the call"): a function of
+/// holderReplacingNames of an owner of OwnerTypes, or of any record one that
+/// isn't const and has no body here. One definition for the walk and the
+/// phase rows.
+bool replacesHeld(const CXXMethodDecl *Method, const CXXRecordDecl *Record);
+
 /// Whether \p Record is an actor (`CActor` or a class derived from it), not
 /// only an actor's pimpl struct (`CActorInternal`), each class once.
 bool derivesFromActorClass(const CXXRecordDecl *Record);

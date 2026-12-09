@@ -422,6 +422,14 @@ struct CInstruction {
     /// by its name (RemovingMethods), which ends the holders a container of
     /// holders holds (moving elements only relocates them).
     bool bRemovesElements = false;
+    /// Of an argument a function of FreshKeyFunctions is given (its list
+    /// effect Lookup): the call makes a key fresh in that collection, its
+    /// result (the instruction's target); the phase rows credit a removal by
+    /// that key, unchanged, from the same collection (per removal).
+    bool bFreshKey = false;
+    /// Of a Removes fact with its Key: the operand the key is given as (-1:
+    /// none).
+    int KeyOperand = -1;
   };
   llvm::SmallVector<CListFact, 0> ListEffects;
   /// Of a call and a construct, with ListEffects: bit k (k < 32) when, by the
@@ -434,6 +442,17 @@ struct CInstruction {
   /// a swap or an exchange through the recognised helpers replaces whole
   /// (replacedObjects, the holder operations' helpers).
   uint32_t Replaced = 0;
+  /// Of a call, with ListEffects: a function of the standard library that
+  /// calls nothing it is given (standardCallsNothing, ListEffects: not
+  /// `std::invoke` and the like, nor one given a callable).
+  bool bStandardInert = false;
+  /// Of a call or a construct, with ListEffects: bit k (k < 32) when operand
+  /// k is given by a reference or pointer to code with a body instantiated
+  /// with what it refers or points to (a template's specialization made with
+  /// that type, not an actor): such code's own holder operations aren't
+  /// judged there (generic code), so the phase rows judge a holder given at
+  /// the call.
+  uint32_t GivenToGeneric = 0;
   /// Of an instruction a constructor runs for a member's default member
   /// initializer (its expression, or the member's initialization from it):
   /// that member. A finding of the members that never change there is the
@@ -646,6 +665,16 @@ struct CFunctionIR {
   /// `[pThis]` of `auto pThis = m_pThis`): what each points to is the
   /// closure's own object, as what its `this` capture points to is.
   llvm::SmallPtrSet<const FieldDecl *, 2> OwnObjectCaptures;
+  /// Of a closure root (with the lists): the class whose constructor or
+  /// destructor makes the closure and runs it before it ends (a scope guard
+  /// of it, a local only called there: not inDeferredLambda of its body,
+  /// whose enclosingPhaseFunction is that constructor or destructor), whose
+  /// object it may then remove from by value as they do.
+  const CXXRecordDecl *MadeIn = nullptr;
+  /// Of a closure root (with the lists): it is made where code can't run (a
+  /// branch an `if constexpr` discards, after a return: not runsWhereItIs of
+  /// its lambda expression), so it never runs.
+  bool bNeverMade = false;
 
   /// The place of \p Place, interned.
   unsigned place(const CPlace &Place);

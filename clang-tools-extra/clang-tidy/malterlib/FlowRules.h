@@ -336,6 +336,11 @@ llvm::ArrayRef<CRow> actorEntriesRows();
 /// names (followed for its removals only, the events that pointer is
 /// verified against: Assignment 61 item 3).
 bool entriesFollowed(const Decl *Declared);
+/// Whether \p Field is a reference or a pointer to a listed container itself
+/// declared DMibActorEntries: it names its referent (what is done through it
+/// is done to the collection; keeping the collection in it is no hand-out
+/// where the phases are the same).
+bool entriesReferring(const FieldDecl *Field);
 /// The members the phase rows follow (entriesFollowed) an object of \p Type
 /// holds, for their holders (sinks 3 to 6): \p Held those it holds as a holder
 /// (heldFields: by value at any depth, or owned through an owning pointer of
@@ -477,6 +482,13 @@ struct CCaptureCredits {
     }
   };
   llvm::DenseMap<const Decl *, CEntryCapture> EntryOf;
+  /// Of the phase rows' fresh-key credit (a member declared to lose entries
+  /// by the calls that added them, Owner): by the captured member's
+  /// declaration, the member of the maker's own object every value a by-copy
+  /// capture was made with, in the roots solved so far, is a key made fresh
+  /// for (CVerification::freshKeyOrigin); null where one isn't or they
+  /// disagree.
+  llvm::DenseMap<const Decl *, const FieldDecl *> FreshKeyOf;
   /// Of each outermost definition an entry credit is asked in, the views it
   /// gives to foreign code (foreignViews; a memo: the same for every root of
   /// it).

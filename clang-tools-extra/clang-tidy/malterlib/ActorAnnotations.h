@@ -544,6 +544,17 @@ std::string phaseNames(unsigned Phases);
 /// which run in the same phase as it, being made after the flags were set.
 const FunctionDecl *enclosingPhaseFunction(const Stmt *S, ASTContext &Context);
 
+/// Whether \p Site is in a lambda that can run after what makes it ends, like a
+/// callback kept in a member, which can run after construction: of each lambda
+/// around it, the innermost first, one that doesn't run only while the
+/// function it is made in runs (closureRunsInCall), or a coroutine, which goes
+/// on after it suspends; of one made in a member initializer of a constructor,
+/// a default member initializer or the initializer of a variable that isn't a
+/// local, one that isn't only called there (closureRunsInInitializer). Where
+/// what a lambda is made in can't be told, it can run later.
+/// (The phase rule's and the phase rows' one definition.)
+bool inDeferredLambda(const Stmt *Site, ASTContext &Context);
+
 /// The phases \p Function runs in: those of a `DMibActorPhase` or
 /// `DMibActorPhaseEntry` function. Zero when it isn't one.
 unsigned contextPhases(const FunctionDecl *Function);

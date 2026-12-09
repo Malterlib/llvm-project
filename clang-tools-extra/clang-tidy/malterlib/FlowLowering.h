@@ -278,7 +278,8 @@ std::vector<CRoot> rootsOf(ASTContext &Context,
 /// call; or (\p Calls, the phase rows' entries unlinked by another list)
 /// calls a function \p Calls accepts; or (\p Holds, the phase rows' holders)
 /// names a declaration, an explicit `this` or a call whose type (or what it
-/// refers or points to) \p Holds accepts. Every sink of the rule is an
+/// refers or points to) \p Holds accepts, or has a cast that can remove const
+/// to a type (or what it refers or points to) \p CastTo accepts. Every sink of the rule is an
 /// instruction lowered from such a name, holder operation, cast or call in
 /// the root's own code.
 bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
@@ -287,7 +288,8 @@ bool rootMayChangeFixed(const CRoot &Root, ASTContext &Context,
                         llvm::function_ref<bool(const FieldDecl *)> Const,
                         llvm::function_ref<bool(const FunctionDecl *)> Calls =
                             nullptr,
-                        llvm::function_ref<bool(QualType)> Holds = nullptr);
+                        llvm::function_ref<bool(QualType)> Holds = nullptr,
+                        llvm::function_ref<bool(QualType)> CastTo = nullptr);
 
 /// The debug mode's second, independent answer to rootMayChangeFixed's
 /// question (the gate of the scoping): a plain walk of

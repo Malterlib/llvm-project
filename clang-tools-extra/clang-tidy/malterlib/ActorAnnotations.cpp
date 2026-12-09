@@ -10,6 +10,7 @@
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
 #include "OncePerTypeVisitor.h"
+#include "ValueFlow.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/ParentMapContext.h"
 #include "clang/AST/RecursiveASTVisitor.h"
@@ -1477,6 +1478,67 @@ std::string phaseNames(unsigned Phases) {
     Result += Names[iName];
   }
   return Result;
+}
+
+bool inDeferredLambda(const Stmt *Site, ASTContext &Context) {
+  DynTypedNode Node = DynTypedNode::create(*Site);
+  const Stmt *Child = Site;
+  const LambdaExpr *Inner = nullptr;
+  const CXXCtorInitializer *MemberInitializer = nullptr;
+  for (int Depth = 0; Depth < 256; ++Depth) {
+    const auto Parents = instantiatedParents(Node, Context);
+    if (Parents.empty())
+      return Inner != nullptr;
+    Node = Parents[0];
+    // From its body, also through its call operator, not what initializes
+    // its captures, which runs where it is made.
+    const LambdaExpr *Lambda = Node.get<LambdaExpr>();
+    if (Lambda && Child != Lambda->getBody())
+      Lambda = nullptr;
+    // An Objective-C block's code, which can run after what makes it ends
+    // (round 350).
+    if (closureOfCode(Node, Child) && Node.get<BlockDecl>())
+      return true;
+    const auto *Function = Node.get<FunctionDecl>();
+    if (const auto *Operator = dyn_cast_or_null<CXXMethodDecl>(Function);
+        Operator && Operator->getParent()->isLambda()) {
+      Lambda = lambdaOfCallOperator(Operator, Context);
+      // One made in an initializer, which the parents don't lead to.
+      if (!Lambda)
+        return (Inner && !closureRunsInCall(Operator, Inner, Context)) ||
+               isa_and_nonnull<CoroutineBodyStmt>(Operator->getBody()) ||
+               !closureRunsInInitializer(
+                   Operator->getParent()->getLambdaContextDecl(),
+                   Operator->getParent(), Context);
+    }
+    if (Lambda) {
+      if (Inner &&
+          !closureRunsInCall(Lambda->getCallOperator(), Inner, Context))
+        return true;
+      if (isa_and_nonnull<CoroutineBodyStmt>(
+              Lambda->getCallOperator()->getBody()))
+        return true;
+      Inner = Lambda;
+      Node = DynTypedNode::create(*Lambda);
+      Child = Lambda;
+      continue;
+    }
+    if (const auto *Initialized = Node.get<CXXCtorInitializer>())
+      MemberInitializer = Initialized;
+    if (Function && Child == Function->getBody())
+      return Inner && !closureRunsInCall(Function, Inner, Context);
+    if (Function)
+      return Inner && !closureRunsInInitializer(MemberInitializer,
+                                                Inner->getLambdaClass(),
+                                                Context);
+    if (Node.get<FieldDecl>() ||
+        (Node.get<VarDecl>() && !Node.get<VarDecl>()->hasLocalStorage()))
+      return Inner && !closureRunsInInitializer(Node.get<Decl>(),
+                                                Inner->getLambdaClass(),
+                                                Context);
+    Child = Node.get<Stmt>();
+  }
+  return false;
 }
 
 const FunctionDecl *enclosingPhaseFunction(const Stmt *S, ASTContext &Context) {

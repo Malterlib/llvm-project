@@ -750,7 +750,8 @@ void dumpIR(const CFunctionIR &IR, llvm::raw_ostream &Out,
             << listEffectName(Fact.Effect)
             << (Fact.Parameter ? " " + nameOf(Fact.Parameter) : std::string())
             << (Fact.Key ? " key" : "")
-            << (Fact.bRemovesElements ? " removes-elements" : "") << ")";
+            << (Fact.bRemovesElements ? " removes-elements" : "")
+            << (Fact.bFreshKey ? " fresh" : "") << ")";
       if (Instruction.RvalueBound)
         for (unsigned k = 0; k < 32; ++k)
           if ((Instruction.RvalueBound >> k) & 1)

@@ -584,4 +584,125 @@ void heldFields(QualType Type,
   }
 }
 
+bool standardCallsNothing(const CallExpr *Call) {
+  const FunctionDecl *Callee = Call->getDirectCallee();
+  if (!Callee || !Callee->isInStdNamespace())
+    return false;
+  // Not one that calls what it is given, like `std::invoke` or `std::async`,
+  // also an algorithm given a function object.
+  if (Callee->getIdentifier() &&
+      llvm::is_contained({StringRef("invoke"), StringRef("invoke_r"),
+                          StringRef("apply"), StringRef("bind"),
+                          StringRef("bind_front"), StringRef("bind_back"),
+                          StringRef("mem_fn"), StringRef("visit"),
+                          StringRef("async"), StringRef("thread"),
+                          StringRef("jthread"), StringRef("function")},
+                         identifierTextOf(Callee)))
+    return false;
+  return llvm::none_of(Call->arguments(), [](const Expr *Argument) {
+    const QualType Type = Argument->getType().getNonReferenceType();
+    if (Type->isFunctionPointerType() || Type->isMemberFunctionPointerType())
+      return true;
+    const CXXRecordDecl *Record = Type->getAsCXXRecordDecl();
+    if (!Record || !Record->hasDefinition())
+      return false;
+    if (Record->isLambda())
+      return true;
+    return llvm::any_of(Record->getDefinition()->methods(),
+                        [](const CXXMethodDecl *Method) {
+                          return Method->getOverloadedOperator() == OO_Call;
+                        });
+  });
+}
+
+/// The types the template instantiations \p Owner's code is in are made
+/// with (its function's and enclosing classes' template type arguments), and
+/// what they are made from (their pointees, elements, own arguments).
+void instantiationTypes(const Decl *Owner,
+                               llvm::SmallPtrSetImpl<const clang::Type *> &Out) {
+  llvm::SmallVector<TemplateArgument, 8> Work;
+  for (const DeclContext *In =
+           !Owner                   ? nullptr
+           : isa<DeclContext>(Owner) ? cast<DeclContext>(Owner)
+                                     : Owner->getDeclContext();
+       In; In = In->getParent()) {
+    if (const auto *Function = dyn_cast<FunctionDecl>(In))
+      if (const TemplateArgumentList *Arguments =
+              Function->getTemplateSpecializationArgs())
+        Work.append(Arguments->asArray().begin(), Arguments->asArray().end());
+    if (const auto *Class = dyn_cast<ClassTemplateSpecializationDecl>(In))
+      Work.append(Class->getTemplateArgs().asArray().begin(),
+                  Class->getTemplateArgs().asArray().end());
+  }
+  // (Also what an argument is made from: `TCVariant<int, CState>` gives
+  // its code `CState`.)
+  for (int Budget = 256; !Work.empty() && Budget > 0; --Budget) {
+    const TemplateArgument Argument = Work.pop_back_val();
+    if (Argument.getKind() == TemplateArgument::Pack) {
+      Work.append(Argument.pack_begin(), Argument.pack_end());
+      continue;
+    }
+    if (Argument.getKind() != TemplateArgument::Type)
+      continue;
+    QualType Each = Argument.getAsType().getCanonicalType().getUnqualifiedType();
+    while (Each->isPointerType() || Each->isReferenceType())
+      Each = Each->getPointeeType().getCanonicalType().getUnqualifiedType();
+    if (!Out.insert(Each.getTypePtr()).second)
+      continue;
+    if (const auto *Class = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+            Each->getAsCXXRecordDecl()))
+      Work.append(Class->getTemplateArgs().asArray().begin(),
+                  Class->getTemplateArgs().asArray().end());
+  }
+}
+
+/// Whether \p Type, or what it is made from, is one of \p Types
+/// (instantiationTypes).
+bool madeWith(QualType Type,
+                     const llvm::SmallPtrSetImpl<const clang::Type *> &Types,
+                     const ASTContext &Context) {
+  if (Types.empty())
+    return false;
+  llvm::SmallVector<QualType, 8> Work{Type};
+  for (int Budget = 256; !Work.empty() && Budget > 0; --Budget) {
+    const QualType Each =
+        Work.pop_back_val().getCanonicalType().getUnqualifiedType();
+    if (Types.contains(Each.getTypePtr()))
+      return true;
+    if (Each->isPointerType() || Each->isReferenceType())
+      Work.push_back(Each->getPointeeType());
+    else if (const ArrayType *Array = Context.getAsArrayType(Each))
+      Work.push_back(Array->getElementType());
+    else if (const auto *Class = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+                 Each->getAsCXXRecordDecl())) {
+      llvm::SmallVector<TemplateArgument, 4> Arguments(
+          Class->getTemplateArgs().asArray());
+      while (!Arguments.empty()) {
+        const TemplateArgument Argument = Arguments.pop_back_val();
+        if (Argument.getKind() == TemplateArgument::Pack)
+          Arguments.append(Argument.pack_begin(), Argument.pack_end());
+        else if (Argument.getKind() == TemplateArgument::Type)
+          Work.push_back(Argument.getAsType());
+      }
+    }
+  }
+  return false;
+}
+
+llvm::ArrayRef<llvm::StringRef> holderReplacingNames() {
+  static const llvm::StringRef Names[] = {
+      "f_Clear", "clear",   "reset",       "f_Reset",
+      "f_Detach", "release", "f_CreateNew", "emplace"};
+  return Names;
+}
+
+bool replacesHeld(const CXXMethodDecl *Method, const CXXRecordDecl *Record) {
+  if (!Method || !Record || !Record->hasDefinition() ||
+      !Method->getIdentifier() ||
+      !llvm::is_contained(holderReplacingNames(), Method->getName()))
+    return false;
+  return !ownedType(Record->getDefinition()).isNull() ||
+         (!Method->isConst() && !Method->hasBody());
+}
+
 } // namespace clang::tidy::malterlib

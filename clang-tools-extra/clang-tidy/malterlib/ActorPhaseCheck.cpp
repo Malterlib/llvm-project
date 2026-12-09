@@ -491,13 +491,16 @@ void ActorPhaseCheck::registerMatchers(MatchFinder *Finder) {
   // and detaching it, `mp_pState.f_Detach()`, gives them to what can. So does
   // making a new one in its place, `mp_State.f_CreateNew()` of a
   // `TCOptional<CState>`, which destroys the one it holds first.
-  Finder->addMatcher(
-      callExpr(isMemberCallExpr(), callee(cxxMethodDecl(hasIdentifierName({
-                            "f_Clear", "clear", "reset", "f_Reset", "f_Detach",
-                            "release", "f_CreateNew", "emplace"}))),
-                        unless(isInUnevaluatedContext()))
-          .bind("clearOwner"),
-      this);
+  {
+    std::vector<std::string> Names(holderReplacingNames().begin(),
+                                   holderReplacingNames().end());
+    Finder->addMatcher(
+        callExpr(isMemberCallExpr(),
+                 callee(cxxMethodDecl(hasIdentifierName(Names))),
+                 unless(isInUnevaluatedContext()))
+            .bind("clearOwner"),
+        this);
+  }
   // Destroying an object that holds them, `mp_State.~CState()`.
   Finder->addMatcher(callExpr(isMemberCallExpr(), callee(cxxDestructorDecl()),
                                        unless(isInUnevaluatedContext()))
@@ -2261,10 +2264,7 @@ void ActorPhaseCheck::check(const MatchFinder::MatchResult &Result) {
     // record that holds it by value, `TCOptional<CState>`, by a member
     // function that isn't const and whose body can't be seen, which can
     // replace what it holds.
-    const CXXMethodDecl *Method = Clear->getMethodDecl();
-    if (Record && Record->hasDefinition() &&
-        (!ownedType(Record->getDefinition()).isNull() ||
-         (Method && !Method->isConst() && !Method->hasBody())))
+    if (replacesHeld(Clear->getMethodDecl(), Record))
       checkFlagHolderAssignment(Clear, Owner, Context);
     return;
   }
@@ -2593,9 +2593,11 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
         }
       },
       // The phase rule's own test, asked by the entries rule (CONTRACTS.md
-      // §2.3 (a)): once per root and member. Also a function that removes
-      // from the member by its own fresh key (OwnerRemovals).
-      [&Context, this,
+      // §2.3 (a)): once per root and member. Also, without the phase rows, a
+      // function that removes from the member by its own fresh key
+      // (OwnerRemovals, the walk's record); the rows credit such a removal
+      // per removal themselves (CVerification::entriesFreshKey).
+      [&Context, this, bPhaseRows,
        Cache = std::make_shared<
            llvm::DenseMap<std::pair<const Decl *, const FieldDecl *>, bool>>()](
           const Decl *Owner, const FieldDecl *Member) {
@@ -2604,8 +2606,9 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
           const Stmt *Body = Owner ? Owner->getBody() : nullptr;
           It->second =
               rootRemovesFrom(Owner, Member, Context) ||
-              (Body && OwnerRemovals.contains(
-                           {enclosingPhaseFunction(Body, Context), Member}));
+              (!bPhaseRows && Body &&
+               OwnerRemovals.contains(
+                   {enclosingPhaseFunction(Body, Context), Member}));
         }
         return It->second;
       },
@@ -4414,13 +4417,10 @@ void ActorPhaseCheck::checkEntriesUse(const Expr *Use, const CWalked &Walked,
   if (stackNearlyExhausted())
     return withStack([&] { checkEntriesUse(Use, Walked, Phases, Context, Depth, Object); });
   // The phase rows follow the collections instead (DebugPhaseRows: on): a
-  // collection's walk runs only for a member declared to lose entries by
-  // the calls that added them (Owner), whose removals by their own fresh
-  // keys it records for the rows' credit (OwnerRemovals); it reports
-  // nothing there. A holder's walk still runs: it also finds what moves or
-  // ends a phase flag.
-  if (Depth == 0 && DebugPhaseRows == "on" && !Walked.Holder &&
-      !(Phases & ActorPhase_Owner))
+  // collection's walk doesn't run (the rows credit a removal by the root's
+  // own fresh key per removal themselves). A holder's walk still runs: it
+  // also finds what moves or ends a phase flag.
+  if (Depth == 0 && DebugPhaseRows == "on" && !Walked.Holder)
     return;
   // Also an alias of it that isn't run, `if constexpr (false)
   // Items.f_Clear()`.
@@ -5031,38 +5031,6 @@ static bool isMove(const CallExpr *Call) {
   return Call->getNumArgs() == 1 && isMoveOrForwardFunction(Name);
 }
 
-/// Whether \p Call is of a function of the standard library that doesn't
-/// call what it is given, like `std::distance`, unlike `std::invoke`.
-static bool isStandardFunction(const CallExpr *Call) {
-  const FunctionDecl *Callee = Call->getDirectCallee();
-  if (!Callee || !Callee->isInStdNamespace())
-    return false;
-  // Not one that calls what it is given, like `std::invoke` or `std::async`,
-  // also an algorithm given a function object.
-  if (Callee->getIdentifier() &&
-      llvm::is_contained({StringRef("invoke"), StringRef("invoke_r"),
-                          StringRef("apply"), StringRef("bind"),
-                          StringRef("bind_front"), StringRef("bind_back"),
-                          StringRef("mem_fn"), StringRef("visit"),
-                          StringRef("async"), StringRef("thread"),
-                          StringRef("jthread"), StringRef("function")},
-                         identifierTextOf(Callee)))
-    return false;
-  return llvm::none_of(Call->arguments(), [](const Expr *Argument) {
-    const QualType Type = Argument->getType().getNonReferenceType();
-    if (Type->isFunctionPointerType() || Type->isMemberFunctionPointerType())
-      return true;
-    const CXXRecordDecl *Record = Type->getAsCXXRecordDecl();
-    if (!Record || !Record->hasDefinition())
-      return false;
-    if (Record->isLambda())
-      return true;
-    return llvm::any_of(Record->getDefinition()->methods(),
-                        [](const CXXMethodDecl *Method) {
-                          return Method->getOverloadedOperator() == OO_Call;
-                        });
-  });
-}
 
 /// Whether \p E, past implicit nodes and copies, is returned, to a caller
 /// that can use it anywhere.
@@ -5166,7 +5134,7 @@ void ActorPhaseCheck::checkIterator(const Expr *Iterator,
     // Moving it gives the iterator, `std::move(iEntry)`.
     if (isMove(Call))
       checkIterator(Call, Walked, Phases, Context, Object, Depth + 1);
-    else if (!isStandardFunction(Call))
+    else if (!standardCallsNothing(Call))
       checkChange(Call, Object, nullptr, Walked, Phases, Context);
   }
   // A copy of it, which can remove too.
@@ -5416,7 +5384,7 @@ void ActorPhaseCheck::checkIteratorUses(const VarDecl *Iterator,
                             Depth + 1);
         else
           checkChange(Call, Object, nullptr, Walked, Phases, Context);
-      } else if (!isStandardFunction(Call))
+      } else if (!standardCallsNothing(Call))
         checkChange(Call, Object, nullptr, Walked, Phases, Context);
     }
     // Kept in an object, like `CHolder{iEntry}` or `CHolder(iEntry)`.
@@ -6029,74 +5997,6 @@ void ActorPhaseCheck::checkView(const Expr *View, const CWalked &Walked,
   reportGivenAway(View, Walked, nullptr, Context);
 }
 
-/// Whether \p Site is in a lambda that can run after what makes it ends, like a
-/// callback kept in a member, which can run after construction: of each lambda
-/// around it, the innermost first, one that doesn't run only while the
-/// function it is made in runs (closureRunsInCall), or a coroutine, which goes
-/// on after it suspends; of one made in a member initializer of a constructor,
-/// a default member initializer or the initializer of a variable that isn't a
-/// local, one that isn't only called there (closureRunsInInitializer). Where
-/// what a lambda is made in can't be told, it can run later.
-static bool inDeferredLambda(const Stmt *Site, ASTContext &Context) {
-  DynTypedNode Node = DynTypedNode::create(*Site);
-  const Stmt *Child = Site;
-  const LambdaExpr *Inner = nullptr;
-  const CXXCtorInitializer *MemberInitializer = nullptr;
-  for (int Depth = 0; Depth < 256; ++Depth) {
-    const auto Parents = instantiatedParents(Node, Context);
-    if (Parents.empty())
-      return Inner != nullptr;
-    Node = Parents[0];
-    // From its body, also through its call operator, not what initializes
-    // its captures, which runs where it is made.
-    const LambdaExpr *Lambda = Node.get<LambdaExpr>();
-    if (Lambda && Child != Lambda->getBody())
-      Lambda = nullptr;
-    // An Objective-C block's code, which can run after what makes it ends
-    // (round 350).
-    if (closureOfCode(Node, Child) && Node.get<BlockDecl>())
-      return true;
-    const auto *Function = Node.get<FunctionDecl>();
-    if (const auto *Operator = dyn_cast_or_null<CXXMethodDecl>(Function);
-        Operator && Operator->getParent()->isLambda()) {
-      Lambda = lambdaOfCallOperator(Operator, Context);
-      // One made in an initializer, which the parents don't lead to.
-      if (!Lambda)
-        return (Inner && !closureRunsInCall(Operator, Inner, Context)) ||
-               isa_and_nonnull<CoroutineBodyStmt>(Operator->getBody()) ||
-               !closureRunsInInitializer(
-                   Operator->getParent()->getLambdaContextDecl(),
-                   Operator->getParent(), Context);
-    }
-    if (Lambda) {
-      if (Inner &&
-          !closureRunsInCall(Lambda->getCallOperator(), Inner, Context))
-        return true;
-      if (isa_and_nonnull<CoroutineBodyStmt>(
-              Lambda->getCallOperator()->getBody()))
-        return true;
-      Inner = Lambda;
-      Node = DynTypedNode::create(*Lambda);
-      Child = Lambda;
-      continue;
-    }
-    if (const auto *Initialized = Node.get<CXXCtorInitializer>())
-      MemberInitializer = Initialized;
-    if (Function && Child == Function->getBody())
-      return Inner && !closureRunsInCall(Function, Inner, Context);
-    if (Function)
-      return Inner && !closureRunsInInitializer(MemberInitializer,
-                                                Inner->getLambdaClass(),
-                                                Context);
-    if (Node.get<FieldDecl>() ||
-        (Node.get<VarDecl>() && !Node.get<VarDecl>()->hasLocalStorage()))
-      return Inner && !closureRunsInInitializer(Node.get<Decl>(),
-                                                Inner->getLambdaClass(),
-                                                Context);
-    Child = Node.get<Stmt>();
-  }
-  return false;
-}
 
 /// Whether \p Class derives from \p Base, looking at each class once,
 /// unlike `isDerivedFrom`, which goes through each path of bases repeated in

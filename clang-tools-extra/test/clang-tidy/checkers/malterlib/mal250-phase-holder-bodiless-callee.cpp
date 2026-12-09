@@ -1,5 +1,7 @@
 // RUN: %check_clang_tidy -check-suffixes=STORE -std=c++20-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -check-suffixes=STORE -std=c++20-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
 // RUN: %check_clang_tidy -check-suffixes=CALLEE -std=c++20-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs -DCALLEE_UNIT
+// RUN: %check_clang_tidy -check-suffixes=CALLEE -std=c++20-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs -DCALLEE_UNIT
 
 // A holder of a DMibActorEntries collection given by a non-const reference to a function without a body in the unit
 // (audit-phase-1 H03, a stated limit): two units of one program. The unit that calls a free function given the holder
