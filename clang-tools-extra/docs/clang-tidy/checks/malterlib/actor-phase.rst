@@ -1620,7 +1620,9 @@ address of the most derived object, untyped) make a view; the conversions
 that keep the address (no-op, to a base or derived class, ``dynamic_cast`` to
 a class, a load, an array's decay, atomic, ARC) are looked through; the others (numbers,
 nulls, member pointers, tests, ``void``, conversions by a function) give
-none. ``std::bit_cast`` is the builtin's form at its call. The holder's
+none. ``std::bit_cast`` is the builtin's form at its call, as is any function
+whose body makes such a view of what it is given (judged at the call, of the
+argument). The holder's
 address, ``&E``, ``std::addressof(E)``, ``this``, or what an owning pointer
 gives of what it owns (``f_Get()``, ``*p``, ``p->``), is followed by the walk
 that follows the collection's own aliases, one walk: through the conversions

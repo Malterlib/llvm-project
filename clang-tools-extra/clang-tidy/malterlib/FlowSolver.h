@@ -278,6 +278,14 @@ public:
   /// hold, in \p S; the source rows also by \p Named, the declarations the
   /// operand loaded from names (namedDeclarations).
   CValue valueOf(CState &S, const COperand &Operand);
+  /// Of a direct call \p Made in \p S (the phase rows'): what its callee's
+  /// body converts to an integer or other bytes (\p Changeable: makes a
+  /// pointer from) of what each parameter refers or points to, as of the
+  /// arguments given here, with the operand each is given by (the callee's
+  /// conversion summary, SOLVER.md §9l); false when there is none.
+  bool calleeConversions(
+      CState &S, const CInstruction &Made, bool bChangeable,
+      llvm::SmallVectorImpl<std::pair<unsigned, CValue>> &Out);
   CValue load(CState &S, const CValue &From,
               llvm::ArrayRef<const Decl *> Named = {});
   /// THE predicate "has its value" (CONTRACTS.md §2.5.0), asked by every

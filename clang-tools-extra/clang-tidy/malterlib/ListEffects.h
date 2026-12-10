@@ -160,6 +160,12 @@ bool givesBackGiven(const FunctionDecl *Callee);
 /// other class: what an object holds is its by-value members, whatever its
 /// destructor does, so `TCAutoClearPtr<CState>` owns no `CState`.
 QualType ownedType(const CXXRecordDecl *Record);
+/// Of an owner of OwnerTypes that owns (shared or unique, ownedType): when
+/// \p Callee is one of its accesses, a const member function that takes
+/// nothing and returns a reference or a pointer to the type it owns
+/// (`operator->`, `operator*`, `f_Get()`, by its declaration, not its name),
+/// that type; else null.
+QualType ownerAccessOf(const FunctionDecl *Callee);
 
 /// The members that \p Holds is true of that an object of \p Type holds,
 /// also in the objects it holds by value or owns through an owning pointer

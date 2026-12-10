@@ -8105,6 +8105,14 @@ void CLowering::markListEffects() {
           }
       if (const auto *Called = dyn_cast<CallExpr>(cast<Expr>(Made.Source)))
         Made.bStandardInert = standardCallsNothing(Called);
+      // An owner's access whose body isn't here (its body, where it is, is
+      // summarized instead).
+      if (Made.Op == EOp::Call && Method && !Callee->isDefined())
+        if (const QualType Owned = ownerAccessOf(Callee); !Owned.isNull()) {
+          Made.bOwnerAccess = true;
+          IR.OwnedTypes[Context.getCanonicalTagType(Method->getParent())
+                            .getTypePtr()] = Owned;
+        }
       const CMemberCall Call = memberCallOf(Made.Source, true);
       // The object a member function is called on, as written.
       if (Shift && !Made.Operands.empty()) {

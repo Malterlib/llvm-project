@@ -214,6 +214,33 @@ const Decl *declaredAs(const Decl *Declared) {
   return Declared;
 }
 
+EConversion conversionOf(const CInstruction &Made) {
+  if (Made.Op != EOp::Pointer)
+    return EConversion::None;
+  switch (static_cast<EPointer>(Made.Kind)) {
+  case EPointer::ToInt:
+    return EConversion::Converted;
+  case EPointer::Bits:
+    return Made.Type.isNull() || !Made.Type.isConstQualified()
+               ? EConversion::Converted
+               : EConversion::None;
+  case EPointer::Dynamic:
+    return !Made.Type.isNull() && Made.Type->isVoidType() &&
+                   !Made.Type.isConstQualified()
+               ? EConversion::Converted
+               : EConversion::None;
+  case EPointer::FromInt:
+    return EConversion::Changeable;
+  case EPointer::Base:
+  case EPointer::Derived:
+  case EPointer::Const:
+  case EPointer::Unconst:
+  case EPointer::OrNull:
+    return EConversion::None;
+  }
+  return EConversion::None;
+}
+
 bool isCaptureMember(const CPlace &Place) {
   const Decl *Declared = declarationNamed(Place);
   return (isa_and_nonnull<FieldDecl>(Declared) &&

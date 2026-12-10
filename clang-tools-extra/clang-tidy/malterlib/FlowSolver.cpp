@@ -244,6 +244,14 @@ public:
   /// Of a default member initializer's root: what it stores into the object
   /// it initializes (its value, at the use).
   CValue StoredToThis;
+  /// With the lists (IR.bListFacts): what the root converts to an integer or
+  /// other bytes (`ptr toint`, `ptr bits` to what isn't const, `ptr dynamic`
+  /// to `void` that isn't const), also in the callees whose conversions a
+  /// call of it takes (calleeConversions); Changeable: what it makes a pointer
+  /// from (`ptr fromint`). Of a callee's body, its conversion summary: the
+  /// places of what its parameters refer or point to among them are its
+  /// callers' (calleeConversions).
+  CValue Converted, ConvertedChangeable;
   std::vector<CPointState> Points;
   bool bReplaying = false;
   unsigned CurrentSite = 0;
@@ -413,6 +421,15 @@ public:
   /// what the places hold in \p S.
   bool summarizedAt(CState &S, const FunctionDecl *Callee,
                     llvm::ArrayRef<CValue> Arguments);
+  /// Of a call of \p Callee given \p Arguments (its object first), where it
+  /// is summarized (summarizedAt): its body's conversions (Converted) of what
+  /// each parameter refers or points to, as of the arguments given here,
+  /// each with the operand it is given by (\p Changeable: of
+  /// ConvertedChangeable). False when there is none to apply.
+  bool calleeConversions(
+      CState &S, const FunctionDecl *Callee, llvm::ArrayRef<CValue> Arguments,
+      unsigned Context, bool bChangeable,
+      llvm::SmallVectorImpl<std::pair<unsigned, CValue>> &Out);
   bool refine(CState &S, unsigned Block, bool bTrue);
   bool pointerTest(unsigned Register, bool bTrue, unsigned &Pointer,
                    bool &bNonNull) const;
@@ -613,6 +630,11 @@ QualType CFlowSolver::CImpl::stepType(QualType Parent,
     if (Parent->isReferenceType() || Parent->isAnyPointerType() ||
         Parent->isBlockPointerType())
       return Parent->getPointeeType();
+    // (What an owner owns, of an owner's access: CInstruction::bOwnerAccess.)
+    if (const auto It = IR.OwnedTypes.find(
+            Parent.getCanonicalType().getUnqualifiedType().getTypePtr());
+        It != IR.OwnedTypes.end())
+      return It->second;
     return {};
   case EStep::Any:
     return {};
@@ -1729,6 +1751,16 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
   const CCallContract Contract =
       Contracts.contractOf(Callee, Arguments.size(), Form);
   CValue Result;
+  // What a callee's body converts of what it is given: this root's own
+  // conversions too (a conversion summary is of every callee it calls).
+  if (IR.bListFacts && Form == ECallForm::Call)
+    for (const bool bChangeable : {false, true}) {
+      llvm::SmallVector<std::pair<unsigned, CValue>, 2> Converts;
+      if (calleeConversions(S, Callee, Arguments, Instruction.Context,
+                            bChangeable, Converts))
+        for (const auto &[Operand, Value] : Converts)
+          (bChangeable ? ConvertedChangeable : Converted).join(Value);
+    }
   // A source row (CONTRACTS.md §2, cell (1)): a call of a function annotated
   // on its result, or the await of one, gives a `Synthetic`.
   ESynthetic Kind;
@@ -1756,6 +1788,19 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
         Const.add(Target.withMut(false));
       Result = std::move(Const);
     }
+  } else if (Form == ECallForm::Call && Instruction.bOwnerAccess &&
+             !Arguments.empty()) {
+    // An owner's access (the lists' fact): what its object owns, of each
+    // place of its object (shallow: changeable unless given as const).
+    const QualType Given = Callee->getReturnType()->getPointeeType();
+    for (const CTarget Target : Arguments[0].Targets)
+      if (Target.kind() == ETarget::Place)
+        Result.add(placeTarget(stepPlace(Target.id(),
+                                         {EStep::Deref, nullptr, -1}))
+                       .withMut(!Given.isConstQualified()));
+      else if (Target.kind() != ETarget::Null)
+        Result.add(unknownTarget(CurrentSite));
+    Result.bStale = derivedStale({&Arguments[0]});
   } else if (Form == ECallForm::Call &&
              llvm::none_of(Instruction.ListEffects,
                            [](const CInstruction::CListFact &Fact) {
@@ -2141,7 +2186,10 @@ bool CFlowSolver::CImpl::calleeSummary(CState &S, const FunctionDecl *Callee,
   const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
   const unsigned Shift =
       Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
+  // (Of a reference or a pointer, of any type.)
+  const QualType Returns = Callee->getReturnType();
   if (Arguments.size() < Shift + Callee->getNumParams() ||
+      !(Returns->isReferenceType() || Returns->isPointerType()) ||
       !summarizedAt(S, Callee, Arguments))
     return false;
   const CFlowSolver *Solved = Defaults.solutionOfCallee(Callee);
@@ -2198,6 +2246,63 @@ bool CFlowSolver::CImpl::calleeSummary(CState &S, const FunctionDecl *Callee,
   return true;
 }
 
+bool CFlowSolver::CImpl::calleeConversions(
+    CState &S, const FunctionDecl *Callee, llvm::ArrayRef<CValue> Arguments,
+    unsigned Context, bool bChangeable,
+    llvm::SmallVectorImpl<std::pair<unsigned, CValue>> &Out) {
+  if (!Callee || !IR.bListFacts)
+    return false;
+  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+  const unsigned Shift =
+      Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
+  if (Arguments.size() < Shift + Callee->getNumParams() ||
+      !summarizedAt(S, Callee, Arguments))
+    return false;
+  const CFlowSolver *Solved = Defaults.solutionOfCallee(Callee);
+  if (!Solved)
+    return false;
+  const CImpl &Body = *Solved->Impl;
+  const CValue &Of = bChangeable ? Body.ConvertedChangeable : Body.Converted;
+  const auto *Owner = dyn_cast_or_null<FunctionDecl>(Body.IR.Owner);
+  if (Of.Targets.empty() || !Owner ||
+      Owner->getNumParams() != Callee->getNumParams())
+    return false;
+  llvm::DenseMap<const Decl *, CValue> Parameters;
+  for (unsigned i = 0; i < Owner->getNumParams(); ++i)
+    Parameters[Owner->getParamDecl(i)] = Arguments[Shift + i];
+  // Of each parameter, the places of what it refers to (`ParamReferent`) or
+  // points to as it starts (`Local(p).Deref`) among them, as calleeSummary
+  // reads a result's; of its object, the body's own root judges them.
+  for (unsigned i = 0; i < Owner->getNumParams(); ++i) {
+    const Decl *const Parameter = Owner->getParamDecl(i);
+    CValue Group;
+    for (const CTarget Target : Of.Targets) {
+      if (Target.kind() != ETarget::Place)
+        continue;
+      int Id = static_cast<int>(Target.id());
+      int Below = -1;
+      while (Body.Places[Id].Parent >= 0) {
+        Below = Id;
+        Id = Body.Places[Id].Parent;
+      }
+      const CPlace &Root = Body.Places[Id].Place;
+      if (static_cast<const Decl *>(Root.Anchor) != Parameter)
+        continue;
+      if (Root.Root == ERoot::ParamReferent ||
+          (Root.Root == ERoot::Local && Below >= 0 &&
+           Body.Places[Below].Place.Path.back().Kind == EStep::Deref))
+        Group.add(Target);
+    }
+    if (Group.Targets.empty())
+      continue;
+    Out.push_back({Shift + i, translated(S, Body,
+                                          Shift ? Arguments[0] : CValue(),
+                                          CValue(), Context, Group,
+                                          &Parameters)});
+  }
+  return !Out.empty();
+}
+
 bool CFlowSolver::CImpl::summarizedAt(CState &S, const FunctionDecl *Callee,
                                       llvm::ArrayRef<CValue> Arguments) {
   if (const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
@@ -2220,6 +2325,13 @@ bool CFlowSolver::CImpl::summarizedAt(CState &S, const FunctionDecl *Callee,
     const unsigned Id = Pending.pop_back_val();
     if (Defaults.followedPlace(Places[Id].Place, Places[Id].Type))
       return true;
+    // (In a callee's body solved for its summary, what a parameter refers or
+    // points to is a caller's place: any may be followed.)
+    if (IR.bCalleeBody)
+      if (const CPlace &Root = Places[Places[Id].Root].Place;
+          (Root.Root == ERoot::ParamReferent || Root.Root == ERoot::Local) &&
+          isa_and_nonnull<ParmVarDecl>(static_cast<const Decl *>(Root.Anchor)))
+        return true;
     if (!inCell(Id)) {
       Add(memoryValue(Id));
       continue;
@@ -2470,6 +2582,17 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
     CValue Result;
     Result.bStale = derivedStale({&Given});
     const auto Kind = static_cast<EPointer>(Instruction.Kind);
+    if (IR.bListFacts)
+      switch (conversionOf(Instruction)) {
+      case EConversion::None:
+        break;
+      case EConversion::Converted:
+        Converted.join(Given);
+        break;
+      case EConversion::Changeable:
+        ConvertedChangeable.join(Given);
+        break;
+      }
     for (const CTarget Target : Given.Targets) {
       switch (Kind) {
       case EPointer::Base:
@@ -3073,6 +3196,20 @@ void CFlowSolver::release() {
 }
 
 const CState &CFlowSolver::exitState() const { return Impl->Exit; }
+
+bool CFlowSolver::calleeConversions(
+    CState &S, const CInstruction &Made, bool bChangeable,
+    llvm::SmallVectorImpl<std::pair<unsigned, CValue>> &Out) {
+  if (Made.Op != EOp::Call ||
+      static_cast<ECall>(Made.Kind) == ECall::Indirect)
+    return false;
+  llvm::SmallVector<CValue, 4> Arguments;
+  for (const COperand &Operand : Made.Operands)
+    Arguments.push_back(Impl->valueOf(S, Operand));
+  return Impl->calleeConversions(
+      S, dyn_cast_or_null<FunctionDecl>(Made.Declaration), Arguments,
+      Made.Context, bChangeable, Out);
+}
 
 const CValue &CFlowSolver::returned() const { return Impl->Returned; }
 

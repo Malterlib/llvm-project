@@ -96,8 +96,10 @@ std::optional<EExclusion> notVerified(const CRoot &Root,
 /// solved body a call takes the result of (CFlowSolver::calleeSummary): a
 /// function (a member function of an implicit object or not), not an
 /// override's possible target (not virtual, or final), with a body in the
-/// unit, not a template's pattern, that returns a reference or a pointer (of
-/// any type); null of any other.
+/// unit, not a template's pattern; null of any other. Its result is taken
+/// when it is a reference or a pointer (of any type: a pointer to `void` or
+/// to bytes is as much a transport of what it is made from); its conversions
+/// of what it is given whatever it returns.
 static const FunctionDecl *summarizedDefinition(const FunctionDecl *Callee);
 
 class CFlowEngine::CDefaults : public CDefaultSolutions {
@@ -183,6 +185,7 @@ public:
     Made.IR = lowerRoot(Root, Engine.Context, Facts);
     if (!Made.IR)
       return nullptr;
+    Made.IR->bCalleeBody = true;
     auto Solver = std::make_unique<CFlowSolver>(*Made.IR, Engine.Context,
                                                 Engine.Contracts, *this);
     Solver->solve();
@@ -337,11 +340,6 @@ static const FunctionDecl *summarizedDefinition(const FunctionDecl *Callee) {
                   !Method->getParent()->hasAttr<FinalAttr>())) ||
       (Method && Method->isExplicitObjectMemberFunction()))
     return nullptr;
-  // (Whatever it refers or points to: a pointer to `void` or to bytes is as
-  // much a transport of what it is made from.)
-  const QualType Result = Callee->getReturnType();
-  if (!(Result->isReferenceType() || Result->isPointerType()))
-    return nullptr;
   // (Its definition, which the lowering lowers as any root's.)
   const FunctionDecl *Definition = Callee->getDefinition();
   if (!Definition || Definition->isTemplated() || Definition->isInvalidDecl())
@@ -379,6 +377,8 @@ bool CFlowEngine::phaseScoped(const CRoot &Root) {
           return true;
         const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
         return Method && summarizedDefinition(Callee) &&
+               (Callee->getReturnType()->isReferenceType() ||
+                Callee->getReturnType()->isPointerType()) &&
                phaseHoldsType(Context.getCanonicalTagType(Method->getParent()));
       },
       // A holder of such members, or a container of holders (sinks 3 to 6):

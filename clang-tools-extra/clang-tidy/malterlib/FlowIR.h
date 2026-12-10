@@ -277,6 +277,12 @@ struct CInstruction {
   /// Of a call: the promise call a `co_yield` makes (`yield_value`), with the
   /// lists (the phase rows): what it is given is returned (a view kept).
   bool bYield = false;
+  /// Of a call, with the lists (the phase rows): an owner's access (ListEffects
+  /// ownerAccessOf: a const member function of an owner of OwnerTypes that
+  /// takes nothing and returns a reference or pointer to what it owns) whose
+  /// body isn't in the unit: what it gives is what its object owns, the
+  /// solver's places of its object stepped `Deref` (CFunctionIR::OwnedTypes).
+  bool bOwnerAccess = false;
   /// The register it defines, 0 of none.
   unsigned Result = 0;
   /// Of each evaluation whose operands the language doesn't sequence that it
@@ -719,6 +725,14 @@ struct CFunctionIR {
   /// takes a callee's summary (CFlowSolver::calleeSummary); every other root
   /// is lowered and solved as without the phase rows.
   bool bListFacts = false;
+  /// A callee's body solved for its summary (CDefaultSolutions::
+  /// solutionOfCallee): what its parameters refer or point to is its callers'
+  /// places, any of which may be followed (CFlowSolver's summarizedAt).
+  bool bCalleeBody = false;
+  /// With the lists: of each owner class an owner's access is of
+  /// (CInstruction::bOwnerAccess; its canonical type without qualifiers),
+  /// the type it owns: the type of its `Deref`.
+  llvm::DenseMap<const clang::Type *, QualType> OwnedTypes;
 
   /// The place of \p Place, interned.
   unsigned place(const CPlace &Place);
@@ -764,6 +778,15 @@ const Decl *declarationNamed(const CPlace &Place);
 /// (also named by the root of a lambda that refers to it by reference), or a
 /// block's member, named by the variable it copies.
 bool isCaptureMember(const CPlace &Place);
+/// What a pointer conversion does to what its operand designates, as the
+/// phase rows judge it: a conversion to an integer or other bytes of what can
+/// change it (`ptr toint`, `ptr bits` to what isn't const, `ptr dynamic` to
+/// `void` that isn't const: Converted), a pointer made from an integer
+/// (`ptr fromint`: Changeable, of what it designates changeably), else None.
+/// The one definition of the rows' conversion row and of a callee's
+/// conversion summary (CFlowSolver::calleeConversions).
+enum class EConversion : uint8_t { None, Converted, Changeable };
+EConversion conversionOf(const CInstruction &Made);
 /// The declaration \p Declared stands for: of a coroutine's copy of a
 /// by-value parameter (the frame variable clang makes of it, named as it, in
 /// the coroutine), the parameter; of a parameter of an inheriting

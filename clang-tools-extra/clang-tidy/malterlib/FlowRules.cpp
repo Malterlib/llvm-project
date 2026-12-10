@@ -10130,8 +10130,18 @@ void CVerification::entriesOwnPath(const CPlace &Made, size_t First,
                   Context.getAsArrayType(Field->getType()))
             Class = classOf(Array->getElementType());
       break;
-    // What a pointer points to: another object, which may be any.
+    // What an owner of OwnerTypes reached owns, by its access whose body
+    // isn't here (CInstruction::bOwnerAccess: the owner's place
+    // dereferenced): owned, not by value.
     case EStep::Deref:
+      if (Class && Class->hasDefinition())
+        if (const QualType Owned = ownedType(Class); !Owned.isNull()) {
+          bByValue = false;
+          Class = classOf(Owned);
+          break;
+        }
+      [[fallthrough]];
+    // What a pointer points to: another object, which may be any.
     case EStep::Any:
       bOwn = false;
       bByValue = false;
@@ -10388,30 +10398,42 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
       Judge(Made.Operands[CalledShift], EHow::Removed, nullptr,
             JudgeHolder |
                 (Placement == EPlacement::Ends ? JudgeEnds : 0u));
-    // `std::bit_cast` given an address: a view of the representation of what
-    // it points to (the builtin's form at its call), as `ptr bits` is; to a
-    // pointer to const, a read. The address is what its parameter, a
-    // reference to the pointer, refers to; of a member given in an argument's
-    // temporary, `std::bit_cast<T>(&mp_M)`, the store into the temporary
-    // gave it already (a change where given), but where that is allowed on
-    // the own object, in a constructor or destructor, the view it keeps is
-    // given away.
-    if (Called && isNamedAs(Called, "::std::bit_cast") &&
-        Made.Operands.size() == 1 && Called->getNumParams() == 1 &&
-        Called->getParamDecl(0)->getType().getNonReferenceType()->isPointerType() &&
-        !(Called->getReturnType()->isPointerType() &&
-          Called->getReturnType()->getPointeeType().isConstQualified())) {
-      const unsigned Through =
-          Called->getParamDecl(0)->getType()->isReferenceType() ? JudgeReferent
-                                                               : 0u;
-      const COperand &Given = Made.Operands[0];
-      const bool bTemporary =
-          Through && Given.Kind == EOperand::Address &&
-          Solver.place(Given.Id).Root == ERoot::Temporary &&
-          Solver.place(Given.Id).Path.empty();
-      if (bHandOuts && (!bTemporary || madeClass()))
-        Judge(Given, EHow::Kept, nullptr, JudgeMember | Through);
-      Judge(Given, EHow::Removed, nullptr, JudgeHolder | Through);
+    // What the callee's body converts to an integer or other bytes (or makes
+    // a pointer from) of what it is given (its conversion summary,
+    // CFlowSolver::calleeConversions; `std::bit_cast<T>(&mp_M)`, a helper
+    // hashing an address): the conversion row's judgement (EOp::Pointer
+    // below) at the call, of the argument it is given by. Of an address a
+    // temporary holds, `std::bit_cast<T>(&mp_M)`, the store into the
+    // temporary gave it already (a change where given), but where that is
+    // allowed on the own object, in a constructor or destructor, the view it
+    // keeps is given away. (Not of a placement function, which the row
+    // above judges: its body's conversion is how it makes or writes the
+    // object.)
+    for (const bool bChangeable : {false, true}) {
+      llvm::SmallVector<std::pair<unsigned, CValue>, 2> Converts;
+      if (placementOfCallee(Called) != EPlacement::None ||
+          !Solver.calleeConversions(S, Made, bChangeable, Converts))
+        continue;
+      for (const auto &[Position, Value] : Converts) {
+        const void *const ConvertedAt = entriesAt(Made, Position);
+        const COperand &Given = Made.Operands[Position];
+        const bool bTemporary =
+            Given.Kind == EOperand::Address &&
+            Solver.place(Given.Id).Root == ERoot::Temporary &&
+            Solver.place(Given.Id).Path.empty();
+        for (const CTarget &Target : Value.Targets) {
+          if (Target.kind() != ETarget::Place ||
+              (bChangeable && !Target.mut()))
+            continue;
+          if (bHandOuts && (!bTemporary || madeClass()))
+            entriesFinding(Made, EHow::Kept, Target.id(), nullptr, ConvertedAt);
+          entriesHolder(Made, EHow::Removed, Target.id(), nullptr, ConvertedAt,
+                        false, false, false);
+        }
+        if (bHandOuts && !bChangeable)
+          entriesViews(Made, S, Value, QualType(), EHow::Kept, ConvertedAt, 1,
+                       nullptr);
+      }
     }
     // A data member of a collection (its representation) written from
     // outside its class: the object of a function that isn't const, an
@@ -10596,27 +10618,14 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
   // what designates changeably, not of an integer made from one).
   case EOp::Pointer: {
     unsigned Of = 0;
-    switch (static_cast<EPointer>(Made.Kind)) {
-    case EPointer::ToInt:
+    switch (conversionOf(Made)) {
+    case EConversion::Converted:
       Of = JudgeMember;
       break;
-    case EPointer::Bits:
-      if (Made.Type.isNull() || !Made.Type.isConstQualified())
-        Of = JudgeMember;
-      break;
-    case EPointer::Dynamic:
-      if (!Made.Type.isNull() && Made.Type->isVoidType() &&
-          !Made.Type.isConstQualified())
-        Of = JudgeMember;
-      break;
-    case EPointer::FromInt:
+    case EConversion::Changeable:
       Of = JudgeMember | JudgeChangeable;
       break;
-    case EPointer::Base:
-    case EPointer::Derived:
-    case EPointer::Const:
-    case EPointer::Unconst:
-    case EPointer::OrNull:
+    case EConversion::None:
       break;
     }
     if (!Of || Made.Operands.empty())
@@ -11808,11 +11817,9 @@ bool CVerification::freshKeyWrite(const CReachingStore &Write, unsigned Place,
           derefsUnchanged(static_cast<unsigned>(Of), positionOf(Call),
                           {CurrentBlock, CurrentIndex}))
         return true;
-      // A place that names no one object (an offset other than 0 into what
-      // a pointer points to, `p[1].m_Items`: `Any`), or two places of what a
-      // const function gives each time (an owner's `->`), is the removal's
-      // when both are written alike (sameForm: the same steps, the same
-      // constant offsets, the same const calls, from the same places).
+      // Places written alike (sameForm: the same steps from the same places,
+      // loaded unchanged), the solver's places aside; never what a call
+      // gives or an offset into what a pointer points to (no one place).
       return FreshRemovalOperand &&
              sameForm(Call.Operands[Fact.Operand], *FreshRemovalOperand, 0);
     }
@@ -12074,20 +12081,14 @@ bool CVerification::sameForm(const COperand &Left, const COperand &Right,
                     {RightBlock, RightIndex}))
       return false;
     return sameForm(A.Target, B.Target, Depth + 1);
+  // The rest makes no designation compared by its form: what a call gives
+  // (a const function, `f_Pick()`, may give another object each time: an
+  // owner's access is its owned object by the solver's place,
+  // CInstruction::bOwnerAccess), an offset into what a pointer points to (no
+  // one place: `Any`), a conversion, a conditional or a computed value: no
+  // credit, conservatively.
   case EOp::PtrAdd:
-    return A.bOffsetKnown && B.bOffsetKnown && A.Offset == B.Offset &&
-           !A.Operands.empty() && !B.Operands.empty() &&
-           sameForm(A.Operands[0], B.Operands[0], Depth + 1);
-  // A const member function given nothing but its object (an owner's `->`,
-  // `f_Get()`): what it gives is the same of objects alike.
   case EOp::Call:
-    if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(A.Declaration);
-        Method && Method->isConst() && A.Operands.size() == 1 &&
-        B.Operands.size() == 1)
-      return sameForm(A.Operands[0], B.Operands[0], Depth + 1);
-    return false;
-  // The rest makes no designation compared by its form (a conversion, a
-  // conditional or a computed value: no credit, conservatively).
   case EOp::Store:
   case EOp::Construct:
   case EOp::Pointer:

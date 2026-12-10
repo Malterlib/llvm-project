@@ -622,6 +622,22 @@ bool givesBackGiven(const FunctionDecl *Callee) {
          isNamedAs(Callee, "::std::assume_aligned");
 }
 
+QualType ownerAccessOf(const FunctionDecl *Callee) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+  if (!Method || !Method->isConst() ||
+      !Method->isImplicitObjectMemberFunction() || Method->getNumParams() != 0)
+    return {};
+  const QualType Result = Method->getReturnType();
+  if (!Result->isReferenceType() && !Result->isPointerType())
+    return {};
+  const QualType Owned = ownedType(Method->getParent());
+  if (Owned.isNull() ||
+      Owned.getCanonicalType().getUnqualifiedType() !=
+          Result->getPointeeType().getCanonicalType().getUnqualifiedType())
+    return {};
+  return Owned;
+}
+
 QualType ownedType(const CXXRecordDecl *Record) {
   const ASTContext &Context = Record->getASTContext();
   const QualType Type = Context.getCanonicalTagType(Record);

@@ -1,0 +1,79 @@
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
+
+// Assignment 66 items 1 and 2 (the phase rows): a callee's summary scoped by places, of whatever pointer or reference
+// it returns (the second review's A4); a callee's conversions of what it is given (its conversion summary: the
+// review's A10, `std::bit_cast` no longer by name); an owner's access whose body isn't here gives what the owner owns
+// (the fresh-key credit by places; no credit by the written form of a const call). W: reported, C: not.
+#include "malterlib-actor-phase.h"
+using namespace NMib::NConcurrency;
+using namespace NMib::NStorage;
+using CMap = TCMap<int, int>;
+using CKeyed = TCMap<NStr::CStr, int>;
+
+template <typename t_CTo, typename t_CFrom>
+t_CTo fg_BitCast(t_CFrom const &_From) { return __builtin_bit_cast(t_CTo, _From); }
+template <typename t_CType>
+unsigned long fg_AddressBits(t_CType const *_pValue) { return reinterpret_cast<unsigned long>(_pValue); }
+template <typename t_CType>
+void const *fg_AddressConstVoid(t_CType const *_pValue) { return static_cast<void const *>(_pValue); }
+inline unsigned long fg_Hash(CMap const *_pMap) { return fg_AddressBits(_pMap) * 31; }
+
+struct CState
+{
+	DMibActorEntries(Destroy) CMap m_Items;
+	DMibActorEntries(Destroy, Owner) CKeyed m_Keyed;
+};
+struct CPicker
+{
+	CState *f_Pick() const;
+};
+
+struct CApp : CPhaseActor
+{
+	DMibActorEntries(Destroy) CMap mp_Items;
+	DMibActorEntries(Destroy) CMap mp_Other;
+	DMibActorEntries(Destroy, Owner) CKeyed mp_Keyed;
+	CState mp_State;
+	CPicker mp_Picker;
+	TCSharedPointer<CState> mp_pState;
+	struct COwned
+	{
+		DMibActorEntries(Destroy, Owner) CKeyed m_Keyed;
+	};
+	TCSharedPointer<COwned> mp_pOwned;
+	CPicker *mp_pPicker = nullptr;
+
+	// A getter to `void const *` (the review's A4 D4), also kept in a local first.
+	void const *fp_Raw() const { return &mp_Items; }
+	CMap const *fp_Get() const { return &mp_Items; }
+	void f_D4() { static_cast<CMap *>(const_cast<void *>(fp_Raw()))->f_Clear(); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+	void f_D5() { void const *pRaw = fp_Get(); static_cast<CMap *>(const_cast<void *>(pRaw))->f_Clear(); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+	void f_D6() { (void)fp_Raw(); } // C
+
+	// Conversions inside a callee with a body, of what it is given: at the call, of the argument.
+	void f_X1() { CMap const *pItems = &mp_Items; (void)fg_BitCast<unsigned long>(pItems); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:54: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+	void f_X2() { (void)fg_AddressBits(&mp_Items); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+	void f_X3() { (void)fg_AddressConstVoid(&mp_Items); } // C
+	void f_X4() { (void)fg_Hash(&mp_Items); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+	void f_X5() { (void)fg_AddressBits(&mp_State); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:22: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:22: warning: 'm_Keyed' is declared to lose entries only in Destroy and Ow{{.*}}
+	void f_X6() { (void)fg_AddressConstVoid(&mp_State); } // C
+	DMibActorPhase(Destroy) void f_X7() { (void)fg_AddressBits(&mp_Items); } // C
+
+	// Through an owner's accesses whose bodies aren't here, written differently: one object.
+	void f_K1() { auto Key = fg_RandomID(mp_pOwned->m_Keyed); (void)(*mp_pOwned).m_Keyed[Key]; mp_pOwned->m_Keyed.f_Remove(Key); } // C
+	void f_K2() { auto Key = fg_RandomID(mp_pOwned.f_Get()->m_Keyed); (void)mp_pOwned->m_Keyed[Key]; mp_pOwned->m_Keyed.f_Remove(Key); } // C
+	// A const picker whose body isn't here may give another object each call: no credit.
+	void f_K4() { auto Key = fg_RandomID(mp_Picker.f_Pick()->m_Keyed); (void)mp_Picker.f_Pick()->m_Keyed[Key]; mp_Picker.f_Pick()->m_Keyed.f_Remove(Key); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:109: warning: 'm_Keyed' is declared to lose entries only in Destroy and Ow{{.*}}
+	// Re-pointed between: another object.
+	void f_K3(TCSharedPointer<COwned> const &_pOther) { auto Key = fg_RandomID(mp_pOwned->m_Keyed); (void)mp_pOwned->m_Keyed[Key]; mp_pOwned = _pOther; mp_pOwned->m_Keyed.f_Remove(Key); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:129: warning: 'm_Keyed' is declared to lose entries only in Destroy and Ow{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:150: warning: 'm_Keyed' is declared to lose entries only in Destroy and Ow{{.*}}
+};
