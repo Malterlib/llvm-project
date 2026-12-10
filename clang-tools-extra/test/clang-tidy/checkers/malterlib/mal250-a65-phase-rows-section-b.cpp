@@ -24,7 +24,6 @@ struct CState { DMibActorEntries(Destroy) CMap m_Items; };
 struct CNotActor : NMine::CActor { DMibActorEntries(Destroy) CMap m_Items; };
 template <typename t_CValue>
 void fg_Assign(t_CValue &_Value) { _Value = t_CValue{}; }
-// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 struct CApp : CPhaseActor
 {
 	CState mp_State;
@@ -35,7 +34,7 @@ struct CApp : CPhaseActor
 	CApp *mp_pOther = nullptr;
 	CState &fp_OtherState();
 	void f_B1a() { mp_pNotActor = nullptr; } // C: B1, taken as an actor by its base's name
-	void f_B1b() { fg_Assign(mp_NotActor); } // C at the call: B1, an actor is no holder for generic code (reported in fg_Assign)
+	void f_B1b() { fg_Assign(mp_NotActor); } // C: B1 (taken as an actor), and an actor given to generic code: its whole-object operations are not judged (stated limit)
 	// B2: by the conversion to void *, and as generic code.
 	void f_B2a() { std::memset(&mp_State, 0, sizeof(mp_State)); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}

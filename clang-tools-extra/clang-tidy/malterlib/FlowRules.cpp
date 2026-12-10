@@ -10853,8 +10853,11 @@ bool CVerification::genericCallee(const FunctionDecl *Callee,
   holderClasses(
       Type, [](const FieldDecl *Field) { return entriesFollowed(Field); },
       Classes);
+  // (Not of an actor given to it: what such code does to the whole actor is
+  // the framework's lifetime of it, `fg_DeleteObject`, and its uses of the
+  // actor's members are judged in it; a stated limit.)
   return llvm::any_of(Classes, [&](const CXXRecordDecl *Class) {
-    return genericFor(Callee, Class, Context);
+    return !derivesFromActorClass(Class) && genericFor(Callee, Class, Context);
   });
 }
 

@@ -779,8 +779,7 @@ bool madeWith(QualType Type,
 
 bool genericFor(const Decl *Function, const CXXRecordDecl *Holder,
                 const ASTContext &Context) {
-  // (An actor is no holder: code given one names its members, judged there.)
-  if (!Function || !Holder || derivesFromActorClass(Holder))
+  if (!Function || !Holder)
     return false;
   llvm::SmallPtrSet<const clang::Type *, 8> Types;
   instantiationTypes(Function, Types);

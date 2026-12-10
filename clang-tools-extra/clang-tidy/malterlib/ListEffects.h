@@ -191,8 +191,7 @@ bool madeWith(QualType Type,
 /// THE ONE PREDICATE OF GENERIC CODE (Assignment 65 item 2): whether the code
 /// of \p Function (a root's owner: a function, a closure's call operator, a
 /// default member initializer's member; or a callee)
-/// is generic code instantiated with the holder class \p Holder (not an
-/// actor: code given one names its members, judged there), whose holder
+/// is generic code instantiated with the holder class \p Holder, whose holder
 /// operations are judged at the user's call instead of in its body: its
 /// instantiation types (instantiationTypes: a function template's, a class
 /// template's, a generic lambda's or a function object's call operator's,
