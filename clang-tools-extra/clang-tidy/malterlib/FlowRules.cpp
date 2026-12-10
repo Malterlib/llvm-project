@@ -10595,10 +10595,11 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
                : EHow::Given,
            Parameter, 0, bUnknownCallee);
     }
-    // (The object of a call that isn't known: handed out too.)
+    // (The object of a call that isn't known: handed out too, through the
+    // type the call takes it as: a virtual call's, its class's pointer.)
     if (bUnknownCallee)
       for (unsigned k = 0; k < Shift && k < Made.Operands.size(); ++k)
-        View(Made.Operands[k], EHow::Given, QualType(), 0, true);
+        View(Made.Operands[k], EHow::Given, Method->getThisType(), 0, true);
     // A holder given to generic code by a parameter generic in it
     // (genericParameter, the one predicate with genericRoot: such code's own
     // holder operations aren't judged there), as its object or an argument,
