@@ -362,6 +362,11 @@ public:
   /// that never change and the phase rows.
   void markDefaultMembers();
   void markListEffects();
+  /// The members of `this` a getter (a member call, or what it gives
+  /// dereferenced) whose body every `return` gives one of returns (none
+  /// where one returns anything else).
+  void getterMembers(const Expr *Operand,
+                     llvm::SmallVectorImpl<const ValueDecl *> &Out);
   /// Of \p Made, a call of \p Callee on an object of class type \p Object
   /// that isn't a listed container: what it does to a listed container if
   /// the object is a view of one (it holds a changeable reference or pointer
@@ -5312,7 +5317,47 @@ COperand CLowering::unconsted(unsigned Ctx, const Expr *E,
   Made.Traced.assign(Trace.Declarations.begin(), Trace.Declarations.end());
   Made.bUntraced = Trace.bUntraced;
   Made.bUntracedPlace = Trace.bUntracedPlace;
+  // (With the lists: of a call the peeling doesn't trace, a getter of the
+  // object whose every `return` gives a member of `this` (or its address),
+  // `fp_Items()` / `*fp_Get()`: those members, for the phase rows' view.)
+  if (Stats.Lists && Made.Traced.empty())
+    getterMembers(Operand, Made.GetterMembers);
   return {EOperand::Register, Register};
+}
+
+void CLowering::getterMembers(const Expr *Operand,
+                              llvm::SmallVectorImpl<const ValueDecl *> &Out) {
+  const Expr *Given = Operand->IgnoreParenImpCasts();
+  if (const auto *Deref = dyn_cast<UnaryOperator>(Given);
+      Deref && Deref->getOpcode() == UO_Deref)
+    Given = Deref->getSubExpr()->IgnoreParenImpCasts();
+  const auto *Call = dyn_cast<CXXMemberCallExpr>(Given);
+  const CXXMethodDecl *Getter = Call ? Call->getMethodDecl() : nullptr;
+  if (!Getter || !Getter->hasBody())
+    return;
+  struct CReturns : RecursiveASTVisitor<CReturns> {
+    std::vector<const ValueDecl *> Members;
+    bool bOther = false;
+    bool TraverseLambdaExpr(LambdaExpr *) { return true; }
+    bool VisitReturnStmt(ReturnStmt *Return) {
+      const Expr *Value =
+          Return->getRetValue() ? Return->getRetValue()->IgnoreParenImpCasts()
+                                : nullptr;
+      if (const auto *Address = dyn_cast_or_null<UnaryOperator>(Value);
+          Address && Address->getOpcode() == UO_AddrOf)
+        Value = Address->getSubExpr()->IgnoreParenImpCasts();
+      const auto *Member = dyn_cast_or_null<MemberExpr>(Value);
+      if (!Member || !isa<FieldDecl>(Member->getMemberDecl()) ||
+          !isa<CXXThisExpr>(Member->getBase()->IgnoreParenImpCasts()))
+        bOther = true;
+      else if (!llvm::is_contained(Members, Member->getMemberDecl()))
+        Members.push_back(Member->getMemberDecl());
+      return true;
+    }
+  } Returns;
+  Returns.TraverseStmt(Getter->getBody());
+  if (!Returns.bOther)
+    Out.append(Returns.Members.begin(), Returns.Members.end());
 }
 
 const Decl *CLowering::bodyOf(unsigned Ctx) const {

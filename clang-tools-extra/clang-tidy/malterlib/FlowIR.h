@@ -352,6 +352,10 @@ struct CInstruction {
   /// malterlib-cast-away-const's peeling (castAwayConstTrace, CONTRACTS.md
   /// §2.12 phase 2): the view the cast forms is of these.
   llvm::SmallVector<const ValueDecl *, 0> Traced;
+  /// Of a `ptr unconst` (with the lists) whose Traced is empty: the members
+  /// of `this` the getter its operand is the result of returns
+  /// (CLowering::getterMembers), for the phase rows only.
+  llvm::SmallVector<const ValueDecl *, 0> GetterMembers;
   /// The views of annotated declarations this instruction forms that are
   /// CONST by the old engine's condition, decided at the expression naming
   /// the declaration (CONTRACTS.md §2.5.0, 2026-12-03; LOWERING.md §15): bit
