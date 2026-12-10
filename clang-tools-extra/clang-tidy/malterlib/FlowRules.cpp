@@ -1613,8 +1613,8 @@ private:
                              const void *At);
   /// Of the solver's place \p Place: the member the rows follow whose
   /// representation it is a part of (a data member of the member's class or
-  /// of a base of it, then any by-value step: a member, a base, an array's
-  /// element, a containment `Any`; never past a dereference or an entry), with
+  /// of a base of it, then any step but an entry's: a member, a base, an
+  /// element, an `Any`, a dereference of its own pointers; Assignment 67, A5), with
   /// its own object and by-value path as entriesPlace has them; none from the
   /// code of that class (its own) or of the root's own local by value.
   const FieldDecl *entriesStorage(unsigned Place, bool &bOwn,
@@ -11270,21 +11270,21 @@ const FieldDecl *CVerification::entriesStorage(unsigned Place, bool &bOwn,
         !(Declaring->getCanonicalDecl() == Collection->getCanonicalDecl() ||
           Collection->isDerivedFrom(Declaring)))
       return nullptr;
+    // (Everything reachable under it without an entry step is its
+    // representation, through the dereferences of its own pointers too,
+    // `&mp_Pool.mp_pImpl->m_Count` (Assignment 67, A5): what a function of
+    // it gives of an entry is the entry step.)
     for (size_t j = Next + 1; j < Written.Path.size(); ++j)
       switch (Written.Path[j].Kind) {
       case EStep::Field:
       case EStep::Base:
+      case EStep::Any:
+      case EStep::Deref:
         break;
       case EStep::Element:
         if (Written.Path[j].Index == EntryIndex)
           return nullptr;
         break;
-      case EStep::Any:
-        if (Written.Path[j].Index != 0)
-          return nullptr;
-        break;
-      case EStep::Deref:
-        return nullptr;
       }
     // Of the root's own local by value: the copy's own collection.
     if ((Written.Root == ERoot::Local || Written.Root == ERoot::Temporary) &&
