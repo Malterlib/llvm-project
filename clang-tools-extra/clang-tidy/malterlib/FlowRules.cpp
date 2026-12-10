@@ -1726,8 +1726,10 @@ private:
   /// \p Source of the handle object \p Place, made or copied at \p Made.
   void addHandle(unsigned Place, CHandleOf Source, const CInstruction &Made);
   /// The use at \p Position of \p Made of a handle of \p Source.
+  /// (\p Handle: the handle the use is of, \p Place itself, what holds it,
+  /// or one of its parts.)
   void entriesHandleUse(const CInstruction &Made, unsigned Position,
-                        CHandleOf Source, unsigned Place);
+                        CHandleOf Source, unsigned Place, int Handle = -1);
   /// Whether \p Pointer of the object \p Object whose \p Member the removal
   /// at \p iBlock, \p iIndex removes from is cleared in the removal's
   /// synchronous step, by the closed list (CONTRACTS.md §2.3 "D").
@@ -12043,7 +12045,8 @@ void CVerification::entriesHandles(const CInstruction &Made, CState &S) {
             Found != HandleSources.end()) {
           const llvm::SmallVector<CHandleOf, 1> Sources = Found->second;
           for (const CHandleOf &Source : Sources)
-            entriesHandleUse(Made, Position, Source, Place);
+            entriesHandleUse(Made, Position, Source, Place,
+                             static_cast<int>(Handle));
         }
     }
   };
@@ -12246,7 +12249,7 @@ static bool handleClassRelated(const CXXRecordDecl *Written,
 
 void CVerification::entriesHandleUse(const CInstruction &Made,
                                      unsigned Position, CHandleOf Source,
-                                     unsigned Place) {
+                                     unsigned Place, int Handle) {
   // (A handle local assigned another object since every making that made
   // it one is no longer the handle there.)
   if (!entriesHandleReaches(Made, Place))
@@ -12402,15 +12405,24 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
     // with or without a body: a hand-out (a copy made of it there can remove
     // anywhere; Assignment 64, replacing Assignment 61's (iv)).
     // (What its parameter takes it as: a scalar, `Iter->f_Key()`, or an
-    // object of a class unrelated to the handle's, is what the solver joins
-    // the handle's place into, not the handle, as of its object above.)
+    // object that neither is nor holds one of the handle's class, a part of
+    // it the solver joins the handle's place into, `Address.m_URL` of `auto
+    // &Address = ListenEntry.f_Key()`, is not the handle; a member function of
+    // the handle's own class given it, `Copy == Listed`, is its own code, as
+    // the lists say of a container's own functions given a key.)
     {
       const unsigned Shift = Made.Op == EOp::Call && Method &&
                                      Method->isImplicitObjectMemberFunction()
                                  ? 1
                                  : 0;
-      const CXXRecordDecl *Own = classOf(Solver.placeType(Place));
-      if (Callee && Own && Position >= Shift &&
+      const CXXRecordDecl *Own = classOf(Solver.placeType(
+          Handle >= 0 ? static_cast<unsigned>(Handle) : Place));
+      if (Own && Own->hasDefinition() && Method && !isa<CXXConstructorDecl>(Method) &&
+          Method->getParent()->hasDefinition() &&
+          handleClassRelated(Method->getParent(), Own, 0) &&
+          handleClassRelated(Own, Method->getParent(), 0))
+        return;
+      if (Callee && Own && Own->hasDefinition() && Position >= Shift &&
           Position - Shift < Callee->getNumParams()) {
         QualType Type = Callee->getParamDecl(Position - Shift)
                             ->getType()
@@ -12420,7 +12432,7 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
         if (!Type->isDependentType()) {
           const CXXRecordDecl *Taken = classOf(Type);
           if (!Taken || (Taken->hasDefinition() &&
-                         !handleClassRelated(Taken, Own, 0)))
+                         !handleClassRelated(Own, Taken, 0)))
             return;
         }
       }
