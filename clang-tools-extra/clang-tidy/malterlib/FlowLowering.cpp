@@ -8172,8 +8172,34 @@ void CLowering::markListEffects() {
                                           EListReceiver::Collection,
                                           Unlinks.Parameter, nullptr});
           }
-        } else
+        } else {
           markHandleEffects(Made, Callee, Call, Object);
+          // The list judgement follows the object, not the type written at
+          // the call (a base reference, a base pointer, a cast to a base of a
+          // listed container: `rBase.f_Clear()`): what removes, moves the
+          // elements of or consumes its object by the lists, as of a
+          // collection of the written class; the rows judge it only where
+          // the object's places are a collection they follow of a class
+          // derived from it.
+          CListUse Use;
+          Use.Callee = Callee;
+          Use.Call = Call;
+          Use.Operand = EListOperand::Object;
+          Use.Receiver = EListReceiver::Collection;
+          Use.Collection = Object;
+          const CListEffect Effect = listEffectOf(Use, *Stats.Lists, Context);
+          if (Effect.Effect == EListEffect::Removes ||
+              Effect.Effect == EListEffect::MovesElements ||
+              Effect.Effect == EListEffect::Consumes)
+          {
+            Made.ListEffects.push_back(
+                {0, Effect.Effect, EListReceiver::Collection, Effect.Parameter,
+                 Effect.Key,
+                 Effect.Effect == EListEffect::MovesElements &&
+                     isRemovingName(Method, Stats.Lists->RemovingMethods)});
+            Made.ListEffects.back().bWrittenUnlisted = true;
+          }
+        }
       }
       if (Method && Method->isExplicitObjectMemberFunction() &&
           !Made.Operands.empty())

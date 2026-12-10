@@ -18,6 +18,7 @@
 #include "StorageModel.h"
 #include "TypeSummary.h"
 #include "clang/AST/DeclCXX.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/DenseSet.h"
 #include <algorithm>
 #include <map>
@@ -1082,6 +1083,7 @@ private:
   /// Of each insertion by a key the replay met: the one place of the
   /// collection, -1 where it isn't one.
   llvm::DenseMap<const CInstruction *, int> AddedCollections;
+  llvm::SmallVector<unsigned, 4> KeyChain;
   /// Whether the local \p Place, not EXACT, has its address used only as a
   /// store's value into an EXACT local whose loads are used only to load
   /// from, store into or dereference (a pointer to it, `auto **ppItems =
@@ -1096,6 +1098,26 @@ private:
   /// a changeable reference or pointer, one bound to an rvalue reference,
   /// replaced by a swap or an exchange).
   void freshKeyIndex();
+  /// The writes of \p Place and of each place it is a part of (a write of
+  /// the whole is one of the part), in block and instruction order, into
+  /// \p Out; false where one of them is written where this index doesn't
+  /// see it (its address kept, bound to a local reference; but the root's
+  /// own object, whose writes are its non-const functions' calls, with
+  /// \p bThisSeen).
+  bool keyWrites(unsigned Place, llvm::SmallVectorImpl<CReachingStore> &Out,
+                 bool bThisSeen);
+  /// Whether the same writes of \p Place (keyWrites) reach \p First and
+  /// \p Second: what is loaded from it at both is one value.
+  bool sameWrites(unsigned Place, std::pair<unsigned, unsigned> First,
+                  std::pair<unsigned, unsigned> Second);
+  /// Whether every pointer \p Place is reached through (the place before
+  /// each `Deref` step of its path) has the same writes reaching \p First and
+  /// \p Second (sameWrites): the solver's name of what it points to is the
+  /// same object at both.
+  bool derefsUnchanged(unsigned Place, std::pair<unsigned, unsigned> First,
+                       std::pair<unsigned, unsigned> Second);
+  /// The block and index of \p Made in the IR.
+  std::pair<unsigned, unsigned> positionOf(const CInstruction &Made) const;
   std::optional<bool> bFreshKeys;
   llvm::DenseMap<unsigned, llvm::SmallVector<CReachingStore, 2>> KeyWritesOf;
   llvm::DenseSet<unsigned> KeyEscapes;
@@ -10162,12 +10184,14 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
             static_cast<unsigned>(Fact.KeyOperand) < Made.Operands.size())
           Key = Made.Operands[static_cast<unsigned>(Fact.KeyOperand)];
         Judge(Operand, EHow::Removed, ClassOf(Fact.Operand),
-              JudgeMember | JudgeHolder, Key);
+              Fact.bWrittenUnlisted ? JudgeMember : JudgeMember | JudgeHolder,
+              Key);
         break;
       }
       case EListEffect::MovesElements:
         Judge(Operand, EHow::Removed, ClassOf(Fact.Operand),
-              Fact.bRemovesElements ? JudgeMember | JudgeHolder
+              Fact.bWrittenUnlisted ? JudgeMember
+              : Fact.bRemovesElements ? JudgeMember | JudgeHolder
                                     : JudgeMember);
         break;
       case EListEffect::GivesUnfollowed:
@@ -10570,8 +10594,18 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
         !Into.Path.empty() && Into.Path.back().Kind == EStep::Field)
       if (const auto *Field =
               dyn_cast_or_null<FieldDecl>(Into.Path.back().Declaration);
-          Field && entriesReferring(Field))
-        KeptInto = Field;
+          Field && entriesReferring(Field)) {
+        // (A member of the own object: the decision C1, it may keep only a
+        // collection of its own object.)
+        bool bOwn = false, bByValue = false, bThisItself = false;
+        size_t First = 0;
+        const CXXRecordDecl *Start = nullptr;
+        if (entriesOwnRoot(Into, First, bThisItself, Start))
+          entriesOwnPath(Into, First, Into.Path.size() - 1, bThisItself, Start,
+                         bOwn, bByValue);
+        if (bOwn)
+          KeptInto = Field;
+      }
   for (const auto &[Operand, How, Of, Position, Applies, Key] : Judged) {
     FreshRemovalOperand = &Operand;
     CValue Value = Solver.valueOf(S, Operand);
@@ -10994,9 +11028,12 @@ void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
   case EHow::Kept:
   case EHow::KeptView:
     // Kept in a member declared DMibActorEntries with the same phases that
-    // names its referent: its own uses are checked as the collection's.
-    if (KeptInto && annotatedPhases(KeptInto, AnnotationActorEntries) ==
-                        annotatedPhases(Member, AnnotationActorEntries))
+    // names its referent, both of the own object: its own uses are checked as
+    // the collection's (another object's collection kept there is a
+    // hand-out: the decision C1).
+    if (KeptInto && bOwn &&
+        annotatedPhases(KeptInto, AnnotationActorEntries) ==
+            annotatedPhases(Member, AnnotationActorEntries))
       return;
     if ((bOwn && bMakes && bByValue) || How == EHow::KeptView)
       Finding.Kind = CRowFinding::EKind::Unfollowed;
@@ -11296,6 +11333,10 @@ bool CVerification::freshKeyOrigin(unsigned Place,
                                    int &Collection, unsigned Depth) {
   if (Depth > 8)
     return false;
+  // (The places of the key's copies down to this one: the entry is added
+  // with any of them, freshKeyAdded.)
+  KeyChain.push_back(Place);
+  auto Pop = llvm::make_scope_exit([&] { KeyChain.pop_back(); });
   const CPlace &Key = Solver.place(Place);
   // A by-copy capture of the closure whose root this is, or the root's own
   // local or temporary.
@@ -11318,9 +11359,13 @@ bool CVerification::freshKeyOrigin(unsigned Place,
     if (!Capture)
       return false;
   }
+  // (Or a member of one, at any depth: `Box.m_Key` of a local struct; a
+  // write of the struct is one of the member's.)
   if (!Capture &&
       !((Key.Root == ERoot::Local || Key.Root == ERoot::Temporary) &&
-        Key.Path.empty()))
+        llvm::all_of(Key.Path, [](const CStep &Step) {
+          return Step.Kind == EStep::Field;
+        })))
     return false;
   // Every write of it visible here: its address given only to calls and
   // constructions (a changeable position is a write), not kept, converted or
@@ -11329,11 +11374,9 @@ bool CVerification::freshKeyOrigin(unsigned Place,
   reachingIndex();
   // (A closure's capture of it is a write of KeyWritesOf, a lambda's body
   // inlined here writes it here: not UntrackedPlaces.)
-  if (KeyEscapes.contains(Place) || BoundPlaces.contains(Place))
+  llvm::SmallVector<CReachingStore, 4> All;
+  if (!keyWrites(Place, All, false))
     return false;
-  llvm::ArrayRef<CReachingStore> All;
-  if (const auto It = KeyWritesOf.find(Place); It != KeyWritesOf.end())
-    All = It->second;
   llvm::SmallVector<const CInstruction *, 4> Writes;
   reachingIn(All, At, Writes);
   if (Writes.empty())
@@ -11399,7 +11442,12 @@ bool CVerification::freshKeyWrite(const CReachingStore &Write, unsigned Place,
                                 withoutBases(static_cast<unsigned>(Of));
       if (Collection < 0)
         Collection = Of;
-      if (bSamePlace && freshKeyExact(Solver.place(static_cast<unsigned>(Of))))
+      // (One place by the solver's name of what a pointer points to: the same
+      // object only when the pointer isn't written between the call and the
+      // removal, derefsUnchanged.)
+      if (bSamePlace && freshKeyExact(Solver.place(static_cast<unsigned>(Of))) &&
+          derefsUnchanged(static_cast<unsigned>(Of), positionOf(Call),
+                          {CurrentBlock, CurrentIndex}))
         return true;
       // A place that names no one object (an offset other than 0 into what
       // a pointer points to, `p[1].m_Items`: `Any`), or two places of what a
@@ -11414,6 +11462,19 @@ bool CVerification::freshKeyWrite(const CReachingStore &Write, unsigned Place,
   switch (Made.Op) {
   case EOp::Call:
   case EOp::Construct: {
+    // (Assigned one, `Box.m_Key = fg_RandomID(...)`: what the copy or
+    // move assignment is given.)
+    if (const auto *Assign = dyn_cast_or_null<CXXMethodDecl>(Made.Declaration);
+        Made.Op == EOp::Call && Assign &&
+        (Assign->isCopyAssignmentOperator() ||
+         Assign->isMoveAssignmentOperator()) &&
+        Made.Operands.size() == 2 && Single(Made.Operands[0]) ==
+                                         static_cast<int>(Place)) {
+      const int From = Single(Made.Operands[1]);
+      return From >= 0 && freshKeyOrigin(static_cast<unsigned>(From),
+                                         {Write.Block, Write.Index},
+                                         Collection, Depth + 1);
+    }
     if (Single(Made.Target) != static_cast<int>(Place))
       return false;
     if (FreshCall(Made))
@@ -11447,6 +11508,75 @@ bool CVerification::freshKeyWrite(const CReachingStore &Write, unsigned Place,
   }
 }
 
+bool CVerification::keyWrites(unsigned Place,
+                              llvm::SmallVectorImpl<CReachingStore> &Out,
+                              bool bThisSeen) {
+  freshKeyIndex();
+  for (int At = static_cast<int>(Place); At >= 0; At = Solver.parentOf(At)) {
+    const unsigned Each = static_cast<unsigned>(At);
+    const bool bOwnObject = Solver.place(Each).Root == ERoot::This &&
+                            Solver.place(Each).Path.empty();
+    if (!(bThisSeen && bOwnObject) &&
+        (KeyEscapes.contains(Each) || BoundPlaces.contains(Each)))
+      return false;
+    if (const auto It = KeyWritesOf.find(Each); It != KeyWritesOf.end())
+      for (const CReachingStore &Write : It->second)
+        if (llvm::none_of(Out, [&](const CReachingStore &Other) {
+              return Other.Made == Write.Made;
+            }))
+          Out.push_back(Write);
+  }
+  llvm::sort(Out, [](const CReachingStore &Left, const CReachingStore &Right) {
+    return std::make_pair(Left.Block, Left.Index) <
+           std::make_pair(Right.Block, Right.Index);
+  });
+  return true;
+}
+
+bool CVerification::sameWrites(unsigned Place,
+                               std::pair<unsigned, unsigned> First,
+                               std::pair<unsigned, unsigned> Second) {
+  reachingIndex();
+  llvm::SmallVector<CReachingStore, 4> All;
+  if (!keyWrites(Place, All, true))
+    return false;
+  llvm::SmallVector<const CInstruction *, 4> AtFirst, AtSecond;
+  reachingIn(All, First, AtFirst);
+  reachingIn(All, Second, AtSecond);
+  if (llvm::is_contained(AtFirst, ReachingAll) ||
+      llvm::is_contained(AtSecond, ReachingAll) ||
+      AtFirst.size() != AtSecond.size())
+    return false;
+  return llvm::all_of(AtSecond, [&](const CInstruction *Each) {
+    return llvm::is_contained(AtFirst, Each);
+  });
+}
+
+bool CVerification::derefsUnchanged(unsigned Place,
+                                    std::pair<unsigned, unsigned> First,
+                                    std::pair<unsigned, unsigned> Second) {
+  for (int At = static_cast<int>(Place); At >= 0; At = Solver.parentOf(At)) {
+    const CPlace &Each = Solver.place(static_cast<unsigned>(At));
+    if (Each.Path.empty() || Each.Path.back().Kind != EStep::Deref)
+      continue;
+    const int Pointer = Solver.parentOf(static_cast<unsigned>(At));
+    if (Pointer < 0 ||
+        !sameWrites(static_cast<unsigned>(Pointer), First, Second))
+      return false;
+  }
+  return true;
+}
+
+std::pair<unsigned, unsigned>
+CVerification::positionOf(const CInstruction &Made) const {
+  for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
+    for (unsigned Index = 0; Index < IR.Blocks[Block].Instructions.size();
+         ++Index)
+      if (&IR.Blocks[Block].Instructions[Index] == &Made)
+        return {Block, Index};
+  return {CurrentBlock, CurrentIndex};
+}
+
 bool CVerification::freshKeyAdded(unsigned Key, const CInstruction &Fresh,
                                   const COperand &Given, int Of) {
   auto Single = [&](const COperand &Operand) -> int {
@@ -11472,7 +11602,8 @@ bool CVerification::freshKeyAdded(unsigned Key, const CInstruction &Fresh,
                                Def->Target.Kind == EOperand::Place
                            ? static_cast<int>(Def->Target.Id)
                            : Single(Inserted);
-        if (By != static_cast<int>(Key))
+        if (By != static_cast<int>(Key) &&
+            !llvm::is_contained(KeyChain, static_cast<unsigned>(By)))
           continue;
         // The same collection: its one place (where the replay met it, else
         // its form's), else written alike.
@@ -11547,6 +11678,13 @@ bool CVerification::sameForm(const COperand &Left, const COperand &Right,
               static_cast<const Decl *>(Solver.place(A.Target.Id).Anchor));
           !Local || !Local->getType()->isReferenceType())
         return false;
+    // (Loaded from the same place with the same writes reaching both: a
+    // write of it or of what it is part of between them, or a call that may
+    // write it, ends the identity.)
+    if (A.Target.Kind == EOperand::Place && B.Target == A.Target &&
+        !sameWrites(A.Target.Id, {LeftBlock, LeftIndex},
+                    {RightBlock, RightIndex}))
+      return false;
     return sameForm(A.Target, B.Target, Depth + 1);
   case EOp::PtrAdd:
     return A.bOffsetKnown && B.bOffsetKnown && A.Offset == B.Offset &&
@@ -12086,6 +12224,26 @@ bool CVerification::entriesHandleReaches(const CInstruction &User,
          });
 }
 
+/// Whether an object of class \p Of is, or holds by value at some depth, an
+/// object of \p Written's class, a base or a class derived from it: a handle
+/// taken as \p Written (else what the solver joins a handle's place into).
+static bool handleClassRelated(const CXXRecordDecl *Written,
+                               const CXXRecordDecl *Of, int Depth) {
+  if (!Of || !Of->hasDefinition() || Depth > 8)
+    return true;
+  Of = Of->getDefinition();
+  if (Of->getCanonicalDecl() == Written->getCanonicalDecl() ||
+      Of->isDerivedFrom(Written) || Written->isDerivedFrom(Of))
+    return true;
+  for (const FieldDecl *Field : Of->fields())
+    if (!Field->getType()->isReferenceType() &&
+        !Field->getType()->isPointerType())
+      if (const CXXRecordDecl *Held = classOf(Field->getType());
+          Held && handleClassRelated(Written, Held, Depth + 1))
+        return true;
+  return false;
+}
+
 void CVerification::entriesHandleUse(const CInstruction &Made,
                                      unsigned Position, CHandleOf Source,
                                      unsigned Place) {
@@ -12150,23 +12308,8 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
       // of an iterator's `operator CNode *`), judged where it was given.
       const CXXRecordDecl *Written = classOf(Made.ObjectType);
       const CXXRecordDecl *Own = classOf(Solver.placeType(Place));
-      std::function<bool(const CXXRecordDecl *, int)> Related =
-          [&](const CXXRecordDecl *Of, int Depth) {
-            if (!Of || !Of->hasDefinition() || Depth > 8)
-              return true;
-            Of = Of->getDefinition();
-            if (Of->getCanonicalDecl() == Written->getCanonicalDecl() ||
-                Of->isDerivedFrom(Written) || Written->isDerivedFrom(Of))
-              return true;
-            for (const FieldDecl *Field : Of->fields())
-              if (!Field->getType()->isReferenceType() &&
-                  !Field->getType()->isPointerType())
-                if (const CXXRecordDecl *Held = classOf(Field->getType());
-                    Held && Related(Held, Depth + 1))
-                  return true;
-            return false;
-          };
-      if (Written && Written->hasDefinition() && Own && !Related(Own, 0))
+      if (Written && Written->hasDefinition() && Own &&
+          !handleClassRelated(Written, Own, 0))
         return;
       for (const CInstruction::CListFact &Fact : Made.ListEffects) {
         if (Fact.Operand != 0 || Fact.Receiver != Source.Kind)
@@ -12232,39 +12375,54 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
     }
     // Given to a function of the standard library that calls nothing it is
     // given (the lowering's fact: an algorithm like `std::distance` has no
-    // collection to remove from).
-    if (Made.bStandardInert)
-      return;
-    // Given to a parameter: a hand-out, but by a const reference or pointer
-    // (a copy made of it there is made in the call, here).
-    const unsigned Shift = Made.Op == EOp::Call && Method &&
-                                   Method->isImplicitObjectMemberFunction()
-                               ? 1
-                               : 0;
-    if (Callee && Position >= Shift &&
-        Position - Shift < Callee->getNumParams()) {
-      const QualType Type = Callee->getParamDecl(Position - Shift)->getType();
-      if ((Type->isReferenceType() || Type->isPointerType()) &&
-          Type->getPointeeType().isConstQualified()) {
-        // (An object made from it that holds one of its class by value
-        // keeps a copy, `CHolder Holder(iEntry)`: kept there, where it can
-        // remove.)
-        if (const CXXRecordDecl *Handle = classOf(Solver.placeType(Place));
-            Made.Op == EOp::Construct && Method && Handle) {
-          llvm::SmallVector<const FieldDecl *, 1> Copies;
-          heldFields(
-              Context.getCanonicalTagType(Method->getParent()),
-              [&](const FieldDecl *Field) {
-                const CXXRecordDecl *Held = classOf(Field->getType());
-                return !Field->getType()->isReferenceType() && Held &&
-                       Held->getCanonicalDecl() == Handle->getCanonicalDecl();
-              },
-              Copies);
-          if (!Copies.empty())
-            entriesFinding(Made, EEntriesHow::Kept, Source.Place, nullptr,
-                           entriesAt(Made, Position));
-        }
+    // collection to remove from): nothing, when what it returns can't refer
+    // to it; else what it returns is the handle (`std::ref`, `std::tie`).
+    if (Made.bStandardInert) {
+      const QualType Result = Callee ? Callee->getReturnType() : QualType();
+      if (!Result.isNull() &&
+          (Result->isVoidType() || Result->isArithmeticType() ||
+           Result->isEnumeralType() || Result->isNullPtrType()))
         return;
+      if (Made.Target)
+        addHandle(~0u, Source, Made);
+      return;
+    }
+    // A constructor of a local object given it: that object carries it (a
+    // removal through it is judged where made; Assignment 64, the
+    // coordinator's decision replacing Assignment 61's (iv)).
+    if (Made.Op == EOp::Construct && Made.Target.Kind == EOperand::Place) {
+      const CPlace &Into = Solver.place(Made.Target.Id);
+      if ((Into.Root == ERoot::Local || Into.Root == ERoot::Temporary) &&
+          Into.Path.empty()) {
+        addHandle(Made.Target.Id, Source, Made);
+        return;
+      }
+    }
+    // Given to any other function, by value or by reference, const or not,
+    // with or without a body: a hand-out (a copy made of it there can remove
+    // anywhere; Assignment 64, replacing Assignment 61's (iv)).
+    // (What its parameter takes it as: a scalar, `Iter->f_Key()`, or an
+    // object of a class unrelated to the handle's, is what the solver joins
+    // the handle's place into, not the handle, as of its object above.)
+    {
+      const unsigned Shift = Made.Op == EOp::Call && Method &&
+                                     Method->isImplicitObjectMemberFunction()
+                                 ? 1
+                                 : 0;
+      const CXXRecordDecl *Own = classOf(Solver.placeType(Place));
+      if (Callee && Own && Position >= Shift &&
+          Position - Shift < Callee->getNumParams()) {
+        QualType Type = Callee->getParamDecl(Position - Shift)
+                            ->getType()
+                            .getNonReferenceType();
+        if (Type->isPointerType())
+          Type = Type->getPointeeType();
+        if (!Type->isDependentType()) {
+          const CXXRecordDecl *Taken = classOf(Type);
+          if (!Taken || (Taken->hasDefinition() &&
+                         !handleClassRelated(Taken, Own, 0)))
+            return;
+        }
       }
     }
     entriesFinding(Made, EEntriesHow::Given, Source.Place, nullptr,
@@ -13527,11 +13685,20 @@ void CVerification::fixedWhere(const CInstruction &Made,
     if (!At)
       break;
   }
-  // A lambda's call operator, a root of its own: the function, member or
-  // variable it is written in.
+  // A lambda's call operator or a block, a root of its own (or a captured
+  // statement's body): the function, member or variable it is written in.
   const Decl *Owner = IR.Owner;
-  for (int Depth = 0; Depth < 64; ++Depth) {
-    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Owner);
+  for (int Depth = 0; Depth < 64 && Owner; ++Depth) {
+    if (const auto *Block = dyn_cast<BlockDecl>(Owner)) {
+      bLambda = true;
+      Owner = Decl::castFromDeclContext(Block->getDeclContext());
+      continue;
+    }
+    if (const auto *Captured = dyn_cast<CapturedDecl>(Owner)) {
+      Owner = Decl::castFromDeclContext(Captured->getDeclContext());
+      continue;
+    }
+    const auto *Method = dyn_cast<CXXMethodDecl>(Owner);
     // (The call operator of a generic lambda is a body of its own, named so,
     // as the old engine names it; the phase rule names what it is in.)
     if (!Method || !Method->getParent()->isLambda() ||

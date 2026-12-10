@@ -206,7 +206,8 @@ struct CA : NMib::NConcurrency::CActor
 // CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
 		{ auto Entries = mp_M.f_Entries(); NPh::fg_Keep(Entries); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
-		{ auto It = mp_M.f_GetIterator(); NPh::fg_TakeConst(It); } // C
+		{ auto It = mp_M.f_GetIterator(); NPh::fg_TakeConst(It); } // W (Assignment 64: given to a function, a hand-out whatever its constness)
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
 		{ auto It = mp_M.f_GetIterator(); auto &rIt = It; rIt.f_Remove(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:53: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
 		{ auto It = mp_M.f_GetIterator(); auto It2 = fg_Move(It); It2.f_Remove(); } // W

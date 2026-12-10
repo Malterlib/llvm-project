@@ -2658,6 +2658,10 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
                 : std::nullopt;
       if (!Phases)
         return;
+      // (fixedWhere names every root kind; never a null declaration in the
+      // text: the member's class.)
+      assert(Each.Where && "a phase rows finding names where it is");
+      const NamedDecl *Where = Each.Where ? Each.Where : Field->getParent();
       const unsigned EntryPhases = *Phases & ~ActorPhase_Owner;
       const StringRef Prefix =
           DebugPhaseRows == "both" ? "phase rows: " : "";
@@ -2665,19 +2669,19 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
         diag(Each.At, "%0%1 is declared to never lose entries, but is "
                       "changed here in %2; remove its entries only in its "
                       "constructor or destructor")
-            << Prefix << Field << Each.Where;
+            << Prefix << Field << Where;
       else if (!EntryPhases)
         diag(Each.At, "%0%1 is declared to lose entries only by the calls "
                       "that added them, but is changed here in %2; remove "
                       "only the entry this call added, by its fresh key")
-            << Prefix << Field << Each.Where;
+            << Prefix << Field << Where;
       else
         diag(Each.At,
              "%0%1 is declared to lose entries only in %2, but is changed "
              "here in %3; change it in a function of %select{that "
              "phase|those phases}4 (DMibActorPhase)%select{|, or remove "
              "only the entry this call added, by its fresh key}5")
-            << Prefix << Field << phaseNames(*Phases) << Each.Where
+            << Prefix << Field << phaseNames(*Phases) << Where
             << (llvm::popcount(EntryPhases) > 1)
             << ((*Phases & ActorPhase_Owner) != 0);
       return;
@@ -2724,6 +2728,7 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
       return;
     }
     if (Each.Annotation == flow::EAnnotation::ActorEntryCleared) {
+      assert(Each.Where && "a cleared pointer's finding names where it is");
       diag(Each.At, "%0 loses an entry here in %select{|a lambda in |the "
                     "initializer of }1%2, but %3, declared to be cleared with "
                     "the entry it points to (%4), isn't cleared in the same "
@@ -2731,7 +2736,10 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
                     "to null, or set it to null where it is the removed "
                     "entry")
           << entryClearedDeclaration(Each.Declared) << Each.WhereKind
-          << Each.Where << Each.Declared
+          << (Each.Where ? Each.Where
+                         : static_cast<const NamedDecl *>(
+                               entryClearedDeclaration(Each.Declared)))
+          << Each.Declared
           << flow::annotationName(flow::EAnnotation::ActorEntryCleared);
       return;
     }

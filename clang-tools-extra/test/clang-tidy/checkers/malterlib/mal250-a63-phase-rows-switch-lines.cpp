@@ -168,8 +168,7 @@ struct CIterators : CDistributedAppActor
 	void f_Kept()
 	{
 		auto iEntry = mp_Items.f_GetIterator();
-		CHolder Holder(iEntry); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'mp_Items' is declared to lose entries only in StopApp, but {{.*}}
+		CHolder Holder(iEntry); // C (Assignment 64: a local object made from it carries it; a removal through it is the sink)
 	}
 };
 

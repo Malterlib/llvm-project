@@ -439,6 +439,12 @@ struct CInstruction {
     /// ListEffects: `operator[]`, `f_Insert*`): the operand the key is given
     /// as (-1: none), for the fresh-key credit's "and added the entry with".
     int AddsKeyOperand = -1;
+    /// Of the object of a member function of a class that isn't listed (a
+    /// base of a listed container, written so: `rBase.f_Clear()`): what the
+    /// lists say it does to a collection of that class (only Removes,
+    /// MovesElements, Consumes), judged only of the followed collections the
+    /// object's places are, never of a holder.
+    bool bWrittenUnlisted = false;
   };
   llvm::SmallVector<CListFact, 0> ListEffects;
   /// Of a call and a construct, with ListEffects: bit k (k < 32) when, by the

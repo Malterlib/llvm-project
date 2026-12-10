@@ -1534,7 +1534,9 @@ constructor, destructor or default member initializer, which may remove
 themselves, report it as given away: what keeps it can use it after they
 end. A function of the collection's phases may keep one (the phases only
 begin). A member declared ``DMibActorEntries`` with the same phases may keep
-one anywhere: its own uses are checked as that collection's, in every unit.
+one of its own object anywhere: its own uses are checked as that collection's,
+in every unit; keeping another object's collection in it is a change of that
+collection where it is kept.
 Three hand-outs are changes where they are made, whatever is done with them
 after: returning a non-const reference or pointer to the collection, an
 accessor ``TCMap<...> &fp_Items() { return mp_Items; }``, is a change at its
