@@ -53,6 +53,26 @@ namespace std
 	template <class t_CType>
 	t_CType &get0(tuple1<t_CType &> const &_Tuple) { return _Tuple.m_V; }
 }
+namespace NOwned
+{
+	// An owner of OwnerTypes whose accesses have bodies: what it owns is its
+	// pointer's referent, owned by the object that holds the owner.
+	template <typename t_CType>
+	struct TCUniquePointer
+	{
+		struct CData
+		{
+			t_CType *m_pPointTo = nullptr;
+		};
+		CData mp_Data;
+		t_CType *operator -> () const { return mp_Data.m_pPointTo; }
+		t_CType &operator * () const { return *mp_Data.m_pPointTo; }
+	};
+}
+struct CState
+{
+	DMibActorEntries(Destroy) CMap m_Items;
+};
 void fg_ByConstRefToPointer(CMap *const &_pItems);
 void fg_ByConstRefToConstPointer(CMap const *const &_pItems);
 void fg_ByPointerToPointer(CMap **_ppItems);
@@ -112,6 +132,12 @@ struct CApp : CPhaseActor
 	void f_E4() { if (CE *pEntry = mp_Entries.f_FindEqual(1)) { fg_TakeEntry(*pEntry); mp_pEntry = pEntry; fg_TakeEntryPointer(&pEntry); } } // C
 	void f_E5() { auto It = mp_Items.f_GetIterator(); fg_TakeInt(*It); } // C
 	void f_E6() { for (int &Value : mp_Items) fg_TakeInt(Value); } // C
+
+	// What an owner owns, through accesses with bodies: the own object's.
+	NOwned::TCUniquePointer<CState> mp_pState;
+	void f_O1() { mp_pState->m_Items.f_Clear(); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+	DMibActorPhase(Destroy) void f_O2() { mp_pState->m_Items.f_Clear(); (*mp_pState).m_Items.f_Clear(); } // C
 
 	// What a callee with a body gives of what it is given.
 	void f_H1() { auto It = mp_Items.f_GetIterator(); auto Ref = std::ref(It); Ref.get().f_Remove(); } // W

@@ -10015,6 +10015,23 @@ void CVerification::entriesOwnPath(const CPlace &Made, size_t First,
     bByValue = false;
   for (size_t i = First; i < End; ++i) {
     const CStep &Step = Made.Path[i];
+    // What an owner of OwnerTypes reached owns (its own representation's
+    // pointer, `mp_pState.mp_Data.m_pPointTo`, dereferenced: the place a
+    // body gives of `->`, `*`, `f_Get()`): owned, not by value, as the
+    // solver's step through an owner without a dereference is.
+    if (Class && Class->hasDefinition() && Step.Kind == EStep::Field)
+      if (const QualType Owned = ownedType(Class); !Owned.isNull()) {
+        size_t Next = i;
+        while (Next < End && (Made.Path[Next].Kind == EStep::Field ||
+                              Made.Path[Next].Kind == EStep::Base))
+          ++Next;
+        if (Next < End && Made.Path[Next].Kind == EStep::Deref) {
+          bByValue = false;
+          Class = classOf(Owned);
+          i = Next;
+          continue;
+        }
+      }
     switch (Step.Kind) {
     case EStep::Field: {
       const auto *Field = dyn_cast_or_null<FieldDecl>(Step.Declaration);
