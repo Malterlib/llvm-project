@@ -1633,9 +1633,15 @@ private:
   /// Each changeable view is judged as \p How (from depth \p From: a binding
   /// to an rvalue reference judges depth 0 as a move); a representation's
   /// part as its member, of any class.
+  /// Of \p Generic (a callee genericCallee is asked of): the holders, not
+  /// the members: each changeable place of an object that holds members the
+  /// rows follow, for which \p Generic is generic code, is judged as a holder
+  /// (entriesHolder); every place is loaded (a holder's address is judged
+  /// nowhere it is stored), an object of a cell kind by its cells, and an
+  /// entry of a container of holders is a holder.
   void entriesViews(const CInstruction &Made, CState &S, const CValue &Value,
                     QualType Through, EEntriesHow How, const void *At,
-                    unsigned From = 0);
+                    unsigned From = 0, const FunctionDecl *Generic = nullptr);
   /// Whether what is stored into \p Place is followed, not kept there: a
   /// local, an element of a local array or a closure's capture the solver
   /// keeps exact, or a local entriesLocalFollowed follows (what is stored
@@ -1683,11 +1689,14 @@ private:
   void entriesOwnPath(const CPlace &Made, size_t First, size_t End,
                       bool bThisItself, const CXXRecordDecl *Class,
                       bool &bOwn, bool &bByValue) const;
-  /// Whether \p Type is a type argument of the template instantiations the
-  /// root's code is in (its function's or an enclosing class's), or is made
-  /// from one (its pointee, its element, its own template arguments).
-  bool instantiatedWith(QualType Type);
-  std::optional<llvm::SmallPtrSet<const clang::Type *, 4>> RootTypeArguments;
+  /// Whether the root is generic code instantiated with a holder class of an
+  /// object of \p Type (holderClasses, genericFor: the one predicate) and is
+  /// entered only by calls (CFunctionIR::bEnteredByCalls): its holder
+  /// operations on such an object are judged at those calls.
+  bool genericRoot(QualType Type) const;
+  /// Of a call of \p Callee, whether it is generic code for a holder class of
+  /// an object of \p Type (the other side of genericRoot).
+  bool genericCallee(const FunctionDecl *Callee, QualType Type) const;
   /// Where a finding of operand \p Position of \p Made is reported: of a
   /// default member initializer (one a constructor runs, or its own root),
   /// at the operand's expression in it, where it is written, once for every
@@ -9957,8 +9966,7 @@ const FieldDecl *CVerification::entriesPlace(unsigned Place, bool &bOwn,
       Whole = static_cast<unsigned>(Solver.parentOf(Whole));
     const QualType Type = Solver.placeType(Whole);
     // (A memo of the root: the same whenever asked.)
-    if (!Type.isNull() &&
-        const_cast<CVerification *>(this)->instantiatedWith(Type))
+    if (!Type.isNull() && genericRoot(Type))
       return nullptr;
     llvm::SmallVector<const FieldDecl *, 2> Members;
     if (!Type.isNull())
@@ -10138,7 +10146,10 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     JudgeByValue = 256,
     // By THE VIEW RELATION (entriesViews) through the type Through, from the
     // depth From.
-    JudgeView = 512
+    JudgeView = 512,
+    // A holder by the view relation given to generic code (entriesViews of
+    // the holders, genericCallee).
+    JudgeGeneric = 1024
   };
   struct CJudged {
     COperand Operand;
@@ -10457,19 +10468,30 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
                ? EHow::Kept
                : EHow::Given,
            Parameter);
-      if (Parameter.isNull() || Changeable(Parameter)) {
-        // A holder given to code instantiated with its type (generic code,
-        // where its own holder operations aren't judged: entriesHolder):
-        // judged here, at the user's call.
-        // (CInstruction::GivenToGeneric: not an actor, whose members such
-        // code names, judged there; nor what the placement, swap or exchange
-        // helpers do, judged above.)
-        if (k < 32 && ((Made.GivenToGeneric >> k) & 1) &&
-            placementOfCallee(Callee) == EPlacement::None &&
-            !((Made.Replaced >> k) & 1))
-          Judge(Made.Operands[k], EHow::Given, ClassOf(k), JudgeHolder);
-      }
     }
+    // A holder given to generic code (genericCallee, the one predicate with
+    // genericRoot: such code's own holder operations aren't judged there),
+    // as its object or an argument, a changeable view of it at any depth (THE
+    // VIEW RELATION, of the holder): a hand-out here, at the user's call.
+    // (Not what the lists decide, a listed container's own operand; nor what
+    // is moved from, swapped, exchanged or written whole, judged above.)
+    // (Of a callee defined here, whose root is the other side; not a listed
+    // container's own function, whose lists decide.)
+    if (Callee && Callee->isDefined() &&
+        placementOfCallee(Callee) == EPlacement::None &&
+        !(Shift && llvm::is_contained(Listed, 0u)))
+      for (unsigned k = 0; k < Made.Operands.size(); ++k) {
+        if (llvm::is_contained(Listed, k) ||
+            (k < 32 && (((Made.RvalueBound | Made.Replaced) >> k) & 1)))
+          continue;
+        QualType Through;
+        if (k < Shift)
+          Through = Method->getThisType();
+        else if (k - Shift < Callee->getNumParams())
+          Through = Callee->getParamDecl(k - Shift)->getType();
+        Judge(Made.Operands[k], EHow::Given, nullptr, JudgeGeneric, {},
+              Through);
+      }
     break;
   }
   // (3) an end of its lifetime.
@@ -10653,9 +10675,12 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
        Judged) {
     FreshRemovalOperand = &Operand;
     CValue Value = Solver.valueOf(S, Operand);
-    if (Applies & JudgeView) {
+    if (Applies & (JudgeView | JudgeGeneric)) {
       entriesViews(Made, S, Value, Through, How, entriesAt(Made, Position),
-                   From);
+                   From,
+                   Applies & JudgeGeneric
+                       ? dyn_cast_or_null<FunctionDecl>(Made.Declaration)
+                       : nullptr);
       continue;
     }
     if (Applies & JudgeReferent)
@@ -10777,12 +10802,29 @@ void phaseHeldEntries(QualType Type,
   }
 }
 
-bool CVerification::instantiatedWith(QualType Type) {
-  if (!RootTypeArguments) {
-    RootTypeArguments.emplace();
-    instantiationTypes(IR.Owner, *RootTypeArguments);
-  }
-  return madeWith(Type, *RootTypeArguments, Context);
+bool CVerification::genericCallee(const FunctionDecl *Callee,
+                                  QualType Type) const {
+  if (!Callee || Type.isNull())
+    return false;
+  llvm::SmallVector<const CXXRecordDecl *, 4> Classes;
+  holderClasses(
+      Type, [](const FieldDecl *Field) { return entriesFollowed(Field); },
+      Classes);
+  return llvm::any_of(Classes, [&](const CXXRecordDecl *Class) {
+    return genericFor(Callee, Class, Context);
+  });
+}
+
+bool CVerification::genericRoot(QualType Type) const {
+  if (!IR.bEnteredByCalls || Type.isNull())
+    return false;
+  llvm::SmallVector<const CXXRecordDecl *, 4> Classes;
+  holderClasses(
+      Type, [](const FieldDecl *Field) { return entriesFollowed(Field); },
+      Classes);
+  return llvm::any_of(Classes, [&](const CXXRecordDecl *Class) {
+    return genericFor(IR.Owner, Class, Context);
+  });
 }
 
 void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
@@ -10808,9 +10850,6 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
       Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
   if (!Class)
     return;
-  const bool bThrough = llvm::any_of(Object.Path, [](const CStep &Step) {
-    return Step.Kind == EStep::Deref || Step.Kind == EStep::Any;
-  });
   // The root's own local or temporary, by value: made and ended in it.
   if (entriesOwnLocal(Place))
     return;
@@ -10875,13 +10914,11 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
       Held.push_back(Each);
   if (Held.empty())
     return;
-  // Generic code instantiated with the holder's type (a container's or a
-  // helper's template): its caller's use is judged; but an actor's own
-  // object by value (an actor template's own state).
-  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
-  if (instantiatedWith(Type) &&
-      !(Object.Root == ERoot::This && !bThrough && Method &&
-        derivesFromActorClass(Method->getParent())))
+  // Generic code instantiated with the holder's class (a container's or a
+  // helper's template, a generic lambda, a function object), entered only by
+  // calls: its caller's call is judged (genericRoot, genericCallee: the one
+  // predicate); never the actor's or the holder's own class's code.
+  if (genericRoot(Type))
     return;
   bool bOwn = false, bByValue = false;
   size_t First = 0;
@@ -11222,7 +11259,7 @@ const FieldDecl *CVerification::entriesStorage(unsigned Place, bool &bOwn,
 void CVerification::entriesViews(const CInstruction &Made, CState &S,
                                  const CValue &Value, QualType Through,
                                  EEntriesHow How, const void *At,
-                                 unsigned From) {
+                                 unsigned From, const FunctionDecl *Generic) {
   // The places of each depth, each once, with whether the view of the depth
   // before can change it: the solver's Mut, the constness of the views it was
   // formed through (an integer or other bytes made from an address is never
@@ -11254,6 +11291,11 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
         if (!Target.mut())
           continue;
         const unsigned Place = Target.id();
+        if (Generic) {
+          if (genericCallee(Generic, Solver.placeType(Place)))
+            entriesHolder(Made, How, Place, nullptr, At, false, false, false);
+          continue;
+        }
         bool bOwn = false, bByValue = false;
         if (!entriesPlace(Place, bOwn, bByValue))
           if (const FieldDecl *Member = entriesStorage(Place, bOwn, bByValue)) {
@@ -11267,17 +11309,24 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
     // The next depth: what they hold, while what they are taken as is a
     // reference or pointer (or can't be told: then of the places that can
     // hold one, not an object of class type).
+    // (Of the holders, an object of class type by its cells: what its members
+    // hold, of any type.)
     if (!bAny && !Pointee->isReferenceType() && !Pointee->isAnyPointerType() &&
-        !Pointee->isBlockPointerType())
-      return;
-    Type = bAny ? QualType() : Pointee;
+        !Pointee->isBlockPointerType()) {
+      if (!Generic || !Pointee->isRecordType())
+        return;
+      Type = QualType();
+    } else
+      Type = bAny ? QualType() : Pointee;
     // (Of the places whose stores are followed: what is stored anywhere else
     // was judged where stored, entriesStoreFollowed.)
     CValue Held;
     for (const CTarget &Target : Places) {
       const QualType Own = Solver.placeType(Target.id());
-      if ((bAny && !Own.isNull() && Own.getNonReferenceType()->isRecordType()) ||
-          !entriesStoreFollowed(Target.id()))
+      const bool bRecord =
+          !Own.isNull() && Own.getNonReferenceType()->isRecordType();
+      if (Generic ? bRecord && !Solver.cellObject(Target.id())
+                  : (bAny && bRecord) || !entriesStoreFollowed(Target.id()))
         continue;
       Held.add(Target.withMut(true));
     }
@@ -11308,10 +11357,41 @@ bool CVerification::entriesStoreFollowed(unsigned Place) {
 
 bool CVerification::entriesOwnLocal(unsigned Place) const {
   const CPlace &Object = Solver.place(Place);
-  return (Object.Root == ERoot::Local || Object.Root == ERoot::Temporary) &&
-         llvm::none_of(Object.Path, [](const CStep &Step) {
-           return Step.Kind == EStep::Deref || Step.Kind == EStep::Any;
-         });
+  if (Object.Root != ERoot::Local && Object.Root != ERoot::Temporary)
+    return false;
+  // By value, but through what an owner of OwnerTypes it holds owns (the
+  // owner's own pointer dereferenced, as a body of its `->` gives it: what
+  // the solver's step through an owner without a dereference was).
+  for (int At = static_cast<int>(Place); At >= 0; At = Solver.parentOf(At)) {
+    const CPlace &Each = Solver.place(static_cast<unsigned>(At));
+    if (Each.Path.empty())
+      break;
+    switch (Each.Path.back().Kind) {
+    case EStep::Field:
+    case EStep::Base:
+    case EStep::Element:
+      break;
+    case EStep::Any:
+      return false;
+    case EStep::Deref: {
+      bool bOwned = false;
+      for (int Up = Solver.parentOf(At); Up >= 0 && !bOwned;
+           Up = Solver.parentOf(Up)) {
+        if (const CXXRecordDecl *Class = classOf(Solver.placeType(Up));
+            Class && Class->hasDefinition() && !ownedType(Class).isNull())
+          bOwned = true;
+        const CPlace &Below = Solver.place(static_cast<unsigned>(Up));
+        if (Below.Path.empty() || (Below.Path.back().Kind != EStep::Field &&
+                                   Below.Path.back().Kind != EStep::Base))
+          break;
+      }
+      if (!bOwned)
+        return false;
+      break;
+    }
+    }
+  }
+  return true;
 }
 
 void CVerification::entriesReport(const CInstruction &Made,
@@ -11498,7 +11578,33 @@ void CVerification::freshKeyIndex() {
         for (const CEnd &End : Made.Ends)
           Write(End.Object, true);
         break;
-      default:
+      // (No write of what they designate; an `unknown`'s operands are taken,
+      // which no key's place the credit accepts is.)
+      case EOp::Field:
+      case EOp::Base:
+      case EOp::Element:
+      case EOp::Deref:
+      case EOp::Addr:
+      case EOp::Load:
+      case EOp::Pointer:
+      case EOp::PtrAdd:
+      case EOp::Compute:
+      case EOp::Move:
+      case EOp::MkClosure:
+      case EOp::Suspend:
+      case EOp::Ret:
+      case EOp::Coret:
+      case EOp::RampRet:
+      case EOp::Throw:
+      case EOp::InitDone:
+      case EOp::Decl:
+      case EOp::Unwound:
+      case EOp::Param:
+      case EOp::CatchParam:
+      case EOp::FormFn:
+      case EOp::Default:
+      case EOp::Point:
+      case EOp::Unknown:
         break;
       }
     }
@@ -11708,9 +11814,38 @@ bool CVerification::freshKeyWrite(const CReachingStore &Write, unsigned Place,
                             Collection, Depth + 1);
     return false;
   }
-  default:
+  // The rest writes no key (freshKeyIndex's writes are calls, constructions
+  // and stores).
+  case EOp::Field:
+  case EOp::Base:
+  case EOp::Element:
+  case EOp::Deref:
+  case EOp::Addr:
+  case EOp::Load:
+  case EOp::Pointer:
+  case EOp::PtrAdd:
+  case EOp::Compute:
+  case EOp::Move:
+  case EOp::MkClosure:
+  case EOp::Suspend:
+  case EOp::Ret:
+  case EOp::Coret:
+  case EOp::RampRet:
+  case EOp::Throw:
+  case EOp::InitDone:
+  case EOp::Decl:
+  case EOp::Ends:
+  case EOp::Unwound:
+  case EOp::EndLife:
+  case EOp::Param:
+  case EOp::CatchParam:
+  case EOp::FormFn:
+  case EOp::Default:
+  case EOp::Point:
+  case EOp::Unknown:
     return false;
   }
+  return false;
 }
 
 bool CVerification::keyWrites(unsigned Place,
@@ -11903,9 +12038,33 @@ bool CVerification::sameForm(const COperand &Left, const COperand &Right,
         B.Operands.size() == 1)
       return sameForm(A.Operands[0], B.Operands[0], Depth + 1);
     return false;
-  default:
+  // The rest makes no designation compared by its form (a conversion, a
+  // conditional or a computed value: no credit, conservatively).
+  case EOp::Store:
+  case EOp::Construct:
+  case EOp::Pointer:
+  case EOp::Compute:
+  case EOp::Move:
+  case EOp::MkClosure:
+  case EOp::Suspend:
+  case EOp::Ret:
+  case EOp::Coret:
+  case EOp::RampRet:
+  case EOp::Throw:
+  case EOp::InitDone:
+  case EOp::Decl:
+  case EOp::Ends:
+  case EOp::Unwound:
+  case EOp::EndLife:
+  case EOp::Param:
+  case EOp::CatchParam:
+  case EOp::FormFn:
+  case EOp::Default:
+  case EOp::Point:
+  case EOp::Unknown:
     return false;
   }
+  return false;
 }
 
 bool CVerification::entriesLocalFollowed(unsigned Place) {

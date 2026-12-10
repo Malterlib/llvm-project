@@ -8047,6 +8047,12 @@ void CLowering::markListEffects() {
   if (Root.Kind == ERootKind::Lambda && Root.Lambda &&
       !runsWhereItIs(Root.Lambda, Context))
     IR.bNeverMade = true;
+  // Of a closure: whether it is entered only by the calls of the function
+  // that makes it (not given away, stored or returned: not inDeferredLambda
+  // of its body), which judge what generic code does (genericFor).
+  if (Root.Kind == ERootKind::Lambda)
+    IR.bEnteredByCalls = Root.Lambda && Root.Lambda->getBody() &&
+                         !inDeferredLambda(Root.Lambda->getBody(), Context);
   // Of a closure: the constructor or destructor that makes it and runs it
   // before it ends (the walk's definitions).
   if (Root.Kind == ERootKind::Lambda && Root.Lambda && Root.Lambda->getBody() &&
@@ -8097,25 +8103,6 @@ void CLowering::markListEffects() {
           }
       if (const auto *Called = dyn_cast<CallExpr>(cast<Expr>(Made.Source)))
         Made.bStandardInert = standardCallsNothing(Called);
-      // (Of a free function: a member function of a class template made with
-      // the type, a container's insertion of a copy, is the container's own
-      // operation, which the lists decide.)
-      if (Callee->getBody() && !Method) {
-        llvm::SmallPtrSet<const clang::Type *, 4> Types;
-        instantiationTypes(Callee, Types);
-        for (unsigned k = Shift; !Types.empty() && k < Made.Operands.size() &&
-                                 k < 32 && k - Shift < Callee->getNumParams();
-             ++k) {
-          const QualType Given =
-              Callee->getParamDecl(k - Shift)->getType()->getPointeeType();
-          const CXXRecordDecl *Holder =
-              Given.isNull() ? nullptr : Given->getAsCXXRecordDecl();
-          if (!Given.isNull() && madeWith(Given, Types, Context) &&
-              !(Holder && Holder->hasDefinition() &&
-                derivesFromActorClass(Holder)))
-            Made.GivenToGeneric |= 1u << k;
-        }
-      }
       const CMemberCall Call = memberCallOf(Made.Source, true);
       // The object a member function is called on, as written.
       if (Shift && !Made.Operands.empty()) {

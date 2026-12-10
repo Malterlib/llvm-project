@@ -777,6 +777,61 @@ bool madeWith(QualType Type,
   return false;
 }
 
+bool genericFor(const Decl *Function, const CXXRecordDecl *Holder,
+                const ASTContext &Context) {
+  // (An actor is no holder: code given one names its members, judged there.)
+  if (!Function || !Holder || derivesFromActorClass(Holder))
+    return false;
+  llvm::SmallPtrSet<const clang::Type *, 8> Types;
+  instantiationTypes(Function, Types);
+  if (!madeWith(Context.getCanonicalTagType(Holder), Types, Context))
+    return false;
+  // The class whose member function it is, past the closures it is written
+  // in (a lambda's call operator: the function the lambda is written in); of
+  // a default member initializer, its member's class.
+  const DeclContext *In = isa<DeclContext>(Function)
+                              ? cast<DeclContext>(Function)
+                              : Function->getDeclContext();
+  while (In) {
+    const auto *Method = dyn_cast<CXXMethodDecl>(In);
+    if (!Method || !Method->getParent()->isLambda())
+      break;
+    In = Method->getParent()->getDeclContext();
+    while (In && !isa<FunctionDecl>(In) && !isa<CXXRecordDecl>(In))
+      In = In->getParent();
+  }
+  const CXXRecordDecl *Own = nullptr;
+  if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(In))
+    Own = Method->getParent();
+  else if (const auto *Class = dyn_cast_or_null<CXXRecordDecl>(In))
+    Own = Class;
+  if (!Own || !Own->hasDefinition())
+    return true;
+  Own = Own->getDefinition();
+  const CXXRecordDecl *Of =
+      Holder->hasDefinition() ? Holder->getDefinition() : Holder;
+  return !derivesFromActorClass(Own) &&
+         !(Own->getCanonicalDecl() == Of->getCanonicalDecl() ||
+           (Of->hasDefinition() &&
+            (Own->isDerivedFrom(Of) || Of->isDerivedFrom(Own))));
+}
+
+void holderClasses(QualType Type,
+                   llvm::function_ref<bool(const FieldDecl *)> Holds,
+                   llvm::SmallVectorImpl<const CXXRecordDecl *> &Out) {
+  const auto *Class =
+      Type.getNonReferenceType()->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+  if (!Class)
+    return;
+  Out.push_back(Class->getCanonicalDecl());
+  llvm::SmallVector<const FieldDecl *, 4> Held;
+  heldFields(Type.getNonReferenceType(), Holds, Held);
+  for (const FieldDecl *Field : Held)
+    if (const auto *Declaring = dyn_cast<CXXRecordDecl>(Field->getParent());
+        Declaring && !llvm::is_contained(Out, Declaring->getCanonicalDecl()))
+      Out.push_back(Declaring->getCanonicalDecl());
+}
+
 llvm::ArrayRef<llvm::StringRef> holderReplacingNames() {
   static const llvm::StringRef Names[] = {
       "f_Clear", "clear",   "reset",       "f_Reset",

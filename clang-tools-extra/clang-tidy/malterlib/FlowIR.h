@@ -477,13 +477,6 @@ struct CInstruction {
   /// calls nothing it is given (standardCallsNothing, ListEffects: not
   /// `std::invoke` and the like, nor one given a callable).
   bool bStandardInert = false;
-  /// Of a call or a construct, with ListEffects: bit k (k < 32) when operand
-  /// k is given by a reference or pointer to code with a body instantiated
-  /// with what it refers or points to (a template's specialization made with
-  /// that type, not an actor): such code's own holder operations aren't
-  /// judged there (generic code), so the phase rows judge a holder given at
-  /// the call.
-  uint32_t GivenToGeneric = 0;
   /// Of a `ptradd` a subscript of a pointer makes, with ListEffects: its
   /// constant offset (bOffsetKnown), what the solver's place doesn't keep
   /// (an offset other than 0 is `Any`): two forms of one element compare
@@ -712,6 +705,12 @@ struct CFunctionIR {
   /// branch an `if constexpr` discards, after a return: not runsWhereItIs of
   /// its lambda expression), so it never runs.
   bool bNeverMade = false;
+  /// With the lists: whether the root is entered only by calls the code that
+  /// reaches it makes (a closure only called where it is made; every other
+  /// root by its calls), so that generic code's holder operations are judged
+  /// at those calls (genericFor, the phase rows). Stated limit: a function
+  /// whose address is taken is entered through it too.
+  bool bEnteredByCalls = true;
 
   /// The place of \p Place, interned.
   unsigned place(const CPlace &Place);

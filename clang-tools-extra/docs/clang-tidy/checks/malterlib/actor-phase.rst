@@ -269,6 +269,19 @@ through a copy of it kept before, nor
   ``OwnerTypes``, ``CRound149Owner=unique``: what it owns, also through its
   ``operator->``, is then removed by its ``f_Reset()``; one that isn't listed
   owns nothing that can be told.
+  Generic code, code instantiated with the holder's class (a function
+  template, a member function of a class template, a generic lambda's or a
+  function object's call operator, a constructor), entered only by calls,
+  doesn't judge what it does to a holder it is given: each call of it given
+  a view of the holder that can change it, at any depth (the object it is
+  called on, an argument, a pointer to a pointer to the holder, an aggregate
+  holding a pointer to it), is a change of the holder's collections at the
+  call, ``mp_Optional.f_Emplace()``, ``std::ranges::destroy_at(&mp_State)``,
+  ``g_Reset(mp_State)``; a listed container's own function is what its list
+  says. The code of the actor's own class or of the holder's own class, and a
+  closure written in it, is never generic code: it is judged in its body,
+  also through a pointer or in a closure of an actor class template, and so
+  is a generic lambda that leaves where it is made.
 How ``DMibSetInConstructor``, ``DMibActorEntriesOf`` and ``DMibStaticStorage``
 are verified, like Rust's borrow checker: one function body at a time, by a
 closed list of what each may do. Everything the list doesn't name is reported;
