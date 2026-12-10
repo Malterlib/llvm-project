@@ -33,6 +33,7 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
       DebugExclusions(Options.get("DebugExclusions", "")),
       DebugNoNamedOwnObject(Options.get("DebugNoNamedOwnObject", "")),
       DebugPhaseRows(Options.get("DebugPhaseRows", "off")),
+      DebugBodilessHolders(Options.get("DebugBodilessHolders", "")),
       RemovingMethods(listOption("RemovingMethods",
                                  CVocabulary::builtIn("RemovingMethods"))),
       IteratorMethods(listOption("IteratorMethods", BuiltInIteratorMethods)),
@@ -51,6 +52,7 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
   splitOptionList(BuiltInElementAccessMethods, ElementAccessMethodList);
   splitOptionList(FreshKeyFunctions, FreshKeyFunctionList);
   PhaseLists = lists();
+  PhaseLists.bAnyBodilessHolder = DebugBodilessHolders == "any";
 }
 
 /// Whether the address \p Address, through parentheses and casts, is cast
@@ -81,6 +83,7 @@ void ActorPhaseCheck::storeCheckOptions(ClangTidyOptions::OptionMap &Opts) {
   Options.store(Opts, "DebugExclusions", DebugExclusions);
   Options.store(Opts, "DebugNoNamedOwnObject", DebugNoNamedOwnObject);
   Options.store(Opts, "DebugPhaseRows", DebugPhaseRows);
+  Options.store(Opts, "DebugBodilessHolders", DebugBodilessHolders);
   Options.store(Opts, "RemovingMethods", RemovingMethods);
   Options.store(Opts, "IteratorMethods", IteratorMethods);
   Options.store(Opts, "FreshKeyFunctions", FreshKeyFunctions);

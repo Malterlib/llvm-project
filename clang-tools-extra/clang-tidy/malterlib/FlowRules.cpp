@@ -10437,7 +10437,8 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     // (Of a record that isn't an owner: what it holds by value, not the
     // elements a container's template arguments give.)
     if (Made.Op == EOp::Call && CalledShift && !Made.Operands.empty() &&
-        replacesHeld(CalledMethod, classOf(Made.ObjectType)))
+        replacesHeld(CalledMethod, classOf(Made.ObjectType),
+                     IR.bAnyBodilessHolder))
       Judge(Made.Operands[0], EHow::Removed, classOf(Made.ObjectType),
             JudgeHolder | JudgeByValue);
     // (An explicit destructor's call ends it.)

@@ -255,6 +255,11 @@ private:
   /// with what each call does to a listed container (CInstruction::
   /// ListEffects), and the walk reports.
   const std::string DebugPhaseRows;
+  /// The debug option DebugBodilessHolders (Assignment 65 item 5, the C3
+  /// measurement): `any`, the phase rows take any member function of a holder
+  /// that isn't const and has no body here as replacing what it holds, not
+  /// only one of holderReplacingNames; empty (the default): the names.
+  const std::string DebugBodilessHolders;
   /// The walk's lists (lists()), for the lowering of the phase rows.
   CListLists PhaseLists;
   /// The configuration of malterlib-cast-away-const (whether it runs, its

@@ -711,6 +711,9 @@ struct CFunctionIR {
   /// at those calls (genericFor, the phase rows). Stated limit: a function
   /// whose address is taken is entered through it too.
   bool bEnteredByCalls = true;
+  /// With the lists: the debug option DebugBodilessHolders `any` (the C3
+  /// measurement): replacesHeld of any name.
+  bool bAnyBodilessHolder = false;
 
   /// The place of \p Place, interned.
   unsigned place(const CPlace &Place);

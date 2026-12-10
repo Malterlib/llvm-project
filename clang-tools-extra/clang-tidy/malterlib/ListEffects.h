@@ -61,6 +61,8 @@ struct CListLists {
   llvm::ArrayRef<StringRef> ElementAccessMethods;
   llvm::ArrayRef<StringRef> NodeStableContainers;
   llvm::ArrayRef<StringRef> FreshKeyFunctions;
+  /// The debug option DebugBodilessHolders `any` (replacesHeld's bAnyName).
+  bool bAnyBodilessHolder = false;
 };
 
 /// The effect, with what it names.
@@ -224,7 +226,10 @@ llvm::ArrayRef<llvm::StringRef> holderReplacingNames();
 /// holderReplacingNames of an owner of OwnerTypes, or of any record one that
 /// isn't const and has no body here. One definition for the walk and the
 /// phase rows.
-bool replacesHeld(const CXXMethodDecl *Method, const CXXRecordDecl *Record);
+/// With \p bAnyName (a debug option, the phase rows only): of any record, any
+/// member function that isn't const and has no body here, whatever its name.
+bool replacesHeld(const CXXMethodDecl *Method, const CXXRecordDecl *Record,
+                  bool bAnyName = false);
 
 /// Whether \p Record is an actor (`CActor` or a class derived from it), not
 /// only an actor's pimpl struct (`CActorInternal`), each class once.
