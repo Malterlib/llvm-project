@@ -114,6 +114,11 @@ struct CSolverStats {
   /// How often each limit was hit, and the first place of each.
   unsigned TargetCapHits = 0;
   unsigned PathLimitHits = 0;
+  /// With the lists (the phase rows): a dereference past the path limit to
+  /// an object that holds a member the rows follow, which no one place
+  /// names: the root is refused for the phase rule (PhaseCutAt: the first).
+  unsigned PhaseCuts = 0;
+  std::vector<SourceLocation> PhaseCutAt;
   std::vector<SourceLocation> TargetCapAt;
   std::vector<SourceLocation> PathLimitAt;
   /// The defaults a use couldn't apply: one still being solved, or whose
@@ -186,7 +191,12 @@ public:
   /// The solved root of \p Callee's body whose result a call of it takes
   /// (CFlowSolver: the places of its object it returns), or null: the
   /// declaration's contract decides (the phase rows' getters, SOLVER.md §9l).
-  virtual const CFlowSolver *solutionOfCallee(const FunctionDecl *Callee) {
+  /// A summary is the least fixed point of a recursive body (direct or
+  /// mutual): a call of a callee whose summary is being made (\p bOpen) takes
+  /// the summary made so far, null at first: the empty result.
+  virtual const CFlowSolver *solutionOfCallee(const FunctionDecl *Callee,
+                                              bool &bOpen) {
+    bOpen = false;
     return nullptr;
   }
   /// Of the phase rows' callee summaries (CFlowSolver::calleeSummary, which
@@ -222,6 +232,11 @@ public:
   const CState &exitState() const;
   /// The value the root returns: the join of every `ret`.
   const CValue &returned() const;
+  /// Of a callee's body (CFunctionIR::bCalleeBody): whether its summary
+  /// (what it returns, converts, and stores through its parameters, and
+  /// whether it returns) is \p Other's, place by place: the fixed point of
+  /// a recursive summary is reached (CDefaultSolutions::solutionOfCallee).
+  bool sameSummary(const CFlowSolver &Other) const;
   /// Prints, of each cell-kind frame object, EXACT or OPEN and what took it
   /// (DebugLowering `cells`).
   void dumpCells(llvm::raw_ostream &Out, const SourceManager &SM) const;

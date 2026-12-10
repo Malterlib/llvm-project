@@ -160,38 +160,89 @@ public:
   /// virtual, or final), with a body in the unit, not a template's pattern,
   /// that returns a reference or a pointer (of any type): what it returns of
   /// its object and of what it is given.
-  const CFlowSolver *solutionOfCallee(const FunctionDecl *Callee) override {
+  const CFlowSolver *solutionOfCallee(const FunctionDecl *Callee,
+                                      bool &bOpen) override {
+    bOpen = false;
     const FunctionDecl *Definition = summarizedDefinition(Callee);
     if (!Engine.Lists || !Definition)
       return nullptr;
-    const auto It = Callees.find(Definition);
-    if (It != Callees.end())
-      return It->second.Solver.get();
-    CRoot Root;
-    Root.Kind = ERootKind::Function;
-    Root.Function = Definition;
-    // (By its pointer: the solve below may summarize other getters, which
-    // can move the map's slots; a getter asked again while it is solved has
-    // no summary yet.)
-    auto Entry = std::make_unique<CEntry>(Root);
-    CEntry &Made = *Entry;
-    Callees[Definition].Entry = std::move(Entry);
-    // (Lowered with the run's facts, its counts not the run's: it is counted
-    // as a root of its own.)
-    CLoweringStats Facts;
-    Facts.ConstFacts = Engine.Lowering.ConstFacts;
-    Facts.bFixedFacts = Engine.Lowering.bFixedFacts;
-    Facts.Lists = Engine.Lists;
-    Made.IR = lowerRoot(Root, Engine.Context, Facts);
-    if (!Made.IR)
-      return nullptr;
-    Made.IR->bCalleeBody = true;
-    auto Solver = std::make_unique<CFlowSolver>(*Made.IR, Engine.Context,
-                                                Engine.Contracts, *this);
-    Solver->solve();
-    Solver->release();
-    Callees[Definition].Solver = std::move(Solver);
-    return Callees[Definition].Solver.get();
+    std::unique_ptr<CCallee> &Slot = Callees[Definition];
+    if (!Slot)
+      Slot = std::make_unique<CCallee>();
+    // (By its pointer: the solves below add callees, which can move the
+    // map's slots.)
+    CCallee &Made = *Slot;
+    if (Made.Depth >= 0) {
+      // A recursive call (direct or mutual): the summary made so far, null
+      // at first (the empty result); every summary being made from the
+      // one on the stack above it depends on it.
+      bOpen = true;
+      Open.back()->Consulted =
+          std::min(Open.back()->Consulted, static_cast<unsigned>(Made.Depth));
+      return Made.Solver.get();
+    }
+    if (Made.bFinal)
+      return Made.Solver.get();
+    if (!Made.Entry) {
+      CRoot Root;
+      Root.Kind = ERootKind::Function;
+      Root.Function = Definition;
+      Made.Entry = std::make_unique<CEntry>(Root);
+      // (Lowered with the run's facts, its counts not the run's: it is
+      // counted as a root of its own.)
+      CLoweringStats Facts;
+      Facts.ConstFacts = Engine.Lowering.ConstFacts;
+      Facts.bFixedFacts = Engine.Lowering.bFixedFacts;
+      Facts.Lists = Engine.Lists;
+      Made.Entry->IR = lowerRoot(Root, Engine.Context, Facts);
+      if (!Made.Entry->IR) {
+        Made.bFinal = true;
+        return nullptr;
+      }
+      Made.Entry->IR->bCalleeBody = true;
+    }
+    // THE LEAST FIXED POINT (Assignment 67, A8): solved from the summary
+    // made so far (none: the empty result) until a solve gives the summary
+    // it was solved from. A summary that depends on one still being made
+    // below it on the stack is that one's partial result: made again when
+    // asked after it (not final). Past RecursionRounds solves the contract
+    // decides (null: the call's result may be any of its object and
+    // arguments, every member they hold).
+    const unsigned Depth = static_cast<unsigned>(Open.size());
+    Made.Depth = static_cast<int>(Depth);
+    Open.push_back(&Made);
+    unsigned Below = ~0u;
+    for (unsigned Round = 0;; ++Round) {
+      Made.Consulted = ~0u;
+      auto Solver = std::make_unique<CFlowSolver>(*Made.Entry->IR, Engine.Context,
+                                                  Engine.Contracts, *this);
+      Solver->solve();
+      Solver->release();
+      const bool bSelf = Made.Consulted == Depth;
+      if (Made.Consulted < Depth)
+        Below = std::min(Below, Made.Consulted);
+      const bool bSame = Made.Solver && Made.Solver->sameSummary(*Solver);
+      Made.Solver = std::move(Solver);
+      if (!bSelf || bSame)
+        break;
+      if (Round + 1 >= RecursionRounds) {
+        ++RecursionCapHits;
+        Made.Solver.reset();
+        Below = ~0u;
+        break;
+      }
+    }
+    Open.pop_back();
+    Made.Depth = -1;
+    // (A body whose solve cut a dereference into what the phase rows follow
+    // past the path limit has no summary: the contract decides, every
+    // member its object and arguments hold.)
+    if (Made.Solver && Made.Solver->stats().PhaseCuts)
+      Made.Solver.reset();
+    Made.bFinal = Below == ~0u;
+    if (!Made.bFinal)
+      Open.back()->Consulted = std::min(Open.back()->Consulted, Below);
+    return Made.Solver.get();
   }
 
   bool followedPlace(const CPlace &Place, QualType Type) override {
@@ -220,11 +271,27 @@ private:
   };
   CFlowEngine &Engine;
   llvm::DenseMap<const void *, std::unique_ptr<CEntry>> Roots;
+  /// A callee's summary: its body's lowering, its solve (the last one, the
+  /// fixed point once final), the depth of its making on Open while it is
+  /// made (-1 after), the shallowest depth of a summary being made that a
+  /// solve of it asked for (~0u: none).
   struct CCallee {
     std::unique_ptr<CEntry> Entry;
     std::unique_ptr<CFlowSolver> Solver;
+    int Depth = -1;
+    unsigned Consulted = ~0u;
+    bool bFinal = false;
   };
-  llvm::DenseMap<const FunctionDecl *, CCallee> Callees;
+  llvm::DenseMap<const FunctionDecl *, std::unique_ptr<CCallee>> Callees;
+  /// The summaries being made, the outermost first.
+  std::vector<CCallee *> Open;
+  /// The solves of one recursive summary before the contract decides.
+  static constexpr unsigned RecursionRounds = 16;
+
+public:
+  /// How often a recursive summary didn't reach its fixed point within
+  /// RecursionRounds (the contract decided).
+  unsigned RecursionCapHits = 0;
 };
 
 CFlowEngine::CFlowEngine(ASTContext &Context, llvm::ArrayRef<CRow> Rows,
@@ -1176,6 +1243,31 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
                  "analysed",
                  Warns});
       continue;
+    }
+    // A dereference past the solver's path limit into an object holding a
+    // member the phase rows follow (CSolverStats::PhaseCuts): no one place
+    // names what is reached there, so the root is refused for the phase
+    // rule, reported where the root warns it (Assignment 67, A1).
+    if (const CSolverStats &Solved = Solver.stats(); Solved.PhaseCuts) {
+      auto bPhase = [](EAnnotation Annotation) {
+        return ruleAnnotations(Annotation).front() == EAnnotation::ActorEntries;
+      };
+      llvm::SmallVector<EAnnotation, 4> Phase;
+      for (const EAnnotation Each : Warns)
+        if (bPhase(Each))
+          Phase.push_back(Each);
+      if (!Phase.empty())
+        Refused({Owner,
+                 !Solved.PhaseCutAt.empty() ? Solved.PhaseCutAt.front()
+                 : Owner                    ? Owner->getLocation()
+                                            : SourceLocation(),
+                 SourceLocation(),
+                 "a chain of pointers longer than the solver follows into "
+                 "an object holding a collection the phase rule follows",
+                 Phase});
+      llvm::erase_if(Found, [&](const CRowFinding &Finding) {
+        return bPhase(Finding.Annotation);
+      });
     }
     for (const CRowFinding &Finding : Found)
       Report(Finding);

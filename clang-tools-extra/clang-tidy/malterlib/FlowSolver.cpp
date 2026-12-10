@@ -103,6 +103,9 @@ void CSolverStats::merge(const CSolverStats &Other) {
                      Other.TargetCapAt.end());
   PathLimitAt.insert(PathLimitAt.end(), Other.PathLimitAt.begin(),
                      Other.PathLimitAt.end());
+  PhaseCuts += Other.PhaseCuts;
+  PhaseCutAt.insert(PhaseCutAt.end(), Other.PhaseCutAt.begin(),
+                    Other.PhaseCutAt.end());
   DefaultsUnsolved += Other.DefaultsUnsolved;
   DefaultsUnsolvedAt.insert(DefaultsUnsolvedAt.end(),
                             Other.DefaultsUnsolvedAt.begin(),
@@ -252,6 +255,30 @@ public:
   /// places of what its parameters refer or point to among them are its
   /// callers' (calleeConversions).
   CValue Converted, ConvertedChangeable;
+  /// Of a callee's body lowered with the lists (IR.bCalleeBody): what it
+  /// stores through its parameters, by the place stored into (what a
+  /// reference parameter refers to, what a by-value parameter points to as
+  /// it starts, and inside them), joined over every store: what a call of
+  /// it writes into what it gives (its out-parameters, calleeStores).
+  std::map<unsigned, CValue> ParameterStores;
+  /// Of the parameter whose referent (or pointee as it starts) \p Id is in,
+  /// in a callee's body: the parameter, or null.
+  const Decl *parameterOf(unsigned Id) const;
+  /// A store that joins whatever its destination (a callee's may-write
+  /// through what it is given, calleeStores).
+  bool bJoining = false;
+  /// Whether the target cap keeps place \p Id (with the lists, the phase
+  /// rows'): a place they follow (a member they follow, inside one, an
+  /// object holding one: bounded by the unit's annotated members) or one of
+  /// the root's own frame objects (a handle among them: bounded by the IR).
+  bool keptByCap(unsigned Id);
+  /// Records a cut of the path limit that loses what the phase rows follow
+  /// (CSolverStats::PhaseCuts): the root is refused for their rule.
+  void phaseCut() {
+    ++Stats.PhaseCuts;
+    if (Stats.PhaseCutAt.size() < 16)
+      Stats.PhaseCutAt.push_back(siteLocation(CurrentSite));
+  }
   std::vector<CPointState> Points;
   bool bReplaying = false;
   unsigned CurrentSite = 0;
@@ -430,6 +457,12 @@ public:
       CState &S, const FunctionDecl *Callee, llvm::ArrayRef<CValue> Arguments,
       unsigned Context, bool bChangeable,
       llvm::SmallVectorImpl<std::pair<unsigned, CValue>> &Out);
+  /// Of a call of \p Callee given \p Arguments (its object first), where it
+  /// is summarized (summarizedAt): what its body stores through what it is
+  /// given (ParameterStores), stored into what the arguments designate here
+  /// (joined): its out-parameters (Assignment 67, A4's rest, design (a)).
+  void calleeStores(CState &S, const FunctionDecl *Callee,
+                    llvm::ArrayRef<CValue> Arguments, unsigned Context);
   bool refine(CState &S, unsigned Block, bool bTrue);
   bool pointerTest(unsigned Register, bool bTrue, unsigned &Pointer,
                    bool &bNonNull) const;
@@ -509,9 +542,20 @@ void CFlowSolver::CImpl::finish(unsigned Id) {
 }
 
 unsigned CFlowSolver::CImpl::stepPlace(unsigned Id, CStep Step) {
-  // Past the path limit: `Any` takes every step (SOLVER.md §1).
-  if (Places[Id].bEndsInAny)
+  // Past the path limit: `Any` takes every step (SOLVER.md §1). (With the
+  // lists: a member taken so past the path limit's `Any` that is one the
+  // phase rows follow, or an object holding one, is what no one place names
+  // there: a cut, phaseCut.)
+  if (Places[Id].bEndsInAny) {
+    if (IR.bListFacts && Step.Kind == EStep::Field &&
+        Places[Id].Place.Path.back().Index == 1) {
+      CPlace Last;
+      Last.Path.push_back(Step);
+      if (Defaults.followedPlace(Last, stepType(QualType(), Step)))
+        phaseCut();
+    }
     return Id;
+  }
   // A member of a base subobject is named by its declaration on the object
   // (LOWERING.md §1), and a base of a base is a base of the object: when that
   // base occurs once in the object (N6).
@@ -537,9 +581,33 @@ unsigned CFlowSolver::CImpl::stepPlace(unsigned Id, CStep Step) {
   CPlace Place = Places[Id].Place;
   // (With the lists, a base step isn't stepped past the limit: it names
   // the same object, and bases don't recurse; past it the base would be an
-  // `Any`, no one place, where the phase rows compare places.)
+  // `Any`, no one place, where the phase rows compare places. Nor a step
+  // by value, a member or an element, into a place the phase rows follow
+  // (Assignment 67, A1): objects nest by value finitely; a dereference
+  // can recur, and one into an object that holds a member they follow is
+  // a cut they can't judge: the root is refused for the phase rule.)
+  bool bFollowedByValue = false;
+  if (IR.bListFacts && Step.Kind != EStep::Any &&
+      Step.Kind != EStep::Base && Places[Id].Depth >= Options.PathLimit) {
+    CPlace Made = Place;
+    Made.Path.push_back(Step);
+    const QualType Type = stepType(Places[Id].Type, Step);
+    if (Step.Kind == EStep::Deref) {
+      // (Into an object that holds a member they follow, or through a
+      // reference or pointer member itself declared DMibActorEntries: what
+      // a dereference past the limit no longer names. Inside a member they
+      // follow, past an entry or its storage's own pointers, it names no
+      // other collection: one of M's own is reached by the walk of M.)
+      CPlace Last;
+      if (!Place.Path.empty() && Place.Path.back().Kind == EStep::Field)
+        Last.Path.push_back(Place.Path.back());
+      if (Defaults.followedPlace(Last, Type))
+        phaseCut();
+    } else
+      bFollowedByValue = Defaults.followedPlace(Made, Type);
+  }
   if (Step.Kind != EStep::Any &&
-      !(IR.bListFacts && Step.Kind == EStep::Base) &&
+      !(IR.bListFacts && Step.Kind == EStep::Base) && !bFollowedByValue &&
       Places[Id].Depth >= Options.PathLimit) {
     if (!bReplaying) {
       ++Stats.PathLimitHits;
@@ -1426,6 +1494,14 @@ bool CFlowSolver::CImpl::settle(CValue &Value, unsigned Register,
     nPlaces += Target.kind() == ETarget::Place;
   if (!nPlaces || (nPlaces <= Options.TargetCap && !bCapped))
     return false;
+  // With the lists (the phase rows'), the cap never makes a place they
+  // follow `unknown` (keptByCap): "unknown is not M" holds only where M
+  // left through a row; only the other places are cut (Assignment 67, A1).
+  if (IR.bListFacts &&
+      llvm::all_of(Value.Targets, [&](CTarget Target) {
+        return Target.kind() != ETarget::Place || keptByCap(Target.id());
+      }))
+    return false;
   if (!bReplaying && !bCapped) {
     ++Stats.TargetCapHits;
     if (Stats.TargetCapAt.size() < 16)
@@ -1437,16 +1513,48 @@ bool CFlowSolver::CImpl::settle(CValue &Value, unsigned Register,
   Kept.Holds = Value.Holds;
   bool bMut = false;
   for (const CTarget Target : Value.Targets) {
-    if (Target.kind() == ETarget::Place)
-      bMut |= Target.mut();
-    else
+    if (Target.kind() != ETarget::Place)
       Kept.add(Target);
+    else if (IR.bListFacts && keptByCap(Target.id()))
+      Kept.add(Target);
+    else
+      bMut |= Target.mut();
   }
   Kept.add(CTarget::make(ETarget::Unknown, 0, bMut));
   // The places the cap cut: the instruction leaves them.
   capped(Value, Kept);
   Value = std::move(Kept);
   return true;
+}
+
+bool CFlowSolver::CImpl::keptByCap(unsigned Id) {
+  if (Defaults.followedPlace(Places[Id].Place, Places[Id].Type))
+    return true;
+  // The root's own frame objects and their parts (no dereference): a
+  // finite set, the IR's.
+  const CPlace &Root = Places[Places[Id].Root].Place;
+  if (Root.Root != ERoot::Local && Root.Root != ERoot::Temporary)
+    return false;
+  return !Places[Id].bThroughMemory;
+}
+
+const Decl *CFlowSolver::CImpl::parameterOf(unsigned Id) const {
+  int At = static_cast<int>(Id);
+  int Below = -1;
+  while (Places[At].Parent >= 0) {
+    Below = At;
+    At = Places[At].Parent;
+  }
+  const CPlace &Root = Places[At].Place;
+  const auto *Parameter =
+      dyn_cast_or_null<ParmVarDecl>(static_cast<const Decl *>(Root.Anchor));
+  if (!Parameter)
+    return nullptr;
+  if (Root.Root == ERoot::ParamReferent ||
+      (Root.Root == ERoot::Local && Below >= 0 &&
+       Places[Below].Place.Path.back().Kind == EStep::Deref))
+    return Parameter;
+  return nullptr;
 }
 
 bool CFlowSolver::CImpl::derivedStale(
@@ -1494,6 +1602,8 @@ EStoreEffect CFlowSolver::CImpl::storeEffect(const CState &S,
               .getCanonicalType()
               .getUnqualifiedType())
     return EStoreEffect::Foreign;
+  if (bJoining)
+    return EStoreEffect::Join;
   const bool bOnePlace = Destination.Targets.size() == 1 &&
                          Destination.Targets[0].kind() == ETarget::Place;
   if (bOnePlace && Places[Id].bConcrete) {
@@ -1572,8 +1682,11 @@ void CFlowSolver::CImpl::store(CState &S, const CValue &Destination,
                                const CValue &Value, QualType Stored) {
   bool bUnknown = false;
   for (const CTarget Target : Destination.Targets) {
-    if (Target.kind() == ETarget::Place)
+    if (Target.kind() == ETarget::Place) {
       storePlace(S, Destination, Target.id(), Value, Stored);
+      if (IR.bCalleeBody && IR.bListFacts && parameterOf(Target.id()))
+        ParameterStores[Target.id()].join(Value);
+    }
     bUnknown |= Target.kind() == ETarget::Unknown;
   }
   // A destination that can't be told: a store into memory, which joins into
@@ -1881,6 +1994,9 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
     store(S, *ResultObject, Result);
   else
     setRegister(S, Instruction.Result, std::move(Result));
+  // What a summarized callee writes through what it is given.
+  if (IR.bListFacts && Form == ECallForm::Call)
+    calleeStores(S, Callee, Arguments, Instruction.Context);
 }
 
 bool CFlowSolver::CImpl::trustedCall(CState &S, const FunctionDecl *Callee,
@@ -2197,7 +2313,17 @@ bool CFlowSolver::CImpl::calleeSummary(CState &S, const FunctionDecl *Callee,
       !(Returns->isReferenceType() || Returns->isPointerType()) ||
       !summarizedAt(S, Callee, Arguments))
     return false;
-  const CFlowSolver *Solved = Defaults.solutionOfCallee(Callee);
+  bool bOpen = false;
+  const CFlowSolver *Solved = Defaults.solutionOfCallee(Callee, bOpen);
+  // (A call of a callee whose summary is being made: the summary so far,
+  // from the empty result: the least fixed point, Assignment 67, A8.)
+  if (bOpen && (!Solved || !Solved->Impl->Exit.bReached)) {
+    llvm::SmallVector<const CValue *, 4> Given;
+    for (const CValue &Argument : Arguments)
+      Given.push_back(&Argument);
+    Result.bStale = derivedStale(Given);
+    return true;
+  }
   if (!Solved || !Solved->Impl->Exit.bReached)
     return false;
   const CImpl &Body = *Solved->Impl;
@@ -2231,7 +2357,7 @@ bool CFlowSolver::CImpl::calleeSummary(CState &S, const FunctionDecl *Callee,
       return false;
     bPlace = true;
   }
-  if (!bPlace)
+  if (!bPlace && !bOpen)
     return false;
   const CValue Translated =
       translated(S, Body, Shift ? Arguments[0] : CValue(), CValue(), Context,
@@ -2263,7 +2389,8 @@ bool CFlowSolver::CImpl::calleeConversions(
   if (Arguments.size() < Shift + Callee->getNumParams() ||
       !summarizedAt(S, Callee, Arguments))
     return false;
-  const CFlowSolver *Solved = Defaults.solutionOfCallee(Callee);
+  bool bOpen = false;
+  const CFlowSolver *Solved = Defaults.solutionOfCallee(Callee, bOpen);
   if (!Solved)
     return false;
   const CImpl &Body = *Solved->Impl;
@@ -2306,6 +2433,49 @@ bool CFlowSolver::CImpl::calleeConversions(
                                           &Parameters)});
   }
   return !Out.empty();
+}
+
+void CFlowSolver::CImpl::calleeStores(CState &S, const FunctionDecl *Callee,
+                                      llvm::ArrayRef<CValue> Arguments,
+                                      unsigned Context) {
+  if (!Callee || !IR.bListFacts)
+    return;
+  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+  const unsigned Shift =
+      Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
+  if (Arguments.size() < Shift + Callee->getNumParams() ||
+      !summarizedAt(S, Callee, Arguments))
+    return;
+  bool bOpen = false;
+  const CFlowSolver *Solved = Defaults.solutionOfCallee(Callee, bOpen);
+  if (!Solved)
+    return;
+  const CImpl &Body = *Solved->Impl;
+  const auto *Owner = dyn_cast_or_null<FunctionDecl>(Body.IR.Owner);
+  if (Body.ParameterStores.empty() || !Owner ||
+      Owner->getNumParams() != Callee->getNumParams())
+    return;
+  llvm::DenseMap<const Decl *, CValue> Parameters;
+  for (unsigned i = 0; i < Owner->getNumParams(); ++i)
+    Parameters[Owner->getParamDecl(i)] = Arguments[Shift + i];
+  const CValue Object = Shift ? Arguments[0] : CValue();
+  // What the body stores into each place of what it is given, as of the
+  // arguments given here, joined into those places (may-write: the body
+  // stores on some path), of the type stored (what a destination that
+  // can't be told reaches).
+  for (const auto &[Id, Value] : Body.ParameterStores) {
+    CValue Place;
+    Place.add(Body.placeTarget(Id));
+    const CValue Into =
+        translated(S, Body, Object, CValue(), Context, Place, &Parameters);
+    const CValue Stored =
+        translated(S, Body, Object, CValue(), Context, Value, &Parameters);
+    const QualType Type = Body.Places[Id].Type;
+    bJoining = true;
+    store(S, Into, Stored,
+          Type.isNull() ? QualType() : Type.getNonReferenceType());
+    bJoining = false;
+  }
 }
 
 bool CFlowSolver::CImpl::summarizedAt(CState &S, const FunctionDecl *Callee,
@@ -3241,6 +3411,59 @@ bool CFlowSolver::calleeConversions(
 }
 
 const CValue &CFlowSolver::returned() const { return Impl->Returned; }
+
+bool CFlowSolver::sameSummary(const CFlowSolver &Other) const {
+  // Each target by what it names (a place by its key, its interning: the
+  // same in every solve of the root), never by its number in the solve.
+  auto Keys = [](const CImpl &Of, const CValue &Value) {
+    std::set<std::vector<uintptr_t>> Made;
+    for (const CTarget Target : Value.Targets) {
+      std::vector<uintptr_t> Key{static_cast<uintptr_t>(Target.kind()),
+                                 static_cast<uintptr_t>(Target.mut())};
+      switch (Target.kind()) {
+      case ETarget::Place: {
+        const CPlaceKey Place = keyOf(Of.Places[Target.id()].Place);
+        Key.insert(Key.end(), Place.begin(), Place.end());
+        break;
+      }
+      case ETarget::Function:
+        Key.push_back(reinterpret_cast<uintptr_t>(Of.Functions[Target.id()]));
+        break;
+      case ETarget::Unknown:
+        Key.push_back(Target.id());
+        break;
+      case ETarget::Null:
+      case ETarget::Uninit:
+        break;
+      }
+      Made.insert(std::move(Key));
+    }
+    return Made;
+  };
+  const CImpl &Left = *Impl;
+  const CImpl &Right = *Other.Impl;
+  if (Left.Exit.bReached != Right.Exit.bReached ||
+      Keys(Left, Left.Returned) != Keys(Right, Right.Returned) ||
+      Keys(Left, Left.Converted) != Keys(Right, Right.Converted) ||
+      Keys(Left, Left.ConvertedChangeable) !=
+          Keys(Right, Right.ConvertedChangeable) ||
+      Left.ParameterStores.size() != Right.ParameterStores.size())
+    return false;
+  std::map<std::vector<uintptr_t>, std::set<std::vector<uintptr_t>>> Stores;
+  for (const auto &[Id, Value] : Left.ParameterStores) {
+    const CPlaceKey Place = keyOf(Left.Places[Id].Place);
+    Stores[std::vector<uintptr_t>(Place.begin(), Place.end())] =
+        Keys(Left, Value);
+  }
+  for (const auto &[Id, Value] : Right.ParameterStores) {
+    const CPlaceKey Place = keyOf(Right.Places[Id].Place);
+    const auto It =
+        Stores.find(std::vector<uintptr_t>(Place.begin(), Place.end()));
+    if (It == Stores.end() || It->second != Keys(Right, Value))
+      return false;
+  }
+  return true;
+}
 
 const CSolverStats &CFlowSolver::stats() const { return Impl->Stats; }
 
