@@ -281,7 +281,10 @@ through a copy of it kept before, nor
   says. The code of the actor's own class or of the holder's own class, and a
   closure written in it, is never generic code: it is judged in its body,
   also through a pointer or in a closure of an actor class template, and so
-  is a generic lambda that leaves where it is made.
+  is a generic lambda that leaves where it is made. A stated limit: what
+  generic code does to a whole actor it is given (the framework's own
+  lifetime of an actor, its deletion through the reference count) is judged
+  on neither side; its uses of the actor's members are judged in it.
 How ``DMibSetInConstructor``, ``DMibActorEntriesOf`` and ``DMibStaticStorage``
 are verified, like Rust's borrow checker: one function body at a time, by a
 closed list of what each may do. Everything the list doesn't name is reported;
@@ -1675,6 +1678,11 @@ is):
   are no cast of an address and aren't followed; a write of an object's
   representation outside the views and placement functions above.
 - An inner collection of a nested annotated collection (above).
+- Generic code given a whole actor: what it does to the whole actor (above).
+- A pointer to a collection's entry, its key or its value is not a view of the
+  collection, whatever is done with it (above); what a function without a body
+  in the unit gives of an owning pointer's object is compared by how it is
+  written for a removal by a fresh key.
 - ``DMibActorEntryCleared``: a test kept in a local and checked after the
   removal, a test after the removal, a removal by key after a test of what
   the key finds, a clearing done by a function the removing body calls, an
