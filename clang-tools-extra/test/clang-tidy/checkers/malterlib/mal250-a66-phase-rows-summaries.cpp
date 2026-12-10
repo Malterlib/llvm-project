@@ -42,6 +42,7 @@ struct CApp : CPhaseActor
 	};
 	TCSharedPointer<COwned> mp_pOwned;
 	CPicker *mp_pPicker = nullptr;
+	CState *mp_pStates = nullptr;
 
 	// A getter to `void const *` (the review's A4 D4), also kept in a local first.
 	void const *fp_Raw() const { return &mp_Items; }
@@ -72,6 +73,12 @@ struct CApp : CPhaseActor
 	// A const picker whose body isn't here may give another object each call: no credit.
 	void f_K4() { auto Key = fg_RandomID(mp_Picker.f_Pick()->m_Keyed); (void)mp_Picker.f_Pick()->m_Keyed[Key]; mp_Picker.f_Pick()->m_Keyed.f_Remove(Key); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:109: warning: 'm_Keyed' is declared to lose entries only in Destroy and Ow{{.*}}
+	// A constant offset past 0 into what a pointer points to is that element, one place (also in a closure, through a
+	// base of the collection); another offset is another object.
+	void f_K5() { auto Key = fg_RandomID(mp_pStates[1].m_Keyed); (void)mp_pStates[1].m_Keyed[Key]; mp_pStates[1].m_Keyed.f_Remove(Key); } // C
+	void f_K6() { auto Key = fg_RandomID(mp_pStates[1].m_Keyed); (void)mp_pStates[1].m_Keyed[Key]; mp_pStates[2].m_Keyed.f_Remove(Key); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:97: warning: 'm_Keyed' is declared to lose entries only in Destroy and Ow{{.*}}
+	void f_K7() { [this] { auto Key = fg_RandomID(mp_pStates[1].m_Keyed); (void)mp_pStates[1].m_Keyed[Key]; mp_pStates[1].m_Keyed.f_Remove(Key); }(); } // C
 	// Re-pointed between: another object.
 	void f_K3(TCSharedPointer<COwned> const &_pOther) { auto Key = fg_RandomID(mp_pOwned->m_Keyed); (void)mp_pOwned->m_Keyed[Key]; mp_pOwned = _pOther; mp_pOwned->m_Keyed.f_Remove(Key); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:129: warning: 'm_Keyed' is declared to lose entries only in Destroy and Ow{{.*}}

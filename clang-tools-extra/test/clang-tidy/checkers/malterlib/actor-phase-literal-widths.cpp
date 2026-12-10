@@ -36,12 +36,12 @@ struct CApp : CDistributedAppActor
 		m_pStates[0xFFFFi16].m_Items[Key];
 		m_pStates[0xFFFFFFFFi32].m_Items.f_Remove(Key);
 // The phase rows credit a fresh key's removal only of the one place the solver has (Assignment 66 item 2, the
-// coordinator's decision): an offset other than 0 into what a pointer points to is no one place, whatever its width.
-// CHECK-MESSAGES-ROWS: :[[@LINE-3]]:3: warning: 'm_Items' is declared to lose entries only by the calls that added them, {{.*}}
+// coordinator's decision): a constant offset past 0 into what a pointer points to is that element, whatever its width
+// (below); one before it is no one place.
+// CHECK-MESSAGES-ROWS: :[[@LINE-4]]:3: warning: 'm_Items' is declared to lose entries only by the calls that added them, {{.*}}
 		auto Key1 = fg_RandomID(m_pStates[1i64].m_Items);
 		m_pStates[1i64].m_Items[Key1];
 		m_pStates[1i8].m_Items.f_Remove(Key1);
-// CHECK-MESSAGES-ROWS: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only by the calls that added them, {{.*}}
 	}
 
 	void f_NegativeIsNotUnsigned()

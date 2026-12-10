@@ -535,7 +535,12 @@ unsigned CFlowSolver::CImpl::stepPlace(unsigned Id, CStep Step) {
       Id = Object;
   }
   CPlace Place = Places[Id].Place;
-  if (Step.Kind != EStep::Any && Places[Id].Depth >= Options.PathLimit) {
+  // (With the lists, a base step isn't stepped past the limit: it names
+  // the same object, and bases don't recurse; past it the base would be an
+  // `Any`, no one place, where the phase rows compare places.)
+  if (Step.Kind != EStep::Any &&
+      !(IR.bListFacts && Step.Kind == EStep::Base) &&
+      Places[Id].Depth >= Options.PathLimit) {
     if (!bReplaying) {
       ++Stats.PathLimitHits;
       if (Stats.PathLimitAt.size() < 16)
@@ -2669,6 +2674,30 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
       // somewhere in or around the object (SOLVER.md §3).
       const unsigned Id = Target.id();
       const int Parent = Places[Id].Parent;
+      // (With the lists: a constant offset past 0 into what a pointer points
+      // to, `p[1]`, is that element of it, one place: of an element of a
+      // known index, the element that far past it; of what a pointer points
+      // to, its element of the offset. CInstruction::Offset.)
+      if (IR.bListFacts && Instruction.bOffsetKnown && Instruction.Offset > 0 &&
+          Instruction.Offset < (1 << 30) && !Places[Id].Place.Path.empty()) {
+        const CStep &Last = Places[Id].Place.Path.back();
+        if (Parent >= 0 && Last.Kind == EStep::Element && Last.Index >= 0 &&
+            Last.Index < (1 << 30)) {
+          Result.add(placeTarget(stepPlace(Parent,
+                                           {EStep::Element, nullptr,
+                                            Last.Index + static_cast<int>(
+                                                             Instruction.Offset)}))
+                         .withMut(Target.mut()));
+          continue;
+        }
+        if (Last.Kind == EStep::Deref) {
+          Result.add(placeTarget(stepPlace(Id, {EStep::Element, nullptr,
+                                                static_cast<int>(
+                                                    Instruction.Offset)}))
+                         .withMut(Target.mut()));
+          continue;
+        }
+      }
       // (An entry stepped is an entry.)
       if (Parent >= 0 && Places[Id].Place.Path.back().Kind == EStep::Element) {
         Result.add(placeTarget(
