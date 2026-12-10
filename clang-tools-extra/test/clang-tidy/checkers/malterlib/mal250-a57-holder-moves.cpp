@@ -1,5 +1,5 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later -check-suffixes=,ROWS %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
 
 // Assignment 57 item 3 (the fourth audit, P3): a holder (an object that holds annotated collections or phase flags)
 // moved out is found by the holder walk itself, one walk with its addresses and placements: what reaches a parameter
@@ -47,8 +47,10 @@ namespace NHolderMoves
 		CState mp_Other;
 		TCUniquePointer<CState> mp_pState;
 
-		CState &fp_State() { return mp_State; }
-		CState *fp_StatePtr() { return &mp_State; }
+		CState &fp_State() { return mp_State; } // W (ROWS): a holder returned changeable (Assignment 67 A2)
+// CHECK-MESSAGES-ROWS: :[[@LINE-1]]:24: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+		CState *fp_StatePtr() { return &mp_State; } // W (ROWS): the same
+// CHECK-MESSAGES-ROWS: :[[@LINE-1]]:27: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 
 		void f_Accessor() { CState Moved = fg_Move(fp_State()); } // W: A1, H31
 // CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}

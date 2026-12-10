@@ -200,26 +200,31 @@ bool madeWith(QualType Type,
               const llvm::SmallPtrSetImpl<const clang::Type *> &Types,
               const ASTContext &Context);
 
-/// THE ONE PREDICATE OF GENERIC CODE (Assignment 65 item 2): whether the code
-/// of \p Function (a root's owner: a function, a closure's call operator, a
-/// default member initializer's member; or a callee)
-/// is generic code instantiated with the holder class \p Holder, whose holder
-/// operations are judged at the user's call instead of in its body: its
-/// instantiation types (instantiationTypes: a function template's, a class
-/// template's, a generic lambda's or a function object's call operator's,
-/// a constructor's) make \p Holder (madeWith), and it is not a member function
-/// of an actor's class or of \p Holder's own class (or a class derived from
-/// it or one it derives from), nor a closure written in one: those are their
-/// own code. Both sides read it: a root's holder sink is exempt where it holds
-/// (and the root is entered only by calls, CFunctionIR::bEnteredByCalls), and
-/// a call of such a callee given a changeable view of the holder at any
-/// depth is a hand-out at the call.
-bool genericFor(const Decl *Function, const CXXRecordDecl *Holder,
-                const ASTContext &Context);
+/// THE ONE PREDICATE OF GENERIC CODE (Assignment 67, A3; replacing
+/// Assignment 65's genericFor): whether \p Function's parameter \p Index
+/// (~0u: its object) is how generic code is given a holder of class \p Holder:
+/// the parameter's declared type in the template's pattern (a function
+/// template's, a class template's member's, a generic lambda's) depends on
+/// the template's parameters, its type here is made of \p Holder (the type, what
+/// it points or refers to, its elements, its template arguments: `T &`,
+/// `T *`, `TCVector<T> &`, the object of `TCMyOptional<T>`), and \p Function is
+/// not a member function of an actor's class or of \p Holder's own class (or a
+/// related one), nor a closure written in one. Both sides read it: a change
+/// in such code of what is rooted at that parameter (reached along the
+/// type's own structure, dependentMember) is exempt there, and a call of it
+/// given a changeable view of the holder by that parameter is a hand-out at
+/// the call.
+bool genericParameter(const FunctionDecl *Function, unsigned Index,
+                      const CXXRecordDecl *Holder, const ASTContext &Context);
+
+/// Whether \p Field is a member of a class template's specialization that the
+/// pattern declares with a type depending on its parameters: a pointer
+/// stored there is part of the structure generic code is given.
+bool dependentMember(const FieldDecl *Field);
 
 /// The holder classes of an object of \p Type: its class, and the classes that
 /// declare the members heldFields gives of it that \p Holds is true of (each
-/// once): what genericFor is asked of.
+/// once): what genericParameter is asked of.
 void holderClasses(QualType Type,
                    llvm::function_ref<bool(const FieldDecl *)> Holds,
                    llvm::SmallVectorImpl<const CXXRecordDecl *> &Out);

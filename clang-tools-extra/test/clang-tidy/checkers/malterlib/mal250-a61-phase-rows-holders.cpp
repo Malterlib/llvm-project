@@ -264,7 +264,8 @@ struct CA : NMib::NConcurrency::CActor
 		{ auto Copy = mp_H; (void)Copy; } // C
 		(void)reinterpret_cast<char *>(&mp_H); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
-		NPh::fg_TakeRef(mp_H); // C (a stated limit)
+		NPh::fg_TakeRef(mp_H); // W (generic code without a body here given the holder by a parameter generic in it: judged at the call, Assignment 67 A3)
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
 		mp_HH = {}; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
 		mp_HH.m_Inner = {}; // W
@@ -290,7 +291,8 @@ struct CA : NMib::NConcurrency::CActor
 		(void)reinterpret_cast<unsigned long>(&mp_H + 0); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
 	}
-	CH &fp_H() { return mp_H; } // C (a holder's reference returned isn't a hand-out)
+	CH &fp_H() { return mp_H; } // W (a holder's reference returned is a hand-out, as the collection's: Assignment 67 A2)
+// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
 	void f_Containers()
 	{
 		mp_HV.f_Clear(); // W

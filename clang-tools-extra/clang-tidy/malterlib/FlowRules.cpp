@@ -1639,9 +1639,14 @@ private:
   /// (entriesHolder); every place is loaded (a holder's address is judged
   /// nowhere it is stored), an object of a cell kind by its cells, and an
   /// entry of a container of holders is a holder.
+  /// (\p GenericIndex: the parameter of \p Generic it is given by, ~0u its
+  /// object.) With \p bHolders (a hand-out to code that isn't known, a
+  /// keeping or a return: Assignment 67, A2): also each changeable place of
+  /// an object that holds members the rows follow, not an actor, as a holder.
   void entriesViews(const CInstruction &Made, CState &S, const CValue &Value,
                     QualType Through, EEntriesHow How, const void *At,
-                    unsigned From = 0, const FunctionDecl *Generic = nullptr);
+                    unsigned From = 0, const FunctionDecl *Generic = nullptr,
+                    unsigned GenericIndex = ~0u, bool bHolders = false);
   /// Whether what is stored into \p Place is followed, not kept there: a
   /// local, an element of a local array or a closure's capture the solver
   /// keeps exact, or a local entriesLocalFollowed follows (what is stored
@@ -1689,14 +1694,25 @@ private:
   void entriesOwnPath(const CPlace &Made, size_t First, size_t End,
                       bool bThisItself, const CXXRecordDecl *Class,
                       bool &bOwn, bool &bByValue) const;
-  /// Whether the root is generic code instantiated with a holder class of an
-  /// object of \p Type (holderClasses, genericFor: the one predicate) and is
-  /// entered only by calls (CFunctionIR::bEnteredByCalls): its holder
-  /// operations on such an object are judged at those calls.
-  bool genericRoot(QualType Type) const;
-  /// Of a call of \p Callee, whether it is generic code for a holder class of
-  /// an object of \p Type (the other side of genericRoot).
-  bool genericCallee(const FunctionDecl *Callee, QualType Type) const;
+  /// Whether a change of the object at \p Place, of type \p Type, is generic
+  /// code's change of what it was given (Assignment 67, A3): the place is
+  /// rooted at a parameter (what it refers to, what it points to as the
+  /// function starts, a closure's by-reference capture of one) or the object,
+  /// for which genericParameter holds of a holder class of \p Type
+  /// (holderClasses), reached along that type's own structure (every pointer
+  /// it is reached through stored in a member a template declares with a
+  /// dependent type, dependentMember): judged at the callers instead.
+  bool genericRoot(unsigned Place, QualType Type) const;
+  /// Of a call of \p Callee given an object of \p Type by its parameter
+  /// \p Index (~0u: its object): the holder classes of the object, not an
+  /// actor's, for which genericParameter holds (the other side of
+  /// genericRoot), into \p Classes; whether there is one.
+  bool genericCallee(const FunctionDecl *Callee, unsigned Index, QualType Type,
+                     llvm::SmallVectorImpl<const CXXRecordDecl *> &Classes) const;
+  /// Of entriesHolder: when set, only the held members these classes declare
+  /// (the classes a generic callee is generic for at a call, C1).
+  const llvm::SmallVectorImpl<const CXXRecordDecl *> *HolderClassesOnly =
+      nullptr;
   /// Where a finding of operand \p Position of \p Made is reported: of a
   /// default member initializer (one a constructor runs, or its own root),
   /// at the operand's expression in it, where it is written, once for every
@@ -9966,7 +9982,7 @@ const FieldDecl *CVerification::entriesPlace(unsigned Place, bool &bOwn,
       Whole = static_cast<unsigned>(Solver.parentOf(Whole));
     const QualType Type = Solver.placeType(Whole);
     // (A memo of the root: the same whenever asked.)
-    if (!Type.isNull() && genericRoot(Type))
+    if (!Type.isNull() && genericRoot(Whole, Type))
       return nullptr;
     llvm::SmallVector<const FieldDecl *, 2> Members;
     if (!Type.isNull())
@@ -10202,7 +10218,9 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     JudgeView = 512,
     // A holder by the view relation given to generic code (entriesViews of
     // the holders, genericCallee).
-    JudgeGeneric = 1024
+    JudgeGeneric = 1024,
+    // With JudgeView: holders too (entriesViews' bHolders).
+    JudgeHolders = 2048
   };
   struct CJudged {
     COperand Operand;
@@ -10240,9 +10258,14 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
   };
   // A view given, kept or returned through \p Through (THE VIEW RELATION).
   auto View = [&](const COperand &Operand, EHow How, QualType Through,
-                  unsigned From = 0) {
-    Judge(Operand, How, nullptr, JudgeView, {}, Through, From);
+                  unsigned From = 0, bool bHolders = false) {
+    Judge(Operand, How, nullptr, JudgeView | (bHolders ? JudgeHolders : 0), {},
+          Through, From);
   };
+  // Of a call: the function its generic operands are judged for, and the
+  // operand its parameters start at (its object first).
+  const FunctionDecl *GenericTarget = nullptr;
+  unsigned GenericShift = 0;
   // A by-copy capture made: what it is made with, for the fresh-key credit
   // of the closure's root.
   if ((Made.Op == EOp::Construct || Made.Op == EOp::Store) &&
@@ -10512,6 +10535,38 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
     if (givesBackGiven(Callee))
       break;
+    // A call of code that isn't known (Assignment 67, A2): through a pointer
+    // to a function or a member function, unless the solver resolves it to
+    // exactly one function (then a call of that function), or a virtual
+    // call that isn't final: what it is given is handed out, the holders
+    // too.
+    bool bUnknownCallee = false;
+    if (Made.Op == EOp::Call)
+      switch (static_cast<ECall>(Made.Kind)) {
+      case ECall::Direct:
+        break;
+      case ECall::Virtual:
+        bUnknownCallee = !(CalledMethod &&
+                           (CalledMethod->hasAttr<FinalAttr>() ||
+                            CalledMethod->getParent()->hasAttr<FinalAttr>()));
+        break;
+      case ECall::Indirect: {
+        const FunctionDecl *One = nullptr;
+        bool bOther = false;
+        for (const CTarget &Target : Solver.valueOf(S, Made.Callee).Targets)
+          if (Target.kind() == ETarget::Function) {
+            const FunctionDecl *Each = Solver.functionOf(Target);
+            bOther |= !Each || (One && One != Each);
+            One = Each;
+          } else if (Target.kind() != ETarget::Null)
+            bOther = true;
+        if (One && !bOther)
+          Callee = One;
+        else
+          bUnknownCallee = true;
+        break;
+      }
+      }
     const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
     const unsigned Shift = Made.Op == EOp::Call && Method &&
                                    Method->isImplicitObjectMemberFunction()
@@ -10533,19 +10588,25 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
            Made.Op == EOp::Construct || Made.bCoreturn || Made.bYield
                ? EHow::Kept
                : EHow::Given,
-           Parameter);
+           Parameter, 0, bUnknownCallee);
     }
-    // A holder given to generic code (genericCallee, the one predicate with
-    // genericRoot: such code's own holder operations aren't judged there),
-    // as its object or an argument, a changeable view of it at any depth (THE
-    // VIEW RELATION, of the holder): a hand-out here, at the user's call.
-    // (Not what the lists decide, a listed container's own operand; nor what
-    // is moved from, swapped, exchanged or written whole, judged above.)
-    // (Of a callee defined here, whose root is the other side; not a listed
-    // container's own function, whose lists decide.)
-    if (Callee && Callee->isDefined() &&
+    // (The object of a call that isn't known: handed out too.)
+    if (bUnknownCallee)
+      for (unsigned k = 0; k < Shift && k < Made.Operands.size(); ++k)
+        View(Made.Operands[k], EHow::Given, QualType(), 0, true);
+    // A holder given to generic code by a parameter generic in it
+    // (genericParameter, the one predicate with genericRoot: such code's own
+    // holder operations aren't judged there), as its object or an argument,
+    // a changeable view of it at any depth (THE VIEW RELATION, of the
+    // holder): a hand-out here, at the user's call, whether its body is here
+    // or not. (Not what the lists decide, a listed container's own operand;
+    // nor what is moved from, swapped, exchanged or written whole, judged
+    // above; not a listed container's own function, whose lists decide.)
+    if (Callee && !bUnknownCallee &&
         placementOfCallee(Callee) == EPlacement::None &&
-        !(Shift && llvm::is_contained(Listed, 0u)))
+        !(Shift && llvm::is_contained(Listed, 0u))) {
+      GenericTarget = Callee;
+      GenericShift = Shift;
       for (unsigned k = 0; k < Made.Operands.size(); ++k) {
         if (llvm::is_contained(Listed, k) ||
             (k < 32 && (((Made.RvalueBound | Made.Replaced) >> k) & 1)))
@@ -10558,6 +10619,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
         Judge(Made.Operands[k], EHow::Given, nullptr, JudgeGeneric, {},
               Through);
       }
+    }
     break;
   }
   // (3) an end of its lifetime.
@@ -10598,7 +10660,8 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
       Judge(Made.Operands[0], bArgument ? EHow::Given : EHow::Kept,
             classOf(Into));
     else
-      View(Made.Operands[0], bArgument ? EHow::Given : EHow::Kept, Into);
+      View(Made.Operands[0], bArgument ? EHow::Given : EHow::Kept, Into, 0,
+           !bArgument);
     break;
   }
   // Returned by a changeable reference or pointer.
@@ -10606,7 +10669,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
     // By THE VIEW RELATION through the result's type.
     if (bHandOuts && Function && !Made.Operands.empty())
-      View(Made.Operands[0], EHow::Kept, Function->getReturnType());
+      View(Made.Operands[0], EHow::Kept, Function->getReturnType(), 0, true);
     break;
   }
   // Its address as an integer, or as other bytes (a view of its
@@ -10730,10 +10793,11 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     CValue Value = Solver.valueOf(S, Operand);
     if (Applies & (JudgeView | JudgeGeneric)) {
       entriesViews(Made, S, Value, Through, How, entriesAt(Made, Position),
-                   From,
-                   Applies & JudgeGeneric
-                       ? dyn_cast_or_null<FunctionDecl>(Made.Declaration)
-                       : nullptr);
+                   From, Applies & JudgeGeneric ? GenericTarget : nullptr,
+                   Applies & JudgeGeneric && Position >= GenericShift
+                       ? Position - GenericShift
+                       : ~0u,
+                   Applies & JudgeHolders);
       continue;
     }
     if (Applies & JudgeReferent)
@@ -10856,31 +10920,99 @@ void phaseHeldEntries(QualType Type,
   }
 }
 
-bool CVerification::genericCallee(const FunctionDecl *Callee,
-                                  QualType Type) const {
+bool CVerification::genericCallee(
+    const FunctionDecl *Callee, unsigned Index, QualType Type,
+    llvm::SmallVectorImpl<const CXXRecordDecl *> &Classes) const {
   if (!Callee || Type.isNull())
     return false;
-  llvm::SmallVector<const CXXRecordDecl *, 4> Classes;
+  llvm::SmallVector<const CXXRecordDecl *, 4> Held;
   holderClasses(
       Type, [](const FieldDecl *Field) { return entriesFollowed(Field); },
-      Classes);
-  // (Not of an actor given to it: what such code does to the whole actor is
+      Held);
+  // (Not an actor given to it: what such code does to the whole actor is
   // the framework's lifetime of it, `fg_DeleteObject`, and its uses of the
-  // actor's members are judged in it; a stated limit.)
-  return llvm::any_of(Classes, [&](const CXXRecordDecl *Class) {
-    return !derivesFromActorClass(Class) && genericFor(Callee, Class, Context);
-  });
+  // actor's members are judged in it; a stated limit. Of an actor holding a
+  // holder, the holder's class: C1.)
+  for (const CXXRecordDecl *Class : Held)
+    if (!derivesFromActorClass(Class) &&
+        genericParameter(Callee, Index, Class, Context))
+      Classes.push_back(Class);
+  return !Classes.empty();
 }
 
-bool CVerification::genericRoot(QualType Type) const {
-  if (!IR.bEnteredByCalls || Type.isNull())
+/// Whether \p Place is in an entry of a member the phase rows follow (an
+/// entry step after it): what a function of the collection gives of an entry
+/// is no view of it.
+static bool entryOfFollowed(const CPlace &Place) {
+  for (size_t i = 1; i < Place.Path.size(); ++i)
+    if (Place.Path[i].Kind == EStep::Element &&
+        Place.Path[i].Index == EntryIndex &&
+        Place.Path[i - 1].Kind == EStep::Field &&
+        entriesFollowed(Place.Path[i - 1].Declaration))
+      return true;
+  return false;
+}
+
+bool CVerification::genericRoot(unsigned Place, QualType Type) const {
+  if (Type.isNull())
     return false;
+  const CPlace &Changed = Solver.place(Place);
+  // The parameter (or the object) the place is rooted at, and where the
+  // steps past it start.
+  const FunctionDecl *Function = nullptr;
+  unsigned Index = ~0u;
+  size_t Start = 0;
+  const auto *Parameter =
+      dyn_cast_or_null<ParmVarDecl>(static_cast<const Decl *>(Changed.Anchor));
+  switch (Changed.Root) {
+  case ERoot::ParamReferent:
+  case ERoot::Captured:
+    break;
+  case ERoot::Local:
+    if (Changed.Path.empty() || Changed.Path.front().Kind != EStep::Deref)
+      return false;
+    Start = 1;
+    break;
+  case ERoot::This:
+    Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+    Parameter = nullptr;
+    break;
+  case ERoot::Global:
+  case ERoot::ThreadLocal:
+  case ERoot::StaticLiteral:
+  case ERoot::Temporary:
+  case ERoot::Heap:
+  case ERoot::ReturnSlot:
+  case ERoot::Exception:
+  case ERoot::Synthetic:
+    return false;
+  }
+  if (Changed.Root != ERoot::This) {
+    if (!Parameter)
+      return false;
+    Function = dyn_cast<FunctionDecl>(Parameter->getDeclContext());
+    Index = Parameter->getFunctionScopeIndex();
+  }
+  if (!Function)
+    return false;
+  // Along the type's own structure: no pointer loaded from a member of a
+  // type that isn't the template's (`_Registry.m_pApp->mp_State` of a
+  // `CRegistry &`).
+  // (A dereference right after the parameter's or another dereference is
+  // the declared type's own, `T **`.)
+  for (size_t j = Start; j < Changed.Path.size(); ++j)
+    if (Changed.Path[j].Kind == EStep::Deref &&
+        !(j == Start || Changed.Path[j - 1].Kind == EStep::Deref ||
+          (Changed.Path[j - 1].Kind == EStep::Field &&
+           dependentMember(dyn_cast_or_null<FieldDecl>(
+               Changed.Path[j - 1].Declaration)))))
+      return false;
   llvm::SmallVector<const CXXRecordDecl *, 4> Classes;
   holderClasses(
       Type, [](const FieldDecl *Field) { return entriesFollowed(Field); },
       Classes);
   return llvm::any_of(Classes, [&](const CXXRecordDecl *Class) {
-    return genericFor(IR.Owner, Class, Context);
+    return genericParameter(Function, Index, Class, Context);
   });
 }
 
@@ -10975,7 +11107,16 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
   // helper's template, a generic lambda, a function object), entered only by
   // calls: its caller's call is judged (genericRoot, genericCallee: the one
   // predicate); never the actor's or the holder's own class's code.
-  if (genericRoot(Type))
+  if (genericRoot(Place, Type))
+    return;
+  if (HolderClassesOnly)
+    llvm::erase_if(Held, [&](const FieldDecl *Field) {
+      const auto *Declaring = dyn_cast<CXXRecordDecl>(Field->getParent());
+      return !Declaring ||
+             !llvm::is_contained(*HolderClassesOnly,
+                                 Declaring->getCanonicalDecl());
+    });
+  if (Held.empty())
     return;
   bool bOwn = false, bByValue = false;
   size_t First = 0;
@@ -11060,6 +11201,21 @@ void CVerification::entriesFinding(const CInstruction &Made, EEntriesHow How,
     entriesInside(Made, How, Place, Of, At, Key, S);
     return;
   }
+  // The member of an object generic code was given (genericRoot: by a
+  // parameter generic in the member's class, the whole actor too): judged at
+  // the callers (Assignment 67, A3 and C1).
+  for (int Up = static_cast<int>(Place); Up >= 0;
+       Up = Solver.parentOf(static_cast<unsigned>(Up)))
+    if (const CPlace &Each = Solver.place(static_cast<unsigned>(Up));
+        !Each.Path.empty() && Each.Path.back().Kind == EStep::Field &&
+        Each.Path.back().Declaration == Member) {
+      if (const int Object = Solver.parentOf(static_cast<unsigned>(Up));
+          Object >= 0 &&
+          genericRoot(static_cast<unsigned>(Object),
+                      Solver.placeType(static_cast<unsigned>(Object))))
+        return;
+      break;
+    }
   entriesJudge(Made, How, Member, bOwn, bByValue, Place, Of, At, Key, S);
 }
 
@@ -11316,7 +11472,8 @@ const FieldDecl *CVerification::entriesStorage(unsigned Place, bool &bOwn,
 void CVerification::entriesViews(const CInstruction &Made, CState &S,
                                  const CValue &Value, QualType Through,
                                  EEntriesHow How, const void *At,
-                                 unsigned From, const FunctionDecl *Generic) {
+                                 unsigned From, const FunctionDecl *Generic,
+                                 unsigned GenericIndex, bool bHolders) {
   // The places of each depth, each once, with whether the view of the depth
   // before can change it: the solver's Mut, the constness of the views it was
   // formed through (an integer or other bytes made from an address is never
@@ -11349,8 +11506,14 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
           continue;
         const unsigned Place = Target.id();
         if (Generic) {
-          if (genericCallee(Generic, Solver.placeType(Place)))
+          llvm::SmallVector<const CXXRecordDecl *, 4> Classes;
+          if (!entryOfFollowed(Solver.place(Place)) &&
+              genericCallee(Generic, GenericIndex, Solver.placeType(Place),
+                            Classes)) {
+            HolderClassesOnly = &Classes;
             entriesHolder(Made, How, Place, nullptr, At, false, false, false);
+            HolderClassesOnly = nullptr;
+          }
           continue;
         }
         bool bOwn = false, bByValue = false;
@@ -11361,6 +11524,50 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
             continue;
           }
         entriesFinding(Made, How, Place, Of, At);
+        // (A holder, not an actor: every hand-out row applies to it as to
+        // the collection; an actor's own members and holders are no view
+        // the relation takes, as the collection in it isn't.)
+        // (A holder the root names: not one reached through a pointer loaded
+        // from memory, whose address was judged where it was kept, as a
+        // collection there isn't M; what a pointer parameter points to is
+        // named.)
+        const CPlace &Named = Solver.place(Place);
+        // (Not an entry of a collection the rows follow, which is no view of
+        // it; nor what an annotated source gives (its declaration's); nor, of a
+        // return, the object the function was called on: its caller's.)
+        const bool bNamed =
+            Named.Root != ERoot::Synthetic && !entryOfFollowed(Named) &&
+            !(Made.Op == EOp::Ret && Named.Root == ERoot::This &&
+              llvm::all_of(Named.Path, [](const CStep &Step) {
+                return Step.Kind == EStep::Base;
+              })) &&
+            llvm::none_of(
+            llvm::drop_begin(Named.Path,
+                             Named.Root == ERoot::Local && !Named.Path.empty() &&
+                                     Named.Path.front().Kind == EStep::Deref &&
+                                     isa_and_nonnull<ParmVarDecl>(
+                                         static_cast<const Decl *>(
+                                             Named.Anchor))
+                                 ? 1
+                                 : 0),
+            [](const CStep &Step) { return Step.Kind == EStep::Deref; });
+        if (bHolders && bNamed && !Solver.placeType(Place).isNull() &&
+            !(classOf(Solver.placeType(Place)) &&
+              derivesFromActorClass(classOf(Solver.placeType(Place))))) {
+          llvm::SmallVector<const CXXRecordDecl *, 4> Classes, Holders;
+          holderClasses(
+              Solver.placeType(Place),
+              [](const FieldDecl *Field) { return entriesFollowed(Field); },
+              Classes);
+          for (const CXXRecordDecl *Class : Classes)
+            if (!derivesFromActorClass(Class))
+              Holders.push_back(Class);
+          if (!Holders.empty()) {
+            HolderClassesOnly = &Holders;
+            entriesHolder(Made, How, Place, nullptr, At, false, false, false);
+            HolderClassesOnly = nullptr;
+          }
+        }
       }
     }
     // The next depth: what they hold, while what they are taken as is a

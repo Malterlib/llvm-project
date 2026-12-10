@@ -122,8 +122,9 @@ namespace NConv
 		void f_H07() { memcpy(&mp_State, &g_Kept, sizeof(g_Kept)); } // W: memcpy INTO it (ROWS: also at the conversion to void *)
 // CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 // CHECK-MESSAGES-ROWS: :[[@LINE-2]]:25: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
-		void f_H08() { g_pKept = dynamic_cast<void *>(&mp_VirtualState); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:28: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+		void f_H08() { g_pKept = dynamic_cast<void *>(&mp_VirtualState); } // W (ROWS: also where the holder's address is kept, Assignment 67 A2)
+// CHECK-MESSAGES-ROWS: :[[@LINE-1]]:18: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:28: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 		void f_H09() { g_pcKept = dynamic_cast<void const *>(&mp_VirtualState); } // C
 		void f_H10() { CState *pState = std::launder(&mp_State); (void)pState; } // C
 		void f_H11() { CState *pState = std::to_address(&mp_State); (void)pState; } // C

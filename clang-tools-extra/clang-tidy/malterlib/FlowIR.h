@@ -711,12 +711,6 @@ struct CFunctionIR {
   /// branch an `if constexpr` discards, after a return: not runsWhereItIs of
   /// its lambda expression), so it never runs.
   bool bNeverMade = false;
-  /// With the lists: whether the root is entered only by calls the code that
-  /// reaches it makes (a closure only called where it is made; every other
-  /// root by its calls), so that generic code's holder operations are judged
-  /// at those calls (genericFor, the phase rows). Stated limit: a function
-  /// whose address is taken is entered through it too.
-  bool bEnteredByCalls = true;
   /// With the lists: the debug option DebugBodilessHolders `any` (the C3
   /// measurement): replacesHeld of any name.
   bool bAnyBodilessHolder = false;

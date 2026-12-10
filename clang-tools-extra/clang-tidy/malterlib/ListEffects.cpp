@@ -815,14 +815,10 @@ bool madeWith(QualType Type,
   return false;
 }
 
-bool genericFor(const Decl *Function, const CXXRecordDecl *Holder,
-                const ASTContext &Context) {
-  if (!Function || !Holder)
-    return false;
-  llvm::SmallPtrSet<const clang::Type *, 8> Types;
-  instantiationTypes(Function, Types);
-  if (!madeWith(Context.getCanonicalTagType(Holder), Types, Context))
-    return false;
+/// Whether \p Function is the own code of \p Holder's class or of an actor:
+/// a member function of an actor's class or of \p Holder's own class (or a
+/// class related to it by derivation), or a closure written in one.
+static bool ownCodeOf(const Decl *Function, const CXXRecordDecl *Holder) {
   // The class whose member function it is, past the closures it is written
   // in (a lambda's call operator: the function the lambda is written in); of
   // a default member initializer, its member's class.
@@ -843,14 +839,89 @@ bool genericFor(const Decl *Function, const CXXRecordDecl *Holder,
   else if (const auto *Class = dyn_cast_or_null<CXXRecordDecl>(In))
     Own = Class;
   if (!Own || !Own->hasDefinition())
-    return true;
+    return false;
   Own = Own->getDefinition();
   const CXXRecordDecl *Of =
       Holder->hasDefinition() ? Holder->getDefinition() : Holder;
-  return !derivesFromActorClass(Own) &&
-         !(Own->getCanonicalDecl() == Of->getCanonicalDecl() ||
-           (Of->hasDefinition() &&
-            (Own->isDerivedFrom(Of) || Of->isDerivedFrom(Own))));
+  return derivesFromActorClass(Own) ||
+         Own->getCanonicalDecl() == Of->getCanonicalDecl() ||
+         (Of->hasDefinition() &&
+          (Own->isDerivedFrom(Of) || Of->isDerivedFrom(Own)));
+}
+
+bool genericParameter(const FunctionDecl *Function, unsigned Index,
+                      const CXXRecordDecl *Holder, const ASTContext &Context) {
+  if (!Function || !Holder)
+    return false;
+  const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern();
+  if (!Pattern)
+    return false;
+  QualType Declared, Given;
+  if (Index == ~0u) {
+    const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+    const auto *Written = dyn_cast<CXXMethodDecl>(Pattern);
+    if (!Method || !Written || !Method->isImplicitObjectMemberFunction())
+      return false;
+    Declared = Written->getThisType();
+    Given = Method->getThisType();
+  } else {
+    if (Index >= Function->getNumParams() || !Pattern->getNumParams())
+      return false;
+    // (The pattern's parameter it is made from: a pack takes the rest.)
+    unsigned Written = 0;
+    for (unsigned i = 0; i < Index && Written + 1 < Pattern->getNumParams();
+         ++i)
+      if (!Pattern->getParamDecl(Written)->isParameterPack())
+        ++Written;
+    Declared = Pattern->getParamDecl(Written)->getType();
+    Given = Function->getParamDecl(Index)->getType();
+  }
+  if (!Declared->isInstantiationDependentType())
+    return false;
+  // What the parameter's type is made of here: the type, what it points or
+  // refers to, its elements, its template arguments, and theirs.
+  llvm::SmallPtrSet<const clang::Type *, 8> Types;
+  llvm::SmallVector<QualType, 8> Work{Given};
+  for (int Budget = 256; !Work.empty() && Budget > 0; --Budget) {
+    QualType Each = Work.pop_back_val().getCanonicalType().getUnqualifiedType();
+    if (Each->isPointerType() || Each->isReferenceType()) {
+      Work.push_back(Each->getPointeeType());
+      continue;
+    }
+    if (const ArrayType *Array = Context.getAsArrayType(Each)) {
+      Work.push_back(Array->getElementType());
+      continue;
+    }
+    if (!Types.insert(Each.getTypePtr()).second)
+      continue;
+    if (const auto *Class = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+            Each->getAsCXXRecordDecl())) {
+      llvm::SmallVector<TemplateArgument, 4> Arguments(
+          Class->getTemplateArgs().asArray());
+      while (!Arguments.empty()) {
+        const TemplateArgument Argument = Arguments.pop_back_val();
+        if (Argument.getKind() == TemplateArgument::Pack)
+          Arguments.append(Argument.pack_begin(), Argument.pack_end());
+        else if (Argument.getKind() == TemplateArgument::Type)
+          Work.push_back(Argument.getAsType());
+      }
+    }
+  }
+  const QualType Of = Context.getCanonicalTagType(Holder);
+  return Types.contains(Of.getCanonicalType().getUnqualifiedType().getTypePtr()) &&
+         !ownCodeOf(Function, Holder);
+}
+
+bool dependentMember(const FieldDecl *Field) {
+  const auto *Class = Field ? dyn_cast<CXXRecordDecl>(Field->getParent()) : nullptr;
+  const CXXRecordDecl *Pattern =
+      Class ? Class->getTemplateInstantiationPattern() : nullptr;
+  if (!Pattern || !Field->getIdentifier())
+    return false;
+  for (const FieldDecl *Written : Pattern->fields())
+    if (Written->getIdentifier() == Field->getIdentifier())
+      return Written->getType()->isInstantiationDependentType();
+  return false;
 }
 
 void holderClasses(QualType Type,
