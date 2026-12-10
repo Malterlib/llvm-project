@@ -12238,12 +12238,18 @@ static bool handleClassRelated(const CXXRecordDecl *Written,
   if (Of->getCanonicalDecl() == Written->getCanonicalDecl() ||
       Of->isDerivedFrom(Written) || Written->isDerivedFrom(Of))
     return true;
+  // (By value at any depth: its members, an anonymous union's included, and
+  // its bases' members: an optional's storage.)
   for (const FieldDecl *Field : Of->fields())
     if (!Field->getType()->isReferenceType() &&
         !Field->getType()->isPointerType())
       if (const CXXRecordDecl *Held = classOf(Field->getType());
           Held && handleClassRelated(Written, Held, Depth + 1))
         return true;
+  for (const CXXBaseSpecifier &Base : Of->bases())
+    if (const CXXRecordDecl *Held = classOf(Base.getType());
+        Held && handleClassRelated(Written, Held, Depth + 1))
+      return true;
   return false;
 }
 
