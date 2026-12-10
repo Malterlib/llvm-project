@@ -101,6 +101,37 @@ check:
   ``NMib::NContainer::TCLinkedList::f_InsertBefore=0,pointer``,
   ``NMib::NContainer::TCLinkedList::f_Remove=0,reference`` and
   ``NMib::NContainer::TCLinkedList::f_Extract=0,reference``.
+- ``EntryGivingMethods``: the member functions of a listed container whose
+  result is an entry of it, or a reference, pointer or iterator to one (its
+  lookups), each ``Class::Name`` (an operator by its spelling,
+  ``Class::operator[]``). Of ``malterlib-actor-phase``: what such a function
+  gives is an entry, not a view of the collection; a function of a listed
+  container on neither this list nor ``EntryAddingMethods`` (nor
+  ``IteratorMethods``, nor a buffer owner's element access) that gives a
+  reference or pointer through which something can be changed gives a view
+  of the collection's representation. Built in are the framework's lookups,
+  ``NMib::NContainer::TCMap``'s ``f_FindEqual``,
+  ``f_FindSmallestGreaterThanEqual``, ``f_FindLargestLessThanEqual``,
+  ``f_FindSmallest``, ``f_FindLargest``, ``f_FindAny``, ``f_FindSmallestKey``,
+  ``f_FindLargestKey`` and ``f_FindAnyKey`` (which ``TCSet``,
+  ``TCMapWithPool`` and ``TCSetWithPool`` inherit),
+  ``NMib::NContainer::TCLinkedList``'s ``f_GetFirst`` and ``f_GetLast``, and
+  the standard library's ``find``, ``lower_bound``, ``upper_bound``, ``at``,
+  ``front`` and ``back`` of its node-stable containers.
+- ``EntryAddingMethods``: the member functions of a listed container that add
+  an entry, each ``Class::Name=kind[,index]``: the kind ``entry`` when its
+  result is the entry it added (then also an entry as of
+  ``EntryGivingMethods``), ``none`` when it gives none; the parameter
+  ``index``, counted from 0 (0 by default), is given the key it adds the entry
+  by, of a container that has keys (``f_InsertWithHint=none,1`` of one given a
+  hint first). Of ``malterlib-actor-phase``: an entry "added with" a fresh key
+  is one such a function adds by that key. Built in are
+  ``NMib::NContainer::TCMap``'s ``operator[]``, ``operator()``, ``f_Insert``
+  and ``f_InsertOrAssign``, ``NMib::NContainer::TCSet``'s ``operator[]``,
+  ``NMib::NContainer::TCLinkedList``'s ``f_Insert``, ``f_InsertFirst``,
+  ``f_InsertLast``, ``f_InsertAfter``, ``f_InsertBefore`` and ``f_Push``, all
+  ``entry`` with the key (where there is one) first, and the standard
+  library's insertions of its node-stable containers.
 - ``FixedArrayTypes``: the classes that hold their elements in them, fixed in
   number, like a built-in array, whose elements are parts of what holds them,
   not entries that can be removed. Built in is ``std::array``.
@@ -272,7 +303,8 @@ that has it. An option of no list, also a misspelled one, or one with the
 name of a check that has none of that name, is a configuration error, as is a
 malformed entry of a ``Name=...`` list (``OwnerTypes`` ``Type=kind``,
 ``ConstructionFunctions`` ``Name=kind[,skip]``, ``EntryUnlinkingMethods``
-``Class::Name=Index,kind``): each is reported once, naming the file, its
+``Class::Name=Index,kind``, ``EntryGivingMethods`` ``Class::Name``,
+``EntryAddingMethods`` ``Class::Name=kind[,index]``): each is reported once, naming the file, its
 line and the option or entry (``error: ... [clang-tidy-config]``, and
 clang-tidy exits with an error), and the checks run on without it.
 

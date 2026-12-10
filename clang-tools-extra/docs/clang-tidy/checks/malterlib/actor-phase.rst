@@ -214,7 +214,8 @@ headers that each one sees, so together they verify the whole program:
   instantiations. With ``Owner``, a function may
   also remove an entry by a key that it made with a function of
   ``FreshKeyFunctions`` from the same collection of the same object, like
-  ``fg_RandomID(mp_Downloads)``, and added the entry with, also through
+  ``fg_RandomID(mp_Downloads)``, and added the entry with (by a function of
+  ``EntryAddingMethods``, given it for the key's parameter), also through
   unchanged copies of the key and in a lambda it made, like a cleanup.
   Assigning an object that holds annotated collections or a phase flag
   replaces each of them, and is checked the same way, and so is moving it
@@ -1490,6 +1491,12 @@ Harmless                  anything else: the lists' trust                ``f_Fin
                                                                          ``TCMap``
 ========================  =============================================  ==================================================
 
+Whether the result of a Lookup, ConstObject or Harmless function is an entry
+is list data too: of ``EntryGivingMethods``, of ``EntryAddingMethods`` of the
+kind ``entry``, of ``IteratorMethods``, or a buffer owner's element access (its
+names and ``operator[]`` / ``operator()``); else a reference or pointer it
+gives is a view of the collection's representation.
+
 A view's member function (``mp_Map.f_Entries().f_GetIterator()``) is decided
 by MovesElements first, then by the rows from Removes on of a named function
 (a removing name, or a body that calls one on its object), a view's
@@ -1586,9 +1593,15 @@ local pointer to it, a reference to one (``CMap *const &``, also a generic
 (``&mp_Pool.mp_pFirst``); it can change the collection when no level it is
 reached through is const. Given, kept or returned so, it is the change above;
 a ``co_return`` or ``co_yield`` of one is a return. What a function of the
-collection gives of an entry (``f_FindEqual``, ``operator[]``, an iterator it
-makes and what that gives, an element's key or value, anything inside them)
-is not a view of the collection. What a function with a body in the unit
+collection gives of an entry, by the lists alone (``EntryGivingMethods``,
+``f_FindEqual``; ``EntryAddingMethods`` of the kind ``entry``,
+``operator[]``; an iterator ``IteratorMethods`` makes and what that gives; a
+buffer owner's element access; an element's key or value, anything inside
+them), is not a view of the collection. A reference or pointer that any other
+function of it gives (a lookup, a const function or a harmless one by the
+table below) is a view of its representation, whatever its type: also a
+reference to its own number (``int &f_CountRef()``) or a pointer to its own
+pointer member. What a function with a body in the unit
 returns of its object and of what it is given is followed
 (``std::ref(It).get()`` is ``It``).
 A stated limit: a holder of the collection (or the actor) given by a

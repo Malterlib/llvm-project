@@ -11287,7 +11287,20 @@ void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
                                  const COperand *Key, CState *S) {
   using EHow = EEntriesHow;
   const bool bMakes = madeClass() != nullptr;
-  if (Of) {
+  // (Somewhere in the member's representation, an `Any` after it: what a
+  // function of it on neither entry list gives (Assignment 68, A6), of any
+  // class.)
+  bool bRepresentation = false;
+  if (Place >= 0) {
+    const CPlace &Inside = Solver.place(static_cast<unsigned>(Place));
+    for (size_t i = 0; i + 1 < Inside.Path.size() && !bRepresentation; ++i)
+      if (Inside.Path[i].Kind == EStep::Field &&
+          Inside.Path[i].Declaration == Member)
+        bRepresentation = llvm::any_of(
+            llvm::drop_begin(Inside.Path, i + 1),
+            [](const CStep &Step) { return Step.Kind == EStep::Any; });
+  }
+  if (Of && !bRepresentation) {
     QualType Type = Member->getType().getNonReferenceType();
     // (Of a pointer member that names its referent: what it points to.)
     if (entriesReferring(Member) && Type->isPointerType())

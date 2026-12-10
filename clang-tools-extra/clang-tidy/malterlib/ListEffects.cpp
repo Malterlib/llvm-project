@@ -178,15 +178,12 @@ bool isLookupOperator(OverloadedOperatorKind Operator) {
 
 const Expr *insertedKeyOf(const CMemberCall &Call) {
   const CXXMethodDecl *Method = Call ? Call->getMethodDecl() : nullptr;
-  if (!Method || Call->getNumArgs() < 1)
+  if (!Method)
     return nullptr;
-  if (Method->isOverloadedOperator())
-    return isLookupOperator(Method->getOverloadedOperator()) ? Call->getArg(0)
-                                                              : nullptr;
-  if (Method->getIdentifier() &&
-      matchesNamePattern(identifierTextOf(Method), {"f_Insert*", "f_Emplace*"}))
-    return Call->getArg(0);
-  return nullptr;
+  const CEntryListing Listing = entryListingOf(Method);
+  return Listing.bAdds && Listing.KeyIndex < Call->getNumArgs()
+             ? Call->getArg(Listing.KeyIndex)
+             : nullptr;
 }
 
 /// Whether \p Operator adds to the left operand: `+=`, `|=`.
@@ -287,6 +284,34 @@ static bool givenCallable(const CMemberCall &Call) {
          });
 }
 
+/// Whether \p Method is the member function \p Entry of a list names,
+/// `Class::Name`: of a class template's specialization by its template's
+/// member, its class by its qualified name (hasQualifiedName), the function by
+/// its name or, of an operator, its spelling (`operator[]`, `operator()`).
+static bool namesMemberFunction(const FunctionDecl *Method, StringRef Entry) {
+  const auto *Member = dyn_cast_or_null<CXXMethodDecl>(Method);
+  if (!Member)
+    return false;
+  // A member of a class template's specialization by its template's name.
+  const CXXMethodDecl *Named = Member;
+  if (const auto *Pattern = dyn_cast_or_null<CXXMethodDecl>(
+          Member->getTemplateInstantiationPattern()))
+    Named = Pattern;
+  const auto [Class, Name] = Entry.trim().rsplit("::");
+  if (Name.empty())
+    return false;
+  if (Named->getIdentifier()) {
+    if (identifierTextOf(Named) != Name)
+      return false;
+  } else if (StringRef Spelled = Name;
+             Named->getOverloadedOperator() == OO_None ||
+             !Spelled.consume_front("operator") ||
+             Spelled.trim() !=
+                 getOperatorSpelling(Named->getOverloadedOperator()))
+    return false;
+  return hasQualifiedName(Named->getParent(), Class);
+}
+
 /// The parameter of \p Method that EntryUnlinkingMethods says is given the
 /// entry it unlinks from whatever list holds it (`Class::Name=Index,kind`),
 /// of the entry's kind: a pointer, or a non-const lvalue reference; none of a
@@ -295,21 +320,12 @@ static bool givenCallable(const CMemberCall &Call) {
 const ParmVarDecl *unlinkedParameterOf(const CXXMethodDecl *Method) {
   if (!Method || !Method->getIdentifier())
     return nullptr;
-  // A member of a class template's specialization by its template's name.
-  const FunctionDecl *Named = Method;
-  if (const FunctionDecl *Pattern = Method->getTemplateInstantiationPattern())
-    Named = Pattern;
   for (StringRef Entry : vocabulary().EntryUnlinkingMethods.names()) {
     const auto [Name, Rest] = Entry.split('=');
     const auto [IndexText, Kind] = Rest.split(',');
-    const StringRef Trimmed = Name.trim();
     unsigned Index = 0;
     if (IndexText.trim().getAsInteger(10, Index) ||
-        Index >= Method->getNumParams() ||
-        !(Trimmed.rsplit("::").second.empty()
-              ? identifierTextOf(Named) == Trimmed
-              : (identifierTextOf(Named) == Trimmed.rsplit("::").second &&
-                 hasQualifiedName(Named, Trimmed))))
+        Index >= Method->getNumParams() || !namesMemberFunction(Method, Name))
       continue;
     const ParmVarDecl *Parameter = Method->getParamDecl(Index);
     const QualType Type = Parameter->getType();
@@ -321,6 +337,29 @@ const ParmVarDecl *unlinkedParameterOf(const CXXMethodDecl *Method) {
       return Parameter;
   }
   return nullptr;
+}
+
+CEntryListing entryListingOf(const FunctionDecl *Method) {
+  CEntryListing Listing;
+  if (!Method)
+    return Listing;
+  for (StringRef Entry : vocabulary().EntryGivingMethods.names())
+    if (namesMemberFunction(Method, Entry)) {
+      Listing.bGivesEntry = true;
+      break;
+    }
+  for (StringRef Entry : vocabulary().EntryAddingMethods.names()) {
+    const auto [Name, Rest] = Entry.split('=');
+    if (!namesMemberFunction(Method, Name))
+      continue;
+    const auto [Kind, IndexText] = Rest.split(',');
+    Listing.bAdds = true;
+    Listing.bGivesEntry |= Kind.trim() == "entry";
+    if (!IndexText.trim().empty())
+      IndexText.trim().getAsInteger(10, Listing.KeyIndex);
+    break;
+  }
+  return Listing;
 }
 
 /// What the result of \p Method gives of the collection class
@@ -348,79 +387,17 @@ resultEffectOf(const FunctionDecl *Method, const CXXRecordDecl *Collection) {
   return std::nullopt;
 }
 
-/// Whether an object of \p Type, past its references and pointers, is the
-/// collection class \p Collection (or a related one), a part it holds by
-/// value, or holds (by value at any depth, its bases too) a reference or
-/// pointer to one: what can designate the collection's own storage.
-static bool designatesCollection(QualType Type,
-                                 const CXXRecordDecl *Collection) {
-  while (Type->isReferenceType() || Type->isAnyPointerType())
-    Type = Type->getPointeeType();
-  const auto *Record = Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
-  if (!Record)
-    return false;
-  if (collectionClass(Record, Collection) ||
-      heldPart(QualType(Type->getBaseElementTypeUnsafe(), 0), Collection))
-    return true;
-  llvm::SmallVector<const CXXRecordDecl *, 8> Work{Record};
-  llvm::SmallPtrSet<const CXXRecordDecl *, 16> Visited;
-  while (!Work.empty()) {
-    const CXXRecordDecl *Each = Work.pop_back_val();
-    if (!Each || !Each->hasDefinition() ||
-        !Visited.insert(Each->getDefinition()).second)
-      continue;
-    Each = Each->getDefinition();
-    for (const FieldDecl *Member : Each->fields()) {
-      const QualType Held = Member->getType();
-      if (Held->isReferenceType() || Held->isAnyPointerType()) {
-        QualType Pointee = Held->getPointeeType();
-        while (Pointee->isReferenceType() || Pointee->isAnyPointerType())
-          Pointee = Pointee->getPointeeType();
-        if (collectionClass(Pointee->getAsCXXRecordDecl(), Collection))
-          return true;
-        continue;
-      }
-      Work.push_back(Held->getBaseElementTypeUnsafe()->getAsCXXRecordDecl());
-    }
-    for (const CXXBaseSpecifier &Base : Each->bases())
-      Work.push_back(Base.getType()->getAsCXXRecordDecl());
-  }
-  return false;
-}
 
-bool givesEntry(EListEffect Effect, const FunctionDecl *Method,
-                const CXXRecordDecl *Collection) {
-  if (!Method || !Collection)
-    return false;
-  const QualType Result = Method->getReturnType();
-  if (Result->isDependentType() || Result->isUndeducedType())
-    return false;
-  switch (Effect) {
-  // An iterator refers to an element.
-  case EListEffect::MakesIterator:
+
+bool givesEntry(const CListEffect &Effect) {
+  // An iterator refers to an element, and so does a buffer owner's element
+  // access; of a lookup, a const function or a harmless one, what the entry
+  // lists say (Assignment 68, A6: any other reference or pointer it gives is
+  // a view of its representation, the solver's row; through const, a read).
+  if (Effect.Effect == EListEffect::MakesIterator ||
+      Effect.Effect == EListEffect::ElementAccess)
     return true;
-  case EListEffect::Lookup:
-  case EListEffect::ElementAccess:
-  case EListEffect::ConstObject:
-  case EListEffect::Harmless:
-    return (Result->isReferenceType() || Result->isAnyPointerType()) &&
-           !designatesCollection(Result, Collection);
-  case EListEffect::Consumes:
-  case EListEffect::MovesElements:
-  case EListEffect::Removes:
-  case EListEffect::Adds:
-  case EListEffect::MakesValue:
-  case EListEffect::IsCollection:
-  case EListEffect::MakesView:
-  case EListEffect::GivesUnfollowed:
-  case EListEffect::Virtual:
-  case EListEffect::GivenCallable:
-  case EListEffect::NotListed:
-  case EListEffect::UnlinksEntry:
-  case EListEffect::Copies:
-    return false;
-  }
-  return false;
+  return listsDecideEntry(Effect.Effect) && Effect.bListedEntry;
 }
 
 /// The rows of a member function of the collection or of a view of it that
@@ -577,8 +554,22 @@ CListEffect listEffectOf(const CListUse &Use, const CListLists &Lists,
   if (!Method)
     return {EListEffect::NotListed};
   switch (Use.Receiver) {
-  case EListReceiver::Collection:
-    return objectEffectOf(Method, Use, Lists, Context);
+  case EListReceiver::Collection: {
+    CListEffect Effect = objectEffectOf(Method, Use, Lists, Context);
+    // What the lists say of its result (givesEntry), also where an earlier
+    // row decides its effect (a const object): the entry lists, an iterator
+    // (IteratorMethods), or of a buffer owner its element access (its names,
+    // ElementAccessMethods, and by kind `operator[]`, `operator()`).
+    Effect.bListedEntry =
+        entryListingOf(Method).bGivesEntry ||
+        (Method->getIdentifier() &&
+         matchesNamePattern(identifierTextOf(Method), Lists.IteratorMethods)) ||
+        isElementAccess(Method, Use.Collection, Lists, Context) ||
+        (isLookupOperator(Method->getOverloadedOperator()) &&
+         !Use.Collection.isNull() &&
+         isBufferOwningType(Use.Collection, Context));
+    return Effect;
+  }
   case EListReceiver::View:
     return viewEffectOf(Method, Use, Lists, Context);
   case EListReceiver::Iterator:

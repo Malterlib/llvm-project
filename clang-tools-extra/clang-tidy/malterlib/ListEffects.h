@@ -73,7 +73,32 @@ struct CListEffect {
   /// Of Removes by a function whose body removes, the key it is given (its
   /// first argument), for the fresh-key credit.
   const Expr *Key = nullptr;
+  /// Of the object of a call on the collection itself: what the lists say of
+  /// its result, that it is an entry of the collection (entryListingOf's
+  /// bGivesEntry, or a buffer owner's `operator[]` / `operator()`, its
+  /// element access by kind); givesEntry reads it.
+  bool bListedEntry = false;
 };
+
+/// What the entry lists say of a member function of a listed container
+/// (EntryGivingMethods, EntryAddingMethods; one definition for the walk and
+/// the phase rows).
+struct CEntryListing {
+  /// Its result is an entry of the collection, or a reference, pointer or
+  /// iterator to one (EntryGivingMethods; EntryAddingMethods of the kind
+  /// `entry`).
+  bool bGivesEntry = false;
+  /// It adds an entry (EntryAddingMethods).
+  bool bAdds = false;
+  /// Of one that adds: the parameter given the key it adds the entry by.
+  unsigned KeyIndex = 0;
+};
+
+/// The entry lists' facts of \p Method (of a class template's
+/// specialization, by its template's member, as the lists name it: its class
+/// by its qualified name, the function by its name or an operator's
+/// spelling, `operator[]`).
+CEntryListing entryListingOf(const FunctionDecl *Method);
 
 /// What \p Use does to the listed container, its view or its iterator: the
 /// one closed list of what the configuration's lists and the callee's
@@ -81,17 +106,17 @@ struct CListEffect {
 CListEffect listEffectOf(const CListUse &Use, const CListLists &Lists,
                          const ASTContext &Context);
 
-/// Whether the result of \p Method, called on a listed container of class
-/// \p Collection with the list effect \p Effect, refers to an entry of it (an
-/// element, its key or value, anything inside them) and to nothing of the
-/// collection's own storage, by the lists' trust: an iterator made of it
-/// (MakesIterator), or a reference or pointer given by a lookup, an element
-/// access, a const function or a harmless one, to what is neither the
-/// collection's class (or a related one), a part it holds by value, nor a
-/// class that holds a reference or pointer to such a class (a view, also a
-/// const one). The solver gives such a result as an entry (EntryIndex).
-bool givesEntry(EListEffect Effect, const FunctionDecl *Method,
-                const CXXRecordDecl *Collection);
+/// Whether the result of the call whose list effect on the collection it is
+/// called on (its object) is \p Effect refers to an entry of it (an element,
+/// its key or value, anything inside them) and to nothing of the collection's
+/// own storage, by the lists alone (Assignment 68, A6): an iterator made of it
+/// (MakesIterator), a buffer owner's element access (ElementAccess), or what
+/// the entry lists say gives an entry (CListEffect::bListedEntry) of a call
+/// the earlier rows leave a lookup, a const function or a harmless one. A
+/// closed switch over the effects; no result type is read. The solver gives
+/// such a result as an entry (EntryIndex); any other function's reference or
+/// pointer result is a view of the collection's representation.
+bool givesEntry(const CListEffect &Effect);
 
 /// The parameter of \p Method that EntryUnlinkingMethods says is given an
 /// entry it unlinks from whatever list holds it; null of any other function.
@@ -105,12 +130,12 @@ bool isRemovingName(const CXXMethodDecl *Method,
 bool isLookupOperator(OverloadedOperatorKind Operator);
 
 /// The key an insertion into a collection is given, by the entry it adds (the
-/// fresh-key credit's "and added the entry with"): of `operator[]` /
-/// `operator()` (isLookupOperator) its argument, of a member function named
-/// `f_Insert*` / `f_Emplace*` its first argument; null of any other call. \p
-/// Call is a member call with its operator calls (memberCallOf(S, true)). One
-/// definition, which the walk's insertion search and the lowering's list facts
-/// (CInstruction::CListFact::AddsKeyOperand) both read.
+/// fresh-key credit's "and added the entry with"): of a function of
+/// EntryAddingMethods (entryListingOf), its argument for the key's parameter;
+/// null of any other call. \p Call is a member call with its operator calls
+/// (memberCallOf(S, true)). One definition, which the walk's insertion search
+/// and the lowering's list facts (CInstruction::CListFact::AddsKeyOperand)
+/// both read.
 const Expr *insertedKeyOf(const CMemberCall &Call);
 
 /// Whether \p Type is a reference or pointer through which the collection

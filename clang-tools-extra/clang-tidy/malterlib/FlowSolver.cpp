@@ -1943,10 +1943,37 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
         if (Target.kind() == ETarget::Place &&
             !Places[Target.id()].Type.isNull())
           Objects.push_back(Places[Target.id()].Type);
+      // Of a listed collection a call gives no entry of where the lists
+      // decide that (listsDecideEntry): a reference or pointer it gives is a
+      // view of its representation (Assignment 68, A6), whatever its type
+      // can refer to by the contract (what the collection's own pointers
+      // point to is its representation too, A5).
+      const bool bRepresentation =
+          !ResultType.isNull() &&
+          (ResultType->isReferenceType() || ResultType->isAnyPointerType()) &&
+          llvm::any_of(Instruction.ListEffects,
+                       [&](const CInstruction::CListFact &Fact) {
+                         return Fact.Operand == iArgument &&
+                                Fact.Receiver == EListReceiver::Collection &&
+                                !Fact.bWrittenUnlisted && !Fact.bGivesEntry &&
+                                listsDecideEntry(Fact.Effect);
+                       });
       const bool bRefers =
+          bRepresentation ||
           resultMayReferToOperand(Contracts, Contract, Callee, Form, ResultType,
                                   iArgument, Objects, Context, Types);
-      if (bRefers) {
+      if (bRepresentation) {
+        // (Somewhere in its representation, also reached through its own
+        // pointers: `Any` 1 after the collection's place.)
+        for (const CTarget Target : Arguments[iArgument].Targets)
+          Result.add(Target.kind() == ETarget::Place
+                         ? CTarget::make(ETarget::Place,
+                                         stepPlace(Target.id(),
+                                                   {EStep::Any, nullptr, 1}),
+                                         Target.mut())
+                         : Target);
+        Referred.push_back(&Arguments[iArgument]);
+      } else if (bRefers) {
         // Given through a reference or pointer to const, it comes back a
         // view that can't change it (converting to const clears Mut).
         const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);

@@ -90,6 +90,39 @@ enum class EListEffect {
   Copies,
 };
 
+/// Whether, of a call on a listed container itself with the list effect
+/// \p Effect, the lists decide if its result is an entry (Assignment 68, A6):
+/// of a lookup, a const function or a harmless one, a reference, pointer or
+/// iterator it gives is an entry when the entry lists (or IteratorMethods, a
+/// buffer owner's element access) say so, and otherwise a view of the
+/// collection's representation. Every other effect decides its result by its
+/// own row. One definition for givesEntry and the solver.
+inline bool listsDecideEntry(EListEffect Effect) {
+  switch (Effect) {
+  case EListEffect::Lookup:
+  case EListEffect::ConstObject:
+  case EListEffect::Harmless:
+    return true;
+  case EListEffect::Consumes:
+  case EListEffect::MovesElements:
+  case EListEffect::Removes:
+  case EListEffect::Adds:
+  case EListEffect::MakesValue:
+  case EListEffect::MakesIterator:
+  case EListEffect::IsCollection:
+  case EListEffect::MakesView:
+  case EListEffect::GivesUnfollowed:
+  case EListEffect::Virtual:
+  case EListEffect::GivenCallable:
+  case EListEffect::NotListed:
+  case EListEffect::ElementAccess:
+  case EListEffect::UnlinksEntry:
+  case EListEffect::Copies:
+    return false;
+  }
+  return false;
+}
+
 /// The name of \p Effect, as the lowering's dump prints it.
 inline const char *listEffectName(EListEffect Effect) {
   switch (Effect) {

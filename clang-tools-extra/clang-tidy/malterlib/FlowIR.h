@@ -453,7 +453,7 @@ struct CInstruction {
     /// none).
     int KeyOperand = -1;
     /// Of the collection a call adds an entry to by a key (insertedKeyOf,
-    /// ListEffects: `operator[]`, `f_Insert*`): the operand the key is given
+    /// ListEffects: EntryAddingMethods): the operand the key is given
     /// as (-1: none), for the fresh-key credit's "and added the entry with".
     int AddsKeyOperand = -1;
     /// Of the object of a member function of a class that isn't listed (a

@@ -8153,8 +8153,7 @@ void CLowering::markListEffects() {
           };
           Made.ListEffects.back().KeyOperand = OperandOf(Effect.Key);
           // (Its result an entry of it, not the collection.)
-          Made.ListEffects.back().bGivesEntry =
-              givesEntry(Effect.Effect, Callee, Object->getAsCXXRecordDecl());
+          Made.ListEffects.back().bGivesEntry = givesEntry(Effect);
           if (Call)
             Made.ListEffects.back().AddsKeyOperand =
                 OperandOf(insertedKeyOf(Call));
@@ -8242,9 +8241,7 @@ void CLowering::markListEffects() {
                  Effect.Effect == EListEffect::Lookup});
         // (An iterator a free `begin(Container)` makes of it: an entry.)
         Made.ListEffects.back().bGivesEntry =
-            Effect.Effect == EListEffect::MakesIterator &&
-            givesEntry(Effect.Effect, Callee,
-                       Use.Collection->getAsCXXRecordDecl());
+            Effect.Effect == EListEffect::MakesIterator && givesEntry(Effect);
       }
     }
 }

@@ -79,7 +79,9 @@ bool isOptionsFileKey(StringRef Key);
 /// What is wrong with \p Entry of the list option \p List (its plain name),
 /// of a list whose entries are `Name=...`: OwnerTypes `Type=kind`,
 /// ConstructionFunctions `Name=kind[,skip]`, EntryUnlinkingMethods
-/// `Class::Name=Index,kind`, NodeStableContainers `Name[=kind[,index]]`;
+/// `Class::Name=Index,kind`, EntryGivingMethods `Class::Name`,
+/// EntryAddingMethods `Class::Name=kind[,index]`, NodeStableContainers
+/// `Name[=kind[,index]]`;
 /// empty when it is well formed or the list has no such form. A malformed
 /// entry is ignored where the list is read.
 std::string entryFormatError(StringRef List, StringRef Entry);
@@ -234,6 +236,18 @@ struct CVocabulary {
   /// `f_InsertAfter` / `f_InsertBefore` given an entry pointer (which unlink
   /// it first), `f_Remove` / `f_Extract` given an entry of another list.
   CNameList EntryUnlinkingMethods;
+  /// The member functions of a listed container whose result is an entry of
+  /// it (or a reference, pointer or iterator to one, an entry's key),
+  /// EntryGivingMethods, each `Class::Name`: its lookups, TCMap's
+  /// `f_FindEqual`, TCLinkedList's `f_GetFirst`.
+  CNameList EntryGivingMethods;
+  /// The member functions of a listed container that add an entry,
+  /// EntryAddingMethods, each `Class::Name=kind[,index]`: the kind `entry`
+  /// when its result is the entry it added (TCMap's `operator[]`,
+  /// TCLinkedList's `f_InsertLast`), `none` when it gives no entry; the
+  /// parameter `index` (0 by default) is given the key it adds the entry by,
+  /// of a container that has keys. The lists of the phase rule's entries.
+  CNameList EntryAddingMethods;
 };
 
 /// The vocabulary of the configuration of the checks that run on this thread,

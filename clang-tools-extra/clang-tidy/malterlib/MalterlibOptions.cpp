@@ -48,6 +48,8 @@ constexpr COptionsFileKey OptionsFileKeys[] = {
     {"KeyTypeAliases", ""},
     {"ConstructionFunctions", ""},
     {"EntryUnlinkingMethods", ""},
+    {"EntryGivingMethods", ""},
+    {"EntryAddingMethods", ""},
     // The options of the checks.
     {"IteratorMethods", "actor-phase"},
     {"FreshKeyFunctions", "actor-phase;coroutine-actor-reference"},
@@ -384,6 +386,22 @@ std::string entryFormatError(StringRef List, StringRef Entry) {
              "' is neither pointer nor reference";
     return {};
   }
+  if (List == "EntryGivingMethods") {
+    if (HasValue || !Name.trim().contains("::"))
+      return "an entry-giving function is 'Class::Name'";
+    return {};
+  }
+  if (List == "EntryAddingMethods") {
+    if (!HasValue || !Name.trim().contains("::"))
+      return "an adding function is 'Class::Name=kind[,index]'";
+    const auto [Kind, Index] = Rest.split(',');
+    if (Kind.trim() != "entry" && Kind.trim() != "none")
+      return "the kind '" + Kind.trim().str() + "' is neither entry nor none";
+    unsigned Number = 0;
+    if (Rest.contains(',') && Index.trim().getAsInteger(10, Number))
+      return "the index '" + Index.trim().str() + "' is not a number";
+    return {};
+  }
   return {};
 }
 
@@ -518,6 +536,50 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> BuiltInLists[] = {
      "NMib::NContainer::TCLinkedList::f_InsertBefore=0,pointer;"
      "NMib::NContainer::TCLinkedList::f_Remove=0,reference;"
      "NMib::NContainer::TCLinkedList::f_Extract=0,reference"},
+    {"EntryGivingMethods",
+     "NMib::NContainer::TCMap::f_FindEqual;"
+     "NMib::NContainer::TCMap::f_FindSmallestGreaterThanEqual;"
+     "NMib::NContainer::TCMap::f_FindLargestLessThanEqual;"
+     "NMib::NContainer::TCMap::f_FindSmallest;"
+     "NMib::NContainer::TCMap::f_FindLargest;"
+     "NMib::NContainer::TCMap::f_FindAny;"
+     "NMib::NContainer::TCMap::f_FindSmallestKey;"
+     "NMib::NContainer::TCMap::f_FindLargestKey;"
+     "NMib::NContainer::TCMap::f_FindAnyKey;"
+     "NMib::NContainer::TCLinkedList::f_GetFirst;"
+     "NMib::NContainer::TCLinkedList::f_GetLast;"
+     "std::map::find;std::map::lower_bound;std::map::upper_bound;std::map::at;"
+     "std::multimap::find;std::multimap::lower_bound;"
+     "std::multimap::upper_bound;std::set::find;std::set::lower_bound;"
+     "std::set::upper_bound;std::multiset::find;std::multiset::lower_bound;"
+     "std::multiset::upper_bound;std::list::front;std::list::back;"
+     "std::forward_list::front"},
+    {"EntryAddingMethods",
+     "NMib::NContainer::TCMap::operator[]=entry;"
+     "NMib::NContainer::TCMap::operator()=entry;"
+     "NMib::NContainer::TCMap::f_Insert=entry;"
+     "NMib::NContainer::TCMap::f_InsertOrAssign=entry;"
+     "NMib::NContainer::TCSet::operator[]=entry;"
+     "NMib::NContainer::TCLinkedList::f_Insert=entry;"
+     "NMib::NContainer::TCLinkedList::f_InsertFirst=entry;"
+     "NMib::NContainer::TCLinkedList::f_InsertLast=entry;"
+     "NMib::NContainer::TCLinkedList::f_InsertAfter=entry;"
+     "NMib::NContainer::TCLinkedList::f_InsertBefore=entry;"
+     "NMib::NContainer::TCLinkedList::f_Push=entry;"
+     "std::map::operator[]=entry;std::map::try_emplace=entry;"
+     "std::map::insert_or_assign=entry;std::map::insert=entry;"
+     "std::map::emplace=entry;std::map::emplace_hint=entry,1;"
+     "std::multimap::insert=entry;std::multimap::emplace=entry;"
+     "std::multimap::emplace_hint=entry,1;std::set::insert=entry;"
+     "std::set::emplace=entry;std::set::emplace_hint=entry,1;"
+     "std::multiset::insert=entry;std::multiset::emplace=entry;"
+     "std::multiset::emplace_hint=entry,1;std::list::insert=entry,1;"
+     "std::list::emplace=entry,1;std::list::emplace_back=entry;"
+     "std::list::emplace_front=entry;std::list::push_back=none;"
+     "std::list::push_front=none;std::forward_list::insert_after=entry,1;"
+     "std::forward_list::emplace_after=entry,1;"
+     "std::forward_list::emplace_front=entry;"
+     "std::forward_list::push_front=none"},
 };
 
 } // namespace
@@ -579,7 +641,13 @@ CVocabulary::CVocabulary(
       ConstructionFunctions(wellFormed("ConstructionFunctions", Resolve("ConstructionFunctions",
                                     builtIn("ConstructionFunctions")))),
       EntryUnlinkingMethods(wellFormed("EntryUnlinkingMethods", Resolve("EntryUnlinkingMethods",
-                                    builtIn("EntryUnlinkingMethods")))) {}
+                                    builtIn("EntryUnlinkingMethods")))),
+      EntryGivingMethods(wellFormed(
+          "EntryGivingMethods",
+          Resolve("EntryGivingMethods", builtIn("EntryGivingMethods")))),
+      EntryAddingMethods(wellFormed(
+          "EntryAddingMethods",
+          Resolve("EntryAddingMethods", builtIn("EntryAddingMethods")))) {}
 
 void CVocabulary::forEachList(
     llvm::function_ref<void(StringRef Name, const CNameList &List)> Each)
@@ -602,6 +670,8 @@ void CVocabulary::forEachList(
   Each("KeyTypeAliases", KeyTypeAliases);
   Each("ConstructionFunctions", ConstructionFunctions);
   Each("EntryUnlinkingMethods", EntryUnlinkingMethods);
+  Each("EntryGivingMethods", EntryGivingMethods);
+  Each("EntryAddingMethods", EntryAddingMethods);
 }
 
 const CVocabulary &vocabulary() {

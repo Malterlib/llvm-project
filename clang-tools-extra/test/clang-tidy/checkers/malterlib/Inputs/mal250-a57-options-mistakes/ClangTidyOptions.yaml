@@ -26,3 +26,7 @@ NodeStableContainers:
   - TCBag=bag
   - TCIndexed=set,first
   - '=list'
+# Assignment 68 item 1: the entry lists, `Class::Name` and
+# `Class::Name=kind[,index]`.
+EntryGivingMethods: 'f_FindEqual;NMine::TCMap::f_Find=entry;NMine::TCMap::f_Lookup'
+EntryAddingMethods: 'NMine::TCMap::f_Add;NMine::TCMap::f_Put=value;NMine::TCMap::f_Hinted=entry,x;NMine::TCMap::f_Good=none,1'
