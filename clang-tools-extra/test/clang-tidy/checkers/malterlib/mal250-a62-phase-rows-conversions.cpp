@@ -15,6 +15,9 @@ namespace std
 {
 	template <typename t_CTo, typename t_CFrom>
 	t_CTo bit_cast(t_CFrom const &_From) { return __builtin_bit_cast(t_CTo, _From); }
+// (Assignment 65 item 2: generic code given an actor judges its holder operations in its body, the actor's address as an integer here.)
+// CHECK-MESSAGES-ROWS: :[[@LINE-2]]:48: warning: 'm_Items' is declared to lose entries only in Destroy, but is changed here in 'bit_cast'{{.*}}
+// CHECK-MESSAGES-ROWS: :[[@LINE-3]]:48: warning: 'mp_Map' is declared to lose entries only in Destroy, but is changed here in 'bit_cast'{{.*}}
 	template <typename t_CType>
 	t_CType *launder(t_CType *_pValue) { return __builtin_launder(_pValue); }
 	template <typename t_CType>
