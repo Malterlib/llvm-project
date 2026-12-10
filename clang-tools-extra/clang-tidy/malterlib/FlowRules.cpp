@@ -10021,6 +10021,7 @@ void CVerification::entriesOwnPath(const CPlace &Made, size_t First,
   // A parameter or a capture that is the own object holds it, not by value.
   if (!bThisItself)
     bByValue = false;
+  bool bAfterEntry = false;
   for (size_t i = First; i < End; ++i) {
     const CStep &Step = Made.Path[i];
     // What an owner of OwnerTypes reached owns (its own representation's
@@ -10029,10 +10030,23 @@ void CVerification::entriesOwnPath(const CPlace &Made, size_t First,
     // solver's step through an owner without a dereference is.
     if (Class && Class->hasDefinition() && Step.Kind == EStep::Field)
       if (const QualType Owned = ownedType(Class); !Owned.isNull()) {
+        // (Its representation: each member one of the class reached.)
         size_t Next = i;
-        while (Next < End && (Made.Path[Next].Kind == EStep::Field ||
-                              Made.Path[Next].Kind == EStep::Base))
-          ++Next;
+        for (const CXXRecordDecl *In = Class; Next < End; ++Next) {
+          const CStep &Each = Made.Path[Next];
+          const auto *Member = dyn_cast_or_null<FieldDecl>(Each.Declaration);
+          const auto *Declaring =
+              Member ? dyn_cast<CXXRecordDecl>(Member->getParent()) : nullptr;
+          if (Each.Kind == EStep::Base)
+            In = dyn_cast_or_null<CXXRecordDecl>(Each.Declaration);
+          else if (Each.Kind == EStep::Field && In && Declaring &&
+                   In->hasDefinition() &&
+                   (In->getCanonicalDecl() == Declaring->getCanonicalDecl() ||
+                    In->isDerivedFrom(Declaring)))
+            In = classOf(Member->getType());
+          else
+            break;
+        }
         if (Next < End && Made.Path[Next].Kind == EStep::Deref) {
           bByValue = false;
           Class = classOf(Owned);
@@ -10068,11 +10082,33 @@ void CVerification::entriesOwnPath(const CPlace &Made, size_t First,
       }
       const auto *Declaring =
           Field ? dyn_cast<CXXRecordDecl>(Field->getParent()) : nullptr;
-      if (!Field || Field->getType()->isReferenceType() || !Class ||
-          !Declaring ||
-          !(Class->getCanonicalDecl() == Declaring->getCanonicalDecl() ||
-            Class->isDerivedFrom(Declaring)))
+      const bool bOfClass =
+          Class && Declaring &&
+          (Class->getCanonicalDecl() == Declaring->getCanonicalDecl() ||
+           Class->isDerivedFrom(Declaring));
+      if (!Field || Field->getType()->isReferenceType() || !bOfClass)
         bByValue = false;
+      // A member of another class than the one reached: of what an owner of
+      // OwnerTypes reached owns (the solver's step through an owner without a
+      // dereference) or of an entry of a collection (an element it owns), the
+      // own object's, not by value; of anything else (what a call's result
+      // joined into the object designates: anything reachable from it, also
+      // through a pointer to another object) not the own object (the
+      // review's B6).
+      if (Field && Declaring && Class && !bOfClass && !bAfterEntry) {
+        const QualType Owned =
+            Class->hasDefinition() ? ownedType(Class) : QualType();
+        const CXXRecordDecl *OwnedClass = classOf(Owned);
+        if (!OwnedClass || !OwnedClass->hasDefinition() ||
+            !(OwnedClass->getCanonicalDecl() ==
+                  Declaring->getCanonicalDecl() ||
+              OwnedClass->isDerivedFrom(Declaring))) {
+          bOwn = false;
+          bByValue = false;
+          return;
+        }
+      }
+      bAfterEntry = false;
       Class = Field ? classOf(Field->getType()) : nullptr;
       break;
     }
@@ -10080,6 +10116,13 @@ void CVerification::entriesOwnPath(const CPlace &Made, size_t First,
       Class = dyn_cast_or_null<CXXRecordDecl>(Step.Declaration);
       break;
     case EStep::Element:
+      // (An entry of a collection: what it owns, of the class its element
+      // is; not by value.)
+      if (Step.Index == EntryIndex) {
+        bAfterEntry = true;
+        bByValue = false;
+        break;
+      }
       if (i > 0 && Made.Path[i - 1].Kind == EStep::Field)
         if (const auto *Field =
                 dyn_cast_or_null<FieldDecl>(Made.Path[i - 1].Declaration))
@@ -12695,6 +12738,21 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
       if (Written && Written->hasDefinition() && Own &&
           !handleClassRelated(Written, Own, 0))
         return;
+      // A closure's call operator whose body is a root of its own (a lambda
+      // not called in place, IR.Leaving): what its captures hold isn't
+      // followed there, the handle is given to it (the review's B9:
+      // `auto fRemove = [It] ...; fRemove();`).
+      if (Method->getParent()->isLambda() &&
+          Method->getOverloadedOperator() == OO_Call &&
+          llvm::any_of(IR.Leaving, [&](const LambdaExpr *Leaving) {
+            return Leaving->getLambdaClass() &&
+                   Leaving->getLambdaClass()->getCanonicalDecl() ==
+                       Method->getParent()->getCanonicalDecl();
+          })) {
+        entriesFinding(Made, EEntriesHow::Given, Source.Place, nullptr,
+                       entriesAt(Made, Position));
+        return;
+      }
       for (const CInstruction::CListFact &Fact : Made.ListEffects) {
         if (Fact.Operand != 0 || Fact.Receiver != Source.Kind)
           continue;
