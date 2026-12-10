@@ -189,6 +189,17 @@ public:
   virtual const CFlowSolver *solutionOfCallee(const FunctionDecl *Callee) {
     return nullptr;
   }
+  /// Of the phase rows' callee summaries (CFlowSolver::calleeSummary, which
+  /// summarizes a call only where what it is given reaches one): whether
+  /// \p Place, of type \p Type, is a place they follow: in a member they
+  /// follow (the member, an entry of it, its storage), or an object that
+  /// holds one (a holder, the actor).
+  virtual bool followedPlace(const CPlace &Place, QualType Type) {
+    return false;
+  }
+  /// Whether an object of \p Class has or holds a member the phase rows
+  /// follow (a member function of it is summarized wherever it is called).
+  virtual bool followedClass(const CXXRecordDecl *Class) { return false; }
 };
 
 /// The solver of one root: the forward dataflow of CONTRACTS.md §1 over its

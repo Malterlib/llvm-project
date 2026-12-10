@@ -141,9 +141,18 @@ private:
   /// with that member predicate). Their sinks are at places whose path
   /// names such a member, which only such a root's code forms.
   bool phaseScoped(const CRoot &Root);
-  /// Of each type, whether it holds a member declared DMibActorEntries as a
-  /// holder or a container of holders (phaseHeldEntries), for phaseScoped.
+  /// The lists a root with the rows \p Had is lowered with: the phase rows'
+  /// (Lists) when it has them (phaseScoped), else none: a root without them
+  /// is lowered and solved as without the phase rows (no list facts, no
+  /// callee summaries), which none of its rows reads.
+  const CListLists *listsFor(llvm::ArrayRef<CRow> Had) const;
+  /// Whether \p Type holds a member the phase rows follow as a holder or a
+  /// container of holders (phaseHeldEntries), once per type (its canonical
+  /// type without qualifiers and reference: what phaseHeldEntries reads).
+  bool phaseHoldsType(QualType Type);
   llvm::DenseMap<const clang::Type *, bool> HoldsActorEntries;
+  /// The classes known to hold no member the phase rows follow.
+  llvm::DenseSet<const clang::CXXRecordDecl *> HoldsNoEntries;
   /// Of the phase rows: whether \p Type is a listed container or a holder
   /// (or a container of holders) of members they follow: what a cast that
   /// takes const away to it gives (phaseScoped's CastTo), and what a getter

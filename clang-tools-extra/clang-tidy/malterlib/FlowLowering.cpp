@@ -8050,6 +8050,7 @@ void CLowering::markListEffects() {
   // Of a closure: whether it is entered only by the calls of the function
   // that makes it (not given away, stored or returned: not inDeferredLambda
   // of its body), which judge what generic code does (genericFor).
+  IR.bListFacts = true;
   IR.bAnyBodilessHolder = Stats.Lists->bAnyBodilessHolder;
   if (Root.Kind == ERootKind::Lambda)
     IR.bEnteredByCalls = Root.Lambda && Root.Lambda->getBody() &&

@@ -406,6 +406,13 @@ public:
   bool calleeSummary(CState &S, const FunctionDecl *Callee,
                      llvm::ArrayRef<CValue> Arguments, unsigned Context,
                      CValue &Result);
+  /// Of calleeSummary: whether the call is summarized: \p Callee is a member
+  /// function of a class whose objects hold a followed member
+  /// (CDefaultSolutions::followedClass), or what it is given (its object
+  /// included) reaches a followed place (followedPlace) at any depth, by
+  /// what the places hold in \p S.
+  bool summarizedAt(CState &S, const FunctionDecl *Callee,
+                    llvm::ArrayRef<CValue> Arguments);
   bool refine(CState &S, unsigned Block, bool bTrue);
   bool pointerTest(unsigned Register, bool bTrue, unsigned &Pointer,
                    bool &bNonNull) const;
@@ -2127,13 +2134,15 @@ bool CFlowSolver::CImpl::calleeSummary(CState &S, const FunctionDecl *Callee,
   // the phase rows' lists) returns only places of its own object, of what its
   // reference parameters refer to, or of what its by-value parameters point
   // to as it starts: those places of the object it is called on and of the
-  // arguments it is given, as they are held here.
-  if (!Callee)
+  // arguments it is given, as they are held here. Only in a root lowered
+  // with the lists (the phase rows').
+  if (!Callee || !IR.bListFacts)
     return false;
   const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
   const unsigned Shift =
       Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
-  if (Arguments.size() < Shift + Callee->getNumParams())
+  if (Arguments.size() < Shift + Callee->getNumParams() ||
+      !summarizedAt(S, Callee, Arguments))
     return false;
   const CFlowSolver *Solved = Defaults.solutionOfCallee(Callee);
   if (!Solved || !Solved->Impl->Exit.bReached)
@@ -2187,6 +2196,49 @@ bool CFlowSolver::CImpl::calleeSummary(CState &S, const FunctionDecl *Callee,
     Given.push_back(&Argument);
   Result.bStale = derivedStale(Given);
   return true;
+}
+
+bool CFlowSolver::CImpl::summarizedAt(CState &S, const FunctionDecl *Callee,
+                                      llvm::ArrayRef<CValue> Arguments) {
+  if (const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+      Method && Defaults.followedClass(Method->getParent()))
+    return true;
+  // The places of each depth, each once; the next depth what they hold (as
+  // a load reads it, without its accounting: a read of no value is the
+  // load's to count; an open cell's loader is registered, so that the call
+  // is transferred again when what it holds grows).
+  llvm::SmallVector<unsigned, 16> Pending;
+  llvm::DenseSet<unsigned> Seen;
+  auto Add = [&](const CValue &Value) {
+    for (const CTarget Target : Value.Targets)
+      if (Target.kind() == ETarget::Place && Seen.insert(Target.id()).second)
+        Pending.push_back(Target.id());
+  };
+  for (const CValue &Argument : Arguments)
+    Add(Argument);
+  while (!Pending.empty()) {
+    const unsigned Id = Pending.pop_back_val();
+    if (Defaults.followedPlace(Places[Id].Place, Places[Id].Type))
+      return true;
+    if (!inCell(Id)) {
+      Add(memoryValue(Id));
+      continue;
+    }
+    const int Object = Places[Id].Object;
+    for (const unsigned Cell : cellsOf(Id).Cells) {
+      if (isExactObject(Object)) {
+        Add(cellValue(S, Cell));
+        continue;
+      }
+      Add(openContents(Cell));
+      if (!bReplaying && Work) {
+        auto &Loaders = OpenLoaders[Cell];
+        if (!llvm::is_contained(Loaders, ChainStart))
+          Loaders.push_back(ChainStart);
+      }
+    }
+  }
+  return false;
 }
 
 void CFlowSolver::CImpl::applyDefault(CState &S,

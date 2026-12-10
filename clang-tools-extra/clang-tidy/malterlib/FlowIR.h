@@ -714,6 +714,11 @@ struct CFunctionIR {
   /// With the lists: the debug option DebugBodilessHolders `any` (the C3
   /// measurement): replacesHeld of any name.
   bool bAnyBodilessHolder = false;
+  /// Lowered with the lists (CLoweringStats::Lists): a root that has the
+  /// phase rows, or a callee body they summarize. Only such a root's solve
+  /// takes a callee's summary (CFlowSolver::calleeSummary); every other root
+  /// is lowered and solved as without the phase rows.
+  bool bListFacts = false;
 
   /// The place of \p Place, interned.
   unsigned place(const CPlace &Place);

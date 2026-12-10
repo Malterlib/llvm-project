@@ -90,6 +90,21 @@ bool viewOf(QualType Type, const CXXRecordDecl *Collection) {
 
 const CXXRecordDecl *viewedCollection(QualType Type,
                                       const ASTContext &Context) {
+  // Once per class (of the type's canonical element type).
+  struct CViewed {
+    llvm::DenseMap<const clang::Type *, const CXXRecordDecl *> Of;
+  };
+  const clang::Type *const Key =
+      Type.getNonReferenceType()
+          .getCanonicalType()
+          ->getBaseElementTypeUnsafe()
+          ->getCanonicalTypeInternal()
+          .getTypePtr();
+  auto &Cache = astCache<CViewed>(Context).Of;
+  if (const auto It = Cache.find(Key); It != Cache.end())
+    return It->second;
+  const CXXRecordDecl *&Viewed = Cache[Key];
+  Viewed = nullptr;
   llvm::SmallVector<QualType, 8> Work{
       QualType(Type.getNonReferenceType()->getBaseElementTypeUnsafe(), 0)};
   llvm::SmallPtrSet<const CXXRecordDecl *, 16> Visited;
@@ -108,7 +123,7 @@ const CXXRecordDecl *viewedCollection(QualType Type,
         const QualType Pointee = Held->getPointeeType();
         if (!Pointee.isConstQualified() && Pointee->getAsCXXRecordDecl() &&
             isListedContainer(Pointee.getUnqualifiedType(), Context))
-          return Pointee->getAsCXXRecordDecl();
+          return Viewed = Pointee->getAsCXXRecordDecl();
         continue;
       }
       Work.push_back(QualType(Held->getBaseElementTypeUnsafe(), 0));
@@ -634,7 +649,9 @@ bool derivesFromActorClass(const CXXRecordDecl *Record) {
 
 void heldFields(QualType Type,
                 llvm::function_ref<bool(const FieldDecl *)> Holds,
-                llvm::SmallVectorImpl<const FieldDecl *> &Held) {
+                llvm::SmallVectorImpl<const FieldDecl *> &Held,
+                llvm::DenseSet<const CXXRecordDecl *> *Empty) {
+  const size_t nBefore = Held.size();
   // The type of what a member of a type holds by value: itself, or the
   // elements of an array.
   auto HeldType = [](QualType Of) {
@@ -648,6 +665,7 @@ void heldFields(QualType Type,
   while (!Work.empty()) {
     const auto *Record = Work.pop_back_val()->getAsCXXRecordDecl();
     if (!Record || !Record->hasDefinition() ||
+        (Empty && Empty->contains(Record->getDefinition())) ||
         !Visited.insert(Record->getDefinition()).second)
       continue;
     Record = Record->getDefinition();
@@ -670,6 +688,8 @@ void heldFields(QualType Type,
     for (const CXXBaseSpecifier &Base : Record->bases())
       Work.push_back(Base.getType());
   }
+  if (Empty && Held.size() == nBefore)
+    Empty->insert(Visited.begin(), Visited.end());
 }
 
 bool standardCallsNothing(const CallExpr *Call) {

@@ -2119,10 +2119,25 @@ bool isListedContainer(QualType Type, const ASTContext &Context) {
   Type = QualType(Type.getCanonicalType()->getBaseElementTypeUnsafe(), 0)
              .getCanonicalType()
              .getUnqualifiedType();
-  return Type->isRecordType() &&
-         (matchesTypeName(Type, vocabulary().NodeStableContainers.names(),
-                          Context) ||
-          isBufferOwningType(Type, Context));
+  if (!Type->isRecordType())
+    return false;
+  // Once per class and vocabulary (the lists are the configuration's).
+  struct CListed {
+    const void *Vocabulary = nullptr;
+    llvm::DenseMap<const clang::Type *, bool> Of;
+  };
+  CListed &Cache = astCache<CListed>(Context);
+  if (Cache.Vocabulary != &vocabulary()) {
+    Cache.Vocabulary = &vocabulary();
+    Cache.Of.clear();
+  }
+  const auto [It, bNew] = Cache.Of.try_emplace(Type.getTypePtr(), false);
+  if (bNew)
+    It->second =
+        matchesTypeName(Type, vocabulary().NodeStableContainers.names(),
+                        Context) ||
+        isBufferOwningType(Type, Context);
+  return It->second;
 }
 
 std::optional<unsigned> listedElementArgument(QualType Type,

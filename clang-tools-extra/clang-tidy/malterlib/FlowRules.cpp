@@ -10775,10 +10775,11 @@ bool entriesFollowed(const Decl *Declared) {
 void phaseHeldEntries(QualType Type,
                       llvm::SmallVectorImpl<const FieldDecl *> &Held,
                       llvm::SmallVectorImpl<const FieldDecl *> &Elements,
-                      const ASTContext &Context) {
+                      const ASTContext &Context,
+                      llvm::DenseSet<const CXXRecordDecl *> *Empty) {
   auto Carries = [](const FieldDecl *Field) { return entriesFollowed(Field); };
   Type = Type.getNonReferenceType();
-  heldFields(Type, Carries, Held);
+  heldFields(Type, Carries, Held, Empty);
   const auto *Class = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
       Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl());
   // (A weak pointer owns nothing; a shared or unique one's owned type is
@@ -10842,7 +10843,7 @@ void phaseHeldEntries(QualType Type,
     if (const CXXRecordDecl *Record = Element->getAsCXXRecordDecl();
         Record && derivesFromActorClass(Record))
       continue;
-    heldFields(Element, Carries, Elements);
+    heldFields(Element, Carries, Elements, Empty);
   }
 }
 

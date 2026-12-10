@@ -166,9 +166,13 @@ QualType ownedType(const CXXRecordDecl *Record);
 /// (ownedType) that isn't to an actor, and its bases: what replacing or
 /// moving the object as a whole changes. The holders of the phase rule, one
 /// definition for its walk and its rows.
+/// \p Empty, when given: classes known to hold none (with the same \p Holds),
+/// whose objects the walk doesn't enter; a walk that finds none adds every
+/// class it entered (what they hold is closed under the walk).
 void heldFields(QualType Type,
                 llvm::function_ref<bool(const FieldDecl *)> Holds,
-                llvm::SmallVectorImpl<const FieldDecl *> &Held);
+                llvm::SmallVectorImpl<const FieldDecl *> &Held,
+                llvm::DenseSet<const CXXRecordDecl *> *Empty = nullptr);
 
 /// Whether \p Call is of a function of the standard library that calls
 /// nothing it is given (not `std::invoke`, `std::apply`, `std::bind`,

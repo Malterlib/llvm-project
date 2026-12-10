@@ -348,10 +348,12 @@ bool entriesReferring(const FieldDecl *Field);
 /// specialization that isn't a weak pointer of OwnerTypes, those its template
 /// type arguments hold that way (a container of holders by its elements, an
 /// actor among them excluded).
+/// \p Empty: as heldFields's (classes known to hold no member they follow).
 void phaseHeldEntries(QualType Type,
                       llvm::SmallVectorImpl<const FieldDecl *> &Held,
                       llvm::SmallVectorImpl<const FieldDecl *> &Elements,
-                      const ASTContext &Context);
+                      const ASTContext &Context,
+                      llvm::DenseSet<const CXXRecordDecl *> *Empty = nullptr);
 /// The text of \p Annotation, as written in the source.
 llvm::StringRef annotationName(EAnnotation Annotation);
 /// The annotations of the rule \p Annotation is verified by (list D's two

@@ -92,6 +92,14 @@ std::optional<EExclusion> notVerified(const CRoot &Root,
 
 /// The defaults' roots, lowered and solved once each when a use asks or the
 /// run reaches them (SOLVER.md §6); each verified as it is solved.
+/// Of the phase rows' callee summaries: the definition of \p Callee whose
+/// solved body a call takes the result of (CFlowSolver::calleeSummary): a
+/// function (a member function of an implicit object or not), not an
+/// override's possible target (not virtual, or final), with a body in the
+/// unit, not a template's pattern, that returns a reference or a pointer (of
+/// any type); null of any other.
+static const FunctionDecl *summarizedDefinition(const FunctionDecl *Callee);
+
 class CFlowEngine::CDefaults : public CDefaultSolutions {
 public:
   CDefaults(CFlowEngine &Engine) : Engine(Engine) {}
@@ -121,7 +129,12 @@ public:
     if (Entry.bStarted)
       return Entry.Solver.get();
     Entry.bStarted = true;
+    // (With the lists only when it has the phase rows, listsFor; the
+    // lowering's counts are the run's.)
+    const CListLists *const Lists = Engine.Lowering.Lists;
+    Engine.Lowering.Lists = Engine.listsFor(Engine.rowsOf(Entry.Root));
     Entry.IR = lowerRoot(Entry.Root, Engine.Context, Engine.Lowering);
+    Engine.Lowering.Lists = Lists;
     if (!Entry.IR)
       return nullptr;
     auto Solver = std::make_unique<CFlowSolver>(*Entry.IR, Engine.Context,
@@ -139,26 +152,15 @@ public:
 
   /// Of the phase rows (the lists given, CLoweringStats::Lists): a callee's
   /// body, solved once (not verified here: it is a root of its own), whose
-  /// result a call of it takes (CFlowSolver::calleeSummary): a function (a
-  /// member function of an implicit object or not), not an override's
-  /// possible target (not virtual, or final), with a body in the unit, not a
-  /// template's pattern, that returns a reference or pointer to an object of
-  /// class type: what it returns of its object and of what it is given.
+  /// result a call of it takes (CFlowSolver::calleeSummary, where what it is
+  /// given reaches a place they follow): a function (a member function of an
+  /// implicit object or not), not an override's possible target (not
+  /// virtual, or final), with a body in the unit, not a template's pattern,
+  /// that returns a reference or a pointer (of any type): what it returns of
+  /// its object and of what it is given.
   const CFlowSolver *solutionOfCallee(const FunctionDecl *Callee) override {
-    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
-    if (!Engine.Lowering.Lists || !Callee ||
-        (Method && (Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
-                    !Method->getParent()->hasAttr<FinalAttr>())) ||
-        (Method && Method->isExplicitObjectMemberFunction()))
-      return nullptr;
-    const QualType Result = Callee->getReturnType();
-    if (!(Result->isReferenceType() || Result->isPointerType()) ||
-        !Result->getPointeeType()->isRecordType())
-      return nullptr;
-    // (Its definition, which the lowering lowers as any root's.)
-    const FunctionDecl *Definition = Callee->getDefinition();
-    if (!Definition || Definition->isTemplated() ||
-        Definition->isInvalidDecl())
+    const FunctionDecl *Definition = summarizedDefinition(Callee);
+    if (!Engine.Lists || !Definition)
       return nullptr;
     const auto It = Callees.find(Definition);
     if (It != Callees.end())
@@ -177,7 +179,7 @@ public:
     CLoweringStats Facts;
     Facts.ConstFacts = Engine.Lowering.ConstFacts;
     Facts.bFixedFacts = Engine.Lowering.bFixedFacts;
-    Facts.Lists = Engine.Lowering.Lists;
+    Facts.Lists = Engine.Lists;
     Made.IR = lowerRoot(Root, Engine.Context, Facts);
     if (!Made.IR)
       return nullptr;
@@ -187,6 +189,17 @@ public:
     Solver->release();
     Callees[Definition].Solver = std::move(Solver);
     return Callees[Definition].Solver.get();
+  }
+
+  bool followedPlace(const CPlace &Place, QualType Type) override {
+    for (const CStep &Step : Place.Path)
+      if (entriesFollowed(Step.Declaration))
+        return true;
+    return !Type.isNull() && Engine.phaseHoldsType(Type);
+  }
+
+  bool followedClass(const CXXRecordDecl *Class) override {
+    return Class && Engine.phaseHoldsType(Engine.Context.getCanonicalTagType(Class));
   }
 
   std::function<void(const CRowFinding &)> Report;
@@ -317,6 +330,34 @@ bool CFlowEngine::fixedScoped(const CRoot &Root) {
   return bScoped;
 }
 
+static const FunctionDecl *summarizedDefinition(const FunctionDecl *Callee) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+  if (!Callee ||
+      (Method && (Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
+                  !Method->getParent()->hasAttr<FinalAttr>())) ||
+      (Method && Method->isExplicitObjectMemberFunction()))
+    return nullptr;
+  // (Whatever it refers or points to: a pointer to `void` or to bytes is as
+  // much a transport of what it is made from.)
+  const QualType Result = Callee->getReturnType();
+  if (!(Result->isReferenceType() || Result->isPointerType()))
+    return nullptr;
+  // (Its definition, which the lowering lowers as any root's.)
+  const FunctionDecl *Definition = Callee->getDefinition();
+  if (!Definition || Definition->isTemplated() || Definition->isInvalidDecl())
+    return nullptr;
+  return Definition;
+}
+
+const CListLists *CFlowEngine::listsFor(llvm::ArrayRef<CRow> Had) const {
+  if (!Lists)
+    return nullptr;
+  for (const CRow &Row : Had)
+    if (ruleAnnotations(Row.Annotation).front() == EAnnotation::ActorEntries)
+      return Lists;
+  return nullptr;
+}
+
 bool CFlowEngine::phaseScoped(const CRoot &Root) {
   const auto Key = std::make_pair(
       Root.Default ? static_cast<const void *>(Root.Default)
@@ -329,22 +370,20 @@ bool CFlowEngine::phaseScoped(const CRoot &Root) {
       [](const FieldDecl *Field) { return entriesFollowed(Field); },
       [](const FieldDecl *) { return false; },
       // An entry unlinked by another list (sink 7), of a list that can't be
-      // told: judged by type, wherever it is called.
-      [](const FunctionDecl *Callee) {
-        return unlinkedParameterOf(dyn_cast<CXXMethodDecl>(Callee)) != nullptr;
+      // told: judged by type, wherever it is called. A member function of a
+      // class whose objects hold a followed member whose result its body
+      // gives (the summary, CFlowSolver::calleeSummary): what it returns of
+      // its object, called on `this` too.
+      [this](const FunctionDecl *Callee) {
+        if (unlinkedParameterOf(dyn_cast<CXXMethodDecl>(Callee)))
+          return true;
+        const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+        return Method && summarizedDefinition(Callee) &&
+               phaseHoldsType(Context.getCanonicalTagType(Method->getParent()));
       },
       // A holder of such members, or a container of holders (sinks 3 to 6):
       // its replacement, end or move removes from them wherever it is.
-      [this](QualType Type) {
-        const auto [It, bNew] = HoldsActorEntries.try_emplace(
-            Type.getCanonicalType().getUnqualifiedType().getTypePtr(), false);
-        if (bNew) {
-          llvm::SmallVector<const FieldDecl *, 4> Held, Elements;
-          phaseHeldEntries(Type, Held, Elements, Context);
-          It->second = !Held.empty() || !Elements.empty();
-        }
-        return It->second;
-      },
+      [this](QualType Type) { return phaseHoldsType(Type); },
       // What a cast that takes const away gives of a listed container or a
       // holder (a getter's `const_cast<TCMap<...> &>(f_Items())`, which names
       // no member): the rows judge the members it may be.
@@ -353,12 +392,24 @@ bool CFlowEngine::phaseScoped(const CRoot &Root) {
   return bScoped;
 }
 
+bool CFlowEngine::phaseHoldsType(QualType Type) {
+  const auto [It, bNew] = HoldsActorEntries.try_emplace(
+      Type.getNonReferenceType()
+          .getCanonicalType()
+          .getUnqualifiedType()
+          .getTypePtr(),
+      false);
+  if (bNew) {
+    llvm::SmallVector<const FieldDecl *, 4> Held, Elements;
+    phaseHeldEntries(Type, Held, Elements, Context, &HoldsNoEntries);
+    It->second = !Held.empty() || !Elements.empty();
+  }
+  return It->second;
+}
+
 bool CFlowEngine::phaseFollowsType(QualType Type) {
-  if (isListedContainer(Type.getNonReferenceType(), Context))
-    return true;
-  llvm::SmallVector<const FieldDecl *, 4> Held, Elements;
-  phaseHeldEntries(Type, Held, Elements, Context);
-  return !Held.empty() || !Elements.empty();
+  return isListedContainer(Type.getNonReferenceType(), Context) ||
+         phaseHoldsType(Type);
 }
 
 std::function<void(const CRowFinding &)>
@@ -845,7 +896,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       CLoweringStats Unused;
       Unused.ConstFacts = Lowering.ConstFacts;
       Unused.bFixedFacts = Lowering.bFixedFacts;
-      Unused.Lists = Lowering.Lists;
+      Unused.Lists = listsFor(Had);
       std::unique_ptr<CFunctionIR> IR = lowerRoot(*Root, Context, Unused);
       // A root that isn't analysed asks everything (CVerification::askedOf):
       // what it reads can't be told.
@@ -1012,8 +1063,10 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     CNeedQuestion Need;
     Need.Needed = Needed;
     Need.bSkipUnneeded = !Exclusions;
+    Lowering.Lists = listsFor(Had);
     std::unique_ptr<CFunctionIR> IR =
         lowerRoot(Root, Context, Lowering, &Need);
+    Lowering.Lists = Lists;
     if (!IR) {
       if (Lowering.RefusedAt.size() > nRefused) {
         if (Owner)
