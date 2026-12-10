@@ -397,7 +397,9 @@ public:
   void applyDefault(CState &S, const CInstruction &Instruction);
   CValue translated(CState &S, const CImpl &Other, const CValue &Object,
                     const CValue &ResultObject, unsigned Context,
-                    const CValue &Value);
+                    const CValue &Value,
+                    const llvm::DenseMap<const Decl *, CValue> *Parameters =
+                        nullptr);
   /// Of a call, the result its callee's solved body gives (a getter's
   /// summary, CDefaultSolutions::solutionOfCallee), into \p Result; false
   /// when there is none to apply.
@@ -706,7 +708,7 @@ const CCells &CFlowSolver::CImpl::cellsOf(unsigned Id) {
           leaves(At, Next);
       } else if (Step.Kind == EStep::Element && Step.Index >= 0) {
         Next.push_back(stepPlace(At, Step));
-      } else if (Step.Kind == EStep::Element) {
+      } else if (Step.Kind == EStep::Element && Step.Index != EntryIndex) {
         bWild = true;
         uint64_t nAll = 9;
         if (const auto *Array =
@@ -720,7 +722,9 @@ const CCells &CFlowSolver::CImpl::cellsOf(unsigned Id) {
         if (nAll > 8)
           Next.push_back(stepPlace(At, Step));
       } else {
-        // A base (none in a simple aggregate) or `Any`: the whole subobject.
+        // A base (none in a simple aggregate), `Any` or an entry of a
+        // collection (what its list call gives, wherever it is): the whole
+        // subobject.
         bWild = true;
         bStop = true;
         leaves(At, Next);
@@ -1746,8 +1750,13 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
       Result = std::move(Const);
     }
   } else if (Form == ECallForm::Call &&
+             llvm::none_of(Instruction.ListEffects,
+                           [](const CInstruction::CListFact &Fact) {
+                             return Fact.bGivesEntry;
+                           }) &&
              calleeSummary(S, Callee, Arguments, Instruction.Context, Result)) {
-    // A getter's result: what its solved body returns of its object.
+    // A callee's result: what its solved body returns of its object and of
+    // what it is given (an entry a list call gives aside: the lists').
   } else {
     Result.add(unknownTarget(CurrentSite));
     QualType ResultType;
@@ -1781,7 +1790,21 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
                     iArgument - Offset < Callee->getNumParams()
                 ? Callee->getParamDecl(iArgument - Offset)->getType()
                 : QualType();
-        if (!Parameter.isNull() &&
+        // Of a collection a list call gives an entry of (the phase rows'
+        // lists): an entry of each place it designates, not the place itself.
+        if (llvm::any_of(Instruction.ListEffects,
+                         [&](const CInstruction::CListFact &Fact) {
+                           return Fact.bGivesEntry && Fact.Operand == iArgument;
+                         })) {
+          for (const CTarget Target : Arguments[iArgument].Targets)
+            Result.add(Target.kind() == ETarget::Place
+                           ? CTarget::make(ETarget::Place,
+                                           stepPlace(Target.id(),
+                                                     {EStep::Element, nullptr,
+                                                      EntryIndex}),
+                                           Target.mut())
+                           : Target);
+        } else if (!Parameter.isNull() &&
             (Parameter->isReferenceType() || Parameter->isPointerType()) &&
             Parameter->getPointeeType().isConstQualified()) {
           CValue Const = Arguments[iArgument];
@@ -1973,10 +1996,10 @@ bool CFlowSolver::CImpl::refine(CState &S, unsigned Block, bool bTrue) {
   return true;
 }
 
-CValue CFlowSolver::CImpl::translated(CState &S, const CImpl &Other,
-                                      const CValue &Object,
-                                      const CValue &ResultObject,
-                                      unsigned Context, const CValue &Value) {
+CValue CFlowSolver::CImpl::translated(
+    CState &S, const CImpl &Other, const CValue &Object,
+    const CValue &ResultObject, unsigned Context, const CValue &Value,
+    const llvm::DenseMap<const Decl *, CValue> *Parameters) {
   // What another root's value \p Value (of its places, at its entry) is in
   // this state: its `this` the object \p Object, its return slot
   // \p ResultObject, what it held where it dereferences what it holds here
@@ -2003,8 +2026,19 @@ CValue CFlowSolver::CImpl::translated(CState &S, const CImpl &Other,
         Root.Context = Context;
         Result.add(placeTarget(intern(Root)));
         break;
-      case ERoot::Local:
+      // (Of a callee's summary: what a reference parameter refers to, the
+      // argument given for it.)
       case ERoot::ParamReferent:
+        if (Parameters)
+          if (const auto It = Parameters->find(
+                  static_cast<const Decl *>(Root.Anchor));
+              It != Parameters->end()) {
+            Result = It->second;
+            break;
+          }
+        Result.add(placeTarget(intern(Root)));
+        break;
+      case ERoot::Local:
       case ERoot::Global:
       case ERoot::ThreadLocal:
       case ERoot::StaticLiteral:
@@ -2013,6 +2047,15 @@ CValue CFlowSolver::CImpl::translated(CState &S, const CImpl &Other,
         Result.add(placeTarget(intern(Root)));
         break;
       }
+    } else if (const CSolverPlace &Up = Other.Places[Place.Parent];
+               Parameters && Up.Parent < 0 &&
+               Up.Place.Root == ERoot::Local &&
+               Place.Place.Path.back().Kind == EStep::Deref &&
+               Parameters->contains(static_cast<const Decl *>(Up.Place.Anchor))) {
+      // (What a by-value parameter points to as the callee starts: what the
+      // argument given for it points to.)
+      Result = Parameters->find(static_cast<const Decl *>(Up.Place.Anchor))
+                   ->second;
     } else {
       const CValue Parent = placeOf(Place.Parent);
       const CStep Step = Place.Place.Path.back();
@@ -2080,42 +2123,69 @@ static bool unrelatedClasses(QualType Object, QualType Given) {
 bool CFlowSolver::CImpl::calleeSummary(CState &S, const FunctionDecl *Callee,
                                       llvm::ArrayRef<CValue> Arguments,
                                       unsigned Context, CValue &Result) {
-  // A member function whose solved body (CDefaultSolutions::solutionOfCallee:
-  // the phase rows' getters) returns only places of its own object: those
-  // places of the object it is called on, as the object holds them here.
-  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
-  if (!Method || !Method->isImplicitObjectMemberFunction() || Arguments.empty())
+  // A function whose solved body (CDefaultSolutions::solutionOfCallee, with
+  // the phase rows' lists) returns only places of its own object, of what its
+  // reference parameters refer to, or of what its by-value parameters point
+  // to as it starts: those places of the object it is called on and of the
+  // arguments it is given, as they are held here.
+  if (!Callee)
     return false;
-  const CFlowSolver *Solved = Defaults.solutionOfCallee(Method);
+  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+  const unsigned Shift =
+      Method && Method->isImplicitObjectMemberFunction() ? 1 : 0;
+  if (Arguments.size() < Shift + Callee->getNumParams())
+    return false;
+  const CFlowSolver *Solved = Defaults.solutionOfCallee(Callee);
   if (!Solved || !Solved->Impl->Exit.bReached)
     return false;
-  const CImpl &Getter = *Solved->Impl;
+  const CImpl &Body = *Solved->Impl;
+  // The arguments by the parameters of the body's own declaration (its
+  // definition's).
+  const auto *Owner = dyn_cast_or_null<FunctionDecl>(Body.IR.Owner);
+  if (!Owner || Owner->getNumParams() != Callee->getNumParams())
+    return false;
+  llvm::DenseMap<const Decl *, CValue> Parameters;
+  for (unsigned i = 0; i < Owner->getNumParams(); ++i)
+    Parameters[Owner->getParamDecl(i)] = Arguments[Shift + i];
   bool bPlace = false;
-  for (const CTarget Target : Getter.Returned.Targets) {
+  for (const CTarget Target : Body.Returned.Targets) {
     if (Target.kind() == ETarget::Null)
       continue;
     if (Target.kind() != ETarget::Place)
       return false;
     int Id = static_cast<int>(Target.id());
-    while (Getter.Places[Id].Parent >= 0)
-      Id = Getter.Places[Id].Parent;
-    if (Getter.Places[Id].Place.Root != ERoot::This)
+    int Below = -1;
+    while (Body.Places[Id].Parent >= 0) {
+      Below = Id;
+      Id = Body.Places[Id].Parent;
+    }
+    const CPlace &Root = Body.Places[Id].Place;
+    const bool bParameter =
+        Parameters.contains(static_cast<const Decl *>(Root.Anchor));
+    if (!((Root.Root == ERoot::This && Shift) ||
+          (Root.Root == ERoot::ParamReferent && bParameter) ||
+          (Root.Root == ERoot::Local && bParameter && Below >= 0 &&
+           Body.Places[Below].Place.Path.back().Kind == EStep::Deref)))
       return false;
     bPlace = true;
   }
   if (!bPlace)
     return false;
   const CValue Translated =
-      translated(S, Getter, Arguments[0], CValue(), Context, Getter.Returned);
+      translated(S, Body, Shift ? Arguments[0] : CValue(), CValue(), Context,
+                 Body.Returned, &Parameters);
   // Through a reference or pointer to const, a view that can't change what it
   // shows.
-  const QualType ResultType = Method->getReturnType();
+  const QualType ResultType = Callee->getReturnType();
   const bool bConst =
       (ResultType->isReferenceType() || ResultType->isAnyPointerType()) &&
       ResultType->getPointeeType().isConstQualified();
   for (const CTarget Target : Translated.Targets)
     Result.add(bConst ? Target.withMut(false) : Target);
-  Result.bStale = derivedStale({&Arguments[0]});
+  llvm::SmallVector<const CValue *, 4> Given;
+  for (const CValue &Argument : Arguments)
+    Given.push_back(&Argument);
+  Result.bStale = derivedStale(Given);
   return true;
 }
 
@@ -2424,8 +2494,15 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
       // somewhere in or around the object (SOLVER.md §3).
       const unsigned Id = Target.id();
       const int Parent = Places[Id].Parent;
+      // (An entry stepped is an entry.)
       if (Parent >= 0 && Places[Id].Place.Path.back().Kind == EStep::Element) {
-        Result.add(placeTarget(stepPlace(Parent, {EStep::Element, nullptr, -1}))
+        Result.add(placeTarget(
+                       stepPlace(Parent,
+                                 {EStep::Element, nullptr,
+                                  Places[Id].Place.Path.back().Index ==
+                                          EntryIndex
+                                      ? EntryIndex
+                                      : -1}))
                        .withMut(Target.mut()));
         continue;
       }

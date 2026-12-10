@@ -137,34 +137,32 @@ public:
     return Entry.Solver.get();
   }
 
-  /// Of the phase rows (the lists given, CLoweringStats::Lists): a getter's
+  /// Of the phase rows (the lists given, CLoweringStats::Lists): a callee's
   /// body, solved once (not verified here: it is a root of its own), whose
-  /// result a call of it takes: a member function of an implicit object, not
-  /// an override's possible target (not virtual, or final), with a body in
-  /// the unit, not a template's pattern, that returns a reference or pointer
-  /// to const of a type the rows follow (phaseFollowsType): a const view of
-  /// what it returns of its object (CFlowSolver::calleeSummary).
+  /// result a call of it takes (CFlowSolver::calleeSummary): a function (a
+  /// member function of an implicit object or not), not an override's
+  /// possible target (not virtual, or final), with a body in the unit, not a
+  /// template's pattern, that returns a reference or pointer to an object of
+  /// class type: what it returns of its object and of what it is given.
   const CFlowSolver *solutionOfCallee(const FunctionDecl *Callee) override {
     const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
-    if (!Engine.Lowering.Lists || !Method ||
-        !Method->isImplicitObjectMemberFunction() ||
-        (Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
-         !Method->getParent()->hasAttr<FinalAttr>()))
+    if (!Engine.Lowering.Lists || !Callee ||
+        (Method && (Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
+                    !Method->getParent()->hasAttr<FinalAttr>())) ||
+        (Method && Method->isExplicitObjectMemberFunction()))
       return nullptr;
-    const QualType Result = Method->getReturnType();
+    const QualType Result = Callee->getReturnType();
     if (!(Result->isReferenceType() || Result->isPointerType()) ||
-        !Result->getPointeeType().isConstQualified())
+        !Result->getPointeeType()->isRecordType())
       return nullptr;
     // (Its definition, which the lowering lowers as any root's.)
-    const FunctionDecl *Definition = Method->getDefinition();
+    const FunctionDecl *Definition = Callee->getDefinition();
     if (!Definition || Definition->isTemplated() ||
         Definition->isInvalidDecl())
       return nullptr;
     const auto It = Callees.find(Definition);
     if (It != Callees.end())
       return It->second.Solver.get();
-    if (!Engine.phaseFollowsType(Result->getPointeeType().getUnqualifiedType()))
-      return nullptr;
     CRoot Root;
     Root.Kind = ERootKind::Function;
     Root.Function = Definition;

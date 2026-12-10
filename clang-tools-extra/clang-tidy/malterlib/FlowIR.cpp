@@ -246,8 +246,16 @@ const Decl *declarationNamed(const CPlace &Place) {
   switch (Last.Kind) {
   case EStep::Field:
     return Last.Declaration;
-  case EStep::Base:
+  // An entry of a collection is named by the collection (what the rules
+  // other than the phase rows read of a list call's result).
   case EStep::Element:
+    if (Last.Index == EntryIndex) {
+      CPlace Collection = Place;
+      Collection.Path.pop_back();
+      return declarationNamed(Collection);
+    }
+    return nullptr;
+  case EStep::Base:
   case EStep::Deref:
   case EStep::Any:
     return nullptr;
@@ -336,7 +344,8 @@ std::string placeText(const CFunctionIR &IR, const CPlace &Place) {
       Text += ".Base(" + nameOf(Step.Declaration) + ")";
       break;
     case EStep::Element:
-      Text += Step.Index < 0 ? std::string(".Elem(*)")
+      Text += Step.Index == EntryIndex ? std::string(".Entry")
+              : Step.Index < 0         ? std::string(".Elem(*)")
                              : ".Elem(" + std::to_string(Step.Index) + ")";
       break;
     case EStep::Deref:

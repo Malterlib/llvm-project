@@ -333,6 +333,81 @@ resultEffectOf(const FunctionDecl *Method, const CXXRecordDecl *Collection) {
   return std::nullopt;
 }
 
+/// Whether an object of \p Type, past its references and pointers, is the
+/// collection class \p Collection (or a related one), a part it holds by
+/// value, or holds (by value at any depth, its bases too) a reference or
+/// pointer to one: what can designate the collection's own storage.
+static bool designatesCollection(QualType Type,
+                                 const CXXRecordDecl *Collection) {
+  while (Type->isReferenceType() || Type->isAnyPointerType())
+    Type = Type->getPointeeType();
+  const auto *Record = Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
+  if (!Record)
+    return false;
+  if (collectionClass(Record, Collection) ||
+      heldPart(QualType(Type->getBaseElementTypeUnsafe(), 0), Collection))
+    return true;
+  llvm::SmallVector<const CXXRecordDecl *, 8> Work{Record};
+  llvm::SmallPtrSet<const CXXRecordDecl *, 16> Visited;
+  while (!Work.empty()) {
+    const CXXRecordDecl *Each = Work.pop_back_val();
+    if (!Each || !Each->hasDefinition() ||
+        !Visited.insert(Each->getDefinition()).second)
+      continue;
+    Each = Each->getDefinition();
+    for (const FieldDecl *Member : Each->fields()) {
+      const QualType Held = Member->getType();
+      if (Held->isReferenceType() || Held->isAnyPointerType()) {
+        QualType Pointee = Held->getPointeeType();
+        while (Pointee->isReferenceType() || Pointee->isAnyPointerType())
+          Pointee = Pointee->getPointeeType();
+        if (collectionClass(Pointee->getAsCXXRecordDecl(), Collection))
+          return true;
+        continue;
+      }
+      Work.push_back(Held->getBaseElementTypeUnsafe()->getAsCXXRecordDecl());
+    }
+    for (const CXXBaseSpecifier &Base : Each->bases())
+      Work.push_back(Base.getType()->getAsCXXRecordDecl());
+  }
+  return false;
+}
+
+bool givesEntry(EListEffect Effect, const FunctionDecl *Method,
+                const CXXRecordDecl *Collection) {
+  if (!Method || !Collection)
+    return false;
+  const QualType Result = Method->getReturnType();
+  if (Result->isDependentType() || Result->isUndeducedType())
+    return false;
+  switch (Effect) {
+  // An iterator refers to an element.
+  case EListEffect::MakesIterator:
+    return true;
+  case EListEffect::Lookup:
+  case EListEffect::ElementAccess:
+  case EListEffect::ConstObject:
+  case EListEffect::Harmless:
+    return (Result->isReferenceType() || Result->isAnyPointerType()) &&
+           !designatesCollection(Result, Collection);
+  case EListEffect::Consumes:
+  case EListEffect::MovesElements:
+  case EListEffect::Removes:
+  case EListEffect::Adds:
+  case EListEffect::MakesValue:
+  case EListEffect::IsCollection:
+  case EListEffect::MakesView:
+  case EListEffect::GivesUnfollowed:
+  case EListEffect::Virtual:
+  case EListEffect::GivenCallable:
+  case EListEffect::NotListed:
+  case EListEffect::UnlinksEntry:
+  case EListEffect::Copies:
+    return false;
+  }
+  return false;
+}
+
 /// The rows of a member function of the collection or of a view of it that
 /// the operator kinds and the destructor don't decide: removing by name
 /// (also, of a view, by its body), iterator-making, by its result, virtual,

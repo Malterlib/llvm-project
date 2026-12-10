@@ -90,6 +90,14 @@ enum class EStep : uint8_t {
   Any,
 };
 
+/// The Index of an Element step that is an ENTRY of a listed container: what
+/// a list call that gives an element gives (CInstruction::CListFact::
+/// bGivesEntry), only the solver makes it, after the collection's place. It
+/// stands for every entry (a wildcard), its key or value and anything inside
+/// them, never for the collection's own storage (SOLVER.md §9l, Assignment
+/// 65). declarationNamed reads through it to the collection.
+inline constexpr int EntryIndex = -2;
+
 struct CStep {
   EStep Kind = EStep::Field;
   const Decl *Declaration = nullptr;
@@ -266,6 +274,9 @@ struct CInstruction {
   /// `return_void`), found from the CoreturnStmt; row 8 (d) of CONTRACTS.md
   /// §1.C.2 decides on the IR whether its argument is exempt.
   bool bCoreturn = false;
+  /// Of a call: the promise call a `co_yield` makes (`yield_value`), with the
+  /// lists (the phase rows): what it is given is returned (a view kept).
+  bool bYield = false;
   /// The register it defines, 0 of none.
   unsigned Result = 0;
   /// Of each evaluation whose operands the language doesn't sequence that it
@@ -445,6 +456,11 @@ struct CInstruction {
     /// MovesElements, Consumes), judged only of the followed collections the
     /// object's places are, never of a holder.
     bool bWrittenUnlisted = false;
+    /// Of the collection a call is made on (its object): the call's result
+    /// refers to an entry of it, not to its own storage (givesEntry,
+    /// ListEffects): the solver gives the collection's places stepped to an
+    /// entry (EntryIndex) instead of the collection itself.
+    bool bGivesEntry = false;
   };
   llvm::SmallVector<CListFact, 0> ListEffects;
   /// Of a call and a construct, with ListEffects: bit k (k < 32) when, by the

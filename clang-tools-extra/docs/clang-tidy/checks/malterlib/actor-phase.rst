@@ -1549,6 +1549,19 @@ formed, also when the result is only kept in a local and cast back.
 Converted to a pointer to const (``const void *`` included, as ``memcpy``'s
 source), the address of the collection, of a holder or of the actor is only
 read; a stated limit: the copy of its bytes that makes is outside this rule.
+A view of the collection is any pointer or reference from which its storage
+(the collection itself, or a data member of its class: its implementation)
+is reached through pointers and references at any depth: a pointer to a
+local pointer to it, a reference to one (``CMap *const &``, also a generic
+``T const &`` given such a pointer), the address of its data member
+(``&mp_Pool.mp_pFirst``); it can change the collection when no level it is
+reached through is const. Given, kept or returned so, it is the change above;
+a ``co_return`` or ``co_yield`` of one is a return. What a function of the
+collection gives of an entry (``f_FindEqual``, ``operator[]``, an iterator it
+makes and what that gives, an element's key or value, anything inside them)
+is not a view of the collection. What a function with a body in the unit
+returns of its object and of what it is given is followed
+(``std::ref(It).get()`` is ``It``).
 A stated limit: a holder of the collection (or the actor) given by a
 non-const reference to a free function without a body in the unit is not
 followed there; the removal is reported in the unit that defines the callee,

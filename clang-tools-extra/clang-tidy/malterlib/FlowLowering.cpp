@@ -843,6 +843,8 @@ private:
   llvm::DenseMap<const CoroutineSuspendExpr *, unsigned> RegistrationSplices;
   /// The promise calls of the `co_return`s.
   llvm::DenseSet<const CallExpr *> CoreturnCalls;
+  /// The promise calls `co_yield`s make (CInstruction::bYield).
+  llvm::DenseSet<const CallExpr *> YieldCalls;
   /// Of each `await_resume` call, the function the await's operand calls
   /// directly (CInstruction::Awaited).
   llvm::DenseMap<const Expr *, const FunctionDecl *> AwaitedOf;
@@ -4601,6 +4603,12 @@ void CLowering::suspensionRoles(const Stmt *Subtree) {
               pastFullExpression(Return->getPromiseCall())))
         CoreturnCalls.insert(Call);
     }
+    // A `co_yield`'s own promise call.
+    if (const auto *Yield = dyn_cast<CoyieldExpr>(S))
+      if (const Expr *Operand = Yield->getOperand())
+        if (const auto *Call =
+                dyn_cast<CallExpr>(Operand->IgnoreImplicit()->IgnoreParens()))
+          YieldCalls.insert(Call);
     if (const auto *Loop = dyn_cast<CXXForRangeStmt>(S)) {
       if (Loop->getEndStmt())
         RangeLoops[Loop->getEndStmt()] = Loop;
@@ -4868,6 +4876,7 @@ COperand CLowering::call(unsigned Ctx, const CallExpr *E) {
   Made.Callee = CalleeValue;
   // A `co_return`'s own promise call (the pass decides row 8 (d) on the IR).
   Made.bCoreturn = CoreturnCalls.contains(E);
+  Made.bYield = Stats.Lists && YieldCalls.contains(E);
   const COperand Object =
       isa_and_nonnull<CXXDestructorDecl>(Callee) && !Arguments.empty()
           ? Arguments.front()
@@ -8152,6 +8161,9 @@ void CLowering::markListEffects() {
             return -1;
           };
           Made.ListEffects.back().KeyOperand = OperandOf(Effect.Key);
+          // (Its result an entry of it, not the collection.)
+          Made.ListEffects.back().bGivesEntry =
+              givesEntry(Effect.Effect, Callee, Object->getAsCXXRecordDecl());
           if (Call)
             Made.ListEffects.back().AddsKeyOperand =
                 OperandOf(insertedKeyOf(Call));
@@ -8237,6 +8249,11 @@ void CLowering::markListEffects() {
              // (An argument's Lookup: a function of FreshKeyFunctions.)
              Use.Operand == EListOperand::Argument &&
                  Effect.Effect == EListEffect::Lookup});
+        // (An iterator a free `begin(Container)` makes of it: an entry.)
+        Made.ListEffects.back().bGivesEntry =
+            Effect.Effect == EListEffect::MakesIterator &&
+            givesEntry(Effect.Effect, Callee,
+                       Use.Collection->getAsCXXRecordDecl());
       }
     }
 }

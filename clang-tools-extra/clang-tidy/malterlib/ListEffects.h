@@ -79,6 +79,18 @@ struct CListEffect {
 CListEffect listEffectOf(const CListUse &Use, const CListLists &Lists,
                          const ASTContext &Context);
 
+/// Whether the result of \p Method, called on a listed container of class
+/// \p Collection with the list effect \p Effect, refers to an entry of it (an
+/// element, its key or value, anything inside them) and to nothing of the
+/// collection's own storage, by the lists' trust: an iterator made of it
+/// (MakesIterator), or a reference or pointer given by a lookup, an element
+/// access, a const function or a harmless one, to what is neither the
+/// collection's class (or a related one), a part it holds by value, nor a
+/// class that holds a reference or pointer to such a class (a view, also a
+/// const one). The solver gives such a result as an entry (EntryIndex).
+bool givesEntry(EListEffect Effect, const FunctionDecl *Method,
+                const CXXRecordDecl *Collection);
+
 /// The parameter of \p Method that EntryUnlinkingMethods says is given an
 /// entry it unlinks from whatever list holds it; null of any other function.
 const ParmVarDecl *unlinkedParameterOf(const CXXMethodDecl *Method);
