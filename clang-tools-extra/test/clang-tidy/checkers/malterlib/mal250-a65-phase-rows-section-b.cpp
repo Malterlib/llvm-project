@@ -1,8 +1,8 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
 
 // Assignment 65 item 3: the first review's section B with the phase rows, each item at its general fact or shown
-// sound. B1: a class derived from a class named CActor in any namespace is taken as an actor (the walk's shared
-// definition, kept: changing it changes the default). B2: memset by the conversion of the address to `void *`, a
+// sound. B1: an actor is a class derived from the framework's NMib::NConcurrency::CActor, by its qualified name (the
+// walk's shared definition; Assignment 66 item 4: a class named CActor in another namespace is no actor). B2: memset by the conversion of the address to `void *`, a
 // destroying template by generic code. B5: a closure that leaves keeps what its captures hold. B6: what a call joins
 // into the object (a bodiless accessor's result) is not the own object. B9: a handle in a capture of a closure whose
 // body is a root of its own is given to it where the closure is called. W: reported, C: not.
@@ -20,7 +20,7 @@ namespace NMine
 	struct CActor {};
 }
 struct CState { DMibActorEntries(Destroy) CMap m_Items; };
-// B1: a class derived from a class named CActor in another namespace is taken as an actor.
+// B1: a class derived from a class named CActor in another namespace is no actor (Assignment 66 item 4).
 struct CNotActor : NMine::CActor { DMibActorEntries(Destroy) CMap m_Items; };
 template <typename t_CValue>
 void fg_Assign(t_CValue &_Value) { _Value = t_CValue{}; }
@@ -33,8 +33,10 @@ struct CApp : CPhaseActor
 	DMibActorEntries(Destroy) CMap mp_Items;
 	CApp *mp_pOther = nullptr;
 	CState &fp_OtherState();
-	void f_B1a() { mp_pNotActor = nullptr; } // C: B1, taken as an actor by its base's name
-	void f_B1b() { fg_Assign(mp_NotActor); } // C: B1 (taken as an actor), and an actor given to generic code: its whole-object operations are not judged (stated limit)
+	void f_B1a() { mp_pNotActor = nullptr; } // W: B1, a holder: its owner reset ends it
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+	void f_B1b() { fg_Assign(mp_NotActor); } // W: B1, a holder given to generic code: a change at the call
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 	// B2: by the conversion to void *, and as generic code.
 	void f_B2a() { std::memset(&mp_State, 0, sizeof(mp_State)); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}

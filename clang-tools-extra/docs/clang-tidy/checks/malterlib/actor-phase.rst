@@ -1589,7 +1589,8 @@ at the call.
 Replacing, clearing, detaching or moving the pointer that owns an object
 holding the collection ends it, also when that object is the actor's pimpl
 struct deriving from ``CActorInternal``: the actor's own state, not another
-actor (only a class derived from ``CActor`` is), so it is a removal outside
+actor (only a class derived from the framework's
+``NMib::NConcurrency::CActor`` is, by its qualified name), so it is a removal outside
 the constructor, the destructor and the collection's phases.
 
 A data member of the collection named from outside its member functions,

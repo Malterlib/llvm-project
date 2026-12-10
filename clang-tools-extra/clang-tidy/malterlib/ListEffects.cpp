@@ -655,7 +655,9 @@ bool derivesFromActorClass(const CXXRecordDecl *Record) {
     if (!Current || !Current->hasDefinition() ||
         !Visited.insert(Current->getCanonicalDecl()).second)
       continue;
-    if (Current->getIdentifier() && Current->getName() == "CActor")
+    // (The framework's actor class, by its qualified name: a class named
+    // CActor in another namespace is no actor.)
+    if (isNamedAs(Current, "::NMib::NConcurrency::CActor"))
       return true;
     for (const CXXBaseSpecifier &Base : Current->getDefinition()->bases())
       Work.push_back(Base.getType()->getAsCXXRecordDecl());
