@@ -183,6 +183,12 @@ public:
                                                const void *Key) {
     return nullptr;
   }
+  /// The solved root of \p Callee's body whose result a call of it takes
+  /// (CFlowSolver: the places of its object it returns), or null: the
+  /// declaration's contract decides (the phase rows' getters, SOLVER.md §9l).
+  virtual const CFlowSolver *solutionOfCallee(const FunctionDecl *Callee) {
+    return nullptr;
+  }
 };
 
 /// The solver of one root: the forward dataflow of CONTRACTS.md §1 over its

@@ -9,6 +9,7 @@
 #include "ActorAnnotations.h"
 #include "CheckedAccess.h"
 #include "CoroutineUtils.h"
+#include "ListEffects.h"
 #include "OncePerTypeVisitor.h"
 #include "ValueFlow.h"
 #include "clang/AST/Attr.h"
@@ -2979,31 +2980,17 @@ public:
 
   bool shouldVisitLambdaBody() const { return true; }
 
-  bool VisitCXXOperatorCallExpr(CXXOperatorCallExpr *Call) {
-    if ((Call->getOperator() == OO_Subscript ||
-         Call->getOperator() == OO_Call) &&
-        Call->getNumArgs() >= 2 && isFieldMember(Call->getArg(0), Field) &&
-        isSameCollectionObject(collectionObject(Call->getArg(0)), Object) &&
-        keyVariable(Call->getArg(1)) == Key)
-      Found = true;
-    return !Found;
-  }
-
-  bool visitMemberCall(CMemberCall Call) {
-    const CXXMethodDecl *Method = Call->getMethodDecl();
-    if (Method && Method->getIdentifier() && Call->getNumArgs() >= 1 &&
-        matchesNamePattern(identifierTextOf(Method), {"f_Insert*", "f_Emplace*"}) &&
-        isFieldMember(Call->getImplicitObjectArgument(), Field) &&
-        isSameCollectionObject(
-            collectionObject(Call->getImplicitObjectArgument()), Object) &&
-        keyVariable(Call->getArg(0)) == Key)
-      Found = true;
-    return !Found;
-  }
-  // A member call in each of its forms (CMemberCall).
+  // An insertion by the key (insertedKeyOf: the one definition the rows'
+  // list facts read), into the same collection of the same object.
   bool VisitCallExpr(CallExpr *Call) {
-    const CMemberCall Member = memberCallOf(Call);
-    return !Member || visitMemberCall(Member);
+    const CMemberCall Member = memberCallOf(Call, true);
+    const Expr *Inserted = Member ? insertedKeyOf(Member) : nullptr;
+    if (Inserted && isFieldMember(Member->getImplicitObjectArgument(), Field) &&
+        isSameCollectionObject(
+            collectionObject(Member->getImplicitObjectArgument()), Object) &&
+        keyVariable(Inserted) == Key)
+      Found = true;
+    return !Found;
   }
 
   bool Found = false;

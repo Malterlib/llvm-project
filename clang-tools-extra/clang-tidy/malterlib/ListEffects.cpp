@@ -161,6 +161,19 @@ bool isLookupOperator(OverloadedOperatorKind Operator) {
   return Operator == OO_Subscript || Operator == OO_Call;
 }
 
+const Expr *insertedKeyOf(const CMemberCall &Call) {
+  const CXXMethodDecl *Method = Call ? Call->getMethodDecl() : nullptr;
+  if (!Method || Call->getNumArgs() < 1)
+    return nullptr;
+  if (Method->isOverloadedOperator())
+    return isLookupOperator(Method->getOverloadedOperator()) ? Call->getArg(0)
+                                                              : nullptr;
+  if (Method->getIdentifier() &&
+      matchesNamePattern(identifierTextOf(Method), {"f_Insert*", "f_Emplace*"}))
+    return Call->getArg(0);
+  return nullptr;
+}
+
 /// Whether \p Operator adds to the left operand: `+=`, `|=`.
 static bool isAddingOperator(OverloadedOperatorKind Operator) {
   return Operator == OO_PlusEqual || Operator == OO_PipeEqual;

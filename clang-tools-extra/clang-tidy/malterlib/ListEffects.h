@@ -90,6 +90,15 @@ bool isRemovingName(const CXXMethodDecl *Method,
 /// `operator[]` or `operator()`.
 bool isLookupOperator(OverloadedOperatorKind Operator);
 
+/// The key an insertion into a collection is given, by the entry it adds (the
+/// fresh-key credit's "and added the entry with"): of `operator[]` /
+/// `operator()` (isLookupOperator) its argument, of a member function named
+/// `f_Insert*` / `f_Emplace*` its first argument; null of any other call. \p
+/// Call is a member call with its operator calls (memberCallOf(S, true)). One
+/// definition, which the walk's insertion search and the lowering's list facts
+/// (CInstruction::CListFact::AddsKeyOperand) both read.
+const Expr *insertedKeyOf(const CMemberCall &Call);
+
 /// Whether \p Type is a reference or pointer through which the collection
 /// class \p Collection (or a class derived from it, or one it derives from)
 /// can be changed.

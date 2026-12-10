@@ -352,10 +352,11 @@ struct CInstruction {
   /// malterlib-cast-away-const's peeling (castAwayConstTrace, CONTRACTS.md
   /// §2.12 phase 2): the view the cast forms is of these.
   llvm::SmallVector<const ValueDecl *, 0> Traced;
-  /// Of a `ptr unconst` (with the lists) whose Traced is empty: the members
-  /// of `this` the getter its operand is the result of returns
-  /// (CLowering::getterMembers), for the phase rows only.
-  llvm::SmallVector<const ValueDecl *, 0> GetterMembers;
+  /// Of a `ptr unconst`, with the lists (the phase rows): a whole object of a
+  /// class that is neither the one the cast gives (Type) nor related to it is
+  /// a view somewhere inside it (the solver's `Any`): a getter's result the
+  /// solver can't summarize, `{This, unknown}`, made changeable.
+  bool bUnconstInside = false;
   /// The views of annotated declarations this instruction forms that are
   /// CONST by the old engine's condition, decided at the expression naming
   /// the declaration (CONTRACTS.md §2.5.0, 2026-12-03; LOWERING.md §15): bit
@@ -434,6 +435,10 @@ struct CInstruction {
     /// Of a Removes fact with its Key: the operand the key is given as (-1:
     /// none).
     int KeyOperand = -1;
+    /// Of the collection a call adds an entry to by a key (insertedKeyOf,
+    /// ListEffects: `operator[]`, `f_Insert*`): the operand the key is given
+    /// as (-1: none), for the fresh-key credit's "and added the entry with".
+    int AddsKeyOperand = -1;
   };
   llvm::SmallVector<CListFact, 0> ListEffects;
   /// Of a call and a construct, with ListEffects: bit k (k < 32) when, by the

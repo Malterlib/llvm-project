@@ -137,6 +137,60 @@ public:
     return Entry.Solver.get();
   }
 
+  /// Of the phase rows (the lists given, CLoweringStats::Lists): a getter's
+  /// body, solved once (not verified here: it is a root of its own), whose
+  /// result a call of it takes: a member function of an implicit object, not
+  /// an override's possible target (not virtual, or final), with a body in
+  /// the unit, not a template's pattern, that returns a reference or pointer
+  /// to const of a type the rows follow (phaseFollowsType): a const view of
+  /// what it returns of its object (CFlowSolver::calleeSummary).
+  const CFlowSolver *solutionOfCallee(const FunctionDecl *Callee) override {
+    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+    if (!Engine.Lowering.Lists || !Method ||
+        !Method->isImplicitObjectMemberFunction() ||
+        (Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
+         !Method->getParent()->hasAttr<FinalAttr>()))
+      return nullptr;
+    const QualType Result = Method->getReturnType();
+    if (!(Result->isReferenceType() || Result->isPointerType()) ||
+        !Result->getPointeeType().isConstQualified())
+      return nullptr;
+    // (Its definition, which the lowering lowers as any root's.)
+    const FunctionDecl *Definition = Method->getDefinition();
+    if (!Definition || Definition->isTemplated() ||
+        Definition->isInvalidDecl())
+      return nullptr;
+    const auto It = Callees.find(Definition);
+    if (It != Callees.end())
+      return It->second.Solver.get();
+    if (!Engine.phaseFollowsType(Result->getPointeeType().getUnqualifiedType()))
+      return nullptr;
+    CRoot Root;
+    Root.Kind = ERootKind::Function;
+    Root.Function = Definition;
+    // (By its pointer: the solve below may summarize other getters, which
+    // can move the map's slots; a getter asked again while it is solved has
+    // no summary yet.)
+    auto Entry = std::make_unique<CEntry>(Root);
+    CEntry &Made = *Entry;
+    Callees[Definition].Entry = std::move(Entry);
+    // (Lowered with the run's facts, its counts not the run's: it is counted
+    // as a root of its own.)
+    CLoweringStats Facts;
+    Facts.ConstFacts = Engine.Lowering.ConstFacts;
+    Facts.bFixedFacts = Engine.Lowering.bFixedFacts;
+    Facts.Lists = Engine.Lowering.Lists;
+    Made.IR = lowerRoot(Root, Engine.Context, Facts);
+    if (!Made.IR)
+      return nullptr;
+    auto Solver = std::make_unique<CFlowSolver>(*Made.IR, Engine.Context,
+                                                Engine.Contracts, *this);
+    Solver->solve();
+    Solver->release();
+    Callees[Definition].Solver = std::move(Solver);
+    return Callees[Definition].Solver.get();
+  }
+
   std::function<void(const CRowFinding &)> Report;
   /// How many times a solution was asked (the debug mode's check that a
   /// root whose solve is skipped applies no default).
@@ -152,6 +206,11 @@ private:
   };
   CFlowEngine &Engine;
   llvm::DenseMap<const void *, std::unique_ptr<CEntry>> Roots;
+  struct CCallee {
+    std::unique_ptr<CEntry> Entry;
+    std::unique_ptr<CFlowSolver> Solver;
+  };
+  llvm::DenseMap<const FunctionDecl *, CCallee> Callees;
 };
 
 CFlowEngine::CFlowEngine(ASTContext &Context, llvm::ArrayRef<CRow> Rows,
@@ -290,16 +349,18 @@ bool CFlowEngine::phaseScoped(const CRoot &Root) {
       },
       // What a cast that takes const away gives of a listed container or a
       // holder (a getter's `const_cast<TCMap<...> &>(f_Items())`, which names
-      // no member): the rows judge the members it may be (entriesInside).
-      [this](QualType Type) {
-        if (isListedContainer(Type.getNonReferenceType(), Context))
-          return true;
-        llvm::SmallVector<const FieldDecl *, 4> Held, Elements;
-        phaseHeldEntries(Type, Held, Elements, Context);
-        return !Held.empty() || !Elements.empty();
-      });
+      // no member): the rows judge the members it may be.
+      [this](QualType Type) { return phaseFollowsType(Type); });
   PhaseScoped[Key] = bScoped;
   return bScoped;
+}
+
+bool CFlowEngine::phaseFollowsType(QualType Type) {
+  if (isListedContainer(Type.getNonReferenceType(), Context))
+    return true;
+  llvm::SmallVector<const FieldDecl *, 4> Held, Elements;
+  phaseHeldEntries(Type, Held, Elements, Context);
+  return !Held.empty() || !Elements.empty();
 }
 
 std::function<void(const CRowFinding &)>

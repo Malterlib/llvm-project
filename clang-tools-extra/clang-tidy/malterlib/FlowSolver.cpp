@@ -395,6 +395,15 @@ public:
                    llvm::ArrayRef<CValue> Arguments,
                    const CInstruction &Instruction, const CValue *Into);
   void applyDefault(CState &S, const CInstruction &Instruction);
+  CValue translated(CState &S, const CImpl &Other, const CValue &Object,
+                    const CValue &ResultObject, unsigned Context,
+                    const CValue &Value);
+  /// Of a call, the result its callee's solved body gives (a getter's
+  /// summary, CDefaultSolutions::solutionOfCallee), into \p Result; false
+  /// when there is none to apply.
+  bool calleeSummary(CState &S, const FunctionDecl *Callee,
+                     llvm::ArrayRef<CValue> Arguments, unsigned Context,
+                     CValue &Result);
   bool refine(CState &S, unsigned Block, bool bTrue);
   bool pointerTest(unsigned Register, bool bTrue, unsigned &Pointer,
                    bool &bNonNull) const;
@@ -1736,6 +1745,9 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
         Const.add(Target.withMut(false));
       Result = std::move(Const);
     }
+  } else if (Form == ECallForm::Call &&
+             calleeSummary(S, Callee, Arguments, Instruction.Context, Result)) {
+    // A getter's result: what its solved body returns of its object.
   } else {
     Result.add(unknownTarget(CurrentSite));
     QualType ResultType;
@@ -1961,42 +1973,20 @@ bool CFlowSolver::CImpl::refine(CState &S, unsigned Block, bool bTrue) {
   return true;
 }
 
-void CFlowSolver::CImpl::applyDefault(CState &S,
-                                      const CInstruction &Instruction) {
-  // The default's root applied at its use (SOLVER.md §6): its result (of a
-  // default member initializer, what it stores into the object), with what
-  // its entry state held replaced by what this state holds there. A default
-  // can't name the use's cells; what it does to the object it initializes
-  // is, when that object is a cell-kind frame object, taken by the pass
-  // (OPEN) unless the initializer is plain and lowered as a store.
-  const CFlowSolver *Solved = Defaults.solutionOf(Instruction.Key);
-  if (!Solved)
-    Solved =
-        Defaults.solutionOfDefault(Instruction.Declaration, Instruction.Key);
-  const CValue Object = Instruction.Operands.empty()
-                            ? CValue()
-                            : valueOf(S, Instruction.Operands[0]);
-  const CValue ResultObject = valueOf(S, Instruction.Target);
-  CValue Unknown;
-  Unknown.add(unknownTarget(CurrentSite));
-  if (!Solved || !Solved->Impl->Exit.bReached) {
-    if (!bReplaying && !Solved) {
-      ++Stats.DefaultsUnsolved;
-      if (Stats.DefaultsUnsolvedAt.size() < 16)
-        Stats.DefaultsUnsolvedAt.push_back(siteLocation(CurrentSite));
-    }
-    if (!ResultObject.Targets.empty())
-      store(S, ResultObject, Unknown);
-    setRegister(S, Instruction.Result, Unknown);
-    return;
-  }
-  const CImpl &Default = *Solved->Impl;
+CValue CFlowSolver::CImpl::translated(CState &S, const CImpl &Other,
+                                      const CValue &Object,
+                                      const CValue &ResultObject,
+                                      unsigned Context, const CValue &Value) {
+  // What another root's value \p Value (of its places, at its entry) is in
+  // this state: its `this` the object \p Object, its return slot
+  // \p ResultObject, what it held where it dereferences what it holds here
+  // (a default's result, SOLVER.md §6; a getter's, its summary).
   llvm::DenseMap<unsigned, CValue> Translated;
   // The places of the default's place Id in this state.
   std::function<CValue(unsigned)> placeOf = [&](unsigned Id) -> CValue {
     if (const auto It = Translated.find(Id); It != Translated.end())
       return It->second;
-    const CSolverPlace &Place = Default.Places[Id];
+    const CSolverPlace &Place = Other.Places[Id];
     CValue Result;
     if (Place.Parent < 0) {
       CPlace Root = Place.Place;
@@ -2010,7 +2000,7 @@ void CFlowSolver::CImpl::applyDefault(CState &S,
       case ERoot::Temporary:
       case ERoot::Heap:
       case ERoot::Exception:
-        Root.Context = Instruction.Context;
+        Root.Context = Context;
         Result.add(placeTarget(intern(Root)));
         break;
       case ERoot::Local:
@@ -2061,7 +2051,7 @@ void CFlowSolver::CImpl::applyDefault(CState &S,
         break;
       case ETarget::Function:
         Result.add(CTarget::make(ETarget::Function,
-                                 functionId(Default.Functions[Target.id()]),
+                                 functionId(Other.Functions[Target.id()]),
                                  Target.mut()));
         break;
       case ETarget::Unknown:
@@ -2071,13 +2061,102 @@ void CFlowSolver::CImpl::applyDefault(CState &S,
     }
     return Result;
   };
+  return valueIn(Value);
+}
+
+/// Whether \p Object and \p Given are both classes, neither the other nor
+/// derived from it.
+static bool unrelatedClasses(QualType Object, QualType Given) {
+  if (Object.isNull() || Given.isNull())
+    return false;
+  const auto *Of = Object.getNonReferenceType()->getAsCXXRecordDecl();
+  const auto *To = Given.getNonReferenceType()->getAsCXXRecordDecl();
+  if (!Of || !To || !Of->hasDefinition() || !To->hasDefinition())
+    return false;
+  return Of->getCanonicalDecl() != To->getCanonicalDecl() &&
+         !Of->isDerivedFrom(To) && !To->isDerivedFrom(Of);
+}
+
+bool CFlowSolver::CImpl::calleeSummary(CState &S, const FunctionDecl *Callee,
+                                      llvm::ArrayRef<CValue> Arguments,
+                                      unsigned Context, CValue &Result) {
+  // A member function whose solved body (CDefaultSolutions::solutionOfCallee:
+  // the phase rows' getters) returns only places of its own object: those
+  // places of the object it is called on, as the object holds them here.
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+  if (!Method || !Method->isImplicitObjectMemberFunction() || Arguments.empty())
+    return false;
+  const CFlowSolver *Solved = Defaults.solutionOfCallee(Method);
+  if (!Solved || !Solved->Impl->Exit.bReached)
+    return false;
+  const CImpl &Getter = *Solved->Impl;
+  bool bPlace = false;
+  for (const CTarget Target : Getter.Returned.Targets) {
+    if (Target.kind() == ETarget::Null)
+      continue;
+    if (Target.kind() != ETarget::Place)
+      return false;
+    int Id = static_cast<int>(Target.id());
+    while (Getter.Places[Id].Parent >= 0)
+      Id = Getter.Places[Id].Parent;
+    if (Getter.Places[Id].Place.Root != ERoot::This)
+      return false;
+    bPlace = true;
+  }
+  if (!bPlace)
+    return false;
+  const CValue Translated =
+      translated(S, Getter, Arguments[0], CValue(), Context, Getter.Returned);
+  // Through a reference or pointer to const, a view that can't change what it
+  // shows.
+  const QualType ResultType = Method->getReturnType();
+  const bool bConst =
+      (ResultType->isReferenceType() || ResultType->isAnyPointerType()) &&
+      ResultType->getPointeeType().isConstQualified();
+  for (const CTarget Target : Translated.Targets)
+    Result.add(bConst ? Target.withMut(false) : Target);
+  Result.bStale = derivedStale({&Arguments[0]});
+  return true;
+}
+
+void CFlowSolver::CImpl::applyDefault(CState &S,
+                                      const CInstruction &Instruction) {
+  // The default's root applied at its use (SOLVER.md §6): its result (of a
+  // default member initializer, what it stores into the object), with what
+  // its entry state held replaced by what this state holds there. A default
+  // can't name the use's cells; what it does to the object it initializes
+  // is, when that object is a cell-kind frame object, taken by the pass
+  // (OPEN) unless the initializer is plain and lowered as a store.
+  const CFlowSolver *Solved = Defaults.solutionOf(Instruction.Key);
+  if (!Solved)
+    Solved =
+        Defaults.solutionOfDefault(Instruction.Declaration, Instruction.Key);
+  const CValue Object = Instruction.Operands.empty()
+                            ? CValue()
+                            : valueOf(S, Instruction.Operands[0]);
+  const CValue ResultObject = valueOf(S, Instruction.Target);
+  CValue Unknown;
+  Unknown.add(unknownTarget(CurrentSite));
+  if (!Solved || !Solved->Impl->Exit.bReached) {
+    if (!bReplaying && !Solved) {
+      ++Stats.DefaultsUnsolved;
+      if (Stats.DefaultsUnsolvedAt.size() < 16)
+        Stats.DefaultsUnsolvedAt.push_back(siteLocation(CurrentSite));
+    }
+    if (!ResultObject.Targets.empty())
+      store(S, ResultObject, Unknown);
+    setRegister(S, Instruction.Result, Unknown);
+    return;
+  }
+  const CImpl &Default = *Solved->Impl;
   // A default member initializer gives what it stores into the object; a
   // default argument what it returns.
-  CValue Result =
-      valueIn(IR.Kind == ERootKind::DefaultInitializer ||
-                      Default.IR.Kind == ERootKind::DefaultInitializer
-                  ? Default.StoredToThis
-                  : Default.Returned);
+  CValue Result = translated(
+      S, Default, Object, ResultObject, Instruction.Context,
+      IR.Kind == ERootKind::DefaultInitializer ||
+              Default.IR.Kind == ERootKind::DefaultInitializer
+          ? Default.StoredToThis
+          : Default.Returned);
   if (!ResultObject.Targets.empty())
     store(S, ResultObject, Result);
   // The object of a default member initializer that isn't plain (taken,
@@ -2307,6 +2386,14 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
         Result.add(Target.withMut(false));
         break;
       case EPointer::Unconst:
+        // (With the lists: of a whole object of a class unrelated to the one
+        // it gives, somewhere inside it, bUnconstInside.)
+        if (Instruction.bUnconstInside && Target.kind() == ETarget::Place &&
+            unrelatedClasses(Places[Target.id()].Type, Instruction.Type)) {
+          Result.add(placeTarget(stepPlace(Target.id(), {EStep::Any, nullptr, 0}))
+                         .withMut(true));
+          break;
+        }
         Result.add(Target.withMut(true));
         break;
       }

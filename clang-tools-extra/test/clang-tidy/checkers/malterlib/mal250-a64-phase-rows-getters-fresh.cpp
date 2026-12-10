@@ -1,0 +1,131 @@
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
+
+// The phase rows (Assignment 64 item 1): `// W` must warn, `// C` must stay
+// clean, each by the definition.
+
+#include "malterlib-actor-phase.h"
+
+namespace NMib
+{
+	template <typename t_CType>
+	t_CType &&fg_Move(t_CType &_Value);
+}
+using NMib::fg_Move;
+
+struct CEntry
+{
+	int m_Value = 0;
+};
+template <typename t_CType>
+void fg_Keep(t_CType *_pValue);
+// An owner (OwnerTypes: TCUniquePointer=unique).
+template <typename t_CType>
+struct TCUniquePointer
+{
+	TCUniquePointer &operator = (decltype(nullptr));
+	t_CType *operator -> () const;
+	t_CType &operator * () const;
+};
+
+// A const view of the collection made changeable by a cast is a view of the
+// same object: what a getter returns is what the solver's summary of its body
+// says it returns of its object, so whatever is done with the cast's result
+// is judged as of the member itself (moved out, made an iterator of, its
+// address kept).
+struct CGetters : CDistributedAppActor
+{
+	DMibActorEntries(Destroy) TCMap<int, CEntry> mp_Items;
+	TCMap<int, CEntry> const &fp_Items() const { return mp_Items; }
+	TCMap<int, CEntry> const *fp_Pointer() const { return &mp_Items; }
+	TCMap<int, CEntry> const &fp_Alias() const
+	{
+		auto const &Alias = mp_Items;
+		return Alias;
+	}
+	// A getter with no body here: what it gives is somewhere in its object.
+	TCMap<int, CEntry> const &fp_Bodiless() const;
+	void f_MoveOut()
+	{
+		auto Taken = fg_Move(const_cast<TCMap<int, CEntry> &>(fp_Items())); // W
+		// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_MoveOut'{{.*}}
+		(void)Taken;
+	}
+	void f_Iterator()
+	{
+		auto It = const_cast<TCMap<int, CEntry> &>(fp_Alias()).f_GetIterator();
+		It.f_Remove(); // W
+		// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Iterator'{{.*}}
+	}
+	void f_Kept()
+	{
+		fg_Keep(const_cast<TCMap<int, CEntry> *>(fp_Pointer())); // W
+		// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_Kept'{{.*}}
+	}
+	void f_Read()
+	{
+		(void)const_cast<TCMap<int, CEntry> &>(fp_Items()).f_FindEqual(1); // C
+		(void)fp_Items().f_FindEqual(1); // C
+	}
+	void f_BodilessClear()
+	{
+		const_cast<TCMap<int, CEntry> &>(fp_Bodiless()).f_Clear(); // W
+		// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_BodilessClear'{{.*}}
+	}
+	void f_BodilessMoveOut()
+	{
+		auto Taken = fg_Move(const_cast<TCMap<int, CEntry> &>(fp_Bodiless())); // W
+		// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Items' is declared to lose entries only in Destroy, but is changed here in 'f_BodilessMoveOut'{{.*}}
+		(void)Taken;
+	}
+	DMibActorPhase(Destroy) void f_Destroy()
+	{
+		auto Taken = fg_Move(const_cast<TCMap<int, CEntry> &>(fp_Items())); // C
+		(void)Taken;
+	}
+};
+
+// The fresh-key credit needs the entry added with the key ("and added the
+// entry with"): a key made fresh but never added removes nothing the call
+// added. The collection compared through a base (a TCMapWithPool's
+// functions are its base's), a local reference, an owner.
+struct CHeld
+{
+	DMibActorEntries(Destroy, Owner) TCMap<CStr, CEntry> m_Owned;
+};
+struct CFreshAdded : CDistributedAppActor
+{
+	DMibActorEntries(Destroy, Owner) TCMap<CStr, CEntry> mp_Owned;
+	TCUniquePointer<CHeld> mp_pHeld;
+	CHeld mp_Held;
+	void f_NeverAdded()
+	{
+		auto Key = fg_RandomID(mp_Owned);
+		auto Other = fg_RandomID(mp_Owned);
+		mp_Owned[Key];
+		mp_Owned.f_Remove(Other); // W
+		// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy and Owner, but is changed here in 'f_NeverAdded'{{.*}}
+	}
+	void f_Added()
+	{
+		auto Key = fg_RandomID(mp_Owned);
+		mp_Owned[Key];
+		mp_Owned.f_Remove(Key); // C
+	}
+	void f_AddedToOther()
+	{
+		auto Key = fg_RandomID(mp_Owned);
+		mp_Held.m_Owned[Key];
+		mp_Owned.f_Remove(Key); // W
+		// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Owned' is declared to lose entries only in Destroy and Owner, but is changed here in 'f_AddedToOther'{{.*}}
+	}
+	CFreshAdded()
+	{
+		auto Key = fg_RandomID(mp_pHeld->m_Owned);
+		mp_pHeld->m_Owned[Key];
+		mp_pHeld->m_Owned.f_Remove(Key); // C
+		auto &rHeld = *mp_pHeld;
+		auto Second = fg_RandomID(rHeld.m_Owned);
+		rHeld.m_Owned[Second];
+		rHeld.m_Owned.f_Remove(Second); // C
+	}
+};

@@ -1070,6 +1070,18 @@ private:
   /// `ptradd` of the same constant offset, bOffsetKnown) of operands alike,
   /// down to the same places.
   bool sameForm(const COperand &Left, const COperand &Right, unsigned Depth);
+  /// Whether the root adds an entry by the key in the place \p Key (its
+  /// local, as the call of FreshKeyFunctions \p Fresh made it: its operand
+  /// \p Given is the collection, \p Of the one place of it where the replay
+  /// met the call, else -1) to the same collection: a call whose list fact
+  /// of its object has an insertion's key (CListFact::AddsKeyOperand) that
+  /// is that local, of the same place or written alike (sameForm); in any
+  /// order, as the definition reads ("and added the entry with").
+  bool freshKeyAdded(unsigned Key, const CInstruction &Fresh,
+                     const COperand &Given, int Of);
+  /// Of each insertion by a key the replay met: the one place of the
+  /// collection, -1 where it isn't one.
+  llvm::DenseMap<const CInstruction *, int> AddedCollections;
   /// Whether the local \p Place, not EXACT, has its address used only as a
   /// store's value into an EXACT local whose loads are used only to load
   /// from, store into or dereference (a pointer to it, `auto **ppItems =
@@ -1551,12 +1563,10 @@ private:
   /// it there; reported at \p At (none: the instruction's source).
   /// (\p Key, \p S: of a removal by a key, its operand and the state, for
   /// the fresh-key credit.)
-  /// (\p Unconst: the cast that takes const away whose result the operand is,
-  /// entriesInside.)
   void entriesFinding(const CInstruction &Made, EEntriesHow How,
                       unsigned Place, const CXXRecordDecl *Of,
                       const void *At = nullptr, const COperand *Key = nullptr,
-                      CState *S = nullptr, const CInstruction *Unconst = nullptr);
+                      CState *S = nullptr);
   /// The finding of \p How at \p Made of \p Member, on the own object (\p
   /// bOwn) and by value (\p bByValue) as its place \p Place (-1: none
   /// known) tells; the rest as entriesFinding.
@@ -1564,17 +1574,16 @@ private:
                     const FieldDecl *Member, bool bOwn, bool bByValue,
                     int Place, const CXXRecordDecl *Of, const void *At,
                     const COperand *Key, CState *S);
-  /// A place of a whole object the instruction takes as a collection's class
-  /// \p Of that it isn't (the solver's join: somewhere in an object, a
-  /// trailing `Any`, an offset into what a pointer points to; what a cast
-  /// that takes const away gives of an object the solver joined into a
-  /// call's result, a getter's `{This, unknown}`, \p Unconst): each member
+  /// A place somewhere in a whole object (a trailing `Any`: an offset into
+  /// what a pointer points to; what a cast that takes const away gives of an
+  /// object of another class, the solver's `Any` of an unconst view: a
+  /// getter's result the solver can't summarize, `{This, unknown}`) that the
+  /// instruction takes as a collection's class \p Of it isn't: each member
   /// of that class it holds by value (or through an owner) that the rows
   /// follow, not by value.
   void entriesInside(const CInstruction &Made, EEntriesHow How,
                      unsigned Place, const CXXRecordDecl *Of, const void *At,
-                     const CInstruction *Unconst, const COperand *Key,
-                     CState *S);
+                     const COperand *Key, CState *S);
   /// A data member of a collection the rows follow, written at \p Place
   /// (a place of its representation: the member, then a field of its class
   /// or a base's) from outside that class: a removal of the member.
@@ -1583,19 +1592,9 @@ private:
   /// Of a store: the member it stores into, when it names its referent
   /// (entriesReferring).
   const FieldDecl *KeptInto = nullptr;
-  /// Of a cast that takes const away (\p Unconst) of what a getter returns
-  /// (GetterMembers): each such member of the objects the getter is called
-  /// on (by their forms), judged as \p How at \p Made; false where the
-  /// getter's call can't be found.
-  bool entriesGetter(const CInstruction &Made, EEntriesHow How,
-                     const CInstruction &Unconst, const CXXRecordDecl *Of,
-                     const void *At);
   /// Whether \p Place is the root's own local or temporary by value (made and
   /// ended in it: its members are its own).
   bool entriesOwnLocal(unsigned Place) const;
-  /// Whether \p Operand is what a cast that takes const away gives (through
-  /// dereferences, addresses and the conversions that keep the object).
-  const CInstruction *entriesUnconst(const COperand &Operand) const;
   /// The finding \p Kind at \p Made of \p Member, at \p At (none: the
   /// instruction's source).
   void entriesReport(const CInstruction &Made, CRowFinding::EKind Kind,
@@ -10137,6 +10136,19 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
         continue;
       Listed.push_back(Fact.Operand);
       const COperand &Operand = Made.Operands[Fact.Operand];
+      // An entry added by a key: to which collection, in this state (the
+      // fresh-key credit, freshKeyAdded).
+      if (Fact.AddsKeyOperand >= 0) {
+        // (A null pointer to it has no entries to add to, as of a fresh
+        // key's collection.)
+        int Into = -1;
+        for (const CTarget &Target : Solver.valueOf(S, Operand).Targets)
+          if (Target.kind() == ETarget::Place)
+            Into = Into == -1 ? static_cast<int>(Target.id()) : -2;
+          else if (Target.kind() != ETarget::Null)
+            Into = -2;
+        AddedCollections[&Made] = Into < 0 ? -1 : Into;
+      }
       switch (Fact.Effect) {
       // Of a container of holders, a removal of its elements, whose members
       // end with them; moving its elements relocates the holders, whose
@@ -10562,14 +10574,6 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
         KeptInto = Field;
   for (const auto &[Operand, How, Of, Position, Applies, Key] : Judged) {
     FreshRemovalOperand = &Operand;
-    // What a cast that takes const away gives of what a getter of an object
-    // returns: those members of that object (entriesGetter), not what the
-    // solver joins into the getter's result.
-    const CInstruction *Unconst =
-        (Applies & JudgeMember) ? entriesUnconst(Operand) : nullptr;
-    const bool bGetter = Unconst && !Unconst->GetterMembers.empty() &&
-                         entriesGetter(Made, How, *Unconst, Of,
-                                       entriesAt(Made, Position));
     CValue Value = Solver.valueOf(S, Operand);
     if (Applies & JudgeReferent)
       Value = Solver.load(S, Value);
@@ -10589,9 +10593,9 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
             continue;
       if (Applies & JudgeRepresentation)
         entriesRepresentation(Made, Target.id(), entriesAt(Made, Position));
-      if ((Applies & JudgeMember) && !bGetter)
+      if (Applies & JudgeMember)
         entriesFinding(Made, How, Target.id(), Of, entriesAt(Made, Position),
-                       Key ? &Key : nullptr, &S, Unconst);
+                       Key ? &Key : nullptr, &S);
       if (Applies & (JudgeHolder | JudgeElements))
         entriesHolder(Made, How, Target.id(), Of, entriesAt(Made, Position),
                       !(Applies & JudgeHolder), Applies & JudgeEnds,
@@ -10869,14 +10873,14 @@ const void *CVerification::entriesAt(const CInstruction &Made,
 void CVerification::entriesFinding(const CInstruction &Made, EEntriesHow How,
                                    unsigned Place, const CXXRecordDecl *Of,
                                    const void *At, const COperand *Key,
-                                   CState *S, const CInstruction *Unconst) {
+                                   CState *S) {
   // Of a constructor or the destructor, or a default member initializer's
   // root (not a closure, which may run later): its object and what it holds
   // by value.
   bool bOwn = false, bByValue = false;
   const FieldDecl *Member = entriesPlace(Place, bOwn, bByValue);
   if (!Member) {
-    entriesInside(Made, How, Place, Of, At, Unconst, Key, S);
+    entriesInside(Made, How, Place, Of, At, Key, S);
     return;
   }
   entriesJudge(Made, How, Member, bOwn, bByValue, Place, Of, At, Key, S);
@@ -10884,8 +10888,8 @@ void CVerification::entriesFinding(const CInstruction &Made, EEntriesHow How,
 
 void CVerification::entriesInside(const CInstruction &Made, EEntriesHow How,
                                   unsigned Place, const CXXRecordDecl *Of,
-                                  const void *At, const CInstruction *Unconst,
-                                  const COperand *Key, CState *S) {
+                                  const void *At, const COperand *Key,
+                                  CState *S) {
   if (!Of)
     return;
   const unsigned Inside = Place;
@@ -10897,7 +10901,7 @@ void CVerification::entriesInside(const CInstruction &Made, EEntriesHow How,
     Place = static_cast<unsigned>(Solver.parentOf(Place));
     bAny = true;
   }
-  if (!bAny && !Unconst)
+  if (!bAny)
     return;
   QualType Type = Solver.placeType(Place);
   if (Type.isNull())
@@ -10916,13 +10920,7 @@ void CVerification::entriesInside(const CInstruction &Made, EEntriesHow How,
   heldFields(
       Type,
       [&](const FieldDecl *Field) {
-        // (Of a cast that takes const away, the members its peeling traces
-        // to, when it traces to any: the getter's `return mp_M`.)
-        return entriesFollowed(Field) && Related(classOf(Field->getType())) &&
-               (!Unconst ||
-                (Unconst->Traced.empty() && Unconst->GetterMembers.empty()) ||
-                llvm::is_contained(Unconst->Traced, Field) ||
-                llvm::is_contained(Unconst->GetterMembers, Field));
+        return entriesFollowed(Field) && Related(classOf(Field->getType()));
       },
       Members);
   const CPlace &Object = Solver.place(Place);
@@ -10933,12 +10931,11 @@ void CVerification::entriesInside(const CInstruction &Made, EEntriesHow How,
   if (entriesOwnRoot(Object, First, bThisItself, Start))
     entriesOwnPath(Object, First, Object.Path.size(), bThisItself, Start, bOwn,
                    bByValue);
-  // (The place somewhere in the object, for the fresh-key credit.)
-  // (Of a getter's result on the object, what it holds by value as the
-  // object is held; somewhere in it, not by value.)
+  // (The place somewhere in the object, for the fresh-key credit; somewhere
+  // in it, not by value.)
   for (const FieldDecl *Member : Members)
-    entriesJudge(Made, How, Member, bOwn, !bAny && bByValue,
-                 bAny ? static_cast<int>(Inside) : -1, Of, At, Key, S);
+    entriesJudge(Made, How, Member, bOwn, false, static_cast<int>(Inside), Of,
+                 At, Key, S);
 }
 
 void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
@@ -11067,109 +11064,12 @@ void CVerification::entriesRepresentation(const CInstruction &Made,
   }
 }
 
-bool CVerification::entriesGetter(const CInstruction &Made, EEntriesHow How,
-                                  const CInstruction &Unconst,
-                                  const CXXRecordDecl *Of, const void *At) {
-  if (Unconst.Operands.empty())
-    return false;
-  // The getter's call: what the cast's operand is (through addresses and
-  // dereferences).
-  const CInstruction *Call = nullptr;
-  COperand Given = Unconst.Operands[0];
-  for (unsigned Depth = 0; Depth < 8 && Given.Kind == EOperand::Register;
-       ++Depth) {
-    const CInstruction *Each = definition(Given);
-    if (!Each)
-      break;
-    if (Each->Op == EOp::Addr || Each->Op == EOp::Deref) {
-      Given = Each->Target;
-      continue;
-    }
-    if (Each->Op == EOp::Call)
-      Call = Each;
-    break;
-  }
-  if (!Call || Call->Operands.empty())
-    return false;
-  llvm::SmallVector<unsigned, 2> Objects;
-  llvm::DenseSet<unsigned> Seen;
-  formPlaces(Call->Operands[0], Objects, Seen);
-  if (Objects.empty())
-    return false;
-  auto Related = [&](const CXXRecordDecl *Each) {
-    return !Of || (Each && Each->hasDefinition() && Of->hasDefinition() &&
-                   (Each->getCanonicalDecl() == Of->getCanonicalDecl() ||
-                    Each->isDerivedFrom(Of) || Of->isDerivedFrom(Each)));
-  };
-  for (const unsigned Place : Objects) {
-    const CPlace &Object = Solver.place(Place);
-    bool bOwn = false, bByValue = false;
-    size_t First = 0;
-    bool bThisItself = false;
-    const CXXRecordDecl *Start = nullptr;
-    if (entriesOwnRoot(Object, First, bThisItself, Start))
-      entriesOwnPath(Object, First, Object.Path.size(), bThisItself, Start,
-                     bOwn, bByValue);
-    for (const ValueDecl *Declared : Unconst.GetterMembers)
-      if (const auto *Member = dyn_cast<FieldDecl>(Declared);
-          Member && entriesFollowed(Member) &&
-          Related(classOf(Member->getType())))
-        entriesJudge(Made, How, Member, bOwn, bByValue, -1, Of, At, nullptr,
-                     nullptr);
-  }
-  return true;
-}
-
 bool CVerification::entriesOwnLocal(unsigned Place) const {
   const CPlace &Object = Solver.place(Place);
   return (Object.Root == ERoot::Local || Object.Root == ERoot::Temporary) &&
          llvm::none_of(Object.Path, [](const CStep &Step) {
            return Step.Kind == EStep::Deref || Step.Kind == EStep::Any;
          });
-}
-
-const CInstruction *CVerification::entriesUnconst(const COperand &Operand) const {
-  COperand Given = Operand;
-  for (unsigned Depth = 0; Depth < 16 && Given.Kind == EOperand::Register;
-       ++Depth) {
-    const CInstruction *Made = definition(Given);
-    if (!Made)
-      return nullptr;
-    switch (Made->Op) {
-    case EOp::Deref:
-    case EOp::Addr:
-    case EOp::Base:
-      Given = Made->Target;
-      continue;
-    // (Through a recognised move or forward: what it is given.)
-    case EOp::Call:
-      if (const COperand *Moved = movedArgument(Given)) {
-        Given = *Moved;
-        continue;
-      }
-      return nullptr;
-    case EOp::Pointer:
-      switch (static_cast<EPointer>(Made->Kind)) {
-      case EPointer::Unconst:
-        return Made;
-      case EPointer::Base:
-      case EPointer::Derived:
-      case EPointer::Const:
-      case EPointer::OrNull:
-        Given = Made->Operands.empty() ? Made->Target : Made->Operands[0];
-        continue;
-      case EPointer::Bits:
-      case EPointer::Dynamic:
-      case EPointer::FromInt:
-      case EPointer::ToInt:
-        return nullptr;
-      }
-      return nullptr;
-    default:
-      return nullptr;
-    }
-  }
-  return nullptr;
 }
 
 void CVerification::entriesReport(const CInstruction &Made,
@@ -11485,8 +11385,13 @@ bool CVerification::freshKeyWrite(const CReachingStore &Write, unsigned Place,
       const int Of = Met != FreshCollections.end()
                          ? Met->second
                          : Single(Call.Operands[Fact.Operand]);
-      if (Of < 0)
+      // The entry added with it, to the same collection.
+      if (!freshKeyAdded(Place, Call, Call.Operands[Fact.Operand], Of))
         return false;
+      // (No one place: by the form alone, below.)
+      if (Of < 0)
+        return FreshRemovalOperand &&
+               sameForm(Call.Operands[Fact.Operand], *FreshRemovalOperand, 0);
       // (A function of a base of the collection, `f_Remove` of a TCSet, is
       // called on its base: the same collection.)
       const bool bSamePlace =
@@ -11542,6 +11447,49 @@ bool CVerification::freshKeyWrite(const CReachingStore &Write, unsigned Place,
   }
 }
 
+bool CVerification::freshKeyAdded(unsigned Key, const CInstruction &Fresh,
+                                  const COperand &Given, int Of) {
+  auto Single = [&](const COperand &Operand) -> int {
+    llvm::SmallVector<unsigned, 2> Places;
+    llvm::DenseSet<unsigned> Seen;
+    formPlaces(Operand, Places, Seen);
+    return Places.size() == 1 ? static_cast<int>(Places.front()) : -1;
+  };
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Made : Block.Instructions) {
+      if (Made.Op != EOp::Call && Made.Op != EOp::Construct)
+        continue;
+      for (const CInstruction::CListFact &Fact : Made.ListEffects) {
+        if (Fact.Receiver != EListReceiver::Collection ||
+            Fact.AddsKeyOperand < 0 ||
+            static_cast<size_t>(Fact.AddsKeyOperand) >= Made.Operands.size() ||
+            Fact.Operand >= Made.Operands.size())
+          continue;
+        // The key local itself (by reference or loaded by value).
+        const COperand &Inserted = Made.Operands[Fact.AddsKeyOperand];
+        const CInstruction *Def = definition(Inserted);
+        const int By = Def && Def->Op == EOp::Load &&
+                               Def->Target.Kind == EOperand::Place
+                           ? static_cast<int>(Def->Target.Id)
+                           : Single(Inserted);
+        if (By != static_cast<int>(Key))
+          continue;
+        // The same collection: its one place (where the replay met it, else
+        // its form's), else written alike.
+        const auto Met = AddedCollections.find(&Made);
+        const int Into = Met != AddedCollections.end()
+                             ? Met->second
+                             : Single(Made.Operands[Fact.Operand]);
+        if ((Of >= 0 && Into >= 0 &&
+             withoutBases(static_cast<unsigned>(Of)) ==
+                 withoutBases(static_cast<unsigned>(Into))) ||
+            sameForm(Made.Operands[Fact.Operand], Given, 0))
+          return true;
+      }
+    }
+  return false;
+}
+
 bool CVerification::sameForm(const COperand &Left, const COperand &Right,
                             unsigned Depth) {
   if (Depth > 16 || Left.Kind != Right.Kind)
@@ -11573,9 +11521,11 @@ bool CVerification::sameForm(const COperand &Left, const COperand &Right,
   const CInstruction &B = IR.Blocks[RightBlock].Instructions[RightIndex];
   // (An object and its address designate one object: `fg_RandomID(p[1].m_M)`
   // gives the address, `p[1].m_M.f_Remove(K)` the object.)
-  if (A.Op != B.Op && A.Op == EOp::Addr)
+  // (Nor a base of it: a function of a base of the collection, `operator[]`
+  // of a TCMapWithPool, is called on its base, the same object.)
+  if (A.Op != B.Op && (A.Op == EOp::Addr || A.Op == EOp::Base))
     return sameForm(A.Target, Right, Depth + 1);
-  if (A.Op != B.Op && B.Op == EOp::Addr)
+  if (A.Op != B.Op && (B.Op == EOp::Addr || B.Op == EOp::Base))
     return sameForm(Left, B.Target, Depth + 1);
   if (A.Op != B.Op || A.Declaration != B.Declaration)
     return false;
@@ -11588,11 +11538,15 @@ bool CVerification::sameForm(const COperand &Left, const COperand &Right,
   case EOp::Addr:
     return sameForm(A.Target, B.Target, Depth + 1);
   // (Not of a local, which may be given another value between: the places
-  // tell those apart.)
+  // tell those apart; but a local reference, which is never bound again.)
   case EOp::Load:
     if (A.Target.Kind == EOperand::Place &&
-        Solver.place(A.Target.Id).Root == ERoot::Local)
-      return false;
+        Solver.place(A.Target.Id).Root == ERoot::Local &&
+        Solver.place(A.Target.Id).Path.empty())
+      if (const auto *Local = dyn_cast_or_null<VarDecl>(
+              static_cast<const Decl *>(Solver.place(A.Target.Id).Anchor));
+          !Local || !Local->getType()->isReferenceType())
+        return false;
     return sameForm(A.Target, B.Target, Depth + 1);
   case EOp::PtrAdd:
     return A.bOffsetKnown && B.bOffsetKnown && A.Offset == B.Offset &&

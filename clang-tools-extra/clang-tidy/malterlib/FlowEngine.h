@@ -144,6 +144,11 @@ private:
   /// Of each type, whether it holds a member declared DMibActorEntries as a
   /// holder or a container of holders (phaseHeldEntries), for phaseScoped.
   llvm::DenseMap<const clang::Type *, bool> HoldsActorEntries;
+  /// Of the phase rows: whether \p Type is a listed container or a holder
+  /// (or a container of holders) of members they follow: what a cast that
+  /// takes const away to it gives (phaseScoped's CastTo), and what a getter
+  /// whose body the solver summarizes gives a view of (solutionOfCallee).
+  bool phaseFollowsType(QualType Type);
   /// Whether the solve of \p Root, lowered to \p IR, with the rows \p Had,
   /// can give anything (SOLVER.md §9k): a site of one of the rows, as each
   /// row's cell and site say what the verification judges there; a closure

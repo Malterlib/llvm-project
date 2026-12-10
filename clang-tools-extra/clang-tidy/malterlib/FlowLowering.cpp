@@ -362,11 +362,6 @@ public:
   /// that never change and the phase rows.
   void markDefaultMembers();
   void markListEffects();
-  /// The members of `this` a getter (a member call, or what it gives
-  /// dereferenced) whose body every `return` gives one of returns (none
-  /// where one returns anything else).
-  void getterMembers(const Expr *Operand,
-                     llvm::SmallVectorImpl<const ValueDecl *> &Out);
   /// Of \p Made, a call of \p Callee on an object of class type \p Object
   /// that isn't a listed container: what it does to a listed container if
   /// the object is a view of one (it holds a changeable reference or pointer
@@ -5317,47 +5312,10 @@ COperand CLowering::unconsted(unsigned Ctx, const Expr *E,
   Made.Traced.assign(Trace.Declarations.begin(), Trace.Declarations.end());
   Made.bUntraced = Trace.bUntraced;
   Made.bUntracedPlace = Trace.bUntracedPlace;
-  // (With the lists: of a call the peeling doesn't trace, a getter of the
-  // object whose every `return` gives a member of `this` (or its address),
-  // `fp_Items()` / `*fp_Get()`: those members, for the phase rows' view.)
-  if (Stats.Lists && Made.Traced.empty())
-    getterMembers(Operand, Made.GetterMembers);
+  // (With the lists: what it gives of a whole object of another class is
+  // somewhere inside it, for the phase rows.)
+  Made.bUnconstInside = Stats.Lists != nullptr;
   return {EOperand::Register, Register};
-}
-
-void CLowering::getterMembers(const Expr *Operand,
-                              llvm::SmallVectorImpl<const ValueDecl *> &Out) {
-  const Expr *Given = Operand->IgnoreParenImpCasts();
-  if (const auto *Deref = dyn_cast<UnaryOperator>(Given);
-      Deref && Deref->getOpcode() == UO_Deref)
-    Given = Deref->getSubExpr()->IgnoreParenImpCasts();
-  const auto *Call = dyn_cast<CXXMemberCallExpr>(Given);
-  const CXXMethodDecl *Getter = Call ? Call->getMethodDecl() : nullptr;
-  if (!Getter || !Getter->hasBody())
-    return;
-  struct CReturns : RecursiveASTVisitor<CReturns> {
-    std::vector<const ValueDecl *> Members;
-    bool bOther = false;
-    bool TraverseLambdaExpr(LambdaExpr *) { return true; }
-    bool VisitReturnStmt(ReturnStmt *Return) {
-      const Expr *Value =
-          Return->getRetValue() ? Return->getRetValue()->IgnoreParenImpCasts()
-                                : nullptr;
-      if (const auto *Address = dyn_cast_or_null<UnaryOperator>(Value);
-          Address && Address->getOpcode() == UO_AddrOf)
-        Value = Address->getSubExpr()->IgnoreParenImpCasts();
-      const auto *Member = dyn_cast_or_null<MemberExpr>(Value);
-      if (!Member || !isa<FieldDecl>(Member->getMemberDecl()) ||
-          !isa<CXXThisExpr>(Member->getBase()->IgnoreParenImpCasts()))
-        bOther = true;
-      else if (!llvm::is_contained(Members, Member->getMemberDecl()))
-        Members.push_back(Member->getMemberDecl());
-      return true;
-    }
-  } Returns;
-  Returns.TraverseStmt(Getter->getBody());
-  if (!Returns.bOther)
-    Out.append(Returns.Members.begin(), Returns.Members.end());
 }
 
 const Decl *CLowering::bodyOf(unsigned Ctx) const {
@@ -8180,18 +8138,23 @@ void CLowering::markListEffects() {
                Effect.Key,
                Effect.Effect == EListEffect::MovesElements &&
                    isRemovingName(Method, Stats.Lists->RemovingMethods)});
-          // (The operand its key is given as.)
-          if (Effect.Key)
-            for (unsigned k = 1; k < Made.OperandSources.size() &&
+          // (The operand its key is given as; the operand of the key an
+          // insertion adds the entry by.)
+          auto OperandOf = [&](const Expr *Key) {
+            for (unsigned k = 1; Key && k < Made.OperandSources.size() &&
                                  k < Made.Operands.size();
                  ++k)
               if (const auto *Given =
                       dyn_cast_or_null<Expr>(Made.OperandSources[k]);
                   Given && Given->IgnoreParenImpCasts() ==
-                               Effect.Key->IgnoreParenImpCasts()) {
-                Made.ListEffects.back().KeyOperand = static_cast<int>(k);
-                break;
-              }
+                               Key->IgnoreParenImpCasts())
+                return static_cast<int>(k);
+            return -1;
+          };
+          Made.ListEffects.back().KeyOperand = OperandOf(Effect.Key);
+          if (Call)
+            Made.ListEffects.back().AddsKeyOperand =
+                OperandOf(insertedKeyOf(Call));
           // The argument it unlinks an entry it is given from whatever list
           // holds it (EntryUnlinkingMethods): an entry, not a listed
           // container, so not among the arguments below.
