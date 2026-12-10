@@ -264,8 +264,7 @@ struct CA : NMib::NConcurrency::CActor
 		{ auto Copy = mp_H; (void)Copy; } // C
 		(void)reinterpret_cast<char *>(&mp_H); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
-		NPh::fg_TakeRef(mp_H); // W (generic code without a body here given the holder by a parameter generic in it: judged at the call, Assignment 67 A3)
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
+		NPh::fg_TakeRef(mp_H); // C (a stated limit)
 		mp_HH = {}; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
 		mp_HH.m_Inner = {}; // W

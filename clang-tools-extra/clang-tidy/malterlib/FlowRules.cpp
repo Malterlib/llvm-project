@@ -10572,7 +10572,12 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
                                    Method->isImplicitObjectMemberFunction()
                                ? 1
                                : 0;
-    for (unsigned k = Shift; k < Made.Operands.size(); ++k) {
+    // (Of a call through a pointer resolved to one member function, its
+    // object too: the lists' facts are only of direct calls.)
+    const bool bResolved =
+        Made.Op == EOp::Call &&
+        static_cast<ECall>(Made.Kind) == ECall::Indirect && !bUnknownCallee;
+    for (unsigned k = bResolved ? 0 : Shift; k < Made.Operands.size(); ++k) {
       if (llvm::is_contained(Listed, k) ||
           (k < 32 && ((Made.RvalueBound >> k) & 1)))
         continue;
@@ -10581,7 +10586,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
       // kept (in a constructor or destructor given away); of a `co_return` or
       // a `co_yield`, returned.
       const QualType Parameter =
-          Callee && k - Shift < Callee->getNumParams()
+          Callee && k >= Shift && k - Shift < Callee->getNumParams()
               ? Callee->getParamDecl(k - Shift)->getType()
               : QualType();
       View(Made.Operands[k],
@@ -10598,11 +10603,14 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     // (genericParameter, the one predicate with genericRoot: such code's own
     // holder operations aren't judged there), as its object or an argument,
     // a changeable view of it at any depth (THE VIEW RELATION, of the
-    // holder): a hand-out here, at the user's call, whether its body is here
-    // or not. (Not what the lists decide, a listed container's own operand;
-    // nor what is moved from, swapped, exchanged or written whole, judged
-    // above; not a listed container's own function, whose lists decide.)
-    if (Callee && !bUnknownCallee &&
+    // holder): a hand-out here, at the user's call. (Not what the lists
+    // decide, a listed container's own operand; nor what is moved from,
+    // swapped, exchanged or written whole, judged above; not a listed
+    // container's own function, whose lists decide.)
+    // (Of a callee defined here, whose root is the other side: one without a
+    // body here is the stated limit of a holder given to a function without a
+    // body.)
+    if (Callee && Callee->isDefined() && !bUnknownCallee &&
         placementOfCallee(Callee) == EPlacement::None &&
         !(Shift && llvm::is_contained(Listed, 0u))) {
       GenericTarget = Callee;

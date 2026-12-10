@@ -269,22 +269,35 @@ through a copy of it kept before, nor
   ``OwnerTypes``, ``CRound149Owner=unique``: what it owns, also through its
   ``operator->``, is then removed by its ``f_Reset()``; one that isn't listed
   owns nothing that can be told.
-  Generic code, code instantiated with the holder's class (a function
-  template, a member function of a class template, a generic lambda's or a
-  function object's call operator, a constructor), entered only by calls,
-  doesn't judge what it does to a holder it is given: each call of it given
-  a view of the holder that can change it, at any depth (the object it is
-  called on, an argument, a pointer to a pointer to the holder, an aggregate
-  holding a pointer to it), is a change of the holder's collections at the
-  call, ``mp_Optional.f_Emplace()``, ``std::ranges::destroy_at(&mp_State)``,
+  Generic code is exempt by how the holder entered it: what a template (a
+  function template, a member function of a class template, a generic
+  lambda's or a function object's call operator, a constructor) does to what
+  it is given by a parameter, or as its object, whose declared type depends
+  on the template's parameters and is made of the holder's class (``T &``,
+  ``T *``, ``TCVector<T> &``, the object of ``TCMyOptional<T>``), reached
+  along that type's own structure, isn't judged in it: each call of it given
+  a view of the holder that can change it by such a parameter, at any depth
+  (the object it is called on, an argument, a pointer to a pointer to the
+  holder, an aggregate holding a pointer to it), of a body in the unit, is a
+  change of the holder's collections at the call,
+  ``mp_Optional.f_Emplace()``, ``std::ranges::destroy_at(&mp_State)``,
   ``g_Reset(mp_State)``; a listed container's own function is what its list
-  says. The code of the actor's own class or of the holder's own class, and a
-  closure written in it, is never generic code: it is judged in its body,
-  also through a pointer or in a closure of an actor class template, and so
-  is a generic lambda that leaves where it is made. A stated limit: what
-  generic code does to a whole actor it is given (the framework's own
-  lifetime of an actor, its deletion through the reference count) is judged
-  on neither side; its uses of the actor's members are judged in it.
+  says. What generic code reaches otherwise (a global, a pointer stored in a
+  type that isn't the template's, ``_Registry.m_pState`` of a ``CRegistry &``,
+  a parameter of a type that doesn't depend on the template's parameters) is
+  judged in its body like any code. The code of the actor's own class or of
+  the holder's own class, and a closure written in it, is never generic code:
+  it is judged in its body. A call of code that isn't known, through a pointer
+  to a function or a member function (unless it can only be one function: then
+  a call of that function) or a virtual call that isn't final, hands out the
+  holders it is given that can be changed, as the collection; so does keeping
+  a holder's address in memory, also a member of a local struct, or returning
+  it by a reference or pointer that can change it (not the object a member
+  function was called on). An actor given whole to generic code: at the call,
+  the members of the classes of its holders the callee is generic in; what
+  generic code does to the actor's own members is judged on neither side (a
+  stated limit: the framework's own lifetime of an actor, its deletion
+  through the reference count).
 How ``DMibSetInConstructor``, ``DMibActorEntriesOf`` and ``DMibStaticStorage``
 are verified, like Rust's borrow checker: one function body at a time, by a
 closed list of what each may do. Everything the list doesn't name is reported;
