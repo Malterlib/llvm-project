@@ -485,8 +485,9 @@ bool isStaticPlace(const CFlowSolver &Solver, unsigned Place) {
       break;
     case EStep::Any:
       // Somewhere inside, or a pointer into it stepped by a number:
-      // contained; somewhere reached through a pointer: not.
-      if (Step.Index == 1)
+      // contained; somewhere reached through a pointer, or in a listed
+      // collection's representation (3): not.
+      if (Step.Index == 1 || Step.Index == 3)
         return false;
       break;
     case EStep::Deref:
@@ -11287,18 +11288,17 @@ void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
                                  const COperand *Key, CState *S) {
   using EHow = EEntriesHow;
   const bool bMakes = madeClass() != nullptr;
-  // (Somewhere in the member's representation, an `Any` after it: what a
-  // function of it on neither entry list gives (Assignment 68, A6), of any
-  // class.)
+  // (Somewhere in the member's representation, the `Any` 3 right after it:
+  // what a function of it on neither entry list gives (Assignment 68, A6),
+  // of any class.)
   bool bRepresentation = false;
   if (Place >= 0) {
     const CPlace &Inside = Solver.place(static_cast<unsigned>(Place));
     for (size_t i = 0; i + 1 < Inside.Path.size() && !bRepresentation; ++i)
-      if (Inside.Path[i].Kind == EStep::Field &&
-          Inside.Path[i].Declaration == Member)
-        bRepresentation = llvm::any_of(
-            llvm::drop_begin(Inside.Path, i + 1),
-            [](const CStep &Step) { return Step.Kind == EStep::Any; });
+      bRepresentation = Inside.Path[i].Kind == EStep::Field &&
+                        Inside.Path[i].Declaration == Member &&
+                        Inside.Path[i + 1].Kind == EStep::Any &&
+                        Inside.Path[i + 1].Index == 3;
   }
   if (Of && !bRepresentation) {
     QualType Type = Member->getType().getNonReferenceType();

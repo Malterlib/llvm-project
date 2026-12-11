@@ -86,7 +86,10 @@ enum class EStep : uint8_t {
   /// solver's limit ends in. The lowering never makes it. Index 0: inside
   /// the prefix; 1: somewhere reached from it through a pointer; 2:
   /// somewhere in or around it, what a pointer into it stepped by a number
-  /// designates (as 1 for the solver, which keeps nothing of either).
+  /// designates (as 1 for the solver, which keeps nothing of either); 3:
+  /// somewhere in the representation of the listed collection the prefix is,
+  /// in it or reached through its own pointers, what a function of it on
+  /// neither entry list gives (Assignment 68, A6; as 1 for the solver).
   Any,
 };
 

@@ -548,7 +548,8 @@ unsigned CFlowSolver::CImpl::stepPlace(unsigned Id, CStep Step) {
   // there: a cut, phaseCut.)
   if (Places[Id].bEndsInAny) {
     if (IR.bListFacts && Step.Kind == EStep::Field &&
-        Places[Id].Place.Path.back().Index == 1) {
+        (Places[Id].Place.Path.back().Index == 1 ||
+         Places[Id].Place.Path.back().Index == 3)) {
       CPlace Last;
       Last.Path.push_back(Step);
       if (Defaults.followedPlace(Last, stepType(QualType(), Step)))
@@ -1964,12 +1965,12 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
                                   iArgument, Objects, Context, Types);
       if (bRepresentation) {
         // (Somewhere in its representation, also reached through its own
-        // pointers: `Any` 1 after the collection's place.)
+        // pointers: `Any` 3 after the collection's place.)
         for (const CTarget Target : Arguments[iArgument].Targets)
           Result.add(Target.kind() == ETarget::Place
                          ? CTarget::make(ETarget::Place,
                                          stepPlace(Target.id(),
-                                                   {EStep::Any, nullptr, 1}),
+                                                   {EStep::Any, nullptr, 3}),
                                          Target.mut())
                          : Target);
         Referred.push_back(&Arguments[iArgument]);
