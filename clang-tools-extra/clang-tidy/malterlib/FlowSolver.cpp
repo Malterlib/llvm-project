@@ -828,7 +828,9 @@ void CFlowSolver::CImpl::leaves(unsigned Id,
     }
     if (const auto *Class = Type->getAsCXXRecordDecl();
         Class && Class->hasDefinition() && !isTrustedHandleType(Type, Types)) {
-      for (const FieldDecl *Field : Class->getDefinition()->fields())
+      llvm::SmallVector<const FieldDecl *, 8> Fields;
+      cellFields(Class, Fields);
+      for (const FieldDecl *Field : Fields)
         leaves(stepPlace(Id, {EStep::Field, Field, -1}), Out);
       return;
     }
@@ -867,9 +869,12 @@ const CCells &CFlowSolver::CImpl::cellsOf(unsigned Id) {
         bWild = true;
         if (const auto *Class =
                 Type.isNull() ? nullptr : Type->getAsCXXRecordDecl();
-            Class && Class->hasDefinition())
-          for (const FieldDecl *Field : Class->getDefinition()->fields())
+            Class && Class->hasDefinition()) {
+          llvm::SmallVector<const FieldDecl *, 8> Fields;
+          cellFields(Class, Fields);
+          for (const FieldDecl *Field : Fields)
             Next.push_back(stepPlace(At, {EStep::Field, Field, -1}));
+        }
         else
           leaves(At, Next);
       } else if (Step.Kind == EStep::Element && Step.Index >= 0) {
@@ -888,7 +893,9 @@ const CCells &CFlowSolver::CImpl::cellsOf(unsigned Id) {
         if (nAll > 8)
           Next.push_back(stepPlace(At, Step));
       } else {
-        // A base (none in a simple aggregate), `Any` or an entry of a
+        // A base (of an object a constructor made: a member of a base is
+        // named on the object; the base whole is the whole object), `Any` or
+        // an entry of a
         // collection (what its list call gives, wherever it is): the whole
         // subobject.
         bWild = true;
@@ -930,7 +937,9 @@ void CFlowSolver::CImpl::leafPaths(
     if (const auto *Class = Canonical->getAsCXXRecordDecl();
         Class && Class->hasDefinition() &&
         !isTrustedHandleType(Canonical, Types)) {
-      for (const FieldDecl *Field : Class->getDefinition()->fields()) {
+      llvm::SmallVector<const FieldDecl *, 8> Fields;
+      cellFields(Class, Fields);
+      for (const FieldDecl *Field : Fields) {
         Prefix.push_back({EStep::Field, Field, -1});
         leafPaths(Field->getType(), Prefix, Out);
         Prefix.pop_back();

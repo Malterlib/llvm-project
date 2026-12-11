@@ -67,31 +67,92 @@ private:
 
 } // namespace
 
-bool isSimpleAggregate(QualType Type, bool bConstructorsAllowed) {
+void cellFields(const CXXRecordDecl *Class,
+                llvm::SmallVectorImpl<const FieldDecl *> &Fields) {
+  if (!Class || !Class->hasDefinition())
+    return;
+  Class = Class->getDefinition();
+  for (const CXXBaseSpecifier &Base : Class->bases())
+    if (!Base.isVirtual())
+      cellFields(Base.getType()->getAsCXXRecordDecl(), Fields);
+  for (const FieldDecl *Field : Class->fields())
+    Fields.push_back(Field);
+}
+
+/// Every base class of \p Class at any depth, into \p Bases (with repeats).
+static void allBases(const CXXRecordDecl *Class,
+                     llvm::SmallVectorImpl<const CXXRecordDecl *> &Bases) {
+  for (const CXXBaseSpecifier &Base : Class->bases())
+    if (const auto *Of = Base.getType()->getAsCXXRecordDecl();
+        Of && Of->hasDefinition()) {
+      Bases.push_back(Of->getCanonicalDecl());
+      allBases(Of->getDefinition(), Bases);
+    }
+}
+
+bool isConstructedCellShape(QualType Type) {
   if (Type.isNull())
     return false;
   const auto *Class = Type.getCanonicalType()->getAsCXXRecordDecl();
   if (!Class || !Class->hasDefinition())
     return false;
   Class = Class->getDefinition();
-  thread_local CClassMemo Memo[2];
-  if (const int *Known = Memo[bConstructorsAllowed].find(Class))
+  thread_local CClassMemo Memo;
+  if (const int *Known = Memo.find(Class))
     return *Known;
   // A class can't hold itself by value: no cycle.
-  return Memo[bConstructorsAllowed].set(Class, [&] {
+  return Memo.set(Class, [&] {
+    if (Class->isUnion() || Class->getNumVBases())
+      return false;
+    llvm::SmallVector<const CXXRecordDecl *, 4> Bases;
+    allBases(Class, Bases);
+    llvm::SmallPtrSet<const CXXRecordDecl *, 4> Seen;
+    for (const CXXRecordDecl *Base : Bases)
+      if (!Seen.insert(Base).second ||
+          !isConstructedCellShape(Class->getASTContext().getCanonicalTagType(
+              Base->getDefinition())))
+        return false;
+    for (const FieldDecl *Field : Class->fields()) {
+      if (Field->isAnonymousStructOrUnion())
+        return false;
+      QualType Member = Field->getType().getCanonicalType();
+      while (const auto *Array = dyn_cast<ConstantArrayType>(Member))
+        Member = Array->getElementType().getCanonicalType();
+      if (Member->isArrayType())
+        return false;
+      if (Member->isReferenceType() || Member->isScalarType())
+        continue;
+      if (!isConstructedCellShape(Member))
+        return false;
+    }
+    return true;
+  }());
+}
+
+bool isSimpleAggregate(QualType Type) {
+  if (Type.isNull())
+    return false;
+  const auto *Class = Type.getCanonicalType()->getAsCXXRecordDecl();
+  if (!Class || !Class->hasDefinition())
+    return false;
+  Class = Class->getDefinition();
+  thread_local CClassMemo Memo;
+  if (const int *Known = Memo.find(Class))
+    return *Known;
+  // A class can't hold itself by value: no cycle.
+  return Memo.set(Class, [&] {
     if (Class->isUnion() || Class->getNumBases() || Class->getNumVBases() ||
         !Class->isTriviallyCopyable() || Class->hasMutableFields())
       return false;
     for (const CXXConstructorDecl *Constructor : Class->ctors())
-      if (Constructor->isUserProvided() && !bConstructorsAllowed)
+      if (Constructor->isUserProvided())
         return false;
     // A constructor or assignment template is user-provided too.
     for (const Decl *Each : Class->decls())
       if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each))
         if (const auto *Method =
                 dyn_cast<CXXMethodDecl>(Template->getTemplatedDecl());
-            Method && ((isa<CXXConstructorDecl>(Method) &&
-                        !bConstructorsAllowed) ||
+            Method && (isa<CXXConstructorDecl>(Method) ||
                        Method->getOverloadedOperator() == OO_Equal))
           return false;
     for (const CXXMethodDecl *Method : Class->methods())
@@ -135,7 +196,9 @@ static unsigned cellDepth(QualType Type) {
   if (const int *Known = Memo.find(Class))
     return *Known;
   unsigned Deepest = 0;
-  for (const FieldDecl *Field : Class->fields())
+  llvm::SmallVector<const FieldDecl *, 8> Fields;
+  cellFields(Class, Fields);
+  for (const FieldDecl *Field : Fields)
     Deepest = std::max(Deepest, 1 + cellDepth(Field->getType()));
   return Memo.set(Class, Deepest);
 }
@@ -163,7 +226,9 @@ static unsigned cellCount(QualType Type) {
   if (const int *Known = Memo.find(Class))
     return static_cast<unsigned>(*Known);
   uint64_t nCells = 0;
-  for (const FieldDecl *Field : Class->fields())
+  llvm::SmallVector<const FieldDecl *, 8> Fields;
+  cellFields(Class, Fields);
+  for (const FieldDecl *Field : Fields)
     nCells = std::min<uint64_t>(nCells + cellCount(Field->getType()), INT_MAX);
   return static_cast<unsigned>(Memo.set(Class, static_cast<int>(nCells)));
 }
@@ -186,7 +251,9 @@ holdsTrustedHandle(QualType Type, CTypeSummary *Types,
   // class its members repeat (a DAG) costs its size, not the tree's.
   if (!Explored.insert(Class->getDefinition()).second)
     return false;
-  for (const FieldDecl *Field : Class->getDefinition()->fields())
+  llvm::SmallVector<const FieldDecl *, 8> Fields;
+  cellFields(Class, Fields);
+  for (const FieldDecl *Field : Fields)
     if (holdsTrustedHandle(Field->getType(), Types, Explored))
       return true;
   return false;
@@ -500,8 +567,13 @@ private:
       for (const CInstruction &Made : Block.Instructions) {
         const auto *Constructor =
             dyn_cast_or_null<CXXConstructorDecl>(Made.Declaration);
+        // (A constructor written with a body, or a copy or move one the
+        // compiler defines: what it copies is the cells' content too.)
         if (Made.Op != EOp::Construct || !Constructor ||
-            !Constructor->isUserProvided() || !Constructor->hasBody())
+            !(Constructor->isUserProvided()
+                  ? Constructor->hasBody()
+                  : Constructor->isCopyOrMoveConstructor() &&
+                        Constructor->isDefined()))
           continue;
         if ((Made.Target.Kind == EOperand::Place ||
              Made.Target.Kind == EOperand::Object) &&
@@ -659,13 +731,14 @@ void CCellPass::objects() {
     bool bTooLarge = false;
     ECellKind Kind = cellKindOf(Type, Types, &bTooDeep, &bTooLarge);
     // (With the phase rows' lists, Assignment 70: a frame object a
-    // constructor with a body in the unit runs on, of a class that would be a
-    // simple aggregate but for its user-provided constructors, is one: OPEN,
-    // so that what the constructor stored into it, its summary applied at the
-    // construction, is remembered as any member function's stores are.)
+    // constructor with a body in the unit runs on is one: OPEN, so that what
+    // the constructor stored into it, its summary applied at the
+    // construction, is remembered as any member function's stores are;
+    // whatever its class's operations and bases (Assignment 71, the fourth
+    // review's B': isConstructedCellShape).)
     bool bMadeByBody = false;
     if (Kind == ECellKind::None && IR.bListFacts && !bTooDeep && !bTooLarge &&
-        constructedByBody(Key) && isSimpleAggregate(Type, true) &&
+        constructedByBody(Key) && isConstructedCellShape(Type) &&
         !holdsTrustedHandle(Type, Types) &&
         cellDepth(Type.getCanonicalType()) <= CellDepthLimit &&
         cellCount(Type) <= CellCountLimit) {

@@ -62,9 +62,22 @@ bool isTrustedHandleType(QualType Type, CTypeSummary *Types);
 /// union, no `mutable` member, no user-provided constructor, assignment or
 /// destructor, every member a scalar, a simple aggregate or an array of
 /// those.
-/// \p bConstructorsAllowed: also with user-provided constructors (a frame
-/// object a constructor with a body runs on, with the phase rows' lists).
-bool isSimpleAggregate(QualType Type, bool bConstructorsAllowed = false);
+bool isSimpleAggregate(QualType Type);
+/// Whether an object of \p Type, which a constructor with a body in the unit
+/// makes, can be a cell object (with the phase rows' lists, Assignment 71,
+/// the fourth review's B'): whatever its operations (constructors,
+/// assignments, destructor, `mutable` members, an empty or any other base),
+/// every place of it has one name: no union (its members overlap), no
+/// virtual base and no base twice in it (a member of a base is named on the
+/// object, by its declaration, only when that base occurs once: LOWERING.md
+/// §1), no anonymous struct or union member, an array member of a constant
+/// size, and so for each base and member held by value.
+bool isConstructedCellShape(QualType Type);
+/// The data members of an object of \p Class as the cells name them: those
+/// of each base (a non-virtual one, depth first, in declaration order; a
+/// member of a base is named on the object), then its own.
+void cellFields(const CXXRecordDecl *Class,
+                llvm::SmallVectorImpl<const FieldDecl *> &Fields);
 /// Whether \p Method is a trusted operation of the trusted handle it is a
 /// member of (CONTRACTS.md §1.C.6): its copy and move constructors and
 /// assignments, `++`, `--`, `+=`, `-=`, `f_Next`, `f_Prev`, a const member
