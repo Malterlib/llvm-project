@@ -1,0 +1,40 @@
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
+
+// Assignment 72 (the phase rows; the fifth review): the silent verdict needs a positive proof. W: reported, C: not.
+#include "malterlib-actor-phase.h"
+using namespace NMib::NConcurrency;
+using NMib::NStorage::TCSharedPointer;
+using CMap = TCMap<int, int>;
+struct CState { DMibActorEntries(Destroy) CMap m_Items; };
+namespace NMib
+{
+	template <typename t_CType>
+	NStorage::TCSharedPointer<t_CType> fg_Construct();
+}
+template <typename t_CValue>
+void fg_Reset(t_CValue &_Value) { _Value = t_CValue{}; }
+void fg_Fill(TCSharedPointer<CState> &_pOut);
+
+// NA1: only an owner made from a new object (a `new`, a call of ConstructionFunctions) owns its own; one set by a
+// call's result, filled through an out-parameter or given as a by-value parameter can't be told: it may refer to the
+// actor's own state, a removal through it is reported.
+namespace NA1
+{
+	struct CApp : CPhaseActor
+	{
+		TCSharedPointer<CState> mp_pState;
+		TCSharedPointer<CState> fp_GetBodiless() const;
+		void f_O1() { auto pLocal = fp_GetBodiless(); pLocal->m_Items.f_Clear(); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+		void f_O2() { TCSharedPointer<CState> pLocal; fg_Fill(pLocal); pLocal->m_Items.f_Clear(); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+		void f_O3(TCSharedPointer<CState> _pState) { _pState->m_Items.f_Clear(); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+		DMibActorPhase(Destroy) void f_O4() { auto pLocal = fp_GetBodiless(); pLocal->m_Items.f_Clear(); } // W (not known to be the own state)
+// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+		void f_O5() { TCSharedPointer<CState> pLocal(new CState); pLocal->m_Items.f_Clear(); } // C (a new object)
+		void f_O6() { TCSharedPointer<CState> pLocal = NMib::fg_Construct<CState>(); pLocal->m_Items.f_Clear(); } // C (a construction function)
+		void f_O7() { TCSharedPointer<CState> pLocal(new CState); auto pCopy = pLocal; pCopy->m_Items.f_Clear(); } // C (a copy of a new one)
+	};
+}
+

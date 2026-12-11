@@ -9,6 +9,7 @@
 #include "FlowSolver.h"
 #include "FlowCells.h"
 #include "TypeSummary.h"
+#include "ListEffects.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/BitVector.h"
@@ -321,6 +322,11 @@ public:
   /// shares use: nothing the solver doesn't follow can give it one (each
   /// local once, OwnerLocalsClosed).
   bool ownerLocalClosed(unsigned Id);
+  /// Whether \p Id is a frame object by value (a local, a temporary, the
+  /// return slot, or a part of one) of a referring owner's class.
+  bool frameOwner(unsigned Id) const;
+  /// The frame owners made from a new object (CInstruction::bOwnerNew).
+  llvm::DenseSet<unsigned> OwnerNew;
   llvm::DenseMap<const void *, bool> OwnerLocalsClosed;
   /// An owner that refers to what another refers to (CInstruction::
   /// OwnerValue, with the lists): the object made or assigned, or the
@@ -2138,16 +2144,19 @@ void CFlowSolver::CImpl::ownerValue(const CInstruction &Instruction,
       Into = ResultObject, From = &Arguments[0];
     break;
   case EOwnerValue::Made:
-    // (Its own place stepped `Deref`: the object it was given, or, of a
-    // default one, whatever it is given by what isn't a copy, an assignment
-    // or a share of another owner, which the solver doesn't follow; of a
-    // default local nothing else can give a value to (ownerLocalClosed),
-    // nothing: null until it is assigned.)
-    if (Form == ECallForm::Construct && ResultObject && IR.bListFacts)
+    // (Its own place stepped `Deref`: one object, the same at each access;
+    // whether it is the root's own is the positive proof the rows ask for
+    // (ownerOwnsOwn): made from a new object (bOwnerNew, Assignment 72, the
+    // fifth review's A1). A default local nothing else can give a value to
+    // (ownerLocalClosed): nothing, null until it is assigned.)
+    if (ResultObject && IR.bListFacts)
       for (const CTarget Target : ResultObject->Targets)
         if (Target.kind() == ETarget::Place) {
           CValue Own;
-          if (!Arguments.empty() || !ownerLocalClosed(Target.id()))
+          if (Instruction.bOwnerNew)
+            OwnerNew.insert(Target.id());
+          if (Instruction.bOwnerNew || Form != ECallForm::Construct ||
+              !Arguments.empty() || !ownerLocalClosed(Target.id()))
             Own.add(placeTarget(
                 stepPlace(Target.id(), {EStep::Deref, nullptr, -1})));
           ownerRefersJoin(Target.id(), Own, false);
@@ -2160,6 +2169,20 @@ void CFlowSolver::CImpl::ownerValue(const CInstruction &Instruction,
       if (Target.kind() == ETarget::Place)
         ownerRefersJoin(Target.id(), Referred, bAssigned);
   }
+}
+
+bool CFlowSolver::CImpl::frameOwner(unsigned Id) const {
+  const CPlace &Object = Places[Id].Place;
+  if (Object.Root != ERoot::Local && Object.Root != ERoot::Temporary &&
+      Object.Root != ERoot::ReturnSlot)
+    return false;
+  for (const CStep &Step : Object.Path)
+    if (Step.Kind != EStep::Field && Step.Kind != EStep::Base &&
+        (Step.Kind != EStep::Element || Step.Index == EntryIndex))
+      return false;
+  const QualType Type = Places[Id].Type;
+  return !Type.isNull() &&
+         referringOwner(Type.getNonReferenceType()->getAsCXXRecordDecl());
 }
 
 bool CFlowSolver::CImpl::ownerLocalClosed(unsigned Id) {
@@ -3845,6 +3868,11 @@ int CFlowSolver::parentOf(unsigned Place) const {
 
 bool CFlowSolver::isExact(unsigned Place) const {
   return Impl->isExactCell(Place);
+}
+
+bool CFlowSolver::ownerOwnsOwn(unsigned Place) const {
+  return !Impl->IR.bListFacts || !Impl->frameOwner(Place) ||
+         Impl->OwnerNew.contains(Place);
 }
 
 CValue CFlowSolver::ownerReferent(unsigned Place) {

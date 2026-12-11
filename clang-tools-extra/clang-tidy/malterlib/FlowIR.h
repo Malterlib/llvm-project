@@ -312,6 +312,12 @@ struct CInstruction {
   bool bOwnerOther = false;
   /// Of a call or construct, with the lists: EOwnerValue.
   EOwnerValue OwnerValue = EOwnerValue::None;
+  /// Of EOwnerValue::Made (Assignment 72, the fifth review's A1): the owner
+  /// is made from a new object, the positive proof that it owns its own: its
+  /// construction's first argument is a `new` expression or a call of
+  /// ConstructionFunctions, or it is the result of such a call. Any other
+  /// owner made refers to what can't be told.
+  bool bOwnerNew = false;
   /// The register it defines, 0 of none.
   unsigned Result = 0;
   /// Of each evaluation whose operands the language doesn't sequence that it

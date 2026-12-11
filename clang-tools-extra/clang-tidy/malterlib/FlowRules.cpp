@@ -11438,7 +11438,8 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
     for (const CTarget &Target : Solver.ownerReferent(Place).Targets)
       if (Target.kind() == ETarget::Place &&
           !(Solver.parentOf(Target.id()) == static_cast<int>(Place) &&
-            Solver.place(Target.id()).Path.back().Kind == EStep::Deref))
+            Solver.place(Target.id()).Path.back().Kind == EStep::Deref &&
+            Solver.ownerOwnsOwn(Place)))
       {
         HolderReferredType = ownedType(Class);
         entriesHolder(Made, How, Target.id(), nullptr, At, bElementsOnly,
@@ -12142,8 +12143,11 @@ bool CVerification::entriesOwnLocal(unsigned Place) const {
       bool bOwned = false;
       for (int Up = Solver.parentOf(At); Up >= 0 && !bOwned;
            Up = Solver.parentOf(Up)) {
+        // (An owner of OwnerTypes that owns its own: the positive proof,
+        // Solver.ownerOwnsOwn.)
         if (const CXXRecordDecl *Class = classOf(Solver.placeType(Up));
-            Class && Class->hasDefinition() && !ownedType(Class).isNull())
+            Class && Class->hasDefinition() && !ownedType(Class).isNull() &&
+            Solver.ownerOwnsOwn(static_cast<unsigned>(Up)))
           bOwned = true;
         const CPlace &Below = Solver.place(static_cast<unsigned>(Up));
         if (Below.Path.empty() || (Below.Path.back().Kind != EStep::Field &&

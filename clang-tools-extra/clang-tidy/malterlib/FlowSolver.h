@@ -355,6 +355,13 @@ public:
   /// value its copies, assignments and shares gave it; else, or of an owner
   /// nothing gave a value to, its own place stepped `Deref`).
   CValue ownerReferent(unsigned Place);
+  /// Whether what the owner at \p Place refers to through its own place's
+  /// `Deref` is its own object: a member or another object that isn't a
+  /// frame owner of the shared, weak or `pointer` kind (as before), or a
+  /// frame one made from a new object (Assignment 72, the fifth review's A1:
+  /// the positive proof; one set by a call's result, an out-parameter, a
+  /// swap, a by-value parameter can't be told: not the own object).
+  bool ownerOwnsOwn(unsigned Place) const;
 
   class CImpl;
 

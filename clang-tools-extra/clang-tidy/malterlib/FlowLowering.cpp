@@ -45,6 +45,27 @@
 
 namespace clang::tidy::malterlib::flow {
 
+/// Whether \p Made is a new object (Assignment 72): a `new` expression, or a
+/// call of ConstructionFunctions (`fg_Construct()`, `std::make_shared<T>()`),
+/// through parentheses, implicit conversions and temporaries.
+static bool madeFromNewObject(const Expr *Made) {
+  while (Made) {
+    Made = Made->IgnoreParenImpCasts();
+    if (const auto *Temporary = dyn_cast<MaterializeTemporaryExpr>(Made))
+      Made = Temporary->getSubExpr();
+    else if (const auto *Bound = dyn_cast<CXXBindTemporaryExpr>(Made))
+      Made = Bound->getSubExpr();
+    else if (const auto *Cast = dyn_cast<CXXFunctionalCastExpr>(Made))
+      Made = Cast->getSubExpr();
+    else
+      break;
+  }
+  if (isa_and_nonnull<CXXNewExpr>(Made))
+    return true;
+  const auto *Call = dyn_cast_or_null<CallExpr>(Made);
+  return Call && isConstructionFunction(Call->getDirectCallee());
+}
+
 /// EOwnerValue of a call (\p bConstruct: a construction) of \p Callee: by
 /// the declarations of its class and parameters (referringOwner), never by
 /// a name.
@@ -8162,6 +8183,22 @@ void CLowering::markListEffects() {
                    !ownedType(Method->getParent()).isNull())
           Made.bOwnerOther = true;
       Made.OwnerValue = ownerValueOf(Made.Op == EOp::Construct, Callee);
+      // (Assignment 72) Made from a new object: the construction's first
+      // argument a `new` or a call of ConstructionFunctions.
+      if (Made.OwnerValue == EOwnerValue::Made)
+        if (const auto *Construction =
+                dyn_cast_or_null<CXXConstructExpr>(
+                    dyn_cast_or_null<Expr>(Made.Source));
+            Construction && Construction->getNumArgs() >= 1)
+          Made.bOwnerNew = madeFromNewObject(Construction->getArg(0));
+      // (A call of ConstructionFunctions whose result is such an owner makes
+      // it, from a new object.)
+      if (Made.OwnerValue == EOwnerValue::None && Made.Op == EOp::Call &&
+          isConstructionFunction(Callee) &&
+          referringOwner(Callee->getReturnType()->getAsCXXRecordDecl())) {
+        Made.OwnerValue = EOwnerValue::Made;
+        Made.bOwnerNew = true;
+      }
       const CMemberCall Call = memberCallOf(Made.Source, true);
       // The object a member function is called on, as written.
       if (Shift && !Made.Operands.empty()) {

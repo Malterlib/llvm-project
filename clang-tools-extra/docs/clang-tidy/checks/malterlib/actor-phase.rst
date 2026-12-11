@@ -248,7 +248,11 @@ headers that each one sees, so together they verify the whole program:
   ``OwnerTypes``, ``auto pLocal = mp_pState``, also one assigned from another,
   a weak one locked, the object is the one the owner it was made from
   refers to, here the actor's own; a local ``unique`` owner, or one made in
-  the function from a new object, owns its own); so is replacing or moving out
+  the function from a new object (a ``new`` expression, a function of
+  ``ConstructionFunctions``), owns its own; a shared, weak or ``pointer`` one
+  set any other way, by a call's result, filled through an out-parameter, a
+  by-value parameter, refers to what can't be told: it may be the actor's own
+  state, so a removal through it is reported in every function); so is replacing or moving out
   an owning pointer, like ``mp_pState = nullptr`` of a
   ``TCSharedPointer<CState>`` (an owner of ``OwnerTypes`` of the ``shared`` or
   ``unique`` kind: a shared one may hold the last reference, so replacing it
