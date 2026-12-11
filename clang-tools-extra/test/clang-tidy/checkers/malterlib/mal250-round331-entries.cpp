@@ -30,7 +30,8 @@ struct CState : CPhaseActor
 	void f_Cursor()
 	{
 		mp_pCurrent = mp_Pool.f_Cursor(); // W (not reported by 71f421aa469d)
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be one{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Pool' is declared to lose entries only in Destroy, but is changed here in 'f{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:17: warning: 'mp_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not be one{{.*}}
 		mp_pCurrent = mp_Pool.f_Get(); // C
 	}
 	// 2: a co_return of a slot of a future that gives a reference is a return of it.

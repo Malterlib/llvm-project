@@ -120,7 +120,8 @@ namespace NHolder
 		void f_MemberDestroyAt() // W
 		{
 			std::destroy_at(&mp_pInternal->m_Listen);
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_Listen' can lose an entry here in a way that isn't followed{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Listen' loses an entry here in 'f_MemberDestroyAt', but 'm_pPrimaryListen', d{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:20: warning: 'm_Listen' can lose an entry here in a way that isn't followed{{.*}}
 		}
 		void f_MemberDestroy() // W
 		{

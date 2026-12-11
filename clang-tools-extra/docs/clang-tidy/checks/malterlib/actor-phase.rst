@@ -1831,13 +1831,13 @@ Options
    Which of the phase rule's two analyses report a change or a hand-out of a
    collection declared ``DMibActorEntries``: the walk over the code that
    names it, or the phase rows of the flow engine, which follow every place
-   it is reached through. `off` (the default): the walk. `union`: both run;
+   it is reached through. `union` (the default): both run;
    a report of the rows is shown unless the walk reports the same member on
    the same source line (the walk's report stands alone), a function only the
    rows refuse to analyse is reported, the pointers declared
    ``DMibActorEntryCleared`` are verified at the removals either analysis
    finds, and an entry credit holds only where neither finds a removal.
-   `on`: the rows alone. `both` (each report of the rows prefixed
+   `off`: the walk alone. `on`: the rows alone. `both` (each report of the rows prefixed
    "phase rows: ") and `dump` (the lowering printed) are for the checks'
    tests. `off` and `on` are temporary: they go with the walk.
 

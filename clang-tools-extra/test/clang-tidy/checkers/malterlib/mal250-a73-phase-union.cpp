@@ -1,6 +1,7 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: union}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
 
-// Assignment 73, U1: the `union` mode of malterlib-actor-phase (DebugPhaseRows: union): the walk reports as without
+// Assignment 73, U1: the `union` mode of malterlib-actor-phase (DebugPhaseRows: union, the default: the second RUN line): the walk reports as without
 // the phase rows, the rows run too. A finding of the rows is reported unless the walk reports the same member on the
 // same source line (then the walk's text and column alone); a root only the rows refuse is reported, one the walk's
 // rules refuse too is reported as by the walk alone. The pointers declared DMibActorEntryCleared are verified at the

@@ -293,8 +293,10 @@ struct CApp : CPhaseActor
 		m_pCur = _Other.fp_First(); // d1-call-other-object W
 // CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not b{{.*}}
 		m_pCur = mp_State.fp_First(); // d1-call-other-path W
-// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not b{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Pool' is declared to lose entries only in Destroy, but is changed here in 'f{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:12: warning: 'm_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not b{{.*}}
 		mp_State.m_pCur = mp_State.fp_First(); // d1-call-state-path C
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Pool' is declared to lose entries only in Destroy, but is changed here in 'f{{.*}}
 		mp_State.m_pCur = mp_State.mp_Pool.f_GetFirst(); // c2-state-path C
 		mp_State.m_pCur = mp_Pool.f_GetFirst(); // c2-state-path-mismatch W
 // CHECK-MESSAGES: :[[@LINE-1]]:21: warning: 'm_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not b{{.*}}
@@ -335,7 +337,8 @@ struct CApp : CPhaseActor
 		m_pCur = mp_Pool.f_FindKey(_Key); // b-accessor-key-no-twin C?
 		m_pCur = mp_Pool.f_FindKeyTwin(_Key); // b-accessor-key-twin C
 		m_pCur = mp_Pool.f_SlotRef(0); // b-member-slot-not-entry W
-// CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not b{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Pool' is declared to lose entries only in Destroy, but is changed here in 'f{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:12: warning: 'm_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not b{{.*}}
 		m_pCur = mp_Pool.f_Variadic(0); // b-variadic-accessor W
 // CHECK-MESSAGES: :[[@LINE-1]]:12: warning: 'm_pCur' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what is given to it here may not b{{.*}}
 		m_pCur = mp_Pool.f_Virtual(); // b-virtual-accessor W

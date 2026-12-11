@@ -261,11 +261,12 @@ private:
   /// credit is printed.
   const std::string DebugNoNamedOwnObject;
   /// The debug option DebugPhaseRows (Assignment 59, step 2b of the phase
-  /// rule's move onto the core): `off`, the walk reports; `on`, the phase
+  /// rule's move onto the core): `union` (the default since Assignment 73),
+  /// the walk and the rows (below); `off`, the walk reports; `on`, the phase
   /// rows report and the walk's following reports (a change or a hand-out
   /// of a collection, a view, an iterator or a holder) are left out, its
-  /// declaration, misuse and phase call reports stay; `union` (the walk and
-  /// the rows), the walk reports as with `off` and the rows run too: a
+  /// declaration, misuse and phase call reports stay; `union`, the walk
+  /// reports as with `off` and the rows run too: a
   /// finding of the rows is reported unless the walk reports the same member
   /// on the same source line (WalkReports), the cleared pointers are
   /// verified at the removals either finds, and the entry credits hold only

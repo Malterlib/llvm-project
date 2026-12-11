@@ -157,10 +157,10 @@ namespace NConv
 // CHECK-MESSAGES-WALK: :[[@LINE-1]]:82: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
 		void f_M09() { auto &Other = reinterpret_cast<CUnrelated const &>(mp_Map); (void)Other; } // C
 		void f_M10() { CMap *pMap = &mp_Map; g_Kept = std::bit_cast<unsigned long>(pMap); } // W
-// CHECK-MESSAGES-ROWS: :[[@LINE-1]]:18: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
-// CHECK-MESSAGES-ROWS: :[[@LINE-2]]:49: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:49: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
 		void f_M11() { CMap const *pMap = &mp_Map; g_Kept = std::bit_cast<unsigned long>(pMap); } // W: to an integer (also of a pointer to const)
-// CHECK-MESSAGES-ROWS: :[[@LINE-1]]:55: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:55: warning: 'mp_Map' is declared to lose entries only in Destroy, but is{{.*}}
 		DMibActorPhase(Destroy) void f_P01() { g_Kept = reinterpret_cast<unsigned long>(&mp_Map); } // C: in its phase
 		DMibActorPhase(Destroy) void f_P02() { g_Kept = std::bit_cast<unsigned long>(this); } // C: in its phase
 	};

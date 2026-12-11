@@ -38,14 +38,14 @@ struct CPoolApp : CPhaseActor
 // CHECK-MESSAGES-ROWS: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but {{.*}}
 // CHECK-MESSAGES-WALK: :[[@LINE-2]]:28: warning: 'mp_Pool' is declared to lose entries only in Destroy, but {{.*}}
 	void f_U4() { mp_pKept = &mp_Pool.f_CountRef(); } // W (a reference to its own data: given away; the walk misses it)
-// CHECK-MESSAGES-ROWS: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but {{.*}}
 	void f_U5() { fg_SetInt(mp_Pool.f_SizePtr()); } // W
-// CHECK-MESSAGES-ROWS: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but {{.*}}
 	void f_U6() { mp_ppKept = mp_Pool.f_FirstSlot(); } // W
-// CHECK-MESSAGES-ROWS: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but {{.*}}
 	void f_U8() { mp_pEntry = mp_Pool.f_Lookup(1); } // C (an entry kept)
 	void f_U9() { mp_pEntry = mp_Pool.f_Find(1); } // W (unlisted: a view of its representation, kept)
-// CHECK-MESSAGES-ROWS: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_Pool' is declared to lose entries only in Destroy, but {{.*}}
 	void f_U10() { mp_Pool.f_Lookup(1)->m_V = 1; } // C (an entry written)
 };
 namespace NMine

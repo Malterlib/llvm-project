@@ -58,10 +58,6 @@ TODAY = {
     'phase_pointer_to_copy_remove_phase': ('KNOWN-FALSE-POSITIVE', 'an alias of a local copy of the state (round 215 #1, A4)'),
     'phase_reference_assign_constructor': ('KNOWN-FALSE-POSITIVE', "an alias of the own object's state in its constructor (A4)"),
     'phase_reference_clear_constructor': ('KNOWN-FALSE-POSITIVE', "an alias of the own object's state in its constructor (A4)"),
-    'phase_reference_member_assign_other': ('RESTORE-MESSAGES', "a reference member of a local refers to the actor's state (A4)"),
-    'phase_reference_member_clear_other': ('RESTORE-MESSAGES', "a reference member of a local refers to the actor's state (A4)"),
-    'phase_reference_member_move_other': ('RESTORE-MESSAGES', "a reference member of a local refers to the actor's state (A4)"),
-    'phase_reference_member_remove_other': ('RESTORE-MESSAGES', "a reference member of a local refers to the actor's state (A4)"),
     'phase_reference_move_constructor': ('KNOWN-FALSE-POSITIVE', "an alias of the own object's state in its constructor (A4)"),
     'phase_reference_remove_constructor': ('KNOWN-FALSE-POSITIVE', "an alias of the own object's state in its constructor (A4)"),
     'phase_reference_to_copy_assign_constructor': ('KNOWN-FALSE-POSITIVE', 'an alias of a local copy of the state (round 215 #1, A4)'),
@@ -83,10 +79,12 @@ def emit(Text):
     Lines.extend(Text.split('\n'))
 
 
-def row(Name, Body, Reports, Question=None):
+def row(Name, Body, Reports, Question=None, Kept=False):
     """Writes the row `Name` with the code `Body`, whose lines that the rule
     reports end with `// @<check>`; Reports is the rule's answer (a list of
-    checks, by the order of the marked lines)."""
+    checks, by the order of the marked lines). A line ending with
+    `// @<check> (kept)` is where a view of the collection is kept: reported
+    when Kept (malterlib-actor-phase, Assignment 73)."""
     Mark = TODAY.get(Name)
     if Question:
         Mark = ('QUESTION', Question)
@@ -102,6 +100,10 @@ def row(Name, Body, Reports, Question=None):
     emit('\n'.join(Header + [Text]))
     for Offset, Line in enumerate(Text.split('\n')):
         for Check in (Dispatch, Phase, Continue):
+            if Line.endswith('// @' + Check + ' (kept)'):
+                if Kept:
+                    Expected.append('%d %s' % (Start + Offset, Check))
+                continue
             if Line.endswith('// @' + Check):
                 Reported = Check in Reports
                 if Mark and Mark[0] == 'RESTORE-MESSAGES':
@@ -324,7 +326,14 @@ Aliases = [
     ('copy', 'auto Copy = mp_State;', 'Copy.m_Items', False),
     ('reference_to_copy', 'auto Copy = mp_State;\n\t\t\tauto &State = Copy;', 'State.m_Items', False),
     ('pointer_to_copy', 'auto Copy = mp_State;\n\t\t\tauto *pState = &Copy;', 'pState->m_Items', False),
-    ('reference_member', 'CStateRef Ref{mp_State};', 'Ref.m_State.m_Items', True),
+    # (Assignment 73: with the union of the walk and the phase rows the default, a holder's address kept in a local
+    # struct's reference member is a view of the collection kept where it is formed: "A non-const pointer or reference
+    # to the collection kept where it outlives the function, in a member (also a member of a member held by value, an
+    # array element, a slot reached through a member) [...] the braces of a class holding a reference, or an object made
+    # from it, is a change where it is formed. A constructor, destructor or default member initializer, which may remove
+    # themselves, report it as given away [...]. A function of the collection's phases may keep one (the phases only
+    # begin)." (actor-phase.rst at a3d189ff4e3d), and the change through it is the collection's own.)
+    ('reference_member', 'CStateRef Ref{mp_State}; // @' + Phase + ' (kept)', 'Ref.m_State.m_Items', True),
 ]
 Changes = [
     ('clear', '%s.f_Clear();'),
@@ -339,7 +348,7 @@ Contexts = [
 ]
 
 
-def phaseRow(Name, Body, Reported):
+def phaseRow(Name, Body, Reported, Kept=False):
     row(Name, '''	struct CState
 	{
 		DMibActorEntries(Destroy) TCMap<int, int> m_Items;
@@ -353,7 +362,7 @@ def phaseRow(Name, Body, Reported):
 		CState mp_State;
 
 %s
-	};''' % Body, [Phase] if Reported else [])
+	};''' % Body, [Phase] if Reported else [], Kept=Kept)
 
 
 for AName, ABefore, Path, Own in Aliases:
@@ -367,7 +376,7 @@ for AName, ABefore, Path, Own in Aliases:
             Lines2.append('\t\t\t' + '\n'.join(Changed))
             phaseRow('phase_%s_%s_%s' % (AName, CName, XName),
                      '\t\t%s\n\t\t{\n%s\n\t\t}' % (Signature, '\n'.join(Lines2)),
-                     Own and Outside)
+                     Own and Outside, Kept=XName != 'phase')
 
 # The callbacks a constructor makes: run before it returns, or kept to run
 # later.

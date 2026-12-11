@@ -88,7 +88,8 @@ struct CApp : CPhaseActor
 			m_pCurrent = p; // W (not reported by 2cf11641e6c3)
 // CHECK-MESSAGES-PHASE: :[[@LINE-1]]:17: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what {{.*}}
 		m_pCurrent = mp_Pool.f_Slot(); // W
-// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what {{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-1]]:3: warning: 'mp_Pool' is declared to lose entries only in Destroy, but is changed here in 'f{{.*}}
+// CHECK-MESSAGES-PHASE: :[[@LINE-2]]:16: warning: 'm_pCurrent' is declared to point to an entry of 'mp_Pool' (DMibActorEntriesOf), but what {{.*}}
 		m_pCurrent = &*mp_Pool.f_Iterate(); // C an element
 		m_pCurrent = mp_Pool.f_GetFirst(); // C
 	}

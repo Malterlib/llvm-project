@@ -229,5 +229,7 @@ template <typename T> void fg_CopyBoxed(TCBox<T> &_To, TCBox<T> const &_From)
 void fg_InstantiateHolders(CState &_To, CState const &_From, TCBox<CState> &_BoxTo, TCBox<CState> const &_BoxFrom)
 {
 	fg_CopyGeneric(_To, _From);
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Pool' is declared to lose entries only in Destroy, but is changed here in 'f{{.*}}
 	fg_CopyBoxed(_BoxTo, _BoxFrom);
+// CHECK-MESSAGES: :[[@LINE-1]]:2: warning: 'mp_Pool' is declared to lose entries only in Destroy, but is changed here in 'f{{.*}}
 }
