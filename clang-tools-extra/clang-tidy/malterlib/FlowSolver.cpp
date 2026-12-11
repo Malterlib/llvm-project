@@ -3841,6 +3841,12 @@ bool CFlowSolver::isExact(unsigned Place) const {
   return Impl->isExactCell(Place);
 }
 
+CValue CFlowSolver::ownerReferent(unsigned Place) {
+  CValue Owner;
+  Owner.add(Impl->placeTarget(Place));
+  return Impl->ownerReferent(Owner);
+}
+
 const CCellObject *CFlowSolver::cellObject(unsigned Place) const {
   if (Place >= Impl->Places.size() || Impl->Places[Place].Object < 0)
     return nullptr;

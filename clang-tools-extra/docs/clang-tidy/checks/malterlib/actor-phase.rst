@@ -247,7 +247,8 @@ headers that each one sees, so together they verify the whole program:
   the function from a new object, owns its own); so is replacing or moving out
   an owning pointer, like ``mp_pState = nullptr`` of a
   ``TCSharedPointer<CState>`` (an owner of ``OwnerTypes`` of the ``shared`` or
-  ``unique`` kind; any other class holds only its by-value members, whatever
+  ``unique`` kind: a shared one may hold the last reference, so replacing it
+  may destroy what it owns, reported as a removal; any other class holds only its by-value members, whatever
   its destructor does, so clearing a ``TCAutoClearPtr<CState>`` destroys
   nothing of the ``CState``), which destroys the collections and the phase
   flags of what it owns, but not a handle to an actor, and so is swapping, like
@@ -1602,7 +1603,13 @@ themselves, report it as given away: what keeps it can use it after they
 end; so is a pointer to the collection given by a reference to the pointer or
 a pointer to it (``T *&``, ``T **``), which the callee can keep or re-point.
 A ``co_return`` or ``co_yield`` of the collection's address in a coroutine
-lambda made there is the closure's, which leaves: a return there, a change. A
+lambda made there is the closure's, which leaves: a return there, a change.
+A closure that leaves and captures a local by reference leaves with what the
+stores that reach the capture put into the local (also into an element of a
+local array): a view of the collection there is kept where the closure is
+made; a store of one into the local that such a capture reaches is a change
+where it is stored (the closure may see it), as a store into a member of a
+local struct always is. A
 function of the collection's phases may keep one (the phases only begin). A member declared ``DMibActorEntries`` with the same phases may keep
 one of its own object anywhere: its own uses are checked as that collection's,
 in every unit; keeping another object's collection in it is a change of that

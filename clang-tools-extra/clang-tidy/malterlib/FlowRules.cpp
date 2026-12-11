@@ -1092,6 +1092,15 @@ private:
   /// &pItems; *ppItems = nullptr;`): every read and write of it is one the
   /// solver follows, so what is stored into it is followed too.
   bool entriesLocalFollowed(unsigned Place);
+  /// Of the local \p Place (a variable, its whole object): the stores that
+  /// capture it by reference into a closure that leaves, when every use of
+  /// its address is one (each as a reaching index entry, in block and
+  /// instruction order); empty when another use of its address exists
+  /// (Assignment 72: such a closure leaves with what the stores reaching the
+  /// capture put into the local; a store a capture reaches is a hand-out
+  /// where it is made).
+  llvm::ArrayRef<CReachingStore> entriesCapturedBy(unsigned Place);
+  llvm::DenseMap<unsigned, llvm::SmallVector<CReachingStore, 1>> CapturedBy;
   /// The collection operand of the removal freshKeyOrigin is asked for.
   const COperand *FreshRemovalOperand = nullptr;
   /// The writes of each place for freshKeyOrigin, built once per root: what
@@ -1748,6 +1757,9 @@ private:
                      llvm::SmallVectorImpl<const CXXRecordDecl *> &Classes) const;
   /// Of entriesHolder: when set, only the held members these classes declare
   /// (the classes a generic callee is generic for at a call, C1).
+  /// Of entriesHolder's object that an owner refers to (its OwnerRefers
+  /// place, which may have no type): the type the owner owns.
+  QualType HolderReferredType;
   const llvm::SmallVectorImpl<const CXXRecordDecl *> *HolderClassesOnly =
       nullptr;
   /// Where a finding of operand \p Position of \p Made is reported: of a
@@ -10788,7 +10800,80 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
         Made.Target.Kind == EOperand::Place &&
         Solver.place(Made.Target.Id).Root == ERoot::Temporary &&
         Solver.place(Made.Target.Id).Path.empty();
-    if (bFollowed)
+    // (Captured by reference into closures that leave, every use of its
+    // address such a capture (entriesCapturedBy): a store into the local is
+    // judged where it is made only when a capture reaches it (the closure
+    // may live and see it); a store before every capture is judged at each
+    // capture it reaches, as what the closure leaves with (below).)
+    bool bBeforeCaptures = false;
+    // (Into the local or a part of it, an element of a local array.)
+    // (Not a member of a local struct: a store there is a change where it
+    // is made, by the definition.)
+    int Whole = Made.Target.Kind == EOperand::Place
+                    ? static_cast<int>(Made.Target.Id)
+                    : -1;
+    while (Whole >= 0 && !Solver.place(static_cast<unsigned>(Whole)).Path.empty())
+      Whole = Solver.place(static_cast<unsigned>(Whole)).Path.back().Kind ==
+                      EStep::Element
+                  ? Solver.parentOf(static_cast<unsigned>(Whole))
+                  : -1;
+    if (!bFollowed && Whole >= 0)
+      if (const auto Captures = entriesCapturedBy(static_cast<unsigned>(Whole));
+          !Captures.empty()) {
+        llvm::SmallVector<const CInstruction *, 2> Reaching;
+        reachingIn(Captures, {CurrentBlock, CurrentIndex}, Reaching);
+        bBeforeCaptures = llvm::none_of(Reaching, [&](const CInstruction *Each) {
+          return Each != ReachingEntry && Each != ReachingAll;
+        });
+      }
+    // (The capture itself: what the stores reaching it put into the local,
+    // by THE VIEW RELATION through the local's type, kept where the closure
+    // is made.)
+    if (Made.Operands[0].Kind == EOperand::Address &&
+        llvm::any_of(entriesCapturedBy(Made.Operands[0].Id),
+                     [&](const CReachingStore &Each) {
+                       return Each.Made == &Made;
+                     })) {
+      const unsigned Local = Made.Operands[0].Id;
+      // (An object: itself, a holder, an owner by what it refers to.)
+      if (const QualType Object = Solver.placeType(Local);
+          !Object.isNull() && Object->isRecordType())
+        View(Made.Operands[0], EHow::Kept,
+             Context.getLValueReferenceType(Object), 0, true);
+      // (Of the local and of each part of it stored into.)
+      reachingIndex();
+      llvm::SmallVector<unsigned, 4> Parts;
+      for (const auto &[Part, Each] : ReachingStoresOf) {
+        int Up = static_cast<int>(Part);
+        while (Up >= 0 && Up != static_cast<int>(Local))
+          Up = !Solver.place(static_cast<unsigned>(Up)).Path.empty() &&
+                       Solver.place(static_cast<unsigned>(Up))
+                               .Path.back()
+                               .Kind == EStep::Element
+                   ? Solver.parentOf(static_cast<unsigned>(Up))
+                   : -1;
+        if (Up >= 0)
+          Parts.push_back(Part);
+      }
+      llvm::sort(Parts);
+      for (const unsigned Part : Parts) {
+        llvm::SmallVector<const CInstruction *, 4> Stores;
+        reachingStores(Part, {CurrentBlock, CurrentIndex}, Stores);
+        // (An exceptional way: every store of it.)
+        if (llvm::is_contained(Stores, ReachingAll)) {
+          Stores.clear();
+          for (const CReachingStore &Each : ReachingStoresOf.lookup(Part))
+            Stores.push_back(Each.Made);
+        }
+        for (const CInstruction *Each : Stores)
+          if (Each != ReachingEntry && Each != ReachingAll &&
+              Each->Target.Kind == EOperand::Place &&
+              Each->Target.Id == Part && !Each->Operands.empty())
+            View(Each->Operands[0], EHow::Kept, Solver.placeType(Part), 0,
+                 true);
+      }
+    }
+    if (bFollowed || bBeforeCaptures)
       break;
     // By THE VIEW RELATION through the destination's type; a whole object of
     // class type stored, as itself.
@@ -11296,6 +11381,8 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
                                   const void *At, bool bElementsOnly,
                                   bool bEnds, bool bHeldOnly) {
   using EHow = EEntriesHow;
+  const QualType Referred = HolderReferredType;
+  HolderReferredType = QualType();
   // A member itself, or a part of one: its own rows.
   bool bMemberOwn = false, bMemberByValue = false;
   if (entriesPlace(Place, bMemberOwn, bMemberByValue))
@@ -11307,6 +11394,10 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
     Place = static_cast<unsigned>(Solver.parentOf(Place));
   const CPlace &Object = Solver.place(Place);
   QualType Type = Solver.placeType(Place);
+  // (What an owner of OwnerTypes refers to, a place that may have no type:
+  // what the owner owns.)
+  if (Type.isNull())
+    Type = Referred;
   if (Type.isNull())
     return;
   Type = Type.getNonReferenceType();
@@ -11314,9 +11405,30 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
       Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
   if (!Class)
     return;
-  // The root's own local or temporary, by value: made and ended in it.
-  if (entriesOwnLocal(Place))
+  // The root's own local or temporary, by value: made and ended in it; but
+  // what an owner of it refers to is that owner's value (the solver's
+  // OwnerRefers: a copy, an assignment or a share of another owner gives
+  // what that one refers to): only its own place's `Deref` is its own; any
+  // other object it refers to is judged as that object (Assignment 72).
+  if (entriesOwnLocal(Place)) {
+    // (Handed out: given, kept, given away. Not its own end nor its
+    // replacing: what it referred to before an assignment isn't what the
+    // solver's OwnerRefers joins over the whole root, so a removal through
+    // it stays the own local's.)
+    if (!Class->hasDefinition() || ownedType(Class).isNull() ||
+        How == EHow::Removed)
+      return;
+    for (const CTarget &Target : Solver.ownerReferent(Place).Targets)
+      if (Target.kind() == ETarget::Place &&
+          !(Solver.parentOf(Target.id()) == static_cast<int>(Place) &&
+            Solver.place(Target.id()).Path.back().Kind == EStep::Deref))
+      {
+        HolderReferredType = ownedType(Class);
+        entriesHolder(Made, How, Target.id(), nullptr, At, bElementsOnly,
+                      bEnds, bHeldOnly);
+      }
     return;
+  }
   // Of the class the instruction takes it as (or one related to it), or
   // what an owner of one owns or a container of one holds (an element),
   // through which the solver steps without a dereference: not by value.
@@ -13013,6 +13125,50 @@ bool CVerification::sameForm(const COperand &Left, const COperand &Right,
     return false;
   }
   return false;
+}
+
+llvm::ArrayRef<CVerification::CReachingStore>
+CVerification::entriesCapturedBy(unsigned Place) {
+  if (const auto It = CapturedBy.find(Place); It != CapturedBy.end())
+    return It->second;
+  auto &Captures = CapturedBy[Place];
+  const CPlace &Local = Solver.place(Place);
+  if (Local.Root != ERoot::Local || !Local.Path.empty())
+    return Captures;
+  // (The closures that leave, by their places.)
+  llvm::DenseSet<unsigned> Leaving;
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Made : Block.Instructions)
+      if (Made.Op == EOp::MkClosure &&
+          static_cast<EClosure>(Made.Kind) == EClosure::Leaves &&
+          Made.Target.Kind == EOperand::Place)
+        Leaving.insert(Made.Target.Id);
+  llvm::SmallVector<CReachingStore, 1> Found;
+  for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
+    for (unsigned Index = 0; Index < IR.Blocks[Block].Instructions.size();
+         ++Index) {
+      const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+      for (unsigned k = 0; k < Made.Operands.size(); ++k) {
+        if (Made.Operands[k].Kind != EOperand::Address ||
+            Made.Operands[k].Id != Place)
+          continue;
+        // (A by-reference capture: the address bound into a member of a
+        // closure that leaves.)
+        const bool bCapture =
+            Made.Op == EOp::Store && k == 0 &&
+            static_cast<EStore>(Made.Kind) == EStore::Bind &&
+            Made.Target.Kind == EOperand::Place &&
+            isCaptureMember(Solver.place(Made.Target.Id)) &&
+            Solver.parentOf(Made.Target.Id) >= 0 &&
+            Leaving.contains(
+                static_cast<unsigned>(Solver.parentOf(Made.Target.Id)));
+        if (!bCapture)
+          return Captures;
+        Found.push_back({Block, Index, &Made, false});
+      }
+    }
+  Captures = std::move(Found);
+  return Captures;
 }
 
 bool CVerification::entriesLocalFollowed(unsigned Place) {

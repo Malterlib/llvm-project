@@ -351,6 +351,10 @@ public:
   const CCellObject *cellObject(unsigned Place) const;
   /// A function a `Function` target names.
   const FunctionDecl *functionOf(CTarget Target) const;
+  /// What the owner at \p Place refers to (with the lists: OwnerRefers, the
+  /// value its copies, assignments and shares gave it; else, or of an owner
+  /// nothing gave a value to, its own place stepped `Deref`).
+  CValue ownerReferent(unsigned Place);
 
   class CImpl;
 
