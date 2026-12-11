@@ -309,9 +309,11 @@ through a copy of it kept before, nor
   judged where its address was kept; an entry of a collection the rule follows
   and the actor are no holders handed out so. An actor given whole to generic code: at the call,
   the members of the classes of its holders the callee is generic in; what
-  generic code does to the actor's own members is judged on neither side (a
-  stated limit: the framework's own lifetime of an actor, its deletion
-  through the reference count).
+  generic code does to the whole actor (ending, destroying or deleting it) is
+  judged on neither side (a stated limit: the framework's own lifetime of an
+  actor, its deletion through the reference count), while a use of one of the
+  actor's annotated members in it, ``_App.mp_Items.f_Clear()``, is judged in
+  its body like in any function.
 How ``DMibSetInConstructor``, ``DMibActorEntriesOf`` and ``DMibStaticStorage``
 are verified, like Rust's borrow checker: one function body at a time, by a
 closed list of what each may do. Everything the list doesn't name is reported;

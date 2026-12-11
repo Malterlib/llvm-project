@@ -11226,19 +11226,29 @@ void CVerification::entriesFinding(const CInstruction &Made, EEntriesHow How,
     entriesInside(Made, How, Place, Of, At, Key, S);
     return;
   }
-  // The member of an object generic code was given (genericRoot: by a
-  // parameter generic in the member's class, the whole actor too): judged at
-  // the callers (Assignment 67, A3 and C1).
+  // The member of a holder generic code was given (genericRoot: by a
+  // parameter generic in the holder's class): judged at the callers
+  // (Assignment 67, A3 and C1). Not a member of an actor: generic code given
+  // the whole actor is exempt only for what it does to the whole object (its
+  // ending, entriesHolder); a use of one of its annotated members is judged in
+  // the body like in any function (Assignment 69, the third review's A4).
   for (int Up = static_cast<int>(Place); Up >= 0;
        Up = Solver.parentOf(static_cast<unsigned>(Up)))
     if (const CPlace &Each = Solver.place(static_cast<unsigned>(Up));
         !Each.Path.empty() && Each.Path.back().Kind == EStep::Field &&
         Each.Path.back().Declaration == Member) {
       if (const int Object = Solver.parentOf(static_cast<unsigned>(Up));
-          Object >= 0 &&
-          genericRoot(static_cast<unsigned>(Object),
-                      Solver.placeType(static_cast<unsigned>(Object))))
-        return;
+          Object >= 0) {
+        const QualType ObjectType =
+            Solver.placeType(static_cast<unsigned>(Object));
+        const CXXRecordDecl *ObjectClass =
+            ObjectType.isNull()
+                ? nullptr
+                : ObjectType.getNonReferenceType()->getAsCXXRecordDecl();
+        if (!(ObjectClass && derivesFromActorClass(ObjectClass)) &&
+            genericRoot(static_cast<unsigned>(Object), ObjectType))
+          return;
+      }
       break;
     }
   entriesJudge(Made, How, Member, bOwn, bByValue, Place, Of, At, Key, S);

@@ -70,7 +70,8 @@ template <typename t_CState> void fg_ResetActor(CRegistry &_Registry) { _Registr
 
 // C1: an actor class template made with a holder class, given whole to generic code.
 template <typename t_CApp> void fg_ResetState(t_CApp &_App) { _App.mp_State = {}; } // C
-template <typename t_CApp> void fg_ClearMember(t_CApp &_App) { _App.mp_Items.f_Clear(); } // C (the whole actor: neither side)
+template <typename t_CApp> void fg_ClearMember(t_CApp &_App) { _App.mp_Items.f_Clear(); } // W (a use of the actor's annotated member: judged in the body, Assignment 69 A4)
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
 template <typename t_CState>
 struct TCApp : CPhaseActor
 {
