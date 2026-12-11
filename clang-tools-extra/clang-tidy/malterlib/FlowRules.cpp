@@ -10609,10 +10609,12 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     // decide, a listed container's own operand; nor what is moved from,
     // swapped, exchanged or written whole, judged above; not a listed
     // container's own function, whose lists decide.)
-    // (Of a callee defined here, whose root is the other side: one without a
-    // body here is the stated limit of a holder given to a function without a
-    // body.)
-    if (Callee && Callee->isDefined() && !bUnknownCallee &&
+    // (Also of a generic callee without a body here (Assignment 68 item 2):
+    // its body, wherever it is, is exempt by the same predicate, so its call
+    // is the one place the holder's change can be judged. A callee that isn't
+    // generic in the holder is judged nothing here: its body, in the unit
+    // that defines it, judges its own uses of what it is given.)
+    if (Callee && !bUnknownCallee &&
         placementOfCallee(Callee) == EPlacement::None &&
         !(Shift && llvm::is_contained(Listed, 0u))) {
       GenericTarget = Callee;

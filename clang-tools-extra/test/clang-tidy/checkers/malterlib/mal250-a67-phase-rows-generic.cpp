@@ -40,7 +40,8 @@ struct CApp : CPhaseActor
 	void f_G4() { fg_ResetActor<CState>(mp_Registry); } // C (reported in the body)
 	void f_P1() { void (*pReset)(CState &) = &fg_Reset<CState>; pReset(mp_State); } // W (resolved: the generic callee's caller side)
 // CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
-	void f_P2() { TCFunction<void (CState &)> fReset = &fg_Reset<CState>; fReset(mp_State); } // C here (the model's call operator has no body: the stated limit of a holder given to a function without a body; STOPPED, Assignment 67 item 4)
+	void f_P2() { TCFunction<void (CState &)> fReset = &fg_Reset<CState>; fReset(mp_State); } // W (the model's call operator, generic in the class template's pack, has no body: a change at the call, decided Assignment 68 item 2)
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
 	void f_P3() { mp_pHandler->f_On(mp_State); } // W (virtual)
 // CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
 	void f_P4() { auto pReset = &CResetter::f_Reset<CState>; (mp_Resetter.*pReset)(mp_State); } // W

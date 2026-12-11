@@ -279,7 +279,8 @@ through a copy of it kept before, nor
   along that type's own structure, isn't judged in it: each call of it given
   a view of the holder that can change it by such a parameter, at any depth
   (the object it is called on, an argument, a pointer to a pointer to the
-  holder, an aggregate holding a pointer to it), of a body in the unit, is a
+  holder, an aggregate holding a pointer to it), with or without a body in the
+  unit, is a
   change of the holder's collections at the call,
   ``mp_Optional.f_Emplace()``, ``std::ranges::destroy_at(&mp_State)``,
   ``g_Reset(mp_State)``; a listed container's own function is what its list
@@ -1605,12 +1606,15 @@ pointer member. What a function with a body in the unit
 returns of its object and of what it is given is followed
 (``std::ref(It).get()`` is ``It``).
 A stated limit: a holder of the collection (or the actor) given by a
-non-const reference to a free function without a body in the unit is not
-followed there; the removal is reported in the unit that defines the callee,
-whose uses of its parameter name the annotated member (a removal through a
-holder parameter is a removal of that member, whatever object the holder is
-part of). A non-const member function of a holder without a body is a change
-at the call.
+non-const reference to a free function without a body in the unit that isn't
+generic in it is not followed there; the removal is reported in the unit that
+defines the callee, whose uses of its parameter name the annotated member (a
+removal through a holder parameter is a removal of that member, whatever
+object the holder is part of). Given to generic code without a body in the
+unit (a template whose parameter's type depends on its template parameters
+and is made of the holder's class), it is a change at the call, as of generic
+code with a body: that body is exempt in every unit. A non-const member
+function of a holder without a body is a change at the call.
 
 Replacing, clearing, detaching or moving the pointer that owns an object
 holding the collection ends it, also when that object is the actor's pimpl
