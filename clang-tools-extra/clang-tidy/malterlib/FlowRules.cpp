@@ -12979,26 +12979,10 @@ bool CVerification::sameForm(const COperand &Left, const COperand &Right,
   // owner's access is its owned object by the solver's place,
   // CInstruction::bOwnerAccess), an offset into what a pointer points to (no
   // one place: `Any`), a conversion, a conditional or a computed value: no
-  // credit, conservatively.
-  // (A stated limit, actor-phase.rst: what a function without a body in the
-  // unit gives of an owning pointer's object, an owner's other const
-  // accessor, CInstruction::bOwnerOther, is compared by how it is written:
-  // the same function of the same owner, unchanged between, given alike.)
+  // credit, conservatively. (An owner's other const accessor too,
+  // CInstruction::bOwnerOther: its result has no identity, whatever owner it
+  // is called on.)
   case EOp::Call:
-    if (A.bOwnerOther && B.bOwnerOther &&
-        A.Operands.size() == B.Operands.size() && !A.Operands.empty()) {
-      for (unsigned k = 0; k < A.Operands.size(); ++k) {
-        const COperand &Each = A.Operands[k];
-        if ((Each.Kind == EOperand::Place || Each.Kind == EOperand::Address) &&
-            !sameWrites(Each.Id, {LeftBlock, LeftIndex},
-                        {RightBlock, RightIndex}))
-          return false;
-        if (!sameForm(Each, B.Operands[k], Depth + 1))
-          return false;
-      }
-      return true;
-    }
-    return false;
   case EOp::PtrAdd:
   case EOp::Store:
   case EOp::Construct:
