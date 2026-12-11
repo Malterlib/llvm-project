@@ -10414,7 +10414,18 @@ static StringRef constructionEntryOf(const FunctionDecl *Function) {
     Named = Pattern;
   for (StringRef Entry : vocabulary().ConstructionFunctions.names()) {
     const auto [Name, Kind] = Entry.split('=');
-    const StringRef Trimmed = Name.trim();
+    StringRef Trimmed = Name.trim();
+    // (`Name/Arity`: the overload with that many parameters declared before
+    // a trailing pack, as every `Class::Name` list reads it.)
+    if (const auto [Written, Arity] = Trimmed.rsplit('/');
+        !Arity.empty() && llvm::all_of(Arity, llvm::isDigit)) {
+      unsigned Count = 0, Declared = Named->getNumParams();
+      if (Declared && Named->getParamDecl(Declared - 1)->isParameterPack())
+        --Declared;
+      if (Arity.getAsInteger(10, Count) || Declared != Count)
+        continue;
+      Trimmed = Written.trim();
+    }
     if (Trimmed.rsplit("::").second.empty()
             ? identifierTextOf(Named) == Trimmed
             : (identifierTextOf(Named) == Trimmed.rsplit("::").second &&

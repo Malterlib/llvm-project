@@ -243,10 +243,17 @@ check:
   points to (``std::construct_at``); ``alias:Name``, the member type ``Name``
   of the class the member function is called on
   (``std::vector::emplace_back=alias:value_type``). The arguments past the
-  first ``skip`` are the constructor's. malterlib-actor-phase
-  (``DMibOwnActor``) and malterlib-actor-dispatch-this verify such a call as
-  that construction, at the call; the construction inside it is its own.
-  Built in are ``NMib::fg_Construct=class``,
+  first ``skip`` are the constructor's; ``Name/Arity`` names the overloads
+  with that many parameters declared before a trailing pack.
+  malterlib-actor-phase (``DMibOwnActor``, and its phase rows: the call of
+  that class's constructor with those arguments, generic code only where a
+  constructor of the class is) and malterlib-actor-dispatch-this verify such a
+  call as that construction, at the call; the construction inside it is its
+  own. Built in are ``NMib::fg_Construct=class``,
+  ``NMib::NConcurrency::fg_ConstructActor/0=template``,
+  ``NMib::NConcurrency::fg_ConstructActor/1=template,1``,
+  ``NMib::NConcurrency::fg_ConstructDistributedActor=template,1``,
+  ``NMib::NConcurrency::CActorDistributionManagerHolder::f_ConstructActor/0=template``,
   ``NMib::fg_ConstructObject=template,1``, ``std::construct_at=pointee,1``,
   ``std::make_unique=template``, ``std::make_shared=template``,
   ``std::allocate_shared=template,1``, the ``emplace_back`` and

@@ -62,7 +62,9 @@ bool isTrustedHandleType(QualType Type, CTypeSummary *Types);
 /// union, no `mutable` member, no user-provided constructor, assignment or
 /// destructor, every member a scalar, a simple aggregate or an array of
 /// those.
-bool isSimpleAggregate(QualType Type);
+/// \p bConstructorsAllowed: also with user-provided constructors (a frame
+/// object a constructor with a body runs on, with the phase rows' lists).
+bool isSimpleAggregate(QualType Type, bool bConstructorsAllowed = false);
 /// Whether \p Method is a trusted operation of the trusted handle it is a
 /// member of (CONTRACTS.md §1.C.6): its copy and move constructors and
 /// assignments, `++`, `--`, `+=`, `-=`, `f_Next`, `f_Prev`, a const member

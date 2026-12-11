@@ -321,3 +321,39 @@ namespace NC
 		DMibActorPhase(Destroy) void f_C2() { fg_ResetFirst(mp_Holders); } // C
 	};
 }
+
+// NX: a function of ConstructionFunctions (the framework's fg_ConstructActor, built in) is the construction of its
+// class with the arguments past its skip: a constructor that isn't generic code is judged in its body, so the holder
+// given to it is nothing at the call; a generic one is generic code given it.
+namespace NMib::NConcurrency
+{
+	template <typename tf_CActor, typename ...tfp_CParams>
+	tf_CActor *fg_ConstructActor(tfp_CParams &&...p_Params);
+}
+namespace NX
+{
+	struct CInternal
+	{
+		DMibActorEntries(Destroy) NMib::NContainer::TCMap<int, int> m_Items;
+		void f_Init();
+	};
+	struct CHandler
+	{
+		CHandler(CInternal *_pInternal);
+	};
+	template <typename t_CType>
+	struct TCHandler
+	{
+		TCHandler(t_CType *_pValue) { *_pValue = t_CType{}; }
+	};
+	template <typename t_CType>
+	void fg_Generic(t_CType *_pValue);
+	void CInternal::f_Init()
+	{
+		NMib::NConcurrency::fg_ConstructActor<CHandler>(this); // C
+		NMib::NConcurrency::fg_ConstructActor<TCHandler<CInternal>>(this); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+		fg_Generic(this); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+	}
+}

@@ -67,30 +67,31 @@ private:
 
 } // namespace
 
-bool isSimpleAggregate(QualType Type) {
+bool isSimpleAggregate(QualType Type, bool bConstructorsAllowed) {
   if (Type.isNull())
     return false;
   const auto *Class = Type.getCanonicalType()->getAsCXXRecordDecl();
   if (!Class || !Class->hasDefinition())
     return false;
   Class = Class->getDefinition();
-  thread_local CClassMemo Memo;
-  if (const int *Known = Memo.find(Class))
+  thread_local CClassMemo Memo[2];
+  if (const int *Known = Memo[bConstructorsAllowed].find(Class))
     return *Known;
   // A class can't hold itself by value: no cycle.
-  return Memo.set(Class, [&] {
+  return Memo[bConstructorsAllowed].set(Class, [&] {
     if (Class->isUnion() || Class->getNumBases() || Class->getNumVBases() ||
         !Class->isTriviallyCopyable() || Class->hasMutableFields())
       return false;
     for (const CXXConstructorDecl *Constructor : Class->ctors())
-      if (Constructor->isUserProvided())
+      if (Constructor->isUserProvided() && !bConstructorsAllowed)
         return false;
     // A constructor or assignment template is user-provided too.
     for (const Decl *Each : Class->decls())
       if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each))
         if (const auto *Method =
                 dyn_cast<CXXMethodDecl>(Template->getTemplatedDecl());
-            Method && (isa<CXXConstructorDecl>(Method) ||
+            Method && ((isa<CXXConstructorDecl>(Method) &&
+                        !bConstructorsAllowed) ||
                        Method->getOverloadedOperator() == OO_Equal))
           return false;
     for (const CXXMethodDecl *Method : Class->methods())
@@ -491,6 +492,29 @@ public:
   CCellPlan run();
 
 private:
+  /// Whether a construction by a constructor with a body in the unit makes
+  /// the frame object of \p Key (its target one of its places).
+  bool constructedByBody(
+      const std::tuple<uint8_t, const void *, unsigned> &Key) const {
+    for (const CBlock &Block : IR.Blocks)
+      for (const CInstruction &Made : Block.Instructions) {
+        const auto *Constructor =
+            dyn_cast_or_null<CXXConstructorDecl>(Made.Declaration);
+        if (Made.Op != EOp::Construct || !Constructor ||
+            !Constructor->isUserProvided() || !Constructor->hasBody())
+          continue;
+        if ((Made.Target.Kind == EOperand::Place ||
+             Made.Target.Kind == EOperand::Object) &&
+            Made.Target.Id < IR.Places.size()) {
+          const CPlace &Into = IR.Places[Made.Target.Id];
+          if (Into.Path.empty() &&
+              std::make_tuple(static_cast<uint8_t>(Into.Root), Into.Anchor,
+                              Into.Context) == Key)
+            return true;
+        }
+      }
+    return false;
+  }
   const CFunctionIR &IR;
   ASTContext &Context;
   const CContractResolver &Contracts;
@@ -633,7 +657,21 @@ void CCellPass::objects() {
       Type = Place.Type;
     bool bTooDeep = false;
     bool bTooLarge = false;
-    const ECellKind Kind = cellKindOf(Type, Types, &bTooDeep, &bTooLarge);
+    ECellKind Kind = cellKindOf(Type, Types, &bTooDeep, &bTooLarge);
+    // (With the phase rows' lists, Assignment 70: a frame object a
+    // constructor with a body in the unit runs on, of a class that would be a
+    // simple aggregate but for its user-provided constructors, is one: OPEN,
+    // so that what the constructor stored into it, its summary applied at the
+    // construction, is remembered as any member function's stores are.)
+    bool bMadeByBody = false;
+    if (Kind == ECellKind::None && IR.bListFacts && !bTooDeep && !bTooLarge &&
+        constructedByBody(Key) && isSimpleAggregate(Type, true) &&
+        !holdsTrustedHandle(Type, Types) &&
+        cellDepth(Type.getCanonicalType()) <= CellDepthLimit &&
+        cellCount(Type) <= CellCountLimit) {
+      Kind = ECellKind::Aggregate;
+      bMadeByBody = true;
+    }
     if (bTooDeep && Deep.insert(Key).second)
       ++Plan.DeepObjects;
     if (Kind != ECellKind::None || (bTooLarge && Large.insert(Key).second)) {
@@ -658,6 +696,10 @@ void CCellPass::objects() {
     Object.Kind = Kind;
     Object.Type = Type;
     Object.bParameter = bParameter;
+    if (bMadeByBody) {
+      Object.bTaken = true;
+      Object.Row = "made by a constructor with a body";
+    }
     const auto Found = Whole.find(Key);
     Object.Place = Found == Whole.end() ? ~0u : Found->second;
     Plan.ByRoot[Key] = Plan.Objects.size();

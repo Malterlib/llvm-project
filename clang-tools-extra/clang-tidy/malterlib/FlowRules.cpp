@@ -10687,7 +10687,49 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
         !MethodClass.isNull() &&
         (isListedContainer(MethodClass, Context) ||
          ownerKindOf(MethodClass, Context) != EOwnerKind::None);
-    if (Callee && !bUnknownCallee && !bListsDecide &&
+    // A function of ConstructionFunctions constructs its class with the
+    // arguments past its skip: judged as that construction, a call of the
+    // class's constructor (generic in the holder only if one of its
+    // constructors is: a constructor that isn't is judged in its body where
+    // it is defined), the arguments before the skip as its own.
+    std::optional<CConstruction> Construction;
+    if (const auto *Written = dyn_cast_or_null<CallExpr>(
+            static_cast<const Stmt *>(Made.Source)))
+      Construction = constructionOf(Written, Context);
+    if (Construction && Construction->Class &&
+        Construction->Class->hasDefinition() && Callee && !bUnknownCallee &&
+        !bListsDecide) {
+      const CXXRecordDecl *Class = Construction->Class->getDefinition();
+      const unsigned First = Shift + Construction->Offset;
+      const unsigned Count =
+          Made.Operands.size() > First ? Made.Operands.size() - First : 0;
+      // (The constructor it can call with that many arguments that is code
+      // instantiated from a template, its own or its class's: generic code
+      // where it is generic in the holder (genericParameter, judged per
+      // holder); none, no generic one: judged in its body.)
+      const CXXConstructorDecl *Target = nullptr;
+      auto Consider = [&](const CXXConstructorDecl *Constructor) {
+        if (!Target && Constructor && Constructor->isUserProvided() &&
+            Constructor->getTemplateInstantiationPattern() &&
+            Constructor->getNumParams() >= Count &&
+            Constructor->getMinRequiredArguments() <= Count)
+          Target = Constructor;
+      };
+      for (const CXXConstructorDecl *Constructor : Class->ctors())
+        Consider(Constructor);
+      for (const Decl *Each : Class->decls())
+        if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each))
+          for (const FunctionDecl *Specialization : Template->specializations())
+            Consider(dyn_cast<CXXConstructorDecl>(Specialization));
+      if (Target) {
+        GenericTarget = Target;
+        GenericShift = First;
+        for (unsigned k = First; k < Made.Operands.size(); ++k)
+          Judge(Made.Operands[k], EHow::Given, nullptr, JudgeGeneric, {},
+                Target->getParamDecl(k - First)->getType(),
+                k < 32 && ((Made.RvalueBound >> k) & 1) ? 1u : 0u);
+      }
+    } else if (Callee && !bUnknownCallee && !bListsDecide &&
         placementOfCallee(Callee) == EPlacement::None &&
         !(Shift && llvm::is_contained(Listed, 0u))) {
       GenericTarget = Callee;
@@ -11109,10 +11151,15 @@ bool CVerification::genericCallee(
       Held);
   // (And the classes of a container's elements that hold such members, the
   // holders it holds: given to generic code with it, `fg_ResetVector(
-  // mp_Holders)` of a `TCVector<CState>`, Assignment 69's A2; not as the
-  // object of its own function, which the container's rows decide.)
+  // mp_Holders)` of a `TCVector<CState>`, Assignment 69's A2: of a listed
+  // container or an owner of OwnerTypes, whose elements the lists say; not as
+  // the object of its own function, which the container's rows decide. A
+  // class no list names holding a pointer to a holder points to one judged
+  // where its address was kept.)
   llvm::SmallVector<const FieldDecl *, 4> HeldFields, ElementFields;
-  if (Index != ~0u)
+  if (const QualType Whole = Type.getNonReferenceType();
+      Index != ~0u && (isListedContainer(Whole, Context) ||
+                       ownerKindOf(Whole, Context) != EOwnerKind::None))
     phaseHeldEntries(Type, HeldFields, ElementFields, Context);
   for (const FieldDecl *Field : ElementFields)
     if (const auto *Declaring = dyn_cast<CXXRecordDecl>(Field->getParent());

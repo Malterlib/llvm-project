@@ -135,7 +135,8 @@ namespace NBa
 		void f_S1() { CRef Ref; Ref.f_Set(*this); const_cast<CMap *>(Ref.m_p)->f_Clear(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
 		void f_S2() { CRef Ref; Ref.f_Set(*this); (void)Ref.m_p->f_FindEqual(1); } // C
-		void f_S3() { CMade Made(*this); const_cast<CMap *>(Made.m_p)->f_Clear(); } // W by the definition: STOPPED, unreported
+		void f_S3() { CMade Made(*this); const_cast<CMap *>(Made.m_p)->f_Clear(); } // W (the constructor's stores remembered: Assignment 70)
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
 	};
 	inline void CRef::f_Set(CApp const &_App) { m_p = &_App.mp_Items; }
 	inline CMade::CMade(CApp const &_App) : m_p(&_App.mp_Items) {}

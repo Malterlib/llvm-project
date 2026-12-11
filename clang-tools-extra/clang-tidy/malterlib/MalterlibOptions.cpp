@@ -524,8 +524,18 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> BuiltInLists[] = {
     {"ElementTypeAliases",
      "value_type;mapped_type;element_type;CData;CValue;CChar"},
     {"KeyTypeAliases", "key_type;CKey"},
+    // (Assignment 70) The framework's actor constructions
+    // (Concurrency/Source/Actor/Malterlib_Concurrency_Manager.h,
+    // DistributedActor/Malterlib_Concurrency_DistributedActor.h): the actor
+    // class, the first template argument, made with the arguments past the
+    // holder's construction or the distribution manager.
     {"ConstructionFunctions",
      "NMib::fg_Construct=class;NMib::fg_ConstructObject=template,1;"
+     "NMib::NConcurrency::fg_ConstructActor/0=template;"
+     "NMib::NConcurrency::fg_ConstructActor/1=template,1;"
+     "NMib::NConcurrency::fg_ConstructDistributedActor=template,1;"
+     "NMib::NConcurrency::CActorDistributionManagerHolder::f_ConstructActor/0="
+     "template;"
      "std::construct_at=pointee,1;std::make_unique=template;"
      "std::make_shared=template;std::allocate_shared=template,1;"
      "std::vector::emplace_back=alias:value_type;"
