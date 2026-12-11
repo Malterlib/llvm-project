@@ -1590,8 +1590,11 @@ element, a slot reached through a member), a reference member's initializer
 reference, or an object made from it, is a change where it is formed. A
 constructor, destructor or default member initializer, which may remove
 themselves, report it as given away: what keeps it can use it after they
-end. A function of the collection's phases may keep one (the phases only
-begin). A member declared ``DMibActorEntries`` with the same phases may keep
+end; so is a pointer to the collection given by a reference to the pointer or
+a pointer to it (``T *&``, ``T **``), which the callee can keep or re-point.
+A ``co_return`` or ``co_yield`` of the collection's address in a coroutine
+lambda made there is the closure's, which leaves: a return there, a change. A
+function of the collection's phases may keep one (the phases only begin). A member declared ``DMibActorEntries`` with the same phases may keep
 one of its own object anywhere: its own uses are checked as that collection's,
 in every unit; keeping another object's collection in it is a change of that
 collection where it is kept.
@@ -1607,6 +1610,10 @@ formed, also when the result is only kept in a local and cast back.
 Converted to a pointer to const (``const void *`` included, as ``memcpy``'s
 source), the address of the collection, of a holder or of the actor is only
 read; a stated limit: the copy of its bytes that makes is outside this rule.
+Made a pointer to its own class again (a cast back, ``static_cast<CMap *>(
+const_cast<void *>(pRaw))``), it designates the collection, as the pointer it
+was made from did: no conversion of its address; what is done through it is
+judged where it is done (only read, a read; a change, a change there).
 A view of the collection is any pointer or reference from which its storage
 (the collection itself, or a data member of its class: its implementation)
 is reached through pointers and references at any depth: a pointer to a
@@ -1623,7 +1630,9 @@ them), is not a view of the collection. A reference or pointer that any other
 function of it gives (a lookup, a const function or a harmless one by the
 table below) is a view of its representation, whatever its type: also a
 reference to its own number (``int &f_CountRef()``) or a pointer to its own
-pointer member. What a function with a body in the unit
+pointer member. A write through such a view, also one that is neither given,
+kept nor returned (``*mp_Map.f_Unlisted() = {}``), is a change where it is
+written. What a function with a body in the unit
 returns of its object and of what it is given is followed
 (``std::ref(It).get()`` is ``It``).
 A stated limit: a holder of the collection (or the actor) given by a

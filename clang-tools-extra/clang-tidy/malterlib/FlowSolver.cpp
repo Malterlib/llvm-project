@@ -2901,6 +2901,19 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
         break;
       }
       case EPointer::Bits:
+        // (With the lists: bytes made a pointer to the class of the object
+        // they point to again, `static_cast<CMap *>(pRaw)`, designate that
+        // object as the pointer they were made from did.)
+        if (IR.bListFacts && Target.kind() == ETarget::Place &&
+            !Instruction.Type.isNull() &&
+            Instruction.Type->getAsCXXRecordDecl() &&
+            !Places[Target.id()].Type.isNull() &&
+            Places[Target.id()].Type.getNonReferenceType()->getAsCXXRecordDecl() &&
+            !unrelatedClasses(Places[Target.id()].Type, Instruction.Type)) {
+          Result.add(Target);
+          break;
+        }
+        [[fallthrough]];
       case EPointer::ToInt:
         // An integer, or other bytes, carries the targets of the pointer it
         // was made from (CONTRACTS.md §1.C.1), but not as a view: a view

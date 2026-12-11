@@ -171,3 +171,60 @@ namespace NH
 		}
 	};
 }
+
+// NV: made a pointer to its own class again (a cast back from `void *`), the address designates the collection: only
+// read, a read; written through, a change where written.
+namespace NV
+{
+	struct CApp : CPhaseActor
+	{
+		DMibActorEntries(Destroy) NMib::NContainer::TCMap<int, int> mp_Items;
+		void const *fp_Raw() const { return &mp_Items; }
+		void f_V1()
+		{
+			auto Copy = *static_cast<NMib::NContainer::TCMap<int, int> *>(const_cast<void *>(fp_Raw())); // C
+			(void)Copy;
+		}
+		void f_V2()
+		{
+			static_cast<NMib::NContainer::TCMap<int, int> *>(const_cast<void *>(fp_Raw()))->f_Clear(); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+		}
+	};
+}
+
+// NL: a loop's variable is one node within one turn: the key made fresh for its collection is credited while the
+// variable isn't written between the key's making, the add and the removal; a write between ends it.
+namespace NL
+{
+	using CKeyed = NMib::NContainer::TCMap<NMib::NStr::CStr, int>;
+	struct CNode
+	{
+		DMibActorEntries(Destroy, Owner) CKeyed m_Owned;
+		CNode *m_pNext = nullptr;
+	};
+	struct CApp : CPhaseActor
+	{
+		CNode *mp_pFirst = nullptr;
+		void f_L1()
+		{
+			for (CNode *pNode = mp_pFirst; pNode; pNode = pNode->m_pNext)
+			{
+				auto Key = fg_RandomID(pNode->m_Owned);
+				pNode->m_Owned[Key];
+				pNode->m_Owned.f_Remove(Key); // C
+			}
+		}
+		void f_L2()
+		{
+			for (CNode *pNode = mp_pFirst; pNode && pNode->m_pNext;)
+			{
+				auto Key = fg_RandomID(pNode->m_Owned);
+				pNode->m_Owned[Key];
+				pNode = pNode->m_pNext;
+				pNode->m_Owned.f_Remove(Key); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+			}
+		}
+	};
+}

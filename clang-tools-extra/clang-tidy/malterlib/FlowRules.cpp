@@ -1070,7 +1070,8 @@ private:
   /// Whether \p Left and \p Right are written alike: registers each made by
   /// one instruction of the same operation and declaration or index (a
   /// `ptradd` of the same constant offset, bOffsetKnown) of operands alike,
-  /// down to the same places.
+  /// down to the same places, each loaded with no write of it on a way from
+  /// \p Left's load to \p Right's (\p Left comes first: the fresh key's).
   bool sameForm(const COperand &Left, const COperand &Right, unsigned Depth);
   /// Whether the root adds an entry by the key in the place \p Key (its
   /// local, as the call of FreshKeyFunctions \p Fresh made it: its operand
@@ -10770,6 +10771,30 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     }
     if (!Of || Made.Operands.empty())
       break;
+    // (A pointer's bits made a pointer to the class of the object it points
+    // to again, `static_cast<CMap *>(pRaw)`, designate that object: no
+    // conversion of its address (one to `void *` was judged where formed; one
+    // to `const void *` only reads), the solver follows it.)
+    if (static_cast<EPointer>(Made.Kind) == EPointer::Bits &&
+        !Made.Type.isNull())
+      if (const CXXRecordDecl *To = classOf(Made.Type);
+          To && To->hasDefinition()) {
+        bool bAll = false;
+        for (const CTarget &Target :
+             Solver.valueOf(S, Made.Operands[0]).Targets) {
+          const CXXRecordDecl *Each =
+              Target.kind() == ETarget::Place
+                  ? classOf(Solver.placeType(Target.id()))
+                  : nullptr;
+          bAll = Each && Each->hasDefinition() &&
+                 (Each->getCanonicalDecl() == To->getCanonicalDecl() ||
+                  Each->isDerivedFrom(To) || To->isDerivedFrom(Each));
+          if (!bAll)
+            break;
+        }
+        if (bAll)
+          break;
+      }
     const unsigned Changeable = Of & JudgeChangeable;
     if (bHandOuts)
       Judge(Made.Operands[0], EHow::Kept, nullptr, JudgeMember | Changeable);
@@ -11891,7 +11916,11 @@ bool CVerification::entriesOwnLocal(unsigned Place) const {
     case EStep::Base:
     case EStep::Element:
       break;
+    // (Somewhere in a listed collection's representation (`Any` 3, also
+    // through its own pointers): the copy's own.)
     case EStep::Any:
+      if (Each.Path.back().Index == 3)
+        break;
       return false;
     case EStep::Deref: {
       bool bOwned = false;
@@ -12688,40 +12717,55 @@ bool CVerification::writtenBetween(llvm::ArrayRef<CReachingStore> Stores,
                                    std::pair<unsigned, unsigned> First,
                                    std::pair<unsigned, unsigned> Second) {
   reachingIndex();
-  if (Stores.empty() || Second.first >= IR.Blocks.size())
+  const unsigned Count = IR.Blocks.size();
+  if (Stores.empty() || First.first >= Count || Second.first >= Count)
     return false;
-  // Back from the second, each way ending at the first: a write met is
-  // between them.
-  auto Within = [&](unsigned Block, unsigned From, unsigned Limit) {
-    return llvm::any_of(Stores, [&](const CReachingStore &Each) {
-      return Each.Block == Block && Each.Index >= From && Each.Index < Limit;
-    });
-  };
+  // The ways from the first to the second that don't pass the first again
+  // (which makes it anew: a key, the object a pointer is loaded as).
+  // Entered: the blocks such a way enters by an edge (the first's own block
+  // entered again runs only up to the first). Leads: the blocks whose end
+  // leads to the second by such a way (the first's block: from its end only).
+  llvm::BitVector Entered(Count), Leads(Count);
   llvm::SmallVector<unsigned, 16> Work;
-  llvm::DenseSet<unsigned> Searched;
-  auto Before = [&](unsigned Block) {
-    for (const auto &[Predecessor, bExceptional] : ReachingPredecessors[Block])
-      if (ReachingReached[Predecessor] && Searched.insert(Predecessor).second)
-        Work.push_back(Predecessor);
-  };
-  if (Second.first == First.first && First.second < Second.second)
-    return Within(Second.first, First.second + 1, Second.second);
-  if (Within(Second.first, 0, Second.second))
-    return true;
-  Before(Second.first);
-  while (!Work.empty()) {
-    const unsigned Block = Work.pop_back_val();
-    const unsigned End = IR.Blocks[Block].Instructions.size();
-    if (Block == First.first) {
-      if (Within(Block, First.second + 1, End))
-        return true;
-      continue;
+  auto Push = [&](llvm::BitVector &Set, unsigned Block) {
+    if (Block < Count && !Set.test(Block)) {
+      Set.set(Block);
+      if (Block != First.first)
+        Work.push_back(Block);
     }
-    if (Within(Block, 0, End))
-      return true;
-    Before(Block);
-  }
-  return false;
+  };
+  for (const CEdge &Edge : IR.Blocks[First.first].Successors)
+    Push(Entered, Edge.Block);
+  while (!Work.empty())
+    for (const CEdge &Edge : IR.Blocks[Work.pop_back_val()].Successors)
+      Push(Entered, Edge.Block);
+  // (Entered from its top, the second's block runs the first before it when
+  // both are in it, the first earlier.)
+  if (!(Second.first == First.first && First.second < Second.second))
+    for (const auto &[Predecessor, bExceptional] :
+         ReachingPredecessors[Second.first])
+      Push(Leads, Predecessor);
+  while (!Work.empty())
+    for (const auto &[Predecessor, bExceptional] :
+         ReachingPredecessors[Work.pop_back_val()])
+      Push(Leads, Predecessor);
+  return llvm::any_of(Stores, [&](const CReachingStore &Each) {
+    const unsigned Block = Each.Block, Index = Each.Index;
+    if (Block == First.first) {
+      // After the first in its block, on to the second (in the block, or
+      // from its end); or in the block entered again, before the first and
+      // before the second that comes earlier in it.
+      if (Index > First.second)
+        return (Block == Second.first && Second.second > First.second &&
+                Index < Second.second) ||
+               Leads.test(Block);
+      return Entered.test(Block) && Block == Second.first &&
+             Second.second < First.second && Index < Second.second;
+    }
+    return Entered.test(Block) &&
+           ((Block == Second.first && Index < Second.second) ||
+            Leads.test(Block));
+  });
 }
 
 bool CVerification::derefsUnchanged(unsigned Place,
@@ -12786,7 +12830,7 @@ bool CVerification::freshKeyAdded(unsigned Key, const CInstruction &Fresh,
         if ((Of >= 0 && Into >= 0 &&
              withoutBases(static_cast<unsigned>(Of)) ==
                  withoutBases(static_cast<unsigned>(Into))) ||
-            sameForm(Made.Operands[Fact.Operand], Given, 0))
+            sameForm(Given, Made.Operands[Fact.Operand], 0))
           return true;
       }
     }
@@ -12840,16 +12884,11 @@ bool CVerification::sameForm(const COperand &Left, const COperand &Right,
   case EOp::Deref:
   case EOp::Addr:
     return sameForm(A.Target, B.Target, Depth + 1);
-  // (Not of a local, which may be given another value between: the places
-  // tell those apart; but a local reference, which is never bound again.)
+  // (Of a local, which may be given another value between, the same
+  // identity: loaded from it with no write of it on a way between, a loop's
+  // variable within one turn (Assignment 70; the places tell other values
+  // apart); a local reference is never bound again.)
   case EOp::Load:
-    if (A.Target.Kind == EOperand::Place &&
-        Solver.place(A.Target.Id).Root == ERoot::Local &&
-        Solver.place(A.Target.Id).Path.empty())
-      if (const auto *Local = dyn_cast_or_null<VarDecl>(
-              static_cast<const Decl *>(Solver.place(A.Target.Id).Anchor));
-          !Local || !Local->getType()->isReferenceType())
-        return false;
     // (Loaded from the same place with the same writes reaching both: a
     // write of it or of what it is part of between them, or a call that may
     // write it, ends the identity.)
@@ -12878,8 +12917,26 @@ bool CVerification::sameForm(const COperand &Left, const COperand &Right,
   // CInstruction::bOwnerAccess), an offset into what a pointer points to (no
   // one place: `Any`), a conversion, a conditional or a computed value: no
   // credit, conservatively.
-  case EOp::PtrAdd:
+  // (A stated limit, actor-phase.rst: what a function without a body in the
+  // unit gives of an owning pointer's object, an owner's other const
+  // accessor, CInstruction::bOwnerOther, is compared by how it is written:
+  // the same function of the same owner, unchanged between, given alike.)
   case EOp::Call:
+    if (A.bOwnerOther && B.bOwnerOther &&
+        A.Operands.size() == B.Operands.size() && !A.Operands.empty()) {
+      for (unsigned k = 0; k < A.Operands.size(); ++k) {
+        const COperand &Each = A.Operands[k];
+        if ((Each.Kind == EOperand::Place || Each.Kind == EOperand::Address) &&
+            !sameWrites(Each.Id, {LeftBlock, LeftIndex},
+                        {RightBlock, RightIndex}))
+          return false;
+        if (!sameForm(Each, B.Operands[k], Depth + 1))
+          return false;
+      }
+      return true;
+    }
+    return false;
+  case EOp::PtrAdd:
   case EOp::Store:
   case EOp::Construct:
   case EOp::Pointer:
