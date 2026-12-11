@@ -2824,6 +2824,11 @@ void CFlowSolver::CImpl::calleeStores(CState &S, const FunctionDecl *Callee,
         const CPlace &Root = Places[Places[Target.id()].Root].Place;
         if (Root.Root != ERoot::Local && Root.Root != ERoot::Temporary)
           continue;
+        // (Outside the cell invariant by its shape: a union member, a virtual
+        // or repeated base, an anonymous member (the decided cases); an
+        // object of a cell shape too large for the cells is an open item.)
+        if (isConstructedCellShape(Places[Places[Target.id()].Root].Type))
+          continue;
         if (llvm::any_of(Stored.Targets, [&](const CTarget Each) {
               return Each.kind() == ETarget::Place && viewOfFollowed(Each.id());
             })) {
