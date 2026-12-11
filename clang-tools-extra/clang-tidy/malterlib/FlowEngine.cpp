@@ -177,12 +177,21 @@ public:
       // at first (the empty result); every summary being made from the
       // one on the stack above it depends on it.
       bOpen = true;
-      Open.back()->Consulted =
-          std::min(Open.back()->Consulted, static_cast<unsigned>(Made.Depth));
+      consult(static_cast<unsigned>(Made.Depth));
       return Made.Solver.get();
     }
     if (Made.bFinal)
       return Made.Solver.get();
+    // A summary that isn't final, made from summaries still being made on
+    // the stack: made once per round of each of them (Rounds). While every
+    // round it read from is the stack's round there, a solve of it again
+    // reads the same summaries and gives the same one (from its own as it
+    // starts, a fixed point): the one made is the answer, also an empty one.
+    if (Made.Entry && current(Made)) {
+      for (const auto &[Depth, Round] : Made.Rounds)
+        consult(Depth);
+      return Made.Solver.get();
+    }
     if (!Made.Entry) {
       CRoot Root;
       Root.Kind = ERootKind::Function;
@@ -210,10 +219,12 @@ public:
     // arguments, every member they hold).
     const unsigned Depth = static_cast<unsigned>(Open.size());
     Made.Depth = static_cast<int>(Depth);
+    Made.Rounds.clear();
     Open.push_back(&Made);
     unsigned Below = ~0u;
     for (unsigned Round = 0;; ++Round) {
       Made.Consulted = ~0u;
+      Made.Round = ++nRounds;
       auto Solver = std::make_unique<CFlowSolver>(*Made.Entry->IR, Engine.Context,
                                                   Engine.Contracts, *this);
       Solver->solve();
@@ -240,8 +251,15 @@ public:
     if (Made.Solver && Made.Solver->stats().PhaseCuts)
       Made.Solver.reset();
     Made.bFinal = Below == ~0u;
-    if (!Made.bFinal)
-      Open.back()->Consulted = std::min(Open.back()->Consulted, Below);
+    // (Of the rounds read, those of the summaries still on the stack.)
+    llvm::erase_if(Made.Rounds, [&](const std::pair<unsigned, uint64_t> &Read) {
+      return Read.first >= Depth;
+    });
+    if (Made.bFinal)
+      Made.Rounds.clear();
+    else
+      for (const auto &[Read, Round] : Made.Rounds)
+        consult(Read);
     return Made.Solver.get();
   }
 
@@ -281,7 +299,31 @@ private:
     int Depth = -1;
     unsigned Consulted = ~0u;
     bool bFinal = false;
+    /// While it is on the stack, its round being solved (a number of the
+    /// run's, never reused); of a summary that isn't final, each summary on
+    /// the stack it read (directly or through another summary that isn't
+    /// final), by its depth, with that summary's round then.
+    uint64_t Round = 0;
+    llvm::SmallVector<std::pair<unsigned, uint64_t>, 4> Rounds;
   };
+  /// A summary being made read the one at \p Depth on the stack (in the round
+  /// that one is in): the innermost summary being made depends on it.
+  void consult(unsigned Depth) {
+    CCallee &Asker = *Open.back();
+    Asker.Consulted = std::min(Asker.Consulted, Depth);
+    const std::pair<unsigned, uint64_t> Read{Depth, Open[Depth]->Round};
+    if (!llvm::is_contained(Asker.Rounds, Read))
+      Asker.Rounds.push_back(Read);
+  }
+  /// Whether each round \p Made (not final) read is still the stack's.
+  bool current(const CCallee &Made) const {
+    return llvm::all_of(Made.Rounds,
+                        [&](const std::pair<unsigned, uint64_t> &Read) {
+                          return Read.first < Open.size() &&
+                                 Open[Read.first]->Round == Read.second;
+                        });
+  }
+  uint64_t nRounds = 0;
   llvm::DenseMap<const FunctionDecl *, std::unique_ptr<CCallee>> Callees;
   /// The summaries being made, the outermost first.
   std::vector<CCallee *> Open;
