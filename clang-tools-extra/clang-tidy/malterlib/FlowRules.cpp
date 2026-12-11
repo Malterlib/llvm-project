@@ -9885,6 +9885,26 @@ bool CVerification::entriesOwnRoot(const CPlace &Made, size_t &First,
       bThisItself = Captured == ThisCapture;
       Class = referredClass(Captured);
       First = 2;
+    } else if (IR.Kind == ERootKind::Block) {
+      // (Assignment 69) An Objective-C block's `this` is the object of the
+      // member function it is written in (its captured `this`; its captured
+      // variables are its fields of their declarations, not members): the
+      // own object, its body verified as part of that function's. Inside a
+      // lambda, not told here.
+      if (Made.Path.empty() || Made.Path[0].Kind != EStep::Field ||
+          !isa_and_nonnull<FieldDecl>(Made.Path[0].Declaration))
+        return false;
+      const DeclContext *In = isa_and_nonnull<DeclContext>(IR.Owner)
+                                  ? cast<DeclContext>(IR.Owner)
+                                  : nullptr;
+      while (In && isa<BlockDecl>(In))
+        In = In->getParent();
+      const auto *Written = dyn_cast_or_null<CXXMethodDecl>(In);
+      if (!Written || Written->getParent()->isLambda() ||
+          !Written->isImplicitObjectMemberFunction())
+        return false;
+      bThisItself = true;
+      Class = Written->getParent();
     } else if (IR.Kind != ERootKind::Function &&
                IR.Kind != ERootKind::DefaultInitializer)
       return false;
@@ -10651,15 +10671,20 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
       GenericShift = Shift;
       for (unsigned k = 0; k < Made.Operands.size(); ++k) {
         if (llvm::is_contained(Listed, k) ||
-            (k < 32 && (((Made.RvalueBound | Made.Replaced) >> k) & 1)))
+            (k < 32 && ((Made.Replaced >> k) & 1)))
           continue;
         QualType Through;
         if (k < Shift)
           Through = Method->getThisType();
         else if (k - Shift < Callee->getNumParams())
           Through = Callee->getParamDecl(k - Shift)->getType();
+        // (Bound to an rvalue reference: the object itself is what is moved
+        // from, judged above; what it refers or points to, from depth 1, is
+        // given to the generic code as any operand's: `fg_Keep(&mp_State)`
+        // of a forwarding `T &&` (Assignment 69).)
         Judge(Made.Operands[k], EHow::Given, nullptr, JudgeGeneric, {},
-              Through);
+              Through,
+              k < 32 && ((Made.RvalueBound >> k) & 1) ? 1u : 0u);
       }
     }
     break;
@@ -10983,6 +11008,23 @@ bool CVerification::genericCallee(
         genericParameter(Callee, Index, Class, Context))
       Classes.push_back(Class);
   return !Classes.empty();
+}
+
+/// Whether \p Place is reached from the member \p Member the phase rows
+/// follow through a dereference of a pointer of its own (its implementation
+/// behind its own pointer member, `mp_Pool.mp_pImpl->m_Count`): what is done
+/// there can't be followed and is given away, in any function
+/// (actor-phase.rst: "to anything else ... a change through it ... is
+/// reported as given away"; Assignment 69).
+static bool pastOwnPointer(const CPlace &Place, const FieldDecl *Member) {
+  for (size_t i = 0; i < Place.Path.size(); ++i)
+    if (Place.Path[i].Kind == EStep::Field &&
+        Place.Path[i].Declaration == Member)
+      return llvm::any_of(llvm::ArrayRef<CStep>(Place.Path).drop_front(i + 1),
+                          [](const CStep &Step) {
+                            return Step.Kind == EStep::Deref;
+                          });
+  return false;
 }
 
 /// Whether \p Place is in an entry of a member the phase rows follow (an
@@ -11477,8 +11519,10 @@ void CVerification::entriesRepresentation(const CInstruction &Made,
     if (entriesOwnRoot(Written, First, bThisItself, Start))
       entriesOwnPath(Written, First, static_cast<size_t>(i) + 1, bThisItself,
                      Start, bOwn, bByValue);
-    entriesJudge(Made, EEntriesHow::Removed, Member, bOwn, bByValue, -1,
-                 nullptr, At, nullptr, nullptr);
+    entriesJudge(Made,
+                 pastOwnPointer(Written, Member) ? EEntriesHow::Away
+                                                 : EEntriesHow::Removed,
+                 Member, bOwn, bByValue, -1, nullptr, At, nullptr, nullptr);
     return;
   }
 }
@@ -11605,8 +11649,12 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
         bool bOwn = false, bByValue = false;
         if (!entriesPlace(Place, bOwn, bByValue))
           if (const FieldDecl *Member = entriesStorage(Place, bOwn, bByValue)) {
-            entriesJudge(Made, How, Member, bOwn, bByValue, -1, nullptr, At,
-                         nullptr, nullptr);
+            entriesJudge(Made,
+                         pastOwnPointer(Solver.place(Place), Member)
+                             ? EEntriesHow::Away
+                             : How,
+                         Member, bOwn, bByValue, -1, nullptr, At, nullptr,
+                         nullptr);
             continue;
           }
         entriesFinding(Made, How, Place, Of, At);

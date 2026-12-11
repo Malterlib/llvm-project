@@ -237,3 +237,22 @@ namespace NBd
 	};
 	inline void CHelper::f_Advance() { m_pApp->mp_pCur = m_pApp->mp_pOther; }
 }
+
+// Item 1 (the family's new kinds): an Objective-C block's `this` is the own object of the member function it is
+// written in (its body verified as that function's); a pointer to a holder bound to a forwarding `T &&` of generic code
+// is a view of the holder given to it (depth 1, past the move of the pointer itself).
+namespace NF
+{
+	template <typename t_CType> void fg_KeepForward(t_CType &&_Value);
+	struct CApp : CPhaseActor
+	{
+		DMibActorEntries(Destroy) CMap mp_Items;
+		CState mp_State;
+		DMibActorPhase(Destroy) void f_B1() { ^{ mp_Items.f_Clear(); }(); } // C
+		void f_B2() { ^{ mp_Items.f_Clear(); }(); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+		void f_K1() { fg_KeepForward(&mp_State); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+		DMibActorPhase(Destroy) void f_K2() { fg_KeepForward(&mp_State); } // C
+	};
+}
