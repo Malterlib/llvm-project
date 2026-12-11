@@ -239,7 +239,12 @@ headers that each one sees, so together they verify the whole program:
   phase flags it holds, also through an owning pointer (not what an
   rvalue-reference parameter refers to, which its caller gave to be moved
   from, judged at the caller); a local copy of it, ``auto Copy =
-  mp_State``, has collections of its own; so is replacing or moving out
+  mp_State``, has collections of its own (a copy by value of the holder:
+  through a local owner of the ``shared``, ``weak`` or ``pointer`` kind of
+  ``OwnerTypes``, ``auto pLocal = mp_pState``, also one assigned from another,
+  a weak one locked, the object is the one the owner it was made from
+  refers to, here the actor's own; a local ``unique`` owner, or one made in
+  the function from a new object, owns its own); so is replacing or moving out
   an owning pointer, like ``mp_pState = nullptr`` of a
   ``TCSharedPointer<CState>`` (an owner of ``OwnerTypes`` of the ``shared`` or
   ``unique`` kind; any other class holds only its by-value members, whatever
@@ -312,8 +317,10 @@ through a copy of it kept before, nor
   when its layout can hold one: a data member, a pointer or reference to one,
   storage that can hold anything, a class declared only; a pointer of the
   ``pointer`` kind of ``OwnerTypes``, ``TCAutoClearPtr``, refers to one object
-  it doesn't own and holds none); one reached through a pointer loaded from memory was
-  judged where its address was kept; an entry of a collection the rule follows
+  it doesn't own: ending or clearing it removes nothing, and its ``*``, ``->``
+  and listed accesses give the object it refers to, like a pointer member
+  loaded, never the own object); one reached through a pointer loaded from
+  memory was judged where its address was kept; an entry of a collection the rule follows
   (an inner collection of a nested annotated one, the stated limit) and the
   actor are no holders handed out so. An actor given whole to generic code: at the call,
   the members of the classes of its holders the callee is generic in; what

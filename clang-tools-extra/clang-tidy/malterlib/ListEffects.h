@@ -195,6 +195,18 @@ QualType ownedType(const CXXRecordDecl *Record);
 /// (`operator->`, `operator*`, `f_Get()`, by its declaration, not its name),
 /// that type; else null.
 QualType ownerAccessOf(const FunctionDecl *Callee);
+/// Of an owner of OwnerTypes of the `pointer` kind (PointerOwnerTypes, the
+/// phase rows' only): when \p Callee is one of its accesses (named as
+/// ownerAccessOf's are, const, taking nothing, returning a reference or a
+/// pointer), the type it refers to (what the reference or pointer refers to);
+/// else null. It gives the object the pointer refers to, which it doesn't
+/// own (Assignment 71, the fourth review's A2 / C1).
+QualType referredAccessOf(const FunctionDecl *Callee);
+/// Whether \p Record is an owner of OwnerTypes a copy of which refers to the
+/// object its source refers to: of the `shared` or `weak` kind (ownerKindOf)
+/// or of the `pointer` kind (PointerOwnerTypes); and the type it refers to,
+/// its class template's first type argument, into \p Referred (null: none).
+bool referringOwner(const CXXRecordDecl *Record, QualType *Referred = nullptr);
 
 /// The members that \p Holds is true of that an object of \p Type holds,
 /// also in the objects it holds by value or owns through an owning pointer

@@ -1,0 +1,73 @@
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
+
+// Assignment 71 (the phase rows; the fourth review's A1 and A2): what a local owner refers to follows the owner's
+// value, by its kind (OwnerTypes): a copy of a shared or weak one, or of one of the `pointer` kind, refers to what
+// its source refers to; a `pointer`-kind owner's accesses give the object it refers to. W: reported, C: not.
+#include "malterlib-actor-phase.h"
+using namespace NMib::NConcurrency;
+using CMap = TCMap<int, int>;
+struct CState { DMibActorEntries(Destroy) CMap m_Items; };
+// (The lit options' OwnerTypes by name: TCAutoClearPtr=pointer, TCWeakPointer=weak, TCUniquePointer=unique.)
+namespace NA71
+{
+template <typename t_CType>
+struct TCAutoClearPtr
+{
+	t_CType *m_pObject = nullptr;
+	t_CType *operator -> () const;
+	t_CType &operator * () const;
+	TCAutoClearPtr &operator = (t_CType *_pObject);
+};
+template <typename t_CType>
+struct TCWeakPointer
+{
+	NMib::NStorage::TCSharedPointer<t_CType> f_Lock() const;
+};
+template <typename t_CType>
+struct TCUniquePointer
+{
+	TCUniquePointer();
+	TCUniquePointer(TCUniquePointer &&_Other);
+	t_CType *operator -> () const;
+	t_CType &operator * () const;
+};
+}
+template <typename t_CValue>
+void fg_Reset(t_CValue &_Value) { _Value = t_CValue{}; }
+struct CApp : CPhaseActor
+{
+	NMib::NStorage::TCSharedPointer<CState> mp_pState;
+	NA71::TCWeakPointer<CState> mp_pWeak;
+	NA71::TCAutoClearPtr<CState> mp_pAuto;
+	NA71::TCUniquePointer<CState> mp_pUnique;
+	// A1: a local copy of a shared owner refers to the actor's own state.
+	void f_S1() { auto pLocal = mp_pState; pLocal->m_Items.f_Clear(); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+	void f_S2() { auto pLocal = mp_pState; *pLocal = {}; } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+	void f_S4() { auto pLocal = mp_pState; [&] { pLocal->m_Items.f_Clear(); }(); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:47: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+	void f_S5() { NMib::NStorage::TCSharedPointer<CState> pLocal(new CState); pLocal->m_Items.f_Clear(); } // C
+	void f_S6() { NMib::NStorage::TCSharedPointer<CState> pLocal; pLocal = mp_pState; pLocal->m_Items.f_Clear(); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:84: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+	DMibActorPhase(Destroy) void f_S7() { auto pLocal = mp_pState; pLocal->m_Items.f_Clear(); } // C (the own state, in its phase)
+	void f_S8() { auto pLocal = mp_pState; auto pOther = pLocal; pOther->m_Items.f_Clear(); } // W (a copy of a copy)
+// CHECK-MESSAGES: :[[@LINE-1]]:63: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+	// A weak owner locked: the object it refers to (not the actor's own).
+	void f_W1() { auto pLocal = mp_pWeak.f_Lock(); pLocal->m_Items.f_Clear(); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+	DMibActorPhase(Destroy) void f_W2() { auto pLocal = mp_pWeak.f_Lock(); pLocal->m_Items.f_Clear(); } // W (another object)
+// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+	// A unique owner moved into a local: the move-out is the holder's sink; what the local owns is its own.
+	void f_U1() { auto pLocal = fg_Move(mp_pUnique); pLocal->m_Items.f_Clear(); } // W (the move-out on this line)
+// CHECK-MESSAGES: :[[@LINE-1]]:30: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+	// A2: a `pointer`-kind owner's accesses give the object it refers to; a copy refers to the same.
+	void f_P1() { fg_Reset(*mp_pAuto); } // W (generic code given a view of a holder)
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+	DMibActorPhase(Destroy) void f_P2() { fg_Reset(*mp_pAuto); } // W (another object's)
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+	void f_P3() { auto pLocal = mp_pAuto; pLocal->m_Items.f_Clear(); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+	DMibActorPhase(Destroy) void f_P4() { mp_pAuto->m_Items.f_Clear(); } // W (another object's)
+// CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
+};

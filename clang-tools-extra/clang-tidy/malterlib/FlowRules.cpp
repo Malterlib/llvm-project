@@ -10683,10 +10683,14 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     const QualType MethodClass =
         OfMethod ? Context.getCanonicalTagType(OfMethod->getParent())
                  : QualType();
+    // (And an access of an owner of the `pointer` kind: the rows' fact of
+    // what it refers to, referredAccessOf; its other functions, a keeping
+    // `operator=` given an address, are generic code as any template's.)
     const bool bListsDecide =
         !MethodClass.isNull() &&
         (isListedContainer(MethodClass, Context) ||
-         ownerKindOf(MethodClass, Context) != EOwnerKind::None);
+         ownerKindOf(MethodClass, Context) != EOwnerKind::None ||
+         !referredAccessOf(Callee).isNull());
     // A function of ConstructionFunctions constructs its class with the
     // arguments past its skip: judged as that construction, a call of the
     // class's constructor (generic in the holder only if one of its

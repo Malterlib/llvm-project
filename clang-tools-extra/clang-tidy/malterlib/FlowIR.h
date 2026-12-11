@@ -228,6 +228,22 @@ enum class EPointer : uint8_t {
 enum class ESuspend : uint8_t { Initial, Await, Yield, Final };
 /// Of a construction.
 enum class EConstruct : uint8_t { Plain, Delegating, Inherited };
+
+/// With the lists (the phase rows): what a call or construction does to the
+/// value of an owner that refers to what another one does (an owner of
+/// OwnerTypes of the `shared`, `weak` or `pointer` kind: a copy refers to the
+/// same object; Assignment 71, the fourth review's A1). None: nothing of that.
+/// Copy: a construction of one given another (copy, move or converting): the
+/// object made refers to what operand 0 refers to. Assign: an assignment of
+/// one given another: operand 0 refers to what operand 1 refers to, too.
+/// Share: a const member function of one giving one by value that refers to
+/// the same type (a lock of a weak owner, a share as const): the result
+/// refers to what its object refers to. Made: a construction of one given
+/// anything else (a pointer, or nothing): the object made refers to its own
+/// (its place stepped `Deref`: the object it was given, or what it is given
+/// later by what the solver doesn't follow), so that an assignment later
+/// adds to what it refers to.
+enum class EOwnerValue : uint8_t { None, Copy, Assign, Share, Made };
 /// Of a computation, what the branch refinement of the solver reads: a
 /// comparison of pointers (`==`, `!=`), a negation, a pointer's truth.
 enum class ECompute : uint8_t { Other, Equal, NotEqual, Not, Truth };
@@ -293,6 +309,8 @@ struct CInstruction {
   /// through to what it owns (Assignment 69, the third review's A3: a
   /// `f_GetFallback()` may give another object).
   bool bOwnerOther = false;
+  /// Of a call or construct, with the lists: EOwnerValue.
+  EOwnerValue OwnerValue = EOwnerValue::None;
   /// The register it defines, 0 of none.
   unsigned Result = 0;
   /// Of each evaluation whose operands the language doesn't sequence that it

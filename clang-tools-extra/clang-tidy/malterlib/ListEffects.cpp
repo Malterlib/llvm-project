@@ -643,25 +643,65 @@ bool givesBackGiven(const FunctionDecl *Callee) {
          isNamedAs(Callee, "::std::assume_aligned");
 }
 
-QualType ownerAccessOf(const FunctionDecl *Callee) {
-  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+/// Whether \p Method is an owner's access by its name, never by its
+/// declaration alone (Assignment 69, the third review's A3): `operator*` and
+/// `operator->` of every owner, and the functions OwnerAccessMethods names
+/// (`f_Get`); another const function giving a pointer to the owned type,
+/// `f_GetFallback()`, may give another object. Const, of an implicit object,
+/// taking nothing, giving a reference or a pointer.
+static bool namedOwnerAccess(const CXXMethodDecl *Method) {
   if (!Method || !Method->isConst() ||
       !Method->isImplicitObjectMemberFunction() || Method->getNumParams() != 0)
-    return {};
-  // An access by its name, never by its declaration alone (Assignment 69, the
-  // third review's A3): `operator*` and `operator->` of every owner, and the
-  // functions OwnerAccessMethods names (`f_Get`); another const function giving
-  // a pointer to the owned type, `f_GetFallback()`, may give another object.
+    return false;
   if (Method->getOverloadedOperator() != OO_Star &&
       Method->getOverloadedOperator() != OO_Arrow &&
       llvm::none_of(vocabulary().OwnerAccessMethods.names(),
                     [&](StringRef Entry) {
                       return namesMemberFunction(Method, Entry);
                     }))
+    return false;
+  const QualType Result = Method->getReturnType();
+  return Result->isReferenceType() || Result->isPointerType();
+}
+
+bool referringOwner(const CXXRecordDecl *Record, QualType *Referred) {
+  if (Referred)
+    *Referred = QualType();
+  if (!Record)
+    return false;
+  const ASTContext &Context = Record->getASTContext();
+  const QualType Type = Context.getCanonicalTagType(Record);
+  const EOwnerKind Kind = ownerKindOf(Type, Context);
+  if (Kind != EOwnerKind::Shared && Kind != EOwnerKind::Weak &&
+      !matchesTypeName(Type, vocabulary().PointerOwnerTypes.names(), Context))
+    return false;
+  if (Referred)
+    if (const auto *Specialization =
+            dyn_cast<ClassTemplateSpecializationDecl>(Record))
+      for (const TemplateArgument &Argument :
+           Specialization->getTemplateArgs().asArray())
+        if (Argument.getKind() == TemplateArgument::Type) {
+          *Referred = Argument.getAsType();
+          break;
+        }
+  return true;
+}
+
+QualType referredAccessOf(const FunctionDecl *Callee) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+  if (!namedOwnerAccess(Method) ||
+      !matchesTypeName(
+          Method->getASTContext().getCanonicalTagType(Method->getParent()),
+          vocabulary().PointerOwnerTypes.names(), Method->getASTContext()))
+    return {};
+  return Method->getReturnType()->getPointeeType();
+}
+
+QualType ownerAccessOf(const FunctionDecl *Callee) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+  if (!namedOwnerAccess(Method))
     return {};
   const QualType Result = Method->getReturnType();
-  if (!Result->isReferenceType() && !Result->isPointerType())
-    return {};
   const QualType Owned = ownedType(Method->getParent());
   if (Owned.isNull() ||
       Owned.getCanonicalType().getUnqualifiedType() !=

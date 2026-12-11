@@ -45,6 +45,44 @@
 
 namespace clang::tidy::malterlib::flow {
 
+/// EOwnerValue of a call (\p bConstruct: a construction) of \p Callee: by
+/// the declarations of its class and parameters (referringOwner), never by
+/// a name.
+static EOwnerValue ownerValueOf(bool bConstruct, const FunctionDecl *Callee) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+  QualType Referred;
+  if (!Method || !referringOwner(Method->getParent(), &Referred))
+    return EOwnerValue::None;
+  auto Owner = [](QualType Type) {
+    return referringOwner(
+        Type.getNonReferenceType()->getAsCXXRecordDecl());
+  };
+  if (bConstruct) {
+    if (!isa<CXXConstructorDecl>(Method))
+      return EOwnerValue::None;
+    return Method->getNumParams() >= 1 &&
+                   Owner(Method->getParamDecl(0)->getType())
+               ? EOwnerValue::Copy
+               : EOwnerValue::Made;
+  }
+  if (!Method->isImplicitObjectMemberFunction())
+    return EOwnerValue::None;
+  if (Method->getOverloadedOperator() == OO_Equal &&
+      Method->getNumParams() == 1 &&
+      Owner(Method->getParamDecl(0)->getType()))
+    return EOwnerValue::Assign;
+  const QualType Result = Method->getReturnType();
+  QualType Gives;
+  if (Method->isConst() && !Result->isReferenceType() &&
+      referringOwner(Result->getAsCXXRecordDecl(), &Gives) &&
+      !Referred.isNull() && !Gives.isNull() &&
+      Referred.getCanonicalType().getUnqualifiedType() ==
+          Gives.getCanonicalType().getUnqualifiedType())
+    return EOwnerValue::Share;
+  return EOwnerValue::None;
+}
+
+
 namespace {
 
 /// Whether a destructor of \p Class with no exception specification
@@ -8101,14 +8139,19 @@ void CLowering::markListEffects() {
         Made.bStandardInert = standardCallsNothing(Called);
       // An owner's access whose body isn't here (its body, where it is, is
       // summarized instead).
+      // (Of a `pointer`-kind owner, referredAccessOf: what it refers to, the
+      // same step, which the rows' own-object walk takes as a pointer's.)
       if (Made.Op == EOp::Call && Method && !Callee->isDefined())
-        if (const QualType Owned = ownerAccessOf(Callee); !Owned.isNull()) {
+        if (QualType Owned = ownerAccessOf(Callee);
+            !Owned.isNull() ||
+            !(Owned = referredAccessOf(Callee)).isNull()) {
           Made.bOwnerAccess = true;
           IR.OwnedTypes[Context.getCanonicalTagType(Method->getParent())
                             .getTypePtr()] = Owned;
         } else if (Method->isConst() &&
                    !ownedType(Method->getParent()).isNull())
           Made.bOwnerOther = true;
+      Made.OwnerValue = ownerValueOf(Made.Op == EOp::Construct, Callee);
       const CMemberCall Call = memberCallOf(Made.Source, true);
       // The object a member function is called on, as written.
       if (Shift && !Made.Operands.empty()) {
