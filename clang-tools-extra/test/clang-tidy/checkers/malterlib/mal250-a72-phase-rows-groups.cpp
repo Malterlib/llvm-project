@@ -121,3 +121,18 @@ namespace NR
 	};
 }
 
+// NZ: a pointer stepped by a constant zero is the same place.
+namespace NZ
+{
+	struct CApp : CPhaseActor
+	{
+		DMibActorEntries(Destroy) TCPool<CE> mp_Pool;
+		void f_Z1() { (&mp_Pool + 0)->mp_Count = 0; } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_Pool' is declared to lose entries only in Destroy, but {{.*}}
+		void f_Z2() { auto *pPool = &mp_Pool + 0; pPool->mp_Count = 0; } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'mp_Pool' is declared to lose entries only in Destroy, but {{.*}}
+		void f_Z3() { int Count = (&mp_Pool + 0)->mp_Count; (void)Count; } // C
+		DMibActorPhase(Destroy) void f_Z4() { (&mp_Pool + 0)->mp_Count = 0; } // C
+	};
+}
+

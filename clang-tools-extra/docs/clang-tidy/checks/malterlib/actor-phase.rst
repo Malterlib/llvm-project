@@ -1703,7 +1703,8 @@ argument). The holder's
 address, ``&E``, ``std::addressof(E)``, ``this``, or what an owning pointer
 gives of what it owns (``f_Get()``, ``*p``, ``p->``), is followed by the walk
 that follows the collection's own aliases, one walk: through the conversions
-that keep it, a conditional, an offset (``p + 0``), a local, also one pointed
+that keep it, a conditional, an offset (``p + 0``, the same object, also for
+the collection itself), a local, also one pointed
 elsewhere on some paths only (it may still be the holder), a pointer to that
 local, a local array's element, and a function given it that gives back a
 pointer of its class (``std::to_address``, ``std::launder``). Where an address

@@ -3132,6 +3132,12 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
         Result.add(Target);
         continue;
       }
+      // (With the lists: a step by a constant zero, `&mp_M + 0`, is the same
+      // place. CInstruction::bZeroStep.)
+      if (IR.bListFacts && Instruction.bZeroStep) {
+        Result.add(Target);
+        continue;
+      }
       // Somewhere in the array the pointer is into, never the same
       // element: of an element, the element `*`; of anything else,
       // somewhere in or around the object (SOLVER.md §3).
