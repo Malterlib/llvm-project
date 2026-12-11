@@ -13,6 +13,7 @@ struct TCPool
 	int mp_Count = 0;
 	CPoolStorage *mp_pImpl = nullptr;
 	void f_Clear();
+	int *f_Unlisted();
 	TCPool();
 	~TCPool();
 };
@@ -36,6 +37,10 @@ namespace NR
 // CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_pRef' is declared to lose entries only in Destroy, but {{.*}}
 		void f_R4() { int Count = mp_pRef->mp_Count; (void)Count; } // C
 		DMibActorPhase(Destroy) void f_R5() { mp_pRef->mp_Count = 0; } // C
+		void f_R6() { *mp_pRef->f_Unlisted() = 0; } // W (a write through a view of its representation)
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_pRef' is declared to lose entries only in Destroy, but {{.*}}
+		void f_R7() { mp_pKept = mp_pRef->f_Unlisted(); } // W (kept)
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_pRef' is declared to lose entries only in Destroy, but {{.*}}
 	};
 }
 

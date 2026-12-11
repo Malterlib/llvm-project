@@ -11566,11 +11566,19 @@ void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
   bool bRepresentation = false;
   if (Place >= 0) {
     const CPlace &Inside = Solver.place(static_cast<unsigned>(Place));
-    for (size_t i = 0; i + 1 < Inside.Path.size() && !bRepresentation; ++i)
-      bRepresentation = Inside.Path[i].Kind == EStep::Field &&
-                        Inside.Path[i].Declaration == Member &&
-                        Inside.Path[i + 1].Kind == EStep::Any &&
-                        Inside.Path[i + 1].Index == 3;
+    // (Of a member that names its referent, past the dereference naming
+    // it, representationOf.)
+    for (size_t i = 0; i + 1 < Inside.Path.size() && !bRepresentation; ++i) {
+      if (Inside.Path[i].Kind != EStep::Field ||
+          Inside.Path[i].Declaration != Member)
+        continue;
+      size_t Next = i + 1;
+      if (entriesReferring(Member) && Inside.Path[Next].Kind == EStep::Deref)
+        ++Next;
+      bRepresentation = Next < Inside.Path.size() &&
+                        Inside.Path[Next].Kind == EStep::Any &&
+                        Inside.Path[Next].Index == 3;
+    }
   }
   if (Of && !bRepresentation) {
     QualType Type = Member->getType().getNonReferenceType();
@@ -11654,17 +11662,24 @@ void CVerification::entriesRepresentation(const CInstruction &Made,
     size_t Next = 0;
     const CXXRecordDecl *Collection = representationOf(
         Written.Path, static_cast<size_t>(i), Member, Next);
-    if (!Collection || Next >= Written.Path.size() ||
-        Written.Path[Next].Kind != EStep::Field)
+    if (!Collection || Next >= Written.Path.size())
       return;
-    const auto *Data =
-        dyn_cast_or_null<FieldDecl>(Written.Path[Next].Declaration);
-    const auto *Declaring =
-        Data ? dyn_cast<CXXRecordDecl>(Data->getParent()) : nullptr;
-    if (!Declaring || !Collection->hasDefinition() ||
-        !(Declaring->getCanonicalDecl() == Collection->getCanonicalDecl() ||
-          Collection->isDerivedFrom(Declaring)))
-      return;
+    // (Somewhere in its representation, what a function of it on neither
+    // entry list gives, `*mp_Map.f_Unlisted() = 0`: `Any` 3; else a data
+    // member of its class.)
+    if (!(Written.Path[Next].Kind == EStep::Any &&
+          Written.Path[Next].Index == 3)) {
+      if (Written.Path[Next].Kind != EStep::Field)
+        return;
+      const auto *Data =
+          dyn_cast_or_null<FieldDecl>(Written.Path[Next].Declaration);
+      const auto *Declaring =
+          Data ? dyn_cast<CXXRecordDecl>(Data->getParent()) : nullptr;
+      if (!Declaring || !Collection->hasDefinition() ||
+          !(Declaring->getCanonicalDecl() == Collection->getCanonicalDecl() ||
+            Collection->isDerivedFrom(Declaring)))
+        return;
+    }
     // Of the root's own local by value: the copy's own collection.
     if ((Written.Root == ERoot::Local || Written.Root == ERoot::Temporary) &&
         std::none_of(Written.Path.begin(), Written.Path.begin() + i,
