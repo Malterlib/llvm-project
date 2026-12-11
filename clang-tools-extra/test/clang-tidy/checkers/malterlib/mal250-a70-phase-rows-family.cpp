@@ -228,3 +228,63 @@ namespace NL
 		}
 	};
 }
+
+// NG: a call written on a class no list names is judged as any other call (its generic callee too): a member function
+// of a class template made with the holder's class, a final override with a body, is generic code given the holder,
+// a change at the call; a generic lambda is never called in place, its body judged as a body of its own.
+namespace NG
+{
+	struct CHolder
+	{
+		DMibActorEntries(Destroy) NMib::NContainer::TCMap<int, int> m_Items;
+	};
+	template <typename t_CType>
+	struct TCBaseTaker
+	{
+		virtual void f_Take(t_CType &_Value) = 0;
+	};
+	template <typename t_CType>
+	struct TCFinalTaker final : TCBaseTaker<t_CType>
+	{
+		void f_Take(t_CType &_Value) final { _Value = t_CType{}; }
+	};
+	struct CApp : CPhaseActor
+	{
+		CHolder mp_Holder;
+		void f_G1() { TCFinalTaker<CHolder>().f_Take(mp_Holder); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+		DMibActorPhase(Destroy) void f_G2() { TCFinalTaker<CHolder>().f_Take(mp_Holder); } // C
+		DMibActorPhase(Destroy) void f_G3()
+		{
+			auto fReset = [](auto &_Value) { _Value = {}; }; // W (in its body)
+// CHECK-MESSAGES: :[[@LINE-1]]:37: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+			fReset(mp_Holder);
+		}
+	};
+}
+
+// NE: a pointer member whose address the root itself keeps (a default member initializer a constructor runs): what
+// may write it through that address is modelled, the fresh key credited when nothing writes it between.
+namespace NE
+{
+	using CKeyed = NMib::NContainer::TCMap<NMib::NStr::CStr, int>;
+	struct CNode
+	{
+		DMibActorEntries(Destroy, Owner) CKeyed m_Owned;
+	};
+	struct CKeep
+	{
+		CNode **m_ppNode = nullptr;
+	};
+	struct CApp : CPhaseActor
+	{
+		CNode *mp_pCur = nullptr;
+		CKeep mp_Keep{&mp_pCur};
+		CApp()
+		{
+			auto Key = fg_RandomID(mp_pCur->m_Owned);
+			mp_pCur->m_Owned[Key];
+			mp_pCur->m_Owned.f_Remove(Key); // C
+		}
+	};
+}

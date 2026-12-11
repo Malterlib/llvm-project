@@ -3872,7 +3872,6 @@ bool CVerification::inPlaceClosure(unsigned Closure) const {
 }
 
 static const CXXRecordDecl *classOf(QualType Type);
-static bool writtenUnlistedAway(const CInstruction::CListFact &Fact);
 
 void CVerification::inPlaceCapture(const CInstruction &Instruction,
                                    const FieldDecl *Field, unsigned Closure,
@@ -10367,10 +10366,11 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
       if (Fact.Operand >= Made.Operands.size() ||
           Fact.Receiver != EListReceiver::Collection)
         continue;
-      // (A call written on a class no list names that gives its object away
-      // by the call itself: a listed collection's row where the object is
-      // one derived from it; the rest of the call as any other's.)
-      if (!writtenUnlistedAway(Fact))
+      // (A call written on a class no list names, `rBase.f_Clear()`: a
+      // listed collection's row only where the object is one derived from
+      // it; the rest of the call is judged as any other's, its generic
+      // callee's too.)
+      if (!Fact.bWrittenUnlisted)
         Listed.push_back(Fact.Operand);
       const COperand &Operand = Made.Operands[Fact.Operand];
       // An entry added by a key: to which collection, in this state (the
@@ -10675,7 +10675,19 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     // is the one place the holder's change can be judged. A callee that isn't
     // generic in the holder is judged nothing here: its body, in the unit
     // that defines it, judges its own uses of what it is given.)
-    if (Callee && !bUnknownCallee &&
+    // (Nor a member function of a listed container or of an owner of
+    // OwnerTypes, by the class it is a member of: what the lists and the
+    // owner rows say of it, `operator->` of an owner made with the holder's
+    // class.)
+    const auto *OfMethod = dyn_cast_or_null<CXXMethodDecl>(Callee);
+    const QualType MethodClass =
+        OfMethod ? Context.getCanonicalTagType(OfMethod->getParent())
+                 : QualType();
+    const bool bListsDecide =
+        !MethodClass.isNull() &&
+        (isListedContainer(MethodClass, Context) ||
+         ownerKindOf(MethodClass, Context) != EOwnerKind::None);
+    if (Callee && !bUnknownCallee && !bListsDecide &&
         placementOfCallee(Callee) == EPlacement::None &&
         !(Shift && llvm::is_contained(Listed, 0u))) {
       GenericTarget = Callee;
@@ -12029,38 +12041,6 @@ void CVerification::entriesCleared(const CInstruction &Made,
   CurrentIndex = Index;
 }
 
-/// Whether \p Fact is of a call written on a class no list names that gives
-/// its object away by the call itself (given a callable, virtual, its result
-/// what isn't followed): the row of a listed collection derived from it, not
-/// a listed container's own function.
-static bool writtenUnlistedAway(const CInstruction::CListFact &Fact) {
-  if (!Fact.bWrittenUnlisted)
-    return false;
-  switch (Fact.Effect) {
-  case EListEffect::GivenCallable:
-  case EListEffect::Virtual:
-  case EListEffect::GivesUnfollowed:
-    return true;
-  case EListEffect::Consumes:
-  case EListEffect::ConstObject:
-  case EListEffect::MovesElements:
-  case EListEffect::Removes:
-  case EListEffect::Lookup:
-  case EListEffect::Adds:
-  case EListEffect::MakesValue:
-  case EListEffect::MakesIterator:
-  case EListEffect::IsCollection:
-  case EListEffect::MakesView:
-  case EListEffect::NotListed:
-  case EListEffect::ElementAccess:
-  case EListEffect::Harmless:
-  case EListEffect::Copies:
-  case EListEffect::UnlinksEntry:
-    return false;
-  }
-  return false;
-}
-
 /// Whether \p Place names one object: no step to any element or into an
 /// unknown position (`Any`, an element of an index not known).
 static bool freshKeyExact(const CPlace &Place) {
@@ -12127,7 +12107,7 @@ void CVerification::freshKeyIndex() {
             Made.ListEffects, [](const CInstruction::CListFact &Fact) {
               return Fact.Operand == 0 &&
                      Fact.Receiver == EListReceiver::Collection &&
-                     !writtenUnlistedAway(Fact);
+                     !Fact.bWrittenUnlisted;
             });
         for (unsigned k = 0; k < Made.Operands.size(); ++k) {
           bool bChanges = false;
@@ -12436,7 +12416,19 @@ bool CVerification::keyWrites(unsigned Place,
     const unsigned Each = static_cast<unsigned>(At);
     const bool bOwnObject = Solver.place(Each).Root == ERoot::This &&
                             Solver.place(Each).Path.empty();
-    if (!(bThisSeen && bOwnObject) &&
+    // (A pointer member whose address the unit takes: what may write it
+    // through that address is modelled below, aliasWrites, also of an
+    // address the root itself keeps, `mp_Helper{&mp_pCur}` in a
+    // constructor.)
+    const CPlace &Written = Solver.place(Each);
+    const auto *Aliased =
+        !Written.Path.empty() && Written.Path.back().Kind == EStep::Field
+            ? dyn_cast_or_null<FieldDecl>(Written.Path.back().Declaration)
+            : nullptr;
+    const bool bAliasModelled = Aliased &&
+                                Aliased->getType()->isPointerType() &&
+                                memberAddressTaken(Aliased);
+    if (!(bThisSeen && bOwnObject) && !bAliasModelled &&
         (KeyEscapes.contains(Each) || BoundPlaces.contains(Each)))
       return false;
     if (const auto It = KeyWritesOf.find(Each); It != KeyWritesOf.end())
@@ -12525,7 +12517,7 @@ CVerification::aliasWrites(const FieldDecl *Field) {
                          [](const CInstruction::CListFact &Fact) {
                            return Fact.Operand == 0 &&
                                   Fact.Receiver == EListReceiver::Collection &&
-                                  !writtenUnlistedAway(Fact);
+                                  !Fact.bWrittenUnlisted;
                          }))
           break;
         const auto *Called = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
@@ -12628,7 +12620,7 @@ CVerification::objectWrites(const FieldDecl *Field) {
                          [](const CInstruction::CListFact &Fact) {
                            return Fact.Operand == 0 &&
                                   Fact.Receiver == EListReceiver::Collection &&
-                                  !writtenUnlistedAway(Fact);
+                                  !Fact.bWrittenUnlisted;
                          }))
           break;
         const auto *Called = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
