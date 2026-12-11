@@ -252,6 +252,11 @@ EntryAddingMethods:
   - 'NMine::TCMap::f_Add=none'
   - 'NMine::TCMap::f_TryEmplace=entry'
   - 'NMine::TCMap::f_InsertWithHint=none,1'
+  # (Assignment 69) An arity per overload: the hinted f_TryEmplace takes the key
+  # second; the const operator[] of the model is a lookup, never an adder.
+  - 'NA69B::TCMap::operator[]=entry'
+  - 'NA69B::TCMap::f_TryEmplace/1=entry'
+  - 'NA69B::TCMap::f_TryEmplace/2=entry,1'
 # The functions that make a key that no other entry of a collection has.
 FreshKeyFunctions:
   - fg_RandomID
@@ -546,7 +551,13 @@ malterlib-no-zero-bit-scan.AssumeMacros:
 # allocator, isn't one. An entry names a class or a
 # template by its own name: one that names an alias, CAliasEntryPointer,
 # registers nothing.
+# (Assignment 69) The member functions of an owner that give what it owns,
+# besides operator* and operator->: the tests' owners' f_Get.
+OwnerAccessMethods:
+  - 'NA69::TCOwner::f_Get'
+  - 'NHolderMoves::TCUniquePointer::f_Get'
 OwnerTypes:
+  - 'NA69::TCOwner=unique'
   - TCSharedPointer=shared
   - CAliasEntryPointer=shared
   - TCWeakPointer=weak

@@ -16,6 +16,7 @@
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringExtras.h"
 
 namespace clang::tidy::malterlib {
 
@@ -177,11 +178,11 @@ bool isLookupOperator(OverloadedOperatorKind Operator) {
   return Operator == OO_Subscript || Operator == OO_Call;
 }
 
-const Expr *insertedKeyOf(const CMemberCall &Call) {
+const Expr *insertedKeyOf(const CMemberCall &Call, bool bExact) {
   const CXXMethodDecl *Method = Call ? Call->getMethodDecl() : nullptr;
   if (!Method)
     return nullptr;
-  const CEntryListing Listing = entryListingOf(Method);
+  const CEntryListing Listing = entryListingOf(Method, bExact);
   return Listing.bAdds && Listing.KeyIndex < Call->getNumArgs()
              ? Call->getArg(Listing.KeyIndex)
              : nullptr;
@@ -286,9 +287,13 @@ static bool givenCallable(const CMemberCall &Call) {
 }
 
 /// Whether \p Method is the member function \p Entry of a list names,
-/// `Class::Name`: of a class template's specialization by its template's
-/// member, its class by its qualified name (hasQualifiedName), the function by
-/// its name or, of an operator, its spelling (`operator[]`, `operator()`).
+/// `Class::Name[/Arity]`: of a class template's specialization by its
+/// template's member, its class by its qualified name (hasQualifiedName), the
+/// function by its name or, of an operator, its spelling (`operator[]`,
+/// `operator()`); every overload of that name, or with `/Arity` only those
+/// DECLARED with that many parameters before a parameter pack that ends them
+/// (`try_emplace(Key, Args...)` has 1, `try_emplace(Hint, Key, Args...)` 2;
+/// Assignment 69).
 static bool namesMemberFunction(const FunctionDecl *Method, StringRef Entry) {
   const auto *Member = dyn_cast_or_null<CXXMethodDecl>(Method);
   if (!Member)
@@ -298,6 +303,15 @@ static bool namesMemberFunction(const FunctionDecl *Method, StringRef Entry) {
   if (const auto *Pattern = dyn_cast_or_null<CXXMethodDecl>(
           Member->getTemplateInstantiationPattern()))
     Named = Pattern;
+  if (const auto [Written, Arity] = Entry.trim().rsplit('/');
+      !Arity.empty() && llvm::all_of(Arity, llvm::isDigit)) {
+    unsigned Count = 0, Declared = Named->getNumParams();
+    if (Declared && Named->getParamDecl(Declared - 1)->isParameterPack())
+      --Declared;
+    if (Arity.getAsInteger(10, Count) || Declared != Count)
+      return false;
+    Entry = Written;
+  }
   const auto [Class, Name] = Entry.trim().rsplit("::");
   if (Name.empty())
     return false;
@@ -340,18 +354,33 @@ const ParmVarDecl *unlinkedParameterOf(const CXXMethodDecl *Method) {
   return nullptr;
 }
 
-CEntryListing entryListingOf(const FunctionDecl *Method) {
+CEntryListing entryListingOf(const FunctionDecl *Method, bool bExact) {
   CEntryListing Listing;
   if (!Method)
     return Listing;
+  // (Not exact, the walk's: every overload of a name, the first entry naming
+  // it; Assignment 69.)
+  auto Names = [&](StringRef Entry) {
+    if (!bExact)
+      if (const auto [Written, Arity] = Entry.trim().rsplit('/');
+          !Arity.empty() && llvm::all_of(Arity, llvm::isDigit))
+        Entry = Written;
+    return namesMemberFunction(Method, Entry);
+  };
   for (StringRef Entry : vocabulary().EntryGivingMethods.names())
-    if (namesMemberFunction(Method, Entry)) {
+    if (Names(Entry)) {
       Listing.bGivesEntry = true;
       break;
     }
+  // (A const member function never adds, whatever list names it: a const
+  // `operator[]` is a lookup, an entry only by EntryGivingMethods; Assignment
+  // 69, the third review's B'.)
+  if (const auto *Member = dyn_cast<CXXMethodDecl>(Method);
+      bExact && Member && Member->isConst())
+    return Listing;
   for (StringRef Entry : vocabulary().EntryAddingMethods.names()) {
     const auto [Name, Rest] = Entry.split('=');
-    if (!namesMemberFunction(Method, Name))
+    if (!Names(Name))
       continue;
     const auto [Kind, IndexText] = Rest.split(',');
     Listing.bAdds = true;
@@ -619,6 +648,17 @@ QualType ownerAccessOf(const FunctionDecl *Callee) {
   if (!Method || !Method->isConst() ||
       !Method->isImplicitObjectMemberFunction() || Method->getNumParams() != 0)
     return {};
+  // An access by its name, never by its declaration alone (Assignment 69, the
+  // third review's A3): `operator*` and `operator->` of every owner, and the
+  // functions OwnerAccessMethods names (`f_Get`); another const function giving
+  // a pointer to the owned type, `f_GetFallback()`, may give another object.
+  if (Method->getOverloadedOperator() != OO_Star &&
+      Method->getOverloadedOperator() != OO_Arrow &&
+      llvm::none_of(vocabulary().OwnerAccessMethods.names(),
+                    [&](StringRef Entry) {
+                      return namesMemberFunction(Method, Entry);
+                    }))
+    return {};
   const QualType Result = Method->getReturnType();
   if (!Result->isReferenceType() && !Result->isPointerType())
     return {};
@@ -656,53 +696,91 @@ public:
   bool shouldVisitImplicitCode() const { return true; }
   bool shouldVisitLambdaBody() const { return true; }
 
-  /// The member \p E names, as an lvalue (through parentheses).
+  /// \p E through what keeps it the same glvalue: parentheses and the
+  /// implicit conversions to the same object (no-op, to a base or a derived
+  /// class).
+  static const Expr *same(const Expr *E) {
+    while (E) {
+      E = E->IgnoreParens();
+      const auto *Cast = dyn_cast<ImplicitCastExpr>(E);
+      if (!Cast || !Cast->isGLValue() ||
+          (Cast->getCastKind() != CK_NoOp &&
+           Cast->getCastKind() != CK_DerivedToBase &&
+           Cast->getCastKind() != CK_UncheckedDerivedToBase &&
+           Cast->getCastKind() != CK_BaseToDerived))
+        return E;
+      E = Cast->getSubExpr();
+    }
+    return E;
+  }
+  /// The data member \p E names (a member access or, forming a pointer to
+  /// it, its qualified name), through same().
+  static const FieldDecl *named(const Expr *E) {
+    E = same(E);
+    if (const auto *Member = dyn_cast_or_null<MemberExpr>(E))
+      return dyn_cast<FieldDecl>(Member->getMemberDecl());
+    if (const auto *Reference = dyn_cast_or_null<DeclRefExpr>(E))
+      return dyn_cast<FieldDecl>(Reference->getDecl());
+    return nullptr;
+  }
   void taken(const Expr *E) {
-    if (!E)
-      return;
-    if (const auto *Member = dyn_cast<MemberExpr>(E->IgnoreParens()))
-      if (const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl()))
-        Fields.insert(Field->getCanonicalDecl());
+    if (const FieldDecl *Field = named(E))
+      Fields.insert(Field->getCanonicalDecl());
   }
-  bool VisitUnaryOperator(UnaryOperator *Operator) {
-    if (Operator->getOpcode() == UO_AddrOf)
-      taken(Operator->getSubExpr());
-    return true;
+  /// Whether \p Parent uses its operand \p Child (a member named) only as
+  /// what the IR loads, stores or calls a member function on in place: THE
+  /// CLOSED LIST of uses that don't take the member's address; every other
+  /// use takes it (Assignment 69, the third review's B': a reference
+  /// binding, `&`, a structured binding, a pointer to a member formed, an
+  /// argument for a reference parameter, a returned glvalue, ...).
+  static bool inPlace(const Stmt *Parent, const Expr *Child) {
+    if (const auto *Cast = dyn_cast<CastExpr>(Parent))
+      return Cast->getCastKind() == CK_LValueToRValue ||
+             Cast->getCastKind() == CK_ToVoid;
+    if (const auto *Binary = dyn_cast<BinaryOperator>(Parent))
+      return (Binary->isAssignmentOp() || Binary->getOpcode() == BO_Comma) &&
+             same(Binary->getLHS()) == Child;
+    if (const auto *Unary = dyn_cast<UnaryOperator>(Parent))
+      return Unary->isIncrementDecrementOp();
+    if (const auto *Member = dyn_cast<MemberExpr>(Parent))
+      return !Member->isArrow() && same(Member->getBase()) == Child;
+    if (const auto *Operator = dyn_cast<CXXOperatorCallExpr>(Parent))
+      if (const auto *Method =
+              dyn_cast_or_null<CXXMethodDecl>(Operator->getDirectCallee());
+          Method && Method->isImplicitObjectMemberFunction() &&
+          Operator->getNumArgs() && same(Operator->getArg(0)) == Child)
+        return true;
+    return false;
   }
-  bool VisitVarDecl(VarDecl *Variable) {
-    if (Variable->getType()->isReferenceType())
-      taken(Variable->getInit());
-    return true;
-  }
-  bool VisitCallExpr(CallExpr *Call) {
-    const FunctionDecl *Callee = Call->getDirectCallee();
-    for (unsigned i = 0; i < Call->getNumArgs(); ++i) {
-      // (Of a member operator, the first argument is its object.)
-      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
-      const unsigned Shift =
-          isa<CXXOperatorCallExpr>(Call) && Method &&
-                  Method->isImplicitObjectMemberFunction()
-              ? 1
-              : 0;
-      if (i < Shift)
+  bool VisitStmt(Stmt *Parent) {
+    // (Through what keeps the same glvalue: its own parent decides.)
+    if (const auto *E = dyn_cast<Expr>(Parent); E && same(E) != E)
+      return true;
+    for (const Stmt *Each : Parent->children()) {
+      const auto *Child = dyn_cast_or_null<Expr>(Each);
+      if (!Child || !named(Child))
         continue;
-      if (!Callee || i - Shift >= Callee->getNumParams() ||
-          Callee->getParamDecl(i - Shift)->getType()->isReferenceType())
-        taken(Call->getArg(i));
+      if (!inPlace(Parent, same(Child)))
+        taken(Child);
     }
     return true;
   }
-  bool VisitCXXConstructExpr(CXXConstructExpr *Construct) {
-    const CXXConstructorDecl *Constructor = Construct->getConstructor();
-    for (unsigned i = 0; i < Construct->getNumArgs(); ++i)
-      if (!Constructor || i >= Constructor->getNumParams() ||
-          Constructor->getParamDecl(i)->getType()->isReferenceType())
-        taken(Construct->getArg(i));
+  // What has no statement for a parent: a reference variable's or
+  // init-capture's initializer, a reference member's initializer (in a
+  // constructor or by default), a structured binding.
+  bool VisitVarDecl(VarDecl *Variable) {
+    if (Variable->getType()->isReferenceType() ||
+        isa<DecompositionDecl>(Variable))
+      taken(Variable->getInit());
     return true;
   }
-  bool VisitReturnStmt(ReturnStmt *Return) {
-    if (const Expr *Value = Return->getRetValue(); Value && Value->isGLValue())
-      taken(Value);
+  bool VisitBindingDecl(BindingDecl *Binding) {
+    taken(Binding->getBinding());
+    return true;
+  }
+  bool VisitFieldDecl(FieldDecl *Field) {
+    if (Field->getType()->isReferenceType())
+      taken(Field->getInClassInitializer());
     return true;
   }
   bool VisitCXXConstructorDecl(CXXConstructorDecl *Constructor) {
@@ -710,27 +788,6 @@ public:
       if (const FieldDecl *Member = Init->getMember();
           Member && Member->getType()->isReferenceType())
         taken(Init->getInit());
-    return true;
-  }
-  bool VisitConditionalOperator(ConditionalOperator *Conditional) {
-    if (Conditional->isGLValue()) {
-      taken(Conditional->getTrueExpr());
-      taken(Conditional->getFalseExpr());
-    }
-    return true;
-  }
-  bool VisitInitListExpr(InitListExpr *List) {
-    // (A reference member of an aggregate bound to it.)
-    if (const auto *Record = List->getType()->getAsRecordDecl()) {
-      unsigned i = 0;
-      for (const FieldDecl *Field : Record->fields()) {
-        if (i >= List->getNumInits())
-          break;
-        if (Field->getType()->isReferenceType())
-          taken(List->getInit(i));
-        ++i;
-      }
-    }
     return true;
   }
 
@@ -750,6 +807,68 @@ bool memberAddressTaken(const FieldDecl *Field) {
         Context.getTranslationUnitDecl());
   }
   return Taken.Fields.contains(Field->getCanonicalDecl());
+}
+
+namespace {
+/// The stores into a data member of a body and of what it calls
+/// (writesField).
+class CFieldWriteFinder : public RecursiveASTVisitor<CFieldWriteFinder> {
+public:
+  CFieldWriteFinder(const FieldDecl *Field,
+                    llvm::SmallPtrSetImpl<const FunctionDecl *> &Seen)
+      : Field(Field), Seen(Seen) {}
+  bool shouldVisitTemplateInstantiations() const { return true; }
+  bool shouldVisitLambdaBody() const { return true; }
+  bool bWrites = false;
+  bool names(const Expr *E) const {
+    if (const auto *Member = dyn_cast_or_null<MemberExpr>(
+            E ? E->IgnoreParenImpCasts() : nullptr))
+      if (const auto *Named = dyn_cast<FieldDecl>(Member->getMemberDecl()))
+        return Named->getCanonicalDecl() == Field;
+    return false;
+  }
+  bool VisitBinaryOperator(BinaryOperator *Binary) {
+    if (Binary->isAssignmentOp() && names(Binary->getLHS()))
+      bWrites = true;
+    return !bWrites;
+  }
+  bool VisitUnaryOperator(UnaryOperator *Unary) {
+    if (Unary->isIncrementDecrementOp() && names(Unary->getSubExpr()))
+      bWrites = true;
+    return !bWrites;
+  }
+  bool VisitCallExpr(CallExpr *Call) {
+    if (const FunctionDecl *Callee = Call->getDirectCallee())
+      if (const FunctionDecl *Defined = Callee->getDefinition();
+          Defined && Seen.size() < 64 && Seen.insert(Defined).second &&
+          Defined->getBody())
+        TraverseStmt(Defined->getBody());
+    return !bWrites;
+  }
+  bool VisitCXXConstructExpr(CXXConstructExpr *Construct) {
+    if (const CXXConstructorDecl *Constructor = Construct->getConstructor())
+      if (const FunctionDecl *Defined = Constructor->getDefinition();
+          Defined && Seen.size() < 64 && Seen.insert(Defined).second)
+        TraverseDecl(const_cast<FunctionDecl *>(Defined));
+    return !bWrites;
+  }
+
+private:
+  const FieldDecl *Field;
+  llvm::SmallPtrSetImpl<const FunctionDecl *> &Seen;
+};
+} // namespace
+
+bool writesField(const FunctionDecl *Function, const FieldDecl *Field) {
+  if (!Function || !Field)
+    return false;
+  const FunctionDecl *Defined = Function->getDefinition();
+  if (!Defined)
+    return false;
+  llvm::SmallPtrSet<const FunctionDecl *, 16> Seen{Defined};
+  CFieldWriteFinder Finder(Field->getCanonicalDecl(), Seen);
+  Finder.TraverseDecl(const_cast<FunctionDecl *>(Defined));
+  return Finder.bWrites;
 }
 
 bool mayHoldAddressOf(QualType Type, QualType Pointee) {

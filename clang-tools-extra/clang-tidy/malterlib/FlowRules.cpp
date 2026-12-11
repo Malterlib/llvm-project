@@ -1120,6 +1120,17 @@ private:
   const llvm::SmallVector<CReachingStore, 2> &aliasWrites(const FieldDecl *Field);
   llvm::DenseMap<const FieldDecl *, llvm::SmallVector<CReachingStore, 2>>
       AliasWritesOf;
+  /// Of a pointer data member, whatever the unit does with its address
+  /// (Assignment 69, the third review's B'): the instructions of this root
+  /// that may write it through another way to its object (which may be the
+  /// root's own: `this` kept in a member, a base class pointer): a store into
+  /// it through a dereference or an `Any`, or of its type into what can't be
+  /// told; a call whose body writes it (writesField); a call without a body
+  /// here, or one that isn't known, given or called on what can reach an
+  /// object of its class (mayHoldAddressOf); code the IR doesn't lower.
+  const llvm::SmallVector<CReachingStore, 2> &objectWrites(const FieldDecl *Field);
+  llvm::DenseMap<const FieldDecl *, llvm::SmallVector<CReachingStore, 2>>
+      ObjectWritesOf;
   /// Whether the same writes of \p Place (keyWrites) reach \p First and
   /// \p Second: what is loaded from it at both is one value.
   bool sameWrites(unsigned Place, std::pair<unsigned, unsigned> First,
@@ -1717,6 +1728,12 @@ private:
   /// it is reached through stored in a member a template declares with a
   /// dependent type, dependentMember): judged at the callers instead.
   bool genericRoot(unsigned Place, QualType Type) const;
+  /// The type of the object at \p Place as a holder: of an entry of a
+  /// container (an entry step), the container's element (elementTypesOf),
+  /// so that an element of a container of holders is a holder wherever
+  /// holders are judged (Assignment 69, the third review's A2 / C2); else
+  /// the place's own.
+  QualType holderTypeOf(unsigned Place) const;
   /// Of a call of \p Callee given an object of \p Type by its parameter
   /// \p Index (~0u: its object): the holder classes of the object, not an
   /// actor's, for which genericParameter holds (the other side of
@@ -10831,6 +10848,9 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
       if (Target.kind() != ETarget::Place ||
           ((Applies & JudgeChangeable) && !Target.mut()))
         continue;
+      // (What the path limit cut, judged here: the root is refused.)
+      if (Solver.phaseCutPlace(Target.id()))
+        Solver.noteCutJudged();
       // What an rvalue-reference parameter refers to, moved from in the
       // callee: its caller gave it to be moved from (judged at the caller's
       // binding), the move is the callee's right.
@@ -10976,6 +10996,22 @@ static bool entryOfFollowed(const CPlace &Place) {
         entriesFollowed(Place.Path[i - 1].Declaration))
       return true;
   return false;
+}
+
+QualType CVerification::holderTypeOf(unsigned Place) const {
+  const CPlace &Named = Solver.place(Place);
+  if (!Named.Path.empty() && Named.Path.back().Kind == EStep::Element &&
+      Named.Path.back().Index == EntryIndex && Solver.parentOf(Place) >= 0)
+    if (const QualType Container = Solver.placeType(
+            static_cast<unsigned>(Solver.parentOf(Place)));
+        !Container.isNull() && Container.getNonReferenceType()->isRecordType()) {
+      llvm::SmallVector<QualType, 2> Elements;
+      elementTypesOf(Container.getNonReferenceType(), Context, Elements);
+      for (const QualType Element : Elements)
+        if (!Element.isNull() && Element->isRecordType())
+          return Element;
+    }
+  return Solver.placeType(Place);
 }
 
 bool CVerification::genericRoot(unsigned Place, QualType Type) const {
@@ -11552,10 +11588,13 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
         if (!Target.mut())
           continue;
         const unsigned Place = Target.id();
+        // (What the path limit cut, judged here: the root is refused.)
+        if (Solver.phaseCutPlace(Place))
+          Solver.noteCutJudged();
         if (Generic) {
           llvm::SmallVector<const CXXRecordDecl *, 4> Classes;
           if (!entryOfFollowed(Solver.place(Place)) &&
-              genericCallee(Generic, GenericIndex, Solver.placeType(Place),
+              genericCallee(Generic, GenericIndex, holderTypeOf(Place),
                             Classes)) {
             HolderClassesOnly = &Classes;
             entriesHolder(Made, How, Place, nullptr, At, false, false, false);
@@ -11610,12 +11649,12 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
               llvm::all_of(Named.Path, [](const CStep &Step) {
                 return Step.Kind == EStep::Base;
               }));
-        if (bHolders && bNamed && !Solver.placeType(Place).isNull() &&
-            !(classOf(Solver.placeType(Place)) &&
-              derivesFromActorClass(classOf(Solver.placeType(Place))))) {
+        if (const QualType Holder = holderTypeOf(Place);
+            bHolders && bNamed && !Holder.isNull() &&
+            !(classOf(Holder) && derivesFromActorClass(classOf(Holder)))) {
           llvm::SmallVector<const CXXRecordDecl *, 4> Classes, Holders;
           holderClasses(
-              Solver.placeType(Place),
+              Holder,
               [](const FieldDecl *Field) { return entriesFollowed(Field); },
               Classes);
           for (const CXXRecordDecl *Class : Classes)
@@ -12192,19 +12231,41 @@ bool CVerification::keyWrites(unsigned Place,
         !Named.Path.empty() && Named.Path.back().Kind == EStep::Field)
       if (const auto *Field =
               dyn_cast_or_null<FieldDecl>(Named.Path.back().Declaration);
-          Field && Field->getType()->isPointerType() &&
-          memberAddressTaken(Field))
-        for (const CReachingStore &Write : aliasWrites(Field))
+          Field && Field->getType()->isPointerType()) {
+        if (memberAddressTaken(Field))
+          for (const CReachingStore &Write : aliasWrites(Field))
+            if (llvm::none_of(Out, [&](const CReachingStore &Other) {
+                  return Other.Made == Write.Made;
+                }))
+              Out.push_back(Write);
+        for (const CReachingStore &Write : objectWrites(Field))
           if (llvm::none_of(Out, [&](const CReachingStore &Other) {
                 return Other.Made == Write.Made;
               }))
             Out.push_back(Write);
+      }
   }
   llvm::sort(Out, [](const CReachingStore &Left, const CReachingStore &Right) {
     return std::make_pair(Left.Block, Left.Index) <
            std::make_pair(Right.Block, Right.Index);
   });
   return true;
+}
+
+/// The type operand \p k of \p Made is given through: its object's pointer
+/// (below \p Shift), its parameter's, or past the parameters (a C variadic
+/// argument) the type it is given as.
+static QualType operandThrough(const CInstruction &Made,
+                               const FunctionDecl *Called, unsigned Shift,
+                               unsigned k) {
+  if (k < Shift)
+    return cast<CXXMethodDecl>(Called)->getThisType();
+  if (Called && k - Shift < Called->getNumParams())
+    return Called->getParamDecl(k - Shift)->getType();
+  if (const auto *Given = dyn_cast_or_null<Expr>(
+          k < Made.OperandSources.size() ? Made.OperandSources[k] : nullptr))
+    return Given->getType();
+  return {};
 }
 
 const llvm::SmallVector<CVerification::CReachingStore, 2> &
@@ -12253,18 +12314,9 @@ CVerification::aliasWrites(const FieldDecl *Field) {
                                    ? 1
                                    : 0;
         for (unsigned k = 0; k < Made.Operands.size() && !bMay; ++k) {
-          QualType Through;
-          if (k < Shift) {
-            if (Method->isConst())
-              continue;
-            Through = Method->getThisType();
-          } else if (Called && k - Shift < Called->getNumParams())
-            Through = Called->getParamDecl(k - Shift)->getType();
-          else if (const auto *Given = dyn_cast_or_null<Expr>(
-                       k < Made.OperandSources.size() ? Made.OperandSources[k]
-                                                      : nullptr))
-            Through = Given->getType();
-          bMay = mayHoldAddressOf(Through, Slot);
+          if (k < Shift && Method->isConst())
+            continue;
+          bMay = mayHoldAddressOf(operandThrough(Made, Called, Shift, k), Slot);
         }
         break;
       }
@@ -12303,6 +12355,116 @@ CVerification::aliasWrites(const FieldDecl *Field) {
         Writes.push_back({Block, Index, &Made, false});
     }
   return AliasWritesOf[Field] = std::move(Writes);
+}
+
+const llvm::SmallVector<CVerification::CReachingStore, 2> &
+CVerification::objectWrites(const FieldDecl *Field) {
+  if (const auto It = ObjectWritesOf.find(Field); It != ObjectWritesOf.end())
+    return It->second;
+  llvm::SmallVector<CReachingStore, 2> Writes;
+  const auto *Class = dyn_cast<CXXRecordDecl>(Field->getParent());
+  const QualType Object =
+      Class ? Context.getCanonicalTagType(Class) : QualType();
+  // (The registers the IR steps to the member: `p->mp_pCur` of a `p` that
+  // can't be told is a store into the member, by the IR's step.)
+  llvm::DenseSet<unsigned> FieldRegisters;
+  for (const CBlock &Each : IR.Blocks)
+    for (const CInstruction &Made : Each.Instructions)
+      if (Made.Op == EOp::Field && Made.Declaration == Field && Made.Result)
+        FieldRegisters.insert(Made.Result);
+  for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
+    for (unsigned Index = 0; Index < IR.Blocks[Block].Instructions.size();
+         ++Index) {
+      const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+      bool bMay = false;
+      switch (Made.Op) {
+      case EOp::Store: {
+        if (Made.Target.Kind == EOperand::Register &&
+            FieldRegisters.contains(Made.Target.Id)) {
+          bMay = true;
+          break;
+        }
+        llvm::SmallVector<unsigned, 2> Places;
+        llvm::DenseSet<unsigned> Seen;
+        formPlaces(Made.Target, Places, Seen);
+        // (The member of an object reached through a pointer or somewhere:
+        // it may be the root's own. The member of an object the IR names
+        // exactly is its own place's write, KeyWritesOf.)
+        bMay = llvm::any_of(Places, [&](unsigned Place) {
+          const CPlace &Into = Solver.place(Place);
+          return !Into.Path.empty() &&
+                 Into.Path.back().Kind == EStep::Field &&
+                 Into.Path.back().Declaration == Field &&
+                 llvm::any_of(Into.Path, [](const CStep &Step) {
+                   return Step.Kind == EStep::Deref || Step.Kind == EStep::Any;
+                 });
+        });
+        break;
+      }
+      case EOp::Call:
+      case EOp::Construct: {
+        if (llvm::any_of(Made.ListEffects,
+                         [](const CInstruction::CListFact &Fact) {
+                           return Fact.Operand == 0 &&
+                                  Fact.Receiver == EListReceiver::Collection;
+                         }))
+          break;
+        const auto *Called = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+        const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Called);
+        const bool bKnown =
+            Called && Called->isDefined() &&
+            !(Method && Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
+              !Method->getParent()->hasAttr<FinalAttr>());
+        if (bKnown) {
+          bMay = writesField(Called, Field);
+          break;
+        }
+        const unsigned Shift = Made.Op == EOp::Call && Method &&
+                                       Method->isImplicitObjectMemberFunction()
+                                   ? 1
+                                   : 0;
+        for (unsigned k = 0; k < Made.Operands.size() && !bMay; ++k) {
+          if (k < Shift && Method->isConst())
+            continue;
+          bMay = mayHoldAddressOf(operandThrough(Made, Called, Shift, k), Object);
+        }
+        break;
+      }
+      case EOp::Unknown:
+        bMay = true;
+        break;
+      case EOp::Default:
+      case EOp::EndLife:
+      case EOp::Ends:
+      case EOp::Field:
+      case EOp::Base:
+      case EOp::Element:
+      case EOp::Deref:
+      case EOp::Addr:
+      case EOp::Load:
+      case EOp::Pointer:
+      case EOp::PtrAdd:
+      case EOp::Compute:
+      case EOp::Move:
+      case EOp::MkClosure:
+      case EOp::Suspend:
+      case EOp::Ret:
+      case EOp::Coret:
+      case EOp::RampRet:
+      case EOp::Throw:
+      case EOp::InitDone:
+      case EOp::Decl:
+      case EOp::Unwound:
+      case EOp::Param:
+      case EOp::CatchParam:
+      case EOp::FormFn:
+      case EOp::Point:
+        break;
+      }
+      if (bMay)
+        Writes.push_back({Block, Index, &Made, false});
+    }
+  return ObjectWritesOf[Field] = std::move(Writes);
 }
 
 bool CVerification::sameWrites(unsigned Place,

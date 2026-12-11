@@ -248,6 +248,11 @@ struct CVocabulary {
   /// parameter `index` (0 by default) is given the key it adds the entry by,
   /// of a container that has keys. The lists of the phase rule's entries.
   CNameList EntryAddingMethods;
+  /// The member functions of an owner of OwnerTypes that give what it owns,
+  /// besides its `operator*` and `operator->`, OwnerAccessMethods, each
+  /// `Class::Name`: the standard owners' `get`, the framework's `f_Get`. Any
+  /// other function of an owner gives what its body (or the contract) says.
+  CNameList OwnerAccessMethods;
 };
 
 /// The vocabulary of the configuration of the checks that run on this thread,

@@ -281,11 +281,18 @@ struct CInstruction {
   /// lists (the phase rows): what it is given is returned (a view kept).
   bool bYield = false;
   /// Of a call, with the lists (the phase rows): an owner's access (ListEffects
-  /// ownerAccessOf: a const member function of an owner of OwnerTypes that
-  /// takes nothing and returns a reference or pointer to what it owns) whose
+  /// ownerAccessOf: `operator*`, `operator->` or a function OwnerAccessMethods
+  /// names, of an owner of OwnerTypes, const, taking nothing and returning a
+  /// reference or pointer to what it owns) whose
   /// body isn't in the unit: what it gives is what its object owns, the
   /// solver's places of its object stepped `Deref` (CFunctionIR::OwnedTypes).
   bool bOwnerAccess = false;
+  /// Of a const member function of an owner of OwnerTypes without a body here
+  /// that isn't one of its accesses (ownerAccessOf; with the lists): what it gives
+  /// doesn't refer to the owner's object, whose places the solver steps
+  /// through to what it owns (Assignment 69, the third review's A3: a
+  /// `f_GetFallback()` may give another object).
+  bool bOwnerOther = false;
   /// The register it defines, 0 of none.
   unsigned Result = 0;
   /// Of each evaluation whose operands the language doesn't sequence that it

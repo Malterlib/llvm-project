@@ -2984,7 +2984,7 @@ public:
   // list facts read), into the same collection of the same object.
   bool VisitCallExpr(CallExpr *Call) {
     const CMemberCall Member = memberCallOf(Call, true);
-    const Expr *Inserted = Member ? insertedKeyOf(Member) : nullptr;
+    const Expr *Inserted = Member ? insertedKeyOf(Member, false) : nullptr;
     if (Inserted && isFieldMember(Member->getImplicitObjectArgument(), Field) &&
         isSameCollectionObject(
             collectionObject(Member->getImplicitObjectArgument()), Object) &&

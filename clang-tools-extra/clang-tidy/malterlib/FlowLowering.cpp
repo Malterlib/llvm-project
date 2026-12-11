@@ -8106,7 +8106,9 @@ void CLowering::markListEffects() {
           Made.bOwnerAccess = true;
           IR.OwnedTypes[Context.getCanonicalTagType(Method->getParent())
                             .getTypePtr()] = Owned;
-        }
+        } else if (Method->isConst() &&
+                   !ownedType(Method->getParent()).isNull())
+          Made.bOwnerOther = true;
       const CMemberCall Call = memberCallOf(Made.Source, true);
       // The object a member function is called on, as written.
       if (Shift && !Made.Operands.empty()) {
@@ -8156,7 +8158,7 @@ void CLowering::markListEffects() {
           Made.ListEffects.back().bGivesEntry = givesEntry(Effect);
           if (Call)
             Made.ListEffects.back().AddsKeyOperand =
-                OperandOf(insertedKeyOf(Call));
+                OperandOf(insertedKeyOf(Call, true));
           // The argument it unlinks an entry it is given from whatever list
           // holds it (EntryUnlinkingMethods): an entry, not a listed
           // container, so not among the arguments below.

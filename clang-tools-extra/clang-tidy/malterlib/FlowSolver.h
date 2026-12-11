@@ -119,6 +119,11 @@ struct CSolverStats {
   /// names: the root is refused for the phase rule (PhaseCutAt: the first).
   unsigned PhaseCuts = 0;
   std::vector<SourceLocation> PhaseCutAt;
+  /// Of those cuts, whether the phase rows judged (a sink or a hand-out of)
+  /// what a cut place designates (CFlowSolver::noteCutJudged): only then is
+  /// the root refused for the phase rule; a root that only reads there isn't
+  /// (Assignment 69, the third review's A1).
+  unsigned PhaseCutsJudged = 0;
   std::vector<SourceLocation> TargetCapAt;
   std::vector<SourceLocation> PathLimitAt;
   /// The defaults a use couldn't apply: one still being solved, or whose
@@ -252,6 +257,11 @@ public:
 
   const CSolverStats &stats() const;
   const CFunctionIR &ir() const;
+  /// Whether \p Place is (in) one the path limit cut where it lost what the
+  /// phase rows follow (CSolverStats::PhaseCuts).
+  bool phaseCutPlace(unsigned Place) const;
+  /// The phase rows judged what a cut place designates.
+  void noteCutJudged();
 
   /// The text of a value, of a place, as the dump shows them.
   std::string valueText(const CValue &Value, const SourceManager &SM) const;

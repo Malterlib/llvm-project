@@ -50,6 +50,7 @@ constexpr COptionsFileKey OptionsFileKeys[] = {
     {"EntryUnlinkingMethods", ""},
     {"EntryGivingMethods", ""},
     {"EntryAddingMethods", ""},
+    {"OwnerAccessMethods", ""},
     // The options of the checks.
     {"IteratorMethods", "actor-phase"},
     {"FreshKeyFunctions", "actor-phase;coroutine-actor-reference"},
@@ -391,6 +392,11 @@ std::string entryFormatError(StringRef List, StringRef Entry) {
       return "an entry-giving function is 'Class::Name'";
     return {};
   }
+  if (List == "OwnerAccessMethods") {
+    if (HasValue || !Name.trim().contains("::"))
+      return "an owner's access is 'Class::Name'";
+    return {};
+  }
   if (List == "EntryAddingMethods") {
     if (!HasValue || !Name.trim().contains("::"))
       return "an adding function is 'Class::Name=kind[,index]'";
@@ -546,6 +552,7 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> BuiltInLists[] = {
      "NMib::NContainer::TCMap::f_FindSmallestKey;"
      "NMib::NContainer::TCMap::f_FindLargestKey;"
      "NMib::NContainer::TCMap::f_FindAnyKey;"
+     "NMib::NContainer::TCMap::operator[];"
      "NMib::NContainer::TCLinkedList::f_GetFirst;"
      "NMib::NContainer::TCLinkedList::f_GetLast;"
      "std::map::find;std::map::lower_bound;std::map::upper_bound;std::map::at;"
@@ -554,6 +561,14 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> BuiltInLists[] = {
      "std::set::upper_bound;std::multiset::find;std::multiset::lower_bound;"
      "std::multiset::upper_bound;std::list::front;std::list::back;"
      "std::forward_list::front"},
+    // (Assignment 69, the third review's A3) Besides `operator*` and
+    // `operator->` of every owner: the standard owners' `get` and the
+    // framework's `f_Get` (Storage/Source/Malterlib_Storage_Pointer.h,
+    // Malterlib_Storage_UniquePointer.h: `t_CType *f_Get() const`).
+    {"OwnerAccessMethods",
+     "std::shared_ptr::get;std::unique_ptr::get;"
+     "NMib::NStorage::TCSharedPointer::f_Get;"
+     "NMib::NStorage::TCUniquePointer::f_Get"},
     {"EntryAddingMethods",
      "NMib::NContainer::TCMap::operator[]=entry;"
      "NMib::NContainer::TCMap::operator()=entry;"
@@ -566,8 +581,9 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> BuiltInLists[] = {
      "NMib::NContainer::TCLinkedList::f_InsertAfter=entry;"
      "NMib::NContainer::TCLinkedList::f_InsertBefore=entry;"
      "NMib::NContainer::TCLinkedList::f_Push=entry;"
-     "std::map::operator[]=entry;std::map::try_emplace=entry;"
-     "std::map::insert_or_assign=entry;std::map::insert=entry;"
+     "std::map::operator[]=entry;std::map::try_emplace/1=entry;"
+     "std::map::try_emplace/2=entry,1;std::map::insert_or_assign/2=entry;"
+     "std::map::insert_or_assign/3=entry,1;std::map::insert=entry;"
      "std::map::emplace=entry;std::map::emplace_hint=entry,1;"
      "std::multimap::insert=entry;std::multimap::emplace=entry;"
      "std::multimap::emplace_hint=entry,1;std::set::insert=entry;"
@@ -647,7 +663,10 @@ CVocabulary::CVocabulary(
           Resolve("EntryGivingMethods", builtIn("EntryGivingMethods")))),
       EntryAddingMethods(wellFormed(
           "EntryAddingMethods",
-          Resolve("EntryAddingMethods", builtIn("EntryAddingMethods")))) {}
+          Resolve("EntryAddingMethods", builtIn("EntryAddingMethods")))),
+      OwnerAccessMethods(wellFormed(
+          "OwnerAccessMethods",
+          Resolve("OwnerAccessMethods", builtIn("OwnerAccessMethods")))) {}
 
 void CVocabulary::forEachList(
     llvm::function_ref<void(StringRef Name, const CNameList &List)> Each)
@@ -672,6 +691,7 @@ void CVocabulary::forEachList(
   Each("EntryUnlinkingMethods", EntryUnlinkingMethods);
   Each("EntryGivingMethods", EntryGivingMethods);
   Each("EntryAddingMethods", EntryAddingMethods);
+  Each("OwnerAccessMethods", OwnerAccessMethods);
 }
 
 const CVocabulary &vocabulary() {

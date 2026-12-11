@@ -1248,7 +1248,10 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     // member the phase rows follow (CSolverStats::PhaseCuts): no one place
     // names what is reached there, so the root is refused for the phase
     // rule, reported where the root warns it (Assignment 67, A1).
-    if (const CSolverStats &Solved = Solver.stats(); Solved.PhaseCuts) {
+    // (Only where the rows judged what was cut: a root that only reads there
+    // is analysed; Assignment 69, the third review's A1.)
+    if (const CSolverStats &Solved = Solver.stats();
+        Solved.PhaseCuts && Solved.PhaseCutsJudged) {
       auto bPhase = [](EAnnotation Annotation) {
         return ruleAnnotations(Annotation).front() == EAnnotation::ActorEntries;
       };

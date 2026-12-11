@@ -98,7 +98,11 @@ struct CEntryListing {
 /// specialization, by its template's member, as the lists name it: its class
 /// by its qualified name, the function by its name or an operator's
 /// spelling, `operator[]`).
-CEntryListing entryListingOf(const FunctionDecl *Method);
+/// \p bExact (the phase rows): an entry with an arity names only the
+/// overloads declared with that many parameters, and a const member function
+/// never adds; not exact (the walk's insertion search): every overload of the
+/// name, as before (Assignment 69).
+CEntryListing entryListingOf(const FunctionDecl *Method, bool bExact = true);
 
 /// What \p Use does to the listed container, its view or its iterator: the
 /// one closed list of what the configuration's lists and the callee's
@@ -136,7 +140,7 @@ bool isLookupOperator(OverloadedOperatorKind Operator);
 /// (memberCallOf(S, true)). One definition, which the walk's insertion search
 /// and the lowering's list facts (CInstruction::CListFact::AddsKeyOperand)
 /// both read.
-const Expr *insertedKeyOf(const CMemberCall &Call);
+const Expr *insertedKeyOf(const CMemberCall &Call, bool bExact);
 
 /// Whether \p Type is a reference or pointer through which the collection
 /// class \p Collection (or a class derived from it, or one it derives from)
@@ -273,13 +277,23 @@ bool replacesHeld(const CXXMethodDecl *Method, const CXXRecordDecl *Record,
 
 /// Whether the address of the data member \p Field (a pointer, of the fresh-key
 /// credit's identity through it) is taken anywhere in its translation unit
-/// other than for a direct load or store (Assignment 68, A7): by the closed
-/// list of the forms that keep or give it, `&Field` (also in a default member
-/// initializer, `CState **mp_ppCur = &mp_pCur;`), a reference bound to it (a
-/// local, an init-capture, a parameter of a call or construction, a reference
-/// member's initializer, a returned reference), an arm of a conditional that
-/// is a glvalue. A per-unit fact, made once.
+/// other than for a direct load or store (Assignment 68, A7; Assignment 69):
+/// any use of the member named (a member access or, forming a pointer to it,
+/// its qualified name) but THE CLOSED LIST of uses in place, a load, a store
+/// (an assignment's left side, `++` / `--`), a member access or member
+/// operator call on it, a discarded value: `&Field` (also in a default member
+/// initializer, `CState **mp_ppCur = &mp_pCur;`), a reference bound to it, a
+/// structured binding, a pointer to the member formed, `std::addressof`, an
+/// argument for a reference parameter, a returned glvalue all take it. A
+/// per-unit fact, made once.
 bool memberAddressTaken(const FieldDecl *Field);
+
+/// Whether \p Function's body (with the bodies of the functions it calls
+/// directly, and the closures written in them) stores into the data member
+/// \p Field of any object: an assignment to it, `++` / `--` of it
+/// (Assignment 69, the third review's B': a write of a pointer member through
+/// an alias of its object, `m_pApp->mp_pCur = ...`).
+bool writesField(const FunctionDecl *Function, const FieldDecl *Field);
 
 /// Whether an object reached through \p Type (a pointer or reference to it,
 /// or the object itself: its members and bases, and through their pointers

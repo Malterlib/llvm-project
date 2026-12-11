@@ -305,9 +305,13 @@ through a copy of it kept before, nor
   local struct, or returning it by a reference or pointer that can change it
   (not the object a member function was called on, its caller's). A holder
   the code names: its own, what a pointer parameter points to, what an owner
-  of ``OwnerTypes`` owns; one reached through a pointer loaded from memory was
+  of ``OwnerTypes`` owns, an element of a container whose elements hold
+  collections the rule follows (``mp_Plain[1]``, ``*mp_Plain.f_FindEqual(1)``
+  of a ``TCMap<int, CState>``: a holder wherever holders are judged, also given
+  to generic code); one reached through a pointer loaded from memory was
   judged where its address was kept; an entry of a collection the rule follows
-  and the actor are no holders handed out so. An actor given whole to generic code: at the call,
+  (an inner collection of a nested annotated one, the stated limit) and the
+  actor are no holders handed out so. An actor given whole to generic code: at the call,
   the members of the classes of its holders the callee is generic in; what
   generic code does to the whole actor (ending, destroying or deleting it) is
   judged on neither side (a stated limit: the framework's own lifetime of an

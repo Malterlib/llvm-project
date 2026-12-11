@@ -132,6 +132,30 @@ check:
   ``f_InsertLast``, ``f_InsertAfter``, ``f_InsertBefore`` and ``f_Push``, all
   ``entry`` with the key (where there is one) first, and the standard
   library's insertions of its node-stable containers.
+- ``OwnerAccessMethods``: the member functions of an owner of ``OwnerTypes``
+  (``shared`` or ``unique``) that give the object it owns, besides its
+  ``operator*`` and ``operator->``, which always do, each ``Class::Name``. Of
+  ``malterlib-actor-phase``: what such a function gives, without a body in the
+  unit, is the owned object (one object however it is reached, for a removal
+  by a fresh key and for the own object of a constructor or a phase); any
+  other function of an owner gives what its body says, or, without a body,
+  what can't be told (``f_GetFallback()`` may give another object). Built in
+  are the standard library's ``std::shared_ptr::get`` and
+  ``std::unique_ptr::get`` and the framework's
+  ``NMib::NStorage::TCSharedPointer::f_Get`` and
+  ``NMib::NStorage::TCUniquePointer::f_Get``.
+- An entry ``Class::Name`` of ``EntryGivingMethods``, ``EntryAddingMethods``,
+  ``EntryUnlinkingMethods`` or ``OwnerAccessMethods`` names every overload of
+  that name, unless an arity is given, ``Class::Name/Arity``: then only the
+  overloads declared with that many parameters before a parameter pack that
+  ends them (``std::map::try_emplace/1=entry`` is ``try_emplace(Key,
+  Args...)``, ``std::map::try_emplace/2=entry,1`` the hinted
+  ``try_emplace(Hint, Key, Args...)``, whose key is its second parameter). Of
+  ``malterlib-actor-phase``'s phase rows a const member function never adds,
+  whatever ``EntryAddingMethods`` says (a const ``operator[]`` is a lookup, an
+  entry only by ``EntryGivingMethods``, where the framework's
+  ``NMib::NContainer::TCMap::operator[]`` is built in); its default rule's
+  insertion search reads the adding entries by name as before.
 - ``FixedArrayTypes``: the classes that hold their elements in them, fixed in
   number, like a built-in array, whose elements are parts of what holds them,
   not entries that can be removed. Built in is ``std::array``.
@@ -304,7 +328,8 @@ name of a check that has none of that name, is a configuration error, as is a
 malformed entry of a ``Name=...`` list (``OwnerTypes`` ``Type=kind``,
 ``ConstructionFunctions`` ``Name=kind[,skip]``, ``EntryUnlinkingMethods``
 ``Class::Name=Index,kind``, ``EntryGivingMethods`` ``Class::Name``,
-``EntryAddingMethods`` ``Class::Name=kind[,index]``): each is reported once, naming the file, its
+``EntryAddingMethods`` ``Class::Name=kind[,index]``, ``OwnerAccessMethods``
+``Class::Name``): each is reported once, naming the file, its
 line and the option or entry (``error: ... [clang-tidy-config]``, and
 clang-tidy exits with an error), and the checks run on without it.
 
