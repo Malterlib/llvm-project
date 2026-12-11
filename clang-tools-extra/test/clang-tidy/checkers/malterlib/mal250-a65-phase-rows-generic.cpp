@@ -73,9 +73,8 @@ struct CApp : CPhaseActor
 
 	void f_G1() { mp_Optional.f_Emplace(); } // W: a class template's member function given its object
 // CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
-	void f_G2() { mp_Box.f_Reset(); } // W
+	void f_G2() { mp_Box.f_Reset(); } // W (what it holds by value is a holder's, not a container's element: one report, Assignment 70)
 // CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:16: warning: 'm_Items' is given away here where the check can't follow it{{.*}}
 	void f_G3() { TCRef<CState> Ref{&mp_State}; fg_ResetRef(Ref); } // W: through an aggregate holding a pointer (and the holder's address kept in the aggregate, Assignment 67 A2)
 // CHECK-MESSAGES: :[[@LINE-1]]:34: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 // CHECK-MESSAGES: :[[@LINE-2]]:46: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}

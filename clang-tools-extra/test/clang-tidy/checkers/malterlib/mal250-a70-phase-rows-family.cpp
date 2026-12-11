@@ -288,3 +288,31 @@ namespace NE
 		}
 	};
 }
+
+// NC: a holder's address kept in a constructor is given away, as the collection's is; generic code given a container
+// of holders is given its elements, reached through the container (in a constructor too).
+namespace NC
+{
+	struct CHolder
+	{
+		DMibActorEntries(Destroy) NMib::NContainer::TCMap<int, int> m_Items;
+	};
+	template <typename t_CType>
+	void fg_ResetFirst(NMib::NContainer::TCVector<t_CType> &_Vector);
+	struct CApp : CPhaseActor
+	{
+		CHolder mp_Holder;
+		CHolder *mp_pKept = nullptr;
+		NMib::NContainer::TCVector<CHolder> mp_Holders;
+		CApp()
+		{
+			mp_pKept = &mp_Holder; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Items' is given away here {{.*}}
+			fg_ResetFirst(mp_Holders); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+		}
+		void f_C1() { fg_ResetFirst(mp_Holders); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+		DMibActorPhase(Destroy) void f_C2() { fg_ResetFirst(mp_Holders); } // C
+	};
+}

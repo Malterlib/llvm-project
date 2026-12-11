@@ -11107,6 +11107,17 @@ bool CVerification::genericCallee(
   holderClasses(
       Type, [](const FieldDecl *Field) { return entriesFollowed(Field); },
       Held);
+  // (And the classes of a container's elements that hold such members, the
+  // holders it holds: given to generic code with it, `fg_ResetVector(
+  // mp_Holders)` of a `TCVector<CState>`, Assignment 69's A2; not as the
+  // object of its own function, which the container's rows decide.)
+  llvm::SmallVector<const FieldDecl *, 4> HeldFields, ElementFields;
+  if (Index != ~0u)
+    phaseHeldEntries(Type, HeldFields, ElementFields, Context);
+  for (const FieldDecl *Field : ElementFields)
+    if (const auto *Declaring = dyn_cast<CXXRecordDecl>(Field->getParent());
+        Declaring && !llvm::is_contained(Held, Declaring->getCanonicalDecl()))
+      Held.push_back(Declaring->getCanonicalDecl());
   // (Not an actor given to it: what such code does to the whole actor is
   // the framework's lifetime of it, `fg_DeleteObject`, and its uses of the
   // actor's members are judged in it; a stated limit. Of an actor holding a
@@ -11331,8 +11342,14 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
   }
   llvm::SmallVector<const FieldDecl *, 4> Held, Elements;
   phaseHeldEntries(Type, Held, Elements, Context);
-  if (bElementsOnly)
+  // (Its elements only: not what it holds by value, a holder's own members,
+  // `TCOptional<CState>`'s: judged by the holder's rows.)
+  if (bElementsOnly) {
+    llvm::erase_if(Elements, [&](const FieldDecl *Each) {
+      return llvm::is_contained(Held, Each);
+    });
     Held.clear();
+  }
   if (bHeldOnly)
     Elements.clear();
   const llvm::SmallVector<const FieldDecl *, 4> HeldOwn = Held;
@@ -11390,13 +11407,30 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
     if (How != EHow::Away && !carries(Member, EAnnotation::ActorEntries))
       continue;
     CRowFinding::EKind Kind = CRowFinding::EKind::Changed;
+    // (Of a hand-out of the holders, given to generic code or handed out
+    // with it: an element of a container it holds is reached through the
+    // container, not by value; the container's own operations on it, a
+    // clear or an assignment, are its own object's.)
+    const bool bMemberByValue =
+        bByValue &&
+        !(HolderClassesOnly && llvm::is_contained(Elements, Member) &&
+          !llvm::is_contained(HeldOwn, Member));
     switch (How) {
     case EHow::Removed:
     case EHow::Given:
-    case EHow::Kept:
-      if (bOwn && (bMakes ? bByValue
+      if (bOwn && (bMakes ? bMemberByValue
                           : Credits && Credits->RemovesFrom &&
                                 Credits->RemovesFrom(IR.Owner, Member)))
+        continue;
+      break;
+    // Kept as the collection is (entriesJudge): a function of its phases may
+    // keep it; a constructor or destructor gives it away (what keeps it can
+    // use it after they end).
+    case EHow::Kept:
+      if (bOwn && bMakes && bMemberByValue)
+        Kind = CRowFinding::EKind::Unfollowed;
+      else if (bOwn && !bMakes && Credits && Credits->RemovesFrom &&
+               Credits->RemovesFrom(IR.Owner, Member))
         continue;
       break;
     case EHow::KeptView:

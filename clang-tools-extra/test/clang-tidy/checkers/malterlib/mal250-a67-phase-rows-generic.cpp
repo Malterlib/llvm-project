@@ -53,9 +53,8 @@ struct CApp : CPhaseActor
 	void f_P7(bool _b) { void (*pDo)(CState &) = _b ? &fg_Plain : &fg_Reset<CState>; pDo(mp_State); } // W (not one function)
 // CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
 	void f_P8() { void (*pDo)(CState &) = &fg_Plain; pDo(mp_State); } // C (resolved: a function with a body that changes nothing)
-	void f_O1() { mp_Optional.f_Reset(); } // W (the object of a class template made with the holder; also a container of holders' function)
+	void f_O1() { mp_Optional.f_Reset(); } // W (the object of a class template made with the holder; what it holds by value is a holder's, not a container's element: one report, Assignment 70)
 // CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:{{[0-9]+}}: warning: 'm_Items' is given away here {{.*}}
 	void f_K1() { mp_pKept = &mp_State; } // W (a holder's address kept, as the collection's)
 // CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
 	CState &fp_State() { return mp_State; } // W (returned changeable)
