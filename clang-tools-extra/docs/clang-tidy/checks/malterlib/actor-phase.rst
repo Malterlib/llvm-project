@@ -299,10 +299,15 @@ through a copy of it kept before, nor
   it is judged in its body. A call of code that isn't known, through a pointer
   to a function or a member function (unless it can only be one function: then
   a call of that function) or a virtual call that isn't final, hands out the
-  holders it is given that can be changed, as the collection; so does keeping
-  a holder's address in memory, also a member of a local struct, or returning
-  it by a reference or pointer that can change it (not the object a member
-  function was called on). An actor given whole to generic code: at the call,
+  holders it is given that can be changed, as the collection (the object of a
+  virtual call as itself: what it holds was kept by a store judged where it
+  was made); so does keeping a holder's address in memory, also a member of a
+  local struct, or returning it by a reference or pointer that can change it
+  (not the object a member function was called on, its caller's). A holder
+  the code names: its own, what a pointer parameter points to, what an owner
+  of ``OwnerTypes`` owns; one reached through a pointer loaded from memory was
+  judged where its address was kept; an entry of a collection the rule follows
+  and the actor are no holders handed out so. An actor given whole to generic code: at the call,
   the members of the classes of its holders the callee is generic in; what
   generic code does to the actor's own members is judged on neither side (a
   stated limit: the framework's own lifetime of an actor, its deletion

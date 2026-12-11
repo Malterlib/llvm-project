@@ -11565,29 +11565,41 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
         // the collection; an actor's own members and holders are no view
         // the relation takes, as the collection in it isn't.)
         // (A holder the root names: not one reached through a pointer loaded
-        // from memory, whose address was judged where it was kept, as a
+        // from memory, whose address was judged where it was kept (the store
+        // row judges every store of a named holder's address), as a
         // collection there isn't M; what a pointer parameter points to is
-        // named.)
+        // named (its caller's call of a function that isn't generic judges
+        // nothing), and so is what an owner of OwnerTypes owns (made by
+        // `new`, its address kept by no judged store: the holder the owner
+        // holds, as heldFields has it; Assignment 68 item 4).)
         const CPlace &Named = Solver.place(Place);
         // (Not an entry of a collection the rows follow, which is no view of
-        // it; nor what an annotated source gives (its declaration's); nor, of a
-        // return, the object the function was called on: its caller's.)
+        // it (the stated limits: a pointer to an entry is no view of the
+        // collection; an inner collection of a nested annotated one); nor, of
+        // a return, the object the function was called on: its caller's.)
+        bool bLoaded = false;
+        for (int At = static_cast<int>(Place); At >= 0 && !bLoaded;
+             At = Solver.parentOf(static_cast<unsigned>(At))) {
+          const CPlace &Each = Solver.place(static_cast<unsigned>(At));
+          if (Each.Path.empty() || Each.Path.back().Kind != EStep::Deref)
+            continue;
+          const int Pointer = Solver.parentOf(static_cast<unsigned>(At));
+          const bool bParameter =
+              Each.Path.size() == 1 && Each.Root == ERoot::Local &&
+              isa_and_nonnull<ParmVarDecl>(
+                  static_cast<const Decl *>(Each.Anchor));
+          const CXXRecordDecl *Owner =
+              Pointer >= 0
+                  ? classOf(Solver.placeType(static_cast<unsigned>(Pointer)))
+                  : nullptr;
+          bLoaded = !bParameter && !(Owner && !ownedType(Owner).isNull());
+        }
         const bool bNamed =
-            Named.Root != ERoot::Synthetic && !entryOfFollowed(Named) &&
+            !entryOfFollowed(Named) && !bLoaded &&
             !(Made.Op == EOp::Ret && Named.Root == ERoot::This &&
               llvm::all_of(Named.Path, [](const CStep &Step) {
                 return Step.Kind == EStep::Base;
-              })) &&
-            llvm::none_of(
-            llvm::drop_begin(Named.Path,
-                             Named.Root == ERoot::Local && !Named.Path.empty() &&
-                                     Named.Path.front().Kind == EStep::Deref &&
-                                     isa_and_nonnull<ParmVarDecl>(
-                                         static_cast<const Decl *>(
-                                             Named.Anchor))
-                                 ? 1
-                                 : 0),
-            [](const CStep &Step) { return Step.Kind == EStep::Deref; });
+              }));
         if (bHolders && bNamed && !Solver.placeType(Place).isNull() &&
             !(classOf(Solver.placeType(Place)) &&
               derivesFromActorClass(classOf(Solver.placeType(Place))))) {
