@@ -191,7 +191,12 @@ check:
   one of its own copies; ``sharedbuffer``, a buffer that copies share,
   counting references, and copy before they change it: a copy and a move keep
   it, one made of anything other than one of its own copies, and a member
-  function that isn't const can give the one it is called on another. A type
+  function that isn't const can give the one it is called on another. And
+  ``pointer``, a pointer that refers to one object it doesn't own and is
+  cleared when that object ends (``NMib::NStorage::TCAutoClearPtr`` and
+  ``TCAutoClearPtrDebug``, built in): for malterlib-actor-phase's rows it
+  holds nothing of what it points to (no container of holders); for every
+  other rule it is no owner. A type
   of the ``buffer`` or ``sharedbuffer`` kind whose layout has room for its
   data, an array member, also of a base or of a member held by value, unions
   included, isn't one: moving it moves the data, like a ``TCVector`` with an

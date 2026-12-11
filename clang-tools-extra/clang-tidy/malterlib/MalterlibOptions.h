@@ -202,6 +202,10 @@ struct CVocabulary {
   CNameList UniqueOwnerTypes;
   CNameList BufferOwnerTypes;
   CNameList SharedBufferOwnerTypes;
+  /// The `pointer` kind: a pointer that refers to one object it doesn't own
+  /// (a clearing pointer, `TCAutoClearPtr`): of malterlib-actor-phase's rows,
+  /// it holds nothing of what it points to; no owner for every other rule.
+  CNameList PointerOwnerTypes;
   /// The types that are named like a language's built-in types, which the
   /// naming checks take as such, BuiltinTypes.
   CNameList BuiltinTypes;

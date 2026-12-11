@@ -337,10 +337,10 @@ std::string entryFormatError(StringRef List, StringRef Entry) {
       return "an owner is 'Type=kind'";
     if (!llvm::is_contained({StringRef("shared"), StringRef("weak"),
                              StringRef("unique"), StringRef("buffer"),
-                             StringRef("sharedbuffer")},
+                             StringRef("sharedbuffer"), StringRef("pointer")},
                             Rest.trim()))
       return "the kind '" + Rest.trim().str() +
-             "' is none of shared, weak, unique, buffer, sharedbuffer";
+             "' is none of shared, weak, unique, buffer, sharedbuffer, pointer";
     return {};
   }
   if (List == "ConstructionFunctions") {
@@ -513,9 +513,13 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> BuiltInLists[] = {
      "std::forward_list;NMib::NContainer::TCMap=map;"
      "NMib::NContainer::TCSet=set;NMib::NContainer::TCMapWithPool=map;"
      "NMib::NContainer::TCSetWithPool=set;NMib::NContainer::TCLinkedList=list"},
+    // (Assignment 70) The framework's clearing pointers
+    // (Storage/Source/Malterlib_Storage_Pointer.h), of the `pointer` kind.
     {"OwnerTypes", "std::shared_ptr=shared;std::weak_ptr=weak;"
                    "std::unique_ptr=unique;std::vector=buffer;"
-                   "std::basic_string=buffer"},
+                   "std::basic_string=buffer;"
+                   "NMib::NStorage::TCAutoClearPtr=pointer;"
+                   "NMib::NStorage::TCAutoClearPtrDebug=pointer"},
     {"BuiltinTypes", "bool;void;char;char8_t;char16_t;char32_t;wchar_t;short;"
                      "int;long;float;double;signed;unsigned"},
     {"SynchronousFunctionTypes",
@@ -658,6 +662,7 @@ CVocabulary::CVocabulary(
       UniqueOwnerTypes(ownersOfKind(OwnerTypes, "unique")),
       BufferOwnerTypes(ownersOfKind(OwnerTypes, "buffer")),
       SharedBufferOwnerTypes(ownersOfKind(OwnerTypes, "sharedbuffer")),
+      PointerOwnerTypes(ownersOfKind(OwnerTypes, "pointer")),
       BuiltinTypes(Resolve("BuiltinTypes", builtIn("BuiltinTypes"))),
       SynchronousFunctionTypes(Resolve("SynchronousFunctionTypes",
                                        builtIn("SynchronousFunctionTypes"))),

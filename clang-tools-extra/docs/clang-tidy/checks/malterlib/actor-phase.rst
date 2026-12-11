@@ -310,7 +310,9 @@ through a copy of it kept before, nor
   of a ``TCMap<int, CState>``: a holder wherever holders are judged, also given
   to generic code; of a class no list names, made with the holder's class, only
   when its layout can hold one: a data member, a pointer or reference to one,
-  storage that can hold anything, a class declared only); one reached through a pointer loaded from memory was
+  storage that can hold anything, a class declared only; a pointer of the
+  ``pointer`` kind of ``OwnerTypes``, ``TCAutoClearPtr``, refers to one object
+  it doesn't own and holds none); one reached through a pointer loaded from memory was
   judged where its address was kept; an entry of a collection the rule follows
   (an inner collection of a nested annotated one, the stated limit) and the
   actor are no holders handed out so. An actor given whole to generic code: at the call,

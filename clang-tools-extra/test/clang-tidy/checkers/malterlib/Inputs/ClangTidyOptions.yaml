@@ -576,6 +576,9 @@ OwnerTypes:
   - TCSharedPointer=shared
   - CAliasEntryPointer=shared
   - TCWeakPointer=weak
+  # (Assignment 70) The tests' models of the framework's clearing pointer, by
+  # their own name (the framework's are built in).
+  - TCAutoClearPtr=pointer
   - TCUniquePointer=unique
   - TCVector=buffer
   # The tests' models of TCVector, iterated by free functions.

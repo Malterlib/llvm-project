@@ -11020,48 +11020,12 @@ void phaseHeldEntries(QualType Type,
       ownerKindOf(Context.getCanonicalTagType(Class), Context) ==
           EOwnerKind::Weak)
     return;
-  // (Nor does a class that points to what it is made of, a handle by its
-  // structure, `operator->` or a unary `operator*` (a `TCAutoClearPtr<T>`):
-  // it holds its by-value members only, above.)
-  if (Class->hasDefinition()) {
-    auto Points = [](const CXXRecordDecl *Each) {
-      return llvm::any_of(Each->methods(), [](const CXXMethodDecl *Method) {
-        return Method->getOverloadedOperator() == OO_Arrow ||
-               (Method->getOverloadedOperator() == OO_Star &&
-                Method->getNumParams() == 0);
-      });
-    };
-    const CXXRecordDecl *Definition = Class->getDefinition();
-    // (and holds a pointer to what it is made of: not a TCOptional, whose
-    // storage holds it.)
-    auto HoldsPointer = [&](const CXXRecordDecl *Each) {
-      return llvm::any_of(Each->fields(), [&](const FieldDecl *Field) {
-        if (!Field->getType()->isPointerType())
-          return false;
-        const QualType Pointee =
-            Field->getType()->getPointeeType().getCanonicalType();
-        return llvm::any_of(
-            Class->getTemplateArgs().asArray(), [&](const TemplateArgument &A) {
-              return A.getKind() == TemplateArgument::Type &&
-                     A.getAsType().getCanonicalType().getUnqualifiedType() ==
-                         Pointee.getUnqualifiedType();
-            });
-      });
-    };
-    const bool bPoints =
-        Points(Definition) ||
-        !Definition->forallBases([&](const CXXRecordDecl *Base) {
-          return !Base->hasDefinition() || !Points(Base->getDefinition());
-        });
-    const bool bHoldsPointer =
-        HoldsPointer(Definition) ||
-        !Definition->forallBases([&](const CXXRecordDecl *Base) {
-          return !Base->hasDefinition() ||
-                 !HoldsPointer(Base->getDefinition());
-        });
-    if (bPoints && bHoldsPointer)
-      return;
-  }
+  // (Nor does a pointer of the `pointer` kind of OwnerTypes, which refers
+  // to one object it doesn't own, `TCAutoClearPtr<T>`: it holds its by-value
+  // members only, above.)
+  if (matchesTypeName(Context.getCanonicalTagType(Class),
+                      vocabulary().PointerOwnerTypes.names(), Context))
+    return;
   // (Of a class no list names, only what its layout can hold: a class made
   // with the holder's class that holds none, `TCTaker<CState>` with a virtual
   // `f_Take(t_CType &)`, holds no element; a listed container or an owner of

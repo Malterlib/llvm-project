@@ -11,7 +11,7 @@
 // CHECK-DAG: error: the entry 'NMib::fg_Construct=bogus' of 'ConstructionFunctions' in '{{.*}}' (line 14) is malformed: the kind 'bogus' is none of class, template, pointee, alias:Name; it is ignored [clang-tidy-config]
 // CHECK-DAG: error: the entry 'NMib::fg_ConstructObject=template,x' of 'ConstructionFunctions' in '{{.*}}' (line 15) is malformed: the skip 'x' is not a number; it is ignored [clang-tidy-config]
 // CHECK-DAG: error: the entry 'fg_Make' of 'ConstructionFunctions' in '{{.*}}' (line 16) is malformed: a construction function is 'Name=kind[,skip]'; it is ignored [clang-tidy-config]
-// CHECK-DAG: error: the entry 'TCOdd=strange' of 'OwnerTypes' in '{{.*}}' (line 19) is malformed: the kind 'strange' is none of shared, weak, unique, buffer, sharedbuffer; it is ignored [clang-tidy-config]
+// CHECK-DAG: error: the entry 'TCOdd=strange' of 'OwnerTypes' in '{{.*}}' (line 19) is malformed: the kind 'strange' is none of shared, weak, unique, buffer, sharedbuffer, pointer; it is ignored [clang-tidy-config]
 // CHECK-DAG: error: the entry 'TCPlain' of 'OwnerTypes' in '{{.*}}' (line 20) is malformed: an owner is 'Type=kind'; it is ignored [clang-tidy-config]
 // CHECK-DAG: error: the entry 'NMib::NContainer::TCLinkedList::f_Remove=a,reference' of 'EntryUnlinkingMethods' in '{{.*}}' (line 21) is malformed: the index 'a' is not a number; it is ignored [clang-tidy-config]
 // CHECK-DAG: error: the entry 'f_Unlink=0,pointer' of 'EntryUnlinkingMethods' in '{{.*}}' (line 21) is malformed: an unlinking function is 'Class::Name=Index,kind'; it is ignored [clang-tidy-config]
