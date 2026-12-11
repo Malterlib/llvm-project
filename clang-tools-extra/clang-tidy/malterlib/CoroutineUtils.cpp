@@ -10412,25 +10412,21 @@ static StringRef constructionEntryOf(const FunctionDecl *Function) {
   const FunctionDecl *Named = Function;
   if (const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern())
     Named = Pattern;
-  for (StringRef Entry : vocabulary().ConstructionFunctions.names()) {
-    const auto [Name, Kind] = Entry.split('=');
-    StringRef Trimmed = Name.trim();
-    // (`Name/Arity`: the overload with that many parameters declared before
-    // a trailing pack, as every `Class::Name` list reads it.)
-    if (const auto [Written, Arity] = Trimmed.rsplit('/');
-        !Arity.empty() && llvm::all_of(Arity, llvm::isDigit)) {
-      unsigned Count = 0, Declared = Named->getNumParams();
+  const StringRef Identifier = identifierTextOf(Named);
+  // (The list's entries as the vocabulary parsed them, ConstructionEntries.)
+  for (const CVocabulary::CConstructionEntry &Entry :
+       vocabulary().ConstructionEntries) {
+    if (Identifier != Entry.Last)
+      continue;
+    if (Entry.Arity >= 0) {
+      unsigned Declared = Named->getNumParams();
       if (Declared && Named->getParamDecl(Declared - 1)->isParameterPack())
         --Declared;
-      if (Arity.getAsInteger(10, Count) || Declared != Count)
+      if (Declared != static_cast<unsigned>(Entry.Arity))
         continue;
-      Trimmed = Written.trim();
     }
-    if (Trimmed.rsplit("::").second.empty()
-            ? identifierTextOf(Named) == Trimmed
-            : (identifierTextOf(Named) == Trimmed.rsplit("::").second &&
-               hasQualifiedName(Named, Trimmed)))
-      return Kind.trim();
+    if (Entry.Qualified == Entry.Last || hasQualifiedName(Named, Entry.Qualified))
+      return Entry.Kind;
   }
   return {};
 }

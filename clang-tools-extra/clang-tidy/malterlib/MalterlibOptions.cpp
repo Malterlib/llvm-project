@@ -681,7 +681,24 @@ CVocabulary::CVocabulary(
           Resolve("EntryAddingMethods", builtIn("EntryAddingMethods")))),
       OwnerAccessMethods(wellFormed(
           "OwnerAccessMethods",
-          Resolve("OwnerAccessMethods", builtIn("OwnerAccessMethods")))) {}
+          Resolve("OwnerAccessMethods", builtIn("OwnerAccessMethods")))) {
+  for (StringRef Entry : ConstructionFunctions.names()) {
+    const auto [Name, Kind] = Entry.split('=');
+    CConstructionEntry Parsed;
+    Parsed.Qualified = Name.trim();
+    Parsed.Kind = Kind.trim();
+    if (const auto [Written, Arity] = Parsed.Qualified.rsplit('/');
+        !Arity.empty() && llvm::all_of(Arity, llvm::isDigit)) {
+      unsigned Count = 0;
+      if (!Arity.getAsInteger(10, Count))
+        Parsed.Arity = static_cast<int>(Count);
+      Parsed.Qualified = Written.trim();
+    }
+    const auto [Scope, Last] = Parsed.Qualified.rsplit("::");
+    Parsed.Last = Last.empty() ? Scope : Last;
+    ConstructionEntries.push_back(Parsed);
+  }
+}
 
 void CVocabulary::forEachList(
     llvm::function_ref<void(StringRef Name, const CNameList &List)> Each)

@@ -11020,19 +11020,13 @@ void phaseHeldEntries(QualType Type,
       ownerKindOf(Context.getCanonicalTagType(Class), Context) ==
           EOwnerKind::Weak)
     return;
-  // (Nor does a pointer of the `pointer` kind of OwnerTypes, which refers
-  // to one object it doesn't own, `TCAutoClearPtr<T>`: it holds its by-value
-  // members only, above.)
-  if (matchesTypeName(Context.getCanonicalTagType(Class),
-                      vocabulary().PointerOwnerTypes.names(), Context))
-    return;
   // (Of a class no list names, only what its layout can hold: a class made
   // with the holder's class that holds none, `TCTaker<CState>` with a virtual
   // `f_Take(t_CType &)`, holds no element; a listed container or an owner of
   // OwnerTypes holds them by the lists.)
-  const QualType Whole = Context.getCanonicalTagType(Class);
-  const bool bByLists = isListedContainer(Whole, Context) ||
-                        ownerKindOf(Whole, Context) != EOwnerKind::None;
+  // (Asked only of an argument that holds such members: the lists and the
+  // layout once each, at most.)
+  std::optional<bool> bByLists;
   llvm::SmallVector<TemplateArgument, 4> Work(Class->getTemplateArgs().asArray());
   while (!Work.empty()) {
     const TemplateArgument Argument = Work.pop_back_val();
@@ -11046,9 +11040,26 @@ void phaseHeldEntries(QualType Type,
     if (const CXXRecordDecl *Record = Element->getAsCXXRecordDecl();
         Record && derivesFromActorClass(Record))
       continue;
-    if (!bByLists && !layoutHolds(Class, Element))
+    llvm::SmallVector<const FieldDecl *, 4> Of;
+    heldFields(Element, Carries, Of, Empty);
+    if (Of.empty())
       continue;
-    heldFields(Element, Carries, Elements, Empty);
+    if (!bByLists) {
+      const QualType Whole = Context.getCanonicalTagType(Class);
+      // (Nor does a pointer of the `pointer` kind of OwnerTypes, which
+      // refers to one object it doesn't own, `TCAutoClearPtr<T>`: it holds
+      // its by-value members only, above.)
+      if (matchesTypeName(Whole, vocabulary().PointerOwnerTypes.names(),
+                          Context))
+        return;
+      bByLists = isListedContainer(Whole, Context) ||
+                 ownerKindOf(Whole, Context) != EOwnerKind::None;
+    }
+    if (!*bByLists && !layoutHolds(Class, Element))
+      continue;
+    for (const FieldDecl *Field : Of)
+      if (!llvm::is_contained(Elements, Field))
+        Elements.push_back(Field);
   }
 }
 

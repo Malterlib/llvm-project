@@ -232,6 +232,14 @@ struct CVocabulary {
   /// the constructor's. Verified at the call, as a construction of that class
   /// with those arguments; inside, the construction is theirs.
   CNameList ConstructionFunctions;
+  /// ConstructionFunctions parsed once: the qualified name, its last
+  /// component, the arity of `Name/Arity` (-1: none) and what follows the
+  /// `=`, each a reference into ConstructionFunctions.
+  struct CConstructionEntry {
+    llvm::StringRef Qualified, Last, Kind;
+    int Arity = -1;
+  };
+  std::vector<CConstructionEntry> ConstructionEntries;
   /// The member functions of a list that unlink an entry from whatever list
   /// holds it, EntryUnlinkingMethods, each `Class::Name=Index,kind`: the
   /// parameter \p Index is given the entry, by `pointer` (`t_CData *`, `t_CData
