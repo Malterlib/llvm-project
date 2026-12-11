@@ -93,6 +93,10 @@ static void allBases(const CXXRecordDecl *Class,
 bool isConstructedCellShape(QualType Type) {
   if (Type.isNull())
     return false;
+  // (An array of a constant size of such objects: their element cells.)
+  while (const auto *Array = dyn_cast<ConstantArrayType>(
+             Type.getCanonicalType().getTypePtr()))
+    Type = Array->getElementType();
   const auto *Class = Type.getCanonicalType()->getAsCXXRecordDecl();
   if (!Class || !Class->hasDefinition())
     return false;
@@ -577,15 +581,42 @@ private:
           continue;
         if ((Made.Target.Kind == EOperand::Place ||
              Made.Target.Kind == EOperand::Object) &&
-            Made.Target.Id < IR.Places.size()) {
-          const CPlace &Into = IR.Places[Made.Target.Id];
-          if (Into.Path.empty() &&
-              std::make_tuple(static_cast<uint8_t>(Into.Root), Into.Anchor,
-                              Into.Context) == Key)
-            return true;
-        }
+            Made.Target.Id < IR.Places.size() &&
+            wholeOrElement(IR.Places[Made.Target.Id], Key))
+          return true;
+      }
+    // (Assigned by a copy or move assignment with a body or one the compiler
+    // defines: what it copies is the cells' content too, Assignment 72.)
+    for (const CBlock &Block : IR.Blocks)
+      for (const CInstruction &Made : Block.Instructions) {
+        const auto *Assignment =
+            dyn_cast_or_null<CXXMethodDecl>(Made.Declaration);
+        if (Made.Op != EOp::Call || !Assignment || Made.Operands.empty() ||
+            !(Assignment->isCopyAssignmentOperator() ||
+              Assignment->isMoveAssignmentOperator()) ||
+            !Assignment->isDefined())
+          continue;
+        const COperand &Object = Made.Operands[0];
+        if ((Object.Kind == EOperand::Place ||
+             Object.Kind == EOperand::Address ||
+             Object.Kind == EOperand::Object) &&
+            Object.Id < IR.Places.size() &&
+            wholeOrElement(IR.Places[Object.Id], Key))
+          return true;
       }
     return false;
+  }
+  /// Whether \p Into is the object \p Key names or an element of it (an
+  /// array of objects).
+  static bool wholeOrElement(
+      const CPlace &Into,
+      const std::tuple<uint8_t, const void *, unsigned> &Key) {
+    return llvm::all_of(Into.Path,
+                        [](const CStep &Step) {
+                          return Step.Kind == EStep::Element;
+                        }) &&
+           std::make_tuple(static_cast<uint8_t>(Into.Root), Into.Anchor,
+                           Into.Context) == Key;
   }
   const CFunctionIR &IR;
   ASTContext &Context;

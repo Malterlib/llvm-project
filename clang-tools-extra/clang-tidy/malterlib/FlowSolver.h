@@ -124,6 +124,14 @@ struct CSolverStats {
   /// the root refused for the phase rule; a root that only reads there isn't
   /// (Assignment 69, the third review's A1).
   unsigned PhaseCutsJudged = 0;
+  /// With the lists (Assignment 72, the fifth review's C2): a summarized
+  /// constructor or member function storing a view of a place the rows follow
+  /// into a frame object that is no cell (outside the cell invariant: a
+  /// union, a virtual or repeated base, an anonymous member; or too large):
+  /// what it holds is lost to the solver, so the root is refused for the
+  /// phase rule (PhaseUncelledAt: where).
+  unsigned PhaseUncelled = 0;
+  std::vector<SourceLocation> PhaseUncelledAt;
   std::vector<SourceLocation> TargetCapAt;
   std::vector<SourceLocation> PathLimitAt;
   /// The defaults a use couldn't apply: one still being solved, or whose

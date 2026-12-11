@@ -1314,6 +1314,33 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
         return bPhase(Finding.Annotation);
       });
     }
+    // (Assignment 72, the fifth review's C2) A view of a followed place
+    // stored by a summarized constructor or member function into a frame
+    // object that is no cell (CSolverStats::PhaseUncelled): what it holds is
+    // lost to the solver, so the root is refused for the phase rule.
+    if (const CSolverStats &Solved = Solver.stats(); Solved.PhaseUncelled) {
+      auto bPhase = [](EAnnotation Annotation) {
+        return ruleAnnotations(Annotation).front() == EAnnotation::ActorEntries;
+      };
+      llvm::SmallVector<EAnnotation, 4> Phase;
+      for (const EAnnotation Each : Warns)
+        if (bPhase(Each))
+          Phase.push_back(Each);
+      if (!Phase.empty())
+        Refused({Owner,
+                 !Solved.PhaseUncelledAt.empty() ? Solved.PhaseUncelledAt.front()
+                 : Owner ? Owner->getLocation()
+                         : SourceLocation(),
+                 SourceLocation(),
+                 "an object made or set by code that keeps a view of a "
+                 "collection the phase rule follows in a form the solver "
+                 "doesn't name (a union, a virtual or repeated base, an "
+                 "anonymous member)",
+                 Phase});
+      llvm::erase_if(Found, [&](const CRowFinding &Finding) {
+        return bPhase(Finding.Annotation);
+      });
+    }
     for (const CRowFinding &Finding : Found)
       Report(Finding);
   }

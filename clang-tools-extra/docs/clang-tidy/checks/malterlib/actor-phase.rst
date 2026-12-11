@@ -1748,6 +1748,14 @@ Stated limits
 What the rules above leave, in one place (each is also said where its rule
 is):
 
+- An object a constructor or member function with a body in the unit stores
+  a view of a followed collection into, of a class whose places don't each
+  have one name (a union member, a virtual or repeated base, an anonymous
+  struct or union), or one too large to name: the function is not analysed
+  for the phase rule and says so (a copy assignment of a class of named places
+  copies them, as a copy construction does, also of an array of such
+  objects).
+
 - The phase rule trusts the configuration's lists for the containers they
   name: a function of a ``NodeStableContainers`` class removes only by the
   names of ``RemovingMethods``, and one of a buffer owner moves its elements

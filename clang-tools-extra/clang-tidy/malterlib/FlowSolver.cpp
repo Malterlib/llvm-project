@@ -107,6 +107,9 @@ void CSolverStats::merge(const CSolverStats &Other) {
                      Other.PathLimitAt.end());
   PhaseCuts += Other.PhaseCuts;
   PhaseCutsJudged += Other.PhaseCutsJudged;
+  PhaseUncelled += Other.PhaseUncelled;
+  PhaseUncelledAt.insert(PhaseUncelledAt.end(), Other.PhaseUncelledAt.begin(),
+                         Other.PhaseUncelledAt.end());
   PhaseCutAt.insert(PhaseCutAt.end(), Other.PhaseCutAt.begin(),
                     Other.PhaseCutAt.end());
   DefaultsUnsolved += Other.DefaultsUnsolved;
@@ -2753,6 +2756,26 @@ void CFlowSolver::CImpl::calleeStores(CState &S, const FunctionDecl *Callee,
     const CValue Stored =
         translated(S, Body, Object, CValue(), Context, Value, &Parameters);
     const QualType Type = Body.Places[Id].Type;
+    // (Into a frame object that is no cell, a view of a place the phase rows
+    // follow: lost to the solver; the root is refused for the phase rule.)
+    if (!bReplaying)
+      for (const CTarget Target : Into.Targets) {
+        if (Target.kind() != ETarget::Place || inCell(Target.id()))
+          continue;
+        const CPlace &Root = Places[Places[Target.id()].Root].Place;
+        if (Root.Root != ERoot::Local && Root.Root != ERoot::Temporary)
+          continue;
+        if (llvm::any_of(Stored.Targets, [&](const CTarget Each) {
+              return Each.kind() == ETarget::Place &&
+                     Defaults.followedPlace(Places[Each.id()].Place,
+                                            Places[Each.id()].Type);
+            })) {
+          ++Stats.PhaseUncelled;
+          if (Stats.PhaseUncelledAt.size() < 16)
+            Stats.PhaseUncelledAt.push_back(siteLocation(CurrentSite));
+          break;
+        }
+      }
     bJoining = true;
     store(S, Into, Stored,
           Type.isNull() ? QualType() : Type.getNonReferenceType());

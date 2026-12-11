@@ -80,3 +80,32 @@ namespace NA3
 	};
 }
 
+// NC2: an object outside the cell invariant (a virtual base, a union member, an anonymous struct) into which a
+// summarized constructor stores a view of a followed place: refused for the phase rule and reported, never silently
+// nothing; a copy assignment copies the cells; an array of such objects has element cells.
+namespace NC2
+{
+	struct CApp;
+	struct CVBase { CMap const *m_p = nullptr; };
+	struct CRefVirtual : virtual CVBase { CRefVirtual(CApp const &_App); };
+	struct CRefUnion { union { CMap const *m_p; void const *m_pAny; }; CRefUnion(CApp const &_App); CRefUnion(int _Value); };
+	struct CRefPlain { CMap const *m_p = nullptr; CRefPlain() = default; CRefPlain(CApp const &_App); };
+	struct CApp : CPhaseActor
+	{
+		DMibActorEntries(Destroy) CMap mp_Items;
+		CMap mp_Other;
+		void f_C1() { CRefVirtual Ref(*this); const_cast<CMap *>(Ref.m_p)->f_Clear(); } // W (not analysed)
+// CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'f_C1' is not analysed by the malterlib checks because it uses an obj{{.*}}
+		void f_C2() { CRefUnion Ref(*this); const_cast<CMap *>(Ref.m_p)->f_Clear(); } // W (not analysed)
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'f_C2' is not analysed by the malterlib checks because it uses an obj{{.*}}
+		void f_C3() { CRefUnion Ref(1); (void)Ref; } // C (nothing followed stored)
+		void f_C4() { CRefPlain Ref; Ref = CRefPlain(*this); const_cast<CMap *>(Ref.m_p)->f_Clear(); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:56: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+		void f_C5() { CRefPlain Refs[2] = {CRefPlain(*this), CRefPlain(*this)}; const_cast<CMap *>(Refs[1].m_p)->f_Clear(); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:75: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+	};
+	CRefVirtual::CRefVirtual(CApp const &_App) { m_p = &_App.mp_Items; }
+	CRefUnion::CRefUnion(CApp const &_App) : m_p(&_App.mp_Items) {}
+	CRefUnion::CRefUnion(int _Value) : m_pAny(_Value ? nullptr : nullptr) {}
+	CRefPlain::CRefPlain(CApp const &_App) : m_p(&_App.mp_Items) {}
+}
