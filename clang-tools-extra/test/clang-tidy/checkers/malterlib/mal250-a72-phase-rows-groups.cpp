@@ -89,3 +89,35 @@ namespace NC
 	};
 }
 
+// NR: the representation past the collection's own pointer, in a closure that leaves, where the closure's `this` makes
+// the path longer than the solver names: the path limit's `Any` there is a dereference (a step by value into what the
+// rows follow is never cut), so it is past the collection's own pointer: given away.
+namespace NR
+{
+	struct CApp : CPhaseActor
+	{
+		TCUniquePointer<CPoolHolder> mp_pHolder;
+		TCKept<void ()> mp_fKept;
+		void f_R1()
+		{
+			mp_fKept = [this]
+				{
+					mp_pHolder->m_Pool.mp_pImpl->m_Count = 0; // W (given away)
+// CHECK-MESSAGES: :[[@LINE-1]]:6: warning: 'm_Pool' is given away here {{.*}}
+				}
+			;
+		}
+		DMibActorPhase(Destroy) void f_R2()
+		{
+			mp_fKept = [this]
+				{
+					mp_pHolder->m_Pool.mp_pImpl->m_Count = 0; // W (given away, also in its phase)
+// CHECK-MESSAGES: :[[@LINE-1]]:6: warning: 'm_Pool' is given away here {{.*}}
+				}
+			;
+		}
+		void f_R3() { mp_pHolder->m_Pool.mp_pImpl->m_Count = 0; } // W (given away)
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Pool' is given away here {{.*}}
+	};
+}
+

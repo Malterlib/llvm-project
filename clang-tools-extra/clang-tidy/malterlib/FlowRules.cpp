@@ -11256,9 +11256,13 @@ static bool pastOwnPointer(const CPlace &Place, const FieldDecl *Member) {
       if (entriesReferring(Member) && Start < Place.Path.size() &&
           Place.Path[Start].Kind == EStep::Deref)
         ++Start;
+      // (The path limit's `Any` (index 1) under it: with the lists a step by
+      // value into what the rows follow, M's storage included, is never cut,
+      // so what the limit took there is a dereference: past it, as one.)
       return llvm::any_of(llvm::ArrayRef<CStep>(Place.Path).drop_front(Start),
                           [](const CStep &Step) {
-                            return Step.Kind == EStep::Deref;
+                            return Step.Kind == EStep::Deref ||
+                                   (Step.Kind == EStep::Any && Step.Index == 1);
                           });
     }
   return false;
