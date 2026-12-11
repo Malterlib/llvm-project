@@ -10,6 +10,7 @@
 #include "FlowCells.h"
 #include "TypeSummary.h"
 #include "ListEffects.h"
+#include "CoroutineUtils.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/BitVector.h"
@@ -766,6 +767,16 @@ QualType CFlowSolver::CImpl::stepType(QualType Parent,
     if (!Parent.isNull())
       if (const ArrayType *Array = Context.getAsArrayType(Parent))
         return Array->getElementType();
+    // (With the lists, THE TYPE OF AN ENTRY (Assignment 72, the fifth
+    // review's A2): what an entry of a collection designates is its element
+    // (elementTypesOf: a class among them first), with the collection's
+    // constness, for every reader of the place's type: an owner's access on
+    // it, the holder rows, generic code, the view relation.)
+    if (IR.bListFacts && Step.Index == EntryIndex)
+      if (const QualType Element = entryTypeOf(Parent, Context);
+          !Element.isNull())
+        return Context.getQualifiedType(
+            Element, Parent.getNonReferenceType().getQualifiers());
     return Parent;
   case EStep::Deref:
     if (Parent.isNull())

@@ -2015,6 +2015,10 @@ bool lookupMember(const CXXRecordDecl *Record, DeclarationName Name,
 /// aliases read instead of `value_type`, `mapped_type`, `element_type` and
 /// `key_type` (the new engine's type summary gives the options'
 /// ElementTypeAliases and KeyTypeAliases; every other caller the default).
+/// What an entry of \p Collection designates (the phase rows' entry step,
+/// Assignment 72: the one accessor of an entry's type): of elementTypesOf, a
+/// class among them first, else the only one; null when none can be told.
+QualType entryTypeOf(QualType Collection, const ASTContext &Context);
 void elementTypesOf(QualType Collection, const ASTContext &Context,
                     llvm::SmallVectorImpl<QualType> &Elements,
                     bool *pGuessed = nullptr,

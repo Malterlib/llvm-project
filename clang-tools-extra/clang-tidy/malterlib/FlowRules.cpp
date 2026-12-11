@@ -10219,6 +10219,11 @@ void CVerification::entriesOwnPath(const CPlace &Made, size_t First,
       if (Step.Index == EntryIndex) {
         bAfterEntry = true;
         bByValue = false;
+        // (Of the class its element is: the entry's type, Assignment 72.)
+        if (Class && Class->hasDefinition())
+          if (const CXXRecordDecl *Element = classOf(entryTypeOf(
+                  Context.getCanonicalTagType(Class), Context)))
+            Class = Element;
         break;
       }
       if (i > 0 && Made.Path[i - 1].Kind == EStep::Field)
@@ -11315,18 +11320,8 @@ static bool entryOfFollowed(const CPlace &Place) {
 }
 
 QualType CVerification::holderTypeOf(unsigned Place) const {
-  const CPlace &Named = Solver.place(Place);
-  if (!Named.Path.empty() && Named.Path.back().Kind == EStep::Element &&
-      Named.Path.back().Index == EntryIndex && Solver.parentOf(Place) >= 0)
-    if (const QualType Container = Solver.placeType(
-            static_cast<unsigned>(Solver.parentOf(Place)));
-        !Container.isNull() && Container.getNonReferenceType()->isRecordType()) {
-      llvm::SmallVector<QualType, 2> Elements;
-      elementTypesOf(Container.getNonReferenceType(), Context, Elements);
-      for (const QualType Element : Elements)
-        if (!Element.isNull() && Element->isRecordType())
-          return Element;
-    }
+  // (The one accessor: an entry's type is its element's, the solver's
+  // stepType, Assignment 72.)
   return Solver.placeType(Place);
 }
 
@@ -13479,11 +13474,19 @@ void CVerification::entriesUnlinked(const CInstruction &Made, CState &S,
       continue;
     }
     const CPlace &Place = Solver.place(Target.id());
-    const QualType Type = Solver.placeType(Target.id());
+    // (The place or what it is part of is of a listed container's type: an
+    // entry of one, whose own type is its element's, Assignment 72.)
+    bool bListType = false;
+    for (int Up = static_cast<int>(Target.id()); Up >= 0 && !bListType;
+         Up = Solver.parentOf(static_cast<unsigned>(Up))) {
+      const QualType Type = Solver.placeType(static_cast<unsigned>(Up));
+      bListType =
+          !Type.isNull() &&
+          isListedContainer(Type.getNonReferenceType().getUnqualifiedType(),
+                            Context);
+    }
     const bool bInList =
-        (!Type.isNull() &&
-         isListedContainer(Type.getNonReferenceType().getUnqualifiedType(),
-                           Context)) ||
+        bListType ||
         llvm::any_of(Place.Path, [&](const CStep &Step) {
       const auto *Field = dyn_cast_or_null<FieldDecl>(Step.Declaration);
       return Step.Kind == EStep::Field && Field &&

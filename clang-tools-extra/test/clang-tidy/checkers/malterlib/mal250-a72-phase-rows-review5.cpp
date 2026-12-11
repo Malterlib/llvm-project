@@ -38,3 +38,22 @@ namespace NA1
 	};
 }
 
+// NA2: an entry's type is its element's for every reader: what an element of a container of owners owns is the
+// actor's own holder (through the container and the owner: not by value).
+namespace NA2
+{
+	struct CApp : CPhaseActor
+	{
+		TCVector<TCSharedPointer<CState>> mp_SharedVec;
+		TCMap<int, TCSharedPointer<CState>> mp_SharedMap;
+		void f_E1() { *mp_SharedVec[0] = {}; } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+		void f_E2() { fg_Reset(*mp_SharedVec[0]); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+		void f_E3() { fg_Reset(**mp_SharedMap.f_FindEqual(1)); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+		DMibActorPhase(Destroy) void f_E4() { *mp_SharedVec[0] = {}; } // C (the own holder, in its phase)
+		void f_E5() { (void)mp_SharedVec[0]->m_Items; } // C
+	};
+}
+

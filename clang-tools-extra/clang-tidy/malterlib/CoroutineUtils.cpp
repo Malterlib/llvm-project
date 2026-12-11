@@ -12196,6 +12196,19 @@ bool lookupMember(const CXXRecordDecl *Record, DeclarationName Name,
   return true;
 }
 
+QualType entryTypeOf(QualType Collection, const ASTContext &Context) {
+  if (Collection.isNull() || !Collection.getNonReferenceType()->isRecordType())
+    return {};
+  llvm::SmallVector<QualType, 2> Elements;
+  elementTypesOf(Collection.getNonReferenceType(), Context, Elements);
+  for (const QualType Each : Elements)
+    if (!Each.isNull() && Each->isRecordType())
+      return Each.getNonReferenceType();
+  if (Elements.size() == 1 && !Elements.front().isNull())
+    return Elements.front().getNonReferenceType();
+  return {};
+}
+
 void elementTypesOf(QualType Collection, const ASTContext &Context,
                     llvm::SmallVectorImpl<QualType> &Elements, bool *pGuessed,
                     llvm::ArrayRef<StringRef> ElementAliases,

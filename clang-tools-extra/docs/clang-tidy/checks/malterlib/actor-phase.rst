@@ -1650,7 +1650,10 @@ collection gives of an entry, by the lists alone (``EntryGivingMethods``,
 ``f_FindEqual``; ``EntryAddingMethods`` of the kind ``entry``,
 ``operator[]``; an iterator ``IteratorMethods`` makes and what that gives; a
 buffer owner's element access; an element's key or value, anything inside
-them), is not a view of the collection. A reference or pointer that any other
+them), is not a view of the collection. An entry designates its element
+wherever a type is read: of a container of owners, the owner, and what that
+owns is reached through it (``*mp_SharedVec[0] = {}``, ``fg_Reset(
+*mp_SharedVec[0])`` replace and give the actor's own holder). A reference or pointer that any other
 function of it gives (a lookup, a const function or a harmless one by the
 table below) is a view of its representation, whatever its type: also a
 reference to its own number (``int &f_CountRef()``) or a pointer to its own
