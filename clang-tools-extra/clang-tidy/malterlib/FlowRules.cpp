@@ -1073,6 +1073,19 @@ private:
   /// down to the same places, each loaded with no write of it on a way from
   /// \p Left's load to \p Right's (\p Left comes first: the fresh key's).
   bool sameForm(const COperand &Left, const COperand &Right, unsigned Depth);
+  /// (Assignment 72, the coordinator's decision: constants are values the
+  /// rows compare.) The value of the integer constant \p Operand of the
+  /// instruction at \p At is: a number with a constant (IR.Constants), or
+  /// the address of a place whose one store reaching \p At stores one.
+  std::optional<llvm::APSInt> constantAt(const COperand &Operand,
+                                         std::pair<unsigned, unsigned> At);
+  /// Whether \p A (at \p AtA) and \p B (at \p AtB) are calls of one
+  /// function giving an entry of the listed collection their object
+  /// designates (bGivesEntry), on objects written alike, every other operand
+  /// an equal constant: the same element of it.
+  bool sameEntryCall(const CInstruction &A, std::pair<unsigned, unsigned> AtA,
+                     const CInstruction &B, std::pair<unsigned, unsigned> AtB,
+                     unsigned Depth);
   /// Whether the root adds an entry by the key in the place \p Key (its
   /// local, as the call of FreshKeyFunctions \p Fresh made it: its operand
   /// \p Given is the collection, \p Of the one place of it where the replay
@@ -13094,15 +13107,53 @@ bool CVerification::sameForm(const COperand &Left, const COperand &Right,
         return false;
     }
     return sameForm(A.Target, B.Target, Depth + 1);
-  // The rest makes no designation compared by its form: what a call gives
-  // (a const function, `f_Pick()`, may give another object each time: an
-  // owner's access is its owned object by the solver's place,
+  // (Assignment 72) Two calls giving the element of one constant key of a
+  // listed collection (`mp_HM[1]` and `mp_HM[1]`): the same element while
+  // the collection isn't changed between: the same writes of each place its
+  // object designates reach both and none is on a way between, but such a
+  // call giving that element again.
+  case EOp::Call: {
+    const std::pair<unsigned, unsigned> AtA{LeftBlock, LeftIndex},
+        AtB{RightBlock, RightIndex};
+    if (!sameEntryCall(A, AtA, B, AtB, Depth + 1))
+      return false;
+    llvm::SmallVector<unsigned, 2> Collections;
+    llvm::DenseSet<unsigned> Seen;
+    formPlaces(A.Operands[0], Collections, Seen);
+    if (Collections.empty())
+      return false;
+    for (const unsigned Place : Collections) {
+      llvm::SmallVector<CReachingStore, 4> All;
+      if (!keyWrites(Place, All, true))
+        return false;
+      llvm::erase_if(All, [&](const CReachingStore &Each) {
+        return Each.Made && Each.Made->Op == EOp::Call &&
+               sameEntryCall(A, AtA, *Each.Made, {Each.Block, Each.Index},
+                             Depth + 1);
+      });
+      llvm::SmallVector<const CInstruction *, 4> AtFirst, AtSecond;
+      reachingIn(All, AtA, AtFirst);
+      reachingIn(All, AtB, AtSecond);
+      if (llvm::is_contained(AtFirst, ReachingAll) ||
+          llvm::is_contained(AtSecond, ReachingAll) ||
+          AtFirst.size() != AtSecond.size() ||
+          !llvm::all_of(AtSecond,
+                        [&](const CInstruction *Each) {
+                          return llvm::is_contained(AtFirst, Each);
+                        }) ||
+          writtenBetween(All, AtA, AtB))
+        return false;
+    }
+    return true;
+  }
+  // The rest makes no designation compared by its form: what any other call
+  // gives (a const function, `f_Pick()`, may give another object each time:
+  // an owner's access is its owned object by the solver's place,
   // CInstruction::bOwnerAccess), an offset into what a pointer points to (no
   // one place: `Any`), a conversion, a conditional or a computed value: no
   // credit, conservatively. (An owner's other const accessor too,
   // CInstruction::bOwnerOther: its result has no identity, whatever owner it
   // is called on.)
-  case EOp::Call:
   case EOp::PtrAdd:
   case EOp::Store:
   case EOp::Construct:
@@ -13129,6 +13180,54 @@ bool CVerification::sameForm(const COperand &Left, const COperand &Right,
     return false;
   }
   return false;
+}
+
+std::optional<llvm::APSInt>
+CVerification::constantAt(const COperand &Operand,
+                          std::pair<unsigned, unsigned> At) {
+  if (Operand.Kind == EOperand::Number) {
+    if (Operand.Id == 0 || Operand.Id > IR.Constants.size())
+      return std::nullopt;
+    return IR.Constants[Operand.Id - 1];
+  }
+  if (Operand.Kind != EOperand::Address && Operand.Kind != EOperand::Place)
+    return std::nullopt;
+  llvm::SmallVector<const CInstruction *, 2> Stores;
+  reachingStores(Operand.Id, At, Stores);
+  if (Stores.size() != 1 || Stores.front() == ReachingEntry ||
+      Stores.front() == ReachingAll ||
+      Stores.front()->Target.Kind != EOperand::Place ||
+      Stores.front()->Target.Id != Operand.Id ||
+      Stores.front()->Operands.empty() ||
+      Stores.front()->Operands[0].Kind != EOperand::Number)
+    return std::nullopt;
+  return constantAt(Stores.front()->Operands[0], At);
+}
+
+bool CVerification::sameEntryCall(const CInstruction &A,
+                                  std::pair<unsigned, unsigned> AtA,
+                                  const CInstruction &B,
+                                  std::pair<unsigned, unsigned> AtB,
+                                  unsigned Depth) {
+  if (Depth > 16 || A.Op != EOp::Call || B.Op != EOp::Call ||
+      A.Declaration != B.Declaration || !A.Declaration ||
+      A.Operands.empty() || A.Operands.size() != B.Operands.size())
+    return false;
+  auto GivesEntry = [](const CInstruction &Made) {
+    return llvm::any_of(Made.ListEffects, [](const CInstruction::CListFact &Each) {
+      return Each.Operand == 0 && Each.Receiver == EListReceiver::Collection &&
+             Each.bGivesEntry;
+    });
+  };
+  if (!GivesEntry(A) || !GivesEntry(B))
+    return false;
+  for (unsigned k = 1; k < A.Operands.size(); ++k) {
+    const std::optional<llvm::APSInt> Left = constantAt(A.Operands[k], AtA);
+    const std::optional<llvm::APSInt> Right = constantAt(B.Operands[k], AtB);
+    if (!Left || !Right || !llvm::APSInt::isSameValue(*Left, *Right))
+      return false;
+  }
+  return &A == &B || sameForm(A.Operands[0], B.Operands[0], Depth + 1);
 }
 
 llvm::ArrayRef<CVerification::CReachingStore>

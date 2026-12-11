@@ -14,6 +14,7 @@
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/Stmt.h"
 #include "clang/Basic/SourceLocation.h"
+#include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -747,6 +748,11 @@ struct CFunctionIR {
   /// takes a callee's summary (CFlowSolver::calleeSummary); every other root
   /// is lowered and solved as without the phase rows.
   bool bListFacts = false;
+  /// With the lists: the values of the integer constants the code computes
+  /// (Assignment 72: constants are values the phase rows compare): a number
+  /// operand whose expression is an integer constant expression has Id k + 1
+  /// for Constants[k] (else Id 0, as without the lists).
+  std::vector<llvm::APSInt> Constants;
   /// A callee's body solved for its summary (CDefaultSolutions::
   /// solutionOfCallee): what its parameters refer or point to is its callers'
   /// places, any of which may be followed (CFlowSolver's summarizedAt).

@@ -3331,7 +3331,17 @@ bool CLowering::madeHere(const Stmt *S, const Stmt *Anchor) {
 void CLowering::lowerElement(unsigned Ctx, const Stmt *S) {
   if (stackNearlyExhausted())
     return withStack([&] { lowerElement(Ctx, S); });
-  const COperand Result = lowerStmt(Ctx, S);
+  COperand Result = lowerStmt(Ctx, S);
+  // (With the lists, an integer constant's value: IR.Constants.)
+  if (Stats.Lists && Result.Kind == EOperand::Number && Result.Id == 0)
+    if (const auto *Value = dyn_cast<Expr>(S);
+        Value && !Value->isValueDependent() &&
+        Value->getType()->isIntegralOrEnumerationType())
+      if (std::optional<llvm::APSInt> Known =
+              Value->getIntegerConstantExpr(Context)) {
+        IR.Constants.push_back(*Known);
+        Result.Id = static_cast<unsigned>(IR.Constants.size());
+      }
   if (isa<Expr>(S))
     Values[{Ctx, S}] = Result;
   // A temporary made by what its place is of begins when that is done:

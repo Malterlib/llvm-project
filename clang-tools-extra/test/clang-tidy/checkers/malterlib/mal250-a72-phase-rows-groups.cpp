@@ -136,3 +136,22 @@ namespace NZ
 	};
 }
 
+// NK: constants are values the rows compare: the element of one constant key of a listed collection is one element
+// while the collection isn't changed between (an add, a removal, a call that may change it ends that).
+namespace NK
+{
+	using CKeyed = TCMap<NMib::NStr::CStr, int>;
+	struct CNode { DMibActorEntries(Destroy, Owner) CKeyed m_Owned; };
+	struct CApp : CPhaseActor
+	{
+		TCMap<int, CNode> mp_Nodes;
+		void f_K1() { auto Key = fg_RandomID(mp_Nodes[1].m_Owned); mp_Nodes[1].m_Owned[Key]; mp_Nodes[1].m_Owned.f_Remove(Key); } // C
+		void f_K2() { auto Key = fg_RandomID(mp_Nodes[1].m_Owned); mp_Nodes[1].m_Owned[Key]; mp_Nodes[2].m_Owned.f_Remove(Key); } // W (another element)
+// CHECK-MESSAGES: :[[@LINE-1]]:88: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+		void f_K3() { auto Key = fg_RandomID(mp_Nodes[1].m_Owned); mp_Nodes[1].m_Owned[Key]; mp_Nodes.f_Clear(); mp_Nodes[1].m_Owned.f_Remove(Key); } // W (the clear; the collection changed between)
+// CHECK-MESSAGES: :[[@LINE-1]]:88: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:108: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+		void f_K4() { auto Key = fg_RandomID(mp_Nodes[1].m_Owned); mp_Nodes[1].m_Owned[Key]; mp_Nodes[3]; mp_Nodes[1].m_Owned.f_Remove(Key); } // W (an add between)
+// CHECK-MESSAGES: :[[@LINE-1]]:101: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+	};
+}

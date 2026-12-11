@@ -223,7 +223,11 @@ headers that each one sees, so together they verify the whole program:
   in a default member initializer, ``CState **mp_ppCur = &mp_pCur;``), a store
   of its type through what isn't known to be elsewhere, a non-const member
   function called on an object that can hold its address and a call given
-  what can hold it may change it.
+  what can hold it may change it. Of a collection in an element of a listed
+  collection by a constant key (``mp_Nodes[1].m_Owned``), the element is the
+  same only when the keys are equal constants (compared as values, whatever
+  their written form) and the outer collection isn't changed between (an add,
+  a removal or a call that may change it ends that).
   Assigning an object that holds annotated collections or a phase flag
   replaces each of them, and is checked the same way, and so is moving it
   out, like ``CState Old = fg_Move(mp_State)``: an rvalue of it bound to a
