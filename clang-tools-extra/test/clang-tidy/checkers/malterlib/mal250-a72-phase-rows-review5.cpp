@@ -57,3 +57,26 @@ namespace NA2
 	};
 }
 
+// NA3: the lists decide what a listed container's function does to the container, nothing else: a holder given to
+// its member template is given to generic code.
+namespace NA3
+{
+	template <typename t_CValue>
+	struct TCPool
+	{
+		void f_Clear();
+		template <typename tf_COther>
+		void f_ResetOther(tf_COther &_Other) { _Other = tf_COther{}; }
+	};
+	struct CE { int m_V = 0; };
+	struct CApp : CPhaseActor
+	{
+		TCPool<CE> mp_Pool;
+		CState mp_State;
+		void f_T1() { mp_Pool.f_ResetOther(mp_State); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+		DMibActorPhase(Destroy) void f_T2() { mp_Pool.f_ResetOther(mp_State); } // C (in its phase)
+		void f_T3() { mp_Pool.f_Clear(); } // C (the pool's own entries aren't followed)
+	};
+}
+

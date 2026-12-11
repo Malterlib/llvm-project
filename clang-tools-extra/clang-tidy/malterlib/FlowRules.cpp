@@ -10716,6 +10716,9 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     // (And an access of an owner of the `pointer` kind: the rows' fact of
     // what it refers to, referredAccessOf; its other functions, a keeping
     // `operator=` given an address, are generic code as any template's.)
+    const bool bContainerDecides =
+        !MethodClass.isNull() && isListedContainer(MethodClass, Context) &&
+        ownerKindOf(MethodClass, Context) == EOwnerKind::None;
     const bool bListsDecide =
         !MethodClass.isNull() &&
         (isListedContainer(MethodClass, Context) ||
@@ -10763,14 +10766,21 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
                 Target->getParamDecl(k - First)->getType(),
                 k < 32 && ((Made.RvalueBound >> k) & 1) ? 1u : 0u);
       }
-    } else if (Callee && !bUnknownCallee && !bListsDecide &&
-        placementOfCallee(Callee) == EPlacement::None &&
-        !(Shift && llvm::is_contained(Listed, 0u))) {
+    } else if (Callee && !bUnknownCallee &&
+               (!bListsDecide || bContainerDecides) &&
+               placementOfCallee(Callee) == EPlacement::None &&
+               !(Shift && llvm::is_contained(Listed, 0u) &&
+                 !bContainerDecides)) {
       GenericTarget = Callee;
       GenericShift = Shift;
       for (unsigned k = 0; k < Made.Operands.size(); ++k) {
+        // (Of a listed container's function, the lists decide what it does
+        // to the container, its object (and a listed container given):
+        // every other operand is given to code like any other, Assignment
+        // 72, the fifth review's A3.)
         if (llvm::is_contained(Listed, k) ||
-            (k < 32 && ((Made.Replaced >> k) & 1)))
+            (k < 32 && ((Made.Replaced >> k) & 1)) ||
+            (bContainerDecides && k < Shift))
           continue;
         QualType Through;
         if (k < Shift)
