@@ -2548,6 +2548,7 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
   ClearedRemovals.Sites.clear();
   ClearedRemovals.Met.clear();
   OwnerRemovals.clear();
+  WalkReports.clear();
   if (bOwnActorConstructors)
     for (const Expr *Given : OwnActorUnknownConstructs)
       diag(Given->getExprLoc(),
@@ -2564,7 +2565,13 @@ static bool rootRemovesFrom(const Decl *Owner, const FieldDecl *Member,
                             ASTContext &Context);
 
 void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
-  const bool bPhaseRows = DebugPhaseRows == "on" || DebugPhaseRows == "both";
+  const bool bPhaseRows = DebugPhaseRows == "on" ||
+                          DebugPhaseRows == "both" ||
+                          DebugPhaseRows == "union";
+  // The walk's removal events: without the phase rows, and in the `union`
+  // mode with the rows' own (the cleared pointers are verified at the
+  // removals either finds).
+  const bool bWalkEvents = !bPhaseRows || DebugPhaseRows == "union";
   const llvm::ArrayRef<flow::CRow> Rules[] = {
       flow::staticStorageRows(), flow::actorEntriesOfRows(),
       flow::returnsPartRows(),   flow::notGivenBackRows(),
@@ -2617,14 +2624,27 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
       },
       // With the phase rows, their removals are the events the cleared
       // pointers are verified against (Assignment 61 item 3): the walk's
-      // record isn't used.
-      &CastAwayConst, nullptr, bPhaseRows ? nullptr : &ClearedRemovals,
-      bPhaseRows ? &PhaseLists : nullptr);
+      // record isn't used, but in the `union` mode, where both are.
+      &CastAwayConst, nullptr, bWalkEvents ? &ClearedRemovals : nullptr,
+      bPhaseRows ? &PhaseLists : nullptr,
+      // The `union` mode: the entries rule's credits also see the removals
+      // the walk accepts by the call's own fresh key (OwnerRemovals), the
+      // rows' fresh keys aside: a credit holds only where neither engine
+      // finds a removal.
+      DebugPhaseRows == "union"
+          ? std::function<bool(const Decl *, const FieldDecl *)>(
+                [this](const Decl *Owner, const FieldDecl *Member) {
+                  const Stmt *Body = Owner ? Owner->getBody() : nullptr;
+                  return Body && Unit &&
+                         OwnerRemovals.contains(
+                             {enclosingPhaseFunction(Body, *Unit), Member});
+                })
+          : std::function<bool(const Decl *, const FieldDecl *)>());
   // A removal no verified root has an instruction of (code the engine
   // refused, or a removal it doesn't lower as a call or a construction, like
   // a pointer to the member formed): nothing verified that the pointers are
   // cleared there.
-  if (Run.bRan && !bPhaseRows) {
+  if (Run.bRan && bWalkEvents) {
     std::vector<std::pair<SourceLocation, const FieldDecl *>> Unmet;
     for (const auto &[Site, Members] : ClearedRemovals.Sites)
       if (!ClearedRemovals.Met.contains(Site))
@@ -2634,7 +2654,8 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
       return Context.getSourceManager().isBeforeInTranslationUnit(A.first,
                                                                   B.first);
     });
-    for (const auto &[At, Member] : Unmet)
+    for (const auto &[At, Member] : Unmet) {
+      recordWalkReport(Member, At, /*bCleared=*/true);
       for (const FieldDecl *Pointer : entryClearedPointers(Member))
         diag(At, "%0 can lose an entry here in a way that isn't followed, so "
                  "nothing verifies that %1, declared to be cleared with the "
@@ -2642,6 +2663,7 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
                  "step; remove the entry by a call on %0 itself")
             << Member << Pointer
             << flow::annotationName(flow::EAnnotation::ActorEntryCleared);
+    }
   }
   for (const CStaticFinding &Each : Run.Findings)
     reportStatic(Each, Context);
@@ -2656,6 +2678,10 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
     // (checkChange), prefixed in the mode that reports both.
     if (Each.Annotation == flow::EAnnotation::ActorEntries) {
       const auto *Field = dyn_cast_or_null<FieldDecl>(Each.Declared);
+      // (The `union` mode: the walk's report of the member on that line
+      // stands alone.)
+      if (DebugPhaseRows == "union" && walkReported(Field, Each.At))
+        return;
       const std::optional<unsigned> Phases =
           Field ? annotatedPhases(Field, AnnotationActorEntries)
                 : std::nullopt;
@@ -2707,6 +2733,9 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
     // The phase rows' hand-out to what isn't followed (DebugPhaseRows): the
     // walk's text (reportGivenAway).
     if (Each.Annotation == flow::EAnnotation::ActorEntries) {
+      if (DebugPhaseRows == "union" &&
+          walkReported(dyn_cast_or_null<FieldDecl>(Each.Declared), Each.At))
+        return;
       diag(Each.At, "%0%1 is given away here where the check can't follow "
                     "it, so removals from it can't be checked "
                     "(DMibActorEntries); use it only through what the check "
@@ -2720,8 +2749,12 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
     if (Each.Annotation == flow::EAnnotation::ActorEntryCleared &&
         Each.Kind == CEngineFinding::EKind::Unproven) {
       // (The phase rows: a pointer to the member formed, through which a
-      // removal isn't followed.)
+      // removal isn't followed. In the `union` mode the walk's report of a
+      // removal it found there that nothing verified stands alone.)
       const FieldDecl *Member = entryClearedDeclaration(Each.Declared);
+      if (DebugPhaseRows == "union" &&
+          walkReported(Member, Each.At, /*bCleared=*/true))
+        return;
       diag(Each.At, "%0 can lose an entry here in a way that isn't followed, "
                     "so nothing verifies that %1, declared to be cleared with "
                     "the entry it points to (%2), is cleared in the same "
@@ -2849,16 +2882,25 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
         << (Value && Value->getType()->isReferenceType());
     return;
   }
-  case EStaticKind::Refused:
+  case EStaticKind::Refused: {
+    // (The `union` mode: a root the walk's rules refuse too is reported as
+    // without the phase rows, the walk's refusal alone; one only the rows
+    // refuse names them.)
+    llvm::SmallVector<flow::EAnnotation, 4> Rules = Each.Rules;
+    if (DebugPhaseRows == "union" &&
+        llvm::any_of(Rules, [](flow::EAnnotation Rule) {
+          return Rule != flow::EAnnotation::ActorEntries;
+        }))
+      llvm::erase(Rules, flow::EAnnotation::ActorEntries);
     if (Each.Declared)
       diag(Each.At, "%0 is not analysed by the malterlib checks because it "
                     "uses %1; nothing in it is verified or credited (%2)")
           << diagnosticDecl(Each.Declared) << Each.Reason
-          << ruleNames(Each.Rules);
+          << ruleNames(Rules);
     else
       diag(Each.At, "this is not analysed by the malterlib checks because it "
                     "uses %0; nothing in it is verified or credited (%1)")
-          << Each.Reason << ruleNames(Each.Rules);
+          << Each.Reason << ruleNames(Rules);
     // The construct, where the warning isn't.
     if (Each.Construct.isValid())
       diag(Each.Construct, "%0 is written here", DiagnosticIDs::Note)
@@ -2877,6 +2919,7 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
             << diagnosticDecl(Other);
     }
     return;
+  }
   }
 }
 
@@ -5849,6 +5892,7 @@ void ActorPhaseCheck::reportGivenAway(const Expr *Site, const CWalked &Walked,
   // The phase rows report instead (DebugPhaseRows: on).
   if (DebugPhaseRows == "on")
     return;
+  recordWalkReport(Walked.Field, Site->getBeginLoc());
   diag(Site->getBeginLoc(),
        "%0 is given away here%select{|, to %2,}1 where the check can't follow "
        "it, so removals from it can't be checked (DMibActorEntries); use it "
@@ -6270,6 +6314,7 @@ void ActorPhaseCheck::checkChange(const Expr *Site, const Expr *Object,
   }
   if (bRowsReport)
     return;
+  recordWalkReport(Field, Site->getBeginLoc());
   if (!Phases) {
     diag(Site->getBeginLoc(),
          "%0 is declared to never lose entries, but is changed here in %1; "
@@ -6293,6 +6338,28 @@ void ActorPhaseCheck::checkChange(const Expr *Site, const Expr *Object,
       << Field << phaseNames(Phases) << Where
       << (llvm::popcount(EntryPhases) > 1)
       << ((Phases & ActorPhase_Owner) != 0);
+}
+
+void ActorPhaseCheck::recordWalkReport(const FieldDecl *Field,
+                                       SourceLocation At, bool bCleared) {
+  if (DebugPhaseRows != "union" || !Field || !Unit || At.isInvalid())
+    return;
+  const SourceManager &SM = Unit->getSourceManager();
+  const SourceLocation Loc = SM.getExpansionLoc(At);
+  WalkReports.insert({bCleared, Field->getCanonicalDecl(),
+                      SM.getFileID(Loc).getHashValue(),
+                      SM.getExpansionLineNumber(Loc)});
+}
+
+bool ActorPhaseCheck::walkReported(const FieldDecl *Field,
+                                   SourceLocation At, bool bCleared) const {
+  if (!Field || !Unit || At.isInvalid())
+    return false;
+  const SourceManager &SM = Unit->getSourceManager();
+  const SourceLocation Loc = SM.getExpansionLoc(At);
+  return WalkReports.count({bCleared, Field->getCanonicalDecl(),
+                            SM.getFileID(Loc).getHashValue(),
+                            SM.getExpansionLineNumber(Loc)}) != 0;
 }
 
 } // namespace clang::tidy::malterlib

@@ -7889,10 +7889,14 @@ bool CVerification::ownedMember(const CEntryOf &Expected) const {
 bool CVerification::removesFromMember(const CEntryOf &Expected) const {
   // (With the phase rows, a removal by the root's own fresh key is their
   // credit per removal, not the phase rule's test: the root removes from it
-  // when it makes a key fresh for it and removes from it by a key.)
+  // when it makes a key fresh for it and removes from it by a key. In the
+  // `union` mode also where the walk accepts one: a credit holds only where
+  // neither engine finds a removal.)
   return Expected.Of &&
          ((Credits && Credits->RemovesFrom && IR.Owner &&
            Credits->RemovesFrom(IR.Owner, Expected.Of)) ||
+          (Credits && Credits->WalkRemovesFrom && IR.Owner &&
+           Credits->WalkRemovesFrom(IR.Owner, Expected.Of)) ||
           givenToForeignCode(Expected) ||
           (hasRow(Rows, EAnnotation::ActorEntries, ECell::Sink,
                   ESite::EntriesLost) &&
@@ -14131,11 +14135,13 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
 }
 
 void CVerification::verifyRemovals() {
-  // (With the phase rows, their removals are the events: entriesCleared.)
+  // (With the phase rows, their removals are the events: entriesCleared;
+  // the walk's events are given only without them, and in
+  // malterlib-actor-phase's `union` mode, where both are verified: a pointer
+  // is cleared at each removal either engine finds.)
   if (!Credits || !Credits->Removals ||
       !hasRow(Rows, EAnnotation::ActorEntryCleared, ECell::Sink,
-              ESite::Removal) ||
-      hasRow(Rows, EAnnotation::ActorEntries, ECell::Sink, ESite::EntriesLost))
+              ESite::Removal))
     return;
   for (unsigned iBlock = 0; iBlock < IR.Blocks.size(); ++iBlock)
     for (unsigned iIndex = 0; iIndex < IR.Blocks[iBlock].Instructions.size();

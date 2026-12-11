@@ -90,6 +90,9 @@ struct CEngineRun {
 /// unset: never); \p Removals its removal events the rows of
 /// `DMibActorEntryCleared` verify (CFlowEngine::Removals; unset: none);
 /// \p Lists the phase rule's lists for the phase rows (CFlowEngine::Lists;
+/// unset: none); \p WalkRemovesFrom, in malterlib-actor-phase's `union`
+/// mode, the removals the phase rule's walk accepts by a call's own fresh key,
+/// which the entries rule's credits see too (CFlowEngine::WalkRemovesFrom;
 /// unset: none).
 CEngineRun runFlowEngine(
     ASTContext &Context, llvm::ArrayRef<llvm::ArrayRef<flow::CRow>> Rules,
@@ -99,7 +102,9 @@ CEngineRun runFlowEngine(
         RemovesFrom = {},
     const CCastAwayConstOptions *CastAwayConst = nullptr,
     const CKeepsOptions *Keeps = nullptr, flow::CRemovals *Removals = nullptr,
-    const CListLists *Lists = nullptr);
+    const CListLists *Lists = nullptr,
+    std::function<bool(const Decl *Owner, const FieldDecl *Member)>
+        WalkRemovesFrom = {});
 
 } // namespace clang::tidy::malterlib
 

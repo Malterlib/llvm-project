@@ -1826,6 +1826,21 @@ Options
    Semicolon-separated list of functions that make a key that no other entry
    of a collection has. None are built in; the Malterlib options file (:doc:`/clang-tidy/MalterlibOptionsFile`) adds `fg_RandomID` and `fg_FastRandomID`.
 
+.. option:: DebugPhaseRows
+
+   Which of the phase rule's two analyses report a change or a hand-out of a
+   collection declared ``DMibActorEntries``: the walk over the code that
+   names it, or the phase rows of the flow engine, which follow every place
+   it is reached through. `off` (the default): the walk. `union`: both run;
+   a report of the rows is shown unless the walk reports the same member on
+   the same source line (the walk's report stands alone), a function only the
+   rows refuse to analyse is reported, the pointers declared
+   ``DMibActorEntryCleared`` are verified at the removals either analysis
+   finds, and an entry credit holds only where neither finds a removal.
+   `on`: the rows alone. `both` (each report of the rows prefixed
+   "phase rows: ") and `dump` (the lowering printed) are for the checks'
+   tests. `off` and `on` are temporary: they go with the walk.
+
 The options `Engine` and `NewEngineRules`, which chose between the
 annotation rules' old and new engines, were removed with the old engine: every
 rule is verified by one engine. A configuration that still sets either is

@@ -561,6 +561,13 @@ struct CCaptureCredits {
   /// destructor). There the entries rule's refinements credit nothing
   /// (CONTRACTS.md §2.3, after the re-audit of the refinements); unset: never.
   std::function<bool(const Decl *Owner, const FieldDecl *Member)> RemovesFrom;
+  /// Of malterlib-actor-phase's `union` mode: whether its walk accepts a
+  /// removal from \p Member in the root of \p Owner by the call's own fresh
+  /// key (its record, OwnerRemovals). The entries rule's credits take it as
+  /// a removal (removesFromMember), the phase rows don't (they credit a
+  /// removal by its fresh key per removal themselves); unset: never.
+  std::function<bool(const Decl *Owner, const FieldDecl *Member)>
+      WalkRemovesFrom;
   /// The phase rule's removal events of the members a pointer of their class
   /// is declared `DMibActorEntryCleared` of (CRemovals); unset: none.
   CRemovals *Removals = nullptr;

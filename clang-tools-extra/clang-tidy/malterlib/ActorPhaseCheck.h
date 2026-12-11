@@ -19,6 +19,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include <memory>
+#include <set>
 #include <string>
 
 namespace clang::tidy::malterlib {
@@ -235,6 +236,20 @@ private:
   /// translation unit.
   llvm::DenseSet<std::pair<const FunctionDecl *, const FieldDecl *>>
       OwnerRemovals;
+  /// Of the `union` mode (DebugPhaseRows): each member the walk reports a
+  /// change or a hand-out of (\p bCleared false), or a removal from that
+  /// nothing verifies the cleared pointers at (\p bCleared true: its
+  /// removals no verified root has an instruction of), by the file and line
+  /// of the report; the rows' finding of the same kind on that member and
+  /// line isn't reported (the walk's stands alone). Of the translation unit.
+  std::set<std::tuple<bool, const FieldDecl *, unsigned, unsigned>>
+      WalkReports;
+  /// Records the walk's report of \p Field at \p At (WalkReports).
+  void recordWalkReport(const FieldDecl *Field, SourceLocation At,
+                        bool bCleared = false);
+  /// Whether the walk reported \p Field on the line of \p At (WalkReports).
+  bool walkReported(const FieldDecl *Field, SourceLocation At,
+                    bool bCleared = false) const;
 
   /// The new engine's debug mode (the `DebugExclusions` option: `count` or
   /// `list`): what it leaves out, by layer and reason, printed at the end of
@@ -246,14 +261,18 @@ private:
   /// credit is printed.
   const std::string DebugNoNamedOwnObject;
   /// The debug option DebugPhaseRows (Assignment 59, step 2b of the phase
-  /// rule's move onto the core): `off` (the default), the walk reports;
-  /// `on`, the phase rows report and the walk's following reports (a change
-  /// or a hand-out of a collection, a view, an iterator or a holder) are
-  /// left out, its declaration, misuse and phase call reports stay; `both`,
-  /// both report, the rows' with the prefix "phase rows: " (the parity
-  /// runs); `dump`, the lowering of each root of the main file is printed
-  /// with what each call does to a listed container (CInstruction::
-  /// ListEffects), and the walk reports.
+  /// rule's move onto the core): `off`, the walk reports; `on`, the phase
+  /// rows report and the walk's following reports (a change or a hand-out
+  /// of a collection, a view, an iterator or a holder) are left out, its
+  /// declaration, misuse and phase call reports stay; `union` (the walk and
+  /// the rows), the walk reports as with `off` and the rows run too: a
+  /// finding of the rows is reported unless the walk reports the same member
+  /// on the same source line (WalkReports), the cleared pointers are
+  /// verified at the removals either finds, and the entry credits hold only
+  /// where neither finds a removal; `both`, both report, the rows' with the
+  /// prefix "phase rows: " (the parity runs); `dump`, the lowering of each
+  /// root of the main file is printed with what each call does to a listed
+  /// container (CInstruction::ListEffects), and the walk reports.
   const std::string DebugPhaseRows;
   /// The debug option DebugBodilessHolders (Assignment 65 item 5, the C3
   /// measurement): `any`, the phase rows take any member function of a holder

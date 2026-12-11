@@ -1024,6 +1024,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       Scratch.Proven = Credits.Proven;
       Scratch.Asked = &Into.Asked;
       Scratch.RemovesFrom = Credits.RemovesFrom;
+      Scratch.WalkRemovesFrom = Credits.WalkRemovesFrom;
       Scratch.bInPlaceAssumed = true;
       // (Its findings are dropped; the removals it meets aren't verified.)
       CFlowSolver Solver(*IR, Context, Contracts, *Defaults);
@@ -1062,6 +1063,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   // the translation unit, when first asked.
   Credits.bListViews = Exclusions && Exclusions->bList;
   Credits.RemovesFrom = RemovesFrom;
+  Credits.WalkRemovesFrom = WalkRemovesFrom;
   Credits.Removals = Removals;
   Credits.Keeps = Keeps;
   Credits.bConstCheckEnabled = CastAwayConst && CastAwayConst->bEnabled;
@@ -1423,6 +1425,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   Credits.RootAsks = nullptr;
   Credits.EachAnnotated = nullptr;
   Credits.RemovesFrom = nullptr;
+  Credits.WalkRemovesFrom = nullptr;
   Credits.Removals = nullptr;
 }
 
