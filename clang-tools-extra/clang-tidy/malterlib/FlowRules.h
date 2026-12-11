@@ -347,13 +347,20 @@ bool entriesReferring(const FieldDecl *Field);
 /// OwnerTypes that isn't to an actor); \p Elements, of a class template's
 /// specialization that isn't a weak pointer of OwnerTypes, those its template
 /// type arguments hold that way (a container of holders by its elements, an
-/// actor among them excluded).
+/// actor among them excluded; of a class no list names, only an argument its
+/// layout holds, layoutHolds).
 /// \p Empty: as heldFields's (classes known to hold no member they follow).
 void phaseHeldEntries(QualType Type,
                       llvm::SmallVectorImpl<const FieldDecl *> &Held,
                       llvm::SmallVectorImpl<const FieldDecl *> &Elements,
                       const ASTContext &Context,
                       llvm::DenseSet<const CXXRecordDecl *> *Empty = nullptr);
+/// Whether an object of \p Class can hold an object of \p Element by its
+/// layout: a data member (of a base, of a member held by value, of an array's
+/// element, at any depth) of that type, a pointer or reference to one, or
+/// storage that can hold anything (a pointer to `void`, an array of bytes, a
+/// class declared only).
+bool layoutHolds(const CXXRecordDecl *Class, QualType Element);
 /// The text of \p Annotation, as written in the source.
 llvm::StringRef annotationName(EAnnotation Annotation);
 /// The annotations of the rule \p Annotation is verified by (list D's two

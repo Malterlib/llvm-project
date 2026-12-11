@@ -1135,6 +1135,11 @@ private:
   /// \p Second: what is loaded from it at both is one value.
   bool sameWrites(unsigned Place, std::pair<unsigned, unsigned> First,
                   std::pair<unsigned, unsigned> Second);
+  /// Whether one of \p Stores is on a way from \p First to \p Second (after
+  /// the first, before the second).
+  bool writtenBetween(llvm::ArrayRef<CReachingStore> Stores,
+                      std::pair<unsigned, unsigned> First,
+                      std::pair<unsigned, unsigned> Second);
   /// Whether every pointer \p Place is reached through (the place before
   /// each `Deref` step of its path) has the same writes reaching \p First and
   /// \p Second (sameWrites): the solver's name of what it points to is the
@@ -3866,6 +3871,7 @@ bool CVerification::inPlaceClosure(unsigned Closure) const {
 }
 
 static const CXXRecordDecl *classOf(QualType Type);
+static bool writtenUnlistedAway(const CInstruction::CListFact &Fact);
 
 void CVerification::inPlaceCapture(const CInstruction &Instruction,
                                    const FieldDecl *Field, unsigned Closure,
@@ -10360,7 +10366,11 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
       if (Fact.Operand >= Made.Operands.size() ||
           Fact.Receiver != EListReceiver::Collection)
         continue;
-      Listed.push_back(Fact.Operand);
+      // (A call written on a class no list names that gives its object away
+      // by the call itself: a listed collection's row where the object is
+      // one derived from it; the rest of the call as any other's.)
+      if (!writtenUnlistedAway(Fact))
+        Listed.push_back(Fact.Operand);
       const COperand &Operand = Made.Operands[Fact.Operand];
       // An entry added by a key: to which collection, in this state (the
       // fresh-key credit, freshKeyAdded).
@@ -10973,6 +10983,13 @@ void phaseHeldEntries(QualType Type,
     if (bPoints && bHoldsPointer)
       return;
   }
+  // (Of a class no list names, only what its layout can hold: a class made
+  // with the holder's class that holds none, `TCTaker<CState>` with a virtual
+  // `f_Take(t_CType &)`, holds no element; a listed container or an owner of
+  // OwnerTypes holds them by the lists.)
+  const QualType Whole = Context.getCanonicalTagType(Class);
+  const bool bByLists = isListedContainer(Whole, Context) ||
+                        ownerKindOf(Whole, Context) != EOwnerKind::None;
   llvm::SmallVector<TemplateArgument, 4> Work(Class->getTemplateArgs().asArray());
   while (!Work.empty()) {
     const TemplateArgument Argument = Work.pop_back_val();
@@ -10986,8 +11003,62 @@ void phaseHeldEntries(QualType Type,
     if (const CXXRecordDecl *Record = Element->getAsCXXRecordDecl();
         Record && derivesFromActorClass(Record))
       continue;
+    if (!bByLists && !layoutHolds(Class, Element))
+      continue;
     heldFields(Element, Carries, Elements, Empty);
   }
+}
+
+bool layoutHolds(const CXXRecordDecl *Class, QualType Element) {
+  if (!Class || Element.isNull())
+    return false;
+  const clang::Type *Target =
+      Element.getCanonicalType().getUnqualifiedType().getTypePtr();
+  llvm::SmallVector<QualType, 8> Work;
+  llvm::SmallPtrSet<const clang::Type *, 16> Visited;
+  // (A class whose layout can't be told, declared only: what it holds can't
+  // be told either.)
+  bool bUntold = false;
+  auto Record = [&](const CXXRecordDecl *Each) {
+    if (!Each)
+      return;
+    if (!Each->hasDefinition()) {
+      bUntold = true;
+      return;
+    }
+    Each = Each->getDefinition();
+    for (const FieldDecl *Field : Each->fields())
+      Work.push_back(Field->getType());
+    for (const CXXBaseSpecifier &Base : Each->bases())
+      Work.push_back(Base.getType());
+  };
+  Record(Class);
+  for (int Budget = 512; !Work.empty() && Budget > 0 && !bUntold; --Budget) {
+    const QualType Each = Work.pop_back_val().getCanonicalType();
+    const clang::Type *Plain = Each.getUnqualifiedType().getTypePtr();
+    if (Plain == Target)
+      return true;
+    if (!Visited.insert(Plain).second)
+      continue;
+    // (Storage that can hold anything: what a pointer to `void` points to,
+    // an array of bytes.)
+    if (Each->isVoidType())
+      return true;
+    if (Each->isReferenceType() || Each->isAnyPointerType()) {
+      Work.push_back(Each->getPointeeType());
+      continue;
+    }
+    if (const auto *Array = dyn_cast<ArrayType>(Plain)) {
+      const QualType Of = Array->getElementType();
+      if (Of->isCharType() || Of->isStdByteType())
+        return true;
+      Work.push_back(Of);
+      continue;
+    }
+    Record(Each->getAsCXXRecordDecl());
+  }
+  // (Past the budget: what can't be told, held.)
+  return bUntold || !Work.empty();
 }
 
 bool CVerification::genericCallee(
@@ -11019,12 +11090,39 @@ bool CVerification::genericCallee(
 static bool pastOwnPointer(const CPlace &Place, const FieldDecl *Member) {
   for (size_t i = 0; i < Place.Path.size(); ++i)
     if (Place.Path[i].Kind == EStep::Field &&
-        Place.Path[i].Declaration == Member)
-      return llvm::any_of(llvm::ArrayRef<CStep>(Place.Path).drop_front(i + 1),
+        Place.Path[i].Declaration == Member) {
+      // (Of a member that names its referent, the dereference naming it is
+      // the collection itself.)
+      size_t Start = i + 1;
+      if (entriesReferring(Member) && Start < Place.Path.size() &&
+          Place.Path[Start].Kind == EStep::Deref)
+        ++Start;
+      return llvm::any_of(llvm::ArrayRef<CStep>(Place.Path).drop_front(Start),
                           [](const CStep &Step) {
                             return Step.Kind == EStep::Deref;
                           });
+    }
   return false;
+}
+
+/// The collection the member the rows follow at step \p i of \p Path is (of a
+/// member that names its referent, entriesReferring, what it names: its
+/// dereference is that collection, Assignment 63's decision 2) and the step
+/// past it and its base steps where its representation would start (\p Next).
+static const CXXRecordDecl *representationOf(llvm::ArrayRef<CStep> Path,
+                                             size_t i, const FieldDecl *Member,
+                                             size_t &Next) {
+  QualType Type = Member->getType().getNonReferenceType();
+  Next = i + 1;
+  if (entriesReferring(Member) && Next < Path.size() &&
+      Path[Next].Kind == EStep::Deref) {
+    if (Type->isPointerType())
+      Type = Type->getPointeeType();
+    ++Next;
+  }
+  while (Next < Path.size() && Path[Next].Kind == EStep::Base)
+    ++Next;
+  return classOf(Type);
 }
 
 /// Whether \p Place is in an entry of a member the phase rows follow (an
@@ -11482,11 +11580,9 @@ void CVerification::entriesRepresentation(const CInstruction &Made,
     const auto *Member = dyn_cast_or_null<FieldDecl>(Step.Declaration);
     if (Step.Kind != EStep::Field || !Member || !entriesFollowed(Member))
       continue;
-    const CXXRecordDecl *Collection = classOf(Member->getType());
-    size_t Next = static_cast<size_t>(i) + 1;
-    while (Next < Written.Path.size() &&
-           Written.Path[Next].Kind == EStep::Base)
-      ++Next;
+    size_t Next = 0;
+    const CXXRecordDecl *Collection = representationOf(
+        Written.Path, static_cast<size_t>(i), Member, Next);
     if (!Collection || Next >= Written.Path.size() ||
         Written.Path[Next].Kind != EStep::Field)
       return;
@@ -11537,11 +11633,9 @@ const FieldDecl *CVerification::entriesStorage(unsigned Place, bool &bOwn,
     const auto *Member = dyn_cast_or_null<FieldDecl>(Step.Declaration);
     if (Step.Kind != EStep::Field || !Member || !entriesFollowed(Member))
       continue;
-    const CXXRecordDecl *Collection = classOf(Member->getType());
-    size_t Next = static_cast<size_t>(i) + 1;
-    while (Next < Written.Path.size() &&
-           Written.Path[Next].Kind == EStep::Base)
-      ++Next;
+    size_t Next = 0;
+    const CXXRecordDecl *Collection = representationOf(
+        Written.Path, static_cast<size_t>(i), Member, Next);
     if (!Collection || !Collection->hasDefinition() ||
         Next >= Written.Path.size() || Written.Path[Next].Kind != EStep::Field)
       return nullptr;
@@ -11674,11 +11768,19 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
         // it (the stated limits: a pointer to an entry is no view of the
         // collection; an inner collection of a nested annotated one); nor, of
         // a return, the object the function was called on: its caller's.)
+        // (Not the dereference of what names the own object, a closure's
+        // `this` capture: its own.)
+        size_t OwnFirst = 0;
+        bool bOwnThis = false;
+        const CXXRecordDecl *OwnClass = nullptr;
+        const bool bOwnRoot = entriesOwnRoot(Solver.place(Place), OwnFirst,
+                                             bOwnThis, OwnClass);
         bool bLoaded = false;
         for (int At = static_cast<int>(Place); At >= 0 && !bLoaded;
              At = Solver.parentOf(static_cast<unsigned>(At))) {
           const CPlace &Each = Solver.place(static_cast<unsigned>(At));
-          if (Each.Path.empty() || Each.Path.back().Kind != EStep::Deref)
+          if (Each.Path.empty() || Each.Path.back().Kind != EStep::Deref ||
+              (bOwnRoot && Each.Path.size() <= OwnFirst))
             continue;
           const int Pointer = Solver.parentOf(static_cast<unsigned>(At));
           const bool bParameter =
@@ -11767,7 +11869,15 @@ bool CVerification::entriesStoreFollowed(unsigned Place) {
 
 bool CVerification::entriesOwnLocal(unsigned Place) const {
   const CPlace &Object = Solver.place(Place);
-  if (Object.Root != ERoot::Local && Object.Root != ERoot::Temporary)
+  // (Of a closure, the maker's own local captured by reference: a variable
+  // that is an object, not a reference; the same local.)
+  const auto *CapturedLocal =
+      Object.Root == ERoot::Captured
+          ? dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Object.Anchor))
+          : nullptr;
+  if (Object.Root != ERoot::Local && Object.Root != ERoot::Temporary &&
+      !(CapturedLocal && CapturedLocal->hasLocalStorage() &&
+        !CapturedLocal->getType()->isReferenceType()))
     return false;
   // By value, but through what an owner of OwnerTypes it holds owns (the
   // owner's own pointer dereferenced, as a body of its `->` gives it: what
@@ -11890,6 +12000,38 @@ void CVerification::entriesCleared(const CInstruction &Made,
   CurrentIndex = Index;
 }
 
+/// Whether \p Fact is of a call written on a class no list names that gives
+/// its object away by the call itself (given a callable, virtual, its result
+/// what isn't followed): the row of a listed collection derived from it, not
+/// a listed container's own function.
+static bool writtenUnlistedAway(const CInstruction::CListFact &Fact) {
+  if (!Fact.bWrittenUnlisted)
+    return false;
+  switch (Fact.Effect) {
+  case EListEffect::GivenCallable:
+  case EListEffect::Virtual:
+  case EListEffect::GivesUnfollowed:
+    return true;
+  case EListEffect::Consumes:
+  case EListEffect::ConstObject:
+  case EListEffect::MovesElements:
+  case EListEffect::Removes:
+  case EListEffect::Lookup:
+  case EListEffect::Adds:
+  case EListEffect::MakesValue:
+  case EListEffect::MakesIterator:
+  case EListEffect::IsCollection:
+  case EListEffect::MakesView:
+  case EListEffect::NotListed:
+  case EListEffect::ElementAccess:
+  case EListEffect::Harmless:
+  case EListEffect::Copies:
+  case EListEffect::UnlinksEntry:
+    return false;
+  }
+  return false;
+}
+
 /// Whether \p Place names one object: no step to any element or into an
 /// unknown position (`Any`, an element of an index not known).
 static bool freshKeyExact(const CPlace &Place) {
@@ -11955,7 +12097,8 @@ void CVerification::freshKeyIndex() {
         const bool bListed = llvm::any_of(
             Made.ListEffects, [](const CInstruction::CListFact &Fact) {
               return Fact.Operand == 0 &&
-                     Fact.Receiver == EListReceiver::Collection;
+                     Fact.Receiver == EListReceiver::Collection &&
+                     !writtenUnlistedAway(Fact);
             });
         for (unsigned k = 0; k < Made.Operands.size(); ++k) {
           bool bChanges = false;
@@ -12352,7 +12495,8 @@ CVerification::aliasWrites(const FieldDecl *Field) {
         if (llvm::any_of(Made.ListEffects,
                          [](const CInstruction::CListFact &Fact) {
                            return Fact.Operand == 0 &&
-                                  Fact.Receiver == EListReceiver::Collection;
+                                  Fact.Receiver == EListReceiver::Collection &&
+                                  !writtenUnlistedAway(Fact);
                          }))
           break;
         const auto *Called = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
@@ -12454,7 +12598,8 @@ CVerification::objectWrites(const FieldDecl *Field) {
         if (llvm::any_of(Made.ListEffects,
                          [](const CInstruction::CListFact &Fact) {
                            return Fact.Operand == 0 &&
-                                  Fact.Receiver == EListReceiver::Collection;
+                                  Fact.Receiver == EListReceiver::Collection &&
+                                  !writtenUnlistedAway(Fact);
                          }))
           break;
         const auto *Called = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
@@ -12529,9 +12674,54 @@ bool CVerification::sameWrites(unsigned Place,
       llvm::is_contained(AtSecond, ReachingAll) ||
       AtFirst.size() != AtSecond.size())
     return false;
-  return llvm::all_of(AtSecond, [&](const CInstruction *Each) {
-    return llvm::is_contained(AtFirst, Each);
-  });
+  if (!llvm::all_of(AtSecond, [&](const CInstruction *Each) {
+        return llvm::is_contained(AtFirst, Each);
+      }))
+    return false;
+  // (Nor one on a way from the first to the second: in a loop the same
+  // writes reach both when one between them reaches both around the back
+  // edge.)
+  return !writtenBetween(All, First, Second);
+}
+
+bool CVerification::writtenBetween(llvm::ArrayRef<CReachingStore> Stores,
+                                   std::pair<unsigned, unsigned> First,
+                                   std::pair<unsigned, unsigned> Second) {
+  reachingIndex();
+  if (Stores.empty() || Second.first >= IR.Blocks.size())
+    return false;
+  // Back from the second, each way ending at the first: a write met is
+  // between them.
+  auto Within = [&](unsigned Block, unsigned From, unsigned Limit) {
+    return llvm::any_of(Stores, [&](const CReachingStore &Each) {
+      return Each.Block == Block && Each.Index >= From && Each.Index < Limit;
+    });
+  };
+  llvm::SmallVector<unsigned, 16> Work;
+  llvm::DenseSet<unsigned> Searched;
+  auto Before = [&](unsigned Block) {
+    for (const auto &[Predecessor, bExceptional] : ReachingPredecessors[Block])
+      if (ReachingReached[Predecessor] && Searched.insert(Predecessor).second)
+        Work.push_back(Predecessor);
+  };
+  if (Second.first == First.first && First.second < Second.second)
+    return Within(Second.first, First.second + 1, Second.second);
+  if (Within(Second.first, 0, Second.second))
+    return true;
+  Before(Second.first);
+  while (!Work.empty()) {
+    const unsigned Block = Work.pop_back_val();
+    const unsigned End = IR.Blocks[Block].Instructions.size();
+    if (Block == First.first) {
+      if (Within(Block, First.second + 1, End))
+        return true;
+      continue;
+    }
+    if (Within(Block, 0, End))
+      return true;
+    Before(Block);
+  }
+  return false;
 }
 
 bool CVerification::derefsUnchanged(unsigned Place,
@@ -12667,6 +12857,20 @@ bool CVerification::sameForm(const COperand &Left, const COperand &Right,
         !sameWrites(A.Target.Id, {LeftBlock, LeftIndex},
                     {RightBlock, RightIndex}))
       return false;
+    // (So of a place a form designates, `this->mp_pCur` of a closure's
+    // `this` capture: every place it designates, the same writes reaching
+    // both loads; one it can't name, no credit.)
+    if (A.Target.Kind == EOperand::Register) {
+      llvm::SmallVector<unsigned, 2> Loaded;
+      llvm::DenseSet<unsigned> Seen;
+      formPlaces(A.Target, Loaded, Seen);
+      if (Loaded.empty() ||
+          llvm::any_of(Loaded, [&](unsigned Place) {
+            return !sameWrites(Place, {LeftBlock, LeftIndex},
+                               {RightBlock, RightIndex});
+          }))
+        return false;
+    }
     return sameForm(A.Target, B.Target, Depth + 1);
   // The rest makes no designation compared by its form: what a call gives
   // (a const function, `f_Pick()`, may give another object each time: an

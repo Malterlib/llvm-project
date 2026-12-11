@@ -1,0 +1,173 @@
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
+
+// Assignment 70 (the phase rows): the defects the phase family's new kinds found, each fixed at its general fact.
+// W: reported, C: not.
+#include "malterlib-actor-phase.h"
+using namespace NMib::NConcurrency;
+struct CE { int m_V = 0; };
+struct CPoolStorage { int m_Count = 0; };
+// (Not an aggregate: a class with constructors of its own, as the framework's containers.)
+template <typename t_CValue>
+struct TCPool
+{
+	int mp_Count = 0;
+	CPoolStorage *mp_pImpl = nullptr;
+	void f_Clear();
+	TCPool();
+	~TCPool();
+};
+void fg_SetInt(int *_pValue);
+
+// NR: a pointer or reference member declared DMibActorEntries names its referent: the representation of what it names
+// is the collection's, reached through its dereference (only a further dereference is past the collection's own
+// pointer).
+namespace NR
+{
+	struct CApp : CPhaseActor
+	{
+		DMibActorEntries(Destroy) TCPool<CE> mp_Pool;
+		DMibActorEntries(Destroy) TCPool<CE> *mp_pRef = &mp_Pool;
+		int *mp_pKept = nullptr;
+		void f_R1() { (*mp_pRef).mp_Count = 0; } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_pRef' is declared to lose entries only in Destroy, but {{.*}}
+		void f_R2() { mp_pRef->mp_pImpl->m_Count = 0; } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_pRef' is given away here {{.*}}
+		void f_R3() { fg_SetInt(&mp_pRef->mp_Count); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'mp_pRef' is declared to lose entries only in Destroy, but {{.*}}
+		void f_R4() { int Count = mp_pRef->mp_Count; (void)Count; } // C
+		DMibActorPhase(Destroy) void f_R5() { mp_pRef->mp_Count = 0; } // C
+	};
+}
+
+// NK: a fresh key's credit needs the node it was made for to be the one it is removed from: a pointer loaded at both
+// is one object only when no write of it is on a way between them (also around a loop's back edge, and of a pointer
+// a form names, `this->mp_pCur` in a closure); a member whose address the template's own code takes (a default member
+// initializer no constructor instantiated) can be written through that address.
+namespace NK
+{
+	using CKeyed = NMib::NContainer::TCMap<NMib::NStr::CStr, int>;
+	struct CNode
+	{
+		DMibActorEntries(Destroy, Owner) CKeyed m_Owned;
+	};
+	struct CApp : CPhaseActor
+	{
+		CNode *mp_pCur = nullptr;
+		CNode *mp_pNext = nullptr;
+		CNode **mp_ppCur = &mp_pCur;
+		void f_K1()
+		{
+			for (int i = 0; i < 2; ++i)
+			{
+				auto Key = fg_RandomID(mp_pCur->m_Owned);
+				mp_pCur->m_Owned[Key];
+				*mp_ppCur = mp_pNext;
+				mp_pCur->m_Owned.f_Remove(Key); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+			}
+		}
+		void f_K2()
+		{
+			auto fRun = [this]
+			{
+				auto Key = fg_RandomID(mp_pCur->m_Owned);
+				mp_pCur->m_Owned[Key];
+				mp_pCur = mp_pNext;
+				mp_pCur->m_Owned.f_Remove(Key); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:5: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+			};
+			fRun();
+		}
+		void f_K3()
+		{
+			for (int i = 0; i < 2; ++i)
+			{
+				auto Key = fg_RandomID(mp_pCur->m_Owned);
+				mp_pCur->m_Owned[Key];
+				mp_pCur->m_Owned.f_Remove(Key); // C
+			}
+		}
+	};
+	template <typename t_CDummy>
+	struct TCApp : CPhaseActor
+	{
+		CNode *mp_pCur = nullptr;
+		CNode *mp_pNext = nullptr;
+		CNode **mp_ppCur = &mp_pCur;
+		void f_K4()
+		{
+			auto Key = fg_RandomID(mp_pCur->m_Owned);
+			mp_pCur->m_Owned[Key];
+			*mp_ppCur = mp_pNext;
+			mp_pCur->m_Owned.f_Remove(Key); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Owned' is declared to lose entries only in Destroy and Owner, but {{.*}}
+		}
+	};
+	template struct TCApp<int>;
+}
+
+// NB: a call written on a class no list names, a base of a listed container, given a callable: the listed
+// collection's row where the object is one derived from it (given away), as through the collection itself.
+namespace NB
+{
+	template <typename t_CValue>
+	struct TCListBase
+	{
+		TCListBase();
+		template <typename tf_FVisit>
+		void f_ForEach(tf_FVisit &&_fVisit);
+	};
+	template <typename t_CValue>
+	struct TCPoolList : TCListBase<t_CValue>
+	{
+	};
+	struct CApp : CPhaseActor
+	{
+		DMibActorEntries(Destroy) TCPoolList<CE> mp_List;
+		void f_B1()
+		{
+			auto &rBase = static_cast<TCListBase<CE> &>(mp_List);
+			rBase.f_ForEach([](auto &) {}); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_List' is given away here {{.*}}
+		}
+	};
+}
+
+// NH: a class no list names holds the holders its template is made with only if its layout can hold one; the own
+// object's holder reached through a closure's `this` capture is named; a holder given to code that isn't known (a
+// virtual call that isn't final, a function pointer) is a change where given.
+namespace NH
+{
+	struct CHolder
+	{
+		DMibActorEntries(Destroy) NMib::NContainer::TCMap<int, int> m_Items;
+	};
+	template <typename t_CType>
+	struct TCTaker
+	{
+		virtual void f_Take(t_CType &_Value) = 0;
+	};
+	template <typename t_CType>
+	struct TCBag
+	{
+		t_CType *mp_pData = nullptr;
+		void f_Clear();
+	};
+	extern TCTaker<CHolder> *g_pTaker;
+	struct CApp : CPhaseActor
+	{
+		CHolder mp_Holder;
+		TCBag<CHolder> mp_Bag;
+		DMibActorPhase(Destroy) void f_H1() { g_pTaker->f_Take(mp_Holder); } // C
+		void f_H2() { g_pTaker->f_Take(mp_Holder); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+		void f_H3() { mp_Bag.f_Clear(); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is given away here {{.*}}
+		void f_H4()
+		{
+			auto fRun = [this] { g_pTaker->f_Take(mp_Holder); }; // W
+// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+			fRun();
+		}
+	};
+}

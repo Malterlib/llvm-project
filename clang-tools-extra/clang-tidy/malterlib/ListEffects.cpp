@@ -679,9 +679,25 @@ QualType ownedType(const CXXRecordDecl *Record) {
   return ownedPointee(Type);
 }
 
+/// The member of the class template's pattern (or of the member class's) a
+/// data member of an instantiation is (\p Field itself if none): code written
+/// in the template that isn't instantiated (a default member initializer no
+/// constructor used) names that one.
+static const FieldDecl *fieldPattern(const FieldDecl *Field) {
+  const auto *Class = dyn_cast<CXXRecordDecl>(Field->getParent());
+  const CXXRecordDecl *Pattern =
+      Class ? Class->getTemplateInstantiationPattern() : nullptr;
+  if (Pattern && Pattern != Class)
+    for (const FieldDecl *Each : Pattern->fields())
+      if (Each->getFieldIndex() == Field->getFieldIndex())
+        return Each->getCanonicalDecl();
+  return Field->getCanonicalDecl();
+}
+
 namespace {
 /// The data members whose address the translation unit takes other than for
-/// a direct load or store (memberAddressTaken).
+/// a direct load or store (memberAddressTaken), each as its template's
+/// (fieldPattern).
 struct CAddressTaken {
   bool bMade = false;
   llvm::DenseSet<const FieldDecl *> Fields;
@@ -725,7 +741,7 @@ public:
   }
   void taken(const Expr *E) {
     if (const FieldDecl *Field = named(E))
-      Fields.insert(Field->getCanonicalDecl());
+      Fields.insert(fieldPattern(Field));
   }
   /// Whether \p Parent uses its operand \p Child (a member named) only as
   /// what the IR loads, stores or calls a member function on in place: THE
@@ -806,7 +822,7 @@ bool memberAddressTaken(const FieldDecl *Field) {
     CAddressTakenFinder(Taken.Fields).TraverseDecl(
         Context.getTranslationUnitDecl());
   }
-  return Taken.Fields.contains(Field->getCanonicalDecl());
+  return Taken.Fields.contains(fieldPattern(Field));
 }
 
 namespace {

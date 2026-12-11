@@ -8184,7 +8184,9 @@ void CLowering::markListEffects() {
           // elements of or consumes its object by the lists, as of a
           // collection of the written class; the rows judge it only where
           // the object's places are a collection they follow of a class
-          // derived from it.
+          // derived from it. So of what gives it away by the call itself
+          // (given a callable, virtual, its result what isn't followed):
+          // the lists' row of the function, not of its written class.
           CListUse Use;
           Use.Callee = Callee;
           Use.Call = Call;
@@ -8194,7 +8196,10 @@ void CLowering::markListEffects() {
           const CListEffect Effect = listEffectOf(Use, *Stats.Lists, Context);
           if (Effect.Effect == EListEffect::Removes ||
               Effect.Effect == EListEffect::MovesElements ||
-              Effect.Effect == EListEffect::Consumes)
+              Effect.Effect == EListEffect::Consumes ||
+              Effect.Effect == EListEffect::GivenCallable ||
+              Effect.Effect == EListEffect::Virtual ||
+              Effect.Effect == EListEffect::GivesUnfollowed)
           {
             Made.ListEffects.push_back(
                 {0, Effect.Effect, EListReceiver::Collection, Effect.Parameter,
