@@ -552,10 +552,25 @@ malterlib-no-zero-bit-scan.AssumeMacros:
 # template by its own name: one that names an alias, CAliasEntryPointer,
 # registers nothing.
 # (Assignment 69) The member functions of an owner that give what it owns,
-# besides operator* and operator->: the tests' owners' f_Get.
+# besides operator* and operator->: the tests' models of the framework's
+# owners give it by f_Get, as the framework's own (built in).
 OwnerAccessMethods:
   - 'NA69::TCOwner::f_Get'
   - 'NHolderMoves::TCUniquePointer::f_Get'
+  - 'NHolderAddress::TCUniquePointer::f_Get'
+  - 'NPh::TCUniquePointer::f_Get'
+  - 'NReview2Round187::TCSharedPointer::f_Get'
+  - 'NReview2Round188::TCSharedPointer::f_Get'
+  - 'NRound338::TCSharedPointer::f_Get'
+  - 'NRound242::TCFlatPointer::f_Get'
+  - 'NReview2Round145::TCUniquePointer::f_Get'
+  - 'NRound202::TCUniquePointer::f_Get'
+  - 'NRound227::TCUniquePointer::f_Get'
+  - 'NRound233::TCUniquePointer::f_Get'
+  - 'NRound187::TCUniquePointer::f_Get'
+  - 'NRound191::TCUniquePointer::f_Get'
+  - 'NRound197::TCUniquePointer::f_Get'
+  - 'NRound239::TCUniquePointer::f_Get'
 OwnerTypes:
   - 'NA69::TCOwner=unique'
   - TCSharedPointer=shared
