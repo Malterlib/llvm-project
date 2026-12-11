@@ -2190,6 +2190,29 @@ void CFlowSolver::CImpl::ownerValue(const CInstruction &Instruction,
 }
 
 bool CFlowSolver::CImpl::viewOfFollowed(unsigned Id) {
+  const CPlace &Place = Places[Id].Place;
+  // (The root's own frame object by value, a local copy of a holder, up to
+  // the first member the rows follow it holds (and that collection's own
+  // storage past it): its collections are its own, never judged.)
+  if (Place.Root == ERoot::Local || Place.Root == ERoot::Temporary) {
+    bool bOwnCopy = true;
+    for (const CStep &Step : Place.Path) {
+      if (Step.Kind == EStep::Field) {
+        CPlace One;
+        One.Path.push_back(Step);
+        if (Defaults.followedPlace(One, QualType()))
+          break;
+        continue;
+      }
+      if (Step.Kind == EStep::Base ||
+          (Step.Kind == EStep::Element && Step.Index != EntryIndex))
+        continue;
+      bOwnCopy = false;
+      break;
+    }
+    if (bOwnCopy)
+      return false;
+  }
   // (A member the rows follow named with no entry step after it: the
   // collection, inside it or its storage; an entry of it is no view of it.)
   bool bView = false;
@@ -2206,7 +2229,10 @@ bool CFlowSolver::CImpl::viewOfFollowed(unsigned Id) {
   if (bView)
     return true;
   // (A holder of such members, not the actor: its own members are no view
-  // the rows take.)
+  // the rows take; nor a new object, `new` made, whose collections are its
+  // own.)
+  if (Place.Root == ERoot::Heap)
+    return false;
   const QualType Type = Places[Id].Type;
   const CXXRecordDecl *Class =
       Type.isNull() ? nullptr : Type.getNonReferenceType()->getAsCXXRecordDecl();
@@ -2773,6 +2799,8 @@ void CFlowSolver::CImpl::calleeStores(CState &S, const FunctionDecl *Callee,
   for (unsigned i = 0; i < Owner->getNumParams(); ++i)
     Parameters[Owner->getParamDecl(i)] = Arguments[Shift + i];
   const CValue Object = Made ? *Made : Shift ? Arguments[0] : CValue();
+  const bool bMakes = Made || (Shift && (Method->isCopyAssignmentOperator() ||
+                                         Method->isMoveAssignmentOperator()));
   // What the body stores into each place of what it is given, as of the
   // arguments given here, joined into those places (may-write: the body
   // stores on some path), of the type stored (what a destination that
@@ -2785,9 +2813,11 @@ void CFlowSolver::CImpl::calleeStores(CState &S, const FunctionDecl *Callee,
     const CValue Stored =
         translated(S, Body, Object, CValue(), Context, Value, &Parameters);
     const QualType Type = Body.Places[Id].Type;
-    // (Into a frame object that is no cell, a view of a place the phase rows
-    // follow: lost to the solver; the root is refused for the phase rule.)
-    if (!bReplaying)
+    // (Into a frame object that is no cell a constructor or an assignment
+    // makes, a view of a place the phase rows follow: lost to the solver; the
+    // root is refused for the phase rule. What other functions store through
+    // their parameters, a swap's temporary, is judged by their own rows.)
+    if (!bReplaying && bMakes)
       for (const CTarget Target : Into.Targets) {
         if (Target.kind() != ETarget::Place || inCell(Target.id()))
           continue;
