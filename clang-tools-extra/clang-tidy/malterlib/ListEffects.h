@@ -271,6 +271,22 @@ llvm::ArrayRef<llvm::StringRef> holderReplacingNames();
 bool replacesHeld(const CXXMethodDecl *Method, const CXXRecordDecl *Record,
                   bool bAnyName = false);
 
+/// Whether the address of the data member \p Field (a pointer, of the fresh-key
+/// credit's identity through it) is taken anywhere in its translation unit
+/// other than for a direct load or store (Assignment 68, A7): by the closed
+/// list of the forms that keep or give it, `&Field` (also in a default member
+/// initializer, `CState **mp_ppCur = &mp_pCur;`), a reference bound to it (a
+/// local, an init-capture, a parameter of a call or construction, a reference
+/// member's initializer, a returned reference), an arm of a conditional that
+/// is a glvalue. A per-unit fact, made once.
+bool memberAddressTaken(const FieldDecl *Field);
+
+/// Whether an object reached through \p Type (a pointer or reference to it,
+/// or the object itself: its members and bases, and through their pointers
+/// and references at any depth) can hold the address of an object of type
+/// \p Pointee: a `Pointee *`, a reference to one, or a `void *`.
+bool mayHoldAddressOf(QualType Type, QualType Pointee);
+
 /// Whether \p Record is an actor (`CActor` or a class derived from it), not
 /// only an actor's pimpl struct (`CActorInternal`), each class once.
 bool derivesFromActorClass(const CXXRecordDecl *Record);

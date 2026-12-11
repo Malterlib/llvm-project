@@ -14,6 +14,7 @@
 #include "MalterlibOptions.h"
 #include "StorageModel.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/RecursiveASTVisitor.h"
 #include "llvm/ADT/SmallPtrSet.h"
 
 namespace clang::tidy::malterlib {
@@ -636,6 +637,154 @@ QualType ownedType(const CXXRecordDecl *Record) {
   if (Kind != EOwnerKind::Shared && Kind != EOwnerKind::Unique)
     return {};
   return ownedPointee(Type);
+}
+
+namespace {
+/// The data members whose address the translation unit takes other than for
+/// a direct load or store (memberAddressTaken).
+struct CAddressTaken {
+  bool bMade = false;
+  llvm::DenseSet<const FieldDecl *> Fields;
+};
+
+class CAddressTakenFinder
+    : public RecursiveASTVisitor<CAddressTakenFinder> {
+public:
+  explicit CAddressTakenFinder(llvm::DenseSet<const FieldDecl *> &Fields)
+      : Fields(Fields) {}
+  bool shouldVisitTemplateInstantiations() const { return true; }
+  bool shouldVisitImplicitCode() const { return true; }
+  bool shouldVisitLambdaBody() const { return true; }
+
+  /// The member \p E names, as an lvalue (through parentheses).
+  void taken(const Expr *E) {
+    if (!E)
+      return;
+    if (const auto *Member = dyn_cast<MemberExpr>(E->IgnoreParens()))
+      if (const auto *Field = dyn_cast<FieldDecl>(Member->getMemberDecl()))
+        Fields.insert(Field->getCanonicalDecl());
+  }
+  bool VisitUnaryOperator(UnaryOperator *Operator) {
+    if (Operator->getOpcode() == UO_AddrOf)
+      taken(Operator->getSubExpr());
+    return true;
+  }
+  bool VisitVarDecl(VarDecl *Variable) {
+    if (Variable->getType()->isReferenceType())
+      taken(Variable->getInit());
+    return true;
+  }
+  bool VisitCallExpr(CallExpr *Call) {
+    const FunctionDecl *Callee = Call->getDirectCallee();
+    for (unsigned i = 0; i < Call->getNumArgs(); ++i) {
+      // (Of a member operator, the first argument is its object.)
+      const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+      const unsigned Shift =
+          isa<CXXOperatorCallExpr>(Call) && Method &&
+                  Method->isImplicitObjectMemberFunction()
+              ? 1
+              : 0;
+      if (i < Shift)
+        continue;
+      if (!Callee || i - Shift >= Callee->getNumParams() ||
+          Callee->getParamDecl(i - Shift)->getType()->isReferenceType())
+        taken(Call->getArg(i));
+    }
+    return true;
+  }
+  bool VisitCXXConstructExpr(CXXConstructExpr *Construct) {
+    const CXXConstructorDecl *Constructor = Construct->getConstructor();
+    for (unsigned i = 0; i < Construct->getNumArgs(); ++i)
+      if (!Constructor || i >= Constructor->getNumParams() ||
+          Constructor->getParamDecl(i)->getType()->isReferenceType())
+        taken(Construct->getArg(i));
+    return true;
+  }
+  bool VisitReturnStmt(ReturnStmt *Return) {
+    if (const Expr *Value = Return->getRetValue(); Value && Value->isGLValue())
+      taken(Value);
+    return true;
+  }
+  bool VisitCXXConstructorDecl(CXXConstructorDecl *Constructor) {
+    for (const CXXCtorInitializer *Init : Constructor->inits())
+      if (const FieldDecl *Member = Init->getMember();
+          Member && Member->getType()->isReferenceType())
+        taken(Init->getInit());
+    return true;
+  }
+  bool VisitConditionalOperator(ConditionalOperator *Conditional) {
+    if (Conditional->isGLValue()) {
+      taken(Conditional->getTrueExpr());
+      taken(Conditional->getFalseExpr());
+    }
+    return true;
+  }
+  bool VisitInitListExpr(InitListExpr *List) {
+    // (A reference member of an aggregate bound to it.)
+    if (const auto *Record = List->getType()->getAsRecordDecl()) {
+      unsigned i = 0;
+      for (const FieldDecl *Field : Record->fields()) {
+        if (i >= List->getNumInits())
+          break;
+        if (Field->getType()->isReferenceType())
+          taken(List->getInit(i));
+        ++i;
+      }
+    }
+    return true;
+  }
+
+private:
+  llvm::DenseSet<const FieldDecl *> &Fields;
+};
+} // namespace
+
+bool memberAddressTaken(const FieldDecl *Field) {
+  if (!Field)
+    return false;
+  ASTContext &Context = Field->getASTContext();
+  CAddressTaken &Taken = astCache<CAddressTaken>(Context);
+  if (!Taken.bMade) {
+    Taken.bMade = true;
+    CAddressTakenFinder(Taken.Fields).TraverseDecl(
+        Context.getTranslationUnitDecl());
+  }
+  return Taken.Fields.contains(Field->getCanonicalDecl());
+}
+
+bool mayHoldAddressOf(QualType Type, QualType Pointee) {
+  if (Type.isNull() || Pointee.isNull())
+    return true;
+  const clang::Type *Target =
+      Pointee.getCanonicalType().getUnqualifiedType().getTypePtr();
+  llvm::SmallVector<QualType, 8> Work{Type};
+  llvm::SmallPtrSet<const clang::Type *, 16> Visited;
+  for (int Budget = 512; !Work.empty() && Budget > 0; --Budget) {
+    const QualType Each = Work.pop_back_val().getCanonicalType();
+    if (!Visited.insert(Each.getUnqualifiedType().getTypePtr()).second)
+      continue;
+    if (Each->isReferenceType() || Each->isAnyPointerType()) {
+      const QualType To = Each->getPointeeType().getCanonicalType();
+      if (To->isVoidType() ||
+          To.getUnqualifiedType().getTypePtr() == Target)
+        return true;
+      Work.push_back(To);
+      continue;
+    }
+    if (const auto *Array = dyn_cast<ArrayType>(Each.getTypePtr())) {
+      Work.push_back(Array->getElementType());
+      continue;
+    }
+    const auto *Record = Each->getAsCXXRecordDecl();
+    if (!Record || !Record->hasDefinition())
+      continue;
+    Record = Record->getDefinition();
+    for (const FieldDecl *Member : Record->fields())
+      Work.push_back(Member->getType());
+    for (const CXXBaseSpecifier &Base : Record->bases())
+      Work.push_back(Base.getType());
+  }
+  return !Work.empty();
 }
 
 bool derivesFromActorClass(const CXXRecordDecl *Record) {

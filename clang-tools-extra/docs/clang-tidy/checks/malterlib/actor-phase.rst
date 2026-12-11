@@ -216,7 +216,14 @@ headers that each one sees, so together they verify the whole program:
   ``FreshKeyFunctions`` from the same collection of the same object, like
   ``fg_RandomID(mp_Downloads)``, and added the entry with (by a function of
   ``EntryAddingMethods``, given it for the key's parameter), also through
-  unchanged copies of the key and in a lambda it made, like a cleanup.
+  unchanged copies of the key and in a lambda it made, like a cleanup. Of a
+  collection reached through a pointer member (``mp_pCur->m_Owned``), the
+  pointer must be unchanged between the key's making and the removal; where
+  the unit takes that member's address other than to load or store it (also
+  in a default member initializer, ``CState **mp_ppCur = &mp_pCur;``), a store
+  of its type through what isn't known to be elsewhere, a non-const member
+  function called on an object that can hold its address and a call given
+  what can hold it may change it.
   Assigning an object that holds annotated collections or a phase flag
   replaces each of them, and is checked the same way, and so is moving it
   out, like ``CState Old = fg_Move(mp_State)``: an rvalue of it bound to a
@@ -1306,7 +1313,8 @@ I.m_Listen.f_Remove(p);`` after the clearing), also its ``operator[]`` and
 ``operator()``, a lookup or an insertion (``I.m_Listen[Key]``), whose code is
 the collection's, trusted by the lists; nor a store into a member of a number
 or enumeration type, also of an element a lookup gives
-(``I.m_Listen[Key].m_Value = 1``), which can't be the pointer; and setting
+(``I.m_Listen[Key].m_Value = 1``) or of an anonymous union that holds the
+pointer, which can't be the pointer; and setting
 another pointer
 declared of the same ``Member`` on the same object to null is that pointer's
 own clearing: two pointers cleared one after the other around one removal are

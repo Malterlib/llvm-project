@@ -1107,6 +1107,19 @@ private:
   /// \p bThisSeen).
   bool keyWrites(unsigned Place, llvm::SmallVectorImpl<CReachingStore> &Out,
                  bool bThisSeen);
+  /// Of a pointer data member whose address the unit takes other than for a
+  /// direct load or store (memberAddressTaken; Assignment 68, A7): the
+  /// instructions of this root that may write it where no place names it, a
+  /// write of it for the fresh-key credit's identity through it. A store of
+  /// its type (or of what can't be told) into what no place of the IR's form
+  /// is known to exclude it from (a dereference, an `Any`, an unknown
+  /// destination); a call that can reach a stored address of it: a non-const
+  /// member function called on an object that can hold one, an argument
+  /// that can (mayHoldAddressOf), of any callee but a listed container's own
+  /// function (the lists' trust); code the IR doesn't lower.
+  const llvm::SmallVector<CReachingStore, 2> &aliasWrites(const FieldDecl *Field);
+  llvm::DenseMap<const FieldDecl *, llvm::SmallVector<CReachingStore, 2>>
+      AliasWritesOf;
   /// Whether the same writes of \p Place (keyWrites) reach \p First and
   /// \p Second: what is loaded from it at both is one value.
   bool sameWrites(unsigned Place, std::pair<unsigned, unsigned> First,
@@ -12151,12 +12164,123 @@ bool CVerification::keyWrites(unsigned Place,
               return Other.Made == Write.Made;
             }))
           Out.push_back(Write);
+    // (A pointer member whose address the unit keeps or gives: what may
+    // write it through that address, Assignment 68, A7.)
+    if (const CPlace &Named = Solver.place(Each);
+        !Named.Path.empty() && Named.Path.back().Kind == EStep::Field)
+      if (const auto *Field =
+              dyn_cast_or_null<FieldDecl>(Named.Path.back().Declaration);
+          Field && Field->getType()->isPointerType() &&
+          memberAddressTaken(Field))
+        for (const CReachingStore &Write : aliasWrites(Field))
+          if (llvm::none_of(Out, [&](const CReachingStore &Other) {
+                return Other.Made == Write.Made;
+              }))
+            Out.push_back(Write);
   }
   llvm::sort(Out, [](const CReachingStore &Left, const CReachingStore &Right) {
     return std::make_pair(Left.Block, Left.Index) <
            std::make_pair(Right.Block, Right.Index);
   });
   return true;
+}
+
+const llvm::SmallVector<CVerification::CReachingStore, 2> &
+CVerification::aliasWrites(const FieldDecl *Field) {
+  if (const auto It = AliasWritesOf.find(Field); It != AliasWritesOf.end())
+    return It->second;
+  llvm::SmallVector<CReachingStore, 2> Writes;
+  const QualType Slot = Field->getType().getCanonicalType().getUnqualifiedType();
+  for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
+    for (unsigned Index = 0; Index < IR.Blocks[Block].Instructions.size();
+         ++Index) {
+      const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
+      bool bMay = false;
+      switch (Made.Op) {
+      case EOp::Store: {
+        // (Of its type, or of what can't be told.)
+        if (!Made.Type.isNull() &&
+            Made.Type.getCanonicalType().getUnqualifiedType() != Slot &&
+            !Made.Type->isRecordType())
+          break;
+        llvm::SmallVector<unsigned, 2> Places;
+        llvm::DenseSet<unsigned> Seen;
+        formPlaces(Made.Target, Places, Seen);
+        bMay = Places.empty() ||
+               llvm::any_of(Places, [&](unsigned Place) {
+                 return llvm::any_of(Solver.place(Place).Path,
+                                     [](const CStep &Step) {
+                                       return Step.Kind == EStep::Deref ||
+                                              Step.Kind == EStep::Any;
+                                     });
+               });
+        break;
+      }
+      case EOp::Call:
+      case EOp::Construct: {
+        if (llvm::any_of(Made.ListEffects,
+                         [](const CInstruction::CListFact &Fact) {
+                           return Fact.Operand == 0 &&
+                                  Fact.Receiver == EListReceiver::Collection;
+                         }))
+          break;
+        const auto *Called = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
+        const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Called);
+        const unsigned Shift = Made.Op == EOp::Call && Method &&
+                                       Method->isImplicitObjectMemberFunction()
+                                   ? 1
+                                   : 0;
+        for (unsigned k = 0; k < Made.Operands.size() && !bMay; ++k) {
+          QualType Through;
+          if (k < Shift) {
+            if (Method->isConst())
+              continue;
+            Through = Method->getThisType();
+          } else if (Called && k - Shift < Called->getNumParams())
+            Through = Called->getParamDecl(k - Shift)->getType();
+          else if (const auto *Given = dyn_cast_or_null<Expr>(
+                       k < Made.OperandSources.size() ? Made.OperandSources[k]
+                                                      : nullptr))
+            Through = Given->getType();
+          bMay = mayHoldAddressOf(Through, Slot);
+        }
+        break;
+      }
+      case EOp::Unknown:
+        bMay = true;
+        break;
+      case EOp::Default:
+      case EOp::EndLife:
+      case EOp::Ends:
+      case EOp::Field:
+      case EOp::Base:
+      case EOp::Element:
+      case EOp::Deref:
+      case EOp::Addr:
+      case EOp::Load:
+      case EOp::Pointer:
+      case EOp::PtrAdd:
+      case EOp::Compute:
+      case EOp::Move:
+      case EOp::MkClosure:
+      case EOp::Suspend:
+      case EOp::Ret:
+      case EOp::Coret:
+      case EOp::RampRet:
+      case EOp::Throw:
+      case EOp::InitDone:
+      case EOp::Decl:
+      case EOp::Unwound:
+      case EOp::Param:
+      case EOp::CatchParam:
+      case EOp::FormFn:
+      case EOp::Point:
+        break;
+      }
+      if (bMay)
+        Writes.push_back({Block, Index, &Made, false});
+    }
+  return AliasWritesOf[Field] = std::move(Writes);
 }
 
 bool CVerification::sameWrites(unsigned Place,
@@ -13370,8 +13494,9 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
   // construction or code the IR doesn't lower (it can run other code of the
   // actor, which can set the pointer or read it); a store into anything
   // but a local (it can be the pointer), unless into a member of a number or
-  // enumeration type reached by its name, not of a union (which can't be
-  // it); the end of an
+  // enumeration type reached by its name (the definition's list: also one
+  // of a union that holds the pointer, a place of its own, review 1's
+  // a02:24, Assignment 68); the end of an
   // object whose destructor isn't trivial. A construction or the end of an
   // object of Member's own class (a value a removal assigns, `Member = {}`,
   // and its temporary's end) runs the collection's own code, trusted as its
@@ -13530,9 +13655,8 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
                                               : nullptr;
                Made && Made->Op == EOp::Field)
         Stored = dyn_cast_or_null<FieldDecl>(Made->Declaration);
-      if (Stored && !Stored->getParent()->isUnion() &&
-          (Stored->getType()->isArithmeticType() ||
-           Stored->getType()->isEnumeralType()))
+      if (Stored && (Stored->getType()->isArithmeticType() ||
+                     Stored->getType()->isEnumeralType()))
         return false;
       // A local or a temporary (an element made for an insertion,
       // `f_Insert(CState{})`), which can't be the pointer, unless reached
