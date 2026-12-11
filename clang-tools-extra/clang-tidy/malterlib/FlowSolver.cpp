@@ -329,6 +329,10 @@ public:
   /// Whether \p Id is a frame object by value (a local, a temporary, the
   /// return slot, or a part of one) of a referring owner's class.
   bool frameOwner(unsigned Id) const;
+  /// Whether the place \p Id is a view of what the phase rows follow: a
+  /// followed member named with no entry step after it, or a holder that
+  /// isn't the actor (PhaseUncelled).
+  bool viewOfFollowed(unsigned Id);
   /// The frame owners made from a new object (CInstruction::bOwnerNew).
   llvm::DenseSet<unsigned> OwnerNew;
   llvm::DenseMap<const void *, bool> OwnerLocalsClosed;
@@ -2185,6 +2189,31 @@ void CFlowSolver::CImpl::ownerValue(const CInstruction &Instruction,
   }
 }
 
+bool CFlowSolver::CImpl::viewOfFollowed(unsigned Id) {
+  // (A member the rows follow named with no entry step after it: the
+  // collection, inside it or its storage; an entry of it is no view of it.)
+  bool bView = false;
+  for (const CStep &Step : Places[Id].Place.Path) {
+    if (Step.Kind == EStep::Element && Step.Index == EntryIndex) {
+      bView = false;
+      continue;
+    }
+    CPlace One;
+    One.Path.push_back(Step);
+    if (Step.Kind == EStep::Field && Defaults.followedPlace(One, QualType()))
+      bView = true;
+  }
+  if (bView)
+    return true;
+  // (A holder of such members, not the actor: its own members are no view
+  // the rows take.)
+  const QualType Type = Places[Id].Type;
+  const CXXRecordDecl *Class =
+      Type.isNull() ? nullptr : Type.getNonReferenceType()->getAsCXXRecordDecl();
+  return Class && !derivesFromActorClass(Class) &&
+         Defaults.followedPlace(CPlace(), Type);
+}
+
 bool CFlowSolver::CImpl::frameOwner(unsigned Id) const {
   const CPlace &Object = Places[Id].Place;
   if (Object.Root != ERoot::Local && Object.Root != ERoot::Temporary &&
@@ -2766,9 +2795,7 @@ void CFlowSolver::CImpl::calleeStores(CState &S, const FunctionDecl *Callee,
         if (Root.Root != ERoot::Local && Root.Root != ERoot::Temporary)
           continue;
         if (llvm::any_of(Stored.Targets, [&](const CTarget Each) {
-              return Each.kind() == ETarget::Place &&
-                     Defaults.followedPlace(Places[Each.id()].Place,
-                                            Places[Each.id()].Type);
+              return Each.kind() == ETarget::Place && viewOfFollowed(Each.id());
             })) {
           ++Stats.PhaseUncelled;
           if (Stats.PhaseUncelledAt.size() < 16)
