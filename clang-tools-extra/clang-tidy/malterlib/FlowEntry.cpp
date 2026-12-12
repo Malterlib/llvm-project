@@ -416,6 +416,7 @@ CEngineRun runFlowEngine(
         Found.push_back({Loc, Finding.Declared, Kind, Finding.Annotation});
         Found.back().Where = Finding.Where;
         Found.back().WhereKind = Finding.WhereKind;
+        Found.back().Site = static_cast<const Stmt *>(Finding.At);
       },
       [&](const flow::CRefusedRoot &Refused) {
         // CONTRACTS.md §5.14: one warning, which NOLINT suppresses like any

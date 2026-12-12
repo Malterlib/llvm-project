@@ -1866,8 +1866,13 @@ Options
    collection declared ``DMibActorEntries``: the walk over the code that
    names it, or the phase rows of the flow engine, which follow every place
    it is reached through. `union` (the default): both run;
-   a report of the rows is shown unless the walk reports the same member on
-   the same source line (the walk's report stands alone), a function only the
+   a report of the rows is shown unless the walk makes a report of the same
+   kind (a change, given away, a removal nothing verifies the cleared
+   pointers at) about the same member on the same source line in the same
+   innermost function (a closure written on its maker's line is a function of
+   its own; the walk's report stands alone; two reports of one kind about one
+   member name on one line, also of two objects, show as one: the second
+   shows when the first is fixed), a function only the
    rows refuse to analyse is reported, the pointers declared
    ``DMibActorEntryCleared`` are verified at the removals either analysis
    finds, and an entry credit holds only where neither finds a removal.

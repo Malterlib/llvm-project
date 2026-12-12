@@ -303,6 +303,8 @@ struct CRound23 : CDistributedAppActor
 // CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'm_bStoppingApp' is the flag of a phase, {{.*}}
 		[](TCMap<CStr, CDownload> &o_Items, int) { o_Items.f_Clear(); }(mp_Items, 0);
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_Items' is declared to lose entries only in Destroy, {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:46: warning: 'mp_Items' is declared to lose entries only in Destroy, {{.*}}
+// (The rows' report in the closure's body, a function of its own: the union key is the innermost function, Assignment 75.)
 		struct CAlias
 		{
 			bool &m_bFlag;

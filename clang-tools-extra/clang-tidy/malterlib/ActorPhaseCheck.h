@@ -236,20 +236,28 @@ private:
   /// translation unit.
   llvm::DenseSet<std::pair<const FunctionDecl *, const FieldDecl *>>
       OwnerRemovals;
-  /// Of the `union` mode (DebugPhaseRows): each member the walk reports a
-  /// change or a hand-out of (\p bCleared false), or a removal from that
-  /// nothing verifies the cleared pointers at (\p bCleared true: its
-  /// removals no verified root has an instruction of), by the file and line
-  /// of the report; the rows' finding of the same kind on that member and
-  /// line isn't reported (the walk's stands alone). Of the translation unit.
-  std::set<std::tuple<bool, const FieldDecl *, unsigned, unsigned>>
+  /// The kinds of the walk's reports the `union` mode compares (Assignment
+  /// 75, the coordinator's decision on the seventh review): a change, a
+  /// hand-out given away, a removal from a member nothing verifies the cleared
+  /// pointers at.
+  enum class EWalkKind : unsigned { Changed, GivenAway, Cleared };
+  /// Of the `union` mode (DebugPhaseRows): each report of the walk by its
+  /// kind, member, file, line and the innermost function declaration of the
+  /// statement it is about (a closure written on its maker's line is another
+  /// function); a finding of the rows of the same kind, member, line and
+  /// function isn't reported (the walk's stands alone). Of the translation
+  /// unit.
+  std::set<std::tuple<unsigned, const FieldDecl *, unsigned, unsigned,
+                      const Decl *>>
       WalkReports;
-  /// Records the walk's report of \p Field at \p At (WalkReports).
+  /// Records the walk's report of \p Kind of \p Field at \p At about
+  /// \p Site (WalkReports).
   void recordWalkReport(const FieldDecl *Field, SourceLocation At,
-                        bool bCleared = false);
-  /// Whether the walk reported \p Field on the line of \p At (WalkReports).
-  bool walkReported(const FieldDecl *Field, SourceLocation At,
-                    bool bCleared = false) const;
+                        EWalkKind Kind, const Stmt *Site);
+  /// Whether the walk reported \p Kind of \p Field on the line of \p At in
+  /// the innermost function of \p Site (WalkReports).
+  bool walkReported(const FieldDecl *Field, SourceLocation At, EWalkKind Kind,
+                    const Stmt *Site) const;
 
   /// The new engine's debug mode (the `DebugExclusions` option: `count` or
   /// `list`): what it leaves out, by layer and reason, printed at the end of

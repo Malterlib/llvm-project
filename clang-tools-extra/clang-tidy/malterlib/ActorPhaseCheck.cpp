@@ -2684,17 +2684,18 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
   // a pointer to the member formed): nothing verified that the pointers are
   // cleared there.
   if (Run.bRan && bWalkEvents) {
-    std::vector<std::pair<SourceLocation, const FieldDecl *>> Unmet;
+    std::vector<std::tuple<SourceLocation, const FieldDecl *, const Stmt *>>
+        Unmet;
     for (const auto &[Site, Members] : ClearedRemovals.Sites)
       if (!ClearedRemovals.Met.contains(Site))
         for (const FieldDecl *Member : Members)
-          Unmet.push_back({Site->getBeginLoc(), Member});
+          Unmet.push_back({Site->getBeginLoc(), Member, Site});
     llvm::sort(Unmet, [&](const auto &A, const auto &B) {
-      return Context.getSourceManager().isBeforeInTranslationUnit(A.first,
-                                                                  B.first);
+      return Context.getSourceManager().isBeforeInTranslationUnit(
+          std::get<0>(A), std::get<0>(B));
     });
-    for (const auto &[At, Member] : Unmet) {
-      recordWalkReport(Member, At, /*bCleared=*/true);
+    for (const auto &[At, Member, Site] : Unmet) {
+      recordWalkReport(Member, At, EWalkKind::Cleared, Site);
       for (const FieldDecl *Pointer : entryClearedPointers(Member))
         diag(At, "%0 can lose an entry here in a way that isn't followed, so "
                  "nothing verifies that %1, declared to be cleared with the "
@@ -2719,7 +2720,8 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
       const auto *Field = dyn_cast_or_null<FieldDecl>(Each.Declared);
       // (The `union` mode: the walk's report of the member on that line
       // stands alone.)
-      if (DebugPhaseRows == "union" && walkReported(Field, Each.At))
+      if (DebugPhaseRows == "union" &&
+          walkReported(Field, Each.At, EWalkKind::Changed, Each.Site))
         return;
       const std::optional<unsigned> Phases =
           Field ? annotatedPhases(Field, AnnotationActorEntries)
@@ -2773,7 +2775,8 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
     // walk's text (reportGivenAway).
     if (Each.Annotation == flow::EAnnotation::ActorEntries) {
       if (DebugPhaseRows == "union" &&
-          walkReported(dyn_cast_or_null<FieldDecl>(Each.Declared), Each.At))
+          walkReported(dyn_cast_or_null<FieldDecl>(Each.Declared), Each.At,
+                       EWalkKind::GivenAway, Each.Site))
         return;
       diag(Each.At, "%0%1 is given away here where the check can't follow "
                     "it, so removals from it can't be checked "
@@ -2792,7 +2795,7 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
       // removal it found there that nothing verified stands alone.)
       const FieldDecl *Member = entryClearedDeclaration(Each.Declared);
       if (DebugPhaseRows == "union" &&
-          walkReported(Member, Each.At, /*bCleared=*/true))
+          walkReported(Member, Each.At, EWalkKind::Cleared, Each.Site))
         return;
       diag(Each.At, "%0 can lose an entry here in a way that isn't followed, "
                     "so nothing verifies that %1, declared to be cleared with "
@@ -5931,7 +5934,8 @@ void ActorPhaseCheck::reportGivenAway(const Expr *Site, const CWalked &Walked,
   // The phase rows report instead (DebugPhaseRows: on).
   if (DebugPhaseRows == "on")
     return;
-  recordWalkReport(Walked.Field, Site->getBeginLoc());
+  recordWalkReport(Walked.Field, Site->getBeginLoc(), EWalkKind::GivenAway,
+                   Site);
   diag(Site->getBeginLoc(),
        "%0 is given away here%select{|, to %2,}1 where the check can't follow "
        "it, so removals from it can't be checked (DMibActorEntries); use it "
@@ -6353,7 +6357,7 @@ void ActorPhaseCheck::checkChange(const Expr *Site, const Expr *Object,
   }
   if (bRowsReport)
     return;
-  recordWalkReport(Field, Site->getBeginLoc());
+  recordWalkReport(Field, Site->getBeginLoc(), EWalkKind::Changed, Site);
   if (!Phases) {
     diag(Site->getBeginLoc(),
          "%0 is declared to never lose entries, but is changed here in %1; "
@@ -6379,26 +6383,42 @@ void ActorPhaseCheck::checkChange(const Expr *Site, const Expr *Object,
       << ((Phases & ActorPhase_Owner) != 0);
 }
 
+/// The innermost function declaration whose body \p Site is in (a lambda's
+/// call operator in its body), as written (an instantiation's pattern);
+/// null: none (\p Site null, or in no function's body).
+static const Decl *innermostFunction(const Stmt *Site, ASTContext &Context) {
+  const FunctionDecl *Function = Site ? bodyFunctionOf(Site, Context) : nullptr;
+  if (!Function)
+    return nullptr;
+  if (const FunctionDecl *Pattern = Function->getTemplateInstantiationPattern())
+    Function = Pattern;
+  return Function->getCanonicalDecl();
+}
+
 void ActorPhaseCheck::recordWalkReport(const FieldDecl *Field,
-                                       SourceLocation At, bool bCleared) {
+                                       SourceLocation At, EWalkKind Kind,
+                                       const Stmt *Site) {
   if (DebugPhaseRows != "union" || !Field || !Unit || At.isInvalid())
     return;
   const SourceManager &SM = Unit->getSourceManager();
   const SourceLocation Loc = SM.getExpansionLoc(At);
-  WalkReports.insert({bCleared, Field->getCanonicalDecl(),
+  WalkReports.insert({static_cast<unsigned>(Kind), Field->getCanonicalDecl(),
                       SM.getFileID(Loc).getHashValue(),
-                      SM.getExpansionLineNumber(Loc)});
+                      SM.getExpansionLineNumber(Loc),
+                      innermostFunction(Site, *Unit)});
 }
 
 bool ActorPhaseCheck::walkReported(const FieldDecl *Field,
-                                   SourceLocation At, bool bCleared) const {
+                                   SourceLocation At, EWalkKind Kind,
+                                   const Stmt *Site) const {
   if (!Field || !Unit || At.isInvalid())
     return false;
   const SourceManager &SM = Unit->getSourceManager();
   const SourceLocation Loc = SM.getExpansionLoc(At);
-  return WalkReports.count({bCleared, Field->getCanonicalDecl(),
+  return WalkReports.count({static_cast<unsigned>(Kind), Field->getCanonicalDecl(),
                             SM.getFileID(Loc).getHashValue(),
-                            SM.getExpansionLineNumber(Loc)}) != 0;
+                            SM.getExpansionLineNumber(Loc),
+                            innermostFunction(Site, *Unit)}) != 0;
 }
 
 } // namespace clang::tidy::malterlib

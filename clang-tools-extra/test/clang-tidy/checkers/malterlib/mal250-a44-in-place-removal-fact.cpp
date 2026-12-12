@@ -43,11 +43,15 @@ namespace NB
 		void fP01(int _Key) { CE *p = mp_List.f_Find(_Key); auto &L = mp_List; L.f_Remove(_Key); mp_pCurrent = p; } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:74: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fK01(int _Key) { CE *p = mp_List.f_Find(_Key); auto &L = mp_List; fg_Visit(_Key, [&](int) { L.f_Remove(_Key); mp_pCurrent = p; }); } // W
-// CHECK-MESSAGES-DEF: :[[@LINE-1]]:100: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-DEF: :[[@LINE-1]]:90: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// (The rows' report in the other function of the line, the closure or its maker: the union key is the innermost function, Assignment 75.)
+// CHECK-MESSAGES-DEF: :[[@LINE-3]]:100: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fP02(int _Key) { CE *p = mp_List.f_Find(_Key); auto *pL = &mp_List; pL->f_Clear(); mp_pCurrent = p; } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:76: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fK02(int _Key) { CE *p = mp_List.f_Find(_Key); auto *pL = &mp_List; fg_Visit(_Key, [&](int) { pL->f_Clear(); mp_pCurrent = p; }); } // W
-// CHECK-MESSAGES-DEF: :[[@LINE-1]]:102: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-DEF: :[[@LINE-1]]:92: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// (The rows' report in the other function of the line, the closure or its maker: the union key is the innermost function, Assignment 75.)
+// CHECK-MESSAGES-DEF: :[[@LINE-3]]:102: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fK02b(int _Key) { CE *p = mp_List.f_Find(_Key); auto *pL = &mp_List; pL->f_Clear(); fg_Visit(_Key, [&](int) { mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:77: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fP03(int _Key) { CE *p = mp_List.f_Find(_Key); mp_List.f_ClearBase(); mp_pCurrent = p; } // W
@@ -92,8 +96,12 @@ namespace NB
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fK18(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { [](TCList<CE> &L) { L.f_Clear(); }(mp_List); mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-DEF: :[[@LINE-2]]:101: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// (The rows' report in the other function of the line, the closure or its maker: the union key is the innermost function, Assignment 75.)
 		void fP18(int _Key) { CE *p = mp_List.f_Find(_Key); [](TCList<CE> &L) { L.f_Clear(); }(mp_List); mp_pCurrent = p; } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:55: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// CHECK-MESSAGES-DEF: :[[@LINE-2]]:75: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
+// (The rows' report in the other function of the line, the closure or its maker: the union key is the innermost function, Assignment 75.)
 		void fK19(int _Key) { CE *p = mp_List.f_Find(_Key); fg_Visit(_Key, [&](int) { mp_List.~TCList(); new (&mp_List) TCList<CE>(); mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:81: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 // CHECK-MESSAGES-DEF: :[[@LINE-2]]:105: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}

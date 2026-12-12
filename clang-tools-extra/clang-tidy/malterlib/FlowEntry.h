@@ -65,6 +65,8 @@ struct CEngineFinding {
   /// and whether in a lambda in it (1) or in an initializer (2).
   const NamedDecl *Where = nullptr;
   unsigned WhereKind = 0;
+  /// Of a finding of the rows: the statement it is about (null: none).
+  const Stmt *Site = nullptr;
 };
 
 /// The names of \p Rules, separated by commas: what a refusal's warning
