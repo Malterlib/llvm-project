@@ -628,11 +628,19 @@ EPlacement placementOfCallee(const FunctionDecl *Callee) {
   return EPlacement::None;
 }
 
+bool listedMoveOrForward(const FunctionDecl *Callee) {
+  return Callee && llvm::any_of(vocabulary().MoveOrForwardFunctions.names(),
+                                [&](StringRef Entry) {
+                                  return isNamedAs(Callee, Entry);
+                                });
+}
+
 bool givesBackGiven(const FunctionDecl *Callee) {
   if (!Callee)
     return false;
-  if (Callee->getIdentifier() &&
-      isMoveOrForwardFunction(identifierTextOf(Callee)))
+  // (Each entry as written: a qualified one names that function, a bare one,
+  // of a configuration, any of its name: its trust.)
+  if (listedMoveOrForward(Callee))
     return true;
   if (const CLibraryFunction *Library = libraryFunction(Callee);
       Library && Library->Returns == 0 && !Library->New &&

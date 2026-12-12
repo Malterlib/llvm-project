@@ -121,7 +121,12 @@ public:
   CNameList(const CNameList &) = delete;
   CNameList &operator=(const CNameList &) = delete;
 
-  bool contains(StringRef Name) const { return Set.contains(Name); }
+  /// Whether \p Name, a bare name, is an entry or the last component of a
+  /// qualified one (a check that matches by a bare name; a declaration is
+  /// matched as written by isNamedAs).
+  bool contains(StringRef Name) const {
+    return Set.contains(Name) || LastComponents.contains(Name);
+  }
   llvm::ArrayRef<StringRef> names() const { return Refs; }
   /// The list joined by `;`.
   StringRef joined() const { return Joined; }
@@ -131,6 +136,7 @@ private:
   std::vector<std::string> Names;
   llvm::SmallVector<StringRef, 16> Refs;
   llvm::StringSet<> Set;
+  llvm::StringSet<> LastComponents;
 };
 
 /// The names that the analyses the checks share know, of the options of the

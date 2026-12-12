@@ -46,9 +46,11 @@ struct CApp : CPhaseActor
 // CHECK-DAG: silent-reason {{.*}}a75-silent-reasons.cpp:[[@LINE-1]]:{{[0-9]+}} OwnLocalCopy {{.*}}
 	void f_OwnLocalW() { CState &Alias = mp_State; Alias.m_Items.f_Clear(); }
 // CHECK-DAG: a75-silent-reasons.cpp:[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but is changed here in 'f_OwnLocalW'
-	// OwnLocalCopy through an owner made new and never filled.
+	// OwnLocalCopy through an owner made new and never filled / filled before the use (A3).
 	void f_OwnNew() { TCSharedPointer<CState> pLocal(new CState); pLocal->m_Items.f_Clear(); }
 // CHECK-DAG: silent-reason {{.*}}a75-silent-reasons.cpp:[[@LINE-1]]:{{[0-9]+}} OwnLocalCopy {{.*}}
+	void f_OwnNewW() { TCSharedPointer<CState> pLocal(new CState); fg_Fill(pLocal); pLocal->m_Items.f_Clear(); }
+// CHECK-DAG: a75-silent-reasons.cpp:[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but is changed here in 'f_OwnNewW'
 	// InItsPhase / outside it (f_MadeHereW above).
 	DMibActorPhase(Destroy) void f_InItsPhase() { mp_Items.f_Clear(); }
 // CHECK-DAG: silent-reason {{.*}}a75-silent-reasons.cpp:[[@LINE-1]]:{{[0-9]+}} InItsPhase {{.*}}

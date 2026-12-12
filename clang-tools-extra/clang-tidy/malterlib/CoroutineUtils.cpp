@@ -15762,7 +15762,17 @@ const CallExpr *asCallTo(const Expr *E, llvm::ArrayRef<StringRef> Names) {
   if (!Call)
     return nullptr;
   const StringRef Name = calleeName(Call);
-  return !Name.empty() && llvm::is_contained(Names, Name) ? Call : nullptr;
+  // (By a bare name: an entry, or a qualified entry's last component.)
+  return !Name.empty() &&
+                 llvm::any_of(Names,
+                              [&](StringRef Entry) {
+                                return Entry == Name ||
+                                       (Entry.ends_with(Name) &&
+                                        Entry.drop_back(Name.size())
+                                            .ends_with("::"));
+                              })
+             ? Call
+             : nullptr;
 }
 
 const Expr *CAsyncDestroyFunction::cleanupOf(const CallExpr *Call) const {

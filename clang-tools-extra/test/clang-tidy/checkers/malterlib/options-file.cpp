@@ -164,7 +164,7 @@
 // configuration it gives finds the same.
 // RUN: clang-tidy --checks='-*,malterlib-function-naming' --config="{CheckOptions: {malterlib.OptionsFile: '%t/root/Core/ClangTidyOptions.yaml', MoveFunctions: fg_Take, malterlib-function-naming.LowerCaseFreeFunctions: '-*;clear'}}" --dump-config %t/root/Module/main.cpp -- > %t/dump.yaml
 // RUN: FileCheck --check-prefix=CHECK-DUMP --input-file=%t/dump.yaml %s
-// CHECK-DUMP: MoveFunctions: '-*;move;fg_Move;fg_Take'
+// CHECK-DUMP: MoveFunctions: '-*;::std::move;::NMib::fg_Move;fg_Move;fg_Take'
 // CHECK-DUMP: malterlib-function-naming.LowerCaseFreeFunctions: '-*;clear'
 // CHECK-DUMP: malterlib.OptionsFile: '{{.*}}ClangTidyOptions.yaml'
 // RUN: cd %t/elsewhere && clang-tidy --config-file=%t/dump.yaml %t/root/Module/main.cpp -- 2>&1 | FileCheck --check-prefix=CHECK-REREAD %s

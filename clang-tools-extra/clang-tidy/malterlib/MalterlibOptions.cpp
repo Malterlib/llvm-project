@@ -488,6 +488,10 @@ CNameList::CNameList(StringRef List) : Joined(List.str()) {
   for (const std::string &Name : Names) {
     Refs.push_back(Name);
     Set.insert(Name);
+    // (A qualified entry's last component, for contains by a bare name.)
+    if (const size_t Last = StringRef(Name).rfind("::");
+        Last != StringRef::npos)
+      LastComponents.insert(StringRef(Name).substr(Last + 2));
   }
 }
 
@@ -496,8 +500,11 @@ namespace {
 /// The lists of the vocabulary with the names the language and the standard
 /// library have.
 constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> BuiltInLists[] = {
-    {"MoveFunctions", "move"},
-    {"ForwardFunctions", "forward"},
+    // (Qualified, the standard's and the framework's real functions; a check
+    // that matches by a bare name takes an entry's last component, the phase
+    // rows match each entry as written: Assignment 75, the sixth review's A1.)
+    {"MoveFunctions", "::std::move;::NMib::fg_Move"},
+    {"ForwardFunctions", "::std::forward;::NMib::fg_Forward"},
     {"ExchangeFunctions", "exchange"},
     {"SwapFunctions", "swap"},
     {"CopyFunctions", ""},

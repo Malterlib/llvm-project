@@ -1710,7 +1710,15 @@ private:
   const FieldDecl *KeptInto = nullptr;
   /// Whether \p Place is the root's own local or temporary by value (made and
   /// ended in it: its members are its own).
-  bool entriesOwnLocal(unsigned Place) const;
+  bool entriesOwnLocal(unsigned Place);
+  /// Of an owner \p Owner: whether it owns its own at the instruction being
+  /// judged (Solver.ownerOwnsOwn: made from a new object), checked AT THE
+  /// USE for a frame owner: no write of it reaches the instruction but its
+  /// making from a new object (an assignment, a call given it by a changeable
+  /// reference or pointer, the freshKeyIndex's writes; its address kept where
+  /// that index doesn't see it: not proven; Assignment 75, the sixth
+  /// review's A3).
+  bool ownerNewAtUse(unsigned Owner);
   /// A judgement of the phase rows at \p Made that ends without a report,
   /// for \p Reason (the closed list ESilent, each with its proof
   /// obligation): recorded where the check asks (CCaptureCredits::Silences).
@@ -1819,7 +1827,8 @@ private:
   /// holderClasses gives, and of a listed container or an owner of OwnerTypes
   /// the classes of its elements that hold members the rows follow.
   void genericHolders(QualType Type,
-                      llvm::SmallVectorImpl<const CXXRecordDecl *> &Held) const;
+                      llvm::SmallVectorImpl<const CXXRecordDecl *> &Held,
+                      bool bReferent = true) const;
   /// Of entriesHolder: when set, only the held members these classes declare
   /// (the classes a generic callee is generic for at a call, C1).
   /// Of entriesHolder's object that an owner refers to (its OwnerRefers
@@ -10349,6 +10358,20 @@ const FunctionDecl *CVerification::calledFunction(const CInstruction &Made,
   return Declared;
 }
 
+/// Whether \p Named is \p Member itself: its path ends with the member's
+/// step (of a member that names its referent, the dereference naming it),
+/// then base steps only.
+static bool namesMemberItself(const CPlace &Named, const FieldDecl *Member) {
+  size_t End = Named.Path.size();
+  while (End > 0 && Named.Path[End - 1].Kind == EStep::Base)
+    --End;
+  if (End > 0 && Named.Path[End - 1].Kind == EStep::Deref &&
+      entriesReferring(Member))
+    --End;
+  return End > 0 && Named.Path[End - 1].Kind == EStep::Field &&
+         Named.Path[End - 1].Declaration == Member;
+}
+
 /// Whether \p Inside is in \p Member's representation, the `Any` 3 right
 /// after it (of a member that names its referent, past the dereference
 /// naming it, representationOf).
@@ -10855,6 +10878,17 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     if (const auto *Written = dyn_cast_or_null<CallExpr>(
             static_cast<const Stmt *>(Made.Source)))
       Construction = constructionOf(Written, Context);
+    // (A placement function that makes an object where its first argument
+    // points, `std::construct_at(p, Args...)`: its other arguments are that
+    // construction's, of the class it points to (Assignment 75, the sixth
+    // review's S9 and C2).)
+    if (!Construction && Callee && !bUnknownCallee &&
+        placementOfCallee(Callee) == EPlacement::Ends &&
+        Callee->getNumParams() > 1 &&
+        Callee->getParamDecl(0)->getType()->isPointerType())
+      if (const CXXRecordDecl *Object =
+              classOf(Callee->getParamDecl(0)->getType()->getPointeeType()))
+        Construction = CConstruction{Object, 1};
     if (Construction && Construction->Class &&
         Construction->Class->hasDefinition() && Callee && !bUnknownCallee &&
         !bListsDecide) {
@@ -10880,7 +10914,55 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
         if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each))
           for (const FunctionDecl *Specialization : Template->specializations())
             Consider(dyn_cast<CXXConstructorDecl>(Specialization));
-      if (Target) {
+      // (A constructor template of it that no specialization here made, the
+      // construction made by a callee without a body here: generic code
+      // whose instantiation can't be told; its arguments are given to the
+      // callee's own parameters, generic code as any template's.)
+      // (Each position that every such template takes by a pointer or a
+      // reference to const is only read: bConst.)
+      bool bUnmadeTemplate = false;
+      llvm::SmallVector<bool, 4> bConst(Count, true);
+      if (!Target)
+        for (const Decl *Each : Class->decls())
+          if (const auto *Template = dyn_cast<FunctionTemplateDecl>(Each);
+              Template &&
+              isa<CXXConstructorDecl>(Template->getTemplatedDecl()) &&
+              Template->getTemplatedDecl()->getMinRequiredArguments() <=
+                  Count &&
+              (Template->getTemplatedDecl()->isVariadic() ||
+               llvm::any_of(Template->getTemplatedDecl()->parameters(),
+                            [](const ParmVarDecl *Parameter) {
+                              return Parameter->isParameterPack();
+                            }) ||
+               Template->getTemplatedDecl()->getNumParams() >= Count)) {
+            bUnmadeTemplate = true;
+            const FunctionDecl *Pattern = Template->getTemplatedDecl();
+            for (unsigned i = 0; i < Count; ++i) {
+              const QualType Type =
+                  i < Pattern->getNumParams()
+                      ? Pattern->getParamDecl(i)->getType()
+                      : QualType();
+              if (Type.isNull() || Pattern->getParamDecl(i)->isParameterPack() ||
+                  !(Type->isPointerType() || Type->isReferenceType()) ||
+                  !Type->getPointeeType().isConstQualified())
+                bConst[i] = false;
+            }
+          }
+      if (!Target && bUnmadeTemplate) {
+        GenericTarget = Callee;
+        GenericShift = Shift;
+        for (unsigned k = First; k < Made.Operands.size(); ++k)
+          if (bConst[k - First])
+            silent(ESilent::ConstView, Made);
+          else
+            Judge(Made.Operands[k], EHow::Given, nullptr, JudgeGeneric, {},
+                  k - Shift < Callee->getNumParams()
+                      ? Callee->getParamDecl(k - Shift)->getType()
+                      : QualType(),
+                  k < 32 && ((Made.RvalueBound >> k) & 1) ? 1u : 0u);
+      } else if (!Target)
+        silent(ESilent::NotGenericCallee, Made);
+      else {
         GenericTarget = Target;
         GenericShift = First;
         for (unsigned k = First; k < Made.Operands.size(); ++k)
@@ -11409,7 +11491,8 @@ bool layoutHolds(const CXXRecordDecl *Class, QualType Element) {
 }
 
 void CVerification::genericHolders(
-    QualType Type, llvm::SmallVectorImpl<const CXXRecordDecl *> &Held) const {
+    QualType Type, llvm::SmallVectorImpl<const CXXRecordDecl *> &Held,
+    bool bReferent) const {
   holderClasses(
       Type, [](const FieldDecl *Field) { return entriesFollowed(Field); },
       Held);
@@ -11430,6 +11513,22 @@ void CVerification::genericHolders(
     if (const auto *Declaring = dyn_cast<CXXRecordDecl>(Field->getParent());
         Declaring && !llvm::is_contained(Held, Declaring->getCanonicalDecl()))
       Held.push_back(Declaring->getCanonicalDecl());
+  // (And of an owner that refers to an object, of any kind (shared, weak,
+  // `pointer`): the holder classes of what it refers to, which generic code
+  // given the owner reaches through it (Assignment 75, the sixth review's
+  // A2); "holds nothing" is of ending or replacing the owner itself.)
+  QualType Referred;
+  if (bReferent &&
+      referringOwner(classOf(Type.getNonReferenceType()), &Referred) &&
+      !Referred.isNull()) {
+    llvm::SmallVector<const CXXRecordDecl *, 4> Of;
+    holderClasses(
+        Referred, [](const FieldDecl *Field) { return entriesFollowed(Field); },
+        Of);
+    for (const CXXRecordDecl *Class : Of)
+      if (!llvm::is_contained(Held, Class))
+        Held.push_back(Class);
+  }
 }
 
 bool CVerification::genericCallee(
@@ -11438,7 +11537,15 @@ bool CVerification::genericCallee(
   if (!Callee || Type.isNull())
     return false;
   llvm::SmallVector<const CXXRecordDecl *, 4> Held;
-  genericHolders(Type, Held);
+  // (Of an owner given as the object of its own class's function, its
+  // replacing or ending, whatever it refers to: "holds nothing" of the weak
+  // and `pointer` kinds, and the owner rows of the others.)
+  const auto *Method = dyn_cast<CXXMethodDecl>(Callee);
+  const CXXRecordDecl *Given = classOf(Type.getNonReferenceType());
+  genericHolders(Type, Held,
+                 !(Index == ~0u && Method && Given &&
+                   Method->getParent()->getCanonicalDecl() ==
+                       Given->getCanonicalDecl()));
   // (Not an actor given to it: what such code does to the whole actor is
   // the framework's lifetime of it, `fg_DeleteObject`, and its uses of the
   // actor's members are judged in it; a stated limit. Of an actor holding a
@@ -11622,7 +11729,15 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
     // replacing: what it referred to before an assignment isn't what the
     // solver's OwnerRefers joins over the whole root, so a removal through
     // it stays the own local's.)
-    if (!Class->hasDefinition() || ownedType(Class).isNull())
+    // (Of any owner that refers to an object, the weak and `pointer` kinds
+    // too: what it refers to is handed out with it, Assignment 75, the sixth
+    // review's S17.)
+    QualType Owned =
+        Class->hasDefinition() ? ownedType(Class) : QualType();
+    if (QualType Referred; Owned.isNull() && Class->hasDefinition() &&
+                           referringOwner(Class, &Referred))
+      Owned = Referred;
+    if (Owned.isNull())
       return silent(ESilent::OwnLocalCopy, Made);
     if (How == EHow::Removed)
       return silent(ESilent::OwnLocalEnd, Made);
@@ -11635,11 +11750,11 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
       // (Its own place's `Deref`, of an owner that owns its own.)
       if (Solver.parentOf(Target.id()) == static_cast<int>(Place) &&
           Solver.place(Target.id()).Path.back().Kind == EStep::Deref &&
-          Solver.ownerOwnsOwn(Place)) {
+          ownerNewAtUse(Place)) {
         silent(ESilent::OwnLocalCopy, Made);
         continue;
       }
-      HolderReferredType = ownedType(Class);
+      HolderReferredType = Owned;
       entriesHolder(Made, How, Target.id(), nullptr, At, bElementsOnly, bEnds,
                     bHeldOnly);
     }
@@ -11697,6 +11812,23 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
   }
   llvm::SmallVector<const FieldDecl *, 4> Held, Elements;
   phaseHeldEntries(Type, Held, Elements, Context);
+  // (Handed out, an owner that refers to an object of the weak or `pointer`
+  // kind, which holds nothing: what it refers to is handed out with it, as
+  // another object's (not the own object's, not by value; Assignment 75,
+  // the sixth review's A2 and S17). Its end or replacing ends nothing.)
+  llvm::SmallVector<const FieldDecl *, 4> ReferredHeld;
+  if (QualType Of; How != EHow::Removed && !bInside &&
+                   referringOwner(Class, &Of) && !Of.isNull() &&
+                   ownedType(Class).isNull()) {
+    llvm::SmallVector<const FieldDecl *, 4> ReferredElements;
+    phaseHeldEntries(Of, ReferredHeld, ReferredElements, Context);
+    for (const FieldDecl *Each : ReferredElements)
+      if (!llvm::is_contained(ReferredHeld, Each))
+        ReferredHeld.push_back(Each);
+    for (const FieldDecl *Each : ReferredHeld)
+      if (!llvm::is_contained(Held, Each) && !llvm::is_contained(Elements, Each))
+        Elements.push_back(Each);
+  }
   // (Its elements only: not what it holds by value, a holder's own members,
   // `TCOptional<CState>`'s: judged by the holder's rows.)
   if (bElementsOnly) {
@@ -11750,10 +11882,14 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
   // by value.
   const bool bMakes = madeClass() != nullptr;
   for (const FieldDecl *Member : Held) {
+    // (What a weak or `pointer` owner refers to: another object's.)
+    const bool bOfReferred = llvm::is_contained(ReferredHeld, Member) &&
+                             !llvm::is_contained(HeldOwn, Member);
+    const bool bMemberOwn = bOwn && !bOfReferred;
     // (An element of a container of holders ends or moves whole, with the
     // pointers its class holds.)
     if (How != EHow::Away)
-      entriesCleared(Made, Member, bOwn,
+      entriesCleared(Made, Member, bMemberOwn,
                      llvm::is_contained(Elements, Member) &&
                              !llvm::is_contained(HeldOwn, Member)
                          ? Context.getCanonicalTagType(
@@ -11769,19 +11905,19 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
     // container, not by value; the container's own operations on it, a
     // clear or an assignment, are its own object's.)
     const bool bMemberByValue =
-        bByValue &&
+        bByValue && !bOfReferred &&
         !(HolderClassesOnly && llvm::is_contained(Elements, Member) &&
           !llvm::is_contained(HeldOwn, Member));
     // (A function of its phases on its own object; a constructor or the
     // destructor on its own object by value.)
     auto InItsPhase = [&] {
-      return bOwn && !bMakes && Credits && Credits->RemovesFrom &&
+      return bMemberOwn && !bMakes && Credits && Credits->RemovesFrom &&
              Credits->RemovesFrom(IR.Owner, Member);
     };
     switch (How) {
     case EHow::Removed:
     case EHow::Given:
-      if (bOwn && bMakes && bMemberByValue) {
+      if (bMemberOwn && bMakes && bMemberByValue) {
         silent(ESilent::MadeHere, Made);
         continue;
       }
@@ -11794,7 +11930,7 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
     // keep it; a constructor or destructor gives it away (what keeps it can
     // use it after they end).
     case EHow::Kept:
-      if (bOwn && bMakes && bMemberByValue)
+      if (bMemberOwn && bMakes && bMemberByValue)
         Kind = CRowFinding::EKind::Unfollowed;
       else if (InItsPhase()) {
         silent(ESilent::InItsPhase, Made);
@@ -11930,16 +12066,27 @@ void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
   const bool bRepresentation =
       Place >= 0 &&
       inRepresentation(Solver.place(static_cast<unsigned>(Place)), Member);
-  if (Of && !bRepresentation) {
+  // (A place that IS the collection, its member's step and base steps only,
+  // is judged whatever class the instruction takes it as: a cast to a
+  // derived class, `static_cast<CMapDerived &>(mp_Items)`, is the same
+  // object (Assignment 75, the sixth review's A4). The class decides only of
+  // what the solver joins into an operand's value, a part of it.)
+  const bool bItself =
+      Place >= 0 &&
+      namesMemberItself(Solver.place(static_cast<unsigned>(Place)), Member);
+  if (Of && !bRepresentation && !bItself) {
     QualType Type = Member->getType().getNonReferenceType();
     // (Of a pointer member that names its referent: what it points to.)
     if (entriesReferring(Member) && Type->isPointerType())
       Type = Type->getPointeeType();
     if (const ArrayType *Array = Context.getAsArrayType(Type))
       Type = Context.getBaseElementType(Array);
+    // (Related either way, a base or a derived class, as the cast back's
+    // row has it.)
     const CXXRecordDecl *Class = classOf(Type);
     if (!Class || !(Class->getCanonicalDecl() == Of->getCanonicalDecl() ||
-                    Class->isDerivedFrom(Of)))
+                    Class->isDerivedFrom(Of) ||
+                    (Of->hasDefinition() && Of->isDerivedFrom(Class))))
       return silent(ESilent::NotOfTheClass, Made);
   }
   // A change is a removal event of the pointers declared
@@ -12349,7 +12496,39 @@ bool CVerification::entriesStoreFollowed(unsigned Place) {
           }));
 }
 
-bool CVerification::entriesOwnLocal(unsigned Place) const {
+bool CVerification::ownerNewAtUse(unsigned Owner) {
+  if (!Solver.ownerOwnsOwn(Owner))
+    return false;
+  // (Only an owner that refers to an object needs the new-object proof: a
+  // unique one owns its own, whatever made it.)
+  const CPlace &Object = Solver.place(Owner);
+  if ((Object.Root != ERoot::Local && Object.Root != ERoot::Temporary) ||
+      !referringOwner(classOf(Solver.placeType(Owner))))
+    return true;
+  freshKeyIndex();
+  if (KeyEscapes.contains(Owner))
+    return false;
+  const auto It = KeyWritesOf.find(Owner);
+  if (It == KeyWritesOf.end())
+    return true;
+  llvm::SmallVector<const CInstruction *, 4> Writes;
+  reachingIn(It->second, {CurrentBlock, CurrentIndex}, Writes);
+  // (An exceptional way: every write of it.)
+  if (llvm::is_contained(Writes, ReachingAll)) {
+    Writes.clear();
+    for (const CReachingStore &Each : It->second)
+      Writes.push_back(Each.Made);
+  }
+  return llvm::all_of(Writes, [&](const CInstruction *Write) {
+    return Write == ReachingEntry ||
+           ((Write->Op == EOp::Construct || Write->Op == EOp::Call) &&
+            Write->bOwnerNew && Write->Target.Kind == EOperand::Place &&
+            Write->Target.Id == Owner) ||
+           Write->Op == EOp::Ends || Write->Op == EOp::EndLife;
+  });
+}
+
+bool CVerification::entriesOwnLocal(unsigned Place) {
   const CPlace &Object = Solver.place(Place);
   // (Of a closure, the maker's own local captured by reference: a variable
   // that is an object, not a reference; the same local.)
@@ -12387,7 +12566,7 @@ bool CVerification::entriesOwnLocal(unsigned Place) const {
         // Solver.ownerOwnsOwn.)
         if (const CXXRecordDecl *Class = classOf(Solver.placeType(Up));
             Class && Class->hasDefinition() && !ownedType(Class).isNull() &&
-            Solver.ownerOwnsOwn(static_cast<unsigned>(Up)))
+            ownerNewAtUse(static_cast<unsigned>(Up)))
           bOwned = true;
         const CPlace &Below = Solver.place(static_cast<unsigned>(Up));
         if (Below.Path.empty() || (Below.Path.back().Kind != EStep::Field &&
@@ -14298,8 +14477,7 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
       return silent(ESilent::ListsHarmless, Made);
     }
     // Given to a recognised move or forward: its result is the handle.
-    if (Callee && Callee->getIdentifier() &&
-        isMoveOrForwardFunction(identifierTextOf(Callee)))
+    if (listedMoveOrForward(Callee))
       return silent(ESilent::GivesBack, Made);
     // Swapped or exchanged by the recognised helpers (Replaced): of a swap,
     // the other object becomes the handle; of an exchange, what it returns.
@@ -14518,9 +14696,8 @@ void CVerification::verifyRemoval(unsigned iBlock, unsigned iIndex,
           const auto *Callee =
               Value ? dyn_cast_or_null<FunctionDecl>(Value->Declaration)
                     : nullptr;
-          if (Value && Value->Op == EOp::Call && Callee &&
-              Callee->getIdentifier() &&
-              isMoveOrForwardFunction(identifierTextOf(Callee)) &&
+          if (Value && Value->Op == EOp::Call &&
+              listedMoveOrForward(Callee) &&
               llvm::any_of(Value->Operands, [&](const COperand &Given) {
                 return ObjectOf(Given).has_value();
               }))

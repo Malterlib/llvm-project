@@ -249,7 +249,10 @@ headers that each one sees, so together they verify the whole program:
   a weak one locked, the object is the one the owner it was made from
   refers to, here the actor's own; a local ``unique`` owner, or one made in
   the function from a new object (a ``new`` expression, a function of
-  ``ConstructionFunctions``), owns its own; a shared, weak or ``pointer`` one
+  ``ConstructionFunctions``), owns its own, where it is used only while
+  nothing else may have given it a value on a way from its making there (a
+  call given it by a changeable reference or pointer, an assignment, its
+  address kept where it isn't followed); a shared, weak or ``pointer`` one
   set any other way, by a call's result, filled through an out-parameter, a
   by-value parameter, refers to what can't be told: it may be the actor's own
   state, so a removal through it is reported in every function); so is replacing or moving out
@@ -264,7 +267,9 @@ headers that each one sees, so together they verify the whole program:
   of them,
   ``std::swap(mp_States, Empty)``, destroying it, ``mp_State.~CState()``, also
   ``std::destroy_at(&mp_State)``, making it again where it is, ``new
-  (&mp_State) CState{}`` or ``std::construct_at(&mp_State)``, also
+  (&mp_State) CState{}`` or ``std::construct_at(&mp_State)`` (whose other
+  arguments are given to the construction it makes, as those of a function
+  of ``ConstructionFunctions`` are), also
   a collection itself, ``mp_Items.~TCMap()``, and exchanging, like
   ``std::exchange(mp_State, CState{})``. A function of the standard library that calls
   what it is given, like ``std::async``, or an algorithm given a function
@@ -328,7 +333,8 @@ through a copy of it kept before, nor
   ``pointer`` kind of ``OwnerTypes``, ``TCAutoClearPtr``, refers to one object
   it doesn't own: ending or clearing it removes nothing, and its ``*``, ``->``
   and listed accesses give the object it refers to, like a pointer member
-  loaded, never the own object); one reached through a pointer loaded from
+  loaded, never the own object; an owner of any kind handed out whole, kept,
+  given away or given to generic code, hands out what it refers to); one reached through a pointer loaded from
   memory was judged where its address was kept; an entry of a collection the rule follows
   (an inner collection of a nested annotated one, the stated limit) and the
   actor are no holders handed out so. An actor given whole to generic code: at the call,
@@ -1637,7 +1643,10 @@ read; a stated limit: the copy of its bytes that makes is outside this rule.
 Made a pointer to its own class again (a cast back, ``static_cast<CMap *>(
 const_cast<void *>(pRaw))``), it designates the collection, as the pointer it
 was made from did: no conversion of its address; what is done through it is
-judged where it is done (only read, a read; a change, a change there).
+judged where it is done (only read, a read; a change, a change there). So
+is the collection taken as a class derived from its own or a base of it
+(``static_cast<CMapDerived &>(mp_Items)``): the same object, judged whatever
+class what it is given to takes it as.
 A view of the collection is any pointer or reference from which its storage
 (the collection itself, or a data member of its class: its implementation)
 is reached through pointers and references at any depth: a pointer to a

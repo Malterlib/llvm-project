@@ -186,6 +186,10 @@ EPlacement placementOfCallee(const FunctionDecl *Callee);
 /// `__builtin_assume_aligned`), `std::launder`, `std::to_address`,
 /// `std::assume_aligned`. For the phase rows: no hand-out to its parameter.
 bool givesBackGiven(const FunctionDecl *Callee);
+/// Whether \p Callee is a function of MoveFunctions or ForwardFunctions,
+/// each entry matched as written (isNamedAs: a qualified entry names that
+/// function, a bare one any function of that name; Assignment 75).
+bool listedMoveOrForward(const FunctionDecl *Callee);
 
 /// What an owner of OwnerTypes, of \p Record's type, owns, like `CState` of
 /// `TCSharedPointer<CState>`: replacing or releasing it destroys that. Of a

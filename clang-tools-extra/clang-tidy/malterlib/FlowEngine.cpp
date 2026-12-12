@@ -578,6 +578,24 @@ bool CFlowEngine::phaseHoldsType(QualType Type) {
     llvm::SmallVector<const FieldDecl *, 4> Held, Elements;
     phaseHeldEntries(Type, Held, Elements, Context, &HoldsNoEntries);
     It->second = !Held.empty() || !Elements.empty();
+    // (Or an owner of any kind that refers to such a holder: what it refers
+    // to is handed out with it, Assignment 75, the sixth review's A2.)
+    QualType Referred;
+    if (!It->second &&
+        referringOwner(Type.getNonReferenceType()->getAsCXXRecordDecl(),
+                       &Referred) &&
+        !Referred.isNull()) {
+      llvm::SmallVector<const FieldDecl *, 4> Of, OfElements;
+      phaseHeldEntries(Referred, Of, OfElements, Context, &HoldsNoEntries);
+      HoldsActorEntries[Type.getNonReferenceType()
+                            .getCanonicalType()
+                            .getUnqualifiedType()
+                            .getTypePtr()] = !Of.empty() || !OfElements.empty();
+    }
+    return HoldsActorEntries[Type.getNonReferenceType()
+                                 .getCanonicalType()
+                                 .getUnqualifiedType()
+                                 .getTypePtr()];
   }
   return It->second;
 }
