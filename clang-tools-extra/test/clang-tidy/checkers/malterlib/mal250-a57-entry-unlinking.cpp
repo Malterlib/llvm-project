@@ -70,6 +70,10 @@ namespace NUnlinking
 		void f_Reorder() { mp_List.f_InsertAfter(&mp_List.f_GetLast(), mp_List.f_GetFirst()); } // C: within the same list
 		void f_ReorderLocal() { CEntry *pEntry = &mp_Pool.f_GetFirst(); mp_Pool.f_InsertAfter(pEntry, mp_Pool.f_GetLast()); } // C: N09
 		void f_Scratch() { mp_Scratch.f_InsertAfter(&mp_Scratch.f_GetFirst(), mp_Scratch.f_GetLast()); } // C
+		// (Assignment 76, U5) An entry that can't be told unlinked into a walked member of the own object: if it was in
+		// it, a move within it; the class's other walked members lose it (the real-code edit audit's N09).
+		void f_RetireIntoPool(CEntry *_pEntry) { mp_Pool.f_InsertAfter(_pEntry, mp_Pool.f_GetLast()); } // W: mp_List only
+// CHECK-MESSAGES: :[[@LINE-1]]:44: warning: 'mp_List' is declared to lose entries only in Destroy, but is {{.*}}
 		void f_KnownOther(TCLinkedList<CEntry> &_Other) { mp_Scratch.f_Remove(_Other.f_GetFirst()); } // C: of a list whose entries aren't judged
 		void f_Copy() { mp_Scratch.f_InsertAfter(mp_List.f_GetFirst(), mp_Scratch.f_GetFirst()); } // C: by reference to const, a copy
 		void f_CopyFirst() { mp_Scratch.f_InsertFirst(mp_List.f_GetFirst()); } // C: a copy

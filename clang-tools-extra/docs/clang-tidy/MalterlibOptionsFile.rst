@@ -101,7 +101,8 @@ check:
   pointer) it is obtained from, in the same expression or through unchanged
   locals, ``mp_Other.f_Remove(mp_Items.f_GetFirst())``; not from the
   receiving list itself, a move within it; where that can't be told (a
-  parameter), from every such member of the receiving list's class. Built in
+  parameter), from every such member of the receiving list's class but the
+  receiving list itself on the own object (a move within it). Built in
   are ``NMib::NContainer::TCLinkedList::f_InsertAfter=0,pointer``,
   ``NMib::NContainer::TCLinkedList::f_InsertBefore=0,pointer``,
   ``NMib::NContainer::TCLinkedList::f_Remove=0,reference`` and

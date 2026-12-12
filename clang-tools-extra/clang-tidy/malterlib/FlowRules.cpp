@@ -14418,6 +14418,18 @@ void CVerification::entriesUnlinked(const CInstruction &Made, CState &S,
                                   ->getAsCXXRecordDecl();
     if (!Of || Of->getCanonicalDecl() != Class->getCanonicalDecl())
       return silent(ESilent::NotOfTheClass, Made);
+    // (The receiving list itself, the member on the own object: an entry
+    // that was in it is moved within it, which removes nothing; one of
+    // another member of the class is that member's removal (Assignment 76,
+    // U5: an entry unlinked into the same list is a move).)
+    if (llvm::any_of(Receiving, [&](unsigned List) {
+          const CPlace &Into = Solver.place(List);
+          const int Up = Solver.parentOf(List);
+          return !Into.Path.empty() && Into.Path.back().Kind == EStep::Field &&
+                 Into.Path.back().Declaration == Field && Up >= 0 &&
+                 ownObjectItself(Solver.place(static_cast<unsigned>(Up)));
+        }))
+      return silent(ESilent::UnlinkedWithin, Made);
     entriesCleared(Made, Field, true, QualType());
     if (!carries(Field, EAnnotation::ActorEntries))
       return silent(ESilent::ClearedOnly, Made);

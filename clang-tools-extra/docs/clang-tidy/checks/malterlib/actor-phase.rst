@@ -1819,7 +1819,9 @@ is):
   expression or through unchanged locals; where that can't be told (a
   parameter, a member), it is taken by type as a removal from every walked
   member of the receiving list's class, also when the entry is in fact of an
-  unannotated list of that class.
+  unannotated list of that class, but the receiving list itself when it is a
+  member of the own object (an entry unlinked into the same list is moved
+  within it).
 - A removal in a body the checks never compile (another unit's function
   without a visible body is given away where it is called); a generic lambda
   that is never instantiated; a generic lambda given to a template without a

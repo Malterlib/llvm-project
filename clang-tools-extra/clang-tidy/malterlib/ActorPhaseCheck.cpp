@@ -5610,11 +5610,19 @@ void ActorPhaseCheck::checkEntryUnlinking(const CallExpr *Call,
   // member): every walked member of the receiving list's class, which can
   // hold an entry of its element type, on an object that can't be told (the
   // own one in a function of its phases).
+  // (Not the receiving list itself, a member of the own object: an entry
+  // that was in it is moved within it, which removes nothing; Assignment 76,
+  // U5: an entry unlinked into the same list is a move.)
+  const FieldDecl *Itself = nullptr;
+  if (const auto *Named = dyn_cast<MemberExpr>(Receiver->IgnoreParenImpCasts());
+      Named && isa<CXXThisExpr>(Named->getBase()->IgnoreParenImpCasts()))
+    Itself = dyn_cast<FieldDecl>(Named->getMemberDecl());
   const CXXRecordDecl *Class = Method->getParent()->getCanonicalDecl();
   for (const FieldDecl *Field : WalkedMembers) {
     const auto *Of = Field->getType()->getBaseElementTypeUnsafe()
                          ->getAsCXXRecordDecl();
-    if (Of && Of->getCanonicalDecl() == Class)
+    if (Of && Of->getCanonicalDecl() == Class &&
+        (!Itself || Itself->getCanonicalDecl() != Field->getCanonicalDecl()))
       checkChange(Call, nullptr, nullptr, Field, *walkedPhases(Field),
                   Context);
   }
