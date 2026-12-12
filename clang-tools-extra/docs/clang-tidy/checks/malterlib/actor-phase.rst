@@ -1645,8 +1645,9 @@ const_cast<void *>(pRaw))``), it designates the collection, as the pointer it
 was made from did: no conversion of its address; what is done through it is
 judged where it is done (only read, a read; a change, a change there). So
 is the collection taken as a class derived from its own or a base of it
-(``static_cast<CMapDerived &>(mp_Items)``): the same object, judged whatever
-class what it is given to takes it as.
+(``static_cast<CMapDerived &>(mp_Items)``): the same object, judged as it (a
+class unrelated to its own takes it only through a conversion of its
+address, judged where that is formed).
 A view of the collection is any pointer or reference from which its storage
 (the collection itself, or a data member of its class: its implementation)
 is reached through pointers and references at any depth: a pointer to a

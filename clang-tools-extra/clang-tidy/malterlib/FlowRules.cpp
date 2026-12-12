@@ -10358,20 +10358,6 @@ const FunctionDecl *CVerification::calledFunction(const CInstruction &Made,
   return Declared;
 }
 
-/// Whether \p Named is \p Member itself: its path ends with the member's
-/// step (of a member that names its referent, the dereference naming it),
-/// then base steps only.
-static bool namesMemberItself(const CPlace &Named, const FieldDecl *Member) {
-  size_t End = Named.Path.size();
-  while (End > 0 && Named.Path[End - 1].Kind == EStep::Base)
-    --End;
-  if (End > 0 && Named.Path[End - 1].Kind == EStep::Deref &&
-      entriesReferring(Member))
-    --End;
-  return End > 0 && Named.Path[End - 1].Kind == EStep::Field &&
-         Named.Path[End - 1].Declaration == Member;
-}
-
 /// Whether \p Inside is in \p Member's representation, the `Any` 3 right
 /// after it (of a member that names its referent, past the dereference
 /// naming it, representationOf).
@@ -10771,12 +10757,15 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
       // container nor an owner of OwnerTypes), a function that isn't const
       // and gives no reference or pointer (an access the solver follows):
       // what it does to the holders is unknown, they are given away.
+      // (Not an owner that refers to an object: its own functions replace or
+      // end it, which holds nothing of the weak and `pointer` kinds.)
       else if (bHandOuts && Object && !CalledMethod->isConst() &&
                Given.isNull() && !isa<CXXConstructorDecl>(CalledMethod) &&
                !isListedContainer(Made.ObjectType.getNonReferenceType(),
                                   Context) &&
                ownerKindOf(Made.ObjectType.getNonReferenceType(), Context) ==
-                   EOwnerKind::None)
+                   EOwnerKind::None &&
+               !referringOwner(Object))
         Judge(Made.Operands[0], EHow::Away, Object, JudgeElements);
     }
     if (!bHandOuts) {
@@ -12066,15 +12055,13 @@ void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
   const bool bRepresentation =
       Place >= 0 &&
       inRepresentation(Solver.place(static_cast<unsigned>(Place)), Member);
-  // (A place that IS the collection, its member's step and base steps only,
-  // is judged whatever class the instruction takes it as: a cast to a
-  // derived class, `static_cast<CMapDerived &>(mp_Items)`, is the same
-  // object (Assignment 75, the sixth review's A4). The class decides only of
-  // what the solver joins into an operand's value, a part of it.)
-  const bool bItself =
-      Place >= 0 &&
-      namesMemberItself(Solver.place(static_cast<unsigned>(Place)), Member);
-  if (Of && !bRepresentation && !bItself) {
+  // (Of the class the instruction takes it as, a base of it or one derived
+  // from it: a cast to a derived class, `static_cast<CMapDerived &>(
+  // mp_Items)`, is the same object (Assignment 75, the sixth review's A4).
+  // Of an unrelated class it is what the solver joins into an operand's
+  // value: the collection taken as an unrelated class needs a conversion of
+  // its address, judged where it is formed.)
+  if (Of && !bRepresentation) {
     QualType Type = Member->getType().getNonReferenceType();
     // (Of a pointer member that names its referent: what it points to.)
     if (entriesReferring(Member) && Type->isPointerType())
