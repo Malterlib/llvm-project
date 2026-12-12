@@ -1,15 +1,17 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -check-suffixes=UNDER -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on, malterlib-actor-phase.PhaseWorkBudget: 117}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -check-suffixes=OVER -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on, malterlib-actor-phase.PhaseWorkBudget: 116}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -check-suffixes=UNDER -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on, malterlib-actor-phase.PhaseWorkBudget: 172}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -check-suffixes=OVER -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on, malterlib-actor-phase.PhaseWorkBudget: 171}}" -- -I %S/Inputs
 
 // Assignment 74 (the phase rows' budget): a function whose solve with the phase rows passes the budget (the options
 // PhaseWorkBudget and PhasePlaceBudget: the work the solver counts, the places it makes) is refused for the phase rule
-// ("not analysed"); the walk's reports of it stay (the default, `union`). The program reduced from the blocker of
-// Assignment 73 (audit 4's usab edit of DistributedTrust_TrustedActors): a tree's slot taken as a link (`(CLink *)&m_pRoot`,
-// as intrusive trees do), inside an entry of a followed collection, descended in a loop through a summarized function: each
-// round of the fixpoint steps the slot's member once more by value, a place one step deeper, so the solve never ends
-// whatever the program's size (its work grows with the cube of the places made: 100,000 / 1,000,000 / 10,000,000 /
-// 100,000,000 for 107 / 230 / 495 / 1,064 places). f_Bounded descends twice: judged at its work (117), refused one under.
+// ("not analysed"); the walk's reports of it stay (the default, `union`). f_Walk is the program reduced from the
+// blocker of Assignment 73 (audit 4's usab edit of DistributedTrust_TrustedActors): a tree's slot taken as a link
+// (`(CLink *)&m_pRoot`, as intrusive trees do), inside an entry of a followed collection, descended in a loop through a
+// summarized function. Before item 2 every round of the fixpoint stepped the slot's member once more by value, a place
+// one step deeper, so the solve never ended whatever the program's size (its work grew with the cube of the places
+// made: 100,000 / 1,000,000 / 10,000,000 / 100,000,000 for 107 / 230 / 495 / 1,064 places) and the budget refused it.
+// Item 2: a member recurring on a path, by value too (a place taken as another class), is its first occurrence (one
+// summary place of the recurring structure): the solve ends, judged at its work (172), refused one under (171).
 #include "malterlib-actor-phase.h"
 using namespace NMib::NConcurrency;
 
@@ -31,26 +33,25 @@ struct CApp : CPhaseActor
 	DMibActorEntries(Destroy) NMib::NContainer::TCMap<int, CState> mp_States;
 
 	void f_Walk(int _n)
+// CHECK-MESSAGES-OVER: :[[@LINE-1]]:7: warning: 'f_Walk' is not analysed by the malterlib checks because it uses code whose solve exceeds the phase rule's work budget {{.*}}
 	{
 		CState *pState = mp_States.f_FindEqual(1);
 		CLink **ppSlot = &pState->m_Tree.m_pRoot;
 		for (int i = 0; i < _n; ++i)
 			ppSlot = CTree::fs_Descend(*ppSlot, i & 1);
-// CHECK-MESSAGES: :[[@LINE-1]]:13: warning: 'f_Walk' is not analysed by the malterlib checks because it uses code whose solve exceeds the phase rule's work budget {{.*}}
-// CHECK-MESSAGES-UNDER: :[[@LINE-2]]:13: warning: 'f_Walk' is not analysed by the malterlib checks because it uses code whose solve exceeds the phase rule's work budget {{.*}}
-// CHECK-MESSAGES-OVER: :[[@LINE-3]]:13: warning: 'f_Walk' is not analysed by the malterlib checks because it uses code whose solve exceeds the phase rule's work budget {{.*}}
-		mp_States.f_Clear(); // W (the walk's report: refused by the rows, the walk's reports stay)
+		mp_States.f_Clear(); // W (judged by both; refused by the rows under the budget)
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_States' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES-UNDER: :[[@LINE-2]]:3: warning: 'mp_States' is declared to lose entries only in Destroy, but {{.*}}
 	}
 
 	void f_Bounded()
 	{
-// CHECK-MESSAGES-OVER: :[[@LINE-1]]:2: warning: 'f_Bounded' is not analysed by the malterlib checks because it uses code whose solve exceeds the phase rule's work budget {{.*}}
 		CState *pState = mp_States.f_FindEqual(1);
 		CLink **ppSlot = CTree::fs_Descend(pState->m_Tree.m_pRoot, 0);
 		ppSlot = CTree::fs_Descend(*ppSlot, 1);
-		mp_States.f_Clear(); // W (judged at its work; refused one under)
+		mp_States.f_Clear(); // W (its work is 113: judged in every run)
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_States' is declared to lose entries only in Destroy, but {{.*}}
 // CHECK-MESSAGES-UNDER: :[[@LINE-2]]:3: warning: 'mp_States' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES-OVER: :[[@LINE-3]]:3: warning: 'mp_States' is declared to lose entries only in Destroy, but {{.*}}
 	}
 };

@@ -684,21 +684,24 @@ unsigned CFlowSolver::CImpl::stepPlace(unsigned Id, CStep Step) {
   }
   CPlace Place = Places[Id].Place;
   // (With the lists: A RECURRENCE IS WIDENED (Assignment 69, the third
-  // review's A1). A member stepped on an object reached through a
-  // dereference after the same member earlier on the path, `p->m_pNext`
-  // repeated (`Field(m_pNext).Deref` ... `Field(m_pNext)`), is that earlier
-  // member: one summary place for every node of the chain, as an unknown
-  // index is one for every element (through memory, never EXACT), under
-  // which the members the phase rows follow stay named and are judged as on
-  // any node. Only a chain of distinct steps reaches the path limit.)
+  // review's A1; Assignment 74). A member stepped on a place whose path
+  // names the same member earlier, `p->m_pNext` repeated (`Field(m_pNext)
+  // .Deref` ... `Field(m_pNext)`), is that earlier member: one summary place
+  // for every node of the recurring structure, as an unknown index is one for
+  // every element, under which the members the phase rows follow stay named
+  // and are judged as on any node. Also by value (Assignment 74): a member
+  // can't recur on a path of steps each of its place's own class (a class
+  // can't hold itself by value), so a recurrence without a dereference
+  // between is a place taken as another class (an intrusive tree's slot
+  // `&m_pRoot` taken as a link whose `m_Next[0]` it is): the same summary
+  // place. Before, such a recurrence was a place one step deeper each time
+  // (a step by value into a followed place isn't cut by the path limit), a
+  // fixpoint without end. Only a chain of distinct steps reaches the path
+  // limit.)
   if (IR.bListFacts && Step.Kind == EStep::Field && Step.Declaration)
-    for (size_t j = 0; j + 1 < Place.Path.size(); ++j)
+    for (size_t j = 0; j < Place.Path.size(); ++j)
       if (Place.Path[j].Kind == EStep::Field &&
-          Place.Path[j].Declaration == Step.Declaration &&
-          llvm::any_of(llvm::ArrayRef<CStep>(Place.Path).drop_front(j + 1),
-                       [](const CStep &Each) {
-                         return Each.Kind == EStep::Deref;
-                       })) {
+          Place.Path[j].Declaration == Step.Declaration) {
         CPlace Widened = Place;
         Widened.Path.resize(j + 1);
         return intern(Widened);
