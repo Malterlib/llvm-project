@@ -57,7 +57,7 @@ struct CApp2 : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
 	void f_V2() { mp_pSub->f_Do(); } // C (what the object holds was kept by a judged store)
 	void f_V3() { mp_pSub->f_Take(mp_State); } // W (an argument of a virtual call)
-// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'm_Items' is given away here where the check can't follow it{{.*}}
 	void f_V4(CVirtualHolder &_Holder) { _Holder.f_Do(); } // W (a holder itself the object of a virtual call)
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
 	void f_V5(CVirtualHolder *_pHolder) { _pHolder->f_Do(); } // W

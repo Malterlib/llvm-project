@@ -43,7 +43,7 @@ struct CApp : CPhaseActor
 	void f_P2() { TCFunction<void (CState &)> fReset = &fg_Reset<CState>; fReset(mp_State); } // W (the model's call operator, generic in the class template's pack, has no body: a change at the call, decided Assignment 68 item 2)
 // CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
 	void f_P3() { mp_pHandler->f_On(mp_State); } // W (virtual)
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is given away here where the check can't follow it{{.*}}
 	void f_P4() { auto pReset = &CResetter::f_Reset<CState>; (mp_Resetter.*pReset)(mp_State); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
 	void f_P5() { fg_Reset(mp_State); } // W (direct)
@@ -51,7 +51,7 @@ struct CApp : CPhaseActor
 	void f_P6() { fg_ResetPointer(&mp_State); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
 	void f_P7(bool _b) { void (*pDo)(CState &) = _b ? &fg_Plain : &fg_Reset<CState>; pDo(mp_State); } // W (not one function)
-// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is given away here where the check can't follow it{{.*}}
 	void f_P8() { void (*pDo)(CState &) = &fg_Plain; pDo(mp_State); } // C (resolved: a function with a body that changes nothing)
 	void f_O1() { mp_Optional.f_Reset(); } // W (the object of a class template made with the holder; what it holds by value is a holder's, not a container's element: one report, Assignment 70)
 // CHECK-MESSAGES: :[[@LINE-1]]:{{[0-9]+}}: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}

@@ -317,7 +317,7 @@ through a copy of it kept before, nor
   the holder's own class, and a closure written in it, is never generic code:
   it is judged in its body. A call of code that isn't known, through a pointer
   to a function or a member function (unless it can only be one function: then
-  a call of that function) or a virtual call that isn't final, hands out the
+  a call of that function) or a virtual call that isn't final, gives away the
   holders it is given that can be changed, as the collection (the object of a
   virtual call as itself: what it holds was kept by a store judged where it
   was made); so does keeping a holder's address in memory, also a member of a
@@ -1554,14 +1554,19 @@ parameter EntryUnlinkingMethods names), Lookup (a function of
 FreshKeyFunctions, which only reads it to make a key), MakesIterator (a free
 ``begin(Container)``), Copies (a listed container's constructor or assignment
 given it as an lvalue for an lvalue reference, ``auto Copy = mp_Map``), or
-NotListed (decided by the parameter's declaration: by a non-const reference,
-a change where it is given).
+NotListed (decided by the parameter's declaration: given by a non-const
+reference to an ordinary declared function, with or without a body, a change
+where it is given; to code that isn't known, a virtual function that isn't
+final, a function pointer or a pointer to a member function the call doesn't
+resolve to one function, or a type-erased callable, given away in every
+function).
 
 The walk then does one thing per effect: Consumes, MovesElements and Removes
 are a change where called (allowed only where removals are); MakesIterator,
 IsCollection and MakesView follow what the call gives (only named, not
-called, it is given away); GivesUnfollowed, Virtual, GivenCallable and
-NotListed report it given away; the rest do nothing.
+called, it is given away); GivesUnfollowed, Virtual and GivenCallable report
+it given away, and NotListed as its parameter says (above); the rest do
+nothing.
 
 Of a collection that can move its elements (MovesElements): a buffer owner of
 ``OwnerTypes`` (``TCVector``) that isn't of ``NodeStableContainers``.

@@ -10820,8 +10820,11 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
           Callee && k >= Shift && k - Shift < Callee->getNumParams()
               ? Callee->getParamDecl(k - Shift)->getType()
               : QualType();
+      // (Assignment 75, the coordinator's decision X3+O4 on the definition
+      // audit: code that isn't known keeps what it is given: given away.)
       View(Made.Operands[k],
-           Made.Op == EOp::Construct || Made.bCoreturn || Made.bYield
+           bUnknownCallee ? EHow::Away
+           : Made.Op == EOp::Construct || Made.bCoreturn || Made.bYield
                ? EHow::Kept
                : EHow::Given,
            Parameter, 0, bUnknownCallee);

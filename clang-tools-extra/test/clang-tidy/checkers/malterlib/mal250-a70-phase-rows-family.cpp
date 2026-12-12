@@ -163,15 +163,16 @@ namespace NH
 	{
 		CHolder mp_Holder;
 		TCBag<CHolder> mp_Bag;
-		DMibActorPhase(Destroy) void f_H1() { g_pTaker->f_Take(mp_Holder); } // C
+		DMibActorPhase(Destroy) void f_H1() { g_pTaker->f_Take(mp_Holder); } // W (code that isn't known keeps it: given away also in the phase, Assignment 75 X3)
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'm_Items' is given away here where the check can't follow it{{.*}}
 		void f_H2() { g_pTaker->f_Take(mp_Holder); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is given away here where the check can't follow it{{.*}}
 		void f_H3() { mp_Bag.f_Clear(); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is given away here {{.*}}
 		void f_H4()
 		{
 			auto fRun = [this] { g_pTaker->f_Take(mp_Holder); }; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:25: warning: 'm_Items' is given away here where the check can't follow it{{.*}}
 			fRun();
 		}
 	};
