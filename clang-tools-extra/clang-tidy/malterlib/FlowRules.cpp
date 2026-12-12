@@ -1768,6 +1768,12 @@ private:
   /// genericRoot), into \p Classes; whether there is one.
   bool genericCallee(const FunctionDecl *Callee, unsigned Index, QualType Type,
                      llvm::SmallVectorImpl<const CXXRecordDecl *> &Classes) const;
+  /// The holder classes of an object of \p Type that generic code given it
+  /// is generic in (genericRoot and genericCallee, the one set): the classes
+  /// holderClasses gives, and of a listed container or an owner of OwnerTypes
+  /// the classes of its elements that hold members the rows follow.
+  void genericHolders(QualType Type,
+                      llvm::SmallVectorImpl<const CXXRecordDecl *> &Held) const;
   /// Of entriesHolder: when set, only the held members these classes declare
   /// (the classes a generic callee is generic for at a call, C1).
   /// Of entriesHolder's object that an owner refers to (its OwnerRefers
@@ -11241,31 +11247,37 @@ bool layoutHolds(const CXXRecordDecl *Class, QualType Element) {
   return bUntold || !Work.empty();
 }
 
+void CVerification::genericHolders(
+    QualType Type, llvm::SmallVectorImpl<const CXXRecordDecl *> &Held) const {
+  holderClasses(
+      Type, [](const FieldDecl *Field) { return entriesFollowed(Field); },
+      Held);
+  // (And the classes of a container's elements that hold such members, the
+  // holders it holds: given to generic code with it, `fg_ResetVector(
+  // mp_Holders)` of a `TCVector<CState>`, Assignment 69's A2; of a listed
+  // container or an owner of OwnerTypes, whose elements the lists say. Its
+  // own member functions are generic in them too: their bodies are exempt,
+  // the lists decide at the user's call (Assignment 75). A class no list
+  // names holding a pointer to a holder points to one judged where its
+  // address was kept.)
+  llvm::SmallVector<const FieldDecl *, 4> HeldFields, ElementFields;
+  if (const QualType Whole = Type.getNonReferenceType();
+      isListedContainer(Whole, Context) ||
+      ownerKindOf(Whole, Context) != EOwnerKind::None)
+    phaseHeldEntries(Type, HeldFields, ElementFields, Context);
+  for (const FieldDecl *Field : ElementFields)
+    if (const auto *Declaring = dyn_cast<CXXRecordDecl>(Field->getParent());
+        Declaring && !llvm::is_contained(Held, Declaring->getCanonicalDecl()))
+      Held.push_back(Declaring->getCanonicalDecl());
+}
+
 bool CVerification::genericCallee(
     const FunctionDecl *Callee, unsigned Index, QualType Type,
     llvm::SmallVectorImpl<const CXXRecordDecl *> &Classes) const {
   if (!Callee || Type.isNull())
     return false;
   llvm::SmallVector<const CXXRecordDecl *, 4> Held;
-  holderClasses(
-      Type, [](const FieldDecl *Field) { return entriesFollowed(Field); },
-      Held);
-  // (And the classes of a container's elements that hold such members, the
-  // holders it holds: given to generic code with it, `fg_ResetVector(
-  // mp_Holders)` of a `TCVector<CState>`, Assignment 69's A2: of a listed
-  // container or an owner of OwnerTypes, whose elements the lists say; not as
-  // the object of its own function, which the container's rows decide. A
-  // class no list names holding a pointer to a holder points to one judged
-  // where its address was kept.)
-  llvm::SmallVector<const FieldDecl *, 4> HeldFields, ElementFields;
-  if (const QualType Whole = Type.getNonReferenceType();
-      Index != ~0u && (isListedContainer(Whole, Context) ||
-                       ownerKindOf(Whole, Context) != EOwnerKind::None))
-    phaseHeldEntries(Type, HeldFields, ElementFields, Context);
-  for (const FieldDecl *Field : ElementFields)
-    if (const auto *Declaring = dyn_cast<CXXRecordDecl>(Field->getParent());
-        Declaring && !llvm::is_contained(Held, Declaring->getCanonicalDecl()))
-      Held.push_back(Declaring->getCanonicalDecl());
+  genericHolders(Type, Held);
   // (Not an actor given to it: what such code does to the whole actor is
   // the framework's lifetime of it, `fg_DeleteObject`, and its uses of the
   // actor's members are judged in it; a stated limit. Of an actor holding a
@@ -11398,10 +11410,10 @@ bool CVerification::genericRoot(unsigned Place, QualType Type) const {
            dependentMember(dyn_cast_or_null<FieldDecl>(
                Changed.Path[j - 1].Declaration)))))
       return false;
+  // (The holder classes of genericCallee, the other side: the one
+  // predicate.)
   llvm::SmallVector<const CXXRecordDecl *, 4> Classes;
-  holderClasses(
-      Type, [](const FieldDecl *Field) { return entriesFollowed(Field); },
-      Classes);
+  genericHolders(Type, Classes);
   return llvm::any_of(Classes, [&](const CXXRecordDecl *Class) {
     return genericParameter(Function, Index, Class, Context);
   });
