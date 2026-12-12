@@ -1932,7 +1932,7 @@ struct CRound81DerivedOwner : CRound81Owner
 	void reset()
 	{
 		delete m_pState;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but is changed here in 'r{{.*}}
+// (Assignment 76, D3) A listed owner's own code is never walked: the owner facts decide at the user's call (f_Erase above / below: reported); C here.
 		m_pState = nullptr;
 	}
 };
@@ -3363,7 +3363,7 @@ struct CRound149Owner
 	~CRound149Owner()
 	{
 		delete m_pState;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but is changed here in '~{{.*}}
+// (Assignment 76, D3) A listed owner's own code is never walked: the owner facts decide at the user's call (f_Erase above / below: reported); C here.
 	}
 	template <typename t_CType = void>
 	CState *operator->() const
@@ -3373,7 +3373,7 @@ struct CRound149Owner
 	void f_Reset()
 	{
 		delete m_pState;
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Items' is declared to lose entries only in Destroy, but is changed here in 'f{{.*}}
+// (Assignment 76, D3) A listed owner's own code is never walked: the owner facts decide at the user's call (f_Erase above / below: reported); C here.
 		m_pState = nullptr;
 	}
 };

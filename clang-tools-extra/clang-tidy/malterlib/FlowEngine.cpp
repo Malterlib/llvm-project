@@ -101,6 +101,7 @@ std::optional<EExclusion> notVerified(const CRoot &Root,
 /// to bytes is as much a transport of what it is made from); its conversions
 /// of what it is given whatever it returns.
 static const FunctionDecl *summarizedDefinition(const FunctionDecl *Callee);
+static bool listedOwnCode(const Decl *Code, const ASTContext &Context);
 
 /// The reason a root is refused for the phase rule when its solve passed the
 /// budget \p Which (Assignment 74; CSolveBudget): of its work, of the places
@@ -360,6 +361,11 @@ public:
     bOverBudget = false;
     const FunctionDecl *Definition = summarizedDefinition(Callee);
     if (!Engine.Lists || !Definition)
+      return nullptr;
+    // (A listed collection's or an owner's own code is never walked: the
+    // lists and the owner facts decide its calls' results, stores and
+    // conversions; Assignment 76, D3.)
+    if (listedOwnCode(Definition, Engine.Context))
       return nullptr;
     std::unique_ptr<CCallee> &Slot = Callees[Definition];
     if (!Slot)
@@ -753,6 +759,32 @@ static const FunctionDecl *summarizedDefinition(const FunctionDecl *Callee) {
   return Definition;
 }
 
+/// (Assignment 76, D3) Whether \p Code is a listed collection's or an
+/// owner's own code: a member function (also a static one) of a class of
+/// NodeStableContainers or a buffer owner (isListedContainer), or of an owner
+/// of OwnerTypes, or a closure written in such a function. The lists and the
+/// owner facts decide what its calls give, store and convert (it is never
+/// summarized), and the phase rows don't judge its body: what the user's
+/// code gives it is judged at the user's call (the configuration's trust:
+/// listing a class says its functions keep the lists' promises).
+static bool listedOwnCode(const Decl *Code, const ASTContext &Context) {
+  const DeclContext *In = nullptr;
+  if (Code)
+    In = isa<DeclContext>(Code) ? cast<DeclContext>(Code)
+                                : Code->getDeclContext();
+  for (; In; In = In->getParent()) {
+    const auto *Record = dyn_cast<CXXRecordDecl>(In);
+    if (!Record || Record->isLambda())
+      continue;
+    const QualType Type = Context.getCanonicalTagType(Record);
+    // (The innermost class that isn't a closure decides: a class nested in
+    // a listed one, its iterators and views, is judged as its own.)
+    return isListedContainer(Type, Context) ||
+           ownerKindOf(Type, Context) != EOwnerKind::None;
+  }
+  return false;
+}
+
 const CListLists *CFlowEngine::listsFor(llvm::ArrayRef<CRow> Had) const {
   if (!Lists)
     return nullptr;
@@ -769,6 +801,12 @@ bool CFlowEngine::phaseScoped(const CRoot &Root) {
       static_cast<unsigned>(Root.Kind));
   if (const auto It = PhaseScoped.find(Key); It != PhaseScoped.end())
     return It->second;
+  // (A listed collection's or an owner's own code: its body isn't judged,
+  // the lists decide at the user's call; Assignment 76, D3.)
+  if (listedOwnCode(ownerOf(Root), Context)) {
+    PhaseScoped[Key] = false;
+    return false;
+  }
   const bool bScoped = rootMayChangeFixed(
       Root, Context, *ConstFacts,
       [](const FieldDecl *Field) { return entriesFollowed(Field); },

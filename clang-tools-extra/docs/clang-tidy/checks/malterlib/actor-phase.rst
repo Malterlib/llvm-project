@@ -1491,7 +1491,12 @@ inside it, or list the class (NodeStableContainers / OwnerTypes) if its
 functions keep the lists' promises"). The same message is given at a
 ``DMibActorEntryCleared(Member)`` or ``DMibActorEntriesOf(Member)`` whose
 ``Member`` is of such a class. Listing a class is the owner's trust that its
-functions keep the lists' promises (below). What such a pointer must point to
+functions keep the lists' promises (below): a listed container's own code,
+and an owner's of ``OwnerTypes`` (their member functions, also static ones,
+and the closures written in them), is never walked: the lists and the owner
+facts decide what its calls give, store and convert, and the phase rule
+doesn't judge its body; what the user's code gives it is judged at the
+user's call. What such a pointer must point to
 is the container's element, which its entry's kind says
 (``NodeStableContainers``, ``Name=kind[,index]``: a map's mapped value, a
 set's key, a list's data; MalterlibOptionsFile.rst): a
