@@ -2241,9 +2241,17 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
                                 !Fact.bWrittenUnlisted && !Fact.bGivesEntry &&
                                 listsDecideEntry(Fact.Effect);
                        });
+      // (A call the lists say gives an entry of a listed collection gives
+      // that entry only, the lists' trust: no other argument is joined into
+      // its result, a lookup's key included.)
+      const bool bEntryOnly =
+          llvm::any_of(Instruction.ListEffects,
+                       [&](const CInstruction::CListFact &Fact) {
+                         return Fact.bGivesEntry && Fact.Operand != iArgument;
+                       });
       const bool bRefers =
           bRepresentation ||
-          (!(Instruction.bOwnerOther && iArgument == 0) &&
+          (!bEntryOnly && !(Instruction.bOwnerOther && iArgument == 0) &&
            resultMayReferToOperand(Contracts, Contract, Callee, Form,
                                    ResultType, iArgument, Objects, Context,
                                    Types));

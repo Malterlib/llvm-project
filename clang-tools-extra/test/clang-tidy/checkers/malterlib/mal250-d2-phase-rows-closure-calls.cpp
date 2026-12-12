@@ -4,11 +4,15 @@
 // D2: a call of a closure held in a local is a call of its body: its result is what the body returns of its captures,
 // translated through the closure object (its `this` capture, its by-copy members, what its by-reference members refer
 // to). The closure's body is lowered as the closure's own root, its `this` the object it captured. W: reported, C: not.
-// The walk is silent on every W here, so the default (`union`) reports the rows' lines.
+// A member stepped on a place of another class is never the root's own local's (NG). The walk is silent on every W of
+// NL, so the default (`union`) reports the rows' lines.
 #include "malterlib-actor-phase.h"
 using namespace NMib::NConcurrency;
 using CMap = NMib::NContainer::TCMap<int, int>;
 struct CState { DMibActorEntries(Destroy) CMap m_Items; };
+struct CHolder { DMibActorEntries(Destroy) CMap m_Items; };
+struct CDerivedHolder : CHolder { int m_Count = 0; };
+struct COther { int m_Value = 0; };
 
 namespace NL
 {
@@ -94,3 +98,28 @@ namespace NL
 	};
 }
 
+
+// NG: a member stepped on a place of another class (a slot reinterpreted) is not the own local's; one of the local's
+// class or of a base of it is.
+namespace NG
+{
+	struct CApp : CPhaseActor
+	{
+		void f_G1()
+		{
+			COther Local;
+			reinterpret_cast<CHolder *>(&Local)->m_Items.f_Clear(); // W (another class's member: not the own local's)
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+		}
+		void f_G2()
+		{
+			CHolder Local;
+			Local.m_Items.f_Clear(); // C (the own local's member)
+		}
+		void f_G3()
+		{
+			CDerivedHolder Local;
+			Local.m_Items.f_Clear(); // C (a member of a base of the local's class)
+		}
+	};
+}

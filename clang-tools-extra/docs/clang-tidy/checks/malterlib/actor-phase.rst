@@ -322,7 +322,10 @@ through a copy of it kept before, nor
   virtual call as itself: what it holds was kept by a store judged where it
   was made); so does keeping a holder's address in memory, also a member of a
   local struct, or returning it by a reference or pointer that can change it
-  (not the object a member function was called on, its caller's). A call
+  (not the object a member function was called on, its caller's). A call of
+  a closure held in a local is a call of its body: what it returns is what its
+  body returns of what it captured (its ``this``, its copies, what it refers
+  to by reference). A call
   through a function wrapper (``std::function``, the framework's
   ``TCFunction``) is an indirect call (a stated limit): what the closure it
   holds returns isn't followed; the closure is judged where it is given to the
@@ -1637,7 +1640,10 @@ stores that reach the capture put into the local (also into an element of a
 local array): a view of the collection there is kept where the closure is
 made; a store of one into the local that such a capture reaches is a change
 where it is stored (the closure may see it), as a store into a member of a
-local struct always is. A stated limit: what a by-reference capture refers to
+local struct always is. A closure's captures are what its maker gave them (a
+by-copy pointer's value, what a captured reference designates, what a captured
+local holds anywhere in the maker); a local a closure only reads stays the
+maker's. A stated limit: what a by-reference capture refers to
 after the frame of the function that made the closure ends isn't followed (a
 use of it then dangles: malterlib-coroutine-reference-capture's domain). A
 function of the collection's phases may keep one (the phases only begin). A member declared ``DMibActorEntries`` with the same phases may keep

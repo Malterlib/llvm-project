@@ -7296,6 +7296,17 @@ static const CXXRecordDecl *classOf(QualType Type) {
                        : Type.getNonReferenceType()->getAsCXXRecordDecl();
 }
 
+/// Whether \p Member is a member of \p Class or of a base of it: a member
+/// stepped on an object of another class is not that object's (the review's
+/// B6, entriesOwnPath; D2 §2.6, entriesOwnLocal).
+static bool memberOfClass(const CXXRecordDecl *Class, const FieldDecl *Member) {
+  const auto *Declaring =
+      Member ? dyn_cast<CXXRecordDecl>(Member->getParent()) : nullptr;
+  return Class && Declaring &&
+         (Class->getCanonicalDecl() == Declaring->getCanonicalDecl() ||
+          (Class->hasDefinition() && Class->isDerivedFrom(Declaring)));
+}
+
 CVerification::CPath CVerification::thisPath() const {
   if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner))
     return thisPathOf(Method->getParent());
@@ -10301,10 +10312,7 @@ void CVerification::entriesOwnPath(const CPlace &Made, size_t First,
       }
       const auto *Declaring =
           Field ? dyn_cast<CXXRecordDecl>(Field->getParent()) : nullptr;
-      const bool bOfClass =
-          Class && Declaring &&
-          (Class->getCanonicalDecl() == Declaring->getCanonicalDecl() ||
-           Class->isDerivedFrom(Declaring));
+      const bool bOfClass = memberOfClass(Class, Field);
       if (!Field || Field->getType()->isReferenceType() || !bOfClass)
         bByValue = false;
       // A member of another class than the one reached: of what an owner of
@@ -12626,7 +12634,17 @@ bool CVerification::entriesOwnLocal(unsigned Place) {
     if (Each.Path.empty())
       break;
     switch (Each.Path.back().Kind) {
+    // (A member of the class of the place it is stepped on, or of a base of
+    // it: one stepped on a place of another class (a slot reinterpreted as
+    // another class, a closure's body taken as another root's) or of no type
+    // is not the own local's, D2 §2.6.)
     case EStep::Field:
+      if (!memberOfClass(
+              classOf(Solver.placeType(
+                  static_cast<unsigned>(Solver.parentOf(At)))),
+              dyn_cast_or_null<FieldDecl>(Each.Path.back().Declaration)))
+        return false;
+      break;
     case EStep::Base:
     case EStep::Element:
       break;
