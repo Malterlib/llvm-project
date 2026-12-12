@@ -551,9 +551,11 @@ enum class ESilent : uint8_t {
   NotTheCollection,
   /// The object is of no class type: it holds no member.
   NotAClass,
-  /// The place has no type the solver knows (a place past what the solver
-  /// names, an owner's referent with no owned type): what it holds can't be
-  /// told (OPEN: the review's S20).
+  /// The place has no type the solver knows and isn't in a followed
+  /// collection's storage (entriesTypeless judges that as the collection):
+  /// what it holds can't be told. OPEN (the review's S20): no proof; measured
+  /// in lit only at instructions reported by another judgement, an applied
+  /// pointer to a member (reported where formed), or generic code's `new`.
   TypelessPlace,
   /// The place is the member or a part of it: judged by the member's own
   /// rows (entriesFinding) where the instruction judges members, else by the
@@ -655,8 +657,8 @@ enum class ESilent : uint8_t {
   /// Every pointer DMibActorEntryCleared declares of the member is cleared
   /// on every way from the removal before it can be used (removalCleared).
   ClearedAtRemoval,
-  /// What is unlinked is moved within the member that receives it, or is of
-  /// no list the solver knows and the class has no followed member.
+  /// What is unlinked is moved within the member that receives it (an entry
+  /// of no list the solver knows is judged by type, whatever the others are).
   UnlinkedWithin,
   /// A write of a collection's representation from inside its own class (or
   /// a derived one), or of the root's own copy: its own code.

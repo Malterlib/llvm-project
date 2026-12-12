@@ -1739,6 +1739,11 @@ private:
   }
   /// entriesHolder of \p Place with only the held members \p Classes
   /// declare (HolderClassesOnly).
+  /// A place whose type can't be told judged at \p Made: in a followed
+  /// collection's storage (entriesStorage) that collection's judgement,
+  /// else silent (TypelessPlace).
+  void entriesTypeless(const CInstruction &Made, EEntriesHow How,
+                       unsigned Place, const void *At);
   void entriesHolderOf(llvm::ArrayRef<const CXXRecordDecl *> Classes,
                        const CInstruction &Made, EEntriesHow How,
                        unsigned Place, const void *At);
@@ -11701,8 +11706,10 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
   // what the owner owns.)
   if (Type.isNull())
     Type = Referred;
+  // (A place whose type can't be told in a followed collection's storage:
+  // that collection's, judged as it, Assignment 75.)
   if (Type.isNull())
-    return silent(ESilent::TypelessPlace, Made);
+    return entriesTypeless(Made, How, Place, At);
   Type = Type.getNonReferenceType();
   const CXXRecordDecl *Class =
       Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
@@ -12003,7 +12010,7 @@ void CVerification::entriesInside(const CInstruction &Made, EEntriesHow How,
     return silent(ESilent::NotTheCollection, Made);
   QualType Type = Solver.placeType(Place);
   if (Type.isNull())
-    return silent(ESilent::TypelessPlace, Made);
+    return entriesTypeless(Made, How, Place, At);
   Type = Type.getNonReferenceType();
   const CXXRecordDecl *Class =
       Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
@@ -12426,6 +12433,20 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
     Add(Solver.load(S, Held));
   }
   return silent(ESilent::NoDeeperView, Made);
+}
+
+void CVerification::entriesTypeless(const CInstruction &Made,
+                                    EEntriesHow How, unsigned Place,
+                                    const void *At) {
+  bool bOwn = false, bByValue = false;
+  if (const FieldDecl *Member = entriesStorage(Place, bOwn, bByValue))
+    return entriesJudge(Made,
+                        pastOwnPointer(Solver.place(Place), Member)
+                            ? EEntriesHow::Away
+                            : How,
+                        Member, bOwn, bByValue, -1, nullptr, At, nullptr,
+                        nullptr);
+  return silent(ESilent::TypelessPlace, Made);
 }
 
 void CVerification::entriesHolderOf(
@@ -13950,7 +13971,7 @@ void CVerification::entriesUnlinked(const CInstruction &Made, CState &S,
   // container's type): of a member declared DMibActorEntries, a removal
   // from it unless the receiving list is that member itself (a move within
   // it); of another list, nothing.
-  bool bKnown = false;
+  bool bKnown = false, bUnknownList = false;
   auto Removed = [&](unsigned Place) {
     if (llvm::any_of(Receiving, [&](unsigned List) { return In(Place, List); }))
       return silent(ESilent::UnlinkedWithin, Made);
@@ -13997,14 +14018,17 @@ void CVerification::entriesUnlinked(const CInstruction &Made, CState &S,
                           0),
                  Context);
     });
+    // (Of no list the solver knows: judged by type below, Assignment 75: a
+    // target whose list can't be told is so whatever the others are.)
     if (!bInList) {
-      silent(ESilent::UnlinkedWithin, Made);
+      bUnknownList = true;
+      handedOn();
       continue;
     }
     bKnown = true;
     Removed(Target.id());
   }
-  if (bKnown)
+  if (bKnown && !bUnknownList)
     return handedOn();
   if (!Credits || !Credits->EachAnnotated)
     return silent(ESilent::NoPhaseRows, Made);

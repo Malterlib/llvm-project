@@ -73,5 +73,9 @@ namespace NUnlinking
 		void f_KnownOther(TCLinkedList<CEntry> &_Other) { mp_Scratch.f_Remove(_Other.f_GetFirst()); } // C: of a list whose entries aren't judged
 		void f_Copy() { mp_Scratch.f_InsertAfter(mp_List.f_GetFirst(), mp_Scratch.f_GetFirst()); } // C: by reference to const, a copy
 		void f_CopyFirst() { mp_Scratch.f_InsertFirst(mp_List.f_GetFirst()); } // C: a copy
+		// (Assignment 75) What can't be told among what can: the receiving list's own entry or a parameter's, by type.
+		void f_Mixed(CEntry *_pEntry, bool _bOwn) { CEntry *pEntry = _bOwn ? &mp_Scratch.f_GetFirst() : _pEntry; mp_Scratch.f_InsertAfter(pEntry, mp_Scratch.f_GetFirst()); } // W: by type, both
+// CHECK-MESSAGES: :[[@LINE-1]]:108: warning: 'mp_List' is declared to lose entries only in Destroy, but is {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:108: warning: 'mp_Pool' is declared to never lose entries, but is changed h{{.*}}
 	};
 }
