@@ -1,0 +1,96 @@
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: union}}" -- -I %S/Inputs
+
+// D2: a call of a closure held in a local is a call of its body: its result is what the body returns of its captures,
+// translated through the closure object (its `this` capture, its by-copy members, what its by-reference members refer
+// to). The closure's body is lowered as the closure's own root, its `this` the object it captured. W: reported, C: not.
+// The walk is silent on every W here, so the default (`union`) reports the rows' lines.
+#include "malterlib-actor-phase.h"
+using namespace NMib::NConcurrency;
+using CMap = NMib::NContainer::TCMap<int, int>;
+struct CState { DMibActorEntries(Destroy) CMap m_Items; };
+
+namespace NL
+{
+	struct CApp : CPhaseActor
+	{
+		DMibActorEntries(Destroy) CMap mp_A;
+		DMibActorEntries(Destroy) CMap mp_B;
+		CMap mp_Other;
+		void f_L1()
+		{
+			auto fPick = [this](int _n) -> CMap const & { return mp_A; };
+			const_cast<CMap &>(fPick(5)).f_Clear(); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_A' is declared to lose entries only in Destroy, but {{.*}}
+		}
+		void f_L2()
+		{
+			auto fPick = [this](auto const &_Self, int _n) -> CMap const & { return mp_A; };
+			const_cast<CMap &>(fPick(fPick, 5)).f_Clear(); // W (generic: the specialization's body)
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_A' is declared to lose entries only in Destroy, but {{.*}}
+		}
+		void f_L3()
+		{
+			auto fPick = [this](auto const &_Self, int _n) -> CMap const & { return _n > 2 ? _Self(_Self, _n - 1) : mp_B; };
+			const_cast<CMap &>(fPick(fPick, 5)).f_Clear(); // W (recursive: the least fixed point)
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_B' is declared to lose entries only in Destroy, but {{.*}}
+		}
+		void f_L4()
+		{
+			auto fG = [this]() -> CMap const & { return mp_A; };
+			CMap const &R = fG();
+			const_cast<CMap &>(R).f_Clear(); // W (through a local reference)
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_A' is declared to lose entries only in Destroy, but {{.*}}
+		}
+		void f_L5()
+		{
+			CMap const *pKept = &mp_A;
+			auto fG = [&pKept]() -> CMap const * { return pKept; };
+			const_cast<CMap *>(fG())->f_Clear(); // W (a by-reference capture: what the closure's member refers to)
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_A' is declared to lose entries only in Destroy, but {{.*}}
+		}
+		void f_L6()
+		{
+			CMap const *pKept = &mp_A;
+			NMib::NStr::CStr Name;
+			auto fG = [pKept, Name]() -> CMap const * { return pKept; };
+			const_cast<CMap *>(fG())->f_Clear(); // W (a closure of a class capture: a cell where it is called)
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_A' is declared to lose entries only in Destroy, but {{.*}}
+		}
+		void f_L7()
+		{
+			auto fG = [this]() -> CMap const & { return mp_Other; };
+			const_cast<CMap &>(fG()).f_Clear(); // C (another member)
+		}
+		void f_L8()
+		{
+			auto fG = [this]() -> CMap const & { return mp_A; };
+			(void)fG().f_FindEqual(1); // C (a read)
+		}
+		DMibActorPhase(Destroy) void f_L9()
+		{
+			auto fG = [this]() -> CMap const & { return mp_A; };
+			const_cast<CMap &>(fG()).f_Clear(); // C (in its phase)
+		}
+		void f_L10()
+		{
+			CState Local;
+			auto fG = [&Local]() -> CMap & { return Local.m_Items; };
+			fG().f_Clear(); // C (the root's own local, by what the reference member refers to)
+		}
+		void f_L11()
+		{
+			CMap const *pKept = &mp_Other;
+			auto fG = [&pKept]() -> CMap const * { return pKept; };
+			const_cast<CMap *>(fG())->f_Clear(); // C (a by-reference capture of another member)
+		}
+		void f_L12()
+		{
+			CMap const *pKept = &mp_Other;
+			NMib::NStr::CStr Name;
+			auto fG = [pKept, Name]() -> CMap const * { return pKept; };
+			const_cast<CMap *>(fG())->f_Clear(); // C (a by-copy capture of another member, read from the closure's cell)
+		}
+	};
+}
+

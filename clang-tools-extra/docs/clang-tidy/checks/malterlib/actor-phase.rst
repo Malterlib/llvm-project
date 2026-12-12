@@ -322,7 +322,11 @@ through a copy of it kept before, nor
   virtual call as itself: what it holds was kept by a store judged where it
   was made); so does keeping a holder's address in memory, also a member of a
   local struct, or returning it by a reference or pointer that can change it
-  (not the object a member function was called on, its caller's). A holder
+  (not the object a member function was called on, its caller's). A call
+  through a function wrapper (``std::function``, the framework's
+  ``TCFunction``) is an indirect call (a stated limit): what the closure it
+  holds returns isn't followed; the closure is judged where it is given to the
+  wrapper. A holder
   the code names: its own, what a pointer parameter points to, what an owner
   of ``OwnerTypes`` owns, an element of a container whose elements hold
   collections the rule follows (``mp_Plain[1]``, ``*mp_Plain.f_FindEqual(1)``

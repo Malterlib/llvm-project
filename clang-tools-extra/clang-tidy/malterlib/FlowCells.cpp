@@ -606,6 +606,47 @@ private:
       }
     return false;
   }
+  /// Of the phase rows (D2): whether the object \p Key is a closure made
+  /// here (an `mkclosure` into it) that is called where it is held: the
+  /// object of a direct call of its own class's call operator. Its captures,
+  /// stored into it at the making, are what a call of it translates the
+  /// body's summary through.
+  bool madeAsCalledClosure(
+      const std::tuple<uint8_t, const void *, unsigned> &Key) const {
+    const CXXRecordDecl *Closure = nullptr;
+    for (const CBlock &Block : IR.Blocks)
+      for (const CInstruction &Made : Block.Instructions)
+        if (Made.Op == EOp::MkClosure &&
+            (Made.Target.Kind == EOperand::Place ||
+             Made.Target.Kind == EOperand::Object) &&
+            Made.Target.Id < IR.Places.size() &&
+            wholeOrElement(IR.Places[Made.Target.Id], Key))
+          if (const auto *Class =
+                  dyn_cast_or_null<CXXRecordDecl>(Made.Declaration);
+              Class && Class->isLambda())
+            Closure = Class;
+    if (!Closure)
+      return false;
+    for (const CBlock &Block : IR.Blocks)
+      for (const CInstruction &Made : Block.Instructions) {
+        const auto *Operator = dyn_cast_or_null<CXXMethodDecl>(Made.Declaration);
+        if (Made.Op != EOp::Call ||
+            static_cast<ECall>(Made.Kind) != ECall::Direct || !Operator ||
+            Operator->getOverloadedOperator() != OO_Call ||
+            Operator->getParent()->getCanonicalDecl() !=
+                Closure->getCanonicalDecl() ||
+            Made.Operands.empty())
+          continue;
+        const COperand &Object = Made.Operands[0];
+        if ((Object.Kind == EOperand::Place ||
+             Object.Kind == EOperand::Address ||
+             Object.Kind == EOperand::Object) &&
+            Object.Id < IR.Places.size() &&
+            wholeOrElement(IR.Places[Object.Id], Key))
+          return true;
+      }
+    return false;
+  }
   /// Whether \p Into is the object \p Key names or an element of it (an
   /// array of objects).
   static bool wholeOrElement(
@@ -767,14 +808,20 @@ void CCellPass::objects() {
     // construction, is remembered as any member function's stores are;
     // whatever its class's operations and bases (Assignment 71, the fourth
     // review's B': isConstructedCellShape).)
+    // (D2: also a closure made here and called where it is held, so that a
+    // call of it translates its body's summary through what it captured.)
     bool bMadeByBody = false;
+    bool bCalledClosure = false;
     if (Kind == ECellKind::None && IR.bListFacts && !bTooDeep && !bTooLarge &&
-        constructedByBody(Key) && isConstructedCellShape(Type) &&
-        !holdsTrustedHandle(Type, Types) &&
+        isConstructedCellShape(Type) && !holdsTrustedHandle(Type, Types) &&
         cellDepth(Type.getCanonicalType()) <= CellDepthLimit &&
         cellCount(Type) <= CellCountLimit) {
-      Kind = ECellKind::Aggregate;
-      bMadeByBody = true;
+      if (constructedByBody(Key))
+        bMadeByBody = true;
+      else if (madeAsCalledClosure(Key))
+        bCalledClosure = true;
+      if (bMadeByBody || bCalledClosure)
+        Kind = ECellKind::Aggregate;
     }
     if (bTooDeep && Deep.insert(Key).second)
       ++Plan.DeepObjects;
@@ -803,6 +850,9 @@ void CCellPass::objects() {
     if (bMadeByBody) {
       Object.bTaken = true;
       Object.Row = "made by a constructor with a body";
+    } else if (bCalledClosure) {
+      Object.bTaken = true;
+      Object.Row = "a closure called where it is held";
     }
     const auto Found = Whole.find(Key);
     Object.Place = Found == Whole.end() ? ~0u : Found->second;

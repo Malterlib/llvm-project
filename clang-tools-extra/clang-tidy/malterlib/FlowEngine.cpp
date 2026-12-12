@@ -231,8 +231,25 @@ public:
     }
     if (!Made.Entry) {
       CRoot Root;
-      Root.Kind = ERootKind::Function;
-      Root.Function = Definition;
+      // A closure's call operator (each specialization of a generic one) is
+      // lowered as the closure's own root (D2): its `this` is the object the
+      // closure captured and its captures are the members of the closure
+      // object it is called on, which the caller translates. Without that
+      // root (a closure met only as a type) there is no summary: the contract
+      // decides.
+      if (const auto *Method = dyn_cast<CXXMethodDecl>(Definition);
+          Method && Method->getParent()->isLambda() &&
+          Method->getOverloadedOperator() == OO_Call) {
+        const auto Found = Lambdas.find(Definition);
+        if (Found == Lambdas.end()) {
+          Made.bFinal = true;
+          return nullptr;
+        }
+        Root = Found->second;
+      } else {
+        Root.Kind = ERootKind::Function;
+        Root.Function = Definition;
+      }
       Made.Entry = std::make_unique<CEntry>(Root);
       // (Lowered with the run's facts, its counts not the run's: it is
       // counted as a root of its own.)
@@ -335,6 +352,11 @@ public:
   }
 
   std::function<void(const CRowFinding &)> Report;
+  /// Of each closure's call operator (each specialization of a generic one),
+  /// the closure's own root, which its summary is lowered as (D2): the roots
+  /// the root finder made with their lambda expression, not of a closure type
+  /// met only as a type.
+  llvm::DenseMap<const FunctionDecl *, CRoot> Lambdas;
   /// How many times a solution was asked (the debug mode's check that a
   /// root whose solve is skipped applies no default).
   unsigned nAsked = 0;
@@ -1067,8 +1089,11 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   llvm::DenseMap<const Decl *, llvm::SmallVector<const CRoot *, 1>> ByClosure;
   for (const CRoot &Root : Roots) {
     if (Root.Kind == ERootKind::Lambda && Root.Function)
-      if (const auto *Method = dyn_cast<CXXMethodDecl>(Root.Function))
+      if (const auto *Method = dyn_cast<CXXMethodDecl>(Root.Function)) {
         ByClosure[Method->getParent()].push_back(&Root);
+        if (Root.Lambda && !Root.bUnparented)
+          Defaults->Lambdas.try_emplace(Root.Function, Root);
+      }
     if (Root.Kind == ERootKind::Block && Root.Block)
       ByClosure[Root.Block->getBlockDecl()].push_back(&Root);
   }

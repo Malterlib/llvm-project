@@ -8,6 +8,7 @@
 
 #include "FlowSolver.h"
 #include "FlowCells.h"
+#include "FlowLowering.h"
 #include "TypeSummary.h"
 #include "ListEffects.h"
 #include "CoroutineUtils.h"
@@ -554,7 +555,8 @@ public:
                     const CValue &ResultObject, unsigned Context,
                     const CValue &Value,
                     const llvm::DenseMap<const Decl *, CValue> *Parameters =
-                        nullptr);
+                        nullptr,
+                    const CXXRecordDecl *Closure = nullptr);
   /// Of a call, the result its callee's solved body gives (a getter's
   /// summary, CDefaultSolutions::solutionOfCallee), into \p Result; false
   /// when there is none to apply.
@@ -2600,14 +2602,47 @@ bool CFlowSolver::CImpl::refine(CState &S, unsigned Block, bool bTrue) {
   return true;
 }
 
+/// Of a closure class \p Closure, the reference member of its capture by
+/// reference that the closure's root names `Captured` with the anchor
+/// \p Anchor (the captured variable, or an enclosing closure's copy of it,
+/// referredByCapture); null of anything else.
+static const FieldDecl *captureMemberOf(const CXXRecordDecl *Closure,
+                                        const void *Anchor) {
+  if (!Closure || !Closure->isLambda())
+    return nullptr;
+  llvm::DenseMap<const ValueDecl *, FieldDecl *> Fields;
+  FieldDecl *ThisField = nullptr;
+  Closure->getCaptureFields(Fields, ThisField);
+  for (const LambdaCapture &Capture : Closure->captures())
+    if (Capture.capturesVariable() && Capture.getCaptureKind() == LCK_ByRef &&
+        static_cast<const Decl *>(
+            referredByCapture(Closure, Capture.getCapturedVar())) ==
+            static_cast<const Decl *>(Anchor))
+      if (const FieldDecl *Member = Fields.lookup(Capture.getCapturedVar());
+          Member && Member->getType()->isReferenceType())
+        return Member;
+  return nullptr;
+}
+
+/// Of a callee's body lowered as a closure's own root (D2), the closure's
+/// class; null of any other.
+static const CXXRecordDecl *closureOf(const CFunctionIR &Body) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Body.Owner);
+  return Body.Kind == ERootKind::Lambda && Method ? Method->getParent()
+                                                   : nullptr;
+}
+
 CValue CFlowSolver::CImpl::translated(
     CState &S, const CImpl &Other, const CValue &Object,
     const CValue &ResultObject, unsigned Context, const CValue &Value,
-    const llvm::DenseMap<const Decl *, CValue> *Parameters) {
+    const llvm::DenseMap<const Decl *, CValue> *Parameters,
+    const CXXRecordDecl *Closure) {
   // What another root's value \p Value (of its places, at its entry) is in
   // this state: its `this` the object \p Object, its return slot
   // \p ResultObject, what it held where it dereferences what it holds here
-  // (a default's result, SOLVER.md §6; a getter's, its summary).
+  // (a default's result, SOLVER.md §6; a getter's, its summary). Of a
+  // closure's call operator (\p Closure, D2): what it captured by reference,
+  // what the reference member of the closure object \p Object holds.
   llvm::DenseMap<unsigned, CValue> Translated;
   // The places of the default's place Id in this state.
   std::function<CValue(unsigned)> placeOf = [&](unsigned Id) -> CValue {
@@ -2645,11 +2680,37 @@ CValue CFlowSolver::CImpl::translated(
           }
         Result.add(placeTarget(intern(Root)));
         break;
+      // (Of a closure's call operator, D2: what the closure object's
+      // reference member of the capture holds, the captured object in the
+      // caller's frame.)
+      case ERoot::Captured:
+        if (const FieldDecl *Member = captureMemberOf(Closure, Root.Anchor);
+            Member && !Object.Targets.empty()) {
+          llvm::SmallVector<CTarget, 8> Held;
+          for (const CTarget Target : Object.Targets) {
+            if (bOverBudget)
+              return CValue();
+            if (Target.kind() != ETarget::Place) {
+              Held.push_back(unknownTarget(CurrentSite));
+              continue;
+            }
+            bool bStale = false;
+            const CValue Loaded = loadPlace(
+                S, stepPlace(Target.id(), {EStep::Field, Member, -1}), bStale);
+            spend(Loaded.Targets.size());
+            for (const CTarget Each : Loaded.Targets)
+              if (Each.kind() != ETarget::Null)
+                Held.push_back(Each);
+          }
+          Result.addAll(Held);
+          break;
+        }
+        Result.add(placeTarget(intern(Root)));
+        break;
       case ERoot::Local:
       case ERoot::Global:
       case ERoot::ThreadLocal:
       case ERoot::StaticLiteral:
-      case ERoot::Captured:
       case ERoot::Synthetic:
         Result.add(placeTarget(intern(Root)));
         break;
@@ -2790,6 +2851,7 @@ bool CFlowSolver::CImpl::calleeSummary(CState &S, const FunctionDecl *Callee,
   llvm::DenseMap<const Decl *, CValue> Parameters;
   for (unsigned i = 0; i < Owner->getNumParams(); ++i)
     Parameters[Owner->getParamDecl(i)] = Arguments[Shift + i];
+  const CXXRecordDecl *const Closure = closureOf(Body.IR);
   bool bPlace = false;
   for (const CTarget Target : Body.Returned.Targets) {
     if (Target.kind() == ETarget::Null)
@@ -2805,10 +2867,14 @@ bool CFlowSolver::CImpl::calleeSummary(CState &S, const FunctionDecl *Callee,
     const CPlace &Root = Body.Places[Id].Place;
     const bool bParameter =
         Parameters.contains(static_cast<const Decl *>(Root.Anchor));
+    // (Of a closure's call operator, D2: also what it captured by reference,
+    // through the closure object it is called on.)
     if (!((Root.Root == ERoot::This && Shift) ||
           (Root.Root == ERoot::ParamReferent && bParameter) ||
           (Root.Root == ERoot::Local && bParameter && Below >= 0 &&
-           Body.Places[Below].Place.Path.back().Kind == EStep::Deref)))
+           Body.Places[Below].Place.Path.back().Kind == EStep::Deref) ||
+          (Root.Root == ERoot::Captured && Shift &&
+           captureMemberOf(Closure, Root.Anchor))))
       return false;
     bPlace = true;
   }
@@ -2816,7 +2882,7 @@ bool CFlowSolver::CImpl::calleeSummary(CState &S, const FunctionDecl *Callee,
     return false;
   const CValue Translated =
       translated(S, Body, Shift ? Arguments[0] : CValue(), CValue(), Context,
-                 Body.Returned, &Parameters);
+                 Body.Returned, &Parameters, Closure);
   // Through a reference or pointer to const, a view that can't change what it
   // shows.
   const QualType ResultType = Callee->getReturnType();
@@ -2890,7 +2956,7 @@ bool CFlowSolver::CImpl::calleeConversions(
     Out.push_back({Shift + i, translated(S, Body,
                                           Shift ? Arguments[0] : CValue(),
                                           CValue(), Context, Group,
-                                          &Parameters)});
+                                          &Parameters, closureOf(Body.IR))});
   }
   return !Out.empty();
 }
@@ -2937,10 +3003,10 @@ void CFlowSolver::CImpl::calleeStores(CState &S, const FunctionDecl *Callee,
       return;
     CValue Place;
     Place.add(Body.placeTarget(Id));
-    const CValue Into =
-        translated(S, Body, Object, CValue(), Context, Place, &Parameters);
-    const CValue Stored =
-        translated(S, Body, Object, CValue(), Context, Value, &Parameters);
+    const CValue Into = translated(S, Body, Object, CValue(), Context, Place,
+                                   &Parameters, closureOf(Body.IR));
+    const CValue Stored = translated(S, Body, Object, CValue(), Context, Value,
+                                     &Parameters, closureOf(Body.IR));
     const QualType Type = Body.Places[Id].Type;
     // (Into a frame object that is no cell a constructor or an assignment
     // makes, a view of a place the phase rows follow: lost to the solver; the
