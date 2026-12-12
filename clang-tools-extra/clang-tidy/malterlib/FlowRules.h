@@ -619,8 +619,9 @@ enum class ESilent : uint8_t {
   /// stored where it isn't followed and judged where stored
   /// (entriesStoreFollowed).
   NoDeeperView,
-  /// A holder reached through a pointer loaded from memory: its address was
-  /// judged where it was kept (the store row).
+  /// A holder reached through a pointer loaded from memory, kept or
+  /// returned: its address was judged where it was kept (the store row); one
+  /// given to code is judged there (Assignment 75, LIM-1).
   LoadedHolder,
   /// An entry of a collection the rows follow is no view of it (the stated
   /// limit: a pointer to an entry is no view of the collection).

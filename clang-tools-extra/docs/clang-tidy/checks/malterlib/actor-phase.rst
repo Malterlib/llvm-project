@@ -336,7 +336,9 @@ through a copy of it kept before, nor
   and listed accesses give the object it refers to, like a pointer member
   loaded, never the own object; an owner of any kind handed out whole, kept,
   given away or given to generic code, hands out what it refers to); one reached through a pointer loaded from
-  memory was judged where its address was kept; an entry of a collection the rule follows
+  memory and kept or returned was judged where its address was kept (given to
+  generic code, to code that isn't known or to other code, it is judged at
+  that call like a named one); an entry of a collection the rule follows
   (an inner collection of a nested annotated one, the stated limit) and the
   actor are no holders handed out so. An actor given whole to generic code: at the call,
   the members of the classes of its holders the callee is generic in; what
@@ -1621,7 +1623,9 @@ reference, or an object made from it, is a change where it is formed. A
 constructor, destructor or default member initializer, which may remove
 themselves, report it as given away: what keeps it can use it after they
 end; so is a pointer to the collection given by a reference to the pointer or
-a pointer to it (``T *&``, ``T **``), which the callee can keep or re-point.
+a pointer to it (``T *&``, ``T **``), which the callee can keep or re-point,
+and an iterator or a view given to a function, by value or by reference,
+which it can keep (also one whose body keeps it).
 A ``co_return`` or ``co_yield`` of the collection's address in a coroutine
 lambda made there is the closure's, which leaves: a return there, a change.
 A closure that leaves and captures a local by reference leaves with what the

@@ -10820,11 +10820,17 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
           Callee && k >= Shift && k - Shift < Callee->getNumParams()
               ? Callee->getParamDecl(k - Shift)->getType()
               : QualType();
-      // (Assignment 75, the coordinator's decision X3+O4 on the definition
-      // audit: code that isn't known keeps what it is given: given away.)
+      // (Assignment 75, the coordinator's decisions on the definition audit:
+      // code that isn't known keeps what it is given: given away (X3, O4); a
+      // pointer given by a reference to it, which the callee can keep or
+      // re-point, is kept (O2: given away in a constructor).)
+      const bool bPointerByReference =
+          !Parameter.isNull() && Parameter->isReferenceType() &&
+          Parameter.getNonReferenceType()->isPointerType();
       View(Made.Operands[k],
            bUnknownCallee ? EHow::Away
-           : Made.Op == EOp::Construct || Made.bCoreturn || Made.bYield
+           : Made.Op == EOp::Construct || Made.bCoreturn || Made.bYield ||
+                   bPointerByReference
                ? EHow::Kept
                : EHow::Given,
            Parameter, 0, bUnknownCallee);
@@ -12379,7 +12385,11 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
           silent(ESilent::EntryNotView, Made);
           continue;
         }
-        if (loadedHolder(Place)) {
+        // (Only of a keeping or a return: a holder reached through a loaded
+        // pointer given to code is judged at that call like a named one,
+        // Assignment 75, the coordinator's decision on LIM-1.)
+        if ((How == EEntriesHow::Kept || How == EEntriesHow::KeptView) &&
+            loadedHolder(Place)) {
           silent(ESilent::LoadedHolder, Made);
           continue;
         }
@@ -14576,8 +14586,11 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
         }
       }
     }
-    return entriesFinding(Made, EEntriesHow::Given, Source.Place, nullptr,
-                          entriesAt(Made, Position));
+    // (In a constructor or destructor a handle given to a function may be
+    // kept past it: given away, Assignment 75, the coordinator's O3.)
+    return entriesFinding(Made,
+                          madeClass() ? EEntriesHow::Kept : EEntriesHow::Given,
+                          Source.Place, nullptr, entriesAt(Made, Position));
   }
   case EOp::Store: {
     // Copied whole into an object: another handle there.
