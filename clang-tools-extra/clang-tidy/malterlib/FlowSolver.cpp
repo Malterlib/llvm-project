@@ -2365,6 +2365,35 @@ bool CFlowSolver::CImpl::ownerLocalClosed(unsigned Id) {
     return Each.Root == ERoot::Local && Each.Anchor == Local.Anchor &&
            Each.Context == Local.Context;
   };
+  // (D1b: its address bound into a by-reference capture of a closure whose
+  // roots don't write it, CDefaultSolutions::closureWrites: a use of it as
+  // the closed ones are. The scan's list of reads, CFlowEngine's
+  // writesCaptured, mirrors the closed uses here.)
+  const auto *Variable =
+      dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Local.Anchor));
+  auto CapturedUnwritten = [&](const CInstruction &Made, size_t k) {
+    if (Made.Op != EOp::Store || k != 0 || !Variable ||
+        static_cast<EStore>(Made.Kind) != EStore::Bind ||
+        Made.Operands[k].Kind != EOperand::Address ||
+        Made.Target.Kind != EOperand::Place ||
+        Made.Target.Id >= IR.Places.size())
+      return false;
+    const CPlace &Into = IR.Places[Made.Target.Id];
+    const auto *Member =
+        !Into.Path.empty() && Into.Path.back().Kind == EStep::Field
+            ? dyn_cast_or_null<FieldDecl>(Into.Path.back().Declaration)
+            : nullptr;
+    const auto *Closure =
+        Member ? dyn_cast<CXXRecordDecl>(Member->getParent()) : nullptr;
+    if (!Closure || !Closure->isLambda() ||
+        !Member->getType()->isReferenceType())
+      return false;
+    llvm::DenseMap<const ValueDecl *, FieldDecl *> Fields;
+    FieldDecl *ThisField = nullptr;
+    Closure->getCaptureFields(Fields, ThisField);
+    return Fields.lookup(Variable) == Member &&
+           !Defaults.closureWrites(Closure, Variable);
+  };
   bool bClosed = true;
   for (const CBlock &Block : IR.Blocks)
     for (const CInstruction &Made : Block.Instructions) {
@@ -2384,7 +2413,8 @@ bool CFlowSolver::CImpl::ownerLocalClosed(unsigned Id) {
             !(Made.Op == EOp::Call && k == 1 &&
               Made.OwnerValue == EOwnerValue::Assign) &&
             !(Made.Op == EOp::Construct && k == 0 &&
-              Made.OwnerValue == EOwnerValue::Copy))
+              Made.OwnerValue == EOwnerValue::Copy) &&
+            !CapturedUnwritten(Made, k))
           bClosed = false;
       if (Names(Made.Target) || Names(Made.Callee))
         bClosed = false;

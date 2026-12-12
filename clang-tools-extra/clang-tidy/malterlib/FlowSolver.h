@@ -277,6 +277,15 @@ public:
   /// Whether an object of \p Class has or holds a member the phase rows
   /// follow (a member function of it is summarized wherever it is called).
   virtual bool followedClass(const CXXRecordDecl *Class) { return false; }
+  /// Of the phase rows (D1b): whether a root of the closure \p Closure (each
+  /// specialization of a generic call operator, the closures it makes that
+  /// capture it by reference too) may write the variable \p Variable it
+  /// captures by reference, or let it be written; true when that can't be
+  /// told.
+  virtual bool closureWrites(const CXXRecordDecl *Closure,
+                             const VarDecl *Variable) {
+    return true;
+  }
 };
 
 /// The solver of one root: the forward dataflow of CONTRACTS.md §1 over its

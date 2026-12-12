@@ -121,6 +121,170 @@ static const char *phaseBudgetReason(CSolverStats::EBudget Which) {
   llvm_unreachable("a budget");
 }
 
+/// Of D1b (CDefaultSolutions::closureWrites): whether the closure root \p IR
+/// may write \p Variable, which it captures by reference (`Captured`), or let
+/// it be written. Every use of a place rooted at it (any path), or of a
+/// register made from one by a step, an address, a dereference, a move or a
+/// conversion, is a READ when it is: the place a `load` reads; the object of
+/// an owner's access, of a share, or of a const member function; the source
+/// of an owner's assignment or copy; an argument given to a parameter that is
+/// a reference or a pointer to const; its address bound into a reference
+/// member of a closure that doesn't write it (\p Asked, recursively); its
+/// declaration and ends. Anything else (a store into it, its address stored
+/// or converted, given by a changeable reference, returned, unknown) is a
+/// WRITE. The closed uses of CFlowSolver's ownerLocalClosed, plus reads.
+static bool writesCaptured(const CFunctionIR &IR, const VarDecl *Variable,
+                           CDefaultSolutions &Asked) {
+  llvm::DenseSet<unsigned> Made;
+  auto Names = [&](const COperand &Operand) {
+    switch (Operand.Kind) {
+    case EOperand::Place:
+    case EOperand::Address:
+    case EOperand::Object:
+      return Operand.Id < IR.Places.size() &&
+             IR.Places[Operand.Id].Root == ERoot::Captured &&
+             static_cast<const Decl *>(IR.Places[Operand.Id].Anchor) ==
+                 Variable;
+    case EOperand::Register:
+      return Made.contains(Operand.Id);
+    case EOperand::None:
+    case EOperand::Null:
+    case EOperand::Number:
+    case EOperand::Function:
+    case EOperand::Unknown:
+      return false;
+    }
+    return false;
+  };
+  // The registers made from it, to a fixed point.
+  for (bool bGrew = true; bGrew;) {
+    bGrew = false;
+    for (const CBlock &Block : IR.Blocks)
+      for (const CInstruction &Each : Block.Instructions) {
+        if (!Each.Result || Made.contains(Each.Result))
+          continue;
+        bool bFrom = false;
+        switch (Each.Op) {
+        case EOp::Field:
+        case EOp::Base:
+        case EOp::Element:
+        case EOp::Deref:
+        case EOp::Addr:
+          bFrom = Names(Each.Target);
+          break;
+        case EOp::Move:
+        case EOp::Pointer:
+        case EOp::PtrAdd:
+          bFrom = Names(Each.Target) || llvm::any_of(Each.Operands, Names);
+          break;
+        default:
+          break;
+        }
+        if (bFrom) {
+          Made.insert(Each.Result);
+          bGrew = true;
+        }
+      }
+  }
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Each : Block.Instructions) {
+      switch (Each.Op) {
+      // (Its declaration and ends; the steps that make a register of it,
+      // judged where that register is used.)
+      case EOp::Decl:
+      case EOp::Ends:
+      case EOp::Unwound:
+      case EOp::EndLife:
+      case EOp::Field:
+      case EOp::Base:
+      case EOp::Element:
+      case EOp::Deref:
+      case EOp::Addr:
+      case EOp::Move:
+      case EOp::Pointer:
+      case EOp::PtrAdd:
+        continue;
+      case EOp::Load:
+        if (llvm::any_of(Each.Operands, Names))
+          return true;
+        continue;
+      case EOp::Store: {
+        if (Names(Each.Target))
+          return true;
+        for (size_t k = 0; k < Each.Operands.size(); ++k) {
+          if (!Names(Each.Operands[k]))
+            continue;
+          // (Its address bound into a reference member of a closure made
+          // here: a read when that closure doesn't write it.)
+          const CPlace *Into =
+              Each.Target.Kind == EOperand::Place &&
+                      Each.Target.Id < IR.Places.size()
+                  ? &IR.Places[Each.Target.Id]
+                  : nullptr;
+          const auto *Member =
+              Into && !Into->Path.empty() &&
+                      Into->Path.back().Kind == EStep::Field
+                  ? dyn_cast_or_null<FieldDecl>(Into->Path.back().Declaration)
+                  : nullptr;
+          const auto *Closure =
+              Member ? dyn_cast<CXXRecordDecl>(Member->getParent()) : nullptr;
+          if (k == 0 && static_cast<EStore>(Each.Kind) == EStore::Bind &&
+              Closure && Closure->isLambda() &&
+              Member->getType()->isReferenceType() &&
+              !Asked.closureWrites(Closure, Variable))
+            continue;
+          return true;
+        }
+        continue;
+      }
+      case EOp::Call:
+      case EOp::Construct: {
+        if (Names(Each.Target) || Names(Each.Callee))
+          return true;
+        const auto *Callee = dyn_cast_or_null<FunctionDecl>(Each.Declaration);
+        const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
+        const unsigned Shift = Each.Op == EOp::Call && Method &&
+                                       Method->isImplicitObjectMemberFunction()
+                                   ? 1
+                                   : 0;
+        for (size_t k = 0; k < Each.Operands.size(); ++k) {
+          if (!Names(Each.Operands[k]))
+            continue;
+          if (Each.Op == EOp::Call && k == 0 &&
+              (Each.bOwnerAccess || Each.OwnerValue == EOwnerValue::Share ||
+               (Shift && Method->isConst())))
+            continue;
+          if (Each.Op == EOp::Call && k == 1 &&
+              Each.OwnerValue == EOwnerValue::Assign)
+            continue;
+          if (Each.Op == EOp::Construct && k == 0 &&
+              Each.OwnerValue == EOwnerValue::Copy)
+            continue;
+          if (Callee && k >= Shift && k - Shift < Callee->getNumParams())
+            if (const QualType Type =
+                    Callee->getParamDecl(k - Shift)->getType();
+                (Type->isReferenceType() || Type->isPointerType()) &&
+                Type->getPointeeType().isConstQualified())
+              continue;
+          return true;
+        }
+        continue;
+      }
+      default:
+        if (Names(Each.Target) || Names(Each.Callee) ||
+            llvm::any_of(Each.Operands, Names) ||
+            llvm::any_of(Each.Ends,
+                         [&](const CEnd &End) { return Names(End.Object); }))
+          return true;
+        continue;
+      }
+    }
+  for (const CDiscard &Each : IR.Bindings)
+    if (Names(Each.Value))
+      return true;
+  return false;
+}
+
 class CFlowEngine::CDefaults : public CDefaultSolutions {
 public:
   CDefaults(CFlowEngine &Engine) : Engine(Engine) {}
@@ -351,12 +515,38 @@ public:
     return Class && Engine.phaseHoldsType(Engine.Context.getCanonicalTagType(Class));
   }
 
+  bool closureWrites(const CXXRecordDecl *Closure,
+                     const VarDecl *Variable) override {
+    const auto Key = std::make_pair(static_cast<const Decl *>(Closure), Variable);
+    // (A closure being scanned that is asked again, through a closure it
+    // makes: a cycle counts as a write.)
+    if (const auto It = Writes.find(Key); It != Writes.end())
+      return It->second != 0;
+    Writes[Key] = 2;
+    bool bWrites = false;
+    const auto Found = ClosureRoots.find(Closure);
+    if (!Closure || Found == ClosureRoots.end() || Found->second.empty())
+      bWrites = true;
+    else
+      for (const CRoot &Root : Found->second) {
+        const CFunctionIR *IR = closureIR(Root);
+        if (!IR || writesCaptured(*IR, Variable, *this)) {
+          bWrites = true;
+          break;
+        }
+      }
+    Writes[Key] = bWrites ? 1 : 0;
+    return bWrites;
+  }
+
   std::function<void(const CRowFinding &)> Report;
   /// Of each closure's call operator (each specialization of a generic one),
   /// the closure's own root, which its summary is lowered as (D2): the roots
   /// the root finder made with their lambda expression, not of a closure type
   /// met only as a type.
   llvm::DenseMap<const FunctionDecl *, CRoot> Lambdas;
+  /// Of each closure class, every root of it (D1b's scan, closureWrites).
+  llvm::DenseMap<const Decl *, llvm::SmallVector<CRoot, 1>> ClosureRoots;
   /// How many times a solution was asked (the debug mode's check that a
   /// root whose solve is skipped applies no default).
   unsigned nAsked = 0;
@@ -375,6 +565,25 @@ private:
   llvm::DenseMap<const void *, CSolverStats::EBudget> OverBudgetDefaults;
   /// Of followedDeclaration: entriesFollowed by declaration.
   llvm::DenseMap<const Decl *, bool> Followed;
+  /// Of closureWrites (D1b): by closure and variable, 0 not written, 1
+  /// written, 2 being scanned; each closure root's lowering, once (null: it
+  /// doesn't lower).
+  llvm::DenseMap<std::pair<const Decl *, const VarDecl *>, char> Writes;
+  llvm::DenseMap<const FunctionDecl *, std::unique_ptr<CFunctionIR>> ClosureIRs;
+  const CFunctionIR *closureIR(const CRoot &Root) {
+    const auto [It, bNew] = ClosureIRs.try_emplace(Root.Function, nullptr);
+    if (bNew) {
+      // (With the run's lists: the owners' list facts, which the scan's reads
+      // name as ownerLocalClosed's closed uses do.)
+      CLoweringStats Facts;
+      Facts.ConstFacts = Engine.Lowering.ConstFacts;
+      Facts.bFixedFacts = Engine.Lowering.bFixedFacts;
+      Facts.Lists = Engine.Lists;
+      std::unique_ptr<CFunctionIR> IR = lowerRoot(Root, Engine.Context, Facts);
+      ClosureIRs[Root.Function] = std::move(IR);
+    }
+    return ClosureIRs.find(Root.Function)->second.get();
+  }
   /// A callee's summary: its body's lowering, its solve (the last one, the
   /// fixed point once final), the depth of its making on Open while it is
   /// made (-1 after), the shallowest depth of a summary being made that a
@@ -1091,6 +1300,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     if (Root.Kind == ERootKind::Lambda && Root.Function)
       if (const auto *Method = dyn_cast<CXXMethodDecl>(Root.Function)) {
         ByClosure[Method->getParent()].push_back(&Root);
+        Defaults->ClosureRoots[Method->getParent()].push_back(Root);
         if (Root.Lambda && !Root.bUnparented)
           Defaults->Lambdas.try_emplace(Root.Function, Root);
       }

@@ -2,7 +2,8 @@
 
 // D1: what a closure's root can prove of its captures. A constant capture (the `this` capture, a by-copy pointer that the
 // closure never writes) designates by its form in the fresh-key index, so a closure's writes are indexed as a member
-// function's (D1c). W: reported, C: not.
+// function's (D1c); whether a closure writes a local it captures by reference is a scan of the closure's roots, so a local
+// owner a closure only accesses stays the maker's (D1b). W: reported, C: not.
 #include "malterlib-actor-phase.h"
 using namespace NMib::NConcurrency;
 template <typename t_CFunction>
@@ -46,6 +47,38 @@ namespace NC
 		{
 			CApp *pSelf = this;
 			mp_fKept = [pSelf] { auto Key = NMib::NCryptography::fg_RandomID(pSelf->mp_Nodes[1].m_Owned); pSelf->mp_Nodes[1].m_Owned[Key]; pSelf->mp_Nodes[1].m_Owned.f_Remove(Key); }; // C (a by-copy pointer never written)
+		}
+	};
+}
+
+// NB: a local owner captured by reference by a closure that only accesses it stays closed (D1b): what it refers to is
+// what it is assigned, the actor's member's.
+namespace NB
+{
+	struct CState { DMibActorEntries(Destroy) TCMap<int, int> m_Items; };
+	struct CApp : CPhaseActor
+	{
+		NMib::NStorage::TCSharedPointer<CState> mp_pState;
+		DMibActorPhase(Destroy) void f_B1()
+		{
+			NMib::NStorage::TCSharedPointer<CState> pLocal;
+			pLocal = mp_pState;
+			(void)[&]() -> TCFuture<TCMap<int, int> *> { co_return &pLocal->m_Items; }(); // C (only accessed: what it refers to is the member's)
+		}
+		DMibActorPhase(Destroy) void f_B2()
+		{
+			NMib::NStorage::TCSharedPointer<CState> pLocal;
+			pLocal = mp_pState;
+			(void)[&]() -> TCFuture<TCMap<int, int> *> { pLocal = {}; co_return &pLocal->m_Items; }(); // W (the closure writes it)
+// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+// CHECK-MESSAGES: :[[@LINE-2]]:62: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
+		}
+		void f_B3()
+		{
+			NMib::NStorage::TCSharedPointer<CState> pLocal;
+			pLocal = mp_pState;
+			(void)[&]() -> TCFuture<TCMap<int, int> *> { co_return &pLocal->m_Items; }(); // W (outside the phase: a change)
+// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'm_Items' is declared to lose entries only in Destroy, but {{.*}}
 		}
 	};
 }
