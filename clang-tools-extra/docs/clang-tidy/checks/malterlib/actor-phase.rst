@@ -1624,8 +1624,8 @@ constructor, destructor or default member initializer, which may remove
 themselves, report it as given away: what keeps it can use it after they
 end; so is a pointer to the collection given by a reference to the pointer or
 a pointer to it (``T *&``, ``T **``), which the callee can keep or re-point,
-and an iterator or a view given to a function, by value or by reference,
-which it can keep (also one whose body keeps it).
+and an iterator or a view given to a function by value, or to one whose body
+isn't seen, which it can keep.
 A ``co_return`` or ``co_yield`` of the collection's address in a coroutine
 lambda made there is the closure's, which leaves: a return there, a change.
 A closure that leaves and captures a local by reference leaves with what the

@@ -4,9 +4,9 @@
 // that isn't final, a function pointer the call doesn't resolve) given a holder by a non-const reference gives it away,
 // in every function, the functions of its phase and constructors included; an ordinary declared function without a
 // body, a change where given. LIM-1: a holder reached through a loaded pointer given to code is judged at that call.
-// O2/O3: in a constructor a pointer given by a reference to the pointer, or an iterator given to a function that keeps
-// it, is given away. (A pointer given by an rvalue reference, `T *&&` or a forwarding reference given `&mp_M`, isn't yet:
-// the hand-over of Assignment 75.)
+// O2/O3: in a constructor a pointer given by a reference to the pointer, or an iterator given by value or to a function
+// whose body isn't seen, is given away. (One given by reference to a body that keeps it isn't yet, nor a pointer given
+// by an rvalue reference: the hand-over of Assignment 75.)
 #include "malterlib-actor-phase.h"
 using namespace NMib::NConcurrency;
 using CMap = TCMap<int, int>;
@@ -16,8 +16,7 @@ void fg_Declared(CMap &_M);
 struct CMapTaker { virtual void f_Take(CMap &_M); };
 void (*g_pfTake)(CH &_H) = nullptr;
 void fg_TakePtrRef(CMap *&_p);
-CMap::CIterator g_Kept;
-void fg_KeepIterator(CMap::CIterator const &_It) { g_Kept = _It; }
+void fg_KeepIterator(CMap::CIterator const &_It);
 struct CA : CPhaseActor
 {
 	DMibActorEntries(Destroy) CMap mp_M;

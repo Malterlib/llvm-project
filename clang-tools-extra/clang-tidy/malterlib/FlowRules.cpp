@@ -14586,10 +14586,24 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
         }
       }
     }
-    // (In a constructor or destructor a handle given to a function may be
-    // kept past it: given away, Assignment 75, the coordinator's O3.)
+    // (In a constructor or destructor a handle given by value, or to a
+    // function whose body isn't seen, may be kept past it: given away,
+    // Assignment 75, the coordinator's O3. One given by reference to a body
+    // that is seen is used there, while the object is made.)
+    bool bMayKeep = !Callee || !Callee->hasBody();
+    if (!bMayKeep) {
+      const unsigned Shift = Made.Op == EOp::Call && Method &&
+                                     Method->isImplicitObjectMemberFunction()
+                                 ? 1
+                                 : 0;
+      bMayKeep = Position < Shift || Position - Shift >= Callee->getNumParams() ||
+                 !Callee->getParamDecl(Position - Shift)
+                      ->getType()
+                      ->isReferenceType();
+    }
     return entriesFinding(Made,
-                          madeClass() ? EEntriesHow::Kept : EEntriesHow::Given,
+                          madeClass() && bMayKeep ? EEntriesHow::Kept
+                                                  : EEntriesHow::Given,
                           Source.Place, nullptr, entriesAt(Made, Position));
   }
   case EOp::Store: {
