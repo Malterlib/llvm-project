@@ -60,6 +60,9 @@ struct CValue {
 
   bool empty() const { return Targets.empty() && Kept.empty() && Holds.empty(); }
   void add(CTarget Target);
+  /// Adds each of \p More (in any order) as add does, at once: sorted and
+  /// merged, not inserted one by one (a value of many targets).
+  void addAll(llvm::SmallVectorImpl<CTarget> &More);
   /// Joins \p Other into this; whether it changed.
   bool join(const CValue &Other);
   bool operator==(const CValue &Other) const {
@@ -132,6 +135,17 @@ struct CSolverStats {
   /// phase rule (PhaseUncelledAt: where).
   unsigned PhaseUncelled = 0;
   std::vector<SourceLocation> PhaseUncelledAt;
+  /// With the lists (Assignment 74): the solve passed its budget
+  /// (CSolveBudget) and stopped, of its work (Work), of the places it made
+  /// (Places), or a callee's summary it applies passed its own (Callee); the
+  /// root is refused for the phase rule (PhaseBudgetAt: where it stopped).
+  enum class EBudget : uint8_t { None, Work, Places, Callee };
+  EBudget PhaseBudget = EBudget::None;
+  SourceLocation PhaseBudgetAt;
+  /// What the budget counted (of a solve with the lists): its work and the
+  /// places it made.
+  uint64_t BudgetWork = 0;
+  uint64_t BudgetPlaces = 0;
   std::vector<SourceLocation> TargetCapAt;
   std::vector<SourceLocation> PathLimitAt;
   /// The defaults a use couldn't apply: one still being solved, or whose
@@ -185,6 +199,23 @@ struct CSolverStats {
 
 class CFlowSolver;
 
+/// The phase rows' budget of one solve (Assignment 74): of a root lowered
+/// with the lists (the phase rows' roots and the bodies of the callees they
+/// summarize), what its solve may do, each counted by the solver itself (the
+/// same number on every platform and build type, never time or bytes): past
+/// either, the solve stops and the root is refused for the phase rule ("not
+/// analysed"), its other rules solved as without the phase rows. 0: none.
+struct CSolveBudget {
+  /// The work: each instruction transferred to the fixpoint, each target of
+  /// a value that a callee's summary or a default's solution gives at a use
+  /// (translated), each target stored into a cell, and each step of a path a
+  /// place is stepped from.
+  uint64_t Work = 0;
+  /// The state: the places the solve makes beyond its IR's own (what every
+  /// value's targets and every cell are of).
+  uint64_t Places = 0;
+};
+
 /// Gives the solved root of a default argument or a default member
 /// initializer, by the identity a `default` instruction has, or null when
 /// it has none (SOLVER.md §6).
@@ -207,11 +238,16 @@ public:
   /// A summary is the least fixed point of a recursive body (direct or
   /// mutual): a call of a callee whose summary is being made (\p bOpen) takes
   /// the summary made so far, null at first: the empty result.
+  /// \p bOverBudget: the callee's summary passed its budget (Budget): no
+  /// summary, and the solve asking it stops (CSolverStats::PhaseBudget).
   virtual const CFlowSolver *solutionOfCallee(const FunctionDecl *Callee,
-                                              bool &bOpen) {
+                                              bool &bOpen, bool &bOverBudget) {
     bOpen = false;
+    bOverBudget = false;
     return nullptr;
   }
+  /// The budget of each solve with the lists (the phase rule's options).
+  CSolveBudget Budget;
   /// Of the phase rows' callee summaries (CFlowSolver::calleeSummary, which
   /// summarizes a call only where what it is given reaches one): whether
   /// \p Place, of type \p Type, is a place they follow: in a member they
@@ -265,6 +301,9 @@ public:
 
   const CSolverStats &stats() const;
   const CFunctionIR &ir() const;
+  /// The solve passed its budget (CSolveBudget) and stopped: nothing of it
+  /// was replayed (CSolverStats::PhaseBudget).
+  bool overBudget() const;
   /// Whether \p Place is (in) one the path limit cut where it lost what the
   /// phase rows follow (CSolverStats::PhaseCuts).
   bool phaseCutPlace(unsigned Place) const;

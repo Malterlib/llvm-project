@@ -1756,6 +1756,13 @@ is):
   copies them, as a copy construction does, also of an array of such
   objects).
 
+- A function whose analysis for the phase rule does more work, or makes more
+  places, than its budget allows (the options `PhaseWorkBudget` and
+  `PhasePlaceBudget`; a function it calls whose analysis passes its own budget
+  counts too) is not analysed for the phase rule and says so, naming the
+  budget; the walk's reports of it stay, and the other rules analyse it as
+  without the phase rule.
+
 - The phase rule trusts the configuration's lists for the containers they
   name: a function of a ``NodeStableContainers`` class removes only by the
   names of ``RemovingMethods``, and one of a buffer owner moves its elements
@@ -1825,6 +1832,22 @@ Options
 
    Semicolon-separated list of functions that make a key that no other entry
    of a collection has. None are built in; the Malterlib options file (:doc:`/clang-tidy/MalterlibOptionsFile`) adds `fg_RandomID` and `fg_FastRandomID`.
+
+.. option:: PhaseWorkBudget
+
+   The work the phase rows may do for one function (or for the summary of one
+   function they call): the instructions the analysis applies, the targets the
+   summaries it applies give, the targets it stores and the steps of the paths
+   of the places it reaches, each counted the same on every platform. Past it,
+   the function is not analysed for the phase rule and says so. Default
+   `135000000`, about twenty times the most any function of Malterlib needs; `0`
+   means no budget.
+
+.. option:: PhasePlaceBudget
+
+   The places (objects, members, elements the analysis names) the phase rows
+   may make for one function, as `PhaseWorkBudget`. Default `300000`, about
+   twenty times the most any function of Malterlib makes; `0` means no budget.
 
 .. option:: DebugPhaseRows
 

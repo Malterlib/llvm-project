@@ -102,6 +102,25 @@ std::optional<EExclusion> notVerified(const CRoot &Root,
 /// of what it is given whatever it returns.
 static const FunctionDecl *summarizedDefinition(const FunctionDecl *Callee);
 
+/// The reason a root is refused for the phase rule when its solve passed the
+/// budget \p Which (Assignment 74; CSolveBudget): of its work, of the places
+/// it made, or a callee's summary it applies passed its own.
+static const char *phaseBudgetReason(CSolverStats::EBudget Which) {
+  switch (Which) {
+  case CSolverStats::EBudget::Work:
+    return "code whose solve exceeds the phase rule's work budget (the "
+           "option PhaseWorkBudget)";
+  case CSolverStats::EBudget::Places:
+    return "code whose solve exceeds the phase rule's place budget (the "
+           "option PhasePlaceBudget)";
+  case CSolverStats::EBudget::Callee:
+  case CSolverStats::EBudget::None:
+    return "a call of a function whose summary exceeds the phase rule's "
+           "budget (the options PhaseWorkBudget and PhasePlaceBudget)";
+  }
+  llvm_unreachable("a budget");
+}
+
 class CFlowEngine::CDefaults : public CDefaultSolutions {
 public:
   CDefaults(CFlowEngine &Engine) : Engine(Engine) {}
@@ -148,8 +167,19 @@ public:
                  &Engine.Credits, this);
     Solver->solve();
     Solver->release();
+    // (Past its budget, Assignment 74: a default that isn't analysed; every
+    // root applying it is refused, as for any default not analysed.)
+    if (Solver->overBudget()) {
+      OverBudgetDefaults[Key] = Solver->stats().PhaseBudget;
+      return nullptr;
+    }
     Entry.Solver = std::move(Solver);
     return Entry.Solver.get();
+  }
+
+  /// Which budget the default \p Key's solve passed (None: it didn't).
+  CSolverStats::EBudget overBudgetDefault(const void *Key) const {
+    return OverBudgetDefaults.lookup(Key);
   }
 
   /// Of the phase rows (the lists given, CLoweringStats::Lists): a callee's
@@ -160,9 +190,10 @@ public:
   /// virtual, or final), with a body in the unit, not a template's pattern,
   /// that returns a reference or a pointer (of any type): what it returns of
   /// its object and of what it is given.
-  const CFlowSolver *solutionOfCallee(const FunctionDecl *Callee,
-                                      bool &bOpen) override {
+  const CFlowSolver *solutionOfCallee(const FunctionDecl *Callee, bool &bOpen,
+                                      bool &bOverBudget) override {
     bOpen = false;
+    bOverBudget = false;
     const FunctionDecl *Definition = summarizedDefinition(Callee);
     if (!Engine.Lists || !Definition)
       return nullptr;
@@ -172,6 +203,12 @@ public:
     // (By its pointer: the solves below add callees, which can move the
     // map's slots.)
     CCallee &Made = *Slot;
+    // (A summary whose solve passed its budget: none, and the solve asking
+    // it stops too: the root is refused for the phase rule.)
+    if (Made.bOverBudget) {
+      bOverBudget = true;
+      return nullptr;
+    }
     if (Made.Depth >= 0) {
       // A recursive call (direct or mutual): the summary made so far, null
       // at first (the empty result); every summary being made from the
@@ -229,6 +266,14 @@ public:
                                                   Engine.Contracts, *this);
       Solver->solve();
       Solver->release();
+      // (Past its budget, Assignment 74: no summary; final, so that every
+      // solve asking it stops whatever the order of the asks.)
+      if (Solver->overBudget()) {
+        Made.bOverBudget = true;
+        Made.Solver.reset();
+        Below = ~0u;
+        break;
+      }
       const bool bSelf = Made.Consulted == Depth;
       if (Made.Consulted < Depth)
         Below = std::min(Below, Made.Consulted);
@@ -251,6 +296,11 @@ public:
     if (Made.Solver && Made.Solver->stats().PhaseCuts)
       Made.Solver.reset();
     Made.bFinal = Below == ~0u;
+    if (Made.bOverBudget) {
+      Made.Rounds.clear();
+      bOverBudget = true;
+      return nullptr;
+    }
     // (Of the rounds read, those of the summaries still on the stack.)
     llvm::erase_if(Made.Rounds, [&](const std::pair<unsigned, uint64_t> &Read) {
       return Read.first >= Depth;
@@ -265,9 +315,19 @@ public:
 
   bool followedPlace(const CPlace &Place, QualType Type) override {
     for (const CStep &Step : Place.Path)
-      if (entriesFollowed(Step.Declaration))
+      if (Step.Declaration && followedDeclaration(Step.Declaration))
         return true;
     return !Type.isNull() && Engine.phaseHoldsType(Type);
+  }
+
+  /// entriesFollowed of \p Declared, once per declaration of the run (it reads
+  /// the declaration's annotations; the solver asks it of every step of every
+  /// place it settles).
+  bool followedDeclaration(const Decl *Declared) {
+    const auto [It, bNew] = Followed.try_emplace(Declared, false);
+    if (bNew)
+      It->second = entriesFollowed(Declared);
+    return It->second;
   }
 
   bool followedClass(const CXXRecordDecl *Class) override {
@@ -289,6 +349,10 @@ private:
   };
   CFlowEngine &Engine;
   llvm::DenseMap<const void *, std::unique_ptr<CEntry>> Roots;
+  /// The defaults whose solve passed its budget (overBudgetDefault).
+  llvm::DenseMap<const void *, CSolverStats::EBudget> OverBudgetDefaults;
+  /// Of followedDeclaration: entriesFollowed by declaration.
+  llvm::DenseMap<const Decl *, bool> Followed;
   /// A callee's summary: its body's lowering, its solve (the last one, the
   /// fixed point once final), the depth of its making on Open while it is
   /// made (-1 after), the shallowest depth of a summary being made that a
@@ -299,6 +363,8 @@ private:
     int Depth = -1;
     unsigned Consulted = ~0u;
     bool bFinal = false;
+    /// Its solve passed its budget (Assignment 74): no summary, final.
+    bool bOverBudget = false;
     /// While it is on the stack, its round being solved (a number of the
     /// run's, never reused); of a summary that isn't final, each summary on
     /// the stack it read (directly or through another summary that isn't
@@ -892,6 +958,10 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     return;
   bRun = true;
   Defaults->Report = Report;
+  // The phase rows' budget of a solve (Assignment 74): the phase rule's
+  // options, with its lists.
+  if (Lists)
+    Defaults->Budget = {Lists->WorkBudget, Lists->PlaceBudget};
   Lowering.Exclusions = Exclusions;
   ConstFacts = std::make_unique<CCastAwayConstFacts>(
       CastAwayConst ? *CastAwayConst : castAwayConstBuiltInOptions());
@@ -1031,6 +1101,9 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       verifyRows(Had, Solver, Context, Types, [](const CRowFinding &) {},
                  &Scratch, Defaults.get());
       Solver.solve();
+      // (Past its budget: not analysed, so it asks everything.)
+      if (Solver.overBudget())
+        Into.Asked.insert(nullptr);
     }
     return Into;
   };
@@ -1135,13 +1208,23 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     if (Root.Default) {
       // A default's root: solved (and verified) once, by the first use
       // that asks, or here.
-      if (!Defaults->solutionOf(Root.Default) &&
-          Lowering.RefusedAt.size() > nRefused && Owner) {
-        Refusals.insert(Owner);
-        if (!Warns.empty())
-          Refused({Owner, Lowering.RefusedAt.back().At,
-                   Lowering.RefusedAt.back().Use,
-                   Lowering.RefusedAt.back().Reason, Warns});
+      if (!Defaults->solutionOf(Root.Default) && Owner) {
+        if (Lowering.RefusedAt.size() > nRefused) {
+          Refusals.insert(Owner);
+          if (!Warns.empty())
+            Refused({Owner, Lowering.RefusedAt.back().At,
+                     Lowering.RefusedAt.back().Use,
+                     Lowering.RefusedAt.back().Reason, Warns});
+        } else if (const CSolverStats::EBudget Which =
+                       Defaults->overBudgetDefault(Root.Default);
+                   Which != CSolverStats::EBudget::None) {
+          // (Past the phase rows' budget: not analysed, for every rule, as
+          // any default not analysed is to the roots applying it.)
+          Refusals.insert(Owner);
+          if (!Warns.empty())
+            Refused({Owner, Owner->getLocation(), SourceLocation(),
+                     phaseBudgetReason(Which), Warns});
+        }
       }
       continue;
     }
@@ -1273,13 +1356,60 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
         }
       }
     }
-    if (const CSolverStats &Solved = Solver.stats(); Solved.DefaultsUnsolved) {
+    // THE BUDGET (Assignment 74): a solve with the phase rows that passed its
+    // budget (CSolveBudget, CSolverStats::PhaseBudget) stopped and judged
+    // nothing: the root is refused for the phase rule, reported where the
+    // root warns it; its other rules are solved as without the phase rows
+    // (lowered without the lists, as every root the phase rows don't have).
+    std::unique_ptr<CFunctionIR> WithoutIR;
+    std::optional<CFlowSolver> Without;
+    if (Solver.overBudget()) {
+      auto bPhase = [](EAnnotation Annotation) {
+        return ruleAnnotations(Annotation).front() == EAnnotation::ActorEntries;
+      };
+      llvm::SmallVector<EAnnotation, 4> Phase;
+      for (const EAnnotation Each : Warns)
+        if (bPhase(Each))
+          Phase.push_back(Each);
+      if (!Phase.empty())
+        Refused({Owner,
+                 Solver.stats().PhaseBudgetAt.isValid()
+                     ? Solver.stats().PhaseBudgetAt
+                 : Owner ? Owner->getLocation()
+                         : SourceLocation(),
+                 SourceLocation(), phaseBudgetReason(Solver.stats().PhaseBudget),
+                 Phase});
+      Found.clear();
+      llvm::SmallVector<CRow, 16> Others;
+      for (const CRow &Row : Had)
+        if (!bPhase(Row.Annotation))
+          Others.push_back(Row);
+      if (Others.empty())
+        continue;
+      CLoweringStats Facts;
+      Facts.ConstFacts = Lowering.ConstFacts;
+      Facts.bFixedFacts = Lowering.bFixedFacts;
+      Facts.bAnnotated = Lowering.bAnnotated;
+      WithoutIR = lowerRoot(Root, Context, Facts);
+      if (!WithoutIR)
+        continue;
+      Without.emplace(*WithoutIR, Context, Contracts, *Defaults);
+      verifyRows(llvm::ArrayRef<CRow>(Others), *Without, Context, Types,
+                 scopedReport(Root,
+                              [&](const CRowFinding &Finding) {
+                                Found.push_back(Finding);
+                              }),
+                 &Credits, Defaults.get());
+      Without->solve();
+    }
+    const CFlowSolver &Final = Without ? *Without : Solver;
+    if (const CSolverStats &Stats = Final.stats(); Stats.DefaultsUnsolved) {
       if (Owner)
         Refusals.insert(Owner);
       if (!Warns.empty())
         Refused({Owner,
-                 !Solved.DefaultsUnsolvedAt.empty()
-                     ? Solved.DefaultsUnsolvedAt.front()
+                 !Stats.DefaultsUnsolvedAt.empty()
+                     ? Stats.DefaultsUnsolvedAt.front()
                  : Owner ? Owner->getLocation()
                          : SourceLocation(),
                  SourceLocation(),
@@ -1295,7 +1425,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     // (Only where the rows judged what was cut: a root that only reads there
     // is analysed; Assignment 69, the third review's A1.)
     if (const CSolverStats &Solved = Solver.stats();
-        Solved.PhaseCuts && Solved.PhaseCutsJudged) {
+        !Without && Solved.PhaseCuts && Solved.PhaseCutsJudged) {
       auto bPhase = [](EAnnotation Annotation) {
         return ruleAnnotations(Annotation).front() == EAnnotation::ActorEntries;
       };
@@ -1320,7 +1450,8 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     // stored by a summarized constructor or member function into a frame
     // object that is no cell (CSolverStats::PhaseUncelled): what it holds is
     // lost to the solver, so the root is refused for the phase rule.
-    if (const CSolverStats &Solved = Solver.stats(); Solved.PhaseUncelled) {
+    if (const CSolverStats &Solved = Solver.stats();
+        !Without && Solved.PhaseUncelled) {
       auto bPhase = [](EAnnotation Annotation) {
         return ruleAnnotations(Annotation).front() == EAnnotation::ActorEntries;
       };

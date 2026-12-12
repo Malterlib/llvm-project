@@ -280,6 +280,13 @@ private:
   /// that isn't const and has no body here as replacing what it holds, not
   /// only one of holderReplacingNames; empty (the default): the names.
   const std::string DebugBodilessHolders;
+  /// The options PhaseWorkBudget and PhasePlaceBudget (Assignment 74): the
+  /// phase rows' budget of one function's solve (flow::CSolveBudget): its
+  /// work (the instructions it transfers, the targets the summaries it
+  /// applies give) and the places it makes; past either, the function is
+  /// reported as not analysed by the phase rule. 0: no budget.
+  const uint64_t PhaseWorkBudget;
+  const uint64_t PhasePlaceBudget;
   /// The walk's lists (lists()), for the lowering of the phase rows.
   CListLists PhaseLists;
   /// The configuration of malterlib-cast-away-const (whether it runs, its

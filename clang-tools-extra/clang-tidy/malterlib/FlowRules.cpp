@@ -1773,6 +1773,11 @@ private:
   /// Of entriesHolder's object that an owner refers to (its OwnerRefers
   /// place, which may have no type): the type the owner owns.
   QualType HolderReferredType;
+  /// Of entriesHolder: the owners' places whose referents are being judged,
+  /// the outermost first (Assignment 74: the recursion through what owners
+  /// refer to is bounded by construction): a referent that is one of them,
+  /// or comes back to one past the path limit's `Any`, is judged there.
+  llvm::SmallVector<unsigned, 4> HolderReferring;
   const llvm::SmallVectorImpl<const CXXRecordDecl *> *HolderClassesOnly =
       nullptr;
   /// Where a finding of operand \p Position of \p Made is reported: of a
@@ -11418,6 +11423,9 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
          Solver.place(Place).Path.back().Kind == EStep::Any &&
          Solver.parentOf(Place) >= 0)
     Place = static_cast<unsigned>(Solver.parentOf(Place));
+  // (An owner's referent that is an owner being judged: judged there.)
+  if (llvm::is_contained(HolderReferring, Place))
+    return;
   const CPlace &Object = Solver.place(Place);
   QualType Type = Solver.placeType(Place);
   // (What an owner of OwnerTypes refers to, a place that may have no type:
@@ -11444,6 +11452,7 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
     if (!Class->hasDefinition() || ownedType(Class).isNull() ||
         How == EHow::Removed)
       return;
+    HolderReferring.push_back(Place);
     for (const CTarget &Target : Solver.ownerReferent(Place).Targets)
       if (Target.kind() == ETarget::Place &&
           !(Solver.parentOf(Target.id()) == static_cast<int>(Place) &&
@@ -11454,6 +11463,7 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
         entriesHolder(Made, How, Target.id(), nullptr, At, bElementsOnly,
                       bEnds, bHeldOnly);
       }
+    HolderReferring.pop_back();
     return;
   }
   // Of the class the instruction takes it as (or one related to it), or

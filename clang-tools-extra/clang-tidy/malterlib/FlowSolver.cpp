@@ -38,6 +38,24 @@ void CValue::add(CTarget Target) {
   Targets.insert(It, Target);
 }
 
+void CValue::addAll(llvm::SmallVectorImpl<CTarget> &More) {
+  if (More.empty())
+    return;
+  llvm::stable_sort(More, lessIdentity);
+  CValue Sorted;
+  Sorted.Targets.reserve(More.size());
+  for (const CTarget Target : More) {
+    if (!Sorted.Targets.empty() &&
+        Sorted.Targets.back().identity() == Target.identity()) {
+      if (Target.mut())
+        Sorted.Targets.back() = Sorted.Targets.back().withMut(true);
+      continue;
+    }
+    Sorted.Targets.push_back(Target);
+  }
+  join(Sorted);
+}
+
 /// Joins the sorted \p From into the sorted \p Into; whether it changed.
 static bool joinSorted(llvm::SmallVectorImpl<uint32_t> &Into,
                        llvm::ArrayRef<uint32_t> From) {
@@ -112,6 +130,12 @@ void CSolverStats::merge(const CSolverStats &Other) {
                          Other.PhaseUncelledAt.end());
   PhaseCutAt.insert(PhaseCutAt.end(), Other.PhaseCutAt.begin(),
                     Other.PhaseCutAt.end());
+  if (PhaseBudget == EBudget::None) {
+    PhaseBudget = Other.PhaseBudget;
+    PhaseBudgetAt = Other.PhaseBudgetAt;
+  }
+  BudgetWork = std::max(BudgetWork, Other.BudgetWork);
+  BudgetPlaces = std::max(BudgetPlaces, Other.BudgetPlaces);
   DefaultsUnsolved += Other.DefaultsUnsolved;
   DefaultsUnsolvedAt.insert(DefaultsUnsolvedAt.end(),
                             Other.DefaultsUnsolvedAt.begin(),
@@ -293,6 +317,27 @@ public:
       Stats.PhaseCutAt.push_back(siteLocation(CurrentSite));
   }
   std::vector<CPointState> Points;
+  /// THE BUDGET (Assignment 74; with the lists, CDefaultSolutions::Budget):
+  /// the work counted so far, and whether the solve passed its budget: then
+  /// it stops (every loop of the fixpoint ends at its next step) and nothing
+  /// is replayed. Counted before the replay only: the replay runs the fixpoint
+  /// once more and makes nothing new.
+  uint64_t Spent = 0;
+  bool bOverBudget = false;
+  void overBudget(CSolverStats::EBudget Which) {
+    if (bOverBudget)
+      return;
+    bOverBudget = true;
+    Stats.PhaseBudget = Which;
+    Stats.PhaseBudgetAt = siteLocation(CurrentSite);
+  }
+  void spend(uint64_t Units) {
+    if (!IR.bListFacts || bReplaying)
+      return;
+    Spent += Units;
+    if (Defaults.Budget.Work && Spent > Defaults.Budget.Work)
+      overBudget(CSolverStats::EBudget::Work);
+  }
   bool bReplaying = false;
   unsigned CurrentSite = 0;
   /// The kept block the block being run was reached from.
@@ -562,6 +607,10 @@ unsigned CFlowSolver::CImpl::intern(const CPlace &Place) {
   Places.emplace_back();
   Places[Id].Place = Place;
   finish(Id);
+  // (The places the solve makes, past the IR's own.)
+  if (IR.bListFacts && !bReplaying && Defaults.Budget.Places &&
+      Places.size() - IR.Places.size() > Defaults.Budget.Places)
+    overBudget(CSolverStats::EBudget::Places);
   return Id;
 }
 
@@ -592,6 +641,8 @@ void CFlowSolver::CImpl::finish(unsigned Id) {
 }
 
 unsigned CFlowSolver::CImpl::stepPlace(unsigned Id, CStep Step) {
+  // (The budget's work: a step reads and copies the place's whole path.)
+  spend(Places[Id].Place.Path.size() + 1);
   // Past the path limit: `Any` takes every step (SOLVER.md §1). (With the
   // lists: a member taken so past the path limit's `Any` that is one the
   // phase rows follow, or an object holding one, is what no one place names
@@ -1742,6 +1793,11 @@ void CFlowSolver::CImpl::storePlace(CState &S, const CValue &Destination,
   settle(Settled);
   if (isExactObject(Object)) {
     for (const unsigned Cell : Named.Cells) {
+      // (The budget's work: each target stored into a cell; past it, the
+      // solve stops.)
+      if (bOverBudget)
+        return;
+      spend(Settled.Targets.size());
       if (!bForeign &&
           storeEffect(S, Destination, Id, Cell, Stored) != EStoreEffect::Join) {
         S.Cells[Cell] = Settled;
@@ -1757,6 +1813,9 @@ void CFlowSolver::CImpl::storePlace(CState &S, const CValue &Destination,
   }
   // OPEN: joined into its contents; what loaded it is taken again.
   for (const unsigned Cell : Named.Cells) {
+    if (bOverBudget)
+      return;
+    spend(Settled.Targets.size());
     CValue Added = Settled;
     Added.bStale = false;
     // Once the cap cut the cell's places, what is stored into it is cut the
@@ -1789,6 +1848,9 @@ void CFlowSolver::CImpl::store(CState &S, const CValue &Destination,
                                const CValue &Value, QualType Stored) {
   bool bUnknown = false;
   for (const CTarget Target : Destination.Targets) {
+    // (Past the budget: the solve stops.)
+    if (bOverBudget)
+      return;
     if (Target.kind() == ETarget::Place) {
       storePlace(S, Destination, Target.id(), Value, Stored);
       if (IR.bCalleeBody && IR.bListFacts &&
@@ -1802,6 +1864,8 @@ void CFlowSolver::CImpl::store(CState &S, const CValue &Destination,
   // pass; reviews/solver-5 U1): none does nothing.
   if (bUnknown)
     for (const unsigned Cell : openCells()) {
+      if (bOverBudget)
+        return;
       const QualType Type = Places[Cell].Type;
       if (!Stored.isNull() && !Type.isNull() &&
           Stored.getCanonicalType().getUnqualifiedType() !=
@@ -2520,6 +2584,9 @@ CValue CFlowSolver::CImpl::translated(
   std::function<CValue(unsigned)> placeOf = [&](unsigned Id) -> CValue {
     if (const auto It = Translated.find(Id); It != Translated.end())
       return It->second;
+    // (Past the budget: nothing more is made.)
+    if (bOverBudget)
+      return CValue();
     const CSolverPlace &Place = Other.Places[Id];
     CValue Result;
     if (Place.Parent < 0) {
@@ -2570,49 +2637,65 @@ CValue CFlowSolver::CImpl::translated(
     } else {
       const CValue Parent = placeOf(Place.Parent);
       const CStep Step = Place.Place.Path.back();
+      // (Gathered and added at once: a value of many targets.)
+      // (The budget's work: each target gathered; past it, nothing more.)
+      llvm::SmallVector<CTarget, 8> More;
       for (const CTarget Target : Parent.Targets) {
+        if (bOverBudget)
+          return CValue();
         if (Target.kind() != ETarget::Place) {
-          Result.add(Target);
+          More.push_back(Target);
           continue;
         }
         if (Step.Kind == EStep::Deref ||
             (Step.Kind == EStep::Any && Step.Index > 0)) {
           // What it held on the default's entry: what it holds here.
           bool bStale = false;
-          for (const CTarget Each : loadPlace(S, Target.id(), bStale).Targets)
+          const CValue Held = loadPlace(S, Target.id(), bStale);
+          spend(Held.Targets.size());
+          for (const CTarget Each : Held.Targets)
             if (Each.kind() != ETarget::Null)
-              Result.add(Each.withMut(Each.mut() && Target.mut()));
+              More.push_back(Each.withMut(Each.mut() && Target.mut()));
         } else {
+          spend(1);
           const unsigned Made = stepPlace(Target.id(), Step);
-          Result.add(placeTarget(Made).withMut(Target.mut() && mutOf(Made)));
+          More.push_back(placeTarget(Made).withMut(Target.mut() && mutOf(Made)));
         }
       }
+      Result.addAll(More);
     }
     Translated[Id] = Result;
     return Result;
   };
   auto valueIn = [&](const CValue &Value) {
-    CValue Result;
+    llvm::SmallVector<CTarget, 8> More;
     for (const CTarget Target : Value.Targets) {
       switch (Target.kind()) {
-      case ETarget::Place:
-        for (const CTarget Each : placeOf(Target.id()).Targets)
-          Result.add(Each.withMut(Each.mut() && Target.mut()));
+      case ETarget::Place: {
+        if (bOverBudget)
+          return CValue();
+        const CValue Of = placeOf(Target.id());
+        spend(Of.Targets.size());
+        for (const CTarget Each : Of.Targets)
+          More.push_back(Each.withMut(Each.mut() && Target.mut()));
         break;
+      }
       case ETarget::Null:
       case ETarget::Uninit:
-        Result.add(Target);
+        More.push_back(Target);
         break;
       case ETarget::Function:
-        Result.add(CTarget::make(ETarget::Function,
-                                 functionId(Other.Functions[Target.id()]),
-                                 Target.mut()));
+        More.push_back(CTarget::make(ETarget::Function,
+                                     functionId(Other.Functions[Target.id()]),
+                                     Target.mut()));
         break;
       case ETarget::Unknown:
-        Result.add(unknownTarget(CurrentSite).withMut(Target.mut()));
+        More.push_back(unknownTarget(CurrentSite).withMut(Target.mut()));
         break;
       }
     }
+    CValue Result;
+    Result.addAll(More);
     return Result;
   };
   return valueIn(Value);
@@ -2651,8 +2734,13 @@ bool CFlowSolver::CImpl::calleeSummary(CState &S, const FunctionDecl *Callee,
       !(Returns->isReferenceType() || Returns->isPointerType()) ||
       !summarizedAt(S, Callee, Arguments))
     return false;
-  bool bOpen = false;
-  const CFlowSolver *Solved = Defaults.solutionOfCallee(Callee, bOpen);
+  bool bOpen = false, bCalleeOverBudget = false;
+  const CFlowSolver *Solved =
+      Defaults.solutionOfCallee(Callee, bOpen, bCalleeOverBudget);
+  if (bCalleeOverBudget) {
+    overBudget(CSolverStats::EBudget::Callee);
+    return false;
+  }
   // (A call of a callee whose summary is being made: the summary so far,
   // from the empty result: the least fixed point, Assignment 67, A8.)
   if (bOpen && (!Solved || !Solved->Impl->Exit.bReached)) {
@@ -2727,8 +2815,13 @@ bool CFlowSolver::CImpl::calleeConversions(
   if (Arguments.size() < Shift + Callee->getNumParams() ||
       !summarizedAt(S, Callee, Arguments))
     return false;
-  bool bOpen = false;
-  const CFlowSolver *Solved = Defaults.solutionOfCallee(Callee, bOpen);
+  bool bOpen = false, bCalleeOverBudget = false;
+  const CFlowSolver *Solved =
+      Defaults.solutionOfCallee(Callee, bOpen, bCalleeOverBudget);
+  if (bCalleeOverBudget) {
+    overBudget(CSolverStats::EBudget::Callee);
+    return false;
+  }
   if (!Solved)
     return false;
   const CImpl &Body = *Solved->Impl;
@@ -2786,8 +2879,13 @@ void CFlowSolver::CImpl::calleeStores(CState &S, const FunctionDecl *Callee,
   if (Arguments.size() < Shift + Callee->getNumParams() ||
       !summarizedAt(S, Callee, Arguments))
     return;
-  bool bOpen = false;
-  const CFlowSolver *Solved = Defaults.solutionOfCallee(Callee, bOpen);
+  bool bOpen = false, bCalleeOverBudget = false;
+  const CFlowSolver *Solved =
+      Defaults.solutionOfCallee(Callee, bOpen, bCalleeOverBudget);
+  if (bCalleeOverBudget) {
+    overBudget(CSolverStats::EBudget::Callee);
+    return;
+  }
   if (!Solved)
     return;
   const CImpl &Body = *Solved->Impl;
@@ -2806,6 +2904,8 @@ void CFlowSolver::CImpl::calleeStores(CState &S, const FunctionDecl *Callee,
   // stores on some path), of the type stored (what a destination that
   // can't be told reaches).
   for (const auto &[Id, Value] : Body.ParameterStores) {
+    if (bOverBudget)
+      return;
     CValue Place;
     Place.add(Body.placeTarget(Id));
     const CValue Into =
@@ -3612,6 +3712,9 @@ void CFlowSolver::CImpl::run(unsigned Block, CState S,
     const unsigned nInstructions = Made.Instructions.size();
     const bool bThrowing = nInstructions && Made.Instructions.back().bThrows;
     for (unsigned Index = 0; Index < nInstructions; ++Index) {
+      // (Past the budget: the solve stops.)
+      if (bOverBudget)
+        return;
       if (bThrowing && Index + 1 == nInstructions)
         Before = State;
       if (!Work && Made.Instructions[Index].Op == EOp::Point)
@@ -3625,6 +3728,7 @@ void CFlowSolver::CImpl::run(unsigned Block, CState S,
         viewUses(State, At, Index);
       }
       transfer(State, At, Index);
+      spend(1);
     }
     if (!Work && At == IR.Exit)
       Exit = State;
@@ -3681,7 +3785,7 @@ void CFlowSolver::CImpl::solve() {
   // cell it loaded grew.
   std::set<unsigned> Queue{IR.Entry};
   Work = &Queue;
-  while (!Queue.empty()) {
+  while (!Queue.empty() && !bOverBudget) {
     const unsigned Block = *Queue.begin();
     Queue.erase(Queue.begin());
     if (!In[Block].bReached)
@@ -3689,6 +3793,12 @@ void CFlowSolver::CImpl::solve() {
     run(Block, In[Block], &Queue);
   }
   Work = nullptr;
+  Stats.BudgetWork = Spent;
+  Stats.BudgetPlaces = IR.bListFacts ? Places.size() - IR.Places.size() : 0;
+  // (Past the budget: no replay; the root is refused for the phase rule, a
+  // callee gives no summary.)
+  if (bOverBudget)
+    return;
   Stats.Roots = 1;
   Stats.Blocks = nBlocks;
   for (unsigned Block = 0; Block < nBlocks; ++Block) {
@@ -3896,6 +4006,8 @@ bool CFlowSolver::phaseCutPlace(unsigned Place) const {
 void CFlowSolver::noteCutJudged() { ++Impl->Stats.PhaseCutsJudged; }
 
 const CFunctionIR &CFlowSolver::ir() const { return Impl->IR; }
+
+bool CFlowSolver::overBudget() const { return Impl->bOverBudget; }
 
 std::string CFlowSolver::valueText(const CValue &Value,
                                    const SourceManager &SM) const {

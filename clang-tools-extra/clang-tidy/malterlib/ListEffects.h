@@ -63,6 +63,10 @@ struct CListLists {
   llvm::ArrayRef<StringRef> FreshKeyFunctions;
   /// The debug option DebugBodilessHolders `any` (replacesHeld's bAnyName).
   bool bAnyBodilessHolder = false;
+  /// The phase rows' budget of one function's solve (the options
+  /// PhaseWorkBudget and PhasePlaceBudget; flow::CSolveBudget): 0, none.
+  uint64_t WorkBudget = 0;
+  uint64_t PlaceBudget = 0;
 };
 
 /// The effect, with what it names.
