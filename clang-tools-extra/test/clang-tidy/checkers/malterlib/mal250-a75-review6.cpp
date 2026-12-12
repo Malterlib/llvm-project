@@ -1,5 +1,5 @@
-// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -check-suffixes=,QUALIFIED -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', MoveFunctions: '-fg_Move', ForwardFunctions: '-fg_Forward'}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: union}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -check-suffixes=,QUALIFIED -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: union, MoveFunctions: '-fg_Move', ForwardFunctions: '-fg_Forward'}}" -- -I %S/Inputs
 
 // Assignment 75 item 2: the sixth review's misses, each at its general fact (reviews/code-review-phase-rows-6).
 // A1: the move and forward lists' built-in entries are qualified, the standard's and the framework's real functions

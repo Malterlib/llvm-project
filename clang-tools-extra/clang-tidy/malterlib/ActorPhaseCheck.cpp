@@ -32,7 +32,7 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
     : MalterlibCheck(Name, Context),
       DebugExclusions(Options.get("DebugExclusions", "")),
       DebugNoNamedOwnObject(Options.get("DebugNoNamedOwnObject", "")),
-      DebugPhaseRowsOption(Options.get("DebugPhaseRows", "union")),
+      DebugPhaseRowsOption(Options.get("DebugPhaseRows", "off")),
       DebugPhaseRows(DebugPhaseRowsOption == "dump"      ? "union"
                      : DebugPhaseRowsOption == "reasons" ? "on"
                                                          : DebugPhaseRowsOption),

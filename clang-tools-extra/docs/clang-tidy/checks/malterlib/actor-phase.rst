@@ -1875,7 +1875,8 @@ Options
    Which of the phase rule's two analyses report a change or a hand-out of a
    collection declared ``DMibActorEntries``: the walk over the code that
    names it, or the phase rows of the flow engine, which follow every place
-   it is reached through. `union` (the default): both run;
+   it is reached through. `off` (the default): the walk alone. `union`
+   (the candidate for the default): both run;
    a report of the rows is shown unless the walk makes a report of the same
    kind (a change, given away, a removal nothing verifies the cleared
    pointers at) about the same member on the same source line in the same
@@ -1886,13 +1887,14 @@ Options
    rows refuse to analyse is reported, the pointers declared
    ``DMibActorEntryCleared`` are verified at the removals either analysis
    finds, and an entry credit holds only where neither finds a removal.
-   `off`: the walk alone. `on`: the rows alone. `both` (each report of the rows prefixed
+   `on`: the rows alone. `both` (each report of the rows prefixed
    "phase rows: "), `dump` (as `union`, the lowering printed) and `reasons`
    (as `on`) are for the checks' tests; `dump` and `reasons` also list why
    each judgement of the rows that ends without a report ends so, one line
    each: ``silent-reason FILE:LINE:COL REASON bBLOCK.INDEX FUNCTION``, the
    reason a name of the rows' closed list of silent outcomes, each with the
-   proof its silence needs. `off` and `on` are temporary: they go with the
+   proof its silence needs. `union` becomes the default when it reports no
+   more false reports than the walk on real code; `off` and `on` go with the
    walk.
 
 The options `Engine` and `NewEngineRules`, which chose between the

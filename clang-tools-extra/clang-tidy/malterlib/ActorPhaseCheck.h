@@ -269,8 +269,9 @@ private:
   /// credit is printed.
   const std::string DebugNoNamedOwnObject;
   /// The debug option DebugPhaseRows (Assignment 59, step 2b of the phase
-  /// rule's move onto the core): `union` (the default since Assignment 73),
-  /// the walk and the rows (below); `off`, the walk reports; `on`, the phase
+  /// rule's move onto the core): `off` (the default again since Assignment
+  /// 76), the walk reports; `union` (the candidate default), the walk and the
+  /// rows (below); `on`, the phase
   /// rows report and the walk's following reports (a change or a hand-out
   /// of a collection, a view, an iterator or a holder) are left out, its
   /// declaration, misuse and phase call reports stay; `union`, the walk
