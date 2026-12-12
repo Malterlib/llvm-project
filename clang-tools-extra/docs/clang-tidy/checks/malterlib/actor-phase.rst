@@ -328,8 +328,9 @@ through a copy of it kept before, nor
   collections the rule follows (``mp_Plain[1]``, ``*mp_Plain.f_FindEqual(1)``
   of a ``TCMap<int, CState>``: a holder wherever holders are judged, also given
   to generic code; of a class no list names, made with the holder's class, only
-  when its layout can hold one: a data member, a pointer or reference to one,
-  storage that can hold anything, a class declared only; a pointer of the
+  when its layout can hold one: a data member, a base, an owner, an array, a
+  pointer or reference to one, storage that can hold anything, a class
+  declared only; a pointer of the
   ``pointer`` kind of ``OwnerTypes``, ``TCAutoClearPtr``, refers to one object
   it doesn't own: ending or clearing it removes nothing, and its ``*``, ``->``
   and listed accesses give the object it refers to, like a pointer member
