@@ -1138,6 +1138,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   Credits.RemovesFrom = RemovesFrom;
   Credits.WalkRemovesFrom = WalkRemovesFrom;
   Credits.Removals = Removals;
+  Credits.Silences = Silences;
   Credits.Keeps = Keeps;
   Credits.bConstCheckEnabled = CastAwayConst && CastAwayConst->bEnabled;
   // Also those the traversal scope leaves out, a precompiled header's (an
@@ -1558,6 +1559,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   Credits.RemovesFrom = nullptr;
   Credits.WalkRemovesFrom = nullptr;
   Credits.Removals = nullptr;
+  Credits.Silences = nullptr;
 }
 
 } // namespace clang::tidy::malterlib::flow

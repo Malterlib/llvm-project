@@ -93,7 +93,8 @@ struct CEngineRun {
 /// unset: none); \p WalkRemovesFrom, in malterlib-actor-phase's `union`
 /// mode, the removals the phase rule's walk accepts by a call's own fresh key,
 /// which the entries rule's credits see too (CFlowEngine::WalkRemovesFrom;
-/// unset: none).
+/// unset: none); \p Silences the phase rows' silent outcomes
+/// (CFlowEngine::Silences; unset: none recorded).
 CEngineRun runFlowEngine(
     ASTContext &Context, llvm::ArrayRef<llvm::ArrayRef<flow::CRow>> Rules,
     llvm::StringRef DebugExclusions,
@@ -104,7 +105,8 @@ CEngineRun runFlowEngine(
     const CKeepsOptions *Keeps = nullptr, flow::CRemovals *Removals = nullptr,
     const CListLists *Lists = nullptr,
     std::function<bool(const Decl *Owner, const FieldDecl *Member)>
-        WalkRemovesFrom = {});
+        WalkRemovesFrom = {},
+    std::function<void(const flow::CSilence &)> Silences = {});
 
 } // namespace clang::tidy::malterlib
 

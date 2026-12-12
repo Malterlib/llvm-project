@@ -1711,6 +1711,52 @@ private:
   /// Whether \p Place is the root's own local or temporary by value (made and
   /// ended in it: its members are its own).
   bool entriesOwnLocal(unsigned Place) const;
+  /// A judgement of the phase rows at \p Made that ends without a report,
+  /// for \p Reason (the closed list ESilent, each with its proof
+  /// obligation): recorded where the check asks (CCaptureCredits::Silences).
+  /// Every exit of the judging functions passes one, reports, or hands the
+  /// judgement on (silent-exit-lint.py).
+  void silent(ESilent Reason, const CInstruction &Made);
+  /// The collection \p Place is an entry of (the one its last entry step is
+  /// of), or \p Place itself.
+  unsigned entryCollectionOf(unsigned Place) const {
+    for (int Up = static_cast<int>(Place); Up >= 0;
+         Up = Solver.parentOf(static_cast<unsigned>(Up)))
+      if (const CPlace &Each = Solver.place(static_cast<unsigned>(Up));
+          !Each.Path.empty() && Each.Path.back().Kind == EStep::Element &&
+          Each.Path.back().Index == EntryIndex &&
+          Solver.parentOf(static_cast<unsigned>(Up)) >= 0)
+        return static_cast<unsigned>(Solver.parentOf(static_cast<unsigned>(Up)));
+    return Place;
+  }
+  /// entriesHolder of \p Place with only the held members \p Classes
+  /// declare (HolderClassesOnly).
+  void entriesHolderOf(llvm::ArrayRef<const CXXRecordDecl *> Classes,
+                       const CInstruction &Made, EEntriesHow How,
+                       unsigned Place, const void *At);
+  /// Whether \p Place is reached through a pointer loaded from memory (not a
+  /// pointer parameter's, an owner's, or the own object's): a holder there
+  /// was judged where its address was kept (entriesViews).
+  bool loadedHolder(unsigned Place) const;
+  /// The object whose \p Member is the innermost step naming it on \p
+  /// Place's path (-1: none, or the member is a root's).
+  int memberObjectOf(unsigned Place, const FieldDecl *Member) const {
+    for (int Up = static_cast<int>(Place); Up >= 0;
+         Up = Solver.parentOf(static_cast<unsigned>(Up)))
+      if (const CPlace &Each = Solver.place(static_cast<unsigned>(Up));
+          !Each.Path.empty() && Each.Path.back().Kind == EStep::Field &&
+          Each.Path.back().Declaration == Member)
+        return Solver.parentOf(static_cast<unsigned>(Up));
+    return -1;
+  }
+  /// The function \p Made, a call, calls (entriesLost's resolution).
+  const FunctionDecl *calledFunction(const CInstruction &Made, CState &S,
+                                     const FunctionDecl *Declared,
+                                     bool &bUnknown);
+  /// An exit of a judging function after its judgement was handed on to
+  /// the functions it called (which report or pass their own reason): the
+  /// lint's mark of such an exit; it does nothing.
+  static void handedOn() {}
   /// The finding \p Kind at \p Made of \p Member, at \p At (none: the
   /// instruction's source).
   void entriesReport(const CInstruction &Made, CRowFinding::EKind Kind,
@@ -10268,6 +10314,68 @@ void CVerification::entriesOwnPath(const CPlace &Made, size_t First,
   }
 }
 
+/// The function \p Made, a call, calls (\p Declared, its declaration):
+/// of a call through a pointer, the one function the solver resolves it to;
+/// \p bUnknown when the code it calls isn't known (a virtual call that isn't
+/// final, a pointer the solver doesn't resolve to one function).
+const FunctionDecl *CVerification::calledFunction(const CInstruction &Made,
+                                                  CState &S,
+                                                  const FunctionDecl *Declared,
+                                                  bool &bUnknown) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Declared);
+  switch (static_cast<ECall>(Made.Kind)) {
+  case ECall::Direct:
+    return Declared;
+  case ECall::Virtual:
+    bUnknown = !(Method && (Method->hasAttr<FinalAttr>() ||
+                            Method->getParent()->hasAttr<FinalAttr>()));
+    return Declared;
+  case ECall::Indirect: {
+    const FunctionDecl *One = nullptr;
+    bool bOther = false;
+    for (const CTarget &Target : Solver.valueOf(S, Made.Callee).Targets)
+      if (Target.kind() == ETarget::Function) {
+        const FunctionDecl *Each = Solver.functionOf(Target);
+        bOther |= !Each || (One && One != Each);
+        One = Each;
+      } else if (Target.kind() != ETarget::Null)
+        bOther = true;
+    if (One && !bOther)
+      return One;
+    bUnknown = true;
+    return Declared;
+  }
+  }
+  return Declared;
+}
+
+/// Whether \p Inside is in \p Member's representation, the `Any` 3 right
+/// after it (of a member that names its referent, past the dereference
+/// naming it, representationOf).
+static bool inRepresentation(const CPlace &Inside, const FieldDecl *Member) {
+  for (size_t i = 0; i + 1 < Inside.Path.size(); ++i)
+    if (Inside.Path[i].Kind == EStep::Field &&
+        Inside.Path[i].Declaration == Member) {
+      size_t Next = i + 1;
+      if (entriesReferring(Member) && Inside.Path[Next].Kind == EStep::Deref)
+        ++Next;
+      if (Next < Inside.Path.size() && Inside.Path[Next].Kind == EStep::Any &&
+          Inside.Path[Next].Index == 3)
+        return true;
+    }
+  return false;
+}
+
+/// The position of \p Operand among \p Made's operands (~0u: none, the
+/// target).
+static unsigned operandPosition(const CInstruction &Made,
+                                const COperand &Operand) {
+  for (unsigned k = 0; k < Made.Operands.size(); ++k)
+    if (Made.Operands[k] == Operand)
+      return k;
+  return ~0u;
+}
+
 void CVerification::entriesLost(const CInstruction &Made, CState &S) {
   if (!bEntriesRows) {
     bEntriesRows = hasRow(Rows, EAnnotation::ActorEntries, ECell::Sink,
@@ -10275,9 +10383,11 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     bEntriesHandOuts = hasRow(Rows, EAnnotation::ActorEntries, ECell::Leaving,
                               ESite::EntriesHandedOut);
   }
+  if (!*bEntriesRows)
+    return silent(ESilent::NoPhaseRows, Made);
   // (A closure made where code can't run never runs.)
-  if (!*bEntriesRows || IR.bNeverMade)
-    return;
+  if (IR.bNeverMade)
+    return silent(ESilent::ClosureNeverMade, Made);
   // A defaulted or implicit copy or move constructor or assignment has no
   // body of its own: what it does is the operation that calls it, judged
   // there (as the members that never change have it, fixedUses).
@@ -10287,7 +10397,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
       (Method->isCopyAssignmentOperator() || Method->isMoveAssignmentOperator() ||
        (isa<CXXConstructorDecl>(Method) &&
         cast<CXXConstructorDecl>(Method)->isCopyOrMoveConstructor())))
-    return;
+    return silent(ESilent::ImplicitCopyRoot, Made);
   // What an operand that may designate the collection is to it here
   // (EEntriesHow).
   using EHow = EEntriesHow;
@@ -10343,20 +10453,18 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
                    const CXXRecordDecl *Of = nullptr,
                    unsigned Applies = JudgeMember, COperand Key = {},
                    QualType Through = QualType(), unsigned From = 0) {
+    // (No operand: nothing designated.)
     if (!Operand)
-      return;
-    for (const CJudged &Each : Judged)
-      if (Each.Operand == Operand && Each.How == How &&
-          Each.Applies == Applies && Each.Through == Through &&
-          Each.From == From)
-        return;
-    unsigned Position = ~0u;
-    for (unsigned k = 0; k < Made.Operands.size(); ++k)
-      if (Made.Operands[k] == Operand) {
-        Position = k;
-        break;
-      }
-    Judged.push_back({Operand, How, Of, Position, Applies, Key, Through, From});
+      return silent(ESilent::NotAPlace, Made);
+    // (Each judgement once.)
+    if (llvm::any_of(Judged, [&](const CJudged &Each) {
+          return Each.Operand == Operand && Each.How == How &&
+                 Each.Applies == Applies && Each.Through == Through &&
+                 Each.From == From;
+        }))
+      return handedOn();
+    Judged.push_back({Operand, How, Of, operandPosition(Made, Operand),
+                      Applies, Key, Through, From});
   };
   // A view given, kept or returned through \p Through (THE VIEW RELATION).
   auto View = [&](const COperand &Operand, EHow How, QualType Through,
@@ -10409,8 +10517,10 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     for (const CInstruction::CListFact &Fact : Made.ListEffects) {
       // (Of a view or an iterator: by its provenance, entriesHandles.)
       if (Fact.Operand >= Made.Operands.size() ||
-          Fact.Receiver != EListReceiver::Collection)
+          Fact.Receiver != EListReceiver::Collection) {
+        silent(ESilent::HandleFact, Made);
         continue;
+      }
       // (A call written on a class no list names, `rBase.f_Clear()`: a
       // listed collection's row only where the object is one derived from
       // it; the rest of the call is judged as any other's, its generic
@@ -10457,8 +10567,11 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
       case EListEffect::GivesUnfollowed:
       case EListEffect::Virtual:
       case EListEffect::GivenCallable:
-        if (bHandOuts)
-          Judge(Operand, EHow::Away, ClassOf(Fact.Operand));
+        if (!bHandOuts) {
+          silent(ESilent::NoPhaseRows, Made);
+          break;
+        }
+        Judge(Operand, EHow::Away, ClassOf(Fact.Operand));
         break;
       // Of an argument: decided by its parameter (below).
       case EListEffect::NotListed:
@@ -10480,6 +10593,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
               Of = -2;
           FreshCollections[&Made] = Of < 0 ? -1 : Of;
         }
+        silent(ESilent::ListsHarmless, Made);
         break;
       case EListEffect::ConstObject:
       case EListEffect::Adds:
@@ -10490,6 +10604,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
       case EListEffect::ElementAccess:
       case EListEffect::Harmless:
       case EListEffect::Copies:
+        silent(ESilent::ListsHarmless, Made);
         break;
       }
     }
@@ -10541,9 +10656,14 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     // object.)
     for (const bool bChangeable : {false, true}) {
       llvm::SmallVector<std::pair<unsigned, CValue>, 2> Converts;
-      if (placementOfCallee(Called) != EPlacement::None ||
-          !Solver.calleeConversions(S, Made, bChangeable, Converts))
+      if (placementOfCallee(Called) != EPlacement::None) {
+        silent(ESilent::JudgedAbove, Made);
         continue;
+      }
+      if (!Solver.calleeConversions(S, Made, bChangeable, Converts)) {
+        silent(ESilent::CalleeConvertsNothing, Made);
+        continue;
+      }
       for (const auto &[Position, Value] : Converts) {
         const void *const ConvertedAt = entriesAt(Made, Position);
         const COperand &Given = Made.Operands[Position];
@@ -10552,9 +10672,14 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
             Solver.place(Given.Id).Root == ERoot::Temporary &&
             Solver.place(Given.Id).Path.empty();
         for (const CTarget &Target : Value.Targets) {
-          if (Target.kind() != ETarget::Place ||
-              (bChangeable && !Target.mut()))
+          if (Target.kind() != ETarget::Place) {
+            silent(ESilent::NotAPlace, Made);
             continue;
+          }
+          if (bChangeable && !Target.mut()) {
+            silent(ESilent::ConstView, Made);
+            continue;
+          }
           if (bHandOuts && (!bTemporary || madeClass()))
             entriesFinding(Made, EHow::Kept, Target.id(), nullptr, ConvertedAt);
           entriesHolder(Made, EHow::Removed, Target.id(), nullptr, ConvertedAt,
@@ -10631,8 +10756,10 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
                    EOwnerKind::None)
         Judge(Made.Operands[0], EHow::Away, Object, JudgeElements);
     }
-    if (!bHandOuts)
+    if (!bHandOuts) {
+      silent(ESilent::NoPhaseRows, Made);
       break;
+    }
     // Given to a parameter by a changeable reference or pointer (of a
     // callee with or without a body: its body sees a parameter, not the
     // member), or to what has no declaration; not the object of a member
@@ -10640,8 +10767,10 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     // lists decide, not a function that gives back what it is given (a move
     // or a forward, `std::launder`: givesBackGiven; its result is followed).
     const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
-    if (givesBackGiven(Callee))
+    if (givesBackGiven(Callee)) {
+      silent(ESilent::GivesBack, Made);
       break;
+    }
     // A call of code that isn't known (Assignment 67, A2): through a pointer
     // to a function or a member function, unless the solver resolves it to
     // exactly one function (then a call of that function), or a virtual
@@ -10649,31 +10778,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     // too.
     bool bUnknownCallee = false;
     if (Made.Op == EOp::Call)
-      switch (static_cast<ECall>(Made.Kind)) {
-      case ECall::Direct:
-        break;
-      case ECall::Virtual:
-        bUnknownCallee = !(CalledMethod &&
-                           (CalledMethod->hasAttr<FinalAttr>() ||
-                            CalledMethod->getParent()->hasAttr<FinalAttr>()));
-        break;
-      case ECall::Indirect: {
-        const FunctionDecl *One = nullptr;
-        bool bOther = false;
-        for (const CTarget &Target : Solver.valueOf(S, Made.Callee).Targets)
-          if (Target.kind() == ETarget::Function) {
-            const FunctionDecl *Each = Solver.functionOf(Target);
-            bOther |= !Each || (One && One != Each);
-            One = Each;
-          } else if (Target.kind() != ETarget::Null)
-            bOther = true;
-        if (One && !bOther)
-          Callee = One;
-        else
-          bUnknownCallee = true;
-        break;
-      }
-      }
+      Callee = calledFunction(Made, S, Callee, bUnknownCallee);
     const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
     const unsigned Shift = Made.Op == EOp::Call && Method &&
                                    Method->isImplicitObjectMemberFunction()
@@ -10686,8 +10791,10 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
         static_cast<ECall>(Made.Kind) == ECall::Indirect && !bUnknownCallee;
     for (unsigned k = bResolved ? 0 : Shift; k < Made.Operands.size(); ++k) {
       if (llvm::is_contained(Listed, k) ||
-          (k < 32 && ((Made.RvalueBound >> k) & 1)))
+          (k < 32 && ((Made.RvalueBound >> k) & 1))) {
+        silent(ESilent::JudgedAbove, Made);
         continue;
+      }
       // By THE VIEW RELATION through the parameter's type (none: past the
       // parameters, or no declaration): an object made from it may keep it,
       // kept (in a constructor or destructor given away); of a `co_return` or
@@ -10795,8 +10902,10 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
         // 72, the fifth review's A3.)
         if (llvm::is_contained(Listed, k) ||
             (k < 32 && ((Made.Replaced >> k) & 1)) ||
-            (bContainerDecides && k < Shift))
+            (bContainerDecides && k < Shift)) {
+          silent(ESilent::JudgedAbove, Made);
           continue;
+        }
         QualType Through;
         if (k < Shift)
           Through = Method->getThisType();
@@ -10828,8 +10937,16 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
   // array, a closure's capture), a changeable view.
   case EOp::Store: {
     Judge(Made.Target, EHow::Removed, nullptr, JudgeRepresentation);
-    if (!bHandOuts || Made.Operands.empty())
+    if (!bHandOuts) {
+      silent(ESilent::NoPhaseRows, Made);
       break;
+    }
+    // (A store of nothing: the lowering's store of an object's whole
+    // initialization, whose parts are their own stores.)
+    if (Made.Operands.empty()) {
+      silent(ESilent::NoOperandUse, Made);
+      break;
+    }
     // By the destination's type (of a place, its own; else as written).
     const QualType Into = Made.Target.Kind == EOperand::Place
                               ? Solver.placeType(Made.Target.Id)
@@ -10916,8 +11033,14 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
                  true);
       }
     }
-    if (bFollowed || bBeforeCaptures)
+    if (bFollowed) {
+      silent(ESilent::StoreFollowed, Made);
       break;
+    }
+    if (bBeforeCaptures) {
+      silent(ESilent::BeforeCaptures, Made);
+      break;
+    }
     // By THE VIEW RELATION through the destination's type; a whole object of
     // class type stored, as itself.
     if (!Into.isNull() && Into->isRecordType())
@@ -10931,9 +11054,18 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
   // Returned by a changeable reference or pointer.
   case EOp::Ret: {
     const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
+    if (!bHandOuts) {
+      silent(ESilent::NoPhaseRows, Made);
+      break;
+    }
+    // (A return of nothing, or of a root that isn't a function: a default
+    // member initializer's value is its member's initialization, a store.)
+    if (!Function || Made.Operands.empty()) {
+      silent(ESilent::NoOperandUse, Made);
+      break;
+    }
     // By THE VIEW RELATION through the result's type.
-    if (bHandOuts && Function && !Made.Operands.empty())
-      View(Made.Operands[0], EHow::Kept, Function->getReturnType(), 0, true);
+    View(Made.Operands[0], EHow::Kept, Function->getReturnType(), 0, true);
     break;
   }
   // Its address as an integer, or as other bytes (a view of its
@@ -10944,19 +11076,18 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
   // from a pointer's bits, `__builtin_bit_cast(T *, p)` (`ptr fromint` of
   // what designates changeably, not of an integer made from one).
   case EOp::Pointer: {
-    unsigned Of = 0;
-    switch (conversionOf(Made)) {
-    case EConversion::Converted:
-      Of = JudgeMember;
-      break;
-    case EConversion::Changeable:
-      Of = JudgeMember | JudgeChangeable;
-      break;
-    case EConversion::None:
+    const EConversion Conversion = conversionOf(Made);
+    if (Conversion == EConversion::None) {
+      silent(ESilent::ConstConversion, Made);
       break;
     }
-    if (!Of || Made.Operands.empty())
+    const unsigned Of =
+        JudgeMember |
+        (Conversion == EConversion::Changeable ? JudgeChangeable : 0u);
+    if (Made.Operands.empty()) {
+      silent(ESilent::NoOperandUse, Made);
       break;
+    }
     // (A pointer's bits made a pointer to the class of the object it points
     // to again, `static_cast<CMap *>(pRaw)`, designate that object: no
     // conversion of its address (one to `void *` was judged where formed; one
@@ -10965,21 +11096,22 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
         !Made.Type.isNull())
       if (const CXXRecordDecl *To = classOf(Made.Type);
           To && To->hasDefinition()) {
-        bool bAll = false;
-        for (const CTarget &Target :
-             Solver.valueOf(S, Made.Operands[0]).Targets) {
-          const CXXRecordDecl *Each =
-              Target.kind() == ETarget::Place
-                  ? classOf(Solver.placeType(Target.id()))
-                  : nullptr;
-          bAll = Each && Each->hasDefinition() &&
-                 (Each->getCanonicalDecl() == To->getCanonicalDecl() ||
-                  Each->isDerivedFrom(To) || To->isDerivedFrom(Each));
-          if (!bAll)
-            break;
-        }
-        if (bAll)
+        const CValue Bytes = Solver.valueOf(S, Made.Operands[0]);
+        const bool bAll =
+            !Bytes.Targets.empty() &&
+            llvm::all_of(Bytes.Targets, [&](const CTarget &Target) {
+              const CXXRecordDecl *Each =
+                  Target.kind() == ETarget::Place
+                      ? classOf(Solver.placeType(Target.id()))
+                      : nullptr;
+              return Each && Each->hasDefinition() &&
+                     (Each->getCanonicalDecl() == To->getCanonicalDecl() ||
+                      Each->isDerivedFrom(To) || To->isDerivedFrom(Each));
+            });
+        if (bAll) {
+          silent(ESilent::CastBack, Made);
           break;
+        }
       }
     const unsigned Changeable = Of & JudgeChangeable;
     if (bHandOuts)
@@ -10994,11 +11126,14 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
   }
   // What the lowering can't tell.
   case EOp::Unknown:
-    if (bHandOuts)
-      for (const COperand &Operand : Made.Operands) {
-        Judge(Operand, EHow::Away);
-        View(Operand, EHow::Away, QualType(), 1);
-      }
+    if (!bHandOuts) {
+      silent(ESilent::NoPhaseRows, Made);
+      break;
+    }
+    for (const COperand &Operand : Made.Operands) {
+      Judge(Operand, EHow::Away);
+      View(Operand, EHow::Away, QualType(), 1);
+    }
     break;
   case EOp::Field:
   case EOp::Base:
@@ -11009,6 +11144,8 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
   case EOp::PtrAdd:
   case EOp::Compute:
   case EOp::Move:
+    silent(ESilent::FollowedValue, Made);
+    break;
   case EOp::MkClosure:
   case EOp::Suspend:
   case EOp::Coret:
@@ -11021,29 +11158,45 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
   case EOp::CatchParam:
   case EOp::Default:
   case EOp::Point:
+    silent(ESilent::NoOperandUse, Made);
     break;
   // A pointer to a member the rows follow formed: what is done through it
   // isn't followed, so a removal through it can't be verified against the
   // pointers declared DMibActorEntryCleared of it (as the walk's record of
   // the formation, met by no removal, had it).
-  case EOp::FormFn:
+  case EOp::FormFn: {
+    const auto *Field = dyn_cast_or_null<FieldDecl>(Made.Declaration);
+    // (A pointer to a function formed: its calls are calls, of the function
+    // the solver resolves it to, or of code that isn't known: given away.)
+    if (!Field) {
+      silent(ESilent::FollowedValue, Made);
+      break;
+    }
     // A pointer to a member that holds such members formed: what is done
     // through it isn't followed, a change of each where formed.
-    if (const auto *Field = dyn_cast_or_null<FieldDecl>(Made.Declaration);
-        Field && !entriesFollowed(Field)) {
+    if (!entriesFollowed(Field)) {
       llvm::SmallVector<const FieldDecl *, 4> Held, Elements;
       phaseHeldEntries(Field->getType(), Held, Elements, Context);
+      bool bReported = false;
       for (const FieldDecl *Member : Held)
-        if (carries(Member, EAnnotation::ActorEntries))
+        if (carries(Member, EAnnotation::ActorEntries)) {
           entriesReport(Made, CRowFinding::EKind::Changed, Member);
+          bReported = true;
+        }
+      if (!bReported)
+        silent(ESilent::HoldsNoFollowed, Made);
+      break;
     }
-    if (const auto *Field = dyn_cast_or_null<FieldDecl>(Made.Declaration);
-        Field && entriesFollowed(Field) &&
-        hasRow(Rows, EAnnotation::ActorEntryCleared, ECell::Sink,
+    // (A pointer to the member itself: reported where it is formed, the
+    // check's own rule.)
+    silent(ESilent::MemberPointerReported, Made);
+    if (hasRow(Rows, EAnnotation::ActorEntryCleared, ECell::Sink,
                ESite::Removal))
       for (const FieldDecl *Pointer : entryClearedPointers(Field)) {
-        if (!ClearedDone.insert({&Made, Pointer}).second)
+        if (!ClearedDone.insert({&Made, Pointer}).second) {
+          silent(ESilent::ClearedNotARemoval, Made);
           continue;
+        }
         CRowFinding Finding;
         Finding.Kind = CRowFinding::EKind::Unproven;
         Finding.Annotation = EAnnotation::ActorEntryCleared;
@@ -11054,6 +11207,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
         Report(Finding);
       }
     break;
+  }
   }
   entriesHandles(Made, S);
   // (Kept into a member that names its referent, entriesReferring.)
@@ -11075,6 +11229,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
         if (bOwn)
           KeptInto = Field;
       }
+  auto Reset = llvm::make_scope_exit([&] { FreshRemovalOperand = nullptr; });
   for (const auto &[Operand, How, Of, Position, Applies, Key, Through, From] :
        Judged) {
     FreshRemovalOperand = &Operand;
@@ -11091,9 +11246,14 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     if (Applies & JudgeReferent)
       Value = Solver.load(S, Value);
     for (const CTarget &Target : Value.Targets) {
-      if (Target.kind() != ETarget::Place ||
-          ((Applies & JudgeChangeable) && !Target.mut()))
+      if (Target.kind() != ETarget::Place) {
+        silent(ESilent::NotAPlace, Made);
         continue;
+      }
+      if ((Applies & JudgeChangeable) && !Target.mut()) {
+        silent(ESilent::ConstView, Made);
+        continue;
+      }
       // (What the path limit cut, judged here: the root is refused.)
       if (Solver.phaseCutPlace(Target.id()))
         Solver.noteCutJudged();
@@ -11105,8 +11265,10 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
             Moved.Root == ERoot::ParamReferent)
           if (const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(
                   static_cast<const Decl *>(Moved.Anchor));
-              Parameter && Parameter->getType()->isRValueReferenceType())
+              Parameter && Parameter->getType()->isRValueReferenceType()) {
+            silent(ESilent::MovedFromParameter, Made);
             continue;
+          }
       if (Applies & JudgeRepresentation)
         entriesRepresentation(Made, Target.id(), entriesAt(Made, Position));
       if (Applies & JudgeMember)
@@ -11118,7 +11280,6 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
                       Applies & JudgeByValue);
     }
   }
-  FreshRemovalOperand = nullptr;
 }
 
 bool entriesReferring(const FieldDecl *Field) {
@@ -11429,7 +11590,7 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
   // A member itself, or a part of one: its own rows.
   bool bMemberOwn = false, bMemberByValue = false;
   if (entriesPlace(Place, bMemberOwn, bMemberByValue))
-    return;
+    return silent(ESilent::MemberOwnRows, Made);
   // (Somewhere in an object, `&mp_State + 0`: that object.)
   while (!Solver.place(Place).Path.empty() &&
          Solver.place(Place).Path.back().Kind == EStep::Any &&
@@ -11437,7 +11598,7 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
     Place = static_cast<unsigned>(Solver.parentOf(Place));
   // (An owner's referent that is an owner being judged: judged there.)
   if (llvm::is_contained(HolderReferring, Place))
-    return;
+    return silent(ESilent::HolderJudgedAbove, Made);
   const CPlace &Object = Solver.place(Place);
   QualType Type = Solver.placeType(Place);
   // (What an owner of OwnerTypes refers to, a place that may have no type:
@@ -11445,12 +11606,12 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
   if (Type.isNull())
     Type = Referred;
   if (Type.isNull())
-    return;
+    return silent(ESilent::TypelessPlace, Made);
   Type = Type.getNonReferenceType();
   const CXXRecordDecl *Class =
       Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
   if (!Class)
-    return;
+    return silent(ESilent::NotAClass, Made);
   // The root's own local or temporary, by value: made and ended in it; but
   // what an owner of it refers to is that owner's value (the solver's
   // OwnerRefers: a copy, an assignment or a share of another owner gives
@@ -11461,22 +11622,29 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
     // replacing: what it referred to before an assignment isn't what the
     // solver's OwnerRefers joins over the whole root, so a removal through
     // it stays the own local's.)
-    if (!Class->hasDefinition() || ownedType(Class).isNull() ||
-        How == EHow::Removed)
-      return;
+    if (!Class->hasDefinition() || ownedType(Class).isNull())
+      return silent(ESilent::OwnLocalCopy, Made);
+    if (How == EHow::Removed)
+      return silent(ESilent::OwnLocalEnd, Made);
     HolderReferring.push_back(Place);
-    for (const CTarget &Target : Solver.ownerReferent(Place).Targets)
-      if (Target.kind() == ETarget::Place &&
-          !(Solver.parentOf(Target.id()) == static_cast<int>(Place) &&
-            Solver.place(Target.id()).Path.back().Kind == EStep::Deref &&
-            Solver.ownerOwnsOwn(Place)))
-      {
-        HolderReferredType = ownedType(Class);
-        entriesHolder(Made, How, Target.id(), nullptr, At, bElementsOnly,
-                      bEnds, bHeldOnly);
+    for (const CTarget &Target : Solver.ownerReferent(Place).Targets) {
+      if (Target.kind() != ETarget::Place) {
+        silent(ESilent::NotAPlace, Made);
+        continue;
       }
+      // (Its own place's `Deref`, of an owner that owns its own.)
+      if (Solver.parentOf(Target.id()) == static_cast<int>(Place) &&
+          Solver.place(Target.id()).Path.back().Kind == EStep::Deref &&
+          Solver.ownerOwnsOwn(Place)) {
+        silent(ESilent::OwnLocalCopy, Made);
+        continue;
+      }
+      HolderReferredType = ownedType(Class);
+      entriesHolder(Made, How, Target.id(), nullptr, At, bElementsOnly, bEnds,
+                    bHeldOnly);
+    }
     HolderReferring.pop_back();
-    return;
+    return handedOn();
   }
   // Of the class the instruction takes it as (or one related to it), or
   // what an owner of one owns or a container of one holds (an element),
@@ -11520,10 +11688,10 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
             Element = Argument.getAsType();
         }
         if (Element.isNull())
-          return;
+          return silent(ESilent::NotOfTheClass, Made);
         Type = Element;
       } else
-        return;
+        return silent(ESilent::NotOfTheClass, Made);
       bInside = true;
     }
   }
@@ -11544,13 +11712,13 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
     if (!llvm::is_contained(Held, Each))
       Held.push_back(Each);
   if (Held.empty())
-    return;
+    return silent(ESilent::HoldsNoFollowed, Made);
   // Generic code instantiated with the holder's class (a container's or a
   // helper's template, a generic lambda, a function object), entered only by
   // calls: its caller's call is judged (genericRoot, genericCallee: the one
   // predicate); never the actor's or the holder's own class's code.
   if (genericRoot(Place, Type))
-    return;
+    return silent(ESilent::GenericBody, Made);
   if (HolderClassesOnly)
     llvm::erase_if(Held, [&](const FieldDecl *Field) {
       const auto *Declaring = dyn_cast<CXXRecordDecl>(Field->getParent());
@@ -11559,7 +11727,7 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
                                  Declaring->getCanonicalDecl());
     });
   if (Held.empty())
-    return;
+    return silent(ESilent::NotGenericCallee, Made);
   bool bOwn = false, bByValue = false;
   size_t First = 0;
   bool bThisItself = false;
@@ -11591,8 +11759,10 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
                          ? Context.getCanonicalTagType(
                                cast<CXXRecordDecl>(Member->getParent()))
                          : Whole);
-    if (How != EHow::Away && !carries(Member, EAnnotation::ActorEntries))
+    if (How != EHow::Away && !carries(Member, EAnnotation::ActorEntries)) {
+      silent(ESilent::ClearedOnly, Made);
       continue;
+    }
     CRowFinding::EKind Kind = CRowFinding::EKind::Changed;
     // (Of a hand-out of the holders, given to generic code or handed out
     // with it: an element of a container it holds is reached through the
@@ -11602,13 +11772,23 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
         bByValue &&
         !(HolderClassesOnly && llvm::is_contained(Elements, Member) &&
           !llvm::is_contained(HeldOwn, Member));
+    // (A function of its phases on its own object; a constructor or the
+    // destructor on its own object by value.)
+    auto InItsPhase = [&] {
+      return bOwn && !bMakes && Credits && Credits->RemovesFrom &&
+             Credits->RemovesFrom(IR.Owner, Member);
+    };
     switch (How) {
     case EHow::Removed:
     case EHow::Given:
-      if (bOwn && (bMakes ? bMemberByValue
-                          : Credits && Credits->RemovesFrom &&
-                                Credits->RemovesFrom(IR.Owner, Member)))
+      if (bOwn && bMakes && bMemberByValue) {
+        silent(ESilent::MadeHere, Made);
         continue;
+      }
+      if (InItsPhase()) {
+        silent(ESilent::InItsPhase, Made);
+        continue;
+      }
       break;
     // Kept as the collection is (entriesJudge): a function of its phases may
     // keep it; a constructor or destructor gives it away (what keeps it can
@@ -11616,9 +11796,10 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
     case EHow::Kept:
       if (bOwn && bMakes && bMemberByValue)
         Kind = CRowFinding::EKind::Unfollowed;
-      else if (bOwn && !bMakes && Credits && Credits->RemovesFrom &&
-               Credits->RemovesFrom(IR.Owner, Member))
+      else if (InItsPhase()) {
+        silent(ESilent::InItsPhase, Made);
         continue;
+      }
       break;
     case EHow::KeptView:
     case EHow::Away:
@@ -11656,36 +11837,26 @@ void CVerification::entriesFinding(const CInstruction &Made, EEntriesHow How,
   // by value.
   bool bOwn = false, bByValue = false;
   const FieldDecl *Member = entriesPlace(Place, bOwn, bByValue);
-  if (!Member) {
-    entriesInside(Made, How, Place, Of, At, Key, S);
-    return;
-  }
+  if (!Member)
+    return entriesInside(Made, How, Place, Of, At, Key, S);
   // The member of a holder generic code was given (genericRoot: by a
   // parameter generic in the holder's class): judged at the callers
   // (Assignment 67, A3 and C1). Not a member of an actor: generic code given
   // the whole actor is exempt only for what it does to the whole object (its
   // ending, entriesHolder); a use of one of its annotated members is judged in
   // the body like in any function (Assignment 69, the third review's A4).
-  for (int Up = static_cast<int>(Place); Up >= 0;
-       Up = Solver.parentOf(static_cast<unsigned>(Up)))
-    if (const CPlace &Each = Solver.place(static_cast<unsigned>(Up));
-        !Each.Path.empty() && Each.Path.back().Kind == EStep::Field &&
-        Each.Path.back().Declaration == Member) {
-      if (const int Object = Solver.parentOf(static_cast<unsigned>(Up));
-          Object >= 0) {
-        const QualType ObjectType =
-            Solver.placeType(static_cast<unsigned>(Object));
-        const CXXRecordDecl *ObjectClass =
-            ObjectType.isNull()
-                ? nullptr
-                : ObjectType.getNonReferenceType()->getAsCXXRecordDecl();
-        if (!(ObjectClass && derivesFromActorClass(ObjectClass)) &&
-            genericRoot(static_cast<unsigned>(Object), ObjectType))
-          return;
-      }
-      break;
-    }
-  entriesJudge(Made, How, Member, bOwn, bByValue, Place, Of, At, Key, S);
+  if (const int Object = memberObjectOf(Place, Member); Object >= 0) {
+    const QualType ObjectType = Solver.placeType(static_cast<unsigned>(Object));
+    const CXXRecordDecl *ObjectClass =
+        ObjectType.isNull()
+            ? nullptr
+            : ObjectType.getNonReferenceType()->getAsCXXRecordDecl();
+    if (!(ObjectClass && derivesFromActorClass(ObjectClass)) &&
+        genericRoot(static_cast<unsigned>(Object), ObjectType))
+      return silent(ESilent::GenericBody, Made);
+  }
+  return entriesJudge(Made, How, Member, bOwn, bByValue, Place, Of, At, Key,
+                      S);
 }
 
 void CVerification::entriesInside(const CInstruction &Made, EEntriesHow How,
@@ -11693,7 +11864,7 @@ void CVerification::entriesInside(const CInstruction &Made, EEntriesHow How,
                                   const void *At, const COperand *Key,
                                   CState *S) {
   if (!Of)
-    return;
+    return silent(ESilent::InsideNoClass, Made);
   const unsigned Inside = Place;
   // The whole object (past a trailing `Any`).
   bool bAny = false;
@@ -11704,10 +11875,10 @@ void CVerification::entriesInside(const CInstruction &Made, EEntriesHow How,
     bAny = true;
   }
   if (!bAny)
-    return;
+    return silent(ESilent::NotTheCollection, Made);
   QualType Type = Solver.placeType(Place);
   if (Type.isNull())
-    return;
+    return silent(ESilent::TypelessPlace, Made);
   Type = Type.getNonReferenceType();
   const CXXRecordDecl *Class =
       Type->getBaseElementTypeUnsafe()->getAsCXXRecordDecl();
@@ -11716,8 +11887,12 @@ void CVerification::entriesInside(const CInstruction &Made, EEntriesHow How,
            (Each->getCanonicalDecl() == Of->getCanonicalDecl() ||
             Each->isDerivedFrom(Of) || Of->isDerivedFrom(Each));
   };
-  if (!Class || Related(Class))
-    return;
+  if (!Class)
+    return silent(ESilent::NotAClass, Made);
+  // (The object is of the instruction's class: it is what the instruction
+  // acts on, as a holder (entriesHolder), not a member's part.)
+  if (Related(Class))
+    return silent(ESilent::NotTheCollection, Made);
   llvm::SmallVector<const FieldDecl *, 2> Members;
   heldFields(
       Type,
@@ -11725,6 +11900,8 @@ void CVerification::entriesInside(const CInstruction &Made, EEntriesHow How,
         return entriesFollowed(Field) && Related(classOf(Field->getType()));
       },
       Members);
+  if (Members.empty())
+    return silent(ESilent::HoldsNoFollowed, Made);
   const CPlace &Object = Solver.place(Place);
   bool bOwn = false, bByValue = false;
   size_t First = 0;
@@ -11750,23 +11927,9 @@ void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
   // (Somewhere in the member's representation, the `Any` 3 right after it:
   // what a function of it on neither entry list gives (Assignment 68, A6),
   // of any class.)
-  bool bRepresentation = false;
-  if (Place >= 0) {
-    const CPlace &Inside = Solver.place(static_cast<unsigned>(Place));
-    // (Of a member that names its referent, past the dereference naming
-    // it, representationOf.)
-    for (size_t i = 0; i + 1 < Inside.Path.size() && !bRepresentation; ++i) {
-      if (Inside.Path[i].Kind != EStep::Field ||
-          Inside.Path[i].Declaration != Member)
-        continue;
-      size_t Next = i + 1;
-      if (entriesReferring(Member) && Inside.Path[Next].Kind == EStep::Deref)
-        ++Next;
-      bRepresentation = Next < Inside.Path.size() &&
-                        Inside.Path[Next].Kind == EStep::Any &&
-                        Inside.Path[Next].Index == 3;
-    }
-  }
+  const bool bRepresentation =
+      Place >= 0 &&
+      inRepresentation(Solver.place(static_cast<unsigned>(Place)), Member);
   if (Of && !bRepresentation) {
     QualType Type = Member->getType().getNonReferenceType();
     // (Of a pointer member that names its referent: what it points to.)
@@ -11777,7 +11940,7 @@ void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
     const CXXRecordDecl *Class = classOf(Type);
     if (!Class || !(Class->getCanonicalDecl() == Of->getCanonicalDecl() ||
                     Class->isDerivedFrom(Of)))
-      return;
+      return silent(ESilent::NotOfTheClass, Made);
   }
   // A change is a removal event of the pointers declared
   // DMibActorEntryCleared of it; of a member only they declare, nothing but
@@ -11789,18 +11952,22 @@ void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
   if (How != EHow::Away)
     entriesCleared(Made, Member, bOwn, QualType(), bLocal);
   if (bLocal)
-    return;
+    return silent(ESilent::OwnLocalCopy, Made);
   if (How != EHow::Away && !carries(Member, EAnnotation::ActorEntries))
-    return;
+    return silent(ESilent::ClearedOnly, Made);
   CRowFinding Finding;
   Finding.Kind = CRowFinding::EKind::Changed;
+  auto InItsPhase = [&] {
+    return bOwn && !bMakes && Credits && Credits->RemovesFrom &&
+           Credits->RemovesFrom(IR.Owner, Member);
+  };
   switch (How) {
   case EHow::Removed:
   case EHow::Given:
-    if (bOwn && (bMakes ? bByValue
-                        : Credits && Credits->RemovesFrom &&
-                              Credits->RemovesFrom(IR.Owner, Member)))
-      return;
+    if (bOwn && bMakes && bByValue)
+      return silent(ESilent::MadeHere, Made);
+    if (InItsPhase())
+      return silent(ESilent::InItsPhase, Made);
     // Of a member declared to lose entries by the calls that added them
     // (Owner): a removal by the key the root made fresh for that collection
     // of that object, unchanged since (per removal).
@@ -11809,7 +11976,7 @@ void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
               annotatedPhases(Member, AnnotationActorEntries);
           Phases && (*Phases & ActorPhase_Owner) && Place >= 0 &&
           entriesFreshKey(*Key, static_cast<unsigned>(Place), *S))
-        return;
+        return silent(ESilent::FreshKeyRemoval, Made);
     break;
   // A function of its phases may keep one (they only begin); a
   // constructor or destructor gives it away. A view kept is given away.
@@ -11822,18 +11989,17 @@ void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
     if (KeptInto && bOwn &&
         annotatedPhases(KeptInto, AnnotationActorEntries) ==
             annotatedPhases(Member, AnnotationActorEntries))
-      return;
+      return silent(ESilent::KeptIntoOwn, Made);
     if ((bOwn && bMakes && bByValue) || How == EHow::KeptView)
       Finding.Kind = CRowFinding::EKind::Unfollowed;
-    if (bOwn && !bMakes && Credits && Credits->RemovesFrom &&
-        Credits->RemovesFrom(IR.Owner, Member))
-      return;
+    if (InItsPhase())
+      return silent(ESilent::InItsPhase, Made);
     break;
   case EHow::Away:
     Finding.Kind = CRowFinding::EKind::Unfollowed;
     break;
   }
-  entriesReport(Made, Finding.Kind, Member, At);
+  return entriesReport(Made, Finding.Kind, Member, At);
 }
 
 void CVerification::entriesRepresentation(const CInstruction &Made,
@@ -11841,59 +12007,60 @@ void CVerification::entriesRepresentation(const CInstruction &Made,
   const CPlace &Written = Solver.place(Place);
   // The last member the rows follow with a field of its own class (or a
   // base's) right after it, past base steps.
-  for (int i = static_cast<int>(Written.Path.size()) - 2; i >= 0; --i) {
-    const CStep &Step = Written.Path[i];
-    const auto *Member = dyn_cast_or_null<FieldDecl>(Step.Declaration);
-    if (Step.Kind != EStep::Field || !Member || !entriesFollowed(Member))
-      continue;
-    size_t Next = 0;
-    const CXXRecordDecl *Collection = representationOf(
-        Written.Path, static_cast<size_t>(i), Member, Next);
-    if (!Collection || Next >= Written.Path.size())
-      return;
-    // (Somewhere in its representation, what a function of it on neither
-    // entry list gives, `*mp_Map.f_Unlisted() = 0`: `Any` 3; else a data
-    // member of its class.)
-    if (!(Written.Path[Next].Kind == EStep::Any &&
-          Written.Path[Next].Index == 3)) {
-      if (Written.Path[Next].Kind != EStep::Field)
-        return;
-      const auto *Data =
-          dyn_cast_or_null<FieldDecl>(Written.Path[Next].Declaration);
-      const auto *Declaring =
-          Data ? dyn_cast<CXXRecordDecl>(Data->getParent()) : nullptr;
-      if (!Declaring || !Collection->hasDefinition() ||
-          !(Declaring->getCanonicalDecl() == Collection->getCanonicalDecl() ||
-            Collection->isDerivedFrom(Declaring)))
-        return;
-    }
-    // Of the root's own local by value: the copy's own collection.
-    if ((Written.Root == ERoot::Local || Written.Root == ERoot::Temporary) &&
-        std::none_of(Written.Path.begin(), Written.Path.begin() + i,
-                     [](const CStep &Each) {
-                       return Each.Kind == EStep::Deref ||
-                              Each.Kind == EStep::Any;
-                     }))
-      return;
-    // From inside its class (or one derived from it) it is its own code.
-    if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
-        Method && (Method->getParent()->getCanonicalDecl() ==
-                       Collection->getCanonicalDecl() ||
-                   Method->getParent()->isDerivedFrom(Collection)))
-      return;
-    bool bOwn = false, bByValue = false;
-    size_t First = 0;
-    bool bThisItself = false;
-    const CXXRecordDecl *Start = nullptr;
-    if (entriesOwnRoot(Written, First, bThisItself, Start))
-      entriesOwnPath(Written, First, static_cast<size_t>(i) + 1, bThisItself,
-                     Start, bOwn, bByValue);
-    entriesJudge(Made,
-                 pastOwnPointer(Written, Member) ? EEntriesHow::Away
-                                                 : EEntriesHow::Removed,
-                 Member, bOwn, bByValue, -1, nullptr, At, nullptr, nullptr);
-    return;
+  int i = static_cast<int>(Written.Path.size()) - 2;
+  while (i >= 0 && !(Written.Path[i].Kind == EStep::Field &&
+                     entriesFollowed(Written.Path[i].Declaration)))
+    --i;
+  if (i < 0)
+    return silent(ESilent::NotRepresentation, Made);
+  const auto *Member = cast<FieldDecl>(Written.Path[i].Declaration);
+  size_t Next = 0;
+  const CXXRecordDecl *Collection =
+      representationOf(Written.Path, static_cast<size_t>(i), Member, Next);
+  if (!Collection || Next >= Written.Path.size())
+    return silent(ESilent::NotRepresentation, Made);
+  // (Somewhere in its representation, what a function of it on neither
+  // entry list gives, `*mp_Map.f_Unlisted() = 0`: `Any` 3; else a data
+  // member of its class.)
+  if (!(Written.Path[Next].Kind == EStep::Any &&
+        Written.Path[Next].Index == 3)) {
+    if (Written.Path[Next].Kind != EStep::Field)
+      return silent(ESilent::NotRepresentation, Made);
+    const auto *Data =
+        dyn_cast_or_null<FieldDecl>(Written.Path[Next].Declaration);
+    const auto *Declaring =
+        Data ? dyn_cast<CXXRecordDecl>(Data->getParent()) : nullptr;
+    if (!Declaring || !Collection->hasDefinition() ||
+        !(Declaring->getCanonicalDecl() == Collection->getCanonicalDecl() ||
+          Collection->isDerivedFrom(Declaring)))
+      return silent(ESilent::NotRepresentation, Made);
   }
+  // Of the root's own local by value: the copy's own collection.
+  if ((Written.Root == ERoot::Local || Written.Root == ERoot::Temporary) &&
+      std::none_of(Written.Path.begin(), Written.Path.begin() + i,
+                   [](const CStep &Each) {
+                     return Each.Kind == EStep::Deref ||
+                            Each.Kind == EStep::Any;
+                   }))
+    return silent(ESilent::OwnLocalCopy, Made);
+  // From inside its class (or one derived from it) it is its own code.
+  if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
+      Method && (Method->getParent()->getCanonicalDecl() ==
+                     Collection->getCanonicalDecl() ||
+                 Method->getParent()->isDerivedFrom(Collection)))
+    return silent(ESilent::RepresentationOwnCode, Made);
+  bool bOwn = false, bByValue = false;
+  size_t First = 0;
+  bool bThisItself = false;
+  const CXXRecordDecl *Start = nullptr;
+  if (entriesOwnRoot(Written, First, bThisItself, Start))
+    entriesOwnPath(Written, First, static_cast<size_t>(i) + 1, bThisItself,
+                   Start, bOwn, bByValue);
+  return entriesJudge(Made,
+                      pastOwnPointer(Written, Member) ? EEntriesHow::Away
+                                                      : EEntriesHow::Removed,
+                      Member, bOwn, bByValue, -1, nullptr, At, nullptr,
+                      nullptr);
 }
 
 const FieldDecl *CVerification::entriesStorage(unsigned Place, bool &bOwn,
@@ -11983,34 +12150,45 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
   // The type through which the places of this depth are taken: a reference
   // or pointer to them (null: what can't be told).
   QualType Type = Through;
+  if (Places.empty())
+    return silent(ESilent::NotAPlace, Made);
   for (unsigned Depth = 0; !Places.empty(); ++Depth) {
     QualType Pointee;
     if (!Type.isNull()) {
       if (!Type->isReferenceType() && !Type->isAnyPointerType() &&
           !Type->isBlockPointerType())
-        return;
+        return silent(ESilent::ByValueDepth, Made);
       Pointee = Type->getPointeeType();
     }
     // (What a pointer to `void` points to can be anything: as unknown.)
     const bool bAny = Pointee.isNull() || Pointee->isVoidType();
-    if (Depth >= From && (Pointee.isNull() || !Pointee.isConstQualified())) {
+    if (Depth < From)
+      silent(ESilent::JudgedAbove, Made);
+    else if (!Pointee.isNull() && Pointee.isConstQualified())
+      silent(ESilent::ConstView, Made);
+    else {
       const CXXRecordDecl *Of = bAny ? nullptr : classOf(Pointee);
       for (const CTarget &Target : Places) {
-        if (!Target.mut())
+        if (!Target.mut()) {
+          silent(ESilent::ConstView, Made);
           continue;
+        }
         const unsigned Place = Target.id();
         // (What the path limit cut, judged here: the root is refused.)
         if (Solver.phaseCutPlace(Place))
           Solver.noteCutJudged();
         if (Generic) {
           llvm::SmallVector<const CXXRecordDecl *, 4> Classes;
-          if (!entryOfFollowed(Solver.place(Place)) &&
-              genericCallee(Generic, GenericIndex, holderTypeOf(Place),
-                            Classes)) {
-            HolderClassesOnly = &Classes;
-            entriesHolder(Made, How, Place, nullptr, At, false, false, false);
-            HolderClassesOnly = nullptr;
+          if (entryOfFollowed(Solver.place(Place))) {
+            silent(ESilent::EntryNotView, Made);
+            continue;
           }
+          if (!genericCallee(Generic, GenericIndex, holderTypeOf(Place),
+                             Classes)) {
+            silent(ESilent::NotGenericCallee, Made);
+            continue;
+          }
+          entriesHolderOf(Classes, Made, How, Place, At);
           continue;
         }
         bool bOwn = false, bByValue = false;
@@ -12025,6 +12203,9 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
             continue;
           }
         entriesFinding(Made, How, Place, Of, At);
+        // (Of the view relation's holders only, bHolders.)
+        if (!bHolders)
+          continue;
         // (A holder, not an actor: every hand-out row applies to it as to
         // the collection; an actor's own members and holders are no view
         // the relation takes, as the collection in it isn't.)
@@ -12043,52 +12224,43 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
         // a return, the object the function was called on: its caller's.)
         // (Not the dereference of what names the own object, a closure's
         // `this` capture: its own.)
-        size_t OwnFirst = 0;
-        bool bOwnThis = false;
-        const CXXRecordDecl *OwnClass = nullptr;
-        const bool bOwnRoot = entriesOwnRoot(Solver.place(Place), OwnFirst,
-                                             bOwnThis, OwnClass);
-        bool bLoaded = false;
-        for (int At = static_cast<int>(Place); At >= 0 && !bLoaded;
-             At = Solver.parentOf(static_cast<unsigned>(At))) {
-          const CPlace &Each = Solver.place(static_cast<unsigned>(At));
-          if (Each.Path.empty() || Each.Path.back().Kind != EStep::Deref ||
-              (bOwnRoot && Each.Path.size() <= OwnFirst))
-            continue;
-          const int Pointer = Solver.parentOf(static_cast<unsigned>(At));
-          const bool bParameter =
-              Each.Path.size() == 1 && Each.Root == ERoot::Local &&
-              isa_and_nonnull<ParmVarDecl>(
-                  static_cast<const Decl *>(Each.Anchor));
-          const CXXRecordDecl *Owner =
-              Pointer >= 0
-                  ? classOf(Solver.placeType(static_cast<unsigned>(Pointer)))
-                  : nullptr;
-          bLoaded = !bParameter && !(Owner && !ownedType(Owner).isNull());
+        if (entryOfFollowed(Named)) {
+          silent(ESilent::EntryNotView, Made);
+          continue;
         }
-        const bool bNamed =
-            !entryOfFollowed(Named) && !bLoaded &&
-            !(Made.Op == EOp::Ret && Named.Root == ERoot::This &&
-              llvm::all_of(Named.Path, [](const CStep &Step) {
-                return Step.Kind == EStep::Base;
-              }));
-        if (const QualType Holder = holderTypeOf(Place);
-            bHolders && bNamed && !Holder.isNull() &&
-            !(classOf(Holder) && derivesFromActorClass(classOf(Holder)))) {
-          llvm::SmallVector<const CXXRecordDecl *, 4> Classes, Holders;
-          holderClasses(
-              Holder,
-              [](const FieldDecl *Field) { return entriesFollowed(Field); },
-              Classes);
-          for (const CXXRecordDecl *Class : Classes)
-            if (!derivesFromActorClass(Class))
-              Holders.push_back(Class);
-          if (!Holders.empty()) {
-            HolderClassesOnly = &Holders;
-            entriesHolder(Made, How, Place, nullptr, At, false, false, false);
-            HolderClassesOnly = nullptr;
-          }
+        if (loadedHolder(Place)) {
+          silent(ESilent::LoadedHolder, Made);
+          continue;
         }
+        if (Made.Op == EOp::Ret && Named.Root == ERoot::This &&
+            llvm::all_of(Named.Path, [](const CStep &Step) {
+              return Step.Kind == EStep::Base;
+            })) {
+          silent(ESilent::ReturnOwnObject, Made);
+          continue;
+        }
+        const QualType Holder = holderTypeOf(Place);
+        if (Holder.isNull()) {
+          silent(ESilent::TypelessPlace, Made);
+          continue;
+        }
+        if (classOf(Holder) && derivesFromActorClass(classOf(Holder))) {
+          silent(ESilent::ActorNotHolder, Made);
+          continue;
+        }
+        llvm::SmallVector<const CXXRecordDecl *, 4> Classes, Holders;
+        holderClasses(
+            Holder,
+            [](const FieldDecl *Field) { return entriesFollowed(Field); },
+            Classes);
+        for (const CXXRecordDecl *Class : Classes)
+          if (!derivesFromActorClass(Class))
+            Holders.push_back(Class);
+        if (Holders.empty()) {
+          silent(ESilent::ActorNotHolder, Made);
+          continue;
+        }
+        entriesHolderOf(Holders, Made, How, Place, At);
       }
     }
     // The next depth: what they hold, while what they are taken as is a
@@ -12099,7 +12271,7 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
     if (!bAny && !Pointee->isReferenceType() && !Pointee->isAnyPointerType() &&
         !Pointee->isBlockPointerType()) {
       if (!Generic || !Pointee->isRecordType())
-        return;
+        return silent(ESilent::ByValueDepth, Made);
       Type = QualType();
     } else
       Type = bAny ? QualType() : Pointee;
@@ -12110,16 +12282,53 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
       const QualType Own = Solver.placeType(Target.id());
       const bool bRecord =
           !Own.isNull() && Own.getNonReferenceType()->isRecordType();
-      if (Generic ? bRecord && !Solver.cellObject(Target.id())
-                  : (bAny && bRecord) || !entriesStoreFollowed(Target.id()))
-        continue;
-      Held.add(Target.withMut(true));
+      if (!(Generic ? bRecord && !Solver.cellObject(Target.id())
+                    : (bAny && bRecord) || !entriesStoreFollowed(Target.id())))
+        Held.add(Target.withMut(true));
     }
     Places.clear();
     if (Held.Targets.empty())
-      return;
+      return silent(ESilent::NoDeeperView, Made);
     Add(Solver.load(S, Held));
   }
+  return silent(ESilent::NoDeeperView, Made);
+}
+
+void CVerification::entriesHolderOf(
+    llvm::ArrayRef<const CXXRecordDecl *> Classes, const CInstruction &Made,
+    EEntriesHow How, unsigned Place, const void *At) {
+  const llvm::SmallVector<const CXXRecordDecl *, 4> Only(Classes.begin(),
+                                                         Classes.end());
+  HolderClassesOnly = &Only;
+  auto Reset = llvm::make_scope_exit([&] { HolderClassesOnly = nullptr; });
+  return entriesHolder(Made, How, Place, nullptr, At, false, false, false);
+}
+
+bool CVerification::loadedHolder(unsigned Place) const {
+  // (Not the dereference of what names the own object, a closure's `this`
+  // capture: its own.)
+  size_t OwnFirst = 0;
+  bool bOwnThis = false;
+  const CXXRecordDecl *OwnClass = nullptr;
+  const bool bOwnRoot =
+      entriesOwnRoot(Solver.place(Place), OwnFirst, bOwnThis, OwnClass);
+  for (int At = static_cast<int>(Place); At >= 0;
+       At = Solver.parentOf(static_cast<unsigned>(At))) {
+    const CPlace &Each = Solver.place(static_cast<unsigned>(At));
+    if (Each.Path.empty() || Each.Path.back().Kind != EStep::Deref ||
+        (bOwnRoot && Each.Path.size() <= OwnFirst))
+      continue;
+    const int Pointer = Solver.parentOf(static_cast<unsigned>(At));
+    const bool bParameter =
+        Each.Path.size() == 1 && Each.Root == ERoot::Local &&
+        isa_and_nonnull<ParmVarDecl>(static_cast<const Decl *>(Each.Anchor));
+    const CXXRecordDecl *Owner =
+        Pointer >= 0 ? classOf(Solver.placeType(static_cast<unsigned>(Pointer)))
+                     : nullptr;
+    if (!bParameter && !(Owner && !ownedType(Owner).isNull()))
+      return true;
+  }
+  return false;
 }
 
 bool CVerification::entriesStoreFollowed(unsigned Place) {
@@ -12194,6 +12403,90 @@ bool CVerification::entriesOwnLocal(unsigned Place) const {
   return true;
 }
 
+llvm::StringRef silentName(ESilent Reason) {
+  switch (Reason) {
+#define D(Name)                                                                \
+  case ESilent::Name:                                                          \
+    return #Name;
+    D(NoPhaseRows)
+    D(ClosureNeverMade)
+    D(ImplicitCopyRoot)
+    D(FollowedValue)
+    D(NoOperandUse)
+    D(MemberPointerReported)
+    D(ListsHarmless)
+    D(HandleFact)
+    D(JudgedAbove)
+    D(GivesBack)
+    D(CalleeConvertsNothing)
+    D(ConstConversion)
+    D(CastBack)
+    D(StoreFollowed)
+    D(BeforeCaptures)
+    D(NotAPlace)
+    D(ConstView)
+    D(MovedFromParameter)
+    D(NotTheCollection)
+    D(NotAClass)
+    D(TypelessPlace)
+    D(MemberOwnRows)
+    D(HoldsNoFollowed)
+    D(NotOfTheClass)
+    D(OwnLocalCopy)
+    D(OwnLocalEnd)
+    D(HolderJudgedAbove)
+    D(GenericBody)
+    D(NotGenericCallee)
+    D(ClearedOnly)
+    D(InItsPhase)
+    D(MadeHere)
+    D(FreshKeyRemoval)
+    D(KeptIntoOwn)
+    D(InsideNoClass)
+    D(ByValueDepth)
+    D(NoDeeperView)
+    D(LoadedHolder)
+    D(EntryNotView)
+    D(ActorNotHolder)
+    D(ReturnOwnObject)
+    D(NoHandles)
+    D(HandleReassigned)
+    D(RangeLoop)
+    D(NotTheHandle)
+    D(HandleOwnCode)
+    D(HandleCarried)
+    D(StandardInert)
+    D(HandleNotKept)
+    D(ClearedNotARemoval)
+    D(ClearedAtRemoval)
+    D(UnlinkedWithin)
+    D(RepresentationOwnCode)
+    D(NotRepresentation)
+#undef D
+  }
+  return "";
+}
+
+void CVerification::silent(ESilent Reason, const CInstruction &Made) {
+  if (!Credits || !Credits->Silences)
+    return;
+  // (Its position in the root's IR: the instruction's block and index.)
+  if (InstructionAt.empty())
+    for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block)
+      for (unsigned Index = 0; Index < IR.Blocks[Block].Instructions.size();
+           ++Index)
+        InstructionAt[&IR.Blocks[Block].Instructions[Index]] = {Block, Index};
+  CSilence Silence;
+  Silence.Root = IR.Owner;
+  Silence.Reason = Reason;
+  Silence.At = Made.Source;
+  if (const auto At = InstructionAt.find(&Made); At != InstructionAt.end()) {
+    Silence.Block = At->second.first;
+    Silence.Index = At->second.second;
+  }
+  Credits->Silences(Silence);
+}
+
 void CVerification::entriesReport(const CInstruction &Made,
                                   CRowFinding::EKind Kind,
                                   const FieldDecl *Member, const void *At) {
@@ -12208,40 +12501,12 @@ void CVerification::entriesReport(const CInstruction &Made,
   Report(Finding);
 }
 
-void CVerification::entriesCleared(const CInstruction &Made,
-                                   const FieldDecl *Member, bool bOwn,
-                                   QualType Whole, bool bLocal) {
-  const llvm::ArrayRef<const FieldDecl *> Pointers =
-      entryClearedPointers(Member);
-  // (Of the root's own local by value, `A.m_Items` of `CHolder A;`: its own
-  // object, as the walk's record leaves it.)
-  if (Pointers.empty() || bLocal ||
-      !hasRow(Rows, EAnnotation::ActorEntryCleared, ECell::Sink,
-              ESite::Removal))
-    return;
-  // In the constructor or destructor of its class (or one derived from it),
-  // or a default member initializer's root, on its own object: none.
-  if (const CXXRecordDecl *Makes = madeClass(); bOwn && Makes)
-    if (const auto *Class = dyn_cast<CXXRecordDecl>(Member->getParent());
-        Class && (Makes == Class->getCanonicalDecl() ||
-                  (Makes->hasDefinition() &&
-                   Makes->getDefinition()->isDerivedFrom(Class))))
-      return;
-  // An object ended or replaced as a whole that holds the pointers too.
-  if (!Whole.isNull() && llvm::all_of(Pointers, [&](const FieldDecl *Pointer) {
-        llvm::SmallVector<const FieldDecl *, 1> Held;
-        heldFields(
-            Whole, [&](const FieldDecl *Each) { return Each == Pointer; },
-            Held);
-        return !Held.empty();
-      }))
-    return;
-  // The removal is the call or construction (an argument's or a result's
-  // instruction isn't, nor the end of a lifetime a destructor's call makes).
-  switch (Made.Op) {
+/// Whether \p Op is a call or a construction (a removal's instruction).
+static bool callOrConstruct(EOp Op) {
+  switch (Op) {
   case EOp::Call:
   case EOp::Construct:
-    break;
+    return true;
   case EOp::EndLife:
   case EOp::Ends:
   case EOp::Field:
@@ -12270,14 +12535,54 @@ void CVerification::entriesCleared(const CInstruction &Made,
   case EOp::Default:
   case EOp::Unknown:
   case EOp::Point:
-    return;
+    return false;
   }
+  return false;
+}
+
+void CVerification::entriesCleared(const CInstruction &Made,
+                                   const FieldDecl *Member, bool bOwn,
+                                   QualType Whole, bool bLocal) {
+  const llvm::ArrayRef<const FieldDecl *> Pointers =
+      entryClearedPointers(Member);
+  if (Pointers.empty())
+    return silent(ESilent::ClearedNotARemoval, Made);
+  // (Of the root's own local by value, `A.m_Items` of `CHolder A;`: its own
+  // object, as the walk's record leaves it.)
+  if (bLocal)
+    return silent(ESilent::OwnLocalCopy, Made);
+  if (!hasRow(Rows, EAnnotation::ActorEntryCleared, ECell::Sink,
+              ESite::Removal))
+    return silent(ESilent::NoPhaseRows, Made);
+  // In the constructor or destructor of its class (or one derived from it),
+  // or a default member initializer's root, on its own object: none.
+  if (const CXXRecordDecl *Makes = madeClass(); bOwn && Makes)
+    if (const auto *Class = dyn_cast<CXXRecordDecl>(Member->getParent());
+        Class && (Makes == Class->getCanonicalDecl() ||
+                  (Makes->hasDefinition() &&
+                   Makes->getDefinition()->isDerivedFrom(Class))))
+      return silent(ESilent::MadeHere, Made);
+  // An object ended or replaced as a whole that holds the pointers too.
+  if (!Whole.isNull() && llvm::all_of(Pointers, [&](const FieldDecl *Pointer) {
+        llvm::SmallVector<const FieldDecl *, 1> Held;
+        heldFields(
+            Whole, [&](const FieldDecl *Each) { return Each == Pointer; },
+            Held);
+        return !Held.empty();
+      }))
+    return silent(ESilent::ClearedNotARemoval, Made);
+  // The removal is the call or construction (an argument's or a result's
+  // instruction isn't, nor the end of a lifetime a destructor's call makes).
+  if (!callOrConstruct(Made.Op))
+    return silent(ESilent::ClearedNotARemoval, Made);
   if (!ClearedDone.insert({&Made, Member}).second)
-    return;
+    return silent(ESilent::ClearedNotARemoval, Made);
   const unsigned Block = CurrentBlock, Index = CurrentIndex;
-  verifyRemoval(Block, Index, Member, /*bThroughMoves=*/true);
-  CurrentBlock = Block;
-  CurrentIndex = Index;
+  auto Restore = llvm::make_scope_exit([&] {
+    CurrentBlock = Block;
+    CurrentIndex = Index;
+  });
+  return verifyRemoval(Block, Index, Member, /*bThroughMoves=*/true);
 }
 
 /// Whether \p Place names one object: no step to any element or into an
@@ -13449,7 +13754,7 @@ bool CVerification::freshKeyRoot(const FieldDecl *Member) {
 void CVerification::entriesUnlinked(const CInstruction &Made, CState &S,
                                     const COperand &Entry) {
   if (Made.Operands.empty())
-    return;
+    return silent(ESilent::NoOperandUse, Made);
   // The places of the receiving list (the object of the call).
   llvm::SmallVector<unsigned, 2> Receiving;
   if (Made.Operands[0].Kind == EOperand::Register) {
@@ -13482,31 +13787,24 @@ void CVerification::entriesUnlinked(const CInstruction &Made, CState &S,
   bool bKnown = false;
   auto Removed = [&](unsigned Place) {
     if (llvm::any_of(Receiving, [&](unsigned List) { return In(Place, List); }))
-      return;
+      return silent(ESilent::UnlinkedWithin, Made);
     // (An entry unlinked from its collection: a removal from that collection,
     // the one its last entry step is of.)
-    for (unsigned Up = Place;;) {
-      const CPlace &Each = Solver.place(Up);
-      if (!Each.Path.empty() && Each.Path.back().Kind == EStep::Element &&
-          Each.Path.back().Index == EntryIndex && Solver.parentOf(Up) >= 0) {
-        Place = static_cast<unsigned>(Solver.parentOf(Up));
-        break;
-      }
-      if (Solver.parentOf(Up) < 0)
-        break;
-      Up = static_cast<unsigned>(Solver.parentOf(Up));
-    }
-    entriesFinding(Made, EEntriesHow::Removed, Place, nullptr);
+    return entriesFinding(Made, EEntriesHow::Removed, entryCollectionOf(Place),
+                          nullptr);
   };
   for (const CTarget &Target : Solver.valueOf(S, Entry).Targets) {
-    if (Target.kind() != ETarget::Place)
+    if (Target.kind() != ETarget::Place) {
+      silent(ESilent::NotAPlace, Made);
       continue;
+    }
     // What an iterator or a view of a member gives (its handle's sources).
     if (const auto Found = HandleSources.find(Target.id());
         Found != HandleSources.end()) {
       bKnown = true;
       for (const CHandleOf &Source : Found->second)
         Removed(Source.Place);
+      handedOn();
       continue;
     }
     const CPlace &Place = Solver.place(Target.id());
@@ -13533,34 +13831,40 @@ void CVerification::entriesUnlinked(const CInstruction &Made, CState &S,
                           0),
                  Context);
     });
-    if (!bInList)
+    if (!bInList) {
+      silent(ESilent::UnlinkedWithin, Made);
       continue;
+    }
     bKnown = true;
     Removed(Target.id());
   }
-  if (bKnown || !Credits || !Credits->EachAnnotated)
-    return;
+  if (bKnown)
+    return handedOn();
+  if (!Credits || !Credits->EachAnnotated)
+    return silent(ESilent::NoPhaseRows, Made);
   // Of an entry whose list can't be told (a parameter, what a call gave): by
   // type, as the walk has it, a removal from every member declared
   // DMibActorEntries of the receiving list's class, on the own object.
   const CXXRecordDecl *Class = classOf(Made.ObjectType);
   if (!Class)
-    return;
+    return silent(ESilent::NotAClass, Made);
   Credits->EachAnnotated([&](const Decl *Declared) {
     const auto *Field = dyn_cast<FieldDecl>(Declared);
     if (!Field || !entriesFollowed(Field))
-      return;
+      return silent(ESilent::NotTheCollection, Made);
     const CXXRecordDecl *Of = Field->getType()
                                   ->getBaseElementTypeUnsafe()
                                   ->getAsCXXRecordDecl();
     if (!Of || Of->getCanonicalDecl() != Class->getCanonicalDecl())
-      return;
+      return silent(ESilent::NotOfTheClass, Made);
     entriesCleared(Made, Field, true, QualType());
-    if (!carries(Field, EAnnotation::ActorEntries) ||
-        (Credits->RemovesFrom && Credits->RemovesFrom(IR.Owner, Field)))
-      return;
-    entriesReport(Made, CRowFinding::EKind::Changed, Field);
+    if (!carries(Field, EAnnotation::ActorEntries))
+      return silent(ESilent::ClearedOnly, Made);
+    if (Credits->RemovesFrom && Credits->RemovesFrom(IR.Owner, Field))
+      return silent(ESilent::InItsPhase, Made);
+    return entriesReport(Made, CRowFinding::EKind::Changed, Field);
   });
+  return handedOn();
 }
 
 /// The handle a call makes by \p Effect, of a collection or of a handle of
@@ -13603,7 +13907,7 @@ void CVerification::entriesHandles(const CInstruction &Made, CState &S) {
             bHandleRoot = true;
   }
   if (!*bHandleRoot)
-    return;
+    return silent(ESilent::NoHandles, Made);
   // The places an operand designates: the place itself (a glvalue, its
   // address, a whole object copied), or the places of a register's value.
   auto PlacesOf = [&](const COperand &Operand,
@@ -13764,7 +14068,7 @@ void CVerification::addHandle(unsigned Place, CHandleOf Source,
     if (Made.Target.Kind != EOperand::Place &&
         Made.Target.Kind != EOperand::Object &&
         Made.Target.Kind != EOperand::Address)
-      return;
+      return silent(ESilent::HandleNotKept, Made);
     Place = Made.Target.Id;
   }
   const CPlace &Object = Solver.place(Place);
@@ -13780,20 +14084,20 @@ void CVerification::addHandle(unsigned Place, CHandleOf Source,
           bFollowed = false;
   // (Made where a function's result is: returned, Kept; anywhere else:
   // stored into memory, a view kept.)
-  if (!bFollowed) {
-    entriesFinding(Made,
-                   Object.Root == ERoot::ReturnSlot ? EEntriesHow::Kept
-                                                    : EEntriesHow::KeptView,
-                   Source.Place, nullptr, entriesAt(Made, ~0u));
-    return;
-  }
+  if (!bFollowed)
+    return entriesFinding(Made,
+                          Object.Root == ERoot::ReturnSlot
+                              ? EEntriesHow::Kept
+                              : EEntriesHow::KeptView,
+                          Source.Place, nullptr, entriesAt(Made, ~0u));
   // (What made it a handle here: a use is of the handle only where one of
   // them reaches it, entriesHandleReaches.)
   if (auto &Makings = HandleMakings[Place]; !llvm::is_contained(Makings, &Made))
     Makings.push_back(&Made);
   auto &Sources = HandleSources[Place];
+  // (Already a handle of that source: its uses were judged as one.)
   if (llvm::is_contained(Sources, Source))
-    return;
+    return handedOn();
   Sources.push_back(Source);
   // The objects that hold it (its parents): a use of one is a use of it.
   llvm::SmallVector<unsigned, 2> Holders;
@@ -13884,7 +14188,7 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
   // (A handle local assigned another object since every making that made
   // it one is no longer the handle there.)
   if (!entriesHandleReaches(Made, Place))
-    return;
+    return silent(ESilent::HandleReassigned, Made);
   const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
   // The hidden `__begin` and `__end` of a range-based `for` (as the members
@@ -13904,31 +14208,27 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
   case EOp::Construct: {
     // What a range-based `for` makes its hidden iterators with, given the
     // range (a free or member `begin` or `end`): iterators of the same.
-    if (RangeIterator(Made.Target)) {
-      addHandle(~0u, {Source.Place, EListReceiver::Iterator}, Made);
-      return;
-    }
+    if (RangeIterator(Made.Target))
+      return addHandle(~0u, {Source.Place, EListReceiver::Iterator}, Made);
     // Given, as one of them, to what the language calls (a comparison); as
     // the object of a member function, judged by its fact (below): the loop
     // variable can be the iterator itself (an `operator*` giving it).
     if (RangeIterator({EOperand::Place, Place}) &&
         !(Made.Op == EOp::Call && Position == 0 && Method &&
           !isa<CXXConstructorDecl>(Method)))
-      return;
+      return silent(ESilent::RangeLoop, Made);
     // A copy or a move of it: another handle of the collection.
     if (Made.Op == EOp::Construct && Position == 0 &&
         isa_and_nonnull<CXXConstructorDecl>(Callee) &&
-        cast<CXXConstructorDecl>(Callee)->isCopyOrMoveConstructor()) {
-      addHandle(~0u, Source, Made);
-      return;
-    }
+        cast<CXXConstructorDecl>(Callee)->isCopyOrMoveConstructor())
+      return addHandle(~0u, Source, Made);
     // Assigned from by a copy or move assignment: the object assigned
     // becomes a handle (HandleAssigned, judged where it is), not a hand-out.
     if (Made.Op == EOp::Call && Position == 1 && Method &&
         Method->isImplicitObjectMemberFunction() &&
         (Method->isCopyAssignmentOperator() ||
          Method->isMoveAssignmentOperator()))
-      return;
+      return silent(ESilent::HandleCarried, Made);
     // Its object: what the call does as the handle it is (its fact as a
     // view or as an iterator).
     if (Made.Op == EOp::Call && Position == 0 && Method &&
@@ -13944,7 +14244,7 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
       const CXXRecordDecl *Own = classOf(Solver.placeType(Place));
       if (Written && Written->hasDefinition() && Own &&
           !handleClassRelated(Written, Own, 0))
-        return;
+        return silent(ESilent::NotTheHandle, Made);
       // A closure's call operator whose body is a root of its own (a lambda
       // not called in place, IR.Leaving): what its captures hold isn't
       // followed there, the handle is given to it (the review's B9:
@@ -13955,72 +14255,67 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
             return Leaving->getLambdaClass() &&
                    Leaving->getLambdaClass()->getCanonicalDecl() ==
                        Method->getParent()->getCanonicalDecl();
-          })) {
-        entriesFinding(Made, EEntriesHow::Given, Source.Place, nullptr,
-                       entriesAt(Made, Position));
-        return;
-      }
-      for (const CInstruction::CListFact &Fact : Made.ListEffects) {
-        if (Fact.Operand != 0 || Fact.Receiver != Source.Kind)
-          continue;
-        switch (Fact.Effect) {
-        case EListEffect::Consumes:
-        case EListEffect::MovesElements:
-        case EListEffect::Removes:
-          entriesFinding(Made, EEntriesHow::Removed, Source.Place, nullptr,
-                         entriesAt(Made, Position));
-          return;
-        case EListEffect::MakesIterator:
-          addHandle(~0u, {Source.Place, EListReceiver::Iterator}, Made);
-          return;
-        case EListEffect::MakesView:
-          addHandle(~0u, {Source.Place, EListReceiver::View}, Made);
-          return;
-        // What gives the collection or what isn't followed: given away.
-        case EListEffect::IsCollection:
-        case EListEffect::GivesUnfollowed:
-        case EListEffect::Virtual:
-        case EListEffect::GivenCallable:
-        case EListEffect::NotListed:
-          entriesFinding(Made, EEntriesHow::Away, Source.Place, nullptr,
-                         entriesAt(Made, Position));
-          return;
-        case EListEffect::ConstObject:
-        case EListEffect::Lookup:
-        case EListEffect::Adds:
-        case EListEffect::MakesValue:
-        case EListEffect::ElementAccess:
-        case EListEffect::Harmless:
-        case EListEffect::UnlinksEntry:
-        case EListEffect::Copies:
-          return;
-        }
-      }
+          }))
+        return entriesFinding(Made, EEntriesHow::Given, Source.Place, nullptr,
+                              entriesAt(Made, Position));
+      // (Its object's fact as the handle it is.)
+      const auto *Fact = llvm::find_if(
+          Made.ListEffects, [&](const CInstruction::CListFact &Each) {
+            return Each.Operand == 0 && Each.Receiver == Source.Kind;
+          });
       // (No fact: a call the lowering didn't classify, given away.)
-      entriesFinding(Made, EEntriesHow::Away, Source.Place, nullptr,
-                     entriesAt(Made, Position));
-      return;
+      if (Fact == Made.ListEffects.end())
+        return entriesFinding(Made, EEntriesHow::Away, Source.Place, nullptr,
+                              entriesAt(Made, Position));
+      switch (Fact->Effect) {
+      case EListEffect::Consumes:
+      case EListEffect::MovesElements:
+      case EListEffect::Removes:
+        return entriesFinding(Made, EEntriesHow::Removed, Source.Place,
+                              nullptr, entriesAt(Made, Position));
+      case EListEffect::MakesIterator:
+        return addHandle(~0u, {Source.Place, EListReceiver::Iterator}, Made);
+      case EListEffect::MakesView:
+        return addHandle(~0u, {Source.Place, EListReceiver::View}, Made);
+      // What gives the collection or what isn't followed: given away.
+      case EListEffect::IsCollection:
+      case EListEffect::GivesUnfollowed:
+      case EListEffect::Virtual:
+      case EListEffect::GivenCallable:
+      case EListEffect::NotListed:
+        return entriesFinding(Made, EEntriesHow::Away, Source.Place, nullptr,
+                              entriesAt(Made, Position));
+      case EListEffect::ConstObject:
+      case EListEffect::Lookup:
+      case EListEffect::Adds:
+      case EListEffect::MakesValue:
+      case EListEffect::ElementAccess:
+      case EListEffect::Harmless:
+      case EListEffect::UnlinksEntry:
+      case EListEffect::Copies:
+        return silent(ESilent::ListsHarmless, Made);
+      }
+      return silent(ESilent::ListsHarmless, Made);
     }
     // Given to a recognised move or forward: its result is the handle.
     if (Callee && Callee->getIdentifier() &&
         isMoveOrForwardFunction(identifierTextOf(Callee)))
-      return;
+      return silent(ESilent::GivesBack, Made);
     // Swapped or exchanged by the recognised helpers (Replaced): of a swap,
     // the other object becomes the handle; of an exchange, what it returns.
     if (Made.Op == EOp::Call && Position < 32 &&
         ((Made.Replaced >> Position) & 1)) {
       if (Made.Target)
         addHandle(~0u, Source, Made);
-      for (unsigned k = 0; k < Made.Operands.size() && k < 32; ++k) {
-        if (k == Position || !((Made.Replaced >> k) & 1))
-          continue;
-        llvm::SmallVector<unsigned, 2> Places;
-        llvm::DenseSet<unsigned> Seen;
-        formPlaces(Made.Operands[k], Places, Seen);
-        for (const unsigned Other : Places)
-          addHandle(Other, Source, Made);
-      }
-      return;
+      for (unsigned k = 0; k < Made.Operands.size() && k < 32; ++k)
+        if (k != Position && ((Made.Replaced >> k) & 1)) {
+          llvm::SmallVector<unsigned, 2> Places;
+          llvm::DenseSet<unsigned> Seen;
+          formPlaces(Made.Operands[k], Places, Seen);
+          for (const unsigned Other : Places)
+            addHandle(Other, Source, Made);
+        }
+      return silent(ESilent::HandleCarried, Made);
     }
     // Given to a function of the standard library that calls nothing it is
     // given (the lowering's fact: an algorithm like `std::distance` has no
@@ -14031,10 +14326,10 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
       if (!Result.isNull() &&
           (Result->isVoidType() || Result->isArithmeticType() ||
            Result->isEnumeralType() || Result->isNullPtrType()))
-        return;
+        return silent(ESilent::StandardInert, Made);
       if (Made.Target)
         addHandle(~0u, Source, Made);
-      return;
+      return silent(ESilent::HandleCarried, Made);
     }
     // A constructor of a local object given it: that object carries it (a
     // removal through it is judged where made; Assignment 64, the
@@ -14042,10 +14337,8 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
     if (Made.Op == EOp::Construct && Made.Target.Kind == EOperand::Place) {
       const CPlace &Into = Solver.place(Made.Target.Id);
       if ((Into.Root == ERoot::Local || Into.Root == ERoot::Temporary) &&
-          Into.Path.empty()) {
-        addHandle(Made.Target.Id, Source, Made);
-        return;
-      }
+          Into.Path.empty())
+        return addHandle(Made.Target.Id, Source, Made);
     }
     // Given to any other function, by value or by reference, const or not,
     // with or without a body: a hand-out (a copy made of it there can remove
@@ -14067,7 +14360,7 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
           Method->getParent()->hasDefinition() &&
           handleClassRelated(Method->getParent(), Own, 0) &&
           handleClassRelated(Own, Method->getParent(), 0))
-        return;
+        return silent(ESilent::HandleOwnCode, Made);
       if (Callee && Own && Own->hasDefinition() && Position >= Shift &&
           Position - Shift < Callee->getNumParams()) {
         QualType Type = Callee->getParamDecl(Position - Shift)
@@ -14079,20 +14372,17 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
           const CXXRecordDecl *Taken = classOf(Type);
           if (!Taken || (Taken->hasDefinition() &&
                          !handleClassRelated(Own, Taken, 0)))
-            return;
+            return silent(ESilent::NotTheHandle, Made);
         }
       }
     }
-    entriesFinding(Made, EEntriesHow::Given, Source.Place, nullptr,
-                   entriesAt(Made, Position));
-    return;
+    return entriesFinding(Made, EEntriesHow::Given, Source.Place, nullptr,
+                          entriesAt(Made, Position));
   }
   case EOp::Store: {
     // Copied whole into an object: another handle there.
-    if (Made.Operands[0].Kind == EOperand::Object) {
-      addHandle(~0u, Source, Made);
-      return;
-    }
+    if (Made.Operands[0].Kind == EOperand::Object)
+      return addHandle(~0u, Source, Made);
     // Its address kept in a local the solver keeps exact (a variable, a
     // local array's element): followed through it; anywhere else, kept.
     if (Made.Target.Kind == EOperand::Place &&
@@ -14102,11 +14392,10 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
           llvm::all_of(Into.Path, [](const CStep &Step) {
             return Step.Kind == EStep::Element;
           }))
-        return;
+        return silent(ESilent::StoreFollowed, Made);
     }
-    entriesFinding(Made, EEntriesHow::KeptView, Source.Place, nullptr,
-                   entriesAt(Made, Position));
-    return;
+    return entriesFinding(Made, EEntriesHow::KeptView, Source.Place, nullptr,
+                          entriesAt(Made, Position));
   }
   // Returned, converted to an integer or other bytes: kept; what can't be
   // told: given away.
@@ -14116,18 +14405,15 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
     if (const auto *Function = dyn_cast_or_null<FunctionDecl>(IR.Owner);
         Function && Function->getReturnType()->isScalarType() &&
         !Function->getReturnType()->isPointerType())
-      return;
-    entriesFinding(Made, EEntriesHow::Kept, Source.Place, nullptr,
-                   entriesAt(Made, Position));
-    return;
+      return silent(ESilent::HandleNotKept, Made);
+    return entriesFinding(Made, EEntriesHow::Kept, Source.Place, nullptr,
+                          entriesAt(Made, Position));
   case EOp::Pointer:
-    entriesFinding(Made, EEntriesHow::Kept, Source.Place, nullptr,
-                   entriesAt(Made, Position));
-    return;
+    return entriesFinding(Made, EEntriesHow::Kept, Source.Place, nullptr,
+                          entriesAt(Made, Position));
   case EOp::Unknown:
-    entriesFinding(Made, EEntriesHow::Away, Source.Place, nullptr,
-                   entriesAt(Made, Position));
-    return;
+    return entriesFinding(Made, EEntriesHow::Away, Source.Place, nullptr,
+                          entriesAt(Made, Position));
   case EOp::Field:
   case EOp::Base:
   case EOp::Element:
@@ -14152,7 +14438,7 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
   case EOp::FormFn:
   case EOp::Default:
   case EOp::Point:
-    return;
+    return silent(ESilent::FollowedValue, Made);
   }
 }
 
@@ -14215,39 +14501,42 @@ void CVerification::verifyRemoval(unsigned iBlock, unsigned iIndex,
   // runs between it and the instruction that binds what it gives is the
   // move's own. (Only a move of the member itself: an element moved into
   // an insertion, `X.m_Vector.f_Insert(fg_Move(Local))`, isn't.)
-  const CInstruction *Moved = nullptr;
   const CInstruction *Binds = &IR.Blocks[iBlock].Instructions[iIndex];
-  if (bThroughMoves)
-    for (const COperand &Operand :
-         IR.Blocks[iBlock].Instructions[iIndex].Operands) {
-      // (Past the address or the dereference of the call's result: what
-      // they are of is their Target, as accessOf reads it.)
-      const CInstruction *Value = definition(Operand);
-      for (int Depth = 0; Value && Depth < 4 &&
-                          (Value->Op == EOp::Addr || Value->Op == EOp::Deref);
-           ++Depth)
-        Value = definition(stepBase(*Value));
-      if (const auto *Callee =
+  const CInstruction *Moved = nullptr;
+  if (bThroughMoves) {
+    const auto &Operands = IR.Blocks[iBlock].Instructions[iIndex].Operands;
+    const auto *Through =
+        llvm::find_if(Operands, [&](const COperand &Operand) {
+          // (Past the address or the dereference of the call's result: what
+          // they are of is their Target, as accessOf reads it.)
+          const CInstruction *Value = definition(Operand);
+          for (int Depth = 0;
+               Value && Depth < 4 &&
+               (Value->Op == EOp::Addr || Value->Op == EOp::Deref);
+               ++Depth)
+            Value = definition(stepBase(*Value));
+          const auto *Callee =
               Value ? dyn_cast_or_null<FunctionDecl>(Value->Declaration)
                     : nullptr;
-          Value && Value->Op == EOp::Call && Callee &&
-          Callee->getIdentifier() &&
-          isMoveOrForwardFunction(identifierTextOf(Callee)) &&
-          llvm::any_of(Value->Operands, [&](const COperand &Given) {
-            return ObjectOf(Given).has_value();
-          })) {
-        Moved = Value;
-        break;
-      }
-    }
+          if (Value && Value->Op == EOp::Call && Callee &&
+              Callee->getIdentifier() &&
+              isMoveOrForwardFunction(identifierTextOf(Callee)) &&
+              llvm::any_of(Value->Operands, [&](const COperand &Given) {
+                return ObjectOf(Given).has_value();
+              }))
+            Moved = Value;
+          return Moved != nullptr;
+        });
+    (void)Through;
+  }
   if (Moved)
     for (unsigned b = 0; b < IR.Blocks.size(); ++b)
       if (!IR.Blocks[b].Instructions.empty() &&
           Moved >= &IR.Blocks[b].Instructions.front() &&
           Moved <= &IR.Blocks[b].Instructions.back()) {
         iBlock = b;
-        iIndex = static_cast<unsigned>(Moved - &IR.Blocks[b].Instructions.front());
-        break;
+        iIndex =
+            static_cast<unsigned>(Moved - &IR.Blocks[b].Instructions.front());
       }
   const CInstruction &Made = IR.Blocks[iBlock].Instructions[iIndex];
   // The object whose member it removes from (of the operands that name
@@ -14262,15 +14551,22 @@ void CVerification::verifyRemoval(unsigned iBlock, unsigned iIndex,
     }
   CurrentBlock = iBlock;
   CurrentIndex = iIndex;
-  for (const FieldDecl *Pointer : entryClearedPointers(Member))
-    if (!Object || bSeveral ||
-        !removalCleared(iBlock, iIndex, *Object, Member, Pointer,
-                        Moved ? Binds : nullptr)) {
+  for (const FieldDecl *Pointer : entryClearedPointers(Member)) {
+    if (Object && !bSeveral &&
+        removalCleared(iBlock, iIndex, *Object, Member, Pointer,
+                       Moved ? Binds : nullptr)) {
+      silent(ESilent::ClearedAtRemoval, Made);
+      continue;
+    }
+    // (Each finding once.)
+    if (!Done.insert({iBlock, iIndex, ~3u, Pointer}).second) {
+      handedOn();
+      continue;
+    }
+    {
       const NamedDecl *Where = nullptr;
       unsigned WhereKind = 0;
       fixedWhere(Made, Where, WhereKind);
-      if (!Done.insert({iBlock, iIndex, ~3u, Pointer}).second)
-        continue;
       CRowFinding Finding;
       Finding.Kind = CRowFinding::EKind::Unfollowed;
       Finding.Annotation = EAnnotation::ActorEntryCleared;
@@ -14282,6 +14578,7 @@ void CVerification::verifyRemoval(unsigned iBlock, unsigned iIndex,
       Finding.WhereKind = WhereKind;
       Report(Finding);
     }
+  }
 }
 
 bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,

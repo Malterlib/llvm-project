@@ -203,7 +203,8 @@ CEngineRun runFlowEngine(
     const CCastAwayConstOptions *CastAwayConst, const CKeepsOptions *Keeps,
     flow::CRemovals *Removals, const CListLists *Lists,
     std::function<bool(const Decl *Owner, const FieldDecl *Member)>
-        WalkRemovesFrom) {
+        WalkRemovesFrom,
+    std::function<void(const flow::CSilence &)> Silences) {
   CEngineRun Run;
   const SourceManager &SM = Context.getSourceManager();
   // The engine runs for a rule only when the translation unit declares
@@ -311,6 +312,7 @@ CEngineRun runFlowEngine(
   NewEngine.RemovesFrom = std::move(RemovesFrom);
   NewEngine.WalkRemovesFrom = std::move(WalkRemovesFrom);
   NewEngine.Removals = Removals;
+  NewEngine.Silences = std::move(Silences);
   NewEngine.Lists = Lists;
   NewEngine.CastAwayConst = CastAwayConst;
   NewEngine.Keeps = Keeps;

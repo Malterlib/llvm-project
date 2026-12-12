@@ -273,8 +273,17 @@ private:
   /// where neither finds a removal; `both`, both report, the rows' with the
   /// prefix "phase rows: " (the parity runs); `dump`, the lowering of each
   /// root of the main file is printed with what each call does to a listed
-  /// container (CInstruction::ListEffects), and the walk reports.
+  /// container (CInstruction::ListEffects), and the check runs as `union`,
+  /// listing too the reasons of the rows' silent outcomes; `reasons`, the
+  /// check runs as `on` (the rows alone) and lists those reasons (Assignment
+  /// 75): `silent-reason FILE:LINE:COL REASON bBLOCK.INDEX ROOT`.
+  const std::string DebugPhaseRowsOption;
+  /// The mode DebugPhaseRowsOption runs as (`dump` as `union`, `reasons` as
+  /// `on`).
   const std::string DebugPhaseRows;
+  /// Of the debug modes `dump` and `reasons`: the rows' silent outcomes of
+  /// the translation unit, printed after the engine's run.
+  std::vector<flow::CSilence> Silences;
   /// The debug option DebugBodilessHolders (Assignment 65 item 5, the C3
   /// measurement): `any`, the phase rows take any member function of a holder
   /// that isn't const and has no body here as replacing what it holds, not

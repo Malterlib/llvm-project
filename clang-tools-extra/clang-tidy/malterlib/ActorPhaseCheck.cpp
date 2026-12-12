@@ -32,7 +32,10 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
     : MalterlibCheck(Name, Context),
       DebugExclusions(Options.get("DebugExclusions", "")),
       DebugNoNamedOwnObject(Options.get("DebugNoNamedOwnObject", "")),
-      DebugPhaseRows(Options.get("DebugPhaseRows", "union")),
+      DebugPhaseRowsOption(Options.get("DebugPhaseRows", "union")),
+      DebugPhaseRows(DebugPhaseRowsOption == "dump"      ? "union"
+                     : DebugPhaseRowsOption == "reasons" ? "on"
+                                                         : DebugPhaseRowsOption),
       DebugBodilessHolders(Options.get("DebugBodilessHolders", "")),
       PhaseWorkBudget(Options.get<uint64_t>("PhaseWorkBudget", 135000000)),
       PhasePlaceBudget(Options.get<uint64_t>("PhasePlaceBudget", 300000)),
@@ -86,7 +89,7 @@ static bool castToChangeable(const Expr *Address, ASTContext &Context) {
 void ActorPhaseCheck::storeCheckOptions(ClangTidyOptions::OptionMap &Opts) {
   Options.store(Opts, "DebugExclusions", DebugExclusions);
   Options.store(Opts, "DebugNoNamedOwnObject", DebugNoNamedOwnObject);
-  Options.store(Opts, "DebugPhaseRows", DebugPhaseRows);
+  Options.store(Opts, "DebugPhaseRows", DebugPhaseRowsOption);
   Options.store(Opts, "DebugBodilessHolders", DebugBodilessHolders);
   Options.store(Opts, "PhaseWorkBudget", PhaseWorkBudget);
   Options.store(Opts, "PhasePlaceBudget", PhasePlaceBudget);
@@ -2535,7 +2538,7 @@ void ActorPhaseCheck::onEndOfTranslationUnit() {
     runNewEngine(*Unit);
   // The lowering of each root of the main file, with what each call does to
   // a listed container (DebugPhaseRows: dump).
-  if (Unit && DebugPhaseRows == "dump") {
+  if (Unit && DebugPhaseRowsOption == "dump") {
     const SourceManager &SM = Unit->getSourceManager();
     flow::CLoweringStats Stats;
     Stats.Lists = &PhaseLists;
@@ -2645,7 +2648,37 @@ void ActorPhaseCheck::runNewEngine(ASTContext &Context) {
                          OwnerRemovals.contains(
                              {enclosingPhaseFunction(Body, *Unit), Member});
                 })
-          : std::function<bool(const Decl *, const FieldDecl *)>());
+          : std::function<bool(const Decl *, const FieldDecl *)>(),
+      // The debug modes `dump` and `reasons`: each silent outcome of the
+      // phase rows' judgements (Assignment 75), listed below.
+      DebugPhaseRowsOption == "dump" || DebugPhaseRowsOption == "reasons"
+          ? std::function<void(const flow::CSilence &)>(
+                [this](const flow::CSilence &Silence) {
+                  Silences.push_back(Silence);
+                })
+          : std::function<void(const flow::CSilence &)>());
+  // (The debug modes `dump` and `reasons`: each root's silent outcomes, by
+  // reason, with the instruction's position: its block and index in the
+  // root's IR, and its source.)
+  if (!Silences.empty()) {
+    const SourceManager &SM = Context.getSourceManager();
+    std::set<std::string> Lines;
+    for (const flow::CSilence &Each : Silences) {
+      std::string Root = "?";
+      if (const auto *Named = dyn_cast_or_null<NamedDecl>(Each.Root))
+        Root = Named->getQualifiedNameAsString();
+      std::string Where = "-";
+      if (const auto *At = static_cast<const Stmt *>(Each.At))
+        Where = SM.getExpansionLoc(At->getBeginLoc()).printToString(SM);
+      Lines.insert("silent-reason " + Where + " " +
+                   flow::silentName(Each.Reason).str() + " b" +
+                   std::to_string(Each.Block) + "." +
+                   std::to_string(Each.Index) + " " + Root);
+    }
+    for (const std::string &Line : Lines)
+      llvm::outs() << Line << "\n";
+    Silences.clear();
+  }
   // A removal no verified root has an instruction of (code the engine
   // refused, or a removal it doesn't lower as a call or a construction, like
   // a pointer to the member formed): nothing verified that the pointers are

@@ -1861,8 +1861,13 @@ Options
    ``DMibActorEntryCleared`` are verified at the removals either analysis
    finds, and an entry credit holds only where neither finds a removal.
    `off`: the walk alone. `on`: the rows alone. `both` (each report of the rows prefixed
-   "phase rows: ") and `dump` (the lowering printed) are for the checks'
-   tests. `off` and `on` are temporary: they go with the walk.
+   "phase rows: "), `dump` (as `union`, the lowering printed) and `reasons`
+   (as `on`) are for the checks' tests; `dump` and `reasons` also list why
+   each judgement of the rows that ends without a report ends so, one line
+   each: ``silent-reason FILE:LINE:COL REASON bBLOCK.INDEX FUNCTION``, the
+   reason a name of the rows' closed list of silent outcomes, each with the
+   proof its silence needs. `off` and `on` are temporary: they go with the
+   walk.
 
 The options `Engine` and `NewEngineRules`, which chose between the
 annotation rules' old and new engines, were removed with the old engine: every

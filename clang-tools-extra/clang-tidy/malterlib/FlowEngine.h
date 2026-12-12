@@ -100,6 +100,9 @@ public:
   /// The phase rule's removal events, set by the check
   /// (CCaptureCredits::Removals); unset: none.
   CRemovals *Removals = nullptr;
+  /// The phase rows' silent outcomes, set by the check in its debug modes
+  /// (CCaptureCredits::Silences); unset: none recorded.
+  std::function<void(const CSilence &)> Silences;
   /// The phase rule's lists, set by the check when the phase rows run (its
   /// debug option DebugPhaseRows): the lowering records what each call does
   /// to a listed container (CLoweringStats::Lists); unset: nothing.

@@ -466,6 +466,219 @@ struct CRemovals {
   llvm::DenseSet<const Stmt *> Met;
 };
 
+/// Why a judgement of the phase rows ends without a report (Assignment 75):
+/// the closed list of silent outcomes, each with its PROOF OBLIGATION, what
+/// must be true for the silence to be right. Every exit of the rows' judging
+/// functions that doesn't report passes one (CVerification::silent; the lint
+/// silent-exit-lint.py). SOLVER.md §9l's table says where each obligation is
+/// established and pins it on both sides. Everything the rows can't prove
+/// silent is reported (the reporting side).
+enum class ESilent : uint8_t {
+  /// The phase rule isn't verified in this run (its rows aren't among the
+  /// run's rules), or its hand-out rows aren't.
+  NoPhaseRows,
+  /// A closure made only where code can't run (IR.bNeverMade: CFG
+  /// reachability, runsWhereItIs) never runs.
+  ClosureNeverMade,
+  /// A defaulted or implicit copy or move constructor or assignment has no
+  /// body of its own: the operation is judged at its call (the holder rows).
+  ImplicitCopyRoot,
+  /// The instruction makes a value the solver follows to its uses (a part, a
+  /// base, an element, a dereference, an address, a load, a step, a
+  /// computation, a move of a register): its uses are judged.
+  FollowedValue,
+  /// The instruction gives no operand to code: it marks a program point or a
+  /// lifetime (a suspension, `coret`, the ramp's return of the promise's
+  /// object, a throw after its object is made, an initialization's end, a
+  /// declaration, an unwound scope, a parameter, a catch parameter, a
+  /// default's use, a test point); a closure's making, whose captures are the
+  /// stores and constructions before it.
+  NoOperandUse,
+  /// A pointer to the member itself formed: the check reports it where it is
+  /// formed (a pointer to a collection declared DMibActorEntries taken),
+  /// whatever is done through it.
+  MemberPointerReported,
+  /// The lists say the call doesn't remove from the collection, move its
+  /// elements, consume it or give it away (a const object, adds, makes a
+  /// value, an iterator or a view, is the collection, element access,
+  /// harmless, copies): the lists' trust (actor-phase.rst, Options).
+  ListsHarmless,
+  /// A list fact of a view or an iterator: judged by the handle's
+  /// provenance (entriesHandles).
+  HandleFact,
+  /// The operand is what the lists decide (a listed container's own
+  /// operand), or was judged above as moved from, replaced or written whole.
+  JudgedAbove,
+  /// The callee gives back what it is given and does nothing else: an entry
+  /// of MoveFunctions / ForwardFunctions matched as written (the built-in
+  /// entries qualified, the standard's and the framework's real functions),
+  /// or a standard function giving its argument back (`std::launder`,
+  /// `std::to_address`, `std::assume_aligned`, the library table's); its
+  /// result is followed. A listed function with a body here is judged in it.
+  GivesBack,
+  /// The callee's body converts nothing it is given to an integer or other
+  /// bytes (its conversion summary); a callee whose body isn't here judges
+  /// what it is given in its own unit (the stated limit of bodiless
+  /// functions that aren't generic).
+  CalleeConvertsNothing,
+  /// A conversion to a pointer to const, or one that keeps the address as a
+  /// pointer the solver follows (EConversion::None): it only reads.
+  ConstConversion,
+  /// Bytes made a pointer to the class of every object they designate (or a
+  /// base or a derived class of it) designate that object again: followed.
+  CastBack,
+  /// The store is into a place the solver keeps exact (a local variable, an
+  /// element of a local array, a closure's capture): followed to its uses.
+  StoreFollowed,
+  /// A store into a local captured by reference into leaving closures that
+  /// no capture reaches yet: judged at each capture it reaches
+  /// (entriesCapturedBy).
+  BeforeCaptures,
+  /// A target that is no place (unknown, null, a function, uninitialized)
+  /// designates no member: the contract's `unknown` is never M (SOLVER.md
+  /// §9l, "unknown is not M").
+  NotAPlace,
+  /// The view is const at this level (the solver's Mut cleared by a
+  /// conversion to const, or a pointee type that is const): it can't change
+  /// what it designates.
+  ConstView,
+  /// What an rvalue-reference parameter refers to, moved from in the callee:
+  /// the caller's binding is judged (RvalueBound).
+  MovedFromParameter,
+  /// The place names no member the rows follow (entriesPlace: the solver's
+  /// places are names, one per place) and is in no object of the class the
+  /// instruction takes it as that holds one (entriesInside).
+  NotTheCollection,
+  /// The object is of no class type: it holds no member.
+  NotAClass,
+  /// The place has no type the solver knows (a place past what the solver
+  /// names, an owner's referent with no owned type): what it holds can't be
+  /// told (OPEN: the review's S20).
+  TypelessPlace,
+  /// The place is the member or a part of it: judged by the member's own
+  /// rows (entriesFinding) where the instruction judges members, else by the
+  /// lists' fact of the call (a listed container's own operation).
+  MemberOwnRows,
+  /// The object's class holds no member the rows follow by value, through
+  /// an owner, as elements, or (an owner of the `pointer` or weak kind)
+  /// through what it refers to (heldFields, phaseHeldEntries).
+  HoldsNoFollowed,
+  /// The instruction takes the operand as a class (its parameter's or
+  /// object's declared class) the object neither is, derives from, is a
+  /// base of, holds by value, owns, nor holds as elements: the place is what
+  /// the solver joins into the operand's value, not what it acts on.
+  NotOfTheClass,
+  /// The place is in the root's own local or temporary by value
+  /// (entriesOwnLocal: made and ended in the root; through an owner only
+  /// one that owns its own, ownerOwnsOwn, at the use): the copy's own.
+  OwnLocalCopy,
+  /// The root's own local owner ended or replaced: what it referred to is
+  /// what the owner it was copied from refers to, which keeps it; one that
+  /// owns its own ends only its own (OPEN: the last reference).
+  OwnLocalEnd,
+  /// An owner's referent that is an owner being judged higher in this
+  /// judgement: judged there.
+  HolderJudgedAbove,
+  /// Generic code given the object by a parameter generic in a holder class
+  /// of it (genericRoot, the one predicate with genericCallee): judged at
+  /// the user's call.
+  GenericBody,
+  /// Generic code given the object is generic in none of its holder classes
+  /// (genericCallee): its body judges what it does with it.
+  NotGenericCallee,
+  /// The member is followed only for the pointers DMibActorEntryCleared
+  /// declares of it: its removal is their event (entriesCleared).
+  ClearedOnly,
+  /// A function of the member's phases (RemovesFrom) on the own object: the
+  /// definition allows it.
+  InItsPhase,
+  /// A constructor, destructor or default member initializer of the
+  /// member's class on its own object by value: allowed.
+  MadeHere,
+  /// A removal by the key the root made fresh for that collection of that
+  /// object, unchanged since, of a member declared to lose entries by Owner
+  /// (entriesFreshKey).
+  FreshKeyRemoval,
+  /// Kept in a member declared DMibActorEntries with the same phases that
+  /// names its referent, both of the own object: its uses are checked as the
+  /// collection's (the decision C1).
+  KeptIntoOwn,
+  /// No class to tell what is inside of (the contract's `{object, unknown}`
+  /// of a bodiless accessor): its own return is judged in its unit.
+  InsideNoClass,
+  /// The view relation's next depth is taken through a type that is neither
+  /// a reference nor a pointer: by value, nothing further is viewed.
+  ByValueDepth,
+  /// What this depth's places hold isn't followed by the solver: it was
+  /// stored where it isn't followed and judged where stored
+  /// (entriesStoreFollowed).
+  NoDeeperView,
+  /// A holder reached through a pointer loaded from memory: its address was
+  /// judged where it was kept (the store row).
+  LoadedHolder,
+  /// An entry of a collection the rows follow is no view of it (the stated
+  /// limit: a pointer to an entry is no view of the collection).
+  EntryNotView,
+  /// An actor is no holder handed out (the stated limit).
+  ActorNotHolder,
+  /// Of a return, the object the function was called on is its caller's.
+  ReturnOwnObject,
+  /// The root makes no handle of a followed collection.
+  NoHandles,
+  /// The handle local was assigned another object since every making that
+  /// made it one (entriesHandleReaches).
+  HandleReassigned,
+  /// The hidden iterators of a range-based `for`: stepped, compared and
+  /// dereferenced by the language only.
+  RangeLoop,
+  /// The object isn't the handle (neither its class, a base or a derived
+  /// class, nor one holding it by value): what the solver joins the handle's
+  /// place into.
+  NotTheHandle,
+  /// A member function of the handle's own class given it: its own code.
+  HandleOwnCode,
+  /// The handle is carried into another object (a copy, a move, an
+  /// assignment, a swap, a local object constructed with it, what a standard
+  /// function gives back): that object's uses are judged as the handle's
+  /// (addHandle).
+  HandleCarried,
+  /// A standard function that calls nothing it is given (the lowering's
+  /// fact) and returns no reference or pointer: nothing kept.
+  StandardInert,
+  /// A number returned, or a store into an exact local, of a handle: no
+  /// handle leaves.
+  HandleNotKept,
+  /// The removal's pointers declared DMibActorEntryCleared: none, already
+  /// verified at this instruction, ended with the object removed, or not a
+  /// call or construction.
+  ClearedNotARemoval,
+  /// Every pointer DMibActorEntryCleared declares of the member is cleared
+  /// on every way from the removal before it can be used (removalCleared).
+  ClearedAtRemoval,
+  /// What is unlinked is moved within the member that receives it, or is of
+  /// no list the solver knows and the class has no followed member.
+  UnlinkedWithin,
+  /// A write of a collection's representation from inside its own class (or
+  /// a derived one), or of the root's own copy: its own code.
+  RepresentationOwnCode,
+  /// The place isn't in a collection's representation (no data member of its
+  /// class, nor its `Any` 3, after the member).
+  NotRepresentation,
+};
+
+/// The name of \p Reason (the debug modes' list).
+llvm::StringRef silentName(ESilent Reason);
+
+/// One silent outcome: the root, the reason, and the instruction's source
+/// and position in its root's IR (the debug modes `dump` and `reasons` of
+/// malterlib-actor-phase's DebugPhaseRows).
+struct CSilence {
+  const Decl *Root = nullptr;
+  ESilent Reason = ESilent::NoPhaseRows;
+  const void *At = nullptr;
+  unsigned Block = 0, Index = 0;
+};
+
 /// The credit query of coroutine-reference-capture (CONTRACTS.md §2.11):
 /// of each member of a closure, whether every value stored into it (a
 /// by-copy capture's value, a by-reference capture's address) is static or
@@ -571,6 +784,9 @@ struct CCaptureCredits {
   /// The phase rule's removal events of the members a pointer of their class
   /// is declared `DMibActorEntryCleared` of (CRemovals); unset: none.
   CRemovals *Removals = nullptr;
+  /// Of the phase rows: each silent outcome of a judgement (CSilence), in
+  /// the roots whose findings are reported; unset: none recorded.
+  std::function<void(const CSilence &)> Silences;
   /// The lists the verification of `DMibKeepsGivenFunction` reads (the
   /// SafeCallees names that vouch, FutureTypes, the shared SafeCallees),
   /// set by malterlib-coroutine-lambda-call; unset: nothing vouches by name
