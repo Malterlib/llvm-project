@@ -1350,8 +1350,8 @@ I.m_Listen.f_Remove(p);`` after the clearing), also its ``operator[]`` and
 ``operator()``, a lookup or an insertion (``I.m_Listen[Key]``), whose code is
 the collection's, trusted by the lists; nor a store into a member of a number
 or enumeration type, also of an element a lookup gives
-(``I.m_Listen[Key].m_Value = 1``) or of an anonymous union that holds the
-pointer, which can't be the pointer; and setting
+(``I.m_Listen[Key].m_Value = 1``), but not of a union that holds the
+pointer, which writes the pointer's storage; and setting
 another pointer
 declared of the same ``Member`` on the same object to null is that pointer's
 own clearing: two pointers cleared one after the other around one removal are

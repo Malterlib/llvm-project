@@ -14835,9 +14835,9 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
   // construction or code the IR doesn't lower (it can run other code of the
   // actor, which can set the pointer or read it); a store into anything
   // but a local (it can be the pointer), unless into a member of a number or
-  // enumeration type reached by its name (the definition's list: also one
-  // of a union that holds the pointer, a place of its own, review 1's
-  // a02:24, Assignment 68); the end of an
+  // enumeration type reached by its name (the definition's list; not one of
+  // a union that holds the pointer, which writes the pointer's storage:
+  // Assignment 75 reverses Assignment 68's review 1 a02:24); the end of an
   // object whose destructor isn't trivial. A construction or the end of an
   // object of Member's own class (a value a removal assigns, `Member = {}`,
   // and its temporary's end) runs the collection's own code, trusted as its
@@ -14996,8 +14996,15 @@ bool CVerification::removalCleared(unsigned iBlock, unsigned iIndex,
                                               : nullptr;
                Made && Made->Op == EOp::Field)
         Stored = dyn_cast_or_null<FieldDecl>(Made->Declaration);
-      if (Stored && (Stored->getType()->isArithmeticType() ||
-                     Stored->getType()->isEnumeralType()))
+      // (Not a member of a union that holds the pointer: it writes the
+      // pointer's storage, Assignment 75, the coordinator's decision on the
+      // definition audit.)
+      if (Stored &&
+          (Stored->getType()->isArithmeticType() ||
+           Stored->getType()->isEnumeralType()) &&
+          !(Stored->getParent()->isUnion() &&
+            Stored->getParent()->getCanonicalDecl() ==
+                Pointer->getParent()->getCanonicalDecl()))
         return false;
       // A local or a temporary (an element made for an insertion,
       // `f_Insert(CState{})`), which can't be the pointer, unless reached
