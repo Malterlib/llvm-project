@@ -209,7 +209,7 @@ static void compareTypes(ASTContext &Context, CTypeSummary &Summary,
       Mentioned.add(Place.Type);
       if (Place.Root != ERoot::Temporary && Place.Root != ERoot::Heap &&
           Place.Root != ERoot::Exception && Place.Root != ERoot::StaticLiteral)
-        Mentioned.add(static_cast<const Decl *>(Place.Anchor));
+        Mentioned.add(Place.anchorDecl());
       for (const CStep &Step : Place.Path)
         if (Step.Declaration && Step.Kind == EStep::Field)
           Mentioned.add(Step.Declaration);

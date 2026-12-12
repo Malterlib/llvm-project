@@ -547,7 +547,7 @@ int CCellPlan::objectOf(const CPlace &Place) const {
   if (Place.Root != ERoot::Local && Place.Root != ERoot::Temporary)
     return -1;
   const auto It = ByRoot.find(
-      {static_cast<uint8_t>(Place.Root), Place.Anchor, Place.Context});
+      {static_cast<uint8_t>(Place.Root), Place.anchorKey(), Place.Context});
   return It == ByRoot.end() ? -1 : static_cast<int>(It->second);
 }
 
@@ -656,7 +656,7 @@ private:
                         [](const CStep &Step) {
                           return Step.Kind == EStep::Element;
                         }) &&
-           std::make_tuple(static_cast<uint8_t>(Into.Root), Into.Anchor,
+           std::make_tuple(static_cast<uint8_t>(Into.Root), Into.anchorKey(),
                            Into.Context) == Key;
   }
   const CFunctionIR &IR;
@@ -755,7 +755,7 @@ void CCellPass::objects() {
   for (unsigned Id = 0; Id < IR.Places.size(); ++Id)
     if (IR.Places[Id].Path.empty())
       Whole.try_emplace({static_cast<uint8_t>(IR.Places[Id].Root),
-                         IR.Places[Id].Anchor, IR.Places[Id].Context},
+                         IR.Places[Id].anchorKey(), IR.Places[Id].Context},
                         Id);
   // Of the places the instructions name (a folded reference's slot is a
   // place no instruction names any more).
@@ -782,14 +782,14 @@ void CCellPass::objects() {
     if (Place.Root != ERoot::Local && Place.Root != ERoot::Temporary)
       continue;
     const auto Key = std::make_tuple(static_cast<uint8_t>(Place.Root),
-                                     Place.Anchor, Place.Context);
+                                     Place.anchorKey(), Place.Context);
     if (Plan.ByRoot.count(Key))
       continue;
     QualType Type;
     bool bParameter = false;
     if (Place.Root == ERoot::Local) {
       const auto *Declared =
-          dyn_cast_or_null<ValueDecl>(static_cast<const Decl *>(Place.Anchor));
+          dyn_cast_or_null<ValueDecl>(Place.anchorDecl());
       if (!Declared)
         continue;
       Type = Declared->getType();
@@ -837,7 +837,7 @@ void CCellPass::objects() {
         Plan.MaxObjectCells = nCells;
         Plan.MaxObjectCellsAt =
             Place.Root == ERoot::Local
-                ? static_cast<const Decl *>(Place.Anchor)->getLocation()
+                ? Place.anchorDecl()->getLocation()
                 : SourceLocation();
       }
     }
@@ -1111,7 +1111,7 @@ bool CCellPass::constDeclared(unsigned Object) const {
   if (Place >= IR.Places.size() || IR.Places[Place].Root != ERoot::Local)
     return false;
   const auto *Variable =
-      dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(IR.Places[Place].Anchor));
+      dyn_cast_or_null<VarDecl>(IR.Places[Place].anchorDecl());
   return Variable && !Variable->getType()->isReferenceType() &&
          Variable->getType().isConstQualified();
 }

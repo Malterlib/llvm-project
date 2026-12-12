@@ -412,7 +412,7 @@ struct CNamedReference {
   const ValueDecl *Named = nullptr;
   /// The expression it is written as (the `&C::m` of a data member, the
   /// converted lambda of a conversion), and where it begins.
-  const void *At = nullptr;
+  const Stmt *At = nullptr;
   SourceLocation Location;
 };
 /// Every such reference in \p Context's translation unit, by one traversal

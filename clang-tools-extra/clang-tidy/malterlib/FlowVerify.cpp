@@ -170,7 +170,7 @@ bool canThrow(const FunctionDecl *Callee) {
 /// is a statement or another declaration and isn't looked at.
 static const VarDecl *localVariable(const CPlace &Place) {
   return Place.Root == ERoot::Local
-             ? dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Place.Anchor))
+             ? dyn_cast_or_null<VarDecl>(Place.anchorDecl())
              : nullptr;
 }
 
@@ -184,7 +184,7 @@ QualType typeOf(const CFunctionIR &IR, const CPlace &Place) {
   case ERoot::ThreadLocal:
     // The roots whose anchor is a declaration.
     if (const auto *Declared = dyn_cast_or_null<ValueDecl>(
-            static_cast<const Decl *>(Place.Anchor)))
+            Place.anchorDecl()))
       Type = Declared->getType();
     break;
   case ERoot::Temporary:
@@ -1195,7 +1195,7 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
     bool bConstant = false;
     for (const Expr *Made = Place.Root == ERoot::Temporary
                                 ? dyn_cast_or_null<Expr>(
-                                      static_cast<const Stmt *>(Place.Anchor))
+                                      Place.anchorStmt())
                                 : nullptr;
          Made;) {
       if (const auto *Constant = dyn_cast<ConstantExpr>(Made)) {
@@ -1220,7 +1220,7 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
     // empty class).
     const auto *LocalVariable =
         Place.Root == ERoot::Local && Place.Path.empty()
-            ? dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Place.Anchor))
+            ? dyn_cast_or_null<VarDecl>(Place.anchorDecl())
             : nullptr;
     const bool bConstructedLocal =
         LocalVariable && !isa<ParmVarDecl>(LocalVariable) &&
@@ -1243,7 +1243,7 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
     for (;;) {
       for (unsigned iObject = 0; iObject < nObjects; ++iObject) {
         const CPlace &Other = IR.Places[Places[iObject]];
-        if (Other.Root == Whole.Root && Other.Anchor == Whole.Anchor &&
+        if (Other.Root == Whole.Root && Other.anchorKey() == Whole.anchorKey() &&
             Other.Context == Whole.Context && Other.Path == Whole.Path)
           Found.push_back(iObject);
       }

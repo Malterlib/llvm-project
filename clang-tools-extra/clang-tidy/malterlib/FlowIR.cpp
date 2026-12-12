@@ -23,7 +23,7 @@ namespace clang::tidy::malterlib::flow {
 
 unsigned CFunctionIR::place(const CPlace &Place) {
   CPlaceKey Key{static_cast<uintptr_t>(Place.Root),
-               reinterpret_cast<uintptr_t>(Place.Anchor), Place.Context};
+               reinterpret_cast<uintptr_t>(Place.anchorKey()), Place.Context};
   for (const CStep &Step : Place.Path) {
     Key.push_back(static_cast<uintptr_t>(Step.Kind));
     Key.push_back(reinterpret_cast<uintptr_t>(Step.Declaration));
@@ -34,7 +34,7 @@ unsigned CFunctionIR::place(const CPlace &Place) {
     Places.push_back(Place);
     if (Place.Root == ERoot::Temporary || Place.Root == ERoot::Heap ||
         Place.Root == ERoot::Exception)
-      RootNumbers.try_emplace({Place.Anchor, Place.Context},
+      RootNumbers.try_emplace({Place.anchorKey(), Place.Context},
                               RootNumbers.size() + 1);
   }
   return Id;
@@ -65,13 +65,13 @@ static std::string localName(const Decl *D) {
 void CFunctionIR::markAmbiguousLocals() {
   std::map<std::string, const void *> First;
   for (const CPlace &Place : Places) {
-    if (Place.Root != ERoot::Local || !Place.Anchor)
+    if (Place.Root != ERoot::Local || !Place.anchorKey())
       continue;
     const auto [It, bNew] = First.try_emplace(
-        localName(static_cast<const Decl *>(Place.Anchor)), Place.Anchor);
-    if (!bNew && It->second != Place.Anchor) {
+        localName(Place.anchorDecl()), Place.anchorKey());
+    if (!bNew && It->second != Place.anchorKey()) {
       AmbiguousLocals.insert(It->second);
-      AmbiguousLocals.insert(Place.Anchor);
+      AmbiguousLocals.insert(Place.anchorKey());
     }
   }
 }
@@ -256,7 +256,7 @@ const Decl *declarationNamed(const CPlace &Place) {
     case ERoot::Global:
     case ERoot::ThreadLocal:
     case ERoot::Captured:
-      return static_cast<const Decl *>(Place.Anchor);
+      return Place.anchorDecl();
     case ERoot::ParamReferent:
     case ERoot::This:
     case ERoot::StaticLiteral:
@@ -297,8 +297,8 @@ std::string placeText(const CFunctionIR &IR, const CPlace &Place) {
   // it; a literal by what it is.
   auto Anchored = [&](llvm::StringRef Root) {
     Text = Root.str();
-    const auto *S = static_cast<const Stmt *>(Place.Anchor);
-    if (const auto It = IR.RootNumbers.find({Place.Anchor, Place.Context});
+    const auto *S = Place.anchorStmt();
+    if (const auto It = IR.RootNumbers.find({Place.anchorKey(), Place.Context});
         It != IR.RootNumbers.end())
       Text += "#" + std::to_string(It->second);
     Text += "(";
@@ -307,10 +307,10 @@ std::string placeText(const CFunctionIR &IR, const CPlace &Place) {
   };
   switch (Place.Root) {
   case ERoot::Local: {
-    Text = "Local(" + localName(static_cast<const Decl *>(Place.Anchor));
+    Text = "Local(" + localName(Place.anchorDecl());
     // Of two locals of one name, where each is declared.
-    if (IR.AmbiguousLocals.contains(Place.Anchor)) {
-      const auto *Declared = static_cast<const Decl *>(Place.Anchor);
+    if (IR.AmbiguousLocals.contains(Place.anchorKey())) {
+      const auto *Declared = Place.anchorDecl();
       const PresumedLoc Loc =
           Declared->getASTContext().getSourceManager().getPresumedLoc(
               Declared->getASTContext().getSourceManager().getExpansionLoc(
@@ -323,17 +323,17 @@ std::string placeText(const CFunctionIR &IR, const CPlace &Place) {
     break;
   }
   case ERoot::ParamReferent:
-    Text = "ParamReferent(" + nameOf(static_cast<const Decl *>(Place.Anchor)) +
+    Text = "ParamReferent(" + nameOf(Place.anchorDecl()) +
            ")";
     break;
   case ERoot::This:
     Text = "This";
     break;
   case ERoot::Global:
-    Text = "Global(" + nameOf(static_cast<const Decl *>(Place.Anchor)) + ")";
+    Text = "Global(" + nameOf(Place.anchorDecl()) + ")";
     break;
   case ERoot::ThreadLocal:
-    Text = "ThreadLocal(" + nameOf(static_cast<const Decl *>(Place.Anchor)) +
+    Text = "ThreadLocal(" + nameOf(Place.anchorDecl()) +
            ")";
     break;
   case ERoot::StaticLiteral:
@@ -346,7 +346,7 @@ std::string placeText(const CFunctionIR &IR, const CPlace &Place) {
     Anchored("Heap");
     break;
   case ERoot::Captured:
-    Text = "Captured(" + nameOf(static_cast<const Decl *>(Place.Anchor)) + ")";
+    Text = "Captured(" + nameOf(Place.anchorDecl()) + ")";
     break;
   case ERoot::ReturnSlot:
     Text = "ReturnSlot";
@@ -361,7 +361,7 @@ std::string placeText(const CFunctionIR &IR, const CPlace &Place) {
     switch (static_cast<ESynthetic>(Place.Context)) {
     case ESynthetic::Static:
       Text = "Synthetic(Static " +
-             nameOf(static_cast<const Decl *>(Place.Anchor)) + ")";
+             nameOf(Place.anchorDecl()) + ")";
       break;
     }
     break;
@@ -950,15 +950,15 @@ EMadeBefore CMakingOrder::madeBefore(unsigned A, unsigned B) const {
   auto Named = [&](unsigned Place) {
     const CPlace &Of = IR.Places[Place];
     return Of.Root == ERoot::Local && Of.Path.empty() &&
-           isa_and_nonnull<VarDecl>(static_cast<const Decl *>(Of.Anchor)) &&
-           !isa<ParmVarDecl>(static_cast<const Decl *>(Of.Anchor));
+           isa_and_nonnull<VarDecl>(Of.anchorDecl()) &&
+           !isa<ParmVarDecl>(Of.anchorDecl());
   };
   if (!Named(A) || !Named(B))
     return EMadeBefore::NotKnown;
   // Declarators of one declaration statement (the CFG has a statement of
   // its own for each) begin at its declaration specifiers.
-  if (static_cast<const Decl *>(IR.Places[A].Anchor)->getBeginLoc() ==
-      static_cast<const Decl *>(IR.Places[B].Anchor)->getBeginLoc())
+  if (IR.Places[A].anchorDecl()->getBeginLoc() ==
+      IR.Places[B].anchorDecl()->getBeginLoc())
     return EMadeBefore::NotKnown;
   bool bBefore = true;
   bool bAfter = true;

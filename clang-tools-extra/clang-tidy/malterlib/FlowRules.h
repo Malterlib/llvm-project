@@ -438,7 +438,7 @@ struct CRowFinding {
   EAnnotation Annotation = EAnnotation::StaticStorage;
   /// Where it is reported: the expression the IR's operand was lowered
   /// from, never looked into; null when there is none (then Anchor).
-  const void *At = nullptr;
+  const Stmt *At = nullptr;
   SourceLocation Anchor;
   /// The annotated declaration: a member, a parameter, a variable, or a
   /// function for its result.
@@ -682,7 +682,7 @@ llvm::StringRef silentName(ESilent Reason);
 struct CSilence {
   const Decl *Root = nullptr;
   ESilent Reason = ESilent::NoPhaseRows;
-  const void *At = nullptr;
+  const Stmt *At = nullptr;
   unsigned Block = 0, Index = 0;
 };
 

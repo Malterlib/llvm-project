@@ -117,11 +117,73 @@ struct CStep {
   }
 };
 
+/// Whether a root of the kind \p Root is anchored at a declaration (Local,
+/// ParamReferent, Global, ThreadLocal, Captured, Synthetic, MakerObject), at
+/// an expression (StaticLiteral, Temporary, Heap, Exception) or at nothing
+/// (This, ReturnSlot). A switch over the closed list (Assignment 76: the
+/// sanitizer lane's use-after-poison reads of an expression's anchor as a
+/// declaration).
+enum class EAnchorKind : uint8_t { None, Declaration, Expression };
+inline EAnchorKind anchorKindOf(ERoot Root) {
+  switch (Root) {
+  case ERoot::Local:
+  case ERoot::ParamReferent:
+  case ERoot::Global:
+  case ERoot::ThreadLocal:
+  case ERoot::Captured:
+  case ERoot::Synthetic:
+  case ERoot::MakerObject:
+    return EAnchorKind::Declaration;
+  case ERoot::StaticLiteral:
+  case ERoot::Temporary:
+  case ERoot::Heap:
+  case ERoot::Exception:
+    return EAnchorKind::Expression;
+  case ERoot::This:
+  case ERoot::ReturnSlot:
+    return EAnchorKind::None;
+  }
+  return EAnchorKind::None;
+}
+
 /// A place: a root and a path (LOWERING.md §1).
 struct CPlace {
   ERoot Root = ERoot::Local;
-  /// The declaration or expression the root is of, by ERoot.
-  const void *Anchor = nullptr;
+  /// The declaration the root is anchored at, of a root kind anchored at one
+  /// (anchorKindOf); null for every other kind. Never read the anchor as a
+  /// declaration otherwise.
+  const Decl *anchorDecl() const {
+    return anchorKindOf(Root) == EAnchorKind::Declaration
+               ? static_cast<const Decl *>(AnchorAt)
+               : nullptr;
+  }
+  /// The expression the root is anchored at, of a root kind anchored at one;
+  /// null for every other kind.
+  const Stmt *anchorStmt() const {
+    return anchorKindOf(Root) == EAnchorKind::Expression
+               ? static_cast<const Stmt *>(AnchorAt)
+               : nullptr;
+  }
+  /// The anchor as an identity only (hashing, comparing two places).
+  const void *anchorKey() const { return AnchorAt; }
+  /// Sets the anchor of the root kind already set (asserted to be anchored
+  /// at a declaration, an expression or nothing alike).
+  void setAnchor(const Decl *Anchor) {
+    assert((!Anchor || anchorKindOf(Root) == EAnchorKind::Declaration) &&
+           "a declaration anchor for a root kind not anchored at one");
+    AnchorAt = Anchor;
+  }
+  void setAnchor(const Stmt *Anchor) {
+    assert((!Anchor || anchorKindOf(Root) == EAnchorKind::Expression) &&
+           "an expression anchor for a root kind not anchored at one");
+    AnchorAt = Anchor;
+  }
+  /// The anchor of another place, copied with its root kind.
+  void setAnchorOf(const CPlace &Other) {
+    assert(anchorKindOf(Root) == anchorKindOf(Other.Root) &&
+           "an anchor copied to a root kind of another anchor");
+    AnchorAt = Other.AnchorAt;
+  }
   /// Of a Temporary, a Heap or an Exception, the evaluation context.
   unsigned Context = 0;
   llvm::SmallVector<CStep, 2> Path;
@@ -130,7 +192,19 @@ struct CPlace {
   /// of its identity; the solver takes the type of every other place from
   /// declarations.
   QualType Type;
+
+private:
+  /// The declaration or expression the root is of, by ERoot (anchorDecl,
+  /// anchorStmt, anchorKey).
+  const void *AnchorAt = nullptr;
 };
+
+/// A place of the root \p Root alone, anchored at nothing (This, ReturnSlot).
+inline CPlace rootOnly(ERoot Root) {
+  CPlace Place;
+  Place.Root = Root;
+  return Place;
+}
 
 /// What an operand is (LOWERING.md §2).
 enum class EOperand : uint8_t {
@@ -358,7 +432,7 @@ struct CInstruction {
   unsigned Context = 0;
   /// Of a `default`, the identity of the default it applies, which that
   /// default's root has as its Key.
-  const void *Key = nullptr;
+  const Expr *Key = nullptr;
   /// Of a call, a construct, a store and a `ret`: the expression each
   /// operand was lowered from (of a store and a `ret`, the one value), null
   /// where none is written. Where a finding about the operand is reported
@@ -716,7 +790,7 @@ struct CFunctionIR {
   std::vector<unsigned> RegistrationClosures;
   /// Of a default argument's or a default member initializer's root, the
   /// identity of the default, which each `default` applying it has.
-  const void *Key = nullptr;
+  const Expr *Key = nullptr;
   /// The labels of the test points (EOp::Point).
   std::vector<std::string> PointLabels;
   /// Of the hidden `__begin` and `__end` variables of each range-based `for`

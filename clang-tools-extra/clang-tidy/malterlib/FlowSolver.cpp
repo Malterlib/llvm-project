@@ -619,7 +619,7 @@ public:
 /// The key of \p Place in the interning map.
 static CPlaceKey keyOf(const CPlace &Place) {
   CPlaceKey Key{static_cast<uintptr_t>(Place.Root),
-               reinterpret_cast<uintptr_t>(Place.Anchor), Place.Context};
+               reinterpret_cast<uintptr_t>(Place.anchorKey()), Place.Context};
   for (const CStep &Step : Place.Path) {
     Key.push_back(static_cast<uintptr_t>(Step.Kind));
     Key.push_back(reinterpret_cast<uintptr_t>(Step.Declaration));
@@ -803,7 +803,7 @@ QualType CFlowSolver::CImpl::rootType(const CPlace &Place) const {
   // The anchor is a declaration only of the roots that name one (of the
   // others a statement or nothing): it is cast only there.
   auto Declared = [&]() {
-    return dyn_cast_or_null<ValueDecl>(static_cast<const Decl *>(Place.Anchor));
+    return dyn_cast_or_null<ValueDecl>(Place.anchorDecl());
   };
   switch (Place.Root) {
   case ERoot::Local:
@@ -1142,7 +1142,7 @@ const CValue *CFlowSolver::CImpl::seedOfMemory(unsigned Id) const {
         return &It->second;
   if (Place.Root == ERoot::Captured && Place.Path.empty())
     if (const auto *Variable =
-            dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Place.Anchor)))
+            dyn_cast_or_null<VarDecl>(Place.anchorDecl()))
       if (const auto It = SeedHolds.find(Variable); It != SeedHolds.end())
         return &It->second;
   return nullptr;
@@ -1635,7 +1635,7 @@ CTarget CFlowSolver::CImpl::syntheticTarget(const Decl *Declared,
                                             ESynthetic Kind, QualType Type) {
   CPlace Made;
   Made.Root = ERoot::Synthetic;
-  Made.Anchor = Declared;
+  Made.setAnchor(Declared);
   Made.Context = static_cast<unsigned>(Kind);
   Made.Type = Type;
   return placeTarget(intern(Made)).withMut(false);
@@ -1788,7 +1788,7 @@ const Decl *CFlowSolver::CImpl::parameterOf(unsigned Id) const {
   }
   const CPlace &Root = Places[At].Place;
   const auto *Parameter =
-      dyn_cast_or_null<ParmVarDecl>(static_cast<const Decl *>(Root.Anchor));
+      dyn_cast_or_null<ParmVarDecl>(Root.anchorDecl());
   if (!Parameter)
     return nullptr;
   if (Root.Root == ERoot::ParamReferent ||
@@ -2069,7 +2069,7 @@ CValue CFlowSolver::CImpl::valueOf(const CState &S, const COperand &Operand) {
     if (const CPlace &Place = IR.Places[Operand.Id];
         Place.Root == ERoot::Global || Place.Root == ERoot::ThreadLocal)
       if (const auto *Variable = dyn_cast_or_null<VarDecl>(
-              static_cast<const Decl *>(Place.Anchor));
+              Place.anchorDecl());
           Variable && Variable->isWeak())
         Value.add(CTarget::make(ETarget::Null, 0, false));
     break;
@@ -2101,7 +2101,7 @@ CValue CFlowSolver::CImpl::valueOf(const CState &S, const COperand &Operand) {
     if (const CPlace &Place = IR.Places[Operand.Id];
         Place.Root == ERoot::Captured)
       if (const auto It = SeedDesignates.find(dyn_cast_or_null<VarDecl>(
-              static_cast<const Decl *>(Place.Anchor)));
+              Place.anchorDecl()));
           It != SeedDesignates.end()) {
         const bool bMut = mutOf(Operand.Id);
         for (const CTarget Seed : It->second.Targets)
@@ -2434,7 +2434,7 @@ bool CFlowSolver::CImpl::ownerLocalClosed(unsigned Id) {
   const CPlace &Local = Places[Id].Place;
   if (Local.Root != ERoot::Local || !Local.Path.empty())
     return false;
-  if (const auto It = OwnerLocalsClosed.find(Local.Anchor);
+  if (const auto It = OwnerLocalsClosed.find(Local.anchorKey());
       It != OwnerLocalsClosed.end())
     return It->second;
   auto Names = [&](const COperand &Operand) {
@@ -2443,7 +2443,7 @@ bool CFlowSolver::CImpl::ownerLocalClosed(unsigned Id) {
         Operand.Id >= IR.Places.size())
       return false;
     const CPlace &Each = IR.Places[Operand.Id];
-    return Each.Root == ERoot::Local && Each.Anchor == Local.Anchor &&
+    return Each.Root == ERoot::Local && Each.anchorKey() == Local.anchorKey() &&
            Each.Context == Local.Context;
   };
   // (D1b: its address bound into a by-reference capture of a closure whose
@@ -2451,7 +2451,7 @@ bool CFlowSolver::CImpl::ownerLocalClosed(unsigned Id) {
   // the closed ones are. The scan's list of reads, CFlowEngine's
   // writesCaptured, mirrors the closed uses here.)
   const auto *Variable =
-      dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Local.Anchor));
+      dyn_cast_or_null<VarDecl>(Local.anchorDecl());
   auto CapturedUnwritten = [&](const CInstruction &Made, size_t k) {
     if (Made.Op != EOp::Store || k != 0 || !Variable ||
         static_cast<EStore>(Made.Kind) != EStore::Bind ||
@@ -2503,7 +2503,7 @@ bool CFlowSolver::CImpl::ownerLocalClosed(unsigned Id) {
   for (const CDiscard &Each : IR.Bindings)
     if (Names(Each.Value))
       bClosed = false;
-  OwnerLocalsClosed[Local.Anchor] = bClosed;
+  OwnerLocalsClosed[Local.anchorKey()] = bClosed;
   return bClosed;
 }
 
@@ -2718,7 +2718,7 @@ bool CFlowSolver::CImpl::refine(CState &S, unsigned Block, bool bTrue) {
 /// \p Anchor (the captured variable, or an enclosing closure's copy of it,
 /// referredByCapture); null of anything else.
 static const FieldDecl *captureMemberOf(const CXXRecordDecl *Closure,
-                                        const void *Anchor) {
+                                        const Decl *Anchor) {
   if (!Closure || !Closure->isLambda())
     return nullptr;
   llvm::DenseMap<const ValueDecl *, FieldDecl *> Fields;
@@ -2784,7 +2784,7 @@ CValue CFlowSolver::CImpl::translated(
       case ERoot::ParamReferent:
         if (Parameters)
           if (const auto It = Parameters->find(
-                  static_cast<const Decl *>(Root.Anchor));
+                  Root.anchorDecl());
               It != Parameters->end()) {
             Result = It->second;
             break;
@@ -2795,7 +2795,7 @@ CValue CFlowSolver::CImpl::translated(
       // reference member of the capture holds, the captured object in the
       // caller's frame.)
       case ERoot::Captured:
-        if (const FieldDecl *Member = captureMemberOf(Closure, Root.Anchor);
+        if (const FieldDecl *Member = captureMemberOf(Closure, Root.anchorDecl());
             Member && !Object.Targets.empty()) {
           llvm::SmallVector<CTarget, 8> Held;
           for (const CTarget Target : Object.Targets) {
@@ -2831,10 +2831,10 @@ CValue CFlowSolver::CImpl::translated(
                Parameters && Up.Parent < 0 &&
                Up.Place.Root == ERoot::Local &&
                Place.Place.Path.back().Kind == EStep::Deref &&
-               Parameters->contains(static_cast<const Decl *>(Up.Place.Anchor))) {
+               Parameters->contains(Up.Place.anchorDecl())) {
       // (What a by-value parameter points to as the callee starts: what the
       // argument given for it points to.)
-      Result = Parameters->find(static_cast<const Decl *>(Up.Place.Anchor))
+      Result = Parameters->find(Up.Place.anchorDecl())
                    ->second;
     } else {
       const CValue Parent = placeOf(Place.Parent);
@@ -2978,7 +2978,7 @@ bool CFlowSolver::CImpl::calleeSummary(CState &S, const FunctionDecl *Callee,
     }
     const CPlace &Root = Body.Places[Id].Place;
     const bool bParameter =
-        Parameters.contains(static_cast<const Decl *>(Root.Anchor));
+        Parameters.contains(Root.anchorDecl());
     // (Of a closure's call operator, D2: also what it captured by reference,
     // through the closure object it is called on.)
     if (!((Root.Root == ERoot::This && Shift) ||
@@ -2986,7 +2986,7 @@ bool CFlowSolver::CImpl::calleeSummary(CState &S, const FunctionDecl *Callee,
           (Root.Root == ERoot::Local && bParameter && Below >= 0 &&
            Body.Places[Below].Place.Path.back().Kind == EStep::Deref) ||
           (Root.Root == ERoot::Captured && Shift &&
-           captureMemberOf(Closure, Root.Anchor))))
+           captureMemberOf(Closure, Root.anchorDecl()))))
       return false;
     bPlace = true;
   }
@@ -3056,7 +3056,7 @@ bool CFlowSolver::CImpl::calleeConversions(
         Id = Body.Places[Id].Parent;
       }
       const CPlace &Root = Body.Places[Id].Place;
-      if (static_cast<const Decl *>(Root.Anchor) != Parameter)
+      if (Root.anchorDecl() != Parameter)
         continue;
       if (Root.Root == ERoot::ParamReferent ||
           (Root.Root == ERoot::Local && Below >= 0 &&
@@ -3179,7 +3179,7 @@ bool CFlowSolver::CImpl::summarizedAt(CState &S, const FunctionDecl *Callee,
     if (IR.bCalleeBody)
       if (const CPlace &Root = Places[Places[Id].Root].Place;
           (Root.Root == ERoot::ParamReferent || Root.Root == ERoot::Local) &&
-          isa_and_nonnull<ParmVarDecl>(static_cast<const Decl *>(Root.Anchor)))
+          isa_and_nonnull<ParmVarDecl>(Root.anchorDecl()))
         return true;
     if (!inCell(Id)) {
       Add(memoryValue(Id));
@@ -3295,7 +3295,7 @@ void CFlowSolver::CImpl::transfer(CState &S, unsigned Block, unsigned Index) {
                 Class && Defaults.followedPlace(Last, Field->getType())) {
               CPlace Object;
               Object.Root = ERoot::Heap;
-              Object.Anchor = Instruction.Source;
+              Object.setAnchor(Instruction.Source);
               Object.Context = Instruction.Context;
               Object.Type = Context.getCanonicalTagType(Class);
               Result.add(placeTarget(stepPlace(intern(Object), Step))
@@ -3813,7 +3813,7 @@ void CFlowSolver::CImpl::prepare() {
     if (Object.Place == ~0u || IR.Places[Object.Place].Root != ERoot::Local)
       continue;
     const auto *Variable = dyn_cast_or_null<VarDecl>(
-        static_cast<const Decl *>(IR.Places[Object.Place].Anchor));
+        IR.Places[Object.Place].anchorDecl());
     if (!Variable || !Variable->isImplicit() || !Variable->getIdentifier() ||
         !(Variable->getName().starts_with("__begin") ||
           Variable->getName().starts_with("__end")))

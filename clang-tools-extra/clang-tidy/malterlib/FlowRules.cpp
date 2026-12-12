@@ -504,7 +504,7 @@ bool isStaticPlace(const CFlowSolver &Solver, unsigned Place) {
     return static_cast<ESynthetic>(Root.Context) == ESynthetic::Static;
   case ERoot::ParamReferent:
     // What a reference parameter annotated so refers to.
-    return carries(static_cast<const Decl *>(Root.Anchor),
+    return carries(Root.anchorDecl(),
                    EAnnotation::StaticStorage);
   case ERoot::Local:
   case ERoot::This:
@@ -1467,7 +1467,7 @@ private:
     unsigned Position;
     const FieldDecl *Member;
     CRowFinding::EKind Kind;
-    const void *At;
+    const Stmt *At;
     /// Of a default member initializer a constructor runs: its member (the
     /// finding is the initializer's, once, where it is written).
     const FieldDecl *Default = nullptr;
@@ -1675,14 +1675,14 @@ private:
   /// the fresh-key credit.)
   void entriesFinding(const CInstruction &Made, EEntriesHow How,
                       unsigned Place, const CXXRecordDecl *Of,
-                      const void *At = nullptr, const COperand *Key = nullptr,
+                      const Stmt *At = nullptr, const COperand *Key = nullptr,
                       CState *S = nullptr);
   /// The finding of \p How at \p Made of \p Member, on the own object (\p
   /// bOwn) and by value (\p bByValue) as its place \p Place (-1: none
   /// known) tells; the rest as entriesFinding.
   void entriesJudge(const CInstruction &Made, EEntriesHow How,
                     const FieldDecl *Member, bool bOwn, bool bByValue,
-                    int Place, const CXXRecordDecl *Of, const void *At,
+                    int Place, const CXXRecordDecl *Of, const Stmt *At,
                     const COperand *Key, CState *S);
   /// A place somewhere in a whole object (a trailing `Any`: an offset into
   /// what a pointer points to; what a cast that takes const away gives of an
@@ -1692,13 +1692,13 @@ private:
   /// of that class it holds by value (or through an owner) that the rows
   /// follow, not by value.
   void entriesInside(const CInstruction &Made, EEntriesHow How,
-                     unsigned Place, const CXXRecordDecl *Of, const void *At,
+                     unsigned Place, const CXXRecordDecl *Of, const Stmt *At,
                      const COperand *Key, CState *S);
   /// A data member of a collection the rows follow, written at \p Place
   /// (a place of its representation: the member, then a field of its class
   /// or a base's) from outside that class: a removal of the member.
   void entriesRepresentation(const CInstruction &Made, unsigned Place,
-                             const void *At);
+                             const Stmt *At);
   /// Of the solver's place \p Place: the member the rows follow whose
   /// representation it is a part of (a data member of the member's class or
   /// of a base of it, then any step but an entry's: a member, a base, an
@@ -1732,7 +1732,7 @@ private:
   /// keeping or a return: Assignment 67, A2): also each changeable place of
   /// an object that holds members the rows follow, not an actor, as a holder.
   void entriesViews(const CInstruction &Made, CState &S, const CValue &Value,
-                    QualType Through, EEntriesHow How, const void *At,
+                    QualType Through, EEntriesHow How, const Stmt *At,
                     unsigned From = 0, const FunctionDecl *Generic = nullptr,
                     unsigned GenericIndex = ~0u, bool bHolders = false);
   /// Whether what is stored into \p Place is followed, not kept there: a
@@ -1778,10 +1778,10 @@ private:
   /// collection's storage (entriesStorage) that collection's judgement,
   /// else silent (TypelessPlace).
   void entriesTypeless(const CInstruction &Made, EEntriesHow How,
-                       unsigned Place, const void *At);
+                       unsigned Place, const Stmt *At);
   void entriesHolderOf(llvm::ArrayRef<const CXXRecordDecl *> Classes,
                        const CInstruction &Made, EEntriesHow How,
-                       unsigned Place, const void *At);
+                       unsigned Place, const Stmt *At);
   /// Whether \p Place is reached through a pointer loaded from memory (not a
   /// pointer parameter's, an owner's, or the own object's): a holder there
   /// was judged where its address was kept (entriesViews).
@@ -1808,7 +1808,7 @@ private:
   /// The finding \p Kind at \p Made of \p Member, at \p At (none: the
   /// instruction's source).
   void entriesReport(const CInstruction &Made, CRowFinding::EKind Kind,
-                     const FieldDecl *Member, const void *At = nullptr);
+                     const FieldDecl *Member, const Stmt *At = nullptr);
   /// THE HOLDERS OF THE PHASE ROWS (sinks 3 to 6; Assignment 61 item 2): the
   /// finding of \p How at \p Made on the solver's place \p Place, an object
   /// that holds members declared DMibActorEntries (phaseHeldEntries: a holder
@@ -1820,7 +1820,7 @@ private:
   /// but the own object of an actor's member function. The own object and
   /// by value are told of the holder's whole place.
   void entriesHolder(const CInstruction &Made, EEntriesHow How,
-                     unsigned Place, const CXXRecordDecl *Of, const void *At,
+                     unsigned Place, const CXXRecordDecl *Of, const Stmt *At,
                      bool bElementsOnly, bool bEnds, bool bHeldOnly = false);
   /// Whether the place path \p Path (from its first step \p First, to
   /// before \p End) of the root's own object starting at a class
@@ -1885,7 +1885,7 @@ private:
   /// default member initializer (one a constructor runs, or its own root),
   /// at the operand's expression in it, where it is written, once for every
   /// constructor that runs it; else at the instruction's source.
-  const void *entriesAt(const CInstruction &Made, unsigned Position) const;
+  const Stmt *entriesAt(const CInstruction &Made, unsigned Position) const;
   /// Sink 7: \p Entry, an entry \p Made (a call on another list) unlinks
   /// from the list that holds it (CListFact UnlinksEntry): a removal from a
   /// member declared DMibActorEntries whose entry it is by the solver's
@@ -2627,8 +2627,7 @@ void CVerification::report(CRowFinding::EKind Kind,
           ? EAnnotation::ReturnsGivenThreadLocal
           : EAnnotation::StaticStorage;
   Finding.At = iOperand < Instruction.OperandSources.size()
-                   ? static_cast<const void *>(
-                         Instruction.OperandSources[iOperand])
+                   ? Instruction.OperandSources[iOperand]
                    : nullptr;
   Finding.Anchor = Instruction.Anchor;
   Finding.Declared = Declared;
@@ -3556,7 +3555,7 @@ void CVerification::leavesAt(unsigned Block, unsigned Index,
       if (Root.Root != ERoot::ParamReferent && Root.Root != ERoot::Local)
         return false;
       const auto *Parameter =
-          dyn_cast_or_null<ParmVarDecl>(static_cast<const Decl *>(Root.Anchor));
+          dyn_cast_or_null<ParmVarDecl>(Root.anchorDecl());
       if (!Parameter)
         return false;
       for (const CRow &Row : Rows)
@@ -4152,7 +4151,7 @@ bool CVerification::inPlaceEntryOf(unsigned Place,
   const auto *Operator = cast<CXXMethodDecl>(IR.Owner);
   const auto It = Credits->InPlaceEntryOf.find(
       {Operator->getParent(),
-       static_cast<const Decl *>(Solver.place(Place).Anchor)});
+       Solver.place(Place).anchorDecl()});
   if (It == Credits->InPlaceEntryOf.end())
     return false;
   if (It->second.bAny)
@@ -4174,7 +4173,7 @@ bool CVerification::inPlaceCaptured(unsigned Place) const {
   if (Made.Root != ERoot::Captured || !Made.Path.empty() || !Operator)
     return false;
   const auto It = Credits->InPlaceEntryOf.find(
-      {Operator->getParent(), static_cast<const Decl *>(Made.Anchor)});
+      {Operator->getParent(), Made.anchorDecl()});
   if (!Credits->bInPlaceAssumed &&
       (It == Credits->InPlaceEntryOf.end() ||
        (!It->second.bAny && It->second.Entries.empty())))
@@ -4184,13 +4183,13 @@ bool CVerification::inPlaceCaptured(unsigned Place) const {
   if (NamedOtherwise.contains(Place))
     return false;
   for (const CPlace &Each : IR.Places)
-    if (Each.Root == ERoot::Captured && Each.Anchor == Made.Anchor &&
+    if (Each.Root == ERoot::Captured && Each.anchorKey() == Made.anchorKey() &&
         !Each.Path.empty())
       return false;
   // Nor another specialization of a generic closure's call operator: they
   // share the capture (a store there is one into what this root reads).
   const auto *Variable =
-      dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Made.Anchor));
+      dyn_cast_or_null<VarDecl>(Made.anchorDecl());
   const auto [Changed, bNew] =
       Credits->ChangedElsewhere.try_emplace({Operator, Variable}, true);
   if (bNew)
@@ -4841,7 +4840,7 @@ bool CVerification::threadParameterPassed(const COperand &Operand,
       return false;
     const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(
         declaredAs(Made.Root == ERoot::ParamReferent
-                       ? static_cast<const Decl *>(Made.Anchor)
+                       ? Made.anchorDecl()
                        : declarationNamed(Made)));
     // The function's own parameter, by value: never stored into, nor
     // untracked anywhere in the body (the test of a local: its address taken
@@ -5116,7 +5115,7 @@ bool CVerification::threadLocalReaching(unsigned Place,
 /// declarationNamed names none).
 static const Decl *rootDeclaration(const CPlace &Place) {
   if (Place.Root == ERoot::ParamReferent)
-    return static_cast<const Decl *>(Place.Anchor);
+    return Place.anchorDecl();
   return Place.Path.empty() ? declarationNamed(Place) : nullptr;
 }
 
@@ -6653,7 +6652,7 @@ CVerification::keptOperand(const CKeptState &State, const COperand &Operand,
     const CPlace &Named = IR.Places[Operand.Id];
     for (const unsigned Kept : State.Places) {
       const CPlace &Holder = IR.Places[Kept];
-      if (Holder.Root != Named.Root || Holder.Anchor != Named.Anchor ||
+      if (Holder.Root != Named.Root || Holder.anchorKey() != Named.anchorKey() ||
           Holder.Context != Named.Context ||
           Named.Path.size() < Holder.Path.size() ||
           !std::equal(Holder.Path.begin(), Holder.Path.end(),
@@ -6936,7 +6935,7 @@ CVerification::EKeptUse CVerification::keptUse(CKeptState &State,
       if (Into.Root == ERoot::Temporary && Field &&
           Field->getType()->isReferenceType() && Closure &&
           Closure->isLambda() &&
-          KeptInPlace.contains({Into.Anchor, Into.Context})) {
+          KeptInPlace.contains({Into.anchorKey(), Into.Context})) {
         for (const CBlock &Block : IR.Blocks)
           for (const CInstruction &Each : Block.Instructions)
             if (Each.Op == EOp::Load && Each.Result &&
@@ -6998,7 +6997,7 @@ CVerification::EKeptUse CVerification::keptCopy(CKeptState &State,
   bool bInto = Into.Root == ERoot::Temporary && Into.Path.empty();
   if (Into.Root == ERoot::Temporary && Into.Path.size() == 1 &&
       Into.Path[0].Kind == EStep::Field &&
-      KeptInPlace.contains({Into.Anchor, Into.Context}))
+      KeptInPlace.contains({Into.anchorKey(), Into.Context}))
     if (const auto *Field =
             dyn_cast_or_null<FieldDecl>(Into.Path[0].Declaration);
         Field && !Field->getType()->isReferenceType())
@@ -7090,7 +7089,7 @@ void CVerification::keptUses() {
         for (unsigned Id = 0; Id < IR.Places.size(); ++Id) {
           const CPlace &Each = IR.Places[Id];
           if (Each.Root == ERoot::Captured && Each.Path.empty() &&
-              Each.Anchor == Referred)
+              Each.anchorKey() == Referred)
             RecordedPlaces.push_back({Parameter, Id});
           if (Each.Root == ERoot::This && Each.Path.size() == 1 &&
               Each.Path[0].Kind == EStep::Field &&
@@ -7115,7 +7114,7 @@ void CVerification::keptUses() {
       for (const CPlace &Each : IR.Places)
         if (Each.Root == ERoot::Captured && Each.Path.empty())
           if (const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(
-                  static_cast<const Decl *>(Each.Anchor)))
+                  Each.anchorDecl()))
             if (const auto *Of =
                     dyn_cast<FunctionDecl>(Parameter->getDeclContext());
                 Of && runsInPlaceParameter(
@@ -7151,7 +7150,7 @@ void CVerification::keptUses() {
           static_cast<EClosure>(Each.Kind) == EClosure::InPlace &&
           Each.Target.Kind == EOperand::Place &&
           Each.Target.Id < IR.Places.size())
-        KeptInPlace.insert({IR.Places[Each.Target.Id].Anchor,
+        KeptInPlace.insert({IR.Places[Each.Target.Id].anchorKey(),
                             IR.Places[Each.Target.Id].Context});
       else if (Each.Op == EOp::Default &&
                (Each.Target.Kind == EOperand::Place ||
@@ -7194,7 +7193,7 @@ void CVerification::keptUses() {
       const CPlace &Each = IR.Places[Id];
       if (bClosure) {
         if ((Each.Root == ERoot::Captured && Each.Path.empty() &&
-             Each.Anchor == Parameter) ||
+             Each.anchorKey() == Parameter) ||
             (Rule == EAnnotation::RunsGivenFunctionInPlace &&
              llvm::is_contained(RecordedPlaces,
                                 std::make_pair(static_cast<const Decl *>(
@@ -7206,7 +7205,7 @@ void CVerification::keptUses() {
       if (!Each.Path.empty() ||
           (Each.Root != ERoot::Local && Each.Root != ERoot::ParamReferent))
         continue;
-      const auto *Declared = static_cast<const Decl *>(Each.Anchor);
+      const auto *Declared = Each.anchorDecl();
       if (bCoroutine ? Declared != Parameter && declaredAs(Declared) == Parameter
                      : Declared == Parameter)
         State.Places.push_back(Id);
@@ -7940,7 +7939,7 @@ bool CVerification::iteratorOf(const COperand &Object, const CEntryOf &Expected,
   // copied, which keep its position in what made it; no member of it named.
   for (unsigned Place = 0; Place < IR.Places.size(); ++Place)
     if (IR.Places[Place].Root == Made.Root &&
-        IR.Places[Place].Anchor == Made.Anchor &&
+        IR.Places[Place].anchorKey() == Made.anchorKey() &&
         IR.Places[Place].Context == Made.Context &&
         !IR.Places[Place].Path.empty())
       return false;
@@ -8524,7 +8523,7 @@ bool CVerification::entryDesignated(const COperand &Operand, CState &S,
   // member function: on `This`).
   if (Operand.Kind == EOperand::Place || Operand.Kind == EOperand::Address) {
     const CPlace &Made = Solver.place(Operand.Id);
-    const Decl *Referred = static_cast<const Decl *>(Made.Anchor);
+    const Decl *Referred = Made.anchorDecl();
     return Made.Root == ERoot::ParamReferent && Made.Path.empty() &&
            verifiedEntriesOf(declaredAs(Referred)) == Expected.Of &&
            samePath(parameterPath(Referred), Expected.Path, Expected.Of);
@@ -8739,7 +8738,7 @@ bool CVerification::collectionProven(const COperand &Operand, CState &S,
   const CPlace &Temporary = Solver.place(Object.Id);
   for (unsigned Place = 0; Place < IR.Places.size(); ++Place) {
     const CPlace &Part = IR.Places[Place];
-    if (Part.Root != ERoot::Temporary || Part.Anchor != Temporary.Anchor ||
+    if (Part.Root != ERoot::Temporary || Part.anchorKey() != Temporary.anchorKey() ||
         Part.Context != Temporary.Context || Part.Path.empty())
       continue;
     const auto *Field = Part.Path.back().Kind == EStep::Field
@@ -8969,7 +8968,7 @@ const VarDecl *CVerification::rangeForCall(const CInstruction &Call) {
         !Solver.place(Into.Id).Path.empty())
       return nullptr;
     return IR.RangeLoopVariables.lookup(
-        static_cast<const Decl *>(Solver.place(Into.Id).Anchor));
+        Solver.place(Into.Id).anchorDecl());
   };
   if (Call.Op != EOp::Call)
     return nullptr;
@@ -9242,7 +9241,7 @@ bool CVerification::rangeElement(unsigned Place, const CEntryOf &Expected,
     std::optional<unsigned> HiddenPlace;
     for (unsigned Each = 0; Each < IR.Places.size(); ++Each)
       if (IR.Places[Each].Root == ERoot::Local &&
-          IR.Places[Each].Anchor == Hidden && IR.Places[Each].Path.empty())
+          IR.Places[Each].anchorKey() == Hidden && IR.Places[Each].Path.empty())
         HiddenPlace = Each;
     if (!HiddenPlace)
       return false;
@@ -9716,7 +9715,7 @@ CVerification::accessOf(const COperand &Operand, int Depth) const {
     const CPlace &Named = IR.Places[Id];
     CAccess Made;
     Made.Root = Named.Root;
-    Made.Anchor = Named.Anchor;
+    Made.Anchor = Named.anchorKey();
     Made.Context = Named.Context;
     for (const CStep &Step : Named.Path) {
       if (Step.Kind == EStep::Any ||
@@ -10059,11 +10058,11 @@ bool CVerification::entriesOwnRoot(const CPlace &Made, size_t &First,
     // The explicit object of its body, or a reference parameter that is the
     // own object.
     if (Method && Method->isExplicitObjectMemberFunction() &&
-        Made.Anchor == Method->getParamDecl(0)) {
+        Made.anchorKey() == Method->getParamDecl(0)) {
       bThisItself = true;
       Class = classOf(Method->getParamDecl(0)->getType());
     } else if (const ParmVarDecl *Parameter =
-                   OwnParameter(static_cast<const Decl *>(Made.Anchor))) {
+                   OwnParameter(Made.anchorDecl())) {
       // (Of a reference to a pointer, `CState *const &_pThis`: what the
       // pointer points to.)
       const QualType Referred = Parameter->getType().getNonReferenceType();
@@ -10081,7 +10080,7 @@ bool CVerification::entriesOwnRoot(const CPlace &Made, size_t &First,
     // What a pointer parameter that is the own object points to as the root
     // starts, `_pApp->`.
     if (const ParmVarDecl *Parameter =
-            OwnParameter(static_cast<const Decl *>(Made.Anchor));
+            OwnParameter(Made.anchorDecl());
         Parameter && !Made.Path.empty() &&
         Made.Path[0].Kind == EStep::Deref &&
         Parameter->getType()->isPointerType()) {
@@ -10094,7 +10093,7 @@ bool CVerification::entriesOwnRoot(const CPlace &Made, size_t &First,
     // What a closure's capture by reference of a reference the maker proves
     // the own object refers to, `[&App]` of `auto &App = *m_pThis`.
     const auto *Variable =
-        dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Made.Anchor));
+        dyn_cast_or_null<VarDecl>(Made.anchorDecl());
     if (IR.Kind != ERootKind::Lambda || !Method ||
         !Method->getParent()->isLambda() || !Variable ||
         !Variable->getType()->isReferenceType())
@@ -10113,7 +10112,7 @@ bool CVerification::entriesOwnRoot(const CPlace &Made, size_t &First,
   case ERoot::MakerObject:
     if (IR.Kind != ERootKind::Lambda || !Method ||
         !Method->getParent()->isLambda() ||
-        static_cast<const Decl *>(Made.Anchor) != Method->getParent())
+        Made.anchorDecl() != Method->getParent())
       return false;
     bThisItself = true;
     Class = classOf(Made.Type);
@@ -10729,7 +10728,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
         continue;
       }
       for (const auto &[Position, Value] : Converts) {
-        const void *const ConvertedAt = entriesAt(Made, Position);
+        const Stmt *const ConvertedAt = entriesAt(Made, Position);
         const COperand &Given = Made.Operands[Position];
         const bool bTemporary =
             Given.Kind == EOperand::Address &&
@@ -11401,7 +11400,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
         if (const CPlace &Moved = Solver.place(Target.id());
             Moved.Root == ERoot::ParamReferent)
           if (const auto *Parameter = dyn_cast_or_null<ParmVarDecl>(
-                  static_cast<const Decl *>(Moved.Anchor));
+                  Moved.anchorDecl());
               Parameter && Parameter->getType()->isRValueReferenceType()) {
             silent(ESilent::MovedFromParameter, Made);
             continue;
@@ -11689,7 +11688,7 @@ bool CVerification::genericRoot(unsigned Place, QualType Type) const {
   unsigned Index = ~0u;
   size_t Start = 0;
   const auto *Parameter =
-      dyn_cast_or_null<ParmVarDecl>(static_cast<const Decl *>(Changed.Anchor));
+      dyn_cast_or_null<ParmVarDecl>(Changed.anchorDecl());
   switch (Changed.Root) {
   case ERoot::ParamReferent:
   case ERoot::Captured:
@@ -11745,7 +11744,7 @@ bool CVerification::genericRoot(unsigned Place, QualType Type) const {
 
 void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
                                   unsigned Place, const CXXRecordDecl *Of,
-                                  const void *At, bool bElementsOnly,
+                                  const Stmt *At, bool bElementsOnly,
                                   bool bEnds, bool bHeldOnly) {
   using EHow = EEntriesHow;
   const QualType Referred = HolderReferredType;
@@ -12004,7 +12003,7 @@ void CVerification::entriesHolder(const CInstruction &Made, EEntriesHow How,
   }
 }
 
-const void *CVerification::entriesAt(const CInstruction &Made,
+const Stmt *CVerification::entriesAt(const CInstruction &Made,
                                      unsigned Position) const {
   bool bDefault = Made.DefaultMember != nullptr;
   for (unsigned C = Made.Context; !bDefault && C < IR.Contexts.size() && C;
@@ -12024,7 +12023,7 @@ const void *CVerification::entriesAt(const CInstruction &Made,
 
 void CVerification::entriesFinding(const CInstruction &Made, EEntriesHow How,
                                    unsigned Place, const CXXRecordDecl *Of,
-                                   const void *At, const COperand *Key,
+                                   const Stmt *At, const COperand *Key,
                                    CState *S) {
   // Of a constructor or the destructor, or a default member initializer's
   // root (not a closure, which may run later): its object and what it holds
@@ -12055,7 +12054,7 @@ void CVerification::entriesFinding(const CInstruction &Made, EEntriesHow How,
 
 void CVerification::entriesInside(const CInstruction &Made, EEntriesHow How,
                                   unsigned Place, const CXXRecordDecl *Of,
-                                  const void *At, const COperand *Key,
+                                  const Stmt *At, const COperand *Key,
                                   CState *S) {
   if (!Of)
     return silent(ESilent::InsideNoClass, Made);
@@ -12114,7 +12113,7 @@ void CVerification::entriesInside(const CInstruction &Made, EEntriesHow How,
 void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
                                  const FieldDecl *Member, bool bOwn,
                                  bool bByValue, int Place,
-                                 const CXXRecordDecl *Of, const void *At,
+                                 const CXXRecordDecl *Of, const Stmt *At,
                                  const COperand *Key, CState *S) {
   using EHow = EEntriesHow;
   const bool bMakes = madeClass() != nullptr;
@@ -12206,7 +12205,7 @@ void CVerification::entriesJudge(const CInstruction &Made, EEntriesHow How,
 }
 
 void CVerification::entriesRepresentation(const CInstruction &Made,
-                                          unsigned Place, const void *At) {
+                                          unsigned Place, const Stmt *At) {
   const CPlace &Written = Solver.place(Place);
   // The last member the rows follow with a field of its own class (or a
   // base's) right after it, past base steps.
@@ -12335,7 +12334,7 @@ const FieldDecl *CVerification::entriesStorage(unsigned Place, bool &bOwn,
 
 void CVerification::entriesViews(const CInstruction &Made, CState &S,
                                  const CValue &Value, QualType Through,
-                                 EEntriesHow How, const void *At,
+                                 EEntriesHow How, const Stmt *At,
                                  unsigned From, const FunctionDecl *Generic,
                                  unsigned GenericIndex, bool bHolders) {
   // The places of each depth, each once, with whether the view of the depth
@@ -12508,7 +12507,7 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
 
 void CVerification::entriesTypeless(const CInstruction &Made,
                                     EEntriesHow How, unsigned Place,
-                                    const void *At) {
+                                    const Stmt *At) {
   bool bOwn = false, bByValue = false;
   if (const FieldDecl *Member = entriesStorage(Place, bOwn, bByValue))
     return entriesJudge(Made,
@@ -12522,7 +12521,7 @@ void CVerification::entriesTypeless(const CInstruction &Made,
 
 void CVerification::entriesHolderOf(
     llvm::ArrayRef<const CXXRecordDecl *> Classes, const CInstruction &Made,
-    EEntriesHow How, unsigned Place, const void *At) {
+    EEntriesHow How, unsigned Place, const Stmt *At) {
   const llvm::SmallVector<const CXXRecordDecl *, 4> Only(Classes.begin(),
                                                          Classes.end());
   HolderClassesOnly = &Only;
@@ -12547,7 +12546,7 @@ bool CVerification::loadedHolder(unsigned Place) const {
     const int Pointer = Solver.parentOf(static_cast<unsigned>(At));
     const bool bParameter =
         Each.Path.size() == 1 && Each.Root == ERoot::Local &&
-        isa_and_nonnull<ParmVarDecl>(static_cast<const Decl *>(Each.Anchor));
+        isa_and_nonnull<ParmVarDecl>(Each.anchorDecl());
     const CXXRecordDecl *Owner =
         Pointer >= 0 ? classOf(Solver.placeType(static_cast<unsigned>(Pointer)))
                      : nullptr;
@@ -12613,7 +12612,7 @@ bool CVerification::entriesOwnLocal(unsigned Place) {
   // that is an object, not a reference; the same local.)
   const auto *CapturedLocal =
       Object.Root == ERoot::Captured
-          ? dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Object.Anchor))
+          ? dyn_cast_or_null<VarDecl>(Object.anchorDecl())
           : nullptr;
   if (Object.Root != ERoot::Local && Object.Root != ERoot::Temporary &&
       !(CapturedLocal && CapturedLocal->hasLocalStorage() &&
@@ -12748,7 +12747,7 @@ void CVerification::silent(ESilent Reason, const CInstruction &Made) {
 
 void CVerification::entriesReport(const CInstruction &Made,
                                   CRowFinding::EKind Kind,
-                                  const FieldDecl *Member, const void *At) {
+                                  const FieldDecl *Member, const Stmt *At) {
   CRowFinding Finding;
   Finding.Kind = Kind;
   Finding.Annotation = EAnnotation::ActorEntries;
@@ -13086,7 +13085,7 @@ bool CVerification::freshKeyOrigin(unsigned Place,
     FieldDecl *ThisCapture = nullptr;
     Operator->getParent()->getCaptureFields(Captures, ThisCapture);
     Capture = Captures.lookup(
-        dyn_cast_or_null<ValueDecl>(static_cast<const Decl *>(Key.Anchor)));
+        dyn_cast_or_null<ValueDecl>(Key.anchorDecl()));
     if (!Capture)
       return false;
   }
@@ -14018,7 +14017,7 @@ std::optional<CPlace> CVerification::inClosure(const CPlace &Of,
       Rest = 2;
       Object = MakerThis->getType()->getPointeeType();
     } else if (Of.Root == ERoot::MakerObject &&
-               static_cast<const Decl *>(Of.Anchor) == Method->getParent()) {
+               Of.anchorDecl() == Method->getParent()) {
       bOwn = true;
       Object = Of.Type;
     }
@@ -14036,7 +14035,7 @@ std::optional<CPlace> CVerification::inClosure(const CPlace &Of,
       In.Path.push_back({EStep::Deref, nullptr, -1});
     } else {
       In.Root = ERoot::MakerObject;
-      In.Anchor = Closure;
+      In.setAnchor(Closure);
       In.Type = Object.isNull() ? QualType() : Object.getUnqualifiedType();
     }
     In.Path.append(Of.Path.begin() + Rest, Of.Path.end());
@@ -14062,7 +14061,7 @@ std::optional<CPlace> CVerification::inClosure(const CPlace &Of,
   case ERoot::ParamReferent:
   case ERoot::Captured:
     if (const VarDecl *Variable =
-            ByReference(static_cast<const Decl *>(Of.Anchor))) {
+            ByReference(Of.anchorDecl())) {
       size_t From = 0;
       // (Of a reference variable's own slot only what it designates, its
       // `Deref`: the closure's `Captured` names the referent.)
@@ -14072,7 +14071,7 @@ std::optional<CPlace> CVerification::inClosure(const CPlace &Of,
         From = 1;
       }
       In.Root = ERoot::Captured;
-      In.Anchor = referredByCapture(Closure, Variable);
+      In.setAnchor(referredByCapture(Closure, Variable));
       In.Path.append(Of.Path.begin() + From, Of.Path.end());
       return In;
     }
@@ -14142,7 +14141,7 @@ void CVerification::captureSeed(const CInstruction &Made, CState &S) {
   constexpr size_t Cap = 64;
   auto Same = [](const CSeedTarget &A, const CSeedTarget &B) {
     return A.Kind == B.Kind && A.bMut == B.bMut && A.Function == B.Function &&
-           A.Place.Root == B.Place.Root && A.Place.Anchor == B.Place.Anchor &&
+           A.Place.Root == B.Place.Root && A.Place.anchorKey() == B.Place.anchorKey() &&
            A.Place.Context == B.Place.Context && A.Place.Path == B.Place.Path &&
            A.Place.Type == B.Place.Type;
   };
@@ -14275,7 +14274,7 @@ void CVerification::entriesUnlinked(const CInstruction &Made, CState &S,
   auto In = [&](unsigned Place, unsigned Of) {
     const CPlace &Entered = Solver.place(Place);
     const CPlace &List = Solver.place(Of);
-    return Entered.Root == List.Root && Entered.Anchor == List.Anchor &&
+    return Entered.Root == List.Root && Entered.anchorKey() == List.anchorKey() &&
            Entered.Context == List.Context &&
            List.Path.size() <= Entered.Path.size() &&
            std::equal(List.Path.begin(), List.Path.end(),
@@ -14710,7 +14709,7 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
     const CPlace &Hidden = Solver.place(Operand.Id);
     return Hidden.Root == ERoot::Local && Hidden.Path.empty() &&
            IR.RangeLoopVariables.contains(
-               static_cast<const Decl *>(Hidden.Anchor));
+               Hidden.anchorDecl());
   };
   switch (Made.Op) {
   case EOp::Call:
@@ -16257,7 +16256,7 @@ void CVerification::fixedUses() {
   llvm::DenseMap<const Decl *, unsigned> LocalPlaces;
   for (unsigned Id = 0; Id < IR.Places.size(); ++Id)
     if (IR.Places[Id].Root == ERoot::Local && IR.Places[Id].Path.empty())
-      LocalPlaces[static_cast<const Decl *>(IR.Places[Id].Anchor)] = Id;
+      LocalPlaces[IR.Places[Id].anchorDecl()] = Id;
   FixedFollowed.insert(IR.PeeledLocals.begin(), IR.PeeledLocals.end());
   // The handle objects (fix list 16): a handle (a class by value an accessor
   // gives) is followed only in a temporary, a hidden iterator of a
@@ -16281,7 +16280,7 @@ void CVerification::fixedUses() {
     if (Each.Root != ERoot::Local)
       continue;
     const auto *Local =
-        dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Each.Anchor));
+        dyn_cast_or_null<VarDecl>(Each.anchorDecl());
     const CCellObject *Object = Solver.cellObject(Id);
     if (Local && !isa<ParmVarDecl>(Local) && Object && Object->Place == Id &&
         Object->Kind == ECellKind::Handle && !Object->bTaken &&
@@ -16358,7 +16357,7 @@ void CVerification::fixedUses() {
   };
   auto Record = [&](unsigned Block, unsigned Index, unsigned Position,
                    const CFixedView &View, CRowFinding::EKind Kind,
-                   const void *At) {
+                   const Stmt *At) {
     // A const member changes only through a view a cast that takes its
     // const away formed (CONTRACTS.md §2.1).
     if (View.Member->getType().isConstQualified() && !View.bCast &&
@@ -16450,8 +16449,7 @@ void CVerification::fixedUses() {
               Record(Block, Index, Position, View, CRowFinding::EKind::Changed,
                     Position < Made.OperandSources.size() &&
                             Made.OperandSources[Position]
-                        ? static_cast<const void *>(
-                              Made.OperandSources[Position])
+                        ? Made.OperandSources[Position]
                         : Made.Source);
               bPart = false;
               View.Member = nullptr;
@@ -16534,9 +16532,9 @@ void CVerification::fixedUses() {
     const unsigned Position = Each.Position;
     const CFixedView &View = Each.View;
     const CInstruction &Made = IR.Blocks[Block].Instructions[Index];
-    const void *At = Made.Source;
+    const Stmt *At = Made.Source;
     const bool bTarget = Position == TargetOperand;
-    auto Change = [&](const void *Where) {
+    auto Change = [&](const Stmt *Where) {
       Record(Block, Index, Position, View, CRowFinding::EKind::Changed, Where);
     };
     // A view that leaves: a const one is fine everywhere (r350).
@@ -16794,7 +16792,7 @@ void CVerification::fixedUses() {
           View.Kind != EFixedView::Handle && !Constructing(View)) {
         Change(Position < Made.OperandSources.size() &&
                        Made.OperandSources[Position]
-                   ? static_cast<const void *>(Made.OperandSources[Position])
+                   ? Made.OperandSources[Position]
                    : At);
         break;
       }

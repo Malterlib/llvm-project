@@ -554,16 +554,27 @@ private:
   COperand placeOperand(const CPlace &Place) {
     return {EOperand::Place, IR.place(Place)};
   }
-  COperand rootPlace(ERoot Root, const void *Anchor, unsigned Ctx = 0) {
+  /// A root's place, anchored at a declaration, an expression or nothing as
+  /// its kind is (CPlace::setAnchor asserts it).
+  template <typename T> COperand rootPlace(ERoot Root, T *Anchor, unsigned Ctx = 0) {
     CPlace Place;
     Place.Root = Root;
-    Place.Anchor = Anchor;
+    if constexpr (std::is_base_of_v<Decl, T>)
+      Place.setAnchor(static_cast<const Decl *>(Anchor));
+    else
+      Place.setAnchor(static_cast<const Stmt *>(Anchor));
     Place.Context = Ctx;
-    Place.Type = rootTypeOf(Root, Anchor);
+    Place.Type = rootTypeOf(Place);
+    return placeOperand(Place);
+  }
+  COperand rootPlace(ERoot Root, std::nullptr_t, unsigned Ctx = 0) {
+    CPlace Place;
+    Place.Root = Root;
+    Place.Context = Ctx;
     return placeOperand(Place);
   }
   /// Of a root whose anchor is an expression, the type of its object.
-  static QualType rootTypeOf(ERoot Root, const void *Anchor);
+  static QualType rootTypeOf(const CPlace &Place);
   COperand step(unsigned Ctx, const Stmt *Source, COperand Base, CStep Step);
   COperand fieldOf(unsigned Ctx, const Stmt *Source, COperand Base,
                    const ValueDecl *Member);
@@ -2610,7 +2621,7 @@ QualType CLowering::placeType(const CPlace &Place) const {
   case ERoot::Captured:
     // The roots whose anchor is a declaration.
     if (const auto *Declared = dyn_cast_or_null<ValueDecl>(
-            static_cast<const Decl *>(Place.Anchor)))
+            Place.anchorDecl()))
       Type = Declared->getType().getNonReferenceType();
     break;
   case ERoot::Temporary:
@@ -2795,8 +2806,8 @@ void CLowering::makeTemporary(unsigned Ctx, const Stmt *Source, COperand Place,
   // where each is evaluated.
   const Stmt *From =
       Made.Root == ERoot::Temporary &&
-              isa_and_nonnull<Stmt>(static_cast<const Stmt *>(Made.Anchor))
-          ? static_cast<const Stmt *>(Made.Anchor)
+              isa_and_nonnull<Stmt>(Made.anchorStmt())
+          ? Made.anchorStmt()
           : Source;
   if (WalkFrom)
     From = WalkFrom;
@@ -2832,7 +2843,7 @@ void CLowering::makeTemporary(unsigned Ctx, const Stmt *Source, COperand Place,
   // §1.C.5).
   if (Made.Root == ERoot::Temporary)
     if (const auto *Materialized = dyn_cast_or_null<MaterializeTemporaryExpr>(
-            static_cast<const Stmt *>(Made.Anchor)))
+            Made.anchorStmt()))
       for (CRegistration &Each : Registrations)
         if (Materialized->getSubExpr()->IgnoreImplicit()->IgnoreParens() ==
             Each.Callback) {
@@ -3048,7 +3059,7 @@ void CLowering::endJumpedBack(unsigned Ctx, const GotoStmt *Goto) {
     const CPlace &Place = IR.Places[Info.Place];
     const auto *Variable =
         Place.Root == ERoot::Local
-            ? dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Place.Anchor))
+            ? dyn_cast_or_null<VarDecl>(Place.anchorDecl())
             : nullptr;
     if (!Variable || isa<ParmVarDecl>(Variable))
       continue;
@@ -3147,7 +3158,8 @@ COperand CLowering::compute(unsigned Ctx, const Stmt *Source,
                      static_cast<uint8_t>(Kind))};
 }
 
-QualType CLowering::rootTypeOf(ERoot Root, const void *Anchor) {
+QualType CLowering::rootTypeOf(const CPlace &Place) {
+  const ERoot Root = Place.Root;
   // The roots whose anchor is an expression; of the others it is a
   // declaration or nothing, and isn't looked at.
   const Expr *E = nullptr;
@@ -3156,7 +3168,7 @@ QualType CLowering::rootTypeOf(ERoot Root, const void *Anchor) {
   case ERoot::StaticLiteral:
   case ERoot::Heap:
   case ERoot::Exception:
-    E = dyn_cast_or_null<Expr>(static_cast<const Stmt *>(Anchor));
+    E = dyn_cast_or_null<Expr>(Place.anchorStmt());
     break;
   case ERoot::Local:
   case ERoot::ParamReferent:
@@ -3376,8 +3388,8 @@ void CLowering::lowerElement(unsigned Ctx, const Stmt *S) {
       const CPlace &Place = IR.Places[Made.Id];
       if (Place.Root == ERoot::Temporary && Place.Path.empty() &&
           Place.Context == Ctx &&
-          (Place.Anchor == S ||
-           madeHere(S, static_cast<const Stmt *>(Place.Anchor))))
+          (Place.anchorKey() == S ||
+           madeHere(S, Place.anchorStmt())))
         makeTemporary(Ctx, S, Made, cast<Expr>(S)->getType());
     }
   afterElement(Ctx, S);
@@ -3607,7 +3619,7 @@ void CLowering::decideRegistrations() {
     if (Place.Root != ERoot::Local || !Place.Path.empty())
       continue;
     for (unsigned Guard = 0; Guard < nGuards; ++Guard)
-      if (Place.Anchor == Registrations[Guard].Guard)
+      if (Place.anchorKey() == Registrations[Guard].Guard)
         GuardOf[Id] = Guard;
   }
   const unsigned nBlocks = IR.Blocks.size();
@@ -4002,7 +4014,7 @@ COperand CLowering::resultObjectOf(unsigned Ctx, const Expr *E) {
               derefOf(Ctx, New, valueOf(Ctx, New->getPlacementArg(0))));
         CPlace Place;
         Place.Root = ERoot::Heap;
-        Place.Anchor = New;
+        Place.setAnchor(New);
         Place.Context = Ctx;
         // A construction of the whole array makes every element; braces
         // make each element they name, of the array itself (D16).
@@ -5070,7 +5082,7 @@ const CXXRecordDecl *CLowering::dynamicTypeKnown(const CXXMethodDecl *Method,
            Place.Root == ERoot::ParamReferent ||
            Place.Root == ERoot::Captured)
     if (const auto *Declared = dyn_cast_or_null<ValueDecl>(
-            static_cast<const Decl *>(Place.Anchor)))
+            Place.anchorDecl()))
       Type = Declared->getType();
   QualType Complete = Place.Root == ERoot::This ? QualType() : Type;
   // A by-value member or element: of its declared class whatever its root
@@ -6052,7 +6064,7 @@ COperand CLowering::of(unsigned Ctx, const CXXThisExpr *S) {
   }
   return Contexts[0].This ? Contexts[0].This
                           : COperand{EOperand::Address,
-                                     IR.place({ERoot::This, nullptr, 0, {}})};
+                                     IR.place(rootOnly(ERoot::This))};
 }
 
 // Forms that give their operand on.
@@ -7026,7 +7038,7 @@ COperand CLowering::of(unsigned Ctx, const CXXBindTemporaryExpr *S) {
   // one made as a part of an object under construction is that part.
   if (Made.Kind == EOperand::Place &&
       IR.Places[Made.Id].Root == ERoot::Temporary &&
-      IR.Places[Made.Id].Path.empty() && IR.Places[Made.Id].Anchor == S)
+      IR.Places[Made.Id].Path.empty() && IR.Places[Made.Id].anchorKey() == S)
     makeTemporary(Ctx, S, Made, S->getType());
   return Value;
 }
@@ -7097,7 +7109,7 @@ COperand CLowering::of(unsigned Ctx, const CXXNewExpr *S) {
     valueOf(Ctx, *Size);
   CPlace Place;
   Place.Root = ERoot::Heap;
-  Place.Anchor = S;
+  Place.setAnchor(S);
   Place.Context = Ctx;
   // A reserved placement `new` makes its object where its pointer points.
   const bool bPlaced =
@@ -7469,7 +7481,7 @@ bool CLowering::lowerDefault() {
   COperand Member;
   if (Root.Field) {
     Contexts[0].This = {EOperand::Address,
-                        IR.place({ERoot::This, nullptr, 0, {}})};
+                        IR.place(rootOnly(ERoot::This))};
     Member = fieldOf(0, Default, rootPlace(ERoot::This, nullptr), Root.Field);
     Contexts[0].ResultObject = Member;
   } else
@@ -7542,9 +7554,9 @@ const CDefaultSummary &defaultSummary(const Expr *Use, ASTContext &Context) {
         continue;
       const CPlace &Place = IR->Places[Made.Target.Id];
       if (Place.Root != ERoot::Temporary || !Place.Path.empty() ||
-          !Seen.insert(Place.Anchor).second)
+          !Seen.insert(Place.anchorKey()).second)
         continue;
-      Summary.Temporaries.push_back({static_cast<const Expr *>(Place.Anchor),
+      Summary.Temporaries.push_back({dyn_cast_or_null<Expr>(Place.anchorStmt()),
                                      Place.Type,
                                      !Making.madeOnEveryWay(Made.Target.Id)});
     }
@@ -7731,7 +7743,7 @@ bool CLowering::lowerCoroutine(const FunctionDecl *Function,
           IR.Places[Made.Target.Id].Root == ERoot::Local &&
           IR.Places[Made.Target.Id].Path.empty() &&
           FrameVariables.contains(
-              static_cast<const VarDecl *>(IR.Places[Made.Target.Id].Anchor)))
+              dyn_cast_or_null<VarDecl>(IR.Places[Made.Target.Id].anchorDecl())))
         Made.Kind = 2;
   return true;
 }
@@ -7821,7 +7833,7 @@ void CLowering::chains() {
       const CPlace &Place = IR.Places[Info.Place];
       return !(
           Place.Root == ERoot::Local && Place.Path.empty() &&
-          FrameVariables.contains(static_cast<const VarDecl *>(Place.Anchor)));
+          FrameVariables.contains(dyn_cast_or_null<VarDecl>(Place.anchorDecl())));
     }
     return true;
   };
@@ -8022,7 +8034,7 @@ bool CLowering::run() {
         Method &&
         (Method->isInstance() || Method->isExplicitObjectMemberFunction()))
       Contexts[0].This = {EOperand::Address,
-                          IR.place({ERoot::This, nullptr, 0, {}})};
+                          IR.place(rootOnly(ERoot::This))};
     if (const auto *Body = dyn_cast<CoroutineBodyStmt>(Function->getBody())) {
       Coroutine = Body;
       Built = lowerCoroutine(Function, Body);
@@ -8051,7 +8063,7 @@ bool CLowering::run() {
       return false;
     IR.Owner = Root.Block->getBlockDecl();
     Contexts[0].This = {EOperand::Address,
-                        IR.place({ERoot::This, nullptr, 0, {}})};
+                        IR.place(rootOnly(ERoot::This))};
     Built = lowerBody(IR.Owner, Root.Block->getBody(), rootParameters());
     break;
   case ERootKind::ObjCMethod:
@@ -8385,7 +8397,7 @@ void CLowering::markFixedFacts() {
     if (Each.Root != ERoot::Local || !Each.Path.empty())
       continue;
     const auto *Local =
-        dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Each.Anchor));
+        dyn_cast_or_null<VarDecl>(Each.anchorDecl());
     if (Local && !isa<ParmVarDecl>(Local) &&
         (Local->getType()->isReferenceType() ||
          Local->getType()->isPointerType()) &&
@@ -8816,7 +8828,7 @@ void CLowering::foldReferences() {
       if (Place.Root != ERoot::Local || !Place.Path.empty())
         return false;
       const auto *Variable =
-          dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Place.Anchor));
+          dyn_cast_or_null<VarDecl>(Place.anchorDecl());
       // A reference that carries an annotation is never folded: its binding
       // is a sink (CONTRACTS.md §2.5.0, U6).
       return Variable && !isa<ParmVarDecl>(Variable) &&

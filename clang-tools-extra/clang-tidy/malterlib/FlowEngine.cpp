@@ -143,7 +143,7 @@ static bool writesCaptured(const CFunctionIR &IR, const VarDecl *Variable,
     case EOperand::Object:
       return Operand.Id < IR.Places.size() &&
              IR.Places[Operand.Id].Root == ERoot::Captured &&
-             static_cast<const Decl *>(IR.Places[Operand.Id].Anchor) ==
+             IR.Places[Operand.Id].anchorDecl() ==
                  Variable;
     case EOperand::Register:
       return Made.contains(Operand.Id);
@@ -895,7 +895,7 @@ static QualType placeTypeOf(const CPlace &Place, const CFunctionIR &IR,
   case ERoot::ThreadLocal:
   case ERoot::Captured:
     if (const auto *Value = dyn_cast_or_null<ValueDecl>(
-            static_cast<const Decl *>(Place.Anchor)))
+            Place.anchorDecl()))
       Type = Value->getType();
     break;
   case ERoot::This:
@@ -1117,7 +1117,7 @@ bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
       case ERoot::ThreadLocal:
       case ERoot::Captured:
       case ERoot::Synthetic:
-        if (Named(static_cast<const Decl *>(Place.Anchor)))
+        if (Named(Place.anchorDecl()))
           return true;
         break;
       case ERoot::This:
