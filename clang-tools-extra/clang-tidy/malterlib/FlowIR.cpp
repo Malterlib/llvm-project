@@ -265,6 +265,7 @@ const Decl *declarationNamed(const CPlace &Place) {
     case ERoot::ReturnSlot:
     case ERoot::Exception:
     case ERoot::Synthetic:
+    case ERoot::MakerObject:
       return nullptr;
     }
     return nullptr;
@@ -349,6 +350,9 @@ std::string placeText(const CFunctionIR &IR, const CPlace &Place) {
     break;
   case ERoot::ReturnSlot:
     Text = "ReturnSlot";
+    break;
+  case ERoot::MakerObject:
+    Text = "Maker";
     break;
   case ERoot::Exception:
     Anchored("Exception");

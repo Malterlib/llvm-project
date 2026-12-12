@@ -514,6 +514,7 @@ bool isStaticPlace(const CFlowSolver &Solver, unsigned Place) {
   case ERoot::Captured:
   case ERoot::ReturnSlot:
   case ERoot::Exception:
+  case ERoot::MakerObject:
     return false;
   }
   return false;
@@ -1201,6 +1202,20 @@ private:
   /// A by-copy capture \p Made makes (a construction or a store into a
   /// closure's member): records what it is made with (FreshKeyOf).
   void freshKeyCapture(const CInstruction &Made, CState &S);
+  /// Of the phase rows (D1a): a capture \p Made makes (a store into a
+  /// closure's member, in the replay): what it is made with, in the closure's
+  /// root's names, joined into the closure's seeds (CCaptureCredits::Seeds):
+  /// of a by-copy pointer, its value; of a by-reference capture of a
+  /// reference, what it designates; of a by-reference capture of a pointer,
+  /// what the maker holds in it over the whole root (its OPEN contents: the
+  /// closure may run later). A target the closure can't name is dropped.
+  void captureSeed(const CInstruction &Made, CState &S);
+  /// Of captureSeed: \p Of (a place of this maker) in the names of the root
+  /// of \p Closure, or none: the maker's own object as the closure's `this`
+  /// capture dereferenced, or MakerObject when it doesn't capture `this`; a
+  /// variable it captures by reference as `Captured`; a global, a
+  /// thread-local, a literal, a source as itself.
+  std::optional<CPlace> inClosure(const CPlace &Of, const CXXRecordDecl *Closure);
   /// Whether the root makes a key fresh for \p Member and removes from it
   /// (the entries rule's question, removesFromMember, with the rows on).
   bool freshKeyRoot(const FieldDecl *Member);
@@ -10092,6 +10107,18 @@ bool CVerification::entriesOwnRoot(const CPlace &Made, size_t &First,
     Class = referredClass(Variable);
     break;
   }
+  // (D1a) In a closure's root, the object of the function that made it, named
+  // so only by what the maker recorded at the captures: the own object, as
+  // the `this` capture's.
+  case ERoot::MakerObject:
+    if (IR.Kind != ERootKind::Lambda || !Method ||
+        !Method->getParent()->isLambda() ||
+        static_cast<const Decl *>(Made.Anchor) != Method->getParent())
+      return false;
+    bThisItself = true;
+    Class = classOf(Made.Type);
+    First = 0;
+    break;
   case ERoot::Global:
   case ERoot::ThreadLocal:
   case ERoot::StaticLiteral:
@@ -10514,8 +10541,11 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
   // of the closure's root.
   if ((Made.Op == EOp::Construct || Made.Op == EOp::Store) &&
       Made.Target.Kind == EOperand::Place &&
-      isCaptureMember(Solver.place(Made.Target.Id)))
+      isCaptureMember(Solver.place(Made.Target.Id))) {
     freshKeyCapture(Made, S);
+    // (D1a) And what the closure's root is seeded with.
+    captureSeed(Made, S);
+  }
   const auto *Called = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
   const auto *CalledMethod = dyn_cast_or_null<CXXMethodDecl>(Called);
   const unsigned CalledShift = Made.Op == EOp::Call && CalledMethod &&
@@ -11681,6 +11711,7 @@ bool CVerification::genericRoot(unsigned Place, QualType Type) const {
   case ERoot::ReturnSlot:
   case ERoot::Exception:
   case ERoot::Synthetic:
+  case ERoot::MakerObject:
     return false;
   }
   if (Changed.Root != ERoot::This) {
@@ -13960,6 +13991,187 @@ const FieldDecl *CVerification::freshKeyOwnMember(unsigned Place) const {
       Of.Path.back().Declaration != Member)
     return nullptr;
   return Member;
+}
+
+std::optional<CPlace> CVerification::inClosure(const CPlace &Of,
+                                               const CXXRecordDecl *Closure) {
+  llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
+  FieldDecl *ThisCapture = nullptr;
+  Closure->getCaptureFields(Captures, ThisCapture);
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
+  CPlace In;
+  // The maker's own object and the steps past it.
+  size_t Rest = 0;
+  QualType Object;
+  bool bOwn = false;
+  if (IR.Kind == ERootKind::Lambda && Method && Method->getParent()->isLambda()) {
+    // (A lambda maker: what its own `this` capture points to, or its own
+    // MakerObject.)
+    llvm::DenseMap<const ValueDecl *, FieldDecl *> MakerCaptures;
+    FieldDecl *MakerThis = nullptr;
+    Method->getParent()->getCaptureFields(MakerCaptures, MakerThis);
+    if (Of.Root == ERoot::This && MakerThis &&
+        MakerThis->getType()->isPointerType() && Of.Path.size() >= 2 &&
+        Of.Path[0].Kind == EStep::Field && Of.Path[0].Declaration == MakerThis &&
+        Of.Path[1].Kind == EStep::Deref) {
+      bOwn = true;
+      Rest = 2;
+      Object = MakerThis->getType()->getPointeeType();
+    } else if (Of.Root == ERoot::MakerObject &&
+               static_cast<const Decl *>(Of.Anchor) == Method->getParent()) {
+      bOwn = true;
+      Object = Of.Type;
+    }
+  } else if (Of.Root == ERoot::This && Method &&
+             Method->isImplicitObjectMemberFunction() &&
+             (IR.Kind == ERootKind::Function ||
+              IR.Kind == ERootKind::DefaultInitializer)) {
+    bOwn = true;
+    Object = Context.getCanonicalTagType(Method->getParent());
+  }
+  if (bOwn) {
+    if (ThisCapture && ThisCapture->getType()->isPointerType()) {
+      In.Root = ERoot::This;
+      In.Path.push_back({EStep::Field, ThisCapture, -1});
+      In.Path.push_back({EStep::Deref, nullptr, -1});
+    } else {
+      In.Root = ERoot::MakerObject;
+      In.Anchor = Closure;
+      In.Type = Object.isNull() ? QualType() : Object.getUnqualifiedType();
+    }
+    In.Path.append(Of.Path.begin() + Rest, Of.Path.end());
+    return In;
+  }
+  // A variable the closure captures by reference (not an init capture: a
+  // member of its own).
+  auto ByReference = [&](const Decl *Declared) -> const VarDecl * {
+    const auto *Variable = dyn_cast_or_null<VarDecl>(Declared);
+    if (!Variable || Variable->isInitCapture())
+      return nullptr;
+    const FieldDecl *Member = Captures.lookup(Variable);
+    if (!Member || !Member->getType()->isReferenceType())
+      return nullptr;
+    for (const LambdaCapture &Capture : Closure->captures())
+      if (Capture.capturesVariable() && Capture.getCapturedVar() == Variable &&
+          Capture.getCaptureKind() == LCK_ByRef)
+        return Variable;
+    return nullptr;
+  };
+  switch (Of.Root) {
+  case ERoot::Local:
+  case ERoot::ParamReferent:
+  case ERoot::Captured:
+    if (const VarDecl *Variable =
+            ByReference(static_cast<const Decl *>(Of.Anchor))) {
+      size_t From = 0;
+      // (Of a reference variable's own slot only what it designates, its
+      // `Deref`: the closure's `Captured` names the referent.)
+      if (Of.Root == ERoot::Local && Variable->getType()->isReferenceType()) {
+        if (Of.Path.empty() || Of.Path[0].Kind != EStep::Deref)
+          return std::nullopt;
+        From = 1;
+      }
+      In.Root = ERoot::Captured;
+      In.Anchor = referredByCapture(Closure, Variable);
+      In.Path.append(Of.Path.begin() + From, Of.Path.end());
+      return In;
+    }
+    return std::nullopt;
+  case ERoot::Global:
+  case ERoot::ThreadLocal:
+  case ERoot::StaticLiteral:
+  case ERoot::Synthetic:
+    return Of;
+  case ERoot::This:
+  case ERoot::Temporary:
+  case ERoot::Heap:
+  case ERoot::ReturnSlot:
+  case ERoot::Exception:
+  case ERoot::MakerObject:
+    return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+void CVerification::captureSeed(const CInstruction &Made, CState &S) {
+  if (!Credits || Made.Op != EOp::Store || Made.Operands.empty() ||
+      Made.Target.Kind != EOperand::Place)
+    return;
+  const CPlace &Into = Solver.place(Made.Target.Id);
+  const auto *Field =
+      !Into.Path.empty() && Into.Path.back().Kind == EStep::Field
+          ? dyn_cast_or_null<FieldDecl>(Into.Path.back().Declaration)
+          : nullptr;
+  const auto *Closure =
+      Field ? dyn_cast<CXXRecordDecl>(Field->getParent()) : nullptr;
+  if (!Closure || !Closure->isLambda())
+    return;
+  llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
+  FieldDecl *ThisCapture = nullptr;
+  Closure->getCaptureFields(Captures, ThisCapture);
+  // (The `this` capture: the closure's own object, by its own name.)
+  if (Field == ThisCapture)
+    return;
+  const VarDecl *Variable = nullptr;
+  for (const auto &[Captured, Member] : Captures)
+    if (Member == Field)
+      Variable = dyn_cast<VarDecl>(Captured);
+  CValue Given = Solver.valueOf(S, Made.Operands[0]);
+  llvm::SmallVector<CSeedTarget, 2> *Kept = nullptr;
+  if (!Field->getType()->isReferenceType()) {
+    if (!Field->getType()->isPointerType())
+      return;
+    Kept = &Credits->Seeds[Closure].ByCopy[Field];
+  } else {
+    if (!Variable || Variable->isInitCapture() ||
+        static_cast<EStore>(Made.Kind) != EStore::Bind)
+      return;
+    if (Variable->getType()->isReferenceType())
+      Kept = &Credits->Seeds[Closure].Designates[Variable];
+    else {
+      // (Of a pointer: what it points to, as a load of it in the closure
+      // reads it; an object of another type isn't read as an address.)
+      if (!Variable->getType()->isPointerType())
+        return;
+      Given = Solver.load(S, Given);
+      Kept = &Credits->Seeds[Closure].Holds[Variable];
+    }
+  }
+  // (Bounded: a seed of more targets than the solver keeps in a value is
+  // what can't be told.)
+  constexpr size_t Cap = 64;
+  auto Same = [](const CSeedTarget &A, const CSeedTarget &B) {
+    return A.Kind == B.Kind && A.bMut == B.bMut && A.Function == B.Function &&
+           A.Place.Root == B.Place.Root && A.Place.Anchor == B.Place.Anchor &&
+           A.Place.Context == B.Place.Context && A.Place.Path == B.Place.Path &&
+           A.Place.Type == B.Place.Type;
+  };
+  for (const CTarget Target : Given.Targets) {
+    CSeedTarget Seed;
+    Seed.Kind = Target.kind();
+    Seed.bMut = Target.mut();
+    if (Target.kind() == ETarget::Place) {
+      std::optional<CPlace> In = inClosure(Solver.place(Target.id()), Closure);
+      if (!In)
+        continue;
+      Seed.Place = std::move(*In);
+    } else if (Target.kind() == ETarget::Function)
+      Seed.Function = Solver.functionOf(Target);
+    if (llvm::any_of(*Kept, [&](const CSeedTarget &Each) {
+          return Same(Each, Seed);
+        }))
+      continue;
+    if (Kept->size() >= Cap) {
+      CSeedTarget Unknown;
+      Unknown.bMut = true;
+      if (llvm::none_of(*Kept, [&](const CSeedTarget &Each) {
+            return Same(Each, Unknown);
+          }))
+        Kept->push_back(Unknown);
+      break;
+    }
+    Kept->push_back(std::move(Seed));
+  }
 }
 
 void CVerification::freshKeyCapture(const CInstruction &Made, CState &S) {

@@ -460,6 +460,16 @@ public:
   void leafPaths(QualType Type, llvm::SmallVectorImpl<CStep> &Prefix,
                  std::vector<llvm::SmallVector<CStep, 4>> &Out);
   CValue memoryValue(unsigned Id);
+  /// Of a closure's root (D1a, Options.Seeds): the seeds as values of this
+  /// solve, interned at prepare: by a by-copy capture member, and by a
+  /// by-reference captured variable what it designates (a reference) and what
+  /// it holds (any other).
+  llvm::DenseMap<const FieldDecl *, CValue> SeedByCopy;
+  llvm::DenseMap<const VarDecl *, CValue> SeedDesignates, SeedHolds;
+  CValue seedValue(llvm::ArrayRef<CSeedTarget> Seed);
+  /// The seed joined to the default of the place \p Id (memoryValue): of
+  /// `This.Field(F)`, a by-copy capture; of `Captured(v)`, what v holds.
+  const CValue *seedOfMemory(unsigned Id) const;
   CValue initial(unsigned Cell);
   CValue &openContents(unsigned Cell);
   CValue cellValue(const CState &S, unsigned Cell);
@@ -824,6 +834,7 @@ QualType CFlowSolver::CImpl::rootType(const CPlace &Place) const {
   case ERoot::Heap:
   case ERoot::Exception:
   case ERoot::Synthetic:
+  case ERoot::MakerObject:
     return Place.Type;
   }
   return {};
@@ -1084,7 +1095,57 @@ CValue CFlowSolver::CImpl::memoryValue(unsigned Id) {
        (Type->isAnyPointerType() || Type->isBlockPointerType() ||
         Type->isMemberPointerType())))
     Value.add(CTarget::make(ETarget::Null, 0, false));
+  // (D1a: joined with what the closure's makers gave the capture; the
+  // default stays, a seed only adds.)
+  if (const CValue *Seed = seedOfMemory(Id))
+    Value.join(*Seed);
   return Value;
+}
+
+CValue CFlowSolver::CImpl::seedValue(llvm::ArrayRef<CSeedTarget> Seed) {
+  CValue Value;
+  for (const CSeedTarget &Each : Seed)
+    switch (Each.Kind) {
+    case ETarget::Place: {
+      // (The root, then the path stepped as the solver steps: the path limit
+      // applies.)
+      CPlace Root = Each.Place;
+      Root.Path.clear();
+      Value.add(CTarget::make(ETarget::Place,
+                              stepPath(intern(Root), Each.Place.Path),
+                              Each.bMut));
+      break;
+    }
+    case ETarget::Null:
+    case ETarget::Uninit:
+      Value.add(CTarget::make(Each.Kind, 0, false));
+      break;
+    case ETarget::Function:
+      Value.add(CTarget::make(ETarget::Function, functionId(Each.Function),
+                              Each.bMut));
+      break;
+    case ETarget::Unknown:
+      Value.add(unknownTarget(0).withMut(Each.bMut));
+      break;
+    }
+  return Value;
+}
+
+const CValue *CFlowSolver::CImpl::seedOfMemory(unsigned Id) const {
+  if (SeedByCopy.empty() && SeedHolds.empty())
+    return nullptr;
+  const CPlace &Place = Places[Id].Place;
+  if (Place.Root == ERoot::This && Place.Path.size() == 1 &&
+      Place.Path[0].Kind == EStep::Field)
+    if (const auto *Member = dyn_cast_or_null<FieldDecl>(Place.Path[0].Declaration))
+      if (const auto It = SeedByCopy.find(Member); It != SeedByCopy.end())
+        return &It->second;
+  if (Place.Root == ERoot::Captured && Place.Path.empty())
+    if (const auto *Variable =
+            dyn_cast_or_null<VarDecl>(static_cast<const Decl *>(Place.Anchor)))
+      if (const auto It = SeedHolds.find(Variable); It != SeedHolds.end())
+        return &It->second;
+  return nullptr;
 }
 
 CValue CFlowSolver::CImpl::initial(unsigned Cell) {
@@ -1217,6 +1278,7 @@ bool CFlowSolver::CImpl::hasItsValue(const CState &S, unsigned Id) const {
   case ERoot::ReturnSlot:
   case ERoot::Exception:
   case ERoot::Synthetic:
+  case ERoot::MakerObject:
     return true;
   }
   return true;
@@ -2030,6 +2092,25 @@ CValue CFlowSolver::CImpl::valueOf(const CState &S, const COperand &Operand) {
     Value.add(unknownTarget(CurrentSite));
     break;
   }
+  // (D1a: of a closure's root, a place in what a captured reference
+  // designates is also each object its makers bound it to, the same steps
+  // from there; joined, the `Captured` place stays.)
+  if ((Operand.Kind == EOperand::Place || Operand.Kind == EOperand::Object ||
+       Operand.Kind == EOperand::Address) &&
+      !SeedDesignates.empty() && Operand.Id < IR.Places.size())
+    if (const CPlace &Place = IR.Places[Operand.Id];
+        Place.Root == ERoot::Captured)
+      if (const auto It = SeedDesignates.find(dyn_cast_or_null<VarDecl>(
+              static_cast<const Decl *>(Place.Anchor)));
+          It != SeedDesignates.end()) {
+        const bool bMut = mutOf(Operand.Id);
+        for (const CTarget Seed : It->second.Targets)
+          Value.add(Seed.kind() == ETarget::Place
+                        ? CTarget::make(ETarget::Place,
+                                        stepPath(Seed.id(), Place.Path),
+                                        Seed.mut() && bMut)
+                        : Seed);
+      }
   return Value;
 }
 
@@ -2742,6 +2823,7 @@ CValue CFlowSolver::CImpl::translated(
       case ERoot::ThreadLocal:
       case ERoot::StaticLiteral:
       case ERoot::Synthetic:
+      case ERoot::MakerObject:
         Result.add(placeTarget(intern(Root)));
         break;
       }
@@ -3762,6 +3844,17 @@ void CFlowSolver::CImpl::prepare() {
   });
   for (const unsigned Id : Order)
     finish(Id);
+  // (D1a) What the closure's makers gave its captures, as this solve's
+  // values (never of a callee's body, never without the lists).
+  if (Options.Seeds && IR.bListFacts && !IR.bCalleeBody &&
+      IR.Kind == ERootKind::Lambda) {
+    for (const auto &[Member, Seed] : Options.Seeds->ByCopy)
+      SeedByCopy[Member] = seedValue(Seed);
+    for (const auto &[Variable, Seed] : Options.Seeds->Designates)
+      SeedDesignates[Variable] = seedValue(Seed);
+    for (const auto &[Variable, Seed] : Options.Seeds->Holds)
+      SeedHolds[Variable] = seedValue(Seed);
+  }
   const unsigned nBlocks = IR.Blocks.size();
   FirstSite.resize(nBlocks);
   for (unsigned Block = 0; Block < nBlocks; ++Block) {

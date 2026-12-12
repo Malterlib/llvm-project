@@ -2618,6 +2618,7 @@ QualType CLowering::placeType(const CPlace &Place) const {
   case ERoot::Exception:
   case ERoot::StaticLiteral:
   case ERoot::Synthetic:
+  case ERoot::MakerObject:
     Type = Place.Type;
     break;
   case ERoot::This:
@@ -3165,6 +3166,7 @@ QualType CLowering::rootTypeOf(ERoot Root, const void *Anchor) {
   case ERoot::Captured:
   case ERoot::ReturnSlot:
   case ERoot::Synthetic:
+  case ERoot::MakerObject:
     return {};
   }
   if (!E)
@@ -3190,6 +3192,7 @@ QualType CLowering::rootTypeOf(ERoot Root, const void *Anchor) {
   case ERoot::Captured:
   case ERoot::ReturnSlot:
   case ERoot::Synthetic:
+  case ERoot::MakerObject:
     return {};
   }
   return {};
@@ -5109,6 +5112,7 @@ const CXXRecordDecl *CLowering::dynamicTypeKnown(const CXXMethodDecl *Method,
     case ERoot::Exception:
     case ERoot::StaticLiteral:
     case ERoot::Synthetic:
+    case ERoot::MakerObject:
       return nullptr;
     }
     return nullptr;

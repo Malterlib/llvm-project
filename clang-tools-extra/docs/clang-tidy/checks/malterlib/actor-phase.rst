@@ -1637,7 +1637,9 @@ stores that reach the capture put into the local (also into an element of a
 local array): a view of the collection there is kept where the closure is
 made; a store of one into the local that such a capture reaches is a change
 where it is stored (the closure may see it), as a store into a member of a
-local struct always is. A
+local struct always is. A stated limit: what a by-reference capture refers to
+after the frame of the function that made the closure ends isn't followed (a
+use of it then dangles: malterlib-coroutine-reference-capture's domain). A
 function of the collection's phases may keep one (the phases only begin). A member declared ``DMibActorEntries`` with the same phases may keep
 one of its own object anywhere: its own uses are checked as that collection's,
 in every unit; keeping another object's collection in it is a change of that

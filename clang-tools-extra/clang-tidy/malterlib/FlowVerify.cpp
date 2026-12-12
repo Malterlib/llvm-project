@@ -198,6 +198,7 @@ QualType typeOf(const CFunctionIR &IR, const CPlace &Place) {
   case ERoot::ReturnSlot:
   case ERoot::ParamReferent:
   case ERoot::Captured:
+  case ERoot::MakerObject:
     return {};
   }
   for (const CStep &Step : Place.Path) {

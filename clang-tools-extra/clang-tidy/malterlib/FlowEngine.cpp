@@ -910,6 +910,7 @@ static QualType placeTypeOf(const CPlace &Place, const CFunctionIR &IR,
   case ERoot::Temporary:
   case ERoot::Heap:
   case ERoot::Exception:
+  case ERoot::MakerObject:
     Type = Place.Type;
     break;
   case ERoot::Synthetic:
@@ -1125,6 +1126,7 @@ bool CFlowEngine::solveNeeded(const CRoot &Root, const CFunctionIR &IR,
       case ERoot::Heap:
       case ERoot::ReturnSlot:
       case ERoot::Exception:
+      case ERoot::MakerObject:
         break;
       }
       for (const CStep &Step : Place.Path)
@@ -1545,7 +1547,19 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     // use it couldn't apply) makes the root one that isn't, refused where it
     // applies that default (CONTRACTS.md §2.5.0 after the seventh audit).
     std::vector<CRowFinding> Found;
-    CFlowSolver Solver(*IR, Context, Contracts, *Defaults);
+    // (D1a) A closure's root, verified after its makers (the root finder's
+    // pre-order): what they gave its captures, joined to its defaults. (A
+    // copy: the replay records the seeds of the closures this root makes.)
+    CSolverOptions Options;
+    CClosureSeeds Seeds;
+    if (Root.Kind == ERootKind::Lambda && IR->bListFacts)
+      if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Root.Function))
+        if (const auto It = Credits.Seeds.find(Method->getParent());
+            It != Credits.Seeds.end()) {
+          Seeds = It->second;
+          Options.Seeds = &Seeds;
+        }
+    CFlowSolver Solver(*IR, Context, Contracts, *Defaults, Options);
     verifyRows(Had, Solver, Context, Types,
                scopedReport(Root,
                             [&](const CRowFinding &Finding) {

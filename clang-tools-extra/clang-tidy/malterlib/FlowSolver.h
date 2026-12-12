@@ -112,9 +112,37 @@ struct CState {
 
 /// The limits of the solver: neither is a cap on the work; each hit is
 /// counted (SOLVER.md §4).
+/// Of the phase rows' closure seeds (D1a): one target a closure's capture may
+/// hold, in the closure's root's names (a place, null, a function, what can't
+/// be told), with whether the view can change what it shows.
+struct CSeedTarget {
+  ETarget Kind = ETarget::Unknown;
+  CPlace Place;
+  const FunctionDecl *Function = nullptr;
+  bool bMut = false;
+};
+
+/// Of the phase rows (D1a): what a closure's makers, in their replays, gave
+/// its captures, in the closure's root's names (CVerification::captureSeed),
+/// JOINED into the closure root's defaults (a seed never removes a target).
+struct CClosureSeeds {
+  /// By-copy pointer capture members: the values a making stored.
+  llvm::DenseMap<const FieldDecl *, llvm::SmallVector<CSeedTarget, 2>> ByCopy;
+  /// By-reference captures, by the captured variable: of a reference
+  /// variable, the object it designates; of a pointer, what the maker stores
+  /// into it anywhere (its contents over the whole maker: the closure may run
+  /// later).
+  llvm::DenseMap<const VarDecl *, llvm::SmallVector<CSeedTarget, 2>>
+      Designates, Holds;
+};
+
 struct CSolverOptions {
   /// A target set with more places than this becomes `unknown`.
   unsigned TargetCap = 64;
+  /// Of a closure's root verified as its own root with the phase rows (D1a),
+  /// what its makers gave its captures; null of every other solve (a callee's
+  /// summary is never seeded: its `This` is translated by the caller).
+  const CClosureSeeds *Seeds = nullptr;
   /// A place made with a path longer than this ends in `Any`, "somewhere
   /// inside the prefix": in memory, since no cell-kind object is nested
   /// deeper (CONTRACTS.md §1.C.1).

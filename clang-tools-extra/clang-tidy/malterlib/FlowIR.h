@@ -63,6 +63,11 @@ enum class ERoot : uint8_t {
   /// annotated declaration loaded or the annotated function called; Context,
   /// the kind (ESynthetic).
   Synthetic,
+  /// In a closure's root, the object of the function that made it when the
+  /// closure doesn't capture `this` (D1a: only the solver makes it, from what
+  /// the maker recorded at the captures): Decl, the closure class; Type, the
+  /// maker's object type.
+  MakerObject,
 };
 
 /// The kind of a `Synthetic` root.

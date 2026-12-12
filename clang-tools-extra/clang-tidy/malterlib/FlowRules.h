@@ -718,6 +718,12 @@ struct CCaptureCredits {
   /// for (CVerification::freshKeyOrigin); null where one isn't or they
   /// disagree.
   llvm::DenseMap<const Decl *, const FieldDecl *> FreshKeyOf;
+  /// Of the phase rows (D1a): by closure class, what its makers' replays gave
+  /// its captures, in the closure's root's names (CVerification::captureSeed),
+  /// joined over makers and makings; the closure's root, verified as its own
+  /// root after its makers (the root finder's pre-order), joins them to its
+  /// defaults (CSolverOptions::Seeds).
+  llvm::DenseMap<const Decl *, CClosureSeeds> Seeds;
   /// Of each outermost definition an entry credit is asked in, the views it
   /// gives to foreign code (foreignViews; a memo: the same for every root of
   /// it).
