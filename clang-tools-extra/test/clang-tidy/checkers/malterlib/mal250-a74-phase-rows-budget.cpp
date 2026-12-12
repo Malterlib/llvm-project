@@ -1,6 +1,6 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -check-suffixes=UNDER -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on, malterlib-actor-phase.PhaseWorkBudget: 172}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -check-suffixes=OVER -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on, malterlib-actor-phase.PhaseWorkBudget: 171}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -check-suffixes=UNDER -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on, malterlib-actor-phase.PhaseWorkBudget: 949}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -check-suffixes=OVER -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on, malterlib-actor-phase.PhaseWorkBudget: 948}}" -- -I %S/Inputs
 
 // Assignment 74 (the phase rows' budget): a function whose solve with the phase rows passes the budget (the options
 // PhaseWorkBudget and PhasePlaceBudget: the work the solver counts, the places it makes) is refused for the phase rule
@@ -11,7 +11,7 @@
 // one step deeper, so the solve never ended whatever the program's size (its work grew with the cube of the places
 // made: 100,000 / 1,000,000 / 10,000,000 / 100,000,000 for 107 / 230 / 495 / 1,064 places) and the budget refused it.
 // Item 2: a member recurring on a path, by value too (a place taken as another class), is its first occurrence (one
-// summary place of the recurring structure): the solve ends, judged at its work (172), refused one under (171).
+// summary place of the recurring structure): the solve ends, judged at its work (949 since Assignment 75 counts the verification and every join: 172 before), refused one under (948).
 #include "malterlib-actor-phase.h"
 using namespace NMib::NConcurrency;
 
@@ -49,7 +49,7 @@ struct CApp : CPhaseActor
 		CState *pState = mp_States.f_FindEqual(1);
 		CLink **ppSlot = CTree::fs_Descend(pState->m_Tree.m_pRoot, 0);
 		ppSlot = CTree::fs_Descend(*ppSlot, 1);
-		mp_States.f_Clear(); // W (its work is 113: judged in every run)
+		mp_States.f_Clear(); // W (its work is 777 (113 before Assignment 75): judged in every run)
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_States' is declared to lose entries only in Destroy, but {{.*}}
 // CHECK-MESSAGES-UNDER: :[[@LINE-2]]:3: warning: 'mp_States' is declared to lose entries only in Destroy, but {{.*}}
 // CHECK-MESSAGES-OVER: :[[@LINE-3]]:3: warning: 'mp_States' is declared to lose entries only in Destroy, but {{.*}}

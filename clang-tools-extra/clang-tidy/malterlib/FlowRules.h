@@ -477,6 +477,10 @@ enum class ESilent : uint8_t {
   /// The phase rule isn't verified in this run (its rows aren't among the
   /// run's rules), or its hand-out rows aren't.
   NoPhaseRows,
+  /// The solve passed the phase rule's budget (in the fixpoint, the replay
+  /// or a rule's verification during it): the root is refused for the phase
+  /// rule, reported "not analysed", its findings dropped.
+  OverBudget,
   /// A closure made only where code can't run (IR.bNeverMade: CFG
   /// reachability, runsWhereItIs) never runs.
   ClosureNeverMade,

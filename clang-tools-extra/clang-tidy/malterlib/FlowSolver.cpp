@@ -17,6 +17,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include <algorithm>
 #include <deque>
+#include "llvm/ADT/ScopeExit.h"
 #include <functional>
 #include <set>
 
@@ -28,7 +29,26 @@ static bool lessIdentity(CTarget Left, CTarget Right) {
   return Left.identity() < Right.identity();
 }
 
+CWorkMeter *&currentWorkMeter() {
+  static thread_local CWorkMeter *Meter = nullptr;
+  return Meter;
+}
+
+/// Counts \p Units on the meter of the solve on this thread; whether that
+/// solve passed its budget (then nothing grows any more).
+static bool meterStopped(uint64_t Units) {
+  CWorkMeter *Meter = currentWorkMeter();
+  if (!Meter)
+    return false;
+  if (Meter->stopped())
+    return true;
+  Meter->spend(Units);
+  return false;
+}
+
 void CValue::add(CTarget Target) {
+  if (meterStopped(1 + Targets.size() / 16))
+    return;
   auto It = llvm::lower_bound(Targets, Target, lessIdentity);
   if (It != Targets.end() && It->identity() == Target.identity()) {
     if (Target.mut())
@@ -71,6 +91,8 @@ static bool joinSorted(llvm::SmallVectorImpl<uint32_t> &Into,
 }
 
 bool CValue::join(const CValue &Other) {
+  if (meterStopped(1 + Targets.size() + Other.Targets.size()))
+    return false;
   bool bChanged = false;
   if (Other.bStale && !bStale) {
     bStale = true;
@@ -232,7 +254,7 @@ enum class EStoreEffect : uint8_t {
 
 } // namespace
 
-class CFlowSolver::CImpl {
+class CFlowSolver::CImpl : public CWorkMeter {
 public:
   CImpl(const CFunctionIR &IR, ASTContext &Context,
         const CContractResolver &Contracts, CDefaultSolutions &Defaults,
@@ -331,13 +353,17 @@ public:
     Stats.PhaseBudget = Which;
     Stats.PhaseBudgetAt = siteLocation(CurrentSite);
   }
-  void spend(uint64_t Units) {
-    if (!IR.bListFacts || bReplaying)
+  /// (Counted in the replay too: the rules' verification runs there, and
+  /// in every join and addition of a value and every place made, through
+  /// the meter of the solve, currentWorkMeter: Assignment 75.)
+  void spend(uint64_t Units) override {
+    if (!IR.bListFacts)
       return;
     Spent += Units;
     if (Defaults.Budget.Work && Spent > Defaults.Budget.Work)
       overBudget(CSolverStats::EBudget::Work);
   }
+  bool stopped() const override { return bOverBudget; }
   bool bReplaying = false;
   unsigned CurrentSite = 0;
   /// The kept block the block being run was reached from.
@@ -3767,6 +3793,13 @@ void CFlowSolver::CImpl::run(unsigned Block, CState S,
 }
 
 void CFlowSolver::CImpl::solve() {
+  // (The meter of this solve, with the phase rows: every join, addition and
+  // place of it and of the rules' verification counted.)
+  CWorkMeter *const Outer = currentWorkMeter();
+  if (IR.bListFacts)
+    currentWorkMeter() = this;
+  auto Restore =
+      llvm::make_scope_exit([Outer] { currentWorkMeter() = Outer; });
   prepare();
   const unsigned nBlocks = IR.Blocks.size();
   In.assign(nBlocks, CState());
@@ -3824,6 +3857,8 @@ void CFlowSolver::CImpl::solve() {
     checkExact(Value);
   checkExact(Returned);
   bReplaying = false;
+  // (With the replay's own work, the rules' verification: Assignment 75.)
+  Stats.BudgetWork = Spent;
   for (const unsigned Object : AfterSuspension) {
     ++Stats.PointersAfterSuspension;
     const CCellObject &Each = Plan.Objects[Object];

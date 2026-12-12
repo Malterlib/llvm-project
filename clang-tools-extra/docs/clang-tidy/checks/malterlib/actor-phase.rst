@@ -1846,12 +1846,13 @@ Options
 .. option:: PhaseWorkBudget
 
    The work the phase rows may do for one function (or for the summary of one
-   function they call): the instructions the analysis applies, the targets the
-   summaries it applies give, the targets it stores and the steps of the paths
-   of the places it reaches, each counted the same on every platform. Past it,
-   the function is not analysed for the phase rule and says so. Default
-   `135000000`, about twenty times the most any function of Malterlib needs; `0`
-   means no budget.
+   function they call), its verification included: the instructions the
+   analysis applies, the targets the summaries it applies give, the targets
+   it stores, the steps of the paths of the places it reaches, and every
+   target each value it joins or extends holds, each counted the same on every
+   platform. Past it, the function is not analysed for the phase rule and says
+   so. Default `250000000`, about ten times the most any function of Malterlib
+   needs; `0` means no budget.
 
 .. option:: PhasePlaceBudget
 

@@ -37,7 +37,7 @@ ActorPhaseCheck::ActorPhaseCheck(StringRef Name, ClangTidyContext *Context)
                      : DebugPhaseRowsOption == "reasons" ? "on"
                                                          : DebugPhaseRowsOption),
       DebugBodilessHolders(Options.get("DebugBodilessHolders", "")),
-      PhaseWorkBudget(Options.get<uint64_t>("PhaseWorkBudget", 135000000)),
+      PhaseWorkBudget(Options.get<uint64_t>("PhaseWorkBudget", 250000000)),
       PhasePlaceBudget(Options.get<uint64_t>("PhasePlaceBudget", 300000)),
       RemovingMethods(listOption("RemovingMethods",
                                  CVocabulary::builtIn("RemovingMethods"))),

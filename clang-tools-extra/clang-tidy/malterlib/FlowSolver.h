@@ -46,6 +46,24 @@ struct CTarget {
   CTarget withMut(bool bMut) const { return {(Bits & ~1u) | (bMut ? 1u : 0u)}; }
 };
 
+/// THE BUDGET'S GUARD IN THE PRIMITIVES (Assignment 75, the seventh review's
+/// A1): the solve with the phase rows that runs on this thread meters the
+/// values' joins and additions (CValue::join, add, addAll) and the places it
+/// makes, whoever asks for them: the fixpoint, the replay and every rule's
+/// verification during it. Past its budget the joins and additions do
+/// nothing (the root is refused for the phase rule, its findings dropped),
+/// so no loop of any rule can grow a value any more.
+class CWorkMeter {
+public:
+  virtual ~CWorkMeter() = default;
+  /// Counts \p Units of work.
+  virtual void spend(uint64_t Units) = 0;
+  /// Whether the budget is passed.
+  virtual bool stopped() const = 0;
+};
+/// The meter of the solve running on this thread (null: none).
+CWorkMeter *&currentWorkMeter();
+
 /// A value (CONTRACTS.md §1): its targets, the kept-callable origins, the
 /// held places, and whether it was made before a suspension.
 struct CValue {

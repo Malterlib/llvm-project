@@ -11322,6 +11322,8 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     if (Applies & JudgeReferent)
       Value = Solver.load(S, Value);
     for (const CTarget &Target : Value.Targets) {
+      if (Solver.overBudget())
+        return silent(ESilent::OverBudget, Made);
       if (Target.kind() != ETarget::Place) {
         silent(ESilent::NotAPlace, Made);
         continue;
@@ -12294,6 +12296,9 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
   if (Places.empty())
     return silent(ESilent::NotAPlace, Made);
   for (unsigned Depth = 0; !Places.empty(); ++Depth) {
+    // (Past the budget: the root is refused, nothing more is judged.)
+    if (Solver.overBudget())
+      return silent(ESilent::OverBudget, Made);
     QualType Pointee;
     if (!Type.isNull()) {
       if (!Type->isReferenceType() && !Type->isAnyPointerType() &&
@@ -12310,6 +12315,8 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
     else {
       const CXXRecordDecl *Of = bAny ? nullptr : classOf(Pointee);
       for (const CTarget &Target : Places) {
+        if (Solver.overBudget())
+          return silent(ESilent::OverBudget, Made);
         if (!Target.mut()) {
           silent(ESilent::ConstView, Made);
           continue;
@@ -12596,6 +12603,7 @@ llvm::StringRef silentName(ESilent Reason) {
   case ESilent::Name:                                                          \
     return #Name;
     D(NoPhaseRows)
+    D(OverBudget)
     D(ClosureNeverMade)
     D(ImplicitCopyRoot)
     D(FollowedValue)
