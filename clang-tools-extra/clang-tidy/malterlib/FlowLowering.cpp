@@ -3270,15 +3270,26 @@ const CEffectIndex::CUse *CLowering::useOf(unsigned Ctx,
   // splice is given to what its context says (ResultObject).
   // Of an operand listed by more than one parent (the operand of `co_await`
   // is also its common expression's), the use where it is evaluated.
-  const CEffectIndex::CUse *Found = nullptr;
+  // (Of an element of braces with designators also in their syntactic
+  // form, the operand of a `co_return`, whose promise call is given the
+  // semantic form: the semantic form's use, which says where it is stored;
+  // the designator's only gives it on to the syntactic form, which isn't
+  // evaluated. Assignment 76, the real-code edit audit's A23.)
+  const CEffectIndex::CUse *Found = nullptr, *Designated = nullptr;
   for (const CEffectIndex *Index : Contexts[Ctx].Indexes)
     for (const CEffectIndex::CUse &Use : Index->usesOf(S)) {
+      if (Use.Effect->Use != EUse::Unevaluated &&
+          isa_and_nonnull<DesignatedInitExpr>(Use.Parent)) {
+        if (!Designated)
+          Designated = &Use;
+        continue;
+      }
       if (Use.Effect->Use != EUse::Unevaluated)
         return &Use;
       if (!Found)
         Found = &Use;
     }
-  return Found;
+  return Designated ? Designated : Found;
 }
 
 COperand CLowering::valueOf(unsigned Ctx, const Stmt *E) {

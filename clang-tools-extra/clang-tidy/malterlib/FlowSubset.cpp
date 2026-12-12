@@ -781,6 +781,17 @@ void CSubsetWalk::walk(const Stmt *Top) {
       }
       continue;
     }
+    // A `co_return` of an operand its promise call is given: the call is
+    // what runs (the lowering lowers it, CLowering::of(CoreturnStmt)); the
+    // written operand, of braces the syntactic form with its designators
+    // (`co_return {.m_A = 1}`), is the call's argument there (Assignment 76:
+    // the real-code edit audit's A23 refused as "a designated initializer of
+    // an array element").
+    if (const auto *Coreturn = dyn_cast<CoreturnStmt>(S);
+        Coreturn && Coreturn->getPromiseCall()) {
+      Work.push_back({Coreturn->getPromiseCall(), false});
+      continue;
+    }
     for (const Stmt *Child : S->children())
       Work.push_back({Child, false});
   }
