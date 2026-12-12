@@ -1743,6 +1743,9 @@ private:
   /// Of a store: the member it stores into, when it names its referent
   /// (entriesReferring).
   const FieldDecl *KeptInto = nullptr;
+  /// Of the instruction being judged: a store into a closure's capture (a
+  /// member of a lambda's class), for ClosureOwnObject.
+  bool bKeptIntoClosure = false;
   /// Whether \p Place is the root's own local or temporary by value (made and
   /// ended in it: its members are its own).
   bool entriesOwnLocal(unsigned Place);
@@ -1838,6 +1841,18 @@ private:
   const CXXRecordDecl *madeClass() const;
   bool entriesOwnRoot(const CPlace &Made, size_t &First, bool &bThisItself,
                       const CXXRecordDecl *&Class) const;
+  /// Whether \p Made is the object the root's member function was called on
+  /// itself (`this`, a closure's `this` capture of it), or a base of it.
+  bool ownObjectItself(const CPlace &Made) const {
+    size_t First = 0;
+    bool bThisItself = false;
+    const CXXRecordDecl *Class = nullptr;
+    return entriesOwnRoot(Made, First, bThisItself, Class) && bThisItself &&
+           llvm::all_of(llvm::ArrayRef<CStep>(Made.Path).drop_front(First),
+                        [](const CStep &Step) {
+                          return Step.Kind == EStep::Base;
+                        });
+  }
   void entriesOwnPath(const CPlace &Made, size_t First, size_t End,
                       bool bThisItself, const CXXRecordDecl *Class,
                       bool &bOwn, bool &bByValue) const;
@@ -11352,6 +11367,15 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
   }
   }
   entriesHandles(Made, S);
+  // (Kept into a closure's capture: the object the member function the
+  // closure is written in was called on is its caller's, entriesViews.)
+  bKeptIntoClosure = false;
+  if (Made.Op == EOp::Store && Made.Target.Kind == EOperand::Place)
+    if (const CPlace &Into = Solver.place(Made.Target.Id);
+        !Into.Path.empty() && Into.Path.back().Kind == EStep::Field)
+      if (const auto *Field =
+              dyn_cast_or_null<FieldDecl>(Into.Path.back().Declaration))
+        bKeptIntoClosure = Field->getParent()->isLambda();
   // (Kept into a member that names its referent, entriesReferring.)
   KeptInto = nullptr;
   if (Made.Op == EOp::Store && Made.Target.Kind == EOperand::Place)
@@ -12443,6 +12467,16 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
           silent(ESilent::EntryNotView, Made);
           continue;
         }
+        // (Nor, kept into a closure's capture, the object the member
+        // function the closure is written in was called on, its caller's:
+        // the closure is code of its class, judged in its body (the
+        // definition: a closure written in the holder's own class is judged in
+        // its body; Assignment 76, F1).)
+        if (How == EEntriesHow::Kept && bKeptIntoClosure &&
+            ownObjectItself(Named)) {
+          silent(ESilent::ClosureOwnObject, Made);
+          continue;
+        }
         // (Only of a keeping or a return: a holder reached through a loaded
         // pointer given to code is judged at that call like a named one,
         // Assignment 75, the coordinator's decision on LIM-1.)
@@ -12725,6 +12759,7 @@ llvm::StringRef silentName(ESilent Reason) {
     D(EntryNotView)
     D(ActorNotHolder)
     D(ReturnOwnObject)
+    D(ClosureOwnObject)
     D(NoHandles)
     D(HandleReassigned)
     D(RangeLoop)

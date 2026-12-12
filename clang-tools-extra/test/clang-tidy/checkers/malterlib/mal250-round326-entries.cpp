@@ -46,8 +46,9 @@ struct CState
 	{
 		CState *pSelf = this;
 		[*this, pSelf]() mutable { pSelf->mp_Free.f_InsertLast(&mp_Pool.f_InsertLast()); }(); // W (not reported by 6d2991ef8181)
-// CHECK-MESSAGES: :[[@LINE-1]]:11: warning: 'mp_Pool' is declared to lose entries only in Destroy, but is changed here in 'f{{.*}}
-// CHECK-MESSAGES: :[[@LINE-2]]:58: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:58: warning: 'mp_Free' is declared to hold entries of 'mp_Pool' (DMibActo{{.*}}
+// (Assignment 76, F1: the closure, written in the holder's own class, keeps the object the member function was called on,
+// its caller's: no hand-out at the capture (the rows' :11 before); its body is judged in it: the :58 report.)
 		mp_Free.f_InsertLast(&mp_Pool.f_InsertLast()); // C
 	}
 	// 3: a construction given a number, or given a defaulted argument.

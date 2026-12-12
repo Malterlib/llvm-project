@@ -322,7 +322,10 @@ through a copy of it kept before, nor
   virtual call as itself: what it holds was kept by a store judged where it
   was made); so does keeping a holder's address in memory, also a member of a
   local struct, or returning it by a reference or pointer that can change it
-  (not the object a member function was called on, its caller's). A call of
+  (not the object a member function was called on, its caller's: a closure
+  written in a member function of a holder's class that captures that
+  object, its `this` under any name, hands out nothing; its body is judged as
+  code of that class). A call of
   a closure held in a local is a call of its body: what it returns is what its
   body returns of what it captured (its ``this``, its copies, what it refers
   to by reference). A call

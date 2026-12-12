@@ -630,6 +630,11 @@ enum class ESilent : uint8_t {
   ActorNotHolder,
   /// Of a return, the object the function was called on is its caller's.
   ReturnOwnObject,
+  /// Of a keeping into a closure's capture, the object the member function
+  /// the closure is written in was called on (`this`, or a closure's `this`
+  /// capture of it): its caller's; the closure, written in that object's
+  /// class, is judged in its body as code of that class (Assignment 76, F1).
+  ClosureOwnObject,
   /// The root makes no handle of a followed collection.
   NoHandles,
   /// The handle local was assigned another object since every making that
