@@ -19,6 +19,7 @@
 #include "TypeSummary.h"
 #include "clang/AST/DeclCXX.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/ADT/DenseSet.h"
 #include <algorithm>
 #include <map>
@@ -787,11 +788,30 @@ private:
           Out.push_back(Solver.stepped(Base, {Step}));
         break;
       }
+      // (D1c, only for the fresh-key index: a constant capture of a
+      // closure's root, its `this` capture, designates what it points to:
+      // every load of it gives the same pointer.)
+      case EOp::Load:
+        if (bThroughConstantCaptures && Made.Target.Kind == EOperand::Place &&
+            constantCapture(Made.Target.Id))
+          Out.push_back(
+              Solver.stepped(Made.Target.Id, {{EStep::Deref, nullptr, -1}}));
+        break;
       default:
         break;
       }
     }
   }
+  /// Of the fresh-key index (D1c): formPlaces designates through the loads of
+  /// a constant capture (constantCapture).
+  bool bThroughConstantCaptures = false;
+  /// Whether \p Place is a constant capture of the closure whose root this
+  /// is (D1c): a pointer member of the closure, `This.Field(F)`, that every
+  /// load in the root reads unchanged: the `this` capture (it can't be named,
+  /// so never written), or a by-copy capture that no instruction of the root
+  /// writes, takes the address of or names other than by a load of it.
+  bool constantCapture(unsigned Place);
+  llvm::DenseMap<unsigned, bool> ConstantCaptures;
   /// Whether every place \p Operand designates by its form has its value
   /// (hasItsValue).
   bool givenValue(const COperand &Operand, CState &S) {
@@ -12802,10 +12822,65 @@ static bool freshKeyExact(const CPlace &Place) {
   });
 }
 
+bool CVerification::constantCapture(unsigned Place) {
+  if (const auto It = ConstantCaptures.find(Place); It != ConstantCaptures.end())
+    return It->second;
+  bool &bConstant = ConstantCaptures[Place];
+  const auto *Operator = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
+  const CPlace &Captured = Solver.place(Place);
+  if (IR.Kind != ERootKind::Lambda || !Operator ||
+      !Operator->getParent()->isLambda() || Captured.Root != ERoot::This ||
+      Captured.Path.size() != 1 || Captured.Path[0].Kind != EStep::Field)
+    return bConstant = false;
+  const auto *Field = dyn_cast_or_null<FieldDecl>(Captured.Path[0].Declaration);
+  if (!Field || !Field->getType()->isPointerType() ||
+      Field->getParent()->getCanonicalDecl() !=
+          Operator->getParent()->getCanonicalDecl())
+    return bConstant = false;
+  llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
+  FieldDecl *ThisCapture = nullptr;
+  Operator->getParent()->getCaptureFields(Captures, ThisCapture);
+  // (The `this` capture can't be named: never written.)
+  if (Field == ThisCapture)
+    return bConstant = true;
+  if (llvm::none_of(Captures, [&](const auto &Each) {
+        return Each.second == Field;
+      }))
+    return bConstant = false;
+  // (A by-copy capture, also of a call operator that is const: a non-const
+  // closure object's member can be written through a cast. Every use of its
+  // place a load of it, and no step to it made from a register.)
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Made : Block.Instructions) {
+      if ((Made.Op == EOp::Field && Made.Declaration == Field) ||
+          llvm::any_of(Made.Operands, [&](const COperand &Operand) {
+            return (Operand.Kind == EOperand::Place ||
+                    Operand.Kind == EOperand::Address ||
+                    Operand.Kind == EOperand::Object) &&
+                   Operand.Id == Place;
+          }))
+        return bConstant = false;
+      if ((Made.Target.Kind == EOperand::Place ||
+           Made.Target.Kind == EOperand::Address ||
+           Made.Target.Kind == EOperand::Object) &&
+          Made.Target.Id == Place &&
+          !(Made.Op == EOp::Load && Made.Target.Kind == EOperand::Place))
+        return bConstant = false;
+      for (const CEnd &End : Made.Ends)
+        if (End.Object.Id == Place && End.Object.Kind != EOperand::Register)
+          return bConstant = false;
+    }
+  return bConstant = true;
+}
+
 void CVerification::freshKeyIndex() {
   if (bFreshKeys)
     return;
   bFreshKeys = false;
+  // (D1c: through a constant capture's loads, as a member function's writes
+  // of its own object are indexed.)
+  const llvm::SaveAndRestore<bool> ThroughCaptures(bThroughConstantCaptures,
+                                                   true);
   for (unsigned Block = 0; Block < IR.Blocks.size(); ++Block) {
     const CBlock &Each = IR.Blocks[Block];
     for (unsigned Index = 0; Index < Each.Instructions.size(); ++Index) {
@@ -13164,6 +13239,10 @@ bool CVerification::keyWrites(unsigned Place,
                               llvm::SmallVectorImpl<CReachingStore> &Out,
                               bool bThisSeen) {
   freshKeyIndex();
+  // (D1c: the writes by form through a constant capture's loads, as the
+  // index has them.)
+  const llvm::SaveAndRestore<bool> ThroughCaptures(bThroughConstantCaptures,
+                                                   true);
   for (int At = static_cast<int>(Place); At >= 0; At = Solver.parentOf(At)) {
     const unsigned Each = static_cast<unsigned>(At);
     const bool bOwnObject = Solver.place(Each).Root == ERoot::This &&
@@ -13667,7 +13746,14 @@ bool CVerification::sameForm(const COperand &Left, const COperand &Right,
       return false;
     llvm::SmallVector<unsigned, 2> Collections;
     llvm::DenseSet<unsigned> Seen;
-    formPlaces(A.Operands[0], Collections, Seen);
+    {
+      // (D1c: a collection reached through a closure's constant capture,
+      // `this->mp_HM[1]` in a lambda, designates its place as in a member
+      // function.)
+      const llvm::SaveAndRestore<bool> ThroughCaptures(
+          bThroughConstantCaptures, true);
+      formPlaces(A.Operands[0], Collections, Seen);
+    }
     if (Collections.empty())
       return false;
     for (const unsigned Place : Collections) {
