@@ -394,10 +394,8 @@ namespace NF1
 		void f_Store()
 		{
 			CMap *pItems = nullptr;
-			// FIXME(F1): decided: a closure's store into a local it captured by reference is the maker's own store: followed, then only read: silent.
+			// F1 (built, Assignment 79): a closure's store into a local it captured by reference is the maker's own store: followed, then only read: silent.
 			auto fSet = [&] { pItems = &mp_Items; }; // F1
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:22: warning: 'mp_Items' is declared to lose entries only in Destroy, but{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-2]]:22: warning: 'mp_Items' is declared to lose entries only in Destroy, but{{.*}}
 			fSet();
 			(void)pItems->f_FindEqual("a");
 		}
@@ -413,17 +411,13 @@ namespace NCaptured
 		void f_CaptureIterator()
 		{
 			auto It = mp_Items.f_GetIterator();
-			// FIXME(captured-classes): decided: a handle captured by copy is followed into the closure's body, which only reads: silent.
+			// Captured classes (built, Assignment 79): a handle captured by copy is followed into the closure's body, which only reads: silent.
 			mp_fLater = [It] { (void)*It; }; // captured class
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:17: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-2]]:17: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
 		}
 		void f_InitCaptureByReference()
 		{
-			// FIXME(init-captures): decided: an init-capture by reference is followed into the closure's body, which only reads: silent.
+			// Init-captures (built, Assignment 79): an init-capture by reference is followed into the closure's body, which only reads: silent.
 			mp_fLater = [&rItems = mp_Items] { (void)rItems.f_FindEqual("a"); }; // init-capture by reference
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:27: warning: 'mp_Items' is declared to lose entries only in Destroy, but{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-2]]:27: warning: 'mp_Items' is declared to lose entries only in Destroy, but{{.*}}
 		}
 	};
 }

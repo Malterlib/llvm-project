@@ -1415,11 +1415,12 @@ view, and is judged as it: ``fg_IdBodiless(mp_Items).f_ForEach(...)``.
 
 A store that a closure called in the function makes into a local that it
 captured by reference is a store of the function into that local, followed as
-the function's own.
-
-.. decided 2026-12-13, not yet in the binary: the eighth review's F1 (the log
-   of 2026-12-13 07:11, "a closure's by-reference captured variables are its
-   out-parameters: its store summary carries what is stored").
+the function's own: what the closure stores there reaches the local at each
+call of it, as a function's stores through a reference parameter do. This
+holds while the closure, and each closure it is written in up to that
+function, is only called directly or captured into a closure that is so;
+a closure given, kept or copied stores into the local at a time the function
+doesn't follow, and its store is a keeping where the closure makes it.
 
 A local pointer pointed
 elsewhere on every path is of something else. It is still of the collection
@@ -1496,11 +1497,12 @@ place (in the phases of the function that made the closure, T10; a removal
 outside them, or giving it to code that isn't known, is reported in the body).
 The capture is reported as a hand-out when the closure's body isn't analysed
 (refused, past the budget, or never instantiated). A handle captured by copy,
-and an init-capture by reference, are followed so too.
-
-.. decided 2026-12-13, not yet in the binary: the last sentence, captured
-   classes and init-captures seeded (the log of 2026-12-13 06:53); until then
-   they are reported at the capture.
+and an init-capture by reference, are followed so too; a handle captured by
+reference is the function's own object when the closure doesn't leave (it is
+only called directly), and is reported at the capture otherwise. What a local
+pointer captured by reference holds is followed into the closure's body, but
+not into a coroutine lambda's, whose ``co_return`` of a capture isn't judged:
+there it is reported at the capture.
 
 A closure that captures a local by reference leaves with what the stores that
 reach the capture put into the local, also into an element of a local array: a
