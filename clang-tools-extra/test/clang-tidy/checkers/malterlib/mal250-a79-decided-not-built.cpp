@@ -36,15 +36,15 @@ namespace NNY1
 		{
 			// NY1: code that isn't known given the collection in a constructor: given away (the rows; the walk is silent).
 			g_pTaker->f_Take(mp_Items); // NY1
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-2]]:4: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'mp_Items' is given away here, to 'f_Take', where the check {{.*}}
+// CHECK-MESSAGES-UNION: :[[@LINE-2]]:4: warning: 'mp_Items' is given away here, to 'f_Take', where the check {{.*}}
 		}
 		DMibActorPhase(Destroy) TCFuture<int> fp_Destroy() override
 		{
 			// NY2: the same in a function of the phases: given away (the rows; the walk is silent).
 			g_pTaker->f_Take(mp_Items); // NY2
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-2]]:4: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'mp_Items' is given away here, to 'f_Take', where the check {{.*}}
+// CHECK-MESSAGES-UNION: :[[@LINE-2]]:4: warning: 'mp_Items' is given away here, to 'f_Take', where the check {{.*}}
 			co_return 0;
 		}
 	};
@@ -67,8 +67,8 @@ namespace NNY3
 			fg_Keep(&mp_Items); // NY3 c
 			// NY4: an iterator given by value in a constructor: given away (the rows; the walk is silent).
 			fg_KeepIterator(mp_Items.f_GetIterator()); // NY4
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-2]]:4: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'mp_Items' is given away here, to 'fg_KeepIterator', where t{{.*}}
+// CHECK-MESSAGES-UNION: :[[@LINE-2]]:4: warning: 'mp_Items' is given away here, to 'fg_KeepIterator', where t{{.*}}
 		}
 	};
 }
@@ -205,11 +205,11 @@ namespace NNY10
 		{
 			// NY10: a holder reached through a loaded pointer, given to generic or unknown code: given away at the call (the rows; the walk is silent here and reports in fg_ResetT's body: NY12).
 			g_pfTake(mp_pOther->mp_H); // NY10 a
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'm_M' is given away here where the check can't follow it, so{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-2]]:4: warning: 'm_M' is given away here where the check can't follow it, so{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'm_M' is given away here, to 'g_pfTake', where the check can{{.*}}
+// CHECK-MESSAGES-UNION: :[[@LINE-2]]:4: warning: 'm_M' is given away here, to 'g_pfTake', where the check can{{.*}}
 			g_pVirtualTaker->f_Take(mp_pOther->mp_H); // NY10 b
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'm_M' is given away here where the check can't follow it, so{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-2]]:4: warning: 'm_M' is given away here where the check can't follow it, so{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'm_M' is given away here, to 'f_Take', where the check can't{{.*}}
+// CHECK-MESSAGES-UNION: :[[@LINE-2]]:4: warning: 'm_M' is given away here, to 'f_Take', where the check can't{{.*}}
 		}
 	};
 }
@@ -338,8 +338,8 @@ namespace NNY21
 				pfMake = &CMap::end;
 			// NY21: a member function of the collection called through a pointer that can be more than one function: given away, also in a function of the phases (the rows; the walk is silent).
 			(void)(mp_Items.*pfMake)(); // NY21
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:10: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-2]]:10: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:10: warning: 'mp_Items' is given away here, to 'pfMake', where the check {{.*}}
+// CHECK-MESSAGES-UNION: :[[@LINE-2]]:10: warning: 'mp_Items' is given away here, to 'pfMake', where the check {{.*}}
 			co_return 0;
 		}
 	};
@@ -379,8 +379,8 @@ namespace NU4
 		{
 			// U4: what a function without a body gives back may be the view it was given: given away to unknown code (the rows; the walk is silent).
 			g_pTaker->f_Take(fg_IdBodiless(mp_Items)); // U4
-// CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
-// CHECK-MESSAGES-UNION: :[[@LINE-2]]:4: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'mp_Items' is given away here, to 'f_Take', where the check {{.*}}
+// CHECK-MESSAGES-UNION: :[[@LINE-2]]:4: warning: 'mp_Items' is given away here, to 'f_Take', where the check {{.*}}
 			co_return 0;
 		}
 	};

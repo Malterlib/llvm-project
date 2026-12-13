@@ -209,9 +209,9 @@ struct CA : NMib::NConcurrency::CActor
 		NPh::fg_Keep(&mp_M); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:16: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
 		mp_M.f_ForEach([](auto &) {}); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given away here where the check can't follow it, s{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given away here, to 'f_ForEach<(lambda at /opt/Sou{{.*}}
 		mp_M.f_Visit(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given away here where the check can't follow it, s{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given away here, to 'f_Visit', where the check can{{.*}}
 		(void)reinterpret_cast<unsigned long>(&mp_M); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:9: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
 		struct { CMap *m_p; } Kept{&mp_M}; // W
@@ -231,6 +231,6 @@ struct CA : NMib::NConcurrency::CActor
 		NPh::fg_TakeRef(mp_M); // C
 		NPh::fg_Keep(&mp_M); // C
 		mp_M.f_ForEach([](auto &) {}); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given away here where the check can't follow it, s{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given away here, to 'f_ForEach<(lambda at /opt/Sou{{.*}}
 	}
 };

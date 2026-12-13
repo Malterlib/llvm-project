@@ -45,11 +45,11 @@ struct CApp : CPhaseActor
 
 	// #2: given to a type-erased callable.
 	void f_E1() { TCErasedA80<void (CMap &)> fTake; fTake(mp_Items); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:50: warning: 'mp_Items' is given away here, to 'operator()', where the ch{{.*}}
 	DMibActorPhase(Destroy) TCFuture<int> fp_E2() { TCErasedA80<void (CMap &)> fTake; fTake(mp_Items); co_return 0; } // W (given away, also in its phase)
-// CHECK-MESSAGES: :[[@LINE-1]]:84: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:84: warning: 'mp_Items' is given away here, to 'operator()', where the ch{{.*}}
 	void f_E3() { TCErasedA80<void (CState &)> fTake; fTake(mp_State); } // W (a holder)
-// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'm_Items' is given away here where the check can't follow it{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'm_Items' is given away here, to 'operator()', where the che{{.*}}
 	void f_E4() { TCErasedA80<void (CMap const &)> fRead; fRead(mp_Items); } // C (a reference to const only reads)
 	void f_E5() { TCErasedA80<void (bool)> fCount; fCount(mp_Items.f_FindEqual(1) != nullptr); } // C (no view given)
 	void f_E6() { TCOptionalA80<CMap> fNot; fNot(mp_Items); } // W (a parameter of the class's type, not its pack: a change at the call, H1)

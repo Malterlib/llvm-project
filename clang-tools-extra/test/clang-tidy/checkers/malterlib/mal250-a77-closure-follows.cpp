@@ -60,7 +60,7 @@ struct CApp : CActor
 	{
 		auto &Internal = *mp_pInternal;
 		mp_fKept = [pThis = &Internal]() { g_fUnknown(pThis); }; // W (in the body: given to code not known)
-// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'm_Items' is given away here where the check can't follow it{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'm_Items' is given away here, to 'g_fUnknown', where the che{{.*}}
 	}
 	void f_A5()
 	{

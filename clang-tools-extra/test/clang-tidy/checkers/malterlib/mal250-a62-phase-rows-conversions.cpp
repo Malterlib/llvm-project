@@ -183,13 +183,13 @@ namespace NConv
 		TCUniquePointer<CInternal> mp_pInternal;
 		CInternal mp_Own;
 		void f_D01() { auto &I = *mp_pInternal; I.m_List.f_Sort([](CL const &_L, CL const &_R) { return _L.m_V < _R.m_V; }); } // W
-// CHECK-MESSAGES-ROWS: :[[@LINE-1]]:43: warning: 'm_List' is given away here where the check can't follow it,{{.*}}
+// CHECK-MESSAGES-ROWS: :[[@LINE-1]]:43: warning: 'm_List' is given away here, to 'f_Sort<(lambda at /opt/Sour{{.*}}
 // CHECK-MESSAGES-WALK: :[[@LINE-2]]:43: warning: 'm_List' is given away here, to 'f_Sort<(lambda at {{.*}}
 		void f_D02() { mp_pInternal->m_List.f_Sort([](CL const &_L, CL const &_R) { return _L.m_V < _R.m_V; }); } // W
-// CHECK-MESSAGES-ROWS: :[[@LINE-1]]:18: warning: 'm_List' is given away here where the check can't follow it,{{.*}}
+// CHECK-MESSAGES-ROWS: :[[@LINE-1]]:18: warning: 'm_List' is given away here, to 'f_Sort<(lambda at /opt/Sour{{.*}}
 // CHECK-MESSAGES-WALK: :[[@LINE-2]]:18: warning: 'm_List' is given away here, to 'f_Sort<(lambda at {{.*}}
 		void f_D03() { mp_Own.m_List.f_Sort([](CL const &_L, CL const &_R) { return _L.m_V < _R.m_V; }); } // W
-// CHECK-MESSAGES-ROWS: :[[@LINE-1]]:18: warning: 'm_List' is given away here where the check can't follow it,{{.*}}
+// CHECK-MESSAGES-ROWS: :[[@LINE-1]]:18: warning: 'm_List' is given away here, to 'f_Sort<(lambda at /opt/Sour{{.*}}
 // CHECK-MESSAGES-WALK: :[[@LINE-2]]:18: warning: 'm_List' is given away here, to 'f_Sort<(lambda at {{.*}}
 		void f_D04() { auto &I = *mp_pInternal; I.m_pList = nullptr; I.m_List.f_Clear(); } // C
 	};

@@ -178,12 +178,12 @@ struct CA : NMib::NConcurrency::CActor
 	CMap *mp_pAlias = &mp_M; // W
 // CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'mp_M' is given away here where the check can't follow it, s{{.*}}
 	CMap::CEntries mp_Kept = mp_M.f_Entries(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_M' is given away here where the check can't follow it, s{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:27: warning: 'mp_M' is given away here, to 'f_Entries', where the check c{{.*}}
 	NPh::TCFunctionModel<void ()> mp_fKept;
 	CA() {}
 	CA(int) {}
 	CA(char) : mp_pAlias(nullptr), mp_Kept(mp_M.f_Entries()) {} // W
-// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_M' is given away here where the check can't follow it, s{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:41: warning: 'mp_M' is given away here, to 'f_Entries', where the check c{{.*}}
 	void f_Captured()
 	{
 		auto View = mp_M.f_Entries();
@@ -201,7 +201,7 @@ struct CA : NMib::NConcurrency::CActor
 	void f_Stored()
 	{
 		auto *pView = new CMap::CEntries(mp_M.f_Entries()); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'mp_M' is given away here where the check can't follow it, s{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:36: warning: 'mp_M' is given away here, to 'f_Entries', where the check c{{.*}}
 		(void)pView;
 	}
 	DMibActorPhase(Destroy) void f_StoredInPhase()

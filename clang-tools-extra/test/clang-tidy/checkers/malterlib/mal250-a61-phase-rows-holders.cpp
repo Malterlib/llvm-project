@@ -313,7 +313,7 @@ struct CA : NMib::NConcurrency::CActor
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is declared to lose entries only in Destroy, but is cha{{.*}}
 		mp_QV.f_Insert(CH{}); // C
 		mp_QB.f_Clear(); // W
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is given away here where the check can't follow it, so{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_M' is given away here, to 'f_Clear', where the check can'{{.*}}
 		(void)mp_QB.f_Get(); // C
 		(void)mp_QB.f_GetLen(); // C
 		{ NQ5::TCVector<CH> Local; Local.f_Clear(); } // C

@@ -24,17 +24,17 @@ struct CA : CPhaseActor
 	CA *mp_pOther = nullptr;
 	CTaker *mp_pTaker = nullptr;
 	DMibActorPhase(Destroy) void f_Virtual() { mp_pTaker->f_Take(mp_H); } // W (given away, also in the phase)
-// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'm_M' is given away here where the check can't follow it{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'm_M' is given away here, to 'f_Take', where the check can't{{.*}}
 	DMibActorPhase(Destroy) void f_Pointer() { g_pfTake(mp_H); } // W (given away)
-// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'm_M' is given away here where the check can't follow it{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:45: warning: 'm_M' is given away here, to 'g_pfTake', where the check can{{.*}}
 	CMapTaker *mp_pMapTaker = nullptr;
 	DMibActorPhase(Destroy) void f_VirtualMap() { mp_pMapTaker->f_Take(mp_M); } // W (given away, also in the phase)
-// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'mp_M' is given away here where the check can't follow it{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:48: warning: 'mp_M' is given away here, to 'f_Take', where the check can'{{.*}}
 	DMibActorPhase(Destroy) void f_Declared() { fg_Declared(mp_M); } // C (a change, in the phase)
 	void f_DeclaredOutside() { fg_Declared(mp_M); } // W (a change)
 // CHECK-MESSAGES: :[[@LINE-1]]:29: warning: 'mp_M' is declared to lose entries only in Destroy, but is changed here in 'f_DeclaredOutside'{{.*}}
 	void f_Loaded() { g_pfTake(mp_pOther->mp_H); } // W (given away at the call)
-// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_M' is given away here where the check can't follow it{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:20: warning: 'm_M' is given away here, to 'g_pfTake', where the check can{{.*}}
 	CA()
 	{
 		CMap *pM = &mp_M;
@@ -42,6 +42,6 @@ struct CA : CPhaseActor
 		fg_TakePtrRef(pM); // W (given away)
 		auto It = mp_M.f_GetIterator();
 		fg_KeepIterator(It); // W (given away)
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given away here where the check can't follow it{{.*}}
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is given away here, to 'fg_KeepIterator', where the c{{.*}}
 	}
 };

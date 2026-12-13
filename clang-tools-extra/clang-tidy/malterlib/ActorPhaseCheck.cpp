@@ -2778,12 +2778,24 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
           walkReported(dyn_cast_or_null<FieldDecl>(Each.Declared), Each.At,
                        EWalkKind::GivenAway, Each.Site))
         return;
-      diag(Each.At, "%0%1 is given away here where the check can't follow "
-                    "it, so removals from it can't be checked "
-                    "(DMibActorEntries); use it only through what the check "
-                    "follows")
+      // (Given to a call: the callee it is given to, as the walk's text names
+      // it (the ninth review's message 1): a function or constructor the
+      // call's written callee names; none through a pointer.)
+      const NamedDecl *To = nullptr;
+      if (const auto *Call = dyn_cast_or_null<CallExpr>(Each.Site)) {
+        if (const Expr *Callee = Call->getCallee();
+            Callee && Callee->getBeginLoc().isValid() &&
+            !Callee->IgnoreImplicit()->getBeginLoc().isMacroID())
+          To = dyn_cast_or_null<NamedDecl>(Call->getCalleeDecl());
+      } else if (const auto *Construct =
+                     dyn_cast_or_null<CXXConstructExpr>(Each.Site))
+        To = Construct->getConstructor();
+      diag(Each.At, "%0%1 is given away here%select{|, to %3,}2 where the "
+                    "check can't follow it, so removals from it can't be "
+                    "checked (DMibActorEntries); use it only through what the "
+                    "check follows")
           << StringRef(DebugPhaseRows == "both" ? "phase rows: " : "")
-          << Each.Declared;
+          << Each.Declared << (To != nullptr) << To;
       return;
     }
     // A removal from the member a pointer is declared to be cleared with
