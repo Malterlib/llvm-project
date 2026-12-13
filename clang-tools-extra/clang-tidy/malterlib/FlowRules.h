@@ -450,6 +450,11 @@ struct CRowFinding {
   /// (Where), and whether in a lambda in it (1) or in an initializer (2).
   const NamedDecl *Where = nullptr;
   unsigned WhereKind = 0;
+  /// Of the phase rows' finding at a keeping into a closure's capture that
+  /// the closure's body follows (ESilent::FollowedIntoClosure): the closure's
+  /// class; the finding is made only when a root of that closure isn't
+  /// analysed after the root that made it (CFlowEngine::run).
+  const CXXRecordDecl *FollowedInto = nullptr;
 };
 
 /// The phase rule's removal events of the members a pointer of their class is
@@ -630,11 +635,15 @@ enum class ESilent : uint8_t {
   ActorNotHolder,
   /// Of a return, the object the function was called on is its caller's.
   ReturnOwnObject,
-  /// Of a keeping into a closure's capture, the object the member function
-  /// the closure is written in was called on (`this`, or a closure's `this`
-  /// capture of it): its caller's; the closure, written in that object's
-  /// class, is judged in its body as code of that class (Assignment 76, F1).
-  ClosureOwnObject,
+  /// Of a keeping into a closure's capture (Assignment 77, F1b, the
+  /// coordinator's decision: a view captured by a closure is followed into
+  /// the closure's body, never a hand-out by itself): the place kept is what
+  /// the closure's root names it by (its `this` capture, or the seed its
+  /// maker gives the capture: CVerification::closureFollows), so what the
+  /// body does with it is judged there. Obligation: the closure's every root
+  /// is analysed, after its maker, with the seed; else the keeping's findings
+  /// are made (CRowFinding::FollowedInto, CFlowEngine::run).
+  FollowedIntoClosure,
   /// The root makes no handle of a followed collection.
   NoHandles,
   /// The handle local was assigned another object since every making that

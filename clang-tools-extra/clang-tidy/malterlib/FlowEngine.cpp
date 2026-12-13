@@ -12,6 +12,7 @@
 #include "FlowCells.h"
 #include "TypeSummary.h"
 #include "clang/Basic/SourceManager.h"
+#include "llvm/ADT/ScopeExit.h"
 #include <set>
 
 namespace clang::tidy::malterlib::flow {
@@ -794,7 +795,30 @@ const CListLists *CFlowEngine::listsFor(llvm::ArrayRef<CRow> Had) const {
   return nullptr;
 }
 
+/// Whether \p Seeds give a capture a place (not only null, a function or
+/// what can't be told).
+static bool seedsPlace(const CClosureSeeds &Seeds) {
+  auto Any = [](const auto &Map) {
+    for (const auto &Each : Map)
+      for (const CSeedTarget &Target : Each.second)
+        if (Target.Kind == ETarget::Place)
+          return true;
+    return false;
+  };
+  return Any(Seeds.ByCopy) || Any(Seeds.Designates) || Any(Seeds.Holds);
+}
+
 bool CFlowEngine::phaseScoped(const CRoot &Root) {
+  // (A closure's root its makers seeded with a place (D1a): what its
+  // captures hold reaches it by the seed, not by what its code names; the
+  // body follows what a keeping into a capture gave it (F1b), so it is
+  // judged: asked before the answer is kept, since the seeds come with the
+  // makers' verification.)
+  if (Root.Kind == ERootKind::Lambda)
+    if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Root.Function))
+      if (const auto It = Credits.Seeds.find(Method->getParent());
+          It != Credits.Seeds.end() && seedsPlace(It->second))
+        return true;
   const auto Key = std::make_pair(
       Root.Default ? static_cast<const void *>(Root.Default)
                    : static_cast<const void *>(ownerOf(Root)),
@@ -1478,7 +1502,33 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   for (const CRoot &Root : Roots)
     if (Root.Default)
       Defaults->add(Root);
+  // (F1b, ESilent::FollowedIntoClosure) The phase rows' findings at keepings
+  // into closures' captures that the closures' bodies follow, with the order
+  // of the root that made them; and of each closure class, the first order
+  // of its roots and whether one of them isn't analysed for the phase rows
+  // (refused, over the budget, not lowered or not verified with the lists).
+  struct CClosureAnalysed {
+    unsigned First = ~0u;
+    bool bNotAnalysed = false;
+  };
+  std::vector<std::pair<CRowFinding, unsigned>> FollowedFindings;
+  llvm::DenseMap<const CXXRecordDecl *, CClosureAnalysed> ClosuresAnalysed;
+  unsigned Order = 0;
   for (const CRoot &Root : Roots) {
+    // (Of a closure's root: whether it is analysed, set where it is.)
+    const unsigned ThisOrder = Order++;
+    bool bAnalysed = false, bInert = false;
+    const auto *ClosureMethod = Root.Kind == ERootKind::Lambda
+                                    ? dyn_cast_or_null<CXXMethodDecl>(
+                                          Root.Function)
+                                    : nullptr;
+    auto NoteClosure = llvm::make_scope_exit([&] {
+      if (!ClosureMethod)
+        return;
+      CClosureAnalysed &Each = ClosuresAnalysed[ClosureMethod->getParent()];
+      Each.First = std::min(Each.First, ThisOrder);
+      Each.bNotAnalysed |= !bAnalysed && !bInert;
+    });
     if (const std::optional<EExclusion> Reason = notVerified(Root, SM)) {
       if (Exclusions)
         Exclusions->add("selection", *Reason,
@@ -1489,6 +1539,16 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     const Decl *Owner = ownerOf(Root);
     llvm::SmallVector<EAnnotation, 4> Warns, Bodies;
     const llvm::ArrayRef<CRow> Had = rowsOf(Root, &Warns, &Bodies);
+    // (Of a closure's root that holds no sink of the phase rows: analysed as
+    // one that gives nothing, by the scoping's proof, phaseScoped; F1b.)
+    if (ClosureMethod &&
+        llvm::any_of(Rows,
+                     [](const CRow &Row) {
+                       return ruleAnnotations(Row.Annotation).front() ==
+                              EAnnotation::ActorEntries;
+                     }) &&
+        !phaseScoped(Root))
+      bInert = true;
     if (Had.empty()) {
       if (Exclusions)
         Exclusions->add("selection", EExclusion::NoRuleHas,
@@ -1578,8 +1638,11 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
           " (a root whose solve's need, asked during its lowering, differs "
           "from the need of its whole IR)");
     }
-    if (!bNeeded && !Exclusions)
+    if (!bNeeded && !Exclusions) {
+      // (A root that can give nothing: analysed, by solveNeeded.)
+      bAnalysed = IR->bListFacts;
       continue;
+    }
     // Its findings are kept until it is known to be analysed: a default it
     // applies that isn't analysed (refused or failed; the solver counts each
     // use it couldn't apply) makes the root one that isn't, refused where it
@@ -1669,6 +1732,9 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     // (lowered without the lists, as every root the phase rows don't have).
     std::unique_ptr<CFunctionIR> WithoutIR;
     std::optional<CFlowSolver> Without;
+    // (Refused for the phase rule past the solve: a cut or an object that
+    // isn't a cell judged, below.)
+    bool bPhaseRefused = false;
     if (Solver.overBudget()) {
       auto bPhase = [](EAnnotation Annotation) {
         return ruleAnnotations(Annotation).front() == EAnnotation::ActorEntries;
@@ -1751,6 +1817,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       llvm::erase_if(Found, [&](const CRowFinding &Finding) {
         return bPhase(Finding.Annotation);
       });
+      bPhaseRefused = true;
     }
     // (Assignment 72, the fifth review's C2) A view of a followed place
     // stored by a summarized constructor or member function into a frame
@@ -1779,9 +1846,24 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
       llvm::erase_if(Found, [&](const CRowFinding &Finding) {
         return bPhase(Finding.Annotation);
       });
+      bPhaseRefused = true;
     }
+    bAnalysed = !Without && !bPhaseRefused && IR->bListFacts;
     for (const CRowFinding &Finding : Found)
-      Report(Finding);
+      if (Finding.FollowedInto)
+        FollowedFindings.emplace_back(Finding, ThisOrder);
+      else
+        Report(Finding);
+  }
+  // (F1b) A keeping into a closure's capture is followed into the closure's
+  // body: its findings are made only when a root of that closure isn't
+  // analysed after the root that made it (with the seed it recorded).
+  for (const auto &[Finding, Maker] : FollowedFindings) {
+    const auto It = ClosuresAnalysed.find(Finding.FollowedInto);
+    if (It != ClosuresAnalysed.end() && !It->second.bNotAnalysed &&
+        It->second.First > Maker)
+      continue;
+    Report(Finding);
   }
   // Pointer formation is a NAMING rule (CONTRACTS.md §2.0.3, §2.5.0 after
   // the fifth audit): each reference the lowering's traversal finds to a

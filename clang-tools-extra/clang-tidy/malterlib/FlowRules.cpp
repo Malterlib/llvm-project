@@ -1743,9 +1743,22 @@ private:
   /// Of a store: the member it stores into, when it names its referent
   /// (entriesReferring).
   const FieldDecl *KeptInto = nullptr;
-  /// Of the instruction being judged: a store into a closure's capture (a
-  /// member of a lambda's class), for ClosureOwnObject.
-  bool bKeptIntoClosure = false;
+  /// Of the place being judged at a keeping into a closure's capture that
+  /// the closure's root follows (closureFollows): the closure's class, which
+  /// entriesReport gives its findings (ESilent::FollowedIntoClosure).
+  const CXXRecordDecl *DeferredTo = nullptr;
+  /// Of DeferredTo: the closure is called where it is made (its body lowered
+  /// in this root, which judges what it does: nothing is deferred).
+  bool bDeferredInPlace = false;
+  /// Of a keeping \p Made (a store) of \p Place at depth \p Depth of what it
+  /// stores: the closure's class when \p Made stores into a capture member
+  /// of a lambda and the closure's root names \p Place: the `this` capture
+  /// (the object itself), a by-copy pointer capture or a by-reference
+  /// capture of a reference (depth 0), a by-reference capture of a pointer
+  /// (depth 1: what it points to), each as captureSeed seeds the closure
+  /// with it (inClosure gives its name there); else null.
+  const CXXRecordDecl *closureFollows(const CInstruction &Made, unsigned Place,
+                                      unsigned Depth, bool &bInPlace);
   /// Whether \p Place is the root's own local or temporary by value (made and
   /// ended in it: its members are its own).
   bool entriesOwnLocal(unsigned Place);
@@ -11367,15 +11380,6 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
   }
   }
   entriesHandles(Made, S);
-  // (Kept into a closure's capture: the object the member function the
-  // closure is written in was called on is its caller's, entriesViews.)
-  bKeptIntoClosure = false;
-  if (Made.Op == EOp::Store && Made.Target.Kind == EOperand::Place)
-    if (const CPlace &Into = Solver.place(Made.Target.Id);
-        !Into.Path.empty() && Into.Path.back().Kind == EStep::Field)
-      if (const auto *Field =
-              dyn_cast_or_null<FieldDecl>(Into.Path.back().Declaration))
-        bKeptIntoClosure = Field->getParent()->isLambda();
   // (Kept into a member that names its referent, entriesReferring.)
   KeptInto = nullptr;
   if (Made.Op == EOp::Store && Made.Target.Kind == EOperand::Place)
@@ -12445,6 +12449,18 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
           continue;
         }
         const unsigned Place = Target.id();
+        // (F1b, the coordinator's decision: a view captured by a closure is
+        // followed into the closure's body, never a hand-out by itself: the
+        // findings of this place are the closure root's to settle; they are
+        // made if it isn't analysed with the seed, CFlowEngine::run.)
+        bool bInPlace = false;
+        const llvm::SaveAndRestore<const CXXRecordDecl *> Deferred(
+            DeferredTo,
+            How == EEntriesHow::Kept || How == EEntriesHow::KeptView
+                ? closureFollows(Made, Place, Depth, bInPlace)
+                : nullptr);
+        const llvm::SaveAndRestore<bool> DeferredInPlace(bDeferredInPlace,
+                                                         bInPlace);
         // (What the path limit cut, judged here: the root is refused.)
         if (Solver.phaseCutPlace(Place))
           Solver.noteCutJudged();
@@ -12497,16 +12513,6 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
         // `this` capture: its own.)
         if (entryOfFollowed(Named)) {
           silent(ESilent::EntryNotView, Made);
-          continue;
-        }
-        // (Nor, kept into a closure's capture, the object the member
-        // function the closure is written in was called on, its caller's:
-        // the closure is code of its class, judged in its body (the
-        // definition: a closure written in the holder's own class is judged in
-        // its body; Assignment 76, F1).)
-        if (How == EEntriesHow::Kept && bKeptIntoClosure &&
-            ownObjectItself(Named)) {
-          silent(ESilent::ClosureOwnObject, Made);
           continue;
         }
         // (Only of a keeping or a return: a holder reached through a loaded
@@ -12791,7 +12797,7 @@ llvm::StringRef silentName(ESilent Reason) {
     D(EntryNotView)
     D(ActorNotHolder)
     D(ReturnOwnObject)
-    D(ClosureOwnObject)
+    D(FollowedIntoClosure)
     D(NoHandles)
     D(HandleReassigned)
     D(RangeLoop)
@@ -12841,7 +12847,80 @@ void CVerification::entriesReport(const CInstruction &Made,
   Finding.Declared = Member;
   fixedWhere(Made, Finding.Where, Finding.WhereKind,
              /*bGenericInEnclosing=*/true);
+  // (Of a keeping the closure's body follows: the closure root's to settle,
+  // CFlowEngine::run.)
+  // (Of a closure called where it is made: its body is this root's, which
+  // judges what it does.)
+  if (DeferredTo && bDeferredInPlace)
+    return silent(ESilent::FollowedIntoClosure, Made);
+  if (DeferredTo) {
+    silent(ESilent::FollowedIntoClosure, Made);
+    Finding.FollowedInto = DeferredTo;
+  }
   Report(Finding);
+}
+
+const CXXRecordDecl *CVerification::closureFollows(const CInstruction &Made,
+                                                   unsigned Place,
+                                                   unsigned Depth,
+                                                   bool &bInPlace) {
+  bInPlace = false;
+  if (Made.Op != EOp::Store || Made.Operands.empty() ||
+      Made.Target.Kind != EOperand::Place)
+    return nullptr;
+  const CPlace &Into = Solver.place(Made.Target.Id);
+  const auto *Field =
+      !Into.Path.empty() && Into.Path.back().Kind == EStep::Field
+          ? dyn_cast_or_null<FieldDecl>(Into.Path.back().Declaration)
+          : nullptr;
+  const auto *Closure =
+      Field ? dyn_cast<CXXRecordDecl>(Field->getParent()) : nullptr;
+  if (!Closure || !Closure->isLambda())
+    return nullptr;
+  llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
+  FieldDecl *ThisCapture = nullptr;
+  Closure->getCaptureFields(Captures, ThisCapture);
+  // (The `this` capture: the object itself, the closure's own object by its
+  // own name.)
+  if (Field == ThisCapture) {
+    if (Depth != 0 || !ownObjectItself(Solver.place(Place)))
+      return nullptr;
+  } else {
+    const VarDecl *Variable = nullptr;
+    for (const auto &[Captured, Member] : Captures)
+      if (Member == Field)
+        Variable = dyn_cast<VarDecl>(Captured);
+    // (What captureSeed seeds: a by-copy pointer's value; of a by-reference
+    // capture, of a reference what it designates, of a pointer what it
+    // holds.)
+    if (!Field->getType()->isReferenceType()) {
+      if (!Field->getType()->isPointerType() || Depth != 0)
+        return nullptr;
+    } else if (!Variable || Variable->isInitCapture() ||
+               static_cast<EStore>(Made.Kind) != EStore::Bind ||
+               Depth != (Variable->getType()->isReferenceType() ? 0u
+                         : Variable->getType()->isPointerType() ? 1u
+                                                                : ~0u))
+      return nullptr;
+    if (!inClosure(Solver.place(Place), Closure))
+      return nullptr;
+  }
+  // (A closure called where it is made: its body is lowered in this root.)
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Each : Block.Instructions)
+      if (Each.Op == EOp::MkClosure &&
+          static_cast<EClosure>(Each.Kind) == EClosure::InPlace &&
+          Each.Target.Kind == EOperand::Place) {
+        const CPlace &Object = Solver.place(Each.Target.Id);
+        if (Object.Root == Into.Root &&
+            Object.anchorKey() == Into.anchorKey() &&
+            Object.Context == Into.Context &&
+            Object.Path.size() + 1 == Into.Path.size() &&
+            std::equal(Object.Path.begin(), Object.Path.end(),
+                       Into.Path.begin()))
+          bInPlace = true;
+      }
+  return Closure;
 }
 
 /// Whether \p Op is a call or a construction (a removal's instruction).

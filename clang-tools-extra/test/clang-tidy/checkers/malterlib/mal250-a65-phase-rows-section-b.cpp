@@ -45,8 +45,9 @@ struct CApp : CPhaseActor
 	// B5: a closure that leaves, its capture of a view: judged in its body.
 	void f_B5a() { mp_fLater = [&Items = mp_Items] { Items.f_Clear(); }; } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
-	void f_B5b() { mp_fLater = [pItems = &mp_Items] { (void)pItems; }; } // W: kept in a closure that leaves
-// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+	void f_B5b() { mp_fLater = [pItems = &mp_Items] { (void)pItems; }; } // C: kept in a closure that leaves, followed into its body, which does nothing with it (Assignment 77, F1b; W before)
+	void f_B5c() { mp_fLater = [pItems = &mp_Items] { pItems->f_Clear(); }; } // W: in the closure's body
+// CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
 	// B6: a bodiless accessor's result, another actor's state.
 	DMibActorPhase(Destroy) void f_B6() { fp_OtherState().m_Items.f_Clear(); } // W: it may be another actor's
 // CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}

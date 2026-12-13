@@ -43,8 +43,8 @@ namespace NB
 		void fP01(int _Key) { CE *p = mp_List.f_Find(_Key); auto &L = mp_List; L.f_Remove(_Key); mp_pCurrent = p; } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:74: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fK01(int _Key) { CE *p = mp_List.f_Find(_Key); auto &L = mp_List; fg_Visit(_Key, [&](int) { L.f_Remove(_Key); mp_pCurrent = p; }); } // W
-// CHECK-MESSAGES-DEF: :[[@LINE-1]]:90: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// (The rows' report in the other function of the line, the closure or its maker: the union key is the innermost function, Assignment 75.)
+// (Assignment 77, F1b: the reference captured is followed into the closure's body, no hand-out at the capture (:90
+// before); the body's removal is the report.)
 // CHECK-MESSAGES-DEF: :[[@LINE-3]]:100: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fP02(int _Key) { CE *p = mp_List.f_Find(_Key); auto *pL = &mp_List; pL->f_Clear(); mp_pCurrent = p; } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:76: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}

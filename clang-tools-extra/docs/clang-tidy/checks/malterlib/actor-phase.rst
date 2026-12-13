@@ -325,10 +325,16 @@ through a copy of it kept before, nor
   virtual call as itself: what it holds was kept by a store judged where it
   was made); so does keeping a holder's address in memory, also a member of a
   local struct, or returning it by a reference or pointer that can change it
-  (not the object a member function was called on, its caller's: a closure
-  written in a member function of a holder's class that captures that
-  object, its `this` under any name, hands out nothing; its body is judged as
-  code of that class). A call of
+  (not the object a member function was called on, its caller's). A view
+  captured by a closure (the collection's or a holder's address, the object
+  a member function was called on, its `this` under any name, what the own
+  object owns through a unique owner or a pointer) is followed into the
+  closure's body, never a hand-out by itself: what the body does with it is
+  judged there, by the body's place (in the phases of the function that made
+  the closure; a removal outside them, or giving it to code that isn't known,
+  is reported in the body). The capture is reported as a hand-out when the
+  closure's body isn't analysed (refused, past the budget, or never
+  instantiated). A call of
   a closure held in a local is a call of its body: what it returns is what its
   body returns of what it captured (its ``this``, its copies, what it refers
   to by reference). A call
