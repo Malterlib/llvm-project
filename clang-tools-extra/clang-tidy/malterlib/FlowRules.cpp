@@ -13824,10 +13824,40 @@ bool CVerification::sameWrites(unsigned Place,
   llvm::SmallVector<CReachingStore, 4> All;
   if (!keyWrites(Place, All, true))
     return false;
-  if (bAcrossSuspensions)
-    llvm::erase_if(All, [](const CReachingStore &Each) {
-      return Each.Made && Each.Made->bSuspending;
+  // (Of the own-actor member: only the writes the solver sees: a store, a
+  // call whose body it sees writing the member (writesField), a closure run
+  // whose body writes it; not what runs while the coroutine is suspended,
+  // nor what a call of code whose body isn't seen is only assumed to write.)
+  if (bAcrossSuspensions) {
+    const CPlace &Named = Solver.place(Place);
+    const auto *Field =
+        !Named.Path.empty() && Named.Path.back().Kind == EStep::Field
+            ? dyn_cast_or_null<FieldDecl>(Named.Path.back().Declaration)
+            : nullptr;
+    llvm::erase_if(All, [&](const CReachingStore &Each) {
+      if (!Each.Made)
+        return false;
+      if (Each.Made->bSuspending)
+        return true;
+      switch (Each.Made->Op) {
+      case EOp::Call:
+      case EOp::Construct: {
+        const auto *Called =
+            dyn_cast_or_null<FunctionDecl>(Each.Made->Declaration);
+        const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Called);
+        const bool bSeen =
+            Called && Called->isDefined() &&
+            !(Method && Method->isVirtual() && !Method->hasAttr<FinalAttr>() &&
+              !Method->getParent()->hasAttr<FinalAttr>());
+        return !bSeen || !Field || !writesField(Called, Field);
+      }
+      case EOp::Unknown:
+        return true;
+      default:
+        return false;
+      }
     });
+  }
   llvm::SmallVector<const CInstruction *, 4> AtFirst, AtSecond;
   reachingIn(All, First, AtFirst);
   reachingIn(All, Second, AtSecond);
