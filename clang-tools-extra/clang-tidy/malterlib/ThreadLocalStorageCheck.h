@@ -66,6 +66,14 @@ private:
   void checkRoot(const Stmt *Root, const FunctionDecl *Function,
                  const FunctionDecl *Current, const CThreadLocalData &Data,
                  const CheckedInit *Initializer = nullptr);
+  /// A report of this check, none of a root checked (checkRoot) once a walk
+  /// of what its pointers are made of ran out of work (provenanceSpent): the
+  /// root is refused, reported as not analysed.
+  MalterlibDiagnostic
+  diag(SourceLocation Loc, StringRef Description,
+       DiagnosticIDs::Level Level = DiagnosticIDs::Warning);
+  /// Whether a root is being checked (checkRoot).
+  bool CheckingRoot = false;
   /// Checks the initializer \p Init of a global, a static member or a
   /// default member initializer.
   void checkInitializer(const Expr *Init, QualType Type,

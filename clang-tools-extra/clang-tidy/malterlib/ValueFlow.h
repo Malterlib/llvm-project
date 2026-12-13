@@ -1100,6 +1100,14 @@ struct CCalledRoots {
   bool open() const { return bUnseen || bOverridable || Bodies.empty(); }
 };
 
+// Whether a walk of provenance (CProvenance::reach) ran out of the work it may
+// do (each projection and read a step of it copies is work: the walks nested in
+// it share the outermost one's, each summary has its own) since
+// clearProvenanceSpent: what it reaches is then what can't be told, and a check
+// that asks refuses what it was checking.
+bool provenanceSpent();
+void clearProvenanceSpent();
+
 // The one model of what an expression is made of, at a level (reach): at
 // level 0, a glvalue is the storage it designates, a pointer what it points
 // to; at each level above, what the value stored there, loaded, points to.

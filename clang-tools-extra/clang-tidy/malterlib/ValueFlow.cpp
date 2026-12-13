@@ -40,6 +40,18 @@ namespace clang::tidy::malterlib {
 // summary its own.
 static thread_local TCSummaryLocal<unsigned> s_Nested;
 
+// The work the walks of provenance have done, of the outermost one and those
+// nested in it, each summary its own (CProvenance::expandWay), and the most
+// they may do: many times what a way of real code copies, one projection per
+// level and its members, over the ways reach tells at most (MaxWaysTold).
+static thread_local TCSummaryLocal<uint64_t> s_Work;
+static constexpr uint64_t MaxProvenanceWork = 2000000;
+// Whether a walk ran out of it (provenanceSpent).
+static thread_local bool t_ProvenanceSpent = false;
+
+bool provenanceSpent() { return t_ProvenanceSpent; }
+void clearProvenanceSpent() { t_ProvenanceSpent = false; }
+
 CFlowEvent eventOf(const CFGElement &Element) {
   CFlowEvent Event;
   switch (Element.getKind()) {
@@ -8033,6 +8045,30 @@ CProjections composed(llvm::ArrayRef<CProjection> Inner,
   Out.append(Inner.begin() + 1, Inner.end());
   return Out;
 }
+
+// \p Taken with each recurrence of a class within a level collapsed: a
+// level's path that names two members of one class, `m_p1` then `m_p0` of an
+// object taken as another class (a slot `&p` of a link taken as the link
+// whose member it is, in a loop), takes an object of that class within one of
+// the same class, the recurring structure, of which one node stands for every
+// node: the path between the two (the recurrence) is dropped. Objects nest by
+// value finitely (a class can't hold itself by value), so of a level only
+// type punning recurs; without the collapse each turn of a loop through it is
+// a way one member longer, never one told before, and reach doesn't end (the
+// newer engine widens a recurrence the same way, FlowSolver's step).
+void collapseRecurrences(CProjections &Taken) {
+  for (CProjection &Level : Taken) {
+    auto &Path = Level.Path;
+    for (size_t Later = 1; Later < Path.size(); ++Later)
+      for (size_t Earlier = 0; Earlier < Later; ++Earlier)
+        if (Path[Earlier]->getParent()->getCanonicalDecl() ==
+            Path[Later]->getParent()->getCanonicalDecl()) {
+          Path.erase(Path.begin() + Earlier, Path.begin() + Later);
+          Later = Earlier;
+          break;
+        }
+  }
+}
 } // namespace
 
 // The provenance of \p E, the one model of storage and what is stored in it,
@@ -8469,6 +8505,23 @@ bool CProvenance::holdsOnlyReplaced(const CWay &Way) const {
 // the order step tells them; \p Complete is cleared where that can't be told.
 void CProvenance::expandWay(const CWay &Way, llvm::SmallVectorImpl<CWay> &Into,
                             bool &Complete) const {
+  // The work: each way a step goes on to copies the reads and the
+  // projections of this one. Past the most, nothing more is told.
+  uint64_t Copied = 1 + Way.Reads.size();
+  for (const CProjection &Each : Way.Taken)
+    Copied += 1 + Each.Path.size();
+  auto Spend = [&] {
+    if (*s_Work + Copied > MaxProvenanceWork) {
+      *s_Work = MaxProvenanceWork;
+      t_ProvenanceSpent = true;
+      Complete = false;
+      return false;
+    }
+    *s_Work += Copied;
+    return true;
+  };
+  if (!Spend())
+    return;
   // Also inside a step that reaches again, as the coroutine check's.
   const Stmt *WasReadAt = ReadAt;
   const EHop WasHop = Hop;
@@ -8496,6 +8549,8 @@ void CProvenance::expandWay(const CWay &Way, llvm::SmallVectorImpl<CWay> &Into,
       [&](const Expr *To, unsigned NextLevel, bool NextPart) {
         const EHop Was = Hop;
         Hop = EHop::None;
+        if (!Spend())
+          return;
         CReads Then = Way.Reads;
         switch (Was) {
         case EHop::Load:
@@ -8561,6 +8616,7 @@ void CProvenance::expandWay(const CWay &Way, llvm::SmallVectorImpl<CWay> &Into,
           break;
         }
         Taking.resize(NextLevel + 1);
+        collapseRecurrences(Taking);
         Into.push_back(
             {To, NextLevel, NextPart, std::move(Then), std::move(Taking)});
       },
@@ -8583,6 +8639,9 @@ bool CProvenance::reach(
   // can't, `p = p->m_pNext` in a loop.
   if (*s_Nested >= 16)
     return false;
+  // The outermost walk of a summary starts its work.
+  if (*s_Nested == 0)
+    *s_Work = 0;
   ++*s_Nested;
   const llvm::scope_exit Unnest([] { --*s_Nested; });
   // Each way with where the slots it reads are read (CReads) and what it takes
@@ -8806,6 +8865,7 @@ std::optional<unsigned> CReachClosures::component(const Expr *E,
     return std::nullopt;
   if (const auto It = D.Starts.find({E, Level}); It != D.Starts.end())
     return D.Nodes[It->second].Component;
+  *s_Work = 0;
   ++*s_Nested;
   const llvm::scope_exit Unnest([] { --*s_Nested; });
   // Whether \p Way, which reach's Seen doesn't tell apart from \p Node,

@@ -1973,6 +1973,14 @@ SourceLocation ThreadLocalStorageCheck::instantiatedAt(
   return userLocation(Instance, Own, Data.context());
 }
 
+MalterlibDiagnostic ThreadLocalStorageCheck::diag(SourceLocation Loc,
+                                                  StringRef Description,
+                                                  DiagnosticIDs::Level Level) {
+  if (CheckingRoot && provenanceSpent())
+    return MalterlibDiagnostic(*this);
+  return MalterlibCheck::diag(Loc, Description, Level);
+}
+
 void ThreadLocalStorageCheck::reportStore(const Expr *Value, QualType Type,
                                           const Twine &Where,
                                           const CEffectIndex &Index,
@@ -2266,6 +2274,33 @@ void ThreadLocalStorageCheck::checkRoot(const Stmt *Root,
         [&] { checkRoot(Root, Function, Current, Data, Initializer); });
   ASTContext &Context = Data.context();
   const SourceManager &SM = Context.getSourceManager();
+  // A root whose walks of provenance run out of work is refused: nothing it
+  // reports past that is made (diag), and it is reported as not analysed.
+  const bool WasCheckingRoot = CheckingRoot;
+  clearProvenanceSpent();
+  CheckingRoot = true;
+  const llvm::scope_exit Refuse([&] {
+    if (provenanceSpent() && Root) {
+      const SourceLocation At = reportLocation(
+          Function ? Function->getLocation() : Root->getBeginLoc(), SM);
+      if (At.isValid()) {
+        if (Function)
+          MalterlibCheck::diag(
+              At, "%0 is not analysed by the malterlib checks because it uses "
+                  "storage whose provenance takes more work to follow than "
+                  "they may spend; nothing in it is verified past that "
+                  "(thread-local storage)")
+              << diagnosticDecl(Function);
+        else
+          MalterlibCheck::diag(
+              At, "this is not analysed by the malterlib checks because it "
+                  "uses storage whose provenance takes more work to follow "
+                  "than they may spend; nothing in it is verified past that "
+                  "(thread-local storage)");
+      }
+    }
+    CheckingRoot = WasCheckingRoot;
+  });
   if (!DebugEffects.empty()) {
     debugFlow(Root, Function, Context);
     if (DebugEffects == "dump")
