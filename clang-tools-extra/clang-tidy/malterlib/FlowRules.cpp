@@ -11769,6 +11769,38 @@ bool CVerification::genericRoot(unsigned Place, QualType Type) const {
   // predicate.)
   llvm::SmallVector<const CXXRecordDecl *, 4> Classes;
   genericHolders(Type, Classes);
+  // (Assignment 76, F2: and the holders the place's type is made of by its
+  // template arguments, at any depth (`TCAggregate<TCSharedPointer<CH>>`, the
+  // storage of a future's result): the type depends on the template's
+  // parameters along the object's own structure, so what the template does
+  // to it is generic code given those holders, judged at the user's call.)
+  llvm::SmallVector<QualType, 8> Work{Type};
+  llvm::SmallPtrSet<const clang::Type *, 8> Seen;
+  for (int Budget = 64; !Work.empty() && Budget > 0; --Budget) {
+    const QualType Each =
+        Work.pop_back_val().getCanonicalType().getUnqualifiedType();
+    if (Each->isPointerType() || Each->isReferenceType()) {
+      Work.push_back(Each->getPointeeType());
+      continue;
+    }
+    if (!Seen.insert(Each.getTypePtr()).second)
+      continue;
+    const auto *Specialization = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+        Each->getAsCXXRecordDecl());
+    if (!Specialization)
+      continue;
+    llvm::SmallVector<TemplateArgument, 4> Arguments(
+        Specialization->getTemplateArgs().asArray());
+    while (!Arguments.empty()) {
+      const TemplateArgument Argument = Arguments.pop_back_val();
+      if (Argument.getKind() == TemplateArgument::Pack)
+        Arguments.append(Argument.pack_begin(), Argument.pack_end());
+      else if (Argument.getKind() == TemplateArgument::Type) {
+        genericHolders(Argument.getAsType(), Classes);
+        Work.push_back(Argument.getAsType());
+      }
+    }
+  }
   return llvm::any_of(Classes, [&](const CXXRecordDecl *Class) {
     return genericParameter(Function, Index, Class, Context);
   });

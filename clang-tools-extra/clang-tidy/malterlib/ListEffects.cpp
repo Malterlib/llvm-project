@@ -1172,6 +1172,21 @@ static bool ownCodeOf(const Decl *Function, const CXXRecordDecl *Holder) {
           (Own->isDerivedFrom(Of) || Of->isDerivedFrom(Own)));
 }
 
+/// Whether the closure class \p Closure is written in an instantiation of a
+/// template (a function template's specialization or a member of a class
+/// template's): its captures' types are the template's.
+static bool writtenInInstantiation(const CXXRecordDecl *Closure) {
+  for (const DeclContext *In = Closure->getDeclContext(); In;
+       In = In->getParent()) {
+    if (const auto *Function = dyn_cast<FunctionDecl>(In);
+        Function && Function->getTemplateInstantiationPattern())
+      return true;
+    if (isa<ClassTemplateSpecializationDecl>(In))
+      return true;
+  }
+  return false;
+}
+
 bool genericParameter(const FunctionDecl *Function, unsigned Index,
                       const CXXRecordDecl *Holder, const ASTContext &Context) {
   if (!Function || !Holder)
@@ -1217,6 +1232,19 @@ bool genericParameter(const FunctionDecl *Function, unsigned Index,
     }
     if (!Types.insert(Each.getTypePtr()).second)
       continue;
+    // (A closure is made of what it captures: a lambda written in a template,
+    // whose captures' types depend on its parameters; Assignment 76.)
+    if (const CXXRecordDecl *Closure = Each->getAsCXXRecordDecl();
+        Closure && Closure->isLambda() && writtenInInstantiation(Closure)) {
+      // (Not its `this`: the object of the code it is written in, judged as
+      // that code is.)
+      llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
+      FieldDecl *ThisCapture = nullptr;
+      Closure->getCaptureFields(Captures, ThisCapture);
+      for (const FieldDecl *Capture : Closure->fields())
+        if (Capture != ThisCapture)
+          Work.push_back(Capture->getType());
+    }
     if (const auto *Class = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
             Each->getAsCXXRecordDecl())) {
       llvm::SmallVector<TemplateArgument, 4> Arguments(

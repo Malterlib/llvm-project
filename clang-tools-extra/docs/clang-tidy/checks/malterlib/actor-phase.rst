@@ -301,7 +301,10 @@ through a copy of it kept before, nor
   lambda's or a function object's call operator, a constructor) does to what
   it is given by a parameter, or as its object, whose declared type depends
   on the template's parameters and is made of the holder's class (``T &``,
-  ``T *``, ``TCVector<T> &``, the object of ``TCMyOptional<T>``), reached
+  ``T *``, ``TCVector<T> &``, the object of ``TCMyOptional<T>``, at any depth
+  of template arguments, ``TCStorage<TCSharedPointer<T>>``, the storage of a
+  future's result; a closure written in a template's instantiation is made of
+  what it captures, not its ``this``), reached
   along that type's own structure, isn't judged in it: each call of it given
   a view of the holder that can change it by such a parameter, at any depth
   (the object it is called on, an argument, a pointer to a pointer to the
