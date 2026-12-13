@@ -1041,6 +1041,10 @@ lists alone: a lookup of ``EntryGivingMethods`` (``f_FindEqual``), an adding
 function of ``EntryAddingMethods`` of the kind ``entry`` (``operator[]``), an
 iterator that ``IteratorMethods`` makes and what it gives, a buffer owner's
 element access. So is an element's key or value and anything inside them.
+A call that the lists say gives an entry of a listed container gives that
+entry, or null where it gives a pointer, and nothing else, of an annotated
+container or not. A function with a body that returns such an entry gives it
+to its callers.
 
 An entry designates its element wherever a type is read. In a container of
 owners the entry is the owner, and what that owns is reached through it:
@@ -1326,9 +1330,13 @@ R1.3. An entry unlinked by another list: a function of
 collection that the entry is obtained from, in the same expression or through
 unchanged locals: ``mp_Other.f_Remove(mp_Items.f_GetFirst())``,
 ``mp_Other.f_InsertAfter(pEntry, ...)``. Where that can't be told, a parameter
-or a member, it removes from every collection of the receiving list's class
-but the receiving list itself when it is a member of the own object. An entry
-unlinked into the same list is moved within it, not removed.
+or a member, another list's function that unlinks the entry from whatever list
+holds it (``f_InsertAfter``, ``f_InsertBefore``) removes it from every
+collection of the receiving list's class but the receiving list itself when it
+is a member of the own object. The receiving list's own removing function
+(``f_Remove``, ``f_Extract``: a removal by its list fact on the list) removes it
+from that list only. An entry unlinked into the same list is moved within it,
+not removed.
 
 R1.4. Replacing the collection: assigning it, moving out of it, swapping it
 (``std::swap``, ``std::ranges::swap``, the collection's own swap), exchanging
@@ -1499,7 +1507,12 @@ hand-out by itself: what the body does with it is judged there, by the body's
 place (in the phases of the function that made the closure, T10; a removal
 outside them, or giving it to code that isn't known, is reported in the body).
 The capture is reported as a hand-out when the closure's body isn't analysed
-(refused, past the budget, or never instantiated). A handle captured by copy,
+(refused, past the budget, or never instantiated). A pointer to a holder
+captured by copy is followed into the closure's body also when the closure
+can't name what it points to (a pointer an enclosing closure made of its own
+capture, a parameter's pointee): the body judges what it does with it by the
+members it names. A pointer to the collection itself that the closure can't
+name is judged at the capture. A handle captured by copy,
 and an init-capture by reference, are followed so too; a handle captured by
 reference is the function's own object when the closure doesn't leave (it is
 only called directly), and is reported at the capture otherwise. What a local
@@ -2532,11 +2545,12 @@ look it up), which is accepted.
   headers and are verified as instantiations.
 
 **L10. EntryUnlinkingMethods by type.** Where the collection an unlinked entry
-is obtained from can't be told, the unlinking is taken as a removal from every
-member of the receiving list's class, also when the entry is in fact of a list
-that isn't annotated, but the receiving list itself when it is a member of the
-own object (an entry unlinked into the same list is moved within it). This
-reports more, never less.
+is obtained from can't be told, another list's unlinking function is taken as a
+removal from every member of the receiving list's class, also when the entry is
+in fact of a list that isn't annotated, but the receiving list itself when it
+is a member of the own object (an entry unlinked into the same list is moved
+within it). The receiving list's own removing function removes from that list
+only. This reports more, never less.
 
 Instead: unlink an entry that is obtained in the same expression, or through
 unchanged locals.
@@ -2569,7 +2583,9 @@ owner, ended, leaves what it refers to with its source (R3.1).
 
 Where the rule can't analyse a function, it says so, at the function: "'f' is
 not analysed by the malterlib checks because it uses <reason>; nothing in it is
-verified or credited (malterlib-actor-phase)". No credit is given in it. The
+verified or credited (DMibActorEntries)". The parenthesis lists the annotations
+whose rules the function isn't analysed for, "(DMibActorEntriesOf,
+DMibActorEntries)" where it is so for several. No credit is given in it. The
 reasons that a programmer can meet:
 
 **F1. Work.** "code whose solve exceeds the phase rule's work budget (the
