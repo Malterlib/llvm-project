@@ -1750,6 +1750,11 @@ private:
   /// keeps exact, or a local entriesLocalFollowed follows (what is stored
   /// anywhere else is judged at its store).
   bool entriesStoreFollowed(unsigned Place);
+  /// Whether \p Place is a by-copy capture member of the root's own closure
+  /// object whose makers followed what they stored into it into this body
+  /// (CClosureSeeds::ByCopy, FollowsUnnamed): what it holds was judged at no
+  /// store, it is judged here where it leaves again.
+  bool seededCapture(unsigned Place) const;
   /// Of a store: the member it stores into, when it names its referent
   /// (entriesReferring).
   const FieldDecl *KeptInto = nullptr;
@@ -10496,10 +10501,28 @@ void CVerification::entriesOwnPath(const CPlace &Made, size_t First,
   }
 }
 
+/// Whether \p Method is the call operator of a type-erased callable: a member
+/// of a class template's specialization, not a template of its own, with no
+/// body in the unit (nor its pattern), whose parameters are the class
+/// template's own parameter pack (`TCErased<R (P...)>::operator()(P...)`):
+/// its signature is the template's argument, so what it calls is set at run
+/// time (actor-phase.rst T13).
+static bool typeErasedCallOperator(const CXXMethodDecl *Method) {
+  if (!Method || Method->getOverloadedOperator() != OO_Call ||
+      Method->isDefined() || Method->getPrimaryTemplate())
+    return false;
+  const FunctionDecl *Pattern = Method->getTemplateInstantiationPattern();
+  return Pattern && !Pattern->isDefined() && Pattern->getNumParams() > 0 &&
+         llvm::all_of(Pattern->parameters(), [](const ParmVarDecl *Parameter) {
+           return Parameter->isParameterPack();
+         });
+}
+
 /// The function \p Made, a call, calls (\p Declared, its declaration):
 /// of a call through a pointer, the one function the solver resolves it to;
 /// \p bUnknown when the code it calls isn't known (a virtual call that isn't
-/// final, a pointer the solver doesn't resolve to one function).
+/// final, a pointer the solver doesn't resolve to one function, the call
+/// operator of a type-erased callable).
 const FunctionDecl *CVerification::calledFunction(const CInstruction &Made,
                                                   CState &S,
                                                   const FunctionDecl *Declared,
@@ -10507,6 +10530,7 @@ const FunctionDecl *CVerification::calledFunction(const CInstruction &Made,
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Declared);
   switch (static_cast<ECall>(Made.Kind)) {
   case ECall::Direct:
+    bUnknown = typeErasedCallOperator(Method);
     return Declared;
   case ECall::Virtual:
     bUnknown = !(Method && (Method->hasAttr<FinalAttr>() ||
@@ -10814,6 +10838,22 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
                Made.bCoreturn || Made.bYield ? EHow::Kept : EHow::Given,
                Called->getParamDecl(k - CalledShift)->getType(), 1);
       }
+    // (2b) A `co_return` or a `co_yield` of a value is a return (H4), whatever
+    // the promise's `return_value` / `yield_value` takes it as (a reference
+    // to const, a generic parameter): what the value refers or points to,
+    // from depth 1, is returned; the value itself is the promise's copy
+    // (Assignment 80, the ninth review's L1: a by-copy capture `co_return`ed
+    // by a coroutine lambda).
+    if ((Made.bCoreturn || Made.bYield) && bEntriesHandOuts &&
+        *bEntriesHandOuts && Called && Made.Operands.size() > CalledShift &&
+        Called->getNumParams() > 0) {
+      const QualType Value = Called->getParamDecl(0)
+                                 ->getType()
+                                 .getNonReferenceType()
+                                 .getUnqualifiedType();
+      View(Made.Operands[CalledShift], EHow::Kept,
+           Context.getLValueReferenceType(Value), 1);
+    }
     // (3) an object made where a pointer points (placement).
     if (Made.Op == EOp::Construct && Made.Target.Kind == EOperand::Register)
       Judge(Made.Target, EHow::Removed,
@@ -11360,14 +11400,20 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
         !Made.Type.isNull())
       if (const CXXRecordDecl *To = classOf(Made.Type);
           To && To->hasDefinition()) {
+        // (Every PLACE the bytes carry: what isn't a place, `unknown`, null,
+        // designates no collection, "unknown is not M"; in a closure's root a
+        // call on its `this` capture gives the capture's open contents too.)
         const CValue Bytes = Solver.valueOf(S, Made.Operands[0]);
         const bool bAll =
-            !Bytes.Targets.empty() &&
+            llvm::any_of(Bytes.Targets,
+                         [](const CTarget &Target) {
+                           return Target.kind() == ETarget::Place;
+                         }) &&
             llvm::all_of(Bytes.Targets, [&](const CTarget &Target) {
+              if (Target.kind() != ETarget::Place)
+                return Target.kind() != ETarget::Function;
               const CXXRecordDecl *Each =
-                  Target.kind() == ETarget::Place
-                      ? classOf(Solver.placeType(Target.id()))
-                      : nullptr;
+                  classOf(Solver.placeType(Target.id()));
               return Each && Each->hasDefinition() &&
                      (Each->getCanonicalDecl() == To->getCanonicalDecl() ||
                       Each->isDerivedFrom(To) || To->isDerivedFrom(Each));
@@ -12677,8 +12723,12 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
       const QualType Own = Solver.placeType(Target.id());
       const bool bRecord =
           !Own.isNull() && Own.getNonReferenceType()->isRecordType();
+      // (A capture its makers followed into this closure's body: what they
+      // stored, judged where it leaves the body, seededCapture.)
       if (!(Generic ? bRecord && !Solver.cellObject(Target.id())
-                    : (bAny && bRecord) || !entriesStoreFollowed(Target.id())))
+                    : (bAny && bRecord) ||
+                          (!entriesStoreFollowed(Target.id()) &&
+                           !seededCapture(Target.id()))))
         Held.add(Target.withMut(true));
     }
     Places.clear();
@@ -12738,6 +12788,22 @@ bool CVerification::loadedHolder(unsigned Place) const {
       return true;
   }
   return false;
+}
+
+bool CVerification::seededCapture(unsigned Place) const {
+  const CPlace &Into = Solver.place(Place);
+  if (!Credits || Into.Root != ERoot::This || Into.Path.size() != 1 ||
+      Into.Path[0].Kind != EStep::Field)
+    return false;
+  const auto *Field = dyn_cast_or_null<FieldDecl>(Into.Path[0].Declaration);
+  const auto *Closure =
+      Field ? dyn_cast<CXXRecordDecl>(Field->getParent()) : nullptr;
+  if (!Closure || !Closure->isLambda())
+    return false;
+  const auto It = Credits->Seeds.find(Closure);
+  return It != Credits->Seeds.end() &&
+         (It->second.ByCopy.contains(Field) ||
+          It->second.FollowsUnnamed.contains(Field));
 }
 
 bool CVerification::entriesStoreFollowed(unsigned Place) {

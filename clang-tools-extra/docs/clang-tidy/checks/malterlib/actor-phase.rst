@@ -1226,7 +1226,10 @@ compiled (R3.2).
 **T13. Code that isn't known.** A virtual call that isn't final, a call through
 a pointer that can be more than one function, a type-erased callable
 (``TCFunction``, ``std::function``), and an Objective-C message send. Such code
-may keep what it is given.
+may keep what it is given. A type-erased callable's call is a call of a member
+of a class template's specialization that has no body in the unit and whose
+parameters are the class template's own parameter pack,
+``TCErased<void (CMap &)>::operator()``: what it calls is set at run time.
 
 .. decided 2026-12-13, not yet in the binary: an Objective-C message send is a
    call of code that isn't known (the log of 2026-12-13 07:52).
