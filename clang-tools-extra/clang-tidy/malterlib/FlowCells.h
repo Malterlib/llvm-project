@@ -11,6 +11,7 @@
 
 #include "FlowContracts.h"
 #include "FlowIR.h"
+#include <functional>
 #include <optional>
 #include "clang/AST/ASTContext.h"
 #include "llvm/ADT/DenseMap.h"
@@ -172,8 +173,14 @@ struct CCellPlan {
 /// taken (OPEN) and which aren't (EXACT): one switch over the instruction
 /// kinds and operand positions of every instruction of every context of
 /// the root's IR, no default.
-CCellPlan planCells(const CFunctionIR &IR, ASTContext &Context,
-                    const CContractResolver &Contracts, CTypeSummary *Types);
+/// \p ClosureReads (the phase rows, Assignment 77 F5): whether a closure's
+/// roots only read a variable it captures by reference (D1b's closureWrites
+/// false); its binding then takes nothing.
+CCellPlan planCells(
+    const CFunctionIR &IR, ASTContext &Context,
+    const CContractResolver &Contracts, CTypeSummary *Types,
+    std::function<bool(const CXXRecordDecl *, const VarDecl *)> ClosureReads =
+        nullptr);
 
 /// Prints, of each cell-kind frame object of \p IR, EXACT or OPEN and what
 /// took it first (DebugLowering `cells`).

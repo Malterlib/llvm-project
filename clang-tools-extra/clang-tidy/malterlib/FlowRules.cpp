@@ -1210,6 +1210,12 @@ private:
   /// what the maker holds in it over the whole root (its OPEN contents: the
   /// closure may run later). A target the closure can't name is dropped.
   void captureSeed(const CInstruction &Made, CState &S);
+  /// Of captureSeed, a pointer variable whose address \p Made binds into a
+  /// closure's by-reference capture: whether what the closure reads through
+  /// it is only what the maker initialized it with: one store into it, its
+  /// initialization, and its address given only to closures' by-reference
+  /// captures whose roots don't write it (captureBindingRead).
+  bool holdsWhole(const CInstruction &Made);
   /// Of captureSeed: \p Of (a place of this maker) in the names of the root
   /// of \p Closure, or none: the maker's own object as the closure's `this`
   /// capture dereferenced, or MakerObject when it doesn't capture `this`; a
@@ -1759,6 +1765,20 @@ private:
   /// with it (inClosure gives its name there); else null.
   const CXXRecordDecl *closureFollows(const CInstruction &Made, unsigned Place,
                                       unsigned Depth, bool &bInPlace);
+  /// Whether \p Made binds the address \p Operand of a variable into a
+  /// closure's by-reference capture of it whose roots don't write it (D1b,
+  /// CDefaultSolutions::closureWrites): a read of the variable.
+  bool captureBindingRead(const CInstruction &Made, const COperand &Operand);
+  /// Whether \p Place is a member that, read on the own object itself, is
+  /// the own actor (ownActorDeclaration Member or NamedMember): the same
+  /// object whenever it is read.
+  bool ownActorMemberRead(unsigned Place) const;
+  /// Of a closure's root: whether the pointer \p Variable it captures by
+  /// reference holds only the own object: its seed is everything it can
+  /// hold (CClosureSeeds::holdsReplaces) and each of its places is the own
+  /// object itself, or what a member that is the own actor read on it
+  /// points to (ownActorMemberRead).
+  bool heldOwnObject(const VarDecl *Variable) const;
   /// Whether \p Place is the root's own local or temporary by value (made and
   /// ended in it: its members are its own).
   bool entriesOwnLocal(unsigned Place);
@@ -4050,12 +4070,13 @@ void CVerification::inPlaceCapture(const CInstruction &Instruction,
   if (Made.Root != ERoot::Local || !Made.Path.empty() || !Variable)
     return;
   CCaptureCredits::CInPlaceCapture Recorded;
-  // Taken by this store alone (the cells pass's record), or declared const
-  // (EXACT whatever takes its address: nothing can change it), of a closure
-  // given only to a parameter declared so.
+  // Taken by this store alone (the cells pass's record), or not taken at all
+  // (EXACT: declared const, or bound only into closures that read it,
+  // Assignment 77 F5: nothing else changes it), of a closure given only to a
+  // parameter declared so.
   const CCellObject *Object = Solver.cellObject(Local);
   if (Object && Object->Place == Local && !Object->bParameter &&
-      ((Object->bConst && !Object->bTaken) ||
+      (!Object->bTaken ||
        (Object->bTaken && Object->bAtInstruction &&
         !Object->bAlsoByInstruction && Object->Block < IR.Blocks.size() &&
         Object->Index < IR.Blocks[Object->Block].Instructions.size() &&
@@ -10134,8 +10155,22 @@ bool CVerification::entriesOwnRoot(const CPlace &Made, size_t &First,
     const auto *Variable =
         dyn_cast_or_null<VarDecl>(Made.anchorDecl());
     if (IR.Kind != ERootKind::Lambda || !Method ||
-        !Method->getParent()->isLambda() || !Variable ||
-        !Variable->getType()->isReferenceType())
+        !Method->getParent()->isLambda() || !Variable)
+      return false;
+    // (Assignment 77 F5, by writes: what a pointer captured by reference
+    // points to, when the maker initialized it once with the own object
+    // and nothing writes it after (CClosureSeeds::holdsReplaces): the own
+    // object, as its seed says.)
+    if (Variable->getType()->isPointerType()) {
+      if (Made.Path.empty() || Made.Path[0].Kind != EStep::Deref ||
+          !heldOwnObject(Variable))
+        return false;
+      bThisItself = true;
+      Class = classOf(Variable->getType()->getPointeeType());
+      First = 1;
+      break;
+    }
+    if (!Variable->getType()->isReferenceType())
       return false;
     llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
     FieldDecl *ThisCapture = nullptr;
@@ -12860,6 +12895,73 @@ void CVerification::entriesReport(const CInstruction &Made,
   Report(Finding);
 }
 
+bool CVerification::holdsWhole(const CInstruction &Made) {
+  const CPlace &Bound = Solver.place(Made.Operands[0].Id);
+  if (Bound.Root != ERoot::Local || !Bound.Path.empty())
+    return false;
+  auto Names = [&](const COperand &Operand) {
+    if ((Operand.Kind != EOperand::Place && Operand.Kind != EOperand::Address &&
+         Operand.Kind != EOperand::Object) ||
+        Operand.Id >= IR.Places.size())
+      return false;
+    const CPlace &Each = Solver.place(Operand.Id);
+    return Each.Root == ERoot::Local && Each.Path.empty() &&
+           Each.anchorKey() == Bound.anchorKey() &&
+           Each.Context == Bound.Context;
+  };
+  unsigned nStores = 0;
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Each : Block.Instructions) {
+      if (Each.Op == EOp::Decl || Each.Op == EOp::Ends ||
+          Each.Op == EOp::Unwound || Each.Op == EOp::EndLife)
+        continue;
+      if (Names(Each.Target)) {
+        if (Each.Op == EOp::Load)
+          ;
+        else if (Each.Op == EOp::Store &&
+                 static_cast<EStore>(Each.Kind) == EStore::Init)
+          ++nStores;
+        else
+          return false;
+      }
+      for (const COperand &Operand : Each.Operands)
+        if (Names(Operand) && (Operand.Kind != EOperand::Address ||
+                               !captureBindingRead(Each, Operand)))
+          return false;
+    }
+  return nStores == 1;
+}
+
+bool CVerification::captureBindingRead(const CInstruction &Made,
+                                      const COperand &Operand) {
+  if (!Solutions || Made.Op != EOp::Store ||
+      static_cast<EStore>(Made.Kind) != EStore::Bind || Made.Operands.empty() ||
+      &Made.Operands[0] != &Operand || Operand.Kind != EOperand::Address ||
+      Made.Target.Kind != EOperand::Place)
+    return false;
+  const CPlace &Bound = Solver.place(Operand.Id);
+  const auto *Variable = dyn_cast_or_null<VarDecl>(
+      Bound.Root == ERoot::Local || Bound.Root == ERoot::Captured
+          ? Bound.anchorDecl()
+          : nullptr);
+  const CPlace &Into = Solver.place(Made.Target.Id);
+  const auto *Member =
+      Bound.Path.empty() && !Into.Path.empty() &&
+              Into.Path.back().Kind == EStep::Field
+          ? dyn_cast_or_null<FieldDecl>(Into.Path.back().Declaration)
+          : nullptr;
+  const auto *Closure =
+      Member ? dyn_cast<CXXRecordDecl>(Member->getParent()) : nullptr;
+  if (!Variable || !Closure || !Closure->isLambda() ||
+      !Member->getType()->isReferenceType())
+    return false;
+  llvm::DenseMap<const ValueDecl *, FieldDecl *> Fields;
+  FieldDecl *ThisField = nullptr;
+  Closure->getCaptureFields(Fields, ThisField);
+  return Fields.lookup(Variable) == Member &&
+         !Solutions->closureWrites(Closure, Variable);
+}
+
 const CXXRecordDecl *CVerification::closureFollows(const CInstruction &Made,
                                                    unsigned Place,
                                                    unsigned Depth,
@@ -13103,6 +13205,11 @@ void CVerification::freshKeyIndex() {
           if (Operand.Kind == EOperand::Address) {
             if (!bCaptureBinding)
               KeyEscapes.insert(Operand.Id);
+            // (F5 (d), by writes: bound to a closure whose roots don't
+            // write it (D1b, closureWrites): a read, as a call given it by
+            // a reference to const is.)
+            else if (captureBindingRead(Made, Operand))
+              continue;
             // (Where the closure may change it from on: a write that
             // makes no fresh key.)
             else if (auto &Writes = KeyWritesOf[Operand.Id];
@@ -13793,10 +13900,102 @@ bool CVerification::derefsUnchanged(unsigned Place,
     if (Each.Path.empty() || Each.Path.back().Kind != EStep::Deref)
       continue;
     const int Pointer = Solver.parentOf(static_cast<unsigned>(At));
-    if (Pointer < 0 ||
-        !sameWrites(static_cast<unsigned>(Pointer), First, Second))
+    if (Pointer < 0)
+      return false;
+    // (A member that, read on the own object, is the own actor (`m_pThis`
+    // of a delegated implementation, DMibOwnActor): the same object
+    // whenever it is read, across suspensions too: the own-object
+    // predicate's identity, the coordinator's decision B6 + C6; Assignment
+    // 77, F5.)
+    if (ownActorMemberRead(static_cast<unsigned>(Pointer)))
+      continue;
+    if (!sameWrites(static_cast<unsigned>(Pointer), First, Second))
       return false;
   }
+  return true;
+}
+
+bool CVerification::heldOwnObject(const VarDecl *Variable) const {
+  const CClosureSeeds *Seeds = Solver.seeds();
+  if (!Seeds || !Seeds->holdsReplaces(Variable))
+    return false;
+  const auto It = Seeds->Holds.find(Variable);
+  if (It == Seeds->Holds.end() || It->second.empty())
+    return false;
+  bool bAny = false;
+  for (const CSeedTarget &Target : It->second) {
+    // (Null: no object; a function or what can't be told: not proven.)
+    if (Target.Kind == ETarget::Null)
+      continue;
+    if (Target.Kind != ETarget::Place)
+      return false;
+    const CPlace &Place = Target.Place;
+    size_t First = 0;
+    bool bThisItself = false;
+    const CXXRecordDecl *Class = nullptr;
+    if (!entriesOwnRoot(Place, First, bThisItself, Class) || !bThisItself)
+      return false;
+    // The own object itself (past base steps), or the own actor a member
+    // read on it points to.
+    size_t i = First;
+    while (i < Place.Path.size() && Place.Path[i].Kind == EStep::Base)
+      ++i;
+    if (i == Place.Path.size()) {
+      bAny = true;
+      continue;
+    }
+    const auto *Member = i + 2 == Place.Path.size() &&
+                                 Place.Path[i].Kind == EStep::Field &&
+                                 Place.Path[i + 1].Kind == EStep::Deref
+                             ? dyn_cast_or_null<FieldDecl>(
+                                   Place.Path[i].Declaration)
+                             : nullptr;
+    if (!Member)
+      return false;
+    switch (ownActorDeclaration(Member)) {
+    case EOwnActorDeclaration::Member:
+    case EOwnActorDeclaration::NamedMember:
+      bAny = true;
+      continue;
+    case EOwnActorDeclaration::None:
+    case EOwnActorDeclaration::DeclaredParameter:
+    case EOwnActorDeclaration::NamedParameter:
+    case EOwnActorDeclaration::ActorParameter:
+      return false;
+    }
+    return false;
+  }
+  return bAny;
+}
+
+bool CVerification::ownActorMemberRead(unsigned Place) const {
+  const CPlace &Read = Solver.place(Place);
+  if (Read.Path.empty() || Read.Path.back().Kind != EStep::Field)
+    return false;
+  const auto *Member =
+      dyn_cast_or_null<FieldDecl>(Read.Path.back().Declaration);
+  if (!Member)
+    return false;
+  switch (ownActorDeclaration(Member)) {
+  case EOwnActorDeclaration::Member:
+  case EOwnActorDeclaration::NamedMember:
+    break;
+  case EOwnActorDeclaration::None:
+  case EOwnActorDeclaration::DeclaredParameter:
+  case EOwnActorDeclaration::NamedParameter:
+  case EOwnActorDeclaration::ActorParameter:
+    return false;
+  }
+  // (Read on the own object itself: its object is what names it, past
+  // base steps only.)
+  size_t First = 0;
+  bool bThisItself = false;
+  const CXXRecordDecl *Class = nullptr;
+  if (!entriesOwnRoot(Read, First, bThisItself, Class) || !bThisItself)
+    return false;
+  for (size_t i = First; i + 1 < Read.Path.size(); ++i)
+    if (Read.Path[i].Kind != EStep::Base)
+      return false;
   return true;
 }
 
@@ -14281,6 +14480,7 @@ void CVerification::captureSeed(const CInstruction &Made, CState &S) {
       Variable = dyn_cast<VarDecl>(Captured);
   CValue Given = Solver.valueOf(S, Made.Operands[0]);
   llvm::SmallVector<CSeedTarget, 2> *Kept = nullptr;
+  bool bHolds = false;
   if (!Field->getType()->isReferenceType()) {
     if (!Field->getType()->isPointerType())
       return;
@@ -14298,7 +14498,18 @@ void CVerification::captureSeed(const CInstruction &Made, CState &S) {
         return;
       Given = Solver.load(S, Given);
       Kept = &Credits->Seeds[Closure].Holds[Variable];
+      bHolds = true;
     }
+  }
+  CClosureSeeds &Seeds = Credits->Seeds[Closure];
+  Seeds.Makers.insert(IR.Owner);
+  // (Of a pointer captured by reference: whether its seed is everything it
+  // can hold, holdsReplaces.)
+  if (bHolds) {
+    if (holdsWhole(Made))
+      Seeds.HoldsWhole.insert(Variable);
+    else
+      Seeds.HoldsPartial.insert(Variable);
   }
   // (Bounded: a seed of more targets than the solver keeps in a value is
   // what can't be told.)
@@ -14315,8 +14526,11 @@ void CVerification::captureSeed(const CInstruction &Made, CState &S) {
     Seed.bMut = Target.mut();
     if (Target.kind() == ETarget::Place) {
       std::optional<CPlace> In = inClosure(Solver.place(Target.id()), Closure);
-      if (!In)
+      if (!In) {
+        if (bHolds)
+          Seeds.HoldsPartial.insert(Variable);
         continue;
+      }
       Seed.Place = std::move(*In);
     } else if (Target.kind() == ETarget::Function)
       Seed.Function = Solver.functionOf(Target);

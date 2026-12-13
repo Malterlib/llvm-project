@@ -3794,7 +3794,17 @@ void CFlowSolver::CImpl::prepare() {
     for (const CInstruction &Made : Block.Instructions)
       bCoroutine |= Made.Op == EOp::RampRet;
   // The pass, before solving (CONTRACTS.md §1.C.2).
-  Plan = planCells(IR, Context, Contracts, Types);
+  // (Assignment 77 F5: of the phase rows, a variable bound into a closure's
+  // by-reference capture whose roots only read it stays a cell.)
+  Plan = planCells(
+      IR, Context, Contracts, Types,
+      IR.bListFacts ? std::function<bool(const CXXRecordDecl *,
+                                         const VarDecl *)>(
+                          [this](const CXXRecordDecl *Closure,
+                                 const VarDecl *Variable) {
+                            return !Defaults.closureWrites(Closure, Variable);
+                          })
+                    : nullptr);
   Stats.CellObjects += Plan.Objects.size();
   Stats.DeepObjects += Plan.DeepObjects;
   Stats.LargeObjects += Plan.LargeObjects;
@@ -4174,6 +4184,13 @@ bool CFlowSolver::calleeConversions(
 }
 
 const CValue &CFlowSolver::returned() const { return Impl->Returned; }
+
+const CClosureSeeds *CFlowSolver::seeds() const {
+  return Impl->IR.bListFacts && !Impl->IR.bCalleeBody &&
+                 Impl->IR.Kind == ERootKind::Lambda
+             ? Impl->Options.Seeds
+             : nullptr;
+}
 
 bool CFlowSolver::sameSummary(const CFlowSolver &Other) const {
   // Each target by what it names (a place by its key, its interning: the

@@ -15,6 +15,7 @@
 #include "clang/AST/ASTContext.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include <functional>
 #include <map>
@@ -134,6 +135,20 @@ struct CClosureSeeds {
   /// later).
   llvm::DenseMap<const VarDecl *, llvm::SmallVector<CSeedTarget, 2>>
       Designates, Holds;
+  /// (Assignment 77 F5) Of Holds: the pointers whose seed is everything the
+  /// capture can hold: the maker initializes the variable once and nothing
+  /// writes it after (no closure capturing it by reference writes it,
+  /// closureWrites; its address is given nowhere else), and every value was
+  /// named in the closure (HoldsPartial: one wasn't); with one maker
+  /// (Makers). What the default (`Held`) designates is then what the seed
+  /// does (CVerification::entriesOwnRoot).
+  llvm::DenseSet<const VarDecl *> HoldsWhole, HoldsPartial;
+  llvm::SmallPtrSet<const Decl *, 2> Makers;
+  /// Whether the seed of \p Variable is everything the capture can hold.
+  bool holdsReplaces(const VarDecl *Variable) const {
+    return Makers.size() == 1 && HoldsWhole.contains(Variable) &&
+           !HoldsPartial.contains(Variable);
+  }
 };
 
 struct CSolverOptions {
@@ -336,6 +351,9 @@ public:
   const CState &exitState() const;
   /// The value the root returns: the join of every `ret`.
   const CValue &returned() const;
+  /// Of a closure's root verified with the phase rows: what its makers gave
+  /// its captures (D1a); else null.
+  const CClosureSeeds *seeds() const;
   /// Of a callee's body (CFunctionIR::bCalleeBody): whether its summary
   /// (what it returns, converts, and stores through its parameters, and
   /// whether it returns) is \p Other's, place by place: the fixed point of

@@ -227,7 +227,17 @@ headers that each one sees, so together they verify the whole program:
   collection by a constant key (``mp_Nodes[1].m_Owned``), the element is the
   same only when the keys are equal constants (compared as values, whatever
   their written form) and the outer collection isn't changed between (an add,
-  a removal or a call that may change it ends that).
+  a removal or a call that may change it ends that). The credit is
+  proven by what flows into the key and the object and by their writes,
+  never by the form of a capture: a pointer to the object the key was made
+  through (``pThis = &This`` of ``auto &This = *m_pThis``), a copy of the own
+  actor pointer (``[=, pThis = m_pThis]``), the key and the own actor pointer
+  captured by reference (``g_OnScopeExit / [&] { pThis->mp_Downloads.f_Remove(
+  DeleteID); }``) by closures that never write them and that the function
+  doesn't write after, and a removal in a lambda the call made that runs
+  after it returned (a ``g_ActorSubscription`` cleanup) are the same key
+  and the same object; a member that is the own actor read on the own
+  object is the same object across suspensions.
   Assigning an object that holds annotated collections or a phase flag
   replaces each of them, and is checked the same way, and so is moving it
   out, like ``CState Old = fg_Move(mp_State)``: an rvalue of it bound to a

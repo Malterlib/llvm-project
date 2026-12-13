@@ -561,6 +561,11 @@ public:
       : IR(IR), Context(Context), Contracts(Contracts), Types(Types) {}
 
   CCellPlan run();
+  /// Of planCells: whether a closure's roots only read a variable it
+  /// captures by reference (null: not asked).
+  std::function<bool(const CXXRecordDecl *, const VarDecl *)> ClosureReads;
+  /// Of row 3: a binding ClosureReads says only reads.
+  bool capturedRead(const CInstruction &Made) const;
 
 private:
   /// Whether a construction by a constructor with a body in the unit makes
@@ -1138,6 +1143,48 @@ void CCellPass::takeAll(const COperand &Operand, llvm::StringRef Row,
     take(Object, Row, Block, Index);
 }
 
+bool CCellPass::capturedRead(const CInstruction &Made) const {
+  if (!ClosureReads || static_cast<EStore>(Made.Kind) != EStore::Bind ||
+      Made.Operands.size() != 1 ||
+      Made.Operands[0].Kind != EOperand::Address ||
+      Made.Operands[0].Id >= IR.Places.size() ||
+      Made.Target.Kind != EOperand::Place || Made.Target.Id >= IR.Places.size())
+    return false;
+  const CPlace &Bound = IR.Places[Made.Operands[0].Id];
+  const CPlace &Into = IR.Places[Made.Target.Id];
+  const auto *Variable = dyn_cast_or_null<VarDecl>(
+      Bound.Root == ERoot::Local && Bound.Path.empty() ? Bound.anchorDecl()
+                                                       : nullptr);
+  const auto *Member =
+      !Into.Path.empty() && Into.Path.back().Kind == EStep::Field
+          ? dyn_cast_or_null<FieldDecl>(Into.Path.back().Declaration)
+          : nullptr;
+  const auto *Closure =
+      Member ? dyn_cast<CXXRecordDecl>(Member->getParent()) : nullptr;
+  if (!Variable || !Closure || !Closure->isLambda() ||
+      !Member->getType()->isReferenceType())
+    return false;
+  llvm::DenseMap<const ValueDecl *, FieldDecl *> Fields;
+  FieldDecl *ThisField = nullptr;
+  Closure->getCaptureFields(Fields, ThisField);
+  if (Fields.lookup(Variable) != Member || !ClosureReads(Closure, Variable))
+    return false;
+  // (Stored into once, its initialization: what the closure reads when it
+  // runs, later too, is what the maker gave it; a later store would be
+  // missed by an EXACT cell's value at the binding.)
+  unsigned nStores = 0;
+  for (const CBlock &Each : IR.Blocks)
+    for (const CInstruction &Other : Each.Instructions)
+      if (Other.Op == EOp::Store && Other.Target.Kind == EOperand::Place &&
+          Other.Target.Id < IR.Places.size() &&
+          IR.Places[Other.Target.Id].Root == ERoot::Local &&
+          IR.Places[Other.Target.Id].Path.empty() &&
+          IR.Places[Other.Target.Id].anchorKey() == Bound.anchorKey() &&
+          IR.Places[Other.Target.Id].Context == Bound.Context)
+        ++nStores;
+  return nStores <= 1;
+}
+
 void CCellPass::classify(unsigned Block, unsigned Index) {
   // THE TABLE (CONTRACTS.md §1.C.2): one case of each instruction kind,
   // within it each operand position; no default.
@@ -1175,6 +1222,12 @@ void CCellPass::classify(unsigned Block, unsigned Index) {
     return;
   case EOp::Store:
     // Rows 2 and 3: the destination doesn't take; the value stored does.
+    // (Row 3 of a variable bound into a closure's by-reference capture of it
+    // whose roots only read it (ClosureReads, the phase rows, Assignment 77
+    // F5): a read, as a reference to const is; the closure's root sees the
+    // variable through its seed.)
+    if (capturedRead(Made))
+      return;
     if (!Made.Operands.empty())
       takeAll(Made.Operands[0],
               static_cast<EStore>(Made.Kind) == EStore::Bind ? "3 store bind"
@@ -1438,9 +1491,13 @@ CCellPlan CCellPass::run() {
 
 } // namespace
 
-CCellPlan planCells(const CFunctionIR &IR, ASTContext &Context,
-                    const CContractResolver &Contracts, CTypeSummary *Types) {
-  return CCellPass(IR, Context, Contracts, Types).run();
+CCellPlan planCells(
+    const CFunctionIR &IR, ASTContext &Context,
+    const CContractResolver &Contracts, CTypeSummary *Types,
+    std::function<bool(const CXXRecordDecl *, const VarDecl *)> ClosureReads) {
+  CCellPass Pass(IR, Context, Contracts, Types);
+  Pass.ClosureReads = std::move(ClosureReads);
+  return Pass.run();
 }
 
 void dumpCells(const CCellPlan &Plan, const CFunctionIR &IR,
