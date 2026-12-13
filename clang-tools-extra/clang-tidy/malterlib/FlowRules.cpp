@@ -13191,8 +13191,13 @@ const CXXRecordDecl *CVerification::closureFollows(const CInstruction &Made,
     // there, judged by its type in the body, at any closure depth (the
     // second audit's F1 variant); the root is verified with the phase rows
     // (CClosureSeeds::FollowsUnnamed).)
+    // (Only of a holder: its members are named in the body by their own
+    // steps; a collection, or a part of one, reached through a pointer the
+    // root can't name is no member there, so it is judged here.)
     if (!inClosure(Solver.place(Place), Closure)) {
-      if (!bByValue || !Credits)
+      bool bMemberOwn = false, bMemberByValue = false;
+      if (!bByValue || !Credits ||
+          entriesPlace(Place, bMemberOwn, bMemberByValue))
         return nullptr;
       Credits->Seeds[Closure].FollowsUnnamed.insert(Field);
     }

@@ -25,6 +25,15 @@ struct CApp : CPhaseActor
 	void f_V1() { auto &Internal = *mp_pInternal; fg_Later([&] { auto pInternal = &Internal; fg_Later([pInternal] { (void)pInternal->m_bClosed; }); }); } // C
 	void f_V2() { auto &Internal = *mp_pInternal; fg_Later([&] { auto pInternal = &Internal; fg_Later([pInternal] { pInternal->m_Cache.f_Clear(); }); }); } // W
 // CHECK-MESSAGES: :[[@LINE-1]]:114: warning: 'm_Cache' is declared to lose entries only in Destroy, but i{{.*}}
+	// A pointer to the collection itself the closure can't name: judged at the capture (no member to name in the body).
+	CMap *mp_pOther = nullptr;
+	DMibActorEntries(Destroy) CMap mp_Items;
+	void f_V4(bool _b) { CMap &X = _b ? *mp_pOther : mp_Items; fg_Later([pA = &X] { pA->f_Clear(); }); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:82: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+	// F6's entry-only result: a lookup that gives an entry may give null; the branch on it is still taken.
+	CMap mp_Plain;
+	void f_V5() { if (!mp_Plain.f_FindEqual(1)) mp_Items.f_Remove(2); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:46: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
 	// The body calls a function that removes: reported there (f_Wipe).
 	void f_V3() { auto &Internal = *mp_pInternal; fg_Later([&] { auto pInternal = &Internal; fg_Later([pInternal] { pInternal->f_Wipe(); }); }); } // C
 };

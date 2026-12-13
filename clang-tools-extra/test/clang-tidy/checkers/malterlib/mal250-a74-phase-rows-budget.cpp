@@ -1,6 +1,6 @@
 // RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml'}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -check-suffixes=UNDER -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on, malterlib-actor-phase.PhaseWorkBudget: 647}}" -- -I %S/Inputs
-// RUN: %check_clang_tidy -check-suffixes=OVER -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on, malterlib-actor-phase.PhaseWorkBudget: 646}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -check-suffixes=UNDER -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on, malterlib-actor-phase.PhaseWorkBudget: 748}}" -- -I %S/Inputs
+// RUN: %check_clang_tidy -check-suffixes=OVER -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on, malterlib-actor-phase.PhaseWorkBudget: 747}}" -- -I %S/Inputs
 
 // Assignment 74 (the phase rows' budget): a function whose solve with the phase rows passes the budget (the options
 // PhaseWorkBudget and PhasePlaceBudget: the work the solver counts, the places it makes) is refused for the phase rule
@@ -11,10 +11,9 @@
 // one step deeper, so the solve never ended whatever the program's size (its work grew with the cube of the places
 // made: 100,000 / 1,000,000 / 10,000,000 / 100,000,000 for 107 / 230 / 495 / 1,064 places) and the budget refused it.
 // Item 2: a member recurring on a path, by value too (a place taken as another class), is its first occurrence (one
-// summary place of the recurring structure): the solve ends, judged at its work (647, measured by bisection in Assignment
-// 79: a call the lists say gives an entry gives no `unknown` beside it; 748 after the side branch's fifth commit: a lookup
-// the lists say gives an entry gives that entry only, its key no longer joined into its result; 949 before, since
-// Assignment 75 counts the verification and every join; 172 before that), refused one under (646).
+// summary place of the recurring structure): the solve ends, judged at its work (748, measured after the side branch's fifth commit: a lookup the lists say gives an entry gives
+// that entry only, its key no longer joined into its result; 949 before, since Assignment 75 counts the verification and every
+// join; 172 before that), refused one under (747).
 #include "malterlib-actor-phase.h"
 using namespace NMib::NConcurrency;
 

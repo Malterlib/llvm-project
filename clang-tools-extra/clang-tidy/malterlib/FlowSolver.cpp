@@ -2234,6 +2234,7 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
     // entry and nothing else, of an annotated collection or not: no
     // `unknown` beside it (the coordinator's decision on the second audit's
     // F6; an accessor returning such an entry keeps its summary).)
+    // (A pointer it gives may be null: a lookup that finds nothing.)
     if (!(IR.bListFacts &&
           llvm::any_of(Instruction.ListEffects,
                        [](const CInstruction::CListFact &Fact) {
@@ -2241,6 +2242,8 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
                                 Fact.Receiver == EListReceiver::Collection;
                        })))
       Result.add(unknownTarget(CurrentSite));
+    else if (!Callee || !Callee->getReturnType()->isReferenceType())
+      Result.add(CTarget::make(ETarget::Null, 0, false));
     QualType ResultType;
     if (Form == ECallForm::Construct && ResultObject &&
         ResultObject->Targets.size() == 1 &&
