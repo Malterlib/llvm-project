@@ -2955,6 +2955,30 @@ void ActorPhaseCheck::reportStatic(const CStaticFinding &Each,
       diag(Each.At, "this is not analysed by the malterlib checks because it "
                     "uses %0; nothing in it is verified or credited (%1)")
           << Each.Reason << ruleNames(Rules);
+    // (The phase rule's own refusals: what to do, as actor-phase.rst section
+    // 6 says for each reason; the ninth review's message 10.)
+    if (llvm::is_contained(Rules, flow::EAnnotation::ActorEntries)) {
+      const StringRef Reason = Each.Reason;
+      const char *Advice =
+          Reason.starts_with("code whose solve exceeds the phase rule's work")
+              ? "split the function, or raise the option PhaseWorkBudget"
+          : Reason.starts_with("code whose solve exceeds the phase rule's "
+                               "place")
+              ? "split the function, or raise the option PhasePlaceBudget"
+          : Reason.starts_with("a call of a function whose summary exceeds")
+              ? "split the callee, or raise the options PhaseWorkBudget and "
+                "PhasePlaceBudget"
+          : Reason.starts_with("a chain of pointers longer than the solver")
+              ? "reach the holder through a local pointer, or through fewer "
+                "pointers"
+          : Reason.starts_with("an object made or set by code that keeps a "
+                               "view")
+              ? "give the place a name, a named member of a named class"
+              : nullptr;
+      if (Advice)
+        diag(Each.At, "to have it analysed, %0", DiagnosticIDs::Note)
+            << Advice;
+    }
     // The construct, where the warning isn't.
     if (Each.Construct.isValid())
       diag(Each.Construct, "%0 is written here", DiagnosticIDs::Note)
