@@ -2657,14 +2657,10 @@ the checks analyse it as they do without this rule.
    the collection, or the phase rows, which follow every place it is reached
    through.
 
-   - `off`, the default: the walk alone. Temporary: it goes with the walk.
-   - `on`: the rows alone, the candidate for the default. It becomes the
-     default when the rows miss nothing that the walk reports rightly, other
-     than stated limits, report no more false reports than the walk on real
-     code, pass an independent review and the sanitizer and assertion runs,
-     and cost no unit more than 3% with all the checks. Temporary as an
-     option: it goes with the walk.
-   - `union`: both run. A report of the rows is shown unless the walk makes a
+   - `on`, the default: the rows alone.
+   - `off`: the walk alone, the older implementation. It remains for
+     comparison and will be removed.
+   - `union`: both run, for comparison; it will be removed with `off`. A report of the rows is shown unless the walk makes a
      report of the same kind (a change, given away, a removal at which nothing
      verifies the cleared pointers) about the same member on the same source
      line in the same innermost function declaration. A closure written on its
