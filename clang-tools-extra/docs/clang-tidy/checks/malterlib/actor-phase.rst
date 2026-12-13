@@ -1022,6 +1022,10 @@ listed template, through an alias, or as an array of them.
   - the annotation written twice on one declaration with different phases.
     Only the first is read.
 
+.. TODO(decision): D3's intrusive kind (an intrusive collection listed with a
+   kind of its own, its entries the nodes linked into it) has no decided
+   sentence; it would change the first misuse above. OPEN-2.md item 4.
+
 Listing a class is the owner's trust that its functions keep the lists'
 promises (section 4).
 
