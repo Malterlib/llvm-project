@@ -2230,7 +2230,17 @@ void CFlowSolver::CImpl::call(CState &S, const FunctionDecl *Callee,
     // A callee's result: what its solved body returns of its object and of
     // what it is given (an entry a list call gives aside: the lists').
   } else {
-    Result.add(unknownTarget(CurrentSite));
+    // (A call the lists say gives an entry of a listed collection gives that
+    // entry and nothing else, of an annotated collection or not: no
+    // `unknown` beside it (the coordinator's decision on the second audit's
+    // F6; an accessor returning such an entry keeps its summary).)
+    if (!(IR.bListFacts &&
+          llvm::any_of(Instruction.ListEffects,
+                       [](const CInstruction::CListFact &Fact) {
+                         return Fact.bGivesEntry &&
+                                Fact.Receiver == EListReceiver::Collection;
+                       })))
+      Result.add(unknownTarget(CurrentSite));
     QualType ResultType;
     if (Form == ECallForm::Construct && ResultObject &&
         ResultObject->Targets.size() == 1 &&

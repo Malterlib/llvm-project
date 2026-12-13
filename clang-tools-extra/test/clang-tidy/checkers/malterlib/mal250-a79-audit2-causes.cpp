@@ -1,0 +1,68 @@
+// RUN: %check_clang_tidy -std=c++23-or-later %s malterlib-actor-phase %t -- -config="{CheckOptions: {malterlib.OptionsFile: '%S/Inputs/ClangTidyOptions.yaml', malterlib-actor-phase.DebugPhaseRows: on}}" -- -I %S/Inputs
+
+// Assignment 79 item 2 (the second real-code edit audit's causes; the coordinator's decisions). F1's variant: a by-copy
+// pointer capture is followed into the closure's body at any closure depth, also when the closure's root can't name
+// what it points to (an enclosing closure's capture, a parameter's pointee): the body judges what it does with it by
+// its type. F7: an entry whose list can't be told given to the receiving list's own removing function (`f_Remove`) is a
+// removal from that list only; the by-type rule is of another list's unlinking function (`f_InsertAfter`). W: reported;
+// C: clean.
+#include "malterlib-actor-phase.h"
+using namespace NMib::NConcurrency;
+using CMap = TCMap<int, int>;
+struct CInternal
+{
+	DMibActorEntries(Destroy) CMap m_Cache;
+	bool m_bClosed = false;
+	void f_Wipe() { m_Cache.f_Clear(); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:18: warning: 'm_Cache' is declared to lose entries only in Destroy, but i{{.*}}
+	void fp_Call(CInternal &_Timer);
+};
+void fg_Later(TCFunction<void ()> _f);
+struct CApp : CPhaseActor
+{
+	CInternal *mp_pInternal = nullptr;
+	// A closure made in a closure, capturing by copy a pointer the outer closure made of its own capture.
+	void f_V1() { auto &Internal = *mp_pInternal; fg_Later([&] { auto pInternal = &Internal; fg_Later([pInternal] { (void)pInternal->m_bClosed; }); }); } // C
+	void f_V2() { auto &Internal = *mp_pInternal; fg_Later([&] { auto pInternal = &Internal; fg_Later([pInternal] { pInternal->m_Cache.f_Clear(); }); }); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:114: warning: 'm_Cache' is declared to lose entries only in Destroy, but i{{.*}}
+	// The body calls a function that removes: reported there (f_Wipe).
+	void f_V3() { auto &Internal = *mp_pInternal; fg_Later([&] { auto pInternal = &Internal; fg_Later([pInternal] { pInternal->f_Wipe(); }); }); } // C
+};
+// An init-capture of a parameter's address and a parameter pointer captured by copy.
+void CInternal::fp_Call(CInternal &_Timer)
+{
+	fg_Later([this, pTimer = &_Timer] { (void)pTimer->m_bClosed; }); // C
+	fg_Later([this, pTimer = &_Timer] { pTimer->m_Cache.f_Remove(1); }); // W
+// CHECK-MESSAGES: :[[@LINE-1]]:38: warning: 'm_Cache' is declared to lose entries only in Destroy, but i{{.*}}
+}
+void fg_Param(CInternal *_pNotification) { fg_Later([_pNotification] { (void)_pNotification->m_bClosed; }); } // C
+void fg_Param2(CInternal *_pNotification) { fg_Later([_pNotification] { _pNotification->m_Cache.f_Clear(); }); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:73: warning: 'm_Cache' is declared to lose entries only in Destroy, but i{{.*}}
+
+namespace NUnlinking
+{
+	template <typename t_CData>
+	struct TCLinkedList
+	{
+		struct CIterator {};
+		t_CData &f_GetFirst();
+		t_CData &f_InsertAfter(t_CData *_pToInsert, t_CData const &_InsertAfter);
+		void f_Remove(t_CData &_Member);
+		CIterator f_Extract(t_CData &_Member);
+	};
+	struct CEntry { int m_Value = 0; };
+	struct CApp2 : CActor
+	{
+		DMibActorEntries(Destroy) TCLinkedList<CEntry> mp_Oneshot;
+		TCLinkedList<CEntry> mp_Exact;
+		// F7: the entry removed from the unannotated list by its own removing function.
+		void f_RemoveExact(CEntry &_Entry) { mp_Exact.f_Remove(_Entry); } // C
+		void f_ExtractExact(CEntry &_Entry) { (void)mp_Exact.f_Extract(_Entry); } // C
+		// Another list's unlinking function: by type.
+		void f_MoveIntoExact(CEntry *_pEntry) { mp_Exact.f_InsertAfter(_pEntry, mp_Exact.f_GetFirst()); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:43: warning: 'mp_Oneshot' is declared to lose entries only in Destroy, bu{{.*}}
+		// The annotated list's own removal: its removal.
+		void f_RemoveOneshot(CEntry &_Entry) { mp_Oneshot.f_Remove(_Entry); } // W
+// CHECK-MESSAGES: :[[@LINE-1]]:42: warning: 'mp_Oneshot' is declared to lose entries only in Destroy, bu{{.*}}
+	};
+}

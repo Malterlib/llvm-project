@@ -12914,6 +12914,7 @@ llvm::StringRef silentName(ESilent Reason) {
     D(ClearedNotARemoval)
     D(ClearedAtRemoval)
     D(UnlinkedWithin)
+    D(RemovedFromReceiver)
     D(RepresentationOwnCode)
     D(NotRepresentation)
 #undef D
@@ -13168,6 +13169,7 @@ const CXXRecordDecl *CVerification::closureFollows(const CInstruction &Made,
     // (What captureSeed seeds: a by-copy pointer's value; of a by-reference
     // capture, of a reference what it designates, of a pointer what it
     // holds.)
+    bool bByValue = false;
     if (!Field->getType()->isReferenceType() ||
         (Variable && Variable->isInitCapture())) {
       // (A by-copy pointer, or an init-capture by reference: what it is
@@ -13176,14 +13178,24 @@ const CXXRecordDecl *CVerification::closureFollows(const CInstruction &Made,
            !Field->getType()->isReferenceType()) ||
           Depth != 0)
         return nullptr;
+      bByValue = true;
     } else if (!Variable ||
                static_cast<EStore>(Made.Kind) != EStore::Bind ||
                Depth != (Variable->getType()->isReferenceType() ? 0u
                          : Variable->getType()->isPointerType() ? 1u
                                                                 : ~0u))
       return nullptr;
-    if (!inClosure(Solver.place(Place), Closure))
-      return nullptr;
+    // (Of a by-copy pointer (or what an init-capture by reference is bound
+    // to) whose target the closure's root can't name (an enclosing
+    // closure's capture, a parameter's pointee): the capture's own pointee
+    // there, judged by its type in the body, at any closure depth (the
+    // second audit's F1 variant); the root is verified with the phase rows
+    // (CClosureSeeds::FollowsUnnamed).)
+    if (!inClosure(Solver.place(Place), Closure)) {
+      if (!bByValue || !Credits)
+        return nullptr;
+      Credits->Seeds[Closure].FollowsUnnamed.insert(Field);
+    }
   }
   // (A closure called where it is made: its body is lowered in this root.)
   for (const CBlock &Block : IR.Blocks)
@@ -14947,6 +14959,17 @@ void CVerification::entriesUnlinked(const CInstruction &Made, CState &S,
     return handedOn();
   if (!Credits || !Credits->EachAnnotated)
     return silent(ESilent::NoPhaseRows, Made);
+  // (The receiving list's own removing function, its fact on the object a
+  // removal (`f_Remove`, `f_Extract`): a removal from that list, judged by
+  // that fact; the by-type rule below is of a function of another list that
+  // unlinks the entry from whatever list holds it (`f_InsertAfter`), the
+  // coordinator's decision on the second audit's F7.)
+  if (llvm::any_of(Made.ListEffects, [](const CInstruction::CListFact &Fact) {
+        return Fact.Operand == 0 && Fact.Receiver == EListReceiver::Collection &&
+               (Fact.Effect == EListEffect::Removes ||
+                Fact.Effect == EListEffect::Consumes);
+      }))
+    return silent(ESilent::RemovedFromReceiver, Made);
   // Of an entry whose list can't be told (a parameter, what a call gave): by
   // type, as the walk has it, a removal from every member declared
   // DMibActorEntries of the receiving list's class, on the own object.

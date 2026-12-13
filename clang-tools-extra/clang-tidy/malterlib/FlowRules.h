@@ -708,6 +708,11 @@ enum class ESilent : uint8_t {
   /// What is unlinked is moved within the member that receives it (an entry
   /// of no list the solver knows is judged by type, whatever the others are).
   UnlinkedWithin,
+  /// Of an entry whose list can't be told given to the receiving list's own
+  /// removing function (its fact on the object a removal): a removal from
+  /// that list, judged by that fact, not from the other lists of its class
+  /// (the coordinator's decision on the second audit's F7).
+  RemovedFromReceiver,
   /// A write of a collection's representation from inside its own class (or
   /// a derived one), or of the root's own copy: its own code.
   RepresentationOwnCode,

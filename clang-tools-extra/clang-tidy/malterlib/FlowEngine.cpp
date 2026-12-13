@@ -820,7 +820,7 @@ static bool seedsPlace(const CClosureSeeds &Seeds) {
     return false;
   };
   return Any(Seeds.ByCopy) || Any(Seeds.Designates) || Any(Seeds.Holds) ||
-         !Seeds.Handles.empty();
+         !Seeds.Handles.empty() || !Seeds.FollowsUnnamed.empty();
 }
 
 bool CFlowEngine::phaseScoped(const CRoot &Root) {

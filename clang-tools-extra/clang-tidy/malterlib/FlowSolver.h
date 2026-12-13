@@ -155,6 +155,10 @@ struct CClosureSeeds {
                  llvm::SmallVector<std::pair<CPlace, unsigned>, 1>>
       Handles;
   llvm::DenseSet<const FieldDecl *> HandlesPartial;
+  /// (The second audit's F1 variant) By-copy pointer captures followed into
+  /// the closure's body whose value its root can't name: the root is
+  /// verified with the phase rows (CVerification::closureFollows).
+  llvm::DenseSet<const FieldDecl *> FollowsUnnamed;
   /// Whether the seed of \p Variable is everything the capture can hold.
   bool holdsReplaces(const VarDecl *Variable) const {
     return Makers.size() == 1 && HoldsWhole.contains(Variable) &&
