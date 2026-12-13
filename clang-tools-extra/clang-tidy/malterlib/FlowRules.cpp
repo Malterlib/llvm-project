@@ -17,6 +17,7 @@
 #include "StackSegments.h"
 #include "StorageModel.h"
 #include "TypeSummary.h"
+#include "clang/AST/ASTLambda.h"
 #include "clang/AST/DeclCXX.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/SaveAndRestore.h"
@@ -1759,6 +1760,47 @@ private:
   /// Of DeferredTo: the closure is called where it is made (its body lowered
   /// in this root, which judges what it does: nothing is deferred).
   bool bDeferredInPlace = false;
+  /// Of the views judged at a capture by reference of a local (what the
+  /// stores reaching the capture put into the local): their depth d is the
+  /// depth d + 1 of what the capture binds (the local's address), as
+  /// closureFollows counts it.
+  unsigned CaptureContentShift = 0;
+  /// Of DeferredTo: only when the closure doesn't leave either
+  /// (CRowFinding::bFollowedIfStays).
+  bool bDeferredIfStays = false;
+  /// (The eighth review's F2) Of a capture of an object of class type
+  /// \p Made makes (a by-reference binding, a by-copy construction): the
+  /// handles the object is, seeded for the closure's root in its names
+  /// (CClosureSeeds::Handles).
+  void captureHandleSeed(const CInstruction &Made);
+  /// Of a closure's root: makes the handles its makers seeded its captured
+  /// objects with (CClosureSeeds::Handles) handles here; whether any.
+  bool seedCapturedHandles(const CInstruction &Made);
+  /// Of a use \p Made of the handle \p Handle through \p Place: the closure
+  /// whose root its findings are followed into, a capture seeded with it
+  /// (by reference: bound into it, \p bIfStays; by copy: the closure object
+  /// that holds the copy used); null of any other use.
+  const CXXRecordDecl *capturedHandleClosure(const CInstruction &Made,
+                                             unsigned Place, int Handle,
+                                             bool &bIfStays);
+  /// Of the store being judged, when it stores into a local of the maker the
+  /// root's closure captures by reference (closureOutParameter): the
+  /// closure's class and the local, which entriesReport gives its findings
+  /// (ESilent::ClosureOutParameter).
+  const CXXRecordDecl *OutParameterOf = nullptr;
+  const VarDecl *OutParameter = nullptr;
+  /// Of \p Made, a store: the closure's class when the root is a closure's
+  /// call operator and \p Made stores into the variable itself of a local
+  /// of its maker (not a reference) it captures by reference; \p Variable
+  /// the local.
+  const CXXRecordDecl *closureOutParameter(const CInstruction &Made,
+                                           const VarDecl *&Variable);
+  /// Whether the closure objects' uses of this root were recorded
+  /// (closureUses).
+  bool bClosureUsesScanned = false;
+  /// Records, once per root, how the root uses closure objects
+  /// (CCaptureCredits::ClosureUses).
+  void closureUses();
   /// Of a keeping \p Made (a store) of \p Place at depth \p Depth of what it
   /// stores: the closure's class when \p Made stores into a capture member
   /// of a lambda and the closure's root names \p Place: the `this` capture
@@ -1995,6 +2037,12 @@ private:
   /// Whether the root makes a view or an iterator of a listed container at
   /// all (any list fact MakesView / MakesIterator), asked once.
   std::optional<bool> bHandleRoot;
+  /// Whether the seeded handles of a closure's root were made
+  /// (seedCapturedHandles).
+  bool bHandlesSeeded = false;
+  /// While seedCapturedHandles makes them: the captured object is followed
+  /// (the closure's own capture, its maker's object or its copy).
+  bool bSeedingHandles = false;
   /// The handle uses of \p Made (visited with \p S).
   void entriesHandles(const CInstruction &Made, CState &S);
   /// \p Source of the handle object \p Place, made or copied at \p Made.
@@ -10519,6 +10567,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
   }
   if (!*bEntriesRows)
     return silent(ESilent::NoPhaseRows, Made);
+  closureUses();
   // (A closure made where code can't run never runs.)
   if (IR.bNeverMade)
     return silent(ESilent::ClosureNeverMade, Made);
@@ -10566,7 +10615,10 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     // the holders, genericCallee).
     JudgeGeneric = 1024,
     // With JudgeView: holders too (entriesViews' bHolders).
-    JudgeHolders = 2048
+    JudgeHolders = 2048,
+    // With JudgeView: what a local captured by reference holds, judged at
+    // the capture (CaptureContentShift).
+    JudgeCaptureContent = 4096
   };
   struct CJudged {
     COperand Operand;
@@ -10602,9 +10654,12 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
   };
   // A view given, kept or returned through \p Through (THE VIEW RELATION).
   auto View = [&](const COperand &Operand, EHow How, QualType Through,
-                  unsigned From = 0, bool bHolders = false) {
-    Judge(Operand, How, nullptr, JudgeView | (bHolders ? JudgeHolders : 0), {},
-          Through, From);
+                  unsigned From = 0, bool bHolders = false,
+                  bool bCaptureContent = false) {
+    Judge(Operand, How, nullptr,
+          JudgeView | (bHolders ? JudgeHolders : 0) |
+              (bCaptureContent ? JudgeCaptureContent : 0),
+          {}, Through, From);
   };
   // Of a call: the function its generic operands are judged for, and the
   // operand its parameters start at (its object first).
@@ -10618,6 +10673,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     freshKeyCapture(Made, S);
     // (D1a) And what the closure's root is seeded with.
     captureSeed(Made, S);
+    captureHandleSeed(Made);
   }
   const auto *Called = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
   const auto *CalledMethod = dyn_cast_or_null<CXXMethodDecl>(Called);
@@ -11238,7 +11294,7 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
               Each->Target.Kind == EOperand::Place &&
               Each->Target.Id == Part && !Each->Operands.empty())
             View(Each->Operands[0], EHow::Kept, Solver.placeType(Part), 0,
-                 true);
+                 true, true);
       }
     }
     if (bFollowed) {
@@ -11438,11 +11494,20 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
           KeptInto = Field;
       }
   auto Reset = llvm::make_scope_exit([&] { FreshRemovalOperand = nullptr; });
+  // (Of a closure's store into a local of its maker it captures by
+  // reference: its out-parameter, ESilent::ClosureOutParameter.)
+  const VarDecl *OutVariable = nullptr;
+  const llvm::SaveAndRestore<const CXXRecordDecl *> OutOf(
+      OutParameterOf, closureOutParameter(Made, OutVariable));
+  const llvm::SaveAndRestore<const VarDecl *> OutLocal(OutParameter,
+                                                       OutVariable);
   for (const auto &[Operand, How, Of, Position, Applies, Key, Through, From] :
        Judged) {
     FreshRemovalOperand = &Operand;
     CValue Value = Solver.valueOf(S, Operand);
     if (Applies & (JudgeView | JudgeGeneric)) {
+      const llvm::SaveAndRestore<unsigned> Shift(
+          CaptureContentShift, Applies & JudgeCaptureContent ? 1u : 0u);
       entriesViews(Made, S, Value, Through, How, entriesAt(Made, Position),
                    From, Applies & JudgeGeneric ? GenericTarget : nullptr,
                    Applies & JudgeGeneric && Position >= GenericShift
@@ -12495,7 +12560,8 @@ void CVerification::entriesViews(const CInstruction &Made, CState &S,
         const llvm::SaveAndRestore<const CXXRecordDecl *> Deferred(
             DeferredTo,
             How == EEntriesHow::Kept || How == EEntriesHow::KeptView
-                ? closureFollows(Made, Place, Depth, bInPlace)
+                ? closureFollows(Made, Place, Depth + CaptureContentShift,
+                                 bInPlace)
                 : nullptr);
         const llvm::SaveAndRestore<bool> DeferredInPlace(bDeferredInPlace,
                                                          bInPlace);
@@ -12836,6 +12902,7 @@ llvm::StringRef silentName(ESilent Reason) {
     D(ActorNotHolder)
     D(ReturnOwnObject)
     D(FollowedIntoClosure)
+    D(ClosureOutParameter)
     D(NoHandles)
     D(HandleReassigned)
     D(RangeLoop)
@@ -12894,8 +12961,111 @@ void CVerification::entriesReport(const CInstruction &Made,
   if (DeferredTo) {
     silent(ESilent::FollowedIntoClosure, Made);
     Finding.FollowedInto = DeferredTo;
+    Finding.bFollowedIfStays = bDeferredIfStays;
+    Finding.bFollowedNotCoroutine = CaptureContentShift != 0;
+  }
+  // (Of a closure's store into its maker's local captured by reference: the
+  // engine's to settle by how the closures are used, CFlowEngine::run.)
+  if (OutParameterOf) {
+    silent(ESilent::ClosureOutParameter, Made);
+    Finding.OutParameterOf = OutParameterOf;
+    Finding.OutParameter = OutParameter;
   }
   Report(Finding);
+}
+
+const CXXRecordDecl *
+CVerification::closureOutParameter(const CInstruction &Made,
+                                   const VarDecl *&Variable) {
+  Variable = nullptr;
+  if (Made.Op != EOp::Store || Made.Target.Kind != EOperand::Place ||
+      IR.Kind != ERootKind::Lambda)
+    return nullptr;
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
+  const CXXRecordDecl *Closure = Method ? Method->getParent() : nullptr;
+  if (!Closure || !Closure->isLambda())
+    return nullptr;
+  // (The variable itself, Captured(v) with no step: a store into what a
+  // pointer it holds points to is a store into that object.)
+  const CPlace &Into = Solver.place(Made.Target.Id);
+  if (Into.Root != ERoot::Captured || !Into.Path.empty())
+    return nullptr;
+  // (A variable of a function, by reference at every closure between: a
+  // copy in an enclosing closure is named by its member, referredByCapture;
+  // a reference designates another object.)
+  const auto *Local = dyn_cast_or_null<VarDecl>(Into.anchorDecl());
+  if (!Local || !Local->hasLocalStorage() || Local->isInitCapture() ||
+      Local->getType()->isReferenceType())
+    return nullptr;
+  for (const LambdaCapture &Capture : Closure->captures())
+    if (Capture.capturesVariable() && Capture.getCapturedVar() == Local &&
+        Capture.getCaptureKind() == LCK_ByRef) {
+      Variable = Local;
+      return Closure;
+    }
+  return nullptr;
+}
+
+void CVerification::closureUses() {
+  if (bClosureUsesScanned || !Credits)
+    return;
+  bClosureUsesScanned = true;
+  // (The root's own body, of a closure.)
+  if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
+      IR.Kind == ERootKind::Lambda && Method && Method->getParent()->isLambda())
+    Credits->ClosureUses[Method->getParent()].Scanned.insert(IR.Owner);
+  auto ClosureOf = [&](unsigned Place) -> const CXXRecordDecl * {
+    const CXXRecordDecl *Class = classOf(Solver.placeType(Place));
+    return Class && Class->isLambda() ? Class : nullptr;
+  };
+  for (const CBlock &Block : IR.Blocks)
+    for (const CInstruction &Made : Block.Instructions) {
+      // (The object's own lifetime: no use of what it holds.)
+      if (Made.Op == EOp::Decl || Made.Op == EOp::Ends ||
+          Made.Op == EOp::Unwound || Made.Op == EOp::EndLife)
+        continue;
+      if (Made.Op == EOp::MkClosure && Made.Target.Kind == EOperand::Place &&
+          Made.Target.Id < IR.Places.size())
+        if (const CXXRecordDecl *Closure = ClosureOf(Made.Target.Id))
+          Credits->ClosureUses[Closure].bMade = true;
+      // (A capture of it into another closure: by reference or by copy, the
+      // other closure's member.)
+      const CXXRecordDecl *Into = nullptr;
+      if ((Made.Op == EOp::Store || Made.Op == EOp::Construct) &&
+          Made.Target.Kind == EOperand::Place &&
+          Made.Target.Id < IR.Places.size()) {
+        const CPlace &Target = Solver.place(Made.Target.Id);
+        if (!Target.Path.empty() && Target.Path.back().Kind == EStep::Field)
+          if (const auto *Field =
+                  dyn_cast_or_null<FieldDecl>(Target.Path.back().Declaration))
+            if (const auto *Parent = dyn_cast<CXXRecordDecl>(Field->getParent());
+                Parent && Parent->isLambda())
+              Into = Parent;
+      }
+      const auto *Callee = dyn_cast_or_null<CXXMethodDecl>(Made.Declaration);
+      for (unsigned k = 0; k < Made.Operands.size(); ++k) {
+        const COperand &Operand = Made.Operands[k];
+        if ((Operand.Kind != EOperand::Place &&
+             Operand.Kind != EOperand::Address &&
+             Operand.Kind != EOperand::Object) ||
+            Operand.Id >= IR.Places.size())
+          continue;
+        const CXXRecordDecl *Closure = ClosureOf(Operand.Id);
+        if (!Closure)
+          continue;
+        // (The object of a direct call of its own call operator: the call
+        // the solver translates by the closure's summary, D2.)
+        if (k == 0 && Made.Op == EOp::Call && Callee &&
+            Callee->getParent() == Closure && isLambdaCallOperator(Callee))
+          continue;
+        if (k == 0 && Into && Into != Closure) {
+          Credits->ClosureUses[Closure].CapturedInto.push_back(Into);
+          Credits->HoldClosures.insert(Into);
+          continue;
+        }
+        Credits->ClosureUses[Closure].bLeaves = true;
+      }
+    }
 }
 
 bool CVerification::holdsWhole(const CInstruction &Made) {
@@ -12998,10 +13168,15 @@ const CXXRecordDecl *CVerification::closureFollows(const CInstruction &Made,
     // (What captureSeed seeds: a by-copy pointer's value; of a by-reference
     // capture, of a reference what it designates, of a pointer what it
     // holds.)
-    if (!Field->getType()->isReferenceType()) {
-      if (!Field->getType()->isPointerType() || Depth != 0)
+    if (!Field->getType()->isReferenceType() ||
+        (Variable && Variable->isInitCapture())) {
+      // (A by-copy pointer, or an init-capture by reference: what it is
+      // bound to.)
+      if ((!Field->getType()->isPointerType() &&
+           !Field->getType()->isReferenceType()) ||
+          Depth != 0)
         return nullptr;
-    } else if (!Variable || Variable->isInitCapture() ||
+    } else if (!Variable ||
                static_cast<EStore>(Made.Kind) != EStore::Bind ||
                Depth != (Variable->getType()->isReferenceType() ? 0u
                          : Variable->getType()->isPointerType() ? 1u
@@ -14524,6 +14699,11 @@ void CVerification::captureSeed(const CInstruction &Made, CState &S) {
     if (!Field->getType()->isPointerType())
       return;
     Kept = &Credits->Seeds[Closure].ByCopy[Field];
+  } else if (Variable && Variable->isInitCapture()) {
+    // (An init-capture by reference, `[&Items = mp_Items]`: a member of its
+    // own that designates what it is bound to, the address it holds as a
+    // by-copy pointer's; the coordinator's decision on captured classes.)
+    Kept = &Credits->Seeds[Closure].ByCopy[Field];
   } else {
     if (!Variable || Variable->isInitCapture() ||
         static_cast<EStore>(Made.Kind) != EStore::Bind)
@@ -14843,6 +15023,13 @@ void CVerification::entriesHandles(const CInstruction &Made, CState &S) {
               handleMadeBy(Fact.Effect))
             bHandleRoot = true;
   }
+  // (Of a closure's root: the handles its captured objects are, its makers'
+  // seed, the eighth review's F2.)
+  if (!bHandlesSeeded) {
+    bHandlesSeeded = true;
+    if (seedCapturedHandles(Made))
+      bHandleRoot = true;
+  }
   if (!*bHandleRoot)
     return silent(ESilent::NoHandles, Made);
   // The places an operand designates: the place itself (a glvalue, its
@@ -14996,6 +15183,142 @@ void CVerification::entriesHandles(const CInstruction &Made, CState &S) {
   }
 }
 
+void CVerification::captureHandleSeed(const CInstruction &Made) {
+  if (!Credits || (Made.Op != EOp::Store && Made.Op != EOp::Construct) ||
+      Made.Operands.empty() || Made.Target.Kind != EOperand::Place)
+    return;
+  const CPlace &Into = Solver.place(Made.Target.Id);
+  const auto *Field =
+      !Into.Path.empty() && Into.Path.back().Kind == EStep::Field
+          ? dyn_cast_or_null<FieldDecl>(Into.Path.back().Declaration)
+          : nullptr;
+  const auto *Closure =
+      Field ? dyn_cast<CXXRecordDecl>(Field->getParent()) : nullptr;
+  if (!Closure || !Closure->isLambda() ||
+      !Field->getType().getNonReferenceType()->isRecordType())
+    return;
+  // (By reference: the object's address bound; by copy: the copy made of
+  // the object, its construction's first argument.)
+  const COperand &Given = Made.Operands[0];
+  if (Field->getType()->isReferenceType()
+          ? Made.Op != EOp::Store ||
+                static_cast<EStore>(Made.Kind) != EStore::Bind ||
+                Given.Kind != EOperand::Address
+          : Made.Op != EOp::Construct ||
+                (Given.Kind != EOperand::Place &&
+                 Given.Kind != EOperand::Object &&
+                 Given.Kind != EOperand::Address))
+    return;
+  const auto Found = HandleSources.find(Given.Id);
+  if (Found == HandleSources.end() || Found->second.empty())
+    return;
+  CClosureSeeds &Seeds = Credits->Seeds[Closure];
+  Seeds.Makers.insert(IR.Owner);
+  auto &Kept = Seeds.Handles[Field];
+  for (const CHandleOf &Source : Found->second) {
+    std::optional<CPlace> In = inClosure(Solver.place(Source.Place), Closure);
+    if (!In) {
+      Seeds.HandlesPartial.insert(Field);
+      continue;
+    }
+    const unsigned Kind = static_cast<unsigned>(Source.Kind);
+    if (llvm::none_of(Kept, [&](const std::pair<CPlace, unsigned> &Each) {
+          return Each.second == Kind && Each.first.Root == In->Root &&
+                 Each.first.anchorKey() == In->anchorKey() &&
+                 Each.first.Context == In->Context &&
+                 Each.first.Path == In->Path;
+        }))
+      Kept.push_back({std::move(*In), Kind});
+  }
+}
+
+bool CVerification::seedCapturedHandles(const CInstruction &Made) {
+  const CClosureSeeds *Seeds = Solver.seeds();
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
+  if (!Seeds || Seeds->Handles.empty() || IR.Kind != ERootKind::Lambda ||
+      !Method || !Method->getParent()->isLambda())
+    return false;
+  const CXXRecordDecl *Closure = Method->getParent();
+  llvm::DenseMap<const ValueDecl *, FieldDecl *> Captures;
+  FieldDecl *ThisCapture = nullptr;
+  Closure->getCaptureFields(Captures, ThisCapture);
+  bool bAny = false;
+  for (const auto &[Field, Sources] : Seeds->Handles) {
+    if (Seeds->HandlesPartial.contains(Field) || Field->getParent() != Closure)
+      continue;
+    const VarDecl *Variable = nullptr;
+    for (const auto &[Captured, Member] : Captures)
+      if (Member == Field)
+        Variable = dyn_cast<VarDecl>(Captured);
+    // (The captured object in the closure's names: of a capture by
+    // reference, `Captured`; of a copy, its member.)
+    CPlace Object;
+    if (Field->getType()->isReferenceType()) {
+      if (!Variable || Variable->isInitCapture())
+        continue;
+      Object.Root = ERoot::Captured;
+      Object.setAnchor(referredByCapture(Closure, Variable));
+    } else {
+      Object.Root = ERoot::This;
+      Object.Path.push_back({EStep::Field, Field, -1});
+    }
+    const unsigned Handle = Solver.interned(Object);
+    const llvm::SaveAndRestore<bool> Seeding(bSeedingHandles, true);
+    for (const auto &[Collection, Kind] : Sources) {
+      addHandle(Handle,
+                {Solver.interned(Collection), static_cast<EListReceiver>(Kind)},
+                Made);
+      bAny = true;
+    }
+  }
+  return bAny;
+}
+
+const CXXRecordDecl *CVerification::capturedHandleClosure(
+    const CInstruction &Made, unsigned Place, int Handle, bool &bIfStays) {
+  bIfStays = false;
+  const CClosureSeeds *Seeds = nullptr;
+  auto Seeded = [&](const FieldDecl *Field) {
+    const auto *Closure = dyn_cast<CXXRecordDecl>(Field->getParent());
+    if (!Credits || !Closure || !Closure->isLambda())
+      return false;
+    const auto It = Credits->Seeds.find(Closure);
+    if (It == Credits->Seeds.end())
+      return false;
+    Seeds = &It->second;
+    return Seeds->Handles.contains(Field) &&
+           !Seeds->HandlesPartial.contains(Field);
+  };
+  auto CaptureField = [&](unsigned Of) -> const FieldDecl * {
+    const CPlace &Each = Solver.place(Of);
+    const auto *Field =
+        !Each.Path.empty() && Each.Path.back().Kind == EStep::Field
+            ? dyn_cast_or_null<FieldDecl>(Each.Path.back().Declaration)
+            : nullptr;
+    const auto *Closure =
+        Field ? dyn_cast<CXXRecordDecl>(Field->getParent()) : nullptr;
+    return Closure && Closure->isLambda() ? Field : nullptr;
+  };
+  // (Bound by reference into a closure's capture.)
+  if (Made.Op == EOp::Store && Made.Target.Kind == EOperand::Place &&
+      !Made.Operands.empty() && Made.Operands[0].Kind == EOperand::Address &&
+      Made.Operands[0].Id == Place &&
+      static_cast<EStore>(Made.Kind) == EStore::Bind)
+    if (const FieldDecl *Field = CaptureField(Made.Target.Id);
+        Field && Field->getType()->isReferenceType() && Seeded(Field)) {
+      bIfStays = true;
+      return cast<CXXRecordDecl>(Field->getParent());
+    }
+  // (The closure object holding a copy of it used.)
+  if (Handle >= 0 && static_cast<unsigned>(Handle) != Place &&
+      Solver.parentOf(static_cast<unsigned>(Handle)) ==
+          static_cast<int>(Place))
+    if (const FieldDecl *Field = CaptureField(static_cast<unsigned>(Handle));
+        Field && !Field->getType()->isReferenceType() && Seeded(Field))
+      return cast<CXXRecordDecl>(Field->getParent());
+  return nullptr;
+}
+
 void CVerification::addHandle(unsigned Place, CHandleOf Source,
                               const CInstruction &Made) {
   // The object made (~0u: \p Made's target): a handle followed where it is a
@@ -15009,7 +15332,8 @@ void CVerification::addHandle(unsigned Place, CHandleOf Source,
     Place = Made.Target.Id;
   }
   const CPlace &Object = Solver.place(Place);
-  bool bFollowed = Object.Root == ERoot::Local || Object.Root == ERoot::Temporary;
+  bool bFollowed = Object.Root == ERoot::Local ||
+                   Object.Root == ERoot::Temporary || bSeedingHandles;
   if (bFollowed && Object.Root == ERoot::Temporary && !Object.Path.empty())
     if (const CXXRecordDecl *Closure =
             classOf(Object.Type.isNull() ? QualType() : Object.Type);
@@ -15021,6 +15345,22 @@ void CVerification::addHandle(unsigned Place, CHandleOf Source,
           bFollowed = false;
   // (Made where a function's result is: returned, Kept; anywhere else:
   // stored into memory, a view kept.)
+  // (A copy into the capture of a closure that leaves, whose root is seeded
+  // with it: followed into the closure's body, the general capture rule.)
+  bool bIfStays = false;
+  const CXXRecordDecl *Follows =
+      bFollowed ? nullptr
+                : capturedHandleClosure(Made, Solver.parentOf(Place) >= 0
+                                                  ? static_cast<unsigned>(
+                                                        Solver.parentOf(Place))
+                                                  : Place,
+                                        static_cast<int>(Place), bIfStays);
+  const llvm::SaveAndRestore<const CXXRecordDecl *> FollowsInto(
+      DeferredTo, Follows ? Follows : DeferredTo);
+  const llvm::SaveAndRestore<bool> FollowsIfStays(
+      bDeferredIfStays, Follows ? bIfStays : bDeferredIfStays);
+  const llvm::SaveAndRestore<bool> FollowsInPlace(
+      bDeferredInPlace, Follows ? false : bDeferredInPlace);
   if (!bFollowed)
     return entriesFinding(Made,
                           Object.Root == ERoot::ReturnSlot
@@ -15126,6 +15466,19 @@ void CVerification::entriesHandleUse(const CInstruction &Made,
   // it one is no longer the handle there.)
   if (!entriesHandleReaches(Made, Place))
     return silent(ESilent::HandleReassigned, Made);
+  // (Captured into a closure whose root is seeded with it: followed into the
+  // closure's body, the general capture rule; by reference only when the
+  // closure doesn't leave: the maker's object. The coordinator's decision on
+  // captured classes, the eighth review's F2.)
+  bool bIfStays = false;
+  const CXXRecordDecl *Follows =
+      capturedHandleClosure(Made, Place, Handle, bIfStays);
+  const llvm::SaveAndRestore<const CXXRecordDecl *> FollowsInto(
+      DeferredTo, Follows ? Follows : DeferredTo);
+  const llvm::SaveAndRestore<bool> FollowsIfStays(
+      bDeferredIfStays, Follows ? bIfStays : bDeferredIfStays);
+  const llvm::SaveAndRestore<bool> FollowsInPlace(
+      bDeferredInPlace, Follows ? false : bDeferredInPlace);
   const auto *Callee = dyn_cast_or_null<FunctionDecl>(Made.Declaration);
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Callee);
   // The hidden `__begin` and `__end` of a range-based `for` (as the members

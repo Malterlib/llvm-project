@@ -144,6 +144,17 @@ struct CClosureSeeds {
   /// does (CVerification::entriesOwnRoot).
   llvm::DenseSet<const VarDecl *> HoldsWhole, HoldsPartial;
   llvm::SmallPtrSet<const Decl *, 2> Makers;
+  /// (The eighth review's F2, the coordinator's decision on captured
+  /// classes) Of an object of class type captured by copy, or by reference,
+  /// by the capture's member: the handles the maker's verification knew it
+  /// to be at the capture, each the collection's place in the closure's
+  /// root's names and the handle's kind (an EListReceiver); a capture one of
+  /// whose handles' collections the closure can't name is in
+  /// HandlesPartial (not seeded: the maker's finding stays).
+  llvm::DenseMap<const FieldDecl *,
+                 llvm::SmallVector<std::pair<CPlace, unsigned>, 1>>
+      Handles;
+  llvm::DenseSet<const FieldDecl *> HandlesPartial;
   /// Whether the seed of \p Variable is everything the capture can hold.
   bool holdsReplaces(const VarDecl *Variable) const {
     return Makers.size() == 1 && HoldsWhole.contains(Variable) &&
@@ -448,6 +459,9 @@ public:
   /// The place \p Path names from \p Place (a member of an object), made
   /// as the solver makes the places of its transfers.
   unsigned stepped(unsigned Place, llvm::ArrayRef<CStep> Path);
+  /// The place \p Place, made as the solver makes its places (a seed's
+  /// place in a closure's root, CClosureSeeds::Handles).
+  unsigned interned(const CPlace &Place);
   /// THE declarations the place operand \p Operand names by its last step,
   /// from the IR's steps (CONTRACTS.md §2.5.0), whatever the solver knows of
   /// the object: of a place its declarationNamed; of a register, what each

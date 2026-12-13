@@ -455,6 +455,22 @@ struct CRowFinding {
   /// class; the finding is made only when a root of that closure isn't
   /// analysed after the root that made it (CFlowEngine::run).
   const CXXRecordDecl *FollowedInto = nullptr;
+  /// Of FollowedInto: only when the closure doesn't leave either (a handle
+  /// captured by reference: the maker's object, the coordinator's decision
+  /// on captured classes).
+  bool bFollowedIfStays = false;
+  /// Of FollowedInto: only when no root of the closure is a coroutine (what
+  /// a local captured by reference holds, judged at the capture: a
+  /// coroutine's `co_return` of a capture isn't judged as a hand-out in its
+  /// body; the keeping stays the capture's).
+  bool bFollowedNotCoroutine = false;
+  /// Of the phase rows' finding at a store of a closure's root into a local
+  /// of its maker the closure captures by reference (its out-parameter,
+  /// ESilent::ClosureOutParameter): the closure's class and the local; the
+  /// finding is made only when the store may not reach the maker's local by
+  /// a call the maker's solve sees (CFlowEngine::run, closureOutParameters).
+  const CXXRecordDecl *OutParameterOf = nullptr;
+  const VarDecl *OutParameter = nullptr;
 };
 
 /// The phase rule's removal events of the members a pointer of their class is
@@ -644,6 +660,19 @@ enum class ESilent : uint8_t {
   /// is analysed, after its maker, with the seed; else the keeping's findings
   /// are made (CRowFinding::FollowedInto, CFlowEngine::run).
   FollowedIntoClosure,
+  /// Of a store of a closure's root into a local of its maker that the
+  /// closure captures by reference (the eighth review's F1, the coordinator's
+  /// decision: a closure's by-reference captured variables are its
+  /// out-parameters): what it stores reaches the maker's local by the
+  /// closure's store summary at each call of it, where the maker follows the
+  /// local, as a callee's stores through a reference parameter do.
+  /// Obligation: every object of the closure, and of each closure between it
+  /// and the local's function, is made in a root scanned with the phase rows
+  /// and used only as the object of a direct call of its call operator (or
+  /// captured into a closure that is so used, whose body uses it so), and the
+  /// closure's root is analysed; else the store's findings are made
+  /// (CRowFinding::OutParameterOf, CFlowEngine::run).
+  ClosureOutParameter,
   /// The root makes no handle of a followed collection.
   NoHandles,
   /// The handle local was assigned another object since every making that
@@ -738,6 +767,26 @@ struct CCaptureCredits {
   /// root after its makers (the root finder's pre-order), joins them to its
   /// defaults (CSolverOptions::Seeds).
   llvm::DenseMap<const Decl *, CClosureSeeds> Seeds;
+  /// Of the phase rows (the eighth review's F1, a closure's by-reference
+  /// captures as its out-parameters): by closure class, how its objects are
+  /// used in the roots verified with the phase rows (CVerification::
+  /// closureUses): whether a root that made one was scanned (bMade); whether
+  /// one is used otherwise than as the object of a direct call of its call
+  /// operator, a capture into another closure, or its own lifetime's
+  /// instructions (bLeaves); the closures captures of it went into; the
+  /// roots of the closure's own body that were scanned.
+  struct CClosureUses {
+    bool bMade = false;
+    bool bLeaves = false;
+    llvm::SmallVector<const Decl *, 2> CapturedInto;
+    llvm::SmallPtrSet<const Decl *, 2> Scanned;
+  };
+  llvm::DenseMap<const Decl *, CClosureUses> ClosureUses;
+  /// The closures a closure object was captured into (CClosureUses::
+  /// CapturedInto, of every closure): their roots are verified with the
+  /// phase rows, so that their uses of it are scanned (CFlowEngine::
+  /// phaseScoped).
+  llvm::SmallPtrSet<const Decl *, 4> HoldClosures;
   /// Of each outermost definition an entry credit is asked in, the views it
   /// gives to foreign code (foreignViews; a memo: the same for every root of
   /// it).

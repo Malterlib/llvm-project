@@ -49,8 +49,8 @@ namespace NB
 		void fP02(int _Key) { CE *p = mp_List.f_Find(_Key); auto *pL = &mp_List; pL->f_Clear(); mp_pCurrent = p; } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:76: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fK02(int _Key) { CE *p = mp_List.f_Find(_Key); auto *pL = &mp_List; fg_Visit(_Key, [&](int) { pL->f_Clear(); mp_pCurrent = p; }); } // W
-// CHECK-MESSAGES-DEF: :[[@LINE-1]]:92: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
-// (The rows' report in the other function of the line, the closure or its maker: the union key is the innermost function, Assignment 75.)
+// (Assignment 79, the eighth review's F1: the pointer captured by reference is followed into the closure's body, as fK01's
+// reference; no hand-out at the capture (:92 before); the body's removal is the report.)
 // CHECK-MESSAGES-DEF: :[[@LINE-3]]:102: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}
 		void fK02b(int _Key) { CE *p = mp_List.f_Find(_Key); auto *pL = &mp_List; pL->f_Clear(); fg_Visit(_Key, [&](int) { mp_pCurrent = p; }); } // W
 // CHECK-MESSAGES-DEF: :[[@LINE-1]]:77: warning: 'mp_List' is declared to lose entries only in Destroy, but i{{.*}}

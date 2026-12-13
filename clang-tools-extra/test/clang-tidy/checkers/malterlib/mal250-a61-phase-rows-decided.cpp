@@ -188,13 +188,15 @@ struct CA : NMib::NConcurrency::CActor
 	{
 		auto View = mp_M.f_Entries();
 		mp_fKept = [View] { auto Copy = View; Copy.f_GetIterator().f_Remove(); }; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'mp_M' is given away here where the check can't follow it, s{{.*}}
+// (Assignment 79, captured classes: the view's copy is followed into the closure's body; the capture at :15 before.)
+// CHECK-MESSAGES: :[[@LINE-2]]:41: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
 	}
 	void f_CapturedIterator()
 	{
 		auto It = mp_M.f_GetIterator();
 		mp_fKept = [It] { auto Copy = It; Copy.f_Remove(); }; // W
-// CHECK-MESSAGES: :[[@LINE-1]]:15: warning: 'mp_M' is given away here where the check can't follow it, s{{.*}}
+// (Assignment 79, captured classes: the iterator's copy is followed into the closure's body; the capture at :15 before.)
+// CHECK-MESSAGES: :[[@LINE-2]]:37: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
 	}
 	void f_Stored()
 	{

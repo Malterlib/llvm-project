@@ -224,7 +224,9 @@ struct CA : NMib::NConcurrency::CActor
 		mp_pOther->mp_M.f_GetIterator().f_Remove(); // W
 // CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
 		{ auto It = mp_M.f_GetIterator(); mp_fKept = [It]() mutable { It.f_Remove(); }; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:49: warning: 'mp_M' is given away here where the check can't follow it, s{{.*}}
+// (Assignment 79, captured classes: the iterator's copy is followed into the closure's body, its removal reported there; the
+// capture at :49 before.)
+// CHECK-MESSAGES: :[[@LINE-3]]:65: warning: 'mp_M' is declared to lose entries only in Destroy, but is c{{.*}}
 		{ auto It = mp_Other.f_GetIterator(); It.f_Remove(); } // C
 	}
 	DMibActorPhase(Destroy) void f_Phase()

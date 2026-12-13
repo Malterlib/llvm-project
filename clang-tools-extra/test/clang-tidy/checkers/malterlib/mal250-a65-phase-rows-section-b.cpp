@@ -44,7 +44,8 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:17: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 	// B5: a closure that leaves, its capture of a view: judged in its body.
 	void f_B5a() { mp_fLater = [&Items = mp_Items] { Items.f_Clear(); }; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:39: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// (Assignment 79: an init-capture by reference designates what it is bound to, followed into the body; the capture at :39 before.)
+// CHECK-MESSAGES: :[[@LINE-2]]:51: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
 	void f_B5b() { mp_fLater = [pItems = &mp_Items] { (void)pItems; }; } // C: kept in a closure that leaves, followed into its body, which does nothing with it (Assignment 77, F1b; W before)
 	void f_B5c() { mp_fLater = [pItems = &mp_Items] { pItems->f_Clear(); }; } // W: in the closure's body
 // CHECK-MESSAGES: :[[@LINE-1]]:52: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
@@ -53,7 +54,10 @@ struct CApp : CPhaseActor
 // CHECK-MESSAGES: :[[@LINE-1]]:40: warning: 'm_Items' is declared to lose entries only in Destroy, but i{{.*}}
 	// B9: a handle in a closure's capture.
 	void f_B9a() { auto It = mp_Items.f_GetIterator(); auto fRemove = [It]() mutable { It.f_Remove(); }; fRemove(); } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:103: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
+// (Assignment 79, captured classes: the iterator's copy is followed into the closure's body, its removal reported there; the
+// call at :103 before.)
+// CHECK-MESSAGES: :[[@LINE-3]]:85: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
 	void f_B9b() { auto It = mp_Items.f_GetIterator(); mp_fLater = [It]() mutable { It.f_Remove(); }; } // W
-// CHECK-MESSAGES: :[[@LINE-1]]:66: warning: 'mp_Items' is given away here where the check can't follow i{{.*}}
+// (Assignment 79, captured classes: followed into the body; the capture at :66 before.)
+// CHECK-MESSAGES: :[[@LINE-2]]:82: warning: 'mp_Items' is declared to lose entries only in Destroy, but {{.*}}
 };

@@ -13,6 +13,7 @@
 #include "TypeSummary.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/ScopeExit.h"
+#include <functional>
 #include <set>
 
 namespace clang::tidy::malterlib::flow {
@@ -808,7 +809,8 @@ const CListLists *CFlowEngine::listsFor(llvm::ArrayRef<CRow> Had) const {
 }
 
 /// Whether \p Seeds give a capture a place (not only null, a function or
-/// what can't be told).
+/// what can't be told), or a captured object handles (CClosureSeeds::
+/// Handles).
 static bool seedsPlace(const CClosureSeeds &Seeds) {
   auto Any = [](const auto &Map) {
     for (const auto &Each : Map)
@@ -817,7 +819,8 @@ static bool seedsPlace(const CClosureSeeds &Seeds) {
           return true;
     return false;
   };
-  return Any(Seeds.ByCopy) || Any(Seeds.Designates) || Any(Seeds.Holds);
+  return Any(Seeds.ByCopy) || Any(Seeds.Designates) || Any(Seeds.Holds) ||
+         !Seeds.Handles.empty();
 }
 
 bool CFlowEngine::phaseScoped(const CRoot &Root) {
@@ -825,11 +828,14 @@ bool CFlowEngine::phaseScoped(const CRoot &Root) {
   // captures hold reaches it by the seed, not by what its code names; the
   // body follows what a keeping into a capture gave it (F1b), so it is
   // judged: asked before the answer is kept, since the seeds come with the
-  // makers' verification.)
+  // makers' verification.) (And one a closure object was captured into:
+  // how its body uses that object is scanned, the eighth review's F1,
+  // CVerification::closureUses.)
   if (Root.Kind == ERootKind::Lambda)
     if (const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Root.Function))
       if (const auto It = Credits.Seeds.find(Method->getParent());
-          It != Credits.Seeds.end() && seedsPlace(It->second))
+          (It != Credits.Seeds.end() && seedsPlace(It->second)) ||
+          Credits.HoldClosures.contains(Method->getParent()))
         return true;
   const auto Key = std::make_pair(
       Root.Default ? static_cast<const void *>(Root.Default)
@@ -1522,6 +1528,11 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   struct CClosureAnalysed {
     unsigned First = ~0u;
     bool bNotAnalysed = false;
+    /// Its roots (each specialization of its call operator).
+    llvm::SmallPtrSet<const Decl *, 2> Roots;
+    /// Whether one of its roots is a coroutine (its IR has a coroutine's
+    /// parts).
+    bool bCoroutine = false;
   };
   std::vector<std::pair<CRowFinding, unsigned>> FollowedFindings;
   llvm::DenseMap<const CXXRecordDecl *, CClosureAnalysed> ClosuresAnalysed;
@@ -1529,7 +1540,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   for (const CRoot &Root : Roots) {
     // (Of a closure's root: whether it is analysed, set where it is.)
     const unsigned ThisOrder = Order++;
-    bool bAnalysed = false, bInert = false;
+    bool bAnalysed = false, bInert = false, bCoroutine = false;
     const auto *ClosureMethod = Root.Kind == ERootKind::Lambda
                                     ? dyn_cast_or_null<CXXMethodDecl>(
                                           Root.Function)
@@ -1539,6 +1550,8 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
         return;
       CClosureAnalysed &Each = ClosuresAnalysed[ClosureMethod->getParent()];
       Each.First = std::min(Each.First, ThisOrder);
+      Each.Roots.insert(Root.Function);
+      Each.bCoroutine |= bCoroutine;
       Each.bNotAnalysed |= !bAnalysed && !bInert;
     });
     if (const std::optional<EExclusion> Reason = notVerified(Root, SM)) {
@@ -1627,6 +1640,10 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     std::unique_ptr<CFunctionIR> IR =
         lowerRoot(Root, Context, Lowering, &Need);
     Lowering.Lists = Lists;
+    if (IR)
+      bCoroutine = llvm::any_of(IR->Contexts, [](const CContextInfo &Each) {
+        return Each.Kind == EContext::CoroutinePart;
+      });
     if (!IR) {
       if (Lowering.RefusedAt.size() > nRefused) {
         if (Owner)
@@ -1862,7 +1879,7 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
     }
     bAnalysed = !Without && !bPhaseRefused && IR->bListFacts;
     for (const CRowFinding &Finding : Found)
-      if (Finding.FollowedInto)
+      if (Finding.FollowedInto || Finding.OutParameterOf)
         FollowedFindings.emplace_back(Finding, ThisOrder);
       else
         Report(Finding);
@@ -1870,10 +1887,78 @@ void CFlowEngine::run(std::function<void(const CRowFinding &)> Report,
   // (F1b) A keeping into a closure's capture is followed into the closure's
   // body: its findings are made only when a root of that closure isn't
   // analysed after the root that made it (with the seed it recorded).
+  // (The eighth review's F1) A closure's store into a local of its maker it
+  // captures by reference is its out-parameter: made only when the store may
+  // not reach the maker's local by a call the maker's solve sees: some
+  // closure from the one that stores to the local's function (each enclosing
+  // closure between) may leave (an object of it used otherwise than as the
+  // object of a direct call of its call operator, or captured into a closure
+  // that may leave or whose body wasn't scanned), wasn't made in a scanned
+  // root, or isn't analysed.
+  llvm::DenseMap<const Decl *, bool> Leaves;
+  std::function<bool(const Decl *, unsigned)> MayLeave =
+      [&](const Decl *Closure, unsigned Depth) -> bool {
+    if (const auto It = Leaves.find(Closure); It != Leaves.end())
+      return It->second;
+    // (A cycle of captures, or one too deep: may leave.)
+    Leaves[Closure] = true;
+    bool bLeaves = true;
+    const auto Uses = Credits.ClosureUses.find(Closure);
+    const auto Analysed =
+        ClosuresAnalysed.find(dyn_cast<CXXRecordDecl>(Closure));
+    if (Depth < 64 && Uses != Credits.ClosureUses.end() &&
+        Uses->second.bMade && !Uses->second.bLeaves &&
+        Analysed != ClosuresAnalysed.end() &&
+        !Analysed->second.bNotAnalysed) {
+      bLeaves = false;
+      for (const Decl *Into : Uses->second.CapturedInto) {
+        const auto IntoUses = Credits.ClosureUses.find(Into);
+        const auto IntoAnalysed =
+            ClosuresAnalysed.find(dyn_cast<CXXRecordDecl>(Into));
+        if (IntoUses == Credits.ClosureUses.end() ||
+            IntoAnalysed == ClosuresAnalysed.end() ||
+            llvm::any_of(IntoAnalysed->second.Roots,
+                         [&](const Decl *Root) {
+                           return !IntoUses->second.Scanned.contains(Root);
+                         }) ||
+            MayLeave(Into, Depth + 1)) {
+          bLeaves = true;
+          break;
+        }
+      }
+    }
+    Leaves[Closure] = bLeaves;
+    return bLeaves;
+  };
+  auto OutParameterReaches = [&](const CRowFinding &Finding) {
+    // (The function the local is declared in; each closure from the one that
+    // stores, out through the closures it is written in, to that function.)
+    const DeclContext *Owner = Finding.OutParameter->getDeclContext();
+    const CXXRecordDecl *Closure = Finding.OutParameterOf;
+    for (unsigned n = 0; Closure && n < 64; ++n) {
+      if (MayLeave(Closure, 0))
+        return false;
+      const DeclContext *WrittenIn = Closure->getDeclContext();
+      if (WrittenIn == Owner)
+        return true;
+      const auto *Enclosing = dyn_cast_or_null<CXXMethodDecl>(WrittenIn);
+      if (!Enclosing || !Enclosing->getParent()->isLambda())
+        return false;
+      Closure = Enclosing->getParent();
+    }
+    return false;
+  };
   for (const auto &[Finding, Maker] : FollowedFindings) {
-    const auto It = ClosuresAnalysed.find(Finding.FollowedInto);
-    if (It != ClosuresAnalysed.end() && !It->second.bNotAnalysed &&
-        It->second.First > Maker)
+    if (Finding.FollowedInto) {
+      const auto It = ClosuresAnalysed.find(Finding.FollowedInto);
+      if (It != ClosuresAnalysed.end() && !It->second.bNotAnalysed &&
+          It->second.First > Maker &&
+          !(Finding.bFollowedIfStays && MayLeave(Finding.FollowedInto, 0)) &&
+          !(Finding.bFollowedNotCoroutine && It->second.bCoroutine))
+        continue;
+    }
+    if (Finding.OutParameterOf && Finding.OutParameter &&
+        OutParameterReaches(Finding))
       continue;
     Report(Finding);
   }

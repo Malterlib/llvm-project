@@ -323,6 +323,11 @@ public:
   /// Of the parameter whose referent (or pointee as it starts) \p Id is in,
   /// in a callee's body: the parameter, or null.
   const Decl *parameterOf(unsigned Id) const;
+  /// Whether \p Id is a variable a closure's call operator captures by
+  /// reference (or inside one), in its body lowered as a callee (D2): its
+  /// out-parameter, what the closure object's reference member of the
+  /// capture holds at the call (the eighth review's F1).
+  bool capturedOutOf(unsigned Id) const;
   /// A store that joins whatever its destination (a callee's may-write
   /// through what it is given, calleeStores).
   bool bJoining = false;
@@ -1798,6 +1803,19 @@ const Decl *CFlowSolver::CImpl::parameterOf(unsigned Id) const {
   return nullptr;
 }
 
+static const FieldDecl *captureMemberOf(const CXXRecordDecl *Closure,
+                                        const Decl *Anchor);
+static const CXXRecordDecl *closureOf(const CFunctionIR &Body);
+
+bool CFlowSolver::CImpl::capturedOutOf(unsigned Id) const {
+  int At = static_cast<int>(Id);
+  while (Places[At].Parent >= 0)
+    At = Places[At].Parent;
+  const CPlace &Root = Places[At].Place;
+  return Root.Root == ERoot::Captured &&
+         captureMemberOf(closureOf(IR), Root.anchorDecl()) != nullptr;
+}
+
 bool CFlowSolver::CImpl::madeObjectOf(unsigned Id) const {
   const auto *Method = dyn_cast_or_null<CXXMethodDecl>(IR.Owner);
   if (!Method || !Method->isImplicitObjectMemberFunction())
@@ -1947,7 +1965,8 @@ void CFlowSolver::CImpl::store(CState &S, const CValue &Destination,
     if (Target.kind() == ETarget::Place) {
       storePlace(S, Destination, Target.id(), Value, Stored);
       if (IR.bCalleeBody && IR.bListFacts &&
-          (parameterOf(Target.id()) || madeObjectOf(Target.id())))
+          (parameterOf(Target.id()) || madeObjectOf(Target.id()) ||
+           capturedOutOf(Target.id())))
         ParameterStores[Target.id()].join(Value);
     }
     bUnknown |= Target.kind() == ETarget::Unknown;
@@ -3123,8 +3142,16 @@ void CFlowSolver::CImpl::calleeStores(CState &S, const FunctionDecl *Callee,
       return;
     CValue Place;
     Place.add(Body.placeTarget(Id));
-    const CValue Into = translated(S, Body, Object, CValue(), Context, Place,
-                                   &Parameters, closureOf(Body.IR));
+    CValue Into = translated(S, Body, Object, CValue(), Context, Place,
+                             &Parameters, closureOf(Body.IR));
+    // (Of a closure's by-reference capture, its out-parameter: the places
+    // the closure object's reference member was bound to; a reference is
+    // never bound again, so what can't be told of it (the object's memory
+    // joined after its address was given) is no destination.)
+    if (Body.capturedOutOf(Id))
+      llvm::erase_if(Into.Targets, [](const CTarget Target) {
+        return Target.kind() != ETarget::Place;
+      });
     const CValue Stored = translated(S, Body, Object, CValue(), Context, Value,
                                      &Parameters, closureOf(Body.IR));
     const QualType Type = Body.Places[Id].Type;
@@ -3184,10 +3211,13 @@ bool CFlowSolver::CImpl::summarizedAt(CState &S, const FunctionDecl *Callee,
       return true;
     // (In a callee's body solved for its summary, what a parameter refers or
     // points to is a caller's place: any may be followed.)
+    // (So is what a closure's call operator captured by reference, its
+    // maker's: capturedOutOf.)
     if (IR.bCalleeBody)
       if (const CPlace &Root = Places[Places[Id].Root].Place;
-          (Root.Root == ERoot::ParamReferent || Root.Root == ERoot::Local) &&
-          isa_and_nonnull<ParmVarDecl>(Root.anchorDecl()))
+          ((Root.Root == ERoot::ParamReferent || Root.Root == ERoot::Local) &&
+           isa_and_nonnull<ParmVarDecl>(Root.anchorDecl())) ||
+          capturedOutOf(Id))
         return true;
     if (!inCell(Id)) {
       Add(memoryValue(Id));
@@ -4290,6 +4320,10 @@ bool CFlowSolver::hasItsValue(const CState &S, unsigned Place) const {
 
 bool CFlowSolver::readWithoutValue(unsigned Place) const {
   return Impl->ReadWithoutValue.contains(Place);
+}
+
+unsigned CFlowSolver::interned(const CPlace &Place) {
+  return Impl->intern(Place);
 }
 
 unsigned CFlowSolver::stepped(unsigned Place, llvm::ArrayRef<CStep> Path) {
