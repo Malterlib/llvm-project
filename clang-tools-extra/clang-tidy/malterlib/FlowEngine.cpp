@@ -268,6 +268,18 @@ static bool writesCaptured(const CFunctionIR &IR, const VarDecl *Variable,
                 (Type->isReferenceType() || Type->isPointerType()) &&
                 Type->getPointeeType().isConstQualified())
               continue;
+          // (Given to a listed container's own function, a forwarding
+          // reference included: it doesn't change what it is given, the
+          // lists' trust, as the fresh-key index has it (freshKeyIndex's
+          // bListed): `f_Remove(Key)` of a rollback guard only reads the key.)
+          if (k >= Shift &&
+              llvm::any_of(Each.ListEffects,
+                           [](const CInstruction::CListFact &Fact) {
+                             return Fact.Operand == 0 &&
+                                    Fact.Receiver == EListReceiver::Collection &&
+                                    !Fact.bWrittenUnlisted;
+                           }))
+            continue;
           return true;
         }
         continue;

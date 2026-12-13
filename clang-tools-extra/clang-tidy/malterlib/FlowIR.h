@@ -597,6 +597,10 @@ struct CInstruction {
   /// calls nothing it is given (standardCallsNothing, ListEffects: not
   /// `std::invoke` and the like, nor one given a callable).
   bool bStandardInert = false;
+  /// Made by the `await_suspend` of a suspension (its call and what its
+  /// operands are made of, the coroutine's handle): what runs while the
+  /// coroutine is suspended, which the solver can't see.
+  bool bSuspending = false;
   /// Of a `ptradd` a subscript of a pointer makes, with ListEffects: its
   /// constant offset (bOffsetKnown), what the solver's place doesn't keep
   /// (an offset other than 0 is `Any`): two forms of one element compare

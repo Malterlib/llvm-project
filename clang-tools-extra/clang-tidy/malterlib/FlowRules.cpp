@@ -1176,9 +1176,12 @@ private:
   llvm::DenseMap<const FieldDecl *, llvm::SmallVector<CReachingStore, 2>>
       ObjectWritesOf;
   /// Whether the same writes of \p Place (keyWrites) reach \p First and
-  /// \p Second: what is loaded from it at both is one value.
+  /// \p Second: what is loaded from it at both is one value. With
+  /// \p bAcrossSuspensions, the writes of what runs while the coroutine is
+  /// suspended (CInstruction::bSuspending) aren't of them.
   bool sameWrites(unsigned Place, std::pair<unsigned, unsigned> First,
-                  std::pair<unsigned, unsigned> Second);
+                  std::pair<unsigned, unsigned> Second,
+                  bool bAcrossSuspensions = false);
   /// Whether one of \p Stores is on a way from \p First to \p Second (after
   /// the first, before the second).
   bool writtenBetween(llvm::ArrayRef<CReachingStore> Stores,
@@ -13815,11 +13818,16 @@ CVerification::objectWrites(const FieldDecl *Field) {
 
 bool CVerification::sameWrites(unsigned Place,
                                std::pair<unsigned, unsigned> First,
-                               std::pair<unsigned, unsigned> Second) {
+                               std::pair<unsigned, unsigned> Second,
+                               bool bAcrossSuspensions) {
   reachingIndex();
   llvm::SmallVector<CReachingStore, 4> All;
   if (!keyWrites(Place, All, true))
     return false;
+  if (bAcrossSuspensions)
+    llvm::erase_if(All, [](const CReachingStore &Each) {
+      return Each.Made && Each.Made->bSuspending;
+    });
   llvm::SmallVector<const CInstruction *, 4> AtFirst, AtSecond;
   reachingIn(All, First, AtFirst);
   reachingIn(All, Second, AtSecond);
@@ -13903,13 +13911,14 @@ bool CVerification::derefsUnchanged(unsigned Place,
     if (Pointer < 0)
       return false;
     // (A member that, read on the own object, is the own actor (`m_pThis`
-    // of a delegated implementation, DMibOwnActor): the same object
-    // whenever it is read, across suspensions too: the own-object
-    // predicate's identity, the coordinator's decision B6 + C6; Assignment
-    // 77, F5.)
-    if (ownActorMemberRead(static_cast<unsigned>(Pointer)))
-      continue;
-    if (!sameWrites(static_cast<unsigned>(Pointer), First, Second))
+    // of a delegated implementation, DMibOwnActor): the same object across
+    // suspensions, whatever runs while the coroutine is suspended (other
+    // code the solver can't see); every write the solver sees, in the
+    // root, by a callee or by a closure it runs, ends it as of any pointer
+    // member. The coordinator's decision B6 + C6, as made precise after the
+    // eighth review's R1.)
+    if (!sameWrites(static_cast<unsigned>(Pointer), First, Second,
+                    ownActorMemberRead(static_cast<unsigned>(Pointer))))
       return false;
   }
   return true;

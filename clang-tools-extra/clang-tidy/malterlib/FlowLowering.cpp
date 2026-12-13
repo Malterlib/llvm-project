@@ -844,6 +844,9 @@ private:
   /// calls, the suspension.
   llvm::DenseMap<const Expr *, const CoroutineSuspendExpr *> ReadyOf;
   llvm::DenseMap<const Expr *, const CoroutineSuspendExpr *> SuspendOf;
+  /// The suspension whose `await_suspend` is being lowered, between its
+  /// `await_ready`'s step and its own (CInstruction::bSuspending).
+  const CoroutineSuspendExpr *Suspending = nullptr;
   llvm::DenseMap<const CoroutineSuspendExpr *, unsigned> ResumeOf;
   /// The resume blocks the lowering went on in.
   llvm::DenseSet<unsigned> Entered;
@@ -1132,6 +1135,7 @@ CInstruction &CLowering::emit(EOp Op, unsigned Ctx, const Stmt *Source) {
   Made.Source = Source;
   Made.Anchor = anchorOf(Ctx, Source);
   Made.Context = Ctx;
+  Made.bSuspending = Suspending != nullptr;
   sequencing(Ctx, Source, Made);
   return Made;
 }
@@ -3419,11 +3423,14 @@ void CLowering::suspensionStep(unsigned Ctx, const Expr *E) {
              {NotReady, EEdge::Normal}},
             ETerminator::Branch, Values.lookup({Ctx, E}), Suspension);
     Current = NotReady;
+    Suspending = Suspension;
     return;
   }
   const CoroutineSuspendExpr *Suspension = SuspendOf.lookup(E);
   if (!Suspension)
     return;
+  if (Suspending == Suspension)
+    Suspending = nullptr;
   unsigned &Resume = ResumeOf[Suspension];
   if (!Resume)
     Resume = IR.block();
