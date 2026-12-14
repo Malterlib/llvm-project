@@ -1169,8 +1169,9 @@ derived from ``NMib::NConcurrency::CActor`` is an actor.
   - a ``unique`` local, or one made in the function from a new object (a
     ``new`` expression, a function of ``ConstructionFunctions``), owns its own.
     That holds only where nothing else may have given it a value on a way from
-    its making: a call given it by a changeable reference or pointer, an
-    assignment, its address kept where it isn't followed;
+    its making to the use: a call given it by a changeable reference or
+    pointer, an assignment, its address kept where it isn't followed before
+    the use. What it is given to after the use doesn't matter;
   - a ``shared``, ``weak`` or ``pointer`` local set any other way, by a call's
     result, through an out-parameter, from a by-value parameter, refers to what
     can't be told. It may be the actor's own state, so a removal through it is
@@ -1249,8 +1250,12 @@ template's parameters and is made of the holder's class: ``T &``, ``T *``,
 ``TCVector<T> &``, the object of ``TCMyOptional<T>``, at any depth of template
 arguments, ``TCStorage<TCSharedPointer<T>>``, the storage of a future's
 result. A closure written in a template's instantiation is made of what it
-captures, not of its ``this``. What it reaches along that type's own structure
-is reached generically.
+captures, not of its ``this``, and is generic code of what that instantiation is
+made of: the enclosing function's and classes' template arguments, at any
+depth; the future and promise templates' own closures are generic code of the
+holder they were instantiated for, whatever they capture, and the user's call
+of the template is judged. What it reaches along that type's own structure,
+the closure's captures among it, is reached generically.
 
 The code of the actor's own class and of the holder's own class, a class that
 itself declares an annotated collection, is never generic code. Neither is a
@@ -1922,7 +1927,10 @@ key that it made fresh for the entry. All of these must hold:
      describe, don't. The own object's unique owner of its pimpl, read on the own object,
      ``mp_pInternal->m_Owned``, is the same object across suspensions alike;
      an owner's own function that isn't const, called on it (an assignment,
-     a reset), is a write of it the check sees, whatever its body;
+     a reset), is a write of it the check sees, whatever its body. A closure
+     made with the own object (``[this, Key]``) is no write of the member: it
+     reads the member when it runs, so the writes of the member on a way from
+     its making count, and its own body where it writes the member;
 
 
    - in an element of a listed collection by a constant key,

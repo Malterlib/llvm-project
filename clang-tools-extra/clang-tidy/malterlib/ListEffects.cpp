@@ -1458,6 +1458,24 @@ bool genericParameter(const FunctionDecl *Function, unsigned Index,
          !ownCodeOf(Function, Holder);
 }
 
+bool closureInGenericInstantiation(const FunctionDecl *Function,
+                                   const CXXRecordDecl *Holder,
+                                   const ASTContext &Context) {
+  const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Function);
+  if (!Method || !Holder || !Method->getParent()->isLambda() ||
+      !writtenInInstantiation(Method->getParent()))
+    return false;
+  // (What the enclosing instantiations are made of, from the closure class
+  // outwards: not the closure's own call operator's arguments, a generic
+  // lambda's, which are its parameters' (genericParameter).)
+  llvm::SmallPtrSet<const clang::Type *, 16> Types;
+  instantiationTypes(Method->getParent(), Types);
+  const QualType Of = Context.getCanonicalTagType(Holder);
+  return Types.contains(
+             Of.getCanonicalType().getUnqualifiedType().getTypePtr()) &&
+         !ownCodeOf(Function, Holder);
+}
+
 bool dependentMember(const FieldDecl *Field) {
   const auto *Class = Field ? dyn_cast<CXXRecordDecl>(Field->getParent()) : nullptr;
   const CXXRecordDecl *Pattern =

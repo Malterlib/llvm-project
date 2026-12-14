@@ -1205,6 +1205,10 @@ private:
   std::optional<bool> bFreshKeys;
   llvm::DenseMap<unsigned, llvm::SmallVector<CReachingStore, 2>> KeyWritesOf;
   llvm::DenseSet<unsigned> KeyEscapes;
+  /// Where each place of KeyEscapes has its address used other than as a
+  /// call's or construction's operand: the made-new owner proof looks only at
+  /// the way from the owner's making to the use (ownerNewAtUse).
+  llvm::DenseMap<unsigned, llvm::SmallVector<CReachingStore, 2>> KeyEscapeAt;
   /// Of the Owner rule's gap: the ends of scope guards in KeyWritesOf (a
   /// guard's end runs its closure), by instruction and key place: the
   /// closure's capture of the key. A write only if the closure removes by
@@ -11943,26 +11947,6 @@ bool CVerification::genericRoot(unsigned Place, QualType Type) const {
   case ERoot::MakerObject:
     return false;
   }
-  if (Changed.Root != ERoot::This) {
-    if (!Parameter)
-      return false;
-    Function = dyn_cast<FunctionDecl>(Parameter->getDeclContext());
-    Index = Parameter->getFunctionScopeIndex();
-  }
-  if (!Function)
-    return false;
-  // Along the type's own structure: no pointer loaded from a member of a
-  // type that isn't the template's (`_Registry.m_pApp->mp_State` of a
-  // `CRegistry &`).
-  // (A dereference right after the parameter's or another dereference is
-  // the declared type's own, `T **`.)
-  for (size_t j = Start; j < Changed.Path.size(); ++j)
-    if (Changed.Path[j].Kind == EStep::Deref &&
-        !(j == Start || Changed.Path[j - 1].Kind == EStep::Deref ||
-          (Changed.Path[j - 1].Kind == EStep::Field &&
-           dependentMember(dyn_cast_or_null<FieldDecl>(
-               Changed.Path[j - 1].Declaration)))))
-      return false;
   // (The holder classes of genericCallee, the other side: the one
   // predicate.)
   llvm::SmallVector<const CXXRecordDecl *, 4> Classes;
@@ -11999,6 +11983,44 @@ bool CVerification::genericRoot(unsigned Place, QualType Type) const {
       }
     }
   }
+  // (Assignment 82, the coordinator's decision on F2: a closure written in a
+  // template's instantiation is generic code of what that instantiation is
+  // made of, at any depth (T14), as well as of its own captures: the future
+  // and promise templates' internal closures are generic code of the holder
+  // they were instantiated for, whatever the closure captures; the user's
+  // call of the template is judged.)
+  const bool bClosure = llvm::any_of(Classes, [&](const CXXRecordDecl *Class) {
+    return closureInGenericInstantiation(
+        dyn_cast_or_null<FunctionDecl>(IR.Owner), Class, Context);
+  });
+  if (Changed.Root != ERoot::This && !bClosure) {
+    if (!Parameter)
+      return false;
+    Function = dyn_cast<FunctionDecl>(Parameter->getDeclContext());
+    Index = Parameter->getFunctionScopeIndex();
+  }
+  if (!Function && !bClosure)
+    return false;
+  // Along the type's own structure: no pointer loaded from a member of a
+  // type that isn't the template's (`_Registry.m_pApp->mp_State` of a
+  // `CRegistry &`).
+  // (A dereference right after the parameter's or another dereference is
+  // the declared type's own, `T **`.)
+  // (Of such a closure, its captures are the instantiation's too: a pointer
+  // it captured is of the structure it was made with.)
+  auto Structural = [&](const FieldDecl *Field) {
+    return dependentMember(Field) ||
+           (bClosure && Field && Field->getParent()->isLambda());
+  };
+  for (size_t j = Start; j < Changed.Path.size(); ++j)
+    if (Changed.Path[j].Kind == EStep::Deref &&
+        !(j == Start || Changed.Path[j - 1].Kind == EStep::Deref ||
+          (Changed.Path[j - 1].Kind == EStep::Field &&
+           Structural(dyn_cast_or_null<FieldDecl>(
+               Changed.Path[j - 1].Declaration)))))
+      return false;
+  if (bClosure)
+    return true;
   return llvm::any_of(Classes, [&](const CXXRecordDecl *Class) {
     return genericParameter(Function, Index, Class, Context);
   });
@@ -12888,9 +12910,36 @@ bool CVerification::ownerNewAtUse(unsigned Owner) {
       !referringOwner(classOf(Solver.placeType(Owner))))
     return true;
   freshKeyIndex();
-  if (KeyEscapes.contains(Owner))
-    return false;
   const auto It = KeyWritesOf.find(Owner);
+  // (Its address used where this index can't see what writes it (stored,
+  // converted): only where such a use is on a way to this use, past no end
+  // of the owner (Assignment 82, the coordinator's decision on F8: the proof
+  // looks at the way from the owner's making to the use; what the owner is
+  // given to after the use doesn't matter. A use of the address before a
+  // making on such a way stays: a making writes the same storage.)
+  if (const auto Escapes = KeyEscapeAt.find(Owner);
+      Escapes != KeyEscapeAt.end()) {
+    llvm::SmallVector<CReachingStore, 8> Stores(Escapes->second.begin(),
+                                                Escapes->second.end());
+    if (It != KeyWritesOf.end())
+      for (const CReachingStore &Each : It->second)
+        if (Each.Made->Op == EOp::Ends || Each.Made->Op == EOp::EndLife)
+          Stores.push_back({Each.Block, Each.Index, Each.Made, true});
+    llvm::stable_sort(Stores, [](const CReachingStore &A,
+                                 const CReachingStore &B) {
+      return std::make_pair(A.Block, A.Index) < std::make_pair(B.Block, B.Index);
+    });
+    llvm::SmallVector<const CInstruction *, 4> Reaching;
+    reachingIn(Stores, {CurrentBlock, CurrentIndex}, Reaching);
+    if (llvm::any_of(Reaching, [&](const CInstruction *Each) {
+          return Each == ReachingAll ||
+                 llvm::any_of(Escapes->second,
+                              [&](const CReachingStore &Escape) {
+                                return Escape.Made == Each;
+                              });
+        }))
+      return false;
+  }
   if (It == KeyWritesOf.end())
     return true;
   llvm::SmallVector<const CInstruction *, 4> Writes;
@@ -13684,8 +13733,12 @@ void CVerification::freshKeyIndex() {
       if (Made.Op != EOp::Call && Made.Op != EOp::Construct)
         for (const COperand &Operand : Made.Operands)
           if (Operand.Kind == EOperand::Address) {
-            if (!bCaptureBinding)
+            if (!bCaptureBinding) {
               KeyEscapes.insert(Operand.Id);
+              if (auto &At = KeyEscapeAt[Operand.Id];
+                  At.empty() || At.back().Made != &Made)
+                At.push_back({Block, Index, &Made, false});
+            }
             // (F5 (d), by writes: bound to a closure whose roots don't
             // write it (D1b, closureWrites): a read, as a call given it by
             // a reference to const is.)
@@ -14454,6 +14507,74 @@ bool CVerification::sameWrites(unsigned Place,
         return false;
       }
     });
+    // (A closure made here, its capture bound to the object or to a pointer
+    // to it, is no write of the member itself: the closure reads the member
+    // when it runs, any time from its making on, so it stands for the writes
+    // of the member on a way from its making (the maker re-pointing it after
+    // the removing closure was made), and is a write where its own body
+    // writes the member (writesField of each call operator the unit has; one
+    // not instantiated here can't be told: a write). Assignment 82, P02:
+    // `[this, SubscriptionID]` of a pimpl's `g_ActorSubscription` cleanup,
+    // which removes from what the unique owner owns, made last.)
+    auto Binding = [&](const CReachingStore &Each) -> const CXXRecordDecl * {
+      if (!Each.Made || Each.Made->Op != EOp::Store ||
+          Each.Made->Target.Kind != EOperand::Place ||
+          !isCaptureMember(Solver.place(Each.Made->Target.Id)))
+        return nullptr;
+      const CPlace &Into = Solver.place(Each.Made->Target.Id);
+      const auto *Capture =
+          !Into.Path.empty() && Into.Path.back().Kind == EStep::Field
+              ? dyn_cast_or_null<FieldDecl>(Into.Path.back().Declaration)
+              : nullptr;
+      const auto *Closure =
+          Capture ? dyn_cast<CXXRecordDecl>(Capture->getParent()) : nullptr;
+      return Closure && Closure->isLambda() ? Closure : nullptr;
+    };
+    auto BodyWrites = [&](const CXXRecordDecl *Closure) {
+      const CXXMethodDecl *Operator = Closure->getLambdaCallOperator();
+      if (!Operator || !Field)
+        return true;
+      llvm::SmallVector<const FunctionDecl *, 2> Bodies;
+      if (const FunctionTemplateDecl *Template =
+              Operator->getDescribedFunctionTemplate())
+        for (const FunctionDecl *Specialization : Template->specializations())
+          Bodies.push_back(Specialization);
+      else
+        Bodies.push_back(Operator);
+      return Bodies.empty() ||
+             llvm::any_of(Bodies, [&](const FunctionDecl *Body) {
+               return !Body->isDefined() || writesField(Body, Field);
+             });
+    };
+    // (Whether \p Later is on a way from \p Made.)
+    auto After = [&](const CReachingStore &Made, const CReachingStore &Later) {
+      if (Later.Block == Made.Block && Later.Index > Made.Index)
+        return true;
+      llvm::BitVector Seen(IR.Blocks.size());
+      llvm::SmallVector<unsigned, 16> Work;
+      for (const CEdge &Edge : IR.Blocks[Made.Block].Successors)
+        if (Edge.Block < IR.Blocks.size() && !Seen.test(Edge.Block)) {
+          Seen.set(Edge.Block);
+          Work.push_back(Edge.Block);
+        }
+      while (!Work.empty())
+        for (const CEdge &Edge : IR.Blocks[Work.pop_back_val()].Successors)
+          if (Edge.Block < IR.Blocks.size() && !Seen.test(Edge.Block)) {
+            Seen.set(Edge.Block);
+            Work.push_back(Edge.Block);
+          }
+      return Seen.test(Later.Block);
+    };
+    llvm::SmallVector<CReachingStore, 4> Kept;
+    for (const CReachingStore &Each : All) {
+      const CXXRecordDecl *Closure = Binding(Each);
+      if (!Closure || BodyWrites(Closure) ||
+          llvm::any_of(All, [&](const CReachingStore &Other) {
+            return !Binding(Other) && After(Each, Other);
+          }))
+        Kept.push_back(Each);
+    }
+    All = std::move(Kept);
   }
   llvm::SmallVector<const CInstruction *, 4> AtFirst, AtSecond;
   reachingIn(All, First, AtFirst);

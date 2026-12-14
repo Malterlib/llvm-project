@@ -266,6 +266,18 @@ bool madeWith(QualType Type,
 bool genericParameter(const FunctionDecl *Function, unsigned Index,
                       const CXXRecordDecl *Holder, const ASTContext &Context);
 
+/// Whether \p Function is the call operator of a closure (or of a closure
+/// written in one) written in an instantiation of a template whose template
+/// arguments (the enclosing functions' and classes', at any depth,
+/// instantiationTypes) are made of \p Holder, and is not the own code of
+/// \p Holder's class or of an actor (genericParameter's exclusion): such a
+/// closure is generic code of the holder as its enclosing instantiation is
+/// (T14), whatever it captures; what it does to the holder is judged at the
+/// user's call of the template.
+bool closureInGenericInstantiation(const FunctionDecl *Function,
+                                   const CXXRecordDecl *Holder,
+                                   const ASTContext &Context);
+
 /// Whether \p Field is a member of a class template's specialization that the
 /// pattern declares with a type depending on its parameters: a pointer
 /// stored there is part of the structure generic code is given.
