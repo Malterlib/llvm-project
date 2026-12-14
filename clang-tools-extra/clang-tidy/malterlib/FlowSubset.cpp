@@ -94,14 +94,18 @@ CClassSupport supportOf(const Stmt *S) {
   case Stmt::SEHLeaveStmtClass:
   case Stmt::SEHTryStmtClass:
     return Refused("an SEH statement");
+  // (Assignment 82: `@autoreleasepool`, `@synchronized`, `for (id x in c)`
+  // and `@throw` are lowered; `@try` isn't: the lowering routes exceptions
+  // only to a C++ `try`, and clang's graph has no `@finally`.)
   case Stmt::ObjCAtCatchStmtClass:
   case Stmt::ObjCAtFinallyStmtClass:
+  case Stmt::ObjCAtTryStmtClass:
+    return Refused("an Objective-C statement");
   case Stmt::ObjCAtSynchronizedStmtClass:
   case Stmt::ObjCAtThrowStmtClass:
-  case Stmt::ObjCAtTryStmtClass:
   case Stmt::ObjCAutoreleasePoolStmtClass:
   case Stmt::ObjCForCollectionStmtClass:
-    return Refused("an Objective-C statement");
+    return Supported;
   case Stmt::CapturedStmtClass:
     return Refused("a captured statement");
   case Stmt::DeferStmtClass:

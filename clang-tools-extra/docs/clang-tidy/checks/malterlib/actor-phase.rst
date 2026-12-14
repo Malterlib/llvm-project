@@ -1238,6 +1238,18 @@ types: the collection or a holder given by a non-const reference or pointer is
 given away; given by a reference or pointer to const, or by value, it is read.
 What a message send returns can't be told: it is no view of what it was given.
 
+The Objective-C statements are the constructs they correspond to for this
+rule: ``@autoreleasepool`` is its body; ``@synchronized (Object)`` takes the
+lock by a call of code that isn't known given ``Object``, then runs its body;
+``for (id Element in Collection)`` is a loop whose element, an Objective-C
+object pointer, is no view, the collection given to the enumeration, code
+that isn't known; ``@throw`` is a throw.
+
+.. decided 2026-12-14, not yet in the binary: ``@try`` with ``@catch`` and
+   ``@finally`` lowered as a block whose exceptions may reach each handler,
+   ``@finally`` run on every way out. Until then a function that uses it is
+   not analysed (section 6, F6).
+
 A call through a function wrapper (``std::function``, ``TCFunction``) is such
 an indirect call: what the closure it holds returns isn't followed, and the
 closure is judged where it is given to the wrapper (stated limit L11).
@@ -2811,8 +2823,12 @@ member of a named class.
 .. decided 2026-12-12 (NY18), not yet in the binary: the refusal for an
    object too large for the solver's cells.
 
-The checks' general refusals, for constructs that no check analyses, are
-documented with the checks. With ``DebugPhaseRows`` `union`, the walk's
+**F6. A construct no check analyses.** "the address of a label" (a computed
+``goto``), "a variably modified type" (a variable-length array), and, until
+it is built (T13), "an Objective-C statement" for ``@try``, ``@catch`` and
+``@finally``. Instead: write the function without it.
+
+The checks' other general refusals are documented with the checks. With ``DebugPhaseRows`` `union`, the walk's
 reports in a function that only the rows refuse stay, and the other rules of
 the checks analyse it as they do without this rule.
 

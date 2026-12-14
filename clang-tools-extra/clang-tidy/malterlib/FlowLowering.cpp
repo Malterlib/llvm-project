@@ -2233,7 +2233,7 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
           CurrentElement = S;
         lowerElement(Ctx, S);
         CurrentElement = Enclosing;
-        EndsInThrow = isa<CXXThrowExpr>(S);
+        EndsInThrow = isa<CXXThrowExpr>(S) || isa<ObjCAtThrowStmt>(S);
         EndsInCoreturn = isa<CoreturnStmt>(S);
         // The temporaries whose full expression it ends.
         if (!EndsInThrow)
@@ -5770,7 +5770,53 @@ STRUCTURAL(DoStmt)
 STRUCTURAL(CompoundStmt)
 STRUCTURAL(CXXTryStmt)
 STRUCTURAL(CXXForRangeStmt)
+// (Assignment 82) `@autoreleasepool`: the graph has its body in place; the
+// pool's push and pop touch nothing of the program's.
+STRUCTURAL(ObjCAutoreleasePoolStmt)
 #undef STRUCTURAL
+
+// (Assignment 82) `for (id Object in Collection)`, the element the graph puts
+// in the loop's condition block: the loop's branch is the graph's (either
+// way); the element is an Objective-C object pointer, never a view of a C++
+// object, so what the enumeration gives it is no view; the collection, an
+// Objective-C object, is given to the enumeration, code that isn't known,
+// which keeps nothing of the program's C++ objects.
+COperand CLowering::of(unsigned, const ObjCForCollectionStmt *) { return {}; }
+
+// (Assignment 82) `@synchronized (Object) { ... }`, the element the graph puts
+// after the object's evaluation, before the body: taking the lock is a call of
+// code that isn't known given the object (ECall::Message, as a message send);
+// it can throw. Its release at the body's end gives nothing more.
+COperand CLowering::of(unsigned Ctx, const ObjCAtSynchronizedStmt *S) {
+  const Expr *Object = S->getSynchExpr();
+  COperand Value = valueOf(Ctx, Object);
+  if (Object->isGLValue())
+    Value = addressOf(Ctx, Object, Value);
+  CInstruction &Made = emit(EOp::Call, Ctx, S);
+  Made.Kind = static_cast<uint8_t>(ECall::Message);
+  Made.Operands.push_back(Value);
+  Made.OperandSources.push_back(Object);
+  Made.OperandOwnTypes.push_back(ownTypesOf(Object));
+  throwing(Ctx, S);
+  return {};
+}
+
+// (Assignment 82) `@throw Object;`: a throw (LOWERING.md §5.6) of an
+// Objective-C object pointer, a value that is no view: where it goes is the
+// route of any exception from here. (`@throw;` is only in an `@catch`, which
+// stays refused.)
+COperand CLowering::of(unsigned Ctx, const ObjCAtThrowStmt *S) {
+  if (const Expr *Thrown = S->getThrowExpr())
+    valueOf(Ctx, Thrown);
+  emit(EOp::Throw, Ctx, S);
+  if (Exceptions) {
+    const unsigned Thrower = Current;
+    throwing(Ctx, S);
+    // Only the exceptional way leaves a throw.
+    IR.Blocks[Thrower].Successors.erase(IR.Blocks[Thrower].Successors.begin());
+  }
+  return {};
+}
 
 // What isn't modelled, an `unknown` over its operands (LOWERING.md §9):
 // inline assembly (not `asm goto`), the Objective-C expressions that run no
@@ -5808,11 +5854,7 @@ REFUSED(SEHTryStmt)
 REFUSED(SEHLeaveStmt)
 REFUSED(SEHFinallyStmt)
 REFUSED(SEHExceptStmt)
-REFUSED(ObjCForCollectionStmt)
-REFUSED(ObjCAutoreleasePoolStmt)
 REFUSED(ObjCAtTryStmt)
-REFUSED(ObjCAtThrowStmt)
-REFUSED(ObjCAtSynchronizedStmt)
 REFUSED(ObjCAtFinallyStmt)
 REFUSED(ObjCAtCatchStmt)
 REFUSED(DeferStmt)
