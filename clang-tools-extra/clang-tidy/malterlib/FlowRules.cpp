@@ -13076,9 +13076,21 @@ void CVerification::entriesHandOut(const CInstruction &Made, EEntriesHow How,
   // A removal (R1): what it is reached through, the operand judged.
   if (How == EEntriesHow::Removed && Made.Op != EOp::Pointer) {
     if (const COperand *Removed = FreshRemovalOperand) {
-      if (Removed->Kind == EOperand::Register &&
-          Removed->Id < IR.RegisterSources.size())
-        Finding.ThroughValue = IR.RegisterSources[Removed->Id];
+      // (The value it is reached through: past the steps that keep what a
+      // pointer designates, a member, a base, a dereference.)
+      COperand Through = *Removed;
+      for (unsigned n = 0; n < 8; ++n) {
+        const CInstruction *Defined = definition(Through);
+        if (!Defined || !stepBase(*Defined) ||
+            (Defined->Op != EOp::Field && Defined->Op != EOp::Base &&
+             Defined->Op != EOp::Deref) ||
+            stepBase(*Defined).Kind != EOperand::Register)
+          break;
+        Through = stepBase(*Defined);
+      }
+      if (Through.Kind == EOperand::Register &&
+          Through.Id < IR.RegisterSources.size())
+        Finding.ThroughValue = IR.RegisterSources[Through.Id];
       Finding.ThroughLocal = throughLocal(*Removed);
     }
     return;
