@@ -10910,6 +10910,56 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
     // keeps is given away. (Not of a placement function, which the row
     // above judges: its body's conversion is how it makes or writes the
     // object.)
+    // (A function of an intrusive collection's own class, or of a base of
+    // it, called on such a collection (every place its object can be is in
+    // an object of a class declared DMibIntrusiveCollection, past the base
+    // steps the call takes it through): what it converts is the links of the
+    // objects it is given, which it only links (ESilent::IntrusiveLinks).
+    // Asked only of a callee that converts what it is given.)
+    std::optional<bool> IntrusiveLinks;
+    auto LinksOnly = [&]() -> bool {
+      if (IntrusiveLinks)
+        return *IntrusiveLinks;
+      IntrusiveLinks = false;
+      if (Made.Op != EOp::Call || !CalledMethod || CalledShift != 1 ||
+          Made.Operands.empty())
+        return false;
+      const CXXRecordDecl *Declaring = CalledMethod->getParent();
+      const COperand &Object = Made.Operands[0];
+      llvm::SmallVector<int, 2> Places;
+      if (Object.Kind == EOperand::Place || Object.Kind == EOperand::Object ||
+          Object.Kind == EOperand::Address)
+        Places.push_back(static_cast<int>(Object.Id));
+      else
+        for (const CTarget &Target : Solver.valueOf(S, Object).Targets)
+          Places.push_back(Target.kind() == ETarget::Place
+                               ? static_cast<int>(Target.id())
+                               : -1);
+      if (Places.empty())
+        return false;
+      for (int Up : Places) {
+        bool bCollection = false;
+        while (Up >= 0 && !bCollection) {
+          const QualType Type = Solver.placeType(static_cast<unsigned>(Up));
+          const CXXRecordDecl *Class =
+              Type.isNull() ? nullptr
+                            : Type.getNonReferenceType()->getAsCXXRecordDecl();
+          bCollection = Class && Class->hasDefinition() &&
+                        intrusiveCollection(Class) &&
+                        (Class->getCanonicalDecl() ==
+                             Declaring->getCanonicalDecl() ||
+                         Class->isDerivedFrom(Declaring));
+          const CPlace &Place = Solver.place(static_cast<unsigned>(Up));
+          Up = !Place.Path.empty() && Place.Path.back().Kind == EStep::Base
+                   ? Solver.parentOf(static_cast<unsigned>(Up))
+                   : -1;
+        }
+        if (!bCollection)
+          return false;
+      }
+      IntrusiveLinks = true;
+      return true;
+    };
     for (const bool bChangeable : {false, true}) {
       llvm::SmallVector<std::pair<unsigned, CValue>, 2> Converts;
       if (placementOfCallee(Called) != EPlacement::None) {
@@ -10918,6 +10968,10 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
       }
       if (!Solver.calleeConversions(S, Made, bChangeable, Converts)) {
         silent(ESilent::CalleeConvertsNothing, Made);
+        continue;
+      }
+      if (LinksOnly()) {
+        silent(ESilent::IntrusiveLinks, Made);
         continue;
       }
       for (const auto &[Position, Value] : Converts) {
@@ -13009,6 +13063,7 @@ llvm::StringRef silentName(ESilent Reason) {
     D(JudgedAbove)
     D(GivesBack)
     D(CalleeConvertsNothing)
+    D(IntrusiveLinks)
     D(ConstConversion)
     D(CastBack)
     D(StoreFollowed)

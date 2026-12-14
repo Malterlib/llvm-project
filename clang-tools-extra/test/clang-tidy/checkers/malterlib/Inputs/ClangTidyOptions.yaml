@@ -257,6 +257,10 @@ EntryAddingMethods:
   - 'NA69B::TCMap::operator[]=entry'
   - 'NA69B::TCMap::f_TryEmplace/1=entry'
   - 'NA69B::TCMap::f_TryEmplace/2=entry,1'
+  # (Assignment 83) The definition's pool example (actor-phase.rst R7, its
+  # compilable twin): the model of the framework's TCLinkedList, whose
+  # f_InsertLast is built in as adding an entry.
+  - 'NDocPool::TCLinkedList::f_InsertLast=entry'
 # The functions that make a key that no other entry of a collection has.
 FreshKeyFunctions:
   - fg_RandomID

@@ -589,6 +589,14 @@ enum class ESilent : uint8_t {
   /// what it is given in its own unit (the stated limit of bodiless
   /// functions that aren't generic).
   CalleeConvertsNothing,
+  /// The callee is a function of an intrusive collection's own class (or of a
+  /// base of it), called on an object of a class declared
+  /// DMibIntrusiveCollection: it links the objects it is given and never
+  /// copies or owns them (the axiom, trusted), so what its body converts of
+  /// them is the computing of their links. Linking a node into an intrusive
+  /// collection is an addition to that collection, no change of what owns
+  /// the node (the coordinator's decision, Assignment 83).
+  IntrusiveLinks,
   /// A conversion to a pointer to const, or one that keeps the address as a
   /// pointer the solver follows (EConversion::None): it only reads.
   ConstConversion,

@@ -2195,6 +2195,8 @@ pointers is verified at each removal.
 
   struct CInternal : CActorInternal
   {
+    CInternal(CInternal const &) = delete;
+    CInternal &operator=(CInternal const &) = delete;
     TCMap<CAddress, CListenState> m_Listen;
     DMibActorEntryCleared(m_Listen) CListenState *m_pPrimaryListen = nullptr;
   };
@@ -2292,6 +2294,12 @@ is particular to entries.
       mp_FreeConnectionPoolEntries.f_InsertLast(pEntry); // fine: a proven entry
     }
   };
+
+Linking an entry into an intrusive collection, a call of a function of a class
+declared ``DMibIntrusiveCollection`` (or of a base of it) on such a collection,
+is an addition to that collection, not a change of the collection that owns the
+entry: what its code does to the bytes of what it is given, finding their links
+by their offset, only links them (the class's promise).
 
 R7.1. Where. On members, and on parameters and results of member functions.
 These are misuses, reported at the declaration and credited nowhere:
