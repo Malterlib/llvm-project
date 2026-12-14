@@ -657,6 +657,8 @@ static llvm::StringRef contextName(EContext Kind) {
     return "filler";
   case EContext::Binding:
     return "binding";
+  case EContext::Finally:
+    return "finally";
   }
   return "?";
 }

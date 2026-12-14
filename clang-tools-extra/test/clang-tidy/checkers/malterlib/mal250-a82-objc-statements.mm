@@ -3,9 +3,9 @@
 // Assignment 82 (the tenth review's M1 to M5): the Objective-C statements are lowered as the C++ constructs they
 // correspond to for this analysis, no longer refused: `@autoreleasepool` its body; `@synchronized` a call of code that
 // isn't known given its object (the lock), then its body; `for (id x in c)` a loop over values that aren't views (an
-// Objective-C object pointer is no view of a C++ object); `@throw` a throw. `@try` (with `@catch` or `@finally`) stays
-// refused: the lowering routes exceptions only to a C++ `try`, and clang's graph has no `@finally` (the coordinator's
-// STOP, Assignment 82). Lines marked W must warn, C must stay clean.
+// Objective-C object pointer is no view of a C++ object); `@throw` a throw. `@try` (with `@catch` or `@finally`) stayed
+// refused in Assignment 82 (the coordinator's STOP); Assignment 83 lowers it (mal250-a83-objc-try.mm). Lines marked W
+// must warn, C must stay clean.
 #include "malterlib-actor-phase.h"
 using namespace NMib::NConcurrency;
 using CMap = TCMap<NMib::NStr::CStr, int>;
@@ -84,9 +84,9 @@ struct CApp : CPhaseActor
 	void f_Try()
 	{
 		@try
-// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'f_Try' is not analysed by the malterlib checks because it uses an Objective-C statement{{.*}}
 		{
-			mp_Items.f_Clear();
+			mp_Items.f_Clear(); // W (Assignment 83: `@try` lowered, mal250-a83-objc-try.mm)
+// CHECK-MESSAGES: :[[@LINE-1]]:4: warning: 'mp_Items' is declared to lose entries only in Destroy, but is{{.*}}
 		}
 		@catch (id Exception)
 		{

@@ -16,6 +16,7 @@
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ExprConcepts.h"
 #include "clang/AST/ExprObjC.h"
+#include "clang/AST/StmtObjC.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/Basic/SourceManager.h"
@@ -95,12 +96,11 @@ CClassSupport supportOf(const Stmt *S) {
   case Stmt::SEHTryStmtClass:
     return Refused("an SEH statement");
   // (Assignment 82: `@autoreleasepool`, `@synchronized`, `for (id x in c)`
-  // and `@throw` are lowered; `@try` isn't: the lowering routes exceptions
-  // only to a C++ `try`, and clang's graph has no `@finally`.)
+  // and `@throw` are lowered; Assignment 83: `@try`, `@catch` and `@finally`,
+  // the `@finally` spliced on each way out, LOWERING.md §5.14.)
   case Stmt::ObjCAtCatchStmtClass:
   case Stmt::ObjCAtFinallyStmtClass:
   case Stmt::ObjCAtTryStmtClass:
-    return Refused("an Objective-C statement");
   case Stmt::ObjCAtSynchronizedStmtClass:
   case Stmt::ObjCAtThrowStmtClass:
   case Stmt::ObjCAutoreleasePoolStmtClass:
@@ -543,6 +543,49 @@ private:
   }
 };
 
+/// (Assignment 83) A jump out of \p Finally's block: a `return` or
+/// `co_return`, a `break` or `continue` of a statement around the block, a
+/// `goto` to a label outside it. The lowering splices the block on each way
+/// out of its `@try` (LOWERING.md §5.14), and such a jump leaves that
+/// splice; none of the review's or the framework's code has one.
+static const Stmt *jumpOutOf(const ObjCAtFinallyStmt *Finally) {
+  llvm::DenseSet<const LabelDecl *> Labels;
+  struct CAt {
+    const Stmt *S;
+    unsigned Loops;
+    unsigned Switches;
+  };
+  llvm::SmallVector<CAt, 16> Work{{Finally->getFinallyBody(), 0, 0}};
+  llvm::SmallVector<CAt, 16> Jumps;
+  while (!Work.empty()) {
+    const CAt At = Work.pop_back_val();
+    if (!At.S || isa<LambdaExpr, BlockExpr>(At.S))
+      continue;
+    if (const auto *Label = dyn_cast<LabelStmt>(At.S))
+      Labels.insert(Label->getDecl());
+    if (isa<ReturnStmt, CoreturnStmt, BreakStmt, ContinueStmt, GotoStmt>(At.S))
+      Jumps.push_back(At);
+    const bool bLoop = isa<ForStmt, WhileStmt, DoStmt, CXXForRangeStmt,
+                           ObjCForCollectionStmt>(At.S);
+    const bool bSwitch = isa<SwitchStmt>(At.S);
+    for (const Stmt *Child : At.S->children())
+      Work.push_back({Child, At.Loops + (bLoop ? 1u : 0u),
+                      At.Switches + (bSwitch ? 1u : 0u)});
+  }
+  for (const CAt &At : Jumps) {
+    if (isa<ReturnStmt, CoreturnStmt>(At.S))
+      return At.S;
+    if (isa<BreakStmt>(At.S) && At.Loops + At.Switches == 0)
+      return At.S;
+    if (isa<ContinueStmt>(At.S) && At.Loops == 0)
+      return At.S;
+    if (const auto *Goto = dyn_cast<GotoStmt>(At.S);
+        Goto && !Labels.contains(Goto->getLabel()))
+      return At.S;
+  }
+  return nullptr;
+}
+
 void CSubsetWalk::walk(const Stmt *Top) {
   // Down, with an event on the way out to pop what a node pushed.
   struct CEvent {
@@ -573,6 +616,9 @@ void CSubsetWalk::walk(const Stmt *Top) {
     const CClassSupport Support = supportOf(S);
     if (Support.Support == ESupport::Refused)
       refuse(Support.Reason, S);
+    if (const auto *Finally = dyn_cast<ObjCAtFinallyStmt>(S))
+      if (const Stmt *Jump = jumpOutOf(Finally))
+        refuse("a jump out of an @finally block", Jump);
     // An expression clang left depending on a template parameter in a
     // definition that isn't a template's pattern (its instantiations are
     // the roots): nothing lowers it (CONTRACTS.md §2.5.0 after the ninth

@@ -16,6 +16,7 @@
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ExprConcepts.h"
 #include "clang/AST/ParentMapContext.h"
+#include "clang/AST/StmtObjC.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/AST/Attr.h"
 #include "llvm/ADT/BitVector.h"
@@ -277,9 +278,9 @@ static bool isWithin(const CFunctionIR &IR, ASTContext &Context,
 /// context \p Ctx goes to, found from the statements and the contexts alone
 /// (not from what the lowering recorded); null when it leaves the root's
 /// body (to its unwind exit, a coroutine's `unhandled_exception`).
-static const CXXTryStmt *expectedTry(const CFunctionIR &IR, ASTContext &Context,
-                                     const Stmt *Source, unsigned Ctx,
-                                     bool &bTerminates) {
+static const Stmt *expectedTry(const CFunctionIR &IR, ASTContext &Context,
+                               const Stmt *Source, unsigned Ctx,
+                               bool &bTerminates) {
   // A `noexcept` boundary before a `try` (an in-place lambda's call
   // operator, the function's own outside a coroutine): `std::terminate`.
   bTerminates = false;
@@ -298,6 +299,14 @@ static const CXXTryStmt *expectedTry(const CFunctionIR &IR, ASTContext &Context,
           // From its block, not from a handler.
           if (!Previous.get<CXXCatchStmt>())
             return Try;
+        // (Assignment 83) An `@try`: from its body; from a handler of one
+        // with an `@finally`, that `@finally` (LOWERING.md §5.14).
+        if (const auto *Try = Node.get<ObjCAtTryStmt>()) {
+          if (Previous.get<Stmt>() == Try->getTryBody())
+            return Try;
+          if (Previous.get<ObjCAtCatchStmt>() && Try->getFinallyStmt())
+            return Try->getFinallyStmt();
+        }
         if (Node.get<FunctionDecl>() || Node.get<BlockDecl>() ||
             Node.get<ObjCMethodDecl>() || Node.get<TranslationUnitDecl>())
           break;
@@ -406,6 +415,9 @@ public:
         if (const auto *Catch = dyn_cast<CXXCatchStmt>(S))
           if (const VarDecl *Variable = Catch->getExceptionDecl())
             DeclaredBy[Variable] = S;
+        if (const auto *Catch = dyn_cast<ObjCAtCatchStmt>(S))
+          if (const VarDecl *Variable = Catch->getCatchParamDecl())
+            DeclaredBy[Variable] = S;
         if (const auto *Lambda = dyn_cast<LambdaExpr>(S)) {
           Functions.insert(Lambda->getCallOperator());
           // Of a generic lambda called in place, the specialization the
@@ -432,7 +444,7 @@ public:
   /// not declared in the root's statements.
   const Stmt *scopeOf(const VarDecl *Variable) const {
     const Stmt *At = DeclaredBy.lookup(Variable);
-    if (isa_and_nonnull<CXXCatchStmt>(At))
+    if (isa_and_nonnull<CXXCatchStmt, ObjCAtCatchStmt>(At))
       return At;
     // A declaration that is a loop's or a selection's substatement without
     // braces is in a block scope of its own, the substatement.
@@ -448,7 +460,7 @@ public:
     }
     for (At = At ? Parent.lookup(At) : nullptr; At; At = Parent.lookup(At))
       if (isa<CompoundStmt, IfStmt, SwitchStmt, WhileStmt, DoStmt, ForStmt,
-              CXXForRangeStmt, CXXCatchStmt>(At))
+              CXXForRangeStmt, CXXCatchStmt, ObjCAtCatchStmt>(At))
         return At;
     return nullptr;
   }
@@ -844,7 +856,7 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
   // exceptional edge; and where that edge goes: through its landing (one
   // `unwound`) to the handlers of the `try` the statements say (D2).
   // Of each throwing block, the `try` its exception goes to.
-  llvm::DenseMap<unsigned, const CXXTryStmt *> TargetTry;
+  llvm::DenseMap<unsigned, const Stmt *> TargetTry;
   for (unsigned iBlock = 0; iBlock < IR.Blocks.size(); ++iBlock) {
     const CBlock &Block = IR.Blocks[iBlock];
     unsigned Landing = ~0u;
@@ -957,7 +969,7 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
         To = Land.Successors[0].Block;
       }
       bool bTerminates = false;
-      const CXXTryStmt *Expected =
+      const Stmt *Expected =
           expectedTry(IR, Context, Made.Source, Made.Context, bTerminates);
       // To a terminate, nothing unwinds (the landing set isn't asked).
       if (!bTerminates)
@@ -982,12 +994,20 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
   for (unsigned iBlock = 0; bExceptions && iBlock < IR.Blocks.size();
        ++iBlock) {
     const CBlock &Block = IR.Blocks[iBlock];
-    const auto *Try = dyn_cast_or_null<CXXTryStmt>(Block.TerminatorStmt);
-    if (Block.Terminator != ETerminator::Dispatch || !Try)
+    const Stmt *Try = Block.TerminatorStmt;
+    const auto *ObjCTry = dyn_cast_or_null<ObjCAtTryStmt>(Try);
+    if (Block.Terminator != ETerminator::Dispatch ||
+        !isa_and_nonnull<CXXTryStmt, ObjCAtTryStmt>(Try))
       continue;
     bool bCatchesAll = false;
-    for (unsigned iHandler = 0; iHandler < Try->getNumHandlers(); ++iHandler)
-      bCatchesAll |= !Try->getHandler(iHandler)->getExceptionDecl();
+    if (const auto *CXXTry = dyn_cast<CXXTryStmt>(Try))
+      for (unsigned iHandler = 0; iHandler < CXXTry->getNumHandlers();
+           ++iHandler)
+        bCatchesAll |= !CXXTry->getHandler(iHandler)->getExceptionDecl();
+    // (Assignment 83) Of an `@try`: `@catch (...)`.
+    if (ObjCTry)
+      for (const ObjCAtCatchStmt *Catch : ObjCTry->catch_stmts())
+        bCatchesAll |= Catch->hasEllipsis();
     unsigned Landing = ~0u;
     for (const CEdge &Edge : Block.Successors)
       if (Edge.Kind == EEdge::Exception)
@@ -1023,7 +1043,11 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
       To = Land.Successors[0].Block;
     }
     bool bTerminates = false;
-    const CXXTryStmt *Expected = expectedTry(IR, Context, Try, Ctx, bTerminates);
+    // (Assignment 83) Of an `@try` with an `@finally`: that `@finally`.
+    const Stmt *Expected =
+        ObjCTry && ObjCTry->getFinallyStmt()
+            ? ObjCTry->getFinallyStmt()
+            : expectedTry(IR, Context, Try, Ctx, bTerminates);
     const CBlock &Target = IR.Blocks[To];
     const bool bDispatch = Target.Terminator == ETerminator::Dispatch;
     if (bTerminates != (Target.Terminator == ETerminator::Terminate))
@@ -1534,8 +1558,26 @@ void verifyIR(const CFunctionIR &IR, ASTContext &Context, bool bExceptions,
       bool bLeaves = !bKept[Object] && (Before[Object] & Alive);
       if (bLeaves && Target->second) {
         const auto [Source, Ctx] = MadeFor(Object, Thrower.Context);
-        bLeaves = isWithin(IR, Context, Source, Ctx,
-                           Target->second->getTryBlock());
+        // The statements whose objects an exception to it leaves: of a C++
+        // `try`, its block; of an `@try`, its body; of an `@finally`, the
+        // handlers of its `@try` (Assignment 83).
+        llvm::SmallVector<const Stmt *, 2> Regions;
+        if (const auto *Try = dyn_cast<CXXTryStmt>(Target->second))
+          Regions.push_back(Try->getTryBlock());
+        else if (const auto *Try = dyn_cast<ObjCAtTryStmt>(Target->second))
+          Regions.push_back(Try->getTryBody());
+        else if (isa<ObjCAtFinallyStmt>(Target->second))
+          // (Its `@try`: the one whose dispatch the IR has.)
+          for (const CBlock &Each : IR.Blocks)
+            if (const auto *Try =
+                    dyn_cast_or_null<ObjCAtTryStmt>(Each.TerminatorStmt);
+                Try && Try->getFinallyStmt() == Target->second)
+              for (const ObjCAtCatchStmt *Catch : Try->catch_stmts())
+                if (!llvm::is_contained(Regions, Catch))
+                  Regions.push_back(Catch);
+        bLeaves = llvm::any_of(Regions, [&](const Stmt *Region) {
+          return isWithin(IR, Context, Source, Ctx, Region);
+        });
       }
       if (bLeaves && !Listed.contains(Object))
         Stats.add("a landing that doesn't unwind a place it leaves",

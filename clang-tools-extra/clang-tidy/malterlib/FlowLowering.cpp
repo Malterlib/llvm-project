@@ -334,8 +334,10 @@ struct CChainSite {
   /// alive are those before it; -1 at the block's start.
   int Instruction = -1;
   /// The `try` whose handlers it goes to, or null of the function's exit;
-  /// the splice instance of the copy of it (CContext::Instance).
-  const CXXTryStmt *Try = nullptr;
+  /// the splice instance of the copy of it (CContext::Instance). A C++
+  /// `try`, an `@try`, or the `@finally` of an `@try` (what its handlers
+  /// throw, and what none of them catches, goes there first; triesOf).
+  const Stmt *Try = nullptr;
   unsigned TryInstance = 0;
   /// Whether it is a destruction while suspended.
   bool bDestroy = false;
@@ -369,8 +371,8 @@ struct CObjectInfo {
   bool bLocal = false;
   /// The context it was made in.
   unsigned Context = 0;
-  /// The `try` blocks it was made in, innermost first.
-  llvm::SmallVector<const CXXTryStmt *, 2> Tries;
+  /// The `try` blocks it was made in, innermost first (triesOf).
+  llvm::SmallVector<const Stmt *, 2> Tries;
   EObjectEnd End = EObjectEnd::Scope;
   /// Whether it is made only on some paths of its full expression (an arm
   /// of `?:`, the right of `&&` or `||`): its end is "if made".
@@ -541,13 +543,13 @@ private:
   /// root's own (of a coroutine, only on the ramp: what its body throws goes
   /// to `unhandled_exception`), where `std::terminate` is called.
   struct CRoute {
-    const CXXTryStmt *Try = nullptr;
+    const Stmt *Try = nullptr;
     /// The splice instance of the copy of Try (CChainSite::TryInstance).
     unsigned Instance = 0;
     bool bTerminates = false;
   };
   CRoute routeOf(unsigned Ctx, const Stmt *Source,
-                 const CXXTryStmt *Past = nullptr) const;
+                 const Stmt *Past = nullptr) const;
   SourceLocation anchorOf(unsigned Ctx, const Stmt *S) const;
 
   // Places and values.
@@ -673,8 +675,8 @@ private:
   /// contexts it is evaluated in (the call of an inlined lambda, the use of
   /// a default), and the function-try-block around a constructor's
   /// initializers.
-  llvm::SmallVector<const CXXTryStmt *, 2> triesAt(unsigned Ctx,
-                                                   const Stmt *Source);
+  llvm::SmallVector<const Stmt *, 2> triesAt(unsigned Ctx,
+                                             const Stmt *Source);
   /// A new block of its own for an exceptional or destroying edge from the
   /// current block, which the chain of \p Site fills.
   unsigned landing(CChainSite Site);
@@ -856,7 +858,20 @@ private:
   /// declarations.
   llvm::DenseMap<const Stmt *, const CXXForRangeStmt *> RangeLoops;
   /// The dispatch block of each copy of each `try`.
-  TCPerInstance<CXXTryStmt, unsigned> Dispatches;
+  TCPerInstance<Stmt, unsigned> Dispatches;
+  /// (Assignment 83) Of each `@try` with an `@finally` a graph was built
+  /// for: the marker its body starts with in the graph and that body
+  /// (graphOf); the statements of each one's body and handlers, by the
+  /// `@try`s they are in (finallyRegions); the markers.
+  llvm::DenseMap<const ObjCAtTryStmt *, std::pair<Stmt *, Stmt *>>
+      FinallyMarkers;
+  llvm::DenseMap<const Stmt *, llvm::SmallVector<const ObjCAtTryStmt *, 1>>
+      FinallyRegion;
+  llvm::DenseSet<const ObjCAtTryStmt *> FinallyRegionsMade;
+  llvm::DenseSet<const Stmt *> MarkerSet;
+  void finallyRegions(const ObjCAtTryStmt *Try);
+  /// The `@finally` of \p Try, spliced here in a context of its own.
+  void spliceFinally(unsigned Ctx, const ObjCAtTryStmt *Try);
   std::vector<CChainSite> Sites;
   std::vector<CObjectInfo> Objects;
   /// The object of each copy of each place: a local's place is its
@@ -953,6 +968,7 @@ unsigned CLowering::context(EContext Kind, const Stmt *Anchor,
   switch (Kind) {
   case EContext::InlinedLambda:
   case EContext::StaticInitializer:
+  case EContext::Finally:
     Made.Instance = Contexts.size();
     break;
   case EContext::Root:
@@ -1003,7 +1019,56 @@ std::unique_ptr<CFG> CLowering::graphOf(const Decl *Owner, const Stmt *Body,
   Options.AddCXXDefaultInitExprInCtors = true;
   // A virtual base is made only by the most derived class's constructor.
   Options.AddVirtualBaseBranches = true;
+  // (Assignment 83, the coordinator's design B) clang's graph has no
+  // `@finally` (CFG.cpp builds none for a body with one): each `@try` with
+  // one is built as the `@try` without it, its body starting with a marker
+  // (a block of the graph is then in the body even when it is empty), and
+  // the lowering splices the `@finally` on each way out of the body and the
+  // handlers (LOWERING.md §5.14). The statement tree is put back as it was
+  // right after the build (which asks for no parents).
+  llvm::SmallVector<std::tuple<ObjCAtTryStmt *, Stmt *, Stmt *>, 2> Restore;
+  {
+    llvm::SmallVector<const Stmt *, 32> Work{Body};
+    while (!Work.empty()) {
+      const Stmt *S = Work.pop_back_val();
+      if (!S)
+        continue;
+      // (A lambda's body is a graph of its own; its captures' initializers
+      // are this one's.)
+      if (const auto *Lambda = dyn_cast<LambdaExpr>(S)) {
+        for (const Expr *Init : Lambda->capture_inits())
+          Work.push_back(Init);
+        continue;
+      }
+      if (const auto *Try = dyn_cast<ObjCAtTryStmt>(S);
+          Try && Try->getFinallyStmt())
+        Restore.push_back({const_cast<ObjCAtTryStmt *>(Try),
+                           const_cast<Stmt *>(Try->getTryBody()),
+                           const_cast<ObjCAtFinallyStmt *>(
+                               Try->getFinallyStmt())});
+      for (const Stmt *Child : S->children())
+        Work.push_back(Child);
+    }
+  }
+  for (const auto &[Try, TryBody, Finally] : Restore) {
+    auto &[Marker, Wrapped] = FinallyMarkers[Try];
+    if (!Marker) {
+      Marker = IntegerLiteral::Create(Context, llvm::APInt(32, 0),
+                                      Context.IntTy, TryBody->getBeginLoc());
+      Stmt *Parts[] = {Marker, TryBody};
+      Wrapped = CompoundStmt::Create(Context, Parts, FPOptionsOverride(),
+                                     TryBody->getBeginLoc(),
+                                     TryBody->getEndLoc());
+      MarkerSet.insert(Marker);
+    }
+    Try->setTryBody(Wrapped);
+    Try->setFinallyStmt(nullptr);
+  }
   std::unique_ptr<CFG> Graph = buildGraph(Owner, Body, Context, Options);
+  for (const auto &[Try, TryBody, Finally] : llvm::reverse(Restore)) {
+    Try->setTryBody(TryBody);
+    Try->setFinallyStmt(Finally);
+  }
   // A part of the root clang can't build a graph for (an in-place lambda's
   // body, an expression): the root fails, whatever its fallback lowered
   // there (CONTRACTS.md §2.5.0 after the seventh audit: never analysed in
@@ -1794,9 +1859,9 @@ bool annotatedDeclaration(const Decl *Declared) {
 
 /// The `try`s whose blocks \p S is in, innermost first, also through the
 /// statements the contexts it is in are evaluated for.
-static llvm::SmallVector<const CXXTryStmt *, 2> triesOf(const Stmt *S,
-                                                        ASTContext &Context) {
-  llvm::SmallVector<const CXXTryStmt *, 2> Tries;
+static llvm::SmallVector<const Stmt *, 2> triesOf(const Stmt *S,
+                                                  ASTContext &Context) {
+  llvm::SmallVector<const Stmt *, 2> Tries;
   if (!S)
     return Tries;
   // The parents as the AST has them, implicit nodes included, whatever the
@@ -1818,6 +1883,15 @@ static llvm::SmallVector<const CXXTryStmt *, 2> triesOf(const Stmt *S,
     if (const auto *Try = dyn_cast<CXXTryStmt>(Parent);
         Try && Child == Try->getTryBlock())
       Tries.push_back(Try);
+    // (Assignment 83) An `@try`: from its body, its dispatch; from a handler
+    // of one with an `@finally`, that `@finally`, which runs on the way out
+    // and throws on (LOWERING.md §5.14).
+    if (const auto *Try = dyn_cast<ObjCAtTryStmt>(Parent)) {
+      if (Child == Try->getTryBody())
+        Tries.push_back(Try);
+      else if (isa<ObjCAtCatchStmt>(Child) && Try->getFinallyStmt())
+        Tries.push_back(Try->getFinallyStmt());
+    }
     Child = Parent;
   }
   return Tries;
@@ -1992,14 +2066,14 @@ static CFullExpressionEnd fullExpressionEnd(const Stmt *Made,
   }
 }
 
-llvm::SmallVector<const CXXTryStmt *, 2>
+llvm::SmallVector<const Stmt *, 2>
 CLowering::triesAt(unsigned Ctx, const Stmt *Source) {
   // From what it is in its context, then from where each context is
   // evaluated in the one around it.
-  llvm::SmallVector<const CXXTryStmt *, 2> Tries;
+  llvm::SmallVector<const Stmt *, 2> Tries;
   const Stmt *From = Source;
   for (unsigned At = Ctx;;) {
-    for (const CXXTryStmt *Each : triesOf(From, Context))
+    for (const Stmt *Each : triesOf(From, Context))
       if (!llvm::is_contained(Tries, Each))
         Tries.push_back(Each);
     if (At == 0)
@@ -2019,11 +2093,11 @@ unsigned CLowering::landing(CChainSite Site) {
 }
 
 CLowering::CRoute CLowering::routeOf(unsigned Ctx, const Stmt *Source,
-                                     const CXXTryStmt *Past) const {
+                                     const Stmt *Past) const {
   CRoute Route;
   const Stmt *From = Source;
   for (unsigned At = Ctx;;) {
-    for (const CXXTryStmt *Each : triesOf(From, Context))
+    for (const Stmt *Each : triesOf(From, Context))
       if (Each == Past)
         continue;
       else if (const auto It = enclosingEntry(Dispatches, At, Each);
@@ -2111,6 +2185,11 @@ SourceLocation CLowering::anchorOf(unsigned Ctx, const Stmt *S) const {
 
 void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
                            unsigned CoreturnTo) {
+  // (Assignment 83) The `@try`s with an `@finally` of this graph, and the
+  // blocks where their handlers' exceptions go (filled at the end).
+  llvm::SmallVector<const ObjCAtTryStmt *, 2> FinallyTries;
+  llvm::SmallVector<std::pair<const ObjCAtTryStmt *, unsigned>, 2>
+      FinallyHandlers;
   // The IR block each CFG block starts in, by the CFG block's id (0: none).
   std::vector<unsigned> StartOf(Graph.getNumBlockIDs(), 0);
   struct CStart {
@@ -2149,6 +2228,83 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
     if (const auto *Try =
             dyn_cast_or_null<CXXTryStmt>(Block->getTerminatorStmt()))
       Dispatches[{Contexts[Ctx].Instance, Try}] = Start.lookup(Block);
+    // (Assignment 83) An `@try`'s dispatch; of one with an `@finally`, the
+    // `@finally`'s too: the block where what its handlers throw, and what
+    // none of them catches, goes (filled below, after the graph's blocks).
+    if (const auto *Try =
+            dyn_cast_or_null<ObjCAtTryStmt>(Block->getTerminatorStmt())) {
+      Dispatches[{Contexts[Ctx].Instance, Try}] = Start.lookup(Block);
+      if (const ObjCAtFinallyStmt *Finally = Try->getFinallyStmt()) {
+        FinallyTries.push_back(Try);
+        if (Exceptions) {
+          const unsigned Handler = IR.block();
+          Dispatches[{Contexts[Ctx].Instance, Finally}] = Handler;
+          FinallyHandlers.push_back({Try, Handler});
+        }
+      }
+    }
+  }
+  // (Assignment 83) The `@finally` regions each block is in: the body or a
+  // handler of each `@try` with an `@finally` of this graph, by the
+  // statements of the block (its elements, terminator and label; the
+  // marker a body starts with); a block without statements is in those
+  // every block it goes to is in (below). An edge from a block to one that
+  // isn't in a region of it leaves that region.
+  std::vector<llvm::SmallVector<const ObjCAtTryStmt *, 2>> RegionsOf(
+      FinallyTries.empty() ? 0 : Graph.getNumBlockIDs());
+  if (!FinallyTries.empty()) {
+    for (const ObjCAtTryStmt *Try : FinallyTries)
+      finallyRegions(Try);
+    std::vector<bool> Statements(Graph.getNumBlockIDs(), false);
+    for (const CFGBlock *Block : Order) {
+      auto &In = RegionsOf[Block->getBlockID()];
+      bool bAny = false;
+      auto Note = [&](const Stmt *S) {
+        if (!S)
+          return;
+        bAny = true;
+        if (const auto It = FinallyRegion.find(S); It != FinallyRegion.end())
+          for (const ObjCAtTryStmt *Try : It->second)
+            if (llvm::is_contained(FinallyTries, Try) &&
+                !llvm::is_contained(In, Try))
+              In.push_back(Try);
+      };
+      for (const CFGElement &Element : *Block)
+        if (const auto Statement = Element.getAs<CFGStmt>())
+          Note(Statement->getStmt());
+      Note(Block->getTerminatorStmt());
+      Note(Block->getLabel());
+      Statements[Block->getBlockID()] = bAny;
+    }
+    // (A block without statements is in the regions every block it goes to
+    // is in: an edge out of a region is the last one before a block outside
+    // it, which the exit always is. To a fixpoint from none.)
+    for (bool bChanged = true; bChanged;) {
+      bChanged = false;
+      for (const CFGBlock *Block : llvm::reverse(Order)) {
+        if (Statements[Block->getBlockID()] || Block == &Graph.getExit())
+          continue;
+        llvm::SmallVector<const ObjCAtTryStmt *, 2> In;
+        bool bFirst = true;
+        for (const CFGBlock::AdjacentBlock &Succ : Block->succs()) {
+          const CFGBlock *To = Succ.getReachableBlock();
+          if (!To)
+            continue;
+          const auto &Of = RegionsOf[To->getBlockID()];
+          if (bFirst)
+            In.assign(Of.begin(), Of.end());
+          else
+            llvm::erase_if(In, [&](const ObjCAtTryStmt *Try) {
+              return !llvm::is_contained(Of, Try);
+            });
+          bFirst = false;
+        }
+        if (In != RegionsOf[Block->getBlockID()]) {
+          RegionsOf[Block->getBlockID()] = std::move(In);
+          bChanged = true;
+        }
+      }
+    }
   }
   // The static locals whose initializers run once, as a splice of their own
   // where the declaration is: their elements here are left out.
@@ -2213,6 +2369,9 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
       case CFGElement::Constructor:
       case CFGElement::CXXRecordTypedCall: {
         const Stmt *S = Element.castAs<CFGStmt>().getStmt();
+        // (The marker an `@try`'s body starts with, graphOf: nothing.)
+        if (MarkerSet.contains(S))
+          break;
         // Not what a static local's splice lowers, nor what isn't evaluated
         // (the operand of `noexcept`, `sizeof`, a requirement), which the CFG
         // has as elements (LOWERING.md §5.7).
@@ -2441,6 +2600,33 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
       unsigned Target = Start.lookup(To);
       if (To == &Graph.getExit() && CoreturnTo && EndsInCoreturn)
         Target = CoreturnTo;
+      // (Assignment 83) Out of the body or a handler of an `@try` with an
+      // `@finally`: the `@finally` runs on the way, the innermost first (not
+      // of a dispatch, whose edges are made below, nor of a block that ends
+      // in a throw or a call that doesn't return).
+      if (!RegionsOf.empty() && !EndsInThrow && !Block->hasNoReturnElement() &&
+          !isa_and_nonnull<CXXTryStmt, ObjCAtTryStmt>(Terminator)) {
+        const auto &Into = RegionsOf[To->getBlockID()];
+        llvm::SmallVector<const ObjCAtTryStmt *, 2> Left;
+        for (const ObjCAtTryStmt *Try : RegionsOf[Block->getBlockID()])
+          if (!llvm::is_contained(Into, Try))
+            Left.push_back(Try);
+        // (Inner first: one in the region of another is inside it.)
+        llvm::stable_sort(Left, [&](const ObjCAtTryStmt *A,
+                                    const ObjCAtTryStmt *B) {
+          const auto It = FinallyRegion.find(A);
+          return It != FinallyRegion.end() && llvm::is_contained(It->second, B);
+        });
+        for (const ObjCAtTryStmt *Try : llvm::reverse(Left)) {
+          const unsigned Saved = Current;
+          const unsigned Runs = IR.block();
+          Current = Runs;
+          spliceFinally(Ctx, Try);
+          jump(Target);
+          Current = Saved;
+          Target = Runs;
+        }
+      }
       // Leaving a condition that no element ends (`if (a && f(T()))`): its
       // temporaries end on the way out.
       if (LeftCondition && !continuesIn(*To, LeftCondition))
@@ -2494,6 +2680,37 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
       endWith(Handlers, ETerminator::Dispatch, {}, Try);
       continue;
     }
+    // (Assignment 83) An `@try`'s dispatch: its handlers, by their label;
+    // what none of them catches (none is `@catch (...)`) goes on as any
+    // exception from the `@try`, or first to its `@finally`.
+    if (const auto *Try = dyn_cast_or_null<ObjCAtTryStmt>(Terminator)) {
+      bool CatchesAll = false;
+      for (const ObjCAtCatchStmt *Catch : Try->catch_stmts())
+        CatchesAll |= Catch->hasEllipsis();
+      llvm::SmallVector<CEdge, 4> Handlers;
+      for (const CFGBlock::AdjacentBlock &Successor : Block->succs())
+        if (const CFGBlock *To = Successor.getReachableBlock();
+            To && isa_and_nonnull<ObjCAtCatchStmt>(To->getLabel()))
+          Handlers.push_back({Start.lookup(To), EEdge::Normal});
+      if (!CatchesAll && Exceptions) {
+        CChainSite Site;
+        Site.Block = Current;
+        Site.Context = Ctx;
+        Site.Source = Try;
+        if (const ObjCAtFinallyStmt *Finally = Try->getFinallyStmt()) {
+          Site.Try = Finally;
+          Site.TryInstance = Contexts[Ctx].Instance;
+        } else {
+          const CRoute Route = routeOf(Ctx, Try, Try);
+          Site.Try = Route.Try;
+          Site.TryInstance = Route.Instance;
+          Site.bTerminates = Route.bTerminates;
+        }
+        Handlers.push_back({landing(Site), EEdge::Exception});
+      }
+      endWith(Handlers, ETerminator::Dispatch, {}, Try);
+      continue;
+    }
     // Of `if consteval`, only the branch that runs at run time (LOWERING.md
     // §5.7).
     if (const auto *If = dyn_cast_or_null<IfStmt>(Terminator);
@@ -2529,6 +2746,52 @@ void CLowering::lowerGraph(const CFG &Graph, unsigned Ctx, unsigned ExitTo,
     }
     endWith(Successors);
   }
+  // (Assignment 83) Where what the handlers of an `@try` with an `@finally`
+  // throw, and what none of them catches, goes: a dispatch of the
+  // `@finally` (the verifier's handlers of that exception), its body, then
+  // the exception goes on as any from the `@try` itself.
+  for (const auto &[Try, Handler] : FinallyHandlers) {
+    const ObjCAtFinallyStmt *Finally = Try->getFinallyStmt();
+    Current = Handler;
+    const unsigned Runs = IR.block();
+    endWith({{Runs, EEdge::Normal}}, ETerminator::Dispatch, {}, Finally);
+    Current = Runs;
+    spliceFinally(Ctx, Try);
+    emit(EOp::Throw, Ctx, Finally);
+    const unsigned Thrower = Current;
+    throwing(Ctx, Finally);
+    IR.Blocks[Thrower].Successors.erase(IR.Blocks[Thrower].Successors.begin());
+  }
+}
+
+void CLowering::finallyRegions(const ObjCAtTryStmt *Try) {
+  if (!FinallyRegionsMade.insert(Try).second)
+    return;
+  llvm::SmallVector<const Stmt *, 32> Work{Try->getTryBody()};
+  for (const ObjCAtCatchStmt *Catch : Try->catch_stmts())
+    Work.push_back(Catch);
+  while (!Work.empty()) {
+    const Stmt *S = Work.pop_back_val();
+    if (!S)
+      continue;
+    auto &Of = FinallyRegion[S];
+    if (!llvm::is_contained(Of, Try))
+      Of.push_back(Try);
+    for (const Stmt *Child : S->children())
+      Work.push_back(Child);
+  }
+  // The marker its body starts with is where that body is.
+  if (const auto It = FinallyMarkers.find(Try); It != FinallyMarkers.end()) {
+    const llvm::SmallVector<const ObjCAtTryStmt *, 1> Body =
+        FinallyRegion.lookup(Try->getTryBody());
+    FinallyRegion[It->second.first] = Body;
+  }
+}
+
+void CLowering::spliceFinally(unsigned Ctx, const ObjCAtTryStmt *Try) {
+  const ObjCAtFinallyStmt *Finally = Try->getFinallyStmt();
+  const unsigned Own = context(EContext::Finally, Finally, Ctx);
+  splice(Finally->getFinallyBody(), Own);
 }
 
 bool CLowering::splice(const Stmt *S, unsigned Ctx, bool bTemporaries,
@@ -2774,7 +3037,7 @@ unsigned CLowering::registerObject(unsigned Ctx, const Stmt *Source,
   Info.End = End;
   Info.Made = anchorOf(Ctx, Source);
   Info.Source = Source;
-  for (const CXXTryStmt *Try : triesAt(Ctx, Source))
+  for (const Stmt *Try : triesAt(Ctx, Source))
     Info.Tries.push_back(Try);
   ObjectOf[{Contexts[Ctx].Instance, Place}] = Objects.size();
   Objects.push_back(std::move(Info));
@@ -2926,7 +3189,7 @@ void CLowering::flushEnds(bool bEdges, uint8_t Kind) {
     const unsigned Object = objectOf(PendingContext, End.Object.Id);
     return Object == ~0u ? nullptr : &Objects[Object];
   };
-  const llvm::SmallVector<const CXXTryStmt *, 2> SourceTries =
+  const llvm::SmallVector<const Stmt *, 2> SourceTries =
       triesAt(PendingContext, PendingSource);
   llvm::SmallVector<llvm::SmallVector<CEnd, 4>, 2> Groups;
   llvm::SmallVector<const CObjectInfo *, 2> GroupMade;
@@ -5805,6 +6068,24 @@ COperand CLowering::of(unsigned Ctx, const ObjCAtSynchronizedStmt *S) {
 // Objective-C object pointer, a value that is no view: where it goes is the
 // route of any exception from here. (`@throw;` is only in an `@catch`, which
 // stays refused.)
+// (Assignment 83) An `@try`: its dispatch is its graph's terminator (the
+// handlers, lowerGraph); its `@finally` is spliced where it runs (graphOf).
+COperand CLowering::of(unsigned, const ObjCAtTryStmt *) { return {}; }
+COperand CLowering::of(unsigned, const ObjCAtFinallyStmt *) { return {}; }
+
+// (Assignment 83) An `@catch`'s parameter: an Objective-C object pointer to
+// what was thrown, which no rule follows (an object of the runtime's, no
+// view of the program's), given by `catchparam`. No `decl`: clang's graph
+// ends no `@catch` parameter (as it ends no exception object), so it has no
+// lifetime in the IR.
+COperand CLowering::of(unsigned Ctx, const ObjCAtCatchStmt *S) {
+  if (const VarDecl *Parameter = S->getCatchParamDecl()) {
+    const COperand Place = rootPlace(ERoot::Local, Parameter);
+    emit(EOp::CatchParam, Ctx, S).Target = Place;
+  }
+  return {};
+}
+
 COperand CLowering::of(unsigned Ctx, const ObjCAtThrowStmt *S) {
   if (const Expr *Thrown = S->getThrowExpr())
     valueOf(Ctx, Thrown);
@@ -5854,9 +6135,6 @@ REFUSED(SEHTryStmt)
 REFUSED(SEHLeaveStmt)
 REFUSED(SEHFinallyStmt)
 REFUSED(SEHExceptStmt)
-REFUSED(ObjCAtTryStmt)
-REFUSED(ObjCAtFinallyStmt)
-REFUSED(ObjCAtCatchStmt)
 REFUSED(DeferStmt)
 REFUSED(CapturedStmt)
 REFUSED(CXXExpansionStmtInstantiation)

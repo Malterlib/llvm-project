@@ -1243,12 +1243,16 @@ rule: ``@autoreleasepool`` is its body; ``@synchronized (Object)`` takes the
 lock by a call of code that isn't known given ``Object``, then runs its body;
 ``for (id Element in Collection)`` is a loop whose element, an Objective-C
 object pointer, is no view, the collection given to the enumeration, code
-that isn't known; ``@throw`` is a throw.
+that isn't known; ``@throw`` is a throw; ``@try`` with ``@catch`` and
+``@finally`` is a block whose exceptions may reach each handler (``@catch
+(...)`` catches all), its ``@finally`` run on every way out of the block and
+the handlers.
 
-.. decided 2026-12-14, not yet in the binary: ``@try`` with ``@catch`` and
-   ``@finally`` lowered as a block whose exceptions may reach each handler,
-   ``@finally`` run on every way out. Until then a function that uses it is
-   not analysed (section 6, F6).
+.. TODO(decision): a jump out of an ``@finally`` block (a ``return``,
+   ``co_return``, a ``break`` or ``continue`` of a statement around it, a
+   ``goto`` to a label outside it) is refused by the binary ("a jump out of an
+   @finally block", Assignment 83); not decided whether F6 states it or it is
+   built.
 
 A call through a function wrapper (``std::function``, ``TCFunction``) is such
 an indirect call: what the closure it holds returns isn't followed, and the
@@ -2832,9 +2836,8 @@ member of a named class.
    object too large for the solver's cells.
 
 **F6. A construct no check analyses.** "the address of a label" (a computed
-``goto``), "a variably modified type" (a variable-length array), and, until
-it is built (T13), "an Objective-C statement" for ``@try``, ``@catch`` and
-``@finally``. Instead: write the function without it.
+``goto``) and "a variably modified type" (a variable-length array). Instead:
+write the function without it.
 
 The checks' other general refusals are documented with the checks. With ``DebugPhaseRows`` `union`, the walk's
 reports in a function that only the rows refuse stay, and the other rules of

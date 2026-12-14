@@ -715,6 +715,9 @@ enum class EContext : uint8_t {
   StaticInitializer,
   Filler,
   Binding,
+  /// (Assignment 83) An `@finally` block spliced on a way out of its `@try`
+  /// (LOWERING.md §5.14): code of its own, an instance of its own.
+  Finally,
 };
 
 struct CContextInfo {
