@@ -8266,7 +8266,11 @@ void CLowering::markListEffects() {
       // summarized instead).
       // (Of a `pointer`-kind owner, referredAccessOf: what it refers to, the
       // same step, which the rows' own-object walk takes as a pointer's.)
-      if (Made.Op == EOp::Call && Method && !Callee->isDefined())
+      // (With the phase rows' lists an owner's own code is never walked,
+      // FlowEngine listedOwnCode: its access is the owner fact whatever its
+      // body, Assignment 81 item 4.)
+      if (Made.Op == EOp::Call && Method &&
+          (!Callee->isDefined() || Stats.Lists))
         if (QualType Owned = ownerAccessOf(Callee);
             !Owned.isNull() ||
             !(Owned = referredAccessOf(Callee)).isNull()) {

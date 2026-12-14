@@ -29,15 +29,32 @@ struct CFresh : CDistributedAppActor
 {
 	DMibActorEntries(Destroy, Owner) TCMap<CStr, CEntry> mp_Owned;
 	DMibActorEntries(Owner) TCMap<CStr, CEntry> mp_Other;
+	// (Assignment 81 item 4, the Owner rule's gap: each shape in a function of its own; after a removal by the key,
+	// another removal from the same collection by it is reported, mal250-a81-owner-gap.cpp.)
 	void f_Own()
 	{
 		auto Key = fg_RandomID(mp_Owned);
 		mp_Owned[Key];
 		mp_Owned.f_Remove(Key); // C
+	}
+	void f_OwnCopy()
+	{
+		auto Key = fg_RandomID(mp_Owned);
+		mp_Owned[Key];
 		auto Copy = Key;
 		mp_Owned.f_Remove(Copy); // C
+	}
+	void f_OwnClosure()
+	{
+		auto Key = fg_RandomID(mp_Owned);
+		mp_Owned[Key];
 		auto fCleanup = [this, Key] { mp_Owned.f_Remove(Key); }; // C
 		fCleanup();
+	}
+	void f_OwnRunNow()
+	{
+		auto Key = fg_RandomID(mp_Owned);
+		mp_Owned[Key];
 		fg_RunNow([&](int) { mp_Owned.f_Remove(Key); }); // C
 	}
 	void f_OtherKey(CStr _Existing)

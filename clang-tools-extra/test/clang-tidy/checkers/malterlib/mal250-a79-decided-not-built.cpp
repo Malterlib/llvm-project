@@ -462,8 +462,11 @@ namespace NOwnerGap
 			auto Key = fg_RandomID(mp_Owned);
 			mp_Owned[Key];
 			mp_Owned.f_Remove(Key);
-			// FIXME(owner-gap): decided: a removal by a key after a removal by the same key: reported.
+			// (owner-gap: built, Assignment 81: a removal by a key after a removal by the same key from the same
+			// collection is reported.)
 			mp_Owned.f_Remove(Key); // Owner gap
+// CHECK-MESSAGES-ON: :[[@LINE-1]]:4: warning: 'mp_Owned' is declared to lose entries only in Destroy, but is{{.*}}
+// CHECK-MESSAGES-UNION: :[[@LINE-2]]:4: warning: 'mp_Owned' is declared to lose entries only in Destroy, but is{{.*}}
 		}
 	};
 }

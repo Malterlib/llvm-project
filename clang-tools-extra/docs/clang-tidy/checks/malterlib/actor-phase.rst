@@ -1921,11 +1921,8 @@ key that it made fresh for the entry. All of these must hold:
      machinery and a call of code whose body isn't seen, that the lists don't
      describe, don't. The own object's unique owner of its pimpl, read on the own object,
      ``mp_pInternal->m_Owned``, is the same object across suspensions alike;
-
-     .. decided 2026-12-13, not yet in the binary for the second real-code
-        audit's P01 / P02 shape (the pimpl's key removed in a cleanup after
-        suspensions): the unique owner of the pimpl across a suspension (the
-        log of 2026-12-13 12:20, "design 1").
+     an owner's own function that isn't const, called on it (an assignment,
+     a reset), is a write of it the check sees, whatever its body;
 
 
    - in an element of a listed collection by a constant key,
@@ -1935,19 +1932,18 @@ key that it made fresh for the entry. All of these must hold:
      may change it ends that);
    - through a loop's node: only while the loop variable is unchanged;
    - through an owner: what a function of ``OwnerAccessMethods``, or the
-     owner's ``*`` and ``->``, gives without a body in the unit is the owned
-     object, one object however it is reached. Any other function of an owner
+     owner's ``*`` and ``->``, gives is the owned object, one object however
+     it is reached, with a body in the unit or not (an owner's own code is
+     never walked, section 4). Any other function of an owner
      without a body gives what can't be told, ``f_GetFallback()``: no credit.
 
-7. Not removed before. No removal by the same key is on a way from the key's
-   making to the removal: after its entry is gone the key can only name
-   someone else's. A removal that the check sees counts: a direct removal, the
-   end of a scope guard that runs its removing closure. A cleanup run through a
-   call of code whose body isn't seen, a subscription destroyed, is a stated
-   limit (L13).
-
-.. decided 2026-12-13, not yet in the binary: condition 7, the Owner rule's
-   gap, adopted (the log of 2026-12-13 12:20).
+7. Not removed before. No removal by the same key from the same collection is
+   on a way from the key's making to the removal: after its entry is gone the
+   key can only name someone else's. A removal that the check sees counts: a
+   direct removal, the end of a scope guard (an object made from a closure)
+   whose closure removes by the key it captured. A cleanup run through a call
+   of code whose body isn't seen, a subscription destroyed, is a stated limit
+   (L13).
 
 The credit is proven by what flows into the key and into the object and by
 their writes, never by the form of a capture. These are the same key and the
@@ -2593,8 +2589,6 @@ fresh key that a call of code whose body isn't seen runs, like a subscription
 destroyed, isn't seen as a removal before a later removal by the same key
 (R5 (7)).
 
-.. decided 2026-12-13, not yet in the binary: L13 comes with R5 (7) (the log
-   of 2026-12-13 12:20).
 
 These are allowed by the rules, not limits: a holder reached through a loaded
 pointer, the actor, the object a member function was called on, and what the

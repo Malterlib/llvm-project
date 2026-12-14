@@ -510,6 +510,11 @@ struct CRowFinding {
   /// becomes a note of the removal's report (ActorPhaseCheck).
   const VarDecl *ThroughLocal = nullptr;
   const Stmt *ThroughValue = nullptr;
+  /// Of the Owner rule's gap: a removal credited by its fresh key except for
+  /// the scope guards ending between the key's making and it, each closure's
+  /// capture of the key: made when one of them removes by it
+  /// (CCaptureCredits::ClosureKeyRemovals, CFlowEngine::run).
+  llvm::SmallVector<const FieldDecl *, 1> OwnerGuardCaptures;
   /// Of the phase rows' finding at a conversion (EOp::Pointer) placed at its
   /// expression: placed at what a cast converts, as written (the ninth
   /// review's message 10), and the type it converts to (FlowEntry).
@@ -817,6 +822,12 @@ struct CCaptureCredits {
   /// for (CVerification::freshKeyOrigin); null where one isn't or they
   /// disagree.
   llvm::DenseMap<const Decl *, const FieldDecl *> FreshKeyOf;
+  /// Of the Owner rule's gap (R5's condition, Assignment 81 item 4): the
+  /// capture members of closures whose root removed, by the fresh-key credit,
+  /// by that capture from the member (each with the member): a scope guard
+  /// ending such a closure removes by the key it captured.
+  llvm::DenseSet<std::pair<const FieldDecl *, const FieldDecl *>>
+      ClosureKeyRemovals;
   /// Of the phase rows (D1a): by closure class, what its makers' replays gave
   /// its captures, in the closure's root's names (CVerification::captureSeed),
   /// joined over makers and makings; the closure's root, verified as its own
