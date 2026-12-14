@@ -11067,8 +11067,12 @@ void CVerification::entriesLost(const CInstruction &Made, CState &S) {
         Made.Op == EOp::Call &&
         callNotNamed(static_cast<ECall>(Made.Kind)) && !bUnknownCallee;
     for (unsigned k = bResolved ? 0 : Shift; k < Made.Operands.size(); ++k) {
+      // (Of a `co_return` or `co_yield`, the value given to the promise:
+      // judged as a return by (2b) above, from depth 1; the value itself is
+      // the promise's copy.)
       if (llvm::is_contained(Listed, k) ||
-          (k < 32 && ((Made.RvalueBound >> k) & 1))) {
+          (k < 32 && ((Made.RvalueBound >> k) & 1)) ||
+          ((Made.bCoreturn || Made.bYield) && k == CalledShift)) {
         silent(ESilent::JudgedAbove, Made);
         continue;
       }

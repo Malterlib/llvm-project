@@ -29,6 +29,17 @@ struct CApp : CPhaseActor
 		mp_pInternal->m_Owned.f_Remove(Key); // C
 		co_return 0;
 	}
+	// (The real-code audit's A20 AuthActor :50, seen once the owner's access gives the owned object: a `co_return`
+	// of the collection is the promise's copy, T7; only what its value refers to is returned, H4.)
+	TCFuture<CKeyed> f_Copy()
+	{
+		co_return mp_pInternal->m_Owned; // C
+	}
+	TCFuture<CKeyed *> f_Address()
+	{
+		co_return &mp_pInternal->m_Owned; // W: a pointer to it returned
+// CHECK-MESSAGES: :[[@LINE-1]]:3: warning: 'm_Owned' is returned here by non-const reference or pointer, so{{.*}}
+	}
 	TCFuture<int> f_PimplReset()
 	{
 		auto Key = fg_RandomID(mp_pInternal->m_Owned);
